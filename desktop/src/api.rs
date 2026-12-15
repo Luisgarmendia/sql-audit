@@ -104,6 +104,61 @@ pub struct Instance {
     pub agent_last_seen_at: Option<String>,
 }
 
+/// `GET /api/instances/{id}` detail response. It carries the full editable
+/// fields, including the ones the list projection omits.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct InstanceDetail {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub engine: String,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub port: i64,
+    #[serde(default)]
+    pub environment: String,
+    #[serde(default)]
+    pub sql_auth: String,
+    #[serde(default)]
+    pub sql_username: String,
+    #[serde(default)]
+    pub audit_path: String,
+    #[serde(default)]
+    pub categories: Vec<String>,
+    #[serde(default)]
+    pub event_count: i64,
+    #[serde(default)]
+    pub last_event_at: Option<String>,
+    #[serde(default)]
+    pub agent_status: Option<String>,
+    #[serde(default)]
+    pub agent_last_seen_at: Option<String>,
+}
+
+impl From<InstanceDetail> for Instance {
+    fn from(detail: InstanceDetail) -> Self {
+        Instance {
+            id: detail.id,
+            name: detail.name,
+            engine: detail.engine,
+            host: detail.host,
+            port: detail.port,
+            environment: detail.environment,
+            sql_username: detail.sql_username,
+            audit_path: detail.audit_path,
+            sql_auth: detail.sql_auth,
+            categories: detail.categories,
+            event_count: detail.event_count,
+            last_event_at: detail.last_event_at,
+            agent_status: detail.agent_status,
+            agent_last_seen_at: detail.agent_last_seen_at,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Database {
     pub instance_id: String,
@@ -592,6 +647,17 @@ pub fn instance_update_path(id: &str) -> String {
 
 pub fn update_instance(base: &str, token: &str, id: &str, body: &Value) -> Result<(), String> {
     send_action(base, token, "PATCH", &instance_update_path(id), Some(body))
+}
+
+/// Fetches the full instance detail for the edit form; the list snapshot omits
+/// sql_username, audit_path and sql_auth.
+pub fn fetch_instance_detail(base: &str, token: &str, id: &str) -> Result<Instance, String> {
+    let path = instance_update_path(id);
+    let bytes = send_request(base, token, "GET", &path, None, ACTION_TIMEOUT)?;
+    let detail: InstanceDetail = serde_json::from_slice(&bytes).map_err(|err| {
+        format!("Invalid instance detail response from control plane at {base}: {err}")
+    })?;
+    Ok(detail.into())
 }
 
 pub fn fetch_agent_bundle(
@@ -1393,6 +1459,39 @@ mod tests {
             "/api/instances/sql-prod-01"
         );
         assert_eq!(instance_update_path("a b/c"), "/api/instances/a%20b%2Fc");
+    }
+
+    #[test]
+    fn instance_detail_parses_and_converts_to_snapshot_instance() {
+        let detail: InstanceDetail = serde_json::from_str(
+            r#"{"id":"sql-01","name":"SQL 01","engine":"sqlserver","host":"db01.example","port":1433,"environment":"prod","sql_auth":"sql","sql_username":"sa","audit_path":"D:\\SqlAudit","categories":["login","ddl"],"event_count":8,"last_event_at":"2026-12-15T17:05:36Z","agent_status":"online","agent_last_seen_at":null,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-02T00:00:00Z"}"#,
+        )
+        .unwrap();
+        assert_eq!(detail.id, "sql-01");
+        assert_eq!(detail.sql_auth, "sql");
+        assert_eq!(detail.sql_username, "sa");
+        assert_eq!(detail.audit_path, "D:\\SqlAudit");
+        assert_eq!(detail.categories, ["login", "ddl"]);
+        let instance: Instance = detail.into();
+        assert_eq!(instance.id, "sql-01");
+        assert_eq!(instance.name, "SQL 01");
+        assert_eq!(instance.host, "db01.example");
+        assert_eq!(instance.port, 1433);
+        assert_eq!(instance.event_count, 8);
+        assert_eq!(instance.sql_auth, "sql");
+        assert_eq!(instance.sql_username, "sa");
+        assert_eq!(instance.audit_path, "D:\\SqlAudit");
+        assert_eq!(instance.categories, ["login", "ddl"]);
+
+        let minimal: InstanceDetail = serde_json::from_str(
+            r#"{"id":"sql-02","name":"SQL 02","engine":"sqlserver","host":"db02","port":1433,"environment":"","sql_auth":"windows","sql_username":"","audit_path":"","categories":[]}"#,
+        )
+        .unwrap();
+        let instance: Instance = minimal.into();
+        assert_eq!(instance.event_count, 0);
+        assert_eq!(instance.last_event_at, None);
+        assert_eq!(instance.agent_status, None);
+        assert_eq!(instance.agent_last_seen_at, None);
     }
 
     fn rule_draft() -> RuleDraft {

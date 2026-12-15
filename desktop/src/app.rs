@@ -471,6 +471,7 @@ pub struct ControlPlane {
     pending_prepare: Option<String>,
     confirm_delete: Option<String>,
     form: Option<TextForm>,
+    instance_detail_generation: u64,
 }
 
 impl ControlPlane {
@@ -502,6 +503,7 @@ impl ControlPlane {
             pending_prepare: None,
             confirm_delete: None,
             form: None,
+            instance_detail_generation: 0,
         };
         app.spawn_timers(cx);
         app.refresh(cx);
@@ -828,6 +830,7 @@ impl ControlPlane {
             self.view = view;
             self.expanded_event = None;
             self.form = None;
+            self.instance_detail_generation = self.instance_detail_generation.wrapping_add(1);
             self.pending_prepare = None;
             self.confirm_delete = None;
             self.notice = None;
@@ -1055,9 +1058,46 @@ impl ControlPlane {
         else {
             return;
         };
-        self.form = Some(TextForm::edit_server(&instance));
-        self.notice = None;
-        cx.notify();
+        let Some(token) = self.token.clone() else {
+            self.form = Some(TextForm::edit_server(&instance));
+            self.set_notice(api::UNAUTHORIZED_MESSAGE, FAIL, cx);
+            return;
+        };
+        let id = instance.id.clone();
+        self.instance_detail_generation = self.instance_detail_generation.wrapping_add(1);
+        let generation = self.instance_detail_generation;
+        self.set_notice(format!("Loading instance {id}…"), ACCENT, cx);
+        let api_base = self.api_base.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move { api::fetch_instance_detail(&api_base, &token, &id) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.instance_detail_generation != generation {
+                    return;
+                }
+                if this.view != View::Instances || this.form.is_some() {
+                    return;
+                }
+                match result {
+                    Ok(detail) => {
+                        this.form = Some(TextForm::edit_server(&detail));
+                        this.notice = None;
+                        cx.notify();
+                    }
+                    Err(message) => {
+                        this.form = Some(TextForm::edit_server(&instance));
+                        this.set_notice(
+                            format!("Could not load instance detail: {message}"),
+                            FAIL,
+                            cx,
+                        );
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     fn ask_prepare_os(&mut self, cx: &mut Context<Self>) {
