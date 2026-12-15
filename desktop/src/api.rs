@@ -371,14 +371,24 @@ fn default_token_paths(
     let mut paths = vec![DEFAULT_TOKEN_FILE.to_string()];
     match platform {
         TokenPlatform::Windows => {
-            for var in ["APPDATA", "ProgramData"] {
-                if let Some(base) = non_blank(env(var)) {
-                    paths.push(join_path(
-                        &base,
-                        &["SQL Audit Platform", "admin.token"],
-                        '\\',
-                    ));
-                }
+            if let Some(base) = non_blank(env("APPDATA")) {
+                paths.push(join_path(
+                    &base,
+                    &["SQL Audit Platform", "admin.token"],
+                    '\\',
+                ));
+            }
+            if let Some(base) = non_blank(env("ProgramData")) {
+                paths.push(join_path(
+                    &base,
+                    &["SQL Audit Platform", "admin.token"],
+                    '\\',
+                ));
+                paths.push(join_path(
+                    &base,
+                    &["SQL Audit Platform", "platform", "admin.token"],
+                    '\\',
+                ));
             }
         }
         TokenPlatform::Other => {
@@ -1171,11 +1181,34 @@ mod tests {
     }
 
     #[test]
+    fn windows_token_search_paths_keep_legacy_and_platform() {
+        let env = [
+            ("APPDATA", "C:\\Users\\u\\AppData\\Roaming"),
+            ("ProgramData", "C:\\ProgramData"),
+        ];
+        let lookup = |name: &str| {
+            env.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.to_string())
+        };
+        assert_eq!(
+            default_token_paths(&lookup, TokenPlatform::Windows),
+            vec![
+                DEFAULT_TOKEN_FILE.to_string(),
+                "C:\\Users\\u\\AppData\\Roaming\\SQL Audit Platform\\admin.token".to_string(),
+                "C:\\ProgramData\\SQL Audit Platform\\admin.token".to_string(),
+                "C:\\ProgramData\\SQL Audit Platform\\platform\\admin.token".to_string(),
+            ]
+        );
+    }
+
+    #[test]
     fn token_resolution_discovers_windows_install_paths() {
         let appdata = "C:\\Users\\u\\AppData\\Roaming";
         let programdata = "C:\\ProgramData";
         let appdata_token = "C:\\Users\\u\\AppData\\Roaming\\SQL Audit Platform\\admin.token";
         let programdata_token = "C:\\ProgramData\\SQL Audit Platform\\admin.token";
+        let platformdata_token = "C:\\ProgramData\\SQL Audit Platform\\platform\\admin.token";
         let env = [("APPDATA", appdata), ("ProgramData", programdata)];
 
         let files = [
@@ -1202,6 +1235,19 @@ mod tests {
             token_with_platform(&[], TokenPlatform::Windows, &env, &files).as_deref(),
             Some("from-programdata")
         );
+        let files = [
+            (programdata_token, "from-programdata"),
+            (platformdata_token, "from-platformdata"),
+        ];
+        assert_eq!(
+            token_with_platform(&[], TokenPlatform::Windows, &env, &files).as_deref(),
+            Some("from-programdata")
+        );
+        let files = [(platformdata_token, "from-platformdata")];
+        assert_eq!(
+            token_with_platform(&[], TokenPlatform::Windows, &env, &files).as_deref(),
+            Some("from-platformdata")
+        );
         assert_eq!(
             token_with_platform(
                 &[],
@@ -1210,7 +1256,7 @@ mod tests {
                 &files
             )
             .as_deref(),
-            Some("from-programdata")
+            Some("from-platformdata")
         );
         assert_eq!(
             token_with_platform(&[], TokenPlatform::Windows, &[], &files),

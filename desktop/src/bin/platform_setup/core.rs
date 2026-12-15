@@ -221,16 +221,131 @@ fn prepare_existing_install(
     {
         upgraded = true;
     }
-    if upgraded {
-        on_line(format!(
-            "[OK] upgrading existing installation in {}",
-            cfg.install_dir.display()
-        ));
-    }
     if sys::terminate_desktop()? {
         on_line("[OK] terminated running sql-audit-desktop.exe".to_string());
     }
     Ok(upgraded)
+}
+
+struct CopyStats {
+    copied: usize,
+    skipped: usize,
+}
+
+fn copy_legacy_contents(
+    src: &Path,
+    dst: &Path,
+    dst_root: &Path,
+    on_line: &mut dyn FnMut(String),
+) -> CopyStats {
+    let mut stats = CopyStats {
+        copied: 0,
+        skipped: 0,
+    };
+    let entries = match std::fs::read_dir(src) {
+        Ok(entries) => entries,
+        Err(e) => {
+            on_line(format!(
+                "[WARN] skipped legacy data directory {}: {e}",
+                src.display()
+            ));
+            stats.skipped += 1;
+            return stats;
+        }
+    };
+    if let Err(e) = std::fs::create_dir_all(dst) {
+        on_line(format!(
+            "[WARN] skipped legacy data target {}: {e}",
+            dst.display()
+        ));
+        stats.skipped += 1;
+        return stats;
+    }
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                on_line(format!(
+                    "[WARN] skipped legacy data entry in {}: {e}",
+                    src.display()
+                ));
+                stats.skipped += 1;
+                continue;
+            }
+        };
+        let from = entry.path();
+        if same_path(&from, dst_root) || is_under(&from, dst_root) {
+            // In the default layout the new data dir lives inside the legacy root:
+            // never copy the destination into itself.
+            continue;
+        }
+        let to = dst.join(entry.file_name());
+        let file_type = match entry.file_type() {
+            Ok(kind) => kind,
+            Err(e) => {
+                on_line(format!(
+                    "[WARN] skipped legacy data entry {}: {e}",
+                    from.display()
+                ));
+                stats.skipped += 1;
+                continue;
+            }
+        };
+        if file_type.is_dir() {
+            let sub = copy_legacy_contents(&from, &to, dst_root, on_line);
+            stats.copied += sub.copied;
+            stats.skipped += sub.skipped;
+        } else if file_type.is_file() {
+            match std::fs::copy(&from, &to) {
+                Ok(_) => stats.copied += 1,
+                Err(e) => {
+                    on_line(format!(
+                        "[WARN] skipped legacy data file {}: {e}",
+                        from.display()
+                    ));
+                    stats.skipped += 1;
+                }
+            }
+        } else {
+            on_line(format!(
+                "[WARN] skipped legacy data entry {} (not a regular file)",
+                from.display()
+            ));
+            stats.skipped += 1;
+        }
+    }
+    stats
+}
+
+/// Copies legacy default data into the new data dir when the new one has no database.
+/// Copy failures are warned and skipped; returns true when a migration was attempted.
+fn migrate_legacy_data(data_dir: &Path, on_line: &mut dyn FnMut(String)) -> bool {
+    let legacy_dir = PathBuf::from(plan::LEGACY_DATA_DIR);
+    let new_has_db = data_dir.join(plan::DB_FILE_NAME).is_file();
+    let legacy_has_db = legacy_dir.join(plan::DB_FILE_NAME).is_file();
+    let Some(source) =
+        plan::legacy_data_migration_source(data_dir, new_has_db, &legacy_dir, legacy_has_db)
+    else {
+        return false;
+    };
+    on_line(format!(
+        "[OK] migrating legacy data from {} to {}",
+        source.display(),
+        data_dir.display()
+    ));
+    let stats = copy_legacy_contents(&source, data_dir, data_dir, on_line);
+    if stats.skipped > 0 {
+        on_line(format!(
+            "[WARN] legacy data migration finished with {} copied, {} skipped",
+            stats.copied, stats.skipped
+        ));
+    } else {
+        on_line(format!(
+            "[OK] legacy data migration copied {} file(s)",
+            stats.copied
+        ));
+    }
+    true
 }
 
 /// Copies payload files, runs controld install-service, then provisions the token,
@@ -245,7 +360,16 @@ pub fn install(
         "Installing SQL Audit Platform to {}",
         cfg.install_dir.display()
     ));
-    let upgraded = prepare_existing_install(cfg, on_line)?;
+    let mut upgraded = prepare_existing_install(cfg, on_line)?;
+    if migrate_legacy_data(&cfg.data_dir, on_line) {
+        upgraded = true;
+    }
+    if upgraded {
+        on_line(format!(
+            "[OK] upgrading existing installation in {}",
+            cfg.install_dir.display()
+        ));
+    }
     std::fs::create_dir_all(&cfg.install_dir)
         .map_err(|e| format!("cannot create {}: {e}", cfg.install_dir.display()))?;
     copy_file(
@@ -561,4 +685,48 @@ pub fn uninstall(cfg: &UninstallConfig, on_line: &mut dyn FnMut(String)) -> Resu
 pub fn launch_console(install_dir: &Path) -> Result<(), String> {
     let exe = install_dir.join(DESKTOP_EXE_NAME);
     sys::launch_desktop(&exe, install_dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "sqlaudit-platform-setup-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn legacy_copy_is_recursive_and_skips_nested_destination() {
+        let root = temp_root("legacy");
+        let legacy = root.join("SQL Audit Platform");
+        let new_data = legacy.join("platform");
+        std::fs::create_dir_all(legacy.join("certs")).unwrap();
+        std::fs::create_dir_all(&new_data).unwrap();
+        std::fs::write(legacy.join("sqlaudit.db"), b"db").unwrap();
+        std::fs::write(legacy.join("certs").join("ca.crt"), b"ca").unwrap();
+        std::fs::write(new_data.join("existing.txt"), b"existing").unwrap();
+        let mut warnings = Vec::new();
+        let stats = copy_legacy_contents(&legacy, &new_data, &new_data, &mut |line| {
+            warnings.push(line)
+        });
+        let db = std::fs::read(new_data.join("sqlaudit.db")).ok();
+        let ca = std::fs::read(new_data.join("certs").join("ca.crt")).ok();
+        let nested = new_data.join("platform").exists();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(stats.copied, 2);
+        assert_eq!(stats.skipped, 0);
+        assert_eq!(db.as_deref(), Some(&b"db"[..]));
+        assert_eq!(ca.as_deref(), Some(&b"ca"[..]));
+        assert!(!nested, "must not copy the destination into itself");
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
 }

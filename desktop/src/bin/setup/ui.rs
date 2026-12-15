@@ -35,9 +35,9 @@ const MONO: &str = "Menlo";
 const MONO: &str = "DejaVu Sans Mono";
 
 #[cfg(windows)]
-const DEFAULT_INSTALL_DIR: &str = "C:\\Program Files\\SQL Audit Platform Agent";
+const DEFAULT_INSTALL_DIR: &str = "C:\\Program Files\\SQL Audit Platform\\agent";
 #[cfg(not(windows))]
-const DEFAULT_INSTALL_DIR: &str = "/opt/sqlaudit-platform-agent";
+const DEFAULT_INSTALL_DIR: &str = "/opt/sql-audit-platform/agent";
 
 const CATEGORIES: [&str; 5] = ["login", "permission", "ddl", "dml", "admin"];
 const VISIBLE_LINES: usize = 16;
@@ -617,9 +617,9 @@ impl Wizard {
             .flex_col()
             .gap(px(10.0))
             .child(heading("Welcome"))
-            .child(div().text_color(rgb(MUTED)).child(
-                "This wizard installs the SQL Audit Platform Agent as the SqlAuditPlatformAgent Windows service.",
-            ))
+            .child(div().text_color(rgb(MUTED)).child(format!(
+                "This wizard installs the SQL Audit Platform Agent as the SqlAuditPlatformAgent Windows service in {DEFAULT_INSTALL_DIR}.",
+            )))
             .child(kv("Instance id", get("INSTANCE_ID")))
             .child(kv("Control plane", get("CONTROLD_ADDR")))
             .child(
@@ -771,9 +771,9 @@ impl Wizard {
                 "Installed to",
                 DEFAULT_INSTALL_DIR.into(),
             ))
-            .child(div().text_color(rgb(MUTED)).child(
-                "To uninstall, open Settings → Apps → Installed apps (Add/Remove Programs) and remove \"SQL Audit Platform Agent\".",
-            ))
+            .child(div().text_color(rgb(MUTED)).child(format!(
+                "To uninstall, open Settings → Apps → Installed apps (Add/Remove Programs) and remove \"SQL Audit Platform Agent\" from {DEFAULT_INSTALL_DIR}.",
+            )))
     }
 }
 
@@ -908,5 +908,21 @@ impl Render for Wizard {
             .child(main)
             .child(footer);
         titlebar::frame(window, root)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_install_dir_matches_service_layout() {
+        #[cfg(windows)]
+        assert_eq!(
+            DEFAULT_INSTALL_DIR,
+            r"C:\Program Files\SQL Audit Platform\agent"
+        );
+        #[cfg(not(windows))]
+        assert_eq!(DEFAULT_INSTALL_DIR, "/opt/sql-audit-platform/agent");
     }
 }

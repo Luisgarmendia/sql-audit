@@ -5,8 +5,11 @@ use std::path::{Path, PathBuf};
 
 use crate::args::Args;
 
-pub const DEFAULT_INSTALL_DIR: &str = r"C:\Program Files\SQL Audit Platform";
-pub const DEFAULT_DATA_DIR: &str = r"C:\ProgramData\SQL Audit Platform";
+pub const DEFAULT_INSTALL_DIR: &str = r"C:\Program Files\SQL Audit Platform\platform";
+pub const DEFAULT_DATA_DIR: &str = r"C:\ProgramData\SQL Audit Platform\platform";
+pub const LEGACY_INSTALL_DIR: &str = r"C:\Program Files\SQL Audit Platform";
+pub const LEGACY_DATA_DIR: &str = r"C:\ProgramData\SQL Audit Platform";
+pub const DB_FILE_NAME: &str = "sqlaudit.db";
 pub const DEFAULT_HTTP_ADDR: &str = "127.0.0.1:8080";
 pub const DEFAULT_GRPC_ADDR: &str = "0.0.0.0:9443";
 pub const DISPLAY_NAME: &str = "SQL Audit Platform";
@@ -151,17 +154,10 @@ impl UninstallConfig {
             cfg.data_dir = dir.clone();
         }
         // The copied uninstaller lives in the install directory; when no explicit
-        // directory was given, use the directory it is running from.
+        // directory was given, use the directory it is running from (current or legacy).
         if !explicit_install {
-            if let Ok(exe) = std::env::current_exe() {
-                if let Some(parent) = exe.parent() {
-                    if parent.join(CONTROLD_EXE_NAME).is_file()
-                        || parent.join(DESKTOP_EXE_NAME).is_file()
-                    {
-                        cfg.install_dir = parent.to_path_buf();
-                    }
-                }
-            }
+            let current_exe = std::env::current_exe().ok();
+            cfg.install_dir = uninstall_install_dir(None, current_exe.as_deref(), |p| p.is_file());
         }
         cfg
     }
@@ -211,11 +207,76 @@ pub fn bin_path_under_install_dir(bin_path: &str, install_dir: &Path) -> bool {
     }
 }
 
+fn command_exe_matches(bin_path: &str, exe: &Path) -> bool {
+    let raw = bin_path.trim();
+    if raw.is_empty() {
+        return false;
+    }
+    let exe_norm = normalize_windows_path(&exe.to_string_lossy());
+    if let Some(rest) = raw.strip_prefix('"') {
+        let Some(end) = rest.find('"') else {
+            return false;
+        };
+        normalize_windows_path(&rest[..end]) == exe_norm
+    } else {
+        let norm = normalize_windows_path(raw);
+        norm == exe_norm || norm.starts_with(&format!("{exe_norm} "))
+    }
+}
+
+/// True when the service command points at the legacy root's controld.exe.
+pub fn bin_path_is_legacy_service(bin_path: &str) -> bool {
+    let legacy = Path::new(LEGACY_INSTALL_DIR).join(CONTROLD_EXE_NAME);
+    command_exe_matches(bin_path, &legacy)
+}
+
+/// Picks the legacy data dir when the new data dir has no database yet and the
+/// legacy data dir has one.
+pub fn legacy_data_migration_source(
+    new_data_dir: &Path,
+    new_has_db: bool,
+    legacy_data_dir: &Path,
+    legacy_has_db: bool,
+) -> Option<PathBuf> {
+    if new_has_db || !legacy_has_db {
+        return None;
+    }
+    if normalize_windows_path(&new_data_dir.to_string_lossy())
+        == normalize_windows_path(&legacy_data_dir.to_string_lossy())
+    {
+        return None;
+    }
+    Some(legacy_data_dir.to_path_buf())
+}
+
+/// Chooses the uninstall install dir: explicit wins, else the directory of the running
+/// setup when it contains install markers (current or legacy layout), else the default.
+pub fn uninstall_install_dir(
+    explicit: Option<&Path>,
+    current_exe: Option<&Path>,
+    file_exists: impl Fn(&Path) -> bool,
+) -> PathBuf {
+    if let Some(dir) = explicit {
+        return dir.to_path_buf();
+    }
+    if let Some(parent) = current_exe.and_then(Path::parent) {
+        if file_exists(&parent.join(CONTROLD_EXE_NAME))
+            || file_exists(&parent.join(DESKTOP_EXE_NAME))
+        {
+            return parent.to_path_buf();
+        }
+    }
+    PathBuf::from(DEFAULT_INSTALL_DIR)
+}
+
 /// Decides what to do with a `SqlAuditPlatformControl` service before an install.
 pub fn service_decision(service: Option<&ServiceStatus>, install_dir: &Path) -> ServiceDecision {
     match service {
         None => ServiceDecision::Absent,
-        Some(status) if !bin_path_under_install_dir(&status.bin_path, install_dir) => {
+        Some(status)
+            if !bin_path_under_install_dir(&status.bin_path, install_dir)
+                && !bin_path_is_legacy_service(&status.bin_path) =>
+        {
             ServiceDecision::Foreign {
                 bin_path: status.bin_path.clone(),
             }
@@ -414,18 +475,50 @@ mod tests {
         assert_eq!(c.grpc_addr, "0.0.0.0:9443");
         assert_eq!(
             c.install_dir,
-            PathBuf::from(r"C:\Program Files\SQL Audit Platform")
+            PathBuf::from(r"C:\Program Files\SQL Audit Platform\platform")
         );
         assert_eq!(
             c.data_dir,
-            PathBuf::from(r"C:\ProgramData\SQL Audit Platform")
+            PathBuf::from(r"C:\ProgramData\SQL Audit Platform\platform")
         );
         assert_eq!(c.advertise_addr, "");
         assert!(!c.launch);
         assert!(c.validate().is_ok());
         assert_eq!(
             c.agent_bin_dir(),
-            PathBuf::from(r"C:\ProgramData\SQL Audit Platform\agent-bin")
+            PathBuf::from(r"C:\ProgramData\SQL Audit Platform\platform\agent-bin")
+        );
+        assert_eq!(
+            c.desktop_exe(),
+            PathBuf::from(r"C:\Program Files\SQL Audit Platform\platform\sql-audit-desktop.exe")
+        );
+        let lnk = Path::new(r"C:\Start\SQL Audit Platform.lnk");
+        assert!(shortcut_script(lnk, &c.desktop_exe())
+            .contains(r"C:\Program Files\SQL Audit Platform\platform\sql-audit-desktop.exe"));
+        let values = uninstall_values(&c.install_dir, VERSION);
+        let get = |name: &str| {
+            values
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| v.clone())
+        };
+        assert_eq!(
+            get("InstallLocation"),
+            Some(RegValue::Str(
+                r"C:\Program Files\SQL Audit Platform\platform".into()
+            ))
+        );
+        assert_eq!(
+            get("UninstallString"),
+            Some(RegValue::Str(
+                r#""C:\Program Files\SQL Audit Platform\platform\sqlaudit-platform-setup.exe" /uninstall"#
+                    .into()
+            ))
+        );
+        assert!(
+            self_delete_command(&c.install_dir.join(INSTALLER_EXE_NAME), &c.install_dir).contains(
+                r"C:\Program Files\SQL Audit Platform\platform\sqlaudit-platform-setup.exe"
+            )
         );
     }
 
@@ -486,15 +579,15 @@ mod tests {
             vec![
                 "install-service",
                 "--install-dir",
-                r"C:\Program Files\SQL Audit Platform",
+                r"C:\Program Files\SQL Audit Platform\platform",
                 "--data-dir",
-                r"C:\ProgramData\SQL Audit Platform",
+                r"C:\ProgramData\SQL Audit Platform\platform",
                 "--http-addr",
                 "127.0.0.1:8080",
                 "--grpc-addr",
                 "0.0.0.0:9443",
                 "--agent-binary-dir",
-                r"C:\ProgramData\SQL Audit Platform\agent-bin",
+                r"C:\ProgramData\SQL Audit Platform\platform\agent-bin",
             ]
         );
         let cfg = InstallConfig {
@@ -510,13 +603,13 @@ mod tests {
 
     #[test]
     fn uninstall_service_args_keep_data_flag() {
-        let d = Path::new(r"C:\ProgramData\SQL Audit Platform");
+        let d = Path::new(r"C:\ProgramData\SQL Audit Platform\platform");
         assert_eq!(
             uninstall_service_args(d, false),
             vec![
                 "uninstall-service",
                 "--data-dir",
-                r"C:\ProgramData\SQL Audit Platform"
+                r"C:\ProgramData\SQL Audit Platform\platform"
             ]
         );
         assert_eq!(
@@ -524,7 +617,7 @@ mod tests {
             vec![
                 "uninstall-service",
                 "--data-dir",
-                r"C:\ProgramData\SQL Audit Platform",
+                r"C:\ProgramData\SQL Audit Platform\platform",
                 "--keep-data"
             ]
         );
@@ -532,7 +625,10 @@ mod tests {
 
     #[test]
     fn uninstall_registry_values_match_contract() {
-        let values = uninstall_values(Path::new(r"C:\Program Files\SQL Audit Platform"), "0.1.0");
+        let values = uninstall_values(
+            Path::new(r"C:\Program Files\SQL Audit Platform\platform"),
+            "0.1.0",
+        );
         let get = |name: &str| {
             values
                 .iter()
@@ -547,12 +643,14 @@ mod tests {
         assert_eq!(get("DisplayVersion"), Some(RegValue::Str("0.1.0".into())));
         assert_eq!(
             get("InstallLocation"),
-            Some(RegValue::Str(r"C:\Program Files\SQL Audit Platform".into()))
+            Some(RegValue::Str(
+                r"C:\Program Files\SQL Audit Platform\platform".into()
+            ))
         );
         assert_eq!(
             get("UninstallString"),
             Some(RegValue::Str(
-                r#""C:\Program Files\SQL Audit Platform\sqlaudit-platform-setup.exe" /uninstall"#
+                r#""C:\Program Files\SQL Audit Platform\platform\sqlaudit-platform-setup.exe" /uninstall"#
                     .into()
             ))
         );
@@ -582,22 +680,25 @@ mod tests {
     fn shortcut_script_escapes_single_quotes() {
         let script = shortcut_script(
             Path::new(r"C:\Start\SQL Audit's.lnk"),
-            Path::new(r"C:\Program Files\SQL Audit Platform\sql-audit-desktop.exe"),
+            Path::new(r"C:\Program Files\SQL Audit Platform\platform\sql-audit-desktop.exe"),
         );
         assert!(script.contains(r"C:\Start\SQL Audit''s.lnk"));
-        assert!(script.contains(r"C:\Program Files\SQL Audit Platform\sql-audit-desktop.exe"));
+        assert!(
+            script.contains(r"C:\Program Files\SQL Audit Platform\platform\sql-audit-desktop.exe")
+        );
         assert!(script.contains("CreateShortcut"));
     }
 
     #[test]
     fn self_delete_command_is_delayed_and_removes_exe_and_dir() {
         let cmd = self_delete_command(
-            Path::new(r"C:\Program Files\SQL Audit Platform\sqlaudit-platform-setup.exe"),
-            Path::new(r"C:\Program Files\SQL Audit Platform"),
+            Path::new(r"C:\Program Files\SQL Audit Platform\platform\sqlaudit-platform-setup.exe"),
+            Path::new(r"C:\Program Files\SQL Audit Platform\platform"),
         );
         assert!(cmd.starts_with("\"ping -n 3 127.0.0.1 >nul & del /f /q \""));
-        assert!(cmd.contains(r"C:\Program Files\SQL Audit Platform\sqlaudit-platform-setup.exe"));
-        assert!(cmd.contains("rmdir \"C:\\Program Files\\SQL Audit Platform\""));
+        assert!(cmd
+            .contains(r"C:\Program Files\SQL Audit Platform\platform\sqlaudit-platform-setup.exe"));
+        assert!(cmd.contains("rmdir \"C:\\Program Files\\SQL Audit Platform\\platform\""));
     }
 
     #[test]
@@ -628,7 +729,7 @@ mod tests {
 
     #[test]
     fn service_decision_absent_foreign_owned_states() {
-        let dir = Path::new(r"C:\Program Files\SQL Audit Platform");
+        let dir = Path::new(DEFAULT_INSTALL_DIR);
         assert_eq!(service_decision(None, dir), ServiceDecision::Absent);
 
         let foreign = ServiceStatus {
@@ -651,15 +752,24 @@ mod tests {
             ServiceDecision::Foreign { .. }
         ));
 
+        let agent_bin = ServiceStatus {
+            bin_path: r#""C:\Program Files\SQL Audit Platform\agent\agent-bin.exe" service"#.into(),
+            state: 4,
+        };
+        assert!(matches!(
+            service_decision(Some(&agent_bin), dir),
+            ServiceDecision::Foreign { .. }
+        ));
+
         let running = ServiceStatus {
-            bin_path: r#""C:\Program Files\SQL Audit Platform\controld.exe" service --install-dir "C:\Program Files\SQL Audit Platform""#
+            bin_path: r#""C:\Program Files\SQL Audit Platform\platform\controld.exe" service --install-dir "C:\Program Files\SQL Audit Platform\platform""#
                 .into(),
             state: 4,
         };
         assert_eq!(service_decision(Some(&running), dir), ServiceDecision::Stop);
 
         let unquoted = ServiceStatus {
-            bin_path: r"C:\Program Files\SQL Audit Platform\controld.exe service".into(),
+            bin_path: r"C:\Program Files\SQL Audit Platform\platform\controld.exe service".into(),
             state: 2,
         };
         assert_eq!(
@@ -668,7 +778,8 @@ mod tests {
         );
 
         let stopping = ServiceStatus {
-            bin_path: r#""c:/program files/sql audit platform/controld.exe" service"#.into(),
+            bin_path: r#""c:/program files/sql audit platform/platform/controld.exe" service"#
+                .into(),
             state: SERVICE_STATE_STOP_PENDING,
         };
         assert_eq!(
@@ -683,6 +794,101 @@ mod tests {
         assert_eq!(
             service_decision(Some(&stopped), dir),
             ServiceDecision::AlreadyStopped
+        );
+    }
+
+    #[test]
+    fn legacy_service_bin_path_is_accepted_for_upgrade() {
+        let dir = Path::new(DEFAULT_INSTALL_DIR);
+        assert!(bin_path_is_legacy_service(
+            r#""C:\Program Files\SQL Audit Platform\controld.exe" service --data-dir "C:\ProgramData\SQL Audit Platform""#
+        ));
+        assert!(bin_path_is_legacy_service(
+            r"C:\Program Files\SQL Audit Platform\controld.exe service"
+        ));
+        assert!(!bin_path_is_legacy_service(
+            r#""C:\Program Files\SQL Audit Platform Agent\controld.exe" service"#
+        ));
+        assert!(!bin_path_is_legacy_service(
+            r#""C:\Program Files\SQL Audit Platform\agent\agent-bin.exe" service"#
+        ));
+
+        let running = ServiceStatus {
+            bin_path: r#""C:\Program Files\SQL Audit Platform\controld.exe" service"#.into(),
+            state: 4,
+        };
+        assert_eq!(service_decision(Some(&running), dir), ServiceDecision::Stop);
+        let stopped = ServiceStatus {
+            state: SERVICE_STATE_STOPPED,
+            ..running.clone()
+        };
+        assert_eq!(
+            service_decision(Some(&stopped), dir),
+            ServiceDecision::AlreadyStopped
+        );
+        let stopping = ServiceStatus {
+            state: SERVICE_STATE_STOP_PENDING,
+            ..running
+        };
+        assert_eq!(
+            service_decision(Some(&stopping), dir),
+            ServiceDecision::WaitStop
+        );
+    }
+
+    #[test]
+    fn legacy_data_migration_decision() {
+        let new_dir = Path::new(DEFAULT_DATA_DIR);
+        let legacy_dir = Path::new(LEGACY_DATA_DIR);
+        assert_eq!(
+            legacy_data_migration_source(new_dir, false, legacy_dir, true),
+            Some(legacy_dir.to_path_buf())
+        );
+        assert_eq!(
+            legacy_data_migration_source(new_dir, true, legacy_dir, true),
+            None
+        );
+        assert_eq!(
+            legacy_data_migration_source(new_dir, false, legacy_dir, false),
+            None
+        );
+        assert_eq!(
+            legacy_data_migration_source(legacy_dir, false, legacy_dir, true),
+            None
+        );
+    }
+
+    #[test]
+    fn uninstall_detects_legacy_or_new_install_dir() {
+        let markers = |p: &Path| {
+            let s = p.to_string_lossy().to_ascii_lowercase();
+            s.starts_with(r"c:\program files\sql audit platform\")
+                && (s.ends_with(r"\controld.exe") || s.ends_with(r"\sql-audit-desktop.exe"))
+        };
+        let legacy_exe =
+            Path::new(r"C:\Program Files\SQL Audit Platform\sqlaudit-platform-setup.exe");
+        assert_eq!(
+            uninstall_install_dir(None, Some(legacy_exe), markers),
+            PathBuf::from(LEGACY_INSTALL_DIR)
+        );
+        let new_exe =
+            Path::new(r"C:\Program Files\SQL Audit Platform\platform\sqlaudit-platform-setup.exe");
+        assert_eq!(
+            uninstall_install_dir(None, Some(new_exe), markers),
+            PathBuf::from(DEFAULT_INSTALL_DIR)
+        );
+        assert_eq!(
+            uninstall_install_dir(
+                None,
+                Some(Path::new(r"C:\Downloads\sqlaudit-platform-setup.exe")),
+                markers
+            ),
+            PathBuf::from(DEFAULT_INSTALL_DIR)
+        );
+        let explicit = Path::new(r"D:\Custom");
+        assert_eq!(
+            uninstall_install_dir(Some(explicit), Some(legacy_exe), markers),
+            explicit
         );
     }
 
@@ -719,14 +925,8 @@ mod tests {
     fn uninstall_defaults_and_overrides() {
         let mut a = Args::default();
         let c = UninstallConfig::from_args(&a);
-        assert_eq!(
-            c.install_dir,
-            PathBuf::from(r"C:\Program Files\SQL Audit Platform")
-        );
-        assert_eq!(
-            c.data_dir,
-            PathBuf::from(r"C:\ProgramData\SQL Audit Platform")
-        );
+        assert_eq!(c.install_dir, PathBuf::from(DEFAULT_INSTALL_DIR));
+        assert_eq!(c.data_dir, PathBuf::from(DEFAULT_DATA_DIR));
         assert!(!c.keep_data);
 
         a.keep_data = true;

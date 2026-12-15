@@ -518,7 +518,7 @@ mod tests {
             r"Software\SQL Audit Platform Setup Test\Uninstall\SqlAuditPlatform-{}-{nanos}",
             std::process::id()
         );
-        let install_dir = Path::new(r"C:\Program Files\SQL Audit Platform");
+        let install_dir = Path::new(r"C:\Program Files\SQL Audit Platform\platform");
 
         let write =
             registry::register_uninstall_entry_at(HKEY_CURRENT_USER, &subkey, install_dir, "9.9.9");
@@ -543,7 +543,7 @@ mod tests {
         let text = String::from_utf8_lossy(&before.stdout);
         assert!(
             text.contains(
-                r#""C:\Program Files\SQL Audit Platform\sqlaudit-platform-setup.exe" /uninstall"#
+                r#""C:\Program Files\SQL Audit Platform\platform\sqlaudit-platform-setup.exe" /uninstall"#
             ),
             "UninstallString missing: {text}"
         );
