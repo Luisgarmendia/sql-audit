@@ -1012,7 +1012,7 @@ func TestRootServesAppShellAndStaticAssets(t *testing.T) {
 	script := scripts.String()
 	for _, want := range []string{
 		"/api/events", "/api/instances", "/api/databases", "/api/agents", "/api/overview",
-		"No events yet", "setInterval", "Global", "Instances", "Databases", "Agents",
+		"No events yet", "setInterval", "Audit log", "Instances", "Databases", "Agents",
 	} {
 		if !strings.Contains(script, want) {
 			t.Fatalf("app bundle missing %q", want)
