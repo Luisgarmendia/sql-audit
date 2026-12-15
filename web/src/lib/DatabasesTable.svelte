@@ -14,16 +14,16 @@
 </script>
 
 <div class="table-wrap">
-  <table class="data databases-table" aria-busy={loading}>
+  <table class="deck databases-deck" aria-busy={loading}>
     <caption class="sr-only">
       Databases seen in audit events. Activate a row to inspect instance and database events.
     </caption>
     <thead>
       <tr>
-        <th>Instance</th>
-        <th>Database</th>
-        <th class="num">Events</th>
-        <th>Last event</th>
+        <th>instance</th>
+        <th>database</th>
+        <th class="num">events</th>
+        <th>last event</th>
       </tr>
     </thead>
     <tbody>
@@ -36,21 +36,17 @@
           </tr>
         {/each}
       {:else if rows === null}
-        <tr>
-          <td colspan="4" class="empty-cell">
-            <div class="empty-state">
-              <h3>Unable to load databases</h3>
-              <p>Use Retry above to try again.</p>
-            </div>
+        <tr class="empty-row">
+          <td colspan="4">
+            <p>Unable to load databases</p>
+            <p>Use retry to try again.</p>
           </td>
         </tr>
       {:else if rows.length === 0}
-        <tr>
-          <td colspan="4" class="empty-cell">
-            <div class="empty-state">
-              <h3>No databases seen yet</h3>
-              <p>Databases appear once agents report audit events.</p>
-            </div>
+        <tr class="empty-row">
+          <td colspan="4">
+            <p>No databases seen yet</p>
+            <p>Databases appear once agents report audit events.</p>
           </td>
         </tr>
       {:else}
@@ -61,18 +57,19 @@
             tabindex="0"
             title={"Open audit log for " + row.instance_id + " · " + row.database_name}
             onclick={() => onDrill(row.instance_id, row.database_name)}
-            onkeydown={(ev) => rowKeydown(ev, () => onDrill(row.instance_id, row.database_name))}
+            onkeydown={(event) =>
+              rowKeydown(event, () => onDrill(row.instance_id, row.database_name))}
           >
-            <td class="mono">{row.instance_id || "—"}</td>
-            <td class="mono">{row.database_name || "—"}</td>
-            <td class="num mono">{fmtNumber(row.event_count || 0)}</td>
+            <td class="c-action">{row.instance_id || "—"}</td>
+            <td class="c-principal">{row.database_name || "—"}</td>
+            <td class="num c-faint">{fmtNumber(row.event_count || 0)}</td>
             <td>
               {#if row.last_event_at}
                 <time datetime={row.last_event_at} title={fmtExact(row.last_event_at)}>
                   {fmtRelative(row.last_event_at, now)}
                 </time>
               {:else}
-                <span class="muted">—</span>
+                <span class="c-faint">—</span>
               {/if}
             </td>
           </tr>

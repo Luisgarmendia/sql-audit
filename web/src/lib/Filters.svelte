@@ -1,130 +1,170 @@
 <script>
   import { CATEGORIES, OUTCOMES, RANGES } from "./constants.js";
+  import { fmtNumber, isoToLocalInput, localInputToISO } from "./format.js";
 
   let {
     filters,
+    overview,
     instanceOptions,
     databaseOptions,
-    activeChips,
-    activeCount,
-    open,
-    onToggle,
+    hasActiveFilters,
+    onToggleCategory,
     onSearchInput,
     onSearchSubmit,
     onFilterChange,
-    onRemoveFilter,
     onClearAll,
+    searchEl = $bindable(),
   } = $props();
+
+  function categoryCount(category) {
+    if (!overview) return "…";
+    if (!category) return fmtNumber(overview.event_count || 0);
+    return fmtNumber(overview.events_by_category?.[category] || 0);
+  }
 
   function onSearchKeydown(event) {
     if (event.key === "Enter") {
       event.preventDefault();
       onSearchSubmit();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (filters.q) {
+        onSearchInput("");
+        onSearchSubmit();
+      } else {
+        searchEl?.blur();
+      }
     }
   }
 </script>
 
-<div class="filters-bar">
-  <div class="filters-head">
+<div class="querybar">
+  <div class="tabs" role="group" aria-label="Filter by category">
     <button
       type="button"
-      class="btn filters-toggle"
-      aria-expanded={open}
-      aria-controls="filters-panel"
-      onclick={onToggle}
+      class="tab"
+      aria-pressed={filters.category === ""}
+      onclick={() => onToggleCategory("all")}
     >
-      <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-        <path d="M2 3h12M4.5 8h7M6.5 13h3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-      </svg>
-      Filters
-      <span class="count-badge" class:has-active={activeCount > 0}>{activeCount}</span>
+      <span class="br" aria-hidden="true">[</span>all<span class="n">{categoryCount("")}</span
+      ><span class="br" aria-hidden="true">]</span>
     </button>
+    {#each CATEGORIES as category (category.value)}
+      <button
+        type="button"
+        class="tab"
+        aria-pressed={filters.category === category.value}
+        onclick={() => onToggleCategory(category.value)}
+      >
+        <span class="br" aria-hidden="true">[</span>{category.value}<span class="n"
+          >{categoryCount(category.value)}</span
+        ><span class="br" aria-hidden="true">]</span>
+      </button>
+    {/each}
   </div>
 
-  <div id="filters-panel" class="filters-panel" class:open={open}>
-    <div class="search-field">
-      <span class="search-icon" aria-hidden="true">
-        <svg viewBox="0 0 20 20" width="15" height="15">
-          <circle cx="9" cy="9" r="5.5" fill="none" stroke="currentColor" stroke-width="1.6" />
-          <path d="M13.2 13.2 17 17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
-        </svg>
-      </span>
+  <div class="filters">
+    <label class="f">
+      <span class="f-label" aria-hidden="true">/</span>
+      <span class="sr-only">Search audit events</span>
       <input
         type="search"
-        class="search-input"
-        placeholder="Search principal, action, host, object…"
-        aria-label="Search principal, action, host, object"
+        bind:this={searchEl}
         value={filters.q}
-        oninput={(event) => onSearchInput(event.currentTarget.value)}
-        onkeydown={onSearchKeydown}
+        placeholder="search action, principal, host…"
         autocomplete="off"
         spellcheck="false"
+        oninput={(event) => onSearchInput(event.currentTarget.value)}
+        onkeydown={onSearchKeydown}
       />
-    </div>
+    </label>
 
-    <label class="field">
-      <span>Time range</span>
-      <select value={filters.range} onchange={(event) => onFilterChange("range", event.currentTarget.value)}>
+    <label class="f">
+      <span class="f-label">window</span>
+      <select
+        aria-label="Time range"
+        value={filters.range}
+        onchange={(event) => onFilterChange("range", event.currentTarget.value)}
+      >
         {#each RANGES as range (range.value)}
           <option value={range.value}>{range.label}</option>
         {/each}
       </select>
     </label>
 
-    <label class="field">
-      <span>Instance</span>
-      <select value={filters.instance} onchange={(event) => onFilterChange("instance", event.currentTarget.value)}>
-        <option value="">All instances</option>
+    {#if filters.range === "custom"}
+      <label class="f">
+        <span class="f-label">from</span>
+        <input
+          type="datetime-local"
+          class="dt-input"
+          aria-label="From time"
+          value={isoToLocalInput(filters.from)}
+          onchange={(event) => onFilterChange("from", localInputToISO(event.currentTarget.value))}
+        />
+      </label>
+      <label class="f">
+        <span class="f-label">to</span>
+        <input
+          type="datetime-local"
+          class="dt-input"
+          aria-label="To time"
+          value={isoToLocalInput(filters.to)}
+          onchange={(event) => onFilterChange("to", localInputToISO(event.currentTarget.value))}
+        />
+      </label>
+    {/if}
+
+    <label class="f">
+      <span class="f-label">instance</span>
+      <select
+        aria-label="Instance"
+        value={filters.instance}
+        onchange={(event) => onFilterChange("instance", event.currentTarget.value)}
+      >
+        <option value="">all</option>
         {#each instanceOptions as option (option.value)}
           <option value={option.value}>{option.label}</option>
         {/each}
       </select>
     </label>
 
-    <label class="field">
-      <span>Database</span>
-      <select value={filters.database} onchange={(event) => onFilterChange("database", event.currentTarget.value)}>
-        <option value="">All databases</option>
+    <label class="f">
+      <span class="f-label">database</span>
+      <select
+        aria-label="Database"
+        value={filters.database}
+        onchange={(event) => onFilterChange("database", event.currentTarget.value)}
+      >
+        <option value="">all</option>
         {#each databaseOptions as name (name)}
           <option value={name}>{name}</option>
         {/each}
       </select>
     </label>
 
-    <label class="field">
-      <span>Category</span>
-      <select value={filters.category} onchange={(event) => onFilterChange("category", event.currentTarget.value)}>
-        <option value="">All categories</option>
-        {#each CATEGORIES as category (category.value)}
-          <option value={category.value}>{category.label}</option>
-        {/each}
-      </select>
-    </label>
-
-    <label class="field">
-      <span>Outcome</span>
-      <select value={filters.outcome} onchange={(event) => onFilterChange("outcome", event.currentTarget.value)}>
+    <label class="f">
+      <span class="f-label">outcome</span>
+      <select
+        aria-label="Outcome"
+        value={filters.outcome}
+        onchange={(event) => onFilterChange("outcome", event.currentTarget.value)}
+      >
         {#each OUTCOMES as outcome (outcome.value)}
           <option value={outcome.value}>{outcome.label}</option>
         {/each}
       </select>
     </label>
-  </div>
 
-  {#if activeChips.length > 0}
-    <div class="active-filters" aria-label="Active filters">
-      {#each activeChips as chip (chip.key)}
-        <button
-          type="button"
-          class="filter-chip"
-          aria-label={"Remove filter: " + chip.label}
-          onclick={() => onRemoveFilter(chip.key)}
-        >
-          <span class="chip-text">{chip.label}</span>
-          <span class="chip-x" aria-hidden="true">×</span>
-        </button>
-      {/each}
-      <button type="button" class="clear-link" onclick={onClearAll}>Clear all</button>
-    </div>
-  {/if}
+    {#if hasActiveFilters}
+      <button
+        type="button"
+        class="clear-btn"
+        onclick={() => onClearAll({ focusSearch: true })}
+      >
+        clear
+      </button>
+    {/if}
+  </div>
 </div>

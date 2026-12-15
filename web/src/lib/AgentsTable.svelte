@@ -7,16 +7,16 @@
 </script>
 
 <div class="table-wrap">
-  <table class="data agents-table" aria-busy={loading}>
+  <table class="deck agents-deck" aria-busy={loading}>
     <caption class="sr-only">Registered agents, derived online status and last heartbeat.</caption>
     <thead>
       <tr>
-        <th>Agent</th>
-        <th>Instance</th>
-        <th>Status</th>
-        <th>Last seen</th>
-        <th>Version</th>
-        <th>Reported state</th>
+        <th>agent</th>
+        <th>instance</th>
+        <th>status</th>
+        <th>last seen</th>
+        <th>version</th>
+        <th>reported state</th>
       </tr>
     </thead>
     <tbody>
@@ -29,32 +29,28 @@
           </tr>
         {/each}
       {:else if rows === null}
-        <tr>
-          <td colspan="6" class="empty-cell">
-            <div class="empty-state">
-              <h3>Unable to load agents</h3>
-              <p>Use Retry above to try again.</p>
-            </div>
+        <tr class="empty-row">
+          <td colspan="6">
+            <p>Unable to load agents</p>
+            <p>Use retry to try again.</p>
           </td>
         </tr>
       {:else if rows.length === 0}
-        <tr>
-          <td colspan="6" class="empty-cell">
-            <div class="empty-state">
-              <h3>No agents registered yet</h3>
-              <p>Agents appear here once instances enroll and report a heartbeat.</p>
-            </div>
+        <tr class="empty-row">
+          <td colspan="6">
+            <p>No agents registered yet</p>
+            <p>Agents appear here once instances enroll and report a heartbeat.</p>
           </td>
         </tr>
       {:else}
         {#each rows as agent (agent.id)}
           <tr>
-            <td class="mono">{agent.id}</td>
-            <td class="mono">{agent.instance_id || "—"}</td>
+            <td class="c-action">{agent.id}</td>
+            <td class="c-dim">{agent.instance_id || "—"}</td>
             <td>
               <span class={"status " + (agent.online ? "online" : "offline")}>
                 <span class="dot" aria-hidden="true"></span>
-                {agent.online ? "Online" : "Offline"}
+                {agent.online ? "online" : "offline"}
               </span>
             </td>
             <td>
@@ -63,11 +59,11 @@
                   {fmtRelative(agent.last_seen_at, now)}
                 </time>
               {:else}
-                <span class="muted">Never</span>
+                <span class="c-faint">never</span>
               {/if}
             </td>
-            <td class="mono">{agent.version || "—"}</td>
-            <td class="mono">{agent.status || "—"}</td>
+            <td class="c-dim">{agent.version || "—"}</td>
+            <td class="c-dim">{agent.status || "—"}</td>
           </tr>
         {/each}
       {/if}

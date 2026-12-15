@@ -20,21 +20,21 @@
 </script>
 
 <div class="table-wrap">
-  <table class="data instances-table" aria-busy={loading}>
+  <table class="deck instances-deck" aria-busy={loading}>
     <caption class="sr-only">
       Registered database instances. Activate a row to open its audit events.
     </caption>
     <thead>
       <tr>
-        <th>Instance</th>
-        <th>Name</th>
-        <th>Engine</th>
-        <th>Host</th>
-        <th>Environment</th>
-        <th>Categories</th>
-        <th class="num">Events</th>
-        <th>Last event</th>
-        <th>Agent</th>
+        <th>instance</th>
+        <th>name</th>
+        <th>engine</th>
+        <th>host</th>
+        <th>environment</th>
+        <th>categories</th>
+        <th class="num">events</th>
+        <th>last event</th>
+        <th>agent</th>
       </tr>
     </thead>
     <tbody>
@@ -47,21 +47,17 @@
           </tr>
         {/each}
       {:else if rows === null}
-        <tr>
-          <td colspan="9" class="empty-cell">
-            <div class="empty-state">
-              <h3>Unable to load instances</h3>
-              <p>Use Retry above to try again.</p>
-            </div>
+        <tr class="empty-row">
+          <td colspan="9">
+            <p>Unable to load instances</p>
+            <p>Use retry to try again.</p>
           </td>
         </tr>
       {:else if rows.length === 0}
-        <tr>
-          <td colspan="9" class="empty-cell">
-            <div class="empty-state">
-              <h3>No instances registered yet</h3>
-              <p>Registered database instances appear here once a factory enrolls them.</p>
-            </div>
+        <tr class="empty-row">
+          <td colspan="9">
+            <p>No instances registered yet</p>
+            <p>Registered database instances appear here once a factory enrolls them.</p>
           </td>
         </tr>
       {:else}
@@ -72,45 +68,43 @@
             tabindex="0"
             title={"Open audit log for " + row.id}
             onclick={() => onDrill(row.id, "")}
-            onkeydown={(ev) => rowKeydown(ev, () => onDrill(row.id, ""))}
+            onkeydown={(event) => rowKeydown(event, () => onDrill(row.id, ""))}
           >
-            <td class="mono">{row.id}</td>
-            <td>{row.name || "—"}</td>
-            <td class="mono">{row.engine || "—"}</td>
-            <td class="mono">{hostLabel(row)}</td>
-            <td class="mono">{row.environment || "—"}</td>
+            <td class="c-action">{row.id}</td>
+            <td class="c-dim">{row.name || "—"}</td>
+            <td class="c-dim">{row.engine || "—"}</td>
+            <td class="c-dim">{hostLabel(row)}</td>
+            <td class="c-dim">{row.environment || "—"}</td>
             <td>
               {#if row.categories && row.categories.length > 0}
                 <span class="category-list">
                   {#each row.categories as category (category)}
-                    <span class={"category-chip cat-" + category}>{categoryLabel(category)}</span>
+                    <span class={"cat-tag cat-" + category}>{categoryLabel(category)}</span>
                   {/each}
                 </span>
               {:else}
-                <span class="muted">—</span>
+                <span class="c-faint">—</span>
               {/if}
             </td>
-            <td class="num mono">{fmtNumber(row.event_count || 0)}</td>
+            <td class="num c-faint">{fmtNumber(row.event_count || 0)}</td>
             <td>
               {#if row.last_event_at}
                 <time datetime={row.last_event_at} title={fmtExact(row.last_event_at)}>
                   {fmtRelative(row.last_event_at, now)}
                 </time>
               {:else}
-                <span class="muted">—</span>
+                <span class="c-faint">—</span>
               {/if}
             </td>
             <td>
               {#if row.agent_last_seen_at}
                 <span class={"status " + (isOnline(row.agent_last_seen_at, now) ? "online" : "offline")}>
                   <span class="dot" aria-hidden="true"></span>
-                  {isOnline(row.agent_last_seen_at, now) ? "Online" : "Offline"}
+                  {isOnline(row.agent_last_seen_at, now) ? "online" : "offline"}
                 </span>
-                <span class="muted secondary">
-                  · <span title={fmtExact(row.agent_last_seen_at)}>{fmtRelative(row.agent_last_seen_at, now)}</span>
-                </span>
+                <span class="c-faint"> · {fmtRelative(row.agent_last_seen_at, now)}</span>
               {:else}
-                <span class="muted">No agent</span>
+                <span class="c-faint">no agent</span>
               {/if}
             </td>
           </tr>

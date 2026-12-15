@@ -1,32 +1,18 @@
 <script>
-  import { onDestroy, onMount } from "svelte";
-  import { categoryLabel } from "./constants.js";
-  import { trapTabKey } from "./focus.js";
-  import { fmtExact, fmtRelative, prettyJSON } from "./format.js";
+  import { onDestroy } from "svelte";
+  import { fmtRelative, fmtUtc, prettyJSON } from "./format.js";
 
-  let {
-    event,
-    loading,
-    errorMessage,
-    now,
-    onRetry,
-    onClose,
-  } = $props();
+  let { event, loading, error, now, onRetry } = $props();
 
-  let closeBtn = $state();
-  let drawerEl = $state();
   let copied = $state("");
   let copyTimer = null;
 
-  onMount(() => {
-    closeBtn?.focus();
-  });
+  let prettyRaw = $derived.by(() => prettyJSON(event?.raw));
+  let outcomeOk = $derived(Boolean(event?.success));
 
   onDestroy(() => {
     if (copyTimer) clearTimeout(copyTimer);
   });
-
-  let prettyRaw = $derived.by(() => prettyJSON(event?.raw));
 
   async function copyJSON() {
     const text = prettyRaw;
@@ -49,7 +35,7 @@
     if (copyTimer) clearTimeout(copyTimer);
     copyTimer = setTimeout(() => {
       copied = "";
-    }, 2000);
+    }, 1400);
   }
 
   function fallbackCopy(text) {
@@ -63,169 +49,113 @@
     area.remove();
     if (!ok) throw new Error("copy failed");
   }
-
-  function handleKeydown(event) {
-    trapTabKey(event, drawerEl);
-  }
 </script>
 
-<div class="drawer-layer">
-  <button
-    type="button"
-    class="scrim"
-    aria-label="Close event details"
-    tabindex="-1"
-    onclick={onClose}
-  ></button>
-  <div
-    class="drawer"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="event-drawer-title"
-    tabindex="-1"
-    bind:this={drawerEl}
-    onkeydown={handleKeydown}
-  >
-    <header class="drawer-header">
-      <div>
-        <p class="eyebrow">Audit event</p>
-        <h2 id="event-drawer-title">Event details</h2>
-      </div>
-      <button
-        type="button"
-        class="icon-btn"
-        bind:this={closeBtn}
-        aria-label="Close event details"
-        onclick={onClose}
-      >
-        <span aria-hidden="true">×</span>
-      </button>
-    </header>
-
-    <div class="drawer-body">
-      {#if errorMessage}
-        <div class="error-banner drawer-error" role="alert">
-          <span>{errorMessage}</span>
-          <button type="button" class="btn btn-small" onclick={onRetry}>Retry</button>
+<tr class="detail-row" id={"detail-" + event.id}>
+  <td colspan="10">
+    <div class="expander">
+      <dl class="facts">
+        <div>
+          <dt>id</dt>
+          <dd>{event.id}</dd>
         </div>
-      {/if}
-
-      {#if loading && !event}
-        <div class="drawer-skeleton" aria-hidden="true">
-          {#each Array.from({ length: 8 }) as _, index (index)}
-            <span class="skeleton-bar"></span>
-          {/each}
+        <div>
+          <dt>occurred_at</dt>
+          <dd>{fmtUtc(event.occurred_at)} · {fmtRelative(event.occurred_at, now)}</dd>
         </div>
-      {:else if event}
-        <div class="detail-meta">
-          <span class={"category-chip cat-" + event.category}>{categoryLabel(event.category)}</span>
-          {#if event.success}
-            <span class="outcome ok"><span class="dot" aria-hidden="true"></span>Success</span>
-          {:else}
-            <span class="outcome bad"><span class="dot" aria-hidden="true"></span>Failed</span>
-          {/if}
-          {#if loading}
-            <span class="muted small">Refreshing…</span>
-          {/if}
+        <div>
+          <dt>received_at</dt>
+          <dd>{fmtUtc(event.received_at)}</dd>
         </div>
+        <div>
+          <dt>instance_id</dt>
+          <dd>{event.instance_id || "—"}</dd>
+        </div>
+        <div>
+          <dt>database_name</dt>
+          <dd>{event.database_name ? event.database_name : "server level"}</dd>
+        </div>
+        <div>
+          <dt>engine</dt>
+          <dd>{event.engine || "—"}</dd>
+        </div>
+        <div>
+          <dt>category</dt>
+          <dd>{event.category || "—"}</dd>
+        </div>
+        <div>
+          <dt>action</dt>
+          <dd>{event.action || "—"}</dd>
+        </div>
+        <div>
+          <dt>principal</dt>
+          <dd>{event.principal || "—"}</dd>
+        </div>
+        <div>
+          <dt>client_host</dt>
+          <dd>{event.client_host || "—"}</dd>
+        </div>
+        <div>
+          <dt>object_name</dt>
+          <dd>{event.object_name || "—"}</dd>
+        </div>
+        <div>
+          <dt>outcome</dt>
+          <dd class={outcomeOk ? "ok" : "fail"}>{outcomeOk ? "success" : "failed"}</dd>
+        </div>
+        <div>
+          <dt>severity</dt>
+          <dd>{event.severity || "—"}</dd>
+        </div>
+        <div>
+          <dt>session_id</dt>
+          <dd>{event.session_id || "—"}</dd>
+        </div>
+        <div>
+          <dt>sequence_no</dt>
+          <dd>{event.sequence_no ?? "—"}</dd>
+        </div>
+      </dl>
 
-        <dl class="detail-grid">
-          <div class="detail-row">
-            <dt>Event ID</dt>
-            <dd class="mono">{event.id}</dd>
-          </div>
-          <div class="detail-row">
-            <dt>Occurred at</dt>
-            <dd>
-              <span class="mono" title={fmtExact(event.occurred_at)}>{fmtExact(event.occurred_at)}</span>
-              <span class="detail-sub muted">{fmtRelative(event.occurred_at, now)}</span>
-            </dd>
-          </div>
-          <div class="detail-row">
-            <dt>Received at</dt>
-            <dd class="mono">{fmtExact(event.received_at)}</dd>
-          </div>
-          <div class="detail-row">
-            <dt>Instance</dt>
-            <dd class="mono">{event.instance_id || "—"}</dd>
-          </div>
-          <div class="detail-row">
-            <dt>Database</dt>
-            <dd class="mono">{event.database_name || "—"}</dd>
-          </div>
-          <div class="detail-row">
-            <dt>Engine</dt>
-            <dd class="mono">{event.engine || "—"}</dd>
-          </div>
-          <div class="detail-row">
-            <dt>Category</dt>
-            <dd>
-              <span class={"category-chip cat-" + event.category}>{categoryLabel(event.category)}</span>
-            </dd>
-          </div>
-          <div class="detail-row">
-            <dt>Action</dt>
-            <dd class="mono">{event.action || "—"}</dd>
-          </div>
-          <div class="detail-row">
-            <dt>Principal</dt>
-            <dd class="mono">{event.principal || "—"}</dd>
-          </div>
-          <div class="detail-row">
-            <dt>Object</dt>
-            <dd class="mono">{event.object_name || "—"}</dd>
-          </div>
-          <div class="detail-row">
-            <dt>Client host</dt>
-            <dd class="mono">{event.client_host || "—"}</dd>
-          </div>
-          <div class="detail-row">
-            <dt>Outcome</dt>
-            <dd>
-              {#if event.success}
-                <span class="outcome ok"><span class="dot" aria-hidden="true"></span>Success</span>
-              {:else}
-                <span class="outcome bad"><span class="dot" aria-hidden="true"></span>Failed</span>
-              {/if}
-            </dd>
-          </div>
-          <div class="detail-row">
-            <dt>Severity</dt>
-            <dd class="mono">{event.severity || "—"}</dd>
-          </div>
-          <div class="detail-row">
-            <dt>Session ID</dt>
-            <dd class="mono">{event.session_id || "—"}</dd>
-          </div>
-          <div class="detail-row">
-            <dt>Sequence no.</dt>
-            <dd class="mono">{event.sequence_no ?? "—"}</dd>
-          </div>
-        </dl>
-
-        <section class="raw-section" aria-label="Raw event payload">
-          <div class="raw-head">
-            <h3>Raw JSON</h3>
-            <button type="button" class="btn btn-small" onclick={copyJSON} disabled={!prettyRaw}>
-              {copied === "copied" ? "Copied" : copied === "failed" ? "Copy failed" : "Copy JSON"}
+      <div class="raw-block">
+        <div class="raw-head">
+          <h3>raw payload</h3>
+          <div class="raw-actions">
+            {#if loading}
+              <span class="detail-sync" aria-live="polite">syncing…</span>
+            {/if}
+            <button
+              type="button"
+              class="copy-btn"
+              onclick={copyJSON}
+              disabled={!prettyRaw}
+            >
+              {copied === "copied" ? "copied" : copied === "failed" ? "copy failed" : "copy json"}
             </button>
           </div>
-          {#if prettyRaw}
-            <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-            <pre class="raw-json" tabindex="0">{prettyRaw}</pre>
-          {:else}
-            <p class="muted">No raw payload recorded.</p>
-          {/if}
-          <span class="sr-only" aria-live="polite">
-            {copied === "copied" ? "Copied JSON to clipboard" : copied === "failed" ? "Could not copy JSON" : ""}
-          </span>
-        </section>
-      {:else if !loading}
-        <div class="empty-state">
-          <h3>Event unavailable</h3>
-          <p>Close this panel and try again.</p>
         </div>
-      {/if}
+        {#if error}
+          <div class="detail-error" role="alert">
+            <span>{error}</span>
+            <button type="button" class="copy-btn" onclick={onRetry}>retry</button>
+          </div>
+        {/if}
+        {#if prettyRaw}
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+          <pre class="raw" tabindex="0" aria-label={"Raw JSON for " + (event.action || "event")}
+            >{prettyRaw}</pre
+          >
+        {:else}
+          <p class="c-faint">No raw payload recorded.</p>
+        {/if}
+        <span class="sr-only" aria-live="polite">
+          {copied === "copied"
+            ? "Copied JSON to clipboard"
+            : copied === "failed"
+              ? "Could not copy JSON"
+              : ""}
+        </span>
+      </div>
     </div>
-  </div>
-</div>
+  </td>
+</tr>

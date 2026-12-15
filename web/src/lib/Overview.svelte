@@ -1,38 +1,54 @@
 <script>
-  import { CATEGORIES } from "./constants.js";
-  import { fmtExact, fmtNumber, fmtRelative } from "./format.js";
+  import { fmtNumber, fmtRelative } from "./format.js";
 
-  let { overview, now, loading } = $props();
+  let { instances, databases, agents, overview, filters, now } = $props();
+
+  let instanceCount = $derived(instances ? instances.length : null);
+
+  let scopedAgents = $derived.by(() => {
+    let base = agents || [];
+    if (filters.instance) base = base.filter((agent) => agent.instance_id === filters.instance);
+    if (filters.database) {
+      const allowed = new Set(
+        (databases || [])
+          .filter(
+            (db) =>
+              db.database_name === filters.database &&
+              (!filters.instance || db.instance_id === filters.instance)
+          )
+          .map((db) => db.instance_id)
+      );
+      base = base.filter((agent) => allowed.has(agent.instance_id));
+    }
+    return base;
+  });
+
+  let online = $derived(
+    overview ? overview.agents_online || 0 : scopedAgents.filter((agent) => agent.online).length
+  );
+  let offline = $derived(Math.max(0, scopedAgents.length - online));
+  let offlineTitle = $derived.by(() => {
+    const names = scopedAgents
+      .filter((agent) => !agent.online)
+      .map((agent) => agent.instance_id || agent.id);
+    return names.length ? names.join(", ") + " offline" : "no agents offline";
+  });
+  let lastEventText = $derived(
+    overview && overview.last_event_at ? fmtRelative(overview.last_event_at, now) : "—"
+  );
 </script>
 
-<section class="overview-strip" aria-label="Scoped overview" aria-busy={loading}>
-  <div class="stat">
-    <span class="stat-label">Total events</span>
-    <span class="stat-value mono">{overview ? fmtNumber(overview.event_count || 0) : "—"}</span>
-  </div>
-  <div class="stat-categories">
-    {#each CATEGORIES as category (category.value)}
-      <div class="stat stat-cat">
-        <span class={"cat-dot cat-" + category.value} aria-hidden="true"></span>
-        <span class="stat-label">{category.label}</span>
-        <span class="stat-value mono">
-          {overview ? fmtNumber(overview.events_by_category?.[category.value] || 0) : "—"}
-        </span>
-      </div>
-    {/each}
-  </div>
-  <div class="stat">
-    <span class="stat-label">Agents online</span>
-    <span class="stat-value mono">{overview ? fmtNumber(overview.agents_online || 0) : "—"}</span>
-  </div>
-  <div class="stat">
-    <span class="stat-label">Last event</span>
-    <span class="stat-value" title={overview?.last_event_at ? fmtExact(overview.last_event_at) : ""}>
-      {#if overview?.last_event_at}
-        <time datetime={overview.last_event_at}>{fmtRelative(overview.last_event_at, now)}</time>
-      {:else}
-        <span class="muted">—</span>
-      {/if}
+<div class="fleet-status" aria-label="Fleet status">
+  instances <b>{instanceCount ?? "…"}</b> ·
+  agents <span class="st-ok">{online} online</span> ·
+  <span class={offline > 0 ? "st-warn" : ""} title={offlineTitle}>{offline} offline</span>
+  {#if overview}
+    · <span
+      class="fleet-scope"
+      title={"Scoped to current filters · last event " +
+        (overview.last_event_at ? lastEventText : "—")}
+    >
+      {fmtNumber(overview.event_count || 0)} events in scope · last {lastEventText}
     </span>
-  </div>
-</section>
+  {/if}
+</div>

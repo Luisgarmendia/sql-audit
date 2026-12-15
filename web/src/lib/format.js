@@ -1,5 +1,9 @@
 import { AGENT_ONLINE_WINDOW_MS } from "./constants.js";
 
+function pad2(value) {
+  return String(value).padStart(2, "0");
+}
+
 export function fmtNumber(value) {
   if (typeof value !== "number" || Number.isNaN(value)) return "0";
   return value.toLocaleString("en-US");
@@ -10,6 +14,37 @@ export function fmtExact(value) {
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return String(value);
   return d.toISOString();
+}
+
+export function fmtUtc(value) {
+  if (!value) return "—";
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value);
+  return (
+    d.getUTCFullYear() +
+    "-" +
+    pad2(d.getUTCMonth() + 1) +
+    "-" +
+    pad2(d.getUTCDate()) +
+    " " +
+    pad2(d.getUTCHours()) +
+    ":" +
+    pad2(d.getUTCMinutes()) +
+    ":" +
+    pad2(d.getUTCSeconds()) +
+    " UTC"
+  );
+}
+
+export function timeOf(value) {
+  if (!value) return "—";
+  if (typeof value === "string") {
+    const t = value.indexOf("T");
+    if (t !== -1 && value.length >= t + 9) return value.slice(t + 1, t + 9);
+  }
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value);
+  return pad2(d.getUTCHours()) + ":" + pad2(d.getUTCMinutes()) + ":" + pad2(d.getUTCSeconds());
 }
 
 export function fmtRelative(value, now = Date.now()) {
@@ -36,6 +71,41 @@ export function rangeFrom(range, now = Date.now()) {
   const ms = durations[range];
   if (!ms) return "";
   return new Date(now - ms).toISOString().replace(/\.\d+Z$/, "Z");
+}
+
+export function rangeBounds(filters, now = Date.now()) {
+  if (!filters) return { from: "", to: "" };
+  if (filters.range === "custom") {
+    return { from: filters.from || "", to: filters.to || "" };
+  }
+  if (filters.range && filters.range !== "all") {
+    return { from: rangeFrom(filters.range, now), to: "" };
+  }
+  return { from: "", to: "" };
+}
+
+export function isoToLocalInput(value) {
+  if (!value) return "";
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return "";
+  return (
+    d.getFullYear() +
+    "-" +
+    pad2(d.getMonth() + 1) +
+    "-" +
+    pad2(d.getDate()) +
+    "T" +
+    pad2(d.getHours()) +
+    ":" +
+    pad2(d.getMinutes())
+  );
+}
+
+export function localInputToISO(value) {
+  if (!value) return "";
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toISOString().replace(/\.\d+Z$/, "Z");
 }
 
 export function isOnline(lastSeenAt, now = Date.now()) {

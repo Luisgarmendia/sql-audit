@@ -26,19 +26,20 @@ export const NAV_ITEMS = [
 export const VIEW_IDS = NAV_ITEMS.map((item) => item.id);
 
 export const RANGES = [
-  { value: "all", label: "All time" },
-  { value: "15m", label: "Last 15 minutes" },
-  { value: "1h", label: "Last hour" },
-  { value: "24h", label: "Last 24 hours" },
-  { value: "7d", label: "Last 7 days" },
+  { value: "all", label: "all time" },
+  { value: "15m", label: "last 15m" },
+  { value: "1h", label: "last 1h" },
+  { value: "24h", label: "last 24h" },
+  { value: "7d", label: "last 7d" },
+  { value: "custom", label: "custom" },
 ];
 
 export const RANGE_VALUES = RANGES.map((range) => range.value);
 
 export const OUTCOMES = [
-  { value: "any", label: "Any" },
-  { value: "success", label: "Success" },
-  { value: "failed", label: "Failed" },
+  { value: "any", label: "any" },
+  { value: "success", label: "success" },
+  { value: "failed", label: "failed" },
 ];
 
 export const OUTCOME_VALUES = OUTCOMES.map((outcome) => outcome.value);
