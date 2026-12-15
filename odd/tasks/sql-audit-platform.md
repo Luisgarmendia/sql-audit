@@ -261,3 +261,10 @@ Phases are delivery milestones; each task routes to a bounded writer with tests 
   places), R2-002 (dead overview error check in app.js), R3-001 (stale async view race in
   app.js), R3-002 (EventStats total vs per-category not atomic). D1 resolved: Option A (web UI
   served by the headless core). Next: migrate the UI to Svelte 5 + Vite embedded via go:embed.
+- **L13** (Svelte UI) — Migrated the web UI to **Svelte 5 + Vite** committed `420f9a3`: source in
+  `web/`, build emitted to `control-plane/internal/api/static/` (still `//go:embed static`, one
+  binary). Same views/behaviour (Global/Instances/Databases/Agents, filters, drill-down, 10s
+  auto-refresh, dark theme, offline) plus stale-request guards, single error owner, one category
+  constants module (addresses R2-001/R2-002/R3-001 for the UI). Makefile `web-install`/`web-build`;
+  `build` now runs `web-build`. Verified live in browser (seed data, drill-down) and `go test ./...`.
+  assess: risk medium, reviewDue false (under budget, no high-risk item).
