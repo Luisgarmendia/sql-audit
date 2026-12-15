@@ -3,25 +3,26 @@ package svc
 import (
 	"errors"
 	"flag"
+	"strconv"
 	"strings"
 	"testing"
 )
 
 func TestResolveInstallOptions(t *testing.T) {
 	baseWindows := InstallOptions{
-		InstallDir:     `C:\Program Files\SQL Audit Platform`,
-		DataDir:        `C:\ProgramData\SQL Audit Platform`,
+		InstallDir:     `C:\Program Files\SQL Audit Platform\platform`,
+		DataDir:        `C:\ProgramData\SQL Audit Platform\platform`,
 		HTTPAddr:       "127.0.0.1:8080",
 		GRPCAddr:       "0.0.0.0:9443",
-		AgentBinaryDir: `C:\ProgramData\SQL Audit Platform\agent-bin`,
+		AgentBinaryDir: `C:\ProgramData\SQL Audit Platform\platform\agent-bin`,
 		AdvertiseAddr:  "https://testhost:9443",
 	}
 	baseUnix := InstallOptions{
-		InstallDir:     "/opt/sql-audit-platform",
-		DataDir:        "/var/lib/sql-audit-platform",
+		InstallDir:     "/opt/sql-audit-platform/platform",
+		DataDir:        "/var/lib/sql-audit-platform/platform",
 		HTTPAddr:       "127.0.0.1:8080",
 		GRPCAddr:       "0.0.0.0:9443",
-		AgentBinaryDir: "/var/lib/sql-audit-platform/agent-bin",
+		AgentBinaryDir: "/var/lib/sql-audit-platform/platform/agent-bin",
 		AdvertiseAddr:  "https://testhost:9443",
 	}
 	tests := []struct {
@@ -77,25 +78,42 @@ func TestResolveInstallOptions(t *testing.T) {
 }
 
 func TestResolveInstallOptionsHelp(t *testing.T) {
-	_, err := resolveInstallOptions([]string{"--help"}, "testhost", false)
-	if !errors.Is(err, flag.ErrHelp) {
-		t.Fatalf("expected help error, got %v", err)
+	tests := []struct {
+		name    string
+		windows bool
+		want    []string
+	}{
+		{"unix help shows platform defaults", false, []string{strconv.Quote(UnixDefaultInstallDir), strconv.Quote(UnixDefaultDataDir)}},
+		{"windows help shows platform defaults", true, []string{strconv.Quote(WindowsDefaultInstallDir), strconv.Quote(WindowsDefaultDataDir)}},
 	}
-	if !strings.Contains(err.Error(), "usage") {
-		t.Fatalf("help error missing usage: %v", err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := resolveInstallOptions([]string{"--help"}, "testhost", tt.windows)
+			if !errors.Is(err, flag.ErrHelp) {
+				t.Fatalf("expected help error, got %v", err)
+			}
+			if !strings.Contains(err.Error(), "usage") {
+				t.Fatalf("help error missing usage: %v", err)
+			}
+			for _, want := range tt.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("help missing %q: %v", want, err)
+				}
+			}
+		})
 	}
 }
 
 func TestBinPathAndFlags(t *testing.T) {
 	opts := InstallOptions{
-		InstallDir:     `C:\Program Files\SQL Audit Platform`,
-		DataDir:        `C:\ProgramData\SQL Audit Platform`,
+		InstallDir:     `C:\Program Files\SQL Audit Platform\platform`,
+		DataDir:        `C:\ProgramData\SQL Audit Platform\platform`,
 		HTTPAddr:       "127.0.0.1:8080",
 		GRPCAddr:       "0.0.0.0:9443",
-		AgentBinaryDir: `C:\ProgramData\SQL Audit Platform\agent-bin`,
+		AgentBinaryDir: `C:\ProgramData\SQL Audit Platform\platform\agent-bin`,
 		AdvertiseAddr:  "https://ctl.example:9443",
 	}
-	wantBin := `"C:\Program Files\SQL Audit Platform\controld.exe" service --data-dir "C:\ProgramData\SQL Audit Platform" --http-addr 127.0.0.1:8080 --grpc-addr 0.0.0.0:9443 --agent-binary-dir "C:\ProgramData\SQL Audit Platform\agent-bin" --advertise-addr https://ctl.example:9443`
+	wantBin := `"C:\Program Files\SQL Audit Platform\platform\controld.exe" service --data-dir "C:\ProgramData\SQL Audit Platform\platform" --http-addr 127.0.0.1:8080 --grpc-addr 0.0.0.0:9443 --agent-binary-dir "C:\ProgramData\SQL Audit Platform\platform\agent-bin" --advertise-addr https://ctl.example:9443`
 	t.Run("windows bin path quotes paths with spaces", func(t *testing.T) {
 		if got := WindowsBinPath(opts); got != wantBin {
 			t.Fatalf("got  %s\nwant %s", got, wantBin)
@@ -142,17 +160,17 @@ func TestBinPathAndFlags(t *testing.T) {
 
 func TestSystemdUnit(t *testing.T) {
 	opts := InstallOptions{
-		InstallDir:     "/opt/sql-audit-platform",
-		DataDir:        "/var/lib/sql-audit-platform",
+		InstallDir:     "/opt/sql-audit-platform/platform",
+		DataDir:        "/var/lib/sql-audit-platform/platform",
 		HTTPAddr:       "127.0.0.1:8080",
 		GRPCAddr:       "0.0.0.0:9443",
-		AgentBinaryDir: "/var/lib/sql-audit-platform/agent-bin",
+		AgentBinaryDir: "/var/lib/sql-audit-platform/platform/agent-bin",
 		AdvertiseAddr:  "https://testhost:9443",
 	}
 	unit := SystemdUnit(opts)
 	for _, want := range []string{
 		"Description=SQL Audit Platform Control Plane\n",
-		"ExecStart=/opt/sql-audit-platform/controld service --data-dir /var/lib/sql-audit-platform --http-addr 127.0.0.1:8080 --grpc-addr 0.0.0.0:9443 --agent-binary-dir /var/lib/sql-audit-platform/agent-bin --advertise-addr https://testhost:9443\n",
+		"ExecStart=/opt/sql-audit-platform/platform/controld service --data-dir /var/lib/sql-audit-platform/platform --http-addr 127.0.0.1:8080 --grpc-addr 0.0.0.0:9443 --agent-binary-dir /var/lib/sql-audit-platform/platform/agent-bin --advertise-addr https://testhost:9443\n",
 		"Restart=always\n",
 		"WantedBy=multi-user.target\n",
 	} {
@@ -160,7 +178,7 @@ func TestSystemdUnit(t *testing.T) {
 			t.Fatalf("unit missing %q:\n%s", want, unit)
 		}
 	}
-	if got := ParseUnitExecStart(unit); !strings.HasPrefix(got, "/opt/sql-audit-platform/controld service ") {
+	if got := ParseUnitExecStart(unit); !strings.HasPrefix(got, "/opt/sql-audit-platform/platform/controld service ") {
 		t.Fatalf("ExecStart = %q", got)
 	}
 
@@ -174,8 +192,26 @@ func TestSystemdUnit(t *testing.T) {
 	}
 }
 
+func TestDefaultDirectoryConstants(t *testing.T) {
+	if WindowsDefaultInstallDir != `C:\Program Files\SQL Audit Platform\platform` {
+		t.Fatalf("WindowsDefaultInstallDir = %q", WindowsDefaultInstallDir)
+	}
+	if WindowsDefaultDataDir != `C:\ProgramData\SQL Audit Platform\platform` {
+		t.Fatalf("WindowsDefaultDataDir = %q", WindowsDefaultDataDir)
+	}
+	if UnixDefaultInstallDir != "/opt/sql-audit-platform/platform" {
+		t.Fatalf("UnixDefaultInstallDir = %q", UnixDefaultInstallDir)
+	}
+	if UnixDefaultDataDir != "/var/lib/sql-audit-platform/platform" {
+		t.Fatalf("UnixDefaultDataDir = %q", UnixDefaultDataDir)
+	}
+}
+
 func TestOwnershipDecision(t *testing.T) {
-	const winDir = `C:\Program Files\SQL Audit Platform`
+	const winDir = `C:\Program Files\SQL Audit Platform\platform`
+	const winLegacyDir = `C:\Program Files\SQL Audit Platform`
+	const unixDir = "/opt/sql-audit-platform/platform"
+	const unixLegacyDir = "/opt/sql-audit-platform"
 	tests := []struct {
 		name    string
 		windows bool
@@ -183,22 +219,31 @@ func TestOwnershipDecision(t *testing.T) {
 		dir     string
 		want    bool
 	}{
-		{"windows ours", true, `"C:\Program Files\SQL Audit Platform\controld.exe" service --data-dir "C:\ProgramData\SQL Audit Platform"`, winDir, true},
-		{"windows case insensitive and slash tolerant", true, `"c:/program files/sql audit platform/CONTROLD.EXE" service`, winDir, true},
-		{"windows trailing slash install dir", true, `"C:\Program Files\SQL Audit Platform\controld.exe" service`, winDir + `\`, true},
+		{"windows ours", true, `"C:\Program Files\SQL Audit Platform\platform\controld.exe" service --data-dir "C:\ProgramData\SQL Audit Platform\platform"`, winDir, true},
+		{"windows legacy dir accepted for upgrade", true, `"C:\Program Files\SQL Audit Platform\controld.exe" service --data-dir "C:\ProgramData\SQL Audit Platform"`, winDir, true},
+		{"windows legacy dir case insensitive and slash tolerant", true, `"c:/program files/sql audit platform/CONTROLD.EXE" service`, winDir, true},
+		{"windows case insensitive and slash tolerant", true, `"c:/program files/sql audit platform/platform/CONTROLD.EXE" service`, winDir, true},
+		{"windows trailing slash install dir", true, `"C:\Program Files\SQL Audit Platform\platform\controld.exe" service`, winDir + `\`, true},
 		{"windows unquoted no-space path", true, `D:\ctl\controld.exe service`, `D:\ctl`, true},
 		{"windows foreign exe", true, `"C:\Program Files\Other\other.exe" service`, winDir, false},
 		{"windows different directory", true, `"D:\Other\controld.exe" service`, winDir, false},
-		{"windows prefix trick", true, `"C:\Program Files\SQL Audit Platform\controld.exe.evil" service`, winDir, false},
-		{"windows unclosed quote", true, `"C:\Program Files\SQL Audit Platform\controld.exe service`, winDir, false},
+		{"windows sibling directory", true, `"C:\Program Files\SQL Audit Platform\agent\controld.exe" service`, winDir, false},
+		{"windows prefix trick", true, `"C:\Program Files\SQL Audit Platform\platform\controld.exe.evil" service`, winDir, false},
+		{"windows legacy prefix trick", true, `"C:\Program Files\SQL Audit Platform\controld.exe.evil" service`, winDir, false},
+		{"windows unclosed quote", true, `"C:\Program Files\SQL Audit Platform\platform\controld.exe service`, winDir, false},
 		{"windows empty", true, "", winDir, false},
-		{"unix ours", false, "/opt/sql-audit-platform/controld service --data-dir /var/lib/sql-audit-platform", "/opt/sql-audit-platform", true},
-		{"unix trailing slash", false, "/opt/sql-audit-platform/controld service", "/opt/sql-audit-platform/", true},
+		{"windows legacy dir passed explicitly", true, `"C:\Program Files\SQL Audit Platform\controld.exe" service`, winLegacyDir, true},
+		{"unix ours", false, "/opt/sql-audit-platform/platform/controld service --data-dir /var/lib/sql-audit-platform/platform", unixDir, true},
+		{"unix legacy dir accepted for uninstall", false, "/opt/sql-audit-platform/controld service --data-dir /var/lib/sql-audit-platform", unixDir, true},
+		{"unix trailing slash", false, "/opt/sql-audit-platform/platform/controld service", unixDir + "/", true},
 		{"unix quoted path", false, `"/opt/sql audit/controld" service`, "/opt/sql audit", true},
-		{"unix foreign binary", false, "/usr/bin/other --run", "/opt/sql-audit-platform", false},
-		{"unix different directory", false, "/srv/controld service", "/opt/sql-audit-platform", false},
-		{"unix prefix trick", false, "/opt/sql-audit-platform/controld.evil service", "/opt/sql-audit-platform", false},
-		{"unix empty", false, "", "/opt/sql-audit-platform", false},
+		{"unix foreign binary", false, "/usr/bin/other --run", unixDir, false},
+		{"unix different directory", false, "/srv/controld service", unixDir, false},
+		{"unix sibling directory", false, "/opt/sql-audit-platform/agent/controld service", unixDir, false},
+		{"unix prefix trick", false, "/opt/sql-audit-platform/platform/controld.evil service", unixDir, false},
+		{"unix legacy prefix trick", false, "/opt/sql-audit-platform/controld.evil service", unixDir, false},
+		{"unix empty", false, "", unixDir, false},
+		{"unix legacy dir passed explicitly", false, "/opt/sql-audit-platform/controld service", unixLegacyDir, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -291,8 +336,8 @@ func TestFirewallAndACLPlans(t *testing.T) {
 			t.Fatalf("delete args missing %q: %v", want, del)
 		}
 	}
-	acl := ICACLSArgs(`C:\ProgramData\SQL Audit Platform\`)
-	if acl[0] != `C:\ProgramData\SQL Audit Platform` || acl[1] != "/inheritance:r" {
+	acl := ICACLSArgs(`C:\ProgramData\SQL Audit Platform\platform\`)
+	if acl[0] != `C:\ProgramData\SQL Audit Platform\platform` || acl[1] != "/inheritance:r" {
 		t.Fatalf("acl args = %v", acl)
 	}
 	if got := strings.Join(acl, " "); !strings.Contains(got, "*S-1-5-18:(OI)(CI)F") || !strings.Contains(got, "*S-1-5-32-544:(OI)(CI)F") {
@@ -301,11 +346,11 @@ func TestFirewallAndACLPlans(t *testing.T) {
 }
 
 func TestParseFlagValue(t *testing.T) {
-	cmd := `"C:\Program Files\SQL Audit Platform\controld.exe" service --data-dir "C:\ProgramData\SQL Audit Platform" --http-addr 127.0.0.1:8080 --grpc-addr 0.0.0.0:10443 --advertise-addr https://h:10443`
+	cmd := `"C:\Program Files\SQL Audit Platform\platform\controld.exe" service --data-dir "C:\ProgramData\SQL Audit Platform\platform" --http-addr 127.0.0.1:8080 --grpc-addr 0.0.0.0:10443 --advertise-addr https://h:10443`
 	if got := ParseFlagValue(cmd, "--grpc-addr"); got != "0.0.0.0:10443" {
 		t.Fatalf("grpc = %q", got)
 	}
-	if got := ParseFlagValue(cmd, "--data-dir"); got != `C:\ProgramData\SQL Audit Platform` {
+	if got := ParseFlagValue(cmd, "--data-dir"); got != `C:\ProgramData\SQL Audit Platform\platform` {
 		t.Fatalf("data dir = %q", got)
 	}
 	if got := ParseFlagValue(cmd, "--missing"); got != "" {

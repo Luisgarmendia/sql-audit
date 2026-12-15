@@ -27,13 +27,13 @@ func TestLoadServiceDefaults(t *testing.T) {
 		defaultDir string
 		want       Config
 	}{
-		{"platform data dir and database inside it", nil, nil, "/var/lib/sql-audit-platform",
-			dd("/var/lib/sql-audit-platform", filepath.Join("/var/lib/sql-audit-platform", "controld.db"))},
-		{"explicit data dir keeps db inside it", []string{"--data-dir", "/srv/ctl"}, nil, "/var/lib/sql-audit-platform",
+		{"platform data dir and database inside it", nil, nil, "/var/lib/sql-audit-platform/platform",
+			dd("/var/lib/sql-audit-platform/platform", filepath.Join("/var/lib/sql-audit-platform/platform", "controld.db"))},
+		{"explicit data dir keeps db inside it", []string{"--data-dir", "/srv/ctl"}, nil, "/var/lib/sql-audit-platform/platform",
 			dd("/srv/ctl", filepath.Join("/srv/ctl", "controld.db"))},
-		{"env data dir wins over platform default", nil, map[string]string{"CONTROLD_DATA_DIR": "/env/ctl"}, "/var/lib/sql-audit-platform",
+		{"env data dir wins over platform default", nil, map[string]string{"CONTROLD_DATA_DIR": "/env/ctl"}, "/var/lib/sql-audit-platform/platform",
 			dd("/env/ctl", filepath.Join("/env/ctl", "controld.db"))},
-		{"explicit db path wins", []string{"--data-dir", "/srv/ctl", "--db-path", "/db/audit.db"}, nil, "/var/lib/sql-audit-platform",
+		{"explicit db path wins", []string{"--data-dir", "/srv/ctl", "--db-path", "/db/audit.db"}, nil, "/var/lib/sql-audit-platform/platform",
 			func() Config {
 				c := dd("/srv/ctl", "/db/audit.db")
 				return c

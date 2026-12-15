@@ -28,13 +28,19 @@ const (
 	DefaultGRPCAddr = "0.0.0.0:9443"
 
 	// WindowsDefaultInstallDir is where Windows installs controld.exe.
-	WindowsDefaultInstallDir = `C:\Program Files\SQL Audit Platform`
+	WindowsDefaultInstallDir = `C:\Program Files\SQL Audit Platform\platform`
+	// WindowsLegacyInstallDir is the pre-reorg Windows install directory, still
+	// accepted by the ownership guard so existing installs can upgrade/uninstall.
+	WindowsLegacyInstallDir = `C:\Program Files\SQL Audit Platform`
 	// WindowsDefaultDataDir holds Windows service state and secrets.
-	WindowsDefaultDataDir = `C:\ProgramData\SQL Audit Platform`
+	WindowsDefaultDataDir = `C:\ProgramData\SQL Audit Platform\platform`
 	// UnixDefaultInstallDir is where Linux installs the controld binary.
-	UnixDefaultInstallDir = "/opt/sql-audit-platform"
+	UnixDefaultInstallDir = "/opt/sql-audit-platform/platform"
+	// UnixLegacyInstallDir is the pre-reorg Linux install directory, still
+	// accepted by the ownership guard so existing installs can upgrade/uninstall.
+	UnixLegacyInstallDir = "/opt/sql-audit-platform"
 	// UnixDefaultDataDir holds Linux service state and secrets.
-	UnixDefaultDataDir = "/var/lib/sql-audit-platform"
+	UnixDefaultDataDir = "/var/lib/sql-audit-platform/platform"
 
 	// UnitName and UnitPath identify the Linux systemd unit.
 	UnitName = "sql-audit-platform.service"
@@ -263,26 +269,36 @@ func normalizeWindowsPath(p string) string {
 }
 
 // OwnsWindowsCommand reports whether command starts our controld.exe inside
-// installDir. Case-insensitive; anything else is foreign and must not be
-// stopped or deleted.
+// installDir or the legacy Windows install directory. Case-insensitive;
+// anything else is foreign and must not be stopped or deleted.
 func OwnsWindowsCommand(command, installDir string) bool {
 	exe, _, ok := firstCommandToken(command)
 	if !ok {
 		return false
 	}
-	want := normalizeWindowsPath(installDir) + `\controld.exe`
-	return normalizeWindowsPath(exe) == want
+	got := normalizeWindowsPath(exe)
+	for _, dir := range []string{installDir, WindowsLegacyInstallDir} {
+		if got == normalizeWindowsPath(dir)+`\controld.exe` {
+			return true
+		}
+	}
+	return false
 }
 
 // OwnsUnixCommand reports whether command starts our controld binary inside
-// installDir.
+// installDir or the legacy Unix install directory.
 func OwnsUnixCommand(command, installDir string) bool {
 	exe, _, ok := firstCommandToken(command)
 	if !ok {
 		return false
 	}
-	want := path.Join(installDir, "controld")
-	return path.Clean(exe) == path.Clean(want)
+	cleanExe := path.Clean(exe)
+	for _, dir := range []string{installDir, UnixLegacyInstallDir} {
+		if cleanExe == path.Clean(path.Join(dir, "controld")) {
+			return true
+		}
+	}
+	return false
 }
 
 // ServiceState is a parsed service-manager state.

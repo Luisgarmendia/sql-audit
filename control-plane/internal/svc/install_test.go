@@ -66,11 +66,11 @@ func TestInstallOptionsKeepExplicitDBPath(t *testing.T) {
 	// Service mode stores its database in the data dir by default; the
 	// foreground default stays controld.db (covered in config tests).
 	opts := InstallOptions{
-		InstallDir:     `C:\Program Files\SQL Audit Platform`,
-		DataDir:        `C:\ProgramData\SQL Audit Platform`,
+		InstallDir:     `C:\Program Files\SQL Audit Platform\platform`,
+		DataDir:        `C:\ProgramData\SQL Audit Platform\platform`,
 		HTTPAddr:       "127.0.0.1:8080",
 		GRPCAddr:       "0.0.0.0:9443",
-		AgentBinaryDir: `C:\ProgramData\SQL Audit Platform\agent-bin`,
+		AgentBinaryDir: `C:\ProgramData\SQL Audit Platform\platform\agent-bin`,
 		AdvertiseAddr:  "https://testhost:9443",
 	}
 	if err := validateInstallOptions(opts); err != nil {
