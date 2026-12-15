@@ -1,0 +1,380 @@
+//! Windows integration: user token ACL, Start Menu shortcut, Add/Remove Programs, launching.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use crate::plan;
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+pub fn appdata_dir() -> Result<PathBuf, String> {
+    std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| "APPDATA is not set; cannot locate the user profile".to_string())
+}
+
+#[cfg(windows)]
+fn output_text(output: &std::process::Output) -> String {
+    let mut text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if !err.is_empty() {
+        if !text.is_empty() {
+            text.push_str(" | ");
+        }
+        text.push_str(&err);
+    }
+    text
+}
+
+#[cfg(windows)]
+fn current_user() -> Result<String, String> {
+    let user = std::env::var("USERNAME")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let domain = std::env::var("USERDOMAIN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let (Some(domain), Some(user)) = (&domain, &user) {
+        return Ok(format!("{domain}\\{user}"));
+    }
+    if let Some(user) = user {
+        return Ok(user);
+    }
+    let output = Command::new("whoami.exe")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("cannot determine the current user: {e}"))?;
+    let user = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if output.status.success() && !user.is_empty() {
+        Ok(user)
+    } else {
+        Err("cannot determine the current user for the token ACL".to_string())
+    }
+}
+
+/// Restricts `token` to the current user, Administrators and SYSTEM (inheritance removed).
+#[cfg(windows)]
+pub fn restrict_token_acl(token: &Path) -> Result<(), String> {
+    let user = current_user()?;
+    let args = plan::icacls_args(token, &user);
+    let output = Command::new("icacls.exe")
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("cannot run icacls.exe: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "icacls.exe failed on {} (exit code {}): {}",
+            token.display(),
+            output.status.code().unwrap_or(-1),
+            output_text(&output)
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn restrict_token_acl(_token: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+/// Creates the Start Menu shortcut via PowerShell WScript.Shell and verifies it exists.
+#[cfg(windows)]
+pub fn create_shortcut(lnk: &Path, target: &Path) -> Result<(), String> {
+    if let Some(parent) = lnk.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    let script = plan::shortcut_script(lnk, target);
+    let output = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &script,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("cannot run powershell.exe: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "cannot create Start Menu shortcut {} (exit code {}): {}",
+            lnk.display(),
+            output.status.code().unwrap_or(-1),
+            output_text(&output)
+        ));
+    }
+    if !lnk.is_file() {
+        return Err(format!(
+            "Start Menu shortcut was not created at {}",
+            lnk.display()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn create_shortcut(lnk: &Path, _target: &Path) -> Result<(), String> {
+    Err(format!(
+        "cannot create Start Menu shortcut {} on this platform",
+        lnk.display()
+    ))
+}
+
+#[cfg(windows)]
+mod registry {
+    use super::*;
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegDeleteTreeW, RegSetValueExW, HKEY,
+        HKEY_LOCAL_MACHINE, KEY_WRITE, REG_DWORD, REG_SZ,
+    };
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    pub(crate) fn register_uninstall_entry_at(
+        hive: HKEY,
+        subkey: &str,
+        install_dir: &Path,
+        version: &str,
+    ) -> Result<(), String> {
+        let sub = wide(subkey);
+        let mut key: HKEY = std::ptr::null_mut();
+        let mut disposition = 0u32;
+        // SAFETY: local buffers outlive the calls; key is closed below.
+        let rc = unsafe {
+            RegCreateKeyExW(
+                hive,
+                sub.as_ptr(),
+                0,
+                std::ptr::null(),
+                0,
+                KEY_WRITE,
+                std::ptr::null(),
+                &mut key,
+                &mut disposition,
+            )
+        };
+        if rc != ERROR_SUCCESS {
+            return Err(format!(
+                "cannot create registry key {subkey} (Windows error {rc})"
+            ));
+        }
+        let mut result = Ok(());
+        for (name, value) in plan::uninstall_values(install_dir, version) {
+            let name_w = wide(name);
+            let (kind, data): (u32, Vec<u8>) = match value {
+                plan::RegValue::Str(s) => {
+                    let words: Vec<u16> = s.encode_utf16().chain(std::iter::once(0)).collect();
+                    let mut bytes = Vec::with_capacity(words.len() * 2);
+                    for word in words {
+                        bytes.extend_from_slice(&word.to_le_bytes());
+                    }
+                    (REG_SZ, bytes)
+                }
+                plan::RegValue::Dword(d) => (REG_DWORD, d.to_le_bytes().to_vec()),
+            };
+            // SAFETY: `data` is a valid local buffer for the duration of the call.
+            let rc = unsafe {
+                RegSetValueExW(
+                    key,
+                    name_w.as_ptr(),
+                    0,
+                    kind,
+                    data.as_ptr(),
+                    data.len() as u32,
+                )
+            };
+            if rc != ERROR_SUCCESS {
+                result = Err(format!(
+                    "cannot write registry value {name} (Windows error {rc})"
+                ));
+                break;
+            }
+        }
+        // SAFETY: key was returned by RegCreateKeyExW.
+        unsafe {
+            RegCloseKey(key);
+        }
+        result
+    }
+
+    pub(crate) fn unregister_uninstall_entry_at(hive: HKEY, subkey: &str) -> Result<(), String> {
+        let sub = wide(subkey);
+        // SAFETY: `sub` is a valid NUL-terminated UTF-16 string.
+        let rc = unsafe { RegDeleteTreeW(hive, sub.as_ptr()) };
+        if rc == ERROR_FILE_NOT_FOUND {
+            return Ok(());
+        }
+        if rc != ERROR_SUCCESS {
+            return Err(format!(
+                "cannot remove registry key {subkey} (Windows error {rc})"
+            ));
+        }
+        // SAFETY: `sub` is valid; the key may already have been removed by RegDeleteTreeW.
+        let rc = unsafe { RegDeleteKeyW(hive, sub.as_ptr()) };
+        if rc != ERROR_SUCCESS && rc != ERROR_FILE_NOT_FOUND {
+            return Err(format!(
+                "cannot remove registry key {subkey} (Windows error {rc})"
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn register_uninstall_entry(install_dir: &Path) -> Result<(), String> {
+        register_uninstall_entry_at(
+            HKEY_LOCAL_MACHINE,
+            plan::REG_SUBKEY,
+            install_dir,
+            plan::VERSION,
+        )
+    }
+
+    pub fn unregister_uninstall_entry() -> Result<(), String> {
+        unregister_uninstall_entry_at(HKEY_LOCAL_MACHINE, plan::REG_SUBKEY)
+    }
+}
+
+#[cfg(windows)]
+pub fn register_uninstall_entry(install_dir: &Path) -> Result<(), String> {
+    registry::register_uninstall_entry(install_dir)
+}
+
+#[cfg(windows)]
+pub fn unregister_uninstall_entry() -> Result<(), String> {
+    registry::unregister_uninstall_entry()
+}
+
+#[cfg(not(windows))]
+pub fn register_uninstall_entry(_install_dir: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn unregister_uninstall_entry() -> Result<(), String> {
+    Ok(())
+}
+
+/// Starts the installed desktop console detached from this setup process.
+pub fn launch_desktop(exe: &Path, workdir: &Path) -> Result<(), String> {
+    if !exe.is_file() {
+        return Err(format!("desktop console not found at {}", exe.display()));
+    }
+    Command::new(exe)
+        .current_dir(workdir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("cannot launch {}: {e}", exe.display()))
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "sqlaudit-platform-setup-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn applies_icacls_to_token_file() {
+        let dir = temp_dir("acl");
+        let token = dir.join("admin.token");
+        std::fs::write(&token, "secret").unwrap();
+        let result = restrict_token_acl(&token);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[test]
+    fn creates_and_verifies_start_menu_shortcut() {
+        let dir = temp_dir("lnk");
+        let target = dir.join("sql-audit-desktop.exe");
+        std::fs::write(&target, b"stub").unwrap();
+        let lnk = dir.join("SQL Audit Platform.lnk");
+        let result = create_shortcut(&lnk, &target);
+        let exists = lnk.is_file();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(result.is_ok(), "{result:?}");
+        assert!(exists, "shortcut file was not created");
+    }
+
+    #[test]
+    fn registry_round_trip_writes_and_removes_uninstall_values() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let subkey = format!(
+            r"Software\SQL Audit Platform Setup Test\Uninstall\SqlAuditPlatform-{}-{nanos}",
+            std::process::id()
+        );
+        let install_dir = Path::new(r"C:\Program Files\SQL Audit Platform");
+
+        let write =
+            registry::register_uninstall_entry_at(HKEY_CURRENT_USER, &subkey, install_dir, "9.9.9");
+        // Verify through an independent API (reg.exe query) before deleting.
+        let query = |name: &str| {
+            Command::new("reg.exe")
+                .args(["query", &format!(r"HKCU\{subkey}"), "/v", name])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+        };
+        let before = query("UninstallString");
+        let delete = registry::unregister_uninstall_entry_at(HKEY_CURRENT_USER, &subkey);
+        let after = query("UninstallString");
+        let _ = registry::unregister_uninstall_entry_at(HKEY_CURRENT_USER, &subkey);
+
+        assert!(write.is_ok(), "{write:?}");
+        let before = before.unwrap();
+        assert!(before.status.success(), "reg query before delete failed");
+        let text = String::from_utf8_lossy(&before.stdout);
+        assert!(
+            text.contains(
+                r#""C:\Program Files\SQL Audit Platform\sqlaudit-platform-setup.exe" /uninstall"#
+            ),
+            "UninstallString missing: {text}"
+        );
+        assert!(delete.is_ok(), "{delete:?}");
+        let after = after.unwrap();
+        assert!(
+            !after.status.success(),
+            "registry key still exists after unregister"
+        );
+    }
+}
