@@ -1,0 +1,2806 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1440">
+<title>SQL Audit — Design System (current production, commit 5794f7c)</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0b0f14;
+    --surface: #11161d;
+    --surface-2: #161d26;
+    --surface-3: #1c2531;
+    --border: #243040;
+    --border-subtle: #1a222d;
+    --text: #e6edf5;
+    --muted: #93a4b8;
+    --muted-strong: #b7c5d6;
+    --accent: #4c9aff;
+    --accent-soft: #152a44;
+    --accent-border: #2b4b74;
+    --ok: #4ade80;
+    --warn: #f2c14e;
+    --danger: #ff7b72;
+    --danger-soft: #331a1d;
+    --danger-border: #5c2a2e;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --sidebar-width: 232px;
+    --radius: 6px;
+    --row-height: 36px;
+    --control-height: 32px;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  [hidden] {
+    display: none !important;
+  }
+
+  html,
+  body {
+    margin: 0;
+    min-height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 13px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+    color: inherit;
+  }
+
+  button {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+    opacity: 0.45;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .mono {
+    font-family: var(--mono);
+  }
+
+  .nowrap {
+    white-space: nowrap;
+  }
+
+  .muted {
+    color: var(--muted);
+  }
+
+  .small {
+    font-size: 11px;
+  }
+
+  /* ---------- Production component rules (web/src/app.css) ---------- */
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 4px 6px 8px;
+  }
+
+  .brand-mark {
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    flex: none;
+    border-radius: 7px;
+    border: 1px solid var(--accent-border);
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+  }
+
+  .brand-copy {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .brand-title {
+    font-size: 14px;
+    font-weight: 650;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+  }
+
+  .brand-subtitle {
+    margin-top: 1px;
+    color: var(--muted);
+    font-size: 10px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+
+  .sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: var(--sidebar-width);
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    padding: 16px 12px 14px;
+    overflow-y: auto;
+    background: var(--surface);
+    border-right: 1px solid var(--border);
+  }
+
+  .nav {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .nav-item {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    min-height: 36px;
+    padding: 7px 10px;
+    border: 1px solid transparent;
+    border-radius: var(--radius);
+    background: transparent;
+    color: var(--muted);
+    font-size: 13px;
+    text-align: left;
+  }
+
+  .nav-item:hover {
+    background: var(--surface-2);
+    color: var(--text);
+  }
+
+  .nav-item.active {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--text);
+    font-weight: 600;
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
+
+  .sidebar-footer {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-top: auto;
+    padding: 12px 6px 2px;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .connection {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--text);
+    font-size: 12px;
+  }
+
+  .status-dot {
+    width: 7px;
+    height: 7px;
+    flex: none;
+    border-radius: 50%;
+    background: var(--muted);
+  }
+
+  .status-dot.tone-ok {
+    background: var(--ok);
+  }
+
+  .status-dot.tone-warn {
+    background: var(--warn);
+  }
+
+  .status-dot.tone-bad {
+    background: var(--danger);
+  }
+
+  .footer-note {
+    margin: 0;
+    color: var(--muted);
+    font-size: 11px;
+  }
+
+  .icon-btn {
+    display: inline-grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    flex: none;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+    color: var(--text);
+    font-size: 18px;
+    line-height: 1;
+  }
+
+  .icon-btn:hover {
+    border-color: var(--accent-border);
+    background: var(--surface-3);
+  }
+
+  .topbar {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 16px;
+  }
+
+  .page-heading {
+    min-width: 0;
+  }
+
+  .page-heading h1 {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 650;
+    line-height: 1.25;
+    letter-spacing: -0.01em;
+  }
+
+  .scope-subtitle {
+    margin: 3px 0 0;
+    color: var(--muted);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+
+  .topbar-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .freshness {
+    color: var(--muted);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .freshness.stale {
+    color: var(--warn);
+  }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: var(--control-height);
+    padding: 5px 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+    color: var(--text);
+    font-size: 12.5px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .btn:hover:not(:disabled) {
+    border-color: var(--accent-border);
+    background: var(--surface-3);
+  }
+
+  .btn:active:not(:disabled) {
+    background: var(--surface);
+  }
+
+  .btn-small {
+    min-height: 28px;
+    padding: 3px 8px;
+    font-size: 12px;
+  }
+
+  .refresh-icon {
+    width: 14px;
+    height: 14px;
+    flex: none;
+  }
+
+  .refresh-icon.spinning {
+    animation: spin 1s linear infinite;
+  }
+
+  .toggle {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-height: var(--control-height);
+    color: var(--muted);
+    font-size: 12px;
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .toggle-input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+    opacity: 0;
+  }
+
+  .toggle-track {
+    display: inline-flex;
+    align-items: center;
+    width: 28px;
+    height: 16px;
+    padding: 1px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--surface-3);
+    transition: background 120ms ease, border-color 120ms ease;
+  }
+
+  .toggle-thumb {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: var(--muted);
+    transition: transform 120ms ease, background 120ms ease;
+  }
+
+  .toggle-input:checked + .toggle-track {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+  }
+
+  .toggle-input:checked + .toggle-track .toggle-thumb {
+    transform: translateX(12px);
+    background: var(--accent);
+  }
+
+  .toggle-input:focus-visible + .toggle-track {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .toggle-label {
+    color: var(--muted);
+  }
+
+  .error-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding: 9px 12px;
+    border: 1px solid var(--danger-border);
+    border-radius: var(--radius);
+    background: var(--danger-soft);
+    color: var(--danger);
+    font-size: 12.5px;
+  }
+
+  .error-banner span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .filters-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .count-badge {
+    display: inline-grid;
+    place-items: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--surface-3);
+    color: var(--muted);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+  }
+
+  .count-badge.has-active {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent);
+  }
+
+  .filters-panel {
+    display: flex;
+    align-items: flex-end;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+
+  .search-field {
+    position: relative;
+    flex: 1 1 260px;
+    min-width: 220px;
+  }
+
+  .search-icon {
+    position: absolute;
+    top: 50%;
+    left: 10px;
+    display: inline-flex;
+    color: var(--muted);
+    transform: translateY(-50%);
+    pointer-events: none;
+  }
+
+  .search-input {
+    width: 100%;
+    height: var(--control-height);
+    padding: 5px 10px 5px 31px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+    color: var(--text);
+    font-size: 13px;
+  }
+
+  .search-input::placeholder {
+    color: var(--muted);
+    opacity: 1;
+  }
+
+  .search-input:hover,
+  .field select:hover {
+    border-color: var(--accent-border);
+  }
+
+  .search-input:focus,
+  .field select:focus {
+    border-color: var(--accent);
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    flex: 0 1 160px;
+    min-width: 132px;
+    color: var(--muted);
+    font-size: 10.5px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  .field select {
+    height: var(--control-height);
+    padding: 4px 8px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 12.5px;
+    letter-spacing: 0;
+    text-transform: none;
+  }
+
+  .active-filters {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .filter-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 280px;
+    min-height: 26px;
+    padding: 2px 8px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--text);
+    font-size: 11.5px;
+  }
+
+  .filter-chip:hover {
+    border-color: var(--accent-border);
+    background: var(--surface-3);
+  }
+
+  .chip-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .chip-x {
+    color: var(--muted);
+    font-size: 14px;
+    line-height: 1;
+  }
+
+  .clear-link {
+    min-height: 26px;
+    padding: 4px 6px;
+    border: 0;
+    border-radius: var(--radius);
+    background: transparent;
+    color: var(--accent);
+    font-size: 11.5px;
+  }
+
+  .clear-link:hover {
+    text-decoration: underline;
+  }
+
+  .table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+
+  table.data {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: 12.5px;
+  }
+
+  table.data th {
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--muted);
+    font-family: var(--sans);
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-align: left;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+
+  table.data td {
+    height: var(--row-height);
+    padding: 5px 10px;
+    border-bottom: 1px solid var(--border-subtle);
+    background: var(--surface);
+    color: var(--text);
+    vertical-align: middle;
+    white-space: nowrap;
+  }
+
+  table.data tbody tr:last-child td {
+    border-bottom: 0;
+  }
+
+  table.data tr.clickable {
+    cursor: pointer;
+  }
+
+  table.data tr.clickable:hover td {
+    background: var(--surface-2);
+  }
+
+  table.data tr.selected td {
+    background: var(--accent-soft);
+  }
+
+  table.data tr.clickable:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  table.data tr.clickable:focus-visible td {
+    background: var(--surface-3);
+  }
+
+  .events-table {
+    min-width: 880px;
+  }
+
+  .events-table td.col-time {
+    width: 112px;
+  }
+
+  table.data time {
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+
+  .cat-login {
+    --cat-fg: #7cb7ff;
+    --cat-bg: rgba(76, 154, 255, 0.15);
+    --cat-bd: rgba(76, 154, 255, 0.38);
+  }
+
+  .cat-ddl {
+    --cat-fg: #c3a6ff;
+    --cat-bg: rgba(179, 146, 240, 0.15);
+    --cat-bd: rgba(179, 146, 240, 0.38);
+  }
+
+  .cat-dml {
+    --cat-fg: #5eead4;
+    --cat-bg: rgba(45, 212, 191, 0.13);
+    --cat-bd: rgba(45, 212, 191, 0.35);
+  }
+
+  .cat-permission {
+    --cat-fg: #f5c26b;
+    --cat-bg: rgba(242, 193, 78, 0.14);
+    --cat-bd: rgba(242, 193, 78, 0.36);
+  }
+
+  .cat-admin {
+    --cat-fg: #ff9a92;
+    --cat-bg: rgba(255, 123, 114, 0.14);
+    --cat-bd: rgba(255, 123, 114, 0.38);
+  }
+
+  .category-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border: 1px solid var(--cat-bd, var(--border));
+    border-radius: 999px;
+    background: var(--cat-bg, var(--surface-3));
+    color: var(--cat-fg, var(--text));
+    font-family: var(--sans);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 18px;
+    white-space: nowrap;
+  }
+
+  .cat-dot {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    flex: none;
+    border-radius: 50%;
+    background: var(--cat-fg, var(--muted));
+  }
+
+  .outcome,
+  .status {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .outcome.ok,
+  .status.online {
+    color: #6ee7a0;
+  }
+
+  .outcome.bad {
+    color: #ff9a92;
+  }
+
+  .status.offline {
+    color: var(--muted);
+  }
+
+  .outcome .dot,
+  .status .dot {
+    width: 6px;
+    height: 6px;
+    flex: none;
+    border-radius: 50%;
+    background: currentColor;
+  }
+
+  .skeleton-bar {
+    display: inline-block;
+    width: 70%;
+    height: 10px;
+    border-radius: 4px;
+    background: linear-gradient(90deg, var(--surface-2), var(--surface-3), var(--surface-2));
+    background-size: 200% 100%;
+    animation: shimmer 1.4s linear infinite;
+  }
+
+  .drawer {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(480px, 100vw);
+    display: flex;
+    flex-direction: column;
+    background: var(--surface);
+    border-left: 1px solid var(--border);
+    box-shadow: -16px 0 40px rgba(0, 0, 0, 0.45);
+    animation: drawer-in-right 160ms ease-out;
+  }
+
+  .drawer-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex: none;
+    gap: 12px;
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .eyebrow {
+    margin: 0 0 2px;
+    color: var(--muted);
+    font-size: 10px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+  }
+
+  .drawer-header h2 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 650;
+  }
+
+  .drawer-body {
+    flex: 1;
+    min-height: 0;
+    padding: 14px 16px 24px;
+    overflow-y: auto;
+  }
+
+  .detail-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+
+  .detail-grid {
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    overflow: hidden;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius);
+  }
+
+  .detail-row {
+    display: grid;
+    grid-template-columns: 110px minmax(0, 1fr);
+    align-items: baseline;
+    gap: 10px;
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .detail-row:last-child {
+    border-bottom: 0;
+  }
+
+  .detail-row dt {
+    color: var(--muted);
+    font-size: 11px;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+  }
+
+  .detail-row dd {
+    margin: 0;
+    min-width: 0;
+    font-size: 12.5px;
+    overflow-wrap: anywhere;
+  }
+
+  .detail-sub {
+    margin-left: 8px;
+    font-size: 11px;
+  }
+
+  .raw-section {
+    margin-top: 16px;
+  }
+
+  .raw-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 8px;
+  }
+
+  .raw-head h3 {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .raw-json {
+    margin: 0;
+    max-height: 46vh;
+    padding: 12px;
+    overflow: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: 11.5px;
+    line-height: 1.55;
+    white-space: pre;
+    tab-size: 2;
+  }
+
+  /* ---------- Production animation ---------- */
+
+  @keyframes shimmer {
+    0% {
+      background-position: 200% 0;
+    }
+    100% {
+      background-position: -200% 0;
+    }
+  }
+
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  @keyframes drawer-in {
+    from {
+      transform: translateX(-12px);
+      opacity: 0.6;
+    }
+    to {
+      transform: translateX(0);
+      opacity: 1;
+    }
+  }
+
+  @keyframes drawer-in-right {
+    from {
+      transform: translateX(18px);
+      opacity: 0.6;
+    }
+    to {
+      transform: translateX(0);
+      opacity: 1;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.001ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.001ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+
+  /* ---------- Artboard chrome (design/system.html) ---------- */
+
+  .board {
+    width: 1440px;
+    margin: 0 auto;
+    background: var(--bg);
+    color: var(--text);
+  }
+
+  .board-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 24px;
+    padding: 32px 40px 24px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .board-title {
+    margin: 4px 0 6px;
+    font-size: 20px;
+    font-weight: 650;
+    line-height: 1.25;
+    letter-spacing: -0.01em;
+  }
+
+  .board-meta {
+    margin: 0;
+    color: var(--muted);
+    font-size: 12px;
+    max-width: 96ch;
+  }
+
+  .board-meta code {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--text);
+  }
+
+  .ds-main {
+    display: flex;
+    flex-direction: column;
+    gap: 28px;
+    padding: 28px 40px 48px;
+  }
+
+  .ds-section {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .ds-section > h2 {
+    margin: 0 0 4px;
+    font-size: 16px;
+    font-weight: 650;
+  }
+
+  .ds-lede {
+    margin: 0 0 14px;
+    color: var(--muted);
+    font-size: 12.5px;
+    max-width: 100ch;
+  }
+
+  .ds-panel {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 20px 22px;
+  }
+
+  .ds-subhead {
+    margin: 20px 0 10px;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .ds-subhead:first-child {
+    margin-top: 0;
+  }
+
+  .ds-token {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text);
+  }
+
+  .ds-value {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  .ds-role {
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  .ds-swatches {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .ds-swatch {
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+    background: var(--surface-2);
+  }
+
+  .ds-swatch-chip {
+    height: 52px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .ds-swatch-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 8px 10px;
+  }
+
+  .ds-cat-grid {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .ds-cat-card {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    align-items: flex-start;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+  }
+
+  .ds-cat-values {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .ds-audit-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+
+  .ds-audit-table th {
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--border);
+    color: var(--muted);
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    text-align: left;
+  }
+
+  .ds-audit-table td {
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--border-subtle);
+    vertical-align: top;
+  }
+
+  .ds-audit-table tbody tr:last-child td {
+    border-bottom: 0;
+  }
+
+  .ds-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 18px;
+    white-space: nowrap;
+  }
+
+  .ds-pill-pass {
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--ok);
+  }
+
+  .ds-pill-fail {
+    border: 1px solid var(--danger-border);
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+
+  .ds-callout {
+    margin-top: 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--danger-border);
+    border-radius: var(--radius);
+    background: var(--danger-soft);
+    color: var(--text);
+    font-size: 12.5px;
+  }
+
+  .ds-callout strong {
+    color: var(--danger);
+  }
+
+  .ds-type-row {
+    display: grid;
+    grid-template-columns: 260px minmax(0, 1fr);
+    gap: 16px;
+    align-items: baseline;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .ds-type-row:last-child {
+    border-bottom: 0;
+  }
+
+  .ds-type-label {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--muted);
+  }
+
+  .spec-h1 {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 650;
+    line-height: 1.25;
+    letter-spacing: -0.01em;
+  }
+
+  .spec-h2 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 650;
+  }
+
+  .spec-brand-title {
+    font-size: 14px;
+    font-weight: 650;
+    letter-spacing: 0.01em;
+  }
+
+  .spec-brand-subtitle {
+    font-size: 10px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .spec-body {
+    font-size: 13px;
+    line-height: 1.45;
+  }
+
+  .spec-body-sm {
+    font-size: 12.5px;
+  }
+
+  .spec-small {
+    font-size: 11px;
+  }
+
+  .spec-mono {
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+
+  .spec-raw {
+    margin: 0;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    line-height: 1.55;
+    white-space: pre;
+  }
+
+  .spec-th {
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .spec-label {
+    font-size: 10.5px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .ds-metrics {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .ds-metric {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+  }
+
+  .ds-metric-bar {
+    border: 1px solid var(--accent-border);
+    border-radius: 4px;
+    background: var(--accent-soft);
+  }
+
+  .ds-space-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .ds-space-card {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+  }
+
+  .ds-gap-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .ds-gap-bar {
+    height: 12px;
+    border: 1px solid var(--accent-border);
+    border-radius: 4px;
+    background: var(--accent-soft);
+  }
+
+  .ds-pad-sample {
+    border: 1px dashed var(--accent-border);
+    border-radius: 4px;
+    background: var(--surface);
+  }
+
+  .ds-pad-inner {
+    height: 14px;
+    border: 1px solid var(--accent-border);
+    border-radius: 4px;
+    background: var(--accent-soft);
+  }
+
+  .ds-radius-grid {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .ds-radius-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    align-items: flex-start;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+  }
+
+  .ds-radius-box {
+    width: 100%;
+    height: 48px;
+    border: 1px solid var(--accent-border);
+    background: var(--surface-3);
+  }
+
+  .r-6 {
+    border-radius: 6px;
+  }
+
+  .r-pill {
+    height: 32px;
+    margin: 8px 0;
+    border-radius: 999px;
+  }
+
+  .r-circle {
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+  }
+
+  .r-7 {
+    border-radius: 7px;
+  }
+
+  .r-4 {
+    height: 12px;
+    margin-top: 18px;
+    border-radius: 4px;
+  }
+
+  .ds-shadow-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .ds-shadow-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+
+  .ds-shadow-stage {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 92px;
+    padding: 26px 24px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 4px;
+    background: var(--bg);
+    overflow: hidden;
+  }
+
+  .ds-shadow-box {
+    width: 100%;
+    height: 36px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+  }
+
+  .sh-nav-active {
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
+
+  .sh-nav-drawer {
+    box-shadow: 12px 0 32px rgba(0, 0, 0, 0.35);
+  }
+
+  .sh-drawer {
+    box-shadow: -16px 0 40px rgba(0, 0, 0, 0.45);
+  }
+
+  .sh-sticky-col {
+    box-shadow: 1px 0 0 var(--border);
+  }
+
+  .ds-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+
+  .ds-motion-status {
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+
+  .ds-motion-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .ds-motion-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+  }
+
+  .ds-motion-stage {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    min-height: 88px;
+    padding: 12px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 4px;
+    background: var(--bg);
+  }
+
+  .motion-shimmer {
+    width: 220px;
+  }
+
+  .motion-slide-left,
+  .motion-slide-right {
+    width: 150px;
+    height: 46px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+
+  .motion-slide-left.animate {
+    animation: drawer-in 140ms ease-out;
+  }
+
+  .motion-slide-right.animate {
+    animation: drawer-in-right 160ms ease-out;
+  }
+
+  .motion-paused .skeleton-bar,
+  .motion-paused .refresh-icon.spinning {
+    animation-play-state: paused;
+  }
+
+  .ds-comp-grid {
+    display: grid;
+    grid-template-columns: 232px minmax(0, 1fr);
+    gap: 20px;
+    align-items: start;
+  }
+
+  .ds-comp-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    min-width: 0;
+  }
+
+  .ds-comp-title {
+    margin: 20px 0 6px;
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .ds-comp-title:first-child {
+    margin-top: 0;
+  }
+
+  .ds-comp-note {
+    margin: 0 0 10px;
+    color: var(--muted);
+    font-size: 11.5px;
+    max-width: 100ch;
+  }
+
+  .ds-stage {
+    padding: 18px 20px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg);
+  }
+
+  .sidebar-frame {
+    width: 232px;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+
+  .demo-sidebar {
+    position: static;
+    inset: auto;
+    width: 100%;
+    height: 420px;
+    z-index: auto;
+    border-right: 0;
+  }
+
+  .ds-state-notes {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+    font-size: 12px;
+  }
+
+  .ds-state-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    color: var(--muted);
+  }
+
+  .ds-button-row,
+  .ds-status-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 18px;
+  }
+
+  .ds-status-row {
+    align-items: center;
+  }
+
+  .ds-sample {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+  }
+
+  .ds-sample-label {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--muted);
+  }
+
+  .drawer-backdrop {
+    display: flex;
+    justify-content: flex-end;
+    padding: 24px 24px 24px 40px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: rgba(3, 6, 10, 0.68);
+  }
+
+  .demo-drawer {
+    position: relative;
+    inset: auto;
+    width: min(480px, 100%);
+    height: 600px;
+    border: 1px solid var(--border);
+  }
+
+  .ds-footer {
+    padding: 0 40px 40px;
+    color: var(--muted);
+    font-size: 11.5px;
+  }
+
+  .ds-footer p {
+    margin: 0;
+    padding-top: 16px;
+    border-top: 1px solid var(--border-subtle);
+  }
+</style>
+</head>
+<body>
+<div class="board">
+
+  <header class="board-header">
+    <div>
+      <p class="eyebrow">Design System Sync · Current production system</p>
+      <h1 class="board-title">SQL Audit Console — Design System</h1>
+      <p class="board-meta">
+        Captured at commit <code>5794f7c</code> from <code>web/src/app.css</code>; component names verified against
+        <code>web/src/App.svelte</code> and <code>web/src/lib/*.svelte</code>. Dark theme (<code>color-scheme: dark</code>),
+        system font stacks only. Tokens and component rules match <code>design/system.md</code>; no invented tokens.
+      </p>
+    </div>
+    <div class="brand" aria-hidden="true">
+      <span class="brand-mark">SQL</span>
+      <div class="brand-copy">
+        <span class="brand-title">SQL Audit</span>
+        <span class="brand-subtitle">CONTROL PLANE</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="ds-main">
+
+    <!-- ============ COLORS ============ -->
+    <section class="ds-section" aria-labelledby="colors-title">
+      <h2 id="colors-title">Colors</h2>
+      <p class="ds-lede">
+        17 root color custom properties, 5 scoped category chip token sets (15 declarations), and 4 literal colors,
+        all from <code>web/src/app.css</code>. Swatches show the exact captured values.
+      </p>
+      <div class="ds-panel">
+        <h3 class="ds-subhead">Root tokens (<code>:root</code>)</h3>
+        <div class="ds-swatches">
+          <div class="ds-swatch">
+            <div class="ds-swatch-chip" style="background: var(--bg)"></div>
+            <div class="ds-swatch-meta">
+              <span class="ds-token">--bg</span>
+              <span class="ds-value">#0b0f14</span>
+              <span class="ds-role">Page background, raw JSON background</span>
+            </div>
+          </div>
+          <div class="ds-swatch">
+            <div class="ds-swatch-chip" style="background: var(--surface)"></div>
+            <div class="ds-swatch-meta">
+              <span class="ds-token">--surface</span>
+              <span class="ds-value">#11161d</span>
+              <span class="ds-role">Sidebar, panels, table, drawer</span>
+            </div>
+          </div>
+          <div class="ds-swatch">
+            <div class="ds-swatch-chip" style="background: var(--surface-2)"></div>
+            <div class="ds-swatch-meta">
+              <span class="ds-token">--surface-2</span>
+              <span class="ds-value">#161d26</span>
+              <span class="ds-role">Controls, table header, row hover</span>
+            </div>
+          </div>
+          <div class="ds-swatch">
+            <div class="ds-swatch-chip" style="background: var(--surface-3)"></div>
+            <div class="ds-swatch-meta">
+              <span class="ds-token">--surface-3</span>
+              <span class="ds-value">#1c2531</span>
+              <span class="ds-role">Control hover, toggle track, badges</span>
+            </div>
+          </div>
+          <div class="ds-swatch">
+            <div class="ds-swatch-chip" style="background: var(--border)"></div>
+            <div class="ds-swatch-meta">
+              <span class="ds-token">--border</span>
+              <span class="ds-value">#243040</span>
+              <span class="ds-role">Standard 1px borders</span>
+            </div>
+          </div>
+          <div class="ds-swatch">
+            <div class="ds-swatch-chip" style="background: var(--border-subtle)"></div>
+            <div class="ds-swatch-meta">
+              <span class="ds-token">--border-subtle</span>
+              <span class="ds-value">#1a222d</span>
+              <span class="ds-role">Internal dividers, row borders</span>
+            </div>
+          </div>
+          <div class="ds-swatch">
+            <div class="ds-swatch-chip" style="background: var(--text)"></div>
+            <div class="ds-swatch-meta">
+              <span class="ds-token">--text</span>
+              <span class="ds-value">#e6edf5</span>
+              <span class="ds-role">Primary text</span>
+            </div>
+          </div>
+          <div class="ds-swatch">
+            <div class="ds-swatch-chip" style="background: var(--muted)"></div>
+            <div class="ds-swatch-meta">
+              <span class="ds-token">--muted</span>
+              <span class="ds-value">#93a4b8</span>
+              <span class="ds-role">Secondary text, labels, icons</span>
+            </div>
+          </div>
+          <div class="ds-swatch">
+            <div class="ds-swatch-chip" style="background: var(--muted-strong)"></div>
+            <div class="ds-swatch-meta">
+              <span class="ds-token">--muted-strong</span>
+              <span class="ds-value">#b7c5d6</span>
+              <span class="ds-role">Empty-query text</span>
+            </div>
+          </div>
+          <div class="ds-swatch">
+            <div class="ds-swatch-chip" style="background: var(--accent)"></div>
+            <div class="ds-swatch-meta">
+              <span class="ds-token">--accent</span>
+              <span class="ds-value">#4c9aff</span>
+              <span class="ds-role">Focus outline, links, active accent</span>
+            </div>
+          </div>
+          <div class="ds-swatch">
+            <div class="ds-swatch-chip" style="background: var(--accent-soft)"></div>
+            <div class="ds-swatch-meta">
+              <span class="ds-token">--accent-soft</span>
+              <span class="ds-value">#152a44</span>
+              <span class="ds-role">Active nav, selected row, brand bg</span>
+            </div>
+          </div>
+          <div class="ds-swatch">
+            <div class="ds-swatch-chip" style="background: var(--accent-border)"></div>
+            <div class="ds-swatch-meta">
+              <span class="ds-token">--accent-border</span>
+              <span class="ds-value">#2b4b74</span>
+              <span class="ds-role">Accent borders, control hover</span>
+            </div>
+          </div>
+          <div class="ds-swatch">
+            <div class="ds-swatch-chip" style="background: var(--ok)"></div>
+            <div class="ds-swatch-meta">
+              <span class="ds-token">--ok</span>
+              <span class="ds-value">#4ade80</span>
+              <span class="ds-role">Connection OK dot</span>
+            </div>
+          </div>
+          <div class="ds-swatch">
+            <div class="ds-swatch-chip" style="background: var(--warn)"></div>
+            <div class="ds-swatch-meta">
+              <span class="ds-token">--warn</span>
+              <span class="ds-value">#f2c14e</span>
+              <span class="ds-role">Stale freshness, warn dot</span>
+            </div>
+          </div>
+          <div class="ds-swatch">
+            <div class="ds-swatch-chip" style="background: var(--danger)"></div>
+            <div class="ds-swatch-meta">
+              <span class="ds-token">--danger</span>
+              <span class="ds-value">#ff7b72</span>
+              <span class="ds-role">Error text, bad dot</span>
+            </div>
+          </div>
+          <div class="ds-swatch">
+            <div class="ds-swatch-chip" style="background: var(--danger-soft)"></div>
+            <div class="ds-swatch-meta">
+              <span class="ds-token">--danger-soft</span>
+              <span class="ds-value">#331a1d</span>
+              <span class="ds-role">Error banner background</span>
+            </div>
+          </div>
+          <div class="ds-swatch">
+            <div class="ds-swatch-chip" style="background: var(--danger-border)"></div>
+            <div class="ds-swatch-meta">
+              <span class="ds-token">--danger-border</span>
+              <span class="ds-value">#5c2a2e</span>
+              <span class="ds-role">Error banner border</span>
+            </div>
+          </div>
+        </div>
+
+        <h3 class="ds-subhead">Category chip tokens (scoped per <code>.cat-*</code>)</h3>
+        <div class="ds-cat-grid">
+          <div class="ds-cat-card">
+            <span class="category-chip cat-login">Login</span>
+            <div class="ds-cat-values">
+              <span class="ds-token">--cat-fg #7cb7ff</span>
+              <span class="ds-value">--cat-bg rgba(76, 154, 255, 0.15)</span>
+              <span class="ds-value">--cat-bd rgba(76, 154, 255, 0.38)</span>
+            </div>
+          </div>
+          <div class="ds-cat-card">
+            <span class="category-chip cat-ddl">DDL</span>
+            <div class="ds-cat-values">
+              <span class="ds-token">--cat-fg #c3a6ff</span>
+              <span class="ds-value">--cat-bg rgba(179, 146, 240, 0.15)</span>
+              <span class="ds-value">--cat-bd rgba(179, 146, 240, 0.38)</span>
+            </div>
+          </div>
+          <div class="ds-cat-card">
+            <span class="category-chip cat-dml">DML</span>
+            <div class="ds-cat-values">
+              <span class="ds-token">--cat-fg #5eead4</span>
+              <span class="ds-value">--cat-bg rgba(45, 212, 191, 0.13)</span>
+              <span class="ds-value">--cat-bd rgba(45, 212, 191, 0.35)</span>
+            </div>
+          </div>
+          <div class="ds-cat-card">
+            <span class="category-chip cat-permission">Permission</span>
+            <div class="ds-cat-values">
+              <span class="ds-token">--cat-fg #f5c26b</span>
+              <span class="ds-value">--cat-bg rgba(242, 193, 78, 0.14)</span>
+              <span class="ds-value">--cat-bd rgba(242, 193, 78, 0.36)</span>
+            </div>
+          </div>
+          <div class="ds-cat-card">
+            <span class="category-chip cat-admin">Admin</span>
+            <div class="ds-cat-values">
+              <span class="ds-token">--cat-fg #ff9a92</span>
+              <span class="ds-value">--cat-bg rgba(255, 123, 114, 0.14)</span>
+              <span class="ds-value">--cat-bd rgba(255, 123, 114, 0.38)</span>
+            </div>
+          </div>
+        </div>
+
+        <h3 class="ds-subhead">Literal colors (not custom properties)</h3>
+        <div class="ds-swatches">
+          <div class="ds-swatch">
+            <div class="ds-swatch-chip" style="background: #6ee7a0"></div>
+            <div class="ds-swatch-meta">
+              <span class="ds-token">.outcome.ok / .status.online</span>
+              <span class="ds-value">#6ee7a0</span>
+              <span class="ds-role">Success / online text and dot</span>
+            </div>
+          </div>
+          <div class="ds-swatch">
+            <div class="ds-swatch-chip" style="background: #ff9a92"></div>
+            <div class="ds-swatch-meta">
+              <span class="ds-token">.outcome.bad</span>
+              <span class="ds-value">#ff9a92</span>
+              <span class="ds-role">Failed text and dot</span>
+            </div>
+          </div>
+          <div class="ds-swatch">
+            <div class="ds-swatch-chip" style="background: rgba(3, 6, 10, 0.65)"></div>
+            <div class="ds-swatch-meta">
+              <span class="ds-token">.nav-scrim</span>
+              <span class="ds-value">rgba(3, 6, 10, 0.65)</span>
+              <span class="ds-role">Mobile navigation scrim</span>
+            </div>
+          </div>
+          <div class="ds-swatch">
+            <div class="ds-swatch-chip" style="background: rgba(3, 6, 10, 0.68)"></div>
+            <div class="ds-swatch-meta">
+              <span class="ds-token">.drawer-layer .scrim</span>
+              <span class="ds-value">rgba(3, 6, 10, 0.68)</span>
+              <span class="ds-role">Drawer scrim</span>
+            </div>
+          </div>
+        </div>
+
+        <h3 class="ds-subhead">WCAG AA contrast audit</h3>
+        <table class="ds-audit-table">
+          <thead>
+            <tr>
+              <th scope="col">Pair (foreground on background)</th>
+              <th scope="col">Ratio</th>
+              <th scope="col">Result</th>
+              <th scope="col">Notes</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="mono">--text</span> on <span class="mono">--surface</span></td>
+              <td>15.39:1</td>
+              <td><span class="ds-pill ds-pill-pass">AA pass</span></td>
+              <td>Primary text; 13.10:1 on <span class="mono">--surface-3</span></td>
+            </tr>
+            <tr>
+              <td><span class="mono">--muted</span> on <span class="mono">--surface</span></td>
+              <td>7.13:1</td>
+              <td><span class="ds-pill ds-pill-pass">AA pass</span></td>
+              <td>6.07:1 on <span class="mono">--surface-3</span></td>
+            </tr>
+            <tr>
+              <td><span class="mono">--muted-strong</span> on <span class="mono">--surface</span></td>
+              <td>10.35:1</td>
+              <td><span class="ds-pill ds-pill-pass">AA pass</span></td>
+              <td>Empty-query text</td>
+            </tr>
+            <tr>
+              <td><span class="mono">--accent</span> on <span class="mono">--accent-soft</span></td>
+              <td>5.10:1</td>
+              <td><span class="ds-pill ds-pill-pass">AA pass</span></td>
+              <td>Lowest passing text pair; focus <span class="mono">--accent</span> on <span class="mono">--surface</span> 6.38:1</td>
+            </tr>
+            <tr>
+              <td><span class="mono">--ok</span> / <span class="mono">--warn</span> on <span class="mono">--surface</span></td>
+              <td>10.42:1 / 10.82:1</td>
+              <td><span class="ds-pill ds-pill-pass">AA pass</span></td>
+              <td>Status dots and stale text</td>
+            </tr>
+            <tr>
+              <td><span class="mono">--danger</span> on <span class="mono">--danger-soft</span></td>
+              <td>6.38:1</td>
+              <td><span class="ds-pill ds-pill-pass">AA pass</span></td>
+              <td>Error banner text</td>
+            </tr>
+            <tr>
+              <td><span class="mono">.outcome.ok</span> / <span class="mono">.outcome.bad</span> on <span class="mono">--surface</span></td>
+              <td>11.76:1 / 8.90:1</td>
+              <td><span class="ds-pill ds-pill-pass">AA pass</span></td>
+              <td>Success / failed labels</td>
+            </tr>
+            <tr>
+              <td>Category chip foregrounds on chip fills</td>
+              <td>6.91:1–9.56:1</td>
+              <td><span class="ds-pill ds-pill-pass">AA pass</span></td>
+              <td>All 5 categories</td>
+            </tr>
+            <tr>
+              <td><span class="mono">--border</span> on <span class="mono">--surface</span></td>
+              <td>1.36:1</td>
+              <td><span class="ds-pill ds-pill-fail">AA fail (non-text)</span></td>
+              <td>Decorative separator; fails 3:1 UI boundary</td>
+            </tr>
+            <tr>
+              <td><span class="mono">--border-subtle</span> on <span class="mono">--surface</span></td>
+              <td>1.13:1</td>
+              <td><span class="ds-pill ds-pill-fail">AA fail (non-text)</span></td>
+              <td>Decorative divider; fails 3:1 UI boundary</td>
+            </tr>
+            <tr>
+              <td><span class="mono">--accent-border</span> on <span class="mono">--surface</span></td>
+              <td>2.04:1</td>
+              <td><span class="ds-pill ds-pill-fail">AA fail (non-text)</span></td>
+              <td>1.63:1 on <span class="mono">--accent-soft</span>; focus uses <span class="mono">--accent</span> outline instead</td>
+            </tr>
+            <tr>
+              <td><span class="mono">--danger-border</span> on <span class="mono">--danger-soft</span></td>
+              <td>1.40:1</td>
+              <td><span class="ds-pill ds-pill-fail">AA fail (non-text)</span></td>
+              <td>Error text and Retry action carry meaning</td>
+            </tr>
+            <tr>
+              <td><span class="mono">--cat-bd</span> blends vs <span class="mono">--surface</span></td>
+              <td>1.56:1–1.83:1</td>
+              <td><span class="ds-pill ds-pill-fail">AA fail (non-text)</span></td>
+              <td>Chip borders decorative; chip label text passes</td>
+            </tr>
+          </tbody>
+        </table>
+        <p class="ds-callout">
+          <strong>Called out:</strong> no text token fails AA 4.5:1 in its used context, but the border tokens
+          <span class="mono">--border</span>, <span class="mono">--border-subtle</span>, <span class="mono">--accent-border</span>,
+          <span class="mono">--danger-border</span> and the category chip <span class="mono">--cat-bd</span> values fail
+          WCAG 1.4.11 non-text contrast (3:1) as UI boundaries. They are decorative; labels, icons and text always carry state.
+        </p>
+      </div>
+    </section>
+
+    <!-- ============ TYPOGRAPHY ============ -->
+    <section class="ds-section" aria-labelledby="type-title">
+      <h2 id="type-title">Typography</h2>
+      <p class="ds-lede">
+        Two font-family tokens (<span class="mono">--sans</span>, <span class="mono">--mono</span>) and literal sizes from
+        <code>web/src/app.css</code>. Base text is 13px / 1.45; headings use weight 650.
+      </p>
+      <div class="ds-panel">
+        <h3 class="ds-subhead">Font family tokens</h3>
+        <div class="ds-type-row">
+          <span class="ds-type-label">--sans<br>-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif</span>
+          <span class="spec-body" style="font-family: var(--sans)">SQL Audit · Audit log · Instances · Databases · Agents — 0123456789</span>
+        </div>
+        <div class="ds-type-row">
+          <span class="ds-type-label">--mono<br>ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace</span>
+          <span class="spec-body" style="font-family: var(--mono)">evt_01J8Z9K4T7 · pg-prod-eu-1 · app_billing · 10.24.8.51</span>
+        </div>
+
+        <h3 class="ds-subhead">Type scale</h3>
+        <div class="ds-type-row">
+          <span class="ds-type-label">Page heading h1 · 20px / 1.25 / 650 / -0.01em</span>
+          <p class="spec-h1">Audit log</p>
+        </div>
+        <div class="ds-type-row">
+          <span class="ds-type-label">Drawer h2 · 16px / 650</span>
+          <p class="spec-h2">Event details</p>
+        </div>
+        <div class="ds-type-row">
+          <span class="ds-type-label">Brand title · 14px / 650 / 0.01em</span>
+          <span class="spec-brand-title">SQL Audit</span>
+        </div>
+        <div class="ds-type-row">
+          <span class="ds-type-label">Body · 13px / 1.45 · --sans</span>
+          <span class="spec-body">Events appear here when agents report activity from your database instances.</span>
+        </div>
+        <div class="ds-type-row">
+          <span class="ds-type-label">Table / controls · 12.5px / 500–600</span>
+          <span class="spec-body-sm">Showing 1–50 of 1,284 events · UPDATE public.invoices · app_billing</span>
+        </div>
+        <div class="ds-type-row">
+          <span class="ds-type-label">Time cell · 12px / --mono</span>
+          <span class="spec-mono">12s ago</span>
+        </div>
+        <div class="ds-type-row">
+          <span class="ds-type-label">Small · 11px</span>
+          <span class="spec-small muted">Updated 12s ago · Auto-refresh · 15s</span>
+        </div>
+        <div class="ds-type-row">
+          <span class="ds-type-label">Table header · 10.5px / 600 / 0.06em / uppercase</span>
+          <span class="spec-th">Time &nbsp; Instance &nbsp; Database &nbsp; Category &nbsp; Action &nbsp; Outcome</span>
+        </div>
+        <div class="ds-type-row">
+          <span class="ds-type-label">Field label · 10.5px / 0.06em / uppercase</span>
+          <span class="spec-label">Time range · Instance · Database · Category · Outcome</span>
+        </div>
+        <div class="ds-type-row">
+          <span class="ds-type-label">Eyebrow / brand subtitle · 10px / 0.1em–0.12em / uppercase</span>
+          <span class="eyebrow">Audit event</span>
+          <span class="spec-brand-subtitle">CONTROL PLANE</span>
+        </div>
+        <div class="ds-type-row">
+          <span class="ds-type-label">Raw JSON · 11.5px / 1.55 / --mono</span>
+          <pre class="spec-raw">{
+  "action": "UPDATE",
+  "principal": "app_billing"
+}</pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ SPACING & LAYOUT ============ -->
+    <section class="ds-section" aria-labelledby="spacing-title">
+      <h2 id="spacing-title">Spacing &amp; layout</h2>
+      <p class="ds-lede">
+        Three layout tokens (<span class="mono">--sidebar-width</span>, <span class="mono">--row-height</span>,
+        <span class="mono">--control-height</span>) plus literal spacing from <code>web/src/app.css</code>.
+      </p>
+      <div class="ds-panel">
+        <h3 class="ds-subhead">Layout tokens</h3>
+        <div class="ds-metrics">
+          <div class="ds-metric">
+            <span class="ds-token">--sidebar-width</span>
+            <span class="ds-value">232px</span>
+            <div class="ds-metric-bar" style="width: 232px; height: 24px"></div>
+            <span class="ds-role">Sidebar width; main left margin; mobile nav 280px</span>
+          </div>
+          <div class="ds-metric">
+            <span class="ds-token">--row-height</span>
+            <span class="ds-value">36px</span>
+            <div class="ds-metric-bar" style="width: 100%; height: 36px"></div>
+            <span class="ds-role">Table cell height; nav item min-height 36px</span>
+          </div>
+          <div class="ds-metric">
+            <span class="ds-token">--control-height</span>
+            <span class="ds-value">32px</span>
+            <div class="ds-metric-bar" style="width: 100%; height: 32px"></div>
+            <span class="ds-role">Buttons, toggle, search input, selects</span>
+          </div>
+        </div>
+
+        <h3 class="ds-subhead">Literal padding and gaps</h3>
+        <div class="ds-space-grid">
+          <div class="ds-space-card">
+            <span class="ds-token">.sidebar</span>
+            <span class="ds-value">padding: 16px 12px 14px; gap: 18px</span>
+            <div class="ds-pad-sample" style="padding: 16px 12px 14px"><div class="ds-pad-inner"></div></div>
+          </div>
+          <div class="ds-space-card">
+            <span class="ds-token">.main</span>
+            <span class="ds-value">padding: 20px 24px 40px; gap: 14px</span>
+            <div class="ds-pad-sample" style="padding: 20px 24px 40px"><div class="ds-pad-inner"></div></div>
+          </div>
+          <div class="ds-space-card">
+            <span class="ds-token">.filters-panel</span>
+            <span class="ds-value">padding: 10px 12px; gap: 10px</span>
+            <div class="ds-pad-sample" style="padding: 10px 12px"><div class="ds-pad-inner"></div></div>
+          </div>
+          <div class="ds-space-card">
+            <span class="ds-token">.empty-state</span>
+            <span class="ds-value">padding: 32px 18px; gap: 6px</span>
+            <div class="ds-pad-sample" style="padding: 32px 18px"><div class="ds-pad-inner"></div></div>
+          </div>
+          <div class="ds-space-card">
+            <span class="ds-token">.nav</span>
+            <span class="ds-value">gap: 2px</span>
+            <div class="ds-gap-row">
+              <span class="ds-gap-bar" style="width: 2px"></span><span class="ds-role">2px</span>
+            </div>
+          </div>
+          <div class="ds-space-card">
+            <span class="ds-token">.topbar-actions / .filters-panel</span>
+            <span class="ds-value">gap: 10px</span>
+            <div class="ds-gap-row">
+              <span class="ds-gap-bar" style="width: 10px"></span><span class="ds-role">10px</span>
+            </div>
+          </div>
+          <div class="ds-space-card">
+            <span class="ds-token">.main / .topbar</span>
+            <span class="ds-value">gap: 14px / 16px</span>
+            <div class="ds-gap-row">
+              <span class="ds-gap-bar" style="width: 14px"></span><span class="ds-gap-bar" style="width: 16px"></span>
+              <span class="ds-role">14px · 16px</span>
+            </div>
+          </div>
+          <div class="ds-space-card">
+            <span class="ds-token">.sidebar gap</span>
+            <span class="ds-value">gap: 18px</span>
+            <div class="ds-gap-row">
+              <span class="ds-gap-bar" style="width: 18px"></span><span class="ds-role">18px</span>
+            </div>
+          </div>
+          <div class="ds-space-card">
+            <span class="ds-token">.icon-btn / .menu-btn</span>
+            <span class="ds-value">36px × 36px / 40px × 40px</span>
+            <div class="ds-gap-row">
+              <span class="ds-metric-bar" style="width: 36px; height: 36px"></span>
+              <span class="ds-metric-bar" style="width: 40px; height: 40px"></span>
+            </div>
+          </div>
+          <div class="ds-space-card">
+            <span class="ds-token">.nav-drawer / .drawer</span>
+            <span class="ds-value">width: min(280px, 84vw) / min(480px, 100vw)</span>
+            <div class="ds-gap-row">
+              <span class="ds-metric-bar" style="width: 280px; height: 14px"></span>
+              <span class="ds-role">min(280px, 84vw) nav drawer</span>
+            </div>
+            <div class="ds-gap-row">
+              <span class="ds-metric-bar" style="width: 480px; height: 14px"></span>
+            </div>
+            <span class="ds-role">min(480px, 100vw) event drawer</span>
+          </div>
+        </div>
+        <p class="ds-comp-note" style="margin-top: 10px">
+          Breakpoint: <span class="mono">@media (max-width: 1023px)</span> hides the sidebar, shows the 52px mobile bar, collapses filters behind a toggle,
+          makes the drawer full-width, and sticks the events time column with a 1px right shadow. Drawer width is <span class="mono">min(480px, 100vw)</span>.
+        </p>
+      </div>
+    </section>
+
+    <!-- ============ RADIUS ============ -->
+    <section class="ds-section" aria-labelledby="radius-title">
+      <h2 id="radius-title">Radius</h2>
+      <p class="ds-lede">
+        One radius token (<span class="mono">--radius: 6px</span>) plus literal radii for pills, circles, brand marks and skeleton bars from <code>web/src/app.css</code>.
+      </p>
+      <div class="ds-panel">
+        <div class="ds-radius-grid">
+          <div class="ds-radius-card">
+            <div class="ds-radius-box r-6"></div>
+            <span class="ds-token">--radius</span>
+            <span class="ds-value">6px</span>
+            <span class="ds-role">Controls, cards, nav item, table wrap</span>
+          </div>
+          <div class="ds-radius-card">
+            <div class="ds-radius-box r-pill"></div>
+            <span class="ds-token">.filter-chip / .category-chip</span>
+            <span class="ds-value">999px</span>
+            <span class="ds-role">Pills: chips, toggle track, count badge</span>
+          </div>
+          <div class="ds-radius-card">
+            <div class="ds-radius-box r-circle"></div>
+            <span class="ds-token">.status-dot / .cat-dot</span>
+            <span class="ds-value">50%</span>
+            <span class="ds-role">Dots and toggle thumb</span>
+          </div>
+          <div class="ds-radius-card">
+            <div class="ds-radius-box r-7"></div>
+            <span class="ds-token">.brand-mark</span>
+            <span class="ds-value">7px</span>
+            <span class="ds-role">34px brand square</span>
+          </div>
+          <div class="ds-radius-card">
+            <div class="ds-radius-box r-6"></div>
+            <span class="ds-token">.mobile-brand .brand-mark</span>
+            <span class="ds-value">6px</span>
+            <span class="ds-role">28px mobile brand square</span>
+          </div>
+          <div class="ds-radius-card">
+            <div class="ds-radius-box r-4"></div>
+            <span class="ds-token">.skeleton-bar</span>
+            <span class="ds-value">4px</span>
+            <span class="ds-role">Loading skeleton bar</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ SHADOWS ============ -->
+    <section class="ds-section" aria-labelledby="shadows-title">
+      <h2 id="shadows-title">Shadows</h2>
+      <p class="ds-lede">
+        No shadow custom properties exist in <code>web/src/app.css</code>. These four literal <code>box-shadow</code> declarations are the system's shadows.
+      </p>
+      <div class="ds-panel">
+        <div class="ds-shadow-grid">
+          <div class="ds-shadow-card">
+            <div class="ds-shadow-stage">
+              <div class="ds-shadow-box sh-nav-active"></div>
+            </div>
+            <span class="ds-token">.nav-item.active</span>
+            <span class="ds-value">inset 2px 0 0 var(--accent)</span>
+            <span class="ds-role">Active nav marker</span>
+          </div>
+          <div class="ds-shadow-card">
+            <div class="ds-shadow-stage">
+              <div class="ds-shadow-box sh-nav-drawer"></div>
+            </div>
+            <span class="ds-token">.nav-drawer</span>
+            <span class="ds-value">12px 0 32px rgba(0, 0, 0, 0.35)</span>
+            <span class="ds-role">Mobile navigation drawer</span>
+          </div>
+          <div class="ds-shadow-card">
+            <div class="ds-shadow-stage">
+              <div class="ds-shadow-box sh-drawer"></div>
+            </div>
+            <span class="ds-token">.drawer</span>
+            <span class="ds-value">-16px 0 40px rgba(0, 0, 0, 0.45)</span>
+            <span class="ds-role">Event details drawer</span>
+          </div>
+          <div class="ds-shadow-card">
+            <div class="ds-shadow-stage">
+              <div class="ds-shadow-box sh-sticky-col"></div>
+            </div>
+            <span class="ds-token">@media ≤1023px .col-time</span>
+            <span class="ds-value">1px 0 0 var(--border)</span>
+            <span class="ds-role">Sticky time column edge</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ MOTION ============ -->
+    <section class="ds-section" aria-labelledby="motion-title">
+      <h2 id="motion-title">Motion</h2>
+      <p class="ds-lede">
+        No motion custom properties exist in <code>web/src/app.css</code>. Samples below use the production keyframes and timings; the reduced-motion media query mirrors production.
+      </p>
+      <div class="ds-panel">
+        <div class="ds-controls">
+          <button type="button" class="btn btn-small" id="pause-motion" aria-pressed="false">Pause samples</button>
+          <button type="button" class="btn btn-small" data-replay="sample-nav-drawer">Replay drawer-in</button>
+          <button type="button" class="btn btn-small" data-replay="sample-drawer">Replay drawer-in-right</button>
+          <span class="ds-motion-status" id="motion-status" aria-live="polite">Checking prefers-reduced-motion…</span>
+        </div>
+        <div class="ds-motion-grid">
+          <div class="ds-motion-card">
+            <div class="ds-motion-stage">
+              <span class="skeleton-bar motion-shimmer"></span>
+            </div>
+            <span class="ds-token">shimmer · .skeleton-bar</span>
+            <span class="ds-value">1.4s linear infinite · background-position 200% → -200%</span>
+            <span class="ds-role">Loading skeleton</span>
+          </div>
+          <div class="ds-motion-card">
+            <div class="ds-motion-stage">
+              <svg class="refresh-icon spinning" viewBox="0 0 20 20" width="28" height="28" aria-hidden="true">
+                <path d="M16 10a6 6 0 1 1-1.8-4.3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"></path>
+                <path d="M16 3.5V6h-2.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"></path>
+              </svg>
+            </div>
+            <span class="ds-token">spin · .refresh-icon.spinning</span>
+            <span class="ds-value">1s linear infinite · rotate(360deg)</span>
+            <span class="ds-role">Refresh in progress</span>
+          </div>
+          <div class="ds-motion-card">
+            <div class="ds-motion-stage">
+              <div class="motion-slide-left animate" id="sample-nav-drawer"></div>
+            </div>
+            <span class="ds-token">drawer-in · .nav-drawer</span>
+            <span class="ds-value">140ms ease-out · translateX(-12px), opacity 0.6 → 0, 1</span>
+            <span class="ds-role">Navigation drawer entrance</span>
+          </div>
+          <div class="ds-motion-card">
+            <div class="ds-motion-stage">
+              <div class="motion-slide-right animate" id="sample-drawer"></div>
+            </div>
+            <span class="ds-token">drawer-in-right · .drawer</span>
+            <span class="ds-value">160ms ease-out · translateX(18px), opacity 0.6 → 0, 1</span>
+            <span class="ds-role">Event drawer entrance</span>
+          </div>
+          <div class="ds-motion-card">
+            <div class="ds-motion-stage">
+              <label class="toggle" title="Auto-refresh every 15 seconds">
+                <input type="checkbox" class="toggle-input" checked>
+                <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
+                <span class="toggle-label">Toggle transition</span>
+              </label>
+            </div>
+            <span class="ds-token">.toggle-track / .toggle-thumb</span>
+            <span class="ds-value">background 120ms ease, border-color 120ms ease, transform 120ms ease</span>
+            <span class="ds-role">Interactive toggle sample</span>
+          </div>
+          <div class="ds-motion-card">
+            <div class="ds-motion-stage">
+              <p class="ds-role" style="margin: 0; max-width: 36ch">
+                Reduced motion (production rule): animations and transitions collapse to <strong>0.001ms</strong>,
+                one iteration, <strong>scroll-behavior: auto</strong>. Replay controls are disabled when
+                <span class="mono">prefers-reduced-motion: reduce</span> matches.
+              </p>
+            </div>
+            <span class="ds-token">@media (prefers-reduced-motion: reduce)</span>
+            <span class="ds-value">0.001ms !important · iteration-count 1 !important</span>
+            <span class="ds-role">Respected by CSS and JS</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ COMPONENTS ============ -->
+    <section class="ds-section" aria-labelledby="components-title">
+      <h2 id="components-title">Components</h2>
+      <p class="ds-lede">
+        Core production components rendered with the captured <code>web/src/app.css</code> classes and realistic audit-console content.
+      </p>
+      <div class="ds-panel">
+
+        <!-- Sidebar -->
+        <h3 class="ds-comp-title">Sidebar navigation · <span class="mono">NavPanel.svelte</span></h3>
+        <p class="ds-comp-note">
+          Default nav items use <span class="mono">--muted</span> text on transparent; hover moves to <span class="mono">--surface-2</span>;
+          the active item uses <span class="mono">--accent-soft</span>, <span class="mono">--accent-border</span>, weight 600 and an inset
+          <span class="mono">2px 0 0 --accent</span> marker. Sidebar footer carries the 7px status dot and freshness notes.
+        </p>
+        <div class="ds-comp-grid">
+          <div class="sidebar-frame">
+            <aside class="sidebar demo-sidebar" aria-label="Sidebar sample">
+              <div class="brand">
+                <span class="brand-mark" aria-hidden="true">SQL</span>
+                <div class="brand-copy">
+                  <span class="brand-title">SQL Audit</span>
+                  <span class="brand-subtitle">CONTROL PLANE</span>
+                </div>
+              </div>
+              <nav class="nav" aria-label="Primary navigation sample">
+                <button type="button" class="nav-item active" aria-current="page">Audit log</button>
+                <button type="button" class="nav-item">Instances</button>
+                <button type="button" class="nav-item">Databases</button>
+                <button type="button" class="nav-item">Agents</button>
+              </nav>
+              <div class="sidebar-footer">
+                <div class="connection">
+                  <span class="status-dot tone-ok" aria-hidden="true"></span>
+                  <span class="connection-label">Connected</span>
+                </div>
+                <p class="footer-note">Updated 12s ago</p>
+                <p class="footer-note">Auto-refresh · 15s</p>
+              </div>
+            </aside>
+          </div>
+          <div class="ds-state-notes">
+            <div class="ds-state-line">
+              <button type="button" class="nav-item active" aria-current="page" style="width: auto">Audit log</button>
+              <span><strong>Active:</strong> <span class="mono">--accent-soft</span> bg · <span class="mono">--accent-border</span> · <span class="mono">--text</span> · inset <span class="mono">2px 0 0 --accent</span></span>
+            </div>
+            <div class="ds-state-line">
+              <button type="button" class="nav-item" style="width: auto">Instances</button>
+              <span><strong>Default:</strong> transparent bg · <span class="mono">--muted</span> text · 1px transparent border</span>
+            </div>
+            <div class="ds-state-line">
+              <span class="ds-sample-label">--sidebar-width 232px · --row-height 36px</span>
+            </div>
+            <div class="ds-state-line">
+              <span class="status-dot" aria-hidden="true"></span><span class="mono">.status-dot</span> default <span class="mono">--muted</span>
+            </div>
+            <div class="ds-state-line">
+              <span class="status-dot tone-ok" aria-hidden="true"></span><span class="mono">.tone-ok --ok</span>
+            </div>
+            <div class="ds-state-line">
+              <span class="status-dot tone-warn" aria-hidden="true"></span><span class="mono">.tone-warn --warn</span>
+            </div>
+            <div class="ds-state-line">
+              <span class="status-dot tone-bad" aria-hidden="true"></span><span class="mono">.tone-bad --danger</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Top bar -->
+        <h3 class="ds-comp-title">Top bar · <span class="mono">App.svelte</span></h3>
+        <p class="ds-comp-note">Page title (20px / 650) with scope subtitle, freshness text, Refresh button with 14px icon, and the Auto 15s toggle.</p>
+        <div class="ds-stage">
+          <header class="topbar">
+            <div class="page-heading">
+              <h1>Audit log</h1>
+              <p class="scope-subtitle">All instances</p>
+            </div>
+            <div class="topbar-actions">
+              <span class="freshness">Updated 12s ago</span>
+              <button type="button" class="btn refresh-btn" title="Refresh now">
+                <svg class="refresh-icon" viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">
+                  <path d="M16 10a6 6 0 1 1-1.8-4.3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"></path>
+                  <path d="M16 3.5V6h-2.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"></path>
+                </svg>
+                <span>Refresh</span>
+              </button>
+              <label class="toggle" title="Auto-refresh every 15 seconds">
+                <input type="checkbox" class="toggle-input" checked>
+                <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
+                <span class="toggle-label">Auto 15s</span>
+              </label>
+            </div>
+          </header>
+        </div>
+
+        <!-- Buttons -->
+        <h3 class="ds-comp-title">Buttons</h3>
+        <p class="ds-comp-note">
+          Default <span class="mono">.btn</span> height 32px, <span class="mono">--surface-2</span>, 1px <span class="mono">--border</span>;
+          hover <span class="mono">--accent-border</span> / <span class="mono">--surface-3</span>; active <span class="mono">--surface</span>;
+          disabled opacity 0.45. <span class="mono">.btn-small</span> height 28px.
+        </p>
+        <div class="ds-button-row">
+          <div class="ds-sample">
+            <span class="ds-sample-label">.btn</span>
+            <button type="button" class="btn">Refresh</button>
+          </div>
+          <div class="ds-sample">
+            <span class="ds-sample-label">.btn.btn-small</span>
+            <button type="button" class="btn btn-small">Retry</button>
+          </div>
+          <div class="ds-sample">
+            <span class="ds-sample-label">.btn[disabled]</span>
+            <button type="button" class="btn btn-small" disabled>Prev</button>
+          </div>
+          <div class="ds-sample">
+            <span class="ds-sample-label">.icon-btn</span>
+            <button type="button" class="icon-btn" aria-label="Close sample"><span aria-hidden="true">×</span></button>
+          </div>
+          <div class="ds-sample">
+            <span class="ds-sample-label">.clear-link</span>
+            <button type="button" class="clear-link">Clear all</button>
+          </div>
+          <div class="ds-sample">
+            <span class="ds-sample-label">.count-badge.has-active</span>
+            <button type="button" class="btn">
+              Filters
+              <span class="count-badge has-active">2</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Filters -->
+        <h3 class="ds-comp-title">Filters · <span class="mono">Filters.svelte</span></h3>
+        <p class="ds-comp-note">
+          Search field (32px, left icon, placeholder <span class="mono">--muted</span>) plus labelled selects; hover border
+          <span class="mono">--accent-border</span>; focus border <span class="mono">--accent</span> and 2px outline at 1px offset.
+          Active filters appear as removable pills with <span class="mono">Clear all</span>.
+        </p>
+        <div class="ds-stage">
+          <div class="filters-bar">
+            <div class="filters-panel">
+              <div class="search-field">
+                <span class="search-icon" aria-hidden="true">
+                  <svg viewBox="0 0 20 20" width="15" height="15">
+                    <circle cx="9" cy="9" r="5.5" fill="none" stroke="currentColor" stroke-width="1.6"></circle>
+                    <path d="M13.2 13.2 17 17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"></path>
+                  </svg>
+                </span>
+                <input
+                  type="search"
+                  class="search-input"
+                  placeholder="Search principal, action, host, object…"
+                  aria-label="Search principal, action, host, object"
+                  autocomplete="off"
+                  spellcheck="false"
+                >
+              </div>
+              <label class="field">
+                <span>Time range</span>
+                <select aria-label="Time range">
+                  <option>All time</option>
+                  <option>Last 15 minutes</option>
+                  <option>Last hour</option>
+                  <option>Last 24 hours</option>
+                  <option>Last 7 days</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Instance</span>
+                <select aria-label="Instance">
+                  <option>All instances</option>
+                  <option>pg-prod-eu-1</option>
+                  <option>mysql-replica-2</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Database</span>
+                <select aria-label="Database">
+                  <option>All databases</option>
+                  <option>billing</option>
+                  <option>analytics</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Category</span>
+                <select aria-label="Category">
+                  <option>All categories</option>
+                  <option>Login</option>
+                  <option>DDL</option>
+                  <option>DML</option>
+                  <option>Permission</option>
+                  <option>Admin</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Outcome</span>
+                <select aria-label="Outcome">
+                  <option>Any</option>
+                  <option>Success</option>
+                  <option>Failed</option>
+                </select>
+              </label>
+            </div>
+            <div class="active-filters" aria-label="Active filters">
+              <button type="button" class="filter-chip" aria-label="Remove filter: Category: DDL">
+                <span class="chip-text">Category: DDL</span>
+                <span class="chip-x" aria-hidden="true">×</span>
+              </button>
+              <button type="button" class="filter-chip" aria-label="Remove filter: Outcome: Failed">
+                <span class="chip-text">Outcome: Failed</span>
+                <span class="chip-x" aria-hidden="true">×</span>
+              </button>
+              <button type="button" class="clear-link">Clear all</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Status, outcome, error -->
+        <h3 class="ds-comp-title">Status, outcome &amp; error banner</h3>
+        <p class="ds-comp-note">
+          Dots are always paired with a text label. <span class="mono">.outcome.ok</span>/<span class="mono">.status.online</span> use
+          <span class="mono">#6ee7a0</span>; <span class="mono">.outcome.bad</span> uses <span class="mono">#ff9a92</span>;
+          <span class="mono">.status.offline</span> uses <span class="mono">--muted</span>.
+        </p>
+        <div class="ds-stage">
+          <div class="ds-status-row">
+            <div class="ds-sample">
+              <span class="ds-sample-label">.status-dot (default)</span>
+              <span class="connection"><span class="status-dot" aria-hidden="true"></span>Not connected</span>
+            </div>
+            <div class="ds-sample">
+              <span class="ds-sample-label">.status-dot.tone-ok</span>
+              <span class="connection"><span class="status-dot tone-ok" aria-hidden="true"></span>Connected</span>
+            </div>
+            <div class="ds-sample">
+              <span class="ds-sample-label">.status-dot.tone-warn</span>
+              <span class="connection"><span class="status-dot tone-warn" aria-hidden="true"></span>Data stale</span>
+            </div>
+            <div class="ds-sample">
+              <span class="ds-sample-label">.status-dot.tone-bad</span>
+              <span class="connection"><span class="status-dot tone-bad" aria-hidden="true"></span>Connection issue</span>
+            </div>
+            <div class="ds-sample">
+              <span class="ds-sample-label">.outcome.ok</span>
+              <span class="outcome ok"><span class="dot" aria-hidden="true"></span>Success</span>
+            </div>
+            <div class="ds-sample">
+              <span class="ds-sample-label">.outcome.bad</span>
+              <span class="outcome bad"><span class="dot" aria-hidden="true"></span>Failed</span>
+            </div>
+            <div class="ds-sample">
+              <span class="ds-sample-label">.status.online</span>
+              <span class="status online"><span class="dot" aria-hidden="true"></span>Online</span>
+            </div>
+            <div class="ds-sample">
+              <span class="ds-sample-label">.status.offline</span>
+              <span class="status offline"><span class="dot" aria-hidden="true"></span>Offline</span>
+            </div>
+          </div>
+        </div>
+        <div class="ds-stage" style="margin-top: 12px">
+          <div class="error-banner" role="alert">
+            <span>Failed to load events — request timed out. Retry to refresh the audit log.</span>
+            <button type="button" class="btn btn-small">Retry</button>
+          </div>
+        </div>
+
+        <!-- Table -->
+        <h3 class="ds-comp-title">Table · <span class="mono">EventsTable.svelte</span></h3>
+        <p class="ds-comp-note">
+          <span class="mono">.table-wrap</span> card with <span class="mono">table.data</span>: header on <span class="mono">--surface-2</span>,
+          36px rows on <span class="mono">--surface</span>, clickable hover <span class="mono">--surface-2</span>, selected row
+          <span class="mono">--accent-soft</span>, mono time/IDs, category chips and outcome badges. Rows are clickable in production
+          (<span class="mono">tabindex="0"</span>, Enter/Space opens the event drawer).
+        </p>
+        <div class="table-wrap">
+          <table class="data events-table">
+            <caption class="sr-only">Sample audit events. Activate a row to view event details.</caption>
+            <thead>
+              <tr>
+                <th scope="col" class="col-time">Time</th>
+                <th scope="col">Instance</th>
+                <th scope="col">Database</th>
+                <th scope="col">Category</th>
+                <th scope="col">Action</th>
+                <th scope="col">Principal</th>
+                <th scope="col">Outcome</th>
+                <th scope="col">Client host</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="clickable selected">
+                <td class="col-time"><time datetime="2026-10-26T10:42:07Z" title="2026-10-26 10:42:07 UTC">12s ago</time></td>
+                <td class="mono">pg-prod-eu-1</td>
+                <td class="mono">billing</td>
+                <td><span class="category-chip cat-dml">DML</span></td>
+                <td class="mono">UPDATE</td>
+                <td class="mono">app_billing</td>
+                <td><span class="outcome ok"><span class="dot" aria-hidden="true"></span>Success</span></td>
+                <td class="mono">10.24.8.51</td>
+              </tr>
+              <tr class="clickable">
+                <td class="col-time"><time datetime="2026-10-26T10:41:18Z" title="2026-10-26 10:41:18 UTC">1m ago</time></td>
+                <td class="mono">pg-prod-eu-1</td>
+                <td class="mono">billing</td>
+                <td><span class="category-chip cat-ddl">DDL</span></td>
+                <td class="mono">ALTER TABLE</td>
+                <td class="mono">migrator</td>
+                <td><span class="outcome ok"><span class="dot" aria-hidden="true"></span>Success</span></td>
+                <td class="mono">10.24.8.12</td>
+              </tr>
+              <tr class="clickable">
+                <td class="col-time"><time datetime="2026-10-26T10:40:02Z" title="2026-10-26 10:40:02 UTC">2m ago</time></td>
+                <td class="mono">mysql-replica-2</td>
+                <td class="mono">analytics</td>
+                <td><span class="category-chip cat-login">Login</span></td>
+                <td class="mono">CONNECT</td>
+                <td class="mono">analyst_ro</td>
+                <td><span class="outcome bad"><span class="dot" aria-hidden="true"></span>Failed</span></td>
+                <td class="mono">10.24.9.20</td>
+              </tr>
+              <tr class="clickable">
+                <td class="col-time"><time datetime="2026-10-26T10:39:44Z" title="2026-10-26 10:39:44 UTC">3m ago</time></td>
+                <td class="mono">pg-prod-eu-1</td>
+                <td class="mono">billing</td>
+                <td><span class="category-chip cat-permission">Permission</span></td>
+                <td class="mono">GRANT</td>
+                <td class="mono">dba_oncall</td>
+                <td><span class="outcome ok"><span class="dot" aria-hidden="true"></span>Success</span></td>
+                <td class="mono">10.24.8.7</td>
+              </tr>
+              <tr class="clickable">
+                <td class="col-time"><time datetime="2026-10-26T10:38:11Z" title="2026-10-26 10:38:11 UTC">5m ago</time></td>
+                <td class="mono">pg-prod-eu-1</td>
+                <td class="mono">billing</td>
+                <td><span class="category-chip cat-admin">Admin</span></td>
+                <td class="mono">pg_terminate_backend</td>
+                <td class="mono">ops_bot</td>
+                <td><span class="outcome bad"><span class="dot" aria-hidden="true"></span>Failed</span></td>
+                <td class="mono">10.24.8.33</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Drawer -->
+        <h3 class="ds-comp-title">Drawer panel · <span class="mono">EventDrawer.svelte</span></h3>
+        <p class="ds-comp-note">
+          Shown inline over the drawer scrim (<span class="mono">rgba(3, 6, 10, 0.68)</span>). In production it mounts fixed to the
+          right edge at <span class="mono">min(480px, 100vw)</span> with <span class="mono">role="dialog" aria-modal="true"</span>,
+          focus moved to the close button, and Escape/scrim close restores focus to the triggering row.
+        </p>
+        <div class="drawer-backdrop">
+          <div class="drawer demo-drawer" role="region" aria-labelledby="drawer-title">
+            <header class="drawer-header">
+              <div>
+                <p class="eyebrow">Audit event</p>
+                <h2 id="drawer-title">Event details</h2>
+              </div>
+              <button type="button" class="icon-btn" aria-label="Close event details">
+                <span aria-hidden="true">×</span>
+              </button>
+            </header>
+            <div class="drawer-body">
+              <div class="detail-meta">
+                <span class="category-chip cat-dml">DML</span>
+                <span class="outcome ok"><span class="dot" aria-hidden="true"></span>Success</span>
+              </div>
+              <dl class="detail-grid">
+                <div class="detail-row">
+                  <dt>Event ID</dt>
+                  <dd class="mono">evt_01J8Z9K4T7</dd>
+                </div>
+                <div class="detail-row">
+                  <dt>Occurred at</dt>
+                  <dd>
+                    <span class="mono">2026-10-26 10:42:07 UTC</span>
+                    <span class="detail-sub muted">12s ago</span>
+                  </dd>
+                </div>
+                <div class="detail-row">
+                  <dt>Instance</dt>
+                  <dd class="mono">pg-prod-eu-1</dd>
+                </div>
+                <div class="detail-row">
+                  <dt>Database</dt>
+                  <dd class="mono">billing</dd>
+                </div>
+                <div class="detail-row">
+                  <dt>Category</dt>
+                  <dd><span class="category-chip cat-dml">DML</span></dd>
+                </div>
+                <div class="detail-row">
+                  <dt>Action</dt>
+                  <dd class="mono">UPDATE</dd>
+                </div>
+                <div class="detail-row">
+                  <dt>Principal</dt>
+                  <dd class="mono">app_billing</dd>
+                </div>
+                <div class="detail-row">
+                  <dt>Object</dt>
+                  <dd class="mono">public.invoices</dd>
+                </div>
+                <div class="detail-row">
+                  <dt>Client host</dt>
+                  <dd class="mono">10.24.8.51</dd>
+                </div>
+                <div class="detail-row">
+                  <dt>Outcome</dt>
+                  <dd><span class="outcome ok"><span class="dot" aria-hidden="true"></span>Success</span></dd>
+                </div>
+              </dl>
+              <section class="raw-section" aria-label="Raw event payload">
+                <div class="raw-head">
+                  <h3>Raw JSON</h3>
+                  <button type="button" class="btn btn-small">Copy JSON</button>
+                </div>
+                <pre class="raw-json" tabindex="0">{
+  "id": "evt_01J8Z9K4T7",
+  "instance_id": "pg-prod-eu-1",
+  "database_name": "billing",
+  "category": "dml",
+  "action": "UPDATE",
+  "principal": "app_billing",
+  "object_name": "public.invoices",
+  "success": true,
+  "client_host": "10.24.8.51"
+}</pre>
+              </section>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+  </main>
+
+  <footer class="ds-footer">
+    <p>
+      Self-contained artboard: inline CSS, JS and SVG only; system font stacks (<span class="mono">--sans</span>,
+      <span class="mono">--mono</span>); no external URLs, fonts, images or scripts. Current production system as of commit
+      <span class="mono">5794f7c</span>; see <span class="mono">design/system.md</span>.
+    </p>
+  </footer>
+</div>
+
+<script>
+  (function () {
+    var reduce = window.matchMedia
+      ? window.matchMedia("(prefers-reduced-motion: reduce)")
+      : { matches: false, addEventListener: function () {}, addListener: function () {} };
+    var status = document.getElementById("motion-status");
+    var pauseBtn = document.getElementById("pause-motion");
+    var replayBtns = Array.prototype.slice.call(document.querySelectorAll("[data-replay]"));
+
+    function syncMotionState() {
+      var reduced = Boolean(reduce.matches);
+      document.body.classList.toggle("reduced-motion", reduced);
+      if (status) {
+        status.textContent = reduced
+          ? "prefers-reduced-motion: reduce — motion samples render static; replay controls are disabled."
+          : "prefers-reduced-motion: no-preference — continuous samples animate; replay one-shot samples.";
+      }
+      if (pauseBtn) {
+        pauseBtn.disabled = reduced;
+        if (reduced) {
+          pauseBtn.setAttribute("aria-pressed", "false");
+          pauseBtn.textContent = "Pause samples";
+          document.body.classList.remove("motion-paused");
+        }
+      }
+      replayBtns.forEach(function (btn) {
+        btn.disabled = reduced;
+      });
+    }
+
+    function replay(el) {
+      if (reduce.matches) return;
+      el.classList.remove("animate");
+      void el.offsetWidth;
+      el.classList.add("animate");
+    }
+
+    replayBtns.forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var el = document.getElementById(btn.getAttribute("data-replay"));
+        if (el) replay(el);
+      });
+    });
+
+    if (pauseBtn) {
+      pauseBtn.addEventListener("click", function () {
+        if (reduce.matches) return;
+        var paused = document.body.classList.toggle("motion-paused");
+        pauseBtn.setAttribute("aria-pressed", paused ? "true" : "false");
+        pauseBtn.textContent = paused ? "Resume samples" : "Pause samples";
+      });
+    }
+
+    if (reduce.addEventListener) reduce.addEventListener("change", syncMotionState);
+    else if (reduce.addListener) reduce.addListener(syncMotionState);
+    syncMotionState();
+  })();
+</script>
+</body>
+</html>

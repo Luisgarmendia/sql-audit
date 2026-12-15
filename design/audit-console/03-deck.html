@@ -1,0 +1,1370 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deck — SQL Audit redesign</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #050708;
+    --bg-2: #080b0e;
+    --bg-3: #0c1116;
+    --line: #1a222a;
+    --line-2: #2a3540;
+    --text: #dde3ea;
+    --muted: #9aa5b1;
+    --faint: #7d8895;
+    --accent: #8cc4ff;
+    --sel-bg: #0d1a25;
+    --sel-bar: #7fb6ff;
+    --login: #8cc4ff;
+    --ddl: #c9a7ff;
+    --dml: #74e0c8;
+    --permission: #e8b866;
+    --admin: #ff8a80;
+    --ok: #7fcf9b;
+    --fail: #ff7b72;
+    --warn: #e8b866;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+
+  html, body { margin: 0; }
+  html { background: var(--bg); }
+  body {
+    min-height: 100vh;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: 12px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  button, input, select { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .sr-only {
+    position: absolute !important;
+    width: 1px; height: 1px;
+    padding: 0; margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .app {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* ---------- Top bar ---------- */
+  .topbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 18px;
+    min-height: 38px;
+    padding: 6px 16px;
+    border-bottom: 1px solid var(--line);
+    background: var(--bg-2);
+  }
+  .brand {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .brand-prompt { color: var(--faint); }
+  .brand-name { font-weight: 700; letter-spacing: 0.04em; color: var(--text); }
+  .brand-path { color: var(--faint); font-size: 11px; }
+  .fleet-status {
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .fleet-status .st-ok { color: var(--ok); }
+  .fleet-status .st-warn { color: var(--warn); }
+  .top-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-left: auto;
+  }
+  .palette-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 26px;
+    padding: 2px 8px;
+    border: 1px solid var(--line-2);
+    border-radius: 5px;
+    background: var(--bg-3);
+    color: var(--muted);
+    font-size: 11px;
+    white-space: nowrap;
+  }
+  .palette-btn:hover { color: var(--text); border-color: var(--accent); }
+  .palette-btn kbd {
+    padding: 1px 4px;
+    border: 1px solid var(--line-2);
+    border-radius: 3px;
+    background: var(--bg-2);
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--text);
+  }
+
+  /* ---------- Query bar ---------- */
+  .querybar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    padding: 6px 16px;
+    border-bottom: 1px solid var(--line);
+    background: var(--bg);
+  }
+  .tabs {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 1px 4px;
+  }
+  .tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 26px;
+    padding: 2px 6px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .tab:hover { color: var(--text); background: var(--bg-3); }
+  .tab .br { color: var(--accent); visibility: hidden; }
+  .tab[aria-pressed="true"] {
+    color: var(--text);
+    background: var(--sel-bg);
+    box-shadow: inset 0 -1px 0 var(--sel-bar);
+  }
+  .tab[aria-pressed="true"] .br { visibility: visible; }
+  .tab .n { font-size: 10.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
+  .tab[aria-pressed="true"] .n { color: var(--accent); }
+
+  .filters {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px 12px;
+    margin-left: auto;
+  }
+  .f {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 26px;
+    font-size: 10.5px;
+    color: var(--faint);
+  }
+  .f-label {
+    letter-spacing: 0.04em;
+    color: var(--faint);
+    white-space: nowrap;
+  }
+  .f input,
+  .f select {
+    height: 24px;
+    padding: 1px 4px;
+    background: var(--bg-2);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    font-size: 11px;
+    color: var(--text);
+  }
+  .f input { width: 178px; }
+  .f input::placeholder { color: var(--faint); opacity: 1; }
+  .f input:hover,
+  .f select:hover { border-color: var(--line-2); }
+  .f input:focus-visible,
+  .f select:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+    border-color: var(--accent);
+  }
+  .f select { max-width: 132px; }
+  .clear-btn {
+    min-height: 24px;
+    padding: 1px 7px;
+    border: 1px solid var(--line-2);
+    border-radius: 4px;
+    background: transparent;
+    font-size: 10.5px;
+    color: var(--muted);
+  }
+  .clear-btn:hover { color: var(--text); border-color: var(--accent); }
+
+  /* ---------- Main ---------- */
+  main {
+    flex: 1;
+    padding: 8px 16px 6px;
+    min-width: 0;
+  }
+  .list-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    padding: 0 1px 6px;
+    font-size: 10.5px;
+    color: var(--faint);
+  }
+  .list-title {
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+  }
+  .list-hint {
+    color: var(--muted);
+    font-size: 10.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
+  .list-hint b { color: var(--text); font-weight: 500; }
+  .list-hint .accent { color: var(--accent); }
+
+  .table-wrap {
+    overflow-x: auto;
+    border-top: 1px solid var(--line-2);
+    border-bottom: 1px solid var(--line);
+  }
+  table.deck {
+    width: 100%;
+    min-width: 940px;
+    border-collapse: collapse;
+    font-size: 11.5px;
+  }
+  .deck thead th {
+    padding: 6px 9px;
+    text-align: left;
+    font-size: 10px;
+    font-weight: 500;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--faint);
+    background: var(--bg-2);
+    border-bottom: 1px solid var(--line);
+    white-space: nowrap;
+  }
+  .deck thead th:first-child { padding-left: 8px; padding-right: 0; width: 22px; }
+  .deck thead th:last-child { padding-right: 12px; }
+  .deck tbody td {
+    padding: 5px 9px;
+    border-bottom: 1px solid var(--line);
+    white-space: nowrap;
+    vertical-align: middle;
+  }
+  .deck tbody td:first-child { padding-left: 8px; padding-right: 0; }
+  .deck tbody td:last-child { padding-right: 12px; }
+
+  tr.event-row {
+    cursor: pointer;
+    transition: background-color 90ms ease;
+  }
+  tr.event-row:hover { background: var(--bg-3); }
+  tr.event-row.is-selected {
+    background: var(--sel-bg);
+    box-shadow: inset 2px 0 0 var(--sel-bar);
+  }
+  tr.event-row.is-selected:hover { background: #102131; }
+  tr.event-row:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  tr.event-row:focus:not(:focus-visible) { outline: none; }
+  tr.event-row.is-selected td { border-bottom-color: var(--line-2); }
+
+  .gutter {
+    width: 22px;
+    color: var(--accent);
+    font-weight: 700;
+  }
+  .c-time { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .cat-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+  .cat-tag::before {
+    content: "";
+    width: 5px; height: 5px;
+    border-radius: 50%;
+    background: currentColor;
+    flex: none;
+  }
+  .cat-login { color: var(--login); }
+  .cat-ddl { color: var(--ddl); }
+  .cat-dml { color: var(--dml); }
+  .cat-permission { color: var(--permission); }
+  .cat-admin { color: var(--admin); }
+  .c-action { color: var(--text); font-weight: 600; letter-spacing: 0.01em; }
+  .c-principal { color: var(--text); }
+  .c-dim { color: var(--muted); }
+  .c-faint { color: var(--faint); }
+  .c-server { color: var(--faint); }
+  .result { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; font-weight: 600; }
+  .result.ok { color: var(--ok); }
+  .result.fail { color: var(--fail); }
+  .result .glyph { font-size: 9px; }
+
+  .empty-row td {
+    padding: 22px 8px 24px;
+    white-space: normal;
+    color: var(--muted);
+  }
+  .empty-row p { margin: 0 0 8px; color: var(--text); }
+  .empty-row button {
+    min-height: 24px;
+    padding: 2px 8px;
+    border: 1px solid var(--line-2);
+    border-radius: 4px;
+    background: var(--bg-3);
+    font-size: 11px;
+    color: var(--text);
+  }
+  .empty-row button:hover { border-color: var(--accent); }
+
+  /* ---------- Inline expander ---------- */
+  tr.detail-row td {
+    padding: 0;
+    background: var(--bg-2);
+    border-bottom: 1px solid var(--line-2);
+    white-space: normal;
+  }
+  .expander {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+    gap: 14px 24px;
+    padding: 12px 16px 14px 28px;
+    border-left: 2px solid var(--sel-bar);
+  }
+  .facts {
+    margin: 0;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 7px 14px;
+    align-content: start;
+  }
+  .facts div { min-width: 0; }
+  .facts dt {
+    font-size: 9.5px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--faint);
+    margin-bottom: 1px;
+  }
+  .facts dd {
+    margin: 0;
+    font-size: 11px;
+    color: var(--text);
+    overflow-wrap: anywhere;
+  }
+  .facts dd.fail { color: var(--fail); }
+  .facts dd.ok { color: var(--ok); }
+  .raw-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 4px;
+  }
+  .raw-head h3 {
+    margin: 0;
+    font-size: 9.5px;
+    font-weight: 500;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--faint);
+  }
+  .copy-btn {
+    min-height: 22px;
+    padding: 1px 6px;
+    border: 1px solid var(--line-2);
+    border-radius: 4px;
+    background: var(--bg-3);
+    font-size: 10.5px;
+    color: var(--muted);
+  }
+  .copy-btn:hover { color: var(--text); border-color: var(--accent); }
+  .raw {
+    margin: 0;
+    padding: 8px 10px;
+    max-height: 196px;
+    overflow: auto;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    line-height: 1.55;
+    color: #c4d0dc;
+    tab-size: 2;
+    white-space: pre;
+  }
+  .raw:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  /* ---------- Note + status bar ---------- */
+  .note {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 4px 16px;
+    margin: 10px 0 8px;
+    padding: 0 1px;
+    font-size: 10.5px;
+    color: var(--faint);
+  }
+  .note p { margin: 0; }
+  .note strong { color: var(--muted); font-weight: 600; }
+  .note .num { letter-spacing: 0.05em; }
+
+  .statusbar {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px 18px;
+    padding: 5px 16px;
+    border-top: 1px solid var(--line-2);
+    background: var(--bg-2);
+    font-size: 10.5px;
+    color: var(--faint);
+  }
+  .status-left {
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
+  .status-left b { color: var(--text); font-weight: 500; }
+  .status-left .accent { color: var(--accent); }
+  .status-right { color: var(--muted); white-space: nowrap; }
+  .status-right kbd {
+    padding: 0 3px;
+    border: 1px solid var(--line-2);
+    border-radius: 3px;
+    background: var(--bg-3);
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--text);
+  }
+
+  /* ---------- Command palette ---------- */
+  .palette-layer {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    padding: 14vh 12px 12px;
+  }
+  .palette-scrim {
+    position: absolute;
+    inset: 0;
+    background: rgba(2, 4, 6, 0.68);
+  }
+  .palette {
+    position: relative;
+    width: min(560px, 100%);
+    background: #0b1015;
+    border: 1px solid var(--line-2);
+    border-radius: 8px;
+    box-shadow: 0 22px 60px rgba(0, 0, 0, 0.6);
+    overflow: hidden;
+  }
+  .palette-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  .palette-row:focus-within { box-shadow: inset 0 -2px 0 var(--accent); }
+  .palette-prompt { color: var(--accent); font-weight: 700; }
+  .palette-row input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    background: transparent;
+    font-size: 12.5px;
+    color: var(--text);
+  }
+  .palette-row input::placeholder { color: var(--faint); opacity: 1; }
+  .palette-row input:focus { outline: none; }
+  .palette-row kbd,
+  .palette-item kbd {
+    padding: 1px 5px;
+    border: 1px solid var(--line-2);
+    border-radius: 3px;
+    background: var(--bg-2);
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--faint);
+  }
+  .palette-list {
+    list-style: none;
+    margin: 0;
+    padding: 5px;
+    max-height: 280px;
+    overflow: auto;
+  }
+  .palette-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+    padding: 6px 8px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    text-align: left;
+    font-size: 11.5px;
+    color: var(--text);
+  }
+  .palette-item:hover,
+  .palette-item:focus-visible { background: var(--bg-3); outline-offset: -2px; }
+  .palette-item .cmd { color: var(--text); }
+  .palette-item .cmd-desc { color: var(--faint); font-size: 10.5px; margin-left: 8px; }
+  .palette-none {
+    padding: 10px;
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .palette-foot {
+    margin: 0;
+    padding: 6px 12px;
+    border-top: 1px solid var(--line);
+    font-size: 10px;
+    color: var(--faint);
+  }
+
+  @media (max-width: 1100px) {
+    .filters { margin-left: 0; }
+    .f input { width: 160px; }
+  }
+  @media (max-width: 1020px) {
+    table.deck { min-width: 800px; }
+    .deck thead th:nth-child(10), .deck tbody td:nth-child(10) { display: none; }
+  }
+  @media (max-width: 760px) {
+    table.deck { min-width: 620px; }
+    .deck thead th:nth-child(7), .deck tbody td:nth-child(7),
+    .deck thead th:nth-child(8), .deck tbody td:nth-child(8) { display: none; }
+  }
+  @media (max-width: 860px) {
+    .topbar, .querybar, main, .statusbar { padding-left: 10px; padding-right: 10px; }
+    .expander { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 12px 12px 14px 18px; }
+    .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .status-right { white-space: normal; }
+    .list-hint { white-space: normal; }
+  }
+  @media (max-width: 560px) {
+    .f input { width: 100%; }
+    .f { flex: 1 1 150px; }
+    .f input, .f select { width: 100%; max-width: none; }
+    .facts { grid-template-columns: minmax(0, 1fr); }
+    .status-left { white-space: normal; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.001ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.001ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-prompt" aria-hidden="true">$</span>
+      <span class="brand-name">sqlaudit</span>
+      <span class="brand-path">/global/audit</span>
+    </div>
+    <div class="fleet-status" aria-label="Fleet status">
+      instances 3 · agents <span class="st-ok">2 online</span> · <span class="st-warn" title="sql-bi-02 is offline">1 offline</span>
+    </div>
+    <div class="top-right">
+      <button type="button" class="palette-btn" id="paletteBtn" aria-haspopup="dialog" aria-controls="paletteLayer" aria-keyshortcuts="Control+K Meta+K">
+        <kbd>⌘K</kbd> commands
+      </button>
+    </div>
+  </header>
+
+  <div class="querybar">
+    <div class="tabs" id="tabs" role="group" aria-label="Filter by category">
+      <button type="button" class="tab" data-cat="all" aria-pressed="true"><span class="br" aria-hidden="true">[</span>all<span class="n">12</span><span class="br" aria-hidden="true">]</span></button>
+      <button type="button" class="tab" data-cat="login" aria-pressed="false"><span class="br" aria-hidden="true">[</span>login<span class="n">6</span><span class="br" aria-hidden="true">]</span></button>
+      <button type="button" class="tab" data-cat="ddl" aria-pressed="false"><span class="br" aria-hidden="true">[</span>ddl<span class="n">3</span><span class="br" aria-hidden="true">]</span></button>
+      <button type="button" class="tab" data-cat="dml" aria-pressed="false"><span class="br" aria-hidden="true">[</span>dml<span class="n">2</span><span class="br" aria-hidden="true">]</span></button>
+      <button type="button" class="tab" data-cat="permission" aria-pressed="false"><span class="br" aria-hidden="true">[</span>permission<span class="n">1</span><span class="br" aria-hidden="true">]</span></button>
+      <button type="button" class="tab" data-cat="admin" aria-pressed="false"><span class="br" aria-hidden="true">[</span>admin<span class="n">0</span><span class="br" aria-hidden="true">]</span></button>
+    </div>
+    <div class="filters">
+      <label class="f">
+        <span class="f-label" aria-hidden="true">/</span>
+        <span class="sr-only">Search audit events</span>
+        <input type="search" id="q" placeholder="search action, principal, host…" autocomplete="off" spellcheck="false">
+      </label>
+      <label class="f">
+        <span class="f-label">instance</span>
+        <select id="instance">
+          <option value="all">all</option>
+          <option value="sql-prod-01">sql-prod-01</option>
+          <option value="sql-bi-02">sql-bi-02</option>
+          <option value="sql-legacy-03">sql-legacy-03</option>
+        </select>
+      </label>
+      <label class="f">
+        <span class="f-label">database</span>
+        <select id="database">
+          <option value="all">all</option>
+          <option value="Analytics">Analytics</option>
+          <option value="Billing">Billing</option>
+          <option value="LegacyERP">LegacyERP</option>
+          <option value="Warehouse">Warehouse</option>
+          <option value="__none">server level</option>
+        </select>
+      </label>
+      <label class="f">
+        <span class="f-label">outcome</span>
+        <select id="outcome">
+          <option value="all">any</option>
+          <option value="success">success</option>
+          <option value="failed">failed</option>
+        </select>
+      </label>
+      <button type="button" class="clear-btn" id="clear" hidden>clear</button>
+    </div>
+  </div>
+
+  <main>
+    <div class="list-head">
+      <span class="list-title">events · last 1h</span>
+      <span class="list-hint" id="listHint">selected <b>2/12</b> · <b>LOGIN_FAILED</b> · <span class="accent">⏎</span> toggles details</span>
+    </div>
+    <div class="table-wrap">
+      <table class="deck">
+        <caption class="sr-only">Audit events. Use j and k or the arrow keys to move the selected row, Enter to expand inline details, and slash to focus the search filter.</caption>
+        <thead>
+          <tr>
+            <th scope="col"><span class="sr-only">Selection</span></th>
+            <th scope="col">time</th>
+            <th scope="col">cat</th>
+            <th scope="col">action</th>
+            <th scope="col">principal</th>
+            <th scope="col">instance</th>
+            <th scope="col">database</th>
+            <th scope="col">host</th>
+            <th scope="col">result</th>
+            <th scope="col">seq</th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <p class="note">
+      <span><strong>Deck</strong> — expert investigation speed; steeper learning, less discoverable.</span>
+      <span class="num">Design direction 03 / 03</span>
+    </p>
+  </main>
+
+  <footer class="statusbar">
+    <div class="status-left" id="statusLeft" role="status" aria-live="polite">view: audit/global · window: last 1h · filters: none · 12/12 shown · row 2/12</div>
+    <div class="status-right" aria-label="Keyboard shortcuts">
+      <kbd>j</kbd>/<kbd>k</kbd> move · <kbd>⏎</kbd> expand · <kbd>/</kbd> filter · <kbd>⌘K</kbd> palette
+    </div>
+  </footer>
+</div>
+
+<div class="palette-layer" id="paletteLayer" hidden>
+  <div class="palette-scrim" data-palette-close></div>
+  <section class="palette" role="dialog" aria-modal="true" aria-labelledby="paletteTitle">
+    <h2 class="sr-only" id="paletteTitle">Command palette</h2>
+    <div class="palette-row">
+      <span class="palette-prompt" aria-hidden="true">&gt;</span>
+      <input type="text" id="paletteInput" placeholder="type a command…" autocomplete="off" spellcheck="false" aria-label="Filter commands" aria-controls="paletteList">
+      <kbd>esc</kbd>
+    </div>
+    <ul class="palette-list" id="paletteList">
+      <li><button type="button" class="palette-item" data-cmd="failed"><span><span class="cmd">show failed only</span><span class="cmd-desc">5 events</span></span><kbd>outcome=failed</kbd></button></li>
+      <li><button type="button" class="palette-item" data-cmd="login"><span><span class="cmd">show login events</span><span class="cmd-desc">6 events</span></span><kbd>cat=login</kbd></button></li>
+      <li><button type="button" class="palette-item" data-cmd="ddl"><span><span class="cmd">show ddl events</span><span class="cmd-desc">3 events</span></span><kbd>cat=ddl</kbd></button></li>
+      <li><button type="button" class="palette-item" data-cmd="clear"><span><span class="cmd">clear filters</span><span class="cmd-desc">show all events</span></span><kbd>all</kbd></button></li>
+      <li><button type="button" class="palette-item" data-cmd="focus"><span><span class="cmd">focus search filter</span><span class="cmd-desc">type to narrow rows</span></span><kbd>/</kbd></button></li>
+      <li><button type="button" class="palette-item" data-cmd="next"><span><span class="cmd">next event</span><span class="cmd-desc">move selection down</span></span><kbd>j</kbd></button></li>
+      <li><button type="button" class="palette-item" data-cmd="prev"><span><span class="cmd">previous event</span><span class="cmd-desc">move selection up</span></span><kbd>k</kbd></button></li>
+      <li><button type="button" class="palette-item" data-cmd="toggle"><span><span class="cmd">toggle details</span><span class="cmd-desc">expand or collapse selected row</span></span><kbd>⏎</kbd></button></li>
+      <li class="palette-none" id="paletteNone" hidden>no commands match</li>
+    </ul>
+    <p class="palette-foot">↑↓ move · enter run · esc close</p>
+  </section>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var DATA = [
+    {
+      id: "e01", occurred_at: "2026-12-15T17:14:22Z", instance: "sql-prod-01", database: null,
+      category: "login", action: "LOGIN_SUCCEEDED", principal: "svc_reporting", outcome: "success",
+      client_host: "10.0.1.20", object_name: null, severity: "low", session_id: 58, sequence_no: 48213,
+      raw: { action_id: "LGIS", succeeded: true, server_principal_name: "svc_reporting", client_ip: "10.0.1.20", application_name: "ReportingService", session_id: 58, sequence_no: 48213 }
+    },
+    {
+      id: "e02", occurred_at: "2026-12-15T17:12:48Z", instance: "sql-prod-01", database: null,
+      category: "login", action: "LOGIN_FAILED", principal: "sa", outcome: "failed",
+      client_host: "203.0.113.77", object_name: null, severity: "high", session_id: 51, sequence_no: 48210,
+      raw: { action_id: "LGIF", succeeded: false, server_principal_name: "sa", client_ip: "203.0.113.77", application_name: "sqlcmd", error_number: 18456, state: 8, session_id: 51, sequence_no: 48210 }
+    },
+    {
+      id: "e03", occurred_at: "2026-12-15T17:11:55Z", instance: "sql-prod-01", database: null,
+      category: "login", action: "LOGIN_FAILED", principal: "sa", outcome: "failed",
+      client_host: "203.0.113.77", object_name: null, severity: "high", session_id: 51, sequence_no: 48208,
+      raw: { action_id: "LGIF", succeeded: false, server_principal_name: "sa", client_ip: "203.0.113.77", application_name: "sqlcmd", error_number: 18456, state: 8, session_id: 51, sequence_no: 48208 }
+    },
+    {
+      id: "e04", occurred_at: "2026-12-15T17:10:30Z", instance: "sql-prod-01", database: null,
+      category: "login", action: "LOGIN_FAILED", principal: "sa", outcome: "failed",
+      client_host: "203.0.113.77", object_name: null, severity: "high", session_id: 51, sequence_no: 48205,
+      raw: { action_id: "LGIF", succeeded: false, server_principal_name: "sa", client_ip: "203.0.113.77", application_name: "sqlcmd", error_number: 18456, state: 8, session_id: 51, sequence_no: 48205 }
+    },
+    {
+      id: "e05", occurred_at: "2026-12-15T17:04:11Z", instance: "sql-prod-01", database: "Billing",
+      category: "ddl", action: "CREATE_TABLE", principal: "dbo", outcome: "success",
+      client_host: "10.0.1.5", object_name: "dbo.Invoices", severity: "medium", session_id: 44, sequence_no: 48190,
+      raw: { action_id: "CRTB", succeeded: true, server_principal_name: "dbo", database_name: "Billing", schema_name: "dbo", object_name: "Invoices", statement: "CREATE TABLE dbo.Invoices (InvoiceId int NOT NULL, CustomerId int NOT NULL, Total decimal(12,2) NULL, CreatedAt datetime2 NOT NULL)", client_ip: "10.0.1.5", session_id: 44, sequence_no: 48190 }
+    },
+    {
+      id: "e06", occurred_at: "2026-12-15T16:58:40Z", instance: "sql-prod-01", database: "Billing",
+      category: "dml", action: "UPDATE", principal: "app_billing", outcome: "success",
+      client_host: "10.0.1.31", object_name: "dbo.Invoices", severity: "low", session_id: 47, sequence_no: 48184,
+      raw: { action_id: "UPDT", succeeded: true, server_principal_name: "app_billing", database_name: "Billing", schema_name: "dbo", object_name: "Invoices", statement: "UPDATE dbo.Invoices SET Total = @p0 WHERE InvoiceId = @p1", rows_affected: 1, client_ip: "10.0.1.31", application_name: "BillingApi", session_id: 47, sequence_no: 48184 }
+    },
+    {
+      id: "e07", occurred_at: "2026-12-15T16:52:03Z", instance: "sql-prod-01", database: "Billing",
+      category: "permission", action: "GRANT", principal: "dbo", outcome: "success",
+      client_host: "10.0.1.5", object_name: "dbo.Invoices", severity: "medium", session_id: 44, sequence_no: 48171,
+      raw: { action_id: "GRNT", succeeded: true, server_principal_name: "dbo", database_name: "Billing", object_name: "dbo.Invoices", statement: "GRANT SELECT ON dbo.Invoices TO app_billing", client_ip: "10.0.1.5", session_id: 44, sequence_no: 48171 }
+    },
+    {
+      id: "e08", occurred_at: "2026-12-15T16:41:27Z", instance: "sql-prod-01", database: "Warehouse",
+      category: "ddl", action: "ALTER_TABLE", principal: "dbo", outcome: "success",
+      client_host: "10.0.1.5", object_name: "dbo.StockLevels", severity: "medium", session_id: 44, sequence_no: 48160,
+      raw: { action_id: "ALTR", succeeded: true, server_principal_name: "dbo", database_name: "Warehouse", schema_name: "dbo", object_name: "StockLevels", statement: "ALTER TABLE dbo.StockLevels ADD ReorderPoint int NULL", client_ip: "10.0.1.5", session_id: 44, sequence_no: 48160 }
+    },
+    {
+      id: "e09", occurred_at: "2026-12-15T16:33:19Z", instance: "sql-bi-02", database: "Analytics",
+      category: "login", action: "LOGIN_SUCCEEDED", principal: "bi_reader", outcome: "success",
+      client_host: "10.0.2.9", object_name: null, severity: "low", session_id: 19, sequence_no: 33102,
+      raw: { action_id: "LGIS", succeeded: true, server_principal_name: "bi_reader", database_name: "Analytics", client_ip: "10.0.2.9", application_name: "PowerBI-Gateway", session_id: 19, sequence_no: 33102 }
+    },
+    {
+      id: "e10", occurred_at: "2026-12-15T16:29:04Z", instance: "sql-bi-02", database: "Analytics",
+      category: "dml", action: "SELECT", principal: "bi_reader", outcome: "success",
+      client_host: "10.0.2.9", object_name: "dbo.SalesFact", severity: "low", session_id: 19, sequence_no: 33098,
+      raw: { action_id: "SLCT", succeeded: true, server_principal_name: "bi_reader", database_name: "Analytics", schema_name: "dbo", object_name: "SalesFact", statement: "SELECT TOP (500) DateKey, RegionId, NetSales FROM dbo.SalesFact WHERE DateKey >= @p0", rows_affected: 500, client_ip: "10.0.2.9", session_id: 19, sequence_no: 33098 }
+    },
+    {
+      id: "e11", occurred_at: "2026-12-15T16:24:36Z", instance: "sql-bi-02", database: "Analytics",
+      category: "ddl", action: "DROP_TABLE", principal: "bi_admin", outcome: "failed",
+      client_host: "10.0.2.9", object_name: "dbo.SalesStaging", severity: "high", session_id: 22, sequence_no: 33091,
+      raw: { action_id: "DRPT", succeeded: false, server_principal_name: "bi_admin", database_name: "Analytics", schema_name: "dbo", object_name: "SalesStaging", statement: "DROP TABLE dbo.SalesStaging", error_message: "Cannot drop table because it is referenced by a foreign key constraint", client_ip: "10.0.2.9", session_id: 22, sequence_no: 33091 }
+    },
+    {
+      id: "e12", occurred_at: "2026-12-15T16:19:52Z", instance: "sql-legacy-03", database: "LegacyERP",
+      category: "login", action: "LOGIN_FAILED", principal: "old_app", outcome: "failed",
+      client_host: "10.0.3.4", object_name: null, severity: "medium", session_id: 7, sequence_no: 12044,
+      raw: { action_id: "LGIF", succeeded: false, server_principal_name: "old_app", database_name: "LegacyERP", client_ip: "10.0.3.4", application_name: "LegacyERP-Client", error_number: 18456, state: 5, session_id: 7, sequence_no: 12044 }
+    }
+  ];
+
+  var NOW = Date.parse("2026-12-15T17:15:30Z");
+  var state = {
+    category: "all",
+    query: "",
+    instance: "all",
+    database: "all",
+    outcome: "all",
+    selected: "e02",
+    expanded: "e02"
+  };
+
+  var qEl = document.getElementById("q");
+  var instanceEl = document.getElementById("instance");
+  var databaseEl = document.getElementById("database");
+  var outcomeEl = document.getElementById("outcome");
+  var rowsEl = document.getElementById("rows");
+  var tabsEl = document.getElementById("tabs");
+  var clearEl = document.getElementById("clear");
+  var listHint = document.getElementById("listHint");
+  var statusLeft = document.getElementById("statusLeft");
+  var paletteLayer = document.getElementById("paletteLayer");
+  var paletteBtn = document.getElementById("paletteBtn");
+  var paletteInput = document.getElementById("paletteInput");
+  var paletteList = document.getElementById("paletteList");
+  var paletteNone = document.getElementById("paletteNone");
+  var lastFocus = null;
+  var paletteOpen = false;
+
+  function esc(value) {
+    return String(value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function timeOf(iso) { return iso.slice(11, 19); }
+
+  function relativeOf(iso) {
+    var diff = Math.max(0, NOW - Date.parse(iso));
+    var mins = Math.round(diff / 60000);
+    if (mins < 1) return "just now";
+    if (mins < 60) return mins + "m ago";
+    var h = Math.floor(mins / 60);
+    var m = mins % 60;
+    return h + "h " + m + "m ago";
+  }
+
+  function outcomeText(outcome) { return outcome === "failed" ? "failed" : "success"; }
+
+  function matches(ev) {
+    if (state.category !== "all" && ev.category !== state.category) return false;
+    if (state.instance !== "all" && ev.instance !== state.instance) return false;
+    if (state.database !== "all") {
+      if (state.database === "__none") {
+        if (ev.database !== null) return false;
+      } else if (ev.database !== state.database) {
+        return false;
+      }
+    }
+    if (state.outcome !== "all" && ev.outcome !== state.outcome) return false;
+    if (state.query) {
+      var q = state.query.toLowerCase();
+      var hay = [
+        ev.action, ev.principal, ev.instance, ev.database || "server level",
+        ev.client_host, ev.object_name || "", ev.category, ev.outcome, ev.severity
+      ].join(" ").toLowerCase();
+      if (hay.indexOf(q) === -1) return false;
+    }
+    return true;
+  }
+
+  function hasActiveFilters() {
+    return state.category !== "all" || state.query !== "" || state.instance !== "all" ||
+      state.database !== "all" || state.outcome !== "all";
+  }
+
+  function renderDetail(ev) {
+    var failClass = ev.outcome === "failed" ? " fail" : " ok";
+    var dbText = ev.database === null ? "server level" : esc(ev.database);
+    var objText = ev.object_name ? esc(ev.object_name) : "—";
+    return (
+      '<tr class="detail-row" id="detail-' + ev.id + '"' + (state.expanded === ev.id ? "" : " hidden") + '>' +
+        '<td colspan="10">' +
+          '<div class="expander">' +
+            '<dl class="facts">' +
+              "<div><dt>occurred_at</dt><dd>" + esc(ev.occurred_at.replace("T", " ").replace("Z", " UTC")) + " · " + esc(relativeOf(ev.occurred_at)) + "</dd></div>" +
+              "<div><dt>category</dt><dd>" + esc(ev.category) + "</dd></div>" +
+              "<div><dt>action</dt><dd>" + esc(ev.action) + "</dd></div>" +
+              "<div><dt>principal</dt><dd>" + esc(ev.principal) + "</dd></div>" +
+              '<div><dt>outcome</dt><dd class="' + failClass.trim() + '">' + outcomeText(ev.outcome) + "</dd></div>" +
+              "<div><dt>instance</dt><dd>" + esc(ev.instance) + "</dd></div>" +
+              "<div><dt>database</dt><dd>" + dbText + "</dd></div>" +
+              "<div><dt>client_host</dt><dd>" + esc(ev.client_host) + "</dd></div>" +
+              "<div><dt>object_name</dt><dd>" + objText + "</dd></div>" +
+              "<div><dt>severity</dt><dd>" + esc(ev.severity) + "</dd></div>" +
+              "<div><dt>session_id</dt><dd>" + esc(ev.session_id) + "</dd></div>" +
+              "<div><dt>sequence_no</dt><dd>" + esc(ev.sequence_no) + "</dd></div>" +
+            "</dl>" +
+            '<div class="raw-block">' +
+              '<div class="raw-head">' +
+                "<h3>raw payload</h3>" +
+                '<button type="button" class="copy-btn" data-copy="' + ev.id + '">copy json</button>' +
+              "</div>" +
+              '<pre class="raw" tabindex="0" aria-label="Raw JSON for ' + esc(ev.action) + '">' + esc(JSON.stringify(ev.raw, null, 2)) + "</pre>" +
+            "</div>" +
+          "</div>" +
+        "</td>" +
+      "</tr>"
+    );
+  }
+
+  function renderRow(ev) {
+    var selected = state.selected === ev.id;
+    var expanded = state.expanded === ev.id;
+    var resultClass = ev.outcome === "failed" ? "fail" : "ok";
+    var glyph = ev.outcome === "failed" ? "✕" : "✓";
+    var dbCell = ev.database === null
+      ? '<td class="c-server">server</td>'
+      : '<td class="c-dim">' + esc(ev.database) + "</td>";
+    return (
+      '<tr class="event-row' + (selected ? " is-selected" : "") + '" data-row="' + ev.id + '" tabindex="0"' +
+      (selected ? ' aria-current="true"' : "") +
+      ' aria-expanded="' + (expanded ? "true" : "false") + '" aria-controls="detail-' + ev.id + '">' +
+        '<td class="gutter" aria-hidden="true">' + (selected ? "&gt;" : "") + "</td>" +
+        '<td class="c-time"><time datetime="' + esc(ev.occurred_at) + '">' + timeOf(ev.occurred_at) + "</time></td>" +
+        '<td><span class="cat-tag cat-' + ev.category + '">' + esc(ev.category) + "</span></td>" +
+        '<td class="c-action">' + esc(ev.action) + "</td>" +
+        '<td class="c-principal">' + esc(ev.principal) + "</td>" +
+        '<td class="c-dim">' + esc(ev.instance) + "</td>" +
+        dbCell +
+        '<td class="c-dim">' + esc(ev.client_host) + "</td>" +
+        '<td><span class="result ' + resultClass + '"><span class="glyph" aria-hidden="true">' + glyph + "</span>" + outcomeText(ev.outcome) + "</span></td>" +
+        '<td class="c-faint">' + esc(ev.sequence_no) + "</td>" +
+      "</tr>" +
+      renderDetail(ev)
+    );
+  }
+
+  function activeFilterText() {
+    var parts = [];
+    if (state.category !== "all") parts.push("category=" + state.category);
+    if (state.query) parts.push('query="' + state.query + '"');
+    if (state.instance !== "all") parts.push("instance=" + state.instance);
+    if (state.database !== "all") parts.push("database=" + (state.database === "__none" ? "server" : state.database));
+    if (state.outcome !== "all") parts.push("outcome=" + state.outcome);
+    return parts.length ? parts.join(", ") : "none";
+  }
+
+  function render(opts) {
+    opts = opts || {};
+    var visible = DATA.filter(matches);
+
+    if (!visible.some(function (ev) { return ev.id === state.selected; })) {
+      var prev = state.selected;
+      state.selected = visible.length ? visible[0].id : null;
+      if (state.selected !== prev) state.expanded = null;
+    }
+    if (state.expanded && !visible.some(function (ev) { return ev.id === state.expanded; })) {
+      state.expanded = null;
+    }
+
+    if (visible.length === 0) {
+      rowsEl.innerHTML =
+        '<tr class="empty-row"><td colspan="10">' +
+          "<p>no events match the current filters.</p>" +
+          '<button type="button" data-clear-all>clear filters</button>' +
+        "</td></tr>";
+    } else {
+      rowsEl.innerHTML = visible.map(renderRow).join("");
+    }
+
+    var tabButtons = tabsEl.querySelectorAll("[data-cat]");
+    for (var i = 0; i < tabButtons.length; i++) {
+      var tab = tabButtons[i];
+      tab.setAttribute("aria-pressed", tab.getAttribute("data-cat") === state.category ? "true" : "false");
+    }
+    clearEl.hidden = !hasActiveFilters();
+
+    var selIndex = -1;
+    var selEvent = null;
+    for (var j = 0; j < visible.length; j++) {
+      if (visible[j].id === state.selected) { selIndex = j; selEvent = visible[j]; break; }
+    }
+
+    if (visible.length === 0) {
+      listHint.innerHTML = "no matching events · press <b>/</b> to change the filter";
+    } else if (selEvent) {
+      listHint.innerHTML = "selected <b>" + (selIndex + 1) + "/" + visible.length + "</b> · <b>" +
+        esc(selEvent.action) + "</b> · <span class=\"accent\">⏎</span> " +
+        (state.expanded === selEvent.id ? "collapses details" : "expands details");
+    } else {
+      listHint.textContent = "no row selected";
+    }
+
+    var rowText = selEvent ? (selIndex + 1) + "/" + visible.length : "—";
+    statusLeft.innerHTML =
+      "view: audit/global · window: last 1h · filters: <b>" + esc(activeFilterText()) + "</b> · " +
+      "<b>" + visible.length + "/" + DATA.length + "</b> shown · row <b>" + esc(rowText) + "</b>";
+
+    if (opts.focusRow) {
+      var row = rowsEl.querySelector('tr.event-row[data-row="' + state.selected + '"]');
+      if (row) row.focus();
+      else if (visible.length === 0) {
+        var clearBtn = rowsEl.querySelector("[data-clear-all]");
+        if (clearBtn) clearBtn.focus();
+      }
+    }
+  }
+
+  function resetFilterState() {
+    state.category = "all";
+    state.query = "";
+    state.instance = "all";
+    state.database = "all";
+    state.outcome = "all";
+    qEl.value = "";
+    instanceEl.value = "all";
+    databaseEl.value = "all";
+    outcomeEl.value = "all";
+  }
+
+  function clearAll() {
+    resetFilterState();
+    render();
+  }
+
+  function selectRow(id) {
+    state.selected = id;
+    if (state.expanded && state.expanded !== id) state.expanded = null;
+    render({ focusRow: true });
+  }
+
+  function moveSelection(direction) {
+    var visible = DATA.filter(matches);
+    if (!visible.length) return;
+    var idx = -1;
+    for (var i = 0; i < visible.length; i++) {
+      if (visible[i].id === state.selected) { idx = i; break; }
+    }
+    var next = idx === -1 ? 0 : Math.max(0, Math.min(visible.length - 1, idx + direction));
+    state.selected = visible[next].id;
+    state.expanded = null;
+    render({ focusRow: true });
+  }
+
+  function toggleExpanded() {
+    if (!state.selected) return;
+    state.expanded = state.expanded === state.selected ? null : state.selected;
+    render({ focusRow: true });
+  }
+
+  function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      return navigator.clipboard.writeText(text).then(function () { return true; }, function () { return false; });
+    }
+    try {
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = document.execCommand("copy");
+      ta.remove();
+      return Promise.resolve(ok);
+    } catch (err) {
+      return Promise.resolve(false);
+    }
+  }
+
+  /* ---------- Filter controls ---------- */
+  tabsEl.addEventListener("click", function (event) {
+    var btn = event.target.closest("[data-cat]");
+    if (!btn) return;
+    var cat = btn.getAttribute("data-cat");
+    state.category = state.category === cat && cat !== "all" ? "all" : cat;
+    render();
+  });
+
+  qEl.addEventListener("input", function () {
+    state.query = qEl.value.trim();
+    render();
+  });
+  qEl.addEventListener("keydown", function (event) {
+    if (event.key === "Escape") {
+      if (qEl.value) {
+        qEl.value = "";
+        state.query = "";
+        render();
+      } else {
+        qEl.blur();
+      }
+      event.stopPropagation();
+    }
+  });
+
+  instanceEl.addEventListener("change", function () {
+    state.instance = instanceEl.value;
+    render();
+  });
+  databaseEl.addEventListener("change", function () {
+    state.database = databaseEl.value;
+    render();
+  });
+  outcomeEl.addEventListener("change", function () {
+    state.outcome = outcomeEl.value;
+    render();
+  });
+  clearEl.addEventListener("click", function () {
+    clearAll();
+    qEl.focus();
+  });
+
+  /* ---------- Rows ---------- */
+  rowsEl.addEventListener("click", function (event) {
+    if (event.target.closest("[data-clear-all]")) {
+      clearAll();
+      qEl.focus();
+      return;
+    }
+    var copyBtn = event.target.closest("[data-copy]");
+    if (copyBtn) {
+      var id = copyBtn.getAttribute("data-copy");
+      var ev = DATA.filter(function (item) { return item.id === id; })[0];
+      if (!ev) return;
+      copyText(JSON.stringify(ev.raw, null, 2)).then(function (ok) {
+        var original = copyBtn.textContent;
+        copyBtn.textContent = ok ? "copied" : "copy failed";
+        window.setTimeout(function () { copyBtn.textContent = original; }, 1400);
+      });
+      return;
+    }
+    var row = event.target.closest("tr.event-row");
+    if (!row) return;
+    var rowId = row.getAttribute("data-row");
+    if (rowId === state.selected) {
+      state.expanded = state.expanded === rowId ? null : rowId;
+      render({ focusRow: true });
+    } else {
+      state.selected = rowId;
+      state.expanded = rowId;
+      render({ focusRow: true });
+    }
+  });
+
+  /* ---------- Command palette ---------- */
+  function visibleCommands() {
+    return Array.prototype.slice.call(paletteList.querySelectorAll(".palette-item")).filter(function (btn) {
+      return !btn.parentElement.hidden;
+    });
+  }
+
+  function filterPalette() {
+    var q = paletteInput.value.trim().toLowerCase();
+    var items = paletteList.querySelectorAll("li");
+    var shown = 0;
+    for (var i = 0; i < items.length; i++) {
+      var li = items[i];
+      var btn = li.querySelector(".palette-item");
+      if (!btn) continue;
+      var text = btn.textContent.toLowerCase();
+      var match = !q || text.indexOf(q) !== -1;
+      li.hidden = !match;
+      if (match) shown++;
+    }
+    paletteNone.hidden = shown > 0;
+  }
+
+  function openPalette() {
+    if (paletteOpen) return;
+    paletteOpen = true;
+    lastFocus = document.activeElement;
+    paletteInput.value = "";
+    filterPalette();
+    paletteLayer.hidden = false;
+    paletteInput.focus();
+  }
+
+  function closePalette(restore) {
+    if (!paletteOpen) return;
+    paletteOpen = false;
+    paletteLayer.hidden = true;
+    var target = restore === false ? null : lastFocus;
+    if (target && typeof target.focus === "function" && document.contains(target)) {
+      target.focus();
+    } else {
+      paletteBtn.focus();
+    }
+  }
+
+  function runCommand(cmd) {
+    closePalette(false);
+    if (cmd === "failed") {
+      resetFilterState();
+      state.outcome = "failed";
+      outcomeEl.value = "failed";
+      render();
+      if (state.selected) {
+        var row = rowsEl.querySelector('tr.event-row[data-row="' + state.selected + '"]');
+        if (row) row.focus();
+      } else {
+        paletteBtn.focus();
+      }
+    } else if (cmd === "login" || cmd === "ddl") {
+      resetFilterState();
+      state.category = cmd;
+      render();
+      paletteBtn.focus();
+    } else if (cmd === "clear") {
+      clearAll();
+      paletteBtn.focus();
+    } else if (cmd === "focus") {
+      qEl.focus();
+      qEl.select();
+    } else if (cmd === "next") {
+      moveSelection(1);
+    } else if (cmd === "prev") {
+      moveSelection(-1);
+    } else if (cmd === "toggle") {
+      toggleExpanded();
+    }
+  }
+
+  paletteBtn.addEventListener("click", openPalette);
+
+  paletteLayer.addEventListener("click", function (event) {
+    if (event.target.closest("[data-palette-close]")) {
+      closePalette();
+      return;
+    }
+    var item = event.target.closest("[data-cmd]");
+    if (item) {
+      runCommand(item.getAttribute("data-cmd"));
+    }
+  });
+
+  paletteInput.addEventListener("input", filterPalette);
+
+  paletteLayer.addEventListener("keydown", function (event) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closePalette();
+      return;
+    }
+    if (event.key === "Tab") {
+      var focusables = [paletteInput].concat(visibleCommands());
+      var current = focusables.indexOf(document.activeElement);
+      var nextIndex = event.shiftKey
+        ? (current <= 0 ? focusables.length - 1 : current - 1)
+        : (current === focusables.length - 1 ? 0 : current + 1);
+      event.preventDefault();
+      focusables[nextIndex].focus();
+      return;
+    }
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      var cmds = visibleCommands();
+      if (event.target === paletteInput) {
+        if (cmds.length) cmds[0].focus();
+      } else if (cmds.length) {
+        var idx = cmds.indexOf(event.target);
+        var next = cmds[(idx + 1) % cmds.length];
+        if (next) next.focus();
+      }
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      var cmdsUp = visibleCommands();
+      if (event.target === paletteInput) {
+        if (cmdsUp.length) cmdsUp[cmdsUp.length - 1].focus();
+      } else {
+        var idxUp = cmdsUp.indexOf(event.target);
+        if (idxUp <= 0) paletteInput.focus();
+        else cmdsUp[idxUp - 1].focus();
+      }
+      return;
+    }
+    if (event.key === "Enter" && event.target === paletteInput) {
+      event.preventDefault();
+      var first = visibleCommands()[0];
+      if (first) runCommand(first.getAttribute("data-cmd"));
+    }
+  });
+
+  /* ---------- Global keyboard ---------- */
+  document.addEventListener("keydown", function (event) {
+    if (paletteOpen) return;
+
+    var mod = event.ctrlKey || event.metaKey;
+    if (mod && (event.key === "k" || event.key === "K")) {
+      event.preventDefault();
+      openPalette();
+      return;
+    }
+    if (mod || event.altKey) return;
+
+    var target = event.target;
+    var tag = target && target.tagName ? target.tagName : "";
+    var isField = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (target && target.isContentEditable);
+
+    if (event.key === "/" && !isField) {
+      event.preventDefault();
+      qEl.focus();
+      qEl.select();
+      return;
+    }
+    if (isField) return;
+
+    if (event.key === "j" || event.key === "ArrowDown") {
+      event.preventDefault();
+      moveSelection(1);
+      return;
+    }
+    if (event.key === "k" || event.key === "ArrowUp") {
+      event.preventDefault();
+      moveSelection(-1);
+      return;
+    }
+    if (event.key === "Enter") {
+      if (tag === "BUTTON" || tag === "A") return;
+      event.preventDefault();
+      toggleExpanded();
+      return;
+    }
+    if (event.key === " " && target && target.closest && target.closest("tr.event-row")) {
+      event.preventDefault();
+      toggleExpanded();
+      return;
+    }
+    if (event.key === "Escape") {
+      if (state.expanded) {
+        state.expanded = null;
+        render({ focusRow: true });
+      }
+      return;
+    }
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>

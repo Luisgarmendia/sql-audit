@@ -1,0 +1,1206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quiet ledger — SQL Audit redesign</title>
+<style>
+  :root {
+    color-scheme: light;
+    --paper: #f7f4ec;
+    --paper-2: #efeadf;
+    --paper-3: #e7e1d2;
+    --ink: #1b1a16;
+    --ink-2: #4f4c43;
+    --ink-3: #6b675b;
+    --hair: #d8d2c3;
+    --rule: #9c9585;
+    --accent: #1d4e79;
+    --accent-wash: #e3ebf1;
+    --login: #1d4ed8;
+    --ddl: #6d28d9;
+    --dml: #0f6b5c;
+    --permission: #92400e;
+    --admin: #b42318;
+    --ok: #166534;
+    --fail: #b42318;
+    --serif: Georgia, "Iowan Old Style", "Palatino Linotype", "Book Antiqua", "Times New Roman", serif;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+
+  html, body { margin: 0; }
+  html { background: var(--paper); }
+  body {
+    min-height: 100vh;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 13.5px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  button, input, select { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .sr-only {
+    position: absolute !important;
+    width: 1px; height: 1px;
+    padding: 0; margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .skip {
+    position: absolute;
+    left: 24px; top: -60px;
+    z-index: 10;
+    padding: 8px 12px;
+    background: var(--ink);
+    color: var(--paper);
+    font-size: 12px;
+    text-decoration: none;
+    border-radius: 2px;
+  }
+  .skip:focus { top: 12px; }
+
+  .page {
+    max-width: 1180px;
+    margin: 0 auto;
+    padding: 0 44px 40px;
+  }
+
+  /* ---------- Masthead ---------- */
+  .series {
+    border-bottom: 1px solid var(--rule);
+    padding: 14px 0 10px;
+  }
+  .topline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 8px 28px;
+    font-size: 11px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--ink-2);
+  }
+  .wordmark {
+    font-family: var(--mono);
+    font-weight: 700;
+    letter-spacing: 0.16em;
+    color: var(--ink);
+  }
+  .views {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 18px;
+    margin-right: auto;
+  }
+  .view-link {
+    background: none;
+    border: 0;
+    padding: 2px 0;
+    font-size: 11px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--ink-2);
+    border-bottom: 1px solid transparent;
+  }
+  .view-link:hover { color: var(--ink); border-bottom-color: var(--rule); }
+  .view-link[aria-current="page"] {
+    color: var(--ink);
+    font-weight: 700;
+    border-bottom-color: var(--ink);
+  }
+  .live {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    letter-spacing: 0.08em;
+    color: var(--ink-2);
+  }
+  .live-dot {
+    width: 6px; height: 6px;
+    border-radius: 50%;
+    background: var(--ok);
+    flex: none;
+  }
+
+  .title-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 12px 32px;
+    padding: 18px 0 6px;
+  }
+  .kicker {
+    margin: 0 0 8px;
+    font-size: 11px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--ink-2);
+  }
+  h1 {
+    margin: 0;
+    font-family: var(--serif);
+    font-weight: 400;
+    font-size: clamp(32px, 4vw, 46px);
+    line-height: 1.05;
+    letter-spacing: -0.015em;
+  }
+  .edition {
+    margin: 0;
+    text-align: right;
+    font-family: var(--mono);
+    font-size: 11px;
+    line-height: 1.7;
+    color: var(--ink-2);
+  }
+
+  /* ---------- Summary line ---------- */
+  .summary {
+    margin: 0;
+    padding: 12px 0 4px;
+    font-family: var(--serif);
+    font-size: clamp(17px, 1.9vw, 22px);
+    line-height: 1.5;
+    color: var(--ink);
+  }
+  .summary button {
+    background: none;
+    border: 0;
+    padding: 0 0 1px;
+    font-family: inherit;
+    font-size: inherit;
+    line-height: inherit;
+    color: inherit;
+    border-bottom: 1px solid transparent;
+    border-radius: 0;
+  }
+  .summary button:hover { border-bottom-color: var(--rule); }
+  .summary button[aria-pressed="true"] {
+    font-weight: 700;
+    border-bottom: 2px solid var(--accent);
+  }
+  .summary .sum-cat[aria-pressed="true"] { border-bottom-color: currentColor; }
+  .sum-total { color: var(--ink); }
+  .sum-cat.cat-login { color: var(--login); }
+  .sum-cat.cat-ddl { color: var(--ddl); }
+  .sum-cat.cat-dml { color: var(--dml); }
+  .sum-cat.cat-permission { color: var(--permission); }
+  .sep { color: var(--ink-3); padding: 0 2px; }
+  .sum-when { color: var(--ink-2); font-style: italic; }
+
+  /* ---------- Filter row ---------- */
+  .filters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 10px 26px;
+    padding: 10px 0 10px;
+    border-bottom: 1px solid var(--hair);
+  }
+  .fld {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+  .fld-search { flex: 1 1 230px; }
+  .fld-label {
+    font-size: 10px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--ink-2);
+  }
+  .fld input,
+  .fld select {
+    width: 100%;
+    height: 28px;
+    padding: 2px 0;
+    background: transparent;
+    border: 0;
+    border-bottom: 1px solid var(--rule);
+    border-radius: 0;
+    font-size: 13px;
+    color: var(--ink);
+  }
+  .fld select { padding-right: 18px; max-width: 190px; }
+  .fld input::placeholder { color: var(--ink-3); opacity: 1; }
+  .fld input:hover,
+  .fld select:hover { border-bottom-color: var(--ink); }
+  .fld input:focus-visible,
+  .fld select:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    border-bottom-color: var(--accent);
+  }
+  .clear {
+    background: none;
+    border: 0;
+    padding: 4px 0;
+    font-size: 12px;
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    align-self: flex-end;
+  }
+  .shown {
+    margin-left: auto;
+    align-self: flex-end;
+    padding-bottom: 4px;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--ink-2);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ---------- Ledger table ---------- */
+  .ledger { padding-top: 4px; }
+  .table-wrap { overflow-x: auto; }
+  table.ledger-table {
+    width: 100%;
+    min-width: 790px;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  .ledger-table thead th {
+    padding: 9px 12px 7px 0;
+    text-align: left;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.13em;
+    text-transform: uppercase;
+    color: var(--ink-2);
+    border-bottom: 1px solid var(--rule);
+    white-space: nowrap;
+  }
+  .ledger-table thead th:first-child { padding-left: 2px; }
+  .ledger-table thead th:last-child { padding-right: 2px; }
+  .ledger-table td {
+    padding: 8px 12px 8px 0;
+    border-bottom: 1px solid var(--hair);
+    vertical-align: baseline;
+    color: var(--ink);
+  }
+  .ledger-table td:first-child { padding-left: 2px; }
+  .ledger-table td:last-child { padding-right: 2px; }
+
+  .event-row { cursor: pointer; transition: background-color 120ms ease; }
+  .event-row:hover { background: var(--paper-2); }
+  .event-row.is-open { background: var(--paper-2); }
+  .event-row:focus-within { background: var(--paper-2); }
+
+  .row-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    background: none;
+    border: 0;
+    padding: 2px 0;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+    border-radius: 2px;
+  }
+  .row-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .chev {
+    display: inline-block;
+    width: 11px;
+    font-family: var(--mono);
+    font-size: 13px;
+    line-height: 1;
+    color: var(--ink-2);
+    transition: transform 120ms ease;
+  }
+  .event-row.is-open .chev { transform: rotate(45deg); }
+
+  .cat-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+  .cat-label::before {
+    content: "";
+    width: 5px; height: 5px;
+    border-radius: 50%;
+    background: currentColor;
+    flex: none;
+  }
+  .cat-login { color: var(--login); }
+  .cat-ddl { color: var(--ddl); }
+  .cat-dml { color: var(--dml); }
+  .cat-permission { color: var(--permission); }
+  .cat-admin { color: var(--admin); }
+
+  .action {
+    font-family: var(--mono);
+    font-size: 12px;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+  }
+  .principal { font-weight: 600; }
+  .instance, .database { font-size: 12.5px; color: var(--ink); }
+  .database.is-server { color: var(--ink-3); }
+  .result {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .result.ok { color: var(--ok); }
+  .result.fail { color: var(--fail); }
+  .result-glyph { font-family: var(--mono); font-size: 11px; }
+
+  .detail-row td {
+    padding: 0 0 14px;
+    border-bottom: 1px solid var(--hair);
+  }
+  .detail {
+    display: grid;
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+    gap: 24px 36px;
+    padding: 16px 18px 18px 20px;
+    background: var(--paper-2);
+    border-left: 2px solid var(--ink);
+  }
+  .facts {
+    margin: 0;
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 7px 18px;
+    align-content: start;
+  }
+  .facts dt {
+    font-size: 10px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--ink-2);
+    padding-top: 2px;
+    white-space: nowrap;
+  }
+  .facts dd {
+    margin: 0;
+    font-size: 12.5px;
+    overflow-wrap: anywhere;
+  }
+  .facts dd.mono { font-family: var(--mono); font-size: 11.5px; }
+  .raw-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 6px;
+  }
+  .raw-head h3 {
+    margin: 0;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--ink-2);
+  }
+  .copy {
+    background: none;
+    border: 0;
+    padding: 2px 0;
+    font-size: 11px;
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .raw {
+    margin: 0;
+    padding: 12px 14px;
+    max-height: 260px;
+    overflow: auto;
+    background: var(--paper);
+    border: 1px solid var(--hair);
+    font-family: var(--mono);
+    font-size: 11px;
+    line-height: 1.6;
+    color: var(--ink);
+    tab-size: 2;
+    white-space: pre;
+  }
+  .raw:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  .empty-cell {
+    padding: 30px 4px 34px !important;
+    text-align: left;
+  }
+  .empty-cell p { margin: 0 0 8px; font-family: var(--serif); font-size: 18px; }
+  .empty-cell button {
+    background: none; border: 0; padding: 2px 0;
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    font-size: 12.5px;
+  }
+
+  /* ---------- Colophon ---------- */
+  .colophon {
+    margin-top: 16px;
+    padding-top: 10px;
+    border-top: 1px solid var(--hair);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 6px 24px;
+    font-size: 11px;
+    color: var(--ink-2);
+  }
+  .colophon p { margin: 0; max-width: 76ch; }
+  .colophon strong { color: var(--ink); }
+  .colophon .num { font-family: var(--mono); letter-spacing: 0.06em; }
+
+  @media (max-width: 900px) {
+    .page { padding: 0 22px 32px; }
+    .edition { text-align: left; }
+    .detail { grid-template-columns: minmax(0, 1fr); gap: 18px; padding: 14px 14px 16px; }
+  }
+  @media (max-width: 620px) {
+    .page { padding: 0 14px 28px; }
+    .topline { gap: 8px 16px; }
+    .views { gap: 2px 12px; }
+    .filters { gap: 10px 18px; }
+    .fld { flex: 1 1 150px; }
+    .fld select { max-width: none; }
+    .shown { margin-left: 0; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.001ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.001ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+</style>
+</head>
+<body>
+<a class="skip" href="#events">Skip to events</a>
+<div class="page">
+  <header class="series">
+    <div class="topline">
+      <span class="wordmark">SQL Audit</span>
+      <nav class="views" aria-label="Console views">
+        <button type="button" class="view-link" aria-current="page">Audit log</button>
+        <button type="button" class="view-link">Instances</button>
+        <button type="button" class="view-link">Databases</button>
+        <button type="button" class="view-link">Agents</button>
+      </nav>
+      <span class="live"><span class="live-dot" aria-hidden="true"></span>Live · updated 12s ago</span>
+    </div>
+    <div class="title-row">
+      <div>
+        <p class="kicker">Global audit · all instances</p>
+        <h1>Audit ledger</h1>
+      </div>
+      <p class="edition">15 Dec 2026<br>16:15–17:15 UTC · 3 instances</p>
+    </div>
+  </header>
+
+  <main id="main">
+    <p class="summary" aria-label="Audit summary and category filter">
+      <button type="button" class="sum-total" data-cat="all" aria-pressed="true">12 events</button>
+      <span class="sep" aria-hidden="true">·</span>
+      <button type="button" class="sum-cat cat-login" data-cat="login" aria-pressed="false">6 login</button>
+      <span class="sep" aria-hidden="true">·</span>
+      <button type="button" class="sum-cat cat-ddl" data-cat="ddl" aria-pressed="false">3 ddl</button>
+      <span class="sep" aria-hidden="true">·</span>
+      <button type="button" class="sum-cat cat-dml" data-cat="dml" aria-pressed="false">2 dml</button>
+      <span class="sep" aria-hidden="true">·</span>
+      <button type="button" class="sum-cat cat-permission" data-cat="permission" aria-pressed="false">1 permission</button>
+      <span class="sep" aria-hidden="true">·</span>
+      <span class="sum-when">last 1h ago</span>
+    </p>
+
+    <div class="filters" role="search" aria-label="Filter audit events">
+      <label class="fld fld-search">
+        <span class="fld-label">Search</span>
+        <input type="search" id="q" name="q" placeholder="action, principal, host…" autocomplete="off" spellcheck="false">
+      </label>
+      <label class="fld">
+        <span class="fld-label">Instance</span>
+        <select id="instance" name="instance">
+          <option value="all">All instances</option>
+          <option value="sql-prod-01">sql-prod-01</option>
+          <option value="sql-bi-02">sql-bi-02</option>
+          <option value="sql-legacy-03">sql-legacy-03</option>
+        </select>
+      </label>
+      <label class="fld">
+        <span class="fld-label">Database</span>
+        <select id="database" name="database">
+          <option value="all">All databases</option>
+          <option value="Analytics">Analytics</option>
+          <option value="Billing">Billing</option>
+          <option value="LegacyERP">LegacyERP</option>
+          <option value="Warehouse">Warehouse</option>
+          <option value="__none">Server level</option>
+        </select>
+      </label>
+      <label class="fld">
+        <span class="fld-label">Outcome</span>
+        <select id="outcome" name="outcome">
+          <option value="all">Any</option>
+          <option value="success">Success</option>
+          <option value="failed">Failed</option>
+        </select>
+      </label>
+      <button type="button" class="clear" id="clear" hidden>Clear filters</button>
+      <span class="shown" id="shown" role="status" aria-live="polite">12 shown</span>
+    </div>
+
+    <section class="ledger" id="events" aria-labelledby="ledger-title">
+      <h2 class="sr-only" id="ledger-title">Audit events</h2>
+      <div class="table-wrap">
+        <table class="ledger-table">
+          <caption class="sr-only">Audit events across all instances in the last hour. Activate a row to expand its full detail and raw JSON.</caption>
+          <thead>
+            <tr>
+              <th scope="col">Time (UTC)</th>
+              <th scope="col">Type</th>
+              <th scope="col">Action</th>
+              <th scope="col">Principal</th>
+              <th scope="col">Instance</th>
+              <th scope="col">Database</th>
+              <th scope="col">Result</th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer class="colophon">
+    <p><strong>Quiet ledger</strong> — calm, readable, document-like; less of a cockpit for spotting patterns.</p>
+    <p class="num">Design direction 01 / 03</p>
+  </footer>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var DATA = [
+    {
+      id: "e01",
+      occurred_at: "2026-12-15T17:14:22Z",
+      instance: "sql-prod-01",
+      database: null,
+      category: "login",
+      action: "LOGIN_SUCCEEDED",
+      principal: "svc_reporting",
+      outcome: "success",
+      client_host: "10.0.1.20",
+      object_name: null,
+      severity: "low",
+      session_id: 58,
+      sequence_no: 48213,
+      raw: {
+        action_id: "LGIS",
+        succeeded: true,
+        server_principal_name: "svc_reporting",
+        client_ip: "10.0.1.20",
+        application_name: "ReportingService",
+        session_id: 58,
+        sequence_no: 48213
+      }
+    },
+    {
+      id: "e02",
+      occurred_at: "2026-12-15T17:12:48Z",
+      instance: "sql-prod-01",
+      database: null,
+      category: "login",
+      action: "LOGIN_FAILED",
+      principal: "sa",
+      outcome: "failed",
+      client_host: "203.0.113.77",
+      object_name: null,
+      severity: "high",
+      session_id: 51,
+      sequence_no: 48210,
+      raw: {
+        action_id: "LGIF",
+        succeeded: false,
+        server_principal_name: "sa",
+        client_ip: "203.0.113.77",
+        application_name: "sqlcmd",
+        error_number: 18456,
+        state: 8,
+        session_id: 51,
+        sequence_no: 48210
+      }
+    },
+    {
+      id: "e03",
+      occurred_at: "2026-12-15T17:11:55Z",
+      instance: "sql-prod-01",
+      database: null,
+      category: "login",
+      action: "LOGIN_FAILED",
+      principal: "sa",
+      outcome: "failed",
+      client_host: "203.0.113.77",
+      object_name: null,
+      severity: "high",
+      session_id: 51,
+      sequence_no: 48208,
+      raw: {
+        action_id: "LGIF",
+        succeeded: false,
+        server_principal_name: "sa",
+        client_ip: "203.0.113.77",
+        application_name: "sqlcmd",
+        error_number: 18456,
+        state: 8,
+        session_id: 51,
+        sequence_no: 48208
+      }
+    },
+    {
+      id: "e04",
+      occurred_at: "2026-12-15T17:10:30Z",
+      instance: "sql-prod-01",
+      database: null,
+      category: "login",
+      action: "LOGIN_FAILED",
+      principal: "sa",
+      outcome: "failed",
+      client_host: "203.0.113.77",
+      object_name: null,
+      severity: "high",
+      session_id: 51,
+      sequence_no: 48205,
+      raw: {
+        action_id: "LGIF",
+        succeeded: false,
+        server_principal_name: "sa",
+        client_ip: "203.0.113.77",
+        application_name: "sqlcmd",
+        error_number: 18456,
+        state: 8,
+        session_id: 51,
+        sequence_no: 48205
+      }
+    },
+    {
+      id: "e05",
+      occurred_at: "2026-12-15T17:04:11Z",
+      instance: "sql-prod-01",
+      database: "Billing",
+      category: "ddl",
+      action: "CREATE_TABLE",
+      principal: "dbo",
+      outcome: "success",
+      client_host: "10.0.1.5",
+      object_name: "dbo.Invoices",
+      severity: "medium",
+      session_id: 44,
+      sequence_no: 48190,
+      raw: {
+        action_id: "CRTB",
+        succeeded: true,
+        server_principal_name: "dbo",
+        database_name: "Billing",
+        schema_name: "dbo",
+        object_name: "Invoices",
+        statement: "CREATE TABLE dbo.Invoices (InvoiceId int NOT NULL, CustomerId int NOT NULL, Total decimal(12,2) NULL, CreatedAt datetime2 NOT NULL)",
+        client_ip: "10.0.1.5",
+        session_id: 44,
+        sequence_no: 48190
+      }
+    },
+    {
+      id: "e06",
+      occurred_at: "2026-12-15T16:58:40Z",
+      instance: "sql-prod-01",
+      database: "Billing",
+      category: "dml",
+      action: "UPDATE",
+      principal: "app_billing",
+      outcome: "success",
+      client_host: "10.0.1.31",
+      object_name: "dbo.Invoices",
+      severity: "low",
+      session_id: 47,
+      sequence_no: 48184,
+      raw: {
+        action_id: "UPDT",
+        succeeded: true,
+        server_principal_name: "app_billing",
+        database_name: "Billing",
+        schema_name: "dbo",
+        object_name: "Invoices",
+        statement: "UPDATE dbo.Invoices SET Total = @p0 WHERE InvoiceId = @p1",
+        rows_affected: 1,
+        client_ip: "10.0.1.31",
+        application_name: "BillingApi",
+        session_id: 47,
+        sequence_no: 48184
+      }
+    },
+    {
+      id: "e07",
+      occurred_at: "2026-12-15T16:52:03Z",
+      instance: "sql-prod-01",
+      database: "Billing",
+      category: "permission",
+      action: "GRANT",
+      principal: "dbo",
+      outcome: "success",
+      client_host: "10.0.1.5",
+      object_name: "dbo.Invoices",
+      severity: "medium",
+      session_id: 44,
+      sequence_no: 48171,
+      raw: {
+        action_id: "GRNT",
+        succeeded: true,
+        server_principal_name: "dbo",
+        database_name: "Billing",
+        object_name: "dbo.Invoices",
+        statement: "GRANT SELECT ON dbo.Invoices TO app_billing",
+        client_ip: "10.0.1.5",
+        session_id: 44,
+        sequence_no: 48171
+      }
+    },
+    {
+      id: "e08",
+      occurred_at: "2026-12-15T16:41:27Z",
+      instance: "sql-prod-01",
+      database: "Warehouse",
+      category: "ddl",
+      action: "ALTER_TABLE",
+      principal: "dbo",
+      outcome: "success",
+      client_host: "10.0.1.5",
+      object_name: "dbo.StockLevels",
+      severity: "medium",
+      session_id: 44,
+      sequence_no: 48160,
+      raw: {
+        action_id: "ALTR",
+        succeeded: true,
+        server_principal_name: "dbo",
+        database_name: "Warehouse",
+        schema_name: "dbo",
+        object_name: "StockLevels",
+        statement: "ALTER TABLE dbo.StockLevels ADD ReorderPoint int NULL",
+        client_ip: "10.0.1.5",
+        session_id: 44,
+        sequence_no: 48160
+      }
+    },
+    {
+      id: "e09",
+      occurred_at: "2026-12-15T16:33:19Z",
+      instance: "sql-bi-02",
+      database: "Analytics",
+      category: "login",
+      action: "LOGIN_SUCCEEDED",
+      principal: "bi_reader",
+      outcome: "success",
+      client_host: "10.0.2.9",
+      object_name: null,
+      severity: "low",
+      session_id: 19,
+      sequence_no: 33102,
+      raw: {
+        action_id: "LGIS",
+        succeeded: true,
+        server_principal_name: "bi_reader",
+        database_name: "Analytics",
+        client_ip: "10.0.2.9",
+        application_name: "PowerBI-Gateway",
+        session_id: 19,
+        sequence_no: 33102
+      }
+    },
+    {
+      id: "e10",
+      occurred_at: "2026-12-15T16:29:04Z",
+      instance: "sql-bi-02",
+      database: "Analytics",
+      category: "dml",
+      action: "SELECT",
+      principal: "bi_reader",
+      outcome: "success",
+      client_host: "10.0.2.9",
+      object_name: "dbo.SalesFact",
+      severity: "low",
+      session_id: 19,
+      sequence_no: 33098,
+      raw: {
+        action_id: "SLCT",
+        succeeded: true,
+        server_principal_name: "bi_reader",
+        database_name: "Analytics",
+        schema_name: "dbo",
+        object_name: "SalesFact",
+        statement: "SELECT TOP (500) DateKey, RegionId, NetSales FROM dbo.SalesFact WHERE DateKey >= @p0",
+        rows_affected: 500,
+        client_ip: "10.0.2.9",
+        session_id: 19,
+        sequence_no: 33098
+      }
+    },
+    {
+      id: "e11",
+      occurred_at: "2026-12-15T16:24:36Z",
+      instance: "sql-bi-02",
+      database: "Analytics",
+      category: "ddl",
+      action: "DROP_TABLE",
+      principal: "bi_admin",
+      outcome: "failed",
+      client_host: "10.0.2.9",
+      object_name: "dbo.SalesStaging",
+      severity: "high",
+      session_id: 22,
+      sequence_no: 33091,
+      raw: {
+        action_id: "DRPT",
+        succeeded: false,
+        server_principal_name: "bi_admin",
+        database_name: "Analytics",
+        schema_name: "dbo",
+        object_name: "SalesStaging",
+        statement: "DROP TABLE dbo.SalesStaging",
+        error_message: "Cannot drop table because it is referenced by a foreign key constraint",
+        client_ip: "10.0.2.9",
+        session_id: 22,
+        sequence_no: 33091
+      }
+    },
+    {
+      id: "e12",
+      occurred_at: "2026-12-15T16:19:52Z",
+      instance: "sql-legacy-03",
+      database: "LegacyERP",
+      category: "login",
+      action: "LOGIN_FAILED",
+      principal: "old_app",
+      outcome: "failed",
+      client_host: "10.0.3.4",
+      object_name: null,
+      severity: "medium",
+      session_id: 7,
+      sequence_no: 12044,
+      raw: {
+        action_id: "LGIF",
+        succeeded: false,
+        server_principal_name: "old_app",
+        database_name: "LegacyERP",
+        client_ip: "10.0.3.4",
+        application_name: "LegacyERP-Client",
+        error_number: 18456,
+        state: 5,
+        session_id: 7,
+        sequence_no: 12044
+      }
+    }
+  ];
+
+  var CAT_LABEL = { login: "Login", ddl: "DDL", dml: "DML", permission: "Permission", admin: "Admin" };
+
+  var state = {
+    category: "all",
+    query: "",
+    instance: "all",
+    database: "all",
+    outcome: "all",
+    expanded: null
+  };
+
+  var rowsEl = document.getElementById("rows");
+  var shownEl = document.getElementById("shown");
+  var clearEl = document.getElementById("clear");
+  var qEl = document.getElementById("q");
+  var instanceEl = document.getElementById("instance");
+  var databaseEl = document.getElementById("database");
+  var outcomeEl = document.getElementById("outcome");
+  var summaryEl = document.querySelector(".summary");
+
+  function esc(value) {
+    return String(value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function timeOf(iso) {
+    return iso.slice(11, 19);
+  }
+
+  function relativeOf(iso) {
+    var now = Date.parse("2026-12-15T17:15:30Z");
+    var diff = Math.max(0, now - Date.parse(iso));
+    var mins = Math.round(diff / 60000);
+    if (mins < 1) return "just now";
+    if (mins < 60) return mins + "m ago";
+    var hours = Math.floor(mins / 60);
+    var rem = mins % 60;
+    return hours + "h " + rem + "m ago";
+  }
+
+  function outcomeText(outcome) {
+    return outcome === "failed" ? "Failed" : "Success";
+  }
+
+  function matches(ev) {
+    if (state.category !== "all" && ev.category !== state.category) return false;
+    if (state.instance !== "all" && ev.instance !== state.instance) return false;
+    if (state.database !== "all") {
+      if (state.database === "__none") {
+        if (ev.database !== null) return false;
+      } else if (ev.database !== state.database) {
+        return false;
+      }
+    }
+    if (state.outcome !== "all" && ev.outcome !== state.outcome) return false;
+    if (state.query) {
+      var q = state.query.toLowerCase();
+      var hay = [
+        ev.action,
+        ev.principal,
+        ev.instance,
+        ev.database || "server level",
+        ev.client_host,
+        ev.object_name || "",
+        ev.category,
+        ev.outcome,
+        ev.severity
+      ].join(" ").toLowerCase();
+      if (hay.indexOf(q) === -1) return false;
+    }
+    return true;
+  }
+
+  function hasActiveFilters() {
+    return state.category !== "all" || state.query !== "" || state.instance !== "all" ||
+      state.database !== "all" || state.outcome !== "all";
+  }
+
+  function renderDetail(ev) {
+    var dbText = ev.database === null
+      ? '<span class="database is-server">Server level</span>'
+      : esc(ev.database);
+    var objText = ev.object_name ? esc(ev.object_name) : "—";
+    return (
+      '<tr class="detail-row" id="detail-' + ev.id + '"' + (state.expanded === ev.id ? "" : " hidden") + '>' +
+        '<td colspan="7">' +
+          '<div class="detail">' +
+            '<dl class="facts">' +
+              "<dt>Occurred</dt><dd class=\"mono\">" + esc(ev.occurred_at.replace("T", " ").replace("Z", " UTC")) + " <span style=\"color:var(--ink-3)\">(" + esc(relativeOf(ev.occurred_at)) + ")</span></dd>" +
+              "<dt>Category</dt><dd>" + esc(CAT_LABEL[ev.category] || ev.category) + "</dd>" +
+              "<dt>Action</dt><dd class=\"mono\">" + esc(ev.action) + "</dd>" +
+              "<dt>Principal</dt><dd>" + esc(ev.principal) + "</dd>" +
+              "<dt>Outcome</dt><dd>" + esc(outcomeText(ev.outcome)) + "</dd>" +
+              "<dt>Instance</dt><dd class=\"mono\">" + esc(ev.instance) + "</dd>" +
+              "<dt>Database</dt><dd>" + dbText + "</dd>" +
+              "<dt>Client host</dt><dd class=\"mono\">" + esc(ev.client_host) + "</dd>" +
+              "<dt>Object</dt><dd class=\"mono\">" + objText + "</dd>" +
+              "<dt>Severity</dt><dd>" + esc(ev.severity) + "</dd>" +
+              "<dt>Session</dt><dd class=\"mono\">" + esc(ev.session_id) + "</dd>" +
+              "<dt>Sequence</dt><dd class=\"mono\">" + esc(ev.sequence_no) + "</dd>" +
+            "</dl>" +
+            '<div class="raw-block">' +
+              '<div class="raw-head">' +
+                "<h3>Raw event JSON</h3>" +
+                '<button type="button" class="copy" data-copy="' + ev.id + '">Copy JSON</button>' +
+              "</div>" +
+              '<pre class="raw" tabindex="0" aria-label="Raw JSON for ' + esc(ev.action) + '">' + esc(JSON.stringify(ev.raw, null, 2)) + "</pre>" +
+            "</div>" +
+          "</div>" +
+        "</td>" +
+      "</tr>"
+    );
+  }
+
+  function renderRow(ev) {
+    var open = state.expanded === ev.id;
+    var catClass = "cat-" + ev.category;
+    var resultClass = ev.outcome === "failed" ? "fail" : "ok";
+    var glyph = ev.outcome === "failed" ? "✕" : "✓";
+    var dbCell = ev.database === null
+      ? '<td class="database is-server">Server level</td>'
+      : '<td class="database">' + esc(ev.database) + "</td>";
+    return (
+      '<tr class="event-row' + (open ? " is-open" : "") + '" data-id="' + ev.id + '">' +
+        "<td>" +
+          '<button type="button" class="row-toggle" aria-expanded="' + (open ? "true" : "false") + '" aria-controls="detail-' + ev.id + '" aria-label="' + (open ? "Hide" : "Show") + " details for " + esc(ev.action) + " at " + timeOf(ev.occurred_at) + ' UTC by ' + esc(ev.principal) + '">' +
+            '<span class="chev" aria-hidden="true">+</span>' +
+            "<time datetime=\"" + esc(ev.occurred_at) + "\">" + timeOf(ev.occurred_at) + "</time>" +
+          "</button>" +
+        "</td>" +
+        '<td><span class="cat-label ' + catClass + '">' + esc(CAT_LABEL[ev.category] || ev.category) + "</span></td>" +
+        '<td class="action">' + esc(ev.action) + "</td>" +
+        '<td class="principal">' + esc(ev.principal) + "</td>" +
+        '<td class="instance">' + esc(ev.instance) + "</td>" +
+        dbCell +
+        '<td><span class="result ' + resultClass + '"><span class="result-glyph" aria-hidden="true">' + glyph + "</span>" + outcomeText(ev.outcome) + "</span></td>" +
+      "</tr>" +
+      renderDetail(ev)
+    );
+  }
+
+  function render() {
+    var visible = DATA.filter(matches);
+    if (state.expanded && !visible.some(function (ev) { return ev.id === state.expanded; })) {
+      state.expanded = null;
+    }
+
+    if (visible.length === 0) {
+      rowsEl.innerHTML =
+        '<tr><td class="empty-cell" colspan="7">' +
+          "<p>No events match these filters.</p>" +
+          '<button type="button" data-clear-all>Clear filters and show all 12 events</button>' +
+        "</td></tr>";
+      shownEl.textContent = "No matches";
+    } else {
+      rowsEl.innerHTML = visible.map(renderRow).join("");
+      shownEl.textContent = hasActiveFilters()
+        ? visible.length + " of " + DATA.length + " shown"
+        : DATA.length + " shown";
+    }
+
+    clearEl.hidden = !hasActiveFilters();
+
+    var summaryButtons = summaryEl.querySelectorAll("[data-cat]");
+    for (var i = 0; i < summaryButtons.length; i++) {
+      var btn = summaryButtons[i];
+      var active = btn.getAttribute("data-cat") === state.category;
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+    }
+  }
+
+  function toggleRow(id) {
+    state.expanded = state.expanded === id ? null : id;
+    render();
+    var toggle = rowsEl.querySelector('.event-row[data-id="' + id + '"] .row-toggle');
+    if (toggle) toggle.focus();
+  }
+
+  function clearAll() {
+    state.category = "all";
+    state.query = "";
+    state.instance = "all";
+    state.database = "all";
+    state.outcome = "all";
+    state.expanded = null;
+    qEl.value = "";
+    instanceEl.value = "all";
+    databaseEl.value = "all";
+    outcomeEl.value = "all";
+    render();
+  }
+
+  function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      return navigator.clipboard.writeText(text).then(function () { return true; }, function () { return false; });
+    }
+    try {
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = document.execCommand("copy");
+      ta.remove();
+      return Promise.resolve(ok);
+    } catch (err) {
+      return Promise.resolve(false);
+    }
+  }
+
+  summaryEl.addEventListener("click", function (event) {
+    var btn = event.target.closest("[data-cat]");
+    if (!btn) return;
+    var cat = btn.getAttribute("data-cat");
+    state.category = state.category === cat && cat !== "all" ? "all" : cat;
+    state.expanded = null;
+    render();
+  });
+
+  qEl.addEventListener("input", function () {
+    state.query = qEl.value.trim();
+    state.expanded = null;
+    render();
+  });
+  instanceEl.addEventListener("change", function () {
+    state.instance = instanceEl.value;
+    state.expanded = null;
+    render();
+  });
+  databaseEl.addEventListener("change", function () {
+    state.database = databaseEl.value;
+    state.expanded = null;
+    render();
+  });
+  outcomeEl.addEventListener("change", function () {
+    state.outcome = outcomeEl.value;
+    state.expanded = null;
+    render();
+  });
+  clearEl.addEventListener("click", clearAll);
+
+  rowsEl.addEventListener("click", function (event) {
+    var copyBtn = event.target.closest("[data-copy]");
+    if (copyBtn) {
+      var ev = DATA.filter(function (item) { return item.id === copyBtn.getAttribute("data-copy"); })[0];
+      if (!ev) return;
+      copyText(JSON.stringify(ev.raw, null, 2)).then(function (ok) {
+        var original = copyBtn.textContent;
+        copyBtn.textContent = ok ? "Copied" : "Copy failed";
+        window.setTimeout(function () { copyBtn.textContent = original; }, 1400);
+      });
+      return;
+    }
+    if (event.target.closest("[data-clear-all]")) {
+      clearAll();
+      qEl.focus();
+      return;
+    }
+    var row = event.target.closest("tr.event-row");
+    if (!row) return;
+    toggleRow(row.getAttribute("data-id"));
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>

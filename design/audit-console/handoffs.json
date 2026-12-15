@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "chosen": "03-deck.html",
+  "handoffs": {
+    "03-deck.html": {
+      "status": "in_progress",
+      "queued": false,
+      "sentAt": "2026-12-15T18:54:16.366Z",
+      "startedAt": "2026-12-15T18:54:45.354Z",
+      "implementedAt": null,
+      "feature": "odd/tasks/sql-audit-platform.md",
+      "note": "Implementing Deck direction in the Svelte console (web/)"
+    }
+  }
+}

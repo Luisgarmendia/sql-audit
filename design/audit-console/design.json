@@ -1,0 +1,28 @@
+{
+  "title": "Audit console redesign",
+  "brief": "Modern redesign directions for the SQL Audit console (current UI rejected as not modern / dashboard filler)",
+  "feature": "odd/tasks/sql-audit-platform.md",
+  "artboards": [
+    {
+      "file": "01-quiet-ledger.html",
+      "title": "Quiet ledger",
+      "tradeoff": "Calm, readable, document-like; less of a cockpit for spotting patterns",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "02-signal.html",
+      "title": "Signal",
+      "tradeoff": "Best for spotting patterns; denser, more visual weight",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "03-deck.html",
+      "title": "Deck",
+      "tradeoff": "Expert investigation speed; steeper learning, less discoverable",
+      "width": 1440,
+      "height": 900
+    }
+  ]
+}

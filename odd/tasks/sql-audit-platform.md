@@ -268,3 +268,11 @@ Phases are delivery milestones; each task routes to a bounded writer with tests 
   constants module (addresses R2-001/R2-002/R3-001 for the UI). Makefile `web-install`/`web-build`;
   `build` now runs `web-build`. Verified live in browser (seed data, drill-down) and `go test ./...`.
   assess: risk medium, reviewDue false (under budget, no high-risk item).
+- **L14** (console redesign directions) — The production Svelte console was rejected as "not
+  modern, things thrown in just to have them"; three self-contained HTML redesign artboards
+  were written to `design/audit-console/` with a `design.json` manifest, as alternatives for
+  the user to pick from: `01-quiet-ledger.html` (Quiet ledger — light editorial ledger, inline
+  row expansion), `02-signal.html` (Signal — dark observability, category ribbon, histogram
+  time-brush, inspector, fleet strip), `03-deck.html` (Deck — keyboard-first dense terminal,
+  j/k selection, ⌘K palette, status line). All are redesign directions offered to the user
+  (alternatives); no direction has been chosen or implemented in production yet.

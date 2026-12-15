@@ -1,0 +1,1596 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Signal — SQL Audit redesign</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #070b11;
+    --bg-2: #090e16;
+    --surface: #0c131d;
+    --surface-2: #111b28;
+    --surface-3: #162333;
+    --line: #1c2939;
+    --line-2: #26384c;
+    --text: #e8eef7;
+    --muted: #98abc2;
+    --faint: #7d91a9;
+    --accent: #6cb6ff;
+    --accent-soft: rgba(108, 182, 255, 0.14);
+    --login: #7cb7ff;
+    --ddl: #c4a1ff;
+    --dml: #5eead4;
+    --permission: #f5c26b;
+    --admin: #ff9a92;
+    --ok: #7ee2a8;
+    --fail: #ff9a92;
+    --warn: #f5c26b;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+
+  html, body { margin: 0; }
+  html { background: var(--bg); }
+  body {
+    min-height: 100vh;
+    background:
+      radial-gradient(900px 380px at 12% -12%, rgba(108, 182, 255, 0.09), transparent 65%),
+      var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 12.5px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  button, input, select { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .sr-only {
+    position: absolute !important;
+    width: 1px; height: 1px;
+    padding: 0; margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+  .app {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* ---------- Command bar ---------- */
+  .cmdbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px 18px;
+    min-height: 54px;
+    padding: 9px 24px;
+    border-bottom: 1px solid var(--line);
+    background: rgba(9, 14, 22, 0.82);
+  }
+  .brand {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    white-space: nowrap;
+  }
+  .brand-mark {
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    color: var(--accent);
+  }
+  .brand-name {
+    font-size: 13px;
+    font-weight: 650;
+    letter-spacing: 0.01em;
+  }
+  .brand-view {
+    font-size: 11px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--faint);
+  }
+
+  .search {
+    position: relative;
+    flex: 1 1 280px;
+    max-width: 520px;
+    min-width: 200px;
+  }
+  .search svg {
+    position: absolute;
+    left: 10px; top: 50%;
+    width: 14px; height: 14px;
+    transform: translateY(-50%);
+    color: var(--faint);
+    pointer-events: none;
+  }
+  .search input {
+    width: 100%;
+    height: 32px;
+    padding: 4px 40px 4px 32px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    font-size: 12.5px;
+    color: var(--text);
+  }
+  .search input::placeholder { color: var(--faint); opacity: 1; }
+  .search input:hover { border-color: var(--line-2); }
+  .search input:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+    border-color: var(--accent);
+  }
+  .search kbd {
+    position: absolute;
+    right: 8px; top: 50%;
+    transform: translateY(-50%);
+    padding: 1px 5px;
+    border: 1px solid var(--line-2);
+    border-radius: 4px;
+    background: var(--surface-2);
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--muted);
+    pointer-events: none;
+  }
+  .bar-right {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px 16px;
+    margin-left: auto;
+  }
+  .ranges {
+    display: inline-flex;
+    padding: 2px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface);
+  }
+  .ranges button {
+    min-height: 26px;
+    padding: 2px 10px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .ranges button:hover { color: var(--text); background: var(--surface-2); }
+  .ranges button[aria-pressed="true"] {
+    background: var(--surface-3);
+    color: var(--text);
+    box-shadow: inset 0 0 0 1px var(--line-2);
+  }
+  .live {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .live-dot {
+    width: 6px; height: 6px;
+    border-radius: 50%;
+    background: var(--ok);
+    box-shadow: 0 0 0 3px rgba(126, 226, 168, 0.12);
+  }
+
+  main {
+    flex: 1;
+    width: 100%;
+    max-width: 1480px;
+    margin: 0 auto;
+    padding: 14px 24px 10px;
+  }
+
+  /* ---------- Distribution ribbon ---------- */
+  .dist { padding-bottom: 12px; }
+  .dist-head {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    margin-bottom: 8px;
+  }
+  .dist-head h2,
+  .hist-head h2,
+  .events-head h2 {
+    margin: 0;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .dist-sub {
+    font-size: 11px;
+    color: var(--faint);
+    font-variant-numeric: tabular-nums;
+  }
+  .dist-head .zero-btn {
+    margin-left: auto;
+    padding: 2px 6px;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    background: transparent;
+    font-size: 11px;
+    color: var(--faint);
+  }
+  .zero-btn:hover { color: var(--text); border-color: var(--line-2); }
+  .zero-btn[aria-pressed="true"] {
+    color: var(--admin);
+    border-color: var(--admin);
+    background: rgba(255, 154, 146, 0.1);
+  }
+
+  .ribbon {
+    display: flex;
+    gap: 3px;
+    height: 42px;
+    overflow-x: auto;
+  }
+  .seg {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 7px;
+    flex: 1 1 0;
+    min-width: 84px;
+    padding: 0 12px;
+    border: 0;
+    border-top: 2px solid currentColor;
+    border-radius: 5px;
+    background: var(--seg-bg);
+    color: var(--seg-fg);
+    text-align: left;
+    white-space: nowrap;
+    transition: background-color 140ms ease, box-shadow 140ms ease;
+  }
+  .seg:hover { background: var(--seg-bg-hover); }
+  .seg[aria-pressed="true"] {
+    box-shadow: inset 0 0 0 1px var(--seg-fg), 0 0 0 1px var(--seg-fg);
+    background: var(--seg-bg-hover);
+  }
+  .seg-count {
+    font-family: var(--mono);
+    font-size: 14px;
+    font-weight: 700;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+  }
+  .seg-name {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .seg.cat-login { --seg-bg: rgba(124, 183, 255, 0.14); --seg-bg-hover: rgba(124, 183, 255, 0.26); --seg-fg: var(--login); }
+  .seg.cat-ddl { --seg-bg: rgba(196, 161, 255, 0.13); --seg-bg-hover: rgba(196, 161, 255, 0.25); --seg-fg: var(--ddl); }
+  .seg.cat-dml { --seg-bg: rgba(94, 234, 212, 0.12); --seg-bg-hover: rgba(94, 234, 212, 0.24); --seg-fg: var(--dml); }
+  .seg.cat-permission { --seg-bg: rgba(245, 194, 107, 0.12); --seg-bg-hover: rgba(245, 194, 107, 0.24); --seg-fg: var(--permission); }
+  .seg.cat-admin { --seg-bg: rgba(255, 154, 146, 0.12); --seg-bg-hover: rgba(255, 154, 146, 0.24); --seg-fg: var(--admin); }
+
+  /* ---------- Workspace ---------- */
+  .workspace {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 356px;
+    gap: 18px;
+    align-items: start;
+    padding-top: 4px;
+  }
+  .stream { min-width: 0; }
+
+  .hist { padding-bottom: 12px; }
+  .hist-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    margin-bottom: 8px;
+  }
+  .hist-head .hist-sub {
+    margin-left: 8px;
+    font-size: 11px;
+    color: var(--faint);
+    letter-spacing: 0;
+    text-transform: none;
+    font-weight: 400;
+  }
+  .hist-meta {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .hist-wrap { position: relative; user-select: none; }
+  .hist-svg {
+    display: block;
+    width: 100%;
+    height: 108px;
+    cursor: crosshair;
+    touch-action: pan-y;
+  }
+  .hist-svg text { font-family: var(--sans); }
+  .hit {
+    fill: transparent;
+    stroke: transparent;
+    stroke-width: 1;
+    outline: none;
+    cursor: pointer;
+  }
+  .hit:focus-visible {
+    stroke: var(--accent);
+    stroke-width: 2;
+    fill: rgba(108, 182, 255, 0.08);
+  }
+  .axis {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 4px;
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--faint);
+    font-variant-numeric: tabular-nums;
+  }
+  .hist-empty {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 12px;
+    color: var(--muted);
+    pointer-events: none;
+  }
+
+  /* ---------- Events table ---------- */
+  .events-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    margin-bottom: 6px;
+  }
+  .events-head h2:focus-visible { outline-offset: 4px; }
+  .events-meta {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .chips {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-left: auto;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 24px;
+    padding: 1px 4px 1px 8px;
+    border: 1px solid var(--line-2);
+    border-radius: 6px;
+    background: var(--surface-2);
+    color: var(--text);
+    font-size: 11px;
+  }
+  .chip-x {
+    display: inline-grid;
+    place-items: center;
+    width: 18px; height: 18px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: 11px;
+    line-height: 1;
+  }
+  .chip-x:hover { background: var(--surface-3); color: var(--text); }
+  .chip-x:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+  .table-wrap {
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+    overflow: auto;
+    max-height: 452px;
+  }
+  table.events {
+    width: 100%;
+    min-width: 720px;
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+  .events thead th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    padding: 7px 10px;
+    text-align: left;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: var(--faint);
+    background: var(--bg-2);
+    border-bottom: 1px solid var(--line);
+    white-space: nowrap;
+  }
+  .events thead th:first-child { padding-left: 12px; }
+  .events thead th:last-child { padding-right: 12px; }
+  .events tbody td {
+    height: 32px;
+    padding: 5px 10px;
+    border-bottom: 1px solid rgba(28, 41, 57, 0.7);
+    white-space: nowrap;
+    vertical-align: middle;
+  }
+  .events tbody td:first-child { padding-left: 12px; }
+  .events tbody td:last-child { padding-right: 12px; }
+  .events tbody tr:last-child td { border-bottom: 0; }
+
+  tr.event-row {
+    cursor: pointer;
+    transition: background-color 120ms ease;
+  }
+  tr.event-row:hover { background: rgba(22, 35, 51, 0.62); }
+  tr.event-row.is-selected {
+    background: var(--accent-soft);
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
+  tr.event-row.is-selected:hover { background: rgba(108, 182, 255, 0.19); }
+  tr.event-row:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  tr.event-row:focus:not(:focus-visible) { outline: none; }
+
+  .cell-time {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .cat-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+  .cat-tag::before {
+    content: "";
+    width: 6px; height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+    flex: none;
+  }
+  .cat-login { color: var(--login); }
+  .cat-ddl { color: var(--ddl); }
+  .cat-dml { color: var(--dml); }
+  .cat-permission { color: var(--permission); }
+  .cat-admin { color: var(--admin); }
+  .cell-action {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--text);
+  }
+  .cell-principal { font-weight: 600; }
+  .cell-dim { color: var(--muted); }
+  .cell-server { color: var(--faint); }
+  .outcome {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .outcome.ok { color: var(--ok); }
+  .outcome.fail { color: var(--fail); }
+  .outcome .glyph { font-family: var(--mono); font-size: 10px; }
+
+  .empty-row td {
+    height: auto;
+    padding: 26px 12px 28px;
+    white-space: normal;
+    color: var(--muted);
+  }
+  .empty-row p { margin: 0 0 8px; font-size: 13px; color: var(--text); }
+  .empty-row button {
+    min-height: 26px;
+    padding: 3px 9px;
+    border: 1px solid var(--line-2);
+    border-radius: 6px;
+    background: var(--surface-2);
+    font-size: 11.5px;
+    color: var(--text);
+  }
+  .empty-row button:hover { border-color: var(--accent); background: var(--surface-3); }
+
+  /* ---------- Inspector ---------- */
+  .inspector {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 14px 14px 16px;
+    min-width: 0;
+  }
+  .insp-eyebrow {
+    margin: 0 0 4px;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--faint);
+  }
+  .inspector h2 {
+    margin: 0;
+    font-family: var(--mono);
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    overflow-wrap: anywhere;
+  }
+  .insp-title-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .insp-time {
+    margin: 6px 0 0;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .insp-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 10px 0 12px;
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 7px;
+    border: 1px solid var(--line-2);
+    border-radius: 5px;
+    font-size: 10.5px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .badge.ok { color: var(--ok); border-color: rgba(126, 226, 168, 0.4); background: rgba(126, 226, 168, 0.08); }
+  .badge.fail { color: var(--fail); border-color: rgba(255, 154, 146, 0.42); background: rgba(255, 154, 146, 0.09); }
+  .badge.high { color: var(--warn); border-color: rgba(245, 194, 107, 0.38); background: rgba(245, 194, 107, 0.08); }
+
+  .insp-facts {
+    margin: 0 0 12px;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 14px;
+    padding: 11px 0;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+  }
+  .insp-facts div { min-width: 0; }
+  .insp-facts dt {
+    font-size: 9.5px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--faint);
+    margin-bottom: 1px;
+  }
+  .insp-facts dd {
+    margin: 0;
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+  .insp-facts dd.mono { font-size: 11.5px; }
+  .insp-facts .wide { grid-column: 1 / -1; }
+
+  .insp-raw-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 5px;
+  }
+  .insp-raw-head h3 {
+    margin: 0;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.11em;
+    text-transform: uppercase;
+    color: var(--faint);
+  }
+  .copy-btn {
+    min-height: 24px;
+    padding: 2px 7px;
+    border: 1px solid var(--line-2);
+    border-radius: 5px;
+    background: var(--surface-2);
+    font-size: 11px;
+    color: var(--text);
+  }
+  .copy-btn:hover { border-color: var(--accent); background: var(--surface-3); }
+  .raw {
+    margin: 0;
+    padding: 10px 11px;
+    max-height: 214px;
+    overflow: auto;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    line-height: 1.6;
+    color: #c8d6e6;
+    tab-size: 2;
+    white-space: pre;
+  }
+  .raw:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .insp-empty {
+    margin: 8px 0 0;
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--muted);
+  }
+
+  /* ---------- Fleet strip ---------- */
+  .fleet {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    padding: 9px 24px;
+    border-top: 1px solid var(--line);
+    background: var(--bg-2);
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .fleet-label {
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.11em;
+    text-transform: uppercase;
+    color: var(--faint);
+  }
+  .fleet-instances {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 6px;
+  }
+  .inst-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 26px;
+    padding: 2px 8px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .inst-btn:hover { border-color: var(--line-2); background: var(--surface); color: var(--text); }
+  .inst-btn[aria-pressed="true"] {
+    border-color: var(--line-2);
+    background: var(--surface-2);
+    color: var(--text);
+    box-shadow: inset 0 0 0 1px rgba(108, 182, 255, 0.35);
+  }
+  .inst-name { font-family: var(--mono); color: var(--text); font-size: 11px; }
+  .inst-count { font-family: var(--mono); color: var(--muted); }
+  .agent {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 10.5px;
+    color: var(--faint);
+  }
+  .agent-dot {
+    width: 6px; height: 6px;
+    border-radius: 50%;
+    background: var(--ok);
+    flex: none;
+  }
+  .agent.is-offline { color: var(--warn); }
+  .agent.is-offline .agent-dot {
+    background: transparent;
+    box-shadow: inset 0 0 0 1.5px var(--warn);
+  }
+  .agent-ver { font-family: var(--mono); font-size: 10px; color: var(--faint); }
+  .fleet-sep { width: 1px; height: 16px; background: var(--line); flex: none; }
+  .fleet-dbs { font-size: 11px; color: var(--muted); }
+  .fleet-dbs b { font-weight: 500; color: var(--faint); margin-right: 4px; }
+  .fleet-dbs span { white-space: nowrap; }
+
+  footer.foot {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 4px 18px;
+    padding: 8px 24px 10px;
+    font-size: 11px;
+    color: var(--faint);
+  }
+  footer.foot p { margin: 0; }
+  footer.foot strong { color: var(--muted); font-weight: 600; }
+  footer.foot .num { font-family: var(--mono); letter-spacing: 0.05em; }
+
+  @media (min-width: 1181px) {
+    .inspector { position: sticky; top: 68px; align-self: start; }
+  }
+  @media (max-width: 1180px) {
+    .workspace { grid-template-columns: minmax(0, 1fr); }
+    .inspector { margin-top: 2px; }
+    .fleet-sep { display: none; }
+  }
+  @media (max-width: 1000px) {
+    .seg { min-width: 104px; padding: 0 9px; gap: 5px; }
+  }
+  @media (max-width: 860px) {
+    .cmdbar { padding: 9px 14px; }
+    main { padding: 12px 14px 8px; }
+    .fleet { padding: 8px 14px; }
+    footer.foot { padding: 8px 14px 10px; }
+    .search { order: 3; flex-basis: 100%; max-width: none; }
+    .chips { margin-left: 0; }
+    .insp-facts { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  }
+  @media (max-width: 520px) {
+    .brand-view { display: none; }
+    .bar-right { margin-left: 0; }
+    .axis { font-size: 9px; }
+    .insp-facts { grid-template-columns: minmax(0, 1fr); }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.001ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.001ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="cmdbar" aria-label="Console command bar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">SA</span>
+      <span class="brand-name">SQL Audit</span>
+      <span class="brand-view">Audit log</span>
+    </div>
+
+    <label class="search">
+      <span class="sr-only">Search audit events</span>
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+        <circle cx="7" cy="7" r="4.4"></circle>
+        <path d="M10.4 10.4 14 14"></path>
+      </svg>
+      <input type="search" id="q" placeholder="Search action, principal, host…" autocomplete="off" spellcheck="false">
+      <kbd aria-hidden="true">/</kbd>
+    </label>
+
+    <div class="bar-right">
+      <div class="ranges" role="group" aria-label="Time range">
+        <button type="button" data-range="15m" aria-pressed="false" title="Last 15 minutes">15m</button>
+        <button type="button" data-range="1h" aria-pressed="true" title="Last hour">1h</button>
+        <button type="button" data-range="24h" aria-pressed="false" title="Last 24 hours">24h</button>
+      </div>
+      <span class="live"><span class="live-dot" aria-hidden="true"></span>Live · updated 12s ago</span>
+    </div>
+  </header>
+
+  <main>
+    <section class="dist" id="dist" aria-labelledby="dist-title">
+      <div class="dist-head">
+        <h2 id="dist-title">Category mix</h2>
+        <span class="dist-sub" id="distSub">last hour · 12 events</span>
+        <button type="button" class="zero-btn" data-cat="admin" aria-pressed="false">Admin 0</button>
+      </div>
+      <div class="ribbon" id="ribbon" role="group" aria-label="Category distribution. Select a segment to filter events by category."></div>
+    </section>
+
+    <div class="workspace">
+      <div class="stream">
+        <section class="hist" aria-labelledby="hist-title">
+          <div class="hist-head">
+            <h2 id="hist-title">Event activity <span class="hist-sub" id="histSub">Last hour · 12 × 5m buckets</span></h2>
+            <span class="hist-meta" id="histMeta">12 events</span>
+          </div>
+          <div class="hist-wrap" id="histWrap">
+            <div id="histMount"></div>
+            <div class="axis" id="histAxis" aria-hidden="true"></div>
+            <p class="hist-empty" id="histEmpty" hidden>No matching events</p>
+          </div>
+        </section>
+
+        <section class="events" aria-labelledby="events-title">
+          <div class="events-head">
+            <h2 id="events-title" tabindex="-1">Events</h2>
+            <span class="events-meta" id="eventsMeta" role="status" aria-live="polite">12 events</span>
+            <div class="chips" id="chips"></div>
+          </div>
+          <div class="table-wrap">
+            <table class="events">
+              <caption class="sr-only">Audit events matching the current filters. Use arrow keys to move between events and Enter to select one.</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Time (UTC)</th>
+                  <th scope="col">Category</th>
+                  <th scope="col">Action</th>
+                  <th scope="col">Principal</th>
+                  <th scope="col">Instance</th>
+                  <th scope="col">Database</th>
+                  <th scope="col">Result</th>
+                </tr>
+              </thead>
+              <tbody id="rows"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <aside class="inspector" id="inspector" aria-labelledby="insp-title"></aside>
+    </div>
+  </main>
+
+  <section class="fleet" aria-label="Fleet status and instance filter">
+    <span class="fleet-label">Fleet</span>
+    <div class="fleet-instances">
+      <button type="button" class="inst-btn" data-instance="sql-prod-01" aria-pressed="false">
+        <span class="inst-name">sql-prod-01</span>
+        <span class="inst-count">8</span>
+        <span class="agent"><span class="agent-dot" aria-hidden="true"></span>online <span class="agent-ver">v0.1.0</span></span>
+      </button>
+      <button type="button" class="inst-btn" data-instance="sql-bi-02" aria-pressed="false">
+        <span class="inst-name">sql-bi-02</span>
+        <span class="inst-count">3</span>
+        <span class="agent is-offline"><span class="agent-dot" aria-hidden="true"></span>offline <span class="agent-ver">v0.1.0</span></span>
+      </button>
+      <button type="button" class="inst-btn" data-instance="sql-legacy-03" aria-pressed="false">
+        <span class="inst-name">sql-legacy-03</span>
+        <span class="inst-count">1</span>
+        <span class="agent"><span class="agent-dot" aria-hidden="true"></span>online <span class="agent-ver">v0.1.0</span></span>
+      </button>
+    </div>
+    <span class="fleet-sep" aria-hidden="true"></span>
+    <span class="fleet-dbs"><b>Databases</b>
+      <span>Analytics 3</span> · <span>Billing 3</span> · <span>LegacyERP 1</span> · <span>Warehouse 1</span>
+    </span>
+  </section>
+
+  <footer class="foot">
+    <p><strong>Signal</strong> — best for spotting patterns; denser, more visual weight.</p>
+    <p class="num">Design direction 02 / 03</p>
+  </footer>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var DATA = [
+    {
+      id: "e01", occurred_at: "2026-12-15T17:14:22Z", instance: "sql-prod-01", database: null,
+      category: "login", action: "LOGIN_SUCCEEDED", principal: "svc_reporting", outcome: "success",
+      client_host: "10.0.1.20", object_name: null, severity: "low", session_id: 58, sequence_no: 48213,
+      raw: { action_id: "LGIS", succeeded: true, server_principal_name: "svc_reporting", client_ip: "10.0.1.20", application_name: "ReportingService", session_id: 58, sequence_no: 48213 }
+    },
+    {
+      id: "e02", occurred_at: "2026-12-15T17:12:48Z", instance: "sql-prod-01", database: null,
+      category: "login", action: "LOGIN_FAILED", principal: "sa", outcome: "failed",
+      client_host: "203.0.113.77", object_name: null, severity: "high", session_id: 51, sequence_no: 48210,
+      raw: { action_id: "LGIF", succeeded: false, server_principal_name: "sa", client_ip: "203.0.113.77", application_name: "sqlcmd", error_number: 18456, state: 8, session_id: 51, sequence_no: 48210 }
+    },
+    {
+      id: "e03", occurred_at: "2026-12-15T17:11:55Z", instance: "sql-prod-01", database: null,
+      category: "login", action: "LOGIN_FAILED", principal: "sa", outcome: "failed",
+      client_host: "203.0.113.77", object_name: null, severity: "high", session_id: 51, sequence_no: 48208,
+      raw: { action_id: "LGIF", succeeded: false, server_principal_name: "sa", client_ip: "203.0.113.77", application_name: "sqlcmd", error_number: 18456, state: 8, session_id: 51, sequence_no: 48208 }
+    },
+    {
+      id: "e04", occurred_at: "2026-12-15T17:10:30Z", instance: "sql-prod-01", database: null,
+      category: "login", action: "LOGIN_FAILED", principal: "sa", outcome: "failed",
+      client_host: "203.0.113.77", object_name: null, severity: "high", session_id: 51, sequence_no: 48205,
+      raw: { action_id: "LGIF", succeeded: false, server_principal_name: "sa", client_ip: "203.0.113.77", application_name: "sqlcmd", error_number: 18456, state: 8, session_id: 51, sequence_no: 48205 }
+    },
+    {
+      id: "e05", occurred_at: "2026-12-15T17:04:11Z", instance: "sql-prod-01", database: "Billing",
+      category: "ddl", action: "CREATE_TABLE", principal: "dbo", outcome: "success",
+      client_host: "10.0.1.5", object_name: "dbo.Invoices", severity: "medium", session_id: 44, sequence_no: 48190,
+      raw: { action_id: "CRTB", succeeded: true, server_principal_name: "dbo", database_name: "Billing", schema_name: "dbo", object_name: "Invoices", statement: "CREATE TABLE dbo.Invoices (InvoiceId int NOT NULL, CustomerId int NOT NULL, Total decimal(12,2) NULL, CreatedAt datetime2 NOT NULL)", client_ip: "10.0.1.5", session_id: 44, sequence_no: 48190 }
+    },
+    {
+      id: "e06", occurred_at: "2026-12-15T16:58:40Z", instance: "sql-prod-01", database: "Billing",
+      category: "dml", action: "UPDATE", principal: "app_billing", outcome: "success",
+      client_host: "10.0.1.31", object_name: "dbo.Invoices", severity: "low", session_id: 47, sequence_no: 48184,
+      raw: { action_id: "UPDT", succeeded: true, server_principal_name: "app_billing", database_name: "Billing", schema_name: "dbo", object_name: "Invoices", statement: "UPDATE dbo.Invoices SET Total = @p0 WHERE InvoiceId = @p1", rows_affected: 1, client_ip: "10.0.1.31", application_name: "BillingApi", session_id: 47, sequence_no: 48184 }
+    },
+    {
+      id: "e07", occurred_at: "2026-12-15T16:52:03Z", instance: "sql-prod-01", database: "Billing",
+      category: "permission", action: "GRANT", principal: "dbo", outcome: "success",
+      client_host: "10.0.1.5", object_name: "dbo.Invoices", severity: "medium", session_id: 44, sequence_no: 48171,
+      raw: { action_id: "GRNT", succeeded: true, server_principal_name: "dbo", database_name: "Billing", object_name: "dbo.Invoices", statement: "GRANT SELECT ON dbo.Invoices TO app_billing", client_ip: "10.0.1.5", session_id: 44, sequence_no: 48171 }
+    },
+    {
+      id: "e08", occurred_at: "2026-12-15T16:41:27Z", instance: "sql-prod-01", database: "Warehouse",
+      category: "ddl", action: "ALTER_TABLE", principal: "dbo", outcome: "success",
+      client_host: "10.0.1.5", object_name: "dbo.StockLevels", severity: "medium", session_id: 44, sequence_no: 48160,
+      raw: { action_id: "ALTR", succeeded: true, server_principal_name: "dbo", database_name: "Warehouse", schema_name: "dbo", object_name: "StockLevels", statement: "ALTER TABLE dbo.StockLevels ADD ReorderPoint int NULL", client_ip: "10.0.1.5", session_id: 44, sequence_no: 48160 }
+    },
+    {
+      id: "e09", occurred_at: "2026-12-15T16:33:19Z", instance: "sql-bi-02", database: "Analytics",
+      category: "login", action: "LOGIN_SUCCEEDED", principal: "bi_reader", outcome: "success",
+      client_host: "10.0.2.9", object_name: null, severity: "low", session_id: 19, sequence_no: 33102,
+      raw: { action_id: "LGIS", succeeded: true, server_principal_name: "bi_reader", database_name: "Analytics", client_ip: "10.0.2.9", application_name: "PowerBI-Gateway", session_id: 19, sequence_no: 33102 }
+    },
+    {
+      id: "e10", occurred_at: "2026-12-15T16:29:04Z", instance: "sql-bi-02", database: "Analytics",
+      category: "dml", action: "SELECT", principal: "bi_reader", outcome: "success",
+      client_host: "10.0.2.9", object_name: "dbo.SalesFact", severity: "low", session_id: 19, sequence_no: 33098,
+      raw: { action_id: "SLCT", succeeded: true, server_principal_name: "bi_reader", database_name: "Analytics", schema_name: "dbo", object_name: "SalesFact", statement: "SELECT TOP (500) DateKey, RegionId, NetSales FROM dbo.SalesFact WHERE DateKey >= @p0", rows_affected: 500, client_ip: "10.0.2.9", session_id: 19, sequence_no: 33098 }
+    },
+    {
+      id: "e11", occurred_at: "2026-12-15T16:24:36Z", instance: "sql-bi-02", database: "Analytics",
+      category: "ddl", action: "DROP_TABLE", principal: "bi_admin", outcome: "failed",
+      client_host: "10.0.2.9", object_name: "dbo.SalesStaging", severity: "high", session_id: 22, sequence_no: 33091,
+      raw: { action_id: "DRPT", succeeded: false, server_principal_name: "bi_admin", database_name: "Analytics", schema_name: "dbo", object_name: "SalesStaging", statement: "DROP TABLE dbo.SalesStaging", error_message: "Cannot drop table because it is referenced by a foreign key constraint", client_ip: "10.0.2.9", session_id: 22, sequence_no: 33091 }
+    },
+    {
+      id: "e12", occurred_at: "2026-12-15T16:19:52Z", instance: "sql-legacy-03", database: "LegacyERP",
+      category: "login", action: "LOGIN_FAILED", principal: "old_app", outcome: "failed",
+      client_host: "10.0.3.4", object_name: null, severity: "medium", session_id: 7, sequence_no: 12044,
+      raw: { action_id: "LGIF", succeeded: false, server_principal_name: "old_app", database_name: "LegacyERP", client_ip: "10.0.3.4", application_name: "LegacyERP-Client", error_number: 18456, state: 5, session_id: 7, sequence_no: 12044 }
+    }
+  ];
+
+  var CAT_LABEL = { login: "Login", ddl: "DDL", dml: "DML", permission: "Permission", admin: "Admin" };
+  var CAT_ORDER = ["login", "ddl", "dml", "permission", "admin"];
+  var CAT_COLOR = { login: "#7cb7ff", ddl: "#c4a1ff", dml: "#5eead4", permission: "#f5c26b", admin: "#ff9a92" };
+  var NOW = Date.parse("2026-12-15T17:15:30Z");
+  var RANGES = {
+    "15m": { ms: 15 * 60 * 1000, label: "Last 15 minutes", short: "last 15m", bins: 5, bucketLabel: "3m buckets" },
+    "1h": { ms: 60 * 60 * 1000, label: "Last hour", short: "last hour", bins: 12, bucketLabel: "5m buckets" },
+    "24h": { ms: 24 * 60 * 60 * 1000, label: "Last 24 hours", short: "last 24h", bins: 12, bucketLabel: "2h buckets" }
+  };
+
+  var state = {
+    range: "1h",
+    category: "all",
+    query: "",
+    instance: "all",
+    brush: null,
+    selected: "e02"
+  };
+
+  var qEl = document.getElementById("q");
+  var ribbonEl = document.getElementById("ribbon");
+  var distEl = document.getElementById("dist");
+  var distSubEl = document.getElementById("distSub");
+  var histWrap = document.getElementById("histWrap");
+  var histMount = document.getElementById("histMount");
+  var histAxis = document.getElementById("histAxis");
+  var histSub = document.getElementById("histSub");
+  var histMeta = document.getElementById("histMeta");
+  var histEmpty = document.getElementById("histEmpty");
+  var rowsEl = document.getElementById("rows");
+  var eventsMeta = document.getElementById("eventsMeta");
+  var chipsEl = document.getElementById("chips");
+  var inspectorEl = document.getElementById("inspector");
+
+  var currentBins = 12;
+  var drag = null;
+  var preview = null;
+
+  function esc(value) {
+    return String(value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function pad2(n) { return n < 10 ? "0" + n : String(n); }
+
+  function clockOf(ms, withDate) {
+    var d = new Date(ms);
+    var hm = pad2(d.getUTCHours()) + ":" + pad2(d.getUTCMinutes());
+    if (!withDate) return hm;
+    return d.getUTCDate() + " " + ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.getUTCMonth()] + " " + hm;
+  }
+
+  function timeOf(iso) { return iso.slice(11, 19); }
+
+  function relativeOf(iso) {
+    var diff = Math.max(0, NOW - Date.parse(iso));
+    var mins = Math.round(diff / 60000);
+    if (mins < 1) return "just now";
+    if (mins < 60) return mins + "m ago";
+    var h = Math.floor(mins / 60);
+    var m = mins % 60;
+    return h + "h " + m + "m ago";
+  }
+
+  function outcomeText(outcome) { return outcome === "failed" ? "Failed" : "Success"; }
+
+  function matchesQuery(ev) {
+    if (!state.query) return true;
+    var q = state.query.toLowerCase();
+    var hay = [
+      ev.action, ev.principal, ev.instance, ev.database || "server level",
+      ev.client_host, ev.object_name || "", ev.category, CAT_LABEL[ev.category] || "",
+      ev.outcome, ev.severity
+    ].join(" ").toLowerCase();
+    return hay.indexOf(q) !== -1;
+  }
+
+  function matchesBase(ev) {
+    if (state.category !== "all" && ev.category !== state.category) return false;
+    if (state.instance !== "all" && ev.instance !== state.instance) return false;
+    return matchesQuery(ev);
+  }
+
+  function inRange(ev, winStart, ms) {
+    var t = Date.parse(ev.occurred_at);
+    return t >= winStart && t <= NOW && t <= winStart + ms;
+  }
+
+  function bucketIndex(ev, winStart, binSize, bins) {
+    var idx = Math.floor((Date.parse(ev.occurred_at) - winStart) / binSize);
+    return Math.max(0, Math.min(bins - 1, idx));
+  }
+
+  function compute() {
+    var r = RANGES[state.range];
+    var winStart = NOW - r.ms;
+    var binSize = r.ms / r.bins;
+    var rangeEvents = DATA.filter(function (ev) { return inRange(ev, winStart, r.ms); });
+    var base = rangeEvents.filter(matchesBase);
+    var buckets = [];
+    for (var i = 0; i < r.bins; i++) buckets.push({ total: 0, byCat: {} });
+    base.forEach(function (ev) {
+      var idx = bucketIndex(ev, winStart, binSize, r.bins);
+      buckets[idx].total += 1;
+      buckets[idx].byCat[ev.category] = (buckets[idx].byCat[ev.category] || 0) + 1;
+    });
+    var visible = base.filter(function (ev) {
+      if (!state.brush) return true;
+      var idx = bucketIndex(ev, winStart, binSize, r.bins);
+      return idx >= state.brush.start && idx <= state.brush.end;
+    });
+    return { r: r, winStart: winStart, binSize: binSize, rangeEvents: rangeEvents, base: base, buckets: buckets, visible: visible };
+  }
+
+  function brushLabel(bins, winStart, binSize) {
+    var withDate = state.range === "24h";
+    var from = clockOf(winStart + bins.start * binSize, withDate);
+    var to = clockOf(winStart + (bins.end + 1) * binSize, withDate);
+    return from + "–" + to;
+  }
+
+  function captureFocus() {
+    var a = document.activeElement;
+    if (!a || a === document.body) return null;
+    if (a.id === "q") return { id: "q" };
+    if (a.dataset) {
+      if (a.dataset.cat) return { cat: a.dataset.cat };
+      if (a.dataset.row) return { row: a.dataset.row };
+      if (a.dataset.bucket !== undefined) return { bucket: a.dataset.bucket };
+      if (a.dataset.range) return { range: a.dataset.range };
+      if (a.dataset.instance) return { instance: a.dataset.instance };
+      if (a.dataset.chip) return { chip: a.dataset.chip };
+    }
+    return null;
+  }
+
+  function restoreFocus(token) {
+    if (!token) return;
+    var el = null;
+    if (token.id === "q") el = qEl;
+    else if (token.cat) el = document.querySelector('[data-cat="' + token.cat + '"]');
+    else if (token.row) el = rowsEl.querySelector('tr.event-row[data-row="' + token.row + '"]');
+    else if (token.bucket !== undefined) el = histWrap.querySelector('[data-bucket="' + token.bucket + '"]');
+    else if (token.range) el = document.querySelector('[data-range="' + token.range + '"]');
+    else if (token.instance) el = document.querySelector('[data-instance="' + token.instance + '"]');
+    if (!el) el = document.getElementById("events-title");
+    if (el && typeof el.focus === "function") el.focus();
+  }
+
+  function renderRibbon(ctx) {
+    var counts = {};
+    CAT_ORDER.forEach(function (c) { counts[c] = 0; });
+    ctx.rangeEvents.forEach(function (ev) { counts[ev.category] = (counts[ev.category] || 0) + 1; });
+    distSubEl.textContent = ctx.r.short + " · " + ctx.rangeEvents.length + " events";
+    var html = "";
+    CAT_ORDER.forEach(function (cat) {
+      var count = counts[cat];
+      if (!count) return;
+      var active = state.category === cat;
+      html +=
+        '<button type="button" class="seg cat-' + cat + '" data-cat="' + cat + '" aria-pressed="' + (active ? "true" : "false") + '"' +
+        ' style="flex-grow:' + count + '" title="Filter by ' + esc(CAT_LABEL[cat]) + ' (' + count + ')">' +
+          '<span class="seg-count">' + count + "</span>" +
+          '<span class="seg-name">' + esc(CAT_LABEL[cat]) + "</span>" +
+        "</button>";
+    });
+    ribbonEl.innerHTML = html;
+    var adminBtn = distEl.querySelector(".zero-btn");
+    adminBtn.setAttribute("aria-pressed", state.category === "admin" ? "true" : "false");
+    adminBtn.textContent = "Admin 0";
+  }
+
+  function renderHistogram(ctx) {
+    currentBins = ctx.r.bins;
+    histSub.textContent = ctx.r.label + " · " + ctx.r.bins + " × " + ctx.r.bucketLabel;
+    histMeta.textContent = ctx.base.length + (ctx.base.length === 1 ? " event" : " events");
+
+    var maxTotal = 1;
+    ctx.buckets.forEach(function (b) { if (b.total > maxTotal) maxTotal = b.total; });
+
+    var W = 960;
+    var slot = W / ctx.r.bins;
+    var plotTop = 12;
+    var plotBottom = 100;
+    var plotH = plotBottom - plotTop;
+    var unit = plotH / maxTotal;
+    var barW = Math.max(6, slot * 0.58);
+    var parts = [];
+    parts.push('<line x1="0" x2="' + W + '" y1="' + plotBottom + '" y2="' + plotBottom + '" stroke="#223246" stroke-width="1"/>');
+    parts.push('<line x1="0" x2="' + W + '" y1="' + (plotBottom - plotH / 2) + '" y2="' + (plotBottom - plotH / 2) + '" stroke="#162231" stroke-width="1"/>');
+    parts.push('<g aria-hidden="true">');
+    ctx.buckets.forEach(function (bucket, i) {
+      if (!bucket.total) return;
+      var x = i * slot + (slot - barW) / 2;
+      var cursorY = plotBottom;
+      CAT_ORDER.forEach(function (cat) {
+        var count = bucket.byCat[cat] || 0;
+        if (!count) return;
+        var h = count * unit;
+        var y = cursorY - h;
+        parts.push('<rect x="' + x.toFixed(2) + '" y="' + y.toFixed(2) + '" width="' + barW.toFixed(2) + '" height="' + Math.max(0.5, h - 0.6).toFixed(2) + '" fill="' + CAT_COLOR[cat] + '" opacity="0.9"/>');
+        cursorY = y;
+      });
+    });
+    parts.push("</g>");
+    parts.push('<rect id="brushOverlay" x="0" y="2" width="0" height="102" rx="4" fill="rgba(108,182,255,0.10)" stroke="rgba(108,182,255,0.6)" stroke-width="1" pointer-events="none" opacity="0"/>');
+    ctx.buckets.forEach(function (bucket, i) {
+      var x = i * slot + 2;
+      var w = slot - 4;
+      var startLabel = clockOf(ctx.winStart + i * (ctx.r.ms / ctx.r.bins), state.range === "24h");
+      var endLabel = clockOf(ctx.winStart + (i + 1) * (ctx.r.ms / ctx.r.bins), state.range === "24h");
+      parts.push(
+        '<rect class="hit" data-bucket="' + i + '" x="' + x.toFixed(2) + '" y="0" width="' + w.toFixed(2) + '" height="104" tabindex="0" role="button"' +
+        ' aria-label="' + esc(startLabel + " to " + endLabel + ", " + bucket.total + (bucket.total === 1 ? " event" : " events") + ". Filter time range.") + '"></rect>'
+      );
+    });
+    histMount.innerHTML =
+      '<svg id="histSvg" class="hist-svg" viewBox="0 0 960 108" preserveAspectRatio="none" role="group" aria-label="Event histogram by time bucket. Drag to brush a time range, or focus a bucket and press Enter to filter.">' +
+        parts.join("") +
+      "</svg>";
+
+    var tickCount = 5;
+    var axisHtml = "";
+    for (var t = 0; t < tickCount; t++) {
+      var ms = ctx.winStart + (ctx.r.ms * t) / (tickCount - 1);
+      axisHtml += "<span>" + esc(clockOf(ms, state.range === "24h")) + "</span>";
+    }
+    histAxis.innerHTML = axisHtml;
+    histEmpty.hidden = ctx.base.length > 0;
+
+    updateOverlay();
+  }
+
+  function updateOverlay() {
+    var overlay = document.getElementById("brushOverlay");
+    if (!overlay) return;
+    var active = drag ? preview : state.brush;
+    if (!active) {
+      overlay.setAttribute("opacity", "0");
+      return;
+    }
+    var n = currentBins;
+    var slot = 960 / n;
+    var x = active.start * slot + 1;
+    var w = Math.max(2, (active.end - active.start + 1) * slot - 2);
+    overlay.setAttribute("x", x.toFixed(2));
+    overlay.setAttribute("width", w.toFixed(2));
+    overlay.setAttribute("opacity", "1");
+  }
+
+  function renderTable(ctx) {
+    if (ctx.visible.length === 0) {
+      rowsEl.innerHTML =
+        '<tr class="empty-row"><td colspan="7">' +
+          "<p>No events match the current filters.</p>" +
+          '<button type="button" data-clear-all>Reset filters</button>' +
+        "</td></tr>";
+      return;
+    }
+    var html = "";
+    ctx.visible.forEach(function (ev) {
+      var selected = state.selected === ev.id;
+      var catClass = "cat-" + ev.category;
+      var resultClass = ev.outcome === "failed" ? "fail" : "ok";
+      var glyph = ev.outcome === "failed" ? "✕" : "✓";
+      var dbCell = ev.database === null
+        ? '<td class="cell-server">Server level</td>'
+        : '<td class="cell-dim">' + esc(ev.database) + "</td>";
+      html +=
+        '<tr class="event-row' + (selected ? " is-selected" : "") + '" data-row="' + ev.id + '" tabindex="0"' +
+        (selected ? ' aria-current="true"' : "") + ">" +
+          '<td class="cell-time"><time datetime="' + esc(ev.occurred_at) + '">' + timeOf(ev.occurred_at) + "</time></td>" +
+          '<td><span class="cat-tag ' + catClass + '">' + esc(CAT_LABEL[ev.category] || ev.category) + "</span></td>" +
+          '<td class="cell-action">' + esc(ev.action) + "</td>" +
+          '<td class="cell-principal">' + esc(ev.principal) + "</td>" +
+          '<td class="cell-dim">' + esc(ev.instance) + "</td>" +
+          dbCell +
+          '<td><span class="outcome ' + resultClass + '"><span class="glyph" aria-hidden="true">' + glyph + "</span>" + outcomeText(ev.outcome) + "</span></td>" +
+        "</tr>";
+    });
+    rowsEl.innerHTML = html;
+  }
+
+  function renderInspector(ctx) {
+    var ev = null;
+    for (var i = 0; i < ctx.visible.length; i++) {
+      if (ctx.visible[i].id === state.selected) { ev = ctx.visible[i]; break; }
+    }
+    if (!ev) {
+      inspectorEl.innerHTML =
+        '<p class="insp-eyebrow">Inspector</p>' +
+        '<h2 id="insp-title">No event selected</h2>' +
+        '<p class="insp-empty">No events match the current filters. Adjust the time range or clear a filter to bring events back.</p>';
+      return;
+    }
+    var catClass = "cat-" + ev.category;
+    var resultClass = ev.outcome === "failed" ? "fail" : "ok";
+    var glyph = ev.outcome === "failed" ? "✕" : "✓";
+    var sevClass = ev.severity === "high" ? " high" : "";
+    var dbText = ev.database === null ? "Server level" : esc(ev.database);
+    var objText = ev.object_name ? esc(ev.object_name) : "—";
+    inspectorEl.innerHTML =
+      '<p class="insp-eyebrow">Selected event</p>' +
+      '<div class="insp-title-row">' +
+        '<h2 id="insp-title">' + esc(ev.action) + "</h2>" +
+        '<span class="cat-tag ' + catClass + '">' + esc(CAT_LABEL[ev.category] || ev.category) + "</span>" +
+      "</div>" +
+      '<p class="insp-time"><time datetime="' + esc(ev.occurred_at) + '">' + esc(ev.occurred_at.replace("T", " ").replace("Z", " UTC")) + "</time> · " + esc(relativeOf(ev.occurred_at)) + "</p>" +
+      '<div class="insp-badges">' +
+        '<span class="badge ' + resultClass + '"><span aria-hidden="true">' + glyph + "</span>" + outcomeText(ev.outcome) + "</span>" +
+        '<span class="badge' + sevClass + '">Severity: ' + esc(ev.severity) + "</span>" +
+      "</div>" +
+      '<dl class="insp-facts">' +
+        '<div><dt>Instance</dt><dd class="mono">' + esc(ev.instance) + "</dd></div>" +
+        '<div><dt>Database</dt><dd>' + dbText + "</dd></div>" +
+        '<div><dt>Principal</dt><dd>' + esc(ev.principal) + "</dd></div>" +
+        '<div><dt>Client host</dt><dd class="mono">' + esc(ev.client_host) + "</dd></div>" +
+        '<div><dt>Object</dt><dd class="mono">' + objText + "</dd></div>" +
+        '<div><dt>Session</dt><dd class="mono">' + esc(ev.session_id) + "</dd></div>" +
+        '<div><dt>Sequence</dt><dd class="mono">' + esc(ev.sequence_no) + "</dd></div>" +
+        '<div><dt>Severity</dt><dd>' + esc(ev.severity) + "</dd></div>" +
+      "</dl>" +
+      '<div class="insp-raw-head">' +
+        "<h3>Raw JSON</h3>" +
+        '<button type="button" class="copy-btn" data-copy>Copy JSON</button>' +
+      "</div>" +
+      '<pre class="raw" tabindex="0" aria-label="Raw JSON for ' + esc(ev.action) + '">' + esc(JSON.stringify(ev.raw, null, 2)) + "</pre>";
+  }
+
+  function renderFleet() {
+    var buttons = document.querySelectorAll(".inst-btn");
+    for (var i = 0; i < buttons.length; i++) {
+      var btn = buttons[i];
+      btn.setAttribute("aria-pressed", btn.getAttribute("data-instance") === state.instance ? "true" : "false");
+    }
+  }
+
+  function renderMeta(ctx) {
+    var anyFilter = state.category !== "all" || state.query !== "" || state.instance !== "all" || state.brush;
+    var text = ctx.visible.length + (anyFilter ? " of " + DATA.length : "") + (ctx.visible.length === 1 ? " event" : " events");
+    eventsMeta.textContent = text;
+
+    var rangeButtons = document.querySelectorAll("[data-range]");
+    for (var i = 0; i < rangeButtons.length; i++) {
+      var btn = rangeButtons[i];
+      btn.setAttribute("aria-pressed", btn.getAttribute("data-range") === state.range ? "true" : "false");
+    }
+
+    var chips = [];
+    if (state.category !== "all") {
+      chips.push({ key: "category", label: "Category: " + (CAT_LABEL[state.category] || state.category) });
+    }
+    if (state.query) chips.push({ key: "query", label: "Search: “" + state.query + "”" });
+    if (state.instance !== "all") chips.push({ key: "instance", label: "Instance: " + state.instance });
+    if (state.brush) {
+      chips.push({ key: "brush", label: "Time: " + brushLabel(state.brush, ctx.winStart, ctx.binSize) });
+    }
+    chipsEl.innerHTML = chips.map(function (chip) {
+      return '<span class="chip">' + esc(chip.label) +
+        '<button type="button" class="chip-x" data-chip="' + chip.key + '" aria-label="Remove filter: ' + esc(chip.label) + '">×</button></span>';
+    }).join("");
+  }
+
+  function renderAll(opts) {
+    opts = opts || {};
+    var token = opts.restore !== undefined ? opts.restore : captureFocus();
+    var ctx = compute();
+
+    if (!ctx.visible.some(function (ev) { return ev.id === state.selected; })) {
+      state.selected = ctx.visible.length ? ctx.visible[0].id : null;
+    }
+
+    renderRibbon(ctx);
+    renderHistogram(ctx);
+    renderTable(ctx);
+    renderInspector(ctx);
+    renderFleet();
+    renderMeta(ctx);
+
+    if (opts.focusSelector) {
+      var f = document.querySelector(opts.focusSelector);
+      if (f && typeof f.focus === "function") f.focus();
+    } else if (token) {
+      restoreFocus(token);
+    }
+  }
+
+  function selectEvent(id, focusRow) {
+    state.selected = id;
+    renderAll(focusRow ? { focusSelector: 'tr.event-row[data-row="' + id + '"]' } : {});
+  }
+
+  function clearAll() {
+    state.category = "all";
+    state.query = "";
+    state.instance = "all";
+    state.brush = null;
+    qEl.value = "";
+    renderAll();
+  }
+
+  function bucketFromX(clientX) {
+    var svg = document.getElementById("histSvg");
+    if (!svg) return null;
+    var box = svg.getBoundingClientRect();
+    if (!box.width) return null;
+    var ratio = (clientX - box.left) / box.width;
+    return Math.max(0, Math.min(currentBins - 1, Math.floor(ratio * currentBins)));
+  }
+
+  function toggleBucket(i) {
+    if (state.brush && state.brush.start === i && state.brush.end === i) {
+      state.brush = null;
+    } else {
+      state.brush = { start: i, end: i };
+    }
+    renderAll({ focusSelector: '[data-bucket="' + i + '"]' });
+  }
+
+  function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      return navigator.clipboard.writeText(text).then(function () { return true; }, function () { return false; });
+    }
+    try {
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = document.execCommand("copy");
+      ta.remove();
+      return Promise.resolve(ok);
+    } catch (err) {
+      return Promise.resolve(false);
+    }
+  }
+
+  /* ---------- Events ---------- */
+  qEl.addEventListener("input", function () {
+    state.query = qEl.value.trim();
+    renderAll();
+  });
+  qEl.addEventListener("keydown", function (event) {
+    if (event.key === "Escape" && qEl.value) {
+      qEl.value = "";
+      state.query = "";
+      renderAll();
+    }
+  });
+
+  document.querySelector(".ranges").addEventListener("click", function (event) {
+    var btn = event.target.closest("[data-range]");
+    if (!btn) return;
+    var range = btn.getAttribute("data-range");
+    if (!RANGES[range] || state.range === range) return;
+    state.range = range;
+    state.brush = null;
+    renderAll();
+  });
+
+  distEl.addEventListener("click", function (event) {
+    var btn = event.target.closest("[data-cat]");
+    if (!btn) return;
+    var cat = btn.getAttribute("data-cat");
+    state.category = (state.category === cat) ? "all" : cat;
+    renderAll();
+  });
+
+  chipsEl.addEventListener("click", function (event) {
+    var btn = event.target.closest("[data-chip]");
+    if (!btn) return;
+    var key = btn.getAttribute("data-chip");
+    if (key === "category") state.category = "all";
+    else if (key === "query") { state.query = ""; qEl.value = ""; }
+    else if (key === "instance") state.instance = "all";
+    else if (key === "brush") state.brush = null;
+    renderAll();
+  });
+
+  document.querySelector(".fleet-instances").addEventListener("click", function (event) {
+    var btn = event.target.closest("[data-instance]");
+    if (!btn) return;
+    var name = btn.getAttribute("data-instance");
+    state.instance = (state.instance === name) ? "all" : name;
+    renderAll();
+  });
+
+  rowsEl.addEventListener("click", function (event) {
+    if (event.target.closest("[data-clear-all]")) {
+      clearAll();
+      return;
+    }
+    var row = event.target.closest("tr.event-row");
+    if (!row) return;
+    selectEvent(row.getAttribute("data-row"), true);
+  });
+
+  rowsEl.addEventListener("keydown", function (event) {
+    var row = event.target.closest("tr.event-row");
+    if (!row) return;
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      selectEvent(row.getAttribute("data-row"), true);
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      var rows = Array.prototype.slice.call(rowsEl.querySelectorAll("tr.event-row"));
+      var idx = rows.indexOf(row);
+      var next = rows[idx + (event.key === "ArrowDown" ? 1 : -1)];
+      if (next) {
+        selectEvent(next.getAttribute("data-row"), true);
+      }
+    }
+  });
+
+  /* ---------- Histogram brush ---------- */
+  histWrap.addEventListener("pointerdown", function (event) {
+    if (event.button !== undefined && event.button !== 0) return;
+    var i = bucketFromX(event.clientX);
+    if (i === null) return;
+    event.preventDefault();
+    drag = { anchor: i };
+    preview = { start: i, end: i };
+    updateOverlay();
+  });
+
+  window.addEventListener("pointermove", function (event) {
+    if (!drag) return;
+    var i = bucketFromX(event.clientX);
+    if (i === null) return;
+    preview = { start: Math.min(drag.anchor, i), end: Math.max(drag.anchor, i) };
+    updateOverlay();
+  });
+
+  window.addEventListener("pointerup", function () {
+    if (!drag) return;
+    var p = preview;
+    drag = null;
+    preview = null;
+    if (!p) { updateOverlay(); return; }
+    if (p.start === p.end && state.brush && state.brush.start === p.start && state.brush.end === p.end) {
+      state.brush = null;
+    } else {
+      state.brush = { start: p.start, end: p.end };
+    }
+    renderAll();
+  });
+
+  window.addEventListener("pointercancel", function () {
+    drag = null;
+    preview = null;
+    updateOverlay();
+  });
+
+  histWrap.addEventListener("keydown", function (event) {
+    var hit = event.target.closest ? event.target.closest("[data-bucket]") : null;
+    if (!hit) return;
+    var i = Number(hit.getAttribute("data-bucket"));
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      toggleBucket(i);
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      event.preventDefault();
+      var j = Math.max(0, Math.min(currentBins - 1, i + (event.key === "ArrowRight" ? 1 : -1)));
+      var next = histWrap.querySelector('[data-bucket="' + j + '"]');
+      if (next) next.focus();
+    }
+  });
+
+  /* ---------- Inspector ---------- */
+  inspectorEl.addEventListener("click", function (event) {
+    var btn = event.target.closest("[data-copy]");
+    if (!btn) return;
+    var ctx = compute();
+    var ev = null;
+    for (var i = 0; i < ctx.visible.length; i++) {
+      if (ctx.visible[i].id === state.selected) { ev = ctx.visible[i]; break; }
+    }
+    if (!ev) return;
+    copyText(JSON.stringify(ev.raw, null, 2)).then(function (ok) {
+      var original = btn.textContent;
+      btn.textContent = ok ? "Copied" : "Copy failed";
+      window.setTimeout(function () { btn.textContent = original; }, 1400);
+    });
+  });
+
+  /* ---------- Global shortcuts ---------- */
+  document.addEventListener("keydown", function (event) {
+    if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey) return;
+    var target = event.target;
+    if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) return;
+    event.preventDefault();
+    qEl.focus();
+    qEl.select();
+  });
+
+  renderAll({ restore: null });
+})();
+</script>
+</body>
+</html>
