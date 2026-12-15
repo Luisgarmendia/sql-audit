@@ -56,6 +56,10 @@ const W_ACTION: f32 = 120.0;
 const W_OUTCOME: f32 = 76.0;
 const W_HOST: f32 = 92.0;
 
+/// Direct children of the audit scroll container before the first event row.
+/// The table header lives outside the scrollable, so rows start at child 0.
+const AUDIT_SCROLL_HEADER_CHILDREN: usize = 0;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum View {
     Audit,
@@ -339,20 +343,16 @@ impl ControlPlane {
     }
 
     fn event_child_index(&self, row_index: usize) -> usize {
-        let Some(snapshot) = &self.snapshot else {
-            return row_index;
-        };
-        let expanded_row = self.expanded_event.as_ref().and_then(|id| {
-            snapshot
-                .events
-                .items
-                .iter()
-                .position(|event| &event.id == id)
+        let expanded_row = self.snapshot.as_ref().and_then(|snapshot| {
+            self.expanded_event.as_ref().and_then(|id| {
+                snapshot
+                    .events
+                    .items
+                    .iter()
+                    .position(|event| &event.id == id)
+            })
         });
-        match expanded_row {
-            Some(expanded) if expanded < row_index => row_index + 1,
-            _ => row_index,
-        }
+        event_row_child_index(row_index, expanded_row, AUDIT_SCROLL_HEADER_CHILDREN)
     }
 
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -398,6 +398,21 @@ impl ControlPlane {
         cx.notify();
     }
 
+    /// Left click on a table row: selects it and performs the row's primary
+    /// action (toggle details in Audit, drill down in Instances/Databases).
+    fn click_row(&mut self, view: View, index: usize, cx: &mut Context<Self>) {
+        match view {
+            View::Audit | View::Instances | View::Databases => {
+                if self.view != view || index >= self.current_len() {
+                    return;
+                }
+                self.selected[view.index()] = index;
+                self.activate_selection(cx);
+            }
+            View::Agents | View::Alarms => self.select_row(view, index, cx),
+        }
+    }
+
     fn activate_selection(&mut self, cx: &mut Context<Self>) {
         match self.view {
             View::Audit => {
@@ -410,11 +425,12 @@ impl ControlPlane {
                 }) else {
                     return;
                 };
-                if self.expanded_event.as_deref() == Some(id.as_str()) {
-                    self.expanded_event = None;
-                } else {
-                    self.expanded_event = Some(id);
-                    let child = self.event_child_index(self.selected_index());
+                self.expanded_event = toggled_event_expansion(self.expanded_event.as_deref(), &id);
+                if self.expanded_event.is_some() {
+                    let child = event_detail_child_index(
+                        self.selected_index(),
+                        AUDIT_SCROLL_HEADER_CHILDREN,
+                    );
                     self.scroll[View::Audit.index()].scroll_to_item(child);
                 }
                 cx.notify();
@@ -1257,7 +1273,7 @@ impl ControlPlane {
             let is_expanded = expanded == Some(event.id.as_str());
             let row = selectable_row(format!("event-row-{}", event.id), is_selected)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.select_row(View::Audit, index, cx);
+                    this.click_row(View::Audit, index, cx);
                 }))
                 .child(row_bar(is_selected))
                 .child(row_gutter(is_selected))
@@ -1372,7 +1388,7 @@ impl ControlPlane {
                 rows.push(
                     selectable_row(format!("instance-row-{}", instance.id), is_selected)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.select_row(View::Instances, index, cx);
+                            this.click_row(View::Instances, index, cx);
                         }))
                         .child(row_bar(is_selected))
                         .child(row_gutter(is_selected))
@@ -1476,7 +1492,7 @@ impl ControlPlane {
                         is_selected,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_row(View::Databases, index, cx);
+                        this.click_row(View::Databases, index, cx);
                     }))
                     .child(row_bar(is_selected))
                     .child(row_gutter(is_selected))
@@ -1879,6 +1895,30 @@ impl Render for ControlPlane {
             );
         titlebar::frame(window, body)
     }
+}
+
+fn toggled_event_expansion(current: Option<&str>, target: &str) -> Option<String> {
+    if current == Some(target) {
+        None
+    } else {
+        Some(target.to_string())
+    }
+}
+
+fn event_row_child_index(
+    row_index: usize,
+    expanded_row: Option<usize>,
+    header_children: usize,
+) -> usize {
+    header_children
+        + match expanded_row {
+            Some(expanded) if expanded < row_index => row_index + 1,
+            _ => row_index,
+        }
+}
+
+fn event_detail_child_index(row_index: usize, header_children: usize) -> usize {
+    header_children + row_index + 1
 }
 
 fn category_color(category: &str) -> u32 {
@@ -2524,4 +2564,35 @@ fn render_loading_state(api_base: &str) -> Div {
                 .text_color(rgb(FAINT))
                 .child(format!("from {api_base}")),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toggled_event_expansion_opens_switches_and_collapses() {
+        assert_eq!(toggled_event_expansion(None, "a"), Some("a".to_string()));
+        assert_eq!(
+            toggled_event_expansion(Some("a"), "b"),
+            Some("b".to_string())
+        );
+        assert_eq!(toggled_event_expansion(Some("a"), "a"), None);
+    }
+
+    #[test]
+    fn event_row_child_index_accounts_for_expanded_detail_and_headers() {
+        assert_eq!(event_row_child_index(4, None, 0), 4);
+        assert_eq!(event_row_child_index(4, Some(4), 0), 4);
+        assert_eq!(event_row_child_index(4, Some(2), 0), 5);
+        assert_eq!(event_row_child_index(0, Some(2), 0), 0);
+        assert_eq!(event_row_child_index(4, Some(2), 2), 7);
+    }
+
+    #[test]
+    fn event_detail_child_index_accounts_for_headers() {
+        assert_eq!(event_detail_child_index(0, 0), 1);
+        assert_eq!(event_detail_child_index(4, 0), 5);
+        assert_eq!(event_detail_child_index(4, 2), 7);
+    }
 }
