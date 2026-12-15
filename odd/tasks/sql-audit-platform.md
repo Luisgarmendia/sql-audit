@@ -132,7 +132,7 @@ Phases are delivery milestones; each task routes to a bounded writer with tests 
 ### Phase 0 — Contracts
 - **T1** (S6, A6, A7, canonical model) — Repo layout: Cargo workspace for the agent, Go
   modules for the desktop app (Wails shell + control-plane packages), shared `proto/` for the
-  gRPC contract. Route: writer. Commit: `chore:`
+  gRPC contract. Route: writer. Commit: `chore:` — **done in `e07aae6`** (feat/foundation).
 - **T2** (A6, S-model, A4) — Define the canonical event model as `proto/audit.proto` (events +
   config push) and the embedded-store schema/migrations for `instances, agents, audit_events,
   alarm_rules, alarm_incidents` (SQLite/DuckDB default, Postgres-compatible). Route: writer.
@@ -216,3 +216,11 @@ Phases are delivery milestones; each task routes to a bounded writer with tests 
   web UI remote), **A7** amended (two modes, GUI-independent core), **T16** added (deferred),
   and **Open decisions D1** (front-end: web-UI-primary recommended vs Wails+web) and **D2**
   (Linux packaging: deb/rpm/tarball + systemd). Not decided yet, per user request.
+- **L8** (maqueta committed) — Before coding, the system was "maquetado": single normativa
+  `docs/engineering-standards.md` (10 sections), 4 project skills under `skills/`
+  (conventions, go, rust-agent, proto — auto-registered as effective session skills), and the
+  repo skeleton (T1): Rust Cargo workspace, Go control-plane module, `proto/` + buf, lint/format
+  configs. Verified: `go build`, `go vet`, `cargo build`, `cargo fmt --check`, `cargo clippy
+  -D warnings`, `buf lint` all pass (rustfmt+clippy components added to the minimal toolchain).
+  Committed unsigned on feat/foundation: `05f34e2` (docs+normativa+skills), `e07aae6` (scaffold).
+  Risk: none (scaffolding + docs, no behavior, data or contracts).
