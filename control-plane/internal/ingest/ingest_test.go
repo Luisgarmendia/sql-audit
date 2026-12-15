@@ -1,0 +1,127 @@
+package ingest_test
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/sqlaudit/control-plane/internal/ingest"
+	pb "github.com/sqlaudit/control-plane/internal/pb/audit/v1"
+	"github.com/sqlaudit/control-plane/internal/store"
+)
+
+var now = time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+
+func setup(t *testing.T) (pb.AuditServiceClient, *store.Store) {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "i.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lis := bufconn.Listen(1 << 20)
+	srv := grpc.NewServer()
+	pb.RegisterAuditServiceServer(srv, ingest.NewServer(st, slog.New(slog.NewTextHandler(io.Discard, nil)), func() time.Time { return now }))
+	go func() { _ = srv.Serve(lis) }()
+	conn, err := grpc.NewClient("passthrough:///bufnet",
+		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return lis.Dial() }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(); srv.Stop(); _ = st.Close() })
+	return pb.NewAuditServiceClient(conn), st
+}
+
+func ev(id string, seq uint64) *pb.AuditEvent {
+	return &pb.AuditEvent{
+		Id: id, OccurredAt: timestamppb.New(now.Add(-time.Hour)), InstanceId: "inst1",
+		Engine: pb.Engine_ENGINE_SQL_SERVER, Category: pb.Category_CATEGORY_LOGIN,
+		Action: "LOGIN_FAILED", Principal: "sa", SequenceNo: seq, Severity: "high", Raw: "{}",
+	}
+}
+
+func TestReportEvents(t *testing.T) {
+	ctx := context.Background()
+	c, st := setup(t)
+	stream, err := c.ReportEvents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := ev("bad", 9)
+	bad.Category = pb.Category_CATEGORY_UNSPECIFIED
+	for _, e := range []*pb.AuditEvent{ev("e1", 1), ev("e2", 2), ev("e1", 1), bad} {
+		if err := stream.Send(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sum, err := stream.CloseAndRecv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Accepted != 3 || sum.Rejected != 1 {
+		t.Fatalf("summary accepted=%d rejected=%d, want 3/1", sum.Accepted, sum.Rejected)
+	}
+	got, err := st.QueryByInstance(ctx, "inst1", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, e := range got {
+		ids = append(ids, e.ID)
+		if !e.ReceivedAt.Equal(now) || e.Category != "login" || e.Engine != "sql_server" {
+			t.Fatalf("unexpected stored event %+v", e)
+		}
+	}
+	slices.Sort(ids)
+	if !slices.Equal(ids, []string{"e1", "e2"}) {
+		t.Fatalf("stored ids = %v, want [e1 e2]", ids)
+	}
+}
+
+func TestHeartbeat(t *testing.T) {
+	ctx := context.Background()
+	c, st := setup(t)
+	if _, err := c.Heartbeat(ctx, &pb.HeartbeatRequest{InstanceId: "inst1", AgentVersion: "1.2.3"}); err != nil {
+		t.Fatal(err)
+	}
+	a, err := st.GetAgent(ctx, "inst1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Status != "online" || a.InstanceID != "inst1" || a.Version != "1.2.3" || !a.LastSeenAt.Equal(now) {
+		t.Fatalf("unexpected agent %+v", a)
+	}
+	_, err = c.Heartbeat(ctx, &pb.HeartbeatRequest{})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("empty instance: code %v, want InvalidArgument", status.Code(err))
+	}
+}
+
+func TestFetchConfig(t *testing.T) {
+	ctx := context.Background()
+	c, _ := setup(t)
+	cfg, err := c.FetchConfig(ctx, &pb.FetchConfigRequest{InstanceId: "inst1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []pb.Category{pb.Category_CATEGORY_LOGIN, pb.Category_CATEGORY_PERMISSION, pb.Category_CATEGORY_DDL}
+	if cfg.InstanceId != "inst1" || !slices.Equal(cfg.Categories, want) {
+		t.Fatalf("unexpected config %v", cfg)
+	}
+	_, err = c.FetchConfig(ctx, &pb.FetchConfigRequest{})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("empty instance: code %v, want InvalidArgument", status.Code(err))
+	}
+}
