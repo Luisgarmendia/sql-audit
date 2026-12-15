@@ -28,11 +28,33 @@ type Server struct {
 	store Store
 	log   *slog.Logger
 	now   func() time.Time
+
+	allowInsecure bool
 }
 
-// NewServer builds a Server. now supplies the ingest clock (use time.Now in production).
-func NewServer(st Store, log *slog.Logger, now func() time.Time) *Server {
-	return &Server{store: st, log: log, now: now}
+// Option configures a Server.
+type Option func(*Server)
+
+// AllowInsecure accepts RPCs without a verified client certificate. It exists
+// only for explicit plaintext development mode; agent identity is then the
+// claimed instance id.
+func AllowInsecure() Option { return func(s *Server) { s.allowInsecure = true } }
+
+// NewServer builds a Server. now supplies the ingest clock (use time.Now in
+// production). Without AllowInsecure every RPC must carry a verified client
+// certificate, whose identity must match the instance id the agent claims.
+func NewServer(st Store, log *slog.Logger, now func() time.Time, opts ...Option) *Server {
+	s := &Server{store: st, log: log, now: now}
+	for _, o := range opts {
+		o(s)
+	}
+	return s
+}
+
+// denyClaim logs and returns the PermissionDenied error for a claim mismatch.
+func (s *Server) denyClaim(identity, claimed string) error {
+	s.log.Warn("instance id does not match client certificate identity", "agent_id", identity, "claimed_instance_id", claimed)
+	return status.Error(codes.PermissionDenied, "instance id does not match client certificate identity")
 }
 
 var (
@@ -71,6 +93,10 @@ func toStore(e *pb.AuditEvent, receivedAt time.Time) (store.Event, bool) {
 // accepted; only invalid events count as rejected.
 func (s *Server) ReportEvents(stream pb.AuditService_ReportEventsServer) error {
 	ctx := stream.Context()
+	identity, err := s.identify(ctx)
+	if err != nil {
+		return err
+	}
 	var accepted, rejected, duplicates uint64
 	var instanceID string
 	for {
@@ -80,6 +106,9 @@ func (s *Server) ReportEvents(stream pb.AuditService_ReportEventsServer) error {
 		}
 		if err != nil {
 			return err
+		}
+		if checkClaim(identity, e.GetInstanceId()) != nil {
+			return s.denyClaim(identity, e.GetInstanceId())
 		}
 		instanceID = e.GetInstanceId()
 		se, ok := toStore(e, s.now().UTC())
@@ -98,35 +127,58 @@ func (s *Server) ReportEvents(stream pb.AuditService_ReportEventsServer) error {
 			return status.Error(codes.Internal, "store event failed")
 		}
 	}
-	s.log.Info("events reported", "instance_id", instanceID, "accepted", accepted,
+	s.log.Info("events reported", "instance_id", instanceID, "agent_id", agentID(identity, instanceID), "accepted", accepted,
 		"duplicates", duplicates, "rejected", rejected)
 	return stream.SendAndClose(&pb.ReportSummary{Accepted: accepted, Rejected: rejected})
 }
 
 // FetchConfig returns the default audit config for the instance: the v1
 // prioritized categories (S7).
-func (s *Server) FetchConfig(_ context.Context, req *pb.FetchConfigRequest) (*pb.AuditConfig, error) {
+func (s *Server) FetchConfig(ctx context.Context, req *pb.FetchConfigRequest) (*pb.AuditConfig, error) {
 	if req.GetInstanceId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "instance_id is required")
 	}
-	s.log.Info("config fetched", "instance_id", req.GetInstanceId())
+	identity, err := s.identify(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if checkClaim(identity, req.GetInstanceId()) != nil {
+		return nil, s.denyClaim(identity, req.GetInstanceId())
+	}
+	s.log.Info("config fetched", "instance_id", req.GetInstanceId(), "agent_id", agentID(identity, req.GetInstanceId()))
 	return &pb.AuditConfig{
 		InstanceId: req.GetInstanceId(),
 		Categories: []pb.Category{pb.Category_CATEGORY_LOGIN, pb.Category_CATEGORY_PERMISSION, pb.Category_CATEGORY_DDL},
 	}, nil
 }
 
-// Heartbeat marks the agent online. Without mTLS identity (T15) the agent id
-// is the instance id.
+// agentID is the certificate identity, or the instance id in insecure mode.
+func agentID(identity, instanceID string) string {
+	if identity != "" {
+		return identity
+	}
+	return instanceID
+}
+
+// Heartbeat marks the agent online. The agent id is the identity of the
+// verified client certificate (the instance id only in insecure mode).
 func (s *Server) Heartbeat(ctx context.Context, req *pb.HeartbeatRequest) (*pb.HeartbeatResponse, error) {
 	id := req.GetInstanceId()
 	if id == "" {
 		return nil, status.Error(codes.InvalidArgument, "instance_id is required")
 	}
-	if err := s.store.UpsertAgent(ctx, id, id, req.GetAgentVersion(), s.now().UTC()); err != nil {
-		s.log.Error("upsert agent failed", "instance_id", id, "agent_id", id, "error", err)
+	identity, err := s.identify(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if checkClaim(identity, id) != nil {
+		return nil, s.denyClaim(identity, id)
+	}
+	agent := agentID(identity, id)
+	if err := s.store.UpsertAgent(ctx, agent, id, req.GetAgentVersion(), s.now().UTC()); err != nil {
+		s.log.Error("upsert agent failed", "instance_id", id, "agent_id", agent, "error", err)
 		return nil, status.Error(codes.Internal, "record heartbeat failed")
 	}
-	s.log.Info("heartbeat", "instance_id", id, "agent_id", id, "agent_version", req.GetAgentVersion())
+	s.log.Info("heartbeat", "instance_id", id, "agent_id", agent, "agent_version", req.GetAgentVersion())
 	return &pb.HeartbeatResponse{}, nil
 }

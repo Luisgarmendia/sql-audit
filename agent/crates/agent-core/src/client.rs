@@ -1,13 +1,15 @@
 //! gRPC reporter: streams buffered events to controld and acks them on acceptance.
 //!
-//! Plaintext only for now; mTLS (A3/A8) is added by the transport task (T15).
+//! The channel is always mutual TLS (A3/A8): the agent presents its client certificate
+//! and trusts only the control plane's CA. There is no plaintext mode.
 
 use crate::buffer::{AsyncBuffer, BufferError};
 use crate::pb::audit_service_client::AuditServiceClient;
 use crate::pb::HeartbeatRequest;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::sync::watch;
-use tonic::transport::{Channel, Endpoint};
+use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint, Identity};
 
 const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -19,6 +21,15 @@ pub enum ClientError {
     /// Could not establish the channel.
     #[error("connect failed: {0}")]
     Connect(#[from] tonic::transport::Error),
+    /// A certificate or key file could not be read.
+    #[error("read TLS file {path}: {source}")]
+    TlsFile {
+        path: String,
+        source: std::io::Error,
+    },
+    /// The endpoint is not `https://`; plaintext is never used.
+    #[error("endpoint must use https:// (mTLS is mandatory): {0}")]
+    InsecureEndpoint(String),
     /// The server answered with an error status.
     #[error("rpc failed: {0}")]
     Rpc(Box<tonic::Status>),
@@ -36,11 +47,49 @@ impl From<tonic::Status> for ClientError {
     }
 }
 
+/// mTLS material, the files written by `controld issue-agent`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TlsConfig {
+    /// Client certificate (`client.crt`).
+    pub client_cert: PathBuf,
+    /// Client private key (`client.key`).
+    pub client_key: PathBuf,
+    /// CA that signed the controld server certificate (`ca.crt`).
+    pub ca_cert: PathBuf,
+    /// Name to verify against the server certificate SAN; the endpoint host when `None`.
+    pub domain: Option<String>,
+}
+
+impl TlsConfig {
+    async fn load(&self) -> Result<ClientTlsConfig, ClientError> {
+        let ca = read_file(&self.ca_cert).await?;
+        let cert = read_file(&self.client_cert).await?;
+        let key = read_file(&self.client_key).await?;
+        let mut tls = ClientTlsConfig::new()
+            .ca_certificate(Certificate::from_pem(ca))
+            .identity(Identity::from_pem(cert, key));
+        if let Some(domain) = &self.domain {
+            tls = tls.domain_name(domain.clone());
+        }
+        Ok(tls)
+    }
+}
+
+async fn read_file(path: &Path) -> Result<Vec<u8>, ClientError> {
+    tokio::fs::read(path)
+        .await
+        .map_err(|source| ClientError::TlsFile {
+            path: path.display().to_string(),
+            source,
+        })
+}
+
 /// Reporter settings.
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
-    /// controld address, e.g. `http://127.0.0.1:50051`.
+    /// controld address, e.g. `https://127.0.0.1:9443`.
     pub endpoint: String,
+    pub tls: TlsConfig,
     pub instance_id: String,
     /// Max events per `ReportEvents` stream.
     pub batch_size: usize,
@@ -94,7 +143,12 @@ impl Reporter {
 
     /// Connects to controld and sends a `Heartbeat`.
     pub async fn connect(&self) -> Result<AuditServiceClient<Channel>, ClientError> {
+        if !self.cfg.endpoint.starts_with("https://") {
+            return Err(ClientError::InsecureEndpoint(self.cfg.endpoint.clone()));
+        }
+        let tls = self.cfg.tls.load().await?;
         let channel = Endpoint::from_shared(self.cfg.endpoint.clone())?
+            .tls_config(tls)?
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(REQUEST_TIMEOUT)
             .connect()

@@ -132,12 +132,27 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", cfg.GRPCAddr, err)
 	}
-	srv := grpc.NewServer()
-	pb.RegisterAuditServiceServer(srv, ingest.NewServer(st, log, time.Now))
+	var (
+		srvOpts   []grpc.ServerOption
+		ingestOpt []ingest.Option
+	)
+	if cfg.Insecure {
+		log.Warn("INSECURE MODE: plaintext gRPC, no mTLS and no agent authentication; development only")
+		ingestOpt = append(ingestOpt, ingest.AllowInsecure())
+	} else {
+		creds, err := ingest.ServerTLS(cfg.TLSCert, cfg.TLSKey, cfg.TLSCA)
+		if err != nil {
+			_ = lis.Close()
+			return fmt.Errorf("configure mTLS: %w", err)
+		}
+		srvOpts = append(srvOpts, grpc.Creds(creds))
+	}
+	srv := grpc.NewServer(srvOpts...)
+	pb.RegisterAuditServiceServer(srv, ingest.NewServer(st, log, time.Now, ingestOpt...))
 
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(lis) }()
-	log.Info("controld started (plaintext gRPC, no TLS until T15)", "grpc_addr", lis.Addr().String())
+	log.Info("controld started", "grpc_addr", lis.Addr().String(), "mtls", !cfg.Insecure)
 
 	select {
 	case err := <-errc:

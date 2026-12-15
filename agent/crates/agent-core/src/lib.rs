@@ -8,7 +8,7 @@ mod mock;
 mod source;
 
 pub use buffer::{AsyncBuffer, BufferError, DiskBuffer};
-pub use client::{Backoff, ClientConfig, ClientError, Reporter};
+pub use client::{Backoff, ClientConfig, ClientError, Reporter, TlsConfig};
 pub use mock::MockSource;
 pub use source::{Source, SourceError};
 

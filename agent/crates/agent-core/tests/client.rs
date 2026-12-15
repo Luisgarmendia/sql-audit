@@ -1,8 +1,11 @@
+mod common;
+
 use agent_core::pb::audit_service_server::{AuditService, AuditServiceServer};
 use agent_core::pb::{
     AuditConfig, AuditEvent, FetchConfigRequest, HeartbeatRequest, HeartbeatResponse, ReportSummary,
 };
-use agent_core::{AsyncBuffer, ClientConfig, DiskBuffer, MockSource, Reporter, Source};
+use agent_core::{AsyncBuffer, ClientConfig, DiskBuffer, MockSource, Reporter, Source, TlsConfig};
+use common::Pki;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -60,24 +63,31 @@ impl AuditService for Mock {
     }
 }
 
-async fn start_server() -> (SocketAddr, Arc<State>) {
+async fn start_server() -> (SocketAddr, Arc<State>, TlsConfig, tempfile::TempDir) {
+    let pki = Pki::new();
+    let dir = tempfile::tempdir().unwrap();
+    let tls = Pki::client_files(dir.path(), &pki, &pki);
     let state = Arc::new(State::default());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let svc = AuditServiceServer::new(Mock(state.clone()));
+    let server_tls = pki.server_tls();
     tokio::spawn(async move {
         tonic::transport::Server::builder()
+            .tls_config(server_tls)
+            .unwrap()
             .add_service(svc)
             .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
             .await
             .unwrap();
     });
-    (addr, state)
+    (addr, state, tls, dir)
 }
 
-fn cfg(addr: SocketAddr) -> ClientConfig {
+fn cfg(addr: SocketAddr, tls: TlsConfig) -> ClientConfig {
     ClientConfig {
-        endpoint: format!("http://{addr}"),
+        endpoint: format!("https://{addr}"),
+        tls,
         instance_id: "inst-1".into(),
         batch_size: 4,
         idle_poll: Duration::from_millis(10),
@@ -96,10 +106,10 @@ async fn filled_buffer(dir: &tempfile::TempDir, n: u64) -> (AsyncBuffer, Vec<Aud
 
 #[tokio::test]
 async fn flush_sends_events_heartbeats_and_acks() {
-    let (addr, state) = start_server().await;
+    let (addr, state, tls, _keep) = start_server().await;
     let dir = tempfile::tempdir().unwrap();
     let (buffer, sent) = filled_buffer(&dir, 3).await;
-    let reporter = Reporter::new(cfg(addr), buffer.clone());
+    let reporter = Reporter::new(cfg(addr, tls), buffer.clone());
 
     let mut client = reporter.connect().await.unwrap();
     let n = reporter.flush_once(&mut client).await.unwrap();
@@ -119,11 +129,11 @@ async fn flush_sends_events_heartbeats_and_acks() {
 
 #[tokio::test]
 async fn server_error_keeps_events_buffered() {
-    let (addr, state) = start_server().await;
+    let (addr, state, tls, _keep) = start_server().await;
     state.fail_first.store(1, Ordering::SeqCst);
     let dir = tempfile::tempdir().unwrap();
     let (buffer, sent) = filled_buffer(&dir, 3).await;
-    let reporter = Reporter::new(cfg(addr), buffer.clone());
+    let reporter = Reporter::new(cfg(addr, tls), buffer.clone());
 
     let mut client = reporter.connect().await.unwrap();
     assert!(reporter.flush_once(&mut client).await.is_err());
@@ -138,10 +148,10 @@ async fn server_error_keeps_events_buffered() {
 
 #[tokio::test]
 async fn inconsistent_summary_keeps_events_and_rejected_are_acked() {
-    let (addr, state) = start_server().await;
+    let (addr, state, tls, _keep) = start_server().await;
     let dir = tempfile::tempdir().unwrap();
     let (buffer, _) = filled_buffer(&dir, 3).await;
-    let reporter = Reporter::new(cfg(addr), buffer.clone());
+    let reporter = Reporter::new(cfg(addr, tls), buffer.clone());
     let mut client = reporter.connect().await.unwrap();
 
     *state.summary_override.lock().unwrap() = Some((1, 0));
@@ -160,7 +170,9 @@ async fn connect_fails_when_controld_is_unreachable() {
     drop(listener);
     let dir = tempfile::tempdir().unwrap();
     let (buffer, _) = filled_buffer(&dir, 2).await;
-    let reporter = Reporter::new(cfg(addr), buffer.clone());
+    let pki = Pki::new();
+    let tls = Pki::client_files(dir.path(), &pki, &pki);
+    let reporter = Reporter::new(cfg(addr, tls), buffer.clone());
 
     assert!(reporter.connect().await.is_err());
     assert_eq!(buffer.len().await.unwrap(), 2);
@@ -168,7 +180,7 @@ async fn connect_fails_when_controld_is_unreachable() {
 
 #[tokio::test]
 async fn run_pipeline_retries_with_backoff_until_all_events_delivered() {
-    let (addr, state) = start_server().await;
+    let (addr, state, tls, _keep) = start_server().await;
     state.fail_first.store(2, Ordering::SeqCst);
     let dir = tempfile::tempdir().unwrap();
     let buffer = AsyncBuffer::new(DiskBuffer::open(dir.path().join("b"), 1 << 20).unwrap());
@@ -179,7 +191,7 @@ async fn run_pipeline_retries_with_backoff_until_all_events_delivered() {
         buffer.append(batch).await.unwrap();
     }
 
-    let reporter = Reporter::new(cfg(addr), buffer.clone());
+    let reporter = Reporter::new(cfg(addr, tls), buffer.clone());
     let (tx, rx) = watch::channel(false);
     let task = tokio::spawn(async move { reporter.run(rx).await });
 

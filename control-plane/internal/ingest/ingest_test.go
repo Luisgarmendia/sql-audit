@@ -26,13 +26,23 @@ var now = time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 
 func setup(t *testing.T) (pb.AuditServiceClient, *store.Store) {
 	t.Helper()
+	return setupWith(t, true)
+}
+
+// setupWith serves over bufconn without TLS; allowInsecure sets the server's plaintext opt-in.
+func setupWith(t *testing.T, allowInsecure bool) (pb.AuditServiceClient, *store.Store) {
+	t.Helper()
+	var opts []ingest.Option
+	if allowInsecure {
+		opts = append(opts, ingest.AllowInsecure())
+	}
 	st, err := store.Open(filepath.Join(t.TempDir(), "i.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	lis := bufconn.Listen(1 << 20)
 	srv := grpc.NewServer()
-	pb.RegisterAuditServiceServer(srv, ingest.NewServer(st, slog.New(slog.NewTextHandler(io.Discard, nil)), func() time.Time { return now }))
+	pb.RegisterAuditServiceServer(srv, ingest.NewServer(st, slog.New(slog.NewTextHandler(io.Discard, nil)), func() time.Time { return now }, opts...))
 	go func() { _ = srv.Serve(lis) }()
 	conn, err := grpc.NewClient("passthrough:///bufnet",
 		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return lis.Dial() }),

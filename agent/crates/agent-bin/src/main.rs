@@ -6,7 +6,7 @@
 mod config;
 
 use agent_core::{
-    AsyncBuffer, BufferError, ClientConfig, DiskBuffer, MockSource, Reporter, Source,
+    AsyncBuffer, BufferError, ClientConfig, DiskBuffer, MockSource, Reporter, Source, TlsConfig,
 };
 use anyhow::{Context, Result};
 use config::Config;
@@ -29,6 +29,7 @@ async fn main() -> Result<()> {
     tracing::info!(
         instance_id = %cfg.instance_id,
         controld_addr = %cfg.controld_addr,
+        tls_ca = %cfg.tls_ca.display(),
         buffer_path = %cfg.buffer_path.display(),
         buffer_max_bytes = cfg.buffer_max_bytes,
         "starting agent {}",
@@ -44,6 +45,12 @@ async fn main() -> Result<()> {
     let reporter = Reporter::new(
         ClientConfig {
             endpoint: cfg.controld_addr.clone(),
+            tls: TlsConfig {
+                client_cert: cfg.tls_cert.clone(),
+                client_key: cfg.tls_key.clone(),
+                ca_cert: cfg.tls_ca.clone(),
+                domain: cfg.tls_domain.clone(),
+            },
             instance_id: cfg.instance_id.clone(),
             batch_size: BATCH_SIZE,
             idle_poll: Duration::from_secs(1),
