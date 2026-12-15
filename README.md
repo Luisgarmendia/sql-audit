@@ -30,6 +30,7 @@ Makefile
 | `make lint`        | `buf lint`, `go vet`, `cargo clippy`                         |
 | `make fmt`         | `gofmt`, `cargo fmt`, `buf format`                           |
 | `make test`        | `go test` + `cargo test`                                     |
+| `make host-installer` | build the Windows host installer into `dist/`              |
 
 ## Web UI
 
@@ -64,6 +65,42 @@ cargo run -- --api http://127.0.0.1:9000
 Or use `make desktop-build` / `make desktop-run`. Keys: `1`-`4` switch views, `j`/`k` or
 arrows move the selection, `Enter` toggles event details or drills into the audit log
 from Instances/Databases, `Esc` clears filters, `r` refreshes, `q` quits.
+
+## Build the host installer
+
+The host installer is a single `sqlaudit-platform-setup-<version>.exe`: the platform setup
+stub with a deterministic ZIP payload appended, followed by a 16-byte trailer (payload
+length as u64 little-endian + `SQLAUPT1`). The version comes from `VERSION` in the
+`Makefile` (default `0.1.0`).
+
+```sh
+make host-installer
+```
+
+This builds `controld.exe`, the desktop console, the platform setup stub, the agent setup
+stub and the agent release binary, then runs `packhost` to write:
+
+- `dist/sqlaudit-platform-setup-<version>.exe` — the installer
+- `dist/sqlaudit-platform-setup-<version>.exe.sha256` — `sha256sum`-compatible checksum
+- `dist/sqlaudit-platform-setup-<version>.manifest.json` — name, version, payload entry
+  hashes and installer SHA-256
+
+The payload ZIP contains `controld.exe`, `sql-audit-desktop.exe`,
+`agent-bin/agent-bin.exe` and `agent-bin/sqlaudit-agent-setup.exe`. `packhost` can also be
+run directly from `control-plane/`:
+
+```sh
+cd control-plane
+go run ./cmd/packhost -setup <stub.exe> -out <out.exe> [-version <v>] \
+  [-controld <exe>] [-desktop <exe>] [-agent <exe>] [-agent-setup <exe>] [-manifest <file>]
+```
+
+To verify a built installer without installing anything, extract its payload (the
+`SQLAUDIT_SETUP_NO_ELEVATE` variable also skips the elevation relaunch):
+
+```sh
+SQLAUDIT_SETUP_NO_ELEVATE=1 ./dist/sqlaudit-platform-setup-0.1.0.exe /extract=<dir>
+```
 
 See [docs/engineering-standards.md](docs/engineering-standards.md) and
 [docs/architecture.md](docs/architecture.md).

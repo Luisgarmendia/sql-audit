@@ -1,4 +1,6 @@
-.PHONY: build lint fmt test web-install web-build desktop-build desktop-run
+VERSION ?= 0.1.0
+
+.PHONY: build lint fmt test web-install web-build desktop-build desktop-run host-installer
 
 web-install:
 	cd web && npm install
@@ -29,3 +31,17 @@ fmt:
 test:
 	cd control-plane && go test ./...
 	cd agent && cargo test --workspace
+
+host-installer:
+	cd control-plane && go build -o dist/controld.exe ./cmd/controld
+	cd desktop && cargo build --release --bin sql-audit-desktop --bin sqlaudit-platform-setup --bin sqlaudit-agent-setup
+	cd agent && cargo build --release --package agent-bin
+	mkdir -p dist
+	cd control-plane && go run ./cmd/packhost \
+		-setup ../desktop/target/release/sqlaudit-platform-setup.exe \
+		-out ../dist/sqlaudit-platform-setup-$(VERSION).exe \
+		-version "$(VERSION)" \
+		-controld dist/controld.exe \
+		-desktop ../desktop/target/release/sql-audit-desktop.exe \
+		-agent ../agent/target/release/agent-bin.exe \
+		-agent-setup ../desktop/target/release/sqlaudit-agent-setup.exe
