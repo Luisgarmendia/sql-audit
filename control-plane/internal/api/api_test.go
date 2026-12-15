@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -422,34 +423,66 @@ func TestRootServesAppShellAndStaticAssets(t *testing.T) {
 		t.Fatalf("content-type = %q", ct)
 	}
 	html := rec.Body.String()
-	for _, want := range []string{"SQL Audit", "Global", "Instances", "Databases", "Agents"} {
-		if !strings.Contains(html, want) {
-			t.Fatalf("index.html missing %q", want)
-		}
+	if !strings.Contains(html, "SQL Audit") {
+		t.Fatalf("index.html missing app title")
 	}
 	for _, forbidden := range []string{"http://", "https://", "cdn."} {
 		if strings.Contains(strings.ToLower(html), forbidden) {
 			t.Fatalf("index.html references external resource %q", forbidden)
 		}
 	}
+	if !strings.Contains(html, `type="module"`) {
+		t.Fatalf("index.html missing module script entrypoint: %s", html)
+	}
 
-	js := get(t, h, "/app.js")
-	if js.Code != http.StatusOK {
-		t.Fatalf("app.js status = %d", js.Code)
+	refs := regexp.MustCompile(`(?:src|href)="(/[^"]+)"`).FindAllStringSubmatch(html, -1)
+	var jsAssets, cssAssets []string
+	var scripts strings.Builder
+	for _, match := range refs {
+		ref := match[1]
+		if !strings.HasPrefix(ref, "/assets/") {
+			t.Fatalf("unexpected asset reference %q", ref)
+		}
+		asset := get(t, h, ref)
+		if asset.Code != http.StatusOK {
+			t.Fatalf("asset %s status = %d", ref, asset.Code)
+		}
+		body := asset.Body.String()
+		if strings.Contains(strings.ToLower(body), "cdn.") {
+			t.Fatalf("asset %s references external CDN", ref)
+		}
+		switch {
+		case strings.HasSuffix(ref, ".js"):
+			jsAssets = append(jsAssets, ref)
+			scripts.WriteString(body)
+		case strings.HasSuffix(ref, ".css"):
+			cssAssets = append(cssAssets, ref)
+			if !strings.Contains(body, "monospace") {
+				t.Fatalf("asset %s missing monospace theme", ref)
+			}
+			if strings.Contains(body, "http://") || strings.Contains(body, "https://") {
+				t.Fatalf("asset %s references an external resource", ref)
+			}
+		}
 	}
-	script := js.Body.String()
-	for _, want := range []string{"/api/events", "/api/overview", "No events yet", "setInterval"} {
+	if len(jsAssets) == 0 || len(cssAssets) == 0 {
+		t.Fatalf("index.html must reference local JS and CSS assets, got js=%v css=%v", jsAssets, cssAssets)
+	}
+	script := scripts.String()
+	for _, want := range []string{
+		"/api/events", "/api/instances", "/api/databases", "/api/agents", "/api/overview",
+		"No events yet", "setInterval", "Global", "Instances", "Databases", "Agents",
+	} {
 		if !strings.Contains(script, want) {
-			t.Fatalf("app.js missing %q", want)
+			t.Fatalf("app bundle missing %q", want)
 		}
 	}
-	for _, forbidden := range []string{"http://", "https://"} {
-		if strings.Contains(script, forbidden) {
-			t.Fatalf("app.js references external resource %q", forbidden)
+	// The Svelte runtime embeds inert XML namespace and error-doc URLs as string
+	// literals; any other absolute URL would be an external resource reference.
+	urls := regexp.MustCompile(`https?://[^\s"'<>\x60]+`).FindAllString(script, -1)
+	for _, u := range urls {
+		if !strings.HasPrefix(u, "http://www.w3.org/") && !strings.HasPrefix(u, "https://svelte.dev/e/") {
+			t.Fatalf("app bundle references external URL %q", u)
 		}
-	}
-	css := get(t, h, "/styles.css")
-	if css.Code != http.StatusOK || !strings.Contains(css.Body.String(), "monospace") {
-		t.Fatalf("styles.css status = %d, missing monospace", css.Code)
 	}
 }

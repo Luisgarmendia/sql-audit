@@ -6,6 +6,8 @@
 *.out
 # Rust
 /agent/target/
+# Web
+node_modules/
 # Generated protobuf code
 /control-plane/internal/gen/
 # Editor / OS

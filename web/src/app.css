@@ -326,6 +326,10 @@ table.data .num { text-align: right; }
   border-color: #5a252b;
 }
 
+.error-banner {
+  margin-bottom: 12px;
+}
+
 @media (max-width: 760px) {
   .app { grid-template-columns: 1fr; }
   .sidebar { flex-direction: row; flex-wrap: wrap; align-items: center; border-right: none; border-bottom: 1px solid var(--border); }

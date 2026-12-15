@@ -1,100 +1,13 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SQL Audit Control Plane</title>
-  <link rel="stylesheet" href="/styles.css">
-</head>
-<body>
-  <div class="app">
-    <aside class="sidebar">
-      <div class="brand">
-        <span class="brand-mark">SQL</span>
-        <div>
-          <h1>SQL Audit</h1>
-          <p class="muted">Control Plane</p>
-        </div>
-      </div>
-      <nav class="nav" aria-label="Views">
-        <button type="button" class="nav-item active" data-view="global">Global</button>
-        <button type="button" class="nav-item" data-view="instances">Instances</button>
-        <button type="button" class="nav-item" data-view="databases">Databases</button>
-        <button type="button" class="nav-item" data-view="agents">Agents</button>
-      </nav>
-      <p class="sidebar-note">Auto-refresh every 10s</p>
-    </aside>
-
-    <main class="main">
-      <header class="topbar">
-        <div>
-          <h2 id="view-title">Global audit</h2>
-          <p id="view-subtitle" class="muted">All instances</p>
-        </div>
-        <button type="button" id="refresh-btn" class="refresh-btn">Refresh</button>
-      </header>
-
-      <section id="overview" class="overview" aria-label="Overview">
-        <div class="metric">
-          <span class="metric-label">Total events</span>
-          <span class="metric-value" id="overview-total">—</span>
-        </div>
-        <div class="metric">
-          <span class="metric-label">Login</span>
-          <span class="metric-value" id="overview-login">—</span>
-        </div>
-        <div class="metric">
-          <span class="metric-label">DDL</span>
-          <span class="metric-value" id="overview-ddl">—</span>
-        </div>
-        <div class="metric">
-          <span class="metric-label">DML</span>
-          <span class="metric-value" id="overview-dml">—</span>
-        </div>
-        <div class="metric">
-          <span class="metric-label">Permission</span>
-          <span class="metric-value" id="overview-permission">—</span>
-        </div>
-        <div class="metric">
-          <span class="metric-label">Admin</span>
-          <span class="metric-value" id="overview-admin">—</span>
-        </div>
-        <div class="metric">
-          <span class="metric-label">Agents online</span>
-          <span class="metric-value" id="overview-agents">—</span>
-        </div>
-      </section>
-
-      <section id="filters" class="filters" aria-label="Filters">
-        <label class="field">
-          <span>Instance</span>
-          <select id="filter-instance">
-            <option value="">All instances</option>
-          </select>
-        </label>
-        <label class="field">
-          <span>Database</span>
-          <select id="filter-database">
-            <option value="">All databases</option>
-          </select>
-        </label>
-        <label class="field">
-          <span>Category</span>
-          <select id="filter-category">
-            <option value="">All categories</option>
-            <option value="login">login</option>
-            <option value="ddl">ddl</option>
-            <option value="dml">dml</option>
-            <option value="permission">permission</option>
-            <option value="admin">admin</option>
-          </select>
-        </label>
-        <button type="button" id="clear-filters" class="ghost-btn">Clear filters</button>
-      </section>
-
-      <section id="content" class="content" aria-live="polite"></section>
-    </main>
-  </div>
-  <script src="/app.js"></script>
-</body>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SQL Audit Control Plane</title>
+    <script type="module" crossorigin src="/assets/index-DQfOSO6u.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-pxtmv6pc.css">
+  </head>
+  <body>
+    <div id="app"></div>
+  </body>
 </html>

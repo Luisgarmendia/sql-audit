@@ -1,6 +1,12 @@
-.PHONY: build lint fmt test
+.PHONY: build lint fmt test web-install web-build
 
-build:
+web-install:
+	cd web && npm install
+
+web-build:
+	cd web && npm run build
+
+build: web-build
 	cd control-plane && go build ./...
 	cd agent && cargo build
 
