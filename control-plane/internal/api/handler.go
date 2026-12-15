@@ -4,6 +4,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -20,11 +21,12 @@ var staticFS embed.FS
 
 // Store is the persistence the read API needs; *store.Store satisfies it.
 type Store interface {
-	QueryEvents(ctx context.Context, f store.EventFilter) ([]store.Event, error)
+	QueryEvents(ctx context.Context, f store.EventFilter) ([]store.Event, int, error)
+	EventByID(ctx context.Context, id string) (store.Event, error)
+	Overview(ctx context.Context, f store.EventFilter) (int64, map[string]int64, *time.Time, error)
 	ListInstances(ctx context.Context) ([]store.Instance, error)
-	ListDatabases(ctx context.Context) ([]store.Database, error)
+	ListDatabases(ctx context.Context, instanceID string) ([]store.Database, error)
 	ListAgents(ctx context.Context) ([]store.Agent, error)
-	EventStats(ctx context.Context) (int64, map[string]int64, error)
 }
 
 type server struct {
@@ -40,6 +42,8 @@ var validCategories = map[string]bool{
 	"admin":      true,
 }
 
+const agentOnlineWindow = 2 * time.Minute
+
 // NewHandler returns the HTTP handler exposing the JSON read API under /api/
 // and the embedded web UI at /. The endpoint has no authentication yet; the
 // listener is loopback-only by config and every request must carry a loopback
@@ -51,6 +55,7 @@ func NewHandler(st Store, log *slog.Logger) http.Handler {
 	s := &server{store: st, log: log}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/events", s.handleEvents)
+	mux.HandleFunc("/api/events/", s.handleEventByID)
 	mux.HandleFunc("/api/instances", s.handleInstances)
 	mux.HandleFunc("/api/databases", s.handleDatabases)
 	mux.HandleFunc("/api/agents", s.handleAgents)
@@ -148,6 +153,13 @@ func toEventResponse(e store.Event) eventResponse {
 	}
 }
 
+type eventsResponse struct {
+	Items  []eventResponse `json:"items"`
+	Total  int             `json:"total"`
+	Limit  int             `json:"limit"`
+	Offset int             `json:"offset"`
+}
+
 func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if !requireGET(w, r) {
 		return
@@ -157,20 +169,64 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		InstanceID:   q.Get("instance"),
 		DatabaseName: q.Get("database"),
 		Category:     q.Get("category"),
+		Action:       q.Get("action"),
+		Query:        q.Get("q"),
 	}
 	if f.Category != "" && !validCategories[f.Category] {
 		writeError(w, http.StatusBadRequest, "unknown category")
 		return
 	}
+	if v := q.Get("success"); v != "" {
+		switch v {
+		case "true":
+			b := true
+			f.Success = &b
+		case "false":
+			b := false
+			f.Success = &b
+		default:
+			writeError(w, http.StatusBadRequest, "success must be true or false")
+			return
+		}
+	}
+	if v := q.Get("from"); v != "" {
+		t, err := time.Parse(time.RFC3339, v)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "from must be RFC3339")
+			return
+		}
+		f.From = t
+	}
+	if v := q.Get("to"); v != "" {
+		t, err := time.Parse(time.RFC3339, v)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "to must be RFC3339")
+			return
+		}
+		f.To = t
+	}
+	limit := store.DefaultEventLimit
 	if v := q.Get("limit"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n <= 0 {
 			writeError(w, http.StatusBadRequest, "limit must be a positive integer")
 			return
 		}
-		f.Limit = n
+		if n > store.MaxEventLimit {
+			n = store.MaxEventLimit
+		}
+		limit = n
 	}
-	evs, err := s.store.QueryEvents(r.Context(), f)
+	f.Limit = limit
+	if v := q.Get("offset"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			writeError(w, http.StatusBadRequest, "offset must be a non-negative integer")
+			return
+		}
+		f.Offset = n
+	}
+	evs, total, err := s.store.QueryEvents(r.Context(), f)
 	if err != nil {
 		s.log.Error("query events failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal server error")
@@ -180,15 +236,75 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	for _, e := range evs {
 		out = append(out, toEventResponse(e))
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, eventsResponse{
+		Items: out, Total: total, Limit: limit, Offset: f.Offset,
+	})
+}
+
+func (s *server) handleEventByID(w http.ResponseWriter, r *http.Request) {
+	if !requireGET(w, r) {
+		return
+	}
+	id := strings.TrimPrefix(r.URL.Path, "/api/events/")
+	if id == "" || strings.Contains(id, "/") {
+		s.handleNotFound(w, r)
+		return
+	}
+	ev, err := s.store.EventByID(r.Context(), id)
+	if errors.Is(err, store.ErrEventNotFound) {
+		writeError(w, http.StatusNotFound, "event not found")
+		return
+	}
+	if err != nil {
+		s.log.Error("get event failed", "event_id", id, "error", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	writeJSON(w, http.StatusOK, toEventResponse(ev))
+}
+
+func formatTime(t time.Time) string {
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
+func formatTimePtr(t time.Time) *string {
+	if t.IsZero() {
+		return nil
+	}
+	v := formatTime(t)
+	return &v
+}
+
+func stringPtrOrNil(s string) *string {
+	if s == "" {
+		return nil
+	}
+	v := s
+	return &v
+}
+
+func splitCategories(csv string) []string {
+	out := make([]string, 0)
+	for _, part := range strings.Split(csv, ",") {
+		if c := strings.TrimSpace(part); c != "" {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 type instanceResponse struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Engine     string `json:"engine"`
-	Host       string `json:"host"`
-	EventCount int64  `json:"event_count"`
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	Engine          string   `json:"engine"`
+	Host            string   `json:"host"`
+	Port            int      `json:"port"`
+	Environment     string   `json:"environment"`
+	Categories      []string `json:"categories"`
+	EventCount      int64    `json:"event_count"`
+	LastEventAt     *string  `json:"last_event_at"`
+	AgentStatus     *string  `json:"agent_status"`
+	AgentLastSeenAt *string  `json:"agent_last_seen_at"`
 }
 
 func (s *server) handleInstances(w http.ResponseWriter, r *http.Request) {
@@ -204,23 +320,27 @@ func (s *server) handleInstances(w http.ResponseWriter, r *http.Request) {
 	out := make([]instanceResponse, 0, len(instances))
 	for _, i := range instances {
 		out = append(out, instanceResponse{
-			ID: i.ID, Name: i.Name, Engine: i.Engine, Host: i.Host, EventCount: i.EventCount,
+			ID: i.ID, Name: i.Name, Engine: i.Engine, Host: i.Host, Port: i.Port,
+			Environment: i.Environment, Categories: splitCategories(i.Categories),
+			EventCount: i.EventCount, LastEventAt: formatTimePtr(i.LastEventAt),
+			AgentStatus: stringPtrOrNil(i.AgentStatus), AgentLastSeenAt: formatTimePtr(i.AgentLastSeenAt),
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
 type databaseResponse struct {
-	InstanceID   string `json:"instance_id"`
-	DatabaseName string `json:"database_name"`
-	EventCount   int64  `json:"event_count"`
+	InstanceID   string  `json:"instance_id"`
+	DatabaseName string  `json:"database_name"`
+	EventCount   int64   `json:"event_count"`
+	LastEventAt  *string `json:"last_event_at"`
 }
 
 func (s *server) handleDatabases(w http.ResponseWriter, r *http.Request) {
 	if !requireGET(w, r) {
 		return
 	}
-	dbs, err := s.store.ListDatabases(r.Context())
+	dbs, err := s.store.ListDatabases(r.Context(), r.URL.Query().Get("instance"))
 	if err != nil {
 		s.log.Error("list databases failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal server error")
@@ -229,7 +349,8 @@ func (s *server) handleDatabases(w http.ResponseWriter, r *http.Request) {
 	out := make([]databaseResponse, 0, len(dbs))
 	for _, d := range dbs {
 		out = append(out, databaseResponse{
-			InstanceID: d.InstanceID, DatabaseName: d.DatabaseName, EventCount: d.EventCount,
+			InstanceID: d.InstanceID, DatabaseName: d.DatabaseName,
+			EventCount: d.EventCount, LastEventAt: formatTimePtr(d.LastEventAt),
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -240,7 +361,15 @@ type agentResponse struct {
 	InstanceID string  `json:"instance_id"`
 	Version    string  `json:"version"`
 	Status     string  `json:"status"`
+	Online     bool    `json:"online"`
 	LastSeenAt *string `json:"last_seen_at"`
+}
+
+func isAgentOnline(lastSeen, now time.Time) bool {
+	if lastSeen.IsZero() {
+		return false
+	}
+	return now.Sub(lastSeen) <= agentOnlineWindow
 }
 
 func (s *server) handleAgents(w http.ResponseWriter, r *http.Request) {
@@ -253,15 +382,12 @@ func (s *server) handleAgents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
+	now := time.Now().UTC()
 	out := make([]agentResponse, 0, len(agents))
 	for _, a := range agents {
-		var lastSeen *string
-		if !a.LastSeenAt.IsZero() {
-			v := a.LastSeenAt.UTC().Format(time.RFC3339Nano)
-			lastSeen = &v
-		}
 		out = append(out, agentResponse{
-			ID: a.ID, InstanceID: a.InstanceID, Version: a.Version, Status: a.Status, LastSeenAt: lastSeen,
+			ID: a.ID, InstanceID: a.InstanceID, Version: a.Version, Status: a.Status,
+			Online: isAgentOnline(a.LastSeenAt, now), LastSeenAt: formatTimePtr(a.LastSeenAt),
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -270,16 +396,38 @@ func (s *server) handleAgents(w http.ResponseWriter, r *http.Request) {
 type overviewResponse struct {
 	EventCount       int64            `json:"event_count"`
 	EventsByCategory map[string]int64 `json:"events_by_category"`
-	ActiveAgents     int              `json:"active_agents"`
+	AgentsOnline     int              `json:"agents_online"`
+	LastEventAt      *string          `json:"last_event_at"`
 }
 
 func (s *server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	if !requireGET(w, r) {
 		return
 	}
-	total, byCategory, err := s.store.EventStats(r.Context())
+	q := r.URL.Query()
+	f := store.EventFilter{
+		InstanceID:   q.Get("instance"),
+		DatabaseName: q.Get("database"),
+	}
+	if v := q.Get("from"); v != "" {
+		t, err := time.Parse(time.RFC3339, v)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "from must be RFC3339")
+			return
+		}
+		f.From = t
+	}
+	if v := q.Get("to"); v != "" {
+		t, err := time.Parse(time.RFC3339, v)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "to must be RFC3339")
+			return
+		}
+		f.To = t
+	}
+	total, byCategory, lastEventAt, err := s.store.Overview(r.Context(), f)
 	if err != nil {
-		s.log.Error("event stats failed", "error", err)
+		s.log.Error("overview events failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
@@ -292,14 +440,45 @@ func (s *server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
-	active := 0
-	for _, a := range agents {
-		if a.Status == store.AgentStatusOnline {
-			active++
+	now := time.Now().UTC()
+	online := 0
+	if f.DatabaseName != "" {
+		dbs, err := s.store.ListDatabases(r.Context(), f.InstanceID)
+		if err != nil {
+			s.log.Error("list databases failed", "error", err)
+			writeError(w, http.StatusInternalServerError, "internal server error")
+			return
+		}
+		allowed := make(map[string]bool)
+		for _, d := range dbs {
+			if d.DatabaseName == f.DatabaseName {
+				allowed[d.InstanceID] = true
+			}
+		}
+		for _, a := range agents {
+			if allowed[a.InstanceID] && isAgentOnline(a.LastSeenAt, now) {
+				online++
+			}
+		}
+	} else if f.InstanceID != "" {
+		for _, a := range agents {
+			if a.InstanceID == f.InstanceID && isAgentOnline(a.LastSeenAt, now) {
+				online++
+			}
+		}
+	} else {
+		for _, a := range agents {
+			if isAgentOnline(a.LastSeenAt, now) {
+				online++
+			}
 		}
 	}
+	var last *string
+	if lastEventAt != nil {
+		last = formatTimePtr(*lastEventAt)
+	}
 	writeJSON(w, http.StatusOK, overviewResponse{
-		EventCount: total, EventsByCategory: byCategory, ActiveAgents: active,
+		EventCount: total, EventsByCategory: byCategory, AgentsOnline: online, LastEventAt: last,
 	})
 }
 

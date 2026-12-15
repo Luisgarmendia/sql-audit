@@ -87,13 +87,29 @@ func get(t *testing.T, h http.Handler, target string) *httptest.ResponseRecorder
 	return rec
 }
 
-func decodeEvents(t *testing.T, body []byte) []map[string]any {
+type eventsPage struct {
+	Items  []map[string]any `json:"items"`
+	Total  int              `json:"total"`
+	Limit  int              `json:"limit"`
+	Offset int              `json:"offset"`
+}
+
+func decodePage(t *testing.T, body []byte) eventsPage {
 	t.Helper()
-	var events []map[string]any
-	if err := json.Unmarshal(body, &events); err != nil {
-		t.Fatalf("decode events %s: %v", body, err)
+	var page eventsPage
+	if err := json.Unmarshal(body, &page); err != nil {
+		t.Fatalf("decode events page %s: %v", body, err)
 	}
-	return events
+	return page
+}
+
+func decodeObjects(t *testing.T, body []byte) []map[string]any {
+	t.Helper()
+	var rows []map[string]any
+	if err := json.Unmarshal(body, &rows); err != nil {
+		t.Fatalf("decode objects %s: %v", body, err)
+	}
+	return rows
 }
 
 func eventIDs(events []map[string]any) []string {
@@ -102,6 +118,56 @@ func eventIDs(events []map[string]any) []string {
 		ids[i], _ = e["id"].(string)
 	}
 	return ids
+}
+
+func sameStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func decodeCounts(t *testing.T, v any) map[string]int64 {
+	t.Helper()
+	raw, ok := v.(map[string]any)
+	if !ok {
+		t.Fatalf("want object for category counts, got %#v", v)
+	}
+	out := make(map[string]int64, len(raw))
+	for k, val := range raw {
+		n, ok := val.(float64)
+		if !ok {
+			t.Fatalf("category count %q is not a number: %#v", k, val)
+		}
+		out[k] = int64(n)
+	}
+	return out
+}
+
+func equalCounts(a, b map[string]int64) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if b[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+func categoryCounts(events []map[string]any) map[string]int64 {
+	out := map[string]int64{}
+	for _, e := range events {
+		c, _ := e["category"].(string)
+		out[c]++
+	}
+	return out
 }
 
 func TestHostHeaderValidation(t *testing.T) {
@@ -116,8 +182,9 @@ func TestHostHeaderValidation(t *testing.T) {
 			if rec.Code != http.StatusOK {
 				t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
 			}
-			if got := len(decodeEvents(t, rec.Body.Bytes())); got != 4 {
-				t.Fatalf("got %d events, want 4", got)
+			page := decodePage(t, rec.Body.Bytes())
+			if len(page.Items) != 4 || page.Total != 4 {
+				t.Fatalf("got %d items total %d, want 4/4", len(page.Items), page.Total)
 			}
 		})
 	}
@@ -158,19 +225,22 @@ func TestEventsEndpointFilters(t *testing.T) {
 	h, st := newTestHandler(t)
 	seedStore(t, st)
 	tests := []struct {
-		name  string
-		query url.Values
-		want  []string
+		name       string
+		query      url.Values
+		want       []string
+		wantTotal  int
+		wantLimit  int
+		wantOffset int
 	}{
-		{"no filters", nil, []string{"e4", "e3", "e2", "e1"}},
-		{"instance", url.Values{"instance": {"i1"}}, []string{"e3", "e2", "e1"}},
-		{"database", url.Values{"database": {"db1"}}, []string{"e4", "e1"}},
-		{"category", url.Values{"category": {"ddl"}}, []string{"e2"}},
-		{"instance+database", url.Values{"instance": {"i1"}, "database": {"db1"}}, []string{"e1"}},
-		{"instance+database+category", url.Values{"instance": {"i1"}, "database": {"db2"}, "category": {"ddl"}}, []string{"e2"}},
-		{"limit", url.Values{"limit": {"2"}}, []string{"e4", "e3"}},
-		{"limit with filter", url.Values{"instance": {"i1"}, "limit": {"1"}}, []string{"e3"}},
-		{"unknown instance", url.Values{"instance": {"nope"}}, []string{}},
+		{"no filters", nil, []string{"e4", "e3", "e2", "e1"}, 4, 50, 0},
+		{"instance", url.Values{"instance": {"i1"}}, []string{"e3", "e2", "e1"}, 3, 50, 0},
+		{"database", url.Values{"database": {"db1"}}, []string{"e4", "e1"}, 2, 50, 0},
+		{"category", url.Values{"category": {"ddl"}}, []string{"e2"}, 1, 50, 0},
+		{"instance+database", url.Values{"instance": {"i1"}, "database": {"db1"}}, []string{"e1"}, 1, 50, 0},
+		{"instance+database+category", url.Values{"instance": {"i1"}, "database": {"db2"}, "category": {"ddl"}}, []string{"e2"}, 1, 50, 0},
+		{"limit", url.Values{"limit": {"2"}}, []string{"e4", "e3"}, 4, 2, 0},
+		{"limit with filter", url.Values{"instance": {"i1"}, "limit": {"1"}}, []string{"e3"}, 3, 1, 0},
+		{"unknown instance", url.Values{"instance": {"nope"}}, []string{}, 0, 50, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -185,13 +255,143 @@ func TestEventsEndpointFilters(t *testing.T) {
 			if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
 				t.Fatalf("content-type = %q", ct)
 			}
-			events := decodeEvents(t, rec.Body.Bytes())
-			got := eventIDs(events)
-			if len(got) != len(tt.want) || strings.Join(got, ",") != strings.Join(tt.want, ",") {
+			page := decodePage(t, rec.Body.Bytes())
+			if got := eventIDs(page.Items); !sameStrings(got, tt.want) {
 				t.Fatalf("got ids %v, want %v", got, tt.want)
 			}
-			if len(tt.want) == 0 && strings.TrimSpace(rec.Body.String()) != "[]" {
-				t.Fatalf("empty result must be [], got %s", rec.Body.String())
+			if page.Total != tt.wantTotal || page.Limit != tt.wantLimit || page.Offset != tt.wantOffset {
+				t.Fatalf("page meta = total %d limit %d offset %d, want %d/%d/%d",
+					page.Total, page.Limit, page.Offset, tt.wantTotal, tt.wantLimit, tt.wantOffset)
+			}
+			if len(tt.want) == 0 && !strings.Contains(rec.Body.String(), `"items":[]`) {
+				t.Fatalf("empty items must be [], got %s", rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestEventsEndpointNewFilters(t *testing.T) {
+	h, st := newTestHandler(t)
+	seedStore(t, st)
+	tests := []struct {
+		name      string
+		query     url.Values
+		want      []string
+		wantTotal int
+	}{
+		{"from inclusive", url.Values{"from": {t0.Add(2 * time.Second).Format(time.RFC3339)}}, []string{"e4", "e3", "e2"}, 3},
+		{"to exclusive", url.Values{"to": {t0.Add(3 * time.Second).Format(time.RFC3339)}}, []string{"e2", "e1"}, 2},
+		{"from and to", url.Values{"from": {t0.Add(2 * time.Second).Format(time.RFC3339)}, "to": {t0.Add(3 * time.Second).Format(time.RFC3339)}}, []string{"e2"}, 1},
+		{"action", url.Values{"action": {"LOGIN_FAILED"}}, []string{"e4", "e1"}, 2},
+		{"success true", url.Values{"success": {"true"}}, []string{"e3", "e2"}, 2},
+		{"success false", url.Values{"success": {"false"}}, []string{"e4", "e1"}, 2},
+		{"q principal case-insensitive", url.Values{"q": {"ALICE"}}, []string{"e3", "e1"}, 2},
+		{"q action substring", url.Values{"q": {"create_table"}}, []string{"e2"}, 1},
+		{"q client host", url.Values{"q": {"10.0.0.2"}}, []string{"e3"}, 1},
+		{"q object name case-insensitive", url.Values{"q": {"DBO.T"}}, []string{"e2"}, 1},
+		{"q database name", url.Values{"q": {"db1"}}, []string{"e4", "e1"}, 2},
+		{"q no match", url.Values{"q": {"nobody"}}, []string{}, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := get(t, h, "/api/events?"+tt.query.Encode())
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+			}
+			page := decodePage(t, rec.Body.Bytes())
+			if got := eventIDs(page.Items); !sameStrings(got, tt.want) {
+				t.Fatalf("got ids %v, want %v", got, tt.want)
+			}
+			if page.Total != tt.wantTotal {
+				t.Fatalf("total = %d, want %d", page.Total, tt.wantTotal)
+			}
+		})
+	}
+}
+
+func TestEventsEndpointQueryWildcardEscaping(t *testing.T) {
+	h, st := newTestHandler(t)
+	ctx := context.Background()
+	base := time.Date(2026, 2, 1, 12, 0, 0, 0, time.UTC)
+	makeEvent := func(id string, seq uint64, principal, action, host, object, db string) store.Event {
+		return store.Event{
+			ID: id, OccurredAt: base.Add(time.Duration(seq) * time.Second),
+			ReceivedAt: base, InstanceID: "i1", DatabaseName: strPtr(db),
+			Engine: "sql_server", Category: "login", Action: action, Principal: principal,
+			ClientHost: strPtr(host), ObjectName: strPtr(object), Success: true,
+			Severity: "info", SessionID: "s", SequenceNo: seq, Raw: `{}`,
+		}
+	}
+	for _, e := range []store.Event{
+		makeEvent("pct", 1, "100%_user", "LOGIN", "Host-A", "dbo.orders", "db1"),
+		makeEvent("x", 2, "100X-user", "LOGOUT", "host-b", "dbo.other", "db2"),
+		makeEvent("underscore", 3, "under_score", "CREATE_TABLE", "10.0.0.9", "dbo.sales_table", "sales_db"),
+	} {
+		if err := st.Insert(ctx, e); err != nil {
+			t.Fatalf("insert %s: %v", e.ID, err)
+		}
+	}
+	tests := []struct {
+		name  string
+		query string
+		want  []string
+	}{
+		{"percent literal", "%", []string{"pct"}},
+		{"underscore literal", "_", []string{"underscore", "pct"}},
+		{"combined wildcards literal", "100%_", []string{"pct"}},
+		{"underscore term", "UNDER_SCORE", []string{"underscore"}},
+		{"plain query", "100X", []string{"x"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := get(t, h, "/api/events?"+url.Values{"q": {tt.query}}.Encode())
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+			}
+			page := decodePage(t, rec.Body.Bytes())
+			if got := eventIDs(page.Items); !sameStrings(got, tt.want) {
+				t.Fatalf("got ids %v, want %v", got, tt.want)
+			}
+			if page.Total != len(tt.want) {
+				t.Fatalf("total = %d, want %d", page.Total, len(tt.want))
+			}
+		})
+	}
+}
+
+func TestEventsEndpointPagination(t *testing.T) {
+	h, st := newTestHandler(t)
+	seedStore(t, st)
+	tests := []struct {
+		name       string
+		target     string
+		want       []string
+		wantTotal  int
+		wantLimit  int
+		wantOffset int
+	}{
+		{"defaults", "/api/events", []string{"e4", "e3", "e2", "e1"}, 4, 50, 0},
+		{"limit and offset", "/api/events?limit=2&offset=1", []string{"e3", "e2"}, 4, 2, 1},
+		{"offset last page", "/api/events?limit=2&offset=3", []string{"e1"}, 4, 2, 3},
+		{"offset past end", "/api/events?offset=10", []string{}, 4, 50, 10},
+		{"limit clamped to max", "/api/events?limit=999", []string{"e4", "e3", "e2", "e1"}, 4, 500, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := get(t, h, tt.target)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+			}
+			page := decodePage(t, rec.Body.Bytes())
+			if got := eventIDs(page.Items); !sameStrings(got, tt.want) {
+				t.Fatalf("got ids %v, want %v", got, tt.want)
+			}
+			if page.Total != tt.wantTotal || page.Limit != tt.wantLimit || page.Offset != tt.wantOffset {
+				t.Fatalf("page meta = total %d limit %d offset %d, want %d/%d/%d",
+					page.Total, page.Limit, page.Offset, tt.wantTotal, tt.wantLimit, tt.wantOffset)
+			}
+			if len(tt.want) == 0 && !strings.Contains(rec.Body.String(), `"items":[]`) {
+				t.Fatalf("empty items must be [], got %s", rec.Body.String())
 			}
 		})
 	}
@@ -204,7 +404,8 @@ func TestEventsEndpointCanonicalJSON(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
 	}
-	events := decodeEvents(t, rec.Body.Bytes())
+	page := decodePage(t, rec.Body.Bytes())
+	events := page.Items
 	if len(events) != 3 {
 		t.Fatalf("got %d events, want 3", len(events))
 	}
@@ -230,6 +431,60 @@ func TestEventsEndpointCanonicalJSON(t *testing.T) {
 	}
 }
 
+func TestEventByIDEndpoint(t *testing.T) {
+	h, st := newTestHandler(t)
+	seedStore(t, st)
+	t.Run("found", func(t *testing.T) {
+		rec := get(t, h, "/api/events/e2")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+			t.Fatalf("content-type = %q", ct)
+		}
+		var ev map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &ev); err != nil {
+			t.Fatalf("decode event: %v", err)
+		}
+		if ev["id"] != "e2" || ev["instance_id"] != "i1" || ev["database_name"] != "db2" ||
+			ev["action"] != "CREATE_TABLE" || ev["object_name"] != "dbo.t" || ev["success"] != true ||
+			ev["occurred_at"] != "2026-02-01T09:00:02Z" {
+			t.Fatalf("unexpected event: %#v", ev)
+		}
+	})
+	for _, tt := range []struct{ name, target string }{
+		{"missing", "/api/events/missing"},
+		{"empty id", "/api/events/"},
+		{"extra path", "/api/events/e2/extra"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := get(t, h, tt.target)
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("status = %d, want 404; body %s", rec.Code, rec.Body.String())
+			}
+			if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+				t.Fatalf("content-type = %q", ct)
+			}
+			var body map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body["error"] == "" {
+				t.Fatalf("want JSON error, got %s", rec.Body.String())
+			}
+		})
+	}
+	t.Run("method not allowed", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/events/e2", nil)
+		req.Host = "127.0.0.1:8080"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("status = %d, want 405", rec.Code)
+		}
+		if rec.Header().Get("Allow") != http.MethodGet {
+			t.Fatalf("Allow = %q, want GET", rec.Header().Get("Allow"))
+		}
+	})
+}
+
 func TestEventsEndpointRejectsBadParams(t *testing.T) {
 	h, st := newTestHandler(t)
 	seedStore(t, st)
@@ -240,7 +495,15 @@ func TestEventsEndpointRejectsBadParams(t *testing.T) {
 		{"non-numeric limit", "/api/events?limit=abc"},
 		{"zero limit", "/api/events?limit=0"},
 		{"negative limit", "/api/events?limit=-1"},
+		{"non-numeric offset", "/api/events?offset=abc"},
+		{"negative offset", "/api/events?offset=-1"},
 		{"unknown category", "/api/events?category=bogus"},
+		{"invalid success", "/api/events?success=maybe"},
+		{"numeric success", "/api/events?success=1"},
+		{"invalid from", "/api/events?from=not-a-time"},
+		{"invalid to", "/api/events?to=2026-02-01"},
+		{"invalid overview from", "/api/overview?from=not-a-time"},
+		{"invalid overview to", "/api/overview?to=2026-02-01"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -293,19 +556,105 @@ func TestInstancesEndpoint(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
 	}
-	var rows []map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &rows); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
+	rows := decodeObjects(t, rec.Body.Bytes())
 	if len(rows) != 2 {
 		t.Fatalf("got %d instances, want 2: %s", len(rows), rec.Body.String())
 	}
-	if rows[0]["id"] != "i1" || rows[0]["name"] != "i1" || rows[0]["engine"] != "unknown" ||
-		rows[0]["host"] != "" || rows[0]["event_count"] != float64(3) {
-		t.Fatalf("unexpected i1 row: %#v", rows[0])
+	first := rows[0]
+	if first["id"] != "i1" || first["name"] != "i1" || first["engine"] != "unknown" ||
+		first["host"] != "" || first["port"] != float64(0) || first["environment"] != "" ||
+		first["event_count"] != float64(3) || first["last_event_at"] != "2026-02-01T09:00:03Z" ||
+		first["agent_status"] != "online" || first["agent_last_seen_at"] != "2026-02-01T09:00:00Z" {
+		t.Fatalf("unexpected i1 row: %#v", first)
 	}
-	if rows[1]["id"] != "i2" || rows[1]["event_count"] != float64(1) {
-		t.Fatalf("unexpected i2 row: %#v", rows[1])
+	cats, ok := first["categories"].([]any)
+	if !ok || len(cats) != 0 {
+		t.Fatalf("i1 categories = %#v, want []", first["categories"])
+	}
+	if len(first) != 11 {
+		t.Fatalf("i1 row has %d keys, want 11: %#v", len(first), first)
+	}
+	second := rows[1]
+	if second["id"] != "i2" || second["event_count"] != float64(1) ||
+		second["last_event_at"] != "2026-02-01T09:00:04Z" ||
+		second["agent_last_seen_at"] != "2026-02-01T09:01:00Z" {
+		t.Fatalf("unexpected i2 row: %#v", second)
+	}
+	for _, forbidden := range []string{"sql_username", "sql_password", "sql_password_enc", "password"} {
+		if strings.Contains(rec.Body.String(), forbidden) {
+			t.Fatalf("instances response exposes %q: %s", forbidden, rec.Body.String())
+		}
+	}
+}
+
+func TestInstancesEndpointExtendedFields(t *testing.T) {
+	h, st := newTestHandler(t)
+	ctx := context.Background()
+	created := t0
+	if err := st.SaveInstance(ctx, store.InstanceRecord{
+		ID: "inst-1", Name: "Prod SQL", Engine: "sqlserver", Host: "db01.example",
+		Port: 1433, Environment: "prod", SQLUsername: "sqlaudit_reader",
+		SQLPasswordEnc: []byte("super-secret-password"), Categories: "login,permission,ddl",
+		CreatedAt: created, UpdatedAt: created,
+	}); err != nil {
+		t.Fatalf("save inst-1: %v", err)
+	}
+	if err := st.SaveInstance(ctx, store.InstanceRecord{
+		ID: "inst-2", Name: "Empty SQL", Engine: "sqlserver", Host: "db02.example",
+		Port: 1434, Environment: "dev", Categories: "",
+		CreatedAt: created, UpdatedAt: created,
+	}); err != nil {
+		t.Fatalf("save inst-2: %v", err)
+	}
+	if err := st.UpsertAgent(ctx, "ag-1", "inst-1", "2.0.0", t0); err != nil {
+		t.Fatalf("upsert agent: %v", err)
+	}
+	if err := st.Insert(ctx, store.Event{
+		ID: "ev1", OccurredAt: t0.Add(5 * time.Second), ReceivedAt: t0.Add(6 * time.Second),
+		InstanceID: "inst-1", DatabaseName: strPtr("db1"), Engine: "sql_server",
+		Category: "ddl", Action: "CREATE_TABLE", Principal: "alice", Success: true,
+		Severity: "info", SessionID: "s", SequenceNo: 1, Raw: `{}`,
+	}); err != nil {
+		t.Fatalf("insert event: %v", err)
+	}
+	rec := get(t, h, "/api/instances")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	rows := decodeObjects(t, rec.Body.Bytes())
+	if len(rows) != 2 {
+		t.Fatalf("got %d rows, want 2: %s", len(rows), rec.Body.String())
+	}
+	row := rows[0]
+	if row["id"] != "inst-1" || row["name"] != "Prod SQL" || row["engine"] != "sqlserver" ||
+		row["host"] != "db01.example" || row["port"] != float64(1433) || row["environment"] != "prod" ||
+		row["event_count"] != float64(1) || row["last_event_at"] != "2026-02-01T09:00:05Z" ||
+		row["agent_status"] != "online" || row["agent_last_seen_at"] != "2026-02-01T09:00:00Z" {
+		t.Fatalf("unexpected inst-1 row: %#v", row)
+	}
+	cats, ok := row["categories"].([]any)
+	if !ok || len(cats) != 3 || cats[0] != "login" || cats[1] != "permission" || cats[2] != "ddl" {
+		t.Fatalf("inst-1 categories = %#v", row["categories"])
+	}
+	empty := rows[1]
+	if empty["id"] != "inst-2" || empty["port"] != float64(1434) || empty["environment"] != "dev" ||
+		empty["event_count"] != float64(0) {
+		t.Fatalf("unexpected inst-2 row: %#v", empty)
+	}
+	for _, key := range []string{"last_event_at", "agent_status", "agent_last_seen_at"} {
+		v, present := empty[key]
+		if !present || v != nil {
+			t.Fatalf("inst-2 %s = %#v (present %v), want null", key, v, present)
+		}
+	}
+	emptyCats, ok := empty["categories"].([]any)
+	if !ok || len(emptyCats) != 0 {
+		t.Fatalf("inst-2 categories = %#v, want []", empty["categories"])
+	}
+	for _, secret := range []string{"super-secret-password", "sqlaudit_reader", "sql_password_enc", "sql_username"} {
+		if strings.Contains(rec.Body.String(), secret) {
+			t.Fatalf("instances response leaked %q: %s", secret, rec.Body.String())
+		}
 	}
 }
 
@@ -316,24 +665,45 @@ func TestDatabasesEndpoint(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
 	}
-	var rows []map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &rows); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
+	rows := decodeObjects(t, rec.Body.Bytes())
 	want := []struct {
 		instance string
 		database string
 		count    float64
-	}{{"i1", "db1", 1}, {"i1", "db2", 1}, {"i2", "db1", 1}}
+		last     string
+	}{
+		{"i1", "db1", 1, "2026-02-01T09:00:01Z"},
+		{"i1", "db2", 1, "2026-02-01T09:00:02Z"},
+		{"i2", "db1", 1, "2026-02-01T09:00:04Z"},
+	}
 	if len(rows) != len(want) {
 		t.Fatalf("got %d databases, want %d: %s", len(rows), len(want), rec.Body.String())
 	}
 	for i, w := range want {
 		if rows[i]["instance_id"] != w.instance || rows[i]["database_name"] != w.database ||
-			rows[i]["event_count"] != w.count {
+			rows[i]["event_count"] != w.count || rows[i]["last_event_at"] != w.last {
 			t.Fatalf("row %d = %#v, want %+v", i, rows[i], w)
 		}
 	}
+	t.Run("filtered by instance", func(t *testing.T) {
+		rec := get(t, h, "/api/databases?instance=i1")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+		}
+		filtered := decodeObjects(t, rec.Body.Bytes())
+		if len(filtered) != 2 || filtered[0]["instance_id"] != "i1" || filtered[1]["instance_id"] != "i1" {
+			t.Fatalf("got %#v, want two i1 rows", filtered)
+		}
+	})
+	t.Run("unknown instance", func(t *testing.T) {
+		rec := get(t, h, "/api/databases?instance=nope")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+		}
+		if strings.TrimSpace(rec.Body.String()) != "[]" {
+			t.Fatalf("body = %s, want []", rec.Body.String())
+		}
+	})
 }
 
 func TestAgentsEndpoint(t *testing.T) {
@@ -343,21 +713,49 @@ func TestAgentsEndpoint(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
 	}
-	var rows []map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &rows); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
+	rows := decodeObjects(t, rec.Body.Bytes())
 	if len(rows) != 2 {
 		t.Fatalf("got %d agents, want 2: %s", len(rows), rec.Body.String())
 	}
 	first := rows[0]
 	if first["id"] != "ag1" || first["instance_id"] != "i1" || first["version"] != "1.2.3" ||
-		first["status"] != "online" || first["last_seen_at"] != "2026-02-01T09:00:00Z" {
+		first["status"] != "online" || first["online"] != false ||
+		first["last_seen_at"] != "2026-02-01T09:00:00Z" {
 		t.Fatalf("unexpected ag1 row: %#v", first)
 	}
 	second := rows[1]
-	if second["id"] != "ag2" || second["instance_id"] != "i2" || second["last_seen_at"] != "2026-02-01T09:01:00Z" {
+	if second["id"] != "ag2" || second["instance_id"] != "i2" || second["online"] != false ||
+		second["last_seen_at"] != "2026-02-01T09:01:00Z" {
 		t.Fatalf("unexpected ag2 row: %#v", second)
+	}
+	if len(first) != 6 {
+		t.Fatalf("agent row has %d keys, want 6: %#v", len(first), first)
+	}
+}
+
+func TestAgentsOnlineDerivedFromLastSeen(t *testing.T) {
+	h, st := newTestHandler(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	if err := st.UpsertAgent(ctx, "ag-now", "i1", "1.0.0", now); err != nil {
+		t.Fatalf("upsert ag-now: %v", err)
+	}
+	if err := st.UpsertAgent(ctx, "ag-old", "i2", "1.0.0", now.Add(-3*time.Minute)); err != nil {
+		t.Fatalf("upsert ag-old: %v", err)
+	}
+	rec := get(t, h, "/api/agents")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	rows := decodeObjects(t, rec.Body.Bytes())
+	if len(rows) != 2 {
+		t.Fatalf("got %d agents, want 2", len(rows))
+	}
+	if rows[0]["id"] != "ag-now" || rows[0]["online"] != true || rows[0]["status"] != "online" {
+		t.Fatalf("unexpected fresh agent: %#v", rows[0])
+	}
+	if rows[1]["id"] != "ag-old" || rows[1]["online"] != false || rows[1]["status"] != "online" {
+		t.Fatalf("unexpected stale agent: %#v", rows[1])
 	}
 }
 
@@ -372,21 +770,151 @@ func TestOverviewEndpoint(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if body["event_count"] != float64(4) || body["active_agents"] != float64(2) {
+	if body["event_count"] != float64(4) || body["agents_online"] != float64(0) ||
+		body["last_event_at"] != "2026-02-01T09:00:04Z" {
 		t.Fatalf("unexpected overview: %#v", body)
 	}
-	byCat, ok := body["events_by_category"].(map[string]any)
-	if !ok {
-		t.Fatalf("events_by_category missing or wrong type: %#v", body)
+	byCat := decodeCounts(t, body["events_by_category"])
+	want := map[string]int64{"login": 3, "ddl": 1}
+	if !equalCounts(byCat, want) {
+		t.Fatalf("events_by_category = %#v, want %v", byCat, want)
 	}
-	if byCat["login"] != float64(3) || byCat["ddl"] != float64(1) || len(byCat) != 2 {
-		t.Fatalf("events_by_category = %#v", byCat)
+	if len(body) != 4 {
+		t.Fatalf("overview has %d keys, want 4: %#v", len(body), body)
+	}
+	if _, ok := body["active_agents"]; ok {
+		t.Fatalf("overview still exposes active_agents: %#v", body)
+	}
+}
+
+func TestOverviewScopedMatchesEvents(t *testing.T) {
+	h, st := newTestHandler(t)
+	seedStore(t, st)
+	tests := []struct {
+		name      string
+		query     url.Values
+		wantCount int64
+		wantCat   map[string]int64
+		wantLast  any
+	}{
+		{"instance i1", url.Values{"instance": {"i1"}}, 3, map[string]int64{"login": 2, "ddl": 1}, "2026-02-01T09:00:03Z"},
+		{"database db1", url.Values{"database": {"db1"}}, 2, map[string]int64{"login": 2}, "2026-02-01T09:00:04Z"},
+		{"instance i1 database db1", url.Values{"instance": {"i1"}, "database": {"db1"}}, 1, map[string]int64{"login": 1}, "2026-02-01T09:00:01Z"},
+		{"time window", url.Values{
+			"from": {t0.Add(2 * time.Second).Format(time.RFC3339)},
+			"to":   {t0.Add(4 * time.Second).Format(time.RFC3339)},
+		}, 2, map[string]int64{"login": 1, "ddl": 1}, "2026-02-01T09:00:03Z"},
+		{"from only", url.Values{"from": {t0.Add(2 * time.Second).Format(time.RFC3339)}}, 3, map[string]int64{"login": 2, "ddl": 1}, "2026-02-01T09:00:04Z"},
+		{"to only", url.Values{"to": {t0.Add(3 * time.Second).Format(time.RFC3339)}}, 2, map[string]int64{"login": 1, "ddl": 1}, "2026-02-01T09:00:02Z"},
+		{"unknown instance", url.Values{"instance": {"nope"}}, 0, map[string]int64{}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			overviewTarget := "/api/overview"
+			eventsTarget := "/api/events?limit=500"
+			if len(tt.query) > 0 {
+				overviewTarget += "?" + tt.query.Encode()
+				eventsTarget += "&" + tt.query.Encode()
+			}
+			rec := get(t, h, overviewTarget)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("overview status = %d, body %s", rec.Code, rec.Body.String())
+			}
+			var body map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode overview: %v", err)
+			}
+			if body["event_count"] != float64(tt.wantCount) {
+				t.Fatalf("event_count = %#v, want %d", body["event_count"], tt.wantCount)
+			}
+			byCat := decodeCounts(t, body["events_by_category"])
+			if !equalCounts(byCat, tt.wantCat) {
+				t.Fatalf("events_by_category = %#v, want %v", byCat, tt.wantCat)
+			}
+			if body["last_event_at"] != tt.wantLast {
+				t.Fatalf("last_event_at = %#v, want %#v", body["last_event_at"], tt.wantLast)
+			}
+			evRec := get(t, h, eventsTarget)
+			if evRec.Code != http.StatusOK {
+				t.Fatalf("events status = %d, body %s", evRec.Code, evRec.Body.String())
+			}
+			page := decodePage(t, evRec.Body.Bytes())
+			if int64(page.Total) != tt.wantCount || int64(len(page.Items)) != tt.wantCount {
+				t.Fatalf("events total = %d len = %d, overview = %d", page.Total, len(page.Items), tt.wantCount)
+			}
+			if gotCat := categoryCounts(page.Items); !equalCounts(gotCat, tt.wantCat) {
+				t.Fatalf("event category counts = %v, overview = %v", gotCat, tt.wantCat)
+			}
+			if tt.wantCount > 0 {
+				if page.Items[0]["occurred_at"] != body["last_event_at"] {
+					t.Fatalf("events newest occurred_at = %v, overview last_event_at = %v", page.Items[0]["occurred_at"], body["last_event_at"])
+				}
+			} else if body["last_event_at"] != nil {
+				t.Fatalf("empty overview last_event_at = %#v, want nil", body["last_event_at"])
+			}
+		})
+	}
+}
+
+func TestOverviewAgentsOnlineScoped(t *testing.T) {
+	h, st := newTestHandler(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	if err := st.UpsertAgent(ctx, "ag-now", "i1", "1.0.0", now); err != nil {
+		t.Fatalf("upsert ag-now: %v", err)
+	}
+	if err := st.UpsertAgent(ctx, "ag-old", "i2", "1.0.0", now.Add(-3*time.Minute)); err != nil {
+		t.Fatalf("upsert ag-old: %v", err)
+	}
+	for _, e := range []store.Event{
+		{
+			ID: "ev1", OccurredAt: now.Add(-30 * time.Second), ReceivedAt: now,
+			InstanceID: "i1", DatabaseName: strPtr("db1"), Engine: "sql_server",
+			Category: "login", Action: "LOGIN_SUCCESS", Principal: "alice", Success: true,
+			Severity: "info", SessionID: "s", SequenceNo: 1, Raw: `{}`,
+		},
+		{
+			ID: "ev2", OccurredAt: now.Add(-20 * time.Second), ReceivedAt: now,
+			InstanceID: "i2", DatabaseName: strPtr("db2"), Engine: "sql_server",
+			Category: "login", Action: "LOGIN_SUCCESS", Principal: "bob", Success: true,
+			Severity: "info", SessionID: "s", SequenceNo: 1, Raw: `{}`,
+		},
+	} {
+		if err := st.Insert(ctx, e); err != nil {
+			t.Fatalf("insert %s: %v", e.ID, err)
+		}
+	}
+	tests := []struct {
+		name string
+		path string
+		want int
+	}{
+		{"all", "/api/overview", 1},
+		{"instance i1", "/api/overview?instance=i1", 1},
+		{"instance i2", "/api/overview?instance=i2", 0},
+		{"database db1", "/api/overview?database=db1", 1},
+		{"database db2", "/api/overview?database=db2", 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := get(t, h, tt.path)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+			}
+			var body map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if body["agents_online"] != float64(tt.want) {
+				t.Fatalf("agents_online = %#v, want %d", body["agents_online"], tt.want)
+			}
+		})
 	}
 }
 
 func TestEmptyCollectionsAreArrays(t *testing.T) {
 	h, _ := newTestHandler(t)
-	for _, target := range []string{"/api/events", "/api/instances", "/api/databases", "/api/agents"} {
+	for _, target := range []string{"/api/instances", "/api/databases", "/api/agents"} {
 		t.Run(target, func(t *testing.T) {
 			rec := get(t, h, target)
 			if rec.Code != http.StatusOK {
@@ -397,6 +925,19 @@ func TestEmptyCollectionsAreArrays(t *testing.T) {
 			}
 		})
 	}
+	t.Run("/api/events", func(t *testing.T) {
+		rec := get(t, h, "/api/events")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), `"items":[]`) {
+			t.Fatalf("body = %s, want empty items array", rec.Body.String())
+		}
+		page := decodePage(t, rec.Body.Bytes())
+		if len(page.Items) != 0 || page.Total != 0 || page.Limit != 50 || page.Offset != 0 {
+			t.Fatalf("unexpected empty page: %+v", page)
+		}
+	})
 	rec := get(t, h, "/api/overview")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("overview status = %d", rec.Code)
@@ -405,7 +946,7 @@ func TestEmptyCollectionsAreArrays(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode overview: %v", err)
 	}
-	if body["event_count"] != float64(0) || body["active_agents"] != float64(0) {
+	if body["event_count"] != float64(0) || body["agents_online"] != float64(0) || body["last_event_at"] != nil {
 		t.Fatalf("unexpected empty overview: %#v", body)
 	}
 	if byCat, ok := body["events_by_category"].(map[string]any); !ok || len(byCat) != 0 {

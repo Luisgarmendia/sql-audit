@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -10,24 +11,119 @@ import (
 
 const (
 	// DefaultEventLimit is the page size used when a query specifies no limit.
-	DefaultEventLimit = 100
+	DefaultEventLimit = 50
 	// MaxEventLimit caps the number of events a single query may return.
 	MaxEventLimit = 500
 )
 
-// EventFilter selects audit events for the read views. Empty string fields
-// apply no filter. Limit <= 0 uses DefaultEventLimit; values above
-// MaxEventLimit are clamped.
+// ErrEventNotFound is returned when an event with the requested id does not exist.
+var ErrEventNotFound = errors.New("event not found")
+
+// EventFilter selects audit events for the read views. Empty string fields and
+// zero times apply no filter. Limit <= 0 uses DefaultEventLimit; values above
+// MaxEventLimit are clamped. Offset must be >= 0.
 type EventFilter struct {
 	InstanceID   string
 	DatabaseName string
 	Category     string
 	Action       string
+	From         time.Time
+	To           time.Time
+	Success      *bool
+	Query        string
 	Limit        int
+	Offset       int
 }
 
-// QueryEvents returns events matching f, newest first.
-func (s *Store) QueryEvents(ctx context.Context, f EventFilter) ([]Event, error) {
+const eventColumns = `id, occurred_at, received_at, instance_id, database_name,
+	engine, category, action, principal, client_host, object_name, success, severity, session_id,
+	sequence_no, raw`
+
+type eventScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanEvent(sc eventScanner) (Event, error) {
+	var e Event
+	var occ, rec string
+	var seq int64
+	if err := sc.Scan(&e.ID, &occ, &rec, &e.InstanceID, &e.DatabaseName, &e.Engine, &e.Category,
+		&e.Action, &e.Principal, &e.ClientHost, &e.ObjectName, &e.Success, &e.Severity, &e.SessionID,
+		&seq, &e.Raw); err != nil {
+		return Event{}, err
+	}
+	var err error
+	if e.OccurredAt, err = time.Parse(timeLayout, occ); err != nil {
+		return Event{}, fmt.Errorf("parse occurred_at of event %s: %w", e.ID, err)
+	}
+	if e.ReceivedAt, err = time.Parse(timeLayout, rec); err != nil {
+		return Event{}, fmt.Errorf("parse received_at of event %s: %w", e.ID, err)
+	}
+	e.SequenceNo = uint64(seq)
+	return e, nil
+}
+
+func escapeLike(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r == '\\' || r == '%' || r == '_' {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// eventConditions builds the WHERE clause shared by event queries and
+// overview. scopeOnly limits the filter to instance, database and time range.
+func eventConditions(f EventFilter, scopeOnly bool) (string, []any) {
+	var conds []string
+	var args []any
+	addEq := func(column, value string) {
+		if value != "" {
+			conds = append(conds, column+" = ?")
+			args = append(args, value)
+		}
+	}
+	addEq("instance_id", f.InstanceID)
+	addEq("database_name", f.DatabaseName)
+	if !scopeOnly {
+		addEq("category", f.Category)
+		addEq("action", f.Action)
+		if f.Success != nil {
+			success := 0
+			if *f.Success {
+				success = 1
+			}
+			conds = append(conds, "success = ?")
+			args = append(args, success)
+		}
+		if f.Query != "" {
+			pattern := "%" + escapeLike(strings.ToLower(f.Query)) + "%"
+			conds = append(conds, `(LOWER(principal) LIKE ? ESCAPE '\' OR LOWER(action) LIKE ? ESCAPE '\' OR LOWER(COALESCE(client_host, '')) LIKE ? ESCAPE '\' OR LOWER(COALESCE(object_name, '')) LIKE ? ESCAPE '\' OR LOWER(COALESCE(database_name, '')) LIKE ? ESCAPE '\')`)
+			args = append(args, pattern, pattern, pattern, pattern, pattern)
+		}
+	}
+	if !f.From.IsZero() {
+		conds = append(conds, "occurred_at >= ?")
+		args = append(args, f.From.UTC().Format(timeLayout))
+	}
+	if !f.To.IsZero() {
+		conds = append(conds, "occurred_at < ?")
+		args = append(args, f.To.UTC().Format(timeLayout))
+	}
+	if len(conds) == 0 {
+		return "", args
+	}
+	return "WHERE " + strings.Join(conds, " AND "), args
+}
+
+// QueryEvents returns events matching f, newest first, plus the total number
+// of matches ignoring limit and offset.
+func (s *Store) QueryEvents(ctx context.Context, f EventFilter) ([]Event, int, error) {
+	if f.Offset < 0 {
+		return nil, 0, fmt.Errorf("query events: offset must be non-negative, got %d", f.Offset)
+	}
 	limit := f.Limit
 	if limit <= 0 {
 		limit = DefaultEventLimit
@@ -35,42 +131,112 @@ func (s *Store) QueryEvents(ctx context.Context, f EventFilter) ([]Event, error)
 	if limit > MaxEventLimit {
 		limit = MaxEventLimit
 	}
-	var conds []string
-	var args []any
-	add := func(column, value string) {
-		if value != "" {
-			conds = append(conds, column+" = ?")
-			args = append(args, value)
+	where, args := eventConditions(f, false)
+	var total int64
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events `+where, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count events: %w", err)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+eventColumns+` FROM audit_events `+where+
+		` ORDER BY occurred_at DESC, sequence_no DESC LIMIT ? OFFSET ?`,
+		append(args, limit, f.Offset)...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("query events: %w", err)
+	}
+	defer rows.Close()
+	var out []Event
+	for rows.Next() {
+		e, err := scanEvent(rows)
+		if err != nil {
+			return nil, 0, fmt.Errorf("scan event: %w", err)
+		}
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("iterate events: %w", err)
+	}
+	return out, int(total), nil
+}
+
+// EventByID returns the event with the given id, or ErrEventNotFound.
+func (s *Store) EventByID(ctx context.Context, id string) (Event, error) {
+	e, err := scanEvent(s.db.QueryRowContext(ctx, `SELECT `+eventColumns+` FROM audit_events WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Event{}, fmt.Errorf("get event %s: %w", id, ErrEventNotFound)
+	}
+	if err != nil {
+		return Event{}, fmt.Errorf("get event %s: %w", id, err)
+	}
+	return e, nil
+}
+
+// Overview returns scoped event totals: count, count per category and the
+// latest occurred_at. It runs as one grouped statement so the total and the
+// per-category counts are derived from the same snapshot.
+func (s *Store) Overview(ctx context.Context, f EventFilter) (count int64, byCategory map[string]int64, lastEventAt *time.Time, err error) {
+	where, args := eventConditions(f, true)
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT category, COUNT(*), MAX(occurred_at) FROM audit_events `+where+` GROUP BY category`, args...)
+	if err != nil {
+		return 0, nil, nil, fmt.Errorf("overview events: %w", err)
+	}
+	defer rows.Close()
+	byCategory = make(map[string]int64)
+	var latest string
+	for rows.Next() {
+		var category, last string
+		var n int64
+		if err := rows.Scan(&category, &n, &last); err != nil {
+			return 0, nil, nil, fmt.Errorf("scan overview: %w", err)
+		}
+		byCategory[category] = n
+		count += n
+		if last > latest {
+			latest = last
 		}
 	}
-	add("instance_id", f.InstanceID)
-	add("database_name", f.DatabaseName)
-	add("category", f.Category)
-	add("action", f.Action)
-	where := ""
-	if len(conds) > 0 {
-		where = "WHERE " + strings.Join(conds, " AND ")
+	if err := rows.Err(); err != nil {
+		return 0, nil, nil, fmt.Errorf("iterate overview: %w", err)
 	}
-	return s.query(ctx, limit, where, args...)
+	if latest != "" {
+		t, err := time.Parse(timeLayout, latest)
+		if err != nil {
+			return 0, nil, nil, fmt.Errorf("parse overview last_event_at: %w", err)
+		}
+		t = t.UTC()
+		lastEventAt = &t
+	}
+	return count, byCategory, lastEventAt, nil
 }
 
-// Instance is an audited instance and the number of events stored for it.
+// Instance is an audited instance and its read-view projection.
 type Instance struct {
-	ID         string
-	Name       string
-	Engine     string
-	Host       string
-	EventCount int64
+	ID              string
+	Name            string
+	Engine          string
+	Host            string
+	Port            int
+	Environment     string
+	Categories      string
+	EventCount      int64
+	LastEventAt     time.Time
+	AgentStatus     string
+	AgentLastSeenAt time.Time
 }
 
-// ListInstances returns every registered instance with its event count,
-// ordered by id.
+// ListInstances returns every registered instance with its provisioning
+// metadata, event count, last event time and latest agent status, ordered by id.
 func (s *Store) ListInstances(ctx context.Context) ([]Instance, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT i.id, i.name, i.engine, i.host, COALESCE(ev.n, 0)
+	rows, err := s.db.QueryContext(ctx, `SELECT i.id, i.name, i.engine, i.host, i.port, i.environment,
+		i.categories, COALESCE(ev.n, 0), ev.last_at, ag.status, ag.last_seen_at
 		FROM instances i
 		LEFT JOIN (
-			SELECT instance_id, COUNT(*) AS n FROM audit_events GROUP BY instance_id
+			SELECT instance_id, COUNT(*) AS n, MAX(occurred_at) AS last_at
+			FROM audit_events GROUP BY instance_id
 		) ev ON ev.instance_id = i.id
+		LEFT JOIN agents ag ON ag.id = (
+			SELECT a2.id FROM agents a2 WHERE a2.instance_id = i.id
+			ORDER BY a2.last_seen_at DESC, a2.id DESC LIMIT 1
+		)
 		ORDER BY i.id`)
 	if err != nil {
 		return nil, fmt.Errorf("list instances: %w", err)
@@ -79,8 +245,23 @@ func (s *Store) ListInstances(ctx context.Context) ([]Instance, error) {
 	var out []Instance
 	for rows.Next() {
 		var i Instance
-		if err := rows.Scan(&i.ID, &i.Name, &i.Engine, &i.Host, &i.EventCount); err != nil {
+		var lastEvent, status, lastSeen sql.NullString
+		if err := rows.Scan(&i.ID, &i.Name, &i.Engine, &i.Host, &i.Port, &i.Environment,
+			&i.Categories, &i.EventCount, &lastEvent, &status, &lastSeen); err != nil {
 			return nil, fmt.Errorf("scan instance: %w", err)
+		}
+		if lastEvent.Valid {
+			if i.LastEventAt, err = time.Parse(timeLayout, lastEvent.String); err != nil {
+				return nil, fmt.Errorf("parse last_event_at of instance %s: %w", i.ID, err)
+			}
+		}
+		if status.Valid {
+			i.AgentStatus = status.String
+		}
+		if lastSeen.Valid {
+			if i.AgentLastSeenAt, err = time.Parse(timeLayout, lastSeen.String); err != nil {
+				return nil, fmt.Errorf("parse agent_last_seen_at of instance %s: %w", i.ID, err)
+			}
 		}
 		out = append(out, i)
 	}
@@ -91,20 +272,27 @@ func (s *Store) ListInstances(ctx context.Context) ([]Instance, error) {
 }
 
 // Database is a database seen in events, scoped to its instance, with its
-// event count.
+// event count and latest event time.
 type Database struct {
 	InstanceID   string
 	DatabaseName string
 	EventCount   int64
+	LastEventAt  time.Time
 }
 
-// ListDatabases returns every non-null database_name present in events with
-// its event count, ordered by instance and database.
-func (s *Store) ListDatabases(ctx context.Context) ([]Database, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT instance_id, database_name, COUNT(*)
-		FROM audit_events WHERE database_name IS NOT NULL
-		GROUP BY instance_id, database_name
-		ORDER BY instance_id, database_name`)
+// ListDatabases returns every non-null database_name present in events, with
+// its event count and latest event time, ordered by instance and database.
+// An empty instanceID does not filter by instance.
+func (s *Store) ListDatabases(ctx context.Context, instanceID string) ([]Database, error) {
+	query := `SELECT instance_id, database_name, COUNT(*), MAX(occurred_at)
+		FROM audit_events WHERE database_name IS NOT NULL`
+	var args []any
+	if instanceID != "" {
+		query += ` AND instance_id = ?`
+		args = append(args, instanceID)
+	}
+	query += ` GROUP BY instance_id, database_name ORDER BY instance_id, database_name`
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list databases: %w", err)
 	}
@@ -112,8 +300,12 @@ func (s *Store) ListDatabases(ctx context.Context) ([]Database, error) {
 	var out []Database
 	for rows.Next() {
 		var d Database
-		if err := rows.Scan(&d.InstanceID, &d.DatabaseName, &d.EventCount); err != nil {
+		var last string
+		if err := rows.Scan(&d.InstanceID, &d.DatabaseName, &d.EventCount, &last); err != nil {
 			return nil, fmt.Errorf("scan database: %w", err)
+		}
+		if d.LastEventAt, err = time.Parse(timeLayout, last); err != nil {
+			return nil, fmt.Errorf("parse last_event_at of database %s/%s: %w", d.InstanceID, d.DatabaseName, err)
 		}
 		out = append(out, d)
 	}
@@ -154,26 +346,9 @@ func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
 // EventStats returns the total number of stored events and the count per
 // category present in the store.
 func (s *Store) EventStats(ctx context.Context) (int64, map[string]int64, error) {
-	var total int64
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events`).Scan(&total); err != nil {
-		return 0, nil, fmt.Errorf("count events: %w", err)
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT category, COUNT(*) FROM audit_events GROUP BY category`)
+	total, byCategory, _, err := s.Overview(ctx, EventFilter{})
 	if err != nil {
-		return 0, nil, fmt.Errorf("count events by category: %w", err)
-	}
-	defer rows.Close()
-	byCategory := make(map[string]int64)
-	for rows.Next() {
-		var category string
-		var count int64
-		if err := rows.Scan(&category, &count); err != nil {
-			return 0, nil, fmt.Errorf("scan event category count: %w", err)
-		}
-		byCategory[category] = count
-	}
-	if err := rows.Err(); err != nil {
-		return 0, nil, fmt.Errorf("iterate event category counts: %w", err)
+		return 0, nil, err
 	}
 	return total, byCategory, nil
 }

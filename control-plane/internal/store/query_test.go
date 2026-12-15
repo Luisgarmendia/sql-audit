@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -71,6 +72,7 @@ func equalStrings(a, b []string) bool {
 func TestQueryEventsFiltersAndOrdering(t *testing.T) {
 	s := seedFilterEvents(t)
 	ctx := context.Background()
+	base := time.Date(2026, 2, 1, 10, 0, 0, 0, time.UTC)
 	tests := []struct {
 		name   string
 		filter store.EventFilter
@@ -84,17 +86,116 @@ func TestQueryEventsFiltersAndOrdering(t *testing.T) {
 		{"instance+database", store.EventFilter{InstanceID: "i2", DatabaseName: "db1"}, []string{"e5", "e4"}},
 		{"instance+database+category", store.EventFilter{InstanceID: "i2", DatabaseName: "db1", Category: "login"}, []string{"e4"}},
 		{"category+action", store.EventFilter{Category: "login", Action: "LOGIN_FAILED"}, []string{"e4", "e1"}},
+		{"from inclusive", store.EventFilter{From: base.Add(3 * time.Second)}, []string{"e5", "e4", "e3"}},
+		{"to exclusive", store.EventFilter{To: base.Add(4 * time.Second)}, []string{"e3", "e2", "e1"}},
+		{"from inclusive to exclusive window", store.EventFilter{From: base.Add(2 * time.Second), To: base.Add(4 * time.Second)}, []string{"e3", "e2"}},
+		{"empty window", store.EventFilter{From: base.Add(3 * time.Second), To: base.Add(3 * time.Second)}, nil},
 		{"unknown instance", store.EventFilter{InstanceID: "nope"}, nil},
 		{"unknown category", store.EventFilter{Category: "nope"}, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			evs, err := s.QueryEvents(ctx, tt.filter)
+			evs, total, err := s.QueryEvents(ctx, tt.filter)
 			if err != nil {
 				t.Fatalf("query: %v", err)
 			}
+			if total != len(tt.want) {
+				t.Fatalf("total = %d, want %d", total, len(tt.want))
+			}
 			got := idsOf(evs)
 			if len(got) != len(tt.want) || !equalStrings(got, tt.want) {
+				t.Fatalf("got ids %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestQueryEventsSuccessFilter(t *testing.T) {
+	s, _ := openTemp(t)
+	ctx := context.Background()
+	ok := filterEvent("ok", "i1", strPtr("db1"), "login", "LOGIN_SUCCESS", 1)
+	ok.Success = true
+	failed := filterEvent("failed", "i1", strPtr("db1"), "login", "LOGIN_FAILED", 2)
+	failed.Success = false
+	for _, e := range []store.Event{ok, failed} {
+		if err := s.Insert(ctx, e); err != nil {
+			t.Fatalf("insert %s: %v", e.ID, err)
+		}
+	}
+	yes, no := true, false
+	tests := []struct {
+		name    string
+		success *bool
+		want    []string
+	}{
+		{"true", &yes, []string{"ok"}},
+		{"false", &no, []string{"failed"}},
+		{"unset", nil, []string{"failed", "ok"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			evs, total, err := s.QueryEvents(ctx, store.EventFilter{Success: tt.success})
+			if err != nil {
+				t.Fatalf("query: %v", err)
+			}
+			if total != len(tt.want) {
+				t.Fatalf("total = %d, want %d", total, len(tt.want))
+			}
+			if got := idsOf(evs); !equalStrings(got, tt.want) {
+				t.Fatalf("got ids %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestQueryEventsQuerySubstringAndEscaping(t *testing.T) {
+	s, _ := openTemp(t)
+	ctx := context.Background()
+	events := []store.Event{
+		filterEvent("pct", "i1", strPtr("db1"), "login", "LOGIN", 1),
+		filterEvent("x", "i1", strPtr("db2"), "login", "LOGOUT", 2),
+		filterEvent("underscore", "i1", strPtr("sales_db"), "ddl", "CREATE_TABLE", 3),
+	}
+	events[0].Principal = "100%_user"
+	events[0].ClientHost = strPtr("Host-A")
+	events[0].ObjectName = strPtr("dbo.orders")
+	events[1].Principal = "100X-user"
+	events[1].ClientHost = strPtr("host-b")
+	events[1].ObjectName = strPtr("dbo.other")
+	events[2].Principal = "under_score"
+	events[2].ClientHost = strPtr("10.0.0.9")
+	events[2].ObjectName = strPtr("dbo.sales_table")
+	for _, e := range events {
+		if err := s.Insert(ctx, e); err != nil {
+			t.Fatalf("insert %s: %v", e.ID, err)
+		}
+	}
+	tests := []struct {
+		name  string
+		query string
+		want  []string
+	}{
+		{"principal case-insensitive", "100%_USER", []string{"pct"}},
+		{"action substring", "LOGOUT", []string{"x"}},
+		{"client host case-insensitive", "host-a", []string{"pct"}},
+		{"object name substring", "ord", []string{"pct"}},
+		{"database name substring", "DB2", []string{"x"}},
+		{"literal percent wildcard escaped", "%", []string{"pct"}},
+		{"literal underscore wildcard escaped", "_", []string{"underscore", "pct"}},
+		{"combined wildcards escaped", "100%_", []string{"pct"}},
+		{"escaped underscore in term", "UNDER_SCORE", []string{"underscore"}},
+		{"no match", "nobody", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			evs, total, err := s.QueryEvents(ctx, store.EventFilter{Query: tt.query})
+			if err != nil {
+				t.Fatalf("query: %v", err)
+			}
+			if total != len(tt.want) {
+				t.Fatalf("total = %d, want %d", total, len(tt.want))
+			}
+			if got := idsOf(evs); !equalStrings(got, tt.want) {
 				t.Fatalf("got ids %v, want %v", got, tt.want)
 			}
 		})
@@ -114,9 +215,12 @@ func TestQueryEventsLimitDefaultAndMax(t *testing.T) {
 	newest := fmt.Sprintf("e%04d", total)
 
 	t.Run("default limit", func(t *testing.T) {
-		evs, err := s.QueryEvents(ctx, store.EventFilter{})
+		evs, gotTotal, err := s.QueryEvents(ctx, store.EventFilter{})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if gotTotal != total {
+			t.Fatalf("total = %d, want %d", gotTotal, total)
 		}
 		if len(evs) != store.DefaultEventLimit {
 			t.Fatalf("got %d events, want default %d", len(evs), store.DefaultEventLimit)
@@ -131,9 +235,12 @@ func TestQueryEventsLimitDefaultAndMax(t *testing.T) {
 	})
 
 	t.Run("explicit limit", func(t *testing.T) {
-		evs, err := s.QueryEvents(ctx, store.EventFilter{Limit: 3})
+		evs, gotTotal, err := s.QueryEvents(ctx, store.EventFilter{Limit: 3})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if gotTotal != total {
+			t.Fatalf("total = %d, want %d", gotTotal, total)
 		}
 		want := []string{newest, fmt.Sprintf("e%04d", total-1), fmt.Sprintf("e%04d", total-2)}
 		if got := idsOf(evs); !equalStrings(got, want) {
@@ -141,10 +248,40 @@ func TestQueryEventsLimitDefaultAndMax(t *testing.T) {
 		}
 	})
 
-	t.Run("limit clamped to max", func(t *testing.T) {
-		evs, err := s.QueryEvents(ctx, store.EventFilter{Limit: store.MaxEventLimit + 100})
+	t.Run("offset pagination keeps total", func(t *testing.T) {
+		evs, gotTotal, err := s.QueryEvents(ctx, store.EventFilter{Limit: 3, Offset: 2})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if gotTotal != total {
+			t.Fatalf("total = %d, want %d", gotTotal, total)
+		}
+		want := []string{fmt.Sprintf("e%04d", total-2), fmt.Sprintf("e%04d", total-3), fmt.Sprintf("e%04d", total-4)}
+		if got := idsOf(evs); !equalStrings(got, want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	})
+
+	t.Run("offset past end keeps total", func(t *testing.T) {
+		evs, gotTotal, err := s.QueryEvents(ctx, store.EventFilter{Limit: 10, Offset: total + 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gotTotal != total {
+			t.Fatalf("total = %d, want %d", gotTotal, total)
+		}
+		if len(evs) != 0 {
+			t.Fatalf("got %d events, want 0", len(evs))
+		}
+	})
+
+	t.Run("limit clamped to max", func(t *testing.T) {
+		evs, gotTotal, err := s.QueryEvents(ctx, store.EventFilter{Limit: store.MaxEventLimit + 100})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gotTotal != total {
+			t.Fatalf("total = %d, want %d", gotTotal, total)
 		}
 		if len(evs) != store.MaxEventLimit {
 			t.Fatalf("got %d events, want max %d", len(evs), store.MaxEventLimit)
@@ -153,17 +290,134 @@ func TestQueryEventsLimitDefaultAndMax(t *testing.T) {
 			t.Fatalf("newest first: got %s, want %s", evs[0].ID, newest)
 		}
 	})
+
+	t.Run("negative offset rejected", func(t *testing.T) {
+		if _, _, err := s.QueryEvents(ctx, store.EventFilter{Offset: -1}); err == nil {
+			t.Fatal("want error for negative offset")
+		}
+	})
+}
+
+func TestEventByID(t *testing.T) {
+	s := seedFilterEvents(t)
+	ctx := context.Background()
+	got, err := s.EventByID(ctx, "e2")
+	if err != nil {
+		t.Fatalf("event by id: %v", err)
+	}
+	if got.ID != "e2" || got.InstanceID != "i1" || got.DatabaseName == nil || *got.DatabaseName != "db2" ||
+		got.Category != "ddl" || got.Action != "CREATE_TABLE" || got.SequenceNo != 2 ||
+		!got.OccurredAt.Equal(time.Date(2026, 2, 1, 10, 0, 2, 0, time.UTC)) {
+		t.Fatalf("unexpected event: %+v", got)
+	}
+	if _, err := s.EventByID(ctx, "missing"); !errors.Is(err, store.ErrEventNotFound) {
+		t.Fatalf("missing event error = %v, want ErrEventNotFound", err)
+	}
+}
+
+func TestOverviewScoped(t *testing.T) {
+	s := seedFilterEvents(t)
+	ctx := context.Background()
+	base := time.Date(2026, 2, 1, 10, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name      string
+		filter    store.EventFilter
+		wantTotal int64
+		wantByCat map[string]int64
+		wantLast  time.Time
+		hasLast   bool
+	}{
+		{"all", store.EventFilter{}, 5, map[string]int64{"login": 3, "ddl": 1, "admin": 1}, base.Add(5 * time.Second), true},
+		{"instance i1", store.EventFilter{InstanceID: "i1"}, 3, map[string]int64{"login": 2, "ddl": 1}, base.Add(3 * time.Second), true},
+		{"database db1", store.EventFilter{DatabaseName: "db1"}, 3, map[string]int64{"login": 2, "admin": 1}, base.Add(5 * time.Second), true},
+		{"instance i1 database db1", store.EventFilter{InstanceID: "i1", DatabaseName: "db1"}, 1, map[string]int64{"login": 1}, base.Add(time.Second), true},
+		{"from inclusive", store.EventFilter{From: base.Add(3 * time.Second)}, 3, map[string]int64{"login": 2, "admin": 1}, base.Add(5 * time.Second), true},
+		{"to exclusive", store.EventFilter{To: base.Add(4 * time.Second)}, 3, map[string]int64{"login": 2, "ddl": 1}, base.Add(3 * time.Second), true},
+		{"from and to window", store.EventFilter{From: base.Add(2 * time.Second), To: base.Add(4 * time.Second)}, 2, map[string]int64{"login": 1, "ddl": 1}, base.Add(3 * time.Second), true},
+		{"unknown instance", store.EventFilter{InstanceID: "nope"}, 0, map[string]int64{}, time.Time{}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			total, byCategory, last, err := s.Overview(ctx, tt.filter)
+			if err != nil {
+				t.Fatalf("overview: %v", err)
+			}
+			if total != tt.wantTotal {
+				t.Fatalf("total = %d, want %d", total, tt.wantTotal)
+			}
+			if len(byCategory) != len(tt.wantByCat) {
+				t.Fatalf("byCategory = %v, want %v", byCategory, tt.wantByCat)
+			}
+			var sum int64
+			for k, v := range tt.wantByCat {
+				if byCategory[k] != v {
+					t.Fatalf("byCategory[%s] = %d, want %d (all %v)", k, byCategory[k], v, byCategory)
+				}
+				sum += byCategory[k]
+			}
+			if sum != total {
+				t.Fatalf("sum(byCategory) = %d, total = %d", sum, total)
+			}
+			if !tt.hasLast {
+				if last != nil {
+					t.Fatalf("last = %v, want nil", *last)
+				}
+			} else if last == nil || !last.Equal(tt.wantLast) {
+				t.Fatalf("last = %v, want %v", last, tt.wantLast)
+			}
+			// The overview totals must agree with the same scope's event query.
+			evs, qTotal, err := s.QueryEvents(ctx, store.EventFilter{
+				InstanceID: tt.filter.InstanceID, DatabaseName: tt.filter.DatabaseName,
+				From: tt.filter.From, To: tt.filter.To, Limit: store.MaxEventLimit,
+			})
+			if err != nil {
+				t.Fatalf("query events: %v", err)
+			}
+			if int64(qTotal) != total || int64(len(evs)) != total {
+				t.Fatalf("query events total = %d (len %d), overview total = %d", qTotal, len(evs), total)
+			}
+		})
+	}
 }
 
 func TestListInstancesWithEventCounts(t *testing.T) {
 	s, _ := openTemp(t)
 	ctx := context.Background()
 	t0 := time.Date(2026, 2, 1, 9, 0, 0, 0, time.UTC)
-	for _, a := range []struct{ agent, instance string }{{"ag-a", "inst-a"}, {"ag-b", "inst-b"}, {"ag-empty", "inst-empty"}} {
-		if err := s.UpsertAgent(ctx, a.agent, a.instance, "1.0.0", t0); err != nil {
+	created := t0.Add(-time.Hour)
+	if err := s.SaveInstance(ctx, store.InstanceRecord{
+		ID: "inst-a", Name: "Prod A", Engine: "sqlserver", Host: "db-a.example",
+		Port: 1433, Environment: "prod", Categories: "login,ddl",
+		CreatedAt: created, UpdatedAt: created,
+	}); err != nil {
+		t.Fatalf("save inst-a: %v", err)
+	}
+	if err := s.SaveInstance(ctx, store.InstanceRecord{
+		ID: "inst-b", Name: "B", Engine: "sqlserver", Host: "db-b",
+		Port: 1433, Environment: "stage", Categories: "login",
+		CreatedAt: created, UpdatedAt: created,
+	}); err != nil {
+		t.Fatalf("save inst-b: %v", err)
+	}
+	if err := s.SaveInstance(ctx, store.InstanceRecord{
+		ID: "inst-noagent", Name: "No Agent", Engine: "sqlserver", Host: "db-n",
+		Port: 1434, Environment: "dev", Categories: "",
+		CreatedAt: created, UpdatedAt: created,
+	}); err != nil {
+		t.Fatalf("save inst-noagent: %v", err)
+	}
+	for _, a := range []struct {
+		agent, instance string
+		seen            time.Time
+	}{
+		{"ag-a", "inst-a", t0},
+		{"ag-b", "inst-b", t0.Add(time.Minute)},
+	} {
+		if err := s.UpsertAgent(ctx, a.agent, a.instance, "1.0.0", a.seen); err != nil {
 			t.Fatalf("upsert %s: %v", a.agent, err)
 		}
 	}
+	base := time.Date(2026, 2, 1, 10, 0, 0, 0, time.UTC)
 	for _, e := range []store.Event{
 		filterEvent("a1", "inst-a", strPtr("db1"), "login", "LOGIN_FAILED", 1),
 		filterEvent("a2", "inst-a", strPtr("db1"), "ddl", "CREATE_TABLE", 2),
@@ -178,40 +432,97 @@ func TestListInstancesWithEventCounts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list instances: %v", err)
 	}
-	want := []store.Instance{
-		{ID: "inst-a", Name: "inst-a", Engine: "unknown", Host: "", EventCount: 2},
-		{ID: "inst-b", Name: "inst-b", Engine: "unknown", Host: "", EventCount: 1},
-		{ID: "inst-empty", Name: "inst-empty", Engine: "unknown", Host: "", EventCount: 0},
+	type wantInstance struct {
+		store.Instance
+		lastEvent time.Time
+		hasLast   bool
+		lastSeen  time.Time
+		hasSeen   bool
+	}
+	want := []wantInstance{
+		{Instance: store.Instance{
+			ID: "inst-a", Name: "Prod A", Engine: "sqlserver", Host: "db-a.example",
+			Port: 1433, Environment: "prod", Categories: "login,ddl", EventCount: 2,
+			AgentStatus: store.AgentStatusOnline,
+		}, lastEvent: base.Add(2 * time.Second), hasLast: true, lastSeen: t0, hasSeen: true},
+		{Instance: store.Instance{
+			ID: "inst-b", Name: "B", Engine: "sqlserver", Host: "db-b",
+			Port: 1433, Environment: "stage", Categories: "login", EventCount: 1,
+			AgentStatus: store.AgentStatusOnline,
+		}, lastEvent: base.Add(time.Second), hasLast: true, lastSeen: t0.Add(time.Minute), hasSeen: true},
+		{Instance: store.Instance{
+			ID: "inst-noagent", Name: "No Agent", Engine: "sqlserver", Host: "db-n",
+			Port: 1434, Environment: "dev", Categories: "", EventCount: 0,
+		}},
 	}
 	if len(got) != len(want) {
-		t.Fatalf("got %+v, want %+v", got, want)
+		t.Fatalf("got %+v, want %d instances", got, len(want))
 	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("row %d: got %+v, want %+v", i, got[i], want[i])
+	for i, w := range want {
+		g := got[i]
+		if g.ID != w.ID || g.Name != w.Name || g.Engine != w.Engine || g.Host != w.Host ||
+			g.Port != w.Port || g.Environment != w.Environment || g.Categories != w.Categories ||
+			g.EventCount != w.EventCount || g.AgentStatus != w.AgentStatus {
+			t.Fatalf("row %d: got %+v, want %+v", i, g, w.Instance)
+		}
+		if w.hasLast {
+			if !g.LastEventAt.Equal(w.lastEvent) {
+				t.Fatalf("row %d last_event_at = %v, want %v", i, g.LastEventAt, w.lastEvent)
+			}
+		} else if !g.LastEventAt.IsZero() {
+			t.Fatalf("row %d last_event_at = %v, want zero", i, g.LastEventAt)
+		}
+		if w.hasSeen {
+			if !g.AgentLastSeenAt.Equal(w.lastSeen) {
+				t.Fatalf("row %d agent_last_seen_at = %v, want %v", i, g.AgentLastSeenAt, w.lastSeen)
+			}
+		} else if !g.AgentLastSeenAt.IsZero() {
+			t.Fatalf("row %d agent_last_seen_at = %v, want zero", i, g.AgentLastSeenAt)
 		}
 	}
 }
 
 func TestListDatabases(t *testing.T) {
 	s := seedFilterEvents(t)
-	got, err := s.ListDatabases(context.Background())
+	ctx := context.Background()
+	base := time.Date(2026, 2, 1, 10, 0, 0, 0, time.UTC)
+	got, err := s.ListDatabases(ctx, "")
 	if err != nil {
 		t.Fatalf("list databases: %v", err)
 	}
 	want := []store.Database{
-		{InstanceID: "i1", DatabaseName: "db1", EventCount: 1},
-		{InstanceID: "i1", DatabaseName: "db2", EventCount: 1},
-		{InstanceID: "i2", DatabaseName: "db1", EventCount: 2},
+		{InstanceID: "i1", DatabaseName: "db1", EventCount: 1, LastEventAt: base.Add(time.Second)},
+		{InstanceID: "i1", DatabaseName: "db2", EventCount: 1, LastEventAt: base.Add(2 * time.Second)},
+		{InstanceID: "i2", DatabaseName: "db1", EventCount: 2, LastEventAt: base.Add(5 * time.Second)},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
 	for i := range want {
-		if got[i] != want[i] {
+		if got[i].InstanceID != want[i].InstanceID || got[i].DatabaseName != want[i].DatabaseName ||
+			got[i].EventCount != want[i].EventCount || !got[i].LastEventAt.Equal(want[i].LastEventAt) {
 			t.Fatalf("row %d: got %+v, want %+v", i, got[i], want[i])
 		}
 	}
+
+	t.Run("filtered by instance", func(t *testing.T) {
+		filtered, err := s.ListDatabases(ctx, "i1")
+		if err != nil {
+			t.Fatalf("list databases i1: %v", err)
+		}
+		if len(filtered) != 2 || filtered[0].InstanceID != "i1" || filtered[1].InstanceID != "i1" {
+			t.Fatalf("got %+v, want two i1 rows", filtered)
+		}
+	})
+	t.Run("unknown instance", func(t *testing.T) {
+		filtered, err := s.ListDatabases(ctx, "nope")
+		if err != nil {
+			t.Fatalf("list databases nope: %v", err)
+		}
+		if len(filtered) != 0 {
+			t.Fatalf("got %+v, want none", filtered)
+		}
+	})
 }
 
 func TestListAgents(t *testing.T) {
