@@ -31,7 +31,7 @@ func registerTestInstance(t *testing.T, st *store.Store, id string) {
 	t.Helper()
 	in := validInput()
 	in.ID = id
-	if _, err := Register(context.Background(), st, testKey(t), in); err != nil {
+	if _, err := Register(context.Background(), st, prepKey, in); err != nil {
 		t.Fatalf("register %s: %v", id, err)
 	}
 }
@@ -61,6 +61,43 @@ func readZip(t *testing.T, data []byte) map[string][]byte {
 	return entries
 }
 
+// prepKey is the fixed master key the prepare tests register with, so
+// PrepareAgent can decrypt the stored password.
+var prepKey = bytes.Repeat([]byte{5}, 32)
+
+func prepOpts(addr string) Options {
+	return Options{GRPCAdvertiseAddr: addr, AgentBinary: fakeAgentBinary, MasterKey: prepKey}
+}
+
+// parseConf parses the KEY=VALUE lines of agent.conf (comments ignored) and
+// fails on a duplicate key.
+func parseConf(t *testing.T, data []byte) map[string]string {
+	t.Helper()
+	m := map[string]string{}
+	for _, l := range strings.Split(string(data), "\n") {
+		l = strings.TrimSpace(l)
+		if l == "" || strings.HasPrefix(l, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(l, "=")
+		if !ok {
+			t.Fatalf("agent.conf line without '=': %q", l)
+		}
+		if _, dup := m[k]; dup {
+			t.Fatalf("duplicate key %s", k)
+		}
+		m[k] = v
+	}
+	return m
+}
+
+var confKeys = []string{
+	"CONTROLD_ADDR", "INSTANCE_ID", "TLS_CERT", "TLS_KEY", "TLS_CA", "TLS_DOMAIN",
+	"BUFFER_PATH", "BUFFER_MAX_MB", "SOURCE", "SQL_HOST", "SQL_PORT", "SQL_AUTH",
+	"SQL_USER", "SQL_PASSWORD", "SQL_TRUST_CERT", "AUDIT_PATH", "POLL_SECONDS",
+	"START_FROM", "CATEGORIES",
+}
+
 func TestPrepareAgentBundle(t *testing.T) {
 	st := newFactoryStore(t)
 	authority := newTestCA(t)
@@ -69,10 +106,7 @@ func TestPrepareAgentBundle(t *testing.T) {
 
 	const addr = "https://controld.example:9443"
 	var buf bytes.Buffer
-	info, err := PrepareAgent(ctx, st, authority, Options{
-		GRPCAdvertiseAddr: addr,
-		AgentBinary:       fakeAgentBinary,
-	}, "inst-01", &buf)
+	info, err := PrepareAgent(ctx, st, authority, prepOpts(addr), "inst-01", &buf)
 	if err != nil {
 		t.Fatalf("prepare agent: %v", err)
 	}
@@ -80,8 +114,9 @@ func TestPrepareAgentBundle(t *testing.T) {
 		t.Fatalf("bundle instance id = %q", info.InstanceID)
 	}
 	wantNames := []string{
-		"agent-bin", "client.crt", "client.key", "ca.crt", "agent-flags.txt",
-		"install-systemd.sh", "install-windows.ps1", "README.txt",
+		"agent-bin", "client.crt", "client.key", "ca.crt", "agent.conf",
+		"install-systemd.sh", "install-windows.ps1", "run-agent.cmd", "run-agent.sh",
+		"setup-sql-audit.sql", "README.txt",
 	}
 	if !slices.Equal(info.Files, wantNames) {
 		t.Fatalf("bundle files = %v, want %v", info.Files, wantNames)
@@ -133,18 +168,40 @@ func TestPrepareAgentBundle(t *testing.T) {
 		t.Fatal("client.key does not match client.crt")
 	}
 
-	wantFlags := "--controld-addr https://controld.example:9443 --instance-id inst-01 " +
-		"--tls-cert client.crt --tls-key client.key --tls-ca ca.crt " +
-		"--tls-domain controld.example --buffer-path audit-buffer.dat\n"
-	if string(entries["agent-flags.txt"]) != wantFlags {
-		t.Fatalf("agent-flags.txt:\n got %q\nwant %q", entries["agent-flags.txt"], wantFlags)
+	rawConf := string(entries["agent.conf"])
+	conf := parseConf(t, entries["agent.conf"])
+	for _, k := range confKeys {
+		if _, ok := conf[k]; !ok {
+			t.Errorf("agent.conf missing key %s", k)
+		}
+		if !strings.Contains(rawConf, "# "+k+":") {
+			t.Errorf("agent.conf has no explanation comment for %s", k)
+		}
 	}
-	flags := strings.TrimSuffix(wantFlags, "\n")
+	if len(conf) != len(confKeys) {
+		t.Errorf("agent.conf has %d keys, want %d", len(conf), len(confKeys))
+	}
+	wantConf := map[string]string{
+		"CONTROLD_ADDR": addr, "INSTANCE_ID": "inst-01", "TLS_CERT": "client.crt",
+		"TLS_KEY": "client.key", "TLS_CA": "ca.crt", "TLS_DOMAIN": "controld.example",
+		"BUFFER_PATH": "audit-buffer.dat", "SOURCE": "sqlserver", "SQL_HOST": "db01.example",
+		"SQL_PORT": "1433", "SQL_AUTH": "sql", "SQL_USER": "sa", "SQL_PASSWORD": testPassword,
+		"SQL_TRUST_CERT": "true", "POLL_SECONDS": "5", "START_FROM": "now",
+		"CATEGORIES": "login,permission,ddl",
+	}
+	for k, want := range wantConf {
+		if conf[k] != want {
+			t.Errorf("agent.conf %s = %q, want %q", k, conf[k], want)
+		}
+	}
+	if conf["AUDIT_PATH"] == "" || !strings.Contains(rawConf, "set AUDIT_PATH") {
+		t.Errorf("AUDIT_PATH should carry a placeholder with a comment, got %q", conf["AUDIT_PATH"])
+	}
 
 	systemd := string(entries["install-systemd.sh"])
 	for _, want := range []string{
-		"ExecStart=/opt/sqlaudit-agent/agent-bin " + flags,
-		"systemctl enable", "client.key", "0600", "User=sqlaudit",
+		"ExecStart=/opt/sqlaudit-agent/agent-bin --config /opt/sqlaudit-agent/agent.conf",
+		"systemctl enable", "client.key", "agent.conf", "0600", "User=sqlaudit", "--check",
 	} {
 		if !strings.Contains(systemd, want) {
 			t.Errorf("install-systemd.sh missing %q:\n%s", want, systemd)
@@ -152,26 +209,122 @@ func TestPrepareAgentBundle(t *testing.T) {
 	}
 	windows := string(entries["install-windows.ps1"])
 	for _, want := range []string{
-		"sc.exe create", "binPath=", "agent-bin",
-		"--controld-addr https://controld.example:9443",
-		"--instance-id inst-01",
-		"client.key",
+		"sc.exe create", "binPath=", "agent-bin", "--config", "agent.conf", "client.key", "-Check", "--check",
 	} {
 		if !strings.Contains(windows, want) {
 			t.Errorf("install-windows.ps1 missing %q:\n%s", want, windows)
 		}
 	}
+	for _, name := range []string{"run-agent.cmd", "run-agent.sh"} {
+		s := string(entries[name])
+		if !strings.Contains(s, "--config agent.conf") || !strings.Contains(s, "agent-bin") {
+			t.Errorf("%s:\n%s", name, s)
+		}
+	}
 	readme := string(entries["README.txt"])
-	for _, want := range []string{"inst-01", "agent-flags.txt", addr} {
+	for _, want := range []string{"inst-01", "agent.conf", "setup-sql-audit.sql", "run-agent", addr, "SQL_TRUST_CERT"} {
 		if !strings.Contains(readme, want) {
 			t.Errorf("README.txt missing %q:\n%s", want, readme)
 		}
 	}
+	for _, k := range confKeys {
+		if !strings.Contains(readme, k) {
+			t.Errorf("README.txt variables table missing %s", k)
+		}
+	}
 
-	// S13: the SQL password must never be embedded in the bundle.
+	// S13: the SQL password lives only in the protected agent.conf.
 	for name, data := range entries {
-		if bytes.Contains(data, []byte(testPassword)) {
+		if name != "agent.conf" && bytes.Contains(data, []byte(testPassword)) {
 			t.Errorf("bundle entry %s leaks the SQL password", name)
+		}
+	}
+}
+
+func TestPrepareAgentConfWithoutPasswordAndAuditPath(t *testing.T) {
+	st := newFactoryStore(t)
+	in := validInput()
+	in.ID = "w1"
+	in.SQLUsername, in.SQLPassword = "", ""
+	in.AuditPath = "D:\\SqlAudit"
+	in.Port = 14330
+	in.Categories = "dml"
+	if _, err := Register(context.Background(), st, prepKey, in); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if _, err := PrepareAgent(context.Background(), st, newTestCA(t), prepOpts("https://controld.example:9443"), "w1", &buf); err != nil {
+		t.Fatal(err)
+	}
+	raw := readZip(t, buf.Bytes())["agent.conf"]
+	conf := parseConf(t, raw)
+	if conf["SQL_AUTH"] != "windows" || conf["SQL_USER"] != "" || conf["SQL_PASSWORD"] != "" ||
+		conf["AUDIT_PATH"] != "D:\\SqlAudit" || conf["SQL_PORT"] != "14330" || conf["CATEGORIES"] != "dml" {
+		t.Fatalf("conf: %v", conf)
+	}
+	if !strings.Contains(string(raw), "set this") {
+		t.Error("empty SQL_PASSWORD should carry a 'set this' comment")
+	}
+}
+
+func TestPrepareAgentWrongMasterKeyFailsWithoutOutput(t *testing.T) {
+	st := newFactoryStore(t)
+	registerTestInstance(t, st, "inst-01")
+	var buf bytes.Buffer
+	opts := prepOpts("https://controld.example:9443")
+	opts.MasterKey = bytes.Repeat([]byte{9}, 32)
+	if _, err := PrepareAgent(context.Background(), st, newTestCA(t), opts, "inst-01", &buf); err == nil {
+		t.Fatal("wrong master key accepted")
+	}
+	if buf.Len() != 0 {
+		t.Fatal("failed decrypt wrote output")
+	}
+}
+
+func TestSetupSQLAuditScript(t *testing.T) {
+	st := newFactoryStore(t)
+	in := validInput()
+	in.ID = "s1"
+	in.Categories = "login,admin"
+	if _, err := Register(context.Background(), st, prepKey, in); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if _, err := PrepareAgent(context.Background(), st, newTestCA(t), prepOpts("https://controld.example:9443"), "s1", &buf); err != nil {
+		t.Fatal(err)
+	}
+	sqlText := string(readZip(t, buf.Bytes())["setup-sql-audit.sql"])
+	for _, want := range []string{
+		"$(AUDIT_DIR)", "CREATE SERVER AUDIT", "CREATE SERVER AUDIT SPECIFICATION", "TO FILE",
+		"IF NOT EXISTS", "SUCCESSFUL_LOGIN_GROUP", "FAILED_LOGIN_GROUP",
+		"BACKUP_RESTORE_GROUP", "SERVER_STATE_CHANGE_GROUP", "STATE = ON",
+	} {
+		if !strings.Contains(sqlText, want) {
+			t.Errorf("setup-sql-audit.sql missing %q:\n%s", want, sqlText)
+		}
+	}
+	for _, not := range []string{
+		"DATABASE_OBJECT_CHANGE_GROUP", "SCHEMA_OBJECT_ACCESS_GROUP", "SERVER_PERMISSION_CHANGE_GROUP",
+	} {
+		if strings.Contains(sqlText, not) {
+			t.Errorf("setup-sql-audit.sql has group %q of an unselected category", not)
+		}
+	}
+	if strings.Contains(strings.ToUpper(sqlText), "DROP ") {
+		t.Error("setup-sql-audit.sql must never DROP anything")
+	}
+}
+
+func TestSetupSQLAuditAllGroups(t *testing.T) {
+	got := setupSQLAuditScript("permission,ddl,dml")
+	for _, g := range []string{
+		"SERVER_PERMISSION_CHANGE_GROUP", "DATABASE_PERMISSION_CHANGE_GROUP",
+		"SERVER_ROLE_MEMBER_CHANGE_GROUP", "DATABASE_ROLE_MEMBER_CHANGE_GROUP",
+		"DATABASE_OBJECT_CHANGE_GROUP", "SCHEMA_OBJECT_CHANGE_GROUP", "DATABASE_CHANGE_GROUP",
+		"SCHEMA_OBJECT_ACCESS_GROUP",
+	} {
+		if !strings.Contains(got, g) {
+			t.Errorf("missing group %s", g)
 		}
 	}
 }
@@ -197,6 +350,7 @@ func TestPrepareAgentCustomBinaryName(t *testing.T) {
 	info, err := PrepareAgent(context.Background(), st, authority, Options{
 		GRPCAdvertiseAddr: "https://controld.example:9443",
 		AgentBinary:       fakeAgentBinary,
+		MasterKey:         prepKey,
 		AgentBinaryName:   "agent-bin.exe",
 	}, "inst-01", &buf)
 	if err != nil {
@@ -222,6 +376,7 @@ func TestPrepareAgentCustomBinaryName(t *testing.T) {
 		if _, err := PrepareAgent(context.Background(), st, authority, Options{
 			GRPCAdvertiseAddr: "https://controld.example:9443",
 			AgentBinary:       fakeAgentBinary,
+			MasterKey:         prepKey,
 			AgentBinaryName:   bad,
 		}, "inst-01", &b); err == nil {
 			t.Errorf("binary name %q accepted", bad)
@@ -246,6 +401,7 @@ func TestPrepareAgentRejectsNonHTTPSOrInvalidEndpoint(t *testing.T) {
 			_, err := PrepareAgent(context.Background(), st, authority, Options{
 				GRPCAdvertiseAddr: addr,
 				AgentBinary:       fakeAgentBinary,
+				MasterKey:         prepKey,
 			}, "inst-01", &buf)
 			if err == nil {
 				t.Fatal("endpoint accepted, want rejection")
@@ -274,6 +430,7 @@ func TestPrepareAgentRejectsUnsafeInstanceIDs(t *testing.T) {
 	opts := Options{
 		GRPCAdvertiseAddr: "https://controld.example:9443",
 		AgentBinary:       fakeAgentBinary,
+		MasterKey:         prepKey,
 	}
 
 	// The CA validates the certificate identity and its error must surface.
@@ -325,6 +482,7 @@ func TestPrepareAgentUnknownInstance(t *testing.T) {
 	_, err := PrepareAgent(context.Background(), st, authority, Options{
 		GRPCAdvertiseAddr: "https://controld.example:9443",
 		AgentBinary:       fakeAgentBinary,
+		MasterKey:         prepKey,
 	}, "missing", &buf)
 	if err == nil {
 		t.Fatal("unknown instance accepted")
@@ -342,6 +500,7 @@ func bundleScripts(t *testing.T) (systemd, windows string) {
 	if _, err := PrepareAgent(context.Background(), st, newTestCA(t), Options{
 		GRPCAdvertiseAddr: "https://controld.example:9443",
 		AgentBinary:       fakeAgentBinary,
+		MasterKey:         prepKey,
 	}, "inst-01", &buf); err != nil {
 		t.Fatal(err)
 	}
@@ -359,6 +518,22 @@ func TestSystemdInstallerRestartsService(t *testing.T) {
 	}
 	if strings.Contains(sh, "enable --now") {
 		t.Fatal("enable --now would not pick up a new binary on re-run")
+	}
+}
+
+func TestSystemdInstallerConfigAndCheck(t *testing.T) {
+	sh, _ := bundleScripts(t)
+	if strings.Contains(sh, "agent-flags") {
+		t.Fatal("systemd installer still references agent-flags.txt")
+	}
+	if !strings.Contains(sh, `install -m 0600 -o "$SERVICE_USER" -g "$SERVICE_USER" "$BUNDLE_DIR/agent.conf"`) {
+		t.Fatal("agent.conf is not installed with mode 0600")
+	}
+	if !strings.Contains(sh, "--check)") || !strings.Contains(sh, "--config") {
+		t.Fatal("systemd installer lacks --check handling")
+	}
+	if strings.Index(sh, "\"$BUNDLE_DIR/$BINARY_NAME\" --config") > strings.Index(sh, "systemctl daemon-reload") {
+		t.Fatal("--check must run before the service is registered")
 	}
 }
 
@@ -396,6 +571,15 @@ func TestWindowsInstallerHardening(t *testing.T) {
 	if checks < native {
 		t.Fatalf("%d native calls but only %d exit-code checks", native, checks)
 	}
+	if !strings.Contains(ps, "agent.conf") || !strings.Contains(ps, "--config") {
+		t.Fatal("windows installer does not pass --config agent.conf")
+	}
+	if idx("icacls (Join-Path $InstallDir 'agent.conf')") > idx("sc.exe create") {
+		t.Fatal("agent.conf is not ACL-restricted before the service is created")
+	}
+	if idx("--check") > idx("sc.exe create") || !strings.Contains(ps, "[switch]$Check") {
+		t.Fatal("-Check step must run the agent with --check before registering the service")
+	}
 	if idx("Write-Host") < idx("sc.exe start") {
 		t.Fatal("success printed before service start")
 	}
@@ -412,6 +596,7 @@ func TestPrepareAgentReservedBinaryNamesCaseInsensitive(t *testing.T) {
 		_, err := PrepareAgent(context.Background(), st, newTestCA(t), Options{
 			GRPCAdvertiseAddr: "https://controld.example:9443",
 			AgentBinary:       fakeAgentBinary,
+			MasterKey:         prepKey,
 			AgentBinaryName:   name,
 		}, "inst-01", &buf)
 		if err == nil {
@@ -435,6 +620,7 @@ func TestPrepareAgentRejectsBadPorts(t *testing.T) {
 		_, err := PrepareAgent(context.Background(), st, newTestCA(t), Options{
 			GRPCAdvertiseAddr: addr,
 			AgentBinary:       fakeAgentBinary,
+			MasterKey:         prepKey,
 		}, "inst-01", &buf)
 		if err == nil {
 			t.Errorf("addr %q accepted", addr)
@@ -447,6 +633,7 @@ func TestPrepareAgentRejectsBadPorts(t *testing.T) {
 	if _, err := PrepareAgent(context.Background(), st, newTestCA(t), Options{
 		GRPCAdvertiseAddr: "https://controld.example:65535",
 		AgentBinary:       fakeAgentBinary,
+		MasterKey:         prepKey,
 	}, "inst-01", &buf); err != nil {
 		t.Errorf("port 65535 rejected: %v", err)
 	}

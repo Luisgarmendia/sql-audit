@@ -10,11 +10,6 @@
   let done = $state(null);
   let url = "";
 
-  const HINTS = {
-    windows: "unzip on the SQL Server host and run install-windows.ps1 as Administrator",
-    linux: "unzip on the SQL Server host and run sudo ./install-systemd.sh",
-  };
-
   function revoke() {
     if (url) URL.revokeObjectURL(url);
     url = "";
@@ -65,6 +60,13 @@
       downloaded <b>{done.name}</b> ·
       <a href={done.url} download={done.name}>save again</a>
     </p>
-    <p class="form-hint">install: {HINTS[done.os]}</p>
+    <ol class="form-hint steps">
+      <li>Edit <code>agent.conf</code> (variables are prefilled)</li>
+      <li>Optional: run <code>setup-sql-audit.sql</code> if the server has no audit</li>
+      <li>
+        Test with <code>run-agent.cmd</code>, then <code>install-windows.ps1</code> as Administrator
+        (Linux: <code>run-agent.sh</code> / <code>sudo ./install-systemd.sh</code>)
+      </li>
+    </ol>
   {/if}
 </div>

@@ -294,3 +294,76 @@ func TestCreateInstanceInsertsAndRejectsDuplicate(t *testing.T) {
 		t.Fatalf("empty id error = %v, want a plain validation error", err)
 	}
 }
+
+func TestMigration0003AppliesOnFreshDB(t *testing.T) {
+	s, path := openTemp(t)
+	cols := instanceColumns(t, path)
+	for _, want := range []string{"audit_path", "sql_auth"} {
+		if !cols[want] {
+			t.Errorf("instances column %q missing; got %v", want, cols)
+		}
+	}
+	ctx := context.Background()
+	if err := s.SaveInstance(ctx, store.InstanceRecord{
+		ID: "a", Name: "a", Engine: "sqlserver", Host: "h", Port: 1433,
+		AuditPath: "D:\\Audit", SQLAuth: "windows",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetInstance(ctx, "a")
+	if err != nil || got.AuditPath != "D:\\Audit" || got.SQLAuth != "windows" {
+		t.Fatalf("round trip: %+v, %v", got, err)
+	}
+	if err := s.CreateInstance(ctx, store.InstanceRecord{ID: "b", Name: "b", Engine: "sqlserver", Host: "h", Port: 1433}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.GetInstance(ctx, "b")
+	if err != nil || got.AuditPath != "" || got.SQLAuth != "sql" {
+		t.Fatalf("defaults: %+v, %v", got, err)
+	}
+}
+
+// TestMigration0003UpgradesExisting0002DB: a database at version 2 with a row
+// gains both columns with their defaults and keeps its data.
+func TestMigration0003UpgradesExisting0002DB(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v2.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE schema_migrations (
+		version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	for i, name := range []string{"0001_init.sql", "0002_instances_factory.sql"} {
+		body, err := os.ReadFile(filepath.Join("migrations", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(string(body)); err != nil {
+			t.Fatalf("apply %s: %v", name, err)
+		}
+		if _, err := db.Exec(`INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, '2026-01-02T03:04:05.000000000Z')`, i+1, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO instances (id, name, engine, host, port, created_at, updated_at)
+		VALUES ('old', 'old', 'sqlserver', 'old.example', 1433, '2026-01-02T03:04:05.000000000Z', '2026-01-02T03:04:05.000000000Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := store.Open(path)
+	if err != nil {
+		t.Fatalf("open upgraded db: %v", err)
+	}
+	defer s.Close()
+	got, err := s.GetInstance(context.Background(), "old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Host != "old.example" || got.AuditPath != "" || got.SQLAuth != "sql" {
+		t.Fatalf("upgraded row: %+v", got)
+	}
+}

@@ -75,7 +75,14 @@
             <td class="c-action">{row.id}</td>
             <td class="c-dim">{row.name || "—"}</td>
             <td class="c-dim">{row.engine || "—"}</td>
-            <td class="c-dim">{hostLabel(row)}</td>
+            <td class="c-dim">
+              {hostLabel(row)}
+              {#if row.sql_auth || row.audit_path}
+                <div class="c-faint inst-meta" title={row.audit_path || ""}>
+                  {#if row.sql_auth}{row.sql_auth === "sql" ? "SQL login" : "Windows auth"}{/if}{#if row.sql_auth && row.audit_path} · {/if}{#if row.audit_path}{row.audit_path}{/if}
+                </div>
+              {/if}
+            </td>
             <td class="c-dim">{row.environment || "—"}</td>
             <td>
               {#if row.categories && row.categories.length > 0}

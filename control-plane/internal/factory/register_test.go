@@ -310,3 +310,65 @@ func TestRegisterValidationErrorIsTyped(t *testing.T) {
 		t.Fatal("validation error reported as duplicate")
 	}
 }
+
+func TestRegisterAuditPathAndSQLAuth(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name     string
+		mutate   func(*InstanceInput)
+		wantAuth string
+		wantPath string
+	}{
+		{"sql user defaults to sql", func(in *InstanceInput) {}, "sql", ""},
+		{"no user defaults to windows", func(in *InstanceInput) { in.SQLUsername, in.SQLPassword = "", "" }, "windows", ""},
+		{"explicit windows with audit path", func(in *InstanceInput) {
+			in.SQLUsername, in.SQLPassword = "", ""
+			in.SQLAuth = "windows"
+			in.AuditPath = " D:\\Audit "
+		}, "windows", "D:\\Audit"},
+		{"explicit sql", func(in *InstanceInput) { in.SQLAuth = "SQL" }, "sql", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newFactoryStore(t)
+			in := validInput()
+			in.ID = "x"
+			tc.mutate(&in)
+			got, err := Register(ctx, st, testKey(t), in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored, err := st.GetInstance(ctx, "x")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.SQLAuth != tc.wantAuth || stored.SQLAuth != tc.wantAuth || stored.AuditPath != tc.wantPath {
+				t.Fatalf("got %+v stored %+v, want auth %q path %q", got, stored, tc.wantAuth, tc.wantPath)
+			}
+		})
+	}
+}
+
+func TestRegisterRejectsBadAuditPathAndSQLAuth(t *testing.T) {
+	for name, mutate := range map[string]func(*InstanceInput){
+		"bad auth":        func(in *InstanceInput) { in.SQLAuth = "kerberos" },
+		"newline in path": func(in *InstanceInput) { in.AuditPath = "D:\\a\nCATEGORIES=x" },
+		"quote in path":   func(in *InstanceInput) { in.AuditPath = "D:\\a'b" },
+		"too long path":   func(in *InstanceInput) { in.AuditPath = strings.Repeat("a", 300) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := newFactoryStore(t)
+			in := validInput()
+			in.ID = "x"
+			mutate(&in)
+			_, err := Register(context.Background(), st, testKey(t), in)
+			var ve *ValidationError
+			if !errors.As(err, &ve) {
+				t.Fatalf("error = %v, want *ValidationError", err)
+			}
+			if _, err := st.GetInstance(context.Background(), "x"); err == nil {
+				t.Fatal("rejected input was stored")
+			}
+		})
+	}
+}

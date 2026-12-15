@@ -14,6 +14,7 @@ const (
 	defaultSQLServerPort = 1433
 	defaultCategories    = "login,permission,ddl"
 	maxInstanceIDLen     = 64
+	maxAuditPathLen      = 260
 )
 
 // Instance is the full stored instance record (an alias for
@@ -33,6 +34,10 @@ type InstanceInput struct {
 	SQLUsername string
 	SQLPassword string
 	Categories  string
+	// AuditPath is the SQL Server audit folder (optional). SQLAuth is windows
+	// or sql; empty defaults to windows without SQLUsername, else sql.
+	AuditPath string
+	SQLAuth   string
 }
 
 // ValidationError reports operator input that failed validation; callers map it
@@ -82,6 +87,8 @@ func Register(ctx context.Context, st *store.Store, masterKey []byte, in Instanc
 		SQLUsername:    norm.SQLUsername,
 		SQLPasswordEnc: enc,
 		Categories:     norm.Categories,
+		AuditPath:      norm.AuditPath,
+		SQLAuth:        norm.SQLAuth,
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
@@ -129,6 +136,24 @@ func validateInput(in InstanceInput) (InstanceInput, error) {
 	if err != nil {
 		return InstanceInput{}, err
 	}
+	auditPath := strings.TrimSpace(in.AuditPath)
+	if len(auditPath) > maxAuditPathLen {
+		return InstanceInput{}, fmt.Errorf("audit path longer than %d bytes", maxAuditPathLen)
+	}
+	if strings.IndexFunc(auditPath, func(r rune) bool { return r < ' ' || r == 0x7f || strings.ContainsRune("\"'`", r) }) >= 0 {
+		return InstanceInput{}, errors.New("audit path contains control characters or quotes")
+	}
+	sqlAuth := strings.ToLower(strings.TrimSpace(in.SQLAuth))
+	switch sqlAuth {
+	case "":
+		sqlAuth = "sql"
+		if in.SQLUsername == "" {
+			sqlAuth = "windows"
+		}
+	case "windows", "sql":
+	default:
+		return InstanceInput{}, fmt.Errorf("sql_auth must be windows or sql, got %q", in.SQLAuth)
+	}
 	return InstanceInput{
 		ID:          id,
 		Name:        name,
@@ -139,6 +164,8 @@ func validateInput(in InstanceInput) (InstanceInput, error) {
 		SQLUsername: in.SQLUsername,
 		SQLPassword: in.SQLPassword,
 		Categories:  categories,
+		AuditPath:   auditPath,
+		SQLAuth:     sqlAuth,
 	}, nil
 }
 

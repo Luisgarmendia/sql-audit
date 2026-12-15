@@ -3,6 +3,7 @@ package api_test
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -232,5 +233,60 @@ func TestFactoryRoutesUnavailableWithoutFactory(t *testing.T) {
 	h.ServeHTTP(w, r)
 	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d", w.Code)
+	}
+}
+
+func TestPostInstanceAuditPathSQLAuthAndBundleConf(t *testing.T) {
+	e := newFactoryEnv(t)
+	body := `{"name":"Win 01","host":"win01.example","audit_path":"D:\\SqlAudit","categories":["dml"]}`
+	w := e.do("POST", "/api/instances", "application/json", body)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("status = %d body=%s", w.Code, w.Body)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["audit_path"] != "D:\\SqlAudit" || got["sql_auth"] != "windows" {
+		t.Fatalf("response = %v", got)
+	}
+	// SQL user given: default auth is sql; password never echoed.
+	w = e.do("POST", "/api/instances", "application/json", validBody)
+	if w.Code != http.StatusCreated || strings.Contains(w.Body.String(), apiPassword) ||
+		!strings.Contains(w.Body.String(), `"sql_auth":"sql"`) {
+		t.Fatalf("status = %d body=%s", w.Code, w.Body)
+	}
+	if w = e.do("POST", "/api/instances", "application/json", `{"name":"Bad","host":"h","sql_auth":"kerberos"}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("bad sql_auth status = %d body=%s", w.Code, w.Body)
+	}
+
+	if err := os.WriteFile(filepath.Join(e.binDir, "agent-bin"), []byte(fakeBinary), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w = e.do("GET", "/api/instances/sql-01/agent-bundle?os=linux", "", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("bundle status = %d body=%s", w.Code, w.Body)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range zr.File {
+		if f.Name == "agent-flags.txt" {
+			t.Fatal("agent-flags.txt still bundled")
+		}
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, _ := io.ReadAll(rc)
+		_ = rc.Close()
+		if f.Name == "agent.conf" {
+			if !bytes.Contains(data, []byte("SQL_PASSWORD="+apiPassword)) || !bytes.Contains(data, []byte("SOURCE=sqlserver")) {
+				t.Fatalf("agent.conf not prefilled:\n%s", data)
+			}
+		} else if bytes.Contains(data, []byte(apiPassword)) {
+			t.Fatalf("%s leaks the password", f.Name)
+		}
 	}
 }

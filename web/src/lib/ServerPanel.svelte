@@ -10,6 +10,8 @@
   let host = $state("");
   let port = $state("1433");
   let environment = $state("");
+  let sqlAuth = $state("windows");
+  let auditPath = $state("");
   let sqlUsername = $state("");
   let sqlPassword = $state("");
   let categories = $state(["login", "permission", "ddl"]);
@@ -36,7 +38,7 @@
   // Attach a server-side 400 message to the field it names, when recognisable.
   function placeServerError(message) {
     const lower = message.toLowerCase();
-    for (const field of ["name", "host", "port", "environment", "categories"]) {
+    for (const field of ["name", "host", "port", "environment", "categories", "audit_path"]) {
       if (new RegExp("\\b" + field + "\\b").test(lower)) {
         errors = { [field]: message };
         return;
@@ -53,8 +55,12 @@
     const body = { name: name.trim(), host: host.trim(), categories: [...categories] };
     if (port !== "") body.port = Number(port);
     if (environment.trim()) body.environment = environment.trim();
-    if (sqlUsername.trim()) body.sql_username = sqlUsername.trim();
-    if (sqlPassword) body.sql_password = sqlPassword;
+    body.sql_auth = sqlAuth;
+    if (auditPath.trim()) body.audit_path = auditPath.trim();
+    if (sqlAuth === "sql") {
+      if (sqlUsername.trim()) body.sql_username = sqlUsername.trim();
+      if (sqlPassword) body.sql_password = sqlPassword;
+    }
     submitting = true;
     try {
       const inst = await apiJSON("/api/instances", { method: "POST", body });
@@ -125,14 +131,27 @@
         <input bind:value={environment} placeholder="prod" aria-invalid={errors.environment ? "true" : undefined} />
         {#if errors.environment}<em class="fld-err">{errors.environment}</em>{/if}
       </label>
-      <label class="fld">
-        <span>sql username</span>
-        <input bind:value={sqlUsername} autocomplete="off" />
-      </label>
-      <label class="fld">
-        <span>sql password</span>
-        <input type="password" bind:value={sqlPassword} autocomplete="new-password" />
-        <small>sent once, never shown back</small>
+      <fieldset class="fld-group wide">
+        <legend>authentication</legend>
+        <label class="check"><input type="radio" name="sql-auth" value="windows" bind:group={sqlAuth} /> Windows integrated</label>
+        <label class="check"><input type="radio" name="sql-auth" value="sql" bind:group={sqlAuth} /> SQL login</label>
+      </fieldset>
+      {#if sqlAuth === "sql"}
+        <label class="fld">
+          <span>sql username</span>
+          <input bind:value={sqlUsername} autocomplete="off" />
+        </label>
+        <label class="fld">
+          <span>sql password</span>
+          <input type="password" bind:value={sqlPassword} autocomplete="new-password" />
+          <small>sent once, never shown back</small>
+        </label>
+      {/if}
+      <label class="fld wide">
+        <span>audit files path</span>
+        <input bind:value={auditPath} placeholder="F:\SQLAudit\*.sqlaudit" aria-invalid={errors.audit_path ? "true" : undefined} />
+        <small>folder/pattern where SQL Server Audit writes .sqlaudit files</small>
+        {#if errors.audit_path}<em class="fld-err">{errors.audit_path}</em>{/if}
       </label>
       <fieldset class="fld-group wide">
         <legend>audited categories</legend>

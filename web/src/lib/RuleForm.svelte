@@ -177,7 +177,7 @@
     {#if channel === "webhook"}
       <label class="fld">
         <span>webhook url *</span>
-        <input type="url" bind:value={target} placeholder="https://hooks.example/alarm" aria-invalid={errors.target ? "true" : undefined} />
+        <input type="url" bind:value={target} placeholder="webhook endpoint (http or https URL)" aria-invalid={errors.target ? "true" : undefined} />
         {#if errors.target}<em class="fld-err">{errors.target}</em>{/if}
       </label>
     {/if}

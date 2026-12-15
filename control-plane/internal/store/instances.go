@@ -28,8 +28,19 @@ type InstanceRecord struct {
 	SQLUsername    string
 	SQLPasswordEnc []byte
 	Categories     string
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	// AuditPath is the SQL Server audit file directory/pattern the agent reads;
+	// SQLAuth is "windows" or "sql" (empty is stored as "sql").
+	AuditPath string
+	SQLAuth   string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+func sqlAuthOrDefault(v string) string {
+	if v == "" {
+		return "sql"
+	}
+	return v
 }
 
 // CreateInstance inserts inst with a plain INSERT, so concurrent creators of the
@@ -53,10 +64,10 @@ func (s *Store) CreateInstance(ctx context.Context, inst InstanceRecord) error {
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO instances
 		(id, name, engine, host, port, environment, sql_username, sql_password_enc,
-		 categories, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 categories, audit_path, sql_auth, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		inst.ID, inst.Name, inst.Engine, inst.Host, inst.Port, inst.Environment,
-		inst.SQLUsername, enc, inst.Categories,
+		inst.SQLUsername, enc, inst.Categories, inst.AuditPath, sqlAuthOrDefault(inst.SQLAuth),
 		created.UTC().Format(timeLayout), updated.UTC().Format(timeLayout))
 	if err != nil {
 		var se *sqlite.Error
@@ -92,8 +103,8 @@ func (s *Store) SaveInstance(ctx context.Context, inst InstanceRecord) error {
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO instances
 		(id, name, engine, host, port, environment, sql_username, sql_password_enc,
-		 categories, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 categories, audit_path, sql_auth, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			name = excluded.name,
 			engine = excluded.engine,
@@ -103,9 +114,11 @@ func (s *Store) SaveInstance(ctx context.Context, inst InstanceRecord) error {
 			sql_username = excluded.sql_username,
 			sql_password_enc = excluded.sql_password_enc,
 			categories = excluded.categories,
+			audit_path = excluded.audit_path,
+			sql_auth = excluded.sql_auth,
 			updated_at = excluded.updated_at`,
 		inst.ID, inst.Name, inst.Engine, inst.Host, inst.Port, inst.Environment,
-		inst.SQLUsername, enc, inst.Categories,
+		inst.SQLUsername, enc, inst.Categories, inst.AuditPath, sqlAuthOrDefault(inst.SQLAuth),
 		created.UTC().Format(timeLayout), updated.UTC().Format(timeLayout))
 	if err != nil {
 		return fmt.Errorf("save instance %s: %w", inst.ID, err)
@@ -123,10 +136,10 @@ func (s *Store) GetInstance(ctx context.Context, id string) (InstanceRecord, err
 		enc     []byte
 	)
 	err := s.db.QueryRowContext(ctx, `SELECT id, name, engine, host, port, environment,
-		sql_username, sql_password_enc, categories, created_at, updated_at
+		sql_username, sql_password_enc, categories, audit_path, sql_auth, created_at, updated_at
 		FROM instances WHERE id = ?`, id).Scan(
 		&inst.ID, &inst.Name, &inst.Engine, &inst.Host, &inst.Port, &inst.Environment,
-		&inst.SQLUsername, &enc, &inst.Categories, &created, &updated)
+		&inst.SQLUsername, &enc, &inst.Categories, &inst.AuditPath, &inst.SQLAuth, &created, &updated)
 	if err != nil {
 		return InstanceRecord{}, fmt.Errorf("get instance %s: %w", id, err)
 	}

@@ -41,6 +41,8 @@ type createInstanceRequest struct {
 	SQLUsername string   `json:"sql_username"`
 	SQLPassword string   `json:"sql_password"`
 	Categories  []string `json:"categories"`
+	AuditPath   string   `json:"audit_path"`
+	SQLAuth     string   `json:"sql_auth"`
 }
 
 // createdInstanceResponse deliberately has no password or ciphertext field.
@@ -53,6 +55,8 @@ type createdInstanceResponse struct {
 	Environment string   `json:"environment"`
 	SQLUsername string   `json:"sql_username"`
 	Categories  []string `json:"categories"`
+	AuditPath   string   `json:"audit_path"`
+	SQLAuth     string   `json:"sql_auth"`
 	CreatedAt   string   `json:"created_at"`
 	UpdatedAt   string   `json:"updated_at"`
 }
@@ -99,6 +103,8 @@ func (s *server) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
 		SQLUsername: req.SQLUsername,
 		SQLPassword: req.SQLPassword,
 		Categories:  strings.Join(req.Categories, ","),
+		AuditPath:   req.AuditPath,
+		SQLAuth:     req.SQLAuth,
 	})
 	var ve *factory.ValidationError
 	switch {
@@ -118,8 +124,9 @@ func (s *server) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
 		ID: inst.ID, Name: inst.Name, Engine: inst.Engine, Host: inst.Host, Port: inst.Port,
 		Environment: inst.Environment, SQLUsername: inst.SQLUsername,
 		Categories: splitCategories(inst.Categories),
-		CreatedAt:  inst.CreatedAt.UTC().Format(time.RFC3339Nano),
-		UpdatedAt:  inst.UpdatedAt.UTC().Format(time.RFC3339Nano),
+		AuditPath:  inst.AuditPath, SQLAuth: inst.SQLAuth,
+		CreatedAt: inst.CreatedAt.UTC().Format(time.RFC3339Nano),
+		UpdatedAt: inst.UpdatedAt.UTC().Format(time.RFC3339Nano),
 	})
 }
 
@@ -170,6 +177,7 @@ func (s *server) handleInstanceSub(w http.ResponseWriter, r *http.Request) {
 		GRPCAdvertiseAddr: s.factory.AdvertiseAddr,
 		AgentBinary:       binary,
 		AgentBinaryName:   binName,
+		MasterKey:         s.factory.MasterKey,
 	}, id, &buf); err != nil {
 		s.log.Error("prepare agent failed", "instance_id", id, "error", err)
 		writeError(w, http.StatusInternalServerError, "failed to prepare agent bundle")

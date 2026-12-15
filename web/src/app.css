@@ -1591,3 +1591,15 @@ tr.inc-row:focus-visible {
 .toggle.off {
   color: var(--muted);
 }
+
+.inst-meta {
+  font-size: 11px;
+  max-width: 28ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.form-hint.steps {
+  margin: 6px 0 0;
+  padding-left: 20px;
+}
