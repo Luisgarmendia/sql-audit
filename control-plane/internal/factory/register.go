@@ -2,7 +2,6 @@ package factory
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -36,6 +35,13 @@ type InstanceInput struct {
 	Categories  string
 }
 
+// ValidationError reports operator input that failed validation; callers map it
+// to a client error rather than a server failure.
+type ValidationError struct{ Err error }
+
+func (e *ValidationError) Error() string { return e.Err.Error() }
+func (e *ValidationError) Unwrap() error { return e.Err }
+
 var allowedCategories = map[string]bool{
 	"login":      true,
 	"permission": true,
@@ -45,7 +51,7 @@ var allowedCategories = map[string]bool{
 }
 
 // Register validates in, encrypts the SQL password with masterKey and stores
-// the instance. A duplicate id is rejected. Passwords are never included in
+// the instance. A duplicate id is rejected atomically with store.ErrInstanceExists. Passwords are never included in
 // returned errors.
 func Register(ctx context.Context, st *store.Store, masterKey []byte, in InstanceInput) (Instance, error) {
 	if err := checkMasterKey(masterKey); err != nil {
@@ -53,12 +59,7 @@ func Register(ctx context.Context, st *store.Store, masterKey []byte, in Instanc
 	}
 	norm, err := validateInput(in)
 	if err != nil {
-		return Instance{}, err
-	}
-	if _, err := st.GetInstance(ctx, norm.ID); err == nil {
-		return Instance{}, fmt.Errorf("register instance %s: already exists", norm.ID)
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		return Instance{}, fmt.Errorf("register instance %s: %w", norm.ID, err)
+		return Instance{}, &ValidationError{Err: err}
 	}
 
 	var enc []byte
@@ -84,7 +85,7 @@ func Register(ctx context.Context, st *store.Store, masterKey []byte, in Instanc
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
-	if err := st.SaveInstance(ctx, inst); err != nil {
+	if err := st.CreateInstance(ctx, inst); err != nil {
 		return Instance{}, fmt.Errorf("register instance %s: %w", norm.ID, err)
 	}
 	return inst, nil
@@ -205,5 +206,9 @@ func slugify(name string) string {
 			lastDash = true
 		}
 	}
-	return strings.Trim(b.String(), "-")
+	slug := b.String()
+	if len(slug) > maxInstanceIDLen {
+		slug = slug[:maxInstanceIDLen]
+	}
+	return strings.Trim(slug, "-")
 }

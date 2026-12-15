@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/url"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -26,7 +29,17 @@ type Config struct {
 	// Insecure serves plaintext gRPC with no agent authentication. Development
 	// only; it can be enabled solely by the explicit --insecure flag.
 	Insecure bool
+
+	// AgentBinaryDir holds the prebuilt agent executables ("agent-bin.exe" and
+	// "agent-bin") bundled by the agent factory; default <data-dir>/agent-bin.
+	AgentBinaryDir string
+	// AdvertiseAddr is the https://host:port endpoint agents dial; default
+	// derived from GRPCAddr.
+	AdvertiseAddr string
 }
+
+// hostname is overridable in tests.
+var hostname = os.Hostname
 
 // Load parses args (without the program name) over the environment (flags win)
 // and validates the result. getenv is os.Getenv in production. For -h/--help
@@ -48,6 +61,8 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	fs.StringVar(&c.TLSCert, "tls-cert", def("CONTROLD_TLS_CERT", ""), "server certificate (env CONTROLD_TLS_CERT; default <data-dir>/server.crt)")
 	fs.StringVar(&c.TLSKey, "tls-key", def("CONTROLD_TLS_KEY", ""), "server private key (env CONTROLD_TLS_KEY; default <data-dir>/server.key)")
 	fs.StringVar(&c.TLSCA, "tls-ca", def("CONTROLD_TLS_CA", ""), "CA certificate that agent certificates must chain to (env CONTROLD_TLS_CA; default <data-dir>/ca.crt)")
+	fs.StringVar(&c.AgentBinaryDir, "agent-binary-dir", def("CONTROLD_AGENT_BINARY_DIR", ""), "directory with prebuilt agent binaries agent-bin.exe and agent-bin (env CONTROLD_AGENT_BINARY_DIR; default <data-dir>/agent-bin)")
+	fs.StringVar(&c.AdvertiseAddr, "advertise-addr", def("CONTROLD_ADVERTISE_ADDR", ""), "https://host:port that agents dial (env CONTROLD_ADVERTISE_ADDR; default derived from --grpc-addr)")
 	fs.BoolVar(&c.Insecure, "insecure", false, "DEVELOPMENT ONLY: serve plaintext gRPC without mTLS or agent authentication (default off)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -87,7 +102,48 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 			*p.path = filepath.Join(c.DataDir, p.name)
 		}
 	}
+	if c.AgentBinaryDir == "" {
+		c.AgentBinaryDir = filepath.Join(c.DataDir, "agent-bin")
+	}
+	if c.AdvertiseAddr == "" {
+		adv, err := deriveAdvertiseAddr(c.GRPCAddr)
+		if err != nil {
+			return Config{}, err
+		}
+		c.AdvertiseAddr = adv
+	}
+	if err := validateAdvertiseAddr(c.AdvertiseAddr); err != nil {
+		return Config{}, err
+	}
 	return c, nil
+}
+
+// deriveAdvertiseAddr builds https://host:port from the gRPC listen address,
+// using the machine hostname when the listener binds all interfaces.
+func deriveAdvertiseAddr(grpcAddr string) (string, error) {
+	host, port, err := net.SplitHostPort(grpcAddr)
+	if err != nil {
+		return "", fmt.Errorf("grpc listen address %q must be host:port: %w", grpcAddr, err)
+	}
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		if h, err := hostname(); err == nil && h != "" {
+			host = h
+		} else {
+			host = "localhost"
+		}
+	}
+	return "https://" + net.JoinHostPort(host, port), nil
+}
+
+func validateAdvertiseAddr(addr string) error {
+	u, err := url.Parse(addr)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+		return fmt.Errorf("advertise address %q must be an https://host:port URL", addr)
+	}
+	if p, err := strconv.Atoi(u.Port()); err != nil || p < 1 || p > 65535 {
+		return fmt.Errorf("advertise address %q must include a port between 1 and 65535", addr)
+	}
+	return nil
 }
 
 // isLoopbackHost reports whether host is localhost, a 127.0.0.0/8 address,

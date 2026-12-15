@@ -30,8 +30,9 @@ type Store interface {
 }
 
 type server struct {
-	store Store
-	log   *slog.Logger
+	store   Store
+	log     *slog.Logger
+	factory *FactoryDeps
 }
 
 var validCategories = map[string]bool{
@@ -49,14 +50,25 @@ const agentOnlineWindow = 2 * time.Minute
 // listener is loopback-only by config and every request must carry a loopback
 // Host header.
 func NewHandler(st Store, log *slog.Logger) http.Handler {
+	return newHandler(st, log, nil)
+}
+
+// NewHandlerWithFactory is NewHandler plus the agent factory endpoints
+// (POST /api/instances and GET /api/instances/{id}/agent-bundle).
+func NewHandlerWithFactory(st Store, log *slog.Logger, deps FactoryDeps) http.Handler {
+	return newHandler(st, log, &deps)
+}
+
+func newHandler(st Store, log *slog.Logger, deps *FactoryDeps) http.Handler {
 	if log == nil {
 		log = slog.Default()
 	}
-	s := &server{store: st, log: log}
+	s := &server{store: st, log: log, factory: deps}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/events", s.handleEvents)
 	mux.HandleFunc("/api/events/", s.handleEventByID)
 	mux.HandleFunc("/api/instances", s.handleInstances)
+	mux.HandleFunc("/api/instances/", s.handleInstanceSub)
 	mux.HandleFunc("/api/databases", s.handleDatabases)
 	mux.HandleFunc("/api/agents", s.handleAgents)
 	mux.HandleFunc("/api/overview", s.handleOverview)
@@ -308,7 +320,14 @@ type instanceResponse struct {
 }
 
 func (s *server) handleInstances(w http.ResponseWriter, r *http.Request) {
-	if !requireGET(w, r) {
+	switch r.Method {
+	case http.MethodPost:
+		s.handleCreateInstance(w, r)
+		return
+	case http.MethodGet:
+	default:
+		w.Header().Set("Allow", "GET, POST")
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	instances, err := s.store.ListInstances(r.Context())

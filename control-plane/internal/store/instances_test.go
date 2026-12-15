@@ -269,3 +269,28 @@ func TestGetInstanceNotFound(t *testing.T) {
 		t.Fatalf("want sql.ErrNoRows, got %v", err)
 	}
 }
+
+func TestCreateInstanceInsertsAndRejectsDuplicate(t *testing.T) {
+	s, _ := openTemp(t)
+	ctx := context.Background()
+	first := store.InstanceRecord{ID: "inst-01", Name: "one", Engine: "sqlserver", Host: "first.example", Port: 1433, Categories: "login"}
+	if err := s.CreateInstance(ctx, first); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	dup := first
+	dup.Host = "second.example"
+	err := s.CreateInstance(ctx, dup)
+	if !errors.Is(err, store.ErrInstanceExists) {
+		t.Fatalf("duplicate error = %v, want ErrInstanceExists", err)
+	}
+	got, err := s.GetInstance(ctx, "inst-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Host != "first.example" {
+		t.Fatalf("duplicate create changed stored row: %+v", got)
+	}
+	if err := s.CreateInstance(ctx, store.InstanceRecord{}); err == nil || errors.Is(err, store.ErrInstanceExists) {
+		t.Fatalf("empty id error = %v, want a plain validation error", err)
+	}
+}

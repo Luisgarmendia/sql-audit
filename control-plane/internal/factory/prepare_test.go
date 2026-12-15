@@ -333,3 +333,121 @@ func TestPrepareAgentUnknownInstance(t *testing.T) {
 		t.Fatalf("unknown instance wrote %d bytes", buf.Len())
 	}
 }
+
+func bundleScripts(t *testing.T) (systemd, windows string) {
+	t.Helper()
+	st := newFactoryStore(t)
+	registerTestInstance(t, st, "inst-01")
+	var buf bytes.Buffer
+	if _, err := PrepareAgent(context.Background(), st, newTestCA(t), Options{
+		GRPCAdvertiseAddr: "https://controld.example:9443",
+		AgentBinary:       fakeAgentBinary,
+	}, "inst-01", &buf); err != nil {
+		t.Fatal(err)
+	}
+	e := readZip(t, buf.Bytes())
+	return string(e["install-systemd.sh"]), string(e["install-windows.ps1"])
+}
+
+func TestSystemdInstallerRestartsService(t *testing.T) {
+	sh, _ := bundleScripts(t)
+	if !strings.Contains(sh, `systemctl restart "$SERVICE_NAME.service"`) {
+		t.Fatal("systemd installer does not restart the service")
+	}
+	if !strings.Contains(sh, `systemctl enable "$SERVICE_NAME.service"`) {
+		t.Fatal("systemd installer does not enable the service")
+	}
+	if strings.Contains(sh, "enable --now") {
+		t.Fatal("enable --now would not pick up a new binary on re-run")
+	}
+}
+
+func TestWindowsInstallerHardening(t *testing.T) {
+	_, ps := bundleScripts(t)
+	idx := func(s string) int {
+		i := strings.Index(ps, s)
+		if i < 0 {
+			t.Fatalf("script missing %q", s)
+		}
+		return i
+	}
+	aclDir := idx("icacls $InstallDir /inheritance:r")
+	if !strings.Contains(ps, "*S-1-5-18:(OI)(CI)F") || !strings.Contains(ps, "*S-1-5-32-544:(OI)(CI)F") {
+		t.Fatal("directory ACL does not grant only SYSTEM and Administrators")
+	}
+	if first := idx("Copy-Item"); aclDir > first {
+		t.Fatal("directory ACL is applied after the first copy (key exposed)")
+	}
+	if idx("Stop-Service") > idx("Copy-Item") {
+		t.Fatal("service is not stopped before copying the binary")
+	}
+	if !strings.Contains(ps, "sc.exe failure $ServiceName") || !strings.Contains(ps, "restart/") {
+		t.Fatal("service recovery is not configured")
+	}
+	// Every native call is followed by an exit-code check.
+	native := 0
+	for _, l := range strings.Split(ps, "\n") {
+		l = strings.TrimSpace(l)
+		if strings.HasPrefix(l, "sc.exe ") || strings.HasPrefix(l, "icacls ") {
+			native++
+		}
+	}
+	checks := strings.Count(ps, "$LASTEXITCODE -ne 0")
+	if checks < native {
+		t.Fatalf("%d native calls but only %d exit-code checks", native, checks)
+	}
+	if idx("Write-Host") < idx("sc.exe start") {
+		t.Fatal("success printed before service start")
+	}
+	if strings.Contains(ps, "-ErrorAction SilentlyContinue\n    sc.exe") {
+		t.Fatal("stop errors swallowed")
+	}
+}
+
+func TestPrepareAgentReservedBinaryNamesCaseInsensitive(t *testing.T) {
+	st := newFactoryStore(t)
+	registerTestInstance(t, st, "inst-01")
+	for _, name := range []string{"CLIENT.KEY", "Ca.Crt", "readme.txt", "README.TXT", "Install-Systemd.sh", "audit-buffer.dat", "AUDIT-BUFFER.DAT"} {
+		var buf bytes.Buffer
+		_, err := PrepareAgent(context.Background(), st, newTestCA(t), Options{
+			GRPCAdvertiseAddr: "https://controld.example:9443",
+			AgentBinary:       fakeAgentBinary,
+			AgentBinaryName:   name,
+		}, "inst-01", &buf)
+		if err == nil {
+			t.Errorf("reserved name %q accepted", name)
+		}
+		if buf.Len() != 0 {
+			t.Errorf("reserved name %q wrote output", name)
+		}
+	}
+}
+
+func TestPrepareAgentRejectsBadPorts(t *testing.T) {
+	st := newFactoryStore(t)
+	registerTestInstance(t, st, "inst-01")
+	for _, addr := range []string{
+		"https://controld.example:0", "https://controld.example:65536",
+		"https://controld.example:99999", "https://controld.example:abc",
+		"https://controld.example",
+	} {
+		var buf bytes.Buffer
+		_, err := PrepareAgent(context.Background(), st, newTestCA(t), Options{
+			GRPCAdvertiseAddr: addr,
+			AgentBinary:       fakeAgentBinary,
+		}, "inst-01", &buf)
+		if err == nil {
+			t.Errorf("addr %q accepted", addr)
+		}
+		if buf.Len() != 0 {
+			t.Errorf("addr %q wrote output", addr)
+		}
+	}
+	var buf bytes.Buffer
+	if _, err := PrepareAgent(context.Background(), st, newTestCA(t), Options{
+		GRPCAdvertiseAddr: "https://controld.example:65535",
+		AgentBinary:       fakeAgentBinary,
+	}, "inst-01", &buf); err != nil {
+		t.Errorf("port 65535 rejected: %v", err)
+	}
+}

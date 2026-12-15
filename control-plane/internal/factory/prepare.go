@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/sqlaudit/control-plane/internal/ca"
@@ -40,7 +41,8 @@ var reservedBundleNames = map[string]bool{
 	"agent-flags.txt":     true,
 	"install-systemd.sh":  true,
 	"install-windows.ps1": true,
-	"README.txt":          true,
+	"readme.txt":          true,
+	defaultBufferPath:     true,
 }
 
 type agentConfig struct {
@@ -130,6 +132,9 @@ func validateOptions(opts Options) (agentConfig, error) {
 	if u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
 		return agentConfig{}, errors.New("grpc advertise address must be https://host:port without path or query")
 	}
+	if port, err := strconv.Atoi(u.Port()); err != nil || port < 1 || port > 65535 {
+		return agentConfig{}, errors.New("grpc advertise address port must be between 1 and 65535")
+	}
 	host := u.Hostname()
 	if strings.IndexFunc(host, func(r rune) bool {
 		return r <= ' ' || strings.ContainsRune("\"'`\\;$|&<>", r)
@@ -167,7 +172,7 @@ func validateBinaryName(name string) error {
 			return fmt.Errorf("agent binary name %q contains unsafe characters", name)
 		}
 	}
-	if reservedBundleNames[name] {
+	if reservedBundleNames[strings.ToLower(name)] {
 		return fmt.Errorf("agent binary name %q collides with a bundle file", name)
 	}
 	return nil
@@ -253,9 +258,16 @@ func systemdInstallScript(cfg agentConfig, instanceID, flagsLine string) string 
 	b.WriteString("WantedBy=multi-user.target\n")
 	b.WriteString("UNIT\n\n")
 	b.WriteString("systemctl daemon-reload\n")
-	b.WriteString("systemctl enable --now \"$SERVICE_NAME.service\"\n")
+	b.WriteString("systemctl enable \"$SERVICE_NAME.service\"\n")
+	b.WriteString("systemctl restart \"$SERVICE_NAME.service\"\n")
 	b.WriteString("echo \"SQL Audit agent installed and started as $SERVICE_NAME.service.\"\n")
 	return b.String()
+}
+
+// exitCheck returns a PowerShell line failing the installer when the previous
+// native command exited non-zero ($ErrorActionPreference does not cover them).
+func exitCheck(what string) string {
+	return "if ($LASTEXITCODE -ne 0) { throw \"" + what + " failed with exit code $LASTEXITCODE\" }\n"
 }
 
 func windowsInstallScript(cfg agentConfig, instanceID string) string {
@@ -269,14 +281,26 @@ func windowsInstallScript(cfg agentConfig, instanceID string) string {
 	b.WriteString("$BundleDir = Split-Path -Parent $MyInvocation.MyCommand.Path\n")
 	fmt.Fprintf(&b, "$BinaryName = '%s'\n", cfg.binaryName)
 	b.WriteString("$InstallBinary = Join-Path $InstallDir $BinaryName\n\n")
+	b.WriteString("# Stop and remove any previous service so the binary can be replaced.\n")
+	b.WriteString("if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {\n")
+	b.WriteString("    Stop-Service -Name $ServiceName -Force\n")
+	b.WriteString("    sc.exe delete $ServiceName | Out-Null\n")
+	b.WriteString("    " + exitCheck("sc.exe delete"))
+	b.WriteString("    Start-Sleep -Seconds 2\n")
+	b.WriteString("}\n\n")
+	b.WriteString("# Restrict the install directory to SYSTEM and Administrators BEFORE any\n")
+	b.WriteString("# secret is copied into it.\n")
 	b.WriteString("New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null\n")
+	b.WriteString("icacls $InstallDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null\n")
+	b.WriteString(exitCheck("icacls on install directory") + "\n")
 	b.WriteString("Copy-Item (Join-Path $BundleDir $BinaryName) $InstallBinary -Force\n")
 	b.WriteString("Copy-Item (Join-Path $BundleDir 'client.crt') $InstallDir -Force\n")
 	b.WriteString("Copy-Item (Join-Path $BundleDir 'client.key') $InstallDir -Force\n")
 	b.WriteString("Copy-Item (Join-Path $BundleDir 'ca.crt') $InstallDir -Force\n")
 	b.WriteString("Copy-Item (Join-Path $BundleDir 'agent-flags.txt') $InstallDir -Force\n\n")
 	b.WriteString("# The client private key is only readable by SYSTEM and Administrators.\n")
-	b.WriteString("icacls (Join-Path $InstallDir 'client.key') /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null\n\n")
+	b.WriteString("icacls (Join-Path $InstallDir 'client.key') /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null\n")
+	b.WriteString(exitCheck("icacls on key file") + "\n")
 	b.WriteString("$binPath = '\"' + $InstallBinary + '\"'")
 	fmt.Fprintf(&b, " + ' --controld-addr %s --instance-id %s", cfg.advertiseAddr, instanceID)
 	b.WriteString(" --tls-cert \"' + (Join-Path $InstallDir 'client.crt')")
@@ -284,13 +308,12 @@ func windowsInstallScript(cfg agentConfig, instanceID string) string {
 	b.WriteString(" + '\" --tls-ca \"' + (Join-Path $InstallDir 'ca.crt')")
 	fmt.Fprintf(&b, " + '\" --tls-domain %s --buffer-path \"' + (Join-Path $InstallDir '%s') + '\"'", cfg.tlsDomain, defaultBufferPath)
 	b.WriteString("\n\n")
-	b.WriteString("if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {\n")
-	b.WriteString("    Stop-Service -Name $ServiceName -Force -ErrorAction SilentlyContinue\n")
-	b.WriteString("    sc.exe delete $ServiceName | Out-Null\n")
-	b.WriteString("    Start-Sleep -Seconds 2\n")
-	b.WriteString("}\n\n")
 	b.WriteString("sc.exe create $ServiceName binPath= $binPath start= auto DisplayName= $DisplayName | Out-Null\n")
+	b.WriteString(exitCheck("sc.exe create"))
+	b.WriteString("sc.exe failure $ServiceName reset= 86400 actions= restart/5000/restart/5000/restart/5000 | Out-Null\n")
+	b.WriteString(exitCheck("sc.exe failure"))
 	b.WriteString("sc.exe start $ServiceName | Out-Null\n")
+	b.WriteString(exitCheck("sc.exe start"))
 	b.WriteString("Write-Host \"SQL Audit agent installed and started as service $ServiceName.\"\n")
 	return b.String()
 }

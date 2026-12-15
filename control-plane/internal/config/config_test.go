@@ -6,11 +6,15 @@ import (
 )
 
 func TestLoad(t *testing.T) {
+	old := hostname
+	hostname = func() (string, error) { return "testhost", nil }
+	t.Cleanup(func() { hostname = old })
 	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
 	dd := func(d string) Config {
 		return Config{
 			GRPCAddr: "127.0.0.1:9443", HTTPAddr: "127.0.0.1:8080", DBPath: "controld.db", DataDir: d,
 			TLSCert: filepath.Join(d, "server.crt"), TLSKey: filepath.Join(d, "server.key"), TLSCA: filepath.Join(d, "ca.crt"),
+			AgentBinaryDir: filepath.Join(d, "agent-bin"), AdvertiseAddr: "https://127.0.0.1:9443",
 		}
 	}
 	with := func(c Config, f func(*Config)) Config { f(&c); return c }
@@ -23,9 +27,19 @@ func TestLoad(t *testing.T) {
 	}{
 		{"defaults are mTLS under the data dir", nil, nil, dd("controld-data"), false},
 		{"env", nil, map[string]string{"CONTROLD_GRPC_ADDR": ":1", "CONTROLD_DB_PATH": "x.db", "CONTROLD_HTTP_ADDR": "127.0.0.1:9090"},
-			with(dd("controld-data"), func(c *Config) { c.GRPCAddr = ":1"; c.DBPath = "x.db"; c.HTTPAddr = "127.0.0.1:9090" }), false},
+			with(dd("controld-data"), func(c *Config) {
+				c.GRPCAddr = ":1"
+				c.DBPath = "x.db"
+				c.HTTPAddr = "127.0.0.1:9090"
+				c.AdvertiseAddr = "https://testhost:1"
+			}), false},
 		{"flags override env", []string{"--grpc-addr", ":2", "--db-path", "y.db", "--http-addr", "127.0.0.1:9091"}, map[string]string{"CONTROLD_GRPC_ADDR": ":1", "CONTROLD_HTTP_ADDR": "127.0.0.1:9090"},
-			with(dd("controld-data"), func(c *Config) { c.GRPCAddr = ":2"; c.DBPath = "y.db"; c.HTTPAddr = "127.0.0.1:9091" }), false},
+			with(dd("controld-data"), func(c *Config) {
+				c.GRPCAddr = ":2"
+				c.DBPath = "y.db"
+				c.HTTPAddr = "127.0.0.1:9091"
+				c.AdvertiseAddr = "https://testhost:2"
+			}), false},
 		{"cert paths follow the data dir", []string{"--data-dir", "d"}, nil, dd("d"), false},
 		{"explicit cert paths", []string{"--tls-cert", "a.crt", "--tls-key", "a.key", "--tls-ca", "c.crt"}, nil,
 			with(dd("controld-data"), func(c *Config) { c.TLSCert = "a.crt"; c.TLSKey = "a.key"; c.TLSCA = "c.crt" }), false},
@@ -45,6 +59,24 @@ func TestLoad(t *testing.T) {
 			with(dd("controld-data"), func(c *Config) { c.HTTPAddr = "localhost:8080" }), false},
 		{"http addr ipv6 loopback", []string{"--http-addr", "[::1]:8080"}, nil,
 			with(dd("controld-data"), func(c *Config) { c.HTTPAddr = "[::1]:8080" }), false},
+		{"agent binary dir flag", []string{"--agent-binary-dir", "bins"}, nil,
+			with(dd("controld-data"), func(c *Config) { c.AgentBinaryDir = "bins" }), false},
+		{"agent binary dir env", nil, map[string]string{"CONTROLD_AGENT_BINARY_DIR": "envbins"},
+			with(dd("controld-data"), func(c *Config) { c.AgentBinaryDir = "envbins" }), false},
+		{"agent binary dir follows data dir", []string{"--data-dir", "d"}, nil, dd("d"), false},
+		{"advertise addr flag", []string{"--advertise-addr", "https://ctl.example:7443"}, nil,
+			with(dd("controld-data"), func(c *Config) { c.AdvertiseAddr = "https://ctl.example:7443" }), false},
+		{"advertise addr env", nil, map[string]string{"CONTROLD_ADVERTISE_ADDR": "https://ctl.example:7443"},
+			with(dd("controld-data"), func(c *Config) { c.AdvertiseAddr = "https://ctl.example:7443" }), false},
+		{"advertise derived from ipv6 grpc addr", []string{"--grpc-addr", "[::1]:9443"}, nil,
+			with(dd("controld-data"), func(c *Config) { c.GRPCAddr = "[::1]:9443"; c.AdvertiseAddr = "https://[::1]:9443" }), false},
+		{"advertise derived from named host", []string{"--grpc-addr", "ctl.example:9000"}, nil,
+			with(dd("controld-data"), func(c *Config) { c.GRPCAddr = "ctl.example:9000"; c.AdvertiseAddr = "https://ctl.example:9000" }), false},
+		{"advertise derived from wildcard uses hostname", []string{"--grpc-addr", "0.0.0.0:9000"}, nil,
+			with(dd("controld-data"), func(c *Config) { c.GRPCAddr = "0.0.0.0:9000"; c.AdvertiseAddr = "https://testhost:9000" }), false},
+		{"advertise addr http scheme", []string{"--advertise-addr", "http://ctl.example:9443"}, nil, Config{}, true},
+		{"advertise addr no port", []string{"--advertise-addr", "https://ctl.example"}, nil, Config{}, true},
+		{"advertise addr port out of range", []string{"--advertise-addr", "https://ctl.example:70000"}, nil, Config{}, true},
 		{"unknown flag", []string{"--nope"}, nil, Config{}, true},
 	}
 	for _, tt := range tests {

@@ -2,9 +2,16 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
+
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
+
+// ErrInstanceExists is returned by CreateInstance when the id is already taken.
+var ErrInstanceExists = errors.New("instance already exists")
 
 // InstanceRecord is the full instances row: provisioning metadata, audit
 // categories and the encrypted SQL password (SQLPasswordEnc holds the sealed
@@ -23,6 +30,45 @@ type InstanceRecord struct {
 	Categories     string
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+}
+
+// CreateInstance inserts inst with a plain INSERT, so concurrent creators of the
+// same id cannot both succeed. A primary-key or unique violation is reported as
+// ErrInstanceExists and leaves the stored row untouched.
+func (s *Store) CreateInstance(ctx context.Context, inst InstanceRecord) error {
+	if inst.ID == "" {
+		return fmt.Errorf("create instance: id must not be empty")
+	}
+	now := time.Now().UTC()
+	created, updated := inst.CreatedAt, inst.UpdatedAt
+	if created.IsZero() {
+		created = now
+	}
+	if updated.IsZero() {
+		updated = now
+	}
+	var enc any
+	if len(inst.SQLPasswordEnc) > 0 {
+		enc = inst.SQLPasswordEnc
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO instances
+		(id, name, engine, host, port, environment, sql_username, sql_password_enc,
+		 categories, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		inst.ID, inst.Name, inst.Engine, inst.Host, inst.Port, inst.Environment,
+		inst.SQLUsername, enc, inst.Categories,
+		created.UTC().Format(timeLayout), updated.UTC().Format(timeLayout))
+	if err != nil {
+		var se *sqlite.Error
+		if errors.As(err, &se) {
+			switch se.Code() {
+			case sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY, sqlite3.SQLITE_CONSTRAINT_UNIQUE:
+				return fmt.Errorf("create instance %s: %w", inst.ID, ErrInstanceExists)
+			}
+		}
+		return fmt.Errorf("create instance %s: %w", inst.ID, err)
+	}
+	return nil
 }
 
 // SaveInstance inserts or updates inst by id. CreatedAt is set on insert and

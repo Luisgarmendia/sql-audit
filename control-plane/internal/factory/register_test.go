@@ -3,8 +3,11 @@ package factory
 import (
 	"bytes"
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sqlaudit/control-plane/internal/store"
@@ -230,5 +233,80 @@ func TestRegisterRejectsBadMasterKeyWithoutStoring(t *testing.T) {
 		if len(list) != 0 {
 			t.Fatalf("rejected register left instances behind: %+v", list)
 		}
+	}
+}
+
+func TestRegisterDuplicateIsErrInstanceExists(t *testing.T) {
+	st := newFactoryStore(t)
+	in := validInput()
+	in.ID = "dup1"
+	if _, err := Register(context.Background(), st, testKey(t), in); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Register(context.Background(), st, testKey(t), in)
+	if !errors.Is(err, store.ErrInstanceExists) {
+		t.Fatalf("duplicate error = %v, want store.ErrInstanceExists", err)
+	}
+}
+
+func TestRegisterConcurrentDuplicateExactlyOneWins(t *testing.T) {
+	st := newFactoryStore(t)
+	key := testKey(t)
+	const n = 8
+	var wg sync.WaitGroup
+	var ok, exists atomic.Int32
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			in := validInput()
+			in.ID = "race"
+			_, err := Register(context.Background(), st, key, in)
+			switch {
+			case err == nil:
+				ok.Add(1)
+			case errors.Is(err, store.ErrInstanceExists):
+				exists.Add(1)
+			default:
+				t.Errorf("unexpected error: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if ok.Load() != 1 || exists.Load() != n-1 {
+		t.Fatalf("ok=%d exists=%d, want 1 and %d", ok.Load(), exists.Load(), n-1)
+	}
+}
+
+func TestRegisterLongNameSlugFitsIDLimit(t *testing.T) {
+	st := newFactoryStore(t)
+	in := validInput()
+	in.Name = strings.Repeat("a", 63) + " bbbb"
+	got, err := Register(context.Background(), st, testKey(t), in)
+	if err != nil {
+		t.Fatalf("register long name: %v", err)
+	}
+	if len(got.ID) > 64 || strings.HasSuffix(got.ID, "-") || got.ID != strings.Repeat("a", 63) {
+		t.Fatalf("derived id = %q (len %d)", got.ID, len(got.ID))
+	}
+	in2 := validInput()
+	in2.Name = "x"
+	in2.ID = strings.Repeat("a", 65)
+	if _, err := Register(context.Background(), st, testKey(t), in2); err == nil {
+		t.Fatal("65-byte explicit id accepted")
+	}
+}
+
+func TestRegisterValidationErrorIsTyped(t *testing.T) {
+	st := newFactoryStore(t)
+	in := validInput()
+	in.Host = ""
+	_, err := Register(context.Background(), st, testKey(t), in)
+	var ve *ValidationError
+	if !errors.As(err, &ve) {
+		t.Fatalf("error = %v, want *ValidationError", err)
+	}
+	if errors.Is(err, store.ErrInstanceExists) {
+		t.Fatal("validation error reported as duplicate")
 	}
 }

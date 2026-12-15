@@ -52,18 +52,19 @@ func main() {
 	}
 }
 
-// openCA loads (or creates) the CA under the data directory.
-func openCA(dataDir string, getenv func(string) string, log *slog.Logger) (*ca.CA, error) {
+// openCA loads (or creates) the CA under the data directory and returns it with
+// the master key; the caller must clear the key when done with it.
+func openCA(dataDir string, getenv func(string) string, log *slog.Logger) (*ca.CA, []byte, error) {
 	mk, err := config.MasterKey(dataDir, getenv, log)
 	if err != nil {
-		return nil, fmt.Errorf("master key: %w", err)
+		return nil, nil, fmt.Errorf("master key: %w", err)
 	}
-	defer clear(mk)
 	authority, err := ca.LoadOrCreate(dataDir, mk)
 	if err != nil {
-		return nil, fmt.Errorf("load CA: %w", err)
+		clear(mk)
+		return nil, nil, fmt.Errorf("load CA: %w", err)
 	}
-	return authority, nil
+	return authority, mk, nil
 }
 
 // serverHosts lists the SANs for the controld server certificate.
@@ -105,10 +106,11 @@ func issueAgent(args []string, getenv func(string) string, log *slog.Logger) err
 	if *id == "" || *out == "" {
 		return errors.New("--instance-id and --out are required")
 	}
-	authority, err := openCA(*dataDir, getenv, log)
+	authority, mk, err := openCA(*dataDir, getenv, log)
 	if err != nil {
 		return err
 	}
+	clear(mk)
 	if err := authority.WriteAgentFiles(*id, *out); err != nil {
 		return fmt.Errorf("issue agent files: %w", err)
 	}
@@ -117,10 +119,11 @@ func issueAgent(args []string, getenv func(string) string, log *slog.Logger) err
 }
 
 func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
-	authority, err := openCA(cfg.DataDir, os.Getenv, log)
+	authority, masterKey, err := openCA(cfg.DataDir, os.Getenv, log)
 	if err != nil {
 		return err
 	}
+	defer clear(masterKey)
 	if err := authority.EnsureServerCert(cfg.DataDir, serverHosts(cfg.GRPCAddr)); err != nil {
 		return fmt.Errorf("ensure server certificate: %w", err)
 	}
@@ -161,7 +164,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	// The web UI and read API have no authentication yet; keep the default
 	// listener bound to localhost until the authentication decision is made.
 	httpSrv := &http.Server{
-		Handler:           api.NewHandler(st, log),
+		Handler: api.NewHandlerWithFactory(st, log, api.FactoryDeps{
+			Store:          st,
+			MasterKey:      masterKey,
+			CA:             authority,
+			AgentBinaryDir: cfg.AgentBinaryDir,
+			AdvertiseAddr:  cfg.AdvertiseAddr,
+		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errC := make(chan error, 2)
