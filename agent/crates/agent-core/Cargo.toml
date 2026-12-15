@@ -8,10 +8,15 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 prost = "0.13"
 prost-types = "0.13"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 thiserror = "1"
-tokio = { version = "1", features = ["rt", "time", "sync", "macros", "fs"] }
+tiberius = { version = "0.12", default-features = false, features = ["rustls", "tds73", "chrono"] }
+tokio = { version = "1", features = ["rt", "time", "sync", "macros", "fs", "net"] }
+tokio-util = { version = "0.7", features = ["compat"] }
 tokio-stream = "0.1"
 tonic = { version = "0.12", features = ["tls"] }
 tracing = "0.1"

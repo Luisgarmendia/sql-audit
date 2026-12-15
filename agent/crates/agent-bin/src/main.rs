@@ -1,15 +1,16 @@
 //! SQL Audit agent entrypoint: wiring, config and lifecycle only (ADR A1).
 //!
-//! Runs the pipeline `MockSource -> DiskBuffer -> Reporter`. The real SQL Server
-//! source replaces the mock in a follow-up.
+//! Runs the pipeline `Source -> DiskBuffer -> Reporter`, where the source is the
+//! mock (default) or the SQL Server audit source (`--source sqlserver`).
 
 mod config;
 
 use agent_core::{
-    AsyncBuffer, BufferError, ClientConfig, DiskBuffer, MockSource, Reporter, Source, TlsConfig,
+    AsyncBuffer, BufferError, ClientConfig, DiskBuffer, MockSource, Reporter, Source,
+    SqlServerConfig, SqlServerSource, TlsConfig,
 };
 use anyhow::{Context, Result};
-use config::Config;
+use config::{Config, SourceKind};
 use std::time::Duration;
 use tokio::sync::watch;
 use tracing_subscriber::EnvFilter;
@@ -64,9 +65,31 @@ async fn main() -> Result<()> {
         async move { reporter.run(stop).await }
     });
 
-    let source =
-        MockSource::new(cfg.instance_id.clone(), 5, None).with_delay(Duration::from_secs(1));
-    let collect_task = tokio::spawn(collect(source, buffer, stop_rx));
+    let collect_task = match cfg.source {
+        SourceKind::Mock => {
+            let source = MockSource::new(cfg.instance_id.clone(), 5, None)
+                .with_delay(Duration::from_secs(1));
+            tokio::spawn(collect(source, buffer, stop_rx))
+        }
+        SourceKind::SqlServer => {
+            let (Some(conn), Some(audit_path)) = (cfg.sql_conn.as_ref(), cfg.audit_path.clone())
+            else {
+                anyhow::bail!("sqlserver source needs a connection string and audit path");
+            };
+            let mut state_path = cfg.buffer_path.clone().into_os_string();
+            state_path.push(".cursor");
+            let source = SqlServerSource::new(SqlServerConfig {
+                connection_string: conn.expose().to_string(),
+                audit_path,
+                instance_id: cfg.instance_id.clone(),
+                state_path: state_path.into(),
+                poll_interval: Duration::from_secs(cfg.poll_seconds),
+                batch_size: BATCH_SIZE,
+            })
+            .context("opening SQL Server source")?;
+            tokio::spawn(collect(source, buffer, stop_rx))
+        }
+    };
 
     tokio::signal::ctrl_c()
         .await
@@ -92,7 +115,10 @@ async fn collect(
         let Some(batch) = batch else { return Ok(()) };
         loop {
             match buffer.append(batch.clone()).await {
-                Ok(()) => break,
+                Ok(()) => {
+                    source.commit().context("committing source position")?;
+                    break;
+                }
                 Err(BufferError::Full { needed, available }) => {
                     tracing::warn!(needed, available, "buffer full; applying backpressure");
                     tokio::select! {

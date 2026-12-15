@@ -19,4 +19,11 @@ pub trait Source: Send {
     fn next_batch(
         &mut self,
     ) -> impl Future<Output = Result<Option<Vec<AuditEvent>>, SourceError>> + Send;
+
+    /// Called once the last returned batch is durably buffered. Sources with a
+    /// persisted read position advance it here, so a restart neither re-emits nor
+    /// skips events (S8). Stateless sources keep the default no-op.
+    fn commit(&mut self) -> Result<(), SourceError> {
+        Ok(())
+    }
 }
