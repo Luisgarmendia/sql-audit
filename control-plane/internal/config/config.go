@@ -69,7 +69,7 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	fs.StringVar(&c.TLSCert, "tls-cert", def("CONTROLD_TLS_CERT", ""), "server certificate (env CONTROLD_TLS_CERT; default <data-dir>/server.crt)")
 	fs.StringVar(&c.TLSKey, "tls-key", def("CONTROLD_TLS_KEY", ""), "server private key (env CONTROLD_TLS_KEY; default <data-dir>/server.key)")
 	fs.StringVar(&c.TLSCA, "tls-ca", def("CONTROLD_TLS_CA", ""), "CA certificate that agent certificates must chain to (env CONTROLD_TLS_CA; default <data-dir>/ca.crt)")
-	fs.StringVar(&c.AgentBinaryDir, "agent-binary-dir", def("CONTROLD_AGENT_BINARY_DIR", ""), "directory with prebuilt agent binaries agent-bin.exe and agent-bin (env CONTROLD_AGENT_BINARY_DIR; default <data-dir>/agent-bin)")
+	fs.StringVar(&c.AgentBinaryDir, "agent-binary-dir", def("CONTROLD_AGENT_BINARY_DIR", ""), "directory with prebuilt agent binaries agent-bin.exe and agent-bin and the Windows setup stub sqlaudit-agent-setup.exe (env CONTROLD_AGENT_BINARY_DIR; default <data-dir>/agent-bin)")
 	fs.StringVar(&c.AdvertiseAddr, "advertise-addr", def("CONTROLD_ADVERTISE_ADDR", ""), "https://host:port that agents dial (env CONTROLD_ADVERTISE_ADDR; default derived from --grpc-addr)")
 	fs.StringVar(&c.AdminTokenFile, "admin-token-file", def("CONTROLD_ADMIN_TOKEN_FILE", ""), "file with the HTTP API admin bearer token (env CONTROLD_ADMIN_TOKEN_FILE; default <data-dir>/admin.token); env CONTROLD_ADMIN_TOKEN overrides it, otherwise a token is generated there")
 	rulesDefault := 30 * time.Second

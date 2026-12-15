@@ -31,6 +31,9 @@ type Options struct {
 	AgentBinary       []byte
 	AgentBinaryName   string
 	MasterKey         []byte
+	// SetupStub is the prebuilt Windows setup executable PrepareInstaller
+	// prepends to the payload (windows only).
+	SetupStub []byte
 }
 
 // BundleInfo describes a generated agent bundle.
@@ -60,77 +63,115 @@ type agentConfig struct {
 	binary        []byte
 }
 
-// PrepareAgent loads instanceID, mints its client certificate with identity =
-// instance id and writes a ready-to-install ZIP bundle to w.
-func PrepareAgent(ctx context.Context, st *store.Store, authority *ca.CA, opts Options, instanceID string, w io.Writer) (BundleInfo, error) {
+// material is everything minted for one instance that both the ZIP bundle and
+// the installers embed. Call clear when done: it holds the private key and conf.
+type material struct {
+	cfg     agentConfig
+	inst    store.InstanceRecord
+	certPEM []byte
+	keyPEM  []byte
+	conf    []byte
+	caPEM   []byte
+}
+
+func (m material) clear() {
+	clear(m.keyPEM)
+	clear(m.conf)
+}
+
+// prepareMaterial loads instanceID, mints its client certificate (identity =
+// instance id) and renders agent.conf. It is shared by PrepareAgent and
+// PrepareInstaller so both emit identical credentials and settings.
+func prepareMaterial(ctx context.Context, st *store.Store, authority *ca.CA, opts Options, instanceID string, w io.Writer) (material, error) {
 	if authority == nil {
-		return BundleInfo{}, errors.New("prepare agent: CA is required")
+		return material{}, errors.New("prepare agent: CA is required")
 	}
 	if w == nil {
-		return BundleInfo{}, errors.New("prepare agent: output writer is required")
+		return material{}, errors.New("prepare agent: output writer is required")
 	}
 	cfg, err := validateOptions(opts)
 	if err != nil {
-		return BundleInfo{}, err
+		return material{}, err
 	}
 	inst, err := st.GetInstance(ctx, instanceID)
 	if err != nil {
-		return BundleInfo{}, fmt.Errorf("prepare agent for instance %q: %w", instanceID, err)
+		return material{}, fmt.Errorf("prepare agent for instance %q: %w", instanceID, err)
 	}
 	// The CA validates the certificate identity (empty ids, control
 	// characters and path separators are refused); surface its error.
 	certPEM, keyPEM, err := authority.IssueClientCert(inst.ID)
 	if err != nil {
-		return BundleInfo{}, fmt.Errorf("issue client certificate for instance %q: %w", inst.ID, err)
+		return material{}, fmt.Errorf("issue client certificate for instance %q: %w", inst.ID, err)
 	}
-	defer clear(keyPEM)
 	// Some identities the CA accepts are still unsafe inside installer
 	// scripts or file names; refuse those too before emitting anything.
 	if err := validateID(inst.ID); err != nil {
-		return BundleInfo{}, fmt.Errorf("prepare agent for instance %q: %w", inst.ID, err)
+		clear(keyPEM)
+		return material{}, fmt.Errorf("prepare agent for instance %q: %w", inst.ID, err)
 	}
-
 	conf, err := agentConf(cfg, inst, opts.MasterKey)
 	if err != nil {
-		return BundleInfo{}, fmt.Errorf("prepare agent for instance %q: %w", inst.ID, err)
+		clear(keyPEM)
+		return material{}, fmt.Errorf("prepare agent for instance %q: %w", inst.ID, err)
 	}
-	defer clear(conf)
+	return material{cfg: cfg, inst: inst, certPEM: certPEM, keyPEM: keyPEM, conf: conf, caPEM: authority.CertPEM()}, nil
+}
 
-	entries := []struct {
-		name string
-		data []byte
-	}{
-		{cfg.binaryName, cfg.binary},
-		{"client.crt", certPEM},
-		{"client.key", keyPEM},
-		{"ca.crt", authority.CertPEM()},
-		{confName, conf},
-		{"install-systemd.sh", []byte(systemdInstallScript(cfg, inst.ID))},
-		{"install-windows.ps1", []byte(windowsInstallScript(cfg, inst.ID))},
-		{"run-agent.cmd", []byte(runAgentCmd(cfg))},
-		{"run-agent.sh", []byte(runAgentSh(cfg))},
-		{"setup-sql-audit.sql", []byte(setupSQLAuditScript(inst.Categories))},
-		{"README.txt", []byte(readmeText(cfg, inst.ID))},
+// PrepareAgent loads instanceID, mints its client certificate with identity =
+// instance id and writes a ready-to-install ZIP bundle to w.
+func PrepareAgent(ctx context.Context, st *store.Store, authority *ca.CA, opts Options, instanceID string, w io.Writer) (BundleInfo, error) {
+	m, err := prepareMaterial(ctx, st, authority, opts, instanceID, w)
+	if err != nil {
+		return BundleInfo{}, err
 	}
+	defer m.clear()
+	cfg, inst := m.cfg, m.inst
 
+	entries := []archiveEntry{
+		{cfg.binaryName, cfg.binary, 0o755},
+		{"client.crt", m.certPEM, 0o644},
+		{"client.key", m.keyPEM, 0o600},
+		{"ca.crt", m.caPEM, 0o644},
+		{confName, m.conf, 0o600},
+		{"install-systemd.sh", []byte(systemdInstallScript(cfg, inst.ID)), 0o755},
+		{"install-windows.ps1", []byte(windowsInstallScript(cfg, inst.ID)), 0o644},
+		{"run-agent.cmd", []byte(runAgentCmd(cfg)), 0o644},
+		{"run-agent.sh", []byte(runAgentSh(cfg)), 0o755},
+		{"setup-sql-audit.sql", []byte(setupSQLAuditScript(inst.Categories)), 0o644},
+		{"README.txt", []byte(readmeText(cfg, inst.ID)), 0o644},
+	}
+	files, err := writeZip(w, entries)
+	if err != nil {
+		return BundleInfo{}, err
+	}
+	return BundleInfo{InstanceID: inst.ID, Files: files}, nil
+}
+
+type archiveEntry struct {
+	name string
+	data []byte
+	mode int64
+}
+
+func writeZip(w io.Writer, entries []archiveEntry) ([]string, error) {
 	zw := zip.NewWriter(w)
 	files := make([]string, 0, len(entries))
 	for _, e := range entries {
 		fw, err := zw.CreateHeader(&zip.FileHeader{Name: e.name, Method: zip.Deflate})
 		if err != nil {
 			_ = zw.Close()
-			return BundleInfo{}, fmt.Errorf("write bundle entry %s: %w", e.name, err)
+			return nil, fmt.Errorf("write bundle entry %s: %w", e.name, err)
 		}
 		if _, err := fw.Write(e.data); err != nil {
 			_ = zw.Close()
-			return BundleInfo{}, fmt.Errorf("write bundle entry %s: %w", e.name, err)
+			return nil, fmt.Errorf("write bundle entry %s: %w", e.name, err)
 		}
 		files = append(files, e.name)
 	}
 	if err := zw.Close(); err != nil {
-		return BundleInfo{}, fmt.Errorf("finish agent bundle: %w", err)
+		return nil, fmt.Errorf("finish agent bundle: %w", err)
 	}
-	return BundleInfo{InstanceID: inst.ID, Files: files}, nil
+	return files, nil
 }
 
 func validateOptions(opts Options) (agentConfig, error) {

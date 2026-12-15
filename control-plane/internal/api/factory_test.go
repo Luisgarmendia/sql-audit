@@ -1,14 +1,18 @@
 package api_test
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
+	"encoding/binary"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -288,5 +292,210 @@ func TestPostInstanceAuditPathSQLAuthAndBundleConf(t *testing.T) {
 		} else if bytes.Contains(data, []byte(apiPassword)) {
 			t.Fatalf("%s leaks the password", f.Name)
 		}
+	}
+}
+
+const fakeStub = "MZ-fake-setup-stub"
+
+func zipEntries(t *testing.T, data []byte) map[string][]byte {
+	t.Helper()
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatalf("payload is not a zip: %v", err)
+	}
+	out := map[string][]byte{}
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(rc)
+		_ = rc.Close()
+		out[f.Name] = b
+	}
+	return out
+}
+
+func assertPayload(t *testing.T, entries map[string][]byte, bin string) {
+	t.Helper()
+	want := []string{bin, "agent.conf", "client.crt", "client.key", "ca.crt", "setup-sql-audit.sql", "README.txt"}
+	if len(entries) != len(want) {
+		t.Fatalf("entries = %d, want exactly %v", len(entries), want)
+	}
+	for _, n := range want {
+		data, ok := entries[n]
+		if !ok {
+			t.Fatalf("payload missing %s", n)
+		}
+		leaks := bytes.Contains(data, []byte(apiPassword))
+		if n == "agent.conf" && !leaks {
+			t.Fatal("agent.conf lacks the password")
+		}
+		if n != "agent.conf" && leaks {
+			t.Fatalf("%s leaks the password", n)
+		}
+	}
+}
+
+func TestAgentInstallerWindows(t *testing.T) {
+	e := newFactoryEnv(t)
+	e.do("POST", "/api/instances", "application/json", validBody)
+	for name, data := range map[string]string{"agent-bin.exe": fakeBinary, "sqlaudit-agent-setup.exe": fakeStub} {
+		if err := os.WriteFile(filepath.Join(e.binDir, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := e.do("GET", "/api/instances/sql-01/agent-installer?os=windows", "", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", w.Code, w.Body)
+	}
+	h := w.Header()
+	if h.Get("Content-Type") != "application/vnd.microsoft.portable-executable" ||
+		h.Get("Content-Disposition") != `attachment; filename="sqlaudit-agent-setup-sql-01.exe"` ||
+		h.Get("Cache-Control") != "no-store" {
+		t.Fatalf("headers = %v", h)
+	}
+	body := w.Body.Bytes()
+	if !bytes.HasPrefix(body, []byte(fakeStub)) {
+		t.Fatal("installer does not start with the stub")
+	}
+	trailer := body[len(body)-16:]
+	if string(trailer[8:]) != "SQLAUDT1" {
+		t.Fatalf("trailer magic = %q", trailer[8:])
+	}
+	n := binary.LittleEndian.Uint64(trailer[:8])
+	if int(n) != len(body)-len(fakeStub)-16 {
+		t.Fatalf("payload length = %d, body %d", n, len(body))
+	}
+	payload := body[len(fakeStub) : len(body)-16]
+	assertPayload(t, zipEntries(t, payload), "agent-bin.exe")
+}
+
+func TestAgentInstallerLinux(t *testing.T) {
+	e := newFactoryEnv(t)
+	e.do("POST", "/api/instances", "application/json", validBody)
+	if err := os.WriteFile(filepath.Join(e.binDir, "agent-bin"), []byte(fakeBinary), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := e.do("GET", "/api/instances/sql-01/agent-installer?os=linux", "", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", w.Code, w.Body)
+	}
+	h := w.Header()
+	if h.Get("Content-Type") != "application/x-sh" ||
+		h.Get("Content-Disposition") != `attachment; filename="sqlaudit-agent-sql-01.run"` ||
+		h.Get("Cache-Control") != "no-store" {
+		t.Fatalf("headers = %v", h)
+	}
+	body := w.Body.Bytes()
+	if !bytes.HasPrefix(body, []byte("#!/bin/sh\n")) {
+		t.Fatal("missing shebang")
+	}
+	marker := []byte("\n__SQLAUDIT_PAYLOAD__\n")
+	i := bytes.Index(body, marker)
+	if i < 0 {
+		t.Fatal("payload marker not found")
+	}
+	header := body[:i]
+	for _, want := range []string{"--check", "install --config agent.conf", "--quiet", "--extract", "id -u"} {
+		if !bytes.Contains(header, []byte(want)) {
+			t.Errorf("header lacks %q", want)
+		}
+	}
+	gz, err := gzip.NewReader(bytes.NewReader(body[i+len(marker):]))
+	if err != nil {
+		t.Fatalf("payload is not gzip: %v", err)
+	}
+	tr := tar.NewReader(gz)
+	entries := map[string][]byte{}
+	for {
+		hd, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries[hd.Name], _ = io.ReadAll(tr)
+	}
+	assertPayload(t, entries, "agent-bin")
+}
+
+func TestAgentInstallerErrors(t *testing.T) {
+	e := newFactoryEnv(t)
+	e.do("POST", "/api/instances", "application/json", validBody)
+	if err := os.WriteFile(filepath.Join(e.binDir, "agent-bin.exe"), []byte(fakeBinary), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name, target string
+		want         int
+		contains     string
+	}{
+		{"stub missing", "/api/instances/sql-01/agent-installer?os=windows", http.StatusServiceUnavailable, filepath.Join(e.binDir, "sqlaudit-agent-setup.exe")},
+		{"linux binary missing", "/api/instances/sql-01/agent-installer?os=linux", http.StatusServiceUnavailable, filepath.Join(e.binDir, "agent-bin")},
+		{"unknown instance", "/api/instances/nope/agent-installer?os=linux", http.StatusNotFound, ""},
+		{"bad os", "/api/instances/sql-01/agent-installer?os=darwin", http.StatusBadRequest, "os"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			w := e.do("GET", tc.target, "", "")
+			if w.Code != tc.want || w.Header().Get("Content-Type") != "application/json" {
+				t.Fatalf("status = %d ct=%q body=%s", w.Code, w.Header().Get("Content-Type"), w.Body)
+			}
+			if !strings.Contains(strings.ReplaceAll(w.Body.String(), `\\`, `\`), tc.contains) {
+				t.Fatalf("body %s does not contain %q", w.Body, tc.contains)
+			}
+		})
+	}
+}
+
+func TestAgentInstallerRequiresToken(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "audit.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	h := api.NewHandlerWithFactory(st, slog.New(slog.NewTextHandler(io.Discard, nil)), api.FactoryDeps{Store: st}, testAdminToken)
+	r := httptest.NewRequest("GET", "/api/instances/sql-01/agent-installer?os=linux", nil)
+	r.Host = "localhost:8080"
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d", w.Code)
+	}
+}
+
+func TestAgentInstallerLinuxExtractAppliesOverrides(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh not available")
+	}
+	e := newFactoryEnv(t)
+	e.do("POST", "/api/instances", "application/json", validBody)
+	if err := os.WriteFile(filepath.Join(e.binDir, "agent-bin"), []byte(fakeBinary), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := e.do("GET", "/api/instances/sql-01/agent-installer?os=linux", "", "")
+	run := filepath.Join(t.TempDir(), "x.run")
+	if err := os.WriteFile(run, w.Body.Bytes(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "out")
+	cmd := exec.Command(sh, run, "--extract", dir, "SQL_HOST=a|b&c\\d", "SQL_PASSWORD=p #x")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("run failed: %v\n%s", err, out)
+	}
+	conf, err := os.ReadFile(filepath.Join(dir, "agent.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"\nSQL_HOST=a|b&c\\d\n", "\nSQL_PASSWORD=\"p #x\"\n", "\nSQL_USER=sa\n"} {
+		if !bytes.Contains(conf, []byte(want)) {
+			t.Errorf("agent.conf lacks %q:\n%s", want, conf)
+		}
+	}
+	if out, err := exec.Command(sh, run, "--extract", dir, "NOPE=1").CombinedOutput(); err == nil || !bytes.Contains(out, []byte("unknown variable")) {
+		t.Fatalf("unknown variable accepted: %v %s", err, out)
 	}
 }

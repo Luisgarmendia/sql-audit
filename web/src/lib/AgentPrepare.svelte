@@ -15,16 +15,22 @@
     url = "";
   }
 
-  async function download() {
+  async function download(kind) {
     busy = true;
     error = "";
     done = null;
     revoke();
     try {
       const { blob, filename } = await apiDownload(
-        "/api/instances/" + encodeURIComponent(instance.id) + "/agent-bundle?os=" + os
+        "/api/instances/" + encodeURIComponent(instance.id) + "/agent-" + kind + "?os=" + os
       );
-      const name = filename || "sqlaudit-agent-" + instance.id + "-" + os + ".zip";
+      const name =
+        filename ||
+        (kind === "installer"
+          ? os === "windows"
+            ? "sqlaudit-agent-setup-" + instance.id + ".exe"
+            : "sqlaudit-agent-" + instance.id + ".run"
+          : "sqlaudit-agent-" + instance.id + "-" + os + ".zip");
       url = URL.createObjectURL(blob);
       done = { name, url, os };
       const link = document.createElement("a");
@@ -48,8 +54,11 @@
     <legend>agent os for <b>{instance.name || instance.id}</b></legend>
     <label class="check"><input type="radio" name="agent-os" value="windows" bind:group={os} /> Windows</label>
     <label class="check"><input type="radio" name="agent-os" value="linux" bind:group={os} /> Linux</label>
-    <button type="button" class="copy-btn primary" onclick={download} disabled={busy}>
-      {busy ? "preparing…" : "↓ download bundle"}
+    <button type="button" class="copy-btn primary" onclick={() => download("installer")} disabled={busy}>
+      {busy ? "preparing…" : os === "windows" ? "↓ Download installer (.exe)" : "↓ Download installer (.run)"}
+    </button>
+    <button type="button" class="copy-btn" onclick={() => download("bundle")} disabled={busy}>
+      manual bundle (.zip)
     </button>
   </fieldset>
   {#if error}
@@ -60,13 +69,8 @@
       downloaded <b>{done.name}</b> ·
       <a href={done.url} download={done.name}>save again</a>
     </p>
-    <ol class="form-hint steps">
-      <li>Edit <code>agent.conf</code> (variables are prefilled)</li>
-      <li>Optional: run <code>setup-sql-audit.sql</code> if the server has no audit</li>
-      <li>
-        Test with <code>run-agent.cmd</code>, then <code>install-windows.ps1</code> as Administrator
-        (Linux: <code>run-agent.sh</code> / <code>sudo ./install-systemd.sh</code>)
-      </li>
-    </ol>
+    <p class="form-hint">
+      Run the setup as Administrator — it lets you review the variables, checks the connection and installs the service
+    </p>
   {/if}
 </div>

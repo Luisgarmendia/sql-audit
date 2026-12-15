@@ -130,11 +130,12 @@ func (s *server) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleInstanceSub serves /api/instances/{id}/agent-bundle.
+// handleInstanceSub serves /api/instances/{id}/agent-bundle (advanced/manual
+// ZIP) and /api/instances/{id}/agent-installer (self-contained installer).
 func (s *server) handleInstanceSub(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, "/api/instances/")
 	id, sub, ok := strings.Cut(rest, "/")
-	if !ok || id == "" || sub != "agent-bundle" {
+	if !ok || id == "" || (sub != "agent-bundle" && sub != "agent-installer") {
 		s.handleNotFound(w, r)
 		return
 	}
@@ -142,6 +143,10 @@ func (s *server) handleInstanceSub(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.factoryUnavailable(w) {
+		return
+	}
+	if sub == "agent-installer" {
+		s.serveInstaller(w, r, id)
 		return
 	}
 	var binName string
@@ -186,6 +191,69 @@ func (s *server) handleInstanceSub(w http.ResponseWriter, r *http.Request) {
 	s.log.Info("agent bundle issued", "instance_id", id, "os", osName)
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", `attachment; filename="sqlaudit-agent-`+id+`-`+osName+`.zip"`)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Length", strconv.Itoa(buf.Len()))
+	_, _ = w.Write(buf.Bytes())
+}
+
+const setupStubName = "sqlaudit-agent-setup.exe"
+
+// serveInstaller streams the per-instance installer: the setup stub plus a ZIP
+// payload on Windows, a self-extracting .run script on Linux.
+func (s *server) serveInstaller(w http.ResponseWriter, r *http.Request, id string) {
+	osName := r.URL.Query().Get("os")
+	var binName, contentType, filename string
+	var stubPath string
+	switch osName {
+	case factory.OSWindows:
+		binName, contentType = "agent-bin.exe", "application/vnd.microsoft.portable-executable"
+		filename = "sqlaudit-agent-setup-" + id + ".exe"
+		stubPath = filepath.Join(s.factory.AgentBinaryDir, setupStubName)
+	case factory.OSLinux:
+		binName, contentType = "agent-bin", "application/x-sh"
+		filename = "sqlaudit-agent-" + id + ".run"
+	default:
+		writeError(w, http.StatusBadRequest, "os must be windows or linux")
+		return
+	}
+	if _, err := s.factory.Store.GetInstance(r.Context(), id); errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "instance not found")
+		return
+	} else if err != nil {
+		s.log.Error("get instance failed", "instance_id", id, "error", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	var stub []byte
+	if stubPath != "" {
+		var err error
+		if stub, err = os.ReadFile(stubPath); err != nil {
+			s.log.Error("read setup stub failed", "instance_id", id, "path", stubPath, "error", err)
+			writeError(w, http.StatusServiceUnavailable, "setup stub not available: expected "+stubPath)
+			return
+		}
+	}
+	binPath := filepath.Join(s.factory.AgentBinaryDir, binName)
+	binary, err := os.ReadFile(binPath)
+	if err != nil {
+		s.log.Error("read agent binary failed", "instance_id", id, "path", binPath, "error", err)
+		writeError(w, http.StatusServiceUnavailable, "agent binary not available: expected "+binPath)
+		return
+	}
+	var buf bytes.Buffer
+	if _, err := factory.PrepareInstaller(r.Context(), s.factory.Store, s.factory.CA, factory.Options{
+		GRPCAdvertiseAddr: s.factory.AdvertiseAddr,
+		AgentBinary:       binary,
+		MasterKey:         s.factory.MasterKey,
+		SetupStub:         stub,
+	}, id, osName, &buf); err != nil {
+		s.log.Error("prepare installer failed", "instance_id", id, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to prepare installer")
+		return
+	}
+	s.log.Info("agent installer issued", "instance_id", id, "os", osName)
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Length", strconv.Itoa(buf.Len()))
 	_, _ = w.Write(buf.Bytes())
