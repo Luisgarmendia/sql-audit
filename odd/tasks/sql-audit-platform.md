@@ -96,11 +96,9 @@ pluggable source abstraction.
   the GUI/web layer sits on top of it.
 
 ### Open decisions (to decide later — planted, not yet chosen)
-- **D1** — Front-end strategy. **Option A (recommended):** a **web UI served by the headless
-  core over HTTPS** as the single front-end — on a desktop you open it in a browser, on a
-  server you reach it remotely; one UI codebase, and Wails becomes an optional thin native
-  wrapper. **Option B:** keep the Wails desktop app plus a separate web UI for servers (two
-  front-ends). D1 reshapes T13.
+- **D1** — Front-end strategy. **RESOLVED: Option A** — a **web UI served by the headless core**
+  (single front-end for desktop and headless server; Wails becomes an optional later wrapper).
+  Option B (separate Wails + web) discarded. (Was: Option A recommended vs Option B Wails+web.)
 - **D2** — Linux terminal install/packaging for headless mode: `.deb` / `.rpm`, a tarball + an
   install script, or a container image, plus a **systemd** unit and a management CLI; exact
   form chosen when T16 is built.
@@ -251,3 +249,15 @@ Phases are delivery milestones; each task routes to a bounded writer with tests 
   1 non-blocking advisory R3-001 (an event with empty/mismatched instance_id aborts the whole
   ReportEvents stream under mTLS instead of being counted rejected → possible agent retry-storm;
   needs an agent bug to trigger; no test) tracked as follow-up. Risk: item 2 (security).
+- **L12** (read API + web UI — reviewed & approved) — Read API + embedded web UI committed
+  `cf3903a` (amended from `d2e4bcd`): `/api/events` (filters instance/database/category/limit),
+  `/api/instances`, `/api/databases`, `/api/agents`, `/api/overview`; vanilla HTML/CSS/JS UI
+  (Global/Instances/Databases/Agents, filters, drill-down, 10s auto-refresh). Verified live in
+  the browser with seeded data. Independent verifier: no blockers (SQLi/XSS/limit/static/
+  lifecycle PASS). Native review `review-eaf53bbf2e66575c`: refuter found CRITICAL R1-001 (no
+  Host validation + wildcard bind) → bounded correction applied (117 lines; loopback-only HTTP
+  bind in config + Host-loopback check middleware in api, 403 otherwise) → validator passed →
+  **approved**, authority burned. Advisory follow-ups: R2-001 (category allowlist duplicated in 4
+  places), R2-002 (dead overview error check in app.js), R3-001 (stale async view race in
+  app.js), R3-002 (EventStats total vs per-category not atomic). D1 resolved: Option A (web UI
+  served by the headless core). Next: migrate the UI to Svelte 5 + Vite embedded via go:embed.
