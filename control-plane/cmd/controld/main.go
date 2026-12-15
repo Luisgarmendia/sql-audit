@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"strings"
@@ -16,6 +17,7 @@ import (
 
 	"google.golang.org/grpc"
 
+	"github.com/sqlaudit/control-plane/internal/api"
 	"github.com/sqlaudit/control-plane/internal/ca"
 	"github.com/sqlaudit/control-plane/internal/config"
 	"github.com/sqlaudit/control-plane/internal/ingest"
@@ -132,6 +134,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", cfg.GRPCAddr, err)
 	}
+	httpLis, err := net.Listen("tcp", cfg.HTTPAddr)
+	if err != nil {
+		_ = lis.Close()
+		return fmt.Errorf("listen http %s: %w", cfg.HTTPAddr, err)
+	}
 	var (
 		srvOpts   []grpc.ServerOption
 		ingestOpt []ingest.Option
@@ -143,6 +150,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		creds, err := ingest.ServerTLS(cfg.TLSCert, cfg.TLSKey, cfg.TLSCA)
 		if err != nil {
 			_ = lis.Close()
+			_ = httpLis.Close()
 			return fmt.Errorf("configure mTLS: %w", err)
 		}
 		srvOpts = append(srvOpts, grpc.Creds(creds))
@@ -150,22 +158,67 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	srv := grpc.NewServer(srvOpts...)
 	pb.RegisterAuditServiceServer(srv, ingest.NewServer(st, log, time.Now, ingestOpt...))
 
-	errc := make(chan error, 1)
-	go func() { errc <- srv.Serve(lis) }()
-	log.Info("controld started", "grpc_addr", lis.Addr().String(), "mtls", !cfg.Insecure)
+	// The web UI and read API have no authentication yet; keep the default
+	// listener bound to localhost until the authentication decision is made.
+	httpSrv := &http.Server{
+		Handler:           api.NewHandler(st, log),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	errC := make(chan error, 2)
+	go func() {
+		err := srv.Serve(lis)
+		if err == nil {
+			err = errors.New("server stopped")
+		}
+		errC <- fmt.Errorf("grpc serve: %w", err)
+	}()
+	go func() {
+		err := httpSrv.Serve(httpLis)
+		if err == nil {
+			err = errors.New("server stopped")
+		}
+		errC <- fmt.Errorf("http serve: %w", err)
+	}()
+	log.Info("controld started", "grpc_addr", lis.Addr().String(), "http_url", "http://"+displayAddr(httpLis.Addr()), "mtls", !cfg.Insecure)
+	log.Warn("HTTP API and web UI have no authentication yet; keep the listener on localhost", "http_addr", httpLis.Addr().String())
 
 	select {
-	case err := <-errc:
-		return fmt.Errorf("serve: %w", err)
+	case err := <-errC:
+		_ = httpSrv.Close()
+		srv.Stop()
+		return err
 	case <-ctx.Done():
 	}
 	log.Info("shutting down")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	done := make(chan struct{})
 	go func() { srv.GracefulStop(); close(done) }()
+	httpDone := make(chan error, 1)
+	go func() { httpDone <- httpSrv.Shutdown(shutdownCtx) }()
 	select {
 	case <-done:
-	case <-time.After(10 * time.Second):
+	case <-shutdownCtx.Done():
 		srv.Stop()
 	}
+	if err := <-httpDone; err != nil {
+		log.Warn("http shutdown did not complete cleanly", "error", err)
+	}
 	return nil
+}
+
+// displayAddr renders a listener address for a browser URL, replacing an
+// unspecified or empty host with localhost.
+func displayAddr(addr net.Addr) string {
+	host, port, err := net.SplitHostPort(addr.String())
+	if err != nil {
+		return addr.String()
+	}
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		host = "localhost"
+	}
+	if strings.Contains(host, ":") {
+		return "[" + host + "]:" + port
+	}
+	return host + ":" + port
 }

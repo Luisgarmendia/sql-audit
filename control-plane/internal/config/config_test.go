@@ -9,7 +9,7 @@ func TestLoad(t *testing.T) {
 	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
 	dd := func(d string) Config {
 		return Config{
-			GRPCAddr: "127.0.0.1:9443", DBPath: "controld.db", DataDir: d,
+			GRPCAddr: "127.0.0.1:9443", HTTPAddr: "127.0.0.1:8080", DBPath: "controld.db", DataDir: d,
 			TLSCert: filepath.Join(d, "server.crt"), TLSKey: filepath.Join(d, "server.key"), TLSCA: filepath.Join(d, "ca.crt"),
 		}
 	}
@@ -22,10 +22,10 @@ func TestLoad(t *testing.T) {
 		wantErr bool
 	}{
 		{"defaults are mTLS under the data dir", nil, nil, dd("controld-data"), false},
-		{"env", nil, map[string]string{"CONTROLD_GRPC_ADDR": ":1", "CONTROLD_DB_PATH": "x.db"},
-			with(dd("controld-data"), func(c *Config) { c.GRPCAddr = ":1"; c.DBPath = "x.db" }), false},
-		{"flags override env", []string{"--grpc-addr", ":2", "--db-path", "y.db"}, map[string]string{"CONTROLD_GRPC_ADDR": ":1"},
-			with(dd("controld-data"), func(c *Config) { c.GRPCAddr = ":2"; c.DBPath = "y.db" }), false},
+		{"env", nil, map[string]string{"CONTROLD_GRPC_ADDR": ":1", "CONTROLD_DB_PATH": "x.db", "CONTROLD_HTTP_ADDR": "127.0.0.1:9090"},
+			with(dd("controld-data"), func(c *Config) { c.GRPCAddr = ":1"; c.DBPath = "x.db"; c.HTTPAddr = "127.0.0.1:9090" }), false},
+		{"flags override env", []string{"--grpc-addr", ":2", "--db-path", "y.db", "--http-addr", "127.0.0.1:9091"}, map[string]string{"CONTROLD_GRPC_ADDR": ":1", "CONTROLD_HTTP_ADDR": "127.0.0.1:9090"},
+			with(dd("controld-data"), func(c *Config) { c.GRPCAddr = ":2"; c.DBPath = "y.db"; c.HTTPAddr = "127.0.0.1:9091" }), false},
 		{"cert paths follow the data dir", []string{"--data-dir", "d"}, nil, dd("d"), false},
 		{"explicit cert paths", []string{"--tls-cert", "a.crt", "--tls-key", "a.key", "--tls-ca", "c.crt"}, nil,
 			with(dd("controld-data"), func(c *Config) { c.TLSCert = "a.crt"; c.TLSKey = "a.key"; c.TLSCA = "c.crt" }), false},
@@ -35,6 +35,16 @@ func TestLoad(t *testing.T) {
 			with(dd("controld-data"), func(c *Config) { c.Insecure = true }), false},
 		{"insecure is not enabled by env", nil, map[string]string{"CONTROLD_INSECURE": "true"}, dd("controld-data"), false},
 		{"empty addr", []string{"--grpc-addr", ""}, nil, Config{}, true},
+		{"empty http addr", []string{"--http-addr", ""}, nil, Config{}, true},
+		{"http addr wildcard ipv4", []string{"--http-addr", "0.0.0.0:8080"}, nil, Config{}, true},
+		{"http addr empty host", []string{"--http-addr", ":8080"}, nil, Config{}, true},
+		{"http addr non-loopback ip", []string{"--http-addr", "192.168.1.10:8080"}, nil, Config{}, true},
+		{"http addr wildcard ipv6", []string{"--http-addr", "::"}, nil, Config{}, true},
+		{"http addr non-loopback hostname", []string{"--http-addr", "evil.example.com:8080"}, nil, Config{}, true},
+		{"http addr localhost", []string{"--http-addr", "localhost:8080"}, nil,
+			with(dd("controld-data"), func(c *Config) { c.HTTPAddr = "localhost:8080" }), false},
+		{"http addr ipv6 loopback", []string{"--http-addr", "[::1]:8080"}, nil,
+			with(dd("controld-data"), func(c *Config) { c.HTTPAddr = "[::1]:8080" }), false},
 		{"unknown flag", []string{"--nope"}, nil, Config{}, true},
 	}
 	for _, tt := range tests {

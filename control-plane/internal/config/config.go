@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"path/filepath"
 	"strings"
 )
@@ -13,6 +14,7 @@ import (
 // Config holds the daemon settings.
 type Config struct {
 	GRPCAddr string // ingest gRPC listen address
+	HTTPAddr string // read API and web UI listen address (no auth yet; localhost by default)
 	DBPath   string // embedded database file
 	DataDir  string // CA, certificates and master key file
 
@@ -40,6 +42,7 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	fs := flag.NewFlagSet("controld", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&c.GRPCAddr, "grpc-addr", def("CONTROLD_GRPC_ADDR", "127.0.0.1:9443"), "gRPC listen address (env CONTROLD_GRPC_ADDR)")
+	fs.StringVar(&c.HTTPAddr, "http-addr", def("CONTROLD_HTTP_ADDR", "127.0.0.1:8080"), "read API and web UI listen address; no authentication yet (env CONTROLD_HTTP_ADDR)")
 	fs.StringVar(&c.DBPath, "db-path", def("CONTROLD_DB_PATH", "controld.db"), "embedded database path (env CONTROLD_DB_PATH)")
 	fs.StringVar(&c.DataDir, "data-dir", def("CONTROLD_DATA_DIR", "controld-data"), "directory for the CA, certificates and key file (env CONTROLD_DATA_DIR); master key from env CONTROLD_MASTER_KEY (base64, 32 bytes) or generated into this directory")
 	fs.StringVar(&c.TLSCert, "tls-cert", def("CONTROLD_TLS_CERT", ""), "server certificate (env CONTROLD_TLS_CERT; default <data-dir>/server.crt)")
@@ -58,6 +61,16 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	if c.GRPCAddr == "" {
 		return Config{}, errors.New("grpc listen address must not be empty")
 	}
+	if c.HTTPAddr == "" {
+		return Config{}, errors.New("http listen address must not be empty")
+	}
+	httpHost, _, err := net.SplitHostPort(c.HTTPAddr)
+	if err != nil {
+		return Config{}, fmt.Errorf("http listen address %q must be host:port: %w", c.HTTPAddr, err)
+	}
+	if !isLoopbackHost(httpHost) {
+		return Config{}, fmt.Errorf("http listen address %q must bind to a loopback host (localhost, 127.0.0.0/8, or ::1)", c.HTTPAddr)
+	}
 	if c.DBPath == "" {
 		return Config{}, errors.New("database path must not be empty")
 	}
@@ -75,6 +88,16 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 		}
 	}
 	return c, nil
+}
+
+// isLoopbackHost reports whether host is localhost, a 127.0.0.0/8 address,
+// or ::1.
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // helpError carries the usage text and matches flag.ErrHelp.
