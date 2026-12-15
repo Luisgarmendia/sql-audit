@@ -1,0 +1,873 @@
+//! Wizard window (GPUI, Deck dark palette).
+
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::Duration;
+
+use gpui::{
+    div, prelude::*, px, rgb, size, App, Bounds, Context, Div, FocusHandle, FontWeight,
+    KeyDownEvent, MouseButton, Render, TitlebarOptions, Window, WindowBounds, WindowOptions,
+};
+use gpui_platform::application;
+
+use crate::conf::Conf;
+use crate::core::{self, Session};
+
+const BG: u32 = 0x050708;
+const BG2: u32 = 0x080b0e;
+const BG3: u32 = 0x0c1116;
+const LINE: u32 = 0x1a222a;
+const LINE2: u32 = 0x2a3540;
+const TEXT: u32 = 0xdde3ea;
+const MUTED: u32 = 0x9aa5b1;
+const FAINT: u32 = 0x7d8895;
+const ACCENT: u32 = 0x8cc4ff;
+const SEL_BG: u32 = 0x0d1a25;
+const OK: u32 = 0x7fcf9b;
+const FAIL: u32 = 0xff7b72;
+const WARN: u32 = 0xe8b866;
+
+#[cfg(target_os = "windows")]
+const MONO: &str = "Consolas";
+#[cfg(target_os = "macos")]
+const MONO: &str = "Menlo";
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+const MONO: &str = "DejaVu Sans Mono";
+
+#[cfg(windows)]
+const DEFAULT_INSTALL_DIR: &str = "C:\\Program Files\\SQL Audit Platform Agent";
+#[cfg(not(windows))]
+const DEFAULT_INSTALL_DIR: &str = "/opt/sqlaudit-platform-agent";
+
+const CATEGORIES: [&str; 5] = ["login", "permission", "ddl", "dml", "admin"];
+const VISIBLE_LINES: usize = 16;
+
+pub fn run(prepared: Result<Session, String>) {
+    let (session, fatal) = match prepared {
+        Ok(s) => (Some(s), None),
+        Err(e) => (None, Some(e)),
+    };
+    let dir = session.as_ref().map(|s| s.dir.clone());
+    application().run(move |cx: &mut App| {
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        let bounds = Bounds::centered(None, size(px(760.0), px(560.0)), cx);
+        let mut session = session;
+        let mut fatal = fatal;
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("SQL Audit Platform Agent Setup".into()),
+                    ..Default::default()
+                }),
+                window_min_size: Some(size(px(760.0), px(560.0))),
+                focus: true,
+                ..Default::default()
+            },
+            move |window, cx| {
+                let session = session.take();
+                let fatal = fatal.take();
+                cx.new(|cx| Wizard::new(window, cx, session, fatal))
+            },
+        )
+        .detach_and_log_err(cx);
+        cx.activate(true);
+    });
+    // The extracted payload holds the client key: never leave it behind.
+    if let Some(dir) = dir {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Welcome,
+    Config,
+    Check,
+    Install,
+    Done,
+    Fatal,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Item {
+    Host,
+    Port,
+    Auth,
+    User,
+    Password,
+    Trust,
+    Audit,
+    Cat(usize),
+    Start,
+    Poll,
+}
+
+struct Form {
+    host: String,
+    port: String,
+    sql_auth: bool,
+    user: String,
+    password: String,
+    trust: bool,
+    audit: String,
+    cats: [bool; 5],
+    from_beginning: bool,
+    poll: String,
+}
+
+impl Form {
+    fn from_conf(conf: &Conf) -> Form {
+        let get = |k: &str| conf.get(k).unwrap_or_default();
+        let cats_value = get("CATEGORIES").to_ascii_lowercase();
+        let chosen: Vec<&str> = cats_value.split(',').map(str::trim).collect();
+        let mut cats = [false; 5];
+        for (i, name) in CATEGORIES.iter().enumerate() {
+            cats[i] = chosen.contains(name);
+        }
+        Form {
+            host: get("SQL_HOST"),
+            port: get("SQL_PORT"),
+            sql_auth: get("SQL_AUTH").eq_ignore_ascii_case("sql"),
+            user: get("SQL_USER"),
+            password: get("SQL_PASSWORD"),
+            trust: matches!(
+                get("SQL_TRUST_CERT").to_ascii_lowercase().as_str(),
+                "true" | "1" | "yes"
+            ),
+            audit: get("AUDIT_PATH"),
+            cats,
+            from_beginning: get("START_FROM").eq_ignore_ascii_case("beginning"),
+            poll: get("POLL_SECONDS"),
+        }
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if self.host.trim().is_empty() {
+            return Err("SQL host is required".into());
+        }
+        if self.port.trim().parse::<u16>().is_err() {
+            return Err("SQL port must be a number between 0 and 65535".into());
+        }
+        if self.sql_auth && self.user.trim().is_empty() {
+            return Err("SQL login requires a user".into());
+        }
+        if self.audit.trim().is_empty() {
+            return Err("Audit path is required".into());
+        }
+        if !self.cats.iter().any(|c| *c) {
+            return Err("Select at least one category".into());
+        }
+        if !self.poll.trim().is_empty() && self.poll.trim().parse::<u32>().is_err() {
+            return Err("Poll seconds must be a number".into());
+        }
+        Ok(())
+    }
+
+    fn apply(&self, conf: &mut Conf) {
+        conf.set("SQL_HOST", self.host.trim());
+        conf.set("SQL_PORT", self.port.trim());
+        conf.set("SQL_AUTH", if self.sql_auth { "sql" } else { "windows" });
+        if self.sql_auth {
+            conf.set("SQL_USER", self.user.trim());
+            conf.set("SQL_PASSWORD", &self.password);
+        }
+        conf.set("SQL_TRUST_CERT", if self.trust { "true" } else { "false" });
+        conf.set("AUDIT_PATH", self.audit.trim());
+        let cats: Vec<&str> = CATEGORIES
+            .iter()
+            .zip(self.cats)
+            .filter_map(|(n, on)| on.then_some(*n))
+            .collect();
+        conf.set("CATEGORIES", &cats.join(","));
+        conf.set(
+            "START_FROM",
+            if self.from_beginning {
+                "beginning"
+            } else {
+                "now"
+            },
+        );
+        if !self.poll.trim().is_empty() {
+            conf.set("POLL_SECONDS", self.poll.trim());
+        }
+    }
+
+    fn text_mut(&mut self, item: Item) -> Option<&mut String> {
+        match item {
+            Item::Host => Some(&mut self.host),
+            Item::Port => Some(&mut self.port),
+            Item::User => Some(&mut self.user),
+            Item::Password => Some(&mut self.password),
+            Item::Audit => Some(&mut self.audit),
+            Item::Poll => Some(&mut self.poll),
+            _ => None,
+        }
+    }
+
+    fn items(&self) -> Vec<Item> {
+        let mut v = vec![Item::Host, Item::Port, Item::Auth];
+        if self.sql_auth {
+            v.push(Item::User);
+            v.push(Item::Password);
+        }
+        v.push(Item::Trust);
+        v.push(Item::Audit);
+        v.extend((0..CATEGORIES.len()).map(Item::Cat));
+        v.push(Item::Start);
+        v.push(Item::Poll);
+        v
+    }
+}
+
+enum Msg {
+    Line(String),
+    Done(bool),
+}
+
+struct Wizard {
+    step: Step,
+    focus_handle: FocusHandle,
+    session: Option<Session>,
+    conf: Conf,
+    form: Form,
+    focus: Item,
+    error: Option<String>,
+    lines: Vec<String>,
+    running: bool,
+    success: bool,
+}
+
+impl Wizard {
+    fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        session: Option<Session>,
+        fatal: Option<String>,
+    ) -> Self {
+        let focus_handle = cx.focus_handle();
+        window.focus(&focus_handle, cx);
+        let (conf, step, error) = match (&session, fatal) {
+            (Some(s), _) => match s.load_conf() {
+                Ok(c) => (c, Step::Welcome, None),
+                Err(e) => (Conf::parse(""), Step::Fatal, Some(e)),
+            },
+            (None, e) => (Conf::parse(""), Step::Fatal, e),
+        };
+        Wizard {
+            step,
+            focus_handle,
+            session,
+            form: Form::from_conf(&conf),
+            conf,
+            focus: Item::Host,
+            error,
+            lines: Vec::new(),
+            running: false,
+            success: false,
+        }
+    }
+
+    fn can_next(&self) -> bool {
+        match self.step {
+            Step::Welcome | Step::Config | Step::Done | Step::Fatal => true,
+            Step::Check | Step::Install => !self.running && self.success,
+        }
+    }
+
+    fn can_back(&self) -> bool {
+        matches!(self.step, Step::Config | Step::Check)
+            || (self.step == Step::Install && !self.running && !self.success)
+    }
+
+    fn next(&mut self, cx: &mut Context<Self>) {
+        if !self.can_next() {
+            return;
+        }
+        match self.step {
+            Step::Welcome => {
+                self.step = Step::Config;
+                self.error = None;
+            }
+            Step::Config => {
+                if let Err(e) = self.form.validate() {
+                    self.error = Some(e);
+                } else {
+                    self.error = None;
+                    self.form.apply(&mut self.conf);
+                    let saved = self.session.as_ref().map(|s| s.save_conf(&self.conf));
+                    match saved {
+                        Some(Ok(())) => {
+                            self.step = Step::Check;
+                            self.start_job(true, cx);
+                        }
+                        Some(Err(e)) => self.error = Some(e),
+                        None => {}
+                    }
+                }
+            }
+            Step::Check => {
+                self.step = Step::Install;
+                self.start_job(false, cx);
+            }
+            Step::Install => self.step = Step::Done,
+            Step::Done | Step::Fatal => cx.quit(),
+        }
+        cx.notify();
+    }
+
+    fn back(&mut self, cx: &mut Context<Self>) {
+        if !self.can_back() || self.running {
+            return;
+        }
+        self.step = match self.step {
+            Step::Config => Step::Welcome,
+            Step::Check => Step::Config,
+            _ => Step::Check,
+        };
+        self.lines.clear();
+        self.success = false;
+        self.error = None;
+        cx.notify();
+    }
+
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        if !self.running {
+            cx.quit();
+        }
+    }
+
+    /// Runs the agent check or install on a thread and streams its lines to the UI.
+    fn start_job(&mut self, check: bool, cx: &mut Context<Self>) {
+        let Some(session) = &self.session else { return };
+        let agent = session.agent_path();
+        let args = if check {
+            core::check_args(session)
+        } else {
+            core::install_args(session, None)
+        };
+        self.lines.clear();
+        self.running = true;
+        self.success = false;
+        let (tx, rx): (_, Receiver<Msg>) = mpsc::channel();
+        std::thread::spawn(move || {
+            let line_tx = tx.clone();
+            let ok = core::run_agent(&agent, &args, |l| {
+                let _ = line_tx.send(Msg::Line(l));
+            });
+            let _ = tx.send(Msg::Done(ok));
+        });
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            let mut finished = false;
+            let mut batch = Vec::new();
+            let mut done = None;
+            loop {
+                match rx.try_recv() {
+                    Ok(Msg::Line(l)) => batch.push(l),
+                    Ok(Msg::Done(ok)) => {
+                        done = Some(ok);
+                        break;
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        done = Some(false);
+                        break;
+                    }
+                }
+            }
+            let alive = this.update(cx, |this, cx| {
+                this.lines.extend(batch);
+                if let Some(ok) = done {
+                    this.running = false;
+                    this.success = ok;
+                    finished = true;
+                }
+                cx.notify();
+            });
+            if alive.is_err() || finished {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    fn toggle(&mut self, item: Item) {
+        match item {
+            Item::Trust => self.form.trust = !self.form.trust,
+            Item::Cat(i) => self.form.cats[i] = !self.form.cats[i],
+            Item::Auth => self.form.sql_auth = !self.form.sql_auth,
+            Item::Start => self.form.from_beginning = !self.form.from_beginning,
+            _ => {}
+        }
+        if !self.form.items().contains(&self.focus) {
+            self.focus = Item::Auth;
+        }
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, _w: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        let mods = &event.keystroke.modifiers;
+        match key {
+            "escape" => return self.cancel(cx),
+            "enter" if !event.is_held => return self.next(cx),
+            _ => {}
+        }
+        if self.step != Step::Config {
+            return;
+        }
+        let items = self.form.items();
+        let pos = items.iter().position(|i| *i == self.focus).unwrap_or(0);
+        let primary = mods.control || mods.platform;
+        if primary && key.eq_ignore_ascii_case("v") {
+            if let Some(text) = cx.read_from_clipboard().and_then(|t| t.text()) {
+                let line = text.lines().next().unwrap_or("").trim_end().to_string();
+                if let Some(field) = self.form.text_mut(self.focus) {
+                    field.push_str(&line);
+                }
+            }
+            cx.notify();
+            return;
+        }
+        if primary || mods.alt {
+            return;
+        }
+        match key {
+            "tab" if mods.shift => self.focus = items[(pos + items.len() - 1) % items.len()],
+            "tab" | "down" => self.focus = items[(pos + 1) % items.len()],
+            "up" => self.focus = items[(pos + items.len() - 1) % items.len()],
+            "backspace" => {
+                if let Some(f) = self.form.text_mut(self.focus) {
+                    f.pop();
+                }
+            }
+            "left" | "right" if matches!(self.focus, Item::Auth | Item::Start) => {
+                let focus = self.focus;
+                let want_second = key == "right";
+                let current_second = match focus {
+                    Item::Auth => self.form.sql_auth,
+                    _ => self.form.from_beginning,
+                };
+                if want_second != current_second {
+                    self.toggle(focus);
+                }
+            }
+            "space" if self.form.text_mut(self.focus).is_none() => self.toggle(self.focus),
+            _ => match event.keystroke.key_char.as_deref() {
+                Some(t) if !t.chars().any(char::is_control) => {
+                    if let Some(f) = self.form.text_mut(self.focus) {
+                        f.push_str(t);
+                    } else if t == " " {
+                        self.toggle(self.focus);
+                    }
+                }
+                _ => return,
+            },
+        }
+        self.error = None;
+        cx.notify();
+    }
+
+    // ---- rendering ----
+
+    fn button(
+        &self,
+        label: &'static str,
+        enabled: bool,
+        primary: bool,
+        cx: &mut Context<Self>,
+        action: fn(&mut Wizard, &mut Context<Wizard>),
+    ) -> Div {
+        let mut b = div()
+            .px(px(16.0))
+            .py(px(6.0))
+            .border_1()
+            .border_color(rgb(if primary && enabled { ACCENT } else { LINE2 }))
+            .text_color(rgb(if !enabled {
+                FAINT
+            } else if primary {
+                ACCENT
+            } else {
+                TEXT
+            }))
+            .child(label);
+        if enabled {
+            b = b.hover(|s| s.bg(rgb(BG3))).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| action(this, cx)),
+            );
+        }
+        b
+    }
+
+    fn text_field(&self, label: &'static str, item: Item, cx: &mut Context<Self>) -> Div {
+        let focused = self.focus == item;
+        let value = match item {
+            Item::Host => self.form.host.clone(),
+            Item::Port => self.form.port.clone(),
+            Item::User => self.form.user.clone(),
+            Item::Password => "•".repeat(self.form.password.chars().count()),
+            Item::Audit => self.form.audit.clone(),
+            _ => self.form.poll.clone(),
+        };
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .child(div().w(px(120.0)).text_color(rgb(MUTED)).child(label))
+            .child(
+                div()
+                    .flex_1()
+                    .px(px(8.0))
+                    .py(px(3.0))
+                    .border_1()
+                    .border_color(rgb(if focused { ACCENT } else { LINE2 }))
+                    .bg(rgb(if focused { SEL_BG } else { BG }))
+                    .text_color(rgb(TEXT))
+                    .child(format!("{value}{}", if focused { "▏" } else { "" }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.focus = item;
+                            cx.notify();
+                        }),
+                    ),
+            )
+    }
+
+    fn choice(&self, label: String, on: bool, focused: bool) -> Div {
+        div()
+            .px(px(8.0))
+            .py(px(3.0))
+            .border_1()
+            .border_color(rgb(if focused { ACCENT } else { LINE }))
+            .bg(rgb(if on { SEL_BG } else { BG }))
+            .text_color(rgb(if on { TEXT } else { MUTED }))
+            .child(label)
+    }
+
+    /// A checkbox or radio option; `set` applies the click.
+    fn option(
+        &self,
+        item: Item,
+        label: &str,
+        on: bool,
+        radio: bool,
+        cx: &mut Context<Self>,
+        set: fn(&mut Wizard),
+    ) -> Div {
+        let mark = match (radio, on) {
+            (true, true) => "(●)",
+            (true, false) => "( )",
+            (false, true) => "[x]",
+            (false, false) => "[ ]",
+        };
+        self.choice(format!("{mark} {label}"), on, self.focus == item)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.focus = item;
+                    set(this);
+                    cx.notify();
+                }),
+            )
+    }
+
+    fn row(&self, label: &'static str, content: Div) -> Div {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .child(div().w(px(120.0)).text_color(rgb(MUTED)).child(label))
+            .child(content.flex().flex_row().gap(px(6.0)))
+    }
+
+    fn render_welcome(&self) -> Div {
+        let get = |k: &str| self.conf.get(k).unwrap_or_else(|| "—".into());
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(heading("Welcome"))
+            .child(div().text_color(rgb(MUTED)).child(
+                "This wizard installs the SQL Audit Platform Agent as the SqlAuditPlatformAgent Windows service.",
+            ))
+            .child(kv("Instance id", get("INSTANCE_ID")))
+            .child(kv("Control plane", get("CONTROLD_ADDR")))
+            .child(
+                div()
+                    .text_color(rgb(FAINT))
+                    .child("Press Next to review the SQL Server connection settings."),
+            )
+    }
+
+    fn render_config(&self, cx: &mut Context<Self>) -> Div {
+        let f = &self.form;
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(heading("Configuration"))
+            .child(self.text_field("SQL host", Item::Host, cx))
+            .child(self.text_field("SQL port", Item::Port, cx))
+            .child(
+                self.row(
+                    "Authentication",
+                    div()
+                        .child(
+                            self.option(Item::Auth, "Windows", !f.sql_auth, true, cx, |w| {
+                                w.form.sql_auth = false
+                            }),
+                        )
+                        .child(
+                            self.option(Item::Auth, "SQL login", f.sql_auth, true, cx, |w| {
+                                w.form.sql_auth = true
+                            }),
+                        ),
+                ),
+            );
+        if f.sql_auth {
+            col = col
+                .child(self.text_field("User", Item::User, cx))
+                .child(self.text_field("Password", Item::Password, cx));
+        } else {
+            col = col.child(
+                div()
+                    .text_color(rgb(WARN))
+                    .child("The service runs as LocalSystem — grant NT AUTHORITY\\SYSTEM access in SQL Server or use a SQL login."),
+            );
+        }
+        col = col
+            .child(self.row(
+                "Certificate",
+                div().child(self.option(
+                    Item::Trust,
+                    "Trust server certificate",
+                    f.trust,
+                    false,
+                    cx,
+                    |w| w.form.trust = !w.form.trust,
+                )),
+            ))
+            .child(self.text_field("Audit path", Item::Audit, cx));
+        let mut cats = div();
+        for (i, name) in CATEGORIES.iter().enumerate() {
+            cats = cats.child(self.option(
+                Item::Cat(i),
+                name,
+                f.cats[i],
+                false,
+                cx,
+                match i {
+                    0 => |w| w.form.cats[0] = !w.form.cats[0],
+                    1 => |w| w.form.cats[1] = !w.form.cats[1],
+                    2 => |w| w.form.cats[2] = !w.form.cats[2],
+                    3 => |w| w.form.cats[3] = !w.form.cats[3],
+                    _ => |w| w.form.cats[4] = !w.form.cats[4],
+                },
+            ));
+        }
+        col.child(self.row("Categories", cats))
+            .child(
+                self.row(
+                    "Start from",
+                    div()
+                        .child(
+                            self.option(Item::Start, "now", !f.from_beginning, true, cx, |w| {
+                                w.form.from_beginning = false
+                            }),
+                        )
+                        .child(self.option(
+                            Item::Start,
+                            "beginning",
+                            f.from_beginning,
+                            true,
+                            cx,
+                            |w| w.form.from_beginning = true,
+                        )),
+                ),
+            )
+            .child(self.text_field("Poll seconds", Item::Poll, cx))
+    }
+
+    fn render_output(&self) -> Div {
+        let start = self.lines.len().saturating_sub(VISIBLE_LINES);
+        let mut out = div()
+            .flex()
+            .flex_col()
+            .p(px(10.0))
+            .border_1()
+            .border_color(rgb(LINE))
+            .bg(rgb(BG2))
+            .h(px(300.0))
+            .overflow_hidden();
+        for line in &self.lines[start..] {
+            let color = if line.contains("[OK]") {
+                OK
+            } else if line.contains("[FAIL]") {
+                FAIL
+            } else {
+                MUTED
+            };
+            out = out.child(div().text_color(rgb(color)).child(line.clone()));
+        }
+        out
+    }
+
+    fn render_job(&self, title: &str, ok_text: &str, fail_text: &str) -> Div {
+        let (text, color) = if self.running {
+            ("Running…", MUTED)
+        } else if self.success {
+            (ok_text, OK)
+        } else {
+            (fail_text, FAIL)
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(heading(title))
+            .child(self.render_output())
+            .child(div().text_color(rgb(color)).child(text.to_string()))
+    }
+
+    fn render_done(&self) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(heading("Done"))
+            .child(div().text_color(rgb(OK)).child("The SQL Audit agent is installed and running."))
+            .child(kv("Service name", "SqlAuditPlatformAgent".into()))
+            .child(kv(
+                "Installed to",
+                DEFAULT_INSTALL_DIR.into(),
+            ))
+            .child(div().text_color(rgb(MUTED)).child(
+                "To uninstall, open Settings → Apps → Installed apps (Add/Remove Programs) and remove \"SQL Audit Platform Agent\".",
+            ))
+    }
+}
+
+fn heading(text: &str) -> Div {
+    div()
+        .text_size(px(16.0))
+        .font_weight(FontWeight::BOLD)
+        .text_color(rgb(ACCENT))
+        .child(text.to_string())
+}
+
+fn kv(key: &'static str, value: String) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .gap(px(8.0))
+        .child(div().w(px(120.0)).text_color(rgb(FAINT)).child(key))
+        .child(div().text_color(rgb(TEXT)).child(value))
+}
+
+impl Render for Wizard {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = match self.step {
+            Step::Welcome => self.render_welcome(),
+            Step::Config => self.render_config(cx),
+            Step::Check => self.render_job(
+                "Check",
+                "All checks passed. Press Next to install.",
+                "Some checks failed. Press Back to fix the configuration.",
+            ),
+            Step::Install => self.render_job(
+                "Install",
+                "Installation finished. Press Next.",
+                "Installation failed. See the output above.",
+            ),
+            Step::Done => self.render_done(),
+            Step::Fatal => div()
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(heading("SQL Audit Platform Agent Setup"))
+                .child(
+                    div()
+                        .text_color(rgb(FAIL))
+                        .child(self.error.clone().unwrap_or_else(|| "setup failed".into())),
+                ),
+        };
+        let fatal = self.step == Step::Fatal;
+        let last = matches!(self.step, Step::Done | Step::Fatal);
+        let mut footer = div()
+            .flex()
+            .flex_row()
+            .justify_end()
+            .gap(px(8.0))
+            .p(px(12.0))
+            .border_t_1()
+            .border_color(rgb(LINE))
+            .bg(rgb(BG2));
+        if !fatal && self.step != Step::Done {
+            footer = footer
+                .child(self.button("Cancel", !self.running, false, cx, |w, cx| w.cancel(cx)))
+                .child(self.button(
+                    "Back",
+                    self.can_back() && !self.running,
+                    false,
+                    cx,
+                    |w, cx| w.back(cx),
+                ));
+        }
+        footer = footer.child(self.button(
+            if last { "Close" } else { "Next" },
+            self.can_next(),
+            true,
+            cx,
+            |w, cx| w.next(cx),
+        ));
+        let mut main = div()
+            .flex_1()
+            .p(px(24.0))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(body);
+        if let (Some(e), false) = (&self.error, fatal) {
+            main = main.child(div().text_color(rgb(FAIL)).child(e.clone()));
+        }
+        div()
+            .id("root")
+            .key_context("sql-audit-setup")
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::on_key_down))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| window.focus(&this.focus_handle, cx)),
+            )
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(BG))
+            .text_color(rgb(TEXT))
+            .font_family(MONO)
+            .text_size(px(12.0))
+            .line_height(px(18.0))
+            .child(
+                div()
+                    .px(px(24.0))
+                    .py(px(10.0))
+                    .border_b_1()
+                    .border_color(rgb(LINE))
+                    .bg(rgb(BG2))
+                    .text_color(rgb(FAINT))
+                    .child("SQL AUDIT · PLATFORM AGENT SETUP"),
+            )
+            .child(main)
+            .child(footer)
+    }
+}
