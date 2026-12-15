@@ -136,7 +136,7 @@ Phases are delivery milestones; each task routes to a bounded writer with tests 
 - **T2** (A6, S-model, A4) — Define the canonical event model as `proto/audit.proto` (events +
   config push) and the embedded-store schema/migrations for `instances, agents, audit_events,
   alarm_rules, alarm_incidents` (SQLite/DuckDB default, Postgres-compatible). Route: writer.
-  Commit: `feat:`
+  Commit: `feat:` — **done**: proto `8729881`, embedded store `36ad79d` (feat/foundation).
 - **T13** (S10, A2, A7) — Control-plane core + front-end shell. Build the GUI-independent core
   process; wrap it with the chosen front-end per D1 (web UI and/or Wails), cross-platform build
   targets, no external dependency to launch. Depends on D1. Route: writer. Commit: `feat:`
@@ -224,3 +224,9 @@ Phases are delivery milestones; each task routes to a bounded writer with tests 
   -D warnings`, `buf lint` all pass (rustfmt+clippy components added to the minimal toolchain).
   Committed unsigned on feat/foundation: `05f34e2` (docs+normativa+skills), `e07aae6` (scaffold).
   Risk: none (scaffolding + docs, no behavior, data or contracts).
+- **L9** (event backbone) — Headless `controld` daemon + ingest gRPC server committed on
+  feat/foundation (`84f9326`): `ReportEvents`→store (idempotent, duplicates count as accepted),
+  `FetchConfig` (login/permission/ddl defaults), `Heartbeat`→`UpsertAgent` (store addition,
+  bootstraps instance). Pipeline agent→ingest→store verified via bufconn integration test.
+  Transport is plaintext until T15; `agent_id = instance_id` until certificate identity (T15).
+  Risk: low.
