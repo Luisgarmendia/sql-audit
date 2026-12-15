@@ -19,6 +19,14 @@ fn main() {
         |name| std::env::var(name).ok(),
         |path| std::fs::read_to_string(path).ok(),
     );
+    let ca_cert = api::resolve_ca_cert(&args, std::env::var("SQLAUDIT_CA_CERT").ok());
+    let (tls, startup_error) = match ca_cert {
+        Some(path) => match api::TlsConfig::from_ca_file(&path) {
+            Ok(tls) => (tls, None),
+            Err(error) => (api::TlsConfig::default(), Some(error)),
+        },
+        None => (api::TlsConfig::default(), None),
+    };
     application().run(move |cx: &mut App| {
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
@@ -30,6 +38,8 @@ fn main() {
         let bounds = Bounds::centered(None, size(px(1440.0), px(900.0)), cx);
         let api_base = api_base.clone();
         let token = token.clone();
+        let tls = tls.clone();
+        let startup_error = startup_error.clone();
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -42,7 +52,9 @@ fn main() {
             move |window, cx| {
                 let api_base = api_base.clone();
                 let token = token.clone();
-                cx.new(|cx| ControlPlane::new(window, cx, api_base, token))
+                let tls = tls.clone();
+                let startup_error = startup_error.clone();
+                cx.new(|cx| ControlPlane::new(window, cx, api_base, token, tls, startup_error))
             },
         )
         .detach_and_log_err(cx);

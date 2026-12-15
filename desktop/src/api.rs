@@ -1,13 +1,16 @@
 //! Control plane HTTP API client and data models.
 
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
+use rustls::pki_types::CertificateDer;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use ureq::rustls;
 
 pub const DEFAULT_API_BASE: &str = "http://127.0.0.1:8080";
 pub const EVENT_PAGE_LIMIT: usize = 200;
@@ -449,6 +452,87 @@ fn resolve_token_for(
         .find_map(|path| non_blank(read_file(&path)))
 }
 
+/// Resolves the extra CA certificate bundle path: `--ca-cert` > `SQLAUDIT_CA_CERT`.
+pub fn resolve_ca_cert(args: &[String], env_value: Option<String>) -> Option<String> {
+    flag_value(args, "--ca-cert").or_else(|| non_blank(env_value))
+}
+
+/// TLS trust configuration for control-plane requests.
+///
+/// When no custom CA bundle was supplied, ureq's default root store is left
+/// untouched. With a bundle, every agent trusts the system/webpki roots plus
+/// the extra certificates while keeping normal certificate verification on.
+#[derive(Clone, Default)]
+pub struct TlsConfig {
+    custom: Option<Arc<rustls::ClientConfig>>,
+}
+
+impl TlsConfig {
+    /// Loads a PEM bundle of extra trusted roots. Errors name the bad path.
+    pub fn from_ca_file(path: &str) -> Result<Self, String> {
+        let pem = std::fs::read(path)
+            .map_err(|err| format!("cannot load CA certificate {path}: {err}"))?;
+        let certs = parse_ca_pem(&pem)
+            .map_err(|err| format!("cannot load CA certificate {path}: {err}"))?;
+        let config = build_custom_tls_config(certs)
+            .map_err(|err| format!("cannot load CA certificate {path}: {err}"))?;
+        Ok(Self {
+            custom: Some(config),
+        })
+    }
+
+    fn agent(&self, timeout: Duration) -> ureq::Agent {
+        let builder = ureq::AgentBuilder::new().timeout(timeout);
+        let builder = match &self.custom {
+            Some(config) => builder.tls_config(config.clone()),
+            None => builder,
+        };
+        builder.build()
+    }
+}
+
+fn parse_ca_pem(pem: &[u8]) -> Result<Vec<CertificateDer<'static>>, String> {
+    let mut reader = BufReader::new(pem);
+    let mut certs = Vec::new();
+    for item in rustls_pemfile::certs(&mut reader) {
+        certs.push(item.map_err(|err| format!("invalid PEM: {err}"))?);
+    }
+    if certs.is_empty() {
+        return Err("no PEM certificates found".to_string());
+    }
+    Ok(certs)
+}
+
+#[allow(deprecated)] // same ring provider ureq itself uses for rustls
+fn ring_crypto_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
+fn build_custom_tls_config(
+    certs: Vec<CertificateDer<'static>>,
+) -> Result<Arc<rustls::ClientConfig>, String> {
+    let mut roots = rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    if let Ok(native) = rustls_native_certs::load_native_certs() {
+        roots.add_parsable_certificates(native);
+    }
+    let (valid, invalid) = roots.add_parsable_certificates(certs);
+    if valid == 0 {
+        return Err(if invalid > 0 {
+            "no valid CA certificates in PEM file".to_string()
+        } else {
+            "no PEM certificates found".to_string()
+        });
+    }
+    let config = rustls::ClientConfig::builder_with_provider(ring_crypto_provider().into())
+        .with_protocol_versions(&[&rustls::version::TLS12, &rustls::version::TLS13])
+        .map_err(|err| format!("invalid TLS configuration: {err}"))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(Arc::new(config))
+}
+
 pub fn encode_query_value(value: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::with_capacity(value.len());
@@ -549,10 +633,13 @@ fn get_json<T: DeserializeOwned>(
     }
 }
 
-pub fn fetch_snapshot(base: &str, token: &str, filters: &Filters) -> Result<Snapshot, FetchError> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(3))
-        .build();
+pub fn fetch_snapshot(
+    base: &str,
+    token: &str,
+    filters: &Filters,
+    tls: &TlsConfig,
+) -> Result<Snapshot, FetchError> {
+    let agent = tls.agent(Duration::from_secs(3));
     let overview = get_json(&agent, base, token, &overview_path(filters))?;
     let events = get_json(&agent, base, token, &events_path(filters))?;
     let instances = get_json(&agent, base, token, "/api/instances")?;
@@ -602,12 +689,13 @@ fn fetch_alarms(agent: &ureq::Agent, base: &str, token: &str) -> Result<Alarms, 
 pub fn send_request(
     base: &str,
     token: &str,
+    tls: &TlsConfig,
     method: &str,
     path: &str,
     body: Option<&Value>,
     timeout: Duration,
 ) -> Result<Vec<u8>, String> {
-    let agent = ureq::AgentBuilder::new().timeout(timeout).build();
+    let agent = tls.agent(timeout);
     let request = agent
         .request(method, &format!("{base}{path}"))
         .set("Authorization", &format!("Bearer {token}"));
@@ -640,30 +728,54 @@ const ACTION_TIMEOUT: Duration = Duration::from_secs(10);
 fn send_action(
     base: &str,
     token: &str,
+    tls: &TlsConfig,
     method: &str,
     path: &str,
     body: Option<&Value>,
 ) -> Result<(), String> {
-    send_request(base, token, method, path, body, ACTION_TIMEOUT).map(|_| ())
+    send_request(base, token, tls, method, path, body, ACTION_TIMEOUT).map(|_| ())
 }
 
-pub fn create_instance(base: &str, token: &str, body: &Value) -> Result<(), String> {
-    send_action(base, token, "POST", "/api/instances", Some(body))
+pub fn create_instance(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    body: &Value,
+) -> Result<(), String> {
+    send_action(base, token, tls, "POST", "/api/instances", Some(body))
 }
 
 pub fn instance_update_path(id: &str) -> String {
     format!("/api/instances/{}", encode_query_value(id))
 }
 
-pub fn update_instance(base: &str, token: &str, id: &str, body: &Value) -> Result<(), String> {
-    send_action(base, token, "PATCH", &instance_update_path(id), Some(body))
+pub fn update_instance(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    id: &str,
+    body: &Value,
+) -> Result<(), String> {
+    send_action(
+        base,
+        token,
+        tls,
+        "PATCH",
+        &instance_update_path(id),
+        Some(body),
+    )
 }
 
 /// Fetches the full instance detail for the edit form; the list snapshot omits
 /// sql_username, audit_path and sql_auth.
-pub fn fetch_instance_detail(base: &str, token: &str, id: &str) -> Result<Instance, String> {
+pub fn fetch_instance_detail(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    id: &str,
+) -> Result<Instance, String> {
     let path = instance_update_path(id);
-    let bytes = send_request(base, token, "GET", &path, None, ACTION_TIMEOUT)?;
+    let bytes = send_request(base, token, tls, "GET", &path, None, ACTION_TIMEOUT)?;
     let detail: InstanceDetail = serde_json::from_slice(&bytes).map_err(|err| {
         format!("Invalid instance detail response from control plane at {base}: {err}")
     })?;
@@ -673,6 +785,7 @@ pub fn fetch_instance_detail(base: &str, token: &str, id: &str) -> Result<Instan
 pub fn fetch_agent_bundle(
     base: &str,
     token: &str,
+    tls: &TlsConfig,
     instance_id: &str,
     os: &str,
 ) -> Result<Vec<u8>, String> {
@@ -681,33 +794,54 @@ pub fn fetch_agent_bundle(
         encode_query_value(instance_id),
         encode_query_value(os)
     );
-    send_request(base, token, "GET", &path, None, Duration::from_secs(120))
+    send_request(
+        base,
+        token,
+        tls,
+        "GET",
+        &path,
+        None,
+        Duration::from_secs(120),
+    )
 }
 
-pub fn set_rule_enabled(base: &str, token: &str, id: &str, enabled: bool) -> Result<(), String> {
+pub fn set_rule_enabled(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    id: &str,
+    enabled: bool,
+) -> Result<(), String> {
     let path = format!("/api/alarm-rules/{}", encode_query_value(id));
     send_action(
         base,
         token,
+        tls,
         "PATCH",
         &path,
         Some(&json!({ "enabled": enabled })),
     )
 }
 
-pub fn delete_rule(base: &str, token: &str, id: &str) -> Result<(), String> {
+pub fn delete_rule(base: &str, token: &str, tls: &TlsConfig, id: &str) -> Result<(), String> {
     let path = format!("/api/alarm-rules/{}", encode_query_value(id));
-    send_action(base, token, "DELETE", &path, None)
+    send_action(base, token, tls, "DELETE", &path, None)
 }
 
-pub fn create_rule(base: &str, token: &str, body: &Value) -> Result<(), String> {
-    send_action(base, token, "POST", "/api/alarm-rules", Some(body))
+pub fn create_rule(base: &str, token: &str, tls: &TlsConfig, body: &Value) -> Result<(), String> {
+    send_action(base, token, tls, "POST", "/api/alarm-rules", Some(body))
 }
 
 /// `action` is `ack` or `resolve`.
-pub fn incident_action(base: &str, token: &str, id: &str, action: &str) -> Result<(), String> {
+pub fn incident_action(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    id: &str,
+    action: &str,
+) -> Result<(), String> {
     let path = format!("/api/incidents/{}/{action}", encode_query_value(id));
-    send_action(base, token, "POST", &path, None)
+    send_action(base, token, tls, "POST", &path, None)
 }
 
 /// The S5 template: repeated failed logins per principal and instance.
@@ -1010,6 +1144,7 @@ pub fn save_bundle(instance_id: &str, os: &str, bytes: &[u8]) -> Result<PathBuf,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     fn strings(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
@@ -1689,6 +1824,249 @@ mod tests {
             PathBuf::from(".")
         );
         assert_eq!(downloads_dir(None, |_| true), PathBuf::from("."));
+    }
+
+    #[test]
+    fn ca_cert_resolution_prefers_cli_then_env() {
+        assert_eq!(
+            resolve_ca_cert(
+                &strings(&["sql-audit-desktop", "--ca-cert", " /etc/ca.pem "]),
+                Some("env.pem".into())
+            ),
+            Some("/etc/ca.pem".to_string())
+        );
+        assert_eq!(
+            resolve_ca_cert(
+                &strings(&["sql-audit-desktop", "--ca-cert=/etc/ca.pem"]),
+                Some("env.pem".into())
+            ),
+            Some("/etc/ca.pem".to_string())
+        );
+        assert_eq!(
+            resolve_ca_cert(&strings(&["sql-audit-desktop"]), Some(" env.pem ".into())),
+            Some("env.pem".to_string())
+        );
+        assert_eq!(
+            resolve_ca_cert(
+                &strings(&["sql-audit-desktop", "--ca-cert", " "]),
+                Some("  ".into())
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_ca_cert(&strings(&["sql-audit-desktop"]), None),
+            None
+        );
+    }
+
+    fn temp_test_dir(name: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "sql-audit-desktop-{name}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn test_ca() -> (rcgen::Certificate, rcgen::KeyPair) {
+        let mut dn = rcgen::DistinguishedName::new();
+        dn.push(rcgen::DnType::CommonName, "SQL Audit Test CA");
+        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        params.distinguished_name = dn;
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        params.key_usages = vec![
+            rcgen::KeyUsagePurpose::DigitalSignature,
+            rcgen::KeyUsagePurpose::KeyCertSign,
+            rcgen::KeyUsagePurpose::CrlSign,
+        ];
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = params.self_signed(&key).unwrap();
+        (cert, key)
+    }
+
+    #[test]
+    fn ca_pem_loading_accepts_single_and_multiple_certs() {
+        let (ca_cert, _) = test_ca();
+        let pem = ca_cert.pem();
+        assert_eq!(parse_ca_pem(pem.as_bytes()).unwrap().len(), 1);
+
+        let dir = temp_test_dir("ca-valid");
+        let single_path = dir.join("ca.pem");
+        std::fs::write(&single_path, &pem).unwrap();
+        let single = TlsConfig::from_ca_file(single_path.to_str().unwrap()).unwrap();
+        assert!(single.custom.is_some());
+
+        let bundle = format!("{pem}\n{pem}\n");
+        let bundle_path = dir.join("bundle.pem");
+        std::fs::write(&bundle_path, &bundle).unwrap();
+        assert_eq!(parse_ca_pem(bundle.as_bytes()).unwrap().len(), 2);
+        assert!(TlsConfig::from_ca_file(bundle_path.to_str().unwrap()).is_ok());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ca_pem_loading_reports_unreadable_and_invalid_files() {
+        let dir = temp_test_dir("ca-invalid");
+
+        let missing = dir.join("missing.pem");
+        let missing_str = missing.to_str().unwrap();
+        let err = TlsConfig::from_ca_file(missing_str)
+            .err()
+            .expect("missing file should fail");
+        assert!(
+            err.starts_with(&format!("cannot load CA certificate {missing_str}: ")),
+            "{err}"
+        );
+
+        let junk = dir.join("junk.pem");
+        std::fs::write(&junk, "not a certificate\n").unwrap();
+        let junk_str = junk.to_str().unwrap();
+        let err = TlsConfig::from_ca_file(junk_str)
+            .err()
+            .expect("non-PEM file should fail");
+        assert!(
+            err.starts_with(&format!("cannot load CA certificate {junk_str}: ")),
+            "{err}"
+        );
+
+        let broken = dir.join("broken.pem");
+        std::fs::write(
+            &broken,
+            "-----BEGIN CERTIFICATE-----\n!!!notbase64!!!\n-----END CERTIFICATE-----\n",
+        )
+        .unwrap();
+        let broken_str = broken.to_str().unwrap();
+        let err = TlsConfig::from_ca_file(broken_str)
+            .err()
+            .expect("invalid PEM should fail");
+        assert!(
+            err.starts_with(&format!("cannot load CA certificate {broken_str}: ")),
+            "{err}"
+        );
+
+        let empty = dir.join("empty.pem");
+        std::fs::write(&empty, "").unwrap();
+        let err = TlsConfig::from_ca_file(empty.to_str().unwrap())
+            .err()
+            .expect("empty file should fail");
+        assert!(
+            err.starts_with(&format!(
+                "cannot load CA certificate {}: ",
+                empty.to_str().unwrap()
+            )),
+            "{err}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn serve_https_once(
+        cert: CertificateDer<'static>,
+        key: Vec<u8>,
+    ) -> (String, std::thread::JoinHandle<()>) {
+        let config = rustls::ServerConfig::builder_with_provider(ring_crypto_provider().into())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert],
+                rustls::pki_types::PrivateKeyDer::Pkcs8(
+                    rustls::pki_types::PrivatePkcs8KeyDer::from(key),
+                ),
+            )
+            .unwrap();
+        let config = Arc::new(config);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let Ok((stream, _)) = listener.accept() else {
+                return;
+            };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+            let Ok(conn) = rustls::ServerConnection::new(config) else {
+                return;
+            };
+            let mut tls = rustls::StreamOwned::new(conn, stream);
+            let mut buf = [0u8; 4096];
+            if tls.read(&mut buf).unwrap_or(0) == 0 {
+                return;
+            }
+            let body = "{\"event_count\":0}";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = tls.write_all(response.as_bytes());
+            let _ = tls.flush();
+        });
+        (format!("https://127.0.0.1:{port}"), handle)
+    }
+
+    #[test]
+    fn https_trusts_custom_ca_when_configured_and_rejects_otherwise() {
+        let (ca_cert, ca_key) = test_ca();
+        let mut server_dn = rcgen::DistinguishedName::new();
+        server_dn.push(rcgen::DnType::CommonName, "localhost");
+        let mut server_params =
+            rcgen::CertificateParams::new(vec!["localhost".to_string()]).unwrap();
+        server_params.distinguished_name = server_dn;
+        server_params
+            .subject_alt_names
+            .push(rcgen::SanType::IpAddress("127.0.0.1".parse().unwrap()));
+        server_params.key_usages = vec![
+            rcgen::KeyUsagePurpose::DigitalSignature,
+            rcgen::KeyUsagePurpose::KeyEncipherment,
+        ];
+        server_params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+        let server_key = rcgen::KeyPair::generate().unwrap();
+        let server_cert = server_params
+            .signed_by(&server_key, &ca_cert, &ca_key)
+            .unwrap();
+        let server_cert_der: CertificateDer<'static> = server_cert.into();
+        let server_key_der = server_key.serialize_der();
+
+        let dir = temp_test_dir("https");
+        let ca_path = dir.join("ca.pem");
+        std::fs::write(&ca_path, ca_cert.pem()).unwrap();
+
+        let (base, server) = serve_https_once(server_cert_der.clone(), server_key_der.clone());
+        let result = send_request(
+            &base,
+            "tok",
+            &TlsConfig::default(),
+            "GET",
+            "/api/overview",
+            None,
+            Duration::from_secs(5),
+        );
+        assert!(
+            result.is_err(),
+            "https without custom CA must fail, got {result:?}"
+        );
+        server.join().unwrap();
+
+        let (base, server) = serve_https_once(server_cert_der, server_key_der);
+        let custom = TlsConfig::from_ca_file(ca_path.to_str().unwrap()).unwrap();
+        let result = send_request(
+            &base,
+            "tok",
+            &custom,
+            "GET",
+            "/api/overview",
+            None,
+            Duration::from_secs(5),
+        );
+        assert_eq!(result.unwrap(), br#"{"event_count":0}"#.to_vec());
+        server.join().unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

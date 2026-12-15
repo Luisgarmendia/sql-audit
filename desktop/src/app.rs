@@ -454,6 +454,8 @@ impl View {
 pub struct ControlPlane {
     api_base: String,
     token: Option<String>,
+    tls: api::TlsConfig,
+    startup_error: Option<String>,
     unauthorized: bool,
     view: View,
     filters: Filters,
@@ -480,18 +482,22 @@ impl ControlPlane {
         cx: &mut Context<Self>,
         api_base: String,
         token: Option<String>,
+        tls: api::TlsConfig,
+        startup_error: Option<String>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         let mut app = Self {
             api_base,
             token,
+            tls,
+            startup_error: startup_error.clone(),
             unauthorized: false,
             view: View::Audit,
             filters: Filters::default(),
             snapshot: None,
             loading: false,
-            error: None,
+            error: startup_error,
             last_updated: None,
             selected: [0; 6],
             expanded_event: None,
@@ -543,6 +549,13 @@ impl ControlPlane {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.fetch_generation = self.fetch_generation.wrapping_add(1);
         let generation = self.fetch_generation;
+        if let Some(error) = &self.startup_error {
+            self.loading = false;
+            self.unauthorized = false;
+            self.error = Some(error.clone());
+            cx.notify();
+            return;
+        }
         self.error = None;
         let Some(token) = self.token.clone() else {
             self.loading = false;
@@ -556,10 +569,11 @@ impl ControlPlane {
 
         let api_base = self.api_base.clone();
         let filters = self.filters.clone();
+        let tls = self.tls.clone();
         cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
             let result = executor
-                .spawn(async move { api::fetch_snapshot(&api_base, &token, &filters) })
+                .spawn(async move { api::fetch_snapshot(&api_base, &token, &filters, &tls) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.fetch_generation != generation {
@@ -933,7 +947,7 @@ impl ControlPlane {
     fn run_action(
         &mut self,
         pending: String,
-        job: impl FnOnce(&str, &str) -> Result<String, String> + Send + 'static,
+        job: impl FnOnce(&str, &str, &api::TlsConfig) -> Result<String, String> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
         let Some(token) = self.token.clone() else {
@@ -942,9 +956,12 @@ impl ControlPlane {
         };
         self.set_notice(pending, ACCENT, cx);
         let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
         cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
-            let result = executor.spawn(async move { job(&api_base, &token) }).await;
+            let result = executor
+                .spawn(async move { job(&api_base, &token, &tls) })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(message) => this.set_notice(message, OK, cx),
@@ -970,8 +987,8 @@ impl ControlPlane {
         };
         self.run_action(
             format!("Updating incident {id}…"),
-            move |base, token| {
-                api::incident_action(base, token, &id, action).map(|_| done.to_string())
+            move |base, token, tls| {
+                api::incident_action(base, token, tls, &id, action).map(|_| done.to_string())
             },
             cx,
         );
@@ -990,8 +1007,8 @@ impl ControlPlane {
         let state = if enabled { "enabled" } else { "disabled" };
         self.run_action(
             format!("Updating rule {name}…"),
-            move |base, token| {
-                api::set_rule_enabled(base, token, &id, enabled)
+            move |base, token, tls| {
+                api::set_rule_enabled(base, token, tls, &id, enabled)
                     .map(|_| format!("Rule {name} {state}"))
             },
             cx,
@@ -1020,8 +1037,8 @@ impl ControlPlane {
         self.confirm_delete = None;
         self.run_action(
             format!("Deleting rule {name}…"),
-            move |base, token| {
-                api::delete_rule(base, token, &id).map(|_| format!("Rule {name} deleted"))
+            move |base, token, tls| {
+                api::delete_rule(base, token, tls, &id).map(|_| format!("Rule {name} deleted"))
             },
             cx,
         );
@@ -1030,8 +1047,8 @@ impl ControlPlane {
     fn create_template_rule(&mut self, cx: &mut Context<Self>) {
         self.run_action(
             "Creating template rule…".to_string(),
-            |base, token| {
-                api::create_rule(base, token, &api::template_rule_body())
+            |base, token, tls| {
+                api::create_rule(base, token, tls, &api::template_rule_body())
                     .map(|_| "Template rule created (login · LOGIN_FAILED, ≥5 in 10m)".to_string())
             },
             cx,
@@ -1068,10 +1085,11 @@ impl ControlPlane {
         let generation = self.instance_detail_generation;
         self.set_notice(format!("Loading instance {id}…"), ACCENT, cx);
         let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
         cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
             let result = executor
-                .spawn(async move { api::fetch_instance_detail(&api_base, &token, &id) })
+                .spawn(async move { api::fetch_instance_detail(&api_base, &token, &tls, &id) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.instance_detail_generation != generation {
@@ -1120,8 +1138,8 @@ impl ControlPlane {
     fn prepare_agent(&mut self, instance_id: String, os: &'static str, cx: &mut Context<Self>) {
         self.run_action(
             format!("Preparing {os} agent bundle for {instance_id}…"),
-            move |base, token| {
-                let bytes = api::fetch_agent_bundle(base, token, &instance_id, os)?;
+            move |base, token, tls| {
+                let bytes = api::fetch_agent_bundle(base, token, tls, &instance_id, os)?;
                 let path = api::save_bundle(&instance_id, os, &bytes)?;
                 Ok(format!("Saved agent bundle: {}", path.display()))
             },
@@ -1287,19 +1305,20 @@ impl ControlPlane {
         let editing_id = form.editing_id.clone();
         cx.notify();
         let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
         cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
             let result = executor
                 .spawn(async move {
                     match mode {
-                        FormMode::AddServer => api::create_instance(&api_base, &token, &body)
+                        FormMode::AddServer => api::create_instance(&api_base, &token, &tls, &body)
                             .map(|_| format!("Server {name} added")),
                         FormMode::EditServer => {
                             let id = editing_id.unwrap_or_default();
-                            api::update_instance(&api_base, &token, &id, &body)
+                            api::update_instance(&api_base, &token, &tls, &id, &body)
                                 .map(|_| format!("Server {name} updated"))
                         }
-                        FormMode::NewRule => api::create_rule(&api_base, &token, &body)
+                        FormMode::NewRule => api::create_rule(&api_base, &token, &tls, &body)
                             .map(|_| format!("Rule {name} created")),
                     }
                 })
