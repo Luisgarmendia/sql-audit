@@ -8,7 +8,7 @@ use gpui::{
     Keystroke, MouseButton, Render, ScrollHandle, SharedString, Stateful, Window,
 };
 
-use crate::api::{self, Agent, Event, Filters, Instance, Snapshot};
+use crate::api::{self, Agent, AlarmRule, Event, Filters, Incident, Instance, Snapshot};
 use crate::format;
 
 // Deck palette (design/audit-console/03-deck.html).
@@ -61,10 +61,46 @@ pub enum View {
     Instances,
     Databases,
     Agents,
+    Alarms,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AlarmPane {
+    Incidents,
+    Rules,
+}
+
+const FORM_LABELS: [&str; api::FORM_FIELD_COUNT] = [
+    "Name *",
+    "ID (optional)",
+    "Host *",
+    "Port (default 1433)",
+    "Environment",
+    "SQL username",
+    "SQL password",
+];
+const PASSWORD_FIELD: usize = 6;
+
+struct ServerForm {
+    fields: [String; api::FORM_FIELD_COUNT],
+    active: usize,
+    error: Option<String>,
+    submitting: bool,
+}
+
+struct Notice {
+    text: String,
+    color: u32,
 }
 
 impl View {
-    pub const ALL: [View; 4] = [View::Audit, View::Instances, View::Databases, View::Agents];
+    pub const ALL: [View; 5] = [
+        View::Audit,
+        View::Instances,
+        View::Databases,
+        View::Agents,
+        View::Alarms,
+    ];
 
     pub fn index(self) -> usize {
         match self {
@@ -72,6 +108,7 @@ impl View {
             View::Instances => 1,
             View::Databases => 2,
             View::Agents => 3,
+            View::Alarms => 4,
         }
     }
 
@@ -81,6 +118,7 @@ impl View {
             View::Instances => "Instances",
             View::Databases => "Databases",
             View::Agents => "Agents",
+            View::Alarms => "Alarms",
         }
     }
 
@@ -90,6 +128,7 @@ impl View {
             View::Instances => "2",
             View::Databases => "3",
             View::Agents => "4",
+            View::Alarms => "5",
         }
     }
 }
@@ -104,11 +143,16 @@ pub struct ControlPlane {
     loading: bool,
     error: Option<String>,
     last_updated: Option<SystemTime>,
-    selected: [usize; 4],
+    selected: [usize; 6],
     expanded_event: Option<String>,
     focus_handle: FocusHandle,
-    scroll: [ScrollHandle; 4],
+    scroll: [ScrollHandle; 6],
     fetch_generation: u64,
+    alarm_pane: AlarmPane,
+    notice: Option<Notice>,
+    pending_prepare: Option<String>,
+    confirm_delete: Option<String>,
+    form: Option<ServerForm>,
 }
 
 impl ControlPlane {
@@ -130,16 +174,16 @@ impl ControlPlane {
             loading: false,
             error: None,
             last_updated: None,
-            selected: [0; 4],
+            selected: [0; 6],
             expanded_event: None,
             focus_handle,
-            scroll: [
-                ScrollHandle::new(),
-                ScrollHandle::new(),
-                ScrollHandle::new(),
-                ScrollHandle::new(),
-            ],
+            scroll: std::array::from_fn(|_| ScrollHandle::new()),
             fetch_generation: 0,
+            alarm_pane: AlarmPane::Incidents,
+            notice: None,
+            pending_prepare: None,
+            confirm_delete: None,
+            form: None,
         };
         app.spawn_timers(cx);
         app.refresh(cx);
@@ -239,8 +283,10 @@ impl ControlPlane {
                 snapshot.instances.len(),
                 snapshot.databases.len(),
                 snapshot.agents.len(),
+                snapshot.alarms.incidents.len(),
+                snapshot.alarms.rules.len(),
             ],
-            None => [0; 4],
+            None => [0; 6],
         };
         for (slot, count) in self.selected.iter_mut().zip(counts) {
             *slot = (*slot).min(count.saturating_sub(1));
@@ -256,6 +302,19 @@ impl ControlPlane {
             View::Instances => snapshot.instances.len(),
             View::Databases => snapshot.databases.len(),
             View::Agents => snapshot.agents.len(),
+            View::Alarms => match self.alarm_pane {
+                AlarmPane::Incidents => snapshot.alarms.incidents.len(),
+                AlarmPane::Rules => snapshot.alarms.rules.len(),
+            },
+        }
+    }
+
+    /// Selection/scroll slot of the focused table (Alarms has two tables).
+    fn slot(&self) -> usize {
+        if self.view == View::Alarms && self.alarm_pane == AlarmPane::Rules {
+            5
+        } else {
+            self.view.index()
         }
     }
 
@@ -264,8 +323,18 @@ impl ControlPlane {
         if len == 0 {
             0
         } else {
-            self.selected[self.view.index()].min(len - 1)
+            self.selected[self.slot()].min(len - 1)
         }
+    }
+
+    fn selected_incident(&self) -> Option<&Incident> {
+        let incidents = &self.snapshot.as_ref()?.alarms.incidents;
+        incidents.get(self.selected[4].min(incidents.len().saturating_sub(1)))
+    }
+
+    fn selected_rule(&self) -> Option<&AlarmRule> {
+        let rules = &self.snapshot.as_ref()?.alarms.rules;
+        rules.get(self.selected[5].min(rules.len().saturating_sub(1)))
     }
 
     fn event_child_index(&self, row_index: usize) -> usize {
@@ -290,8 +359,8 @@ impl ControlPlane {
         if len == 0 {
             return;
         }
-        let view_index = self.view.index();
-        let current = self.selected[view_index];
+        let view_index = self.slot();
+        let current = self.selected[view_index].min(len - 1);
         let next = if delta < 0 {
             current.saturating_sub(1)
         } else {
@@ -391,11 +460,26 @@ impl ControlPlane {
                 self.view = View::Audit;
                 self.refresh(cx);
             }
-            View::Agents => {}
+            View::Agents | View::Alarms => {}
         }
     }
 
+    fn select_alarm_row(&mut self, pane: AlarmPane, index: usize, cx: &mut Context<Self>) {
+        self.alarm_pane = pane;
+        if index >= self.current_len() {
+            return;
+        }
+        let slot = self.slot();
+        self.selected[slot] = index;
+        self.scroll[slot].scroll_to_item(index);
+        cx.notify();
+    }
+
     fn escape(&mut self, cx: &mut Context<Self>) {
+        if self.notice.take().is_some() | self.confirm_delete.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.view == View::Audit && self.expanded_event.is_some() {
             self.expanded_event = None;
             cx.notify();
@@ -404,7 +488,7 @@ impl ControlPlane {
         if !self.filters.is_empty() {
             self.filters = Filters::default();
             self.expanded_event = None;
-            self.selected = [0; 4];
+            self.selected = [0; 6];
             self.refresh(cx);
         }
     }
@@ -413,6 +497,10 @@ impl ControlPlane {
         if self.view != view {
             self.view = view;
             self.expanded_event = None;
+            self.form = None;
+            self.pending_prepare = None;
+            self.confirm_delete = None;
+            self.notice = None;
             cx.notify();
         }
     }
@@ -435,13 +523,58 @@ impl ControlPlane {
             cx.quit();
             return;
         }
+        if self.form.is_some() {
+            self.on_form_key(event, cx);
+            return;
+        }
         if primary || modifiers.alt {
             return;
         }
         if event.is_held && !matches!(pressed, "j" | "k" | "up" | "down") {
             return;
         }
+        if let Some(instance_id) = self.pending_prepare.take() {
+            match pressed {
+                "w" => return self.prepare_agent(instance_id, "windows", cx),
+                "l" => return self.prepare_agent(instance_id, "linux", cx),
+                _ => {
+                    self.notice = None;
+                    cx.notify();
+                    if pressed == "escape" {
+                        return;
+                    }
+                }
+            }
+        }
+        if pressed != "d" && self.confirm_delete.take().is_some() {
+            self.notice = None;
+            cx.notify();
+        }
+        let alarms = self.view == View::Alarms;
         match pressed {
+            "tab" if alarms => {
+                self.alarm_pane = match self.alarm_pane {
+                    AlarmPane::Incidents => AlarmPane::Rules,
+                    AlarmPane::Rules => AlarmPane::Incidents,
+                };
+                cx.notify();
+            }
+            "a" if alarms => self.incident_action("ack", cx),
+            "x" if alarms => self.incident_action("resolve", cx),
+            "e" if alarms => self.toggle_rule(cx),
+            "d" if alarms => self.delete_rule(cx),
+            "n" if alarms => self.create_template_rule(cx),
+            "n" if self.view == View::Instances => {
+                self.form = Some(ServerForm {
+                    fields: Default::default(),
+                    active: 0,
+                    error: None,
+                    submitting: false,
+                });
+                self.notice = None;
+                cx.notify();
+            }
+            "p" if self.view == View::Instances => self.ask_prepare_os(cx),
             "j" | "down" => self.move_selection(1, cx),
             "k" | "up" => self.move_selection(-1, cx),
             "enter" => self.activate_selection(cx),
@@ -450,10 +583,262 @@ impl ControlPlane {
             "2" => self.set_view(View::Instances, cx),
             "3" => self.set_view(View::Databases, cx),
             "4" => self.set_view(View::Agents, cx),
+            "5" => self.set_view(View::Alarms, cx),
             "r" => self.refresh(cx),
             "q" => cx.quit(),
             _ => {}
         }
+    }
+
+    fn set_notice(&mut self, text: impl Into<String>, color: u32, cx: &mut Context<Self>) {
+        self.notice = Some(Notice {
+            text: text.into(),
+            color,
+        });
+        cx.notify();
+    }
+
+    /// Runs a mutating API job off the UI thread, reports its outcome in the
+    /// notice line and refreshes the snapshot afterwards.
+    fn run_action(
+        &mut self,
+        pending: String,
+        job: impl FnOnce(&str, &str) -> Result<String, String> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(token) = self.token.clone() else {
+            self.set_notice(api::UNAUTHORIZED_MESSAGE, FAIL, cx);
+            return;
+        };
+        self.set_notice(pending, ACCENT, cx);
+        let api_base = self.api_base.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor.spawn(async move { job(&api_base, &token) }).await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(message) => this.set_notice(message, OK, cx),
+                    Err(message) => this.set_notice(message, FAIL, cx),
+                }
+                this.refresh(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn incident_action(&mut self, action: &'static str, cx: &mut Context<Self>) {
+        if self.alarm_pane != AlarmPane::Incidents {
+            return;
+        }
+        let Some(id) = self.selected_incident().map(|incident| incident.id.clone()) else {
+            return;
+        };
+        let done = if action == "ack" {
+            "Incident acknowledged"
+        } else {
+            "Incident resolved"
+        };
+        self.run_action(
+            format!("Updating incident {id}…"),
+            move |base, token| {
+                api::incident_action(base, token, &id, action).map(|_| done.to_string())
+            },
+            cx,
+        );
+    }
+
+    fn toggle_rule(&mut self, cx: &mut Context<Self>) {
+        if self.alarm_pane != AlarmPane::Rules {
+            return;
+        }
+        let Some((id, name, enabled)) = self
+            .selected_rule()
+            .map(|rule| (rule.id.clone(), rule.name.clone(), !rule.enabled))
+        else {
+            return;
+        };
+        let state = if enabled { "enabled" } else { "disabled" };
+        self.run_action(
+            format!("Updating rule {name}…"),
+            move |base, token| {
+                api::set_rule_enabled(base, token, &id, enabled)
+                    .map(|_| format!("Rule {name} {state}"))
+            },
+            cx,
+        );
+    }
+
+    fn delete_rule(&mut self, cx: &mut Context<Self>) {
+        if self.alarm_pane != AlarmPane::Rules {
+            return;
+        }
+        let Some((id, name)) = self
+            .selected_rule()
+            .map(|rule| (rule.id.clone(), rule.name.clone()))
+        else {
+            return;
+        };
+        if self.confirm_delete.as_deref() != Some(id.as_str()) {
+            self.confirm_delete = Some(id);
+            self.set_notice(
+                format!("Press d again to delete rule {name} · any other key cancels"),
+                WARN,
+                cx,
+            );
+            return;
+        }
+        self.confirm_delete = None;
+        self.run_action(
+            format!("Deleting rule {name}…"),
+            move |base, token| {
+                api::delete_rule(base, token, &id).map(|_| format!("Rule {name} deleted"))
+            },
+            cx,
+        );
+    }
+
+    fn create_template_rule(&mut self, cx: &mut Context<Self>) {
+        self.run_action(
+            "Creating template rule…".to_string(),
+            |base, token| {
+                api::create_rule(base, token, &api::template_rule_body())
+                    .map(|_| "Template rule created (login · LOGIN_FAILED, ≥5 in 10m)".to_string())
+            },
+            cx,
+        );
+    }
+
+    fn ask_prepare_os(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.snapshot.as_ref().and_then(|snapshot| {
+            snapshot
+                .instances
+                .get(self.selected_index())
+                .map(|instance| instance.id.clone())
+        }) else {
+            return;
+        };
+        self.set_notice(
+            format!("Prepare agent for {id}: press w for Windows or l for Linux · Esc cancels"),
+            ACCENT,
+            cx,
+        );
+        self.pending_prepare = Some(id);
+    }
+
+    fn prepare_agent(&mut self, instance_id: String, os: &'static str, cx: &mut Context<Self>) {
+        self.run_action(
+            format!("Preparing {os} agent bundle for {instance_id}…"),
+            move |base, token| {
+                let bytes = api::fetch_agent_bundle(base, token, &instance_id, os)?;
+                let path = api::save_bundle(&instance_id, os, &bytes)?;
+                Ok(format!("Saved agent bundle: {}", path.display()))
+            },
+            cx,
+        );
+    }
+
+    fn on_form_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let Keystroke {
+            modifiers,
+            key,
+            key_char,
+            ..
+        } = &event.keystroke;
+        let pressed = key.as_str();
+        let primary = modifiers.control || modifiers.platform;
+        match pressed {
+            "escape" => {
+                if self.form.as_ref().is_some_and(|form| !form.submitting) {
+                    self.form = None;
+                    cx.notify();
+                }
+                return;
+            }
+            "enter" if !event.is_held => {
+                self.submit_form(cx);
+                return;
+            }
+            _ => {}
+        }
+        let Some(form) = self.form.as_mut().filter(|form| !form.submitting) else {
+            return;
+        };
+        let count = form.fields.len();
+        if primary && pressed.eq_ignore_ascii_case("v") {
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                let line = text.lines().next().unwrap_or("").trim_end();
+                form.fields[form.active].push_str(line);
+                form.error = None;
+                cx.notify();
+            }
+            return;
+        }
+        if primary || modifiers.alt {
+            return;
+        }
+        match pressed {
+            "tab" if modifiers.shift => form.active = (form.active + count - 1) % count,
+            "tab" | "down" => form.active = (form.active + 1) % count,
+            "up" => form.active = (form.active + count - 1) % count,
+            "backspace" => {
+                form.fields[form.active].pop();
+                form.error = None;
+            }
+            _ => match key_char.as_deref() {
+                Some(text) if !text.chars().any(char::is_control) => {
+                    form.fields[form.active].push_str(text);
+                    form.error = None;
+                }
+                _ => return,
+            },
+        }
+        cx.notify();
+    }
+
+    fn submit_form(&mut self, cx: &mut Context<Self>) {
+        let token = self.token.clone();
+        let Some(form) = self.form.as_mut().filter(|form| !form.submitting) else {
+            return;
+        };
+        let body = match api::instance_body(&form.fields) {
+            Ok(body) => body,
+            Err(message) => {
+                form.error = Some(message);
+                cx.notify();
+                return;
+            }
+        };
+        let Some(token) = token else {
+            form.error = Some(api::UNAUTHORIZED_MESSAGE.to_string());
+            cx.notify();
+            return;
+        };
+        form.submitting = true;
+        form.error = None;
+        let name = form.fields[0].trim().to_string();
+        cx.notify();
+        let api_base = self.api_base.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move { api::create_instance(&api_base, &token, &body) })
+                .await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(()) => {
+                    this.form = None;
+                    this.set_notice(format!("Server {name} added"), OK, cx);
+                    this.refresh(cx);
+                }
+                Err(message) => {
+                    if let Some(form) = this.form.as_mut() {
+                        form.submitting = false;
+                        form.error = Some(message);
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn filters_summary(&self) -> String {
@@ -634,7 +1019,9 @@ impl ControlPlane {
             .px(px(16.0))
             .pt(px(10.0))
             .pb(px(4.0));
-        if self.unauthorized {
+        if let (Some(form), View::Instances) = (&self.form, self.view) {
+            container = container.child(render_form(form));
+        } else if self.unauthorized {
             container = container.child(render_unauthorized_state());
         } else if let Some(error) = &self.error {
             container = container.child(render_error_state(error));
@@ -644,6 +1031,7 @@ impl ControlPlane {
                 View::Instances => self.render_instances(snapshot, now, cx),
                 View::Databases => self.render_databases(snapshot, now, cx),
                 View::Agents => self.render_agents(snapshot, now, cx),
+                View::Alarms => self.render_alarms(snapshot, now, cx),
             });
         } else {
             container = container.child(render_loading_state(&self.api_base));
@@ -979,7 +1367,7 @@ impl ControlPlane {
         let header = view_header(
             "INSTANCES",
             subtitle,
-            "Enter drills into audit log · Esc clears filter",
+            "Enter audit log · p prepare agent · n add server · Esc clears filter",
         );
         let table_head = table_head(&[
             ("INSTANCE", None),
@@ -1208,6 +1596,224 @@ impl ControlPlane {
             .child(scroll)
     }
 
+    fn render_alarms(
+        &self,
+        snapshot: &Snapshot,
+        now: DateTime<Utc>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let alarms = &snapshot.alarms;
+        let header = view_header(
+            "ALARMS",
+            format!(
+                "{} active incidents · {} rules",
+                alarms.incidents.len(),
+                alarms.rules.len()
+            ),
+            "Tab switches table · n new template rule",
+        );
+        let in_incidents = self.alarm_pane == AlarmPane::Incidents;
+        let sel_incident = self.selected[4].min(alarms.incidents.len().saturating_sub(1));
+        let sel_rule = self.selected[5].min(alarms.rules.len().saturating_sub(1));
+
+        let mut incident_rows: Vec<AnyElement> = Vec::new();
+        if alarms.incidents.is_empty() {
+            incident_rows.push(
+                empty_state("No open incidents", "Nothing needs attention.").into_any_element(),
+            );
+        }
+        for (index, incident) in alarms.incidents.iter().enumerate() {
+            let is_selected = in_incidents && index == sel_incident;
+            let status_color = match incident.status.as_str() {
+                "open" => FAIL,
+                "ack" => WARN,
+                _ => OK,
+            };
+            incident_rows.push(
+                selectable_row(format!("incident-row-{}", incident.id), is_selected)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_alarm_row(AlarmPane::Incidents, index, cx);
+                    }))
+                    .child(row_bar(is_selected))
+                    .child(row_gutter(is_selected))
+                    .child(cell_text(&incident.rule_name, TEXT, None, true, 11.0))
+                    .child(cell_text(&incident.group_key, MUTED, None, false, 11.0))
+                    .child(cell_text(
+                        &format::format_count(incident.event_count),
+                        FAINT,
+                        Some(64.0),
+                        false,
+                        11.0,
+                    ))
+                    .child(cell_text(
+                        &relative_or_dash(incident.opened_at.as_deref(), now),
+                        MUTED,
+                        Some(98.0),
+                        false,
+                        11.0,
+                    ))
+                    .child(cell_text(
+                        &relative_or_dash(incident.last_event_at.as_deref(), now),
+                        MUTED,
+                        Some(98.0),
+                        false,
+                        11.0,
+                    ))
+                    .child(status_cell(&incident.status, status_color, Some(88.0)))
+                    .into_any_element(),
+            );
+        }
+
+        let mut rule_rows: Vec<AnyElement> = Vec::new();
+        if alarms.rules.is_empty() {
+            rule_rows.push(
+                empty_state(
+                    "No alarm rules",
+                    "Press n to create the failed-login template rule.",
+                )
+                .into_any_element(),
+            );
+        }
+        for (index, rule) in alarms.rules.iter().enumerate() {
+            let is_selected = !in_incidents && index == sel_rule;
+            let pending_delete = self.confirm_delete.as_deref() == Some(rule.id.as_str());
+            let group_by = if rule.group_by.is_empty() {
+                "—".to_string()
+            } else {
+                rule.group_by.join(", ")
+            };
+            rule_rows.push(
+                selectable_row(format!("rule-row-{}", rule.id), is_selected)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_alarm_row(AlarmPane::Rules, index, cx);
+                    }))
+                    .child(row_bar(is_selected))
+                    .child(row_gutter(is_selected))
+                    .child(cell_text(
+                        &rule.name,
+                        if pending_delete { WARN } else { TEXT },
+                        None,
+                        true,
+                        11.0,
+                    ))
+                    .child(cell_text(&rule.filter.summary(), MUTED, None, false, 11.0))
+                    .child(cell_text(&group_by, MUTED, None, false, 11.0))
+                    .child(cell_text(
+                        &format::format_threshold(rule.threshold, rule.window_seconds),
+                        TEXT,
+                        Some(100.0),
+                        false,
+                        11.0,
+                    ))
+                    .child(cell_text(
+                        non_empty(&rule.notify_channel),
+                        MUTED,
+                        Some(76.0),
+                        false,
+                        11.0,
+                    ))
+                    .child(if rule.enabled {
+                        status_cell("enabled", OK, Some(88.0))
+                    } else {
+                        status_cell("disabled", FAINT, Some(88.0))
+                    })
+                    .into_any_element(),
+            );
+        }
+
+        let mut column = div().flex().flex_col().flex_1().min_h_0().child(header);
+        if let Some(error) = &alarms.error {
+            column = column.child(
+                div()
+                    .pb(px(6.0))
+                    .text_size(px(11.0))
+                    .text_color(rgb(FAIL))
+                    .child(format!("Alarms unavailable: {error}")),
+            );
+        }
+        column
+            .child(section_label(
+                "INCIDENTS (open + acknowledged)",
+                in_incidents,
+                "a ack · x resolve",
+            ))
+            .child(table_head(&[
+                ("RULE", None),
+                ("GROUP KEY", None),
+                ("EVENTS", Some(64.0)),
+                ("OPENED", Some(98.0)),
+                ("LAST EVENT", Some(98.0)),
+                ("STATUS", Some(88.0)),
+            ]))
+            .child(
+                div()
+                    .id("incidents-scroll")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll[4])
+                    .children(incident_rows),
+            )
+            .child(section_label(
+                "RULES",
+                !in_incidents,
+                "e toggle enabled · d delete (twice) · n template",
+            ))
+            .child(table_head(&[
+                ("NAME", None),
+                ("FILTER", None),
+                ("GROUP BY", None),
+                ("THRESHOLD", Some(100.0)),
+                ("CHANNEL", Some(76.0)),
+                ("ENABLED", Some(88.0)),
+            ]))
+            .child(
+                div()
+                    .id("rules-scroll")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll[5])
+                    .children(rule_rows),
+            )
+    }
+
+    fn render_notice(&self) -> Option<Div> {
+        self.notice.as_ref().map(|notice| {
+            div()
+                .flex_none()
+                .px(px(16.0))
+                .py(px(4.0))
+                .border_t_1()
+                .border_color(rgb(LINE))
+                .text_size(px(11.0))
+                .text_color(rgb(notice.color))
+                .truncate()
+                .child(notice.text.clone())
+        })
+    }
+
+    fn key_hints(&self) -> &'static str {
+        if self.form.is_some() {
+            return "type to edit · Tab/↑↓ field · Ctrl+V paste · Enter submit · Esc cancel";
+        }
+        match self.view {
+            View::Audit | View::Databases | View::Agents => {
+                "j/k select · Enter details · 1-5 views · r refresh · q quit"
+            }
+            View::Instances => {
+                "j/k select · Enter audit · p prepare agent · n add server · 1-5 views · r refresh · q quit"
+            }
+            View::Alarms => {
+                "j/k select · Tab table · a ack · x resolve · e toggle · d delete · n new · 1-5 · q quit"
+            }
+        }
+    }
+
     fn render_status_bar(&self) -> Div {
         let view = self.view.label().to_lowercase();
         let filters = self.filters_summary();
@@ -1242,7 +1848,7 @@ impl ControlPlane {
                 div()
                     .flex_none()
                     .text_color(rgb(MUTED))
-                    .child("j/k select · Enter details · 1-4 views · r refresh · q quit"),
+                    .child(self.key_hints()),
             )
     }
 }
@@ -1279,6 +1885,7 @@ impl Render for ControlPlane {
                     .min_w_0()
                     .h_full()
                     .child(self.render_main(now, cx))
+                    .children(self.render_notice())
                     .child(self.render_status_bar()),
             )
     }
@@ -1721,6 +2328,112 @@ fn view_header(title: &str, subtitle: String, hint: &str) -> Div {
                 .text_size(px(10.5))
                 .text_color(rgb(FAINT))
                 .child(hint.to_string()),
+        )
+}
+
+fn section_label(title: &str, active: bool, hint: &str) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .pt(px(8.0))
+        .pb(px(4.0))
+        .child(
+            div()
+                .text_size(px(10.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(if active { ACCENT } else { FAINT }))
+                .child(if active {
+                    format!("› {title}")
+                } else {
+                    title.to_string()
+                }),
+        )
+        .child(
+            div()
+                .text_size(px(10.5))
+                .text_color(rgb(MUTED))
+                .truncate()
+                .child(if active { hint } else { "" }.to_string()),
+        )
+}
+
+fn render_form(form: &ServerForm) -> Div {
+    let mut fields: Vec<AnyElement> = Vec::new();
+    for (index, label) in FORM_LABELS.iter().enumerate() {
+        let active = index == form.active;
+        let value = if index == PASSWORD_FIELD {
+            "•".repeat(form.fields[index].chars().count())
+        } else {
+            form.fields[index].clone()
+        };
+        fields.push(
+            div()
+                .flex()
+                .items_center()
+                .h(px(30.0))
+                .border_b_1()
+                .border_color(rgb(LINE))
+                .bg(rgb(if active { SEL_BG } else { BG }))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(W_BAR))
+                        .h(px(29.0))
+                        .bg(rgb(if active { SEL_BAR } else { BG })),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(180.0))
+                        .px(px(10.0))
+                        .text_size(px(11.0))
+                        .text_color(rgb(if active { TEXT } else { MUTED }))
+                        .child(label.to_string()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.0))
+                        .text_color(rgb(TEXT))
+                        .child(if active { format!("{value}▏") } else { value }),
+                )
+                .into_any_element(),
+        );
+    }
+    let status = if form.submitting {
+        Some(("Adding server…".to_string(), ACCENT))
+    } else {
+        form.error.clone().map(|error| (error, FAIL))
+    };
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .max_w(px(640.0))
+        .child(view_header(
+            "ADD SERVER",
+            "register a SQL Server instance".to_string(),
+            "Enter submit · Esc cancel",
+        ))
+        .child(div().flex().flex_col().children(fields))
+        .children(status.map(|(text, color)| {
+            div()
+                .pt(px(8.0))
+                .text_size(px(11.0))
+                .text_color(rgb(color))
+                .child(text)
+        }))
+        .child(
+            div()
+                .pt(px(8.0))
+                .text_size(px(10.5))
+                .text_color(rgb(FAINT))
+                .child("After adding, select the server and press p to prepare its agent."),
         )
 }
 

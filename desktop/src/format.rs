@@ -79,6 +79,18 @@ pub fn format_showing(shown: usize, total: i64) -> String {
     }
 }
 
+/// `≥5 in 10m` style label for an alarm rule threshold.
+pub fn format_threshold(threshold: i64, window_seconds: i64) -> String {
+    let window = if window_seconds > 0 && window_seconds % 3600 == 0 {
+        format!("{}h", window_seconds / 3600)
+    } else if window_seconds > 0 && window_seconds % 60 == 0 {
+        format!("{}m", window_seconds / 60)
+    } else {
+        format!("{window_seconds}s")
+    };
+    format!("≥{threshold} in {window}")
+}
+
 pub fn format_count(value: i64) -> String {
     let digits = value.unsigned_abs().to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
@@ -107,6 +119,13 @@ pub fn is_online(last_seen_at: Option<&str>, now: DateTime<Utc>) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn threshold_label() {
+        assert_eq!(super::format_threshold(5, 600), "≥5 in 10m");
+        assert_eq!(super::format_threshold(3, 7200), "≥3 in 2h");
+        assert_eq!(super::format_threshold(2, 45), "≥2 in 45s");
+    }
+
     use super::*;
     use chrono::{TimeZone, Utc};
     use std::time::Duration;

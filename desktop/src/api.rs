@@ -1,10 +1,13 @@
 //! Control plane HTTP API client and data models.
 
 use std::collections::HashMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
+use serde_json::{json, Value};
 
 pub const DEFAULT_API_BASE: &str = "http://127.0.0.1:8080";
 pub const EVENT_PAGE_LIMIT: usize = 200;
@@ -116,6 +119,98 @@ pub struct Agent {
     pub last_seen_at: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+pub struct RuleFilter {
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub action: Option<String>,
+    #[serde(default)]
+    pub success: Option<bool>,
+    #[serde(default)]
+    pub instance: Option<String>,
+    #[serde(default)]
+    pub database: Option<String>,
+}
+
+impl RuleFilter {
+    /// Compact one-line description, e.g. `login · LOGIN_FAILED · failed`.
+    pub fn summary(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        let non_blank = |v: &Option<String>| v.clone().filter(|v| !v.is_empty());
+        parts.extend(non_blank(&self.category));
+        parts.extend(non_blank(&self.action));
+        parts.extend(non_blank(&self.instance).map(|v| format!("instance={v}")));
+        parts.extend(non_blank(&self.database).map(|v| format!("db={v}")));
+        match self.success {
+            Some(true) => parts.push("success".to_string()),
+            Some(false) => parts.push("failed".to_string()),
+            None => {}
+        }
+        if parts.is_empty() {
+            "any event".to_string()
+        } else {
+            parts.join(" · ")
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AlarmRule {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub filter: RuleFilter,
+    #[serde(default)]
+    pub group_by: Vec<String>,
+    #[serde(default)]
+    pub threshold: i64,
+    #[serde(default)]
+    pub window_seconds: i64,
+    #[serde(default)]
+    pub notify_channel: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub notify_target: Option<String>,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub created_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Incident {
+    pub id: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub rule_id: String,
+    #[serde(default)]
+    pub rule_name: String,
+    #[serde(default)]
+    pub group_key: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub event_count: i64,
+    #[serde(default)]
+    pub opened_at: Option<String>,
+    #[serde(default)]
+    pub last_event_at: Option<String>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub closed_at: Option<String>,
+}
+
+/// Alarm data is fetched best-effort: the alarm endpoints failing must not
+/// take down the rest of the console.
+#[derive(Debug, Clone, Default)]
+pub struct Alarms {
+    pub rules: Vec<AlarmRule>,
+    pub incidents: Vec<Incident>,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Snapshot {
     pub overview: Overview,
@@ -123,6 +218,7 @@ pub struct Snapshot {
     pub instances: Vec<Instance>,
     pub databases: Vec<Database>,
     pub agents: Vec<Agent>,
+    pub alarms: Alarms,
 }
 
 pub fn normalize_api_base(raw: &str) -> String {
@@ -263,6 +359,23 @@ pub fn unreachable_message(base: &str) -> String {
     format!("Control plane not reachable at {base} — start controld")
 }
 
+fn http_error_message(code: u16, path: &str, body: &str) -> String {
+    let detail = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("error")
+                .and_then(|error| error.as_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| body.trim().to_string());
+    if detail.is_empty() {
+        format!("Control plane returned HTTP {code} for {path}")
+    } else {
+        format!("Control plane returned HTTP {code} for {path}: {detail}")
+    }
+}
+
 fn get_json<T: DeserializeOwned>(
     agent: &ureq::Agent,
     base: &str,
@@ -280,23 +393,11 @@ fn get_json<T: DeserializeOwned>(
             ))
         }),
         Err(ureq::Error::Status(401, _)) => Err(FetchError::Unauthorized),
-        Err(ureq::Error::Status(code, response)) => {
-            let body = response.into_string().unwrap_or_default();
-            let detail = serde_json::from_str::<serde_json::Value>(&body)
-                .ok()
-                .and_then(|value| {
-                    value
-                        .get("error")
-                        .and_then(|error| error.as_str())
-                        .map(str::to_string)
-                })
-                .unwrap_or_else(|| body.trim().to_string());
-            Err(FetchError::Other(if detail.is_empty() {
-                format!("Control plane returned HTTP {code} for {path}")
-            } else {
-                format!("Control plane returned HTTP {code} for {path}: {detail}")
-            }))
-        }
+        Err(ureq::Error::Status(code, response)) => Err(FetchError::Other(http_error_message(
+            code,
+            path,
+            &response.into_string().unwrap_or_default(),
+        ))),
         Err(_) => Err(FetchError::Other(unreachable_message(base))),
     }
 }
@@ -310,13 +411,231 @@ pub fn fetch_snapshot(base: &str, token: &str, filters: &Filters) -> Result<Snap
     let instances = get_json(&agent, base, token, "/api/instances")?;
     let databases = get_json(&agent, base, token, "/api/databases")?;
     let agents = get_json(&agent, base, token, "/api/agents")?;
+    let alarms = fetch_alarms(&agent, base, token)?;
     Ok(Snapshot {
         overview,
         events,
         instances,
         databases,
         agents,
+        alarms,
     })
+}
+
+fn fetch_alarms(agent: &ureq::Agent, base: &str, token: &str) -> Result<Alarms, FetchError> {
+    let result = (|| {
+        let rules: Vec<AlarmRule> = get_json(agent, base, token, "/api/alarm-rules")?;
+        let mut incidents: Vec<Incident> =
+            get_json(agent, base, token, "/api/incidents?status=open")?;
+        incidents.extend(get_json::<Vec<Incident>>(
+            agent,
+            base,
+            token,
+            "/api/incidents?status=ack",
+        )?);
+        incidents.sort_by(|a, b| b.opened_at.cmp(&a.opened_at));
+        Ok(Alarms {
+            rules,
+            incidents,
+            error: None,
+        })
+    })();
+    match result {
+        Err(FetchError::Unauthorized) => Err(FetchError::Unauthorized),
+        Err(FetchError::Other(message)) => Ok(Alarms {
+            error: Some(message),
+            ..Alarms::default()
+        }),
+        Ok(alarms) => Ok(alarms),
+    }
+}
+
+/// Sends a request and returns the raw response body. Errors are
+/// human-readable; the token is never part of them.
+pub fn send_request(
+    base: &str,
+    token: &str,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+    timeout: Duration,
+) -> Result<Vec<u8>, String> {
+    let agent = ureq::AgentBuilder::new().timeout(timeout).build();
+    let request = agent
+        .request(method, &format!("{base}{path}"))
+        .set("Authorization", &format!("Bearer {token}"));
+    let result = match body {
+        Some(body) => request.send_json(body.clone()),
+        None => request.call(),
+    };
+    match result {
+        Ok(response) => {
+            let mut bytes = Vec::new();
+            response
+                .into_reader()
+                .take(512 * 1024 * 1024)
+                .read_to_end(&mut bytes)
+                .map_err(|err| format!("Failed reading response for {path}: {err}"))?;
+            Ok(bytes)
+        }
+        Err(ureq::Error::Status(401, _)) => Err(UNAUTHORIZED_MESSAGE.to_string()),
+        Err(ureq::Error::Status(code, response)) => Err(http_error_message(
+            code,
+            path,
+            &response.into_string().unwrap_or_default(),
+        )),
+        Err(_) => Err(unreachable_message(base)),
+    }
+}
+
+const ACTION_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn send_action(
+    base: &str,
+    token: &str,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> Result<(), String> {
+    send_request(base, token, method, path, body, ACTION_TIMEOUT).map(|_| ())
+}
+
+pub fn create_instance(base: &str, token: &str, body: &Value) -> Result<(), String> {
+    send_action(base, token, "POST", "/api/instances", Some(body))
+}
+
+pub fn fetch_agent_bundle(
+    base: &str,
+    token: &str,
+    instance_id: &str,
+    os: &str,
+) -> Result<Vec<u8>, String> {
+    let path = format!(
+        "/api/instances/{}/agent-bundle?os={}",
+        encode_query_value(instance_id),
+        encode_query_value(os)
+    );
+    send_request(base, token, "GET", &path, None, Duration::from_secs(120))
+}
+
+pub fn set_rule_enabled(base: &str, token: &str, id: &str, enabled: bool) -> Result<(), String> {
+    let path = format!("/api/alarm-rules/{}", encode_query_value(id));
+    send_action(
+        base,
+        token,
+        "PATCH",
+        &path,
+        Some(&json!({ "enabled": enabled })),
+    )
+}
+
+pub fn delete_rule(base: &str, token: &str, id: &str) -> Result<(), String> {
+    let path = format!("/api/alarm-rules/{}", encode_query_value(id));
+    send_action(base, token, "DELETE", &path, None)
+}
+
+pub fn create_rule(base: &str, token: &str, body: &Value) -> Result<(), String> {
+    send_action(base, token, "POST", "/api/alarm-rules", Some(body))
+}
+
+/// `action` is `ack` or `resolve`.
+pub fn incident_action(base: &str, token: &str, id: &str, action: &str) -> Result<(), String> {
+    let path = format!("/api/incidents/{}/{action}", encode_query_value(id));
+    send_action(base, token, "POST", &path, None)
+}
+
+/// The S5 template: repeated failed logins per principal and instance.
+pub fn template_rule_body() -> Value {
+    json!({
+        "name": "Failed login burst",
+        "filter": { "category": "login", "action": "LOGIN_FAILED" },
+        "group_by": ["principal", "instance_id"],
+        "threshold": 5,
+        "window_seconds": 600,
+        "notify_channel": "log",
+    })
+}
+
+pub const FORM_FIELD_COUNT: usize = 7;
+
+/// Builds the `POST /api/instances` body from the form fields, in order:
+/// name, id, host, port, environment, sql_username, sql_password.
+pub fn instance_body(fields: &[String; FORM_FIELD_COUNT]) -> Result<Value, String> {
+    let [name, id, host, port, environment, sql_username, _] = fields.each_ref().map(|f| f.trim());
+    if name.is_empty() {
+        return Err("Name is required".to_string());
+    }
+    if host.is_empty() {
+        return Err("Host is required".to_string());
+    }
+    let mut body = serde_json::Map::new();
+    body.insert("name".into(), json!(name));
+    body.insert("host".into(), json!(host));
+    if !id.is_empty() {
+        body.insert("id".into(), json!(id));
+    }
+    if !port.is_empty() {
+        match port.parse::<u16>() {
+            Ok(value) if value > 0 => {
+                body.insert("port".into(), json!(value));
+            }
+            _ => return Err("Port must be a number between 1 and 65535".to_string()),
+        }
+    }
+    if !environment.is_empty() {
+        body.insert("environment".into(), json!(environment));
+    }
+    if !sql_username.is_empty() {
+        body.insert("sql_username".into(), json!(sql_username));
+    }
+    // Passwords are sent verbatim (not trimmed).
+    if !fields[6].is_empty() {
+        body.insert("sql_password".into(), json!(fields[6]));
+    }
+    Ok(Value::Object(body))
+}
+
+/// `sqlaudit-agent-<id>-<os>.zip` with path-hostile characters replaced.
+pub fn bundle_filename(instance_id: &str, os: &str) -> String {
+    let safe: String = instance_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("sqlaudit-agent-{safe}-{os}.zip")
+}
+
+/// The user's Downloads folder if it exists, else the current directory.
+pub fn downloads_dir(home: Option<&str>, is_dir: impl Fn(&Path) -> bool) -> PathBuf {
+    if let Some(home) = home.map(str::trim).filter(|h| !h.is_empty()) {
+        let dir = Path::new(home).join("Downloads");
+        if is_dir(&dir) {
+            return dir;
+        }
+    }
+    PathBuf::from(".")
+}
+
+/// Saves bundle bytes into the Downloads folder and returns the written path.
+pub fn save_bundle(instance_id: &str, os: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    let home = std::env::var("USERPROFILE")
+        .ok()
+        .or_else(|| std::env::var("HOME").ok());
+    let dir = downloads_dir(home.as_deref(), |p| p.is_dir());
+    let dir = if dir == Path::new(".") {
+        std::env::current_dir().unwrap_or(dir)
+    } else {
+        dir
+    };
+    let path = dir.join(bundle_filename(instance_id, os));
+    std::fs::write(&path, bytes)
+        .map_err(|err| format!("Could not save {}: {err}", path.display()))?;
+    Ok(path)
 }
 
 #[cfg(test)]
@@ -494,6 +813,85 @@ mod tests {
             unreachable_message("http://127.0.0.1:8080"),
             "Control plane not reachable at http://127.0.0.1:8080 — start controld"
         );
+    }
+
+    #[test]
+    fn alarm_payloads_deserialize_and_summarize() {
+        let rules: Vec<AlarmRule> = serde_json::from_str(
+            r#"[{"id":"r1","name":"Burst","filter":{"category":"login","action":"LOGIN_FAILED","success":false},"group_by":["principal","instance_id"],"threshold":5,"window_seconds":600,"notify_channel":"log","notify_target":"","enabled":true,"created_at":"2026-01-01T00:00:00Z"}]"#,
+        )
+        .unwrap();
+        assert_eq!(rules[0].filter.summary(), "login · LOGIN_FAILED · failed");
+        assert_eq!(rules[0].group_by, ["principal", "instance_id"]);
+        assert!(rules[0].enabled);
+        assert_eq!(RuleFilter::default().summary(), "any event");
+        let incidents: Vec<Incident> = serde_json::from_str(
+            r#"[{"id":"i1","rule_id":"r1","rule_name":"Burst","group_key":"sa|sql1","status":"open","event_count":7,"opened_at":"2026-01-01T00:00:00Z","last_event_at":"2026-01-01T00:05:00Z","closed_at":null}]"#,
+        )
+        .unwrap();
+        assert_eq!(incidents[0].event_count, 7);
+        assert_eq!(incidents[0].closed_at, None);
+    }
+
+    #[test]
+    fn template_rule_matches_s5() {
+        let body = template_rule_body();
+        assert_eq!(body["filter"]["category"], "login");
+        assert_eq!(body["filter"]["action"], "LOGIN_FAILED");
+        assert_eq!(body["group_by"], json!(["principal", "instance_id"]));
+        assert_eq!(body["threshold"], 5);
+        assert_eq!(body["window_seconds"], 600);
+        assert_eq!(body["notify_channel"], "log");
+    }
+
+    fn form(values: [&str; FORM_FIELD_COUNT]) -> [String; FORM_FIELD_COUNT] {
+        values.map(str::to_string)
+    }
+
+    #[test]
+    fn instance_body_validates_and_omits_blanks() {
+        assert_eq!(
+            instance_body(&form(["", "", "h", "", "", "", ""])).unwrap_err(),
+            "Name is required"
+        );
+        assert_eq!(
+            instance_body(&form(["n", "", " ", "", "", "", ""])).unwrap_err(),
+            "Host is required"
+        );
+        assert_eq!(
+            instance_body(&form(["n", "", "h", "99999", "", "", ""])).unwrap_err(),
+            "Port must be a number between 1 and 65535"
+        );
+        assert_eq!(
+            instance_body(&form(["n", "", "h", "", "", "", ""])).unwrap(),
+            json!({"name":"n","host":"h"})
+        );
+        assert_eq!(
+            instance_body(&form([" n ", "i", "h", "1433", "prod", "u", " p "])).unwrap(),
+            json!({"name":"n","id":"i","host":"h","port":1433,"environment":"prod","sql_username":"u","sql_password":" p "})
+        );
+    }
+
+    #[test]
+    fn bundle_filename_and_downloads_dir() {
+        assert_eq!(
+            bundle_filename("sql-prod_01", "windows"),
+            "sqlaudit-agent-sql-prod_01-windows.zip"
+        );
+        assert_eq!(
+            bundle_filename("a/b c", "linux"),
+            "sqlaudit-agent-a_b_c-linux.zip"
+        );
+        let downloads = Path::new("/home/u").join("Downloads");
+        assert_eq!(
+            downloads_dir(Some("/home/u"), |p| p == downloads),
+            downloads
+        );
+        assert_eq!(
+            downloads_dir(Some("/home/u"), |_| false),
+            PathBuf::from(".")
+        );
+        assert_eq!(downloads_dir(None, |_| true), PathBuf::from("."));
     }
 
     #[test]
