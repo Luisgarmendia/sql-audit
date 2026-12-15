@@ -1,0 +1,209 @@
+package factory
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/sqlaudit/control-plane/internal/store"
+)
+
+const (
+	defaultSQLServerPort = 1433
+	defaultCategories    = "login,permission,ddl"
+	maxInstanceIDLen     = 64
+)
+
+// Instance is the full stored instance record (an alias for
+// store.InstanceRecord so the store and factory share one type).
+type Instance = store.InstanceRecord
+
+// InstanceInput is the operator's registration input for a SQL Server
+// instance. ID may be empty, in which case a slug is derived from Name.
+// Categories is a CSV list; empty selects login,permission,ddl.
+type InstanceInput struct {
+	ID          string
+	Name        string
+	Engine      string
+	Host        string
+	Port        int
+	Environment string
+	SQLUsername string
+	SQLPassword string
+	Categories  string
+}
+
+var allowedCategories = map[string]bool{
+	"login":      true,
+	"permission": true,
+	"ddl":        true,
+	"dml":        true,
+	"admin":      true,
+}
+
+// Register validates in, encrypts the SQL password with masterKey and stores
+// the instance. A duplicate id is rejected. Passwords are never included in
+// returned errors.
+func Register(ctx context.Context, st *store.Store, masterKey []byte, in InstanceInput) (Instance, error) {
+	if err := checkMasterKey(masterKey); err != nil {
+		return Instance{}, err
+	}
+	norm, err := validateInput(in)
+	if err != nil {
+		return Instance{}, err
+	}
+	if _, err := st.GetInstance(ctx, norm.ID); err == nil {
+		return Instance{}, fmt.Errorf("register instance %s: already exists", norm.ID)
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return Instance{}, fmt.Errorf("register instance %s: %w", norm.ID, err)
+	}
+
+	var enc []byte
+	if norm.SQLPassword != "" {
+		plaintext := []byte(norm.SQLPassword)
+		enc, err = sealSecret(masterKey, plaintext)
+		clear(plaintext)
+		if err != nil {
+			return Instance{}, fmt.Errorf("register instance %s: encrypt sql password: %w", norm.ID, err)
+		}
+	}
+	now := time.Now().UTC()
+	inst := Instance{
+		ID:             norm.ID,
+		Name:           norm.Name,
+		Engine:         norm.Engine,
+		Host:           norm.Host,
+		Port:           norm.Port,
+		Environment:    norm.Environment,
+		SQLUsername:    norm.SQLUsername,
+		SQLPasswordEnc: enc,
+		Categories:     norm.Categories,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	if err := st.SaveInstance(ctx, inst); err != nil {
+		return Instance{}, fmt.Errorf("register instance %s: %w", norm.ID, err)
+	}
+	return inst, nil
+}
+
+func validateInput(in InstanceInput) (InstanceInput, error) {
+	name := strings.TrimSpace(in.Name)
+	id := in.ID
+	if id == "" {
+		id = slugify(name)
+		if id == "" {
+			return InstanceInput{}, errors.New("instance id or name is required")
+		}
+	} else {
+		if strings.TrimSpace(id) != id {
+			return InstanceInput{}, errors.New("instance id must not have surrounding whitespace")
+		}
+		if err := validateID(id); err != nil {
+			return InstanceInput{}, err
+		}
+	}
+	if name == "" {
+		name = id
+	}
+	engine := strings.ToLower(strings.TrimSpace(in.Engine))
+	if engine != "sqlserver" {
+		return InstanceInput{}, fmt.Errorf("engine must be sqlserver, got %q", in.Engine)
+	}
+	host := strings.TrimSpace(in.Host)
+	if host == "" {
+		return InstanceInput{}, errors.New("host must not be empty")
+	}
+	port := in.Port
+	if port == 0 {
+		port = defaultSQLServerPort
+	}
+	if port < 1 || port > 65535 {
+		return InstanceInput{}, fmt.Errorf("port must be between 1 and 65535, got %d", port)
+	}
+	categories, err := normalizeCategories(in.Categories)
+	if err != nil {
+		return InstanceInput{}, err
+	}
+	return InstanceInput{
+		ID:          id,
+		Name:        name,
+		Engine:      engine,
+		Host:        host,
+		Port:        port,
+		Environment: strings.TrimSpace(in.Environment),
+		SQLUsername: in.SQLUsername,
+		SQLPassword: in.SQLPassword,
+		Categories:  categories,
+	}, nil
+}
+
+func normalizeCategories(raw string) (string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return defaultCategories, nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, part := range strings.Split(raw, ",") {
+		c := strings.ToLower(strings.TrimSpace(part))
+		if c == "" {
+			continue
+		}
+		if !allowedCategories[c] {
+			return "", fmt.Errorf("unknown category %q (allowed: login, permission, ddl, dml, admin)", c)
+		}
+		if !seen[c] {
+			seen[c] = true
+			out = append(out, c)
+		}
+	}
+	if len(out) == 0 {
+		return defaultCategories, nil
+	}
+	return strings.Join(out, ","), nil
+}
+
+// validateID restricts instance ids to characters that are safe both as a
+// certificate identity and inside the generated installer scripts/file paths.
+func validateID(id string) error {
+	if id == "" {
+		return errors.New("instance id must not be empty")
+	}
+	if len(id) > maxInstanceIDLen {
+		return fmt.Errorf("instance id longer than %d bytes", maxInstanceIDLen)
+	}
+	for i, r := range id {
+		isAlnum := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
+		if i == 0 {
+			if !isAlnum {
+				return fmt.Errorf("instance id %q must start with a letter or digit", id)
+			}
+			continue
+		}
+		if !isAlnum && r != '-' && r != '_' && r != '.' {
+			return fmt.Errorf("instance id %q contains unsafe characters", id)
+		}
+	}
+	return nil
+}
+
+func slugify(name string) string {
+	var b strings.Builder
+	lastDash := false
+	for _, r := range strings.ToLower(name) {
+		isAlnum := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9')
+		if isAlnum {
+			b.WriteRune(r)
+			lastDash = false
+			continue
+		}
+		if b.Len() > 0 && !lastDash {
+			b.WriteByte('-')
+			lastDash = true
+		}
+	}
+	return strings.Trim(b.String(), "-")
+}
