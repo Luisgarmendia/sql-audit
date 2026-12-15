@@ -14,8 +14,10 @@ pub const DESCRIPTION: &str =
     "Collects SQL Server audit events and reports them to the SQL Audit platform over mTLS.";
 pub const PUBLISHER: &str = "SQL Audit";
 pub const UNIT_NAME: &str = "sqlaudit-platform-agent.service";
-pub const WINDOWS_DEFAULT_DIR: &str = r"C:\Program Files\SQL Audit Platform Agent";
-pub const UNIX_DEFAULT_DIR: &str = "/opt/sqlaudit-platform-agent";
+pub const WINDOWS_DEFAULT_DIR: &str = r"C:\Program Files\SQL Audit Platform\agent";
+pub const LEGACY_WINDOWS_DEFAULT_DIR: &str = r"C:\Program Files\SQL Audit Platform Agent";
+pub const UNIX_DEFAULT_DIR: &str = "/opt/sql-audit-platform/agent";
+pub const LEGACY_UNIX_DEFAULT_DIR: &str = "/opt/sqlaudit-platform-agent";
 pub const CONF_NAME: &str = "agent.conf";
 pub const CERT_NAME: &str = "client.crt";
 pub const KEY_NAME: &str = "client.key";
@@ -34,6 +36,16 @@ pub fn default_install_dir() -> PathBuf {
         WINDOWS_DEFAULT_DIR
     } else {
         UNIX_DEFAULT_DIR
+    })
+}
+
+/// Default install directory used before the move under the common platform root.
+/// Still recognised as ours so existing installations can be upgraded or uninstalled.
+pub fn legacy_default_install_dir() -> PathBuf {
+    PathBuf::from(if cfg!(windows) {
+        LEGACY_WINDOWS_DEFAULT_DIR
+    } else {
+        LEGACY_UNIX_DEFAULT_DIR
     })
 }
 
@@ -356,7 +368,7 @@ mod tests {
 
     #[test]
     fn uninstall_values_match_the_contract() {
-        let v = uninstall_values(r"C:\Program Files\SQL Audit Agent", "1.2.3");
+        let v = uninstall_values(WINDOWS_DEFAULT_DIR, "1.2.3");
         let s = |k: &str| match v.iter().find(|(n, _)| *n == k).map(|(_, x)| x) {
             Some(RegValue::Str(s)) => s.clone(),
             other => panic!("{k}: {other:?}"),
@@ -364,14 +376,17 @@ mod tests {
         assert_eq!(s("DisplayName"), "SQL Audit Platform Agent");
         assert_eq!(s("Publisher"), "SQL Audit");
         assert_eq!(s("DisplayVersion"), "1.2.3");
-        assert_eq!(s("InstallLocation"), r"C:\Program Files\SQL Audit Agent");
+        assert_eq!(
+            s("InstallLocation"),
+            r"C:\Program Files\SQL Audit Platform\agent"
+        );
         assert_eq!(
             s("UninstallString"),
-            r#""C:\Program Files\SQL Audit Agent\agent-bin.exe" uninstall"#
+            r#""C:\Program Files\SQL Audit Platform\agent\agent-bin.exe" uninstall"#
         );
         assert_eq!(
             s("QuietUninstallString"),
-            r#""C:\Program Files\SQL Audit Agent\agent-bin.exe" uninstall --quiet"#
+            r#""C:\Program Files\SQL Audit Platform\agent\agent-bin.exe" uninstall --quiet"#
         );
         assert!(v.contains(&("NoModify", RegValue::Dword(1))));
         assert!(v.contains(&("NoRepair", RegValue::Dword(1))));
@@ -392,10 +407,24 @@ mod tests {
     }
 
     #[test]
+    fn default_install_dirs_live_under_the_common_platform_root() {
+        assert_eq!(
+            WINDOWS_DEFAULT_DIR,
+            r"C:\Program Files\SQL Audit Platform\agent"
+        );
+        assert_eq!(UNIX_DEFAULT_DIR, "/opt/sql-audit-platform/agent");
+        assert_eq!(
+            LEGACY_WINDOWS_DEFAULT_DIR,
+            r"C:\Program Files\SQL Audit Platform Agent"
+        );
+        assert_eq!(LEGACY_UNIX_DEFAULT_DIR, "/opt/sqlaudit-platform-agent");
+    }
+
+    #[test]
     fn systemd_unit_runs_the_service_subcommand_and_restarts_always() {
-        let unit = systemd_unit("/opt/sqlaudit-platform-agent");
+        let unit = systemd_unit(UNIX_DEFAULT_DIR);
         assert!(unit.contains(
-            "ExecStart=/opt/sqlaudit-platform-agent/agent-bin service --config /opt/sqlaudit-platform-agent/agent.conf\n"
+            "ExecStart=/opt/sql-audit-platform/agent/agent-bin service --config /opt/sql-audit-platform/agent/agent.conf\n"
         ));
         assert!(unit.contains("Restart=always\n"));
         assert!(unit.contains("WantedBy=multi-user.target\n"));
@@ -420,10 +449,16 @@ mod tests {
     fn ownership_accepts_only_our_exe_inside_an_expected_dir() {
         let dirs = [
             PathBuf::from(WINDOWS_DEFAULT_DIR),
+            PathBuf::from(LEGACY_WINDOWS_DEFAULT_DIR),
             PathBuf::from(r"D:\custom\"),
         ];
         let ours = windows_bin_path(WINDOWS_DEFAULT_DIR);
         assert!(owns_command(&ours, &dirs));
+        // The legacy default directory is still ours (upgrade/uninstall of an old install).
+        assert!(owns_command(
+            &windows_bin_path(LEGACY_WINDOWS_DEFAULT_DIR),
+            &dirs
+        ));
         // Case-insensitive, trailing-slash tolerant, second expected dir.
         assert!(owns_command(
             r#""c:\PROGRAM FILES\sql audit platform agent\AGENT-BIN.EXE" service --config x"#,
@@ -454,12 +489,23 @@ mod tests {
 
     #[test]
     fn ownership_applies_to_systemd_exec_start() {
-        let dirs = [PathBuf::from(UNIX_DEFAULT_DIR)];
+        let dirs = [
+            PathBuf::from(UNIX_DEFAULT_DIR),
+            PathBuf::from(LEGACY_UNIX_DEFAULT_DIR),
+        ];
+        assert!(owns_command(
+            "/opt/sql-audit-platform/agent/agent-bin service --config /opt/sql-audit-platform/agent/agent.conf",
+            &dirs
+        ));
         assert!(owns_command(
             "/opt/sqlaudit-platform-agent/agent-bin service --config /opt/sqlaudit-platform-agent/agent.conf",
             &dirs
         ));
         assert!(!owns_command("/usr/bin/other-agent --run", &dirs));
+        assert!(!owns_command(
+            "/opt/sql-audit-platform/agent-other/agent-bin service",
+            &dirs
+        ));
     }
 
     #[test]

@@ -104,10 +104,14 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
         .context("starting the async runtime")
 }
 
-/// Directories an install of ours may live in: the requested one, the platform default
-/// and the one recorded by a previous install.
+/// Directories an install of ours may live in: the requested one, the platform default,
+/// the legacy default and the one recorded by a previous install.
 fn owned_dirs(requested: &Path) -> Vec<PathBuf> {
-    let mut dirs = vec![requested.to_path_buf(), plan::default_install_dir()];
+    let mut dirs = vec![
+        requested.to_path_buf(),
+        plan::default_install_dir(),
+        plan::legacy_default_install_dir(),
+    ];
     dirs.extend(platform::registered_install_dir());
     dirs
 }
@@ -406,6 +410,14 @@ mod tests {
         assert_eq!(e.to_string(), "missing value for --config");
         let e = parse_install_args(&s(&["--config", "a", "--nope"])).unwrap_err();
         assert_eq!(e.to_string(), "unknown argument: --nope");
+    }
+
+    #[test]
+    fn owned_dirs_include_legacy_default_directory() {
+        let dirs = owned_dirs(Path::new("/requested"));
+        assert!(dirs.contains(&PathBuf::from("/requested")));
+        assert!(dirs.contains(&plan::default_install_dir()));
+        assert!(dirs.contains(&plan::legacy_default_install_dir()));
     }
 
     #[test]
