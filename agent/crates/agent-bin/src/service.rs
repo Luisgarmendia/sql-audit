@@ -1,0 +1,205 @@
+//! `agent-bin service --config <path>`: the entry point the service manager starts.
+//!
+//! On Windows it speaks the Service Control Manager protocol (dispatcher, Stop and
+//! Shutdown handling, Running/Stopped reporting) and logs to
+//! `<install-dir>\logs\agent.log`. Elsewhere it runs in the foreground (systemd).
+
+use anyhow::Result;
+use std::process::ExitCode;
+
+#[cfg(not(windows))]
+pub fn run(args: Vec<String>) -> Result<ExitCode> {
+    crate::run_foreground(args)
+}
+
+#[cfg(windows)]
+pub fn run(args: Vec<String>) -> Result<ExitCode> {
+    windows::run(args)
+}
+
+/// Log file of a service started with `args`: `logs\agent.log` next to the config file
+/// given by `--config`, else next to the executable.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn log_path(args: &[String], exe_dir: &std::path::Path) -> std::path::PathBuf {
+    let dir = args
+        .windows(2)
+        .find(|w| w[0] == "--config")
+        .and_then(|w| std::path::Path::new(&w[1]).parent())
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(exe_dir);
+    dir.join("logs").join("agent.log")
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::log_path;
+    use crate::config;
+    use crate::logfile::{SizeCappedLog, MAX_LOG_BYTES};
+    use crate::plan::SERVICE_NAME;
+    use crate::runner;
+    use anyhow::{Context, Result};
+    use std::ffi::OsString;
+    use std::process::ExitCode;
+    use std::sync::OnceLock;
+    use std::time::Duration;
+    use tokio::sync::watch;
+    use tracing_subscriber::EnvFilter;
+    use windows_service::service::{
+        ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus,
+        ServiceType,
+    };
+    use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
+    use windows_service::{define_windows_service, service_dispatcher};
+
+    /// `ERROR_FAILED_SERVICE_CONTROLLER_CONNECT`: not started by the SCM.
+    const NOT_STARTED_BY_SCM: i32 = 1063;
+    const STOP_WAIT_HINT: Duration = Duration::from_secs(30);
+
+    static ARGS: OnceLock<Vec<String>> = OnceLock::new();
+
+    define_windows_service!(ffi_service_main, service_main);
+
+    pub fn run(args: Vec<String>) -> Result<ExitCode> {
+        let _ = ARGS.set(args);
+        match service_dispatcher::start(SERVICE_NAME, ffi_service_main) {
+            Ok(()) => Ok(ExitCode::SUCCESS),
+            Err(windows_service::Error::Winapi(e))
+                if e.raw_os_error() == Some(NOT_STARTED_BY_SCM) =>
+            {
+                anyhow::bail!(
+                    "`service` is the Windows Service Control Manager entry point and cannot \
+                     run from a console; run agent-bin without a subcommand to run in the \
+                     foreground, or use `agent-bin install`"
+                )
+            }
+            Err(e) => Err(e).context("starting the service dispatcher"),
+        }
+    }
+
+    fn service_main(_scm_args: Vec<OsString>) {
+        // Nothing to report to: the process exit code is the only channel left.
+        if run_service().is_err() {
+            std::process::exit(1);
+        }
+    }
+
+    fn status(state: ServiceState, exit: ServiceExitCode) -> ServiceStatus {
+        let running = state == ServiceState::Running;
+        ServiceStatus {
+            service_type: ServiceType::OWN_PROCESS,
+            current_state: state,
+            controls_accepted: if running {
+                ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN
+            } else {
+                ServiceControlAccept::empty()
+            },
+            exit_code: exit,
+            checkpoint: 0,
+            wait_hint: match state {
+                ServiceState::StartPending | ServiceState::StopPending => STOP_WAIT_HINT,
+                _ => Duration::default(),
+            },
+            process_id: None,
+        }
+    }
+
+    fn run_service() -> Result<()> {
+        let (stop_tx, mut stop_rx) = watch::channel(false);
+        let handle = service_control_handler::register(SERVICE_NAME, move |event| match event {
+            ServiceControl::Stop | ServiceControl::Shutdown => {
+                let _ = stop_tx.send(true);
+                ServiceControlHandlerResult::NoError
+            }
+            ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
+            _ => ServiceControlHandlerResult::NotImplemented,
+        })
+        .context("registering the service control handler")?;
+        handle
+            .set_service_status(status(
+                ServiceState::StartPending,
+                ServiceExitCode::Win32(0),
+            ))
+            .context("reporting StartPending")?;
+
+        let outcome = serve(&handle, &mut stop_rx);
+
+        let exit = match &outcome {
+            Ok(()) => ServiceExitCode::Win32(0),
+            Err(e) => {
+                tracing::error!(error = %format!("{e:#}"), "agent stopped with an error");
+                ServiceExitCode::ServiceSpecific(1)
+            }
+        };
+        let _ = handle.set_service_status(status(ServiceState::Stopped, exit));
+        outcome
+    }
+
+    fn serve(
+        handle: &service_control_handler::ServiceStatusHandle,
+        stop_rx: &mut watch::Receiver<bool>,
+    ) -> Result<()> {
+        let args = ARGS.get().cloned().unwrap_or_default();
+        let exe_dir = std::env::current_exe()
+            .context("locating the executable")?
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_default();
+        let log = SizeCappedLog::open(&log_path(&args, &exe_dir), MAX_LOG_BYTES)
+            .context("opening the log file")?;
+        tracing_subscriber::fmt()
+            .with_env_filter(
+                EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+            )
+            .with_ansi(false)
+            .with_writer(log.into_writer())
+            .init();
+
+        let invocation = config::load(args, |k| std::env::var(k).ok(), Some(&exe_dir))
+            .context("invalid configuration")?;
+        for w in &invocation.warnings {
+            tracing::warn!("{w}");
+        }
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .context("starting the async runtime")?;
+        let handle = *handle;
+        runtime.block_on(runner::run(invocation.config, async move {
+            handle
+                .set_service_status(status(ServiceState::Running, ServiceExitCode::Win32(0)))
+                .context("reporting Running")?;
+            stop_rx
+                .wait_for(|stop| *stop)
+                .await
+                .context("waiting for the Stop request")?;
+            tracing::info!("service stop requested");
+            handle
+                .set_service_status(status(ServiceState::StopPending, ServiceExitCode::Win32(0)))
+                .context("reporting StopPending")?;
+            Ok(())
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn log_goes_next_to_the_config_file() {
+        let args = ["--config", "/opt/a/agent.conf"].map(String::from);
+        assert_eq!(
+            log_path(&args, Path::new("/exe")),
+            Path::new("/opt/a").join("logs").join("agent.log")
+        );
+    }
+
+    #[test]
+    fn log_falls_back_to_the_exe_dir_without_a_config_flag() {
+        assert_eq!(
+            log_path(&[], Path::new("/exe")),
+            Path::new("/exe").join("logs").join("agent.log")
+        );
+    }
+}
