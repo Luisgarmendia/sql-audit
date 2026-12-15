@@ -6,6 +6,7 @@
 *.out
 # Rust
 /agent/target/
+/desktop/target/
 # Web
 node_modules/
 # Generated protobuf code

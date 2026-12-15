@@ -14,6 +14,7 @@ control-plane/    Go module github.com/sqlaudit/control-plane
 proto/            buf module; gRPC/event contract (audit/v1)
 web/              Svelte 5 + Vite web UI source
   src/            views, components and shared constants
+desktop/          native GPUI desktop console (Rust crate sql-audit-desktop)
 docs/             architecture and engineering standards
 odd/              task and specification documents
 Makefile
@@ -46,6 +47,23 @@ npm run build  # writes index.html + assets/ into control-plane/internal/api/sta
 
 Or use `make web-install` and `make web-build`. The UI has no external CDN or font
 dependencies and works offline.
+
+## Desktop app
+
+The native GPUI console lives in `desktop/` (binary `sql-audit-desktop`). It reads the
+control-plane API over loopback (default `http://127.0.0.1:8080`; override with `--api
+target` or `SQLAUDIT_API`).
+
+```sh
+cd desktop
+cargo build
+cargo run                              # against http://127.0.0.1:8080
+cargo run -- --api http://127.0.0.1:9000
+```
+
+Or use `make desktop-build` / `make desktop-run`. Keys: `1`-`4` switch views, `j`/`k` or
+arrows move the selection, `Enter` toggles event details or drills into the audit log
+from Instances/Databases, `Esc` clears filters, `r` refreshes, `q` quits.
 
 See [docs/engineering-standards.md](docs/engineering-standards.md) and
 [docs/architecture.md](docs/architecture.md).
