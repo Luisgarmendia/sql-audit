@@ -12,6 +12,7 @@ use gpui_platform::application;
 
 use crate::args::Args;
 use crate::core::{self, InstallOutcome, Session};
+use crate::log;
 use crate::plan::{self, InstallConfig, UninstallConfig};
 use crate::titlebar;
 
@@ -349,10 +350,12 @@ impl Wizard {
             }
             Step::Config => {
                 if let Err(e) = self.form.validate() {
+                    log::warn(format!("configuration invalid: {e}"));
                     self.error = Some(e);
                 } else {
                     let cfg = self.form.apply();
                     if let Err(e) = cfg.validate() {
+                        log::warn(format!("configuration invalid: {e}"));
                         self.error = Some(e);
                     } else {
                         self.error = None;
@@ -410,14 +413,19 @@ impl Wizard {
                     self.error = None;
                 }
             }
-            Err(e) => self.error = Some(e),
+            Err(e) => {
+                log::fail(format!("cannot launch console: {e}"));
+                self.error = Some(e);
+            }
         }
         cx.notify();
     }
 
     fn start_install(&mut self, cx: &mut Context<Self>) {
         let Some(session) = self.session.clone() else {
-            self.error = Some("the installer payload is not available".into());
+            let msg = "the installer payload is not available".to_string();
+            log::fail(&msg);
+            self.error = Some(msg);
             return;
         };
         let cfg = self.applied_config.clone();
@@ -428,17 +436,36 @@ impl Wizard {
         self.error = None;
         let (tx, rx): (_, Receiver<Msg>) = mpsc::channel();
         std::thread::spawn(move || {
+            log::info("mode: wizard install");
+            core::log_install_config(&cfg);
             let line_tx = tx.clone();
-            let result = core::install(&session, &cfg, &mut |line| {
+            let mut sink = |line: String| {
+                log::append_raw(&line);
                 let _ = line_tx.send(Msg::Line(line));
-            });
+            };
+            let result = core::install(&session, &cfg, &mut sink);
             match result {
                 Ok(info) => {
+                    let lines = [
+                        format!("[OK] console URL: {}", info.console_url),
+                        format!("[OK] admin token: {}", info.token_path.display()),
+                        "[OK] result: success".to_string(),
+                    ];
+                    for line in lines {
+                        log::append_raw(&line);
+                        let _ = line_tx.send(Msg::Line(line));
+                    }
+                    core::persist_platform_log(&cfg.data_dir);
                     let _ = tx.send(Msg::Outcome(info));
                     let _ = tx.send(Msg::Done(true));
                 }
                 Err(e) => {
-                    let _ = tx.send(Msg::Line(format!("[FAIL] {e}")));
+                    let lines = [format!("[FAIL] {e}"), "[FAIL] result: failed".to_string()];
+                    for line in lines {
+                        log::append_raw(&line);
+                        let _ = line_tx.send(Msg::Line(line));
+                    }
+                    core::persist_platform_log(&cfg.data_dir);
                     let _ = tx.send(Msg::Done(false));
                 }
             }
@@ -458,16 +485,27 @@ impl Wizard {
         self.error = None;
         let (tx, rx): (_, Receiver<Msg>) = mpsc::channel();
         std::thread::spawn(move || {
+            log::info("mode: wizard uninstall");
+            core::log_uninstall_config(&cfg);
             let line_tx = tx.clone();
-            let result = core::uninstall(&cfg, &mut |line| {
+            let mut sink = |line: String| {
+                log::append_raw(&line);
                 let _ = line_tx.send(Msg::Line(line));
-            });
+            };
+            let result = core::uninstall(&cfg, &mut sink);
             match result {
                 Ok(()) => {
+                    let line = "[OK] result: success".to_string();
+                    log::append_raw(&line);
+                    let _ = line_tx.send(Msg::Line(line));
                     let _ = tx.send(Msg::Done(true));
                 }
                 Err(e) => {
-                    let _ = tx.send(Msg::Line(format!("[FAIL] {e}")));
+                    let lines = [format!("[FAIL] {e}"), "[FAIL] result: failed".to_string()];
+                    for line in lines {
+                        log::append_raw(&line);
+                        let _ = line_tx.send(Msg::Line(line));
+                    }
                     let _ = tx.send(Msg::Done(false));
                 }
             }
@@ -762,7 +800,26 @@ impl Wizard {
         out
     }
 
-    fn render_job(&self, title: &str, ok_text: &str, fail_text: &str) -> Div {
+    fn log_row(&self, cx: &mut Context<Self>) -> Div {
+        self.row(
+            "Log file",
+            div()
+                .child(
+                    div()
+                        .text_color(rgb(TEXT))
+                        .child(log::display_log_path().display().to_string()),
+                )
+                .child(self.button("Open log", true, false, cx, open_log_action)),
+        )
+    }
+
+    fn render_job(
+        &self,
+        title: &str,
+        ok_text: &str,
+        fail_text: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let (text, color) = if self.running {
             ("Running…", MUTED)
         } else if self.success {
@@ -770,13 +827,17 @@ impl Wizard {
         } else {
             (fail_text, FAIL)
         };
-        div()
+        let mut col = div()
             .flex()
             .flex_col()
             .gap(px(10.0))
             .child(heading(title))
             .child(self.render_output())
-            .child(div().text_color(rgb(color)).child(text.to_string()))
+            .child(div().text_color(rgb(color)).child(text.to_string()));
+        if !self.running && !self.success {
+            col = col.child(self.log_row(cx));
+        }
+        col
     }
 
     fn render_done_install(&self, cx: &mut Context<Self>) -> Div {
@@ -812,6 +873,7 @@ impl Wizard {
             ))
             .child(kv("Console URL", console_url))
             .child(kv("Admin token", token_path))
+            .child(self.log_row(cx))
             .child(
                 self.button("Launch console", true, false, cx, |w, cx| {
                     w.open_console(cx)
@@ -856,7 +918,7 @@ impl Wizard {
         col
     }
 
-    fn render_done_uninstall(&self) -> Div {
+    fn render_done_uninstall(&self, cx: &mut Context<Self>) -> Div {
         let mut col = div()
             .flex()
             .flex_col()
@@ -879,8 +941,12 @@ impl Wizard {
                 format!("{} (kept)", self.uninstall_data_dir.display())
             },
         ));
-        col
+        col.child(self.log_row(cx))
     }
+}
+
+fn open_log_action(_w: &mut Wizard, _cx: &mut Context<Wizard>) {
+    let _ = log::open_log();
 }
 
 fn heading(text: &str) -> Div {
@@ -934,16 +1000,18 @@ impl Render for Wizard {
                 "Install",
                 "Installation finished. Press Next.",
                 "Installation failed. See the output above.",
+                cx,
             ),
             Step::ConfirmUninstall => self.render_confirm_uninstall(cx),
             Step::Uninstalling => self.render_job(
                 "Uninstall",
                 "Uninstall finished. Press Next.",
                 "Uninstall failed. See the output above.",
+                cx,
             ),
             Step::Done => match self.mode {
                 Mode::Install => self.render_done_install(cx),
-                Mode::Uninstall => self.render_done_uninstall(),
+                Mode::Uninstall => self.render_done_uninstall(cx),
             },
             Step::Fatal => div()
                 .flex()
@@ -954,7 +1022,8 @@ impl Render for Wizard {
                     div()
                         .text_color(rgb(FAIL))
                         .child(self.error.clone().unwrap_or_else(|| "setup failed".into())),
-                ),
+                )
+                .child(self.log_row(cx)),
         };
         let fatal = self.step == Step::Fatal;
         let last = matches!(self.step, Step::Done | Step::Fatal);

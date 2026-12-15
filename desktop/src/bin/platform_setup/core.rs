@@ -6,6 +6,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use crate::log;
 use crate::payload;
 use crate::plan::{
     self, InstallConfig, UninstallConfig, ADMIN_TOKEN_NAME, AGENT_BIN_DIR, CONTROLD_EXE_NAME,
@@ -39,8 +40,47 @@ pub fn no_elevate() -> bool {
 }
 
 /// Extracts the payload appended to this executable into a fresh temp dir.
+pub fn log_install_config(cfg: &InstallConfig) {
+    log::info(format!(
+        "config: HTTP_ADDR={} GRPC_ADDR={} INSTALL_DIR={} DATA_DIR={} ADVERTISE_ADDR={} LAUNCH={}",
+        cfg.http_addr,
+        cfg.grpc_addr,
+        cfg.install_dir.display(),
+        cfg.data_dir.display(),
+        if cfg.advertise_addr.is_empty() {
+            "<empty>"
+        } else {
+            cfg.advertise_addr.as_str()
+        },
+        if cfg.launch { "1" } else { "0" }
+    ));
+}
+
+pub fn log_uninstall_config(cfg: &UninstallConfig) {
+    log::info(format!(
+        "config: INSTALL_DIR={} DATA_DIR={} KEEP_DATA={}",
+        cfg.install_dir.display(),
+        cfg.data_dir.display(),
+        if cfg.keep_data { "1" } else { "0" }
+    ));
+}
+
+/// Copies the run log to `<DATA_DIR>\logs\platform-setup.log` (never fails the install).
+pub fn persist_platform_log(data_dir: &Path) {
+    if data_dir.as_os_str().is_empty() {
+        return;
+    }
+    log::persist_to(&data_dir.join("logs").join("platform-setup.log"));
+}
+
+/// Extracts the payload appended to this executable into a fresh temp dir.
 pub fn prepare() -> Result<Session, String> {
-    let zip = payload::read_own_payload().map_err(|e| e.to_string())?;
+    let zip = payload::read_own_payload().map_err(|e| {
+        let msg = e.to_string();
+        log::fail(format!("payload read failed: {msg}"));
+        msg
+    })?;
+    log::info(format!("payload: {} bytes", zip.len()));
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -49,7 +89,12 @@ pub fn prepare() -> Result<Session, String> {
         "sqlaudit-platform-setup-{}-{nanos}",
         std::process::id()
     ));
-    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create temp dir: {e}"))?;
+    std::fs::create_dir_all(&dir).map_err(|e| {
+        let msg = format!("cannot create temp dir: {e}");
+        log::fail(&msg);
+        msg
+    })?;
+    log::info(format!("extracting payload to {}", dir.display()));
     let session = Session { dir };
     if let Err(e) = payload::extract(&zip, &session.dir) {
         session.cleanup();
@@ -57,28 +102,59 @@ pub fn prepare() -> Result<Session, String> {
     }
     for required in [CONTROLD_EXE_NAME, DESKTOP_EXE_NAME] {
         if !session.dir.join(required).is_file() {
+            let msg = format!("payload is missing {required}");
+            log::fail(&msg);
             session.cleanup();
-            return Err(format!("payload is missing {required}"));
+            return Err(msg);
         }
     }
+    log::ok(format!("payload extracted to {}", session.dir.display()));
     Ok(session)
 }
 
 /// Extracts to an explicit directory (troubleshooting).
 pub fn extract_to(dir: &Path) -> Result<(), String> {
-    let zip = payload::read_own_payload().map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let zip = payload::read_own_payload().map_err(|e| {
+        let msg = e.to_string();
+        log::fail(format!("payload read failed: {msg}"));
+        msg
+    })?;
+    log::info(format!("payload: {} bytes", zip.len()));
+    std::fs::create_dir_all(dir).map_err(|e| {
+        let msg = format!("cannot create {}: {e}", dir.display());
+        log::fail(&msg);
+        msg
+    })?;
     payload::extract(&zip, dir)
 }
 
 fn copy_file(src: &Path, dst: &Path) -> Result<(), String> {
     if let Some(parent) = dst.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            let msg = format!("cannot create {}: {e}", parent.display());
+            log::fail(format!(
+                "cannot copy {} -> {}: {msg}",
+                src.display(),
+                dst.display()
+            ));
+            return Err(msg);
+        }
     }
-    std::fs::copy(src, dst)
-        .map_err(|e| format!("cannot copy {} to {}: {e}", src.display(), dst.display()))?;
-    Ok(())
+    match std::fs::copy(src, dst) {
+        Ok(bytes) => {
+            log::ok(format!(
+                "copied {} -> {} ({bytes} bytes)",
+                src.display(),
+                dst.display()
+            ));
+            Ok(())
+        }
+        Err(e) => {
+            let msg = format!("cannot copy {} to {}: {e}", src.display(), dst.display());
+            log::fail(format!("{} -> {}: {e}", src.display(), dst.display()));
+            Err(msg)
+        }
+    }
 }
 
 /// Runs a child process, streaming each stdout/stderr line to `on_line`.
@@ -89,6 +165,11 @@ pub fn run_process(
     cwd: Option<&Path>,
     on_line: &mut dyn FnMut(String),
 ) -> Result<(), String> {
+    let program_text = program.display().to_string();
+    on_line(format!(
+        "[CMD] {}",
+        log::command_line(&program_text, args, cwd)
+    ));
     let mut cmd = Command::new(program);
     cmd.args(args)
         .stdin(Stdio::null())
@@ -102,18 +183,23 @@ pub fn run_process(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("cannot start {}: {e}", program.display()))?;
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            let msg = format!("cannot start {}: {e}", program.display());
+            on_line(format!("[FAIL] {msg}"));
+            return Err(msg);
+        }
+    };
     let (tx, rx) = mpsc::channel::<String>();
     let mut readers = Vec::new();
     if let Some(out) = child.stdout.take() {
         let tx = tx.clone();
-        readers.push(std::thread::spawn(move || pump(out, tx)));
+        readers.push(std::thread::spawn(move || pump(out, tx, "stdout")));
     }
     if let Some(err) = child.stderr.take() {
         let tx = tx.clone();
-        readers.push(std::thread::spawn(move || pump(err, tx)));
+        readers.push(std::thread::spawn(move || pump(err, tx, "stderr")));
     }
     drop(tx);
     for line in rx {
@@ -122,42 +208,80 @@ pub fn run_process(
     for r in readers {
         let _ = r.join();
     }
-    let status = child
-        .wait()
-        .map_err(|e| format!("cannot wait for {}: {e}", program.display()))?;
+    let status = match child.wait() {
+        Ok(status) => status,
+        Err(e) => {
+            let msg = format!("cannot wait for {}: {e}", program.display());
+            on_line(format!("[FAIL] {msg}"));
+            return Err(msg);
+        }
+    };
+    let code = status
+        .code()
+        .map(|c| c.to_string())
+        .unwrap_or_else(|| "?".into());
     if !status.success() {
         let sub = args.first().map(String::as_str).unwrap_or("");
+        on_line(format!(
+            "[FAIL] {} exited with code {code}",
+            program.display()
+        ));
         return Err(format!(
-            "{} {sub} failed with exit code {}",
-            program.display(),
-            status
-                .code()
-                .map(|c| c.to_string())
-                .unwrap_or_else(|| "?".into())
+            "{} {sub} failed with exit code {code}",
+            program.display()
         ));
     }
+    on_line(format!(
+        "[OK] {} exited with code {code}",
+        program.display()
+    ));
     Ok(())
 }
 
-fn pump(reader: impl std::io::Read, tx: mpsc::Sender<String>) {
+fn pump(reader: impl std::io::Read, tx: mpsc::Sender<String>, stream: &'static str) {
     for line in BufReader::new(reader).lines().map_while(Result::ok) {
-        let _ = tx.send(line);
+        let formatted = if stream == "stderr" {
+            format!("[OUT] stderr: {line}")
+        } else {
+            format!("[OUT] {line}")
+        };
+        let _ = tx.send(formatted);
     }
 }
 
-fn wait_for_service_stopped() -> Result<(), String> {
-    let deadline = Instant::now() + Duration::from_secs(20);
+fn wait_for_service_stopped(on_line: &mut dyn FnMut(String)) -> Result<(), String> {
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(20);
     loop {
         match sys::query_service_status()? {
-            None => return Ok(()),
-            Some(status) if status.state == plan::SERVICE_STATE_STOPPED => return Ok(()),
+            None => {
+                on_line(format!(
+                    "[OK] service {} stopped after {:.1}s (service absent)",
+                    plan::SERVICE_NAME,
+                    start.elapsed().as_secs_f64()
+                ));
+                return Ok(());
+            }
+            Some(status) if status.state == plan::SERVICE_STATE_STOPPED => {
+                on_line(format!(
+                    "[OK] service {} stopped after {:.1}s",
+                    plan::SERVICE_NAME,
+                    start.elapsed().as_secs_f64()
+                ));
+                return Ok(());
+            }
             Some(_) => {}
         }
         if Instant::now() >= deadline {
-            return Err(format!(
+            let msg = format!(
                 "the {} service did not stop within 20 seconds; stop it manually and run setup again",
                 plan::SERVICE_NAME
+            );
+            on_line(format!(
+                "[FAIL] {msg} (waited {:.1}s)",
+                start.elapsed().as_secs_f64()
             ));
+            return Err(msg);
         }
         std::thread::sleep(Duration::from_millis(500));
     }
@@ -173,8 +297,17 @@ fn prepare_existing_install(
     let mut upgraded = false;
     let service = sys::query_service_status()?;
     match plan::service_decision(service.as_ref(), &cfg.install_dir) {
-        plan::ServiceDecision::Absent => {}
+        plan::ServiceDecision::Absent => {
+            on_line(format!(
+                "[INFO] service decision: absent (no existing {} service)",
+                plan::SERVICE_NAME
+            ));
+        }
         plan::ServiceDecision::Foreign { bin_path } => {
+            on_line(format!(
+                "[FAIL] service decision: foreign service {} binPath={bin_path}",
+                plan::SERVICE_NAME
+            ));
             return Err(format!(
                 "service {} already exists but its binary is not under {} (binPath: {}); remove or rename the conflicting service first",
                 plan::SERVICE_NAME,
@@ -185,6 +318,11 @@ fn prepare_existing_install(
         plan::ServiceDecision::AlreadyStopped => {
             upgraded = true;
             on_line(format!(
+                "[INFO] service decision: owned service {} is already stopped (binPath: {})",
+                plan::SERVICE_NAME,
+                service.as_ref().map(|s| s.bin_path.as_str()).unwrap_or("")
+            ));
+            on_line(format!(
                 "[OK] existing control plane service {} is already stopped",
                 plan::SERVICE_NAME
             ));
@@ -192,10 +330,15 @@ fn prepare_existing_install(
         plan::ServiceDecision::WaitStop => {
             upgraded = true;
             on_line(format!(
+                "[INFO] service decision: owned service {} stop pending (binPath: {})",
+                plan::SERVICE_NAME,
+                service.as_ref().map(|s| s.bin_path.as_str()).unwrap_or("")
+            ));
+            on_line(format!(
                 "[OK] waiting for existing control plane service {} to stop",
                 plan::SERVICE_NAME
             ));
-            wait_for_service_stopped()?;
+            wait_for_service_stopped(on_line)?;
             on_line(format!(
                 "[OK] existing control plane service {} stopped",
                 plan::SERVICE_NAME
@@ -204,11 +347,16 @@ fn prepare_existing_install(
         plan::ServiceDecision::Stop => {
             upgraded = true;
             on_line(format!(
+                "[INFO] service decision: owned service {} running (binPath: {}); stopping",
+                plan::SERVICE_NAME,
+                service.as_ref().map(|s| s.bin_path.as_str()).unwrap_or("")
+            ));
+            on_line(format!(
                 "[OK] stopping existing control plane service {}",
                 plan::SERVICE_NAME
             ));
             sys::stop_service()?;
-            wait_for_service_stopped()?;
+            wait_for_service_stopped(on_line)?;
             on_line(format!(
                 "[OK] existing control plane service {} stopped",
                 plan::SERVICE_NAME
@@ -219,10 +367,16 @@ fn prepare_existing_install(
         && (cfg.install_dir.join(CONTROLD_EXE_NAME).is_file()
             || cfg.install_dir.join(DESKTOP_EXE_NAME).is_file())
     {
+        on_line(format!(
+            "[INFO] existing installation files found in {}",
+            cfg.install_dir.display()
+        ));
         upgraded = true;
     }
     if sys::terminate_desktop()? {
         on_line("[OK] terminated running sql-audit-desktop.exe".to_string());
+    } else {
+        on_line("[INFO] no running sql-audit-desktop.exe process".to_string());
     }
     Ok(upgraded)
 }
@@ -297,7 +451,14 @@ fn copy_legacy_contents(
             stats.skipped += sub.skipped;
         } else if file_type.is_file() {
             match std::fs::copy(&from, &to) {
-                Ok(_) => stats.copied += 1,
+                Ok(bytes) => {
+                    on_line(format!(
+                        "[OK] migrated legacy data file {} -> {} ({bytes} bytes)",
+                        from.display(),
+                        to.display()
+                    ));
+                    stats.copied += 1;
+                }
                 Err(e) => {
                     on_line(format!(
                         "[WARN] skipped legacy data file {}: {e}",
@@ -326,6 +487,9 @@ fn migrate_legacy_data(data_dir: &Path, on_line: &mut dyn FnMut(String)) -> bool
     let Some(source) =
         plan::legacy_data_migration_source(data_dir, new_has_db, &legacy_dir, legacy_has_db)
     else {
+        on_line(format!(
+            "[INFO] legacy data migration not needed (new_has_db={new_has_db}, legacy_has_db={legacy_has_db})"
+        ));
         return false;
     };
     on_line(format!(
@@ -356,8 +520,9 @@ pub fn install(
     on_line: &mut dyn FnMut(String),
 ) -> Result<InstallOutcome, String> {
     cfg.validate()?;
+    log::info("... starting platform install");
     on_line(format!(
-        "Installing SQL Audit Platform to {}",
+        "[INFO] Installing SQL Audit Platform to {}",
         cfg.install_dir.display()
     ));
     let mut upgraded = prepare_existing_install(cfg, on_line)?;
@@ -415,37 +580,50 @@ pub fn install(
     }
 
     let args = plan::install_service_args(cfg);
-    on_line(format!(
-        "Running {} {}",
-        cfg.controld_exe().display(),
-        args.join(" ")
-    ));
     run_process(&cfg.controld_exe(), &args, Some(&cfg.install_dir), on_line)?;
     on_line("[OK] control plane service installed and running".to_string());
 
     let appdata = sys::appdata_dir()?;
     let token_dir = plan::user_token_dir_in(&appdata);
-    std::fs::create_dir_all(&token_dir)
-        .map_err(|e| format!("cannot create {}: {e}", token_dir.display()))?;
+    std::fs::create_dir_all(&token_dir).map_err(|e| {
+        let msg = format!("cannot create {}: {e}", token_dir.display());
+        log::fail(&msg);
+        msg
+    })?;
     let src_token = cfg.data_dir.join(ADMIN_TOKEN_NAME);
     if !src_token.is_file() {
-        return Err(format!("admin token not found at {}", src_token.display()));
+        let msg = format!("admin token not found at {}", src_token.display());
+        log::fail(&msg);
+        return Err(msg);
     }
     let token_path = plan::user_token_path_in(&appdata);
-    let token_bytes = std::fs::read(&src_token)
-        .map_err(|e| format!("cannot read admin token {}: {e}", src_token.display()))?;
+    log::info(format!(
+        "copying admin token {} -> {}",
+        src_token.display(),
+        token_path.display()
+    ));
+    let token_bytes = std::fs::read(&src_token).map_err(|e| {
+        let msg = format!("cannot read admin token {}: {e}", src_token.display());
+        log::fail(&msg);
+        msg
+    })?;
     if token_path.exists() {
-        std::fs::remove_file(&token_path)
-            .map_err(|e| format!("cannot replace admin token {}: {e}", token_path.display()))?;
+        std::fs::remove_file(&token_path).map_err(|e| {
+            let msg = format!("cannot replace admin token {}: {e}", token_path.display());
+            log::fail(&msg);
+            msg
+        })?;
     }
     // Write a fresh file so it inherits the destination directory's ACL before icacls
     // restricts it to the current user, Administrators and SYSTEM.
     std::fs::write(&token_path, &token_bytes).map_err(|e| {
-        format!(
+        let msg = format!(
             "cannot copy admin token from {} to {}: {e}",
             src_token.display(),
             token_path.display()
-        )
+        );
+        log::fail(&msg);
+        msg
     })?;
     sys::restrict_token_acl(&token_path)?;
     on_line(format!(
@@ -465,15 +643,24 @@ pub fn install(
     let dest_setup = cfg.install_dir.join(INSTALLER_EXE_NAME);
     if !same_path(&current, &dest_setup) {
         copy_file(&current, &dest_setup)?;
+    } else {
+        log::info(format!(
+            "setup executable already at {}; skipping copy",
+            dest_setup.display()
+        ));
     }
     on_line(format!(
-        "[OK] copied setup to {} for uninstall",
+        "[OK] setup available at {} for uninstall",
         dest_setup.display()
     ));
 
     if no_elevate() {
         on_line("[OK] Add/Remove Programs entry skipped (SQLAUDIT_SETUP_NO_ELEVATE)".to_string());
     } else {
+        on_line(format!(
+            "[INFO] writing Add/Remove Programs entry HKLM\\{}",
+            plan::REG_SUBKEY
+        ));
         sys::register_uninstall_entry(&cfg.install_dir)?;
         on_line(format!(
             "[OK] registered Add/Remove Programs entry HKLM\\{}",
@@ -534,10 +721,19 @@ fn is_under(path: &Path, dir: &Path) -> bool {
 }
 
 #[cfg(windows)]
-fn spawn_self_delete(exe: &Path, dir: &Path) -> Result<(), String> {
+fn spawn_self_delete(
+    exe: &Path,
+    dir: &Path,
+    on_line: &mut dyn FnMut(String),
+) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     let cmd = plan::self_delete_command(exe, dir);
-    Command::new("cmd.exe")
+    on_line(format!("[CMD] cmd.exe /C {cmd}"));
+    on_line(
+        "[INFO] self-delete command runs detached after setup exits; its output and exit code are not captured"
+            .to_string(),
+    );
+    match Command::new("cmd.exe")
         .arg("/C")
         .raw_arg(cmd)
         .creation_flags(0x0800_0000)
@@ -545,12 +741,26 @@ fn spawn_self_delete(exe: &Path, dir: &Path) -> Result<(), String> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("cannot schedule removal of {}: {e}", exe.display()))
+    {
+        Ok(_) => {
+            on_line("[OK] self-delete command started (detached)".to_string());
+            Ok(())
+        }
+        Err(e) => {
+            let msg = format!("cannot schedule removal of {}: {e}", exe.display());
+            on_line(format!("[FAIL] {msg}"));
+            Err(msg)
+        }
+    }
 }
 
 #[cfg(not(windows))]
-fn spawn_self_delete(_exe: &Path, _dir: &Path) -> Result<(), String> {
+fn spawn_self_delete(
+    _exe: &Path,
+    _dir: &Path,
+    on_line: &mut dyn FnMut(String),
+) -> Result<(), String> {
+    on_line("[INFO] self-delete is not needed on this platform".to_string());
     Ok(())
 }
 
@@ -578,11 +788,14 @@ fn remove_install_dir(install_dir: &Path, on_line: &mut dyn FnMut(String)) -> Re
                     std::fs::remove_file(&path)
                 };
                 if let Err(e) = result {
-                    return Err(format!("cannot remove {}: {e}", path.display()));
+                    let msg = format!("cannot remove {}: {e}", path.display());
+                    on_line(format!("[FAIL] {msg}"));
+                    return Err(msg);
                 }
+                on_line(format!("[OK] removed {}", path.display()));
             }
         }
-        spawn_self_delete(&current, install_dir)?;
+        spawn_self_delete(&current, install_dir, on_line)?;
         on_line(format!(
             "[OK] scheduled removal of install directory {}",
             install_dir.display()
@@ -605,13 +818,15 @@ fn remove_install_dir(install_dir: &Path, on_line: &mut dyn FnMut(String)) -> Re
 /// Removes the service, shortcut, token, Add/Remove entry, optionally data, and install dir.
 pub fn uninstall(cfg: &UninstallConfig, on_line: &mut dyn FnMut(String)) -> Result<(), String> {
     cfg.validate()?;
+    log::info("... starting platform uninstall");
     if sys::terminate_desktop()? {
         on_line("[OK] terminated running sql-audit-desktop.exe".to_string());
+    } else {
+        on_line("[INFO] no running sql-audit-desktop.exe process".to_string());
     }
     let controld = cfg.install_dir.join(CONTROLD_EXE_NAME);
     if controld.is_file() {
         let args = plan::uninstall_service_args(&cfg.data_dir, cfg.keep_data);
-        on_line(format!("Running {} {}", controld.display(), args.join(" ")));
         run_process(&controld, &args, None, on_line)?;
         on_line("[OK] control plane service removed".to_string());
     } else {
@@ -644,6 +859,10 @@ pub fn uninstall(cfg: &UninstallConfig, on_line: &mut dyn FnMut(String)) -> Resu
     if no_elevate() {
         on_line("[OK] Add/Remove Programs entry skipped (SQLAUDIT_SETUP_NO_ELEVATE)".to_string());
     } else {
+        on_line(format!(
+            "[INFO] removing Add/Remove Programs entry HKLM\\{}",
+            plan::REG_SUBKEY
+        ));
         sys::unregister_uninstall_entry()?;
         on_line(format!(
             "[OK] removed Add/Remove Programs entry HKLM\\{}",
@@ -714,10 +933,9 @@ mod tests {
         std::fs::write(legacy.join("sqlaudit.db"), b"db").unwrap();
         std::fs::write(legacy.join("certs").join("ca.crt"), b"ca").unwrap();
         std::fs::write(new_data.join("existing.txt"), b"existing").unwrap();
-        let mut warnings = Vec::new();
-        let stats = copy_legacy_contents(&legacy, &new_data, &new_data, &mut |line| {
-            warnings.push(line)
-        });
+        let mut lines = Vec::new();
+        let stats =
+            copy_legacy_contents(&legacy, &new_data, &new_data, &mut |line| lines.push(line));
         let db = std::fs::read(new_data.join("sqlaudit.db")).ok();
         let ca = std::fs::read(new_data.join("certs").join("ca.crt")).ok();
         let nested = new_data.join("platform").exists();
@@ -727,6 +945,14 @@ mod tests {
         assert_eq!(db.as_deref(), Some(&b"db"[..]));
         assert_eq!(ca.as_deref(), Some(&b"ca"[..]));
         assert!(!nested, "must not copy the destination into itself");
-        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(lines.iter().all(|l| !l.starts_with("[WARN]")), "{lines:?}");
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|l| l.starts_with("[OK] migrated legacy data file"))
+                .count(),
+            2,
+            "{lines:?}"
+        );
     }
 }

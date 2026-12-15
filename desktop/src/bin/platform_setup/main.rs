@@ -5,6 +5,8 @@
 mod args;
 mod core;
 mod elevate;
+#[path = "../common/log.rs"]
+mod log;
 mod payload;
 mod plan;
 mod quiet;
@@ -15,6 +17,7 @@ mod ui;
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    log::init("sqlaudit-platform-setup.log", "SQL Audit Platform Setup");
     let args = match args::parse(&argv) {
         Ok(a) => a,
         Err(e) => {
@@ -24,13 +27,18 @@ fn main() {
                 quiet::log_error(&e);
                 std::process::exit(2);
             }
+            log::fail(format!("invalid arguments: {e}"));
             ui::run_install(args::Args::default(), Err(e));
             return;
         }
     };
     if let Some(dir) = &args.extract {
+        log::info(format!("extracting payload to {}", dir.display()));
         match core::extract_to(dir) {
-            Ok(()) => std::process::exit(0),
+            Ok(()) => {
+                log::ok(format!("payload extracted to {}", dir.display()));
+                std::process::exit(0);
+            }
             Err(e) => {
                 eprintln!("sqlaudit-platform-setup: {e}");
                 quiet::log_error(&e);
@@ -39,6 +47,7 @@ fn main() {
         }
     }
     if let Some(code) = elevate::relaunch_if_needed(&argv) {
+        log::info(format!("elevated relaunch exited with code {code}"));
         std::process::exit(code);
     }
     if args.uninstall {
@@ -52,5 +61,9 @@ fn main() {
         std::process::exit(quiet::run_install(&args));
     }
     let prepared = core::prepare();
+    if let Err(e) = &prepared {
+        log::fail(e);
+        core::persist_platform_log(&plan::InstallConfig::from_args(&args).data_dir);
+    }
     ui::run_install(args, prepared);
 }

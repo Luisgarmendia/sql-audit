@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use crate::log;
 use crate::plan;
 
 #[cfg(windows)]
@@ -67,22 +68,18 @@ fn current_user() -> Result<String, String> {
 pub fn restrict_token_acl(token: &Path) -> Result<(), String> {
     let user = current_user()?;
     let args = plan::icacls_args(token, &user);
-    let output = Command::new("icacls.exe")
-        .args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("cannot run icacls.exe: {e}"))?;
+    let output = run_capture("icacls.exe", &args)?;
     if !output.status.success() {
-        return Err(format!(
+        let msg = format!(
             "icacls.exe failed on {} (exit code {}): {}",
             token.display(),
             output.status.code().unwrap_or(-1),
             output_text(&output)
-        ));
+        );
+        log::fail(&msg);
+        return Err(msg);
     }
+    log::ok(format!("restricted token ACL on {}", token.display()));
     Ok(())
 }
 
@@ -99,35 +96,31 @@ pub fn create_shortcut(lnk: &Path, target: &Path) -> Result<(), String> {
             .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
     }
     let script = plan::shortcut_script(lnk, target);
-    let output = Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            &script,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("cannot run powershell.exe: {e}"))?;
+    let args = vec![
+        "-NoProfile".to_string(),
+        "-NonInteractive".to_string(),
+        "-ExecutionPolicy".to_string(),
+        "Bypass".to_string(),
+        "-Command".to_string(),
+        script,
+    ];
+    let output = run_capture("powershell.exe", &args)?;
     if !output.status.success() {
-        return Err(format!(
+        let msg = format!(
             "cannot create Start Menu shortcut {} (exit code {}): {}",
             lnk.display(),
             output.status.code().unwrap_or(-1),
             output_text(&output)
-        ));
+        );
+        log::fail(&msg);
+        return Err(msg);
     }
     if !lnk.is_file() {
-        return Err(format!(
-            "Start Menu shortcut was not created at {}",
-            lnk.display()
-        ));
+        let msg = format!("Start Menu shortcut was not created at {}", lnk.display());
+        log::fail(&msg);
+        return Err(msg);
     }
+    log::ok(format!("Start Menu shortcut verified at {}", lnk.display()));
     Ok(())
 }
 
@@ -184,17 +177,18 @@ mod registry {
         let mut result = Ok(());
         for (name, value) in plan::uninstall_values(install_dir, version) {
             let name_w = wide(name);
-            let (kind, data): (u32, Vec<u8>) = match value {
+            let (kind, data, display): (u32, Vec<u8>, String) = match value {
                 plan::RegValue::Str(s) => {
                     let words: Vec<u16> = s.encode_utf16().chain(std::iter::once(0)).collect();
                     let mut bytes = Vec::with_capacity(words.len() * 2);
                     for word in words {
                         bytes.extend_from_slice(&word.to_le_bytes());
                     }
-                    (REG_SZ, bytes)
+                    (REG_SZ, bytes, format!("\"{s}\""))
                 }
-                plan::RegValue::Dword(d) => (REG_DWORD, d.to_le_bytes().to_vec()),
+                plan::RegValue::Dword(d) => (REG_DWORD, d.to_le_bytes().to_vec(), d.to_string()),
             };
+            crate::log::info(format!("ARP value {name} = {display}"));
             // SAFETY: `data` is a valid local buffer for the duration of the call.
             let rc = unsafe {
                 RegSetValueExW(
@@ -207,11 +201,12 @@ mod registry {
                 )
             };
             if rc != ERROR_SUCCESS {
-                result = Err(format!(
-                    "cannot write registry value {name} (Windows error {rc})"
-                ));
+                let msg = format!("cannot write registry value {name} (Windows error {rc})");
+                crate::log::fail(&msg);
+                result = Err(msg);
                 break;
             }
+            crate::log::ok(format!("wrote ARP value {name}"));
         }
         // SAFETY: key was returned by RegCreateKeyExW.
         unsafe {
@@ -222,23 +217,26 @@ mod registry {
 
     pub(crate) fn unregister_uninstall_entry_at(hive: HKEY, subkey: &str) -> Result<(), String> {
         let sub = wide(subkey);
+        crate::log::info(format!("deleting registry key {subkey}"));
         // SAFETY: `sub` is a valid NUL-terminated UTF-16 string.
         let rc = unsafe { RegDeleteTreeW(hive, sub.as_ptr()) };
         if rc == ERROR_FILE_NOT_FOUND {
+            crate::log::info(format!("registry key {subkey} already absent"));
             return Ok(());
         }
         if rc != ERROR_SUCCESS {
-            return Err(format!(
-                "cannot remove registry key {subkey} (Windows error {rc})"
-            ));
+            let msg = format!("cannot remove registry key {subkey} (Windows error {rc})");
+            crate::log::fail(&msg);
+            return Err(msg);
         }
         // SAFETY: `sub` is valid; the key may already have been removed by RegDeleteTreeW.
         let rc = unsafe { RegDeleteKeyW(hive, sub.as_ptr()) };
         if rc != ERROR_SUCCESS && rc != ERROR_FILE_NOT_FOUND {
-            return Err(format!(
-                "cannot remove registry key {subkey} (Windows error {rc})"
-            ));
+            let msg = format!("cannot remove registry key {subkey} (Windows error {rc})");
+            crate::log::fail(&msg);
+            return Err(msg);
         }
+        crate::log::ok(format!("deleted registry key {subkey}"));
         Ok(())
     }
 
@@ -305,6 +303,10 @@ mod registry {
     }
 
     pub fn register_uninstall_entry(install_dir: &Path) -> Result<(), String> {
+        crate::log::info(format!(
+            "writing Add/Remove Programs entry for {}",
+            install_dir.display()
+        ));
         register_uninstall_entry_at(
             HKEY_LOCAL_MACHINE,
             plan::REG_SUBKEY,
@@ -314,18 +316,40 @@ mod registry {
     }
 
     pub fn unregister_uninstall_entry() -> Result<(), String> {
+        crate::log::info(format!(
+            "removing Add/Remove Programs entry HKLM\\{}",
+            plan::REG_SUBKEY
+        ));
         unregister_uninstall_entry_at(HKEY_LOCAL_MACHINE, plan::REG_SUBKEY)
     }
 }
 
 #[cfg(windows)]
 pub fn register_uninstall_entry(install_dir: &Path) -> Result<(), String> {
-    registry::register_uninstall_entry(install_dir)
+    let result = registry::register_uninstall_entry(install_dir);
+    if let Err(e) = &result {
+        crate::log::fail(format!("Add/Remove Programs entry failed: {e}"));
+    } else {
+        crate::log::ok(format!(
+            "Add/Remove Programs entry written to HKLM\\{}",
+            plan::REG_SUBKEY
+        ));
+    }
+    result
 }
 
 #[cfg(windows)]
 pub fn unregister_uninstall_entry() -> Result<(), String> {
-    registry::unregister_uninstall_entry()
+    let result = registry::unregister_uninstall_entry();
+    if let Err(e) = &result {
+        crate::log::fail(format!("removing Add/Remove Programs entry failed: {e}"));
+    } else {
+        crate::log::ok(format!(
+            "Add/Remove Programs entry removed from HKLM\\{}",
+            plan::REG_SUBKEY
+        ));
+    }
+    result
 }
 
 #[cfg(not(windows))]
@@ -339,35 +363,70 @@ pub fn unregister_uninstall_entry() -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn run_capture<I, S>(program: &str, args: I) -> Result<std::process::Output, String>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<std::ffi::OsStr>,
-{
-    Command::new(program)
+fn log_capture_output(program: &str, output: &std::process::Output) {
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        log::out(line);
+    }
+    for line in String::from_utf8_lossy(&output.stderr).lines() {
+        log::out_stderr(line);
+    }
+    let code = output
+        .status
+        .code()
+        .map(|c| c.to_string())
+        .unwrap_or_else(|| "?".to_string());
+    if output.status.success() {
+        log::ok(format!("{program} exited with code {code}"));
+    } else {
+        log::fail(format!("{program} exited with code {code}"));
+    }
+}
+
+#[cfg(windows)]
+fn run_capture(program: &str, args: &[String]) -> Result<std::process::Output, String> {
+    log::command(program, args, None);
+    let output = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("cannot start {program}: {e}"))
+        .output();
+    match output {
+        Ok(output) => {
+            log_capture_output(program, &output);
+            Ok(output)
+        }
+        Err(e) => {
+            let msg = format!("cannot start {program}: {e}");
+            log::fail(&msg);
+            Err(msg)
+        }
+    }
 }
 
 /// Returns the service status when SqlAuditPlatformControl exists.
 #[cfg(windows)]
 pub fn query_service_status() -> Result<Option<plan::ServiceStatus>, String> {
     let Some(bin_path) = registry::service_image_path()? else {
+        log::info(format!(
+            "service {} registry key not found",
+            plan::SERVICE_NAME
+        ));
         return Ok(None);
     };
-    let output = run_capture("sc.exe", ["query", plan::SERVICE_NAME])?;
+    log::info(format!("service image path: {bin_path}"));
+    let args = vec!["query".to_string(), plan::SERVICE_NAME.to_string()];
+    let output = run_capture("sc.exe", &args)?;
     if !output.status.success() {
-        return Err(format!(
+        let msg = format!(
             "cannot query service {} (exit code {}): {}",
             plan::SERVICE_NAME,
             output.status.code().unwrap_or(-1),
             output_text(&output)
-        ));
+        );
+        log::fail(&msg);
+        return Err(msg);
     }
     let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
     if !output.stderr.is_empty() {
@@ -377,60 +436,70 @@ pub fn query_service_status() -> Result<Option<plan::ServiceStatus>, String> {
         text.push_str(&String::from_utf8_lossy(&output.stderr));
     }
     let state = plan::parse_sc_state(&text).ok_or_else(|| {
-        format!(
+        let msg = format!(
             "cannot determine the state of service {}: {}",
             plan::SERVICE_NAME,
             text.trim()
-        )
+        );
+        log::fail(&msg);
+        msg
     })?;
+    log::info(format!("service state code: {state}"));
     Ok(Some(plan::ServiceStatus { bin_path, state }))
 }
 
 #[cfg(windows)]
 pub fn stop_service() -> Result<(), String> {
-    let output = run_capture("sc.exe", ["stop", plan::SERVICE_NAME])?;
+    let args = vec!["stop".to_string(), plan::SERVICE_NAME.to_string()];
+    let output = run_capture("sc.exe", &args)?;
     if output.status.success() || output.status.code() == Some(1062) {
+        log::ok(format!("service {} stop accepted", plan::SERVICE_NAME));
         return Ok(());
     }
-    Err(format!(
+    let msg = format!(
         "cannot stop service {} (exit code {}): {}",
         plan::SERVICE_NAME,
         output.status.code().unwrap_or(-1),
         output_text(&output)
-    ))
+    );
+    log::fail(&msg);
+    Err(msg)
 }
 
 /// Terminates a running sql-audit-desktop.exe; returns true when one was closed.
 #[cfg(windows)]
 pub fn terminate_desktop() -> Result<bool, String> {
-    let listing = run_capture(
-        "tasklist.exe",
-        [
-            "/FI",
-            "IMAGENAME eq sql-audit-desktop.exe",
-            "/FO",
-            "CSV",
-            "/NH",
-        ],
-    )?;
+    let listing_args = vec![
+        "/FI".to_string(),
+        "IMAGENAME eq sql-audit-desktop.exe".to_string(),
+        "/FO".to_string(),
+        "CSV".to_string(),
+        "/NH".to_string(),
+    ];
+    let listing = run_capture("tasklist.exe", &listing_args)?;
     if !listing.status.success() {
-        return Err(format!(
+        let msg = format!(
             "cannot list processes with tasklist.exe (exit code {}): {}",
             listing.status.code().unwrap_or(-1),
             output_text(&listing)
-        ));
+        );
+        log::fail(&msg);
+        return Err(msg);
     }
     let text = String::from_utf8_lossy(&listing.stdout);
     if !plan::tasklist_has_desktop_process(&text) {
+        log::info("no running sql-audit-desktop.exe process found");
         return Ok(false);
     }
-    let kill = run_capture("taskkill.exe", plan::taskkill_args())?;
+    let kill = run_capture("taskkill.exe", &plan::taskkill_args())?;
     if !kill.status.success() {
-        return Err(format!(
+        let msg = format!(
             "cannot terminate running sql-audit-desktop.exe (taskkill exit code {}): {}",
             kill.status.code().unwrap_or(-1),
             output_text(&kill)
-        ));
+        );
+        log::fail(&msg);
+        return Err(msg);
     }
     Ok(true)
 }
@@ -453,8 +522,11 @@ pub fn terminate_desktop() -> Result<bool, String> {
 /// Starts the installed desktop console detached from this setup process.
 pub fn launch_desktop(exe: &Path, workdir: &Path) -> Result<(), String> {
     if !exe.is_file() {
-        return Err(format!("desktop console not found at {}", exe.display()));
+        let msg = format!("desktop console not found at {}", exe.display());
+        log::fail(&msg);
+        return Err(msg);
     }
+    log::command(&exe.display().to_string(), &[], Some(workdir));
     let mut cmd = Command::new(exe);
     cmd.current_dir(workdir)
         .stdin(Stdio::null())
@@ -462,9 +534,20 @@ pub fn launch_desktop(exe: &Path, workdir: &Path) -> Result<(), String> {
         .stderr(Stdio::null());
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd.spawn()
-        .map(|_| ())
-        .map_err(|e| format!("cannot launch {}: {e}", exe.display()))
+    match cmd.spawn() {
+        Ok(_) => {
+            log::ok(format!(
+                "started desktop console {} (detached)",
+                exe.display()
+            ));
+            Ok(())
+        }
+        Err(e) => {
+            let msg = format!("cannot launch {}: {e}", exe.display());
+            log::fail(&msg);
+            Err(msg)
+        }
+    }
 }
 
 #[cfg(all(test, windows))]

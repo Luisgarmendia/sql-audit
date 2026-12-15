@@ -1,5 +1,6 @@
 //! Wizard window (GPUI, Deck dark palette).
 
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
@@ -10,7 +11,8 @@ use gpui::{
 use gpui_platform::application;
 
 use crate::conf::Conf;
-use crate::core::{self, Session};
+use crate::core::{self, Session, DEFAULT_INSTALL_DIR};
+use crate::log;
 use crate::titlebar;
 
 const BG: u32 = 0x050708;
@@ -34,20 +36,16 @@ const MONO: &str = "Menlo";
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 const MONO: &str = "DejaVu Sans Mono";
 
-#[cfg(windows)]
-const DEFAULT_INSTALL_DIR: &str = "C:\\Program Files\\SQL Audit Platform\\agent";
-#[cfg(not(windows))]
-const DEFAULT_INSTALL_DIR: &str = "/opt/sql-audit-platform/agent";
-
 const CATEGORIES: [&str; 5] = ["login", "permission", "ddl", "dml", "admin"];
 const VISIBLE_LINES: usize = 16;
 
-pub fn run(prepared: Result<Session, String>) {
+pub fn run(prepared: Result<Session, String>, install_dir: PathBuf) {
     let (session, fatal) = match prepared {
         Ok(s) => (Some(s), None),
         Err(e) => (None, Some(e)),
     };
     let dir = session.as_ref().map(|s| s.dir.clone());
+    log::info("mode: wizard");
     application().run(move |cx: &mut App| {
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
@@ -58,6 +56,7 @@ pub fn run(prepared: Result<Session, String>) {
         let bounds = Bounds::centered(None, size(px(760.0), px(560.0)), cx);
         let mut session = session;
         let mut fatal = fatal;
+        let install_dir = install_dir.clone();
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -70,7 +69,7 @@ pub fn run(prepared: Result<Session, String>) {
             move |window, cx| {
                 let session = session.take();
                 let fatal = fatal.take();
-                cx.new(|cx| Wizard::new(window, cx, session, fatal))
+                cx.new(|cx| Wizard::new(window, cx, session, fatal, install_dir))
             },
         )
         .detach_and_log_err(cx);
@@ -78,6 +77,7 @@ pub fn run(prepared: Result<Session, String>) {
     });
     // The extracted payload holds the client key: never leave it behind.
     if let Some(dir) = dir {
+        log::info(format!("removing temp payload dir {}", dir.display()));
         let _ = std::fs::remove_dir_all(dir);
     }
 }
@@ -232,6 +232,7 @@ struct Wizard {
     step: Step,
     focus_handle: FocusHandle,
     session: Option<Session>,
+    install_dir: PathBuf,
     conf: Conf,
     form: Form,
     focus: Item,
@@ -249,6 +250,7 @@ impl Wizard {
         cx: &mut Context<Self>,
         session: Option<Session>,
         fatal: Option<String>,
+        install_dir: PathBuf,
     ) -> Self {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
@@ -269,7 +271,10 @@ impl Wizard {
         let (conf, step, error) = match (&session, fatal) {
             (Some(s), _) => match s.load_conf() {
                 Ok(c) => (c, Step::Welcome, None),
-                Err(e) => (Conf::parse(""), Step::Fatal, Some(e)),
+                Err(e) => {
+                    log::fail(&e);
+                    (Conf::parse(""), Step::Fatal, Some(e))
+                }
             },
             (None, e) => (Conf::parse(""), Step::Fatal, e),
         };
@@ -277,6 +282,7 @@ impl Wizard {
             step,
             focus_handle,
             session,
+            install_dir,
             form: Form::from_conf(&conf),
             conf,
             focus: Item::Host,
@@ -311,6 +317,7 @@ impl Wizard {
             }
             Step::Config => {
                 if let Err(e) = self.form.validate() {
+                    log::warn(format!("configuration invalid: {e}"));
                     self.error = Some(e);
                 } else {
                     self.error = None;
@@ -318,10 +325,15 @@ impl Wizard {
                     let saved = self.session.as_ref().map(|s| s.save_conf(&self.conf));
                     match saved {
                         Some(Ok(())) => {
+                            log::info("saved agent.conf");
+                            core::log_config(&self.conf);
                             self.step = Step::Check;
                             self.start_job(true, cx);
                         }
-                        Some(Err(e)) => self.error = Some(e),
+                        Some(Err(e)) => {
+                            log::fail(&e);
+                            self.error = Some(e);
+                        }
                         None => {}
                     }
                 }
@@ -364,8 +376,9 @@ impl Wizard {
         let args = if check {
             core::check_args(session)
         } else {
-            core::install_args(session, None)
+            core::install_args(session, Some(&self.install_dir))
         };
+        let install_dir = self.install_dir.clone();
         self.lines.clear();
         self.running = true;
         self.success = false;
@@ -373,8 +386,25 @@ impl Wizard {
         std::thread::spawn(move || {
             let line_tx = tx.clone();
             let ok = core::run_agent(&agent, &args, |l| {
+                log::append_raw(&l);
                 let _ = line_tx.send(Msg::Line(l));
             });
+            let summary = if check {
+                if ok {
+                    "[OK] pre-install check passed".to_string()
+                } else {
+                    "[FAIL] pre-install check failed".to_string()
+                }
+            } else if ok {
+                "[OK] result: success".to_string()
+            } else {
+                "[FAIL] result: failed".to_string()
+            };
+            log::append_raw(&summary);
+            let _ = line_tx.send(Msg::Line(summary));
+            if !check {
+                core::persist_agent_log(&install_dir);
+            }
             let _ = tx.send(Msg::Done(ok));
         });
         cx.spawn(async move |this, cx| loop {
@@ -742,7 +772,26 @@ impl Wizard {
         out
     }
 
-    fn render_job(&self, title: &str, ok_text: &str, fail_text: &str) -> Div {
+    fn log_row(&self, cx: &mut Context<Self>) -> Div {
+        self.row(
+            "Log file",
+            div()
+                .child(
+                    div()
+                        .text_color(rgb(TEXT))
+                        .child(log::display_log_path().display().to_string()),
+                )
+                .child(self.button("Open log", true, false, cx, open_log_action)),
+        )
+    }
+
+    fn render_job(
+        &self,
+        title: &str,
+        ok_text: &str,
+        fail_text: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let (text, color) = if self.running {
             ("Running…", MUTED)
         } else if self.success {
@@ -750,16 +799,20 @@ impl Wizard {
         } else {
             (fail_text, FAIL)
         };
-        div()
+        let mut col = div()
             .flex()
             .flex_col()
             .gap(px(10.0))
             .child(heading(title))
             .child(self.render_output())
-            .child(div().text_color(rgb(color)).child(text.to_string()))
+            .child(div().text_color(rgb(color)).child(text.to_string()));
+        if !self.running && !self.success {
+            col = col.child(self.log_row(cx));
+        }
+        col
     }
 
-    fn render_done(&self) -> Div {
+    fn render_done(&self, cx: &mut Context<Self>) -> Div {
         div()
             .flex()
             .flex_col()
@@ -767,14 +820,17 @@ impl Wizard {
             .child(heading("Done"))
             .child(div().text_color(rgb(OK)).child("The SQL Audit agent is installed and running."))
             .child(kv("Service name", "SqlAuditPlatformAgent".into()))
-            .child(kv(
-                "Installed to",
-                DEFAULT_INSTALL_DIR.into(),
-            ))
+            .child(kv("Installed to", self.install_dir.display().to_string()))
+            .child(self.log_row(cx))
             .child(div().text_color(rgb(MUTED)).child(format!(
-                "To uninstall, open Settings → Apps → Installed apps (Add/Remove Programs) and remove \"SQL Audit Platform Agent\" from {DEFAULT_INSTALL_DIR}.",
+                "To uninstall, open Settings → Apps → Installed apps (Add/Remove Programs) and remove \"SQL Audit Platform Agent\" from {}.",
+                self.install_dir.display()
             )))
     }
+}
+
+fn open_log_action(_w: &mut Wizard, _cx: &mut Context<Wizard>) {
+    let _ = log::open_log();
 }
 
 fn heading(text: &str) -> Div {
@@ -829,13 +885,15 @@ impl Render for Wizard {
                 "Check",
                 "All checks passed. Press Next to install.",
                 "Some checks failed. Press Back to fix the configuration.",
+                cx,
             ),
             Step::Install => self.render_job(
                 "Install",
                 "Installation finished. Press Next.",
                 "Installation failed. See the output above.",
+                cx,
             ),
-            Step::Done => self.render_done(),
+            Step::Done => self.render_done(cx),
             Step::Fatal => div()
                 .flex()
                 .flex_col()
@@ -845,7 +903,8 @@ impl Render for Wizard {
                     div()
                         .text_color(rgb(FAIL))
                         .child(self.error.clone().unwrap_or_else(|| "setup failed".into())),
-                ),
+                )
+                .child(self.log_row(cx)),
         };
         let fatal = self.step == Step::Fatal;
         let last = matches!(self.step, Step::Done | Step::Fatal);
@@ -913,16 +972,17 @@ impl Render for Wizard {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
     fn default_install_dir_matches_service_layout() {
         #[cfg(windows)]
         assert_eq!(
-            DEFAULT_INSTALL_DIR,
+            crate::core::DEFAULT_INSTALL_DIR,
             r"C:\Program Files\SQL Audit Platform\agent"
         );
         #[cfg(not(windows))]
-        assert_eq!(DEFAULT_INSTALL_DIR, "/opt/sql-audit-platform/agent");
+        assert_eq!(
+            crate::core::DEFAULT_INSTALL_DIR,
+            "/opt/sql-audit-platform/agent"
+        );
     }
 }

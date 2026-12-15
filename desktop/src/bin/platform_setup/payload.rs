@@ -6,7 +6,7 @@ use std::path::Path;
 pub const MAGIC: &[u8; 8] = b"SQLAUPT1";
 pub const TRAILER_LEN: u64 = 16;
 pub const MISSING_MESSAGE: &str =
-    "This setup has no platform payload — build it with the packaging script";
+    "This setup has no payload — it is the bare stub. Download the real installer from the SQL Audit console (Instances -> Prepare agent -> Download installer).";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum PayloadError {
@@ -67,23 +67,56 @@ pub fn read_own_payload() -> Result<Vec<u8>, PayloadError> {
 
 /// Extracts the ZIP into `dir`; entries escaping `dir` are rejected.
 pub fn extract(zip_bytes: &[u8], dir: &Path) -> Result<(), String> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(zip_bytes))
-        .map_err(|e| format!("bad payload zip: {e}"))?;
+    let mut archive = zip::ZipArchive::new(Cursor::new(zip_bytes)).map_err(|e| {
+        let msg = format!("bad payload zip: {e}");
+        crate::log::fail(&msg);
+        msg
+    })?;
+    crate::log::info(format!(
+        "payload archive: {} entries -> {}",
+        archive.len(),
+        dir.display()
+    ));
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
-        let rel = entry
-            .enclosed_name()
-            .ok_or_else(|| format!("unsafe path in payload: {:?}", entry.name_raw()))?;
-        let target = dir.join(rel);
+        let rel = entry.enclosed_name().ok_or_else(|| {
+            let msg = format!("unsafe path in payload: {:?}", entry.name_raw());
+            crate::log::fail(&msg);
+            msg
+        })?;
+        let size = entry.size();
+        let target = dir.join(&rel);
         if entry.is_dir() {
-            std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+            crate::log::info(format!(
+                "payload dir: {} ({size} bytes) -> {}",
+                rel.display(),
+                target.display()
+            ));
+            std::fs::create_dir_all(&target).map_err(|e| {
+                let msg = format!("cannot create payload dir {}: {e}", target.display());
+                crate::log::fail(&msg);
+                msg
+            })?;
             continue;
         }
+        crate::log::info(format!(
+            "payload entry: {} ({size} bytes) -> {}",
+            rel.display(),
+            target.display()
+        ));
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        let mut out = std::fs::File::create(&target).map_err(|e| e.to_string())?;
-        std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+        let mut out = std::fs::File::create(&target).map_err(|e| {
+            let msg = format!("cannot create {}: {e}", target.display());
+            crate::log::fail(&msg);
+            msg
+        })?;
+        std::io::copy(&mut entry, &mut out).map_err(|e| {
+            let msg = format!("cannot extract {}: {e}", target.display());
+            crate::log::fail(&msg);
+            msg
+        })?;
     }
     Ok(())
 }
@@ -121,7 +154,7 @@ mod tests {
     fn missing_payload_message_is_exact() {
         assert_eq!(
             PayloadError::Missing.to_string(),
-            "This setup has no platform payload — build it with the packaging script"
+            "This setup has no payload — it is the bare stub. Download the real installer from the SQL Audit console (Instances -> Prepare agent -> Download installer)."
         );
     }
 

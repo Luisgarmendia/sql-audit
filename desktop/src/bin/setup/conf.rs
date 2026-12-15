@@ -64,6 +64,19 @@ impl Conf {
             .map(|(_, v)| parse_value(v))
     }
 
+    /// Active keys in order of first appearance.
+    pub fn keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = Vec::new();
+        for line in &self.lines {
+            if let Some((key, _)) = line_key(line) {
+                if !keys.iter().any(|k| k == key) {
+                    keys.push(key.to_string());
+                }
+            }
+        }
+        keys
+    }
+
     /// Replaces the effective (last) occurrence of `key`, or appends it.
     /// Line breaks in `value` are dropped so a value can never inject new lines.
     pub fn set(&mut self, key: &str, value: &str) {
