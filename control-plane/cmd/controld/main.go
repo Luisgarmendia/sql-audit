@@ -24,16 +24,56 @@ import (
 	pb "github.com/sqlaudit/control-plane/internal/pb/audit/v1"
 	"github.com/sqlaudit/control-plane/internal/rules"
 	"github.com/sqlaudit/control-plane/internal/store"
+	"github.com/sqlaudit/control-plane/internal/svc"
 )
 
 func main() {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	if len(os.Args) > 1 && os.Args[1] == "issue-agent" {
-		if err := issueAgent(os.Args[2:], os.Getenv, log); err != nil {
-			log.Error("issue-agent failed", "error", err)
-			os.Exit(1)
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "issue-agent":
+			if err := issueAgent(os.Args[2:], os.Getenv, log); err != nil {
+				log.Error("issue-agent failed", "error", err)
+				os.Exit(1)
+			}
+			return
+		case "service":
+			if err := serviceCommand(os.Args[2:], log); err != nil {
+				commandError("service failed", err, log)
+			}
+			return
+		case "install-service":
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			err := svc.InstallService(ctx, os.Args[2:], log)
+			stop()
+			if err != nil {
+				commandError("install-service failed", err, log)
+			}
+			return
+		case "uninstall-service":
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			err := svc.UninstallService(ctx, os.Args[2:], log)
+			stop()
+			if err != nil {
+				commandError("uninstall-service failed", err, log)
+			}
+			return
+		case "status":
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			running, err := svc.Status(ctx, os.Args[2:], os.Stdout)
+			stop()
+			if err != nil {
+				if errors.Is(err, flag.ErrHelp) {
+					fmt.Println(err)
+					return
+				}
+				commandError("status failed", err, log)
+			}
+			if !running {
+				os.Exit(1)
+			}
+			return
 		}
-		return
 	}
 	cfg, err := config.Load(os.Args[1:], os.Getenv)
 	if errors.Is(err, flag.ErrHelp) {
@@ -51,6 +91,25 @@ func main() {
 		stop()
 		os.Exit(1)
 	}
+}
+
+func commandError(message string, err error, log *slog.Logger) {
+	if errors.Is(err, flag.ErrHelp) {
+		fmt.Println(err)
+		return
+	}
+	log.Error(message, "error", err)
+	os.Exit(1)
+}
+
+func serviceCommand(args []string, log *slog.Logger) error {
+	cfg, err := config.LoadService(args, os.Getenv, svc.DefaultDataDir())
+	if err != nil {
+		return err
+	}
+	return svc.RunService(func(ctx context.Context) error {
+		return run(ctx, cfg, log)
+	}, log)
 }
 
 // openCA loads (or creates) the CA under the data directory and returns it with

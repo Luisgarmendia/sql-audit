@@ -53,19 +53,36 @@ var hostname = os.Hostname
 // and validates the result. getenv is os.Getenv in production. For -h/--help
 // it returns an error wrapping flag.ErrHelp whose text is the usage.
 func Load(args []string, getenv func(string) string) (Config, error) {
+	return load(args, getenv, "controld-data", false)
+}
+
+// LoadService parses the daemon flags for `controld service`. It keeps the
+// foreground flags and defaults, except that --data-dir defaults to
+// defaultDataDir (the platform service data directory) and the embedded
+// database defaults to <data-dir>/controld.db when --db-path and
+// CONTROLD_DB_PATH are unset.
+func LoadService(args []string, getenv func(string) string, defaultDataDir string) (Config, error) {
+	return load(args, getenv, defaultDataDir, true)
+}
+
+func load(args []string, getenv func(string) string, defaultDataDir string, serviceDB bool) (Config, error) {
 	def := func(key, fallback string) string {
 		if v := getenv(key); v != "" {
 			return v
 		}
 		return fallback
 	}
+	dbDefault := "controld.db"
+	if serviceDB {
+		dbDefault = ""
+	}
 	var c Config
 	fs := flag.NewFlagSet("controld", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&c.GRPCAddr, "grpc-addr", def("CONTROLD_GRPC_ADDR", "127.0.0.1:9443"), "gRPC listen address (env CONTROLD_GRPC_ADDR)")
 	fs.StringVar(&c.HTTPAddr, "http-addr", def("CONTROLD_HTTP_ADDR", "127.0.0.1:8080"), "read API and web UI listen address; loopback only (env CONTROLD_HTTP_ADDR)")
-	fs.StringVar(&c.DBPath, "db-path", def("CONTROLD_DB_PATH", "controld.db"), "embedded database path (env CONTROLD_DB_PATH)")
-	fs.StringVar(&c.DataDir, "data-dir", def("CONTROLD_DATA_DIR", "controld-data"), "directory for the CA, certificates and key file (env CONTROLD_DATA_DIR); master key from env CONTROLD_MASTER_KEY (base64, 32 bytes) or generated into this directory")
+	fs.StringVar(&c.DBPath, "db-path", def("CONTROLD_DB_PATH", dbDefault), "embedded database path (env CONTROLD_DB_PATH)")
+	fs.StringVar(&c.DataDir, "data-dir", def("CONTROLD_DATA_DIR", defaultDataDir), "directory for the CA, certificates and key file (env CONTROLD_DATA_DIR); master key from env CONTROLD_MASTER_KEY (base64, 32 bytes) or generated into this directory")
 	fs.StringVar(&c.TLSCert, "tls-cert", def("CONTROLD_TLS_CERT", ""), "server certificate (env CONTROLD_TLS_CERT; default <data-dir>/server.crt)")
 	fs.StringVar(&c.TLSKey, "tls-key", def("CONTROLD_TLS_KEY", ""), "server private key (env CONTROLD_TLS_KEY; default <data-dir>/server.key)")
 	fs.StringVar(&c.TLSCA, "tls-ca", def("CONTROLD_TLS_CA", ""), "CA certificate that agent certificates must chain to (env CONTROLD_TLS_CA; default <data-dir>/ca.crt)")
@@ -97,21 +114,27 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	if c.HTTPAddr == "" {
 		return Config{}, errors.New("http listen address must not be empty")
 	}
-	httpHost, _, err := net.SplitHostPort(c.HTTPAddr)
-	if err != nil {
-		return Config{}, fmt.Errorf("http listen address %q must be host:port: %w", c.HTTPAddr, err)
-	}
-	if !isLoopbackHost(httpHost) {
-		return Config{}, fmt.Errorf("http listen address %q must bind to a loopback host (localhost, 127.0.0.0/8, or ::1)", c.HTTPAddr)
+	if err := ValidateHTTPAddr(c.HTTPAddr); err != nil {
+		return Config{}, err
 	}
 	if c.RulesInterval <= 0 {
 		return Config{}, fmt.Errorf("rules interval must be positive, got %s", c.RulesInterval)
 	}
-	if c.DBPath == "" {
-		return Config{}, errors.New("database path must not be empty")
-	}
 	if c.DataDir == "" {
 		return Config{}, errors.New("data directory must not be empty")
+	}
+	dbFlagSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "db-path" {
+			dbFlagSet = true
+		}
+	})
+	if c.DBPath == "" {
+		if serviceDB && !dbFlagSet && getenv("CONTROLD_DB_PATH") == "" {
+			c.DBPath = filepath.Join(c.DataDir, "controld.db")
+		} else {
+			return Config{}, errors.New("database path must not be empty")
+		}
 	}
 	for _, p := range []struct {
 		path *string
@@ -130,21 +153,33 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 		c.AgentBinaryDir = filepath.Join(c.DataDir, "agent-bin")
 	}
 	if c.AdvertiseAddr == "" {
-		adv, err := deriveAdvertiseAddr(c.GRPCAddr)
+		adv, err := DeriveAdvertiseAddr(c.GRPCAddr)
 		if err != nil {
 			return Config{}, err
 		}
 		c.AdvertiseAddr = adv
 	}
-	if err := validateAdvertiseAddr(c.AdvertiseAddr); err != nil {
+	if err := ValidateAdvertiseAddr(c.AdvertiseAddr); err != nil {
 		return Config{}, err
 	}
 	return c, nil
 }
 
-// deriveAdvertiseAddr builds https://host:port from the gRPC listen address,
+// ValidateHTTPAddr checks that addr is a host:port bound to a loopback host.
+func ValidateHTTPAddr(addr string) error {
+	httpHost, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("http listen address %q must be host:port: %w", addr, err)
+	}
+	if !isLoopbackHost(httpHost) {
+		return fmt.Errorf("http listen address %q must bind to a loopback host (localhost, 127.0.0.0/8, or ::1)", addr)
+	}
+	return nil
+}
+
+// DeriveAdvertiseAddr builds https://host:port from the gRPC listen address,
 // using the machine hostname when the listener binds all interfaces.
-func deriveAdvertiseAddr(grpcAddr string) (string, error) {
+func DeriveAdvertiseAddr(grpcAddr string) (string, error) {
 	host, port, err := net.SplitHostPort(grpcAddr)
 	if err != nil {
 		return "", fmt.Errorf("grpc listen address %q must be host:port: %w", grpcAddr, err)
@@ -159,7 +194,8 @@ func deriveAdvertiseAddr(grpcAddr string) (string, error) {
 	return "https://" + net.JoinHostPort(host, port), nil
 }
 
-func validateAdvertiseAddr(addr string) error {
+// ValidateAdvertiseAddr checks that addr is an https://host:port URL.
+func ValidateAdvertiseAddr(addr string) error {
 	u, err := url.Parse(addr)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
 		return fmt.Errorf("advertise address %q must be an https://host:port URL", addr)
