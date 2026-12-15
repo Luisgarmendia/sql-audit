@@ -21,6 +21,25 @@ export const NAV_ITEMS = [
   { id: "instances", label: "Instances" },
   { id: "databases", label: "Databases" },
   { id: "agents", label: "Agents" },
+  { id: "alarms", label: "Alarms" },
+];
+
+export const ALARM_STATUSES = [
+  { value: "active", label: "open + ack" },
+  { value: "open", label: "open" },
+  { value: "ack", label: "ack" },
+  { value: "resolved", label: "resolved" },
+  { value: "all", label: "all" },
+];
+
+export const ALARM_STATUS_VALUES = ALARM_STATUSES.map((s) => s.value);
+
+export const GROUP_BY_FIELDS = [
+  { value: "principal", label: "principal" },
+  { value: "instance_id", label: "instance" },
+  { value: "database_name", label: "database" },
+  { value: "client_host", label: "client host" },
+  { value: "action", label: "action" },
 ];
 
 export const VIEW_IDS = NAV_ITEMS.map((item) => item.id);

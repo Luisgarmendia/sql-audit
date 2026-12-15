@@ -1,4 +1,4 @@
-import { CATEGORY_VALUES, OUTCOME_VALUES, RANGE_VALUES, VIEW_IDS } from "./constants.js";
+import { ALARM_STATUS_VALUES, CATEGORY_VALUES, OUTCOME_VALUES, RANGE_VALUES, VIEW_IDS } from "./constants.js";
 
 export const DEFAULT_FILTERS = {
   q: "",
@@ -9,6 +9,7 @@ export const DEFAULT_FILTERS = {
   database: "",
   category: "",
   outcome: "any",
+  status: "active",
 };
 
 export function parseUrlState(search) {
@@ -20,6 +21,7 @@ export function parseUrlState(search) {
   const rangeParam = params.get("range");
   const category = params.get("category");
   const outcome = params.get("outcome");
+  const status = params.get("status");
   const from = params.get("from") || "";
   const to = params.get("to") || "";
   const parsedPage = Number.parseInt(params.get("page") || "1", 10);
@@ -40,6 +42,7 @@ export function parseUrlState(search) {
       database: params.get("database") || "",
       category: CATEGORY_VALUES.includes(category) ? category : "",
       outcome: OUTCOME_VALUES.includes(outcome) ? outcome : DEFAULT_FILTERS.outcome,
+      status: ALARM_STATUS_VALUES.includes(status) ? status : DEFAULT_FILTERS.status,
     },
     page: Number.isFinite(parsedPage) && parsedPage > 1 ? parsedPage : 1,
   };
@@ -58,6 +61,9 @@ export function buildQuery({ view, filters, page }) {
   if (filters.database) params.set("database", filters.database);
   if (filters.category) params.set("category", filters.category);
   if (filters.outcome && filters.outcome !== "any") params.set("outcome", filters.outcome);
+  if (view === "alarms" && filters.status && filters.status !== DEFAULT_FILTERS.status) {
+    params.set("status", filters.status);
+  }
   if (page > 1) params.set("page", String(page));
   const query = params.toString();
   return query ? "?" + query : "";

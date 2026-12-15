@@ -2,11 +2,12 @@
   import { categoryLabel } from "./constants.js";
   import { fmtExact, fmtNumber, fmtRelative, isOnline } from "./format.js";
 
-  let { rows, loading, now, onDrill } = $props();
+  let { rows, loading, now, onDrill, onPrepare } = $props();
 
   const skeletonRows = Array.from({ length: 6 });
 
   function rowKeydown(event, action) {
+    if (event.target !== event.currentTarget) return;
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
       action();
@@ -35,29 +36,30 @@
         <th class="num">events</th>
         <th>last event</th>
         <th>agent</th>
+        <th><span class="sr-only">actions</span></th>
       </tr>
     </thead>
     <tbody>
       {#if rows === null && loading}
         {#each skeletonRows as _, index (index)}
           <tr class="skeleton-row" aria-hidden="true">
-            {#each Array.from({ length: 9 }) as _, cell (cell)}
+            {#each Array.from({ length: 10 }) as _, cell (cell)}
               <td><span class="skeleton-bar short"></span></td>
             {/each}
           </tr>
         {/each}
       {:else if rows === null}
         <tr class="empty-row">
-          <td colspan="9">
+          <td colspan="10">
             <p>Unable to load instances</p>
             <p>Use retry to try again.</p>
           </td>
         </tr>
       {:else if rows.length === 0}
         <tr class="empty-row">
-          <td colspan="9">
+          <td colspan="10">
             <p>No instances registered yet</p>
-            <p>Registered database instances appear here once a factory enrolls them.</p>
+            <p>Use “+ add server” to register one and prepare its agent.</p>
           </td>
         </tr>
       {:else}
@@ -106,6 +108,19 @@
               {:else}
                 <span class="c-faint">no agent</span>
               {/if}
+            </td>
+            <td>
+              <button
+                type="button"
+                class="copy-btn"
+                title={"Download the agent bundle for " + row.id}
+                onclick={(event) => {
+                  event.stopPropagation();
+                  onPrepare?.(row);
+                }}
+              >
+                prepare agent
+              </button>
             </td>
           </tr>
         {/each}

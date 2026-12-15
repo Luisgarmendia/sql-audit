@@ -10,24 +10,61 @@ export class ApiError extends Error {
   }
 }
 
-// `token` overrides the stored token (used by the login screen to validate a
-// candidate token); a 401 then does not sign the user out, it just throws.
-export async function apiJSON(path, { signal, token } = {}) {
+function authHeaders(token, extra = {}) {
   const override = token !== undefined;
-  const res = await fetch(path, {
-    headers: { Accept: "application/json", Authorization: "Bearer " + (override ? token : getToken()) },
-    signal,
-  });
+  return { ...extra, Authorization: "Bearer " + (override ? token : getToken()) };
+}
+
+async function failFrom(res, token) {
   let body = null;
   try {
     body = await res.json();
   } catch {
     body = null;
   }
-  if (res.status === 401 && !override) clearToken(EXPIRED_MESSAGE);
-  if (!res.ok) {
-    const msg = body && body.error ? body.error : "request failed with status " + res.status;
-    throw new ApiError(msg, res.status);
+  if (res.status === 401 && token === undefined) clearToken(EXPIRED_MESSAGE);
+  const msg = body && body.error ? body.error : "request failed with status " + res.status;
+  return new ApiError(msg, res.status);
+}
+
+// `token` overrides the stored token (used by the login screen to validate a
+// candidate token); a 401 then does not sign the user out, it just throws.
+// `method` and `body` (JSON-encoded when given) support the write endpoints;
+// an empty response body (e.g. 204) resolves to null.
+export async function apiJSON(path, { signal, token, method = "GET", body } = {}) {
+  const headers = { Accept: "application/json" };
+  const init = { method, signal };
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(body);
   }
-  return body;
+  const res = await fetch(path, { ...init, headers: authHeaders(token, headers) });
+  if (!res.ok) throw await failFrom(res, token);
+  try {
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+function filenameFrom(res) {
+  const header = res.headers.get("Content-Disposition") || "";
+  const star = /filename\*=UTF-8''([^;]+)/i.exec(header);
+  if (star) {
+    try {
+      return decodeURIComponent(star[1].trim());
+    } catch {
+      /* fall through to the plain filename */
+    }
+  }
+  const plain = /filename="?([^";]+)"?/i.exec(header);
+  return plain ? plain[1].trim() : "";
+}
+
+// Authenticated binary download. Resolves to { blob, filename } (filename is
+// the server-provided one, or "" when the header is absent).
+export async function apiDownload(path, { signal } = {}) {
+  const res = await fetch(path, { headers: authHeaders(undefined), signal });
+  if (!res.ok) throw await failFrom(res);
+  return { blob: await res.blob(), filename: filenameFrom(res) };
 }

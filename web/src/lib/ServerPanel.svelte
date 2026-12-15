@@ -1,0 +1,167 @@
+<script>
+  import { onDestroy, onMount } from "svelte";
+  import { apiJSON } from "./api.js";
+  import { CATEGORIES } from "./constants.js";
+  import AgentPrepare from "./AgentPrepare.svelte";
+
+  let { mode, instance = null, onClose, onCreated } = $props();
+
+  let name = $state("");
+  let host = $state("");
+  let port = $state("1433");
+  let environment = $state("");
+  let sqlUsername = $state("");
+  let sqlPassword = $state("");
+  let categories = $state(["login", "permission", "ddl"]);
+  let submitting = $state(false);
+  let errors = $state({});
+  let formError = $state("");
+  let created = $state(null);
+  let firstEl = $state();
+  let panelEl = $state();
+  let returnFocus = null;
+
+  let target = $derived(mode === "prepare" ? instance : created);
+
+  function validate() {
+    const next = {};
+    if (!name.trim()) next.name = "name is required";
+    if (!host.trim()) next.host = "host is required";
+    const p = Number(port);
+    if (port !== "" && (!Number.isInteger(p) || p < 1 || p > 65535)) next.port = "port must be 1–65535";
+    if (categories.length === 0) next.categories = "pick at least one category";
+    return next;
+  }
+
+  // Attach a server-side 400 message to the field it names, when recognisable.
+  function placeServerError(message) {
+    const lower = message.toLowerCase();
+    for (const field of ["name", "host", "port", "environment", "categories"]) {
+      if (new RegExp("\\b" + field + "\\b").test(lower)) {
+        errors = { [field]: message };
+        return;
+      }
+    }
+    formError = message;
+  }
+
+  async function submit(event) {
+    event.preventDefault();
+    formError = "";
+    errors = validate();
+    if (Object.keys(errors).length > 0) return;
+    const body = { name: name.trim(), host: host.trim(), categories: [...categories] };
+    if (port !== "") body.port = Number(port);
+    if (environment.trim()) body.environment = environment.trim();
+    if (sqlUsername.trim()) body.sql_username = sqlUsername.trim();
+    if (sqlPassword) body.sql_password = sqlPassword;
+    submitting = true;
+    try {
+      const inst = await apiJSON("/api/instances", { method: "POST", body });
+      sqlPassword = "";
+      created = inst;
+      onCreated?.(inst);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (err?.status === 409) formError = message || "an instance with this id already exists";
+      else placeServerError(message);
+    } finally {
+      submitting = false;
+    }
+  }
+
+  function toggleCategory(value, checked) {
+    categories = checked ? [...categories, value] : categories.filter((c) => c !== value);
+  }
+
+  function keydown(event) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+    }
+  }
+
+  onMount(() => {
+    returnFocus = document.activeElement;
+    (firstEl || panelEl?.querySelector("button, input"))?.focus();
+  });
+
+  onDestroy(() => {
+    sqlPassword = "";
+    const el = returnFocus;
+    if (el && document.contains(el) && typeof el.focus === "function") el.focus();
+  });
+</script>
+
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<section class="panel" aria-labelledby="server-panel-title" bind:this={panelEl} onkeydown={keydown}>
+  <header class="panel-head">
+    <h2 id="server-panel-title">
+      {#if mode === "prepare"}prepare agent · {instance.id}{:else if created}server added · {created.id}{:else}add server{/if}
+    </h2>
+    <button type="button" class="copy-btn" onclick={onClose}>close <kbd>esc</kbd></button>
+  </header>
+
+  {#if mode === "add" && !created}
+    <form class="form-grid" onsubmit={submit} novalidate autocomplete="off">
+      <label class="fld">
+        <span>name *</span>
+        <input bind:this={firstEl} bind:value={name} aria-invalid={errors.name ? "true" : undefined} aria-describedby={errors.name ? "e-name" : undefined} required />
+        {#if errors.name}<em id="e-name" class="fld-err">{errors.name}</em>{/if}
+      </label>
+      <label class="fld">
+        <span>host *</span>
+        <input bind:value={host} placeholder="sql01.corp.local" aria-invalid={errors.host ? "true" : undefined} aria-describedby={errors.host ? "e-host" : undefined} required />
+        {#if errors.host}<em id="e-host" class="fld-err">{errors.host}</em>{/if}
+      </label>
+      <label class="fld">
+        <span>port</span>
+        <input bind:value={port} inputmode="numeric" aria-invalid={errors.port ? "true" : undefined} aria-describedby={errors.port ? "e-port" : undefined} />
+        {#if errors.port}<em id="e-port" class="fld-err">{errors.port}</em>{/if}
+      </label>
+      <label class="fld">
+        <span>environment</span>
+        <input bind:value={environment} placeholder="prod" aria-invalid={errors.environment ? "true" : undefined} />
+        {#if errors.environment}<em class="fld-err">{errors.environment}</em>{/if}
+      </label>
+      <label class="fld">
+        <span>sql username</span>
+        <input bind:value={sqlUsername} autocomplete="off" />
+      </label>
+      <label class="fld">
+        <span>sql password</span>
+        <input type="password" bind:value={sqlPassword} autocomplete="new-password" />
+        <small>sent once, never shown back</small>
+      </label>
+      <fieldset class="fld-group wide">
+        <legend>audited categories</legend>
+        {#each CATEGORIES as cat (cat.value)}
+          <label class="check">
+            <input
+              type="checkbox"
+              checked={categories.includes(cat.value)}
+              onchange={(e) => toggleCategory(cat.value, e.currentTarget.checked)}
+            />
+            <span class={"cat-tag cat-" + cat.value}>{cat.label}</span>
+          </label>
+        {/each}
+        {#if errors.categories}<em class="fld-err">{errors.categories}</em>{/if}
+      </fieldset>
+      {#if formError}<p class="form-error wide" role="alert">{formError}</p>{/if}
+      <div class="form-actions wide">
+        <button type="submit" class="copy-btn primary" disabled={submitting}>
+          {submitting ? "adding…" : "add server"}
+        </button>
+        <button type="button" class="copy-btn" onclick={onClose}>cancel</button>
+      </div>
+    </form>
+  {:else if target}
+    {#if created}
+      <p class="form-ok" role="status">
+        created <b>{created.name || created.id}</b> ({created.id}) · {created.host}{created.port ? ":" + created.port : ""}
+      </p>
+    {/if}
+    <AgentPrepare instance={target} />
+  {/if}
+</section>

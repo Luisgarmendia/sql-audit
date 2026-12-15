@@ -7,6 +7,8 @@
   import { fmtNumber, fmtRelative, rangeBounds } from "./lib/format.js";
   import { buildQuery, DEFAULT_FILTERS, parseUrlState } from "./lib/url.js";
   import AgentsTable from "./lib/AgentsTable.svelte";
+  import AlarmsView from "./lib/AlarmsView.svelte";
+  import ServerPanel from "./lib/ServerPanel.svelte";
   import CommandPalette from "./lib/CommandPalette.svelte";
   import DatabasesTable from "./lib/DatabasesTable.svelte";
   import EventsTable from "./lib/EventsTable.svelte";
@@ -30,6 +32,11 @@
   let eventsLoading = $state(initial.view === "audit");
   let agentRows = $state(null);
   let agentsLoading = $state(true);
+
+  let serverPanel = $state(null); // null | { mode: "add" } | { mode: "prepare", instance }
+  let ruleFormOpen = $state(false);
+  let alarmsTick = $state(0);
+  let alarmSummary = $state({ open: null, ack: null, rules: null });
 
   let lastUpdatedAt = $state(null);
   let nowMs = $state(Date.now());
@@ -144,6 +151,7 @@
     if (view === "instances") return "instances · " + (instances ? fmtNumber(instances.length) : "…");
     if (view === "databases") return "databases · " + (databases ? fmtNumber(databases.length) : "…");
     if (view === "agents") return "agents · " + (agentRows ? fmtNumber(agentRows.length) : "…");
+    if (view === "alarms") return "alarms";
     return view;
   });
 
@@ -200,6 +208,22 @@
         },
       });
     }
+    cmds.push(
+      {
+        id: "add-server",
+        label: "add server / prepare agent",
+        desc: "register a SQL Server instance",
+        shortcut: "n",
+        run: () => openAddServer(),
+      },
+      {
+        id: "new-rule",
+        label: "new alarm rule",
+        desc: "open the alarms rule form",
+        shortcut: "n",
+        run: () => openNewRule(),
+      }
+    );
     cmds.push({
       id: "focus-search",
       label: "focus search filter",
@@ -316,6 +340,25 @@
     }
     return cmds;
   });
+
+  async function openAddServer() {
+    if (view !== "instances") navigate("instances");
+    serverPanel = { mode: "add" };
+  }
+
+  async function openNewRule() {
+    if (view !== "alarms") navigate("alarms");
+    ruleFormOpen = true;
+  }
+
+  function closeServerPanel() {
+    serverPanel = null;
+  }
+
+  function setAlarmStatus(value) {
+    filters = { ...filters, status: value };
+    writeUrl();
+  }
 
   function cancelSearchTimer() {
     if (searchTimer) {
@@ -503,6 +546,7 @@
 
   function refreshAll() {
     clearError();
+    alarmsTick++;
     loadOverview();
     loadOptions();
     loadAgents();
@@ -614,6 +658,8 @@
     view = nextView;
     filters = { ...DEFAULT_FILTERS };
     page = 1;
+    serverPanel = null;
+    ruleFormOpen = false;
     collapseDetail();
     abortIfNotNeeded();
     clearError();
@@ -643,6 +689,8 @@
     view = next.view;
     filters = { ...next.filters };
     page = next.page;
+    serverPanel = null;
+    ruleFormOpen = false;
     collapseDetail();
     abortIfNotNeeded();
     clearError();
@@ -782,6 +830,18 @@
       return;
     }
     if (isField) return;
+
+    const viewByDigit = NAV_ITEMS[Number(event.key) - 1];
+    if (viewByDigit && /^[1-9]$/.test(event.key)) {
+      event.preventDefault();
+      navigate(viewByDigit.id);
+      return;
+    }
+    if (event.key === "n" && view === "instances" && !serverPanel) {
+      event.preventDefault();
+      openAddServer();
+      return;
+    }
 
     if (event.key === "j" || event.key === "ArrowDown") {
       if (view !== "audit") return;
@@ -949,6 +1009,10 @@
         </span>
       {:else if view === "instances"}
         <span class="list-hint">click a row to open its audit log</span>
+      {:else if view === "alarms"}
+        <span class="list-hint">
+          <b>{alarmSummary.open ?? "—"}</b> open · <b>{alarmSummary.ack ?? "—"}</b> ack
+        </span>
       {:else if view === "databases"}
         <span class="list-hint">click a row to open its audit log</span>
       {:else if view === "agents"}
@@ -1003,8 +1067,46 @@
       {/if}
     {:else if view === "instances"}
       <section class="content" aria-busy={optionsLoading}>
-        <InstancesTable rows={instances} loading={optionsLoading} now={nowMs} onDrill={drillTo} />
+        <div class="section-head">
+          <span class="section-tools">
+            <button
+              type="button"
+              class="copy-btn primary"
+              aria-expanded={serverPanel?.mode === "add"}
+              onclick={openAddServer}
+            >
+              + add server <kbd>n</kbd>
+            </button>
+          </span>
+        </div>
+        {#if serverPanel}
+          {#key serverPanel.mode + (serverPanel.instance?.id ?? "")}
+            <ServerPanel
+              mode={serverPanel.mode}
+              instance={serverPanel.instance ?? null}
+              onClose={closeServerPanel}
+              onCreated={() => loadOptions()}
+            />
+          {/key}
+        {/if}
+        <InstancesTable
+          rows={instances}
+          loading={optionsLoading}
+          now={nowMs}
+          onDrill={drillTo}
+          onPrepare={(row) => (serverPanel = { mode: "prepare", instance: row })}
+        />
       </section>
+    {:else if view === "alarms"}
+      <AlarmsView
+        status={filters.status}
+        onStatusChange={setAlarmStatus}
+        now={nowMs}
+        refreshToken={alarmsTick}
+        instances={instances || []}
+        bind:ruleFormOpen
+        bind:summary={alarmSummary}
+      />
     {:else if view === "databases"}
       <section class="content" aria-busy={optionsLoading}>
         <DatabasesTable rows={databases} loading={optionsLoading} now={nowMs} onDrill={drillTo} />
@@ -1031,10 +1133,13 @@
         view: <b>agents</b> · <b>{agentRows ? agentRows.length : "—"}</b> registered · <b
           >{agentOnlineCount}</b
         > online · <b>{agentOfflineCount}</b> offline
+      {:else if view === "alarms"}
+        view: <b>alarms</b> · <b>{alarmSummary.open ?? "—"}</b> open · <b>{alarmSummary.ack ?? "—"}</b>
+        ack · <b>{alarmSummary.rules ?? "—"}</b> rules
       {/if}
     </div>
     <div class="status-right" aria-label="Keyboard shortcuts">
-      <kbd>j</kbd>/<kbd>k</kbd> move · <kbd>⏎</kbd> expand · <kbd>/</kbd> filter · <kbd>⌘K</kbd> palette
+      <kbd>1</kbd>–<kbd>{NAV_ITEMS.length}</kbd> views · <kbd>j</kbd>/<kbd>k</kbd> move · <kbd>⏎</kbd> expand · <kbd>/</kbd> filter · <kbd>⌘K</kbd> palette
     </div>
   </footer>
 
