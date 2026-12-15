@@ -1,3 +1,6 @@
+//! Native GPUI console: GUI subsystem so Windows never opens a console window.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod api;
 mod app;
 mod format;

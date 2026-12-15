@@ -75,22 +75,335 @@ enum AlarmPane {
     Rules,
 }
 
-const FORM_LABELS: [&str; api::FORM_FIELD_COUNT] = [
-    "Name *",
-    "ID (optional)",
-    "Host *",
-    "Port (default 1433)",
-    "Environment",
-    "SQL username",
-    "SQL password",
-];
-const PASSWORD_FIELD: usize = 6;
+const RULE_GROUP_BY_START: usize = 6;
+const RULE_THRESHOLD_FIELD: usize = 11;
+const RULE_WINDOW_FIELD: usize = 12;
+const RULE_CHANNEL_FIELD: usize = 13;
+const RULE_TARGET_FIELD: usize = 14;
 
-struct ServerForm {
-    fields: [String; api::FORM_FIELD_COUNT],
+#[derive(Clone)]
+enum FieldKind {
+    Text {
+        secret: bool,
+        placeholder: Option<&'static str>,
+    },
+    Choice {
+        options: Vec<String>,
+    },
+    Toggle,
+    Static,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FieldType {
+    Text,
+    Choice,
+    Toggle,
+    Static,
+}
+
+#[derive(Clone)]
+struct FormField {
+    label: &'static str,
+    value: String,
+    kind: FieldKind,
+}
+
+impl FormField {
+    fn field_type(&self) -> FieldType {
+        match self.kind {
+            FieldKind::Text { .. } => FieldType::Text,
+            FieldKind::Choice { .. } => FieldType::Choice,
+            FieldKind::Toggle => FieldType::Toggle,
+            FieldKind::Static => FieldType::Static,
+        }
+    }
+}
+
+fn text_field(label: &'static str, value: impl Into<String>) -> FormField {
+    FormField {
+        label,
+        value: value.into(),
+        kind: FieldKind::Text {
+            secret: false,
+            placeholder: None,
+        },
+    }
+}
+
+fn secret_field(label: &'static str, placeholder: Option<&'static str>) -> FormField {
+    FormField {
+        label,
+        value: String::new(),
+        kind: FieldKind::Text {
+            secret: true,
+            placeholder,
+        },
+    }
+}
+
+fn choice_field(label: &'static str, value: &str, options: &[&str]) -> FormField {
+    FormField {
+        label,
+        value: value.to_string(),
+        kind: FieldKind::Choice {
+            options: options.iter().map(|option| option.to_string()).collect(),
+        },
+    }
+}
+
+fn toggle_field(label: &'static str, on: bool) -> FormField {
+    FormField {
+        label,
+        value: if on { "1" } else { "" }.to_string(),
+        kind: FieldKind::Toggle,
+    }
+}
+
+fn static_field(label: &'static str, value: impl Into<String>) -> FormField {
+    FormField {
+        label,
+        value: value.into(),
+        kind: FieldKind::Static,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FormMode {
+    AddServer,
+    EditServer,
+    NewRule,
+}
+
+struct TextForm {
+    mode: FormMode,
+    fields: Vec<FormField>,
     active: usize,
     error: Option<String>,
     submitting: bool,
+    editing_id: Option<String>,
+}
+
+impl TextForm {
+    fn add_server() -> Self {
+        Self {
+            mode: FormMode::AddServer,
+            fields: vec![
+                text_field("Name *", ""),
+                text_field("ID (optional)", ""),
+                text_field("Host *", ""),
+                text_field("Port (default 1433)", ""),
+                text_field("Environment", ""),
+                choice_field("SQL auth (windows|sql)", "windows", &["windows", "sql"]),
+                text_field("SQL username", ""),
+                secret_field("SQL password", None),
+                text_field("Audit path", ""),
+                text_field("Categories (comma list)", ""),
+            ],
+            active: 0,
+            error: None,
+            submitting: false,
+            editing_id: None,
+        }
+    }
+
+    fn edit_server(instance: &Instance) -> Self {
+        let auth = match instance.sql_auth.as_str() {
+            "sql" => "sql",
+            "windows" => "windows",
+            _ if instance.sql_username.is_empty() => "windows",
+            _ => "sql",
+        };
+        Self {
+            mode: FormMode::EditServer,
+            fields: vec![
+                text_field("Name *", instance.name.clone()),
+                static_field("ID", instance.id.clone()),
+                text_field("Host *", instance.host.clone()),
+                text_field(
+                    "Port (default 1433)",
+                    if instance.port > 0 {
+                        instance.port.to_string()
+                    } else {
+                        String::new()
+                    },
+                ),
+                text_field("Environment", instance.environment.clone()),
+                choice_field("SQL auth (windows|sql)", auth, &["windows", "sql"]),
+                text_field("SQL username", instance.sql_username.clone()),
+                secret_field("SQL password", Some("leave blank to keep current")),
+                text_field("Audit path", instance.audit_path.clone()),
+                text_field("Categories (comma list)", instance.categories.join(",")),
+            ],
+            active: 0,
+            error: None,
+            submitting: false,
+            editing_id: Some(instance.id.clone()),
+        }
+    }
+
+    fn new_rule(instances: &[Instance]) -> Self {
+        let mut instance_options = vec!["any".to_string()];
+        instance_options.extend(instances.iter().map(|instance| instance.id.clone()));
+        let mut fields = vec![
+            text_field("Name *", ""),
+            choice_field(
+                "Category",
+                "any",
+                &["any", "login", "ddl", "dml", "permission", "admin"],
+            ),
+            text_field("Action (optional)", ""),
+            choice_field("Outcome", "any", &["any", "success", "failed"]),
+            FormField {
+                label: "Instance",
+                value: "any".to_string(),
+                kind: FieldKind::Choice {
+                    options: instance_options,
+                },
+            },
+            text_field("Database (optional)", ""),
+            toggle_field("Group by: principal", false),
+            toggle_field("Group by: instance_id", false),
+            toggle_field("Group by: database_name", false),
+            toggle_field("Group by: client_host", false),
+            toggle_field("Group by: action", false),
+            text_field("Threshold (events, >= 1)", "5"),
+            text_field("Window (minutes, >= 1)", "10"),
+            choice_field("Channel", "log", &["log", "webhook"]),
+            text_field("Webhook target", ""),
+        ];
+        fields[RULE_TARGET_FIELD].kind = FieldKind::Text {
+            secret: false,
+            placeholder: Some("https://..."),
+        };
+        Self {
+            mode: FormMode::NewRule,
+            fields,
+            active: 0,
+            error: None,
+            submitting: false,
+            editing_id: None,
+        }
+    }
+
+    fn is_visible(&self, index: usize) -> bool {
+        match self.mode {
+            FormMode::NewRule if index == RULE_TARGET_FIELD => {
+                self.fields[RULE_CHANNEL_FIELD].value == "webhook"
+            }
+            _ => true,
+        }
+    }
+
+    fn is_navigable(&self, index: usize) -> bool {
+        self.is_visible(index)
+            && self
+                .fields
+                .get(index)
+                .is_some_and(|field| field.field_type() != FieldType::Static)
+    }
+
+    fn field_type(&self, index: usize) -> FieldType {
+        self.fields[index].field_type()
+    }
+
+    fn move_active(&mut self, delta: isize) {
+        let count = self.fields.len();
+        if count == 0 {
+            return;
+        }
+        let mut index = self.active.min(count - 1);
+        for _ in 0..count {
+            index = if delta < 0 {
+                (index + count - 1) % count
+            } else {
+                (index + 1) % count
+            };
+            if self.is_navigable(index) {
+                self.active = index;
+                return;
+            }
+        }
+    }
+
+    fn ensure_active_navigable(&mut self) {
+        if !self.is_navigable(self.active) {
+            if let Some(index) = (0..self.fields.len()).find(|&index| self.is_navigable(index)) {
+                self.active = index;
+            }
+        }
+    }
+
+    fn toggle(&mut self, index: usize) {
+        let on = self.fields[index].value == "1";
+        self.fields[index].value = if on { "" } else { "1" }.to_string();
+        self.error = None;
+    }
+
+    fn cycle_choice(&mut self, index: usize, delta: isize) {
+        let next = match &self.fields[index].kind {
+            FieldKind::Choice { options } if !options.is_empty() => {
+                let current = options
+                    .iter()
+                    .position(|option| option == &self.fields[index].value)
+                    .unwrap_or(0) as isize;
+                let len = options.len() as isize;
+                let next_index = ((current + delta) % len + len) % len;
+                Some(options[next_index as usize].clone())
+            }
+            _ => None,
+        };
+        if let Some(value) = next {
+            self.fields[index].value = value;
+            self.error = None;
+            self.ensure_active_navigable();
+        }
+    }
+
+    fn select_choice_by_char(&mut self, index: usize, ch: char) {
+        let lower = ch.to_ascii_lowercase();
+        let next = match &self.fields[index].kind {
+            FieldKind::Choice { options } => {
+                let matching: Vec<&String> = options
+                    .iter()
+                    .filter(|option| option.to_ascii_lowercase().starts_with(lower))
+                    .collect();
+                if matching.is_empty() {
+                    None
+                } else {
+                    let next = match matching
+                        .iter()
+                        .position(|option| **option == self.fields[index].value)
+                    {
+                        Some(position) => matching[(position + 1) % matching.len()],
+                        None => matching[0],
+                    };
+                    Some(next.clone())
+                }
+            }
+            _ => None,
+        };
+        if let Some(value) = next {
+            self.fields[index].value = value;
+            self.error = None;
+            self.ensure_active_navigable();
+        }
+    }
+
+    fn select_pasted_choice(&mut self, index: usize, text: &str) {
+        let next = match &self.fields[index].kind {
+            FieldKind::Choice { options } => options
+                .iter()
+                .find(|option| option.eq_ignore_ascii_case(text))
+                .cloned(),
+            _ => None,
+        };
+        if let Some(value) = next {
+            self.fields[index].value = value;
+            self.error = None;
+            self.ensure_active_navigable();
+        }
+    }
 }
 
 struct Notice {
@@ -157,7 +470,7 @@ pub struct ControlPlane {
     notice: Option<Notice>,
     pending_prepare: Option<String>,
     confirm_delete: Option<String>,
-    form: Option<ServerForm>,
+    form: Option<TextForm>,
 }
 
 impl ControlPlane {
@@ -580,17 +893,14 @@ impl ControlPlane {
             "x" if alarms => self.incident_action("resolve", cx),
             "e" if alarms => self.toggle_rule(cx),
             "d" if alarms => self.delete_rule(cx),
-            "n" if alarms => self.create_template_rule(cx),
+            "n" if alarms => self.open_rule_form(cx),
+            "t" if alarms => self.create_template_rule(cx),
             "n" if self.view == View::Instances => {
-                self.form = Some(ServerForm {
-                    fields: Default::default(),
-                    active: 0,
-                    error: None,
-                    submitting: false,
-                });
+                self.form = Some(TextForm::add_server());
                 self.notice = None;
                 cx.notify();
             }
+            "e" if self.view == View::Instances => self.edit_selected_instance(cx),
             "p" if self.view == View::Instances => self.ask_prepare_os(cx),
             "j" | "down" => self.move_selection(1, cx),
             "k" | "up" => self.move_selection(-1, cx),
@@ -725,6 +1035,31 @@ impl ControlPlane {
         );
     }
 
+    fn open_rule_form(&mut self, cx: &mut Context<Self>) {
+        let instances = self
+            .snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.instances.clone())
+            .unwrap_or_default();
+        self.form = Some(TextForm::new_rule(&instances));
+        self.notice = None;
+        cx.notify();
+    }
+
+    fn edit_selected_instance(&mut self, cx: &mut Context<Self>) {
+        let Some(instance) = self
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.instances.get(self.selected_index()))
+            .cloned()
+        else {
+            return;
+        };
+        self.form = Some(TextForm::edit_server(&instance));
+        self.notice = None;
+        cx.notify();
+    }
+
     fn ask_prepare_os(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.snapshot.as_ref().and_then(|snapshot| {
             snapshot
@@ -780,13 +1115,23 @@ impl ControlPlane {
         let Some(form) = self.form.as_mut().filter(|form| !form.submitting) else {
             return;
         };
-        let count = form.fields.len();
+        let index = form.active;
         if primary && pressed.eq_ignore_ascii_case("v") {
             if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                let line = text.lines().next().unwrap_or("").trim_end();
-                form.fields[form.active].push_str(line);
-                form.error = None;
-                cx.notify();
+                let line = text.lines().next().unwrap_or("").trim_end().to_string();
+                match form.field_type(index) {
+                    FieldType::Text => {
+                        form.fields[index].value.push_str(&line);
+                        form.error = None;
+                        cx.notify();
+                    }
+                    FieldType::Choice => {
+                        form.select_pasted_choice(index, line.trim());
+                        form.error = None;
+                        cx.notify();
+                    }
+                    _ => {}
+                }
             }
             return;
         }
@@ -794,16 +1139,56 @@ impl ControlPlane {
             return;
         }
         match pressed {
-            "tab" if modifiers.shift => form.active = (form.active + count - 1) % count,
-            "tab" | "down" => form.active = (form.active + 1) % count,
-            "up" => form.active = (form.active + count - 1) % count,
+            "tab" if modifiers.shift => form.move_active(-1),
+            "tab" | "down" => form.move_active(1),
+            "up" => form.move_active(-1),
             "backspace" => {
-                form.fields[form.active].pop();
+                if form.field_type(index) != FieldType::Text {
+                    return;
+                }
+                form.fields[index].value.pop();
                 form.error = None;
             }
+            "right" => form.cycle_choice(index, 1),
+            "left" => form.cycle_choice(index, -1),
+            "space" => match form.field_type(index) {
+                FieldType::Text => {
+                    form.fields[index].value.push(' ');
+                    form.error = None;
+                }
+                FieldType::Choice => form.cycle_choice(index, 1),
+                FieldType::Toggle => form.toggle(index),
+                FieldType::Static => return,
+            },
             _ => match key_char.as_deref() {
                 Some(text) if !text.chars().any(char::is_control) => {
-                    form.fields[form.active].push_str(text);
+                    let mut changed = false;
+                    for ch in text.chars() {
+                        match form.field_type(index) {
+                            FieldType::Text => {
+                                form.fields[index].value.push(ch);
+                                changed = true;
+                            }
+                            FieldType::Choice if ch == ' ' => {
+                                form.cycle_choice(index, 1);
+                                changed = true;
+                            }
+                            FieldType::Choice => {
+                                form.select_choice_by_char(index, ch);
+                                changed = true;
+                            }
+                            FieldType::Toggle => {
+                                if ch == ' ' {
+                                    form.toggle(index);
+                                    changed = true;
+                                }
+                            }
+                            FieldType::Static => {}
+                        }
+                    }
+                    if !changed {
+                        return;
+                    }
                     form.error = None;
                 }
                 _ => return,
@@ -813,37 +1198,76 @@ impl ControlPlane {
     }
 
     fn submit_form(&mut self, cx: &mut Context<Self>) {
-        let token = self.token.clone();
         let Some(form) = self.form.as_mut().filter(|form| !form.submitting) else {
             return;
         };
-        let body = match api::instance_body(&form.fields) {
-            Ok(body) => body,
-            Err(message) => {
-                form.error = Some(message);
-                cx.notify();
-                return;
+        let mode = form.mode;
+        let body = match mode {
+            FormMode::AddServer | FormMode::EditServer => {
+                let fields: [String; api::FORM_FIELD_COUNT] = std::array::from_fn(|index| {
+                    form.fields
+                        .get(index)
+                        .map(|field| field.value.clone())
+                        .unwrap_or_default()
+                });
+                let result = if mode == FormMode::EditServer {
+                    api::instance_update_body(&fields)
+                } else {
+                    api::instance_body(&fields)
+                };
+                match result {
+                    Ok(body) => body,
+                    Err(message) => {
+                        form.error = Some(message);
+                        cx.notify();
+                        return;
+                    }
+                }
+            }
+            FormMode::NewRule => {
+                let draft = rule_draft_from_form(form);
+                match api::rule_body(&draft) {
+                    Ok(body) => body,
+                    Err(message) => {
+                        form.error = Some(message);
+                        cx.notify();
+                        return;
+                    }
+                }
             }
         };
-        let Some(token) = token else {
+        let Some(token) = self.token.clone() else {
             form.error = Some(api::UNAUTHORIZED_MESSAGE.to_string());
             cx.notify();
             return;
         };
         form.submitting = true;
         form.error = None;
-        let name = form.fields[0].trim().to_string();
+        let name = form.fields[0].value.trim().to_string();
+        let editing_id = form.editing_id.clone();
         cx.notify();
         let api_base = self.api_base.clone();
         cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
             let result = executor
-                .spawn(async move { api::create_instance(&api_base, &token, &body) })
+                .spawn(async move {
+                    match mode {
+                        FormMode::AddServer => api::create_instance(&api_base, &token, &body)
+                            .map(|_| format!("Server {name} added")),
+                        FormMode::EditServer => {
+                            let id = editing_id.unwrap_or_default();
+                            api::update_instance(&api_base, &token, &id, &body)
+                                .map(|_| format!("Server {name} updated"))
+                        }
+                        FormMode::NewRule => api::create_rule(&api_base, &token, &body)
+                            .map(|_| format!("Rule {name} created")),
+                    }
+                })
                 .await;
             let _ = this.update(cx, |this, cx| match result {
-                Ok(()) => {
+                Ok(message) => {
                     this.form = None;
-                    this.set_notice(format!("Server {name} added"), OK, cx);
+                    this.set_notice(message, OK, cx);
                     this.refresh(cx);
                 }
                 Err(message) => {
@@ -1013,7 +1437,11 @@ impl ControlPlane {
             .px(px(16.0))
             .pt(px(10.0))
             .pb(px(4.0));
-        if let (Some(form), View::Instances) = (&self.form, self.view) {
+        let form_for_view = self.form.as_ref().filter(|form| match form.mode {
+            FormMode::AddServer | FormMode::EditServer => self.view == View::Instances,
+            FormMode::NewRule => self.view == View::Alarms,
+        });
+        if let Some(form) = form_for_view {
             container = container.child(render_form(form));
         } else if self.unauthorized {
             container = container.child(render_unauthorized_state(self.token.is_none()));
@@ -1361,7 +1789,7 @@ impl ControlPlane {
         let header = view_header(
             "INSTANCES",
             subtitle,
-            "Enter audit log · p prepare agent · n add server · Esc clears filter",
+            "Enter audit log · p prepare agent · n add server · e edit · Esc clears filter",
         );
         let table_head = table_head(&[
             ("INSTANCE", None),
@@ -1604,7 +2032,7 @@ impl ControlPlane {
                 alarms.incidents.len(),
                 alarms.rules.len()
             ),
-            "Tab switches table · n new template rule",
+            "Tab switches table · n new rule · t S5 template",
         );
         let in_incidents = self.alarm_pane == AlarmPane::Incidents;
         let sel_incident = self.selected[4].min(alarms.incidents.len().saturating_sub(1));
@@ -1663,7 +2091,7 @@ impl ControlPlane {
             rule_rows.push(
                 empty_state(
                     "No alarm rules",
-                    "Press n to create the failed-login template rule.",
+                    "Press n to create a rule, or t for the failed-login template.",
                 )
                 .into_any_element(),
             );
@@ -1753,7 +2181,7 @@ impl ControlPlane {
             .child(section_label(
                 "RULES",
                 !in_incidents,
-                "e toggle enabled · d delete (twice) · n template",
+                "e toggle enabled · d delete (twice) · n new rule · t template",
             ))
             .child(table_head(&[
                 ("NAME", None),
@@ -1793,17 +2221,17 @@ impl ControlPlane {
 
     fn key_hints(&self) -> &'static str {
         if self.form.is_some() {
-            return "type to edit · Tab/↑↓ field · Ctrl+V paste · Enter submit · Esc cancel";
+            return "type/space edit · Tab/↑↓ field · Ctrl+V paste · Enter submit · Esc cancel";
         }
         match self.view {
             View::Audit | View::Databases | View::Agents => {
                 "j/k select · Enter details · 1-5 views · r refresh · q quit"
             }
             View::Instances => {
-                "j/k select · Enter audit · p prepare agent · n add server · 1-5 views · r refresh · q quit"
+                "j/k select · Enter audit · p prepare agent · n add server · e edit · 1-5 views · r refresh · q quit"
             }
             View::Alarms => {
-                "j/k select · Tab table · a ack · x resolve · e toggle · d delete · n new · 1-5 · q quit"
+                "j/k select · Tab table · a ack · x resolve · e toggle · d delete · n new rule · t template · 1-5 · q quit"
             }
         }
     }
@@ -2389,16 +2817,70 @@ fn section_label(title: &str, active: bool, hint: &str) -> Div {
         )
 }
 
-fn render_form(form: &ServerForm) -> Div {
-    let mut fields: Vec<AnyElement> = Vec::new();
-    for (index, label) in FORM_LABELS.iter().enumerate() {
-        let active = index == form.active;
-        let value = if index == PASSWORD_FIELD {
-            "•".repeat(form.fields[index].chars().count())
-        } else {
-            form.fields[index].clone()
+fn rule_draft_from_form(form: &TextForm) -> api::RuleDraft {
+    let mut group_by = Vec::new();
+    for (offset, field) in api::GROUP_BY_FIELDS.iter().enumerate() {
+        if form.fields[RULE_GROUP_BY_START + offset].value == "1" {
+            group_by.push((*field).to_string());
+        }
+    }
+    api::RuleDraft {
+        name: form.fields[0].value.clone(),
+        category: form.fields[1].value.clone(),
+        action: form.fields[2].value.clone(),
+        outcome: form.fields[3].value.clone(),
+        instance: form.fields[4].value.clone(),
+        database: form.fields[5].value.clone(),
+        group_by,
+        threshold: form.fields[RULE_THRESHOLD_FIELD].value.clone(),
+        window_minutes: form.fields[RULE_WINDOW_FIELD].value.clone(),
+        channel: form.fields[RULE_CHANNEL_FIELD].value.clone(),
+        target: form.fields[RULE_TARGET_FIELD].value.clone(),
+    }
+}
+
+fn render_form(form: &TextForm) -> Div {
+    let mut rows: Vec<AnyElement> = Vec::new();
+    for (index, field) in form.fields.iter().enumerate() {
+        if !form.is_visible(index) {
+            continue;
+        }
+        let active = index == form.active && form.is_navigable(index);
+        let cursor = if active { "▏" } else { "" };
+        let (value, value_color) = match &field.kind {
+            FieldKind::Text {
+                secret,
+                placeholder,
+            } => {
+                let raw = if *secret {
+                    "•".repeat(field.value.chars().count())
+                } else {
+                    field.value.clone()
+                };
+                if raw.is_empty() {
+                    match placeholder {
+                        Some(text) => (format!("{text}{cursor}"), FAINT),
+                        None => (cursor.to_string(), TEXT),
+                    }
+                } else {
+                    (format!("{raw}{cursor}"), TEXT)
+                }
+            }
+            FieldKind::Choice { .. } => (format!("‹ {} ›{cursor}", field.value), TEXT),
+            FieldKind::Toggle => {
+                let on = field.value == "1";
+                (
+                    format!(
+                        "{} {}{cursor}",
+                        if on { "[x]" } else { "[ ]" },
+                        if on { "on" } else { "off" }
+                    ),
+                    if on { OK } else { MUTED },
+                )
+            }
+            FieldKind::Static => (field.value.clone(), MUTED),
         };
-        fields.push(
+        rows.push(
             div()
                 .flex()
                 .items_center()
@@ -2416,11 +2898,11 @@ fn render_form(form: &ServerForm) -> Div {
                 .child(
                     div()
                         .flex_none()
-                        .w(px(180.0))
+                        .w(px(220.0))
                         .px(px(10.0))
                         .text_size(px(11.0))
                         .text_color(rgb(if active { TEXT } else { MUTED }))
-                        .child(label.to_string()),
+                        .child(field.label.to_string()),
                 )
                 .child(
                     div()
@@ -2428,29 +2910,51 @@ fn render_form(form: &ServerForm) -> Div {
                         .min_w_0()
                         .truncate()
                         .text_size(px(12.0))
-                        .text_color(rgb(TEXT))
-                        .child(if active { format!("{value}▏") } else { value }),
+                        .text_color(rgb(value_color))
+                        .child(value),
                 )
                 .into_any_element(),
         );
     }
     let status = if form.submitting {
-        Some(("Adding server…".to_string(), ACCENT))
+        let text = match form.mode {
+            FormMode::AddServer => "Adding server…",
+            FormMode::EditServer => "Saving changes…",
+            FormMode::NewRule => "Creating rule…",
+        };
+        Some((text.to_string(), ACCENT))
     } else {
         form.error.clone().map(|error| (error, FAIL))
+    };
+    let (title, subtitle, footer) = match form.mode {
+        FormMode::AddServer => (
+            "ADD SERVER",
+            "register a SQL Server instance".to_string(),
+            "After adding, select the server and press p to prepare its agent.",
+        ),
+        FormMode::EditServer => (
+            "EDIT SERVER",
+            format!("update {}", form.editing_id.as_deref().unwrap_or_default()),
+            "Password blank keeps the current password.",
+        ),
+        FormMode::NewRule => (
+            "NEW ALARM RULE",
+            "create a recurrence alarm rule".to_string(),
+            "Space cycles choices/toggles. Filter fields left at any match every event.",
+        ),
     };
     div()
         .flex()
         .flex_col()
         .flex_1()
         .min_h_0()
-        .max_w(px(640.0))
+        .max_w(px(760.0))
         .child(view_header(
-            "ADD SERVER",
-            "register a SQL Server instance".to_string(),
-            "Enter submit · Esc cancel",
+            title,
+            subtitle,
+            "Space cycles choice/toggle · Enter submit · Esc cancel",
         ))
-        .child(div().flex().flex_col().children(fields))
+        .child(div().flex().flex_col().children(rows))
         .children(status.map(|(text, color)| {
             div()
                 .pt(px(8.0))
@@ -2463,7 +2967,7 @@ fn render_form(form: &ServerForm) -> Div {
                 .pt(px(8.0))
                 .text_size(px(10.5))
                 .text_color(rgb(FAINT))
-                .child("After adding, select the server and press p to prepare its agent."),
+                .child(footer),
         )
 }
 
@@ -2617,6 +3121,101 @@ mod tests {
         assert_eq!(event_detail_child_index(0, 0), 1);
         assert_eq!(event_detail_child_index(4, 0), 5);
         assert_eq!(event_detail_child_index(4, 2), 7);
+    }
+
+    fn sample_instance() -> Instance {
+        Instance {
+            id: "sql-01".to_string(),
+            name: "SQL 01".to_string(),
+            engine: "sqlserver".to_string(),
+            host: "db01.example".to_string(),
+            port: 1433,
+            environment: "prod".to_string(),
+            sql_username: "sa".to_string(),
+            audit_path: "D:\\SqlAudit".to_string(),
+            sql_auth: "sql".to_string(),
+            categories: vec!["login".to_string(), "ddl".to_string()],
+            event_count: 0,
+            last_event_at: None,
+            agent_status: None,
+            agent_last_seen_at: None,
+        }
+    }
+
+    #[test]
+    fn edit_server_form_prefills_snapshot_and_keeps_password_blank() {
+        let form = TextForm::edit_server(&sample_instance());
+        assert_eq!(form.mode, FormMode::EditServer);
+        assert_eq!(form.editing_id.as_deref(), Some("sql-01"));
+        assert_eq!(form.fields[0].value, "SQL 01");
+        assert_eq!(form.fields[1].value, "sql-01");
+        assert_eq!(form.fields[1].field_type(), FieldType::Static);
+        assert_eq!(form.fields[2].value, "db01.example");
+        assert_eq!(form.fields[3].value, "1433");
+        assert_eq!(form.fields[4].value, "prod");
+        assert_eq!(form.fields[5].value, "sql");
+        assert_eq!(form.fields[6].value, "sa");
+        assert_eq!(form.fields[7].value, "");
+        match &form.fields[7].kind {
+            FieldKind::Text {
+                secret: true,
+                placeholder: Some("leave blank to keep current"),
+            } => {}
+            _ => panic!("password field must be a secret with the keep-current placeholder"),
+        }
+        assert_eq!(form.fields[8].value, "D:\\SqlAudit");
+        assert_eq!(form.fields[9].value, "login,ddl");
+        assert!(!form.is_navigable(1), "static id field is skipped by Tab");
+    }
+
+    #[test]
+    fn new_rule_form_reveals_target_for_webhook_and_collects_payload() {
+        let mut form = TextForm::new_rule(&[sample_instance()]);
+        assert!(!form.is_visible(RULE_TARGET_FIELD));
+        assert_eq!(form.fields[4].value, "any");
+        form.fields[4].value = "sql-01".to_string();
+        form.fields[0].value = "Burst".to_string();
+        form.fields[1].value = "login".to_string();
+        form.fields[2].value = "LOGIN_FAILED".to_string();
+        form.fields[3].value = "failed".to_string();
+        form.fields[5].value = "Billing".to_string();
+        form.toggle(RULE_GROUP_BY_START);
+        form.toggle(RULE_GROUP_BY_START + 1);
+        form.fields[RULE_CHANNEL_FIELD].value = "webhook".to_string();
+        assert!(form.is_visible(RULE_TARGET_FIELD));
+        form.fields[RULE_TARGET_FIELD].value = "https://hook.example/x".to_string();
+        let body = api::rule_body(&rule_draft_from_form(&form)).unwrap();
+        assert_eq!(body["name"], "Burst");
+        assert_eq!(body["filter"]["category"], "login");
+        assert_eq!(body["filter"]["action"], "LOGIN_FAILED");
+        assert_eq!(body["filter"]["success"], false);
+        assert_eq!(body["filter"]["instance"], "sql-01");
+        assert_eq!(body["filter"]["database"], "Billing");
+        assert_eq!(
+            body["group_by"],
+            serde_json::json!(["principal", "instance_id"])
+        );
+        assert_eq!(body["window_seconds"], 600);
+        assert_eq!(body["notify_channel"], "webhook");
+        assert_eq!(body["notify_target"], "https://hook.example/x");
+    }
+
+    #[test]
+    fn form_navigation_skips_static_and_hidden_fields() {
+        let mut form = TextForm::new_rule(&[sample_instance()]);
+        form.active = RULE_CHANNEL_FIELD;
+        form.move_active(1);
+        assert_eq!(form.active, 0, "hidden webhook target is skipped");
+        form.move_active(-1);
+        assert_eq!(form.active, RULE_CHANNEL_FIELD);
+        form.fields[RULE_CHANNEL_FIELD].value = "webhook".to_string();
+        form.move_active(1);
+        assert_eq!(form.active, RULE_TARGET_FIELD);
+
+        let mut edit = TextForm::edit_server(&sample_instance());
+        edit.active = 0;
+        edit.move_active(1);
+        assert_eq!(edit.active, 2, "static id field is skipped");
     }
 
     #[test]

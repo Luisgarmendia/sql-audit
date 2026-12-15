@@ -280,12 +280,14 @@ pub fn launch_desktop(exe: &Path, workdir: &Path) -> Result<(), String> {
     if !exe.is_file() {
         return Err(format!("desktop console not found at {}", exe.display()));
     }
-    Command::new(exe)
-        .current_dir(workdir)
+    let mut cmd = Command::new(exe);
+    cmd.current_dir(workdir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.spawn()
         .map(|_| ())
         .map_err(|e| format!("cannot launch {}: {e}", exe.display()))
 }

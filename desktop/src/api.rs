@@ -84,14 +84,18 @@ pub struct EventsResponse {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Instance {
     pub id: String,
-    #[allow(dead_code)]
     pub name: String,
     pub engine: String,
     pub host: String,
     pub port: i64,
     pub environment: String,
     #[serde(default)]
-    #[allow(dead_code)]
+    pub sql_username: String,
+    #[serde(default)]
+    pub audit_path: String,
+    #[serde(default)]
+    pub sql_auth: String,
+    #[serde(default)]
     pub categories: Vec<String>,
     pub event_count: i64,
     pub last_event_at: Option<String>,
@@ -582,6 +586,14 @@ pub fn create_instance(base: &str, token: &str, body: &Value) -> Result<(), Stri
     send_action(base, token, "POST", "/api/instances", Some(body))
 }
 
+pub fn instance_update_path(id: &str) -> String {
+    format!("/api/instances/{}", encode_query_value(id))
+}
+
+pub fn update_instance(base: &str, token: &str, id: &str, body: &Value) -> Result<(), String> {
+    send_action(base, token, "PATCH", &instance_update_path(id), Some(body))
+}
+
 pub fn fetch_agent_bundle(
     base: &str,
     token: &str,
@@ -634,43 +646,246 @@ pub fn template_rule_body() -> Value {
     })
 }
 
-pub const FORM_FIELD_COUNT: usize = 7;
+pub const FORM_FIELD_COUNT: usize = 10;
+
+pub const GROUP_BY_FIELDS: [&str; 5] = [
+    "principal",
+    "instance_id",
+    "database_name",
+    "client_host",
+    "action",
+];
+
+fn parse_port_field(port: &str) -> Result<Option<u16>, String> {
+    if port.is_empty() {
+        return Ok(None);
+    }
+    match port.parse::<u16>() {
+        Ok(value) if value > 0 => Ok(Some(value)),
+        _ => Err("Port must be a number between 1 and 65535".to_string()),
+    }
+}
+
+fn validate_sql_auth(sql_auth: &str) -> Result<Option<String>, String> {
+    match sql_auth {
+        "" => Ok(None),
+        "windows" | "sql" => Ok(Some(sql_auth.to_string())),
+        _ => Err("SQL auth must be windows or sql".to_string()),
+    }
+}
+
+fn parse_categories_field(raw: &str) -> Result<Option<Vec<String>>, String> {
+    let mut out = Vec::new();
+    for part in raw.split(',') {
+        let category = part.trim().to_ascii_lowercase();
+        if category.is_empty() {
+            continue;
+        }
+        if !matches!(
+            category.as_str(),
+            "login" | "ddl" | "dml" | "permission" | "admin"
+        ) {
+            return Err(format!("Unknown category \"{category}\""));
+        }
+        if !out.contains(&category) {
+            out.push(category);
+        }
+    }
+    if out.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(out))
+    }
+}
 
 /// Builds the `POST /api/instances` body from the form fields, in order:
-/// name, id, host, port, environment, sql_username, sql_password.
+/// name, id, host, port, environment, sql_auth, sql_username, sql_password,
+/// audit_path, categories.
 pub fn instance_body(fields: &[String; FORM_FIELD_COUNT]) -> Result<Value, String> {
-    let [name, id, host, port, environment, sql_username, _] = fields.each_ref().map(|f| f.trim());
+    let [name, id, host, port, environment, sql_auth, sql_username, _, audit_path, categories] =
+        fields.each_ref().map(|f| f.trim());
     if name.is_empty() {
         return Err("Name is required".to_string());
     }
     if host.is_empty() {
         return Err("Host is required".to_string());
     }
+    let port = parse_port_field(port)?;
+    let sql_auth = validate_sql_auth(sql_auth)?;
+    let categories = parse_categories_field(categories)?;
     let mut body = serde_json::Map::new();
     body.insert("name".into(), json!(name));
     body.insert("host".into(), json!(host));
     if !id.is_empty() {
         body.insert("id".into(), json!(id));
     }
-    if !port.is_empty() {
-        match port.parse::<u16>() {
-            Ok(value) if value > 0 => {
-                body.insert("port".into(), json!(value));
-            }
-            _ => return Err("Port must be a number between 1 and 65535".to_string()),
-        }
+    if let Some(port) = port {
+        body.insert("port".into(), json!(port));
     }
     if !environment.is_empty() {
         body.insert("environment".into(), json!(environment));
+    }
+    if let Some(sql_auth) = sql_auth {
+        body.insert("sql_auth".into(), json!(sql_auth));
     }
     if !sql_username.is_empty() {
         body.insert("sql_username".into(), json!(sql_username));
     }
     // Passwords are sent verbatim (not trimmed).
-    if !fields[6].is_empty() {
-        body.insert("sql_password".into(), json!(fields[6]));
+    if !fields[7].is_empty() {
+        body.insert("sql_password".into(), json!(fields[7]));
+    }
+    if !audit_path.is_empty() {
+        body.insert("audit_path".into(), json!(audit_path));
+    }
+    if let Some(categories) = categories {
+        body.insert("categories".into(), json!(categories));
     }
     Ok(Value::Object(body))
+}
+
+/// Builds the `PATCH /api/instances/{id}` body from the same form fields.
+/// The id is immutable and omitted; a blank password keeps the current one.
+pub fn instance_update_body(fields: &[String; FORM_FIELD_COUNT]) -> Result<Value, String> {
+    let [name, _, host, port, environment, sql_auth, sql_username, _, audit_path, categories] =
+        fields.each_ref().map(|f| f.trim());
+    if name.is_empty() {
+        return Err("Name is required".to_string());
+    }
+    if host.is_empty() {
+        return Err("Host is required".to_string());
+    }
+    let port = parse_port_field(port)?;
+    let sql_auth = validate_sql_auth(sql_auth)?;
+    let categories = parse_categories_field(categories)?;
+    let mut body = serde_json::Map::new();
+    body.insert("name".into(), json!(name));
+    body.insert("host".into(), json!(host));
+    if let Some(port) = port {
+        body.insert("port".into(), json!(port));
+    }
+    body.insert("environment".into(), json!(environment));
+    if let Some(sql_auth) = sql_auth {
+        body.insert("sql_auth".into(), json!(sql_auth));
+    }
+    body.insert("sql_username".into(), json!(sql_username));
+    // Passwords are sent verbatim (not trimmed); blank keeps the current password.
+    if !fields[7].is_empty() {
+        body.insert("sql_password".into(), json!(fields[7]));
+    }
+    body.insert("audit_path".into(), json!(audit_path));
+    if let Some(categories) = categories {
+        body.insert("categories".into(), json!(categories));
+    }
+    Ok(Value::Object(body))
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RuleDraft {
+    pub name: String,
+    pub category: String,
+    pub action: String,
+    pub outcome: String,
+    pub instance: String,
+    pub database: String,
+    pub group_by: Vec<String>,
+    pub threshold: String,
+    pub window_minutes: String,
+    pub channel: String,
+    pub target: String,
+}
+
+/// Validates the rule form and builds the `POST /api/alarm-rules` body.
+pub fn rule_body(draft: &RuleDraft) -> Result<Value, String> {
+    let name = draft.name.trim();
+    if name.is_empty() {
+        return Err("Name is required".to_string());
+    }
+    let category = draft.category.trim();
+    if !matches!(
+        category,
+        "" | "any" | "login" | "ddl" | "dml" | "permission" | "admin"
+    ) {
+        return Err("Category must be any, login, ddl, dml, permission or admin".to_string());
+    }
+    let outcome = draft.outcome.trim();
+    if !matches!(outcome, "" | "any" | "success" | "failed") {
+        return Err("Outcome must be any, success or failed".to_string());
+    }
+    if draft.group_by.is_empty() {
+        return Err("Group by needs at least one field".to_string());
+    }
+    for field in &draft.group_by {
+        if !GROUP_BY_FIELDS.contains(&field.as_str()) {
+            return Err(format!("Group by field \"{field}\" not allowed"));
+        }
+    }
+    let threshold = draft
+        .threshold
+        .trim()
+        .parse::<i64>()
+        .ok()
+        .filter(|v| *v >= 1)
+        .ok_or_else(|| "Threshold must be a whole number >= 1".to_string())?;
+    let window_minutes = draft
+        .window_minutes
+        .trim()
+        .parse::<i64>()
+        .ok()
+        .filter(|v| *v >= 1)
+        .ok_or_else(|| "Window (minutes) must be a whole number >= 1".to_string())?;
+    let window_seconds = window_minutes
+        .checked_mul(60)
+        .filter(|v| *v >= 1)
+        .ok_or_else(|| "Window (minutes) is too large".to_string())?;
+    let channel = draft.channel.trim();
+    if !matches!(channel, "log" | "webhook") {
+        return Err("Channel must be log or webhook".to_string());
+    }
+    let mut target = "";
+    if channel == "webhook" {
+        target = draft.target.trim();
+        if target.is_empty() {
+            return Err("Webhook target is required for the webhook channel".to_string());
+        }
+        if !target.starts_with("http://") && !target.starts_with("https://") {
+            return Err("Webhook target must be an http:// or https:// URL".to_string());
+        }
+    }
+    let mut filter = serde_json::Map::new();
+    if !matches!(category, "" | "any") {
+        filter.insert("category".into(), json!(category));
+    }
+    let action = draft.action.trim();
+    if !action.is_empty() {
+        filter.insert("action".into(), json!(action));
+    }
+    match outcome {
+        "success" => {
+            filter.insert("success".into(), json!(true));
+        }
+        "failed" => {
+            filter.insert("success".into(), json!(false));
+        }
+        _ => {}
+    }
+    let instance = draft.instance.trim();
+    if !matches!(instance, "" | "any") {
+        filter.insert("instance".into(), json!(instance));
+    }
+    let database = draft.database.trim();
+    if !database.is_empty() {
+        filter.insert("database".into(), json!(database));
+    }
+    Ok(json!({
+        "name": name,
+        "filter": Value::Object(filter),
+        "group_by": draft.group_by,
+        "threshold": threshold,
+        "window_seconds": window_seconds,
+        "notify_channel": channel,
+        "notify_target": target,
+    }))
 }
 
 /// `sqlaudit-agent-<id>-<os>.zip` with path-hostile characters replaced.
@@ -1062,24 +1277,250 @@ mod tests {
     #[test]
     fn instance_body_validates_and_omits_blanks() {
         assert_eq!(
-            instance_body(&form(["", "", "h", "", "", "", ""])).unwrap_err(),
+            instance_body(&form(["", "", "h", "", "", "", "", "", "", ""])).unwrap_err(),
             "Name is required"
         );
         assert_eq!(
-            instance_body(&form(["n", "", " ", "", "", "", ""])).unwrap_err(),
+            instance_body(&form(["n", "", " ", "", "", "", "", "", "", ""])).unwrap_err(),
             "Host is required"
         );
         assert_eq!(
-            instance_body(&form(["n", "", "h", "99999", "", "", ""])).unwrap_err(),
+            instance_body(&form(["n", "", "h", "99999", "", "", "", "", "", ""])).unwrap_err(),
             "Port must be a number between 1 and 65535"
         );
         assert_eq!(
-            instance_body(&form(["n", "", "h", "", "", "", ""])).unwrap(),
+            instance_body(&form(["n", "", "h", "", "", "", "", "", "", ""])).unwrap(),
             json!({"name":"n","host":"h"})
         );
         assert_eq!(
-            instance_body(&form([" n ", "i", "h", "1433", "prod", "u", " p "])).unwrap(),
-            json!({"name":"n","id":"i","host":"h","port":1433,"environment":"prod","sql_username":"u","sql_password":" p "})
+            instance_body(&form([
+                " n ",
+                "i",
+                "h",
+                "1433",
+                "prod",
+                "sql",
+                "u",
+                " p ",
+                "D:\\Audit",
+                "login, ddl, login"
+            ]))
+            .unwrap(),
+            json!({
+                "name":"n","id":"i","host":"h","port":1433,"environment":"prod",
+                "sql_auth":"sql","sql_username":"u","sql_password":" p ",
+                "audit_path":"D:\\Audit","categories":["login","ddl"]
+            })
+        );
+        assert_eq!(
+            instance_body(&form(["n", "", "h", "", "", "kerberos", "", "", "", ""])).unwrap_err(),
+            "SQL auth must be windows or sql"
+        );
+        assert_eq!(
+            instance_body(&form(["n", "", "h", "", "", "", "", "", "", "bogus"])).unwrap_err(),
+            "Unknown category \"bogus\""
+        );
+    }
+
+    #[test]
+    fn instance_update_body_omits_id_and_blank_password() {
+        let fields = form([
+            " n ",
+            "sql-prod-01",
+            "db01",
+            "1433",
+            "prod",
+            "sql",
+            "sa",
+            "",
+            "D:\\Audit",
+            "login,ddl",
+        ]);
+        let body = instance_update_body(&fields).unwrap();
+        assert_eq!(
+            body,
+            json!({
+                "name":"n","host":"db01","port":1433,"environment":"prod",
+                "sql_auth":"sql","sql_username":"sa","audit_path":"D:\\Audit",
+                "categories":["login","ddl"]
+            })
+        );
+        assert!(body.get("id").is_none());
+        assert!(body.get("sql_password").is_none());
+
+        let fields = form([
+            "n",
+            "sql-prod-01",
+            "db01",
+            "",
+            "",
+            "windows",
+            "",
+            " new pass ",
+            "",
+            "",
+        ]);
+        assert_eq!(
+            instance_update_body(&fields).unwrap(),
+            json!({
+                "name":"n","host":"db01","environment":"","sql_auth":"windows",
+                "sql_username":"","sql_password":" new pass ","audit_path":""
+            })
+        );
+        assert_eq!(
+            instance_update_body(&form(["", "", "h", "", "", "", "", "", "", ""])).unwrap_err(),
+            "Name is required"
+        );
+        assert_eq!(
+            instance_update_body(&form(["n", "", "", "", "", "", "", "", "", ""])).unwrap_err(),
+            "Host is required"
+        );
+        assert_eq!(
+            instance_update_body(&form(["n", "", "h", "0", "", "", "", "", "", ""])).unwrap_err(),
+            "Port must be a number between 1 and 65535"
+        );
+        assert_eq!(
+            instance_update_body(&form(["n", "", "h", "", "", "kerberos", "", "", "", ""]))
+                .unwrap_err(),
+            "SQL auth must be windows or sql"
+        );
+    }
+
+    #[test]
+    fn instance_update_path_encodes_id() {
+        assert_eq!(
+            instance_update_path("sql-prod-01"),
+            "/api/instances/sql-prod-01"
+        );
+        assert_eq!(instance_update_path("a b/c"), "/api/instances/a%20b%2Fc");
+    }
+
+    fn rule_draft() -> RuleDraft {
+        RuleDraft {
+            name: "Burst".into(),
+            category: "login".into(),
+            action: "LOGIN_FAILED".into(),
+            outcome: "failed".into(),
+            instance: "sql-prod-01".into(),
+            database: "Billing".into(),
+            group_by: vec!["principal".into(), "instance_id".into()],
+            threshold: "5".into(),
+            window_minutes: "10".into(),
+            channel: "webhook".into(),
+            target: "https://hook.example/x".into(),
+        }
+    }
+
+    #[test]
+    fn rule_body_builds_full_and_minimal_payloads() {
+        assert_eq!(
+            rule_body(&rule_draft()).unwrap(),
+            json!({
+                "name":"Burst",
+                "filter":{
+                    "category":"login","action":"LOGIN_FAILED","success":false,
+                    "instance":"sql-prod-01","database":"Billing"
+                },
+                "group_by":["principal","instance_id"],
+                "threshold":5,
+                "window_seconds":600,
+                "notify_channel":"webhook",
+                "notify_target":"https://hook.example/x"
+            })
+        );
+        let minimal = RuleDraft {
+            name: " Only ".into(),
+            category: "any".into(),
+            action: "  ".into(),
+            outcome: "any".into(),
+            instance: "any".into(),
+            database: "".into(),
+            group_by: vec!["principal".into()],
+            threshold: "1".into(),
+            window_minutes: "1".into(),
+            channel: "log".into(),
+            target: "ignored".into(),
+        };
+        assert_eq!(
+            rule_body(&minimal).unwrap(),
+            json!({
+                "name":"Only",
+                "filter":{},
+                "group_by":["principal"],
+                "threshold":1,
+                "window_seconds":60,
+                "notify_channel":"log",
+                "notify_target":""
+            })
+        );
+    }
+
+    #[test]
+    fn rule_body_validates_fields() {
+        let mut d = rule_draft();
+        d.name = " ".into();
+        assert_eq!(rule_body(&d).unwrap_err(), "Name is required");
+
+        let mut d = rule_draft();
+        d.category = "bogus".into();
+        assert_eq!(
+            rule_body(&d).unwrap_err(),
+            "Category must be any, login, ddl, dml, permission or admin"
+        );
+
+        let mut d = rule_draft();
+        d.outcome = "maybe".into();
+        assert_eq!(
+            rule_body(&d).unwrap_err(),
+            "Outcome must be any, success or failed"
+        );
+
+        let mut d = rule_draft();
+        d.group_by.clear();
+        assert_eq!(
+            rule_body(&d).unwrap_err(),
+            "Group by needs at least one field"
+        );
+
+        let mut d = rule_draft();
+        d.group_by = vec!["bogus".into()];
+        assert_eq!(
+            rule_body(&d).unwrap_err(),
+            "Group by field \"bogus\" not allowed"
+        );
+
+        for bad in ["", "0", "-1", "abc"] {
+            let mut d = rule_draft();
+            d.threshold = bad.into();
+            assert_eq!(
+                rule_body(&d).unwrap_err(),
+                "Threshold must be a whole number >= 1"
+            );
+        }
+        for bad in ["", "0", "-5", "1.5"] {
+            let mut d = rule_draft();
+            d.window_minutes = bad.into();
+            assert_eq!(
+                rule_body(&d).unwrap_err(),
+                "Window (minutes) must be a whole number >= 1"
+            );
+        }
+
+        let mut d = rule_draft();
+        d.channel = "email".into();
+        assert_eq!(rule_body(&d).unwrap_err(), "Channel must be log or webhook");
+
+        let mut d = rule_draft();
+        d.channel = "webhook".into();
+        d.target = " ".into();
+        assert_eq!(
+            rule_body(&d).unwrap_err(),
+            "Webhook target is required for the webhook channel"
+        );
+        d.target = "ftp://hook.example".into();
+        assert_eq!(
+            rule_body(&d).unwrap_err(),
+            "Webhook target must be an http:// or https:// URL"
         );
     }
 
@@ -1126,11 +1567,22 @@ mod tests {
         assert!(!events.items[0].success);
 
         let instances: Vec<Instance> = serde_json::from_str(
-            r#"[{"id":"sql-prod-01","name":"sql-prod-01","engine":"sqlserver","host":"10.0.1.5","port":1433,"environment":"prod","categories":["login"],"event_count":8,"last_event_at":null,"agent_status":"online","agent_last_seen_at":null}]"#,
+            r#"[{"id":"sql-prod-01","name":"sql-prod-01","engine":"sqlserver","host":"10.0.1.5","port":1433,"environment":"prod","sql_username":"sa","audit_path":"D:\\SqlAudit","sql_auth":"sql","categories":["login"],"event_count":8,"last_event_at":null,"agent_status":"online","agent_last_seen_at":null}]"#,
         )
         .unwrap();
         assert_eq!(instances[0].port, 1433);
         assert_eq!(instances[0].agent_status.as_deref(), Some("online"));
+        assert_eq!(instances[0].sql_username, "sa");
+        assert_eq!(instances[0].audit_path, "D:\\SqlAudit");
+        assert_eq!(instances[0].sql_auth, "sql");
+
+        let legacy: Vec<Instance> = serde_json::from_str(
+            r#"[{"id":"sql-prod-01","name":"sql-prod-01","engine":"sqlserver","host":"10.0.1.5","port":1433,"environment":"prod","categories":["login"],"event_count":8,"last_event_at":null,"agent_status":null,"agent_last_seen_at":null}]"#,
+        )
+        .unwrap();
+        assert_eq!(legacy[0].sql_username, "");
+        assert_eq!(legacy[0].audit_path, "");
+        assert_eq!(legacy[0].sql_auth, "");
 
         let dbs: Vec<Database> = serde_json::from_str(
             r#"[{"instance_id":"sql-prod-01","database_name":"Billing","event_count":3,"last_event_at":null}]"#,
