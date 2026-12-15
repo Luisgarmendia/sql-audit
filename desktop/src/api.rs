@@ -277,30 +277,106 @@ fn non_blank(value: Option<String>) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+enum TokenPlatform {
+    Windows,
+    Other,
+}
+
+#[cfg(windows)]
+fn current_token_platform() -> TokenPlatform {
+    TokenPlatform::Windows
+}
+
+#[cfg(not(windows))]
+fn current_token_platform() -> TokenPlatform {
+    TokenPlatform::Other
+}
+
+fn join_path(base: &str, parts: &[&str], separator: char) -> String {
+    let mut path = base.trim().trim_end_matches(['/', '\\']).to_string();
+    for part in parts {
+        if !path.is_empty() {
+            path.push(separator);
+        }
+        path.push_str(part);
+    }
+    path
+}
+
+fn default_token_paths(
+    env: &impl Fn(&str) -> Option<String>,
+    platform: TokenPlatform,
+) -> Vec<String> {
+    let mut paths = vec![DEFAULT_TOKEN_FILE.to_string()];
+    match platform {
+        TokenPlatform::Windows => {
+            for var in ["APPDATA", "ProgramData"] {
+                if let Some(base) = non_blank(env(var)) {
+                    paths.push(join_path(
+                        &base,
+                        &["SQL Audit Platform", "admin.token"],
+                        '\\',
+                    ));
+                }
+            }
+        }
+        TokenPlatform::Other => {
+            if let Some(base) = non_blank(env("XDG_CONFIG_HOME")) {
+                paths.push(join_path(
+                    &base,
+                    &["sql-audit-platform", "admin.token"],
+                    '/',
+                ));
+            }
+            paths.push("/var/lib/sql-audit-platform/admin.token".to_string());
+        }
+    }
+    paths
+}
+
+/// Default token file locations in resolution order, for display and discovery.
+pub fn token_search_paths() -> Vec<String> {
+    let env = |name: &str| std::env::var(name).ok();
+    default_token_paths(&env, current_token_platform())
+}
+
 /// Resolves the admin token: `--token` > `SQLAUDIT_TOKEN` > `--token-file` >
-/// `SQLAUDIT_TOKEN_FILE` > `controld-data/admin.token`. `read_file` is injected so
-/// the order is testable without touching the filesystem. Unreadable or blank
-/// sources fall through to the next one.
+/// `SQLAUDIT_TOKEN_FILE` > `controld-data/admin.token` > platform install paths.
+/// `env` and `read_file` are injected so the order is testable without touching
+/// the environment or filesystem. Unreadable or blank sources fall through to
+/// the next one.
 pub fn resolve_token(
     args: &[String],
-    env_token: Option<String>,
-    env_token_file: Option<String>,
+    env: impl Fn(&str) -> Option<String>,
+    read_file: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    resolve_token_for(args, &env, current_token_platform(), read_file)
+}
+
+fn resolve_token_for(
+    args: &[String],
+    env: &impl Fn(&str) -> Option<String>,
+    platform: TokenPlatform,
     read_file: impl Fn(&str) -> Option<String>,
 ) -> Option<String> {
     if let Some(token) = flag_value(args, "--token") {
         return Some(token);
     }
-    if let Some(token) = non_blank(env_token) {
+    if let Some(token) = non_blank(env("SQLAUDIT_TOKEN")) {
         return Some(token);
     }
-    let files = [
-        flag_value(args, "--token-file"),
-        non_blank(env_token_file),
-        Some(DEFAULT_TOKEN_FILE.to_string()),
-    ];
+    let mut files = Vec::new();
+    if let Some(path) = flag_value(args, "--token-file") {
+        files.push(path);
+    }
+    if let Some(path) = non_blank(env("SQLAUDIT_TOKEN_FILE")) {
+        files.push(path);
+    }
+    files.extend(default_token_paths(env, platform));
     files
         .into_iter()
-        .flatten()
         .find_map(|path| non_blank(read_file(&path)))
 }
 
@@ -356,7 +432,9 @@ pub fn overview_path(filters: &Filters) -> String {
 }
 
 pub fn unreachable_message(base: &str) -> String {
-    format!("Control plane not reachable at {base} — start controld")
+    format!(
+        "Control plane not reachable at {base} — on this host start the service: sc start SqlAuditPlatformControl"
+    )
 }
 
 fn http_error_message(code: u16, path: &str, body: &str) -> String {
@@ -691,25 +769,25 @@ mod tests {
         );
     }
 
-    fn token_with(
+    fn token_with_platform(
         args: &[&str],
-        env_token: Option<&str>,
-        env_file: Option<&str>,
+        platform: TokenPlatform,
+        env: &[(&str, &str)],
         files: &[(&str, &str)],
     ) -> Option<String> {
         let mut argv = vec!["sql-audit-desktop"];
         argv.extend_from_slice(args);
-        resolve_token(
-            &strings(&argv),
-            env_token.map(str::to_string),
-            env_file.map(str::to_string),
-            |path| {
-                files
-                    .iter()
-                    .find(|(p, _)| *p == path)
-                    .map(|(_, c)| c.to_string())
-            },
-        )
+        let env_lookup = |name: &str| {
+            env.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.to_string())
+        };
+        resolve_token_for(&strings(&argv), &env_lookup, platform, |path| {
+            files
+                .iter()
+                .find(|(p, _)| *p == path)
+                .map(|(_, c)| c.to_string())
+        })
     }
 
     #[test]
@@ -720,35 +798,70 @@ mod tests {
             (DEFAULT_TOKEN_FILE, "from-default"),
         ];
         let all_args = ["--token-file", "flag.tok", "--token", "  from-flag  "];
+        let env = [
+            ("SQLAUDIT_TOKEN", "from-env"),
+            ("SQLAUDIT_TOKEN_FILE", "env.tok"),
+        ];
         assert_eq!(
-            token_with(&all_args, Some("from-env"), Some("env.tok"), &files).as_deref(),
+            token_with_platform(&all_args, TokenPlatform::Other, &env, &files).as_deref(),
             Some("from-flag")
         );
         assert_eq!(
-            token_with(&["--token=eq"], Some("from-env"), None, &files).as_deref(),
+            token_with_platform(&["--token=eq"], TokenPlatform::Other, &env, &files).as_deref(),
             Some("eq")
         );
         assert_eq!(
-            token_with(
+            token_with_platform(
                 &["--token-file", "flag.tok"],
-                Some(" from-env "),
-                Some("env.tok"),
+                TokenPlatform::Other,
+                &[
+                    ("SQLAUDIT_TOKEN", " from-env "),
+                    ("SQLAUDIT_TOKEN_FILE", "env.tok")
+                ],
                 &files
             )
             .as_deref(),
             Some("from-env")
         );
         assert_eq!(
-            token_with(&["--token-file=flag.tok"], None, Some("env.tok"), &files).as_deref(),
+            token_with_platform(
+                &["--token-file=flag.tok"],
+                TokenPlatform::Other,
+                &[("SQLAUDIT_TOKEN_FILE", "env.tok")],
+                &files
+            )
+            .as_deref(),
             Some("from-flag-file")
         );
         assert_eq!(
-            token_with(&[], None, Some("env.tok"), &files).as_deref(),
+            token_with_platform(
+                &[],
+                TokenPlatform::Other,
+                &[("SQLAUDIT_TOKEN_FILE", "env.tok")],
+                &files
+            )
+            .as_deref(),
             Some("from-env-file")
         );
         assert_eq!(
-            token_with(&[], Some("  "), None, &files).as_deref(),
+            token_with_platform(
+                &[],
+                TokenPlatform::Other,
+                &[("SQLAUDIT_TOKEN", "  ")],
+                &files
+            )
+            .as_deref(),
             Some("from-default")
+        );
+        assert_eq!(
+            token_with_platform(
+                &["--token-file", "flag.tok"],
+                TokenPlatform::Windows,
+                &[("APPDATA", "C:\\Users\\u\\AppData\\Roaming")],
+                &files
+            )
+            .as_deref(),
+            Some("from-flag-file")
         );
     }
 
@@ -757,17 +870,115 @@ mod tests {
         // Blank file content and missing files fall through to the next source.
         let files = [("blank.tok", " \n"), (DEFAULT_TOKEN_FILE, "dflt")];
         assert_eq!(
-            token_with(
+            token_with_platform(
                 &["--token-file", "blank.tok"],
-                None,
-                Some("missing"),
+                TokenPlatform::Other,
+                &[("SQLAUDIT_TOKEN_FILE", "missing")],
                 &files
             )
             .as_deref(),
             Some("dflt")
         );
-        assert_eq!(token_with(&["--token", " "], None, None, &[]), None);
-        assert_eq!(token_with(&[], None, None, &[]), None);
+        assert_eq!(
+            token_with_platform(&["--token", " "], TokenPlatform::Other, &[], &[]),
+            None
+        );
+        assert_eq!(
+            token_with_platform(&[], TokenPlatform::Other, &[], &[]),
+            None
+        );
+    }
+
+    #[test]
+    fn token_resolution_discovers_windows_install_paths() {
+        let appdata = "C:\\Users\\u\\AppData\\Roaming";
+        let programdata = "C:\\ProgramData";
+        let appdata_token = "C:\\Users\\u\\AppData\\Roaming\\SQL Audit Platform\\admin.token";
+        let programdata_token = "C:\\ProgramData\\SQL Audit Platform\\admin.token";
+        let env = [("APPDATA", appdata), ("ProgramData", programdata)];
+
+        let files = [
+            (DEFAULT_TOKEN_FILE, "from-default"),
+            (appdata_token, "from-appdata"),
+            (programdata_token, "from-programdata"),
+        ];
+        assert_eq!(
+            token_with_platform(&[], TokenPlatform::Windows, &env, &files).as_deref(),
+            Some("from-default")
+        );
+
+        let files = [
+            (appdata_token, " from-appdata\n "),
+            (programdata_token, "from-programdata"),
+        ];
+        assert_eq!(
+            token_with_platform(&[], TokenPlatform::Windows, &env, &files).as_deref(),
+            Some("from-appdata")
+        );
+
+        let files = [(programdata_token, "from-programdata")];
+        assert_eq!(
+            token_with_platform(&[], TokenPlatform::Windows, &env, &files).as_deref(),
+            Some("from-programdata")
+        );
+        assert_eq!(
+            token_with_platform(
+                &[],
+                TokenPlatform::Windows,
+                &[("APPDATA", "  "), ("ProgramData", programdata)],
+                &files
+            )
+            .as_deref(),
+            Some("from-programdata")
+        );
+        assert_eq!(
+            token_with_platform(&[], TokenPlatform::Windows, &[], &files),
+            None
+        );
+    }
+
+    #[test]
+    fn token_resolution_discovers_linux_install_paths() {
+        let xdg = "/home/u/.config";
+        let xdg_token = "/home/u/.config/sql-audit-platform/admin.token";
+        let var_token = "/var/lib/sql-audit-platform/admin.token";
+        let env = [("XDG_CONFIG_HOME", xdg)];
+
+        let files = [
+            (DEFAULT_TOKEN_FILE, "from-default"),
+            (xdg_token, " from-xdg\n"),
+            (var_token, "from-var"),
+        ];
+        assert_eq!(
+            token_with_platform(&[], TokenPlatform::Other, &env, &files).as_deref(),
+            Some("from-default")
+        );
+
+        let files = [(xdg_token, " from-xdg\n"), (var_token, "from-var")];
+        assert_eq!(
+            token_with_platform(&[], TokenPlatform::Other, &env, &files).as_deref(),
+            Some("from-xdg")
+        );
+
+        let files = [(var_token, "from-var")];
+        assert_eq!(
+            token_with_platform(&[], TokenPlatform::Other, &env, &files).as_deref(),
+            Some("from-var")
+        );
+        assert_eq!(
+            token_with_platform(
+                &[],
+                TokenPlatform::Other,
+                &[("XDG_CONFIG_HOME", "  ")],
+                &files
+            )
+            .as_deref(),
+            Some("from-var")
+        );
+        assert_eq!(
+            token_with_platform(&[], TokenPlatform::Other, &[], &[]),
+            None
+        );
     }
 
     #[test]
@@ -808,10 +1019,10 @@ mod tests {
     }
 
     #[test]
-    fn unreachable_message_names_base_and_daemon() {
+    fn unreachable_message_names_base_and_service() {
         assert_eq!(
             unreachable_message("http://127.0.0.1:8080"),
-            "Control plane not reachable at http://127.0.0.1:8080 — start controld"
+            "Control plane not reachable at http://127.0.0.1:8080 — on this host start the service: sc start SqlAuditPlatformControl"
         );
     }
 

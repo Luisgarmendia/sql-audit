@@ -1016,7 +1016,7 @@ impl ControlPlane {
         if let (Some(form), View::Instances) = (&self.form, self.view) {
             container = container.child(render_form(form));
         } else if self.unauthorized {
-            container = container.child(render_unauthorized_state());
+            container = container.child(render_unauthorized_state(self.token.is_none()));
         } else if let Some(error) = &self.error {
             container = container.child(render_error_state(error));
         } else if let Some(snapshot) = &self.snapshot {
@@ -2490,8 +2490,30 @@ fn empty_state(title: &str, detail: &str) -> Div {
         )
 }
 
-fn render_unauthorized_state() -> Div {
-    div()
+fn unauthorized_lines(no_token: bool, searched: &[String]) -> Vec<String> {
+    let mut lines = Vec::new();
+    if no_token {
+        let paths = if searched.is_empty() {
+            api::DEFAULT_TOKEN_FILE.to_string()
+        } else {
+            searched.join(", ")
+        };
+        lines.push(format!("Tokens searched: {paths}"));
+        lines.push(
+            "Is the control plane service running? (sc query SqlAuditPlatformControl)".to_string(),
+        );
+    }
+    lines.push("Press r to retry.".to_string());
+    lines
+}
+
+fn render_unauthorized_state(no_token: bool) -> Div {
+    let searched = if no_token {
+        api::token_search_paths()
+    } else {
+        Vec::new()
+    };
+    let mut state = div()
         .flex()
         .flex_col()
         .flex_1()
@@ -2506,14 +2528,17 @@ fn render_unauthorized_state() -> Div {
                 .text_color(rgb(FAIL))
                 .text_center()
                 .child(api::UNAUTHORIZED_MESSAGE),
-        )
-        .child(
+        );
+    for line in unauthorized_lines(no_token, &searched) {
+        state = state.child(
             div()
                 .text_size(px(11.0))
                 .text_color(rgb(MUTED))
                 .text_center()
-                .child("Press r to retry."),
-        )
+                .child(line),
+        );
+    }
+    state
 }
 
 fn render_error_state(error: &str) -> Div {
@@ -2538,9 +2563,7 @@ fn render_error_state(error: &str) -> Div {
                 .text_size(px(11.0))
                 .text_color(rgb(MUTED))
                 .text_center()
-                .child(
-                    "Check that controld is running on the loopback interface, then press r to retry.",
-                ),
+                .child("Press r to retry."),
         )
 }
 
@@ -2594,5 +2617,25 @@ mod tests {
         assert_eq!(event_detail_child_index(0, 0), 1);
         assert_eq!(event_detail_child_index(4, 0), 5);
         assert_eq!(event_detail_child_index(4, 2), 7);
+    }
+
+    #[test]
+    fn unauthorized_lines_report_searched_tokens_and_service_hint() {
+        let searched = vec![
+            "controld-data/admin.token".to_string(),
+            "C:\\ProgramData\\SQL Audit Platform\\admin.token".to_string(),
+        ];
+        assert_eq!(
+            unauthorized_lines(true, &searched),
+            vec![
+                "Tokens searched: controld-data/admin.token, C:\\ProgramData\\SQL Audit Platform\\admin.token",
+                "Is the control plane service running? (sc query SqlAuditPlatformControl)",
+                "Press r to retry.",
+            ]
+        );
+        assert_eq!(
+            unauthorized_lines(false, &searched),
+            vec!["Press r to retry."]
+        );
     }
 }

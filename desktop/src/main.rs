@@ -13,8 +13,7 @@ fn main() {
     let api_base = api::resolve_api_base(args.clone(), std::env::var("SQLAUDIT_API").ok());
     let token = api::resolve_token(
         &args,
-        std::env::var("SQLAUDIT_TOKEN").ok(),
-        std::env::var("SQLAUDIT_TOKEN_FILE").ok(),
+        |name| std::env::var(name).ok(),
         |path| std::fs::read_to_string(path).ok(),
     );
     application().run(move |cx: &mut App| {
