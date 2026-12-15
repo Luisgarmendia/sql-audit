@@ -147,3 +147,41 @@ func TestAlarmIncidentLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestGetRuleAndIncident(t *testing.T) {
+	ctx := context.Background()
+	s := openAlarmStore(t)
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	r, err := s.CreateRule(ctx, AlarmRule{Name: "r", GroupBy: []string{"principal"}, Threshold: 1,
+		WindowSeconds: 60, NotifyChannel: "log", Enabled: true}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetRule(ctx, r.ID)
+	if err != nil || got.ID != r.ID || got.Name != "r" || !got.Enabled {
+		t.Fatalf("GetRule = %+v, %v", got, err)
+	}
+	if _, err := s.GetRule(ctx, "nope"); !errors.Is(err, ErrAlarmNotFound) {
+		t.Fatalf("missing rule err = %v", err)
+	}
+	inc, err := s.OpenIncident(ctx, r.ID, "k", 3, now, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gi, err := s.GetIncident(ctx, inc.ID)
+	if err != nil || gi.ID != inc.ID || gi.EventCount != 3 || gi.Status != IncidentOpen {
+		t.Fatalf("GetIncident = %+v, %v", gi, err)
+	}
+	if _, err := s.GetIncident(ctx, "nope"); !errors.Is(err, ErrAlarmNotFound) {
+		t.Fatalf("missing incident err = %v", err)
+	}
+}
+
+func TestCreateRuleValidationIsTyped(t *testing.T) {
+	s := openAlarmStore(t)
+	_, err := s.CreateRule(context.Background(), AlarmRule{Name: "r", GroupBy: []string{"bogus"}, Threshold: 1,
+		WindowSeconds: 60, NotifyChannel: "log"}, time.Now())
+	if !errors.Is(err, ErrInvalidAlarmRule) {
+		t.Fatalf("err = %v, want ErrInvalidAlarmRule", err)
+	}
+}

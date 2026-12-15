@@ -1,0 +1,336 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"mime"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/sqlaudit/control-plane/internal/store"
+)
+
+// AlarmStore is the alarm rule and incident persistence the API needs.
+type AlarmStore interface {
+	CreateRule(ctx context.Context, r store.AlarmRule, now time.Time) (store.AlarmRule, error)
+	ListRules(ctx context.Context) ([]store.AlarmRule, error)
+	GetRule(ctx context.Context, id string) (store.AlarmRule, error)
+	SetRuleEnabled(ctx context.Context, id string, enabled bool) error
+	DeleteRule(ctx context.Context, id string) error
+	ListIncidents(ctx context.Context, ruleID string, statuses ...string) ([]store.Incident, error)
+	GetIncident(ctx context.Context, id string) (store.Incident, error)
+	AckIncident(ctx context.Context, id string) error
+	ResolveIncident(ctx context.Context, id string, now time.Time) error
+}
+
+// API status for an acknowledged incident; the store calls it "acknowledged".
+const incidentStatusAck = "ack"
+
+type alarmFilterJSON struct {
+	Category string `json:"category,omitempty"`
+	Action   string `json:"action,omitempty"`
+	Success  *bool  `json:"success,omitempty"`
+	Instance string `json:"instance,omitempty"`
+	Database string `json:"database,omitempty"`
+}
+
+type alarmRuleResponse struct {
+	ID            string          `json:"id"`
+	Name          string          `json:"name"`
+	Filter        alarmFilterJSON `json:"filter"`
+	GroupBy       []string        `json:"group_by"`
+	Threshold     int             `json:"threshold"`
+	WindowSeconds int             `json:"window_seconds"`
+	NotifyChannel string          `json:"notify_channel"`
+	NotifyTarget  string          `json:"notify_target"`
+	Enabled       bool            `json:"enabled"`
+	CreatedAt     string          `json:"created_at"`
+}
+
+func toAlarmRuleResponse(r store.AlarmRule) alarmRuleResponse {
+	gb := r.GroupBy
+	if gb == nil {
+		gb = []string{}
+	}
+	return alarmRuleResponse{
+		ID: r.ID, Name: r.Name, Filter: alarmFilterJSON(r.Filter), GroupBy: gb,
+		Threshold: r.Threshold, WindowSeconds: r.WindowSeconds, NotifyChannel: r.NotifyChannel,
+		NotifyTarget: r.NotifyTarget, Enabled: r.Enabled, CreatedAt: formatTime(r.CreatedAt),
+	}
+}
+
+type createAlarmRuleRequest struct {
+	Name          string          `json:"name"`
+	Filter        alarmFilterJSON `json:"filter"`
+	GroupBy       []string        `json:"group_by"`
+	Threshold     int             `json:"threshold"`
+	WindowSeconds int             `json:"window_seconds"`
+	NotifyChannel string          `json:"notify_channel"`
+	NotifyTarget  string          `json:"notify_target"`
+}
+
+type incidentResponse struct {
+	ID          string  `json:"id"`
+	RuleID      string  `json:"rule_id"`
+	RuleName    string  `json:"rule_name"`
+	GroupKey    string  `json:"group_key"`
+	Status      string  `json:"status"`
+	EventCount  int     `json:"event_count"`
+	OpenedAt    string  `json:"opened_at"`
+	LastEventAt string  `json:"last_event_at"`
+	ClosedAt    *string `json:"closed_at"`
+}
+
+func toIncidentResponse(i store.Incident, ruleName string) incidentResponse {
+	status := i.Status
+	if status == store.IncidentAcknowledged {
+		status = incidentStatusAck
+	}
+	var closed *string
+	if i.ClosedAt != nil {
+		closed = formatTimePtr(*i.ClosedAt)
+	}
+	return incidentResponse{
+		ID: i.ID, RuleID: i.RuleID, RuleName: ruleName, GroupKey: i.GroupKey, Status: status,
+		EventCount: i.EventCount, OpenedAt: formatTime(i.OpenedAt), LastEventAt: formatTime(i.LastEventAt),
+		ClosedAt: closed,
+	}
+}
+
+func (s *server) internalError(w http.ResponseWriter, msg string, err error, attrs ...any) {
+	s.log.Error(msg, append(attrs, "error", err)...)
+	writeError(w, http.StatusInternalServerError, "internal server error")
+}
+
+// decodeJSONBody enforces application/json, the body cap and unknown-field
+// rejection, writing the error response itself; it reports whether v is filled.
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mt != "application/json" {
+		writeError(w, http.StatusUnsupportedMediaType, "content type must be application/json")
+		return false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxCreateBodyBytes)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
+			return false
+		}
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return false
+	}
+	return true
+}
+
+func methodNotAllowed(w http.ResponseWriter, allow string) {
+	w.Header().Set("Allow", allow)
+	writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+}
+
+func (s *server) handleAlarmRules(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		rs, err := s.store.ListRules(r.Context())
+		if err != nil {
+			s.internalError(w, "list alarm rules failed", err)
+			return
+		}
+		out := make([]alarmRuleResponse, 0, len(rs))
+		for _, x := range rs {
+			out = append(out, toAlarmRuleResponse(x))
+		}
+		writeJSON(w, http.StatusOK, out)
+	case http.MethodPost:
+		s.handleCreateAlarmRule(w, r)
+	default:
+		methodNotAllowed(w, "GET, POST")
+	}
+}
+
+func validNotify(channel, target string) string {
+	switch channel {
+	case "log":
+		return ""
+	case "webhook":
+		if !strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://") {
+			return "notify_target must be an http or https URL for webhook"
+		}
+		return ""
+	default:
+		return "notify_channel must be log or webhook"
+	}
+}
+
+func (s *server) handleCreateAlarmRule(w http.ResponseWriter, r *http.Request) {
+	var req createAlarmRuleRequest
+	if !decodeJSONBody(w, r, &req) {
+		return
+	}
+	if msg := validNotify(req.NotifyChannel, req.NotifyTarget); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+	rule, err := s.store.CreateRule(r.Context(), store.AlarmRule{
+		Name: req.Name, Filter: store.AlarmFilter(req.Filter), GroupBy: req.GroupBy,
+		Threshold: req.Threshold, WindowSeconds: req.WindowSeconds,
+		NotifyChannel: req.NotifyChannel, NotifyTarget: req.NotifyTarget, Enabled: true,
+	}, time.Now())
+	switch {
+	case errors.Is(err, store.ErrInvalidAlarmRule):
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	case err != nil:
+		s.internalError(w, "create alarm rule failed", err)
+		return
+	}
+	s.log.Info("alarm rule created", "rule_id", rule.ID)
+	writeJSON(w, http.StatusCreated, toAlarmRuleResponse(rule))
+}
+
+// pathID returns the single path segment after prefix, or "" if absent or nested.
+func pathID(r *http.Request, prefix string) string {
+	id := strings.TrimPrefix(r.URL.Path, prefix)
+	if strings.Contains(id, "/") {
+		return ""
+	}
+	return id
+}
+
+func (s *server) handleAlarmRuleByID(w http.ResponseWriter, r *http.Request) {
+	id := pathID(r, "/api/alarm-rules/")
+	if id == "" {
+		s.handleNotFound(w, r)
+		return
+	}
+	switch r.Method {
+	case http.MethodPatch:
+		var req struct {
+			Enabled *bool `json:"enabled"`
+		}
+		if !decodeJSONBody(w, r, &req) {
+			return
+		}
+		if req.Enabled == nil {
+			writeError(w, http.StatusBadRequest, "enabled is required")
+			return
+		}
+		err := s.store.SetRuleEnabled(r.Context(), id, *req.Enabled)
+		if err == nil {
+			var rule store.AlarmRule
+			if rule, err = s.store.GetRule(r.Context(), id); err == nil {
+				writeJSON(w, http.StatusOK, toAlarmRuleResponse(rule))
+				return
+			}
+		}
+		s.alarmErr(w, err, "alarm rule not found", "update alarm rule failed", "rule_id", id)
+	case http.MethodDelete:
+		if err := s.store.DeleteRule(r.Context(), id); err != nil {
+			s.alarmErr(w, err, "alarm rule not found", "delete alarm rule failed", "rule_id", id)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		methodNotAllowed(w, "PATCH, DELETE")
+	}
+}
+
+// alarmErr maps ErrAlarmNotFound to 404 and anything else to 500.
+func (s *server) alarmErr(w http.ResponseWriter, err error, notFound, logMsg string, attrs ...any) {
+	if errors.Is(err, store.ErrAlarmNotFound) {
+		writeError(w, http.StatusNotFound, notFound)
+		return
+	}
+	s.internalError(w, logMsg, err, attrs...)
+}
+
+func (s *server) handleIncidents(w http.ResponseWriter, r *http.Request) {
+	if !requireGET(w, r) {
+		return
+	}
+	var statuses []string
+	switch v := r.URL.Query().Get("status"); v {
+	case "":
+		statuses = []string{store.IncidentOpen, store.IncidentAcknowledged}
+	case "open":
+		statuses = []string{store.IncidentOpen}
+	case incidentStatusAck:
+		statuses = []string{store.IncidentAcknowledged}
+	case "resolved":
+		statuses = []string{store.IncidentResolved}
+	default:
+		writeError(w, http.StatusBadRequest, "status must be open, ack or resolved")
+		return
+	}
+	incs, err := s.store.ListIncidents(r.Context(), "", statuses...)
+	if err != nil {
+		s.internalError(w, "list incidents failed", err)
+		return
+	}
+	rs, err := s.store.ListRules(r.Context())
+	if err != nil {
+		s.internalError(w, "list alarm rules failed", err)
+		return
+	}
+	names := make(map[string]string, len(rs))
+	for _, x := range rs {
+		names[x.ID] = x.Name
+	}
+	out := make([]incidentResponse, 0, len(incs))
+	for _, i := range incs {
+		out = append(out, toIncidentResponse(i, names[i.RuleID]))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// handleIncidentSub serves POST /api/incidents/{id}/ack and /resolve.
+func (s *server) handleIncidentSub(w http.ResponseWriter, r *http.Request) {
+	id, action, ok := strings.Cut(strings.TrimPrefix(r.URL.Path, "/api/incidents/"), "/")
+	if !ok || id == "" || (action != "ack" && action != "resolve") {
+		s.handleNotFound(w, r)
+		return
+	}
+	if r.Method != http.MethodPost {
+		methodNotAllowed(w, http.MethodPost)
+		return
+	}
+	ctx := r.Context()
+	inc, err := s.store.GetIncident(ctx, id)
+	if err != nil {
+		s.alarmErr(w, err, "incident not found", "get incident failed", "incident_id", id)
+		return
+	}
+	if inc.Status == store.IncidentResolved {
+		writeError(w, http.StatusConflict, "incident already resolved")
+		return
+	}
+	switch {
+	case action == "resolve":
+		err = s.store.ResolveIncident(ctx, id, time.Now())
+	case inc.Status == store.IncidentOpen: // ack of an acknowledged incident is a no-op
+		err = s.store.AckIncident(ctx, id)
+	}
+	if errors.Is(err, store.ErrAlarmNotFound) {
+		// the incident left the eligible state between the read and the update
+		writeError(w, http.StatusConflict, "incident state changed")
+		return
+	}
+	if err != nil {
+		s.internalError(w, action+" incident failed", err, "incident_id", id)
+		return
+	}
+	inc, err = s.store.GetIncident(ctx, id)
+	if err != nil {
+		s.alarmErr(w, err, "incident not found", "get incident failed", "incident_id", id)
+		return
+	}
+	name := ""
+	if rule, err := s.store.GetRule(ctx, inc.RuleID); err == nil {
+		name = rule.Name
+	}
+	writeJSON(w, http.StatusOK, toIncidentResponse(inc, name))
+}

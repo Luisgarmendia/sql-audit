@@ -25,6 +25,8 @@ var (
 	// ErrIncidentActive is returned when an incident is already open or acknowledged
 	// for the same rule and group key.
 	ErrIncidentActive = errors.New("incident already active for rule and group key")
+	// ErrInvalidAlarmRule is wrapped by every alarm rule validation failure.
+	ErrInvalidAlarmRule = errors.New("invalid alarm rule")
 )
 
 // groupColumns maps the allowed group_by fields to audit_events columns. Only
@@ -89,20 +91,20 @@ func newID() (string, error) {
 
 func validateRule(r AlarmRule) error {
 	if strings.TrimSpace(r.Name) == "" {
-		return errors.New("alarm rule name is required")
+		return fmt.Errorf("%w: name is required", ErrInvalidAlarmRule)
 	}
 	if r.Threshold <= 0 {
-		return fmt.Errorf("alarm rule threshold must be positive, got %d", r.Threshold)
+		return fmt.Errorf("%w: threshold must be positive, got %d", ErrInvalidAlarmRule, r.Threshold)
 	}
 	if r.WindowSeconds <= 0 {
-		return fmt.Errorf("alarm rule window_seconds must be positive, got %d", r.WindowSeconds)
+		return fmt.Errorf("%w: window_seconds must be positive, got %d", ErrInvalidAlarmRule, r.WindowSeconds)
 	}
 	if len(r.GroupBy) == 0 {
-		return errors.New("alarm rule group_by needs at least one field")
+		return fmt.Errorf("%w: group_by needs at least one field", ErrInvalidAlarmRule)
 	}
 	for _, g := range r.GroupBy {
 		if _, ok := groupColumns[g]; !ok {
-			return fmt.Errorf("alarm rule group_by field %q not allowed", g)
+			return fmt.Errorf("%w: group_by field %q not allowed", ErrInvalidAlarmRule, g)
 		}
 	}
 	return nil
@@ -139,8 +141,24 @@ func (s *Store) CreateRule(ctx context.Context, r AlarmRule, now time.Time) (Ala
 
 // ListRules returns all rules, oldest first.
 func (s *Store) ListRules(ctx context.Context) ([]AlarmRule, error) {
+	return s.queryRules(ctx, "")
+}
+
+// GetRule returns the rule with id, or ErrAlarmNotFound.
+func (s *Store) GetRule(ctx context.Context, id string) (AlarmRule, error) {
+	rs, err := s.queryRules(ctx, "WHERE id = ?", id)
+	if err != nil {
+		return AlarmRule{}, err
+	}
+	if len(rs) == 0 {
+		return AlarmRule{}, fmt.Errorf("get alarm rule %s: %w", id, ErrAlarmNotFound)
+	}
+	return rs[0], nil
+}
+
+func (s *Store) queryRules(ctx context.Context, where string, args ...any) ([]AlarmRule, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, name, filter, group_by, threshold, window_seconds,
-		notify_channel, notify_target, enabled, created_at FROM alarm_rules ORDER BY created_at, id`)
+		notify_channel, notify_target, enabled, created_at FROM alarm_rules `+where+` ORDER BY created_at, id`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list alarm rules: %w", err)
 	}
@@ -354,20 +372,36 @@ func (s *Store) ResolveIncident(ctx context.Context, id string, now time.Time) e
 // ListIncidents returns incidents newest first, optionally limited to one rule
 // (ruleID "") and to the given statuses (none = all).
 func (s *Store) ListIncidents(ctx context.Context, ruleID string, statuses ...string) ([]Incident, error) {
-	q := `SELECT id, rule_id, group_key, status, event_count, opened_at, last_event_at, closed_at
-		FROM alarm_incidents WHERE 1 = 1`
+	where := "WHERE 1 = 1"
 	var args []any
 	if ruleID != "" {
-		q += " AND rule_id = ?"
+		where += " AND rule_id = ?"
 		args = append(args, ruleID)
 	}
 	if len(statuses) > 0 {
-		q += " AND status IN (?" + strings.Repeat(", ?", len(statuses)-1) + ")"
+		where += " AND status IN (?" + strings.Repeat(", ?", len(statuses)-1) + ")"
 		for _, st := range statuses {
 			args = append(args, st)
 		}
 	}
-	rows, err := s.db.QueryContext(ctx, q+" ORDER BY opened_at DESC, id", args...)
+	return s.queryIncidents(ctx, where, args...)
+}
+
+// GetIncident returns the incident with id, or ErrAlarmNotFound.
+func (s *Store) GetIncident(ctx context.Context, id string) (Incident, error) {
+	is, err := s.queryIncidents(ctx, "WHERE id = ?", id)
+	if err != nil {
+		return Incident{}, err
+	}
+	if len(is) == 0 {
+		return Incident{}, fmt.Errorf("get incident %s: %w", id, ErrAlarmNotFound)
+	}
+	return is[0], nil
+}
+
+func (s *Store) queryIncidents(ctx context.Context, where string, args ...any) ([]Incident, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, rule_id, group_key, status, event_count, opened_at, last_event_at, closed_at
+		FROM alarm_incidents `+where+" ORDER BY opened_at DESC, id", args...)
 	if err != nil {
 		return nil, fmt.Errorf("list incidents: %w", err)
 	}

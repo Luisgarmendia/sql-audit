@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Config holds the daemon settings.
@@ -40,6 +41,9 @@ type Config struct {
 	// AdminTokenFile holds the bearer token that protects the HTTP API;
 	// default <data-dir>/admin.token (see AdminToken).
 	AdminTokenFile string
+
+	// RulesInterval is how often the alarm engine evaluates the rules; default 30s.
+	RulesInterval time.Duration
 }
 
 // hostname is overridable in tests.
@@ -68,6 +72,15 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	fs.StringVar(&c.AgentBinaryDir, "agent-binary-dir", def("CONTROLD_AGENT_BINARY_DIR", ""), "directory with prebuilt agent binaries agent-bin.exe and agent-bin (env CONTROLD_AGENT_BINARY_DIR; default <data-dir>/agent-bin)")
 	fs.StringVar(&c.AdvertiseAddr, "advertise-addr", def("CONTROLD_ADVERTISE_ADDR", ""), "https://host:port that agents dial (env CONTROLD_ADVERTISE_ADDR; default derived from --grpc-addr)")
 	fs.StringVar(&c.AdminTokenFile, "admin-token-file", def("CONTROLD_ADMIN_TOKEN_FILE", ""), "file with the HTTP API admin bearer token (env CONTROLD_ADMIN_TOKEN_FILE; default <data-dir>/admin.token); env CONTROLD_ADMIN_TOKEN overrides it, otherwise a token is generated there")
+	rulesDefault := 30 * time.Second
+	if v := getenv("CONTROLD_RULES_INTERVAL"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("CONTROLD_RULES_INTERVAL %q: %w", v, err)
+		}
+		rulesDefault = d
+	}
+	fs.DurationVar(&c.RulesInterval, "rules-interval", rulesDefault, "how often the alarm engine evaluates rules (env CONTROLD_RULES_INTERVAL, e.g. 30s)")
 	fs.BoolVar(&c.Insecure, "insecure", false, "DEVELOPMENT ONLY: serve plaintext gRPC without mTLS or agent authentication (default off)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -90,6 +103,9 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	}
 	if !isLoopbackHost(httpHost) {
 		return Config{}, fmt.Errorf("http listen address %q must bind to a loopback host (localhost, 127.0.0.0/8, or ::1)", c.HTTPAddr)
+	}
+	if c.RulesInterval <= 0 {
+		return Config{}, fmt.Errorf("rules interval must be positive, got %s", c.RulesInterval)
 	}
 	if c.DBPath == "" {
 		return Config{}, errors.New("database path must not be empty")

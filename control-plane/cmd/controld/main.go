@@ -22,6 +22,7 @@ import (
 	"github.com/sqlaudit/control-plane/internal/config"
 	"github.com/sqlaudit/control-plane/internal/ingest"
 	pb "github.com/sqlaudit/control-plane/internal/pb/audit/v1"
+	"github.com/sqlaudit/control-plane/internal/rules"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
 
@@ -178,7 +179,19 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		}, adminToken),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	errC := make(chan error, 2)
+	errC := make(chan error, 3)
+	engine := rules.NewEngine(st, rules.DefaultNotifiers())
+	engine.Logger = log
+	engineCtx, stopEngine := context.WithCancel(ctx)
+	engineDone := make(chan struct{})
+	go func() {
+		defer close(engineDone)
+		if err := engine.Run(engineCtx, cfg.RulesInterval); !errors.Is(err, context.Canceled) {
+			errC <- fmt.Errorf("rules engine: %w", err)
+		}
+	}()
+	// haltEngine stops the loop and waits for it so the store outlives it.
+	haltEngine := func() { stopEngine(); <-engineDone }
 	go func() {
 		err := srv.Serve(lis)
 		if err == nil {
@@ -193,16 +206,18 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		}
 		errC <- fmt.Errorf("http serve: %w", err)
 	}()
-	log.Info("controld started", "grpc_addr", lis.Addr().String(), "http_url", "http://"+displayAddr(httpLis.Addr()), "mtls", !cfg.Insecure)
+	log.Info("controld started", "grpc_addr", lis.Addr().String(), "http_url", "http://"+displayAddr(httpLis.Addr()), "mtls", !cfg.Insecure, "rules_interval", cfg.RulesInterval.String())
 
 	select {
 	case err := <-errC:
 		_ = httpSrv.Close()
 		srv.Stop()
+		haltEngine()
 		return err
 	case <-ctx.Done():
 	}
 	log.Info("shutting down")
+	haltEngine()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	done := make(chan struct{})

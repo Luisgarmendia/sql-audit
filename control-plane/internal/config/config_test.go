@@ -3,6 +3,7 @@ package config
 import (
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestLoad(t *testing.T) {
@@ -15,7 +16,7 @@ func TestLoad(t *testing.T) {
 			GRPCAddr: "127.0.0.1:9443", HTTPAddr: "127.0.0.1:8080", DBPath: "controld.db", DataDir: d,
 			TLSCert: filepath.Join(d, "server.crt"), TLSKey: filepath.Join(d, "server.key"), TLSCA: filepath.Join(d, "ca.crt"),
 			AgentBinaryDir: filepath.Join(d, "agent-bin"), AdvertiseAddr: "https://127.0.0.1:9443",
-			AdminTokenFile: filepath.Join(d, "admin.token"),
+			AdminTokenFile: filepath.Join(d, "admin.token"), RulesInterval: 30 * time.Second,
 		}
 	}
 	with := func(c Config, f func(*Config)) Config { f(&c); return c }
@@ -78,6 +79,15 @@ func TestLoad(t *testing.T) {
 		{"advertise addr http scheme", []string{"--advertise-addr", "http://ctl.example:9443"}, nil, Config{}, true},
 		{"advertise addr no port", []string{"--advertise-addr", "https://ctl.example"}, nil, Config{}, true},
 		{"advertise addr port out of range", []string{"--advertise-addr", "https://ctl.example:70000"}, nil, Config{}, true},
+		{"rules interval flag", []string{"--rules-interval", "5s"}, nil,
+			with(dd("controld-data"), func(c *Config) { c.RulesInterval = 5 * time.Second }), false},
+		{"rules interval env", nil, map[string]string{"CONTROLD_RULES_INTERVAL": "2m"},
+			with(dd("controld-data"), func(c *Config) { c.RulesInterval = 2 * time.Minute }), false},
+		{"rules interval flag wins over env", []string{"--rules-interval", "5s"}, map[string]string{"CONTROLD_RULES_INTERVAL": "2m"},
+			with(dd("controld-data"), func(c *Config) { c.RulesInterval = 5 * time.Second }), false},
+		{"rules interval zero", []string{"--rules-interval", "0s"}, nil, Config{}, true},
+		{"rules interval negative", []string{"--rules-interval", "-1s"}, nil, Config{}, true},
+		{"rules interval invalid env", nil, map[string]string{"CONTROLD_RULES_INTERVAL": "soon"}, Config{}, true},
 		{"unknown flag", []string{"--nope"}, nil, Config{}, true},
 	}
 	for _, tt := range tests {
