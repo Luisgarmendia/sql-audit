@@ -28,7 +28,7 @@ func newTestHandler(t *testing.T) (http.Handler, *store.Store) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	return api.NewHandler(st, log), st
+	return withToken(api.NewHandler(st, log, testAdminToken)), st
 }
 
 var (

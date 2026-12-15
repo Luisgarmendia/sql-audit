@@ -46,25 +46,26 @@ var validCategories = map[string]bool{
 const agentOnlineWindow = 2 * time.Minute
 
 // NewHandler returns the HTTP handler exposing the JSON read API under /api/
-// and the embedded web UI at /. The endpoint has no authentication yet; the
-// listener is loopback-only by config and every request must carry a loopback
-// Host header.
-func NewHandler(st Store, log *slog.Logger) http.Handler {
-	return newHandler(st, log, nil)
+// and the embedded web UI at /. Every request must carry a loopback Host
+// header and every /api route requires "Authorization: Bearer <adminToken>";
+// the static UI is public.
+func NewHandler(st Store, log *slog.Logger, adminToken string) http.Handler {
+	return newHandler(st, log, nil, adminToken)
 }
 
 // NewHandlerWithFactory is NewHandler plus the agent factory endpoints
 // (POST /api/instances and GET /api/instances/{id}/agent-bundle).
-func NewHandlerWithFactory(st Store, log *slog.Logger, deps FactoryDeps) http.Handler {
-	return newHandler(st, log, &deps)
+func NewHandlerWithFactory(st Store, log *slog.Logger, deps FactoryDeps, adminToken string) http.Handler {
+	return newHandler(st, log, &deps, adminToken)
 }
 
-func newHandler(st Store, log *slog.Logger, deps *FactoryDeps) http.Handler {
+func newHandler(st Store, log *slog.Logger, deps *FactoryDeps, adminToken string) http.Handler {
 	if log == nil {
 		log = slog.Default()
 	}
 	s := &server{store: st, log: log, factory: deps}
 	mux := http.NewServeMux()
+	mux.HandleFunc("/api/session", s.handleSession)
 	mux.HandleFunc("/api/events", s.handleEvents)
 	mux.HandleFunc("/api/events/", s.handleEventByID)
 	mux.HandleFunc("/api/instances", s.handleInstances)
@@ -75,11 +76,11 @@ func newHandler(st Store, log *slog.Logger, deps *FactoryDeps) http.Handler {
 	mux.HandleFunc("/api/", s.handleNotFound)
 	mux.HandleFunc("/api", s.handleNotFound)
 	mux.Handle("/", newStaticHandler())
-	return requireLoopbackHost(mux)
+	return requireLoopbackHost(requireAdminToken(adminToken, mux))
 }
 
 // requireLoopbackHost rejects requests whose Host header is not localhost or a
-// loopback IP, defending the unauthenticated read API against DNS rebinding.
+// loopback IP, defending the API against DNS rebinding.
 func requireLoopbackHost(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !isLoopbackHost(r.Host) {

@@ -15,6 +15,7 @@ func TestLoad(t *testing.T) {
 			GRPCAddr: "127.0.0.1:9443", HTTPAddr: "127.0.0.1:8080", DBPath: "controld.db", DataDir: d,
 			TLSCert: filepath.Join(d, "server.crt"), TLSKey: filepath.Join(d, "server.key"), TLSCA: filepath.Join(d, "ca.crt"),
 			AgentBinaryDir: filepath.Join(d, "agent-bin"), AdvertiseAddr: "https://127.0.0.1:9443",
+			AdminTokenFile: filepath.Join(d, "admin.token"),
 		}
 	}
 	with := func(c Config, f func(*Config)) Config { f(&c); return c }

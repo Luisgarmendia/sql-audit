@@ -1,6 +1,7 @@
 <script>
   import { onMount, tick } from "svelte";
   import { apiJSON } from "./lib/api.js";
+  import { clearToken } from "./lib/auth.svelte.js";
   import { AUTO_REFRESH_MS, NAV_ITEMS, PAGE_SIZE, RANGES } from "./lib/constants.js";
   import { clearError, errorState, reportError } from "./lib/errors.svelte.js";
   import { fmtNumber, fmtRelative, rangeBounds } from "./lib/format.js";
@@ -280,6 +281,13 @@
         showQuickFilter({ category: "ddl" });
         focusPaletteButton();
       },
+    });
+    cmds.push({
+      id: "lock",
+      label: "lock console",
+      desc: "clear admin token and sign out",
+      shortcut: "lock",
+      run: () => clearToken(),
     });
     if (view === "audit") {
       cmds.push(
@@ -886,6 +894,9 @@
         onclick={openPalette}
       >
         <kbd>⌘K</kbd> commands
+      </button>
+      <button type="button" class="mini-btn" onclick={() => clearToken()} title="Clear token and sign out">
+        ⏻ lock
       </button>
     </div>
   </header>

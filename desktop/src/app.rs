@@ -96,6 +96,8 @@ impl View {
 
 pub struct ControlPlane {
     api_base: String,
+    token: Option<String>,
+    unauthorized: bool,
     view: View,
     filters: Filters,
     snapshot: Option<Snapshot>,
@@ -110,11 +112,18 @@ pub struct ControlPlane {
 }
 
 impl ControlPlane {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>, api_base: String) -> Self {
+    pub fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        api_base: String,
+        token: Option<String>,
+    ) -> Self {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         let mut app = Self {
             api_base,
+            token,
+            unauthorized: false,
             view: View::Audit,
             filters: Filters::default(),
             snapshot: None,
@@ -152,7 +161,15 @@ impl ControlPlane {
             cx.background_executor()
                 .timer(Duration::from_secs(15))
                 .await;
-            if this.update(cx, |this, cx| this.refresh(cx)).is_err() {
+            // Once unauthorized, only a manual `r` retries.
+            if this
+                .update(cx, |this, cx| {
+                    if !this.unauthorized {
+                        this.refresh(cx)
+                    }
+                })
+                .is_err()
+            {
                 break;
             }
         })
@@ -162,8 +179,15 @@ impl ControlPlane {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.fetch_generation = self.fetch_generation.wrapping_add(1);
         let generation = self.fetch_generation;
-        self.loading = true;
         self.error = None;
+        let Some(token) = self.token.clone() else {
+            self.loading = false;
+            self.unauthorized = true;
+            cx.notify();
+            return;
+        };
+        self.loading = true;
+        self.unauthorized = false;
         cx.notify();
 
         let api_base = self.api_base.clone();
@@ -171,7 +195,7 @@ impl ControlPlane {
         cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
             let result = executor
-                .spawn(async move { api::fetch_snapshot(&api_base, &filters) })
+                .spawn(async move { api::fetch_snapshot(&api_base, &token, &filters) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.fetch_generation != generation {
@@ -195,7 +219,10 @@ impl ControlPlane {
                             this.expanded_event = None;
                         }
                     }
-                    Err(message) => {
+                    Err(api::FetchError::Unauthorized) => {
+                        this.unauthorized = true;
+                    }
+                    Err(api::FetchError::Other(message)) => {
                         this.error = Some(message);
                     }
                 }
@@ -540,7 +567,9 @@ impl ControlPlane {
     }
 
     fn render_sidebar_footer(&self, now: SystemTime) -> Div {
-        let (dot_color, status) = if self.error.is_some() {
+        let (dot_color, status) = if self.unauthorized {
+            (FAIL, "unauthorized".to_string())
+        } else if self.error.is_some() {
             (FAIL, "unreachable".to_string())
         } else if self.snapshot.is_some() {
             if self.loading {
@@ -605,7 +634,9 @@ impl ControlPlane {
             .px(px(16.0))
             .pt(px(10.0))
             .pb(px(4.0));
-        if let Some(error) = &self.error {
+        if self.unauthorized {
+            container = container.child(render_unauthorized_state());
+        } else if let Some(error) = &self.error {
             container = container.child(render_error_state(error));
         } else if let Some(snapshot) = &self.snapshot {
             container = container.child(match self.view {
@@ -1713,6 +1744,32 @@ fn empty_state(title: &str, detail: &str) -> Div {
                 .text_size(px(11.0))
                 .text_color(rgb(MUTED))
                 .child(detail.to_string()),
+        )
+}
+
+fn render_unauthorized_state() -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .gap(px(6.0))
+        .px(px(16.0))
+        .child(
+            div()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(FAIL))
+                .text_center()
+                .child(api::UNAUTHORIZED_MESSAGE),
+        )
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(rgb(MUTED))
+                .text_center()
+                .child("Press r to retry."),
         )
 }
 

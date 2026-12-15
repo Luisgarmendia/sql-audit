@@ -158,11 +158,16 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		}
 		srvOpts = append(srvOpts, grpc.Creds(creds))
 	}
+	adminToken, err := config.AdminToken(cfg.AdminTokenFile, os.Getenv, log)
+	if err != nil {
+		_ = lis.Close()
+		_ = httpLis.Close()
+		return fmt.Errorf("admin token: %w", err)
+	}
 	srv := grpc.NewServer(srvOpts...)
 	pb.RegisterAuditServiceServer(srv, ingest.NewServer(st, log, time.Now, ingestOpt...))
 
-	// The web UI and read API have no authentication yet; keep the default
-	// listener bound to localhost until the authentication decision is made.
+	// /api requires the admin bearer token; the listener is loopback-only.
 	httpSrv := &http.Server{
 		Handler: api.NewHandlerWithFactory(st, log, api.FactoryDeps{
 			Store:          st,
@@ -170,7 +175,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 			CA:             authority,
 			AgentBinaryDir: cfg.AgentBinaryDir,
 			AdvertiseAddr:  cfg.AdvertiseAddr,
-		}),
+		}, adminToken),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errC := make(chan error, 2)
@@ -189,7 +194,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		errC <- fmt.Errorf("http serve: %w", err)
 	}()
 	log.Info("controld started", "grpc_addr", lis.Addr().String(), "http_url", "http://"+displayAddr(httpLis.Addr()), "mtls", !cfg.Insecure)
-	log.Warn("HTTP API and web UI have no authentication yet; keep the listener on localhost", "http_addr", httpLis.Addr().String())
 
 	select {
 	case err := <-errC:

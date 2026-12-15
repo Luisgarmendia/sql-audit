@@ -1222,3 +1222,72 @@ tr.detail-row td {
     scroll-behavior: auto !important;
   }
 }
+
+/* ---------- Login ---------- */
+
+.login-page {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.login {
+  width: min(380px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  background: var(--bg-2);
+}
+
+.login .brand {
+  margin-bottom: 6px;
+}
+
+.login-label {
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+.login input {
+  height: 30px;
+  padding: 2px 8px;
+  background: var(--bg);
+  border: 1px solid var(--line-2);
+  border-radius: 4px;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.login input:focus-visible,
+.login input[aria-invalid="true"] {
+  border-color: var(--accent);
+}
+
+.login input[aria-invalid="true"] {
+  border-color: var(--fail);
+}
+
+.login-msg {
+  min-height: 16px;
+  font-size: 11px;
+  color: var(--fail);
+}
+
+.login-submit {
+  justify-content: center;
+  min-height: 30px;
+  color: var(--text);
+}
+
+.login-hint {
+  margin: 4px 0 0;
+  font-size: 10.5px;
+  color: var(--faint);
+}

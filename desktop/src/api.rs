@@ -8,6 +8,16 @@ use serde::Deserialize;
 
 pub const DEFAULT_API_BASE: &str = "http://127.0.0.1:8080";
 pub const EVENT_PAGE_LIMIT: usize = 200;
+pub const DEFAULT_TOKEN_FILE: &str = "controld-data/admin.token";
+pub const UNAUTHORIZED_MESSAGE: &str =
+    "Unauthorized — set SQLAUDIT_TOKEN, or point --token-file at controld-data/admin.token";
+
+/// Why a snapshot fetch failed. `Unauthorized` stops auto-refresh.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FetchError {
+    Unauthorized,
+    Other(String),
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Filters {
@@ -146,6 +156,58 @@ pub fn resolve_api_base(
     DEFAULT_API_BASE.to_string()
 }
 
+fn flag_value(args: &[String], name: &str) -> Option<String> {
+    let prefix = format!("{name}=");
+    let mut iter = args.iter().skip(1);
+    while let Some(arg) = iter.next() {
+        let value = if arg == name {
+            iter.next().map(String::as_str)
+        } else {
+            arg.strip_prefix(prefix.as_str())
+        };
+        if let Some(value) = value {
+            let value = value.trim();
+            if !value.is_empty() {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn non_blank(value: Option<String>) -> Option<String> {
+    value
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// Resolves the admin token: `--token` > `SQLAUDIT_TOKEN` > `--token-file` >
+/// `SQLAUDIT_TOKEN_FILE` > `controld-data/admin.token`. `read_file` is injected so
+/// the order is testable without touching the filesystem. Unreadable or blank
+/// sources fall through to the next one.
+pub fn resolve_token(
+    args: &[String],
+    env_token: Option<String>,
+    env_token_file: Option<String>,
+    read_file: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    if let Some(token) = flag_value(args, "--token") {
+        return Some(token);
+    }
+    if let Some(token) = non_blank(env_token) {
+        return Some(token);
+    }
+    let files = [
+        flag_value(args, "--token-file"),
+        non_blank(env_token_file),
+        Some(DEFAULT_TOKEN_FILE.to_string()),
+    ];
+    files
+        .into_iter()
+        .flatten()
+        .find_map(|path| non_blank(read_file(&path)))
+}
+
 pub fn encode_query_value(value: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::with_capacity(value.len());
@@ -201,12 +263,23 @@ pub fn unreachable_message(base: &str) -> String {
     format!("Control plane not reachable at {base} — start controld")
 }
 
-fn get_json<T: DeserializeOwned>(agent: &ureq::Agent, base: &str, path: &str) -> Result<T, String> {
+fn get_json<T: DeserializeOwned>(
+    agent: &ureq::Agent,
+    base: &str,
+    token: &str,
+    path: &str,
+) -> Result<T, FetchError> {
     let url = format!("{base}{path}");
-    match agent.get(&url).call() {
-        Ok(response) => response
-            .into_json::<T>()
-            .map_err(|err| format!("Invalid response from control plane at {base}: {err}")),
+    let request = agent
+        .get(&url)
+        .set("Authorization", &format!("Bearer {token}"));
+    match request.call() {
+        Ok(response) => response.into_json::<T>().map_err(|err| {
+            FetchError::Other(format!(
+                "Invalid response from control plane at {base}: {err}"
+            ))
+        }),
+        Err(ureq::Error::Status(401, _)) => Err(FetchError::Unauthorized),
         Err(ureq::Error::Status(code, response)) => {
             let body = response.into_string().unwrap_or_default();
             let detail = serde_json::from_str::<serde_json::Value>(&body)
@@ -218,27 +291,25 @@ fn get_json<T: DeserializeOwned>(agent: &ureq::Agent, base: &str, path: &str) ->
                         .map(str::to_string)
                 })
                 .unwrap_or_else(|| body.trim().to_string());
-            if detail.is_empty() {
-                Err(format!("Control plane returned HTTP {code} for {path}"))
+            Err(FetchError::Other(if detail.is_empty() {
+                format!("Control plane returned HTTP {code} for {path}")
             } else {
-                Err(format!(
-                    "Control plane returned HTTP {code} for {path}: {detail}"
-                ))
-            }
+                format!("Control plane returned HTTP {code} for {path}: {detail}")
+            }))
         }
-        Err(_) => Err(unreachable_message(base)),
+        Err(_) => Err(FetchError::Other(unreachable_message(base))),
     }
 }
 
-pub fn fetch_snapshot(base: &str, filters: &Filters) -> Result<Snapshot, String> {
+pub fn fetch_snapshot(base: &str, token: &str, filters: &Filters) -> Result<Snapshot, FetchError> {
     let agent = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(3))
         .build();
-    let overview = get_json(&agent, base, &overview_path(filters))?;
-    let events = get_json(&agent, base, &events_path(filters))?;
-    let instances = get_json(&agent, base, "/api/instances")?;
-    let databases = get_json(&agent, base, "/api/databases")?;
-    let agents = get_json(&agent, base, "/api/agents")?;
+    let overview = get_json(&agent, base, token, &overview_path(filters))?;
+    let events = get_json(&agent, base, token, &events_path(filters))?;
+    let instances = get_json(&agent, base, token, "/api/instances")?;
+    let databases = get_json(&agent, base, token, "/api/databases")?;
+    let agents = get_json(&agent, base, token, "/api/agents")?;
     Ok(Snapshot {
         overview,
         events,
@@ -299,6 +370,85 @@ mod tests {
             resolve_api_base(strings(&["sql-audit-desktop"]), Some("  ".into())),
             DEFAULT_API_BASE
         );
+    }
+
+    fn token_with(
+        args: &[&str],
+        env_token: Option<&str>,
+        env_file: Option<&str>,
+        files: &[(&str, &str)],
+    ) -> Option<String> {
+        let mut argv = vec!["sql-audit-desktop"];
+        argv.extend_from_slice(args);
+        resolve_token(
+            &strings(&argv),
+            env_token.map(str::to_string),
+            env_file.map(str::to_string),
+            |path| {
+                files
+                    .iter()
+                    .find(|(p, _)| *p == path)
+                    .map(|(_, c)| c.to_string())
+            },
+        )
+    }
+
+    #[test]
+    fn token_resolution_order() {
+        let files = [
+            ("flag.tok", "from-flag-file\n"),
+            ("env.tok", "from-env-file"),
+            (DEFAULT_TOKEN_FILE, "from-default"),
+        ];
+        let all_args = ["--token-file", "flag.tok", "--token", "  from-flag  "];
+        assert_eq!(
+            token_with(&all_args, Some("from-env"), Some("env.tok"), &files).as_deref(),
+            Some("from-flag")
+        );
+        assert_eq!(
+            token_with(&["--token=eq"], Some("from-env"), None, &files).as_deref(),
+            Some("eq")
+        );
+        assert_eq!(
+            token_with(
+                &["--token-file", "flag.tok"],
+                Some(" from-env "),
+                Some("env.tok"),
+                &files
+            )
+            .as_deref(),
+            Some("from-env")
+        );
+        assert_eq!(
+            token_with(&["--token-file=flag.tok"], None, Some("env.tok"), &files).as_deref(),
+            Some("from-flag-file")
+        );
+        assert_eq!(
+            token_with(&[], None, Some("env.tok"), &files).as_deref(),
+            Some("from-env-file")
+        );
+        assert_eq!(
+            token_with(&[], Some("  "), None, &files).as_deref(),
+            Some("from-default")
+        );
+    }
+
+    #[test]
+    fn token_resolution_falls_through_blank_and_missing() {
+        // Blank file content and missing files fall through to the next source.
+        let files = [("blank.tok", " \n"), (DEFAULT_TOKEN_FILE, "dflt")];
+        assert_eq!(
+            token_with(
+                &["--token-file", "blank.tok"],
+                None,
+                Some("missing"),
+                &files
+            )
+            .as_deref(),
+            Some("dflt")
+        );
+        assert_eq!(token_with(&["--token", " "], None, None, &[]), None);
+        assert_eq!(token_with(&[], None, None, &[]), None);
     }
 
     #[test]

@@ -8,7 +8,14 @@ use gpui_platform::application;
 use app::ControlPlane;
 
 fn main() {
-    let api_base = api::resolve_api_base(std::env::args(), std::env::var("SQLAUDIT_API").ok());
+    let args: Vec<String> = std::env::args().collect();
+    let api_base = api::resolve_api_base(args.clone(), std::env::var("SQLAUDIT_API").ok());
+    let token = api::resolve_token(
+        &args,
+        std::env::var("SQLAUDIT_TOKEN").ok(),
+        std::env::var("SQLAUDIT_TOKEN_FILE").ok(),
+        |path| std::fs::read_to_string(path).ok(),
+    );
     application().run(move |cx: &mut App| {
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
@@ -19,6 +26,7 @@ fn main() {
 
         let bounds = Bounds::centered(None, size(px(1440.0), px(900.0)), cx);
         let api_base = api_base.clone();
+        let token = token.clone();
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -32,7 +40,8 @@ fn main() {
             },
             move |window, cx| {
                 let api_base = api_base.clone();
-                cx.new(|cx| ControlPlane::new(window, cx, api_base))
+                let token = token.clone();
+                cx.new(|cx| ControlPlane::new(window, cx, api_base, token))
             },
         )
         .detach_and_log_err(cx);

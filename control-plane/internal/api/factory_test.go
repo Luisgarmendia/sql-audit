@@ -47,8 +47,8 @@ func newFactoryEnv(t *testing.T) factoryEnv {
 		CA:             authority,
 		AgentBinaryDir: binDir,
 		AdvertiseAddr:  "https://controld.example:9443",
-	})
-	return factoryEnv{h: h, st: st, binDir: binDir}
+	}, testAdminToken)
+	return factoryEnv{h: withToken(h), st: st, binDir: binDir}
 }
 
 func (e factoryEnv) do(method, target, contentType, body string) *httptest.ResponseRecorder {

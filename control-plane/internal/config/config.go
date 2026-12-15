@@ -17,7 +17,7 @@ import (
 // Config holds the daemon settings.
 type Config struct {
 	GRPCAddr string // ingest gRPC listen address
-	HTTPAddr string // read API and web UI listen address (no auth yet; localhost by default)
+	HTTPAddr string // read API and web UI listen address (API requires the admin token; localhost by default)
 	DBPath   string // embedded database file
 	DataDir  string // CA, certificates and master key file
 
@@ -36,6 +36,10 @@ type Config struct {
 	// AdvertiseAddr is the https://host:port endpoint agents dial; default
 	// derived from GRPCAddr.
 	AdvertiseAddr string
+
+	// AdminTokenFile holds the bearer token that protects the HTTP API;
+	// default <data-dir>/admin.token (see AdminToken).
+	AdminTokenFile string
 }
 
 // hostname is overridable in tests.
@@ -55,7 +59,7 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	fs := flag.NewFlagSet("controld", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&c.GRPCAddr, "grpc-addr", def("CONTROLD_GRPC_ADDR", "127.0.0.1:9443"), "gRPC listen address (env CONTROLD_GRPC_ADDR)")
-	fs.StringVar(&c.HTTPAddr, "http-addr", def("CONTROLD_HTTP_ADDR", "127.0.0.1:8080"), "read API and web UI listen address; no authentication yet (env CONTROLD_HTTP_ADDR)")
+	fs.StringVar(&c.HTTPAddr, "http-addr", def("CONTROLD_HTTP_ADDR", "127.0.0.1:8080"), "read API and web UI listen address; loopback only (env CONTROLD_HTTP_ADDR)")
 	fs.StringVar(&c.DBPath, "db-path", def("CONTROLD_DB_PATH", "controld.db"), "embedded database path (env CONTROLD_DB_PATH)")
 	fs.StringVar(&c.DataDir, "data-dir", def("CONTROLD_DATA_DIR", "controld-data"), "directory for the CA, certificates and key file (env CONTROLD_DATA_DIR); master key from env CONTROLD_MASTER_KEY (base64, 32 bytes) or generated into this directory")
 	fs.StringVar(&c.TLSCert, "tls-cert", def("CONTROLD_TLS_CERT", ""), "server certificate (env CONTROLD_TLS_CERT; default <data-dir>/server.crt)")
@@ -63,6 +67,7 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	fs.StringVar(&c.TLSCA, "tls-ca", def("CONTROLD_TLS_CA", ""), "CA certificate that agent certificates must chain to (env CONTROLD_TLS_CA; default <data-dir>/ca.crt)")
 	fs.StringVar(&c.AgentBinaryDir, "agent-binary-dir", def("CONTROLD_AGENT_BINARY_DIR", ""), "directory with prebuilt agent binaries agent-bin.exe and agent-bin (env CONTROLD_AGENT_BINARY_DIR; default <data-dir>/agent-bin)")
 	fs.StringVar(&c.AdvertiseAddr, "advertise-addr", def("CONTROLD_ADVERTISE_ADDR", ""), "https://host:port that agents dial (env CONTROLD_ADVERTISE_ADDR; default derived from --grpc-addr)")
+	fs.StringVar(&c.AdminTokenFile, "admin-token-file", def("CONTROLD_ADMIN_TOKEN_FILE", ""), "file with the HTTP API admin bearer token (env CONTROLD_ADMIN_TOKEN_FILE; default <data-dir>/admin.token); env CONTROLD_ADMIN_TOKEN overrides it, otherwise a token is generated there")
 	fs.BoolVar(&c.Insecure, "insecure", false, "DEVELOPMENT ONLY: serve plaintext gRPC without mTLS or agent authentication (default off)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -101,6 +106,9 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 		if *p.path == "" {
 			*p.path = filepath.Join(c.DataDir, p.name)
 		}
+	}
+	if c.AdminTokenFile == "" {
+		c.AdminTokenFile = filepath.Join(c.DataDir, "admin.token")
 	}
 	if c.AgentBinaryDir == "" {
 		c.AgentBinaryDir = filepath.Join(c.DataDir, "agent-bin")
