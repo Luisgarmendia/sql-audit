@@ -2,6 +2,7 @@ package config
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -100,5 +101,147 @@ func TestLoad(t *testing.T) {
 				t.Fatalf("got %+v, want %+v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestLoadHTTPTLSAndHosts(t *testing.T) {
+	old := hostname
+	hostname = func() (string, error) { return "testhost", nil }
+	t.Cleanup(func() { hostname = old })
+	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+
+	tests := []struct {
+		name         string
+		args         []string
+		env          map[string]string
+		wantErr      string
+		wantCert     string
+		wantKey      string
+		wantHosts    string
+		wantListener string
+	}{
+		{
+			name: "non-loopback with tls flags accepted",
+			args: []string{
+				"--http-addr", "0.0.0.0:8443",
+				"--http-tls-cert", "http.crt", "--http-tls-key", "http.key",
+			},
+			wantCert: "http.crt", wantKey: "http.key", wantListener: "0.0.0.0:8443",
+		},
+		{
+			name: "non-loopback with tls env accepted",
+			env: map[string]string{
+				"CONTROLD_HTTP_ADDR":     "192.168.1.10:8443",
+				"CONTROLD_HTTP_TLS_CERT": "env.crt",
+				"CONTROLD_HTTP_TLS_KEY":  "env.key",
+			},
+			wantCert: "env.crt", wantKey: "env.key", wantListener: "192.168.1.10:8443",
+		},
+		{
+			name: "loopback with tls accepted",
+			args: []string{
+				"--http-addr", "127.0.0.1:8443",
+				"--http-tls-cert", "http.crt", "--http-tls-key", "http.key",
+			},
+			wantCert: "http.crt", wantKey: "http.key", wantListener: "127.0.0.1:8443",
+		},
+		{
+			name:    "non-loopback plaintext refused",
+			args:    []string{"--http-addr", "0.0.0.0:8080"},
+			wantErr: "refusing to serve the admin API in plaintext on a non-loopback address; configure --http-tls-cert/--http-tls-key or bind to loopback",
+		},
+		{
+			name:    "cert without key",
+			args:    []string{"--http-tls-cert", "http.crt"},
+			wantErr: "http tls cert and key",
+		},
+		{
+			name:    "key without cert",
+			args:    []string{"--http-tls-key", "http.key"},
+			wantErr: "http tls cert and key",
+		},
+		{
+			name:      "hosts normalized",
+			args:      []string{"--http-hosts", "SQL-Audit.Corp.Local:8443, ctl.example ,[2001:DB8::1]:9443"},
+			wantHosts: "sql-audit.corp.local,ctl.example,2001:db8::1",
+		},
+		{
+			name:      "hosts from env",
+			env:       map[string]string{"CONTROLD_HTTP_HOSTS": "env.example:443"},
+			wantHosts: "env.example",
+		},
+		{
+			name:      "hosts flag wins over env",
+			args:      []string{"--http-hosts", "flag.example"},
+			env:       map[string]string{"CONTROLD_HTTP_HOSTS": "env.example"},
+			wantHosts: "flag.example",
+		},
+		{
+			name:      "hosts deduplicated",
+			args:      []string{"--http-hosts", "a.example, A.EXAMPLE:8443"},
+			wantHosts: "a.example",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Load(tt.args, env(tt.env))
+			if tt.wantErr != "" {
+				if err == nil {
+					t.Fatalf("expected error containing %q, got config %+v", tt.wantErr, got)
+				}
+				if !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("error = %v, want containing %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if got.HTTPTLSCert != tt.wantCert || got.HTTPTLSKey != tt.wantKey {
+				t.Fatalf("tls = (%q,%q), want (%q,%q)", got.HTTPTLSCert, got.HTTPTLSKey, tt.wantCert, tt.wantKey)
+			}
+			if got.HTTPHosts != tt.wantHosts {
+				t.Fatalf("http hosts = %q, want %q", got.HTTPHosts, tt.wantHosts)
+			}
+			if tt.wantListener != "" && got.HTTPAddr != tt.wantListener {
+				t.Fatalf("http addr = %q, want %q", got.HTTPAddr, tt.wantListener)
+			}
+		})
+	}
+}
+
+func TestParseHTTPHostsRejectsInvalidEntries(t *testing.T) {
+	tests := []struct {
+		name string
+		csv  string
+	}{
+		{"scheme", "https://sql-audit.corp.local"},
+		{"path", "sql-audit.corp.local/api"},
+		{"empty entry", "a.example,,b.example"},
+		{"trailing comma", "a.example,"},
+		{"port without host", ":8443"},
+		{"non-numeric port", "a.example:https"},
+		{"whitespace in host", "bad host"},
+		{"userinfo", "user@host.example"},
+		{"malformed ipv6", "2001:db8::1::2"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got, err := ParseHTTPHosts(tt.csv); err == nil {
+				t.Fatalf("ParseHTTPHosts(%q) = %v, want error", tt.csv, got)
+			}
+		})
+	}
+}
+
+func TestParseHTTPHostsEmpty(t *testing.T) {
+	for _, csv := range []string{"", " ", "\t"} {
+		got, err := ParseHTTPHosts(csv)
+		if err != nil {
+			t.Fatalf("ParseHTTPHosts(%q): %v", csv, err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("ParseHTTPHosts(%q) = %v, want empty", csv, got)
+		}
 	}
 }

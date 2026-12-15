@@ -366,3 +366,96 @@ func contains(list []string, want string) bool {
 	}
 	return false
 }
+
+func TestInstallServiceTLSFlags(t *testing.T) {
+	opts, err := resolveInstallOptions([]string{
+		"--http-addr", "0.0.0.0:8443",
+		"--http-tls-cert", "/srv/ctl data/http.crt",
+		"--http-tls-key", "/srv/ctl data/http.key",
+		"--http-hosts", "SQL-Audit.Corp.Local:8443, ctl.example",
+	}, "testhost", false)
+	if err != nil {
+		t.Fatalf("resolveInstallOptions: %v", err)
+	}
+	if opts.HTTPAddr != "0.0.0.0:8443" || opts.HTTPTLSCert != "/srv/ctl data/http.crt" ||
+		opts.HTTPTLSKey != "/srv/ctl data/http.key" || opts.HTTPHosts != "sql-audit.corp.local,ctl.example" {
+		t.Fatalf("unexpected options: %+v", opts)
+	}
+	unit := SystemdUnit(opts)
+	if !strings.Contains(unit, `--http-tls-cert "/srv/ctl data/http.crt"`) {
+		t.Fatalf("ExecStart missing quoted tls cert:\n%s", unit)
+	}
+	exec := ParseUnitExecStart(unit)
+	for flag, want := range map[string]string{
+		"--http-addr":     "0.0.0.0:8443",
+		"--http-tls-cert": "/srv/ctl data/http.crt",
+		"--http-tls-key":  "/srv/ctl data/http.key",
+		"--http-hosts":    "sql-audit.corp.local,ctl.example",
+	} {
+		if got := ParseFlagValue(exec, flag); got != want {
+			t.Fatalf("ExecStart %s = %q, want %q; command %q", flag, got, want, exec)
+		}
+	}
+}
+
+func TestWindowsBinPathIncludesHTTPTLSFlags(t *testing.T) {
+	opts := InstallOptions{
+		InstallDir:     `C:\Program Files\SQL Audit Platform\platform`,
+		DataDir:        `C:\ProgramData\SQL Audit Platform\platform`,
+		HTTPAddr:       "0.0.0.0:8443",
+		GRPCAddr:       "0.0.0.0:9443",
+		AgentBinaryDir: `C:\ProgramData\SQL Audit Platform\platform\agent-bin`,
+		AdvertiseAddr:  "https://ctl.example:9443",
+		HTTPTLSCert:    `C:\ProgramData\SQL Audit Platform\platform\http.crt`,
+		HTTPTLSKey:     `C:\ProgramData\SQL Audit Platform\platform\http.key`,
+		HTTPHosts:      "sql-audit.corp.local,ctl.example",
+	}
+	bin := WindowsBinPath(opts)
+	for flag, want := range map[string]string{
+		"--http-tls-cert": opts.HTTPTLSCert,
+		"--http-tls-key":  opts.HTTPTLSKey,
+		"--http-hosts":    opts.HTTPHosts,
+	} {
+		if got := ParseFlagValue(bin, flag); got != want {
+			t.Fatalf("binPath %s = %q, want %q; command %q", flag, got, want, bin)
+		}
+	}
+}
+
+func TestInstallServiceHTTPValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		{"non-loopback without tls", []string{"--http-addr", "0.0.0.0:8443"}, "refusing to serve the admin API in plaintext on a non-loopback address"},
+		{"cert without key", []string{"--http-tls-cert", "http.crt"}, "http tls cert and key"},
+		{"key without cert", []string{"--http-tls-key", "http.key"}, "http tls cert and key"},
+		{"invalid hosts scheme", []string{"--http-hosts", "https://ctl.example"}, "must not include a scheme"},
+		{"invalid hosts path", []string{"--http-hosts", "ctl.example/api"}, "must not include a path"},
+		{"invalid hosts empty entry", []string{"--http-hosts", "ctl.example,"}, "must not be empty"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := resolveInstallOptions(tt.args, "testhost", false)
+			if err == nil {
+				t.Fatalf("expected error containing %q", tt.wantErr)
+			}
+			if !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("error = %v, want containing %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestInstallServiceHelpListsHTTPTLSFlags(t *testing.T) {
+	_, err := resolveInstallOptions([]string{"--help"}, "testhost", false)
+	if !errors.Is(err, flag.ErrHelp) {
+		t.Fatalf("expected help error, got %v", err)
+	}
+	for _, want := range []string{"http-tls-cert", "http-tls-key", "http-hosts"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("help missing %q: %v", want, err)
+		}
+	}
+}

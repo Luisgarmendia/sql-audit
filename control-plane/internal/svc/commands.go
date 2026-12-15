@@ -2,6 +2,7 @@ package svc
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -38,14 +39,19 @@ func InstallService(ctx context.Context, args []string, log *slog.Logger) error 
 	if err := installServiceWith(ctx, opts, log, requirePrivileges, installPlatform); err != nil {
 		return err
 	}
-	if err := waitForServiceHTTP(ctx, opts.HTTPAddr, serviceStartTimeout); err != nil {
+	useTLS := opts.HTTPTLSCert != ""
+	if err := waitForServiceHTTP(ctx, opts.HTTPAddr, useTLS, serviceStartTimeout); err != nil {
 		return err
+	}
+	scheme := "http"
+	if useTLS {
+		scheme = "https"
 	}
 	fmt.Printf("SQL Audit Platform Control Plane installed\n")
 	fmt.Printf("  service:   %s (running, starts automatically)\n", ServiceName)
 	fmt.Printf("  install:   %s\n", opts.InstallDir)
 	fmt.Printf("  data:      %s\n", opts.DataDir)
-	fmt.Printf("  API:       http://%s\n", opts.HTTPAddr)
+	fmt.Printf("  API:       %s://%s\n", scheme, opts.HTTPAddr)
 	fmt.Printf("  admin token file: %s\n", filepath.Join(opts.DataDir, "admin.token"))
 	return nil
 }
@@ -144,7 +150,7 @@ func Status(ctx context.Context, args []string, out io.Writer) (bool, error) {
 	}
 
 	httpUp := false
-	statusCode, probeErr := probeSession(ctx, httpAddr)
+	statusCode, probeErr := probeSession(ctx, httpAddr, false)
 	if probeErr == nil && HTTPStatusIsUp(statusCode) {
 		httpUp = true
 		fmt.Fprintf(out, "HTTP http://%s/api/session: up (HTTP %d)\n", httpAddr, statusCode)
@@ -157,15 +163,23 @@ func Status(ctx context.Context, args []string, out io.Writer) (bool, error) {
 	return svcRunning || httpUp, nil
 }
 
-// probeSession calls GET /api/session and returns its HTTP status code.
-func probeSession(ctx context.Context, httpAddr string) (int, error) {
+// probeSession calls GET /api/session and returns its HTTP status code. For
+// HTTPS listeners the local health probe skips certificate verification because
+// the operator-provided certificate may not name the bind address.
+func probeSession(ctx context.Context, httpAddr string, useTLS bool) (int, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "http://"+httpAddr+"/api/session", nil)
+	scheme := "http"
+	transport := http.DefaultTransport
+	if useTLS {
+		scheme = "https"
+		transport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}} //nolint:gosec // local health probe
+	}
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, scheme+"://"+httpAddr+"/api/session", nil)
 	if err != nil {
 		return 0, err
 	}
-	client := &http.Client{Timeout: probeTimeout}
+	client := &http.Client{Timeout: probeTimeout, Transport: transport}
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, err
@@ -211,14 +225,18 @@ func copySelfTo(dst string, mode os.FileMode) error {
 	return nil
 }
 
-func waitForServiceHTTP(ctx context.Context, httpAddr string, timeout time.Duration) error {
+func waitForServiceHTTP(ctx context.Context, httpAddr string, useTLS bool, timeout time.Duration) error {
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
 	ticker := time.NewTicker(probeInterval)
 	defer ticker.Stop()
-	url := "http://" + httpAddr + "/api/session"
+	scheme := "http"
+	if useTLS {
+		scheme = "https"
+	}
+	url := scheme + "://" + httpAddr + "/api/session"
 	for {
-		code, err := probeSession(ctx, httpAddr)
+		code, err := probeSession(ctx, httpAddr, useTLS)
 		if err == nil && code == http.StatusUnauthorized {
 			return nil
 		}

@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -179,6 +180,14 @@ func issueAgent(args []string, getenv func(string) string, log *slog.Logger) err
 }
 
 func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
+	var httpTLSConfig *tls.Config
+	if cfg.HTTPTLSCert != "" || cfg.HTTPTLSKey != "" {
+		var err error
+		httpTLSConfig, err = api.LoadHTTPTLSConfig(cfg.HTTPTLSCert, cfg.HTTPTLSKey)
+		if err != nil {
+			return err
+		}
+	}
 	authority, masterKey, err := openCA(cfg.DataDir, os.Getenv, log)
 	if err != nil {
 		return err
@@ -227,7 +236,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	srv := grpc.NewServer(srvOpts...)
 	pb.RegisterAuditServiceServer(srv, ingest.NewServer(st, log, time.Now, ingestOpt...))
 
-	// /api requires the admin bearer token; the listener is loopback-only.
+	// /api requires the admin bearer token; Host is checked against loopback
+	// plus the configured allowlist, and non-loopback binds require HTTPS.
 	httpSrv := &http.Server{
 		Handler: api.NewHandlerWithFactory(st, log, api.FactoryDeps{
 			Store:          st,
@@ -235,7 +245,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 			CA:             authority,
 			AgentBinaryDir: cfg.AgentBinaryDir,
 			AdvertiseAddr:  cfg.AdvertiseAddr,
-		}, adminToken),
+		}, adminToken, api.WithAllowedHTTPHosts(cfg.HTTPHostList()...)),
+		TLSConfig:         httpTLSConfig,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errC := make(chan error, 3)
@@ -259,13 +270,22 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		errC <- fmt.Errorf("grpc serve: %w", err)
 	}()
 	go func() {
-		err := httpSrv.Serve(httpLis)
+		var err error
+		if httpTLSConfig != nil {
+			err = httpSrv.ServeTLS(httpLis, "", "")
+		} else {
+			err = httpSrv.Serve(httpLis)
+		}
 		if err == nil {
 			err = errors.New("server stopped")
 		}
 		errC <- fmt.Errorf("http serve: %w", err)
 	}()
-	log.Info("controld started", "grpc_addr", lis.Addr().String(), "http_url", "http://"+displayAddr(httpLis.Addr()), "mtls", !cfg.Insecure, "rules_interval", cfg.RulesInterval.String())
+	httpScheme := "http"
+	if httpTLSConfig != nil {
+		httpScheme = "https"
+	}
+	log.Info("controld started", "grpc_addr", lis.Addr().String(), "http_url", httpScheme+"://"+displayAddr(httpLis.Addr()), "http_tls", httpTLSConfig != nil, "mtls", !cfg.Insecure, "rules_interval", cfg.RulesInterval.String())
 
 	select {
 	case err := <-errC:

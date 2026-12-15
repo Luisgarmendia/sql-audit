@@ -22,6 +22,13 @@ type Config struct {
 	DBPath   string // embedded database file
 	DataDir  string // CA, certificates and master key file
 
+	// HTTPS for the HTTP API. Both HTTPTLSCert and HTTPTLSKey must be set.
+	HTTPTLSCert string
+	HTTPTLSKey  string
+	// HTTPHosts is the normalized comma-separated allowlist of Host header
+	// names/IPs in addition to loopback hosts.
+	HTTPHosts string
+
 	// mTLS (ADR A3/A8). Paths default to server.crt, server.key and ca.crt in DataDir.
 	TLSCert string // server certificate
 	TLSKey  string // server private key
@@ -80,7 +87,10 @@ func load(args []string, getenv func(string) string, defaultDataDir string, serv
 	fs := flag.NewFlagSet("controld", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&c.GRPCAddr, "grpc-addr", def("CONTROLD_GRPC_ADDR", "127.0.0.1:9443"), "gRPC listen address (env CONTROLD_GRPC_ADDR)")
-	fs.StringVar(&c.HTTPAddr, "http-addr", def("CONTROLD_HTTP_ADDR", "127.0.0.1:8080"), "read API and web UI listen address; loopback only (env CONTROLD_HTTP_ADDR)")
+	fs.StringVar(&c.HTTPAddr, "http-addr", def("CONTROLD_HTTP_ADDR", "127.0.0.1:8080"), "read API and web UI listen address; non-loopback requires --http-tls-cert/--http-tls-key (env CONTROLD_HTTP_ADDR)")
+	fs.StringVar(&c.HTTPTLSCert, "http-tls-cert", def("CONTROLD_HTTP_TLS_CERT", ""), "PEM certificate for HTTPS on the HTTP API; requires --http-tls-key (env CONTROLD_HTTP_TLS_CERT)")
+	fs.StringVar(&c.HTTPTLSKey, "http-tls-key", def("CONTROLD_HTTP_TLS_KEY", ""), "PEM private key for HTTPS on the HTTP API; requires --http-tls-cert (env CONTROLD_HTTP_TLS_KEY)")
+	fs.StringVar(&c.HTTPHosts, "http-hosts", def("CONTROLD_HTTP_HOSTS", ""), "comma-separated additional Host header names/IPs allowed for the HTTP API; loopback always allowed (env CONTROLD_HTTP_HOSTS)")
 	fs.StringVar(&c.DBPath, "db-path", def("CONTROLD_DB_PATH", dbDefault), "embedded database path (env CONTROLD_DB_PATH)")
 	fs.StringVar(&c.DataDir, "data-dir", def("CONTROLD_DATA_DIR", defaultDataDir), "directory for the CA, certificates and key file (env CONTROLD_DATA_DIR); master key from env CONTROLD_MASTER_KEY (base64, 32 bytes) or generated into this directory")
 	fs.StringVar(&c.TLSCert, "tls-cert", def("CONTROLD_TLS_CERT", ""), "server certificate (env CONTROLD_TLS_CERT; default <data-dir>/server.crt)")
@@ -114,9 +124,14 @@ func load(args []string, getenv func(string) string, defaultDataDir string, serv
 	if c.HTTPAddr == "" {
 		return Config{}, errors.New("http listen address must not be empty")
 	}
-	if err := ValidateHTTPAddr(c.HTTPAddr); err != nil {
+	if err := ValidateHTTPConfig(c.HTTPAddr, c.HTTPTLSCert, c.HTTPTLSKey); err != nil {
 		return Config{}, err
 	}
+	hosts, err := ParseHTTPHosts(c.HTTPHosts)
+	if err != nil {
+		return Config{}, err
+	}
+	c.HTTPHosts = strings.Join(hosts, ",")
 	if c.RulesInterval <= 0 {
 		return Config{}, fmt.Errorf("rules interval must be positive, got %s", c.RulesInterval)
 	}
@@ -165,16 +180,111 @@ func load(args []string, getenv func(string) string, defaultDataDir string, serv
 	return c, nil
 }
 
-// ValidateHTTPAddr checks that addr is a host:port bound to a loopback host.
-func ValidateHTTPAddr(addr string) error {
+// ValidateHTTPConfig checks the HTTP API listen address and TLS pair. A
+// non-loopback listener requires both TLS files; setting only one of cert/key
+// is always an error.
+func ValidateHTTPConfig(addr, certFile, keyFile string) error {
 	httpHost, _, err := net.SplitHostPort(addr)
 	if err != nil {
 		return fmt.Errorf("http listen address %q must be host:port: %w", addr, err)
 	}
-	if !isLoopbackHost(httpHost) {
-		return fmt.Errorf("http listen address %q must bind to a loopback host (localhost, 127.0.0.0/8, or ::1)", addr)
+	certSet := strings.TrimSpace(certFile) != ""
+	keySet := strings.TrimSpace(keyFile) != ""
+	if certSet != keySet {
+		return errors.New("http tls cert and key must be configured together (--http-tls-cert/--http-tls-key)")
+	}
+	if !certSet && !isLoopbackHost(httpHost) {
+		return errors.New("refusing to serve the admin API in plaintext on a non-loopback address; configure --http-tls-cert/--http-tls-key or bind to loopback")
 	}
 	return nil
+}
+
+// ValidateHTTPAddr checks that addr is a host:port bound to a loopback host.
+func ValidateHTTPAddr(addr string) error {
+	return ValidateHTTPConfig(addr, "", "")
+}
+
+// ParseHTTPHosts splits and validates a comma-separated list of Host header
+// names/IPs. Entries are trimmed, lowercased, stripped of an optional port, and
+// deduplicated; schemes and paths are rejected.
+func ParseHTTPHosts(csv string) ([]string, error) {
+	if strings.TrimSpace(csv) == "" {
+		return nil, nil
+	}
+	var out []string
+	seen := make(map[string]bool)
+	for _, raw := range strings.Split(csv, ",") {
+		entry := strings.TrimSpace(raw)
+		if entry == "" {
+			return nil, errors.New("http host entry must not be empty")
+		}
+		if strings.Contains(entry, "://") {
+			return nil, fmt.Errorf("http host entry %q must not include a scheme", entry)
+		}
+		if strings.ContainsAny(entry, "/\\?#") {
+			return nil, fmt.Errorf("http host entry %q must not include a path", entry)
+		}
+		if strings.ContainsAny(entry, " \t\r\n") {
+			return nil, fmt.Errorf("http host entry %q must not contain whitespace", entry)
+		}
+		if strings.Contains(entry, "@") {
+			return nil, fmt.Errorf("http host entry %q is invalid", entry)
+		}
+		host := entry
+		switch {
+		case strings.HasPrefix(entry, "["):
+			if h, port, err := net.SplitHostPort(entry); err == nil {
+				if err := validateHTTPHostPort(port); err != nil {
+					return nil, fmt.Errorf("http host entry %q: %w", entry, err)
+				}
+				host = h
+			} else if strings.HasSuffix(entry, "]") {
+				host = entry[1 : len(entry)-1]
+			} else {
+				return nil, fmt.Errorf("http host entry %q is invalid", entry)
+			}
+		case strings.Count(entry, ":") == 1:
+			h, port, err := net.SplitHostPort(entry)
+			if err != nil {
+				return nil, fmt.Errorf("http host entry %q is invalid: %w", entry, err)
+			}
+			if err := validateHTTPHostPort(port); err != nil {
+				return nil, fmt.Errorf("http host entry %q: %w", entry, err)
+			}
+			host = h
+		case strings.Count(entry, ":") > 1:
+			if net.ParseIP(entry) == nil {
+				return nil, fmt.Errorf("http host entry %q is invalid", entry)
+			}
+		}
+		host = strings.TrimSpace(host)
+		if host == "" {
+			return nil, fmt.Errorf("http host entry %q must not be empty", raw)
+		}
+		if strings.Contains(host, ":") && net.ParseIP(host) == nil {
+			return nil, fmt.Errorf("http host entry %q is invalid", entry)
+		}
+		normalized := strings.ToLower(host)
+		if !seen[normalized] {
+			seen[normalized] = true
+			out = append(out, normalized)
+		}
+	}
+	return out, nil
+}
+
+func validateHTTPHostPort(port string) error {
+	p, err := strconv.Atoi(port)
+	if err != nil || p < 1 || p > 65535 {
+		return errors.New("port must be between 1 and 65535")
+	}
+	return nil
+}
+
+// HTTPHostList returns the validated HTTP Host allowlist entries.
+func (c Config) HTTPHostList() []string {
+	hosts, _ := ParseHTTPHosts(c.HTTPHosts)
+	return hosts
 }
 
 // DeriveAdvertiseAddr builds https://host:port from the gRPC listen address,

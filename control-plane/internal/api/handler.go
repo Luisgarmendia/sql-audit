@@ -46,24 +46,45 @@ var validCategories = map[string]bool{
 
 const agentOnlineWindow = 2 * time.Minute
 
+// Option configures optional HTTP handler behavior.
+type Option func(*handlerOptions)
+
+type handlerOptions struct {
+	allowedHosts []string
+}
+
+// WithAllowedHTTPHosts adds Host header names/IPs to the loopback allowlist.
+// Entries may include a port, which is ignored; matching is case-insensitive.
+func WithAllowedHTTPHosts(hosts ...string) Option {
+	return func(o *handlerOptions) {
+		o.allowedHosts = append(o.allowedHosts, hosts...)
+	}
+}
+
 // NewHandler returns the HTTP handler exposing the JSON read API under /api/
-// and the embedded web UI at /. Every request must carry a loopback Host
-// header and every /api route requires "Authorization: Bearer <adminToken>";
-// the static UI is public.
-func NewHandler(st Store, log *slog.Logger, adminToken string) http.Handler {
-	return newHandler(st, log, nil, adminToken)
+// and the embedded web UI at /. Every request must carry an allowed Host
+// header (loopback plus configured hosts) and every /api route requires
+// "Authorization: Bearer <adminToken>"; the static UI is public.
+func NewHandler(st Store, log *slog.Logger, adminToken string, opts ...Option) http.Handler {
+	return newHandler(st, log, nil, adminToken, opts...)
 }
 
 // NewHandlerWithFactory is NewHandler plus the agent factory endpoints
 // (POST/GET/PATCH /api/instances, GET /api/instances/{id}/agent-bundle and
 // GET /api/instances/{id}/agent-installer).
-func NewHandlerWithFactory(st Store, log *slog.Logger, deps FactoryDeps, adminToken string) http.Handler {
-	return newHandler(st, log, &deps, adminToken)
+func NewHandlerWithFactory(st Store, log *slog.Logger, deps FactoryDeps, adminToken string, opts ...Option) http.Handler {
+	return newHandler(st, log, &deps, adminToken, opts...)
 }
 
-func newHandler(st Store, log *slog.Logger, deps *FactoryDeps, adminToken string) http.Handler {
+func newHandler(st Store, log *slog.Logger, deps *FactoryDeps, adminToken string, opts ...Option) http.Handler {
 	if log == nil {
 		log = slog.Default()
+	}
+	var o handlerOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&o)
+		}
 	}
 	s := &server{store: st, log: log, factory: deps}
 	mux := http.NewServeMux()
@@ -82,14 +103,31 @@ func newHandler(st Store, log *slog.Logger, deps *FactoryDeps, adminToken string
 	mux.HandleFunc("/api/", s.handleNotFound)
 	mux.HandleFunc("/api", s.handleNotFound)
 	mux.Handle("/", newStaticHandler())
-	return requireLoopbackHost(requireAdminToken(adminToken, mux))
+	return withHSTS(requireAllowedHosts(o.allowedHosts, requireAdminToken(adminToken, mux)))
 }
 
-// requireLoopbackHost rejects requests whose Host header is not localhost or a
-// loopback IP, defending the API against DNS rebinding.
-func requireLoopbackHost(next http.Handler) http.Handler {
+// withHSTS adds Strict-Transport-Security to responses served over TLS.
+func withHSTS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !isLoopbackHost(r.Host) {
+		if r.TLS != nil {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// requireAllowedHosts rejects requests whose Host header is neither a loopback
+// host nor in the configured allowlist, defending the API against DNS
+// rebinding.
+func requireAllowedHosts(hosts []string, next http.Handler) http.Handler {
+	allowed := make(map[string]bool, len(hosts))
+	for _, h := range hosts {
+		if host := normalizeHost(h); host != "" {
+			allowed[host] = true
+		}
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isLoopbackHost(r.Host) && !allowed[normalizeHost(r.Host)] {
 			writeError(w, http.StatusForbidden, "host not allowed")
 			return
 		}
@@ -97,12 +135,17 @@ func requireLoopbackHost(next http.Handler) http.Handler {
 	})
 }
 
-func isLoopbackHost(hostport string) bool {
+func normalizeHost(hostport string) string {
 	host, _, err := net.SplitHostPort(hostport)
 	if err != nil {
 		host = strings.TrimSuffix(strings.TrimPrefix(hostport, "["), "]")
 	}
-	if strings.EqualFold(host, "localhost") {
+	return strings.ToLower(strings.TrimSpace(host))
+}
+
+func isLoopbackHost(hostport string) bool {
+	host := normalizeHost(hostport)
+	if host == "localhost" {
 		return true
 	}
 	ip := net.ParseIP(host)

@@ -55,6 +55,9 @@ type InstallOptions struct {
 	GRPCAddr       string
 	AgentBinaryDir string
 	AdvertiseAddr  string
+	HTTPTLSCert    string
+	HTTPTLSKey     string
+	HTTPHosts      string
 }
 
 // UninstallOptions are the settings of uninstall-service.
@@ -100,7 +103,7 @@ func UnixExePath(installDir string) string {
 // ServiceFlags is the argument list shared by the Windows binPath and the
 // systemd ExecStart: `service --data-dir ...`.
 func ServiceFlags(opts InstallOptions) []string {
-	return []string{
+	flags := []string{
 		"service",
 		"--data-dir", opts.DataDir,
 		"--http-addr", opts.HTTPAddr,
@@ -108,6 +111,13 @@ func ServiceFlags(opts InstallOptions) []string {
 		"--agent-binary-dir", opts.AgentBinaryDir,
 		"--advertise-addr", opts.AdvertiseAddr,
 	}
+	if opts.HTTPTLSCert != "" || opts.HTTPTLSKey != "" {
+		flags = append(flags, "--http-tls-cert", opts.HTTPTLSCert, "--http-tls-key", opts.HTTPTLSKey)
+	}
+	if opts.HTTPHosts != "" {
+		flags = append(flags, "--http-hosts", opts.HTTPHosts)
+	}
+	return flags
 }
 
 // WindowsBinPath builds the SCM binPath: the quoted executable followed by the
@@ -115,8 +125,15 @@ func ServiceFlags(opts InstallOptions) []string {
 func WindowsBinPath(opts InstallOptions) string {
 	dataDir := strings.TrimRight(opts.DataDir, `\/`)
 	agentDir := strings.TrimRight(opts.AgentBinaryDir, `\/`)
-	return fmt.Sprintf(`"%s" service --data-dir "%s" --http-addr %s --grpc-addr %s --agent-binary-dir "%s" --advertise-addr %s`,
+	binPath := fmt.Sprintf(`"%s" service --data-dir "%s" --http-addr %s --grpc-addr %s --agent-binary-dir "%s" --advertise-addr %s`,
 		WindowsExePath(opts.InstallDir), dataDir, opts.HTTPAddr, opts.GRPCAddr, agentDir, opts.AdvertiseAddr)
+	if opts.HTTPTLSCert != "" || opts.HTTPTLSKey != "" {
+		binPath += fmt.Sprintf(` --http-tls-cert "%s" --http-tls-key "%s"`, opts.HTTPTLSCert, opts.HTTPTLSKey)
+	}
+	if opts.HTTPHosts != "" {
+		binPath += fmt.Sprintf(` --http-hosts %s`, opts.HTTPHosts)
+	}
+	return binPath
 }
 
 // SCreateArgs is the sc.exe create argument list. `binPath=` and its value are
@@ -446,7 +463,10 @@ func validateInstallOptions(opts InstallOptions) error {
 	if strings.TrimSpace(opts.AgentBinaryDir) == "" {
 		return errors.New("agent binary directory must not be empty")
 	}
-	if err := config.ValidateHTTPAddr(opts.HTTPAddr); err != nil {
+	if err := config.ValidateHTTPConfig(opts.HTTPAddr, opts.HTTPTLSCert, opts.HTTPTLSKey); err != nil {
+		return err
+	}
+	if _, err := config.ParseHTTPHosts(opts.HTTPHosts); err != nil {
 		return err
 	}
 	if _, err := ParseGRPCPort(opts.GRPCAddr); err != nil {
@@ -491,7 +511,10 @@ func resolveInstallOptions(args []string, hostname string, windows bool) (Instal
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&opts.InstallDir, "install-dir", opts.InstallDir, "install directory for controld")
 	fs.StringVar(&opts.DataDir, "data-dir", opts.DataDir, "data directory for the CA, secrets and database")
-	fs.StringVar(&opts.HTTPAddr, "http-addr", opts.HTTPAddr, "loopback HTTP/API listen address")
+	fs.StringVar(&opts.HTTPAddr, "http-addr", opts.HTTPAddr, "HTTP/API listen address; non-loopback requires --http-tls-cert/--http-tls-key")
+	fs.StringVar(&opts.HTTPTLSCert, "http-tls-cert", "", "PEM certificate for HTTPS on the HTTP API; requires --http-tls-key")
+	fs.StringVar(&opts.HTTPTLSKey, "http-tls-key", "", "PEM private key for HTTPS on the HTTP API; requires --http-tls-cert")
+	fs.StringVar(&opts.HTTPHosts, "http-hosts", "", "comma-separated additional Host header names/IPs allowed for the HTTP API")
 	fs.StringVar(&opts.GRPCAddr, "grpc-addr", opts.GRPCAddr, "agent-facing gRPC listen address")
 	fs.StringVar(&opts.AgentBinaryDir, "agent-binary-dir", "", "directory with prebuilt agent binaries (default <data-dir>/agent-bin)")
 	fs.StringVar(&opts.AdvertiseAddr, "advertise-addr", "", "https://host:port agents dial (default derived from the hostname and gRPC port)")
@@ -501,6 +524,11 @@ func resolveInstallOptions(args []string, hostname string, windows bool) (Instal
 		}
 		return InstallOptions{}, fmt.Errorf("parse flags: %w", err)
 	}
+	hosts, err := config.ParseHTTPHosts(opts.HTTPHosts)
+	if err != nil {
+		return InstallOptions{}, err
+	}
+	opts.HTTPHosts = strings.Join(hosts, ",")
 	if opts.AgentBinaryDir == "" {
 		if windows {
 			opts.AgentBinaryDir = joinWindows(opts.DataDir, "agent-bin")
