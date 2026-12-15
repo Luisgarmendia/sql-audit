@@ -1,0 +1,88 @@
+syntax = "proto3";
+
+// Canonical audit contract shared by the Rust agent and the Go control plane (ADR A6).
+package audit.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/sqlaudit/control-plane/internal/pb/audit/v1;auditv1";
+
+// Engine is the database engine an event originated from.
+enum Engine {
+  ENGINE_UNSPECIFIED = 0;
+  ENGINE_SQL_SERVER = 1;
+  ENGINE_POSTGRES = 2;
+  ENGINE_MYSQL = 3;
+  ENGINE_ORACLE = 4;
+}
+
+// Category is the normalized audit event category.
+enum Category {
+  CATEGORY_UNSPECIFIED = 0;
+  CATEGORY_LOGIN = 1;
+  CATEGORY_DDL = 2;
+  CATEGORY_DML = 3;
+  CATEGORY_PERMISSION = 4;
+  CATEGORY_ADMIN = 5;
+}
+
+// AuditEvent is the canonical, engine-independent audit event.
+message AuditEvent {
+  string id = 1;
+  // Source time (UTC).
+  google.protobuf.Timestamp occurred_at = 2;
+  // Ingest time (UTC); set by the control plane, not by the agent.
+  google.protobuf.Timestamp received_at = 3;
+  string instance_id = 4;
+  // Absent means server level.
+  optional string database_name = 5;
+  Engine engine = 6;
+  Category category = 7;
+  // Normalized action, e.g. LOGIN_FAILED, CREATE_TABLE.
+  string action = 8;
+  string principal = 9;
+  optional string client_host = 10;
+  optional string object_name = 11;
+  bool success = 12;
+  string severity = 13;
+  string session_id = 14;
+  // Ordering and dedup key within an instance.
+  uint64 sequence_no = 15;
+  // Original engine payload as JSON.
+  string raw = 16;
+}
+
+// ReportSummary acknowledges a ReportEvents stream.
+message ReportSummary {
+  uint64 accepted = 1;
+  uint64 rejected = 2;
+}
+
+// AuditConfig tells an agent what to audit.
+message AuditConfig {
+  string instance_id = 1;
+  repeated Category categories = 2;
+}
+
+message FetchConfigRequest {
+  string instance_id = 1;
+}
+
+message HeartbeatRequest {
+  string instance_id = 1;
+  string agent_version = 2;
+}
+
+message HeartbeatResponse {
+  // True when the agent should call FetchConfig again.
+  bool config_changed = 1;
+}
+
+service AuditService {
+  // buf:lint:ignore RPC_REQUEST_STANDARD_NAME
+  // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
+  rpc ReportEvents(stream AuditEvent) returns (ReportSummary);
+  // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
+  rpc FetchConfig(FetchConfigRequest) returns (AuditConfig);
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+}
