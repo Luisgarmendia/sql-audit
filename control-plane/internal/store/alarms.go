@@ -1,0 +1,402 @@
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// Incident statuses.
+const (
+	IncidentOpen         = "open"
+	IncidentAcknowledged = "acknowledged"
+	IncidentResolved     = "resolved"
+)
+
+var (
+	// ErrAlarmNotFound is returned when a rule or an incident in an eligible state does not exist.
+	ErrAlarmNotFound = errors.New("alarm rule or incident not found")
+	// ErrIncidentActive is returned when an incident is already open or acknowledged
+	// for the same rule and group key.
+	ErrIncidentActive = errors.New("incident already active for rule and group key")
+)
+
+// groupColumns maps the allowed group_by fields to audit_events columns. Only
+// these constants are ever interpolated into SQL.
+var groupColumns = map[string]string{
+	"principal":     "principal",
+	"instance_id":   "instance_id",
+	"database_name": "database_name",
+	"client_host":   "client_host",
+	"action":        "action",
+}
+
+// AlarmFilter selects the events an alarm rule counts. Zero fields match everything.
+type AlarmFilter struct {
+	Category string `json:"category,omitempty"`
+	Action   string `json:"action,omitempty"`
+	Success  *bool  `json:"success,omitempty"`
+	Instance string `json:"instance,omitempty"`
+	Database string `json:"database,omitempty"`
+}
+
+// AlarmRule is filter + group_by + threshold + window + notify action (S5).
+type AlarmRule struct {
+	ID            string
+	Name          string
+	Filter        AlarmFilter
+	GroupBy       []string
+	Threshold     int
+	WindowSeconds int
+	NotifyChannel string
+	NotifyTarget  string
+	Enabled       bool
+	CreatedAt     time.Time
+}
+
+// Incident is an alarm occurrence for one rule and group key.
+type Incident struct {
+	ID          string
+	RuleID      string
+	GroupKey    string
+	Status      string
+	EventCount  int
+	OpenedAt    time.Time
+	LastEventAt time.Time
+	ClosedAt    *time.Time
+}
+
+// GroupCount is one group of matching events that reached the rule threshold.
+type GroupCount struct {
+	Key         string // JSON object of group_by field -> value, in group_by order
+	Count       int
+	LastEventAt time.Time
+}
+
+func newID() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("generate id: %w", err)
+	}
+	return hex.EncodeToString(b), nil
+}
+
+func validateRule(r AlarmRule) error {
+	if strings.TrimSpace(r.Name) == "" {
+		return errors.New("alarm rule name is required")
+	}
+	if r.Threshold <= 0 {
+		return fmt.Errorf("alarm rule threshold must be positive, got %d", r.Threshold)
+	}
+	if r.WindowSeconds <= 0 {
+		return fmt.Errorf("alarm rule window_seconds must be positive, got %d", r.WindowSeconds)
+	}
+	if len(r.GroupBy) == 0 {
+		return errors.New("alarm rule group_by needs at least one field")
+	}
+	for _, g := range r.GroupBy {
+		if _, ok := groupColumns[g]; !ok {
+			return fmt.Errorf("alarm rule group_by field %q not allowed", g)
+		}
+	}
+	return nil
+}
+
+// CreateRule validates and stores a rule, returning it with its generated id.
+func (s *Store) CreateRule(ctx context.Context, r AlarmRule, now time.Time) (AlarmRule, error) {
+	if err := validateRule(r); err != nil {
+		return AlarmRule{}, fmt.Errorf("create alarm rule: %w", err)
+	}
+	id, err := newID()
+	if err != nil {
+		return AlarmRule{}, fmt.Errorf("create alarm rule: %w", err)
+	}
+	filter, err := json.Marshal(r.Filter)
+	if err != nil {
+		return AlarmRule{}, fmt.Errorf("encode filter: %w", err)
+	}
+	groupBy, err := json.Marshal(r.GroupBy)
+	if err != nil {
+		return AlarmRule{}, fmt.Errorf("encode group_by: %w", err)
+	}
+	r.ID, r.CreatedAt = id, now.UTC()
+	_, err = s.db.ExecContext(ctx, `INSERT INTO alarm_rules (id, name, filter, group_by, threshold,
+		window_seconds, notify_channel, notify_target, enabled, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.Name, string(filter), string(groupBy), r.Threshold, r.WindowSeconds,
+		r.NotifyChannel, r.NotifyTarget, r.Enabled, r.CreatedAt.Format(timeLayout))
+	if err != nil {
+		return AlarmRule{}, fmt.Errorf("create alarm rule %s: %w", r.Name, err)
+	}
+	return r, nil
+}
+
+// ListRules returns all rules, oldest first.
+func (s *Store) ListRules(ctx context.Context) ([]AlarmRule, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, filter, group_by, threshold, window_seconds,
+		notify_channel, notify_target, enabled, created_at FROM alarm_rules ORDER BY created_at, id`)
+	if err != nil {
+		return nil, fmt.Errorf("list alarm rules: %w", err)
+	}
+	defer rows.Close()
+	var out []AlarmRule
+	for rows.Next() {
+		var r AlarmRule
+		var filter, groupBy, created string
+		if err := rows.Scan(&r.ID, &r.Name, &filter, &groupBy, &r.Threshold, &r.WindowSeconds,
+			&r.NotifyChannel, &r.NotifyTarget, &r.Enabled, &created); err != nil {
+			return nil, fmt.Errorf("scan alarm rule: %w", err)
+		}
+		if err := json.Unmarshal([]byte(filter), &r.Filter); err != nil {
+			return nil, fmt.Errorf("decode filter of rule %s: %w", r.ID, err)
+		}
+		if err := json.Unmarshal([]byte(groupBy), &r.GroupBy); err != nil {
+			return nil, fmt.Errorf("decode group_by of rule %s: %w", r.ID, err)
+		}
+		if r.CreatedAt, err = time.Parse(timeLayout, created); err != nil {
+			return nil, fmt.Errorf("parse created_at of rule %s: %w", r.ID, err)
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate alarm rules: %w", err)
+	}
+	return out, nil
+}
+
+func requireOne(res sql.Result, err error, what string) error {
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	if n == 0 {
+		return fmt.Errorf("%s: %w", what, ErrAlarmNotFound)
+	}
+	return nil
+}
+
+// SetRuleEnabled enables or disables a rule.
+func (s *Store) SetRuleEnabled(ctx context.Context, id string, enabled bool) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE alarm_rules SET enabled = ? WHERE id = ?`, enabled, id)
+	return requireOne(res, err, "set alarm rule "+id+" enabled")
+}
+
+// DeleteRule removes a rule and its incidents.
+func (s *Store) DeleteRule(ctx context.Context, id string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("delete alarm rule %s: %w", id, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM alarm_incidents WHERE rule_id = ?`, id); err != nil {
+		return fmt.Errorf("delete incidents of rule %s: %w", id, err)
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM alarm_rules WHERE id = ?`, id)
+	if err := requireOne(res, err, "delete alarm rule "+id); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("delete alarm rule %s: %w", id, err)
+	}
+	return nil
+}
+
+// CountGroups counts events matching the rule filter in [from, to), grouped by
+// the rule's group_by fields, keeping only groups with count >= threshold.
+func (s *Store) CountGroups(ctx context.Context, r AlarmRule, from, to time.Time) ([]GroupCount, error) {
+	if err := validateRule(r); err != nil {
+		return nil, fmt.Errorf("count groups: %w", err)
+	}
+	cols := make([]string, len(r.GroupBy))
+	for i, g := range r.GroupBy {
+		cols[i] = "COALESCE(" + groupColumns[g] + ", '')"
+	}
+	conds := []string{"occurred_at >= ?", "occurred_at < ?"}
+	args := []any{from.UTC().Format(timeLayout), to.UTC().Format(timeLayout)}
+	f := r.Filter
+	add := func(cond string, v any) {
+		conds = append(conds, cond)
+		args = append(args, v)
+	}
+	if f.Category != "" {
+		add("category = ?", f.Category)
+	}
+	if f.Action != "" {
+		add("action = ?", f.Action)
+	}
+	if f.Success != nil {
+		add("success = ?", *f.Success)
+	}
+	if f.Instance != "" {
+		add("instance_id = ?", f.Instance)
+	}
+	if f.Database != "" {
+		add("database_name = ?", f.Database)
+	}
+	args = append(args, r.Threshold)
+	list := strings.Join(cols, ", ")
+	rows, err := s.db.QueryContext(ctx, "SELECT "+list+", COUNT(*), MAX(occurred_at) FROM audit_events WHERE "+
+		strings.Join(conds, " AND ")+" GROUP BY "+list+" HAVING COUNT(*) >= ? ORDER BY "+list, args...)
+	if err != nil {
+		return nil, fmt.Errorf("count groups of rule %s: %w", r.ID, err)
+	}
+	defer rows.Close()
+	var out []GroupCount
+	for rows.Next() {
+		vals := make([]string, len(cols))
+		dest := make([]any, 0, len(cols)+2)
+		for i := range vals {
+			dest = append(dest, &vals[i])
+		}
+		var g GroupCount
+		var last string
+		dest = append(dest, &g.Count, &last)
+		if err := rows.Scan(dest...); err != nil {
+			return nil, fmt.Errorf("scan group of rule %s: %w", r.ID, err)
+		}
+		if g.LastEventAt, err = time.Parse(timeLayout, last); err != nil {
+			return nil, fmt.Errorf("parse last event of rule %s: %w", r.ID, err)
+		}
+		if g.Key, err = GroupKey(r.GroupBy, vals); err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate groups of rule %s: %w", r.ID, err)
+	}
+	return out, nil
+}
+
+// GroupKey renders group_by fields and their values as a JSON object, keeping field order.
+func GroupKey(fields, values []string) (string, error) {
+	var b strings.Builder
+	b.WriteByte('{')
+	for i, f := range fields {
+		k, err := json.Marshal(f)
+		if err != nil {
+			return "", fmt.Errorf("encode group key: %w", err)
+		}
+		v, err := json.Marshal(values[i])
+		if err != nil {
+			return "", fmt.Errorf("encode group key: %w", err)
+		}
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.Write(k)
+		b.WriteByte(':')
+		b.Write(v)
+	}
+	b.WriteByte('}')
+	return b.String(), nil
+}
+
+// OpenIncident opens an incident, or returns ErrIncidentActive if the rule
+// already has an open or acknowledged incident for groupKey.
+func (s *Store) OpenIncident(ctx context.Context, ruleID, groupKey string, count int, openedAt, lastEventAt time.Time) (Incident, error) {
+	id, err := newID()
+	if err != nil {
+		return Incident{}, fmt.Errorf("open incident: %w", err)
+	}
+	opened := openedAt.UTC()
+	last := lastEventAt.UTC()
+	res, err := s.db.ExecContext(ctx, `INSERT INTO alarm_incidents
+		(id, rule_id, group_key, status, event_count, opened_at, last_event_at)
+		SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS
+		(SELECT 1 FROM alarm_incidents WHERE rule_id = ? AND group_key = ? AND status IN (?, ?))`,
+		id, ruleID, groupKey, IncidentOpen, count, opened.Format(timeLayout), last.Format(timeLayout),
+		ruleID, groupKey, IncidentOpen, IncidentAcknowledged)
+	if err != nil {
+		return Incident{}, fmt.Errorf("open incident for rule %s: %w", ruleID, err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return Incident{}, fmt.Errorf("open incident for rule %s: %w", ruleID, err)
+	} else if n == 0 {
+		return Incident{}, fmt.Errorf("open incident for rule %s: %w", ruleID, ErrIncidentActive)
+	}
+	return Incident{ID: id, RuleID: ruleID, GroupKey: groupKey, Status: IncidentOpen,
+		EventCount: count, OpenedAt: opened, LastEventAt: last}, nil
+}
+
+// UpdateIncident refreshes event_count and last_event_at of an active incident.
+func (s *Store) UpdateIncident(ctx context.Context, id string, count int, lastEventAt time.Time) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE alarm_incidents SET event_count = ?, last_event_at = ?
+		WHERE id = ? AND status IN (?, ?)`, count, lastEventAt.UTC().Format(timeLayout), id,
+		IncidentOpen, IncidentAcknowledged)
+	return requireOne(res, err, "update incident "+id)
+}
+
+// AckIncident marks an open incident acknowledged.
+func (s *Store) AckIncident(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE alarm_incidents SET status = ? WHERE id = ? AND status = ?`,
+		IncidentAcknowledged, id, IncidentOpen)
+	return requireOne(res, err, "acknowledge incident "+id)
+}
+
+// ResolveIncident closes an active incident at now.
+func (s *Store) ResolveIncident(ctx context.Context, id string, now time.Time) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE alarm_incidents SET status = ?, closed_at = ?
+		WHERE id = ? AND status IN (?, ?)`, IncidentResolved, now.UTC().Format(timeLayout), id,
+		IncidentOpen, IncidentAcknowledged)
+	return requireOne(res, err, "resolve incident "+id)
+}
+
+// ListIncidents returns incidents newest first, optionally limited to one rule
+// (ruleID "") and to the given statuses (none = all).
+func (s *Store) ListIncidents(ctx context.Context, ruleID string, statuses ...string) ([]Incident, error) {
+	q := `SELECT id, rule_id, group_key, status, event_count, opened_at, last_event_at, closed_at
+		FROM alarm_incidents WHERE 1 = 1`
+	var args []any
+	if ruleID != "" {
+		q += " AND rule_id = ?"
+		args = append(args, ruleID)
+	}
+	if len(statuses) > 0 {
+		q += " AND status IN (?" + strings.Repeat(", ?", len(statuses)-1) + ")"
+		for _, st := range statuses {
+			args = append(args, st)
+		}
+	}
+	rows, err := s.db.QueryContext(ctx, q+" ORDER BY opened_at DESC, id", args...)
+	if err != nil {
+		return nil, fmt.Errorf("list incidents: %w", err)
+	}
+	defer rows.Close()
+	var out []Incident
+	for rows.Next() {
+		var i Incident
+		var opened, last string
+		var closed sql.NullString
+		if err := rows.Scan(&i.ID, &i.RuleID, &i.GroupKey, &i.Status, &i.EventCount, &opened, &last, &closed); err != nil {
+			return nil, fmt.Errorf("scan incident: %w", err)
+		}
+		if i.OpenedAt, err = time.Parse(timeLayout, opened); err != nil {
+			return nil, fmt.Errorf("parse opened_at of incident %s: %w", i.ID, err)
+		}
+		if i.LastEventAt, err = time.Parse(timeLayout, last); err != nil {
+			return nil, fmt.Errorf("parse last_event_at of incident %s: %w", i.ID, err)
+		}
+		if closed.Valid {
+			t, err := time.Parse(timeLayout, closed.String)
+			if err != nil {
+				return nil, fmt.Errorf("parse closed_at of incident %s: %w", i.ID, err)
+			}
+			i.ClosedAt = &t
+		}
+		out = append(out, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate incidents: %w", err)
+	}
+	return out, nil
+}

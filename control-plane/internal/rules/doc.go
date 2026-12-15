@@ -1,2 +1,2 @@
-// Package rules is a placeholder for the alarm rules engine.
+// Package rules is the alarm rules engine; see engine.go.
 package rules
