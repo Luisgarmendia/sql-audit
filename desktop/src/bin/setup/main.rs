@@ -8,6 +8,8 @@ mod core;
 mod elevate;
 mod payload;
 mod quiet;
+#[path = "../../titlebar.rs"]
+mod titlebar;
 mod ui;
 
 fn main() {

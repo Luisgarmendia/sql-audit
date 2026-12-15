@@ -1,8 +1,9 @@
 mod api;
 mod app;
 mod format;
+mod titlebar;
 
-use gpui::{prelude::*, px, size, App, Bounds, TitlebarOptions, WindowBounds, WindowOptions};
+use gpui::{prelude::*, px, size, App, Bounds, WindowBounds, WindowDecorations, WindowOptions};
 use gpui_platform::application;
 
 use app::ControlPlane;
@@ -30,10 +31,8 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("SQL Audit — Control Plane".into()),
-                    ..Default::default()
-                }),
+                titlebar: titlebar::titlebar_options("SQL Audit — Control Plane"),
+                window_decorations: Some(WindowDecorations::Client),
                 window_min_size: Some(size(px(900.0), px(600.0))),
                 focus: true,
                 ..Default::default()

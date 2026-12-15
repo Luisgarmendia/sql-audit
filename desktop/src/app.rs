@@ -10,6 +10,7 @@ use gpui::{
 
 use crate::api::{self, Agent, AlarmRule, Event, Filters, Incident, Instance, Snapshot};
 use crate::format;
+use crate::titlebar;
 
 // Deck palette (design/audit-console/03-deck.html).
 const BG: u32 = 0x050708;
@@ -923,29 +924,6 @@ impl ControlPlane {
             .bg(rgb(BG2))
             .border_r_1()
             .border_color(rgb(LINE))
-            .child(
-                div()
-                    .flex()
-                    .items_baseline()
-                    .gap(px(5.0))
-                    .px(px(16.0))
-                    .py(px(14.0))
-                    .border_b_1()
-                    .border_color(rgb(LINE))
-                    .child(
-                        div()
-                            .text_size(px(14.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(TEXT))
-                            .child("SQL Audit"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(9.5))
-                            .text_color(rgb(FAINT))
-                            .child("/ CONTROL PLANE"),
-                    ),
-            )
             .child(div().flex().flex_col().py(px(8.0)).children(nav))
             .child(div().flex_1())
             .child(self.render_sidebar_footer(now))
@@ -1854,10 +1832,13 @@ impl ControlPlane {
 }
 
 impl Render for ControlPlane {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Utc::now();
         let system_now = SystemTime::now();
-        div()
+        let bar = titlebar::titlebar("SQL Audit · control plane", true, window, |window, _| {
+            window.remove_window()
+        });
+        let body = div()
             .id("root")
             .key_context("sql-audit")
             .track_focus(&self.focus_handle)
@@ -1870,24 +1851,33 @@ impl Render for ControlPlane {
             )
             .size_full()
             .flex()
-            .flex_row()
+            .flex_col()
             .bg(rgb(BG))
             .text_color(rgb(TEXT))
             .font_family(MONO)
             .text_size(px(12.0))
             .line_height(px(18.0))
-            .child(self.render_sidebar(system_now, cx))
+            .child(bar)
             .child(
                 div()
                     .flex()
-                    .flex_col()
+                    .flex_row()
                     .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .child(self.render_main(now, cx))
-                    .children(self.render_notice())
-                    .child(self.render_status_bar()),
-            )
+                    .min_h_0()
+                    .child(self.render_sidebar(system_now, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(self.render_main(now, cx))
+                            .children(self.render_notice())
+                            .child(self.render_status_bar()),
+                    ),
+            );
+        titlebar::frame(window, body)
     }
 }
 

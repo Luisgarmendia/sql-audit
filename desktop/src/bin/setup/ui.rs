@@ -5,12 +5,13 @@ use std::time::Duration;
 
 use gpui::{
     div, prelude::*, px, rgb, size, App, Bounds, Context, Div, FocusHandle, FontWeight,
-    KeyDownEvent, MouseButton, Render, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    KeyDownEvent, MouseButton, Render, Window, WindowBounds, WindowDecorations, WindowOptions,
 };
 use gpui_platform::application;
 
 use crate::conf::Conf;
 use crate::core::{self, Session};
+use crate::titlebar;
 
 const BG: u32 = 0x050708;
 const BG2: u32 = 0x080b0e;
@@ -60,10 +61,8 @@ pub fn run(prepared: Result<Session, String>) {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("SQL Audit Platform Agent Setup".into()),
-                    ..Default::default()
-                }),
+                titlebar: titlebar::titlebar_options("SQL Audit Platform Agent Setup"),
+                window_decorations: Some(WindowDecorations::Client),
                 window_min_size: Some(size(px(760.0), px(560.0))),
                 focus: true,
                 ..Default::default()
@@ -240,6 +239,8 @@ struct Wizard {
     lines: Vec<String>,
     running: bool,
     success: bool,
+    /// Set when the window was asked to close during an install; shows the confirm bar.
+    confirm_close: bool,
 }
 
 impl Wizard {
@@ -251,6 +252,20 @@ impl Wizard {
     ) -> Self {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
+        // Covers the title bar close button, Alt+F4 and the taskbar: confirm during an install.
+        let this = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |_, cx| {
+            this.update(cx, |w, cx| {
+                if w.running {
+                    w.confirm_close = true;
+                    cx.notify();
+                    false
+                } else {
+                    true
+                }
+            })
+            .unwrap_or(true)
+        });
         let (conf, step, error) = match (&session, fatal) {
             (Some(s), _) => match s.load_conf() {
                 Ok(c) => (c, Step::Welcome, None),
@@ -269,6 +284,7 @@ impl Wizard {
             lines: Vec::new(),
             running: false,
             success: false,
+            confirm_close: false,
         }
     }
 
@@ -415,6 +431,10 @@ impl Wizard {
         let key = event.keystroke.key.as_str();
         let mods = &event.keystroke.modifiers;
         match key {
+            "escape" if self.confirm_close => {
+                self.confirm_close = false;
+                return cx.notify();
+            }
             "escape" => return self.cancel(cx),
             "enter" if !event.is_held => return self.next(cx),
             _ => {}
@@ -775,7 +795,33 @@ fn kv(key: &'static str, value: String) -> Div {
 }
 
 impl Render for Wizard {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let bar = titlebar::titlebar("SQL Audit · agent setup", false, window, |window, _| {
+            window.remove_window()
+        });
+        let confirm = self.confirm_close.then(|| {
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .px(px(24.0))
+                .py(px(8.0))
+                .border_b_1()
+                .border_color(rgb(LINE))
+                .bg(rgb(BG3))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_color(rgb(WARN))
+                        .child("Installation is running. Close anyway?"),
+                )
+                .child(self.button("Keep installing", true, true, cx, |w, cx| {
+                    w.confirm_close = false;
+                    cx.notify();
+                }))
+                .child(self.button("Close anyway", true, false, cx, |_, cx| cx.quit()))
+        });
         let body = match self.step {
             Step::Welcome => self.render_welcome(),
             Step::Config => self.render_config(cx),
@@ -840,7 +886,7 @@ impl Render for Wizard {
         if let (Some(e), false) = (&self.error, fatal) {
             main = main.child(div().text_color(rgb(FAIL)).child(e.clone()));
         }
-        div()
+        let root = div()
             .id("root")
             .key_context("sql-audit-setup")
             .track_focus(&self.focus_handle)
@@ -857,17 +903,10 @@ impl Render for Wizard {
             .font_family(MONO)
             .text_size(px(12.0))
             .line_height(px(18.0))
-            .child(
-                div()
-                    .px(px(24.0))
-                    .py(px(10.0))
-                    .border_b_1()
-                    .border_color(rgb(LINE))
-                    .bg(rgb(BG2))
-                    .text_color(rgb(FAINT))
-                    .child("SQL AUDIT · PLATFORM AGENT SETUP"),
-            )
+            .child(bar)
+            .children(confirm)
             .child(main)
-            .child(footer)
+            .child(footer);
+        titlebar::frame(window, root)
     }
 }
