@@ -1,0 +1,16 @@
+# Go
+/control-plane/**/bin/
+/control-plane/dist/
+*.exe
+*.test
+*.out
+# Rust
+/agent/target/
+# Generated protobuf code
+/control-plane/internal/gen/
+# Editor / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db

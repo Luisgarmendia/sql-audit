@@ -1,0 +1,4 @@
+syntax = "proto3";
+
+// TODO(T2): replace with the canonical audit model
+package audit.v1;
