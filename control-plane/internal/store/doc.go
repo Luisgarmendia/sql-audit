@@ -1,2 +1,2 @@
-// Package store is a placeholder for the embedded (SQLite) and PostgreSQL storage layer.
+// Package store is the embedded (SQLite) storage layer. Only this package issues SQL.
 package store
