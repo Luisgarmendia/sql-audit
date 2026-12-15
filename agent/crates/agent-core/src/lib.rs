@@ -1,4 +1,16 @@
 //! Core library of the SQL Audit agent: collect, buffer and report only (ADR A1).
+//!
+//! Pipeline: [`Source`] -> [`DiskBuffer`] (S8) -> [`Reporter`] (gRPC to controld).
+
+mod buffer;
+mod client;
+mod mock;
+mod source;
+
+pub use buffer::{AsyncBuffer, BufferError, DiskBuffer};
+pub use client::{Backoff, ClientConfig, ClientError, Reporter};
+pub use mock::MockSource;
+pub use source::{Source, SourceError};
 
 /// Generated gRPC/protobuf types for the `audit.v1` contract.
 #[allow(clippy::all, clippy::pedantic)]
@@ -6,7 +18,7 @@ pub mod pb {
     tonic::include_proto!("audit.v1");
 }
 
-/// Returns the crate name; placeholder until real modules land.
+/// Returns the crate name.
 pub fn name() -> &'static str {
     "agent-core"
 }

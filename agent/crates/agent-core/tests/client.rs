@@ -1,0 +1,198 @@
+use agent_core::pb::audit_service_server::{AuditService, AuditServiceServer};
+use agent_core::pb::{
+    AuditConfig, AuditEvent, FetchConfigRequest, HeartbeatRequest, HeartbeatResponse, ReportSummary,
+};
+use agent_core::{AsyncBuffer, ClientConfig, DiskBuffer, MockSource, Reporter, Source};
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::watch;
+use tonic::{Request, Response, Status, Streaming};
+
+#[derive(Default)]
+struct State {
+    received: Mutex<Vec<AuditEvent>>,
+    heartbeats: Mutex<Vec<HeartbeatRequest>>,
+    fail_first: AtomicUsize,
+    summary_override: Mutex<Option<(u64, u64)>>,
+}
+
+struct Mock(Arc<State>);
+
+#[tonic::async_trait]
+impl AuditService for Mock {
+    async fn report_events(
+        &self,
+        request: Request<Streaming<AuditEvent>>,
+    ) -> Result<Response<ReportSummary>, Status> {
+        let mut stream = request.into_inner();
+        let mut got = Vec::new();
+        while let Some(ev) = stream.message().await? {
+            got.push(ev);
+        }
+        let left = self.0.fail_first.load(Ordering::SeqCst);
+        if left > 0 {
+            self.0.fail_first.store(left - 1, Ordering::SeqCst);
+            return Err(Status::internal("boom"));
+        }
+        let n = got.len() as u64;
+        self.0.received.lock().unwrap().extend(got);
+        let (accepted, rejected) = self.0.summary_override.lock().unwrap().unwrap_or((n, 0));
+        Ok(Response::new(ReportSummary { accepted, rejected }))
+    }
+
+    async fn fetch_config(
+        &self,
+        _: Request<FetchConfigRequest>,
+    ) -> Result<Response<AuditConfig>, Status> {
+        Err(Status::unimplemented("not used"))
+    }
+
+    async fn heartbeat(
+        &self,
+        request: Request<HeartbeatRequest>,
+    ) -> Result<Response<HeartbeatResponse>, Status> {
+        self.0.heartbeats.lock().unwrap().push(request.into_inner());
+        Ok(Response::new(HeartbeatResponse {
+            config_changed: false,
+        }))
+    }
+}
+
+async fn start_server() -> (SocketAddr, Arc<State>) {
+    let state = Arc::new(State::default());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let svc = AuditServiceServer::new(Mock(state.clone()));
+    tokio::spawn(async move {
+        tonic::transport::Server::builder()
+            .add_service(svc)
+            .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
+            .await
+            .unwrap();
+    });
+    (addr, state)
+}
+
+fn cfg(addr: SocketAddr) -> ClientConfig {
+    ClientConfig {
+        endpoint: format!("http://{addr}"),
+        instance_id: "inst-1".into(),
+        batch_size: 4,
+        idle_poll: Duration::from_millis(10),
+        backoff_initial: Duration::from_millis(10),
+        backoff_max: Duration::from_millis(40),
+    }
+}
+
+async fn filled_buffer(dir: &tempfile::TempDir, n: u64) -> (AsyncBuffer, Vec<AuditEvent>) {
+    let buffer = AsyncBuffer::new(DiskBuffer::open(dir.path().join("b"), 1 << 20).unwrap());
+    let mut src = MockSource::new("inst-1", 100, Some(n));
+    let batch = src.next_batch().await.unwrap().unwrap();
+    buffer.append(batch.clone()).await.unwrap();
+    (buffer, batch)
+}
+
+#[tokio::test]
+async fn flush_sends_events_heartbeats_and_acks() {
+    let (addr, state) = start_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (buffer, sent) = filled_buffer(&dir, 3).await;
+    let reporter = Reporter::new(cfg(addr), buffer.clone());
+
+    let mut client = reporter.connect().await.unwrap();
+    let n = reporter.flush_once(&mut client).await.unwrap();
+
+    assert_eq!(n, 3);
+    assert_eq!(*state.received.lock().unwrap(), sent);
+    assert_eq!(buffer.len().await.unwrap(), 0);
+    {
+        let hb = state.heartbeats.lock().unwrap();
+        assert_eq!(hb.len(), 1);
+        assert_eq!(hb[0].instance_id, "inst-1");
+        assert!(!hb[0].agent_version.is_empty());
+    }
+    // Nothing left: a further flush is a no-op.
+    assert_eq!(reporter.flush_once(&mut client).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn server_error_keeps_events_buffered() {
+    let (addr, state) = start_server().await;
+    state.fail_first.store(1, Ordering::SeqCst);
+    let dir = tempfile::tempdir().unwrap();
+    let (buffer, sent) = filled_buffer(&dir, 3).await;
+    let reporter = Reporter::new(cfg(addr), buffer.clone());
+
+    let mut client = reporter.connect().await.unwrap();
+    assert!(reporter.flush_once(&mut client).await.is_err());
+    assert_eq!(buffer.len().await.unwrap(), 3);
+    assert!(state.received.lock().unwrap().is_empty());
+
+    // Retry after the failure delivers the same events in order.
+    reporter.flush_once(&mut client).await.unwrap();
+    assert_eq!(*state.received.lock().unwrap(), sent);
+    assert_eq!(buffer.len().await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn inconsistent_summary_keeps_events_and_rejected_are_acked() {
+    let (addr, state) = start_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (buffer, _) = filled_buffer(&dir, 3).await;
+    let reporter = Reporter::new(cfg(addr), buffer.clone());
+    let mut client = reporter.connect().await.unwrap();
+
+    *state.summary_override.lock().unwrap() = Some((1, 0));
+    assert!(reporter.flush_once(&mut client).await.is_err());
+    assert_eq!(buffer.len().await.unwrap(), 3);
+
+    *state.summary_override.lock().unwrap() = Some((2, 1));
+    assert_eq!(reporter.flush_once(&mut client).await.unwrap(), 3);
+    assert_eq!(buffer.len().await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn connect_fails_when_controld_is_unreachable() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    let dir = tempfile::tempdir().unwrap();
+    let (buffer, _) = filled_buffer(&dir, 2).await;
+    let reporter = Reporter::new(cfg(addr), buffer.clone());
+
+    assert!(reporter.connect().await.is_err());
+    assert_eq!(buffer.len().await.unwrap(), 2);
+}
+
+#[tokio::test]
+async fn run_pipeline_retries_with_backoff_until_all_events_delivered() {
+    let (addr, state) = start_server().await;
+    state.fail_first.store(2, Ordering::SeqCst);
+    let dir = tempfile::tempdir().unwrap();
+    let buffer = AsyncBuffer::new(DiskBuffer::open(dir.path().join("b"), 1 << 20).unwrap());
+    let mut src = MockSource::new("inst-1", 3, Some(10));
+    let mut expected = Vec::new();
+    while let Some(batch) = src.next_batch().await.unwrap() {
+        expected.extend(batch.clone());
+        buffer.append(batch).await.unwrap();
+    }
+
+    let reporter = Reporter::new(cfg(addr), buffer.clone());
+    let (tx, rx) = watch::channel(false);
+    let task = tokio::spawn(async move { reporter.run(rx).await });
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while buffer.len().await.unwrap() > 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "buffer never drained"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tx.send(true).unwrap();
+    task.await.unwrap();
+
+    assert_eq!(*state.received.lock().unwrap(), expected);
+}
