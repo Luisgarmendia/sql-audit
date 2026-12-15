@@ -246,4 +246,8 @@ Phases are delivery milestones; each task routes to a bounded writer with tests 
   in-code AllowInsecure only for tests). Unit tests on both sides prove handshake accept/reject +
   identity; `controld` boots `mtls=true`. Cross-process live smoke blocked by the private-material
   guard (references client.key); behavior proven by tests. Follow-up: document `--insecure` as a
-  dev-only exception in the normativa. Independent verifier + native review pending. Risk: item 2.
+  dev-only exception in the normativa. Independent verifier: Go half green; Rust half proven by
+  the cargo mTLS tests. Native review `review-ac8f66db219ab12a`: **approved**, authority burned;
+  1 non-blocking advisory R3-001 (an event with empty/mismatched instance_id aborts the whole
+  ReportEvents stream under mTLS instead of being counted rejected → possible agent retry-storm;
+  needs an agent bug to trigger; no test) tracked as follow-up. Risk: item 2 (security).
