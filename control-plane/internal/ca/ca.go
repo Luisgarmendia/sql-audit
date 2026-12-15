@@ -1,0 +1,393 @@
+// Package ca implements the control plane's internal certificate authority
+// (ADR A9). It mints the controld server certificate and one client
+// certificate per agent. The CA private key is encrypted at rest with
+// AES-256-GCM under a master key and is never written in plaintext (S13).
+package ca
+
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"math/big"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode"
+)
+
+const (
+	certFile    = "ca.crt"
+	keyFile     = "ca.key.enc"
+	serverCert  = "server.crt"
+	serverKey   = "server.key"
+	keyAAD      = "sqlaudit-ca-key-v1"
+	maxIdentity = 64
+	identityURI = "sqlaudit"
+)
+
+// ErrWrongMasterKey is returned when the CA key cannot be decrypted.
+var ErrWrongMasterKey = errors.New("cannot decrypt CA key: wrong master key or corrupted key file")
+
+// CA is the internal certificate authority.
+type CA struct {
+	cert    *x509.Certificate
+	certPEM []byte
+	key     *ecdsa.PrivateKey
+	now     func() time.Time
+}
+
+// LoadOrCreate loads the CA stored in dir, or creates and persists a new one
+// on first run. masterKey must be 32 bytes. The key file is encrypted; a wrong
+// masterKey yields ErrWrongMasterKey.
+func LoadOrCreate(dir string, masterKey []byte) (*CA, error) {
+	if len(masterKey) != 32 {
+		return nil, fmt.Errorf("master key must be 32 bytes, got %d", len(masterKey))
+	}
+	certPath, keyPath := filepath.Join(dir, certFile), filepath.Join(dir, keyFile)
+	_, certErr := os.Stat(certPath)
+	_, keyErr := os.Stat(keyPath)
+	switch {
+	case certErr == nil && keyErr == nil:
+		return load(certPath, keyPath, masterKey)
+	case certErr == nil || keyErr == nil:
+		// Never regenerate over half of an existing CA: that would silently
+		// invalidate every issued agent certificate.
+		return nil, fmt.Errorf("incomplete CA state in %s: need both %s and %s", dir, certFile, keyFile)
+	case errors.Is(certErr, os.ErrNotExist) && errors.Is(keyErr, os.ErrNotExist):
+		return create(dir, certPath, keyPath, masterKey)
+	default:
+		return nil, fmt.Errorf("stat CA files: %w", errors.Join(certErr, keyErr))
+	}
+}
+
+func create(dir, certPath, keyPath string, masterKey []byte) (*CA, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, fmt.Errorf("generate CA key: %w", err)
+	}
+	serial, err := newSerial()
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	tmpl := &x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               pkix.Name{CommonName: "SQL Audit Internal CA", Organization: []string{"SQL Audit"}},
+		NotBefore:             now.Add(-5 * time.Minute),
+		NotAfter:              now.AddDate(10, 0, 0),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		MaxPathLen:            0,
+		MaxPathLenZero:        true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		return nil, fmt.Errorf("create CA certificate: %w", err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, fmt.Errorf("parse CA certificate: %w", err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return nil, fmt.Errorf("marshal CA key: %w", err)
+	}
+	sealed, err := seal(masterKey, keyDER)
+	clear(keyDER)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("create CA dir: %w", err)
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	// Key first: a crash between the writes leaves an "incomplete" state that
+	// is reported, rather than a certificate without a key.
+	if err := writeFile(keyPath, sealed, 0o600); err != nil {
+		return nil, err
+	}
+	if err := writeFile(certPath, certPEM, 0o644); err != nil {
+		return nil, err
+	}
+	return &CA{cert: cert, certPEM: certPEM, key: key, now: time.Now}, nil
+}
+
+func load(certPath, keyPath string, masterKey []byte) (*CA, error) {
+	certPEM, err := os.ReadFile(certPath)
+	if err != nil {
+		return nil, fmt.Errorf("read CA certificate: %w", err)
+	}
+	block, _ := pem.Decode(certPEM)
+	if block == nil || block.Type != "CERTIFICATE" {
+		return nil, errors.New("CA certificate file is not a PEM certificate")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("parse CA certificate: %w", err)
+	}
+	sealed, err := os.ReadFile(keyPath)
+	if err != nil {
+		return nil, fmt.Errorf("read CA key: %w", err)
+	}
+	keyDER, err := open(masterKey, sealed)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(keyDER)
+	parsed, err := x509.ParsePKCS8PrivateKey(keyDER)
+	if err != nil {
+		return nil, fmt.Errorf("parse CA key: %w", err)
+	}
+	key, ok := parsed.(*ecdsa.PrivateKey)
+	if !ok {
+		return nil, errors.New("CA key is not an ECDSA key")
+	}
+	if !key.PublicKey.Equal(cert.PublicKey) {
+		return nil, errors.New("CA key does not match CA certificate")
+	}
+	return &CA{cert: cert, certPEM: certPEM, key: key, now: time.Now}, nil
+}
+
+// CertPEM returns the CA certificate in PEM form, for distribution to agents.
+func (c *CA) CertPEM() []byte { return append([]byte(nil), c.certPEM...) }
+
+// IssueServerCert mints a server-auth certificate valid for the given DNS
+// names and IP addresses.
+func (c *CA) IssueServerCert(hosts []string) (certPEM, keyPEM []byte, err error) {
+	tmpl := &x509.Certificate{
+		Subject:     pkix.Name{CommonName: "controld"},
+		KeyUsage:    x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	for _, h := range hosts {
+		h = strings.TrimSpace(h)
+		if h == "" {
+			return nil, nil, errors.New("server host must not be empty")
+		}
+		if ip := net.ParseIP(h); ip != nil {
+			tmpl.IPAddresses = append(tmpl.IPAddresses, ip)
+		} else {
+			tmpl.DNSNames = append(tmpl.DNSNames, h)
+		}
+	}
+	if len(hosts) == 0 {
+		return nil, nil, errors.New("at least one server host is required")
+	}
+	return c.issue(tmpl)
+}
+
+// IssueClientCert mints a client-auth certificate whose subject CN and a URI
+// SAN carry identity (the agent/instance id). Use ClientIdentity to read it
+// back.
+func (c *CA) IssueClientCert(identity string) (certPEM, keyPEM []byte, err error) {
+	if err := validateIdentity(identity); err != nil {
+		return nil, nil, err
+	}
+	tmpl := &x509.Certificate{
+		Subject:     pkix.Name{CommonName: identity},
+		URIs:        []*url.URL{identityURL(identity)},
+		KeyUsage:    x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	return c.issue(tmpl)
+}
+
+// ClientIdentity returns the agent identity of a client certificate. It fails
+// when the subject CN and the identity SAN are missing or disagree.
+func ClientIdentity(cert *x509.Certificate) (string, error) {
+	cn := cert.Subject.CommonName
+	if cn == "" {
+		return "", errors.New("certificate has no common name")
+	}
+	want := identityURL(cn).String()
+	for _, u := range cert.URIs {
+		if u.String() == want {
+			return cn, nil
+		}
+	}
+	return "", errors.New("certificate identity SAN missing or does not match common name")
+}
+
+func identityURL(identity string) *url.URL {
+	return &url.URL{Scheme: identityURI, Host: "agent", Path: "/" + identity}
+}
+
+func validateIdentity(id string) error {
+	if strings.TrimSpace(id) != id || id == "" {
+		return errors.New("identity must be non-empty without surrounding whitespace")
+	}
+	if len(id) > maxIdentity {
+		return fmt.Errorf("identity longer than %d bytes", maxIdentity)
+	}
+	for _, r := range id {
+		if unicode.IsControl(r) || r == '/' || r == '?' || r == '#' || r == '%' {
+			return errors.New("identity contains forbidden characters")
+		}
+	}
+	return nil
+}
+
+func (c *CA) issue(tmpl *x509.Certificate) (certPEM, keyPEM []byte, err error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, nil, fmt.Errorf("generate key: %w", err)
+	}
+	if tmpl.SerialNumber, err = newSerial(); err != nil {
+		return nil, nil, err
+	}
+	now := c.now()
+	tmpl.NotBefore = now.Add(-5 * time.Minute)
+	tmpl.NotAfter = now.AddDate(1, 0, 0)
+	tmpl.BasicConstraintsValid = true
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, c.cert, &key.PublicKey, c.key)
+	if err != nil {
+		return nil, nil, fmt.Errorf("sign certificate: %w", err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return nil, nil, fmt.Errorf("marshal key: %w", err)
+	}
+	defer clear(keyDER)
+	certPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM = pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
+	return certPEM, keyPEM, nil
+}
+
+// EnsureServerCert writes server.crt and server.key (mode 0600) into dir when
+// they do not exist yet, issuing them for hosts. Existing files are kept.
+func (c *CA) EnsureServerCert(dir string, hosts []string) error {
+	certPath, keyPath := filepath.Join(dir, serverCert), filepath.Join(dir, serverKey)
+	_, certErr := os.Stat(certPath)
+	_, keyErr := os.Stat(keyPath)
+	if certErr == nil && keyErr == nil {
+		return nil
+	}
+	if certErr == nil || keyErr == nil {
+		return fmt.Errorf("incomplete server certificate state in %s", dir)
+	}
+	certPEM, keyPEM, err := c.IssueServerCert(hosts)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create dir: %w", err)
+	}
+	if err := writeFile(keyPath, keyPEM, 0o600); err != nil {
+		return err
+	}
+	return writeFile(certPath, certPEM, 0o644)
+}
+
+// WriteAgentFiles issues a client certificate for identity and writes
+// client.crt, client.key (mode 0600) and ca.crt into outDir, the files a
+// prepared agent needs. It refuses to overwrite existing files.
+func (c *CA) WriteAgentFiles(identity, outDir string) error {
+	for _, n := range []string{"client.crt", "client.key", "ca.crt"} {
+		if _, err := os.Stat(filepath.Join(outDir, n)); err == nil {
+			return fmt.Errorf("%s already exists in %s", n, outDir)
+		}
+	}
+	certPEM, keyPEM, err := c.IssueClientCert(identity)
+	if err != nil {
+		return err
+	}
+	defer clear(keyPEM)
+	if err := os.MkdirAll(outDir, 0o700); err != nil {
+		return fmt.Errorf("create output dir: %w", err)
+	}
+	if err := writeFile(filepath.Join(outDir, "client.key"), keyPEM, 0o600); err != nil {
+		return err
+	}
+	if err := writeFile(filepath.Join(outDir, "client.crt"), certPEM, 0o644); err != nil {
+		return err
+	}
+	return writeFile(filepath.Join(outDir, "ca.crt"), c.certPEM, 0o644)
+}
+
+func newSerial() (*big.Int, error) {
+	s, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
+	if err != nil {
+		return nil, fmt.Errorf("generate serial: %w", err)
+	}
+	return s.Add(s, big.NewInt(1)), nil
+}
+
+// seal encrypts plaintext with AES-256-GCM; output is nonce || ciphertext.
+func seal(masterKey, plaintext []byte) ([]byte, error) {
+	gcm, err := newGCM(masterKey)
+	if err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, fmt.Errorf("generate nonce: %w", err)
+	}
+	return gcm.Seal(nonce, nonce, plaintext, []byte(keyAAD)), nil
+}
+
+func open(masterKey, sealed []byte) ([]byte, error) {
+	gcm, err := newGCM(masterKey)
+	if err != nil {
+		return nil, err
+	}
+	if len(sealed) < gcm.NonceSize() {
+		return nil, ErrWrongMasterKey
+	}
+	nonce, ct := sealed[:gcm.NonceSize()], sealed[gcm.NonceSize():]
+	pt, err := gcm.Open(nil, nonce, ct, []byte(keyAAD))
+	if err != nil {
+		return nil, ErrWrongMasterKey
+	}
+	return pt, nil
+}
+
+func newGCM(masterKey []byte) (cipher.AEAD, error) {
+	blk, err := aes.NewCipher(masterKey)
+	if err != nil {
+		return nil, fmt.Errorf("init cipher: %w", err)
+	}
+	return cipher.NewGCM(blk)
+}
+
+// writeFile writes atomically (temp file + rename) with the given mode.
+func writeFile(path string, data []byte, mode os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp*")
+	if err != nil {
+		return fmt.Errorf("create temp file: %w", err)
+	}
+	name := tmp.Name()
+	fail := func(err error) error {
+		_ = tmp.Close()
+		_ = os.Remove(name)
+		return err
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		return fail(fmt.Errorf("chmod %s: %w", path, err))
+	}
+	if _, err := tmp.Write(data); err != nil {
+		return fail(fmt.Errorf("write %s: %w", path, err))
+	}
+	if err := tmp.Sync(); err != nil {
+		return fail(fmt.Errorf("sync %s: %w", path, err))
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(name)
+		return fmt.Errorf("close %s: %w", path, err)
+	}
+	if err := os.Rename(name, path); err != nil {
+		_ = os.Remove(name)
+		return fmt.Errorf("install %s: %w", path, err)
+	}
+	return nil
+}

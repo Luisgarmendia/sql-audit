@@ -11,9 +11,9 @@ func TestLoad(t *testing.T) {
 		want    Config
 		wantErr bool
 	}{
-		{"defaults", nil, nil, Config{GRPCAddr: "127.0.0.1:9443", DBPath: "controld.db"}, false},
-		{"env", nil, map[string]string{"CONTROLD_GRPC_ADDR": ":1", "CONTROLD_DB_PATH": "x.db"}, Config{GRPCAddr: ":1", DBPath: "x.db"}, false},
-		{"flags override env", []string{"--grpc-addr", ":2", "--db-path", "y.db"}, map[string]string{"CONTROLD_GRPC_ADDR": ":1"}, Config{GRPCAddr: ":2", DBPath: "y.db"}, false},
+		{"defaults", nil, nil, Config{GRPCAddr: "127.0.0.1:9443", DBPath: "controld.db", DataDir: "controld-data"}, false},
+		{"env", nil, map[string]string{"CONTROLD_GRPC_ADDR": ":1", "CONTROLD_DB_PATH": "x.db"}, Config{GRPCAddr: ":1", DBPath: "x.db", DataDir: "controld-data"}, false},
+		{"flags override env", []string{"--grpc-addr", ":2", "--db-path", "y.db"}, map[string]string{"CONTROLD_GRPC_ADDR": ":1"}, Config{GRPCAddr: ":2", DBPath: "y.db", DataDir: "controld-data"}, false},
 		{"empty addr", []string{"--grpc-addr", ""}, nil, Config{}, true},
 		{"unknown flag", []string{"--nope"}, nil, Config{}, true},
 	}
