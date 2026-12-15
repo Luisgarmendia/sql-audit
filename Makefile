@@ -1,4 +1,4 @@
-VERSION ?= 0.1.0
+VERSION ?= 0.1.1
 
 .PHONY: build lint fmt test web-install web-build desktop-build desktop-run host-installer
 
