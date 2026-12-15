@@ -74,6 +74,11 @@ pub fn classify(action_id: Option<&str>, class_type: Option<&str>) -> (Category,
     }
 }
 
+/// Collection scope: whether `category` is emitted. An empty `allowed` list means all.
+pub fn category_selected(allowed: &[Category], category: Category) -> bool {
+    allowed.is_empty() || allowed.contains(&category)
+}
+
 /// Builds the canonical event for `row`. `sequence_no` is assigned by the caller.
 /// The event id is `<instance_id>-<sequence_no>`, so a replayed row keeps its id.
 pub fn normalize(row: &AuditRow, instance_id: &str, sequence_no: u64) -> AuditEvent {
@@ -174,6 +179,13 @@ mod tests {
             let (c, a) = classify(Some(id), Some(class));
             assert_eq!((c, a.as_str()), (cat, action), "{id}/{class}");
         }
+    }
+
+    #[test]
+    fn category_selection_empty_means_all() {
+        assert!(category_selected(&[], Category::Dml));
+        assert!(category_selected(&[Category::Login], Category::Login));
+        assert!(!category_selected(&[Category::Login], Category::Ddl));
     }
 
     #[test]

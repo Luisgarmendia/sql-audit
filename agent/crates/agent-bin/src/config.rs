@@ -1,7 +1,12 @@
-//! Agent configuration from flags and environment (flags win over env over defaults).
+//! Agent configuration. Precedence: flags > env (`SQLAUDIT_*`) > config file > defaults.
+//!
+//! The config file (`agent.conf`) is `KEY=VALUE` lines; see [`parse_conf`].
 
+use agent_core::pb::Category;
+use agent_core::{Secret, SqlAuth, SqlConnection, StartFrom};
 use anyhow::{bail, Context, Result};
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 const DEFAULT_CONTROLD_ADDR: &str = "https://127.0.0.1:50051";
 const DEFAULT_TLS_CERT: &str = "client.crt";
@@ -11,28 +16,65 @@ const DEFAULT_INSTANCE_ID: &str = "mock-instance";
 const DEFAULT_BUFFER_PATH: &str = "audit-buffer.dat";
 const DEFAULT_BUFFER_MAX_BYTES: u64 = 64 * 1024 * 1024;
 const DEFAULT_POLL_SECONDS: u64 = 5;
+const DEFAULT_SQL_HOST: &str = "localhost";
+const DEFAULT_SQL_PORT: u16 = 1433;
+/// File name looked up next to the executable when no config path is given.
+pub const DEFAULT_CONFIG_FILE: &str = "agent.conf";
+
+/// Keys accepted in `agent.conf`.
+const FILE_KEYS: &[&str] = &[
+    "CONTROLD_ADDR",
+    "INSTANCE_ID",
+    "TLS_CERT",
+    "TLS_KEY",
+    "TLS_CA",
+    "TLS_DOMAIN",
+    "BUFFER_PATH",
+    "BUFFER_MAX_MB",
+    "SOURCE",
+    "SQL_HOST",
+    "SQL_PORT",
+    "SQL_AUTH",
+    "SQL_USER",
+    "SQL_PASSWORD",
+    "SQL_TRUST_CERT",
+    "AUDIT_PATH",
+    "POLL_SECONDS",
+    "START_FROM",
+    "CATEGORIES",
+];
+/// Keys that exist only as flag/env overrides, not in the file.
+const EXTRA_KEYS: &[&str] = &["CONFIG", "SQL_CONN", "BUFFER_MAX_BYTES"];
+
+/// Flag name -> canonical key.
+const FLAGS: &[(&str, &str)] = &[
+    ("--config", "CONFIG"),
+    ("--controld-addr", "CONTROLD_ADDR"),
+    ("--instance-id", "INSTANCE_ID"),
+    ("--buffer-path", "BUFFER_PATH"),
+    ("--buffer-max-bytes", "BUFFER_MAX_BYTES"),
+    ("--tls-cert", "TLS_CERT"),
+    ("--tls-key", "TLS_KEY"),
+    ("--tls-ca", "TLS_CA"),
+    ("--tls-domain", "TLS_DOMAIN"),
+    ("--source", "SOURCE"),
+    ("--sql-conn", "SQL_CONN"),
+    ("--sql-host", "SQL_HOST"),
+    ("--sql-port", "SQL_PORT"),
+    ("--sql-auth", "SQL_AUTH"),
+    ("--sql-user", "SQL_USER"),
+    ("--sql-trust-cert", "SQL_TRUST_CERT"),
+    ("--audit-path", "AUDIT_PATH"),
+    ("--poll-seconds", "POLL_SECONDS"),
+    ("--start-from", "START_FROM"),
+    ("--categories", "CATEGORIES"),
+];
 
 /// Which audit source feeds the pipeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceKind {
     Mock,
     SqlServer,
-}
-
-/// A value that never appears in `Debug` output (connection strings hold passwords).
-#[derive(Clone, PartialEq, Eq)]
-pub struct Secret(String);
-
-impl Secret {
-    pub fn expose(&self) -> &str {
-        &self.0
-    }
-}
-
-impl std::fmt::Debug for Secret {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Secret(<redacted>)")
-    }
 }
 
 /// Runtime settings of the agent.
@@ -51,135 +93,408 @@ pub struct Config {
     /// Name checked against the server certificate SAN; the controld host when unset.
     pub tls_domain: Option<String>,
     pub source: SourceKind,
-    /// ADO-style SQL Server connection string; set when `source` is `SqlServer`.
-    pub sql_conn: Option<Secret>,
-    /// `sys.fn_get_audit_file` file pattern, e.g. `C:\\SQLAudit\\*.sqlaudit`.
+    /// How to reach SQL Server; set when `source` is `SqlServer`. Secrets are redacted in `Debug`.
+    pub sql: Option<SqlConnection>,
+    /// `sys.fn_get_audit_file` file pattern, e.g. `C:\SQLAudit\*.sqlaudit`.
     pub audit_path: Option<String>,
     pub poll_seconds: u64,
+    pub start_from: StartFrom,
+    /// Categories to collect; empty means all.
+    pub categories: Vec<Category>,
+}
+
+/// Result of loading the configuration.
+#[derive(Debug)]
+pub struct Invocation {
+    pub config: Config,
+    /// `--check`: diagnose and exit instead of running.
+    pub check: bool,
+    /// The config file that was loaded, if any.
+    pub config_file: Option<PathBuf>,
+    /// Non-fatal findings (unknown config keys).
+    pub warnings: Vec<String>,
+}
+
+/// Command-line flags, keyed by canonical config key.
+#[derive(Debug, Default)]
+struct Flags {
+    values: BTreeMap<&'static str, String>,
+    check: bool,
+}
+
+impl Flags {
+    fn parse(args: impl IntoIterator<Item = String>) -> Result<Self> {
+        let mut flags = Self::default();
+        let mut args = args.into_iter();
+        while let Some(flag) = args.next() {
+            if flag == "--check" {
+                flags.check = true;
+                continue;
+            }
+            let Some((_, key)) = FLAGS.iter().find(|(f, _)| *f == flag) else {
+                bail!("unknown argument: {flag}");
+            };
+            let value = args
+                .next()
+                .with_context(|| format!("missing value for {flag}"))?;
+            flags.values.insert(key, value);
+        }
+        Ok(flags)
+    }
+}
+
+/// A config file read from disk: its text and the directory relative paths resolve against.
+#[derive(Debug, Clone)]
+pub struct FileInput {
+    pub dir: PathBuf,
+    pub text: String,
+}
+
+/// Parses `agent.conf` text: `KEY=VALUE` lines, `#` full-line comments, trailing
+/// ` # ...` comments, blank lines ignored, optional surrounding double quotes stripped.
+/// Unknown keys are returned as warnings. Malformed lines are errors.
+pub fn parse_conf(text: &str) -> Result<(BTreeMap<String, String>, Vec<String>)> {
+    let mut values = BTreeMap::new();
+    let mut warnings = Vec::new();
+    for (i, raw) in text.trim_start_matches('\u{feff}').lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            bail!("config line {}: expected KEY=VALUE", i + 1);
+        };
+        let key = key.trim();
+        if !FILE_KEYS.contains(&key) {
+            warnings.push(format!("config line {}: unknown key {key}", i + 1));
+            continue;
+        }
+        values.insert(key.to_string(), parse_value(value));
+    }
+    Ok((values, warnings))
+}
+
+fn parse_value(raw: &str) -> String {
+    let v = raw.trim();
+    if let Some(rest) = v.strip_prefix('"') {
+        // Closing quote: the last one followed only by blank or a comment.
+        if let Some(end) = rest.rfind('"') {
+            let after = rest[end + 1..].trim();
+            if after.is_empty() || after.starts_with('#') {
+                return rest[..end].to_string();
+            }
+        }
+    }
+    let cut = [" #", "\t#"]
+        .iter()
+        .filter_map(|m| v.find(m))
+        .min()
+        .unwrap_or(v.len());
+    v[..cut].trim().to_string()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    Flag,
+    Env,
+    File,
+}
+
+/// The three layers, highest precedence first.
+struct Layers {
+    flags: BTreeMap<String, String>,
+    env: BTreeMap<String, String>,
+    file: BTreeMap<String, String>,
+    file_dir: Option<PathBuf>,
+}
+
+impl Layers {
+    /// First value for any of `keys` from the highest layer that has one
+    /// (within a layer, earlier keys win).
+    fn get(&self, keys: &[&str]) -> Option<(&str, Origin)> {
+        for (map, origin) in [
+            (&self.flags, Origin::Flag),
+            (&self.env, Origin::Env),
+            (&self.file, Origin::File),
+        ] {
+            for key in keys {
+                if let Some(v) = map.get(*key) {
+                    return Some((v.as_str(), origin));
+                }
+            }
+        }
+        None
+    }
+
+    fn text(&self, key: &str) -> Option<&str> {
+        self.get(&[key]).map(|(v, _)| v)
+    }
+
+    /// Non-blank value, if any.
+    fn set(&self, key: &str) -> Option<&str> {
+        self.text(key).map(str::trim).filter(|v| !v.is_empty())
+    }
+
+    /// A path setting. Values from the config file and the defaults resolve against the
+    /// config file's directory; flag and env values are used as given.
+    fn path(&self, key: &str, default: &str) -> PathBuf {
+        let (value, origin) = match self.get(&[key]).filter(|(v, _)| !v.trim().is_empty()) {
+            Some((v, o)) => (v, o),
+            None => (default, Origin::File),
+        };
+        let p = PathBuf::from(value);
+        match (&self.file_dir, origin) {
+            (Some(dir), Origin::File) if p.is_relative() => dir.join(p),
+            _ => p,
+        }
+    }
+
+    fn number<T: std::str::FromStr>(&self, key: &str, what: &str) -> Result<Option<T>> {
+        self.set(key)
+            .map(|v| v.parse().map_err(|_| anyhow::anyhow!("{what}")))
+            .transpose()
+    }
+
+    fn boolean(&self, key: &str) -> Result<Option<bool>> {
+        match self.set(key).map(str::to_ascii_lowercase).as_deref() {
+            None => Ok(None),
+            Some("true") => Ok(Some(true)),
+            Some("false") => Ok(Some(false)),
+            Some(_) => bail!("{key} must be true or false"),
+        }
+    }
+}
+
+fn parse_categories(value: &str) -> Result<Vec<Category>> {
+    let mut out = Vec::new();
+    for name in value.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+        let c = match name.to_ascii_lowercase().as_str() {
+            "login" => Category::Login,
+            "ddl" => Category::Ddl,
+            "dml" => Category::Dml,
+            "permission" => Category::Permission,
+            "admin" => Category::Admin,
+            other => bail!("unknown category {other}: use login, ddl, dml, permission, admin"),
+        };
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    Ok(out)
+}
+
+fn build_sql(l: &Layers) -> Result<SqlConnection> {
+    if let Some(conn) = l.set("SQL_CONN") {
+        return Ok(SqlConnection::ConnectionString(Secret::new(conn)));
+    }
+    let auth = match l.set("SQL_AUTH") {
+        None | Some("windows") => {
+            if !cfg!(windows) {
+                bail!("SQL_AUTH=windows is only supported on Windows; use SQL_AUTH=sql with SQL_USER and SQL_PASSWORD");
+            }
+            SqlAuth::Windows
+        }
+        Some("sql") => {
+            let (Some(user), Some(password)) = (l.set("SQL_USER"), l.text("SQL_PASSWORD")) else {
+                bail!("SQL_USER and SQL_PASSWORD are required when SQL_AUTH=sql");
+            };
+            if password.is_empty() {
+                bail!("SQL_USER and SQL_PASSWORD are required when SQL_AUTH=sql");
+            }
+            SqlAuth::Sql {
+                user: user.to_string(),
+                password: Secret::new(password),
+            }
+        }
+        Some(_) => bail!("SQL_AUTH must be windows or sql"),
+    };
+    let port = l
+        .number::<u16>("SQL_PORT", "SQL_PORT must be a port number")?
+        .unwrap_or(DEFAULT_SQL_PORT);
+    if port == 0 {
+        bail!("SQL_PORT must be a port number");
+    }
+    Ok(SqlConnection::Direct {
+        host: l.set("SQL_HOST").unwrap_or(DEFAULT_SQL_HOST).to_string(),
+        port,
+        auth,
+        trust_cert: l.boolean("SQL_TRUST_CERT")?.unwrap_or(false),
+    })
 }
 
 impl Config {
-    /// Parses `args` (without the program name) and `env`, a lookup of env vars.
-    ///
-    /// Flags: `--controld-addr` (must be `https://`), `--instance-id`, `--buffer-path`,
-    /// `--buffer-max-bytes`, `--tls-cert`, `--tls-key`, `--tls-ca`, `--tls-domain`,
-    /// `--source mock|sqlserver` (default mock), `--sql-conn`, `--audit-path`, `--poll-seconds`.
-    /// Env: `SQLAUDIT_CONTROLD_ADDR`, `SQLAUDIT_INSTANCE_ID`, `SQLAUDIT_BUFFER_PATH`,
-    /// `SQLAUDIT_BUFFER_MAX_BYTES`, `SQLAUDIT_TLS_CERT`, `SQLAUDIT_TLS_KEY`, `SQLAUDIT_TLS_CA`,
-    /// `SQLAUDIT_TLS_DOMAIN`, `SQLAUDIT_SOURCE`, `SQLAUDIT_SQL_CONN`, `SQLAUDIT_AUDIT_PATH`,
-    /// `SQLAUDIT_POLL_SECONDS`. mTLS is mandatory; there is no plaintext option.
-    pub fn parse(
-        args: impl IntoIterator<Item = String>,
-        env: impl Fn(&str) -> Option<String>,
-    ) -> Result<Self> {
-        let mut controld_addr = env("SQLAUDIT_CONTROLD_ADDR");
-        let mut instance_id = env("SQLAUDIT_INSTANCE_ID");
-        let mut buffer_path = env("SQLAUDIT_BUFFER_PATH");
-        let mut max_bytes = env("SQLAUDIT_BUFFER_MAX_BYTES");
-        let mut tls_cert = env("SQLAUDIT_TLS_CERT");
-        let mut tls_key = env("SQLAUDIT_TLS_KEY");
-        let mut tls_ca = env("SQLAUDIT_TLS_CA");
-        let mut tls_domain = env("SQLAUDIT_TLS_DOMAIN");
-        let mut source = env("SQLAUDIT_SOURCE");
-        let mut sql_conn = env("SQLAUDIT_SQL_CONN");
-        let mut audit_path = env("SQLAUDIT_AUDIT_PATH");
-        let mut poll_seconds = env("SQLAUDIT_POLL_SECONDS");
+    /// Merges flags, env and the optional config file into a validated [`Invocation`].
+    /// `env` looks up an environment variable.
+    fn build(
+        flags: &Flags,
+        env: &dyn Fn(&str) -> Option<String>,
+        file: Option<&FileInput>,
+    ) -> Result<Invocation> {
+        let (file_values, warnings) = match file {
+            Some(f) => parse_conf(&f.text)?,
+            None => (BTreeMap::new(), Vec::new()),
+        };
+        let layers = Layers {
+            flags: flags
+                .values
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), v.clone()))
+                .collect(),
+            env: FILE_KEYS
+                .iter()
+                .chain(EXTRA_KEYS)
+                .filter_map(|k| env(&format!("SQLAUDIT_{k}")).map(|v| ((*k).to_string(), v)))
+                .collect(),
+            file: file_values,
+            file_dir: file.map(|f| f.dir.clone()),
+        };
+        let l = &layers;
 
-        let mut args = args.into_iter();
-        while let Some(flag) = args.next() {
-            let slot = match flag.as_str() {
-                "--controld-addr" => &mut controld_addr,
-                "--instance-id" => &mut instance_id,
-                "--buffer-path" => &mut buffer_path,
-                "--buffer-max-bytes" => &mut max_bytes,
-                "--tls-cert" => &mut tls_cert,
-                "--tls-key" => &mut tls_key,
-                "--tls-ca" => &mut tls_ca,
-                "--tls-domain" => &mut tls_domain,
-                "--source" => &mut source,
-                "--sql-conn" => &mut sql_conn,
-                "--audit-path" => &mut audit_path,
-                "--poll-seconds" => &mut poll_seconds,
-                other => bail!("unknown argument: {other}"),
-            };
-            *slot = Some(
-                args.next()
-                    .with_context(|| format!("missing value for {flag}"))?,
-            );
-        }
-
-        let instance_id = instance_id.unwrap_or_else(|| DEFAULT_INSTANCE_ID.into());
+        let instance_id = l.text("INSTANCE_ID").unwrap_or(DEFAULT_INSTANCE_ID);
         if instance_id.trim().is_empty() {
             bail!("instance id must not be empty");
         }
-        let buffer_max_bytes = match max_bytes {
-            Some(v) => v
-                .parse()
-                .context("buffer max bytes must be a positive integer")?,
+        let buffer_max_bytes = match l.get(&["BUFFER_MAX_BYTES", "BUFFER_MAX_MB"]) {
             None => DEFAULT_BUFFER_MAX_BYTES,
+            Some((v, _)) => {
+                let in_mb = l.get(&["BUFFER_MAX_BYTES"]).map(|(b, _)| b) != Some(v);
+                let n: u64 = v
+                    .trim()
+                    .parse()
+                    .context("buffer max size must be a positive integer")?;
+                if in_mb {
+                    n.checked_mul(1024 * 1024)
+                        .context("buffer max size is too large")?
+                } else {
+                    n
+                }
+            }
         };
         if buffer_max_bytes == 0 {
             bail!("buffer max bytes must be greater than zero");
         }
-        let controld_addr = controld_addr.unwrap_or_else(|| DEFAULT_CONTROLD_ADDR.into());
+        let controld_addr = l.text("CONTROLD_ADDR").unwrap_or(DEFAULT_CONTROLD_ADDR);
         if !controld_addr.starts_with("https://") {
             bail!("controld address must start with https:// (mTLS is mandatory)");
         }
-        let source = match source.as_deref() {
+        let source = match l.text("SOURCE") {
             None | Some("mock") => SourceKind::Mock,
             Some("sqlserver") => SourceKind::SqlServer,
             Some(_) => bail!("source must be mock or sqlserver"),
         };
-        let sql_conn = sql_conn.filter(|v| !v.trim().is_empty()).map(Secret);
-        let audit_path = audit_path.filter(|v| !v.trim().is_empty());
-        if source == SourceKind::SqlServer {
-            if sql_conn.is_none() {
-                bail!("--sql-conn (or SQLAUDIT_SQL_CONN) is required for the sqlserver source");
-            }
+        let audit_path = l.set("AUDIT_PATH").map(str::to_string);
+        let sql = if source == SourceKind::SqlServer {
             if audit_path.is_none() {
-                bail!("--audit-path is required for the sqlserver source");
+                bail!("AUDIT_PATH (--audit-path) is required for the sqlserver source");
             }
-        }
-        let poll_seconds = match poll_seconds {
-            Some(v) => v
-                .parse()
-                .context("poll seconds must be a positive integer")?,
-            None => DEFAULT_POLL_SECONDS,
+            Some(build_sql(l)?)
+        } else {
+            None
         };
+        let poll_seconds = l
+            .number("POLL_SECONDS", "poll seconds must be a positive integer")?
+            .unwrap_or(DEFAULT_POLL_SECONDS);
         if poll_seconds == 0 {
             bail!("poll seconds must be greater than zero");
         }
-        let path =
-            |v: Option<String>, default: &str| PathBuf::from(v.unwrap_or_else(|| default.into()));
-        Ok(Self {
-            controld_addr,
-            tls_cert: path(tls_cert, DEFAULT_TLS_CERT),
-            tls_key: path(tls_key, DEFAULT_TLS_KEY),
-            tls_ca: path(tls_ca, DEFAULT_TLS_CA),
-            tls_domain: tls_domain.filter(|d| !d.trim().is_empty()),
-            instance_id,
-            source,
-            sql_conn,
-            audit_path,
-            poll_seconds,
-            buffer_path: buffer_path
-                .unwrap_or_else(|| DEFAULT_BUFFER_PATH.into())
-                .into(),
-            buffer_max_bytes,
+        let start_from = match l.set("START_FROM") {
+            None | Some("now") => StartFrom::Now,
+            Some("beginning") => StartFrom::Beginning,
+            Some(_) => bail!("START_FROM must be now or beginning"),
+        };
+        let categories = parse_categories(l.text("CATEGORIES").unwrap_or_default())?;
+
+        Ok(Invocation {
+            config: Self {
+                controld_addr: controld_addr.to_string(),
+                instance_id: instance_id.to_string(),
+                buffer_path: l.path("BUFFER_PATH", DEFAULT_BUFFER_PATH),
+                buffer_max_bytes,
+                tls_cert: l.path("TLS_CERT", DEFAULT_TLS_CERT),
+                tls_key: l.path("TLS_KEY", DEFAULT_TLS_KEY),
+                tls_ca: l.path("TLS_CA", DEFAULT_TLS_CA),
+                tls_domain: l.set("TLS_DOMAIN").map(str::to_string),
+                source,
+                sql,
+                audit_path,
+                poll_seconds,
+                start_from,
+                categories,
+            },
+            check: flags.check,
+            config_file: None,
+            warnings,
         })
     }
+}
+
+/// Loads the configuration from `args` (without the program name), the environment and
+/// the config file: `--config`, else `SQLAUDIT_CONFIG`, else `agent.conf` in
+/// `exe_dir` when it exists. Flags: see `FLAGS` plus `--check`. Env: `SQLAUDIT_<KEY>`.
+/// mTLS is mandatory; there is no plaintext option.
+pub fn load(
+    args: impl IntoIterator<Item = String>,
+    env: impl Fn(&str) -> Option<String>,
+    exe_dir: Option<&Path>,
+) -> Result<Invocation> {
+    let flags = Flags::parse(args)?;
+    let explicit = flags
+        .values
+        .get("CONFIG")
+        .cloned()
+        .or_else(|| env("SQLAUDIT_CONFIG"))
+        .filter(|p| !p.trim().is_empty())
+        .map(PathBuf::from);
+    let path = explicit.or_else(|| {
+        exe_dir
+            .map(|d| d.join(DEFAULT_CONFIG_FILE))
+            .filter(|p| p.is_file())
+    });
+    let file = match &path {
+        Some(p) => {
+            let text = std::fs::read_to_string(p)
+                .with_context(|| format!("reading config file {}", p.display()))?;
+            let dir = p
+                .parent()
+                .filter(|d| !d.as_os_str().is_empty())
+                .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+            Some(FileInput { dir, text })
+        }
+        None => None,
+    };
+    let mut inv = Config::build(&flags, &env, file.as_ref())?;
+    inv.config_file = path;
+    Ok(inv)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn parse(args: &[&str], env: &[(&str, &str)]) -> Result<Config> {
-        Config::parse(args.iter().map(ToString::to_string), |k| {
+    fn build(
+        args: &[&str],
+        env: &[(&str, &str)],
+        file: Option<(&str, &str)>,
+    ) -> Result<Invocation> {
+        let flags = Flags::parse(args.iter().map(ToString::to_string))?;
+        let env = |k: &str| {
             env.iter()
                 .find(|(n, _)| *n == k)
                 .map(|(_, v)| (*v).to_string())
-        })
+        };
+        let file = file.map(|(dir, text)| FileInput {
+            dir: PathBuf::from(dir),
+            text: text.to_string(),
+        });
+        Config::build(&flags, &env, file.as_ref())
+    }
+
+    fn parse(args: &[&str], env: &[(&str, &str)]) -> Result<Config> {
+        build(args, env, None).map(|i| i.config)
+    }
+
+    fn from_file(text: &str) -> Result<Config> {
+        build(&[], &[], Some(("/cfg", text))).map(|i| i.config)
     }
 
     #[test]
@@ -193,42 +508,208 @@ mod tests {
         assert_eq!(c.instance_id, "mock-instance");
         assert_eq!(c.buffer_max_bytes, 64 * 1024 * 1024);
         assert_eq!(c.source, SourceKind::Mock);
-        assert_eq!(c.sql_conn, None);
+        assert_eq!(c.sql, None);
         assert_eq!(c.poll_seconds, 5);
+        assert_eq!(c.start_from, StartFrom::Now);
+        assert!(c.categories.is_empty());
     }
 
     #[test]
-    fn sqlserver_source_from_flags_and_env() {
-        let c = parse(
+    fn conf_parses_comments_quotes_and_blank_lines() {
+        let (v, w) = parse_conf(
+            "\u{feff}# full line\n\nINSTANCE_ID=prod-1  # trailing\nSQL_PASSWORD=\"p w#d\" # why\nTLS_CA = \"ca.crt\"\nAUDIT_PATH=C:\\a#b\\*.sqlaudit\nTLS_DOMAIN=\n",
+        )
+        .unwrap();
+        assert!(w.is_empty());
+        assert_eq!(v["INSTANCE_ID"], "prod-1");
+        assert_eq!(v["SQL_PASSWORD"], "p w#d");
+        assert_eq!(v["TLS_CA"], "ca.crt");
+        assert_eq!(v["AUDIT_PATH"], "C:\\a#b\\*.sqlaudit");
+        assert_eq!(v["TLS_DOMAIN"], "");
+    }
+
+    #[test]
+    fn conf_unknown_keys_warn_and_malformed_lines_fail() {
+        let (v, w) = parse_conf("FOO=1\nINSTANCE_ID=x\n").unwrap();
+        assert_eq!(v.len(), 1);
+        assert_eq!(w.len(), 1);
+        assert!(w[0].contains("unknown key FOO"), "{w:?}");
+        assert!(parse_conf("no equals sign\n").is_err());
+        let inv = build(&[], &[], Some(("/cfg", "FOO=1\n"))).unwrap();
+        assert_eq!(inv.warnings.len(), 1);
+    }
+
+    #[test]
+    fn file_values_apply_and_relative_paths_resolve_against_its_dir() {
+        let c = from_file(
+            "INSTANCE_ID=srv\nTLS_CERT=certs/a.crt\nTLS_KEY=/abs/a.key\nBUFFER_PATH=buf.dat\nBUFFER_MAX_MB=2\nPOLL_SECONDS=9\nTLS_DOMAIN=ctl.local\n",
+        )
+        .unwrap();
+        assert_eq!(c.instance_id, "srv");
+        assert_eq!(c.tls_cert, Path::new("/cfg").join("certs/a.crt"));
+        assert_eq!(c.tls_key, PathBuf::from("/abs/a.key"));
+        assert_eq!(c.buffer_path, Path::new("/cfg").join("buf.dat"));
+        // Unset TLS paths default to the config directory too.
+        assert_eq!(c.tls_ca, Path::new("/cfg").join("ca.crt"));
+        assert_eq!(c.buffer_max_bytes, 2 * 1024 * 1024);
+        assert_eq!(c.poll_seconds, 9);
+        assert_eq!(c.tls_domain.as_deref(), Some("ctl.local"));
+    }
+
+    #[test]
+    fn precedence_is_flags_then_env_then_file() {
+        let file = Some((
+            "/cfg",
+            "INSTANCE_ID=file\nCONTROLD_ADDR=https://file:1\nPOLL_SECONDS=7\nTLS_CERT=f.crt\n",
+        ));
+        let env = [
+            ("SQLAUDIT_INSTANCE_ID", "env"),
+            ("SQLAUDIT_CONTROLD_ADDR", "https://env:1"),
+        ];
+        let c = build(&["--instance-id", "flag"], &env, file)
+            .unwrap()
+            .config;
+        assert_eq!(c.instance_id, "flag");
+        assert_eq!(c.controld_addr, "https://env:1");
+        assert_eq!(c.poll_seconds, 7);
+        // Flag and env paths are not rebased onto the config dir.
+        let c = build(&["--tls-cert", "rel.crt"], &[], file).unwrap().config;
+        assert_eq!(c.tls_cert, PathBuf::from("rel.crt"));
+        let c = build(&[], &[("SQLAUDIT_TLS_CERT", "env.crt")], file)
+            .unwrap()
+            .config;
+        assert_eq!(c.tls_cert, PathBuf::from("env.crt"));
+    }
+
+    #[test]
+    fn buffer_size_flag_in_bytes_beats_file_megabytes() {
+        let file = Some(("/cfg", "BUFFER_MAX_MB=5\n"));
+        let c = build(&["--buffer-max-bytes", "10"], &[], file)
+            .unwrap()
+            .config;
+        assert_eq!(c.buffer_max_bytes, 10);
+        let c = build(&[], &[], file).unwrap().config;
+        assert_eq!(c.buffer_max_bytes, 5 * 1024 * 1024);
+    }
+
+    #[test]
+    fn sql_source_from_file_builds_direct_connection() {
+        let c = from_file(
+            "SOURCE=sqlserver\nSQL_HOST=db1\nSQL_PORT=14330\nSQL_AUTH=sql\nSQL_USER=audit\nSQL_PASSWORD=hunter2\nSQL_TRUST_CERT=true\nAUDIT_PATH=C:\\a\\*.sqlaudit\nSTART_FROM=beginning\nCATEGORIES=login, DDL,login\n",
+        )
+        .unwrap();
+        assert_eq!(c.source, SourceKind::SqlServer);
+        assert_eq!(
+            c.sql,
+            Some(SqlConnection::Direct {
+                host: "db1".into(),
+                port: 14330,
+                auth: SqlAuth::Sql {
+                    user: "audit".into(),
+                    password: Secret::new("hunter2"),
+                },
+                trust_cert: true,
+            })
+        );
+        assert_eq!(c.start_from, StartFrom::Beginning);
+        assert_eq!(c.categories, vec![Category::Login, Category::Ddl]);
+        assert!(!format!("{c:?}").contains("hunter2"));
+    }
+
+    #[test]
+    fn sql_conn_override_wins_over_direct_settings() {
+        let c = build(
             &[
                 "--source",
                 "sqlserver",
                 "--audit-path",
-                "C:\\a\\*.sqlaudit",
-                "--poll-seconds",
-                "2",
+                "p",
+                "--sql-conn",
+                "Server=h;Password=hunter2",
             ],
-            &[("SQLAUDIT_SQL_CONN", "Server=h;Password=hunter2")],
+            &[],
+            Some(("/cfg", "SQL_AUTH=sql\nSQL_USER=a\nSQL_PASSWORD=b\n")),
         )
-        .unwrap();
-        assert_eq!(c.source, SourceKind::SqlServer);
-        assert_eq!(c.audit_path.as_deref(), Some("C:\\a\\*.sqlaudit"));
-        assert_eq!(c.poll_seconds, 2);
+        .unwrap()
+        .config;
         assert_eq!(
-            c.sql_conn.as_ref().unwrap().expose(),
-            "Server=h;Password=hunter2"
+            c.sql,
+            Some(SqlConnection::ConnectionString(Secret::new(
+                "Server=h;Password=hunter2"
+            )))
         );
         assert!(!format!("{c:?}").contains("hunter2"));
     }
 
     #[test]
-    fn sqlserver_source_requires_connection_and_path() {
-        let conn = [("SQLAUDIT_SQL_CONN", "Server=h")];
-        assert!(parse(&["--source", "sqlserver", "--audit-path", "p"], &[]).is_err());
-        assert!(parse(&["--source", "sqlserver"], &conn).is_err());
+    fn sql_defaults_to_windows_auth_on_localhost() {
+        let r = parse(&["--source", "sqlserver", "--audit-path", "p"], &[]);
+        if cfg!(windows) {
+            assert_eq!(
+                r.unwrap().sql,
+                Some(SqlConnection::Direct {
+                    host: "localhost".into(),
+                    port: 1433,
+                    auth: SqlAuth::Windows,
+                    trust_cert: false,
+                })
+            );
+        } else {
+            let e = r.unwrap_err().to_string();
+            assert!(e.contains("only supported on Windows"), "{e}");
+        }
+    }
+
+    #[test]
+    fn sql_settings_are_validated() {
+        let base = ["--source", "sqlserver", "--audit-path", "p"];
+        let with = |extra: &[&str]| {
+            let mut a = base.to_vec();
+            a.extend_from_slice(extra);
+            parse(&a, &[])
+        };
+        assert!(with(&["--sql-auth", "sql"]).is_err());
+        assert!(with(&["--sql-auth", "sql", "--sql-user", "u"]).is_err());
+        assert!(with(&["--sql-auth", "kerberos"]).is_err());
+        let sql = ["--sql-auth", "sql", "--sql-user", "u"];
+        let pw = [("SQLAUDIT_SQL_PASSWORD", "p")];
+        let mut a = base.to_vec();
+        a.extend_from_slice(&sql);
+        assert!(parse(&a, &pw).is_ok());
+        a.extend_from_slice(&["--sql-port", "0"]);
+        assert!(parse(&a, &pw).is_err());
+        let mut a = base.to_vec();
+        a.extend_from_slice(&sql);
+        a.extend_from_slice(&["--sql-trust-cert", "maybe"]);
+        assert!(parse(&a, &pw).is_err());
+        assert!(parse(
+            &["--source", "sqlserver"],
+            &[("SQLAUDIT_SQL_CONN", "Server=h")]
+        )
+        .is_err());
         assert!(parse(&["--source", "oracle"], &[]).is_err());
-        assert!(parse(&["--poll-seconds", "0"], &[]).is_err());
-        assert!(parse(&["--poll-seconds", "x"], &[]).is_err());
+        assert!(parse(&["--start-from", "yesterday"], &[]).is_err());
+        assert!(parse(&["--categories", "login,bogus"], &[]).is_err());
+    }
+
+    #[test]
+    fn categories_empty_means_all_and_flag_can_clear_file_value() {
+        let file = Some(("/cfg", "CATEGORIES=login\n"));
+        assert_eq!(
+            build(&[], &[], file).unwrap().config.categories,
+            vec![Category::Login]
+        );
+        assert!(build(&["--categories", ""], &[], file)
+            .unwrap()
+            .config
+            .categories
+            .is_empty());
+    }
+
+    #[test]
+    fn mock_source_ignores_sql_settings() {
+        let c = parse(&[], &[("SQLAUDIT_SQL_AUTH", "windows")]).unwrap();
+        assert_eq!(c.sql, None);
     }
 
     #[test]
@@ -247,32 +728,11 @@ mod tests {
     }
 
     #[test]
-    fn tls_paths_come_from_flags_and_env() {
-        let c = parse(
-            &[
-                "--tls-key",
-                "/k/client.key",
-                "--tls-domain",
-                "controld.local",
-            ],
-            &[
-                ("SQLAUDIT_TLS_KEY", "/env/key"),
-                ("SQLAUDIT_TLS_CERT", "/env/client.crt"),
-                ("SQLAUDIT_TLS_CA", "/env/ca.crt"),
-            ],
-        )
-        .unwrap();
-        assert_eq!(c.tls_key, PathBuf::from("/k/client.key"));
-        assert_eq!(c.tls_cert, PathBuf::from("/env/client.crt"));
-        assert_eq!(c.tls_ca, PathBuf::from("/env/ca.crt"));
-        assert_eq!(c.tls_domain.as_deref(), Some("controld.local"));
-    }
-
-    #[test]
     fn plaintext_controld_address_is_rejected() {
         assert!(parse(&["--controld-addr", "http://127.0.0.1:1"], &[]).is_err());
         assert!(parse(&["--controld-addr", "127.0.0.1:1"], &[]).is_err());
         assert!(parse(&[], &[("SQLAUDIT_CONTROLD_ADDR", "http://h:1")]).is_err());
+        assert!(from_file("CONTROLD_ADDR=http://h:1\n").is_err());
     }
 
     #[test]
@@ -282,5 +742,52 @@ mod tests {
         assert!(parse(&["--instance-id", " "], &[]).is_err());
         assert!(parse(&["--buffer-max-bytes", "abc"], &[]).is_err());
         assert!(parse(&["--buffer-max-bytes", "0"], &[]).is_err());
+        assert!(parse(&["--poll-seconds", "0"], &[]).is_err());
+        assert!(parse(&["--poll-seconds", "x"], &[]).is_err());
+    }
+
+    #[test]
+    fn check_flag_is_recorded() {
+        assert!(build(&["--check"], &[], None).unwrap().check);
+        assert!(!build(&[], &[], None).unwrap().check);
+    }
+
+    #[test]
+    fn load_reads_explicit_env_and_adjacent_config_files() {
+        let dir = std::env::temp_dir().join(format!("sqlaudit-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let conf = dir.join("my.conf");
+        std::fs::write(&conf, "INSTANCE_ID=from-file\nTLS_CA=ca.pem\n").unwrap();
+        let none = |_: &str| None;
+        let args = |a: &[&str]| a.iter().map(ToString::to_string).collect::<Vec<_>>();
+
+        let i = load(args(&["--config", conf.to_str().unwrap()]), none, None).unwrap();
+        assert_eq!(i.config.instance_id, "from-file");
+        assert_eq!(i.config.tls_ca, dir.join("ca.pem"));
+        assert_eq!(i.config_file.as_deref(), Some(conf.as_path()));
+
+        let env = |k: &str| (k == "SQLAUDIT_CONFIG").then(|| conf.to_str().unwrap().to_string());
+        assert_eq!(
+            load(args(&[]), env, None).unwrap().config.instance_id,
+            "from-file"
+        );
+
+        // agent.conf next to the executable is picked up; none means defaults.
+        assert!(load(args(&[]), none, Some(&dir))
+            .unwrap()
+            .config_file
+            .is_none());
+        std::fs::copy(&conf, dir.join(DEFAULT_CONFIG_FILE)).unwrap();
+        let i = load(args(&[]), none, Some(&dir)).unwrap();
+        assert_eq!(i.config.instance_id, "from-file");
+
+        // An explicit path that does not exist is an error.
+        assert!(load(
+            args(&["--config", dir.join("nope").to_str().unwrap()]),
+            none,
+            None
+        )
+        .is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

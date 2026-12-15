@@ -11,12 +11,15 @@ mod sqlserver_cursor;
 mod sqlserver_map;
 
 pub use buffer::{AsyncBuffer, BufferError, DiskBuffer};
-pub use client::{Backoff, ClientConfig, ClientError, Reporter, TlsConfig};
+pub use client::{probe_endpoint, Backoff, ClientConfig, ClientError, Reporter, TlsConfig};
 pub use mock::MockSource;
 pub use source::{Source, SourceError};
-pub use sqlserver::{SqlServerConfig, SqlServerSource};
-pub use sqlserver_cursor::{Cursor, Position};
-pub use sqlserver_map::{classify, normalize, AuditRow};
+pub use sqlserver::{
+    check_sql_server, AuditFiles, Secret, SqlAuth, SqlCheck, SqlConnection, SqlServerConfig,
+    SqlServerSource,
+};
+pub use sqlserver_cursor::{initial_cursor, Cursor, Position, StartFrom};
+pub use sqlserver_map::{category_selected, classify, normalize, AuditRow};
 
 /// Generated gRPC/protobuf types for the `audit.v1` contract.
 #[allow(clippy::all, clippy::pedantic)]

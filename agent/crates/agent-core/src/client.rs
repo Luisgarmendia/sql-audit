@@ -84,6 +84,25 @@ async fn read_file(path: &Path) -> Result<Vec<u8>, ClientError> {
         })
 }
 
+async fn open_channel(endpoint: &str, tls: &TlsConfig) -> Result<Channel, ClientError> {
+    let tls = tls.load().await?;
+    Ok(Endpoint::from_shared(endpoint.to_string())?
+        .tls_config(tls)?
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(REQUEST_TIMEOUT)
+        .connect()
+        .await?)
+}
+
+/// Opens the mTLS channel to controld and drops it: checks files, handshake and trust,
+/// sends no events and no heartbeat.
+pub async fn probe_endpoint(endpoint: &str, tls: &TlsConfig) -> Result<(), ClientError> {
+    if !endpoint.starts_with("https://") {
+        return Err(ClientError::InsecureEndpoint(endpoint.to_string()));
+    }
+    open_channel(endpoint, tls).await.map(drop)
+}
+
 /// Reporter settings.
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
@@ -146,13 +165,7 @@ impl Reporter {
         if !self.cfg.endpoint.starts_with("https://") {
             return Err(ClientError::InsecureEndpoint(self.cfg.endpoint.clone()));
         }
-        let tls = self.cfg.tls.load().await?;
-        let channel = Endpoint::from_shared(self.cfg.endpoint.clone())?
-            .tls_config(tls)?
-            .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(REQUEST_TIMEOUT)
-            .connect()
-            .await?;
+        let channel = open_channel(&self.cfg.endpoint, &self.cfg.tls).await?;
         let mut client = AuditServiceClient::new(channel);
         let resp = client
             .heartbeat(HeartbeatRequest {

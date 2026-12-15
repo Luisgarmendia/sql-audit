@@ -1,12 +1,12 @@
 //! SQL Server Audit source: polls `sys.fn_get_audit_file` after a persisted cursor.
 
-use crate::pb::AuditEvent;
+use crate::pb::{AuditEvent, Category};
 use crate::source::{Source, SourceError};
-use crate::sqlserver_cursor::{Cursor, Position};
-use crate::sqlserver_map::{normalize, AuditRow};
+use crate::sqlserver_cursor::{initial_cursor, Cursor, Position, StartFrom};
+use crate::sqlserver_map::{category_selected, classify, normalize, AuditRow};
 use std::path::PathBuf;
 use std::time::Duration;
-use tiberius::{Client, Config, Query, Row};
+use tiberius::{AuthMethod, Client, Config, Query, Row};
 use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
@@ -34,10 +34,133 @@ const ORDER: &str = " ORDER BY event_time, file_name, audit_file_offset";
 const AFTER_CURSOR: &str = " WHERE event_time > @P3 OR (event_time = @P3 AND \
     (file_name > @P4 OR (file_name = @P4 AND audit_file_offset > @P5)))";
 
+const NEWEST: &str = "SELECT TOP (1) \
+    CAST(event_time AS datetime2(7)) AS event_time, \
+    CAST(file_name AS nvarchar(520)) AS file_name, \
+    CAST(audit_file_offset AS bigint) AS audit_file_offset \
+    FROM sys.fn_get_audit_file(@P1, DEFAULT, DEFAULT) \
+    ORDER BY event_time DESC, file_name DESC, audit_file_offset DESC";
+const NEWEST_FILE: &str = "SELECT TOP (1) CAST(file_name AS nvarchar(520)) AS file_name \
+    FROM sys.fn_get_audit_file(@P1, DEFAULT, DEFAULT) \
+    ORDER BY event_time DESC, file_name DESC, audit_file_offset DESC";
+const FILE_ROWS: &str =
+    "SELECT COUNT_BIG(*) AS n FROM sys.fn_get_audit_file(@P1, DEFAULT, DEFAULT)";
+
+/// A value that never appears in `Debug` output (passwords, connection strings).
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(<redacted>)")
+    }
+}
+
+/// How the agent authenticates to SQL Server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SqlAuth {
+    /// Windows integrated authentication (Windows hosts only).
+    Windows,
+    /// SQL Server login.
+    Sql { user: String, password: Secret },
+}
+
+/// How to reach SQL Server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SqlConnection {
+    /// ADO-style connection string (override). Secret: never logged.
+    ConnectionString(Secret),
+    /// Host, port and authentication, as written in `agent.conf`.
+    Direct {
+        host: String,
+        port: u16,
+        auth: SqlAuth,
+        trust_cert: bool,
+    },
+}
+
+impl SqlConnection {
+    /// Removes secrets (password, whole connection string) from error text.
+    fn redact(&self, msg: &str) -> String {
+        match self {
+            Self::ConnectionString(conn) => {
+                let conn = conn.expose();
+                let mut out = msg.replace(conn, "<connection string>");
+                for part in conn.split(';') {
+                    let Some((k, v)) = part.split_once('=') else {
+                        continue;
+                    };
+                    let k = k.trim().to_ascii_lowercase();
+                    if (k == "password" || k == "pwd") && !v.trim().is_empty() {
+                        out = out.replace(v.trim().trim_matches(|c| c == '{' || c == '}'), "***");
+                    }
+                }
+                out
+            }
+            Self::Direct {
+                auth: SqlAuth::Sql { password, .. },
+                ..
+            } if !password.expose().is_empty() => msg.replace(password.expose(), "***"),
+            Self::Direct { .. } => msg.to_string(),
+        }
+    }
+
+    /// Builds the tiberius configuration.
+    fn tds(&self) -> Result<Config, SourceError> {
+        match self {
+            Self::ConnectionString(conn) => Config::from_ado_string(conn.expose())
+                .map_err(|_| SourceError::Read("invalid SQL connection string".into())),
+            Self::Direct {
+                host,
+                port,
+                auth,
+                trust_cert,
+            } => {
+                let mut tds = Config::new();
+                tds.host(host);
+                tds.port(*port);
+                tds.authentication(match auth {
+                    SqlAuth::Windows => windows_auth()?,
+                    SqlAuth::Sql { user, password } => {
+                        AuthMethod::sql_server(user, password.expose())
+                    }
+                });
+                if *trust_cert {
+                    tds.trust_cert();
+                }
+                Ok(tds)
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+#[allow(clippy::unnecessary_wraps)]
+fn windows_auth() -> Result<AuthMethod, SourceError> {
+    Ok(AuthMethod::Integrated)
+}
+
+#[cfg(not(windows))]
+fn windows_auth() -> Result<AuthMethod, SourceError> {
+    Err(SourceError::Read(
+        "Windows authentication (SQL_AUTH=windows) is only supported on Windows; use SQL_AUTH=sql"
+            .into(),
+    ))
+}
+
 /// Settings of a [`SqlServerSource`].
 pub struct SqlServerConfig {
-    /// ADO-style connection string. Secret: never logged.
-    pub connection_string: String,
+    pub connection: SqlConnection,
     /// File pattern for `sys.fn_get_audit_file`, e.g. `C:\SQLAudit\*.sqlaudit`.
     pub audit_path: String,
     pub instance_id: String,
@@ -45,6 +168,10 @@ pub struct SqlServerConfig {
     pub state_path: PathBuf,
     pub poll_interval: Duration,
     pub batch_size: usize,
+    /// Where to begin when no cursor file exists yet.
+    pub start_from: StartFrom,
+    /// Categories to emit; empty means all. Skipped rows still advance the cursor.
+    pub categories: Vec<Category>,
 }
 
 /// Reads SQL Server Audit files through a live connection and emits canonical events.
@@ -53,55 +180,84 @@ pub struct SqlServerSource {
     tds: Config,
     client: Option<Client<Compat<TcpStream>>>,
     cursor: Cursor,
+    /// True until the cursor file exists (first run): the start position is chosen then.
+    needs_init: bool,
     /// Cursor after the batch last returned; persisted by [`Source::commit`].
     pending: Option<Cursor>,
     backoff: Duration,
 }
 
+async fn open(tds: &Config) -> Result<Client<Compat<TcpStream>>, String> {
+    let tcp = TcpStream::connect(tds.get_addr())
+        .await
+        .map_err(|e| format!("tcp connect: {e}"))?;
+    tcp.set_nodelay(true).map_err(|e| format!("tcp: {e}"))?;
+    Client::connect(tds.clone(), tcp.compat_write())
+        .await
+        .map_err(|e| format!("sql login: {e}"))
+}
+
+async fn run_query(
+    client: &mut Client<Compat<TcpStream>>,
+    query: Query<'_>,
+) -> Result<Vec<Row>, String> {
+    tokio::time::timeout(IO_TIMEOUT, async {
+        query.query(client).await?.into_first_result().await
+    })
+    .await
+    .map_err(|_| "query timed out".to_string())?
+    .map_err(|e| format!("query: {e}"))
+}
+
+/// Position of the newest existing audit record, if any.
+async fn newest_position(
+    client: &mut Client<Compat<TcpStream>>,
+    audit_path: &str,
+) -> Result<Option<Position>, String> {
+    let mut query = Query::new(NEWEST);
+    query.bind(audit_path);
+    let rows = run_query(client, query).await?;
+    rows.first()
+        .map(|r| {
+            Ok(Position {
+                event_time: r
+                    .try_get("event_time")
+                    .map_err(|e| format!("column event_time: {e}"))?
+                    .ok_or("event_time is null")?,
+                file_name: text(r, "file_name")?.unwrap_or_default(),
+                offset: r
+                    .try_get("audit_file_offset")
+                    .map_err(|e| format!("column audit_file_offset: {e}"))?
+                    .unwrap_or(0),
+            })
+        })
+        .transpose()
+}
+
 impl SqlServerSource {
-    /// Validates the connection string and loads the persisted cursor. No connection yet.
+    /// Validates the connection settings and loads the persisted cursor. No connection yet.
     pub fn new(cfg: SqlServerConfig) -> Result<Self, SourceError> {
-        let tds = Config::from_ado_string(&cfg.connection_string)
-            .map_err(|_| SourceError::Read("invalid SQL connection string".into()))?;
+        let tds = cfg.connection.tds()?;
+        let needs_init = !cfg.state_path.exists();
         let cursor = Cursor::load(&cfg.state_path)?;
         Ok(Self {
             cfg,
             tds,
             client: None,
             cursor,
+            needs_init,
             pending: None,
             backoff: BACKOFF_INITIAL,
         })
     }
 
-    /// Removes the password (and the whole connection string) from error text.
     fn redact(&self, msg: &str) -> String {
-        let mut out = msg.replace(&self.cfg.connection_string, "<connection string>");
-        for part in self.cfg.connection_string.split(';') {
-            let Some((k, v)) = part.split_once('=') else {
-                continue;
-            };
-            let k = k.trim().to_ascii_lowercase();
-            if (k == "password" || k == "pwd") && !v.trim().is_empty() {
-                out = out.replace(v.trim().trim_matches(|c| c == '{' || c == '}'), "***");
-            }
-        }
-        out
-    }
-
-    async fn connect(&self) -> Result<Client<Compat<TcpStream>>, String> {
-        let tcp = TcpStream::connect(self.tds.get_addr())
-            .await
-            .map_err(|e| format!("tcp connect: {e}"))?;
-        tcp.set_nodelay(true).map_err(|e| format!("tcp: {e}"))?;
-        Client::connect(self.tds.clone(), tcp.compat_write())
-            .await
-            .map_err(|e| format!("sql login: {e}"))
+        self.cfg.connection.redact(msg)
     }
 
     async fn fetch(&mut self) -> Result<Vec<AuditRow>, String> {
         if self.client.is_none() {
-            let c = tokio::time::timeout(IO_TIMEOUT, self.connect())
+            let c = tokio::time::timeout(IO_TIMEOUT, open(&self.tds))
                 .await
                 .map_err(|_| "connect timed out".to_string())??;
             self.client = Some(c);
@@ -109,6 +265,18 @@ impl SqlServerSource {
         let Some(client) = self.client.as_mut() else {
             return Err("no connection".into());
         };
+        if self.needs_init {
+            let newest = match self.cfg.start_from {
+                StartFrom::Now => newest_position(client, &self.cfg.audit_path).await?,
+                StartFrom::Beginning => None,
+            };
+            let cursor = initial_cursor(self.cfg.start_from, newest);
+            cursor
+                .save(&self.cfg.state_path)
+                .map_err(|e| e.to_string())?;
+            self.cursor = cursor;
+            self.needs_init = false;
+        }
         let limit = i64::try_from(self.cfg.batch_size.max(1)).unwrap_or(i64::MAX);
         let sql = match &self.cursor.last {
             Some(_) => format!("{COLUMNS}{AFTER_CURSOR}{ORDER}"),
@@ -122,14 +290,107 @@ impl SqlServerSource {
             query.bind(p.file_name.as_str());
             query.bind(p.offset);
         }
-        let rows = tokio::time::timeout(IO_TIMEOUT, async {
-            query.query(client).await?.into_first_result().await
-        })
-        .await
-        .map_err(|_| "query timed out".to_string())?
-        .map_err(|e| format!("query: {e}"))?;
+        let rows = run_query(client, query).await?;
         rows.iter().map(read_row).collect()
     }
+}
+
+/// Audit file facts reported by [`check_sql_server`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditFiles {
+    /// File holding the newest record; `None` when the path has no records.
+    pub newest_file: Option<String>,
+    pub newest_file_rows: i64,
+}
+
+/// Outcome of [`check_sql_server`] once the connection succeeded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SqlCheck {
+    /// Login the server sees (`SUSER_SNAME()`).
+    pub login: String,
+    /// The audit path read, or why it could not be read.
+    pub audit: Result<AuditFiles, String>,
+}
+
+/// Read-only diagnostics: connects, then reads the newest audit file and counts its rows.
+/// Errors never contain the password.
+pub async fn check_sql_server(
+    conn: &SqlConnection,
+    audit_path: &str,
+) -> Result<SqlCheck, SourceError> {
+    let fail = |msg: String| SourceError::Read(conn.redact(&msg));
+    let tds = conn.tds()?;
+    let mut client = tokio::time::timeout(IO_TIMEOUT, open(&tds))
+        .await
+        .map_err(|_| fail("connect timed out".into()))?
+        .map_err(fail)?;
+    let rows = run_query(
+        &mut client,
+        Query::new("SELECT CAST(SUSER_SNAME() AS nvarchar(256)) AS login_name"),
+    )
+    .await
+    .map_err(fail)?;
+    let login = rows
+        .first()
+        .and_then(|r| r.try_get::<&str, _>("login_name").ok().flatten())
+        .unwrap_or_default()
+        .to_string();
+    let audit = read_audit_files(&mut client, audit_path)
+        .await
+        .map_err(|m| conn.redact(&m));
+    Ok(SqlCheck { login, audit })
+}
+
+async fn read_audit_files(
+    client: &mut Client<Compat<TcpStream>>,
+    audit_path: &str,
+) -> Result<AuditFiles, String> {
+    let mut query = Query::new(NEWEST_FILE);
+    query.bind(audit_path);
+    let rows = run_query(client, query).await?;
+    let Some(file) = rows.first().map(|r| text(r, "file_name")).transpose()? else {
+        return Ok(AuditFiles {
+            newest_file: None,
+            newest_file_rows: 0,
+        });
+    };
+    let file = file.unwrap_or_default();
+    let mut query = Query::new(FILE_ROWS);
+    query.bind(file.as_str());
+    let rows = run_query(client, query).await?;
+    let n = rows
+        .first()
+        .and_then(|r| r.try_get::<i64, _>("n").ok().flatten())
+        .unwrap_or(0);
+    Ok(AuditFiles {
+        newest_file: Some(file),
+        newest_file_rows: n,
+    })
+}
+
+/// Normalizes `rows` after `cursor`. Rows outside `categories` (empty = all) are skipped
+/// but still advance the position; only emitted events consume a sequence number.
+fn build_batch(
+    cursor: &Cursor,
+    rows: &[AuditRow],
+    instance_id: &str,
+    categories: &[Category],
+) -> (Cursor, Vec<AuditEvent>) {
+    let mut next = cursor.clone();
+    let mut events = Vec::with_capacity(rows.len());
+    for row in rows {
+        let (category, _) = classify(row.action_id.as_deref(), row.class_type.as_deref());
+        if category_selected(categories, category) {
+            next.sequence += 1;
+            events.push(normalize(row, instance_id, next.sequence));
+        }
+        next.last = Some(Position {
+            event_time: row.event_time,
+            file_name: row.file_name.clone().unwrap_or_default(),
+            offset: row.audit_file_offset,
+        });
+    }
+    (next, events)
 }
 
 fn text(row: &Row, col: &str) -> Result<Option<String>, String> {
@@ -181,16 +442,17 @@ impl Source for SqlServerSource {
                 }
                 Ok(rows) => {
                     self.backoff = BACKOFF_INITIAL;
-                    let mut next = self.cursor.clone();
-                    let mut events = Vec::with_capacity(rows.len());
-                    for row in &rows {
-                        next.sequence += 1;
-                        events.push(normalize(row, &self.cfg.instance_id, next.sequence));
-                        next.last = Some(Position {
-                            event_time: row.event_time,
-                            file_name: row.file_name.clone().unwrap_or_default(),
-                            offset: row.audit_file_offset,
-                        });
+                    let (next, events) = build_batch(
+                        &self.cursor,
+                        &rows,
+                        &self.cfg.instance_id,
+                        &self.cfg.categories,
+                    );
+                    if events.is_empty() {
+                        // Everything was filtered out: move past it without emitting.
+                        next.save(&self.cfg.state_path)?;
+                        self.cursor = next;
+                        continue;
                     }
                     self.pending = Some(next);
                     return Ok(Some(events));
@@ -222,16 +484,36 @@ impl Source for SqlServerSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::NaiveDate;
+
+    const CONN: &str = "Server=tcp:localhost,1433;User Id=sa;Password=x";
 
     fn source(dir: &std::path::Path, conn: &str) -> Result<SqlServerSource, SourceError> {
         SqlServerSource::new(SqlServerConfig {
-            connection_string: conn.into(),
+            connection: SqlConnection::ConnectionString(Secret::new(conn)),
             audit_path: "C:\\a\\*.sqlaudit".into(),
             instance_id: "i".into(),
             state_path: dir.join("s.cursor"),
             poll_interval: Duration::from_millis(1),
             batch_size: 10,
+            start_from: StartFrom::Now,
+            categories: Vec::new(),
         })
+    }
+
+    fn row(action: &str, offset: i64) -> AuditRow {
+        AuditRow {
+            event_time: NaiveDate::from_ymd_opt(2024, 3, 1)
+                .unwrap()
+                .and_hms_opt(1, 2, 3)
+                .unwrap(),
+            action_id: Some(action.into()),
+            class_type: Some("U ".into()),
+            succeeded: true,
+            file_name: Some("f.sqlaudit".into()),
+            audit_file_offset: offset,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -256,13 +538,38 @@ mod tests {
     }
 
     #[test]
+    fn direct_connection_redacts_password_in_errors_and_debug() {
+        let conn = SqlConnection::Direct {
+            host: "h".into(),
+            port: 1433,
+            auth: SqlAuth::Sql {
+                user: "sa".into(),
+                password: Secret::new("hunter2"),
+            },
+            trust_cert: true,
+        };
+        assert!(!conn.redact("login failed: hunter2").contains("hunter2"));
+        assert!(!format!("{conn:?}").contains("hunter2"));
+        assert!(conn.tds().is_ok());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn windows_auth_is_a_clear_error_off_windows() {
+        let conn = SqlConnection::Direct {
+            host: "h".into(),
+            port: 1433,
+            auth: SqlAuth::Windows,
+            trust_cert: false,
+        };
+        let e = conn.tds().err().unwrap().to_string();
+        assert!(e.contains("only supported on Windows"), "{e}");
+    }
+
+    #[test]
     fn commit_persists_pending_cursor_only() {
         let dir = tempfile::tempdir().unwrap();
-        let mut s = source(
-            dir.path(),
-            "Server=tcp:localhost,1433;User Id=sa;Password=x",
-        )
-        .unwrap();
+        let mut s = source(dir.path(), CONN).unwrap();
         s.commit().unwrap();
         assert!(!dir.path().join("s.cursor").exists());
         s.pending = Some(Cursor {
@@ -275,12 +582,43 @@ mod tests {
             5
         );
         assert!(s.pending.is_none());
-        // A reopened source resumes from the stored sequence.
-        let s2 = source(
-            dir.path(),
-            "Server=tcp:localhost,1433;User Id=sa;Password=x",
-        )
-        .unwrap();
+        // A reopened source resumes from the stored sequence and does not re-initialise.
+        let s2 = source(dir.path(), CONN).unwrap();
         assert_eq!(s2.cursor.sequence, 5);
+        assert!(!s2.needs_init);
+    }
+
+    #[test]
+    fn fresh_source_needs_cursor_init() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(source(dir.path(), CONN).unwrap().needs_init);
+    }
+
+    #[test]
+    fn filtered_rows_advance_the_cursor_but_are_not_emitted() {
+        let rows = [row("LGIS", 1), row("CR", 2), row("LGIF", 3)];
+        let (next, events) = build_batch(&Cursor::default(), &rows, "i", &[Category::Ddl]);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].action, "CREATE_TABLE");
+        assert_eq!(events[0].sequence_no, 1);
+        assert_eq!(next.sequence, 1);
+        assert_eq!(next.last.unwrap().offset, 3);
+    }
+
+    #[test]
+    fn empty_category_list_emits_everything() {
+        let rows = [row("LGIS", 1), row("CR", 2)];
+        let (next, events) = build_batch(&Cursor::default(), &rows, "i", &[]);
+        assert_eq!(events.len(), 2);
+        assert_eq!(next.sequence, 2);
+    }
+
+    #[test]
+    fn rows_that_are_all_filtered_still_move_the_position() {
+        let (next, events) =
+            build_batch(&Cursor::default(), &[row("LGIS", 7)], "i", &[Category::Ddl]);
+        assert!(events.is_empty());
+        assert_eq!(next.sequence, 0);
+        assert_eq!(next.last.unwrap().offset, 7);
     }
 }

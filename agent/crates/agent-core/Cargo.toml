@@ -21,6 +21,10 @@ tokio-stream = "0.1"
 tonic = { version = "0.12", features = ["tls"] }
 tracing = "0.1"
 
+# Windows integrated authentication (SQL_AUTH=windows).
+[target.'cfg(windows)'.dependencies]
+tiberius = { version = "0.12", default-features = false, features = ["winauth"] }
+
 [dev-dependencies]
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring", "pem"] }
 tempfile = "3"

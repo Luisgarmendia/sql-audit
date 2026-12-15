@@ -15,6 +15,27 @@ pub struct Cursor {
     pub sequence: u64,
 }
 
+/// Where a source with no cursor file yet starts reading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartFrom {
+    /// Skip existing history: start after the newest audit record.
+    Now,
+    /// Read every existing record.
+    Beginning,
+}
+
+/// The first cursor of a source with no state file. `newest` is the position of the
+/// newest existing record, if any; `Now` starts after it, `Beginning` before everything.
+pub fn initial_cursor(start_from: StartFrom, newest: Option<Position>) -> Cursor {
+    match start_from {
+        StartFrom::Now => Cursor {
+            last: newest,
+            sequence: 0,
+        },
+        StartFrom::Beginning => Cursor::default(),
+    }
+}
+
 /// Ordering key of an audit row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Position {
@@ -117,6 +138,37 @@ mod tests {
         next.save(&path).unwrap();
         assert_eq!(Cursor::load(&path).unwrap(), next);
         assert!(!dir.path().join("c.cursor.tmp").exists());
+    }
+
+    fn pos(offset: i64) -> Position {
+        Position {
+            event_time: NaiveDate::from_ymd_opt(2024, 3, 1)
+                .unwrap()
+                .and_hms_opt(1, 2, 3)
+                .unwrap(),
+            file_name: "f".into(),
+            offset,
+        }
+    }
+
+    #[test]
+    fn start_now_begins_after_the_newest_record() {
+        let c = initial_cursor(StartFrom::Now, Some(pos(9)));
+        assert_eq!(c.last, Some(pos(9)));
+        assert_eq!(c.sequence, 0);
+    }
+
+    #[test]
+    fn start_now_with_no_history_reads_everything_new() {
+        assert_eq!(initial_cursor(StartFrom::Now, None), Cursor::default());
+    }
+
+    #[test]
+    fn start_beginning_ignores_existing_history() {
+        assert_eq!(
+            initial_cursor(StartFrom::Beginning, Some(pos(9))),
+            Cursor::default()
+        );
     }
 
     #[test]

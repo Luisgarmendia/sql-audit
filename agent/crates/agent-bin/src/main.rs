@@ -1,8 +1,9 @@
 //! SQL Audit agent entrypoint: wiring, config and lifecycle only (ADR A1).
 //!
 //! Runs the pipeline `Source -> DiskBuffer -> Reporter`, where the source is the
-//! mock (default) or the SQL Server audit source (`--source sqlserver`).
+//! mock (default) or the SQL Server audit source (`--source sqlserver`); `--check` diagnoses the setup and exits.
 
+mod check;
 mod config;
 
 use agent_core::{
@@ -10,7 +11,8 @@ use agent_core::{
     SqlServerConfig, SqlServerSource, TlsConfig,
 };
 use anyhow::{Context, Result};
-use config::{Config, SourceKind};
+use config::SourceKind;
+use std::process::ExitCode;
 use std::time::Duration;
 use tokio::sync::watch;
 use tracing_subscriber::EnvFilter;
@@ -18,15 +20,39 @@ use tracing_subscriber::EnvFilter;
 const BATCH_SIZE: usize = 100;
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> Result<ExitCode> {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
         .init();
 
-    let cfg = Config::parse(std::env::args().skip(1), |k| std::env::var(k).ok())
-        .context("invalid configuration")?;
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+    let invocation = config::load(
+        std::env::args().skip(1),
+        |k| std::env::var(k).ok(),
+        exe_dir.as_deref(),
+    )
+    .context("invalid configuration")?;
+    let cfg = invocation.config;
+    if invocation.check {
+        let ok = check::run(
+            &cfg,
+            invocation.config_file.as_deref(),
+            &invocation.warnings,
+        )
+        .await;
+        return Ok(if ok {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        });
+    }
+    for w in &invocation.warnings {
+        tracing::warn!("{w}");
+    }
     tracing::info!(
         instance_id = %cfg.instance_id,
         controld_addr = %cfg.controld_addr,
@@ -72,19 +98,20 @@ async fn main() -> Result<()> {
             tokio::spawn(collect(source, buffer, stop_rx))
         }
         SourceKind::SqlServer => {
-            let (Some(conn), Some(audit_path)) = (cfg.sql_conn.as_ref(), cfg.audit_path.clone())
-            else {
-                anyhow::bail!("sqlserver source needs a connection string and audit path");
+            let (Some(conn), Some(audit_path)) = (cfg.sql.clone(), cfg.audit_path.clone()) else {
+                anyhow::bail!("sqlserver source needs SQL connection settings and an audit path");
             };
             let mut state_path = cfg.buffer_path.clone().into_os_string();
             state_path.push(".cursor");
             let source = SqlServerSource::new(SqlServerConfig {
-                connection_string: conn.expose().to_string(),
+                connection: conn,
                 audit_path,
                 instance_id: cfg.instance_id.clone(),
                 state_path: state_path.into(),
                 poll_interval: Duration::from_secs(cfg.poll_seconds),
                 batch_size: BATCH_SIZE,
+                start_from: cfg.start_from,
+                categories: cfg.categories.clone(),
             })
             .context("opening SQL Server source")?;
             tokio::spawn(collect(source, buffer, stop_rx))
@@ -97,7 +124,8 @@ async fn main() -> Result<()> {
     tracing::info!("shutdown requested");
     stop_tx.send(true).context("signalling shutdown")?;
     report_task.await.context("report task")?;
-    collect_task.await.context("collect task")?
+    collect_task.await.context("collect task")??;
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Moves batches from the source into the buffer. A full buffer stops pulling from
