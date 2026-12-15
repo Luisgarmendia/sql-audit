@@ -195,6 +195,8 @@ func posixQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+const defaultSQLPort = 1433
+
 // confVars lists every agent.conf key in contract order with its one-line
 // explanation; agent.conf comments and the README table both derive from it.
 var confVars = []struct{ key, desc string }{
@@ -205,7 +207,7 @@ var confVars = []struct{ key, desc string }{
 	{"TLS_CA", "internal CA certificate the agent trusts"},
 	{"TLS_DOMAIN", "server name expected in the control plane certificate"},
 	{"BUFFER_PATH", "local on-disk buffer for events not yet delivered"},
-	{"BUFFER_MAX_MB", "maximum size of the local buffer in MB (empty = agent default)"},
+	{"BUFFER_MAX_MB", "maximum size of the local buffer in MB"},
 	{"SOURCE", "event source: sqlserver (real audit files) or mock (synthetic test data)"},
 	{"SQL_HOST", "SQL Server host name or address"},
 	{"SQL_PORT", "SQL Server TCP port"},
@@ -224,7 +226,18 @@ func confLine(key, value string) (string, error) {
 	if strings.ContainsAny(value, "\r\n\x00") {
 		return "", fmt.Errorf("%s contains a line break or control character", key)
 	}
-	return key + "=" + value + "\n", nil
+	return key + "=" + quoteConfValue(value) + "\n", nil
+}
+
+// quoteConfValue wraps in double quotes the values the agent would otherwise
+// alter when parsing: a trailing " #" comment, surrounding spaces, or a
+// leading double quote. The agent strips the outer quotes.
+func quoteConfValue(v string) string {
+	if v != strings.TrimSpace(v) || strings.Contains(v, " #") || strings.Contains(v, "\t#") ||
+		strings.HasPrefix(v, `"`) {
+		return `"` + v + `"`
+	}
+	return v
 }
 
 // agentConf renders the fully commented agent.conf prefilled from inst. The
@@ -244,11 +257,15 @@ func agentConf(cfg agentConfig, inst store.InstanceRecord, masterKey []byte) ([]
 		auth = "sql"
 	}
 	auditPath := inst.AuditPath
+	port := inst.Port
+	if port == 0 {
+		port = defaultSQLPort
+	}
 	values := map[string]string{
 		"CONTROLD_ADDR": cfg.advertiseAddr, "INSTANCE_ID": inst.ID,
 		"TLS_CERT": "client.crt", "TLS_KEY": "client.key", "TLS_CA": "ca.crt",
-		"TLS_DOMAIN": cfg.tlsDomain, "BUFFER_PATH": defaultBufferPath, "BUFFER_MAX_MB": "",
-		"SOURCE": "sqlserver", "SQL_HOST": inst.Host, "SQL_PORT": strconv.Itoa(inst.Port),
+		"TLS_DOMAIN": cfg.tlsDomain, "BUFFER_PATH": defaultBufferPath, "BUFFER_MAX_MB": "64",
+		"SOURCE": "sqlserver", "SQL_HOST": inst.Host, "SQL_PORT": strconv.Itoa(port),
 		"SQL_AUTH": auth, "SQL_USER": inst.SQLUsername, "SQL_PASSWORD": string(password),
 		"SQL_TRUST_CERT": "true", "AUDIT_PATH": auditPath, "POLL_SECONDS": "5",
 		"START_FROM": "now", "CATEGORIES": inst.Categories,

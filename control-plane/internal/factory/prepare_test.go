@@ -638,3 +638,58 @@ func TestPrepareAgentRejectsBadPorts(t *testing.T) {
 		t.Errorf("port 65535 rejected: %v", err)
 	}
 }
+
+func TestAgentConfDefaultedKeysNeverEmpty(t *testing.T) {
+	st := newFactoryStore(t)
+	registerTestInstance(t, st, "inst-01")
+	var buf bytes.Buffer
+	if _, err := PrepareAgent(context.Background(), st, newTestCA(t), prepOpts("https://controld.example:9443"), "inst-01", &buf); err != nil {
+		t.Fatal(err)
+	}
+	conf := parseConf(t, readZip(t, buf.Bytes())["agent.conf"])
+	for k, want := range map[string]string{
+		"BUFFER_MAX_MB": "64", "POLL_SECONDS": "5", "START_FROM": "now",
+		"SQL_PORT": "1433", "SQL_TRUST_CERT": "true",
+	} {
+		if conf[k] == "" {
+			t.Errorf("%s rendered empty", k)
+		}
+		if conf[k] != want {
+			t.Errorf("%s = %q, want %q", k, conf[k], want)
+		}
+	}
+}
+
+func TestAgentConfSQLPortFallsBackTo1433(t *testing.T) {
+	conf, err := agentConf(agentConfig{advertiseAddr: "https://c:1", tlsDomain: "c"},
+		store.InstanceRecord{ID: "p0"}, prepKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := parseConf(t, conf)["SQL_PORT"]; got != "1433" {
+		t.Fatalf("SQL_PORT = %q, want 1433", got)
+	}
+}
+
+func TestQuoteConfValue(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"ab#cd", "ab#cd"},
+		{"ab #cd", `"ab #cd"`},
+		{"ab\t#cd", "\"ab\t#cd\""},
+		{" lead", `" lead"`},
+		{"trail ", `"trail "`},
+		{`"q"`, `""q""`},
+		{"plain", "plain"},
+		{"", ""},
+	} {
+		t.Run(tc.in, func(t *testing.T) {
+			if got := quoteConfValue(tc.in); got != tc.want {
+				t.Fatalf("quoteConfValue(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+	line, err := confLine("SQL_PASSWORD", "a #b")
+	if err != nil || line != "SQL_PASSWORD=\"a #b\"\n" {
+		t.Fatalf("confLine = %q, %v", line, err)
+	}
+}

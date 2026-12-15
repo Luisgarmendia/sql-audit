@@ -209,8 +209,10 @@ struct Layers {
 }
 
 impl Layers {
-    /// First value for any of `keys` from the highest layer that has one
-    /// (within a layer, earlier keys win).
+    /// First value for any of `keys` from the highest layer that has one (within a
+    /// layer, earlier keys win). An empty env or file value means "unset" and falls
+    /// through to the next layer or the default; an explicit empty flag is kept so
+    /// it can clear a lower layer (e.g. `--categories ""`).
     fn get(&self, keys: &[&str]) -> Option<(&str, Origin)> {
         for (map, origin) in [
             (&self.flags, Origin::Flag),
@@ -218,7 +220,10 @@ impl Layers {
             (&self.file, Origin::File),
         ] {
             for key in keys {
-                if let Some(v) = map.get(*key) {
+                if let Some(v) = map
+                    .get(*key)
+                    .filter(|v| origin == Origin::Flag || !v.is_empty())
+                {
                     return Some((v.as_str(), origin));
                 }
             }
@@ -590,6 +595,43 @@ mod tests {
         assert_eq!(c.buffer_max_bytes, 10);
         let c = build(&[], &[], file).unwrap().config;
         assert_eq!(c.buffer_max_bytes, 5 * 1024 * 1024);
+    }
+
+    #[test]
+    fn empty_values_fall_through_to_lower_layers_and_defaults() {
+        let c = from_file("BUFFER_MAX_MB=\nPOLL_SECONDS=\nSQL_PORT=\n").unwrap();
+        assert_eq!(c.buffer_max_bytes, 64 * 1024 * 1024);
+        assert_eq!(c.poll_seconds, 5);
+        let c = from_file(
+            "SOURCE=sqlserver\nAUDIT_PATH=a\nSQL_AUTH=sql\nSQL_USER=u\nSQL_PASSWORD=p\nSQL_PORT=\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            c.sql,
+            Some(SqlConnection::Direct { port: 1433, .. })
+        ));
+        // Empty env falls through to the file value.
+        let file = Some(("/cfg", "BUFFER_MAX_MB=3\nPOLL_SECONDS=8\n"));
+        let env = [
+            ("SQLAUDIT_BUFFER_MAX_MB", ""),
+            ("SQLAUDIT_POLL_SECONDS", ""),
+        ];
+        let c = build(&[], &env, file).unwrap().config;
+        assert_eq!(c.buffer_max_bytes, 3 * 1024 * 1024);
+        assert_eq!(c.poll_seconds, 8);
+        // Empty env alone means default.
+        let c = parse(&[], &env).unwrap();
+        assert_eq!(c.buffer_max_bytes, 64 * 1024 * 1024);
+        assert_eq!(c.poll_seconds, 5);
+    }
+
+    #[test]
+    fn password_hash_without_space_is_kept_and_quotes_are_stripped() {
+        let (v, _) =
+            parse_conf("SQL_PASSWORD=ab#cd\nSQL_USER=\"  x #y \"\nSQL_HOST=\"\"h\"\"\n").unwrap();
+        assert_eq!(v["SQL_PASSWORD"], "ab#cd");
+        assert_eq!(v["SQL_USER"], "  x #y ");
+        assert_eq!(v["SQL_HOST"], "\"h\"");
     }
 
     #[test]
