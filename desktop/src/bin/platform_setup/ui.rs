@@ -790,17 +790,22 @@ impl Wizard {
                 r"%APPDATA%\SQL Audit Platform\admin.token".to_string(),
             ),
         };
-        div()
+        let upgraded = self.outcome.as_ref().is_some_and(|info| info.upgraded);
+        let done_text = if upgraded {
+            "An existing SQL Audit Platform installation was upgraded; the control plane service is running."
+        } else {
+            "The SQL Audit Platform host is installed and the control plane service is running."
+        };
+        let mut col = div()
             .flex()
             .flex_col()
             .gap(px(10.0))
             .child(heading("Done"))
-            .child(
-                div()
-                    .text_color(rgb(OK))
-                    .child("The SQL Audit Platform host is installed and the control plane service is running."),
-            )
-            .child(kv("Service", plan::SERVICE_NAME.to_string()))
+            .child(div().text_color(rgb(OK)).child(done_text));
+        if upgraded {
+            col = col.child(kv("Upgrade", "existing installation upgraded".to_string()));
+        }
+        col.child(kv("Service", plan::SERVICE_NAME.to_string()))
             .child(kv(
                 "Installed to",
                 self.applied_config.install_dir.display().to_string(),

@@ -144,8 +144,9 @@ mod registry {
     use super::*;
     use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
     use windows_sys::Win32::System::Registry::{
-        RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegDeleteTreeW, RegSetValueExW, HKEY,
-        HKEY_LOCAL_MACHINE, KEY_WRITE, REG_DWORD, REG_SZ,
+        RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegDeleteTreeW, RegOpenKeyExW,
+        RegQueryValueExW, RegSetValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_DWORD,
+        REG_EXPAND_SZ, REG_SZ,
     };
 
     fn wide(s: &str) -> Vec<u16> {
@@ -241,6 +242,68 @@ mod registry {
         Ok(())
     }
 
+    pub(crate) fn service_image_path() -> Result<Option<String>, String> {
+        let subkey = format!(r"SYSTEM\CurrentControlSet\Services\{}", plan::SERVICE_NAME);
+        let sub = wide(&subkey);
+        let mut key: HKEY = std::ptr::null_mut();
+        // SAFETY: local NUL-terminated UTF-16 string and out pointer.
+        let rc = unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, sub.as_ptr(), 0, KEY_READ, &mut key) };
+        if rc == ERROR_FILE_NOT_FOUND {
+            return Ok(None);
+        }
+        if rc != ERROR_SUCCESS {
+            return Err(format!(
+                "cannot open service registry key {subkey} (Windows error {rc})"
+            ));
+        }
+        let value_name = wide("ImagePath");
+        let mut kind = 0u32;
+        let mut data = vec![0u8; 65536];
+        let mut len = data.len() as u32;
+        // SAFETY: buffer is valid for len bytes and key is open.
+        let rc = unsafe {
+            RegQueryValueExW(
+                key,
+                value_name.as_ptr(),
+                std::ptr::null(),
+                &mut kind,
+                data.as_mut_ptr(),
+                &mut len,
+            )
+        };
+        // SAFETY: key was returned by RegOpenKeyExW.
+        unsafe {
+            RegCloseKey(key);
+        }
+        if rc != ERROR_SUCCESS {
+            return Err(format!(
+                "cannot read ImagePath of service {} (Windows error {rc})",
+                plan::SERVICE_NAME
+            ));
+        }
+        if kind != REG_SZ && kind != REG_EXPAND_SZ {
+            return Err(format!(
+                "ImagePath of service {} is not a string (registry type {kind})",
+                plan::SERVICE_NAME
+            ));
+        }
+        if len as usize > data.len() {
+            return Err(format!(
+                "ImagePath of service {} is too long",
+                plan::SERVICE_NAME
+            ));
+        }
+        let bytes = &data[..len as usize];
+        let words: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect();
+        let text = String::from_utf16_lossy(&words);
+        Ok(Some(text.trim_end_matches('\0').to_string()))
+    }
+
     pub fn register_uninstall_entry(install_dir: &Path) -> Result<(), String> {
         register_uninstall_entry_at(
             HKEY_LOCAL_MACHINE,
@@ -273,6 +336,118 @@ pub fn register_uninstall_entry(_install_dir: &Path) -> Result<(), String> {
 #[cfg(not(windows))]
 pub fn unregister_uninstall_entry() -> Result<(), String> {
     Ok(())
+}
+
+#[cfg(windows)]
+fn run_capture<I, S>(program: &str, args: I) -> Result<std::process::Output, String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("cannot start {program}: {e}"))
+}
+
+/// Returns the service status when SqlAuditPlatformControl exists.
+#[cfg(windows)]
+pub fn query_service_status() -> Result<Option<plan::ServiceStatus>, String> {
+    let Some(bin_path) = registry::service_image_path()? else {
+        return Ok(None);
+    };
+    let output = run_capture("sc.exe", ["query", plan::SERVICE_NAME])?;
+    if !output.status.success() {
+        return Err(format!(
+            "cannot query service {} (exit code {}): {}",
+            plan::SERVICE_NAME,
+            output.status.code().unwrap_or(-1),
+            output_text(&output)
+        ));
+    }
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    if !output.stderr.is_empty() {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&String::from_utf8_lossy(&output.stderr));
+    }
+    let state = plan::parse_sc_state(&text).ok_or_else(|| {
+        format!(
+            "cannot determine the state of service {}: {}",
+            plan::SERVICE_NAME,
+            text.trim()
+        )
+    })?;
+    Ok(Some(plan::ServiceStatus { bin_path, state }))
+}
+
+#[cfg(windows)]
+pub fn stop_service() -> Result<(), String> {
+    let output = run_capture("sc.exe", ["stop", plan::SERVICE_NAME])?;
+    if output.status.success() || output.status.code() == Some(1062) {
+        return Ok(());
+    }
+    Err(format!(
+        "cannot stop service {} (exit code {}): {}",
+        plan::SERVICE_NAME,
+        output.status.code().unwrap_or(-1),
+        output_text(&output)
+    ))
+}
+
+/// Terminates a running sql-audit-desktop.exe; returns true when one was closed.
+#[cfg(windows)]
+pub fn terminate_desktop() -> Result<bool, String> {
+    let listing = run_capture(
+        "tasklist.exe",
+        [
+            "/FI",
+            "IMAGENAME eq sql-audit-desktop.exe",
+            "/FO",
+            "CSV",
+            "/NH",
+        ],
+    )?;
+    if !listing.status.success() {
+        return Err(format!(
+            "cannot list processes with tasklist.exe (exit code {}): {}",
+            listing.status.code().unwrap_or(-1),
+            output_text(&listing)
+        ));
+    }
+    let text = String::from_utf8_lossy(&listing.stdout);
+    if !plan::tasklist_has_desktop_process(&text) {
+        return Ok(false);
+    }
+    let kill = run_capture("taskkill.exe", plan::taskkill_args())?;
+    if !kill.status.success() {
+        return Err(format!(
+            "cannot terminate running sql-audit-desktop.exe (taskkill exit code {}): {}",
+            kill.status.code().unwrap_or(-1),
+            output_text(&kill)
+        ));
+    }
+    Ok(true)
+}
+
+#[cfg(not(windows))]
+pub fn query_service_status() -> Result<Option<plan::ServiceStatus>, String> {
+    Ok(None)
+}
+
+#[cfg(not(windows))]
+pub fn stop_service() -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn terminate_desktop() -> Result<bool, String> {
+    Ok(false)
 }
 
 /// Starts the installed desktop console detached from this setup process.

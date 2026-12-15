@@ -22,6 +22,23 @@ pub const APP_DIR_NAME: &str = "SQL Audit Platform";
 pub const SHORTCUT_NAME: &str = "SQL Audit Platform.lnk";
 pub const REG_SUBKEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Uninstall\SqlAuditPlatform";
+pub const SERVICE_STATE_STOPPED: u32 = 1;
+pub const SERVICE_STATE_STOP_PENDING: u32 = 3;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceStatus {
+    pub bin_path: String,
+    pub state: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServiceDecision {
+    Absent,
+    Foreign { bin_path: String },
+    AlreadyStopped,
+    Stop,
+    WaitStop,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallConfig {
@@ -161,6 +178,91 @@ impl UninstallConfig {
         }
         Ok(())
     }
+}
+
+fn normalize_windows_path(path: &str) -> String {
+    path.trim()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+
+/// True when the service command line's executable lives under `install_dir`.
+pub fn bin_path_under_install_dir(bin_path: &str, install_dir: &Path) -> bool {
+    let raw = bin_path.trim();
+    if raw.is_empty() {
+        return false;
+    }
+    let dir = normalize_windows_path(&install_dir.to_string_lossy());
+    if dir.is_empty() {
+        return false;
+    }
+    let prefix = format!("{dir}\\");
+    if let Some(rest) = raw.strip_prefix('"') {
+        let Some(end) = rest.find('"') else {
+            return false;
+        };
+        let exe = normalize_windows_path(&rest[..end]);
+        exe.starts_with(&prefix)
+    } else {
+        // Unquoted command lines may contain spaces in the path; compare the whole
+        // command prefix instead of splitting at the first whitespace.
+        normalize_windows_path(raw).starts_with(&prefix)
+    }
+}
+
+/// Decides what to do with a `SqlAuditPlatformControl` service before an install.
+pub fn service_decision(service: Option<&ServiceStatus>, install_dir: &Path) -> ServiceDecision {
+    match service {
+        None => ServiceDecision::Absent,
+        Some(status) if !bin_path_under_install_dir(&status.bin_path, install_dir) => {
+            ServiceDecision::Foreign {
+                bin_path: status.bin_path.clone(),
+            }
+        }
+        Some(status) if status.state == SERVICE_STATE_STOPPED => ServiceDecision::AlreadyStopped,
+        Some(status) if status.state == SERVICE_STATE_STOP_PENDING => ServiceDecision::WaitStop,
+        Some(_) => ServiceDecision::Stop,
+    }
+}
+
+/// Extracts the numeric state code from `sc.exe query` output.
+pub fn parse_sc_state(output: &str) -> Option<u32> {
+    for line in output.lines() {
+        let Some((_, rhs)) = line.split_once(':') else {
+            continue;
+        };
+        let Some(token) = rhs.split_whitespace().next() else {
+            continue;
+        };
+        let Ok(state) = token.parse::<u32>() else {
+            continue;
+        };
+        if (1..=7).contains(&state) {
+            return Some(state);
+        }
+    }
+    None
+}
+
+/// True when `tasklist` CSV output lists `sql-audit-desktop.exe`.
+pub fn tasklist_has_desktop_process(output: &str) -> bool {
+    output.lines().any(|line| {
+        line.split(',')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_matches('"')
+            .eq_ignore_ascii_case(DESKTOP_EXE_NAME)
+    })
+}
+
+pub fn taskkill_args() -> Vec<String> {
+    vec![
+        "/IM".to_string(),
+        DESKTOP_EXE_NAME.to_string(),
+        "/F".to_string(),
+    ]
 }
 
 pub fn install_service_args(cfg: &InstallConfig) -> Vec<String> {
@@ -522,6 +624,95 @@ mod tests {
                 r"C:\Users\u\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\SQL Audit Platform.lnk"
             )
         );
+    }
+
+    #[test]
+    fn service_decision_absent_foreign_owned_states() {
+        let dir = Path::new(r"C:\Program Files\SQL Audit Platform");
+        assert_eq!(service_decision(None, dir), ServiceDecision::Absent);
+
+        let foreign = ServiceStatus {
+            bin_path: r#""D:\Other\controld.exe" service"#.into(),
+            state: 4,
+        };
+        assert_eq!(
+            service_decision(Some(&foreign), dir),
+            ServiceDecision::Foreign {
+                bin_path: foreign.bin_path.clone()
+            }
+        );
+
+        let prefix_trap = ServiceStatus {
+            bin_path: r#""C:\Program Files\SQL Audit Platform Agent\agent-bin.exe" service"#.into(),
+            state: SERVICE_STATE_STOPPED,
+        };
+        assert!(matches!(
+            service_decision(Some(&prefix_trap), dir),
+            ServiceDecision::Foreign { .. }
+        ));
+
+        let running = ServiceStatus {
+            bin_path: r#""C:\Program Files\SQL Audit Platform\controld.exe" service --install-dir "C:\Program Files\SQL Audit Platform""#
+                .into(),
+            state: 4,
+        };
+        assert_eq!(service_decision(Some(&running), dir), ServiceDecision::Stop);
+
+        let unquoted = ServiceStatus {
+            bin_path: r"C:\Program Files\SQL Audit Platform\controld.exe service".into(),
+            state: 2,
+        };
+        assert_eq!(
+            service_decision(Some(&unquoted), dir),
+            ServiceDecision::Stop
+        );
+
+        let stopping = ServiceStatus {
+            bin_path: r#""c:/program files/sql audit platform/controld.exe" service"#.into(),
+            state: SERVICE_STATE_STOP_PENDING,
+        };
+        assert_eq!(
+            service_decision(Some(&stopping), dir),
+            ServiceDecision::WaitStop
+        );
+
+        let stopped = ServiceStatus {
+            bin_path: running.bin_path.clone(),
+            state: SERVICE_STATE_STOPPED,
+        };
+        assert_eq!(
+            service_decision(Some(&stopped), dir),
+            ServiceDecision::AlreadyStopped
+        );
+    }
+
+    #[test]
+    fn parses_sc_query_state_even_with_localized_labels() {
+        let english = "SERVICE_NAME: SqlAuditPlatformControl\n        TYPE               : 10  WIN32_OWN_PROCESS\n        STATE              : 4  RUNNING\n        WIN32_EXIT_CODE    : 0  (0x0)\n";
+        assert_eq!(parse_sc_state(english), Some(4));
+        assert_eq!(
+            parse_sc_state(
+                "NOMBRE_SERVICIO: SqlAuditPlatformControl\nTIPO : 10\nESTADO : 1 DETENIDO\n"
+            ),
+            Some(1)
+        );
+        assert_eq!(parse_sc_state("STATE : 3 STOP_PENDING"), Some(3));
+        assert_eq!(parse_sc_state("no state here"), None);
+        assert_eq!(parse_sc_state("TYPE : 20 SOMETHING\nEXIT : 0"), None);
+    }
+
+    #[test]
+    fn tasklist_process_detection_and_taskkill_args() {
+        assert!(!tasklist_has_desktop_process(
+            "INFO: No tasks are running which match the specified criteria.\n"
+        ));
+        assert!(tasklist_has_desktop_process(
+            "\"sql-audit-desktop.exe\",\"1234\",\"Console\",\"1\",\"1,000 K\"\n"
+        ));
+        assert!(tasklist_has_desktop_process(
+            "\"SQL-AUDIT-DESKTOP.EXE\",\"1234\",\"Console\"\n"
+        ));
+        assert_eq!(taskkill_args(), vec!["/IM", "sql-audit-desktop.exe", "/F"]);
     }
 
     #[test]

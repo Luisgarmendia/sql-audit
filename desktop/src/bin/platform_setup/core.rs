@@ -4,6 +4,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use crate::payload;
 use crate::plan::{
@@ -23,6 +24,7 @@ pub struct InstallOutcome {
     pub token_path: PathBuf,
     pub install_dir: PathBuf,
     pub data_dir: PathBuf,
+    pub upgraded: bool,
 }
 
 impl Session {
@@ -143,7 +145,95 @@ fn pump(reader: impl std::io::Read, tx: mpsc::Sender<String>) {
     }
 }
 
-/// Copies payload files, runs `controld install-service`, then provisions the token,
+fn wait_for_service_stopped() -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        match sys::query_service_status()? {
+            None => return Ok(()),
+            Some(status) if status.state == plan::SERVICE_STATE_STOPPED => return Ok(()),
+            Some(_) => {}
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "the {} service did not stop within 20 seconds; stop it manually and run setup again",
+                plan::SERVICE_NAME
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// Stops an existing installation's service (after verifying its binary is under
+/// the install dir), rejects a foreign service, and closes a running desktop console.
+/// Returns whether an existing installation is being upgraded.
+fn prepare_existing_install(
+    cfg: &InstallConfig,
+    on_line: &mut dyn FnMut(String),
+) -> Result<bool, String> {
+    let mut upgraded = false;
+    let service = sys::query_service_status()?;
+    match plan::service_decision(service.as_ref(), &cfg.install_dir) {
+        plan::ServiceDecision::Absent => {}
+        plan::ServiceDecision::Foreign { bin_path } => {
+            return Err(format!(
+                "service {} already exists but its binary is not under {} (binPath: {}); remove or rename the conflicting service first",
+                plan::SERVICE_NAME,
+                cfg.install_dir.display(),
+                bin_path
+            ));
+        }
+        plan::ServiceDecision::AlreadyStopped => {
+            upgraded = true;
+            on_line(format!(
+                "[OK] existing control plane service {} is already stopped",
+                plan::SERVICE_NAME
+            ));
+        }
+        plan::ServiceDecision::WaitStop => {
+            upgraded = true;
+            on_line(format!(
+                "[OK] waiting for existing control plane service {} to stop",
+                plan::SERVICE_NAME
+            ));
+            wait_for_service_stopped()?;
+            on_line(format!(
+                "[OK] existing control plane service {} stopped",
+                plan::SERVICE_NAME
+            ));
+        }
+        plan::ServiceDecision::Stop => {
+            upgraded = true;
+            on_line(format!(
+                "[OK] stopping existing control plane service {}",
+                plan::SERVICE_NAME
+            ));
+            sys::stop_service()?;
+            wait_for_service_stopped()?;
+            on_line(format!(
+                "[OK] existing control plane service {} stopped",
+                plan::SERVICE_NAME
+            ));
+        }
+    }
+    if !upgraded
+        && (cfg.install_dir.join(CONTROLD_EXE_NAME).is_file()
+            || cfg.install_dir.join(DESKTOP_EXE_NAME).is_file())
+    {
+        upgraded = true;
+    }
+    if upgraded {
+        on_line(format!(
+            "[OK] upgrading existing installation in {}",
+            cfg.install_dir.display()
+        ));
+    }
+    if sys::terminate_desktop()? {
+        on_line("[OK] terminated running sql-audit-desktop.exe".to_string());
+    }
+    Ok(upgraded)
+}
+
+/// Copies payload files, runs controld install-service, then provisions the token,
 /// shortcut, uninstaller copy and Add/Remove Programs entry.
 pub fn install(
     session: &Session,
@@ -155,6 +245,7 @@ pub fn install(
         "Installing SQL Audit Platform to {}",
         cfg.install_dir.display()
     ));
+    let upgraded = prepare_existing_install(cfg, on_line)?;
     std::fs::create_dir_all(&cfg.install_dir)
         .map_err(|e| format!("cannot create {}: {e}", cfg.install_dir.display()))?;
     copy_file(
@@ -271,6 +362,7 @@ pub fn install(
         token_path,
         install_dir: cfg.install_dir.clone(),
         data_dir: cfg.data_dir.clone(),
+        upgraded,
     })
 }
 
@@ -389,6 +481,9 @@ fn remove_install_dir(install_dir: &Path, on_line: &mut dyn FnMut(String)) -> Re
 /// Removes the service, shortcut, token, Add/Remove entry, optionally data, and install dir.
 pub fn uninstall(cfg: &UninstallConfig, on_line: &mut dyn FnMut(String)) -> Result<(), String> {
     cfg.validate()?;
+    if sys::terminate_desktop()? {
+        on_line("[OK] terminated running sql-audit-desktop.exe".to_string());
+    }
     let controld = cfg.install_dir.join(CONTROLD_EXE_NAME);
     if controld.is_file() {
         let args = plan::uninstall_service_args(&cfg.data_dir, cfg.keep_data);
