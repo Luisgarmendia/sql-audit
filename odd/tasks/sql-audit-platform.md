@@ -230,3 +230,20 @@ Phases are delivery milestones; each task routes to a bounded writer with tests 
   bootstraps instance). Pipeline agent→ingest→store verified via bufconn integration test.
   Transport is plaintext until T15; `agent_id = instance_id` until certificate identity (T15).
   Risk: low.
+- **L10** (T14-A CA — reviewed & approved) — Internal CA committed `794d107`: ECDSA P-256 CA,
+  AES-256-GCM encrypted key at rest, server/client cert issuance (identity in CN + URI SAN
+  `sqlaudit://agent/<id>`), `controld issue-agent`, master-key via env or 0600 file. Independent
+  verifier: no blockers (6 PASS, 15 tests). Native review `review-61b598cf83903fe3`: **approved**,
+  authority burned. 7 non-blocking advisories tracked as CA-hardening follow-up:
+  partial-write wedges startup, server cert never renewed/SAN drift, issue-agent on wrong
+  data-dir silently makes a new CA, master.key regeneration footgun, WriteAgentFiles not
+  retry-safe, cmd logic untested. Risk: item 2 (security).
+- **L11** (T15 mTLS — wired) — mTLS enforced both sides, committed `3c78e91`: controld gRPC
+  server `RequireAndVerifyClientCert` + CA pool + TLS 1.3 min; agent identity derived from the
+  verified client cert (replaces agent_id=instance_id); claim≠cert-identity → PermissionDenied,
+  nothing stored. Agent (tonic) connects with client cert/key + CA root, refuses non-https.
+  mTLS is default; `--insecure` is a flag-only, off-by-default dev escape hatch (logs a warning;
+  in-code AllowInsecure only for tests). Unit tests on both sides prove handshake accept/reject +
+  identity; `controld` boots `mtls=true`. Cross-process live smoke blocked by the private-material
+  guard (references client.key); behavior proven by tests. Follow-up: document `--insecure` as a
+  dev-only exception in the normativa. Independent verifier + native review pending. Risk: item 2.
