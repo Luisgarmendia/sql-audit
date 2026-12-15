@@ -33,7 +33,9 @@
   let agentRows = $state(null);
   let agentsLoading = $state(true);
 
-  let serverPanel = $state(null); // null | { mode: "add" } | { mode: "prepare", instance }
+  let serverPanel = $state(null); // null | { mode: "add" } | { mode: "prepare", instance } | { mode: "edit", instance }
+  let instanceNotice = $state("");
+  let selectedInstanceId = $state(null);
   let ruleFormOpen = $state(false);
   let alarmsTick = $state(0);
   let alarmSummary = $state({ open: null, ack: null, rules: null });
@@ -88,6 +90,11 @@
     if (view !== "audit") return "/global/" + view;
     if (!filters.instance) return "/global/audit";
     return "/" + filters.instance + (filters.database ? "/" + filters.database : "") + "/audit";
+  });
+
+  let selectedInstance = $derived.by(() => {
+    const list = instances || [];
+    return list.find((inst) => inst.id === selectedInstanceId) || list[0] || null;
   });
 
   let instanceOptions = $derived.by(() => {
@@ -217,6 +224,13 @@
         run: () => openAddServer(),
       },
       {
+        id: "edit-instance",
+        label: "edit instance",
+        desc: selectedInstance ? "edit " + selectedInstance.id : "no instance registered",
+        shortcut: "e",
+        run: () => openEditServer(),
+      },
+      {
         id: "new-rule",
         label: "new alarm rule",
         desc: "open the alarms rule form",
@@ -343,7 +357,21 @@
 
   async function openAddServer() {
     if (view !== "instances") navigate("instances");
+    instanceNotice = "";
     serverPanel = { mode: "add" };
+  }
+
+  async function openEditServer(instance = selectedInstance) {
+    if (!instance) return;
+    if (view !== "instances") navigate("instances");
+    instanceNotice = "";
+    try {
+      const detail = await apiJSON("/api/instances/" + encodeURIComponent(instance.id));
+      if (view !== "instances") return;
+      serverPanel = { mode: "edit", instance: detail };
+    } catch (err) {
+      reportError("Failed to load instance", err, { retry: () => openEditServer(instance) });
+    }
   }
 
   async function openNewRule() {
@@ -516,6 +544,9 @@
       if (seq !== optionsSeq) return;
       instances = instanceList;
       databases = databaseList;
+      if (!instanceList.some((inst) => inst.id === selectedInstanceId)) {
+        selectedInstanceId = instanceList.length > 0 ? instanceList[0].id : null;
+      }
       optionsLoading = false;
       lastUpdatedAt = Date.now();
     } catch (err) {
@@ -659,6 +690,7 @@
     filters = { ...DEFAULT_FILTERS };
     page = 1;
     serverPanel = null;
+    instanceNotice = "";
     ruleFormOpen = false;
     collapseDetail();
     abortIfNotNeeded();
@@ -842,6 +874,11 @@
       openAddServer();
       return;
     }
+    if (event.key === "e" && view === "instances" && !serverPanel && selectedInstance) {
+      event.preventDefault();
+      openEditServer();
+      return;
+    }
 
     if (event.key === "j" || event.key === "ArrowDown") {
       if (view !== "audit") return;
@@ -1008,7 +1045,9 @@
           {/if}
         </span>
       {:else if view === "instances"}
-        <span class="list-hint">click a row to open its audit log</span>
+        <span class="list-hint">
+          click a row to open its audit log · <b>e</b> edits the selected instance
+        </span>
       {:else if view === "alarms"}
         <span class="list-hint">
           <b>{alarmSummary.open ?? "—"}</b> open · <b>{alarmSummary.ack ?? "—"}</b> ack
@@ -1079,6 +1118,9 @@
             </button>
           </span>
         </div>
+        {#if instanceNotice}
+          <p class="form-ok" role="status">{instanceNotice}</p>
+        {/if}
         {#if serverPanel}
           {#key serverPanel.mode + (serverPanel.instance?.id ?? "")}
             <ServerPanel
@@ -1086,6 +1128,11 @@
               instance={serverPanel.instance ?? null}
               onClose={closeServerPanel}
               onCreated={() => loadOptions()}
+              onUpdated={(inst) => {
+                serverPanel = null;
+                instanceNotice = "updated " + (inst.name || inst.id) + " (" + inst.id + ")";
+                loadOptions();
+              }}
             />
           {/key}
         {/if}
@@ -1093,8 +1140,11 @@
           rows={instances}
           loading={optionsLoading}
           now={nowMs}
+          selectedId={selectedInstance?.id ?? null}
+          onSelect={(id) => (selectedInstanceId = id)}
           onDrill={drillTo}
           onPrepare={(row) => (serverPanel = { mode: "prepare", instance: row })}
+          onEdit={(row) => openEditServer(row)}
         />
       </section>
     {:else if view === "alarms"}

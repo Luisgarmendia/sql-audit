@@ -1,20 +1,27 @@
 <script>
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
   import { apiJSON } from "./api.js";
   import { CATEGORIES } from "./constants.js";
   import AgentPrepare from "./AgentPrepare.svelte";
 
-  let { mode, instance = null, onClose, onCreated } = $props();
+  let { mode, instance = null, onClose, onCreated, onUpdated } = $props();
 
-  let name = $state("");
-  let host = $state("");
-  let port = $state("1433");
-  let environment = $state("");
-  let sqlAuth = $state("windows");
-  let auditPath = $state("");
-  let sqlUsername = $state("");
+  const initial = untrack(() => ({ mode, instance }));
+  const seed = initial.mode === "edit" && initial.instance ? initial.instance : null;
+  const seedCategories =
+    seed && Array.isArray(seed.categories) && seed.categories.length > 0
+      ? [...seed.categories]
+      : ["login", "permission", "ddl"];
+
+  let name = $state(seed?.name ?? "");
+  let host = $state(seed?.host ?? "");
+  let port = $state(initial.mode === "edit" ? (seed?.port ? String(seed.port) : "") : "1433");
+  let environment = $state(seed?.environment ?? "");
+  let sqlAuth = $state(seed?.sql_auth || (seed?.sql_username ? "sql" : "windows"));
+  let auditPath = $state(seed?.audit_path ?? "");
+  let sqlUsername = $state(seed?.sql_username ?? "");
   let sqlPassword = $state("");
-  let categories = $state(["login", "permission", "ddl"]);
+  let categories = $state(seedCategories);
   let submitting = $state(false);
   let errors = $state({});
   let formError = $state("");
@@ -32,13 +39,16 @@
     const p = Number(port);
     if (port !== "" && (!Number.isInteger(p) || p < 1 || p > 65535)) next.port = "port must be 1–65535";
     if (categories.length === 0) next.categories = "pick at least one category";
+    if (mode === "edit" && sqlAuth === "sql" && !sqlUsername.trim()) {
+      next.sql_username = "username is required for SQL login";
+    }
     return next;
   }
 
   // Attach a server-side 400 message to the field it names, when recognisable.
   function placeServerError(message) {
     const lower = message.toLowerCase();
-    for (const field of ["name", "host", "port", "environment", "categories", "audit_path"]) {
+    for (const field of ["name", "host", "port", "environment", "categories", "audit_path", "sql_username"]) {
       if (new RegExp("\\b" + field + "\\b").test(lower)) {
         errors = { [field]: message };
         return;
@@ -53,20 +63,41 @@
     errors = validate();
     if (Object.keys(errors).length > 0) return;
     const body = { name: name.trim(), host: host.trim(), categories: [...categories] };
-    if (port !== "") body.port = Number(port);
-    if (environment.trim()) body.environment = environment.trim();
-    body.sql_auth = sqlAuth;
-    if (auditPath.trim()) body.audit_path = auditPath.trim();
-    if (sqlAuth === "sql") {
-      if (sqlUsername.trim()) body.sql_username = sqlUsername.trim();
-      if (sqlPassword) body.sql_password = sqlPassword;
+    if (mode === "edit") {
+      body.port = port === "" ? 0 : Number(port);
+      body.environment = environment.trim();
+      body.sql_auth = sqlAuth;
+      body.audit_path = auditPath.trim();
+      if (sqlAuth === "sql") {
+        body.sql_username = sqlUsername.trim();
+        if (sqlPassword) body.sql_password = sqlPassword;
+      }
+    } else {
+      if (port !== "") body.port = Number(port);
+      if (environment.trim()) body.environment = environment.trim();
+      body.sql_auth = sqlAuth;
+      if (auditPath.trim()) body.audit_path = auditPath.trim();
+      if (sqlAuth === "sql") {
+        if (sqlUsername.trim()) body.sql_username = sqlUsername.trim();
+        if (sqlPassword) body.sql_password = sqlPassword;
+      }
     }
     submitting = true;
     try {
-      const inst = await apiJSON("/api/instances", { method: "POST", body });
+      const inst =
+        mode === "edit"
+          ? await apiJSON("/api/instances/" + encodeURIComponent(instance.id), {
+              method: "PATCH",
+              body,
+            })
+          : await apiJSON("/api/instances", { method: "POST", body });
       sqlPassword = "";
-      created = inst;
-      onCreated?.(inst);
+      if (mode === "edit") {
+        onUpdated?.(inst);
+      } else {
+        created = inst;
+        onCreated?.(inst);
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (err?.status === 409) formError = message || "an instance with this id already exists";
@@ -104,12 +135,12 @@
 <section class="panel" aria-labelledby="server-panel-title" bind:this={panelEl} onkeydown={keydown}>
   <header class="panel-head">
     <h2 id="server-panel-title">
-      {#if mode === "prepare"}prepare agent · {instance.id}{:else if created}server added · {created.id}{:else}add server{/if}
+      {#if mode === "prepare"}prepare agent · {instance.id}{:else if mode === "edit"}edit server · {instance.id}{:else if created}server added · {created.id}{:else}add server{/if}
     </h2>
     <button type="button" class="copy-btn" onclick={onClose}>close <kbd>esc</kbd></button>
   </header>
 
-  {#if mode === "add" && !created}
+  {#if (mode === "add" || mode === "edit") && !created}
     <form class="form-grid" onsubmit={submit} novalidate autocomplete="off">
       <label class="fld">
         <span>name *</span>
@@ -139,11 +170,22 @@
       {#if sqlAuth === "sql"}
         <label class="fld">
           <span>sql username</span>
-          <input bind:value={sqlUsername} autocomplete="off" />
+          <input
+            bind:value={sqlUsername}
+            autocomplete="off"
+            aria-invalid={errors.sql_username ? "true" : undefined}
+            aria-describedby={errors.sql_username ? "e-sql-username" : undefined}
+          />
+          {#if errors.sql_username}<em id="e-sql-username" class="fld-err">{errors.sql_username}</em>{/if}
         </label>
         <label class="fld">
           <span>sql password</span>
-          <input type="password" bind:value={sqlPassword} autocomplete="new-password" />
+          <input
+            type="password"
+            bind:value={sqlPassword}
+            autocomplete="new-password"
+            placeholder={mode === "edit" ? "leave blank to keep the current password" : ""}
+          />
           <small>sent once, never shown back</small>
         </label>
       {/if}
@@ -170,7 +212,13 @@
       {#if formError}<p class="form-error wide" role="alert">{formError}</p>{/if}
       <div class="form-actions wide">
         <button type="submit" class="copy-btn primary" disabled={submitting}>
-          {submitting ? "adding…" : "add server"}
+          {submitting
+            ? mode === "edit"
+              ? "saving…"
+              : "adding…"
+            : mode === "edit"
+              ? "save changes"
+              : "add server"}
         </button>
         <button type="button" class="copy-btn" onclick={onClose}>cancel</button>
       </div>

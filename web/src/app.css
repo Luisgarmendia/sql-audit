@@ -553,8 +553,14 @@ tr.event-row.is-selected {
   box-shadow: inset 2px 0 0 var(--sel-bar);
 }
 
-tr.event-row.is-selected:hover {
+tr.event-row.is-selected:hover,
+tr.clickable.is-selected:hover {
   background: #102131;
+}
+
+tr.clickable.is-selected {
+  background: var(--sel-bg);
+  box-shadow: inset 2px 0 0 var(--sel-bar);
 }
 
 tr.event-row:focus-visible,

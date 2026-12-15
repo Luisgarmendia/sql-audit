@@ -40,6 +40,20 @@ type InstanceInput struct {
 	SQLAuth   string
 }
 
+// UpdateInput is a partial change set for an existing instance. A nil field
+// leaves the stored value unchanged; Categories is a CSV list.
+type UpdateInput struct {
+	Name        *string
+	Host        *string
+	Port        *int
+	Environment *string
+	SQLUsername *string
+	SQLPassword *string
+	Categories  *string
+	AuditPath   *string
+	SQLAuth     *string
+}
+
 // ValidationError reports operator input that failed validation; callers map it
 // to a client error rather than a server failure.
 type ValidationError struct{ Err error }
@@ -96,6 +110,104 @@ func Register(ctx context.Context, st *store.Store, masterKey []byte, in Instanc
 		return Instance{}, fmt.Errorf("register instance %s: %w", norm.ID, err)
 	}
 	return inst, nil
+}
+
+// Update validates patch, merges it onto the stored instance and saves it.
+// The instance id, engine and created_at never change. A missing id returns an
+// error wrapping sql.ErrNoRows. An omitted or empty SQLPassword keeps the
+// stored ciphertext; switching SQLAuth to windows clears the SQL username and
+// stored password. Passwords are never included in returned errors.
+func Update(ctx context.Context, st *store.Store, masterKey []byte, id string, patch UpdateInput) (Instance, error) {
+	if err := checkMasterKey(masterKey); err != nil {
+		return Instance{}, err
+	}
+	current, err := st.GetInstance(ctx, id)
+	if err != nil {
+		return Instance{}, fmt.Errorf("update instance %s: %w", id, err)
+	}
+
+	merged := InstanceInput{
+		ID:          current.ID,
+		Name:        current.Name,
+		Engine:      current.Engine,
+		Host:        current.Host,
+		Port:        current.Port,
+		Environment: current.Environment,
+		SQLUsername: current.SQLUsername,
+		Categories:  current.Categories,
+		AuditPath:   current.AuditPath,
+		SQLAuth:     current.SQLAuth,
+	}
+	if patch.Name != nil {
+		merged.Name = *patch.Name
+	}
+	if patch.Host != nil {
+		merged.Host = *patch.Host
+	}
+	if patch.Port != nil {
+		merged.Port = *patch.Port
+	}
+	if patch.Environment != nil {
+		merged.Environment = *patch.Environment
+	}
+	if patch.SQLUsername != nil {
+		merged.SQLUsername = *patch.SQLUsername
+	}
+	if patch.Categories != nil {
+		merged.Categories = *patch.Categories
+	}
+	if patch.AuditPath != nil {
+		merged.AuditPath = *patch.AuditPath
+	}
+	if patch.SQLAuth != nil {
+		merged.SQLAuth = *patch.SQLAuth
+	}
+
+	clearCredentials := false
+	if patch.SQLAuth != nil && strings.ToLower(strings.TrimSpace(*patch.SQLAuth)) == "windows" {
+		merged.SQLUsername = ""
+		clearCredentials = true
+	}
+
+	norm, err := validateInput(merged)
+	if err != nil {
+		return Instance{}, &ValidationError{Err: err}
+	}
+	if norm.SQLAuth == "sql" && strings.TrimSpace(norm.SQLUsername) == "" {
+		return Instance{}, &ValidationError{Err: errors.New("sql_username is required when sql_auth is sql")}
+	}
+
+	enc := current.SQLPasswordEnc
+	if clearCredentials {
+		enc = nil
+	} else if patch.SQLPassword != nil && *patch.SQLPassword != "" {
+		plaintext := []byte(*patch.SQLPassword)
+		enc, err = sealSecret(masterKey, plaintext)
+		clear(plaintext)
+		if err != nil {
+			return Instance{}, fmt.Errorf("update instance %s: encrypt sql password: %w", norm.ID, err)
+		}
+	}
+
+	updated := Instance{
+		ID:             current.ID,
+		Name:           norm.Name,
+		Engine:         norm.Engine,
+		Host:           norm.Host,
+		Port:           norm.Port,
+		Environment:    norm.Environment,
+		SQLUsername:    norm.SQLUsername,
+		SQLPasswordEnc: enc,
+		Categories:     norm.Categories,
+		AuditPath:      norm.AuditPath,
+		SQLAuth:        norm.SQLAuth,
+		CreatedAt:      current.CreatedAt,
+		UpdatedAt:      time.Now().UTC(),
+	}
+	if err := st.SaveInstance(ctx, updated); err != nil {
+		return Instance{}, fmt.Errorf("update instance %s: %w", norm.ID, err)
+	}
+	return updated, nil
 }
 
 func validateInput(in InstanceInput) (InstanceInput, error) {

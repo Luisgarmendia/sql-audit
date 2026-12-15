@@ -18,7 +18,7 @@ import (
 	"github.com/sqlaudit/control-plane/internal/store"
 )
 
-// maxCreateBodyBytes caps the JSON body accepted by POST /api/instances.
+// maxCreateBodyBytes caps the JSON body accepted by POST/PATCH instance routes.
 const maxCreateBodyBytes = 64 << 10
 
 // FactoryDeps wires the agent factory into the HTTP API. AgentBinaryDir holds
@@ -45,6 +45,18 @@ type createInstanceRequest struct {
 	SQLAuth     string   `json:"sql_auth"`
 }
 
+type updateInstanceRequest struct {
+	Name        *string   `json:"name"`
+	Host        *string   `json:"host"`
+	Port        *int      `json:"port"`
+	Environment *string   `json:"environment"`
+	SQLUsername *string   `json:"sql_username"`
+	SQLPassword *string   `json:"sql_password"`
+	Categories  *[]string `json:"categories"`
+	AuditPath   *string   `json:"audit_path"`
+	SQLAuth     *string   `json:"sql_auth"`
+}
+
 // createdInstanceResponse deliberately has no password or ciphertext field.
 type createdInstanceResponse struct {
 	ID          string   `json:"id"`
@@ -69,28 +81,48 @@ func (s *server) factoryUnavailable(w http.ResponseWriter) bool {
 	return false
 }
 
-func (s *server) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
-	if s.factoryUnavailable(w) {
-		return
-	}
+// decodeInstanceRequest enforces the JSON content type and 64KiB body cap,
+// rejects unknown fields and writes the error response itself on failure.
+func decodeInstanceRequest(w http.ResponseWriter, r *http.Request, dst any) bool {
 	// A cross-site form or fetch can send text/plain without a CORS preflight;
 	// requiring application/json forces a preflight the API never answers.
 	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mt != "application/json" {
 		writeError(w, http.StatusUnsupportedMediaType, "content type must be application/json")
-		return
+		return false
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxCreateBodyBytes)
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
-	var req createInstanceRequest
-	if err := dec.Decode(&req); err != nil {
+	if err := dec.Decode(dst); err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
 			writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
-			return
+			return false
 		}
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return false
+	}
+	return true
+}
+
+func toInstanceDetailResponse(inst factory.Instance) createdInstanceResponse {
+	return createdInstanceResponse{
+		ID: inst.ID, Name: inst.Name, Engine: inst.Engine, Host: inst.Host, Port: inst.Port,
+		Environment: inst.Environment, SQLUsername: inst.SQLUsername,
+		Categories: splitCategories(inst.Categories),
+		AuditPath:  inst.AuditPath, SQLAuth: inst.SQLAuth,
+		CreatedAt: inst.CreatedAt.UTC().Format(time.RFC3339Nano),
+		UpdatedAt: inst.UpdatedAt.UTC().Format(time.RFC3339Nano),
+	}
+}
+
+func (s *server) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
+	if s.factoryUnavailable(w) {
+		return
+	}
+	var req createInstanceRequest
+	if !decodeInstanceRequest(w, r, &req) {
 		return
 	}
 	inst, err := factory.Register(r.Context(), s.factory.Store, s.factory.MasterKey, factory.InstanceInput{
@@ -120,22 +152,88 @@ func (s *server) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.log.Info("instance registered", "instance_id", inst.ID)
-	writeJSON(w, http.StatusCreated, createdInstanceResponse{
-		ID: inst.ID, Name: inst.Name, Engine: inst.Engine, Host: inst.Host, Port: inst.Port,
-		Environment: inst.Environment, SQLUsername: inst.SQLUsername,
-		Categories: splitCategories(inst.Categories),
-		AuditPath:  inst.AuditPath, SQLAuth: inst.SQLAuth,
-		CreatedAt: inst.CreatedAt.UTC().Format(time.RFC3339Nano),
-		UpdatedAt: inst.UpdatedAt.UTC().Format(time.RFC3339Nano),
-	})
+	writeJSON(w, http.StatusCreated, toInstanceDetailResponse(inst))
 }
 
-// handleInstanceSub serves /api/instances/{id}/agent-bundle (advanced/manual
-// ZIP) and /api/instances/{id}/agent-installer (self-contained installer).
+func (s *server) handleUpdateInstance(w http.ResponseWriter, r *http.Request, id string) {
+	if s.factoryUnavailable(w) {
+		return
+	}
+	var req updateInstanceRequest
+	if !decodeInstanceRequest(w, r, &req) {
+		return
+	}
+	patch := factory.UpdateInput{
+		Name:        req.Name,
+		Host:        req.Host,
+		Port:        req.Port,
+		Environment: req.Environment,
+		SQLUsername: req.SQLUsername,
+		SQLPassword: req.SQLPassword,
+		AuditPath:   req.AuditPath,
+		SQLAuth:     req.SQLAuth,
+	}
+	if req.Categories != nil {
+		csv := strings.Join(*req.Categories, ",")
+		patch.Categories = &csv
+	}
+	inst, err := factory.Update(r.Context(), s.factory.Store, s.factory.MasterKey, id, patch)
+	var ve *factory.ValidationError
+	switch {
+	case errors.As(err, &ve):
+		writeError(w, http.StatusBadRequest, ve.Error())
+		return
+	case errors.Is(err, sql.ErrNoRows):
+		writeError(w, http.StatusNotFound, "instance not found")
+		return
+	case err != nil:
+		s.log.Error("update instance failed", "instance_id", id, "error", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	s.log.Info("instance updated", "instance_id", inst.ID)
+	writeJSON(w, http.StatusOK, toInstanceDetailResponse(inst))
+}
+
+func (s *server) handleGetInstance(w http.ResponseWriter, r *http.Request, id string) {
+	if s.factoryUnavailable(w) {
+		return
+	}
+	inst, err := s.factory.Store.GetInstance(r.Context(), id)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "instance not found")
+		return
+	}
+	if err != nil {
+		s.log.Error("get instance failed", "instance_id", id, "error", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	writeJSON(w, http.StatusOK, toInstanceDetailResponse(inst))
+}
+
+// handleInstanceSub serves PATCH/GET /api/instances/{id},
+// /api/instances/{id}/agent-bundle (advanced/manual ZIP) and
+// /api/instances/{id}/agent-installer (self-contained installer).
 func (s *server) handleInstanceSub(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, "/api/instances/")
 	id, sub, ok := strings.Cut(rest, "/")
-	if !ok || id == "" || (sub != "agent-bundle" && sub != "agent-installer") {
+	if !ok {
+		if id == "" {
+			s.handleNotFound(w, r)
+			return
+		}
+		switch r.Method {
+		case http.MethodPatch:
+			s.handleUpdateInstance(w, r, id)
+		case http.MethodGet:
+			s.handleGetInstance(w, r, id)
+		default:
+			s.handleNotFound(w, r)
+		}
+		return
+	}
+	if id == "" || (sub != "agent-bundle" && sub != "agent-installer") {
 		s.handleNotFound(w, r)
 		return
 	}

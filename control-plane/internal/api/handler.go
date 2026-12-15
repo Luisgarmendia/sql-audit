@@ -55,7 +55,8 @@ func NewHandler(st Store, log *slog.Logger, adminToken string) http.Handler {
 }
 
 // NewHandlerWithFactory is NewHandler plus the agent factory endpoints
-// (POST /api/instances and GET /api/instances/{id}/agent-bundle).
+// (POST/GET/PATCH /api/instances, GET /api/instances/{id}/agent-bundle and
+// GET /api/instances/{id}/agent-installer).
 func NewHandlerWithFactory(st Store, log *slog.Logger, deps FactoryDeps, adminToken string) http.Handler {
 	return newHandler(st, log, &deps, adminToken)
 }

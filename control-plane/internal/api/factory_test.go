@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sqlaudit/control-plane/internal/api"
 	"github.com/sqlaudit/control-plane/internal/ca"
@@ -497,5 +498,304 @@ func TestAgentInstallerLinuxExtractAppliesOverrides(t *testing.T) {
 	}
 	if out, err := exec.Command(sh, run, "--extract", dir, "NOPE=1").CombinedOutput(); err == nil || !bytes.Contains(out, []byte("unknown variable")) {
 		t.Fatalf("unknown variable accepted: %v %s", err, out)
+	}
+}
+
+func TestPatchInstanceUpdatesOnlyProvidedFields(t *testing.T) {
+	e := newFactoryEnv(t)
+	if w := e.do("POST", "/api/instances", "application/json", validBody); w.Code != http.StatusCreated {
+		t.Fatalf("seed status = %d body=%s", w.Code, w.Body)
+	}
+	before, err := e.st.GetInstance(t.Context(), "sql-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch := `{"name":"Renamed","port":14330,"environment":"prod","audit_path":"D:\\SqlAudit","categories":["ddl","admin"]}`
+	w := e.do("PATCH", "/api/instances/sql-01", "application/json", patch)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", w.Code, w.Body)
+	}
+	body := w.Body.String()
+	for _, forbidden := range []string{apiPassword, "password", "enc"} {
+		if strings.Contains(strings.ToLower(body), strings.ToLower(forbidden)) {
+			t.Fatalf("response leaks secret material %q: %s", forbidden, body)
+		}
+	}
+	var got map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["id"] != "sql-01" || got["name"] != "Renamed" || got["host"] != "db01.example" ||
+		got["port"] != float64(14330) || got["environment"] != "prod" ||
+		got["engine"] != "sqlserver" || got["sql_username"] != "sa" ||
+		got["sql_auth"] != "sql" || got["audit_path"] != `D:\SqlAudit` {
+		t.Fatalf("unexpected response: %v", got)
+	}
+	cats, ok := got["categories"].([]any)
+	if !ok || len(cats) != 2 || cats[0] != "ddl" || cats[1] != "admin" {
+		t.Fatalf("categories = %#v", got["categories"])
+	}
+	if got["created_at"] != before.CreatedAt.UTC().Format(time.RFC3339Nano) {
+		t.Fatalf("created_at = %v, want %v", got["created_at"], before.CreatedAt)
+	}
+	stored, err := e.st.GetInstance(t.Context(), "sql-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.ID != "sql-01" || stored.Name != "Renamed" || stored.Host != "db01.example" ||
+		stored.Port != 14330 || stored.Environment != "prod" || stored.Engine != "sqlserver" ||
+		stored.SQLUsername != "sa" || stored.SQLAuth != "sql" ||
+		stored.AuditPath != `D:\SqlAudit` || stored.Categories != "ddl,admin" {
+		t.Fatalf("stored row mismatch: %+v", stored)
+	}
+	if !bytes.Equal(stored.SQLPasswordEnc, before.SQLPasswordEnc) {
+		t.Fatal("partial update changed the stored password ciphertext")
+	}
+	if !stored.CreatedAt.Equal(before.CreatedAt) {
+		t.Fatalf("created_at changed: %v -> %v", before.CreatedAt, stored.CreatedAt)
+	}
+}
+
+func TestPatchInstancePasswordKeepReplaceClear(t *testing.T) {
+	newPassword := "New-Secret!"
+	t.Run("omitted keeps password", func(t *testing.T) {
+		e := newFactoryEnv(t)
+		e.do("POST", "/api/instances", "application/json", validBody)
+		before, _ := e.st.GetInstance(t.Context(), "sql-01")
+		w := e.do("PATCH", "/api/instances/sql-01", "application/json", `{"environment":"prod"}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d body=%s", w.Code, w.Body)
+		}
+		after, _ := e.st.GetInstance(t.Context(), "sql-01")
+		if !bytes.Equal(after.SQLPasswordEnc, before.SQLPasswordEnc) {
+			t.Fatal("omitted password changed stored ciphertext")
+		}
+	})
+	t.Run("empty keeps password", func(t *testing.T) {
+		e := newFactoryEnv(t)
+		e.do("POST", "/api/instances", "application/json", validBody)
+		before, _ := e.st.GetInstance(t.Context(), "sql-01")
+		w := e.do("PATCH", "/api/instances/sql-01", "application/json", `{"sql_password":""}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d body=%s", w.Code, w.Body)
+		}
+		after, _ := e.st.GetInstance(t.Context(), "sql-01")
+		if !bytes.Equal(after.SQLPasswordEnc, before.SQLPasswordEnc) {
+			t.Fatal("empty password changed stored ciphertext")
+		}
+	})
+	t.Run("non-empty replaces password", func(t *testing.T) {
+		e := newFactoryEnv(t)
+		e.do("POST", "/api/instances", "application/json", validBody)
+		before, _ := e.st.GetInstance(t.Context(), "sql-01")
+		w := e.do("PATCH", "/api/instances/sql-01", "application/json", `{"sql_password":"`+newPassword+`"}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d body=%s", w.Code, w.Body)
+		}
+		if strings.Contains(w.Body.String(), newPassword) || strings.Contains(w.Body.String(), apiPassword) {
+			t.Fatalf("response leaks password: %s", w.Body)
+		}
+		after, _ := e.st.GetInstance(t.Context(), "sql-01")
+		if bytes.Equal(after.SQLPasswordEnc, before.SQLPasswordEnc) {
+			t.Fatal("new password did not replace stored ciphertext")
+		}
+		if bytes.Contains(after.SQLPasswordEnc, []byte(newPassword)) || bytes.Contains(after.SQLPasswordEnc, []byte(apiPassword)) {
+			t.Fatal("stored blob contains plaintext password")
+		}
+		if err := os.WriteFile(filepath.Join(e.binDir, "agent-bin"), []byte(fakeBinary), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		bw := e.do("GET", "/api/instances/sql-01/agent-bundle?os=linux", "", "")
+		if bw.Code != http.StatusOK {
+			t.Fatalf("bundle status = %d body=%s", bw.Code, bw.Body)
+		}
+		entries := zipEntries(t, bw.Body.Bytes())
+		conf := entries["agent.conf"]
+		if !bytes.Contains(conf, []byte("SQL_PASSWORD="+newPassword)) || bytes.Contains(conf, []byte(apiPassword)) {
+			t.Fatalf("agent.conf does not use the new password:\n%s", conf)
+		}
+	})
+	t.Run("switching to windows clears credentials", func(t *testing.T) {
+		e := newFactoryEnv(t)
+		e.do("POST", "/api/instances", "application/json", validBody)
+		w := e.do("PATCH", "/api/instances/sql-01", "application/json", `{"sql_auth":"windows"}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d body=%s", w.Code, w.Body)
+		}
+		body := w.Body.String()
+		if strings.Contains(body, apiPassword) || strings.Contains(strings.ToLower(body), "password") {
+			t.Fatalf("response leaks password: %s", body)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got["sql_auth"] != "windows" || got["sql_username"] != "" {
+			t.Fatalf("response = %v", got)
+		}
+		stored, _ := e.st.GetInstance(t.Context(), "sql-01")
+		if stored.SQLAuth != "windows" || stored.SQLUsername != "" || stored.SQLPasswordEnc != nil {
+			t.Fatalf("stored credentials not cleared: %+v", stored)
+		}
+	})
+}
+
+func TestPatchInstanceSwitchToSQLRequiresUsername(t *testing.T) {
+	e := newFactoryEnv(t)
+	winBody := `{"name":"Win 01","host":"win01.example","audit_path":"D:\\SqlAudit","categories":["login"]}`
+	if w := e.do("POST", "/api/instances", "application/json", winBody); w.Code != http.StatusCreated {
+		t.Fatalf("seed status = %d body=%s", w.Code, w.Body)
+	}
+	before, err := e.st.GetInstance(t.Context(), "win-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := e.do("PATCH", "/api/instances/win-01", "application/json", `{"sql_auth":"sql"}`)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), `"error"`) {
+		t.Fatalf("status = %d body=%s", w.Code, w.Body)
+	}
+	after, err := e.st.GetInstance(t.Context(), "win-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.SQLAuth != before.SQLAuth || after.SQLUsername != before.SQLUsername ||
+		after.SQLPasswordEnc != nil || !after.UpdatedAt.Equal(before.UpdatedAt) {
+		t.Fatalf("rejected update changed stored row: before %+v after %+v", before, after)
+	}
+	w = e.do("PATCH", "/api/instances/win-01", "application/json", `{"sql_auth":"sql","sql_username":"sa","sql_password":"Secret-Pw!"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", w.Code, w.Body)
+	}
+	if strings.Contains(w.Body.String(), "Secret-Pw!") || strings.Contains(strings.ToLower(w.Body.String()), "password") {
+		t.Fatalf("response leaks password: %s", w.Body)
+	}
+	after, err = e.st.GetInstance(t.Context(), "win-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.SQLAuth != "sql" || after.SQLUsername != "sa" || len(after.SQLPasswordEnc) == 0 {
+		t.Fatalf("stored credentials wrong: %+v", after)
+	}
+}
+
+func TestPatchInstanceErrorsLeaveStateUnchanged(t *testing.T) {
+	e := newFactoryEnv(t)
+	if w := e.do("POST", "/api/instances", "application/json", validBody); w.Code != http.StatusCreated {
+		t.Fatalf("seed status = %d body=%s", w.Code, w.Body)
+	}
+	before, err := e.st.GetInstance(t.Context(), "sql-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	leakPassword := "Leaky-Secret!"
+	tests := []struct {
+		name, ctype, body string
+		want              int
+	}{
+		{"missing content type", "", `{"name":"x"}`, http.StatusUnsupportedMediaType},
+		{"text/plain", "text/plain", `{"name":"x"}`, http.StatusUnsupportedMediaType},
+		{"malformed json", "application/json", `{`, http.StatusBadRequest},
+		{"unknown field", "application/json", `{"name":"x","bogus":1}`, http.StatusBadRequest},
+		{"engine field rejected", "application/json", `{"engine":"mysql"}`, http.StatusBadRequest},
+		{"id field rejected", "application/json", `{"id":"other"}`, http.StatusBadRequest},
+		{"empty host", "application/json", `{"host":""}`, http.StatusBadRequest},
+		{"whitespace host", "application/json", `{"host":"   "}`, http.StatusBadRequest},
+		{"bad port", "application/json", `{"port":70000}`, http.StatusBadRequest},
+		{"bad category", "application/json", `{"categories":["nope"]}`, http.StatusBadRequest},
+		{"bad sql_auth", "application/json", `{"sql_auth":"kerberos"}`, http.StatusBadRequest},
+		{"bad audit path", "application/json", `{"audit_path":"D:\\a'b"}`, http.StatusBadRequest},
+		{"bad host with password", "application/json", `{"host":"","sql_password":"` + leakPassword + `"}`, http.StatusBadRequest},
+		{"too large", "application/json", `{"name":"` + strings.Repeat("a", 200<<10) + `"}`, http.StatusRequestEntityTooLarge},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			w := e.do("PATCH", "/api/instances/sql-01", tc.ctype, tc.body)
+			if w.Code != tc.want {
+				t.Fatalf("status = %d, want %d body=%s", w.Code, tc.want, w.Body)
+			}
+			if !strings.Contains(w.Body.String(), `"error"`) {
+				t.Fatalf("not a JSON error: %s", w.Body)
+			}
+			if strings.Contains(w.Body.String(), apiPassword) || strings.Contains(w.Body.String(), leakPassword) {
+				t.Fatal("error leaks password")
+			}
+		})
+	}
+	w := e.do("PATCH", "/api/instances/nope", "application/json", `{"name":"x"}`)
+	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), `"error"`) {
+		t.Fatalf("unknown id status = %d body=%s", w.Code, w.Body)
+	}
+	after, err := e.st.GetInstance(t.Context(), "sql-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Name != before.Name || after.Host != before.Host || after.Port != before.Port ||
+		after.Environment != before.Environment || after.SQLUsername != before.SQLUsername ||
+		after.SQLAuth != before.SQLAuth || after.AuditPath != before.AuditPath ||
+		after.Categories != before.Categories || !bytes.Equal(after.SQLPasswordEnc, before.SQLPasswordEnc) ||
+		!after.UpdatedAt.Equal(before.UpdatedAt) || !after.CreatedAt.Equal(before.CreatedAt) {
+		t.Fatalf("rejected requests changed stored row: before %+v after %+v", before, after)
+	}
+	list, err := e.st.ListInstances(t.Context())
+	if err != nil || len(list) != 1 {
+		t.Fatalf("instances after rejections: %v err=%v", list, err)
+	}
+}
+
+func TestPatchInstanceRequiresAuthAndLoopbackHost(t *testing.T) {
+	e := newFactoryEnv(t)
+	if w := e.do("POST", "/api/instances", "application/json", validBody); w.Code != http.StatusCreated {
+		t.Fatalf("seed status = %d body=%s", w.Code, w.Body)
+	}
+	before, _ := e.st.GetInstance(t.Context(), "sql-01")
+	raw := api.NewHandlerWithFactory(e.st, slog.New(slog.NewTextHandler(io.Discard, nil)), api.FactoryDeps{
+		Store: e.st,
+	}, testAdminToken)
+	r := httptest.NewRequest("PATCH", "/api/instances/sql-01", strings.NewReader(`{"name":"Renamed"}`))
+	r.Host = "localhost:8080"
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	raw.ServeHTTP(w, r)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated patch status = %d body=%s", w.Code, w.Body)
+	}
+	r = httptest.NewRequest("PATCH", "/api/instances/sql-01", strings.NewReader(`{"name":"Renamed"}`))
+	r.Host = "evil.example"
+	r.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	e.h.ServeHTTP(w, r)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("non-loopback host status = %d body=%s", w.Code, w.Body)
+	}
+	after, _ := e.st.GetInstance(t.Context(), "sql-01")
+	if after.Name != before.Name || !bytes.Equal(after.SQLPasswordEnc, before.SQLPasswordEnc) ||
+		!after.UpdatedAt.Equal(before.UpdatedAt) {
+		t.Fatalf("rejected request changed stored row: before %+v after %+v", before, after)
+	}
+}
+
+func TestGetInstanceDetailForEdit(t *testing.T) {
+	e := newFactoryEnv(t)
+	if w := e.do("POST", "/api/instances", "application/json", validBody); w.Code != http.StatusCreated {
+		t.Fatalf("seed status = %d body=%s", w.Code, w.Body)
+	}
+	w := e.do("GET", "/api/instances/sql-01", "", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", w.Code, w.Body)
+	}
+	if strings.Contains(w.Body.String(), apiPassword) || strings.Contains(strings.ToLower(w.Body.String()), "password") {
+		t.Fatalf("detail response leaks password: %s", w.Body)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["id"] != "sql-01" || got["name"] != "SQL 01" || got["host"] != "db01.example" ||
+		got["port"] != float64(1433) || got["sql_username"] != "sa" ||
+		got["sql_auth"] != "sql" || got["audit_path"] != "" {
+		t.Fatalf("unexpected detail: %v", got)
+	}
+	if w := e.do("GET", "/api/instances/nope", "", ""); w.Code != http.StatusNotFound {
+		t.Fatalf("unknown detail status = %d body=%s", w.Code, w.Body)
 	}
 }

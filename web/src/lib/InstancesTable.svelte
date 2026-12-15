@@ -2,7 +2,16 @@
   import { categoryLabel } from "./constants.js";
   import { fmtExact, fmtNumber, fmtRelative, isOnline } from "./format.js";
 
-  let { rows, loading, now, onDrill, onPrepare } = $props();
+  let {
+    rows,
+    loading,
+    now,
+    selectedId = null,
+    onDrill,
+    onPrepare,
+    onSelect,
+    onEdit,
+  } = $props();
 
   const skeletonRows = Array.from({ length: 6 });
 
@@ -67,10 +76,19 @@
           <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
           <tr
             class="clickable"
+            class:is-selected={selectedId === row.id}
             tabindex="0"
             title={"Open audit log for " + row.id}
-            onclick={() => onDrill(row.id, "")}
-            onkeydown={(event) => rowKeydown(event, () => onDrill(row.id, ""))}
+            onfocus={() => onSelect?.(row.id)}
+            onclick={() => {
+              onSelect?.(row.id);
+              onDrill(row.id, "");
+            }}
+            onkeydown={(event) =>
+              rowKeydown(event, () => {
+                onSelect?.(row.id);
+                onDrill(row.id, "");
+              })}
           >
             <td class="c-action">{row.id}</td>
             <td class="c-dim">{row.name || "—"}</td>
@@ -117,17 +135,31 @@
               {/if}
             </td>
             <td>
-              <button
-                type="button"
-                class="copy-btn"
-                title={"Download the agent bundle for " + row.id}
-                onclick={(event) => {
-                  event.stopPropagation();
-                  onPrepare?.(row);
-                }}
-              >
-                prepare agent
-              </button>
+              <span class="row-actions">
+                <button
+                  type="button"
+                  class="copy-btn"
+                  title={"Edit " + row.id}
+                  onclick={(event) => {
+                    event.stopPropagation();
+                    onSelect?.(row.id);
+                    onEdit?.(row);
+                  }}
+                >
+                  edit
+                </button>
+                <button
+                  type="button"
+                  class="copy-btn"
+                  title={"Download the agent bundle for " + row.id}
+                  onclick={(event) => {
+                    event.stopPropagation();
+                    onPrepare?.(row);
+                  }}
+                >
+                  prepare agent
+                </button>
+              </span>
             </td>
           </tr>
         {/each}
