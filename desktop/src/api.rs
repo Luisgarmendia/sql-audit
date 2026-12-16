@@ -17,7 +17,7 @@ pub const DEFAULT_API_BASE: &str = "http://127.0.0.1:8080";
 pub const EVENT_PAGE_LIMIT: usize = 200;
 pub const DEFAULT_TOKEN_FILE: &str = "controld-data/admin.token";
 pub const UNAUTHORIZED_MESSAGE: &str =
-    "Unauthorized — set SQLAUDIT_TOKEN, or point --token-file at controld-data/admin.token";
+    "No autorizado — define SQLAUDIT_TOKEN o apunta --token-file a controld-data/admin.token";
 
 /// Why a snapshot fetch failed. `Unauthorized` stops auto-refresh.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,11 +48,11 @@ impl RangePreset {
 
     pub fn label(self) -> &'static str {
         match self {
-            RangePreset::All => "All time",
-            RangePreset::Last15m => "Last 15 minutes",
-            RangePreset::Last1h => "Last hour",
-            RangePreset::Last24h => "Last 24 hours",
-            RangePreset::Last7d => "Last 7 days",
+            RangePreset::All => "Todo el tiempo",
+            RangePreset::Last15m => "Últimos 15 minutos",
+            RangePreset::Last1h => "Última hora",
+            RangePreset::Last24h => "Últimas 24 horas",
+            RangePreset::Last7d => "Últimos 7 días",
         }
     }
 
@@ -288,8 +288,8 @@ pub fn optional_version_label(version: Option<&str>) -> Option<String> {
 
 pub fn control_plane_version_line(version: Option<&str>) -> String {
     match optional_version_label(version) {
-        Some(label) => format!("control plane {label}"),
-        None => "control plane version unknown".to_string(),
+        Some(label) => format!("plano de control {label}"),
+        None => "versión del plano de control desconocida".to_string(),
     }
 }
 
@@ -299,8 +299,8 @@ pub fn update_badge(agent: &Agent) -> Option<String> {
         return None;
     }
     match optional_version_label(agent.latest_version.as_deref()) {
-        Some(latest) => Some(format!("update available → {latest}")),
-        None => Some("update available".to_string()),
+        Some(latest) => Some(format!("actualización disponible → {latest}")),
+        None => Some("actualización disponible".to_string()),
     }
 }
 
@@ -325,15 +325,15 @@ impl RuleFilter {
         let non_blank = |v: &Option<String>| v.clone().filter(|v| !v.is_empty());
         parts.extend(non_blank(&self.category));
         parts.extend(non_blank(&self.action));
-        parts.extend(non_blank(&self.instance).map(|v| format!("instance={v}")));
-        parts.extend(non_blank(&self.database).map(|v| format!("db={v}")));
+        parts.extend(non_blank(&self.instance).map(|v| format!("instancia={v}")));
+        parts.extend(non_blank(&self.database).map(|v| format!("bd={v}")));
         match self.success {
-            Some(true) => parts.push("success".to_string()),
-            Some(false) => parts.push("failed".to_string()),
+            Some(true) => parts.push("éxito".to_string()),
+            Some(false) => parts.push("fallido".to_string()),
             None => {}
         }
         if parts.is_empty() {
-            "any event".to_string()
+            "cualquier evento".to_string()
         } else {
             parts.join(" · ")
         }
@@ -357,6 +357,8 @@ pub struct AlarmRule {
     #[serde(default)]
     #[allow(dead_code)]
     pub notify_target: Option<String>,
+    #[serde(default)]
+    pub silence_minutes: i64,
     #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
@@ -435,23 +437,23 @@ impl DashRange {
         }
     }
 
-    /// Compact range button label (`24h`, `7d`, `30d`, `All`).
+    /// Compact range button label (`24h`, `7d`, `30d`, `Todo`).
     pub fn label(self) -> &'static str {
         match self {
             DashRange::Last24h => "24h",
             DashRange::Last7d => "7d",
             DashRange::Last30d => "30d",
-            DashRange::All => "All",
+            DashRange::All => "Todo",
         }
     }
 
-    /// Header and empty-state window label (`last 24h`, ..., `all time`).
+    /// Header and empty-state window label (`últimas 24 h`, ..., `todo el tiempo`).
     pub fn window_label(self) -> &'static str {
         match self {
-            DashRange::Last24h => "last 24h",
-            DashRange::Last7d => "last 7d",
-            DashRange::Last30d => "last 30d",
-            DashRange::All => "all time",
+            DashRange::Last24h => "últimas 24 h",
+            DashRange::Last7d => "últimos 7 d",
+            DashRange::Last30d => "últimos 30 d",
+            DashRange::All => "todo el tiempo",
         }
     }
 
@@ -903,11 +905,11 @@ impl TlsConfig {
     /// Loads a PEM bundle of extra trusted roots. Errors name the bad path.
     pub fn from_ca_file(path: &str) -> Result<Self, String> {
         let pem = std::fs::read(path)
-            .map_err(|err| format!("cannot load CA certificate {path}: {err}"))?;
+            .map_err(|err| format!("no se pudo cargar el certificado CA {path}: {err}"))?;
         let certs = parse_ca_pem(&pem)
-            .map_err(|err| format!("cannot load CA certificate {path}: {err}"))?;
+            .map_err(|err| format!("no se pudo cargar el certificado CA {path}: {err}"))?;
         let config = build_custom_tls_config(certs)
-            .map_err(|err| format!("cannot load CA certificate {path}: {err}"))?;
+            .map_err(|err| format!("no se pudo cargar el certificado CA {path}: {err}"))?;
         Ok(Self {
             custom: Some(config),
         })
@@ -927,10 +929,10 @@ fn parse_ca_pem(pem: &[u8]) -> Result<Vec<CertificateDer<'static>>, String> {
     let mut reader = BufReader::new(pem);
     let mut certs = Vec::new();
     for item in rustls_pemfile::certs(&mut reader) {
-        certs.push(item.map_err(|err| format!("invalid PEM: {err}"))?);
+        certs.push(item.map_err(|err| format!("PEM no válido: {err}"))?);
     }
     if certs.is_empty() {
-        return Err("no PEM certificates found".to_string());
+        return Err("no se encontraron certificados PEM".to_string());
     }
     Ok(certs)
 }
@@ -952,14 +954,14 @@ fn build_custom_tls_config(
     let (valid, invalid) = roots.add_parsable_certificates(certs);
     if valid == 0 {
         return Err(if invalid > 0 {
-            "no valid CA certificates in PEM file".to_string()
+            "no hay certificados CA válidos en el archivo PEM".to_string()
         } else {
-            "no PEM certificates found".to_string()
+            "no se encontraron certificados PEM".to_string()
         });
     }
     let config = rustls::ClientConfig::builder_with_provider(ring_crypto_provider().into())
         .with_protocol_versions(&[&rustls::version::TLS12, &rustls::version::TLS13])
-        .map_err(|err| format!("invalid TLS configuration: {err}"))?
+        .map_err(|err| format!("configuración TLS no válida: {err}"))?
         .with_root_certificates(roots)
         .with_no_client_auth();
     Ok(Arc::new(config))
@@ -1061,7 +1063,7 @@ pub fn database_names_for(databases: &[Database], instance: Option<&str>) -> Vec
 
 pub fn unreachable_message(base: &str) -> String {
     format!(
-        "Control plane not reachable at {base} — on this host start the service: sc start SqlAuditPlatformControl"
+        "El plano de control no está accesible en {base} — en este host inicia el servicio: sc start SqlAuditPlatformControl"
     )
 }
 
@@ -1076,9 +1078,9 @@ fn http_error_message(code: u16, path: &str, body: &str) -> String {
         })
         .unwrap_or_else(|| body.trim().to_string());
     if detail.is_empty() {
-        format!("Control plane returned HTTP {code} for {path}")
+        format!("El plano de control devolvió HTTP {code} para {path}")
     } else {
-        format!("Control plane returned HTTP {code} for {path}: {detail}")
+        format!("El plano de control devolvió HTTP {code} para {path}: {detail}")
     }
 }
 
@@ -1095,7 +1097,7 @@ fn get_json<T: DeserializeOwned>(
     match request.call() {
         Ok(response) => response.into_json::<T>().map_err(|err| {
             FetchError::Other(format!(
-                "Invalid response from control plane at {base}: {err}"
+                "Respuesta no válida del plano de control en {base}: {err}"
             ))
         }),
         Err(ureq::Error::Status(401, _)) => Err(FetchError::Unauthorized),
@@ -1186,7 +1188,7 @@ pub fn send_request(
                 .into_reader()
                 .take(512 * 1024 * 1024)
                 .read_to_end(&mut bytes)
-                .map_err(|err| format!("Failed reading response for {path}: {err}"))?;
+                .map_err(|err| format!("Error al leer la respuesta de {path}: {err}"))?;
             Ok(bytes)
         }
         Err(ureq::Error::Status(401, _)) => Err(UNAUTHORIZED_MESSAGE.to_string()),
@@ -1253,7 +1255,7 @@ pub fn fetch_instance_detail(
     let path = instance_update_path(id);
     let bytes = send_request(base, token, tls, "GET", &path, None, ACTION_TIMEOUT)?;
     let detail: InstanceDetail = serde_json::from_slice(&bytes).map_err(|err| {
-        format!("Invalid instance detail response from control plane at {base}: {err}")
+        format!("Respuesta de detalle de instancia no válida del plano de control en {base}: {err}")
     })?;
     Ok(detail.into())
 }
@@ -1327,12 +1329,13 @@ pub fn incident_action(
 /// The S5 template: repeated failed logins per principal and instance.
 pub fn template_rule_body() -> Value {
     json!({
-        "name": "Failed login burst",
+        "name": "Ráfaga de inicios de sesión fallidos",
         "filter": { "category": "login", "action": "LOGIN_FAILED" },
         "group_by": ["principal", "instance_id"],
         "threshold": 5,
         "window_seconds": 600,
         "notify_channel": "log",
+        "silence_minutes": 0,
     })
 }
 
@@ -1346,13 +1349,23 @@ pub const GROUP_BY_FIELDS: [&str; 5] = [
     "action",
 ];
 
+fn valid_email_address(addr: &str) -> bool {
+    if addr.is_empty() || addr.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let Some(at) = addr.find('@') else {
+        return false;
+    };
+    at > 0 && at == addr.rfind('@').unwrap_or(at) && at + 1 < addr.len()
+}
+
 fn parse_port_field(port: &str) -> Result<Option<u16>, String> {
     if port.is_empty() {
         return Ok(None);
     }
     match port.parse::<u16>() {
         Ok(value) if value > 0 => Ok(Some(value)),
-        _ => Err("Port must be a number between 1 and 65535".to_string()),
+        _ => Err("El puerto debe ser un número entre 1 y 65535".to_string()),
     }
 }
 
@@ -1360,7 +1373,7 @@ fn validate_sql_auth(sql_auth: &str) -> Result<Option<String>, String> {
     match sql_auth {
         "" => Ok(None),
         "windows" | "sql" => Ok(Some(sql_auth.to_string())),
-        _ => Err("SQL auth must be windows or sql".to_string()),
+        _ => Err("La autenticación SQL debe ser windows o sql".to_string()),
     }
 }
 
@@ -1375,7 +1388,7 @@ fn parse_categories_field(raw: &str) -> Result<Option<Vec<String>>, String> {
             category.as_str(),
             "login" | "ddl" | "dml" | "permission" | "admin"
         ) {
-            return Err(format!("Unknown category \"{category}\""));
+            return Err(format!("Categoría desconocida \"{category}\""));
         }
         if !out.contains(&category) {
             out.push(category);
@@ -1395,10 +1408,10 @@ pub fn instance_body(fields: &[String; FORM_FIELD_COUNT]) -> Result<Value, Strin
     let [name, id, host, port, environment, sql_auth, sql_username, _, audit_path, categories] =
         fields.each_ref().map(|f| f.trim());
     if name.is_empty() {
-        return Err("Name is required".to_string());
+        return Err("El nombre es obligatorio".to_string());
     }
     if host.is_empty() {
-        return Err("Host is required".to_string());
+        return Err("El host es obligatorio".to_string());
     }
     let port = parse_port_field(port)?;
     let sql_auth = validate_sql_auth(sql_auth)?;
@@ -1440,10 +1453,10 @@ pub fn instance_update_body(fields: &[String; FORM_FIELD_COUNT]) -> Result<Value
     let [name, _, host, port, environment, sql_auth, sql_username, _, audit_path, categories] =
         fields.each_ref().map(|f| f.trim());
     if name.is_empty() {
-        return Err("Name is required".to_string());
+        return Err("El nombre es obligatorio".to_string());
     }
     if host.is_empty() {
-        return Err("Host is required".to_string());
+        return Err("El host es obligatorio".to_string());
     }
     let port = parse_port_field(port)?;
     let sql_auth = validate_sql_auth(sql_auth)?;
@@ -1483,31 +1496,34 @@ pub struct RuleDraft {
     pub window_minutes: String,
     pub channel: String,
     pub target: String,
+    pub silence_minutes: String,
 }
 
 /// Validates the rule form and builds the `POST /api/alarm-rules` body.
 pub fn rule_body(draft: &RuleDraft) -> Result<Value, String> {
     let name = draft.name.trim();
     if name.is_empty() {
-        return Err("Name is required".to_string());
+        return Err("El nombre es obligatorio".to_string());
     }
     let category = draft.category.trim();
     if !matches!(
         category,
         "" | "any" | "login" | "ddl" | "dml" | "permission" | "admin"
     ) {
-        return Err("Category must be any, login, ddl, dml, permission or admin".to_string());
+        return Err("La categoría debe ser any, login, ddl, dml, permission o admin".to_string());
     }
     let outcome = draft.outcome.trim();
     if !matches!(outcome, "" | "any" | "success" | "failed") {
-        return Err("Outcome must be any, success or failed".to_string());
+        return Err("El resultado debe ser any, success o failed".to_string());
     }
     if draft.group_by.is_empty() {
-        return Err("Group by needs at least one field".to_string());
+        return Err("Agrupar por necesita al menos un campo".to_string());
     }
     for field in &draft.group_by {
         if !GROUP_BY_FIELDS.contains(&field.as_str()) {
-            return Err(format!("Group by field \"{field}\" not allowed"));
+            return Err(format!(
+                "El campo de agrupación \"{field}\" no está permitido"
+            ));
         }
     }
     let threshold = draft
@@ -1516,31 +1532,73 @@ pub fn rule_body(draft: &RuleDraft) -> Result<Value, String> {
         .parse::<i64>()
         .ok()
         .filter(|v| *v >= 1)
-        .ok_or_else(|| "Threshold must be a whole number >= 1".to_string())?;
+        .ok_or_else(|| "El umbral debe ser un número entero >= 1".to_string())?;
     let window_minutes = draft
         .window_minutes
         .trim()
         .parse::<i64>()
         .ok()
         .filter(|v| *v >= 1)
-        .ok_or_else(|| "Window (minutes) must be a whole number >= 1".to_string())?;
+        .ok_or_else(|| "La ventana (minutos) debe ser un número entero >= 1".to_string())?;
     let window_seconds = window_minutes
         .checked_mul(60)
         .filter(|v| *v >= 1)
-        .ok_or_else(|| "Window (minutes) is too large".to_string())?;
+        .ok_or_else(|| "La ventana (minutos) es demasiado grande".to_string())?;
+    let silence_raw = draft.silence_minutes.trim();
+    let silence_minutes = if silence_raw.is_empty() {
+        0
+    } else {
+        silence_raw
+            .parse::<i64>()
+            .ok()
+            .filter(|v| *v >= 0)
+            .ok_or_else(|| "El silencio (minutos) debe ser un número entero >= 0".to_string())?
+    };
     let channel = draft.channel.trim();
-    if !matches!(channel, "log" | "webhook") {
-        return Err("Channel must be log or webhook".to_string());
+    if !matches!(channel, "log" | "webhook" | "email" | "slack") {
+        return Err("El canal debe ser log, webhook, email o slack".to_string());
     }
     let mut target = "";
-    if channel == "webhook" {
-        target = draft.target.trim();
-        if target.is_empty() {
-            return Err("Webhook target is required for the webhook channel".to_string());
+    match channel {
+        "webhook" => {
+            target = draft.target.trim();
+            if target.is_empty() {
+                return Err(
+                    "El destino del webhook es obligatorio para el canal webhook".to_string(),
+                );
+            }
+            if !target.starts_with("http://") && !target.starts_with("https://") {
+                return Err("La URL del webhook debe empezar por http:// o https://".to_string());
+            }
         }
-        if !target.starts_with("http://") && !target.starts_with("https://") {
-            return Err("Webhook target must be an http:// or https:// URL".to_string());
+        "slack" => {
+            target = draft.target.trim();
+            if target.is_empty() {
+                return Err("El destino de Slack es obligatorio para el canal slack".to_string());
+            }
+            if !target.starts_with("http://") && !target.starts_with("https://") {
+                return Err(
+                    "La URL del webhook de Slack debe empezar por http:// o https://".to_string(),
+                );
+            }
         }
+        "email" => {
+            target = draft.target.trim();
+            if target.is_empty() {
+                return Err("El destino de correo es obligatorio para el canal email".to_string());
+            }
+            let recipients: Vec<&str> = target.split(',').map(str::trim).collect();
+            if recipients
+                .iter()
+                .any(|recipient| !valid_email_address(recipient))
+            {
+                return Err(
+                    "Los correos deben estar separados por coma y ser direcciones válidas"
+                        .to_string(),
+                );
+            }
+        }
+        _ => {}
     }
     let mut filter = serde_json::Map::new();
     if !matches!(category, "" | "any") {
@@ -1575,6 +1633,7 @@ pub fn rule_body(draft: &RuleDraft) -> Result<Value, String> {
         "window_seconds": window_seconds,
         "notify_channel": channel,
         "notify_target": target,
+        "silence_minutes": silence_minutes,
     }))
 }
 
@@ -1600,7 +1659,7 @@ pub fn installer_filename(instance_id: &str, os: &str) -> String {
 /// Creates `folder` (and missing parents) if needed.
 pub fn ensure_folder(folder: &Path) -> Result<(), String> {
     std::fs::create_dir_all(folder)
-        .map_err(|err| format!("Could not create folder {}: {err}", folder.display()))
+        .map_err(|err| format!("No se pudo crear la carpeta {}: {err}", folder.display()))
 }
 
 /// Writes `bytes` to `path`, creating its parent folder when missing.
@@ -1612,8 +1671,106 @@ pub fn save_to_path(path: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
         ensure_folder(parent)?;
     }
     std::fs::write(path, bytes)
-        .map_err(|err| format!("Could not save {}: {err}", path.display()))?;
+        .map_err(|err| format!("No se pudo guardar {}: {err}", path.display()))?;
     Ok(path.to_path_buf())
+}
+
+/// Storage/retention settings as returned by `GET /api/storage`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct StorageInfo {
+    #[serde(default)]
+    pub events: i64,
+    #[serde(default)]
+    pub db_bytes: i64,
+    #[serde(default)]
+    pub wal_bytes: i64,
+    #[serde(default)]
+    pub oldest_event_at: Option<String>,
+    #[serde(default)]
+    pub newest_event_at: Option<String>,
+    #[serde(default)]
+    pub retention_days: i64,
+}
+
+pub const STORAGE_PATH: &str = "/api/storage";
+pub const BACKUP_PATH: &str = "/api/backup";
+
+pub fn storage_path() -> &'static str {
+    STORAGE_PATH
+}
+
+pub fn backup_path() -> &'static str {
+    BACKUP_PATH
+}
+
+pub fn fetch_storage(base: &str, token: &str, tls: &TlsConfig) -> Result<StorageInfo, FetchError> {
+    let agent = tls.agent(Duration::from_secs(8));
+    get_json(&agent, base, token, storage_path())
+}
+
+/// Parses the editable retention days field (`0` keeps events forever).
+pub fn parse_retention_days(raw: &str) -> Result<i64, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("La retención debe ser un número entero >= 0".to_string());
+    }
+    trimmed
+        .parse::<i64>()
+        .ok()
+        .filter(|value| *value >= 0)
+        .ok_or_else(|| "La retención debe ser un número entero >= 0".to_string())
+}
+
+/// Builds the `PATCH /api/storage` body, rejecting negative retention.
+pub fn storage_update_body(retention_days: i64) -> Result<Value, String> {
+    if retention_days < 0 {
+        return Err("La retención debe ser un número entero >= 0".to_string());
+    }
+    Ok(json!({ "retention_days": retention_days }))
+}
+
+pub fn update_storage_retention(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    retention_days: i64,
+) -> Result<i64, String> {
+    let body = storage_update_body(retention_days)?;
+    let bytes = send_request(
+        base,
+        token,
+        tls,
+        "PATCH",
+        storage_path(),
+        Some(&body),
+        ACTION_TIMEOUT,
+    )?;
+    #[derive(Deserialize)]
+    struct RetentionResponse {
+        #[serde(default)]
+        retention_days: i64,
+    }
+    let parsed: RetentionResponse = serde_json::from_slice(&bytes).map_err(|err| {
+        format!("Respuesta de retención no válida del plano de control en {base}: {err}")
+    })?;
+    Ok(parsed.retention_days)
+}
+
+/// ZIP backup filename in the control plane's attachment format.
+pub fn backup_filename(now: DateTime<Utc>) -> String {
+    format!("sqlaudit-backup-{}.zip", now.format("%Y%m%d-%H%M%S"))
+}
+
+pub fn fetch_backup(base: &str, token: &str, tls: &TlsConfig) -> Result<Vec<u8>, String> {
+    send_request(
+        base,
+        token,
+        tls,
+        "GET",
+        backup_path(),
+        None,
+        Duration::from_secs(120),
+    )
 }
 
 #[cfg(test)]
@@ -2099,7 +2256,7 @@ mod tests {
     fn unreachable_message_names_base_and_service() {
         assert_eq!(
             unreachable_message("http://127.0.0.1:8080"),
-            "Control plane not reachable at http://127.0.0.1:8080 — on this host start the service: sc start SqlAuditPlatformControl"
+            "El plano de control no está accesible en http://127.0.0.1:8080 — en este host inicia el servicio: sc start SqlAuditPlatformControl"
         );
     }
 
@@ -2109,10 +2266,11 @@ mod tests {
             r#"[{"id":"r1","name":"Burst","filter":{"category":"login","action":"LOGIN_FAILED","success":false},"group_by":["principal","instance_id"],"threshold":5,"window_seconds":600,"notify_channel":"log","notify_target":"","enabled":true,"created_at":"2026-01-01T00:00:00Z"}]"#,
         )
         .unwrap();
-        assert_eq!(rules[0].filter.summary(), "login · LOGIN_FAILED · failed");
+        assert_eq!(rules[0].filter.summary(), "login · LOGIN_FAILED · fallido");
         assert_eq!(rules[0].group_by, ["principal", "instance_id"]);
         assert!(rules[0].enabled);
-        assert_eq!(RuleFilter::default().summary(), "any event");
+        assert_eq!(rules[0].silence_minutes, 0);
+        assert_eq!(RuleFilter::default().summary(), "cualquier evento");
         let incidents: Vec<Incident> = serde_json::from_str(
             r#"[{"id":"i1","rule_id":"r1","rule_name":"Burst","group_key":"sa|sql1","status":"open","event_count":7,"opened_at":"2026-01-01T00:00:00Z","last_event_at":"2026-01-01T00:05:00Z","closed_at":null}]"#,
         )
@@ -2130,6 +2288,7 @@ mod tests {
         assert_eq!(body["threshold"], 5);
         assert_eq!(body["window_seconds"], 600);
         assert_eq!(body["notify_channel"], "log");
+        assert_eq!(body["silence_minutes"], 0);
     }
 
     fn form(values: [&str; FORM_FIELD_COUNT]) -> [String; FORM_FIELD_COUNT] {
@@ -2140,15 +2299,15 @@ mod tests {
     fn instance_body_validates_and_omits_blanks() {
         assert_eq!(
             instance_body(&form(["", "", "h", "", "", "", "", "", "", ""])).unwrap_err(),
-            "Name is required"
+            "El nombre es obligatorio"
         );
         assert_eq!(
             instance_body(&form(["n", "", " ", "", "", "", "", "", "", ""])).unwrap_err(),
-            "Host is required"
+            "El host es obligatorio"
         );
         assert_eq!(
             instance_body(&form(["n", "", "h", "99999", "", "", "", "", "", ""])).unwrap_err(),
-            "Port must be a number between 1 and 65535"
+            "El puerto debe ser un número entre 1 y 65535"
         );
         assert_eq!(
             instance_body(&form(["n", "", "h", "", "", "", "", "", "", ""])).unwrap(),
@@ -2176,11 +2335,11 @@ mod tests {
         );
         assert_eq!(
             instance_body(&form(["n", "", "h", "", "", "kerberos", "", "", "", ""])).unwrap_err(),
-            "SQL auth must be windows or sql"
+            "La autenticación SQL debe ser windows o sql"
         );
         assert_eq!(
             instance_body(&form(["n", "", "h", "", "", "", "", "", "", "bogus"])).unwrap_err(),
-            "Unknown category \"bogus\""
+            "Categoría desconocida \"bogus\""
         );
     }
 
@@ -2231,20 +2390,20 @@ mod tests {
         );
         assert_eq!(
             instance_update_body(&form(["", "", "h", "", "", "", "", "", "", ""])).unwrap_err(),
-            "Name is required"
+            "El nombre es obligatorio"
         );
         assert_eq!(
             instance_update_body(&form(["n", "", "", "", "", "", "", "", "", ""])).unwrap_err(),
-            "Host is required"
+            "El host es obligatorio"
         );
         assert_eq!(
             instance_update_body(&form(["n", "", "h", "0", "", "", "", "", "", ""])).unwrap_err(),
-            "Port must be a number between 1 and 65535"
+            "El puerto debe ser un número entre 1 y 65535"
         );
         assert_eq!(
             instance_update_body(&form(["n", "", "h", "", "", "kerberos", "", "", "", ""]))
                 .unwrap_err(),
-            "SQL auth must be windows or sql"
+            "La autenticación SQL debe ser windows o sql"
         );
     }
 
@@ -2303,6 +2462,7 @@ mod tests {
             window_minutes: "10".into(),
             channel: "webhook".into(),
             target: "https://hook.example/x".into(),
+            silence_minutes: "60".into(),
         }
     }
 
@@ -2320,7 +2480,8 @@ mod tests {
                 "threshold":5,
                 "window_seconds":600,
                 "notify_channel":"webhook",
-                "notify_target":"https://hook.example/x"
+                "notify_target":"https://hook.example/x",
+                "silence_minutes":60
             })
         );
         let minimal = RuleDraft {
@@ -2335,6 +2496,7 @@ mod tests {
             window_minutes: "1".into(),
             channel: "log".into(),
             target: "ignored".into(),
+            silence_minutes: "".into(),
         };
         assert_eq!(
             rule_body(&minimal).unwrap(),
@@ -2345,7 +2507,8 @@ mod tests {
                 "threshold":1,
                 "window_seconds":60,
                 "notify_channel":"log",
-                "notify_target":""
+                "notify_target":"",
+                "silence_minutes":0
             })
         );
     }
@@ -2354,34 +2517,34 @@ mod tests {
     fn rule_body_validates_fields() {
         let mut d = rule_draft();
         d.name = " ".into();
-        assert_eq!(rule_body(&d).unwrap_err(), "Name is required");
+        assert_eq!(rule_body(&d).unwrap_err(), "El nombre es obligatorio");
 
         let mut d = rule_draft();
         d.category = "bogus".into();
         assert_eq!(
             rule_body(&d).unwrap_err(),
-            "Category must be any, login, ddl, dml, permission or admin"
+            "La categoría debe ser any, login, ddl, dml, permission o admin"
         );
 
         let mut d = rule_draft();
         d.outcome = "maybe".into();
         assert_eq!(
             rule_body(&d).unwrap_err(),
-            "Outcome must be any, success or failed"
+            "El resultado debe ser any, success o failed"
         );
 
         let mut d = rule_draft();
         d.group_by.clear();
         assert_eq!(
             rule_body(&d).unwrap_err(),
-            "Group by needs at least one field"
+            "Agrupar por necesita al menos un campo"
         );
 
         let mut d = rule_draft();
         d.group_by = vec!["bogus".into()];
         assert_eq!(
             rule_body(&d).unwrap_err(),
-            "Group by field \"bogus\" not allowed"
+            "El campo de agrupación \"bogus\" no está permitido"
         );
 
         for bad in ["", "0", "-1", "abc"] {
@@ -2389,7 +2552,7 @@ mod tests {
             d.threshold = bad.into();
             assert_eq!(
                 rule_body(&d).unwrap_err(),
-                "Threshold must be a whole number >= 1"
+                "El umbral debe ser un número entero >= 1"
             );
         }
         for bad in ["", "0", "-5", "1.5"] {
@@ -2397,26 +2560,154 @@ mod tests {
             d.window_minutes = bad.into();
             assert_eq!(
                 rule_body(&d).unwrap_err(),
-                "Window (minutes) must be a whole number >= 1"
+                "La ventana (minutos) debe ser un número entero >= 1"
             );
         }
+        for bad in ["-1", "abc", "1.5"] {
+            let mut d = rule_draft();
+            d.silence_minutes = bad.into();
+            assert_eq!(
+                rule_body(&d).unwrap_err(),
+                "El silencio (minutos) debe ser un número entero >= 0"
+            );
+        }
+        let mut d = rule_draft();
+        d.silence_minutes = "0".into();
+        assert_eq!(rule_body(&d).unwrap()["silence_minutes"], 0);
 
         let mut d = rule_draft();
-        d.channel = "email".into();
-        assert_eq!(rule_body(&d).unwrap_err(), "Channel must be log or webhook");
+        d.channel = "sms".into();
+        assert_eq!(
+            rule_body(&d).unwrap_err(),
+            "El canal debe ser log, webhook, email o slack"
+        );
 
         let mut d = rule_draft();
         d.channel = "webhook".into();
         d.target = " ".into();
         assert_eq!(
             rule_body(&d).unwrap_err(),
-            "Webhook target is required for the webhook channel"
+            "El destino del webhook es obligatorio para el canal webhook"
         );
         d.target = "ftp://hook.example".into();
         assert_eq!(
             rule_body(&d).unwrap_err(),
-            "Webhook target must be an http:// or https:// URL"
+            "La URL del webhook debe empezar por http:// o https://"
         );
+    }
+
+    #[test]
+    fn rule_body_accepts_email_and_slack_channels() {
+        let mut email = rule_draft();
+        email.channel = "email".into();
+        email.target = "ops@example.com, dba@example.com".into();
+        let body = rule_body(&email).unwrap();
+        assert_eq!(body["notify_channel"], "email");
+        assert_eq!(body["notify_target"], "ops@example.com, dba@example.com");
+        assert_eq!(body["silence_minutes"], 60);
+
+        let mut bad_email = rule_draft();
+        bad_email.channel = "email".into();
+        bad_email.target = "".into();
+        assert_eq!(
+            rule_body(&bad_email).unwrap_err(),
+            "El destino de correo es obligatorio para el canal email"
+        );
+        bad_email.target = "ops, dba@example.com".into();
+        assert_eq!(
+            rule_body(&bad_email).unwrap_err(),
+            "Los correos deben estar separados por coma y ser direcciones válidas"
+        );
+        bad_email.target = "ops@example.com, ".into();
+        assert_eq!(
+            rule_body(&bad_email).unwrap_err(),
+            "Los correos deben estar separados por coma y ser direcciones válidas"
+        );
+        bad_email.target = "a b@example.com".into();
+        assert_eq!(
+            rule_body(&bad_email).unwrap_err(),
+            "Los correos deben estar separados por coma y ser direcciones válidas"
+        );
+
+        let mut slack = rule_draft();
+        slack.channel = "slack".into();
+        slack.target = "https://hooks.slack.com/services/T/B/X".into();
+        let body = rule_body(&slack).unwrap();
+        assert_eq!(body["notify_channel"], "slack");
+        assert_eq!(
+            body["notify_target"],
+            "https://hooks.slack.com/services/T/B/X"
+        );
+
+        slack.target = " ".into();
+        assert_eq!(
+            rule_body(&slack).unwrap_err(),
+            "El destino de Slack es obligatorio para el canal slack"
+        );
+        slack.target = "hooks.slack.com".into();
+        assert_eq!(
+            rule_body(&slack).unwrap_err(),
+            "La URL del webhook de Slack debe empezar por http:// o https://"
+        );
+    }
+
+    #[test]
+    fn alarm_rule_parses_silence_and_new_channels() {
+        let rules: Vec<AlarmRule> = serde_json::from_str(
+            r#"[{"id":"r1","name":"Mail","notify_channel":"email","silence_minutes":60,"enabled":true},{"id":"r2","name":"Slack","notify_channel":"slack","enabled":false}]"#,
+        )
+        .unwrap();
+        assert_eq!(rules[0].notify_channel, "email");
+        assert_eq!(rules[0].silence_minutes, 60);
+        assert_eq!(rules[1].notify_channel, "slack");
+        assert_eq!(rules[1].silence_minutes, 0);
+    }
+
+    #[test]
+    fn storage_json_parses_and_retention_body_validates() {
+        let storage: StorageInfo = serde_json::from_str(
+            r#"{"events":42,"db_bytes":1048576,"wal_bytes":2048,"oldest_event_at":"2026-01-01T00:00:00Z","newest_event_at":null,"retention_days":30}"#,
+        )
+        .unwrap();
+        assert_eq!(storage.events, 42);
+        assert_eq!(storage.db_bytes, 1_048_576);
+        assert_eq!(storage.wal_bytes, 2_048);
+        assert_eq!(
+            storage.oldest_event_at.as_deref(),
+            Some("2026-01-01T00:00:00Z")
+        );
+        assert_eq!(storage.newest_event_at, None);
+        assert_eq!(storage.retention_days, 30);
+
+        let empty: StorageInfo = serde_json::from_str(
+            r#"{"events":0,"db_bytes":0,"wal_bytes":0,"oldest_event_at":null,"newest_event_at":null,"retention_days":0}"#,
+        )
+        .unwrap();
+        assert_eq!(empty.events, 0);
+        assert_eq!(empty.oldest_event_at, None);
+        assert_eq!(empty.retention_days, 0);
+
+        assert_eq!(storage_update_body(0).unwrap(), json!({"retention_days":0}));
+        assert_eq!(storage_update_body(7).unwrap(), json!({"retention_days":7}));
+        assert_eq!(
+            storage_update_body(-1).unwrap_err(),
+            "La retención debe ser un número entero >= 0"
+        );
+        assert_eq!(parse_retention_days(" 30 ").unwrap(), 30);
+        assert_eq!(parse_retention_days("0").unwrap(), 0);
+        assert!(parse_retention_days("").is_err());
+        assert!(parse_retention_days("-2").is_err());
+        assert!(parse_retention_days("abc").is_err());
+    }
+
+    #[test]
+    fn backup_filename_and_path_match_attachment_contract() {
+        let now = DateTime::parse_from_rfc3339("2026-03-05T14:30:10Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        assert_eq!(backup_filename(now), "sqlaudit-backup-20260305-143010.zip");
+        assert_eq!(backup_path(), "/api/backup");
+        assert_eq!(storage_path(), "/api/storage");
     }
 
     #[test]
@@ -2551,7 +2842,9 @@ mod tests {
             .err()
             .expect("missing file should fail");
         assert!(
-            err.starts_with(&format!("cannot load CA certificate {missing_str}: ")),
+            err.starts_with(&format!(
+                "no se pudo cargar el certificado CA {missing_str}: "
+            )),
             "{err}"
         );
 
@@ -2562,7 +2855,7 @@ mod tests {
             .err()
             .expect("non-PEM file should fail");
         assert!(
-            err.starts_with(&format!("cannot load CA certificate {junk_str}: ")),
+            err.starts_with(&format!("no se pudo cargar el certificado CA {junk_str}: ")),
             "{err}"
         );
 
@@ -2577,7 +2870,9 @@ mod tests {
             .err()
             .expect("invalid PEM should fail");
         assert!(
-            err.starts_with(&format!("cannot load CA certificate {broken_str}: ")),
+            err.starts_with(&format!(
+                "no se pudo cargar el certificado CA {broken_str}: "
+            )),
             "{err}"
         );
 
@@ -2588,7 +2883,7 @@ mod tests {
             .expect("empty file should fail");
         assert!(
             err.starts_with(&format!(
-                "cannot load CA certificate {}: ",
+                "no se pudo cargar el certificado CA {}: ",
                 empty.to_str().unwrap()
             )),
             "{err}"
@@ -2779,15 +3074,15 @@ mod tests {
         assert_eq!(optional_version_label(None), None);
         assert_eq!(
             control_plane_version_line(Some("0.1.6")),
-            "control plane v0.1.6"
+            "plano de control v0.1.6"
         );
         assert_eq!(
             control_plane_version_line(None),
-            "control plane version unknown"
+            "versión del plano de control desconocida"
         );
         assert_eq!(
             control_plane_version_line(Some(" ")),
-            "control plane version unknown"
+            "versión del plano de control desconocida"
         );
     }
 
@@ -2812,14 +3107,14 @@ mod tests {
         assert!(!agents[3].update_available);
         assert_eq!(
             update_badge(&agents[1]),
-            Some("update available → v0.1.6".to_string())
+            Some("actualización disponible → v0.1.6".to_string())
         );
         assert_eq!(update_badge(&agents[0]), None);
         assert_eq!(update_badge(&agents[2]), None);
         assert_eq!(update_badge(&agents[3]), None);
         assert_eq!(
             update_badge(&agents[4]),
-            Some("update available".to_string())
+            Some("actualización disponible".to_string())
         );
     }
 }
@@ -2888,11 +3183,16 @@ mod dashboard_tests {
         );
         assert_eq!(
             DashRange::ALL.map(DashRange::label),
-            ["24h", "7d", "30d", "All"]
+            ["24h", "7d", "30d", "Todo"]
         );
         assert_eq!(
             DashRange::ALL.map(DashRange::window_label),
-            ["last 24h", "last 7d", "last 30d", "all time"]
+            [
+                "últimas 24 h",
+                "últimos 7 d",
+                "últimos 30 d",
+                "todo el tiempo"
+            ]
         );
         assert_eq!(DashRange::Last30d.next(), DashRange::All);
         assert_eq!(DashRange::All.next(), DashRange::Last24h);

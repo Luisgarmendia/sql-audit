@@ -49,11 +49,11 @@ const MONO: &str = "Menlo";
 const MONO: &str = "DejaVu Sans Mono";
 
 const CATEGORIES: [(&str, &str); 5] = [
-    ("login", "Login"),
+    ("login", "Acceso"),
     ("ddl", "DDL"),
     ("dml", "DML"),
-    ("permission", "Permission"),
-    ("admin", "Admin"),
+    ("permission", "Permisos"),
+    ("admin", "Administración"),
 ];
 
 const W_BAR: f32 = 2.0;
@@ -79,6 +79,7 @@ pub enum View {
     Agents,
     Alarms,
     Noise,
+    Settings,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -118,6 +119,7 @@ const RULE_THRESHOLD_FIELD: usize = 11;
 const RULE_WINDOW_FIELD: usize = 12;
 const RULE_CHANNEL_FIELD: usize = 13;
 const RULE_TARGET_FIELD: usize = 14;
+const RULE_SILENCE_FIELD: usize = 15;
 
 #[derive(Clone)]
 enum FieldKind {
@@ -227,16 +229,20 @@ impl TextForm {
         Self {
             mode: FormMode::AddServer,
             fields: vec![
-                text_field("Name *", ""),
-                text_field("ID (optional)", ""),
+                text_field("Nombre *", ""),
+                text_field("ID (opcional)", ""),
                 text_field("Host *", ""),
-                text_field("Port (default 1433)", ""),
-                text_field("Environment", ""),
-                choice_field("SQL auth (windows|sql)", "windows", &["windows", "sql"]),
-                text_field("SQL username", ""),
-                secret_field("SQL password", None),
-                text_field("Audit path", ""),
-                text_field("Categories (comma list)", ""),
+                text_field("Puerto (por defecto 1433)", ""),
+                text_field("Entorno", ""),
+                choice_field(
+                    "Autenticación SQL (windows|sql)",
+                    "windows",
+                    &["windows", "sql"],
+                ),
+                text_field("Usuario SQL", ""),
+                secret_field("Contraseña SQL", None),
+                text_field("Ruta de auditoría", ""),
+                text_field("Categorías (lista separada por comas)", ""),
             ],
             active: 0,
             error: None,
@@ -255,23 +261,29 @@ impl TextForm {
         Self {
             mode: FormMode::EditServer,
             fields: vec![
-                text_field("Name *", instance.name.clone()),
+                text_field("Nombre *", instance.name.clone()),
                 static_field("ID", instance.id.clone()),
                 text_field("Host *", instance.host.clone()),
                 text_field(
-                    "Port (default 1433)",
+                    "Puerto (por defecto 1433)",
                     if instance.port > 0 {
                         instance.port.to_string()
                     } else {
                         String::new()
                     },
                 ),
-                text_field("Environment", instance.environment.clone()),
-                choice_field("SQL auth (windows|sql)", auth, &["windows", "sql"]),
-                text_field("SQL username", instance.sql_username.clone()),
-                secret_field("SQL password", Some("leave blank to keep current")),
-                text_field("Audit path", instance.audit_path.clone()),
-                text_field("Categories (comma list)", instance.categories.join(",")),
+                text_field("Entorno", instance.environment.clone()),
+                choice_field("Autenticación SQL (windows|sql)", auth, &["windows", "sql"]),
+                text_field("Usuario SQL", instance.sql_username.clone()),
+                secret_field(
+                    "Contraseña SQL",
+                    Some("déjalo vacío para mantener la actual"),
+                ),
+                text_field("Ruta de auditoría", instance.audit_path.clone()),
+                text_field(
+                    "Categorías (lista separada por comas)",
+                    instance.categories.join(","),
+                ),
             ],
             active: 0,
             error: None,
@@ -284,31 +296,32 @@ impl TextForm {
         let mut instance_options = vec!["any".to_string()];
         instance_options.extend(instances.iter().map(|instance| instance.id.clone()));
         let mut fields = vec![
-            text_field("Name *", ""),
+            text_field("Nombre *", ""),
             choice_field(
-                "Category",
+                "Categoría",
                 "any",
                 &["any", "login", "ddl", "dml", "permission", "admin"],
             ),
-            text_field("Action (optional)", ""),
-            choice_field("Outcome", "any", &["any", "success", "failed"]),
+            text_field("Acción (opcional)", ""),
+            choice_field("Resultado", "any", &["any", "success", "failed"]),
             FormField {
-                label: "Instance",
+                label: "Instancia",
                 value: "any".to_string(),
                 kind: FieldKind::Choice {
                     options: instance_options,
                 },
             },
-            text_field("Database (optional)", ""),
-            toggle_field("Group by: principal", false),
-            toggle_field("Group by: instance_id", false),
-            toggle_field("Group by: database_name", false),
-            toggle_field("Group by: client_host", false),
-            toggle_field("Group by: action", false),
-            text_field("Threshold (events, >= 1)", "5"),
-            text_field("Window (minutes, >= 1)", "10"),
-            choice_field("Channel", "log", &["log", "webhook"]),
-            text_field("Webhook target", ""),
+            text_field("Base de datos (opcional)", ""),
+            toggle_field("Agrupar por: principal", false),
+            toggle_field("Agrupar por: ID de instancia", false),
+            toggle_field("Agrupar por: base de datos", false),
+            toggle_field("Agrupar por: host cliente", false),
+            toggle_field("Agrupar por: acción", false),
+            text_field("Umbral (eventos, >= 1)", "5"),
+            text_field("Ventana (minutos, >= 1)", "10"),
+            choice_field("Canal", "log", &["log", "webhook", "email", "slack"]),
+            text_field("Destino", ""),
+            text_field("Silencio (minutos)", "0"),
         ];
         fields[RULE_TARGET_FIELD].kind = FieldKind::Text {
             secret: false,
@@ -326,10 +339,29 @@ impl TextForm {
 
     fn is_visible(&self, index: usize) -> bool {
         match self.mode {
-            FormMode::NewRule if index == RULE_TARGET_FIELD => {
-                self.fields[RULE_CHANNEL_FIELD].value == "webhook"
-            }
+            FormMode::NewRule if index == RULE_TARGET_FIELD => matches!(
+                self.fields[RULE_CHANNEL_FIELD].value.as_str(),
+                "webhook" | "email" | "slack"
+            ),
             _ => true,
+        }
+    }
+
+    fn target_placeholder(&self) -> &'static str {
+        match self.fields[RULE_CHANNEL_FIELD].value.as_str() {
+            "email" => "correos separados por coma",
+            "slack" => "URL del webhook de Slack",
+            _ => "https://...",
+        }
+    }
+
+    fn text_placeholder(&self, index: usize) -> Option<&'static str> {
+        if self.mode == FormMode::NewRule && index == RULE_TARGET_FIELD {
+            return Some(self.target_placeholder());
+        }
+        match &self.fields[index].kind {
+            FieldKind::Text { placeholder, .. } => *placeholder,
+            _ => None,
         }
     }
 
@@ -457,10 +489,11 @@ enum PendingSave {
     Script {
         text: String,
     },
+    Backup,
 }
 
 impl View {
-    pub const ALL: [View; 7] = [
+    pub const ALL: [View; 8] = [
         View::Dashboard,
         View::Audit,
         View::Instances,
@@ -468,6 +501,7 @@ impl View {
         View::Agents,
         View::Alarms,
         View::Noise,
+        View::Settings,
     ];
 
     pub fn index(self) -> usize {
@@ -480,18 +514,20 @@ impl View {
             View::Alarms => 5,
             // Slot 6 belongs to the alarm rules table.
             View::Noise => 7,
+            View::Settings => 8,
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            View::Dashboard => "Dashboard",
-            View::Audit => "Audit log",
-            View::Instances => "Instances",
-            View::Databases => "Databases",
-            View::Agents => "Agents",
-            View::Alarms => "Alarms",
-            View::Noise => "Noise / Exclusions",
+            View::Dashboard => "Panel",
+            View::Audit => "Registro de auditoría",
+            View::Instances => "Instancias",
+            View::Databases => "Bases de datos",
+            View::Agents => "Agentes",
+            View::Alarms => "Alarmas",
+            View::Noise => "Ruido / Exclusiones",
+            View::Settings => "Ajustes",
         }
     }
 
@@ -504,6 +540,7 @@ impl View {
             View::Agents => "5",
             View::Alarms => "6",
             View::Noise => "7",
+            View::Settings => "8",
         }
     }
 }
@@ -520,14 +557,14 @@ pub struct ControlPlane {
     loading: bool,
     error: Option<String>,
     last_updated: Option<SystemTime>,
-    selected: [usize; 8],
+    selected: [usize; 9],
     expanded_event: Option<String>,
     search_focused: bool,
     search_draft: String,
     open_picker: Option<Picker>,
     picker_highlight: usize,
     focus_handle: FocusHandle,
-    scroll: [ScrollHandle; 8],
+    scroll: [ScrollHandle; 9],
     fetch_generation: u64,
     dashboard: Option<Dashboard>,
     dashboard_range: DashRange,
@@ -548,6 +585,12 @@ pub struct ControlPlane {
     save_prompt: SavePrompt,
     pending_save: Option<PendingSave>,
     last_save_folder: Option<String>,
+    storage: Option<api::StorageInfo>,
+    storage_loading: bool,
+    storage_error: Option<String>,
+    storage_generation: u64,
+    retention_draft: String,
+    retention_focused: bool,
 }
 
 impl ControlPlane {
@@ -573,7 +616,7 @@ impl ControlPlane {
             loading: false,
             error: startup_error,
             last_updated: None,
-            selected: [0; 8],
+            selected: [0; 9],
             expanded_event: None,
             search_focused: false,
             search_draft: String::new(),
@@ -601,6 +644,12 @@ impl ControlPlane {
             save_prompt: SavePrompt::default(),
             pending_save: None,
             last_save_folder: None,
+            storage: None,
+            storage_loading: false,
+            storage_error: None,
+            storage_generation: 0,
+            retention_draft: String::new(),
+            retention_focused: false,
         };
         app.spawn_timers(cx);
         app.refresh(cx);
@@ -681,12 +730,56 @@ impl ControlPlane {
         .detach();
     }
 
+    /// Fetches storage settings and retention for the Settings view.
+    fn refresh_storage(&mut self, cx: &mut Context<Self>) {
+        self.storage_generation = self.storage_generation.wrapping_add(1);
+        let generation = self.storage_generation;
+        if self.startup_error.is_some() {
+            return;
+        }
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        self.storage_loading = true;
+        cx.notify();
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move { api::fetch_storage(&api_base, &token, &tls) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.storage_generation != generation {
+                    return;
+                }
+                this.storage_loading = false;
+                match result {
+                    Ok(storage) => {
+                        if !this.retention_focused {
+                            this.retention_draft = storage.retention_days.to_string();
+                        }
+                        this.storage = Some(storage);
+                        this.storage_error = None;
+                    }
+                    Err(api::FetchError::Unauthorized) => this.unauthorized = true,
+                    Err(api::FetchError::Other(message)) => this.storage_error = Some(message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.view == View::Dashboard {
             self.refresh_dashboard(cx);
         }
         if self.view == View::Noise {
             self.refresh_noise(cx);
+        }
+        if self.view == View::Settings {
+            self.refresh_storage(cx);
         }
         self.fetch_generation = self.fetch_generation.wrapping_add(1);
         let generation = self.fetch_generation;
@@ -762,8 +855,9 @@ impl ControlPlane {
                 snapshot.alarms.incidents.len(),
                 snapshot.alarms.rules.len(),
                 0,
+                0,
             ],
-            None => [0; 8],
+            None => [0; 9],
         };
         for (slot, count) in self.selected.iter_mut().zip(counts) {
             *slot = (*slot).min(count.saturating_sub(1));
@@ -775,7 +869,7 @@ impl ControlPlane {
             return 0;
         };
         match self.view {
-            View::Dashboard | View::Noise => 0,
+            View::Dashboard | View::Noise | View::Settings => 0,
             View::Audit => snapshot.events.items.len(),
             View::Instances => snapshot.instances.len(),
             View::Databases => snapshot.databases.len(),
@@ -882,7 +976,7 @@ impl ControlPlane {
                 self.selected[view.index()] = index;
                 self.activate_selection(cx);
             }
-            View::Dashboard | View::Agents | View::Alarms | View::Noise => {
+            View::Dashboard | View::Agents | View::Alarms | View::Noise | View::Settings => {
                 self.select_row(view, index, cx)
             }
         }
@@ -941,13 +1035,14 @@ impl ControlPlane {
                 filters.database = Some(database_name);
                 self.open_audit(filters, None, cx);
             }
-            View::Dashboard | View::Agents | View::Alarms | View::Noise => {}
+            View::Dashboard | View::Agents | View::Alarms | View::Noise | View::Settings => {}
         }
     }
 
     /// Switches to the Audit log with `filters` applied, optionally expanding
     /// one event once the refreshed list contains it.
     fn open_audit(&mut self, filters: Filters, expand: Option<String>, cx: &mut Context<Self>) {
+        self.retention_focused = false;
         self.search_draft = filters.q.clone();
         self.filters = filters;
         self.search_focused = false;
@@ -976,11 +1071,11 @@ impl ControlPlane {
 
     fn copy_text(&mut self, label: &str, text: String, cx: &mut Context<Self>) {
         if text.is_empty() {
-            self.transient_notice(format!("{label} is empty, nothing copied"), WARN, cx);
+            self.transient_notice(format!("{label} está vacío, no se copió nada"), WARN, cx);
             return;
         }
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.transient_notice(format!("Copied {label}"), OK, cx);
+        self.transient_notice(format!("Copiado {label}"), OK, cx);
     }
 
     fn copy_expanded_json(&mut self, cx: &mut Context<Self>) {
@@ -991,7 +1086,7 @@ impl ControlPlane {
         }) else {
             return;
         };
-        self.copy_text("raw JSON", text, cx);
+        self.copy_text("JSON sin procesar", text, cx);
     }
 
     /// Applies one of the event's values as an Audit log filter and refreshes.
@@ -1001,7 +1096,7 @@ impl ControlPlane {
         self.open_picker = None;
         self.filters_changed(cx);
         self.transient_notice(
-            format!("Filtering by {}: {value}", kind.label()),
+            format!("Filtrando por {}: {value}", kind.label()),
             ACCENT,
             cx,
         );
@@ -1033,7 +1128,7 @@ impl ControlPlane {
             self.search_draft.clear();
             self.open_picker = None;
             self.expanded_event = None;
-            self.selected = [0; 8];
+            self.selected = [0; 9];
             self.refresh(cx);
         }
     }
@@ -1050,12 +1145,16 @@ impl ControlPlane {
             self.confirm_delete = None;
             self.notice = None;
             self.scripts = None;
+            self.retention_focused = false;
             self.noise.reset_transient();
             if view == View::Dashboard {
                 self.refresh_dashboard(cx);
             }
             if view == View::Noise {
                 self.refresh_noise(cx);
+            }
+            if view == View::Settings {
+                self.refresh_storage(cx);
             }
             cx.notify();
         }
@@ -1097,7 +1196,7 @@ impl ControlPlane {
             Picker::Database => {
                 let mut options = vec![PickerOption {
                     value: PickerValue::Database(None),
-                    label: "all databases".to_string(),
+                    label: "todas las bases de datos".to_string(),
                 }];
                 if let Some(snapshot) = &self.snapshot {
                     for name in api::database_names_for(
@@ -1124,15 +1223,15 @@ impl ControlPlane {
             Picker::Outcome => vec![
                 PickerOption {
                     value: PickerValue::Outcome(None),
-                    label: "any outcome".to_string(),
+                    label: "cualquier resultado".to_string(),
                 },
                 PickerOption {
                     value: PickerValue::Outcome(Some(true)),
-                    label: "success".to_string(),
+                    label: "éxito".to_string(),
                 },
                 PickerOption {
                     value: PickerValue::Outcome(Some(false)),
-                    label: "failed".to_string(),
+                    label: "fallido".to_string(),
                 },
             ],
         }
@@ -1145,7 +1244,7 @@ impl ControlPlane {
     ) -> Vec<PickerOption> {
         let mut options = vec![PickerOption {
             value: wrap(None),
-            label: "all instances".to_string(),
+            label: "todas las instancias".to_string(),
         }];
         if let Some(snapshot) = &self.snapshot {
             for instance in &snapshot.instances {
@@ -1292,6 +1391,7 @@ impl ControlPlane {
     }
 
     fn focus_search(&mut self, cx: &mut Context<Self>) {
+        self.retention_focused = false;
         if self.view != View::Audit {
             self.view = View::Audit;
             self.expanded_event = None;
@@ -1449,6 +1549,10 @@ impl ControlPlane {
             self.scripts_key(event, cx);
             return;
         }
+        if self.view == View::Settings && self.retention_focused {
+            self.on_retention_key(event, cx);
+            return;
+        }
         if primary || modifiers.alt {
             return;
         }
@@ -1520,6 +1624,12 @@ impl ControlPlane {
             "e" if self.view == View::Instances => self.edit_selected_instance(cx),
             "p" if self.view == View::Instances => self.ask_prepare_os(cx),
             "s" if self.view == View::Instances => self.open_scripts(cx),
+            "e" if self.view == View::Settings => {
+                self.retention_focused = true;
+                cx.notify();
+            }
+            "s" if self.view == View::Settings => self.submit_retention(cx),
+            "b" if self.view == View::Settings => self.open_backup_save_chooser(cx),
             "u" if self.view == View::Agents => self.update_selected_agent(cx),
             "j" | "down" => self.move_selection(1, cx),
             "k" | "up" => self.move_selection(-1, cx),
@@ -1532,6 +1642,7 @@ impl ControlPlane {
             "5" => self.set_view(View::Agents, cx),
             "6" => self.set_view(View::Alarms, cx),
             "7" => self.set_view(View::Noise, cx),
+            "8" => self.set_view(View::Settings, cx),
             "r" => self.refresh(cx),
             "q" => cx.quit(),
             _ => {}
@@ -1611,12 +1722,12 @@ impl ControlPlane {
             return;
         };
         let done = if action == "ack" {
-            "Incident acknowledged"
+            "Incidencia reconocida"
         } else {
-            "Incident resolved"
+            "Incidencia resuelta"
         };
         self.run_action(
-            format!("Updating incident {id}…"),
+            format!("Actualizando incidencia {id}…"),
             move |base, token, tls| {
                 api::incident_action(base, token, tls, &id, action).map(|_| done.to_string())
             },
@@ -1634,12 +1745,16 @@ impl ControlPlane {
         else {
             return;
         };
-        let state = if enabled { "enabled" } else { "disabled" };
+        let state = if enabled {
+            "habilitada"
+        } else {
+            "deshabilitada"
+        };
         self.run_action(
-            format!("Updating rule {name}…"),
+            format!("Actualizando regla {name}…"),
             move |base, token, tls| {
                 api::set_rule_enabled(base, token, tls, &id, enabled)
-                    .map(|_| format!("Rule {name} {state}"))
+                    .map(|_| format!("Regla {name} {state}"))
             },
             cx,
         );
@@ -1658,7 +1773,7 @@ impl ControlPlane {
         if self.confirm_delete.as_deref() != Some(id.as_str()) {
             self.confirm_delete = Some(id);
             self.set_notice(
-                format!("Press d or Enter again, or click delete again, to delete rule {name} · any other key cancels"),
+                format!("Pulsa d o Enter de nuevo, o haz clic en eliminar otra vez, para borrar la regla {name} · cualquier otra tecla cancela"),
                 WARN,
                 cx,
             );
@@ -1666,9 +1781,9 @@ impl ControlPlane {
         }
         self.confirm_delete = None;
         self.run_action(
-            format!("Deleting rule {name}…"),
+            format!("Eliminando regla {name}…"),
             move |base, token, tls| {
-                api::delete_rule(base, token, tls, &id).map(|_| format!("Rule {name} deleted"))
+                api::delete_rule(base, token, tls, &id).map(|_| format!("Regla {name} eliminada"))
             },
             cx,
         );
@@ -1676,10 +1791,11 @@ impl ControlPlane {
 
     fn create_template_rule(&mut self, cx: &mut Context<Self>) {
         self.run_action(
-            "Creating template rule…".to_string(),
+            "Creando regla de plantilla…".to_string(),
             |base, token, tls| {
-                api::create_rule(base, token, tls, &api::template_rule_body())
-                    .map(|_| "Template rule created (login · LOGIN_FAILED, ≥5 in 10m)".to_string())
+                api::create_rule(base, token, tls, &api::template_rule_body()).map(|_| {
+                    "Regla de plantilla creada (login · LOGIN_FAILED, ≥5 en 10m)".to_string()
+                })
             },
             cx,
         );
@@ -1714,7 +1830,7 @@ impl ControlPlane {
         let id = instance.id.clone();
         self.instance_detail_generation = self.instance_detail_generation.wrapping_add(1);
         let generation = self.instance_detail_generation;
-        self.set_notice(format!("Loading instance {id}…"), ACCENT, cx);
+        self.set_notice(format!("Cargando instancia {id}…"), ACCENT, cx);
         let api_base = self.api_base.clone();
         let tls = self.tls.clone();
         cx.spawn(async move |this, cx| {
@@ -1738,7 +1854,7 @@ impl ControlPlane {
                     Err(message) => {
                         this.form = Some(TextForm::edit_server(&instance));
                         this.set_notice(
-                            format!("Could not load instance detail: {message}"),
+                            format!("No se pudo cargar el detalle de la instancia: {message}"),
                             FAIL,
                             cx,
                         );
@@ -1764,7 +1880,7 @@ impl ControlPlane {
     fn ask_prepare_os_for(&mut self, instance_id: String, cx: &mut Context<Self>) {
         self.set_notice(
             format!(
-                "Download installer for {instance_id}: press w for Windows or l for Linux · Esc cancels"
+                "Descargar instalador para {instance_id}: pulsa w para Windows o l para Linux · Esc cancela"
             ),
             ACCENT,
             cx,
@@ -1793,7 +1909,7 @@ impl ControlPlane {
             return;
         };
         if !update_available {
-            self.transient_notice(format!("Agent {agent_id} is up to date"), MUTED, cx);
+            self.transient_notice(format!("El agente {agent_id} está al día"), MUTED, cx);
             return;
         }
         self.ask_prepare_os_for(instance_id, cx);
@@ -1817,6 +1933,7 @@ impl ControlPlane {
         self.pending_save = Some(pending);
         self.pending_prepare = None;
         self.search_focused = false;
+        self.retention_focused = false;
         self.open_picker = None;
         self.notice = None;
         cx.notify();
@@ -1843,7 +1960,7 @@ impl ControlPlane {
                     Some(Ok(request)) => {
                         self.last_save_folder = Some(request.folder.display().to_string());
                         self.set_notice(
-                            format!("Saved script: {}", request.path.display()),
+                            format!("Script guardado: {}", request.path.display()),
                             OK,
                             cx,
                         );
@@ -1870,6 +1987,19 @@ impl ControlPlane {
                     None => {}
                 }
             }
+            PendingSave::Backup => {
+                let outcome = self
+                    .save_prompt
+                    .confirm(|folder, _path| api::ensure_folder(folder));
+                match outcome {
+                    Some(Ok(request)) => self.start_backup_download(request, cx),
+                    Some(Err(_)) => {
+                        self.pending_save = Some(PendingSave::Backup);
+                        cx.notify();
+                    }
+                    None => {}
+                }
+            }
         }
     }
 
@@ -1885,7 +2015,7 @@ impl ControlPlane {
             return;
         };
         self.set_notice(
-            format!("Downloading {os} installer for {instance_id}…"),
+            format!("Descargando instalador {os} para {instance_id}…"),
             ACCENT,
             cx,
         );
@@ -1906,11 +2036,129 @@ impl ControlPlane {
                 match result {
                     Ok(path) => {
                         this.last_save_folder = Some(folder_text);
-                        this.set_notice(format!("Saved installer: {}", path.display()), OK, cx);
+                        this.set_notice(format!("Instalador guardado: {}", path.display()), OK, cx);
                     }
                     Err(message) => this.set_notice(message, FAIL, cx),
                 }
                 this.refresh(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn on_retention_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let Keystroke {
+            modifiers,
+            key,
+            key_char,
+            ..
+        } = &event.keystroke;
+        let pressed = key.as_str();
+        let primary = modifiers.control || modifiers.platform;
+        match pressed {
+            "escape" => {
+                self.retention_focused = false;
+                if let Some(storage) = &self.storage {
+                    self.retention_draft = storage.retention_days.to_string();
+                }
+                cx.notify();
+                return;
+            }
+            "enter" if !event.is_held => {
+                self.submit_retention(cx);
+                return;
+            }
+            "backspace" => {
+                self.retention_draft.pop();
+                cx.notify();
+                return;
+            }
+            "v" if primary => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    let line = text.lines().next().unwrap_or("");
+                    let digits: String = line.chars().filter(|ch| ch.is_ascii_digit()).collect();
+                    if !digits.is_empty() {
+                        self.retention_draft.push_str(&digits);
+                        cx.notify();
+                    }
+                }
+                return;
+            }
+            _ => {}
+        }
+        if primary || modifiers.alt {
+            return;
+        }
+        if let Some(text) = key_char.as_deref() {
+            if !text.chars().any(char::is_control) {
+                let mut changed = false;
+                for ch in text.chars() {
+                    if ch.is_ascii_digit() {
+                        self.retention_draft.push(ch);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn submit_retention(&mut self, cx: &mut Context<Self>) {
+        let days = match api::parse_retention_days(&self.retention_draft) {
+            Ok(days) => days,
+            Err(message) => {
+                self.set_notice(message, FAIL, cx);
+                return;
+            }
+        };
+        self.retention_focused = false;
+        self.retention_draft = days.to_string();
+        self.run_action(
+            "Guardando retención…".to_string(),
+            move |base, token, tls| {
+                api::update_storage_retention(base, token, tls, days).map(|saved| {
+                    if saved == 0 {
+                        "Retención guardada: conservar siempre".to_string()
+                    } else {
+                        format!("Retención guardada: {saved} días")
+                    }
+                })
+            },
+            cx,
+        );
+    }
+
+    fn open_backup_save_chooser(&mut self, cx: &mut Context<Self>) {
+        let filename = api::backup_filename(Utc::now());
+        self.open_save_chooser(filename, PendingSave::Backup, cx);
+    }
+
+    fn start_backup_download(&mut self, request: save_dialog::SaveRequest, cx: &mut Context<Self>) {
+        let Some(token) = self.token.clone() else {
+            self.set_notice(api::UNAUTHORIZED_MESSAGE, FAIL, cx);
+            return;
+        };
+        self.set_notice("Descargando backup…", ACCENT, cx);
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        let folder_text = request.folder.display().to_string();
+        let path = request.path;
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move {
+                    let bytes = api::fetch_backup(&api_base, &token, &tls)?;
+                    api::save_to_path(&path, &bytes)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(path) => {
+                    this.last_save_folder = Some(folder_text);
+                    this.set_notice(format!("Backup guardado: {}", path.display()), OK, cx);
+                }
+                Err(message) => this.set_notice(message, FAIL, cx),
             });
         })
         .detach();
@@ -2081,14 +2329,14 @@ impl ControlPlane {
                 .spawn(async move {
                     match mode {
                         FormMode::AddServer => api::create_instance(&api_base, &token, &tls, &body)
-                            .map(|_| format!("Server {name} added")),
+                            .map(|_| format!("Servidor {name} añadido")),
                         FormMode::EditServer => {
                             let id = editing_id.unwrap_or_default();
                             api::update_instance(&api_base, &token, &tls, &id, &body)
-                                .map(|_| format!("Server {name} updated"))
+                                .map(|_| format!("Servidor {name} actualizado"))
                         }
                         FormMode::NewRule => api::create_rule(&api_base, &token, &tls, &body)
-                            .map(|_| format!("Rule {name} created")),
+                            .map(|_| format!("Regla {name} creada")),
                     }
                 })
                 .await;
@@ -2113,30 +2361,30 @@ impl ControlPlane {
     fn filters_summary(&self) -> String {
         let mut parts = Vec::new();
         if let Some(category) = &self.filters.category {
-            parts.push(format!("category={category}"));
+            parts.push(format!("categoría={category}"));
         }
         let q = self.filters.q.trim();
         if !q.is_empty() {
-            parts.push(format!("q=\"{q}\""));
+            parts.push(format!("búsqueda=\"{q}\""));
         }
         if let Some((from, to)) = &self.filters.window {
-            parts.push(format!("window={from}→{to}"));
+            parts.push(format!("ventana={from}→{to}"));
         } else if self.filters.range != RangePreset::All {
-            parts.push(format!("window={}", self.filters.range.key()));
+            parts.push(format!("ventana={}", self.filters.range.key()));
         }
         if let Some(instance) = &self.filters.instance {
-            parts.push(format!("instance={instance}"));
+            parts.push(format!("instancia={instance}"));
         }
         if let Some(database) = &self.filters.database {
-            parts.push(format!("database={database}"));
+            parts.push(format!("base de datos={database}"));
         }
         match self.filters.success {
-            Some(true) => parts.push("outcome=success".to_string()),
-            Some(false) => parts.push("outcome=failed".to_string()),
+            Some(true) => parts.push("resultado=éxito".to_string()),
+            Some(false) => parts.push("resultado=fallido".to_string()),
             None => {}
         }
         if parts.is_empty() {
-            "none".to_string()
+            "ninguno".to_string()
         } else {
             parts.join(" · ")
         }
@@ -2145,10 +2393,12 @@ impl ControlPlane {
     fn scope_summary(&self) -> String {
         match (&self.filters.instance, &self.filters.database) {
             (Some(instance), Some(database)) => {
-                format!("instance {instance} · database {database}")
+                format!("instancia {instance} · base de datos {database}")
             }
-            (Some(instance), None) => format!("instance {instance} · all databases"),
-            (None, _) => "all instances · all databases".to_string(),
+            (Some(instance), None) => {
+                format!("instancia {instance} · todas las bases de datos")
+            }
+            (None, _) => "todas las instancias · todas las bases de datos".to_string(),
         }
     }
 
@@ -2213,19 +2463,19 @@ impl ControlPlane {
 
     fn render_sidebar_footer(&self, now: SystemTime, cx: &mut Context<Self>) -> Div {
         let (dot_color, status) = if self.unauthorized {
-            (FAIL, "unauthorized".to_string())
+            (FAIL, "no autorizado".to_string())
         } else if self.error.is_some() {
-            (FAIL, "unreachable".to_string())
+            (FAIL, "sin conexión".to_string())
         } else if self.snapshot.is_some() {
             if self.loading {
-                (WARN, "refreshing…".to_string())
+                (WARN, "actualizando…".to_string())
             } else {
-                (OK, "connected".to_string())
+                (OK, "conectado".to_string())
             }
         } else if self.loading {
-            (WARN, "connecting…".to_string())
+            (WARN, "conectando…".to_string())
         } else {
-            (FAINT, "idle".to_string())
+            (FAINT, "inactivo".to_string())
         };
         div()
             .flex()
@@ -2270,7 +2520,7 @@ impl ControlPlane {
                     .child(format::format_freshness(self.last_updated, now)),
             )
             .child(
-                action_button("sidebar-refresh", "↻ Refresh (r)", TEXT)
+                action_button("sidebar-refresh", "↻ Actualizar (r)", TEXT)
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             )
             .child(
@@ -2306,6 +2556,8 @@ impl ControlPlane {
             container = container.child(self.render_dashboard(now, cx));
         } else if self.view == View::Noise {
             container = container.child(self.render_noise(now, cx));
+        } else if self.view == View::Settings {
+            container = container.child(self.render_settings(now, cx));
         } else if let Some(error) = &self.error {
             container = container.child(render_error_state(error));
         } else if let Some(snapshot) = &self.snapshot {
@@ -2317,6 +2569,7 @@ impl ControlPlane {
                 View::Agents => self.render_agents(snapshot, now, cx),
                 View::Alarms => self.render_alarms(snapshot, now, cx),
                 View::Noise => self.render_noise(now, cx),
+                View::Settings => self.render_settings(now, cx),
             });
         } else {
             container = container.child(render_loading_state(&self.api_base));
@@ -2380,7 +2633,7 @@ impl ControlPlane {
             if focused {
                 "▏".to_string()
             } else {
-                "search action, principal, host…".to_string()
+                "buscar acción, principal, host…".to_string()
             }
         } else if focused {
             format!("{}▏", self.search_draft)
@@ -2522,10 +2775,10 @@ impl ControlPlane {
             items.push(item.into_any_element());
         }
         let title = match picker {
-            Picker::Window => "window",
-            Picker::Instance | Picker::DashInstance | Picker::NoiseInstance => "instance",
-            Picker::Database => "database",
-            Picker::Outcome => "outcome",
+            Picker::Window => "ventana",
+            Picker::Instance | Picker::DashInstance | Picker::NoiseInstance => "instancia",
+            Picker::Database => "base de datos",
+            Picker::Outcome => "resultado",
         };
         div()
             .flex()
@@ -2547,9 +2800,9 @@ impl ControlPlane {
                     .text_size(px(10.0))
                     .text_color(rgb(FAINT))
                     .child(format!(
-                        "{title} · click an option or ↑↓ + Enter · Esc closes"
+                        "{title} · haz clic en una opción o ↑↓ + Enter · Esc cierra"
                     ))
-                    .child(format!("{count} options")),
+                    .child(format!("{count} opciones")),
             )
             .child(
                 div()
@@ -2622,7 +2875,7 @@ impl ControlPlane {
                             .text_size(px(12.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(TEXT))
-                            .child("AUDIT LOG"),
+                            .child("REGISTRO DE AUDITORÍA"),
                     )
                     .child(
                         div()
@@ -2652,7 +2905,7 @@ impl ControlPlane {
             );
 
         let mut category_counts = div().flex().items_center().gap(px(8.0));
-        for (category_key, _) in CATEGORIES {
+        for (category_key, category_label) in CATEGORIES {
             let count = overview
                 .events_by_category
                 .get(category_key)
@@ -2666,7 +2919,7 @@ impl ControlPlane {
                     .child(
                         div()
                             .text_color(rgb(category_color(category_key)))
-                            .child(category_key),
+                            .child(category_label),
                     )
                     .child(
                         div()
@@ -2689,7 +2942,7 @@ impl ControlPlane {
             .pb(px(6.0))
             .text_size(px(11.0))
             .child(div().text_color(rgb(TEXT)).child(format!(
-                "{} events",
+                "{} eventos",
                 format::format_count(overview.event_count)
             )))
             .child(div().text_color(rgb(FAINT)).child("·"))
@@ -2702,27 +2955,27 @@ impl ControlPlane {
                     } else {
                         MUTED
                     }))
-                    .child(format!("agents {} online", overview.agents_online)),
+                    .child(format!("agentes {} en línea", overview.agents_online)),
             )
             .child(div().text_color(rgb(FAINT)).child("·"))
             .child(
                 div()
                     .text_color(rgb(MUTED))
-                    .child(format!("last event {last_event}")),
+                    .child(format!("último evento {last_event}")),
             );
 
         let instance_label = match &self.filters.instance {
             Some(instance) => instance.clone(),
-            None => "all".to_string(),
+            None => "todas".to_string(),
         };
         let database_label = match &self.filters.database {
             Some(database) => database.clone(),
-            None => "all".to_string(),
+            None => "todas".to_string(),
         };
         let outcome_label = match self.filters.success {
-            Some(true) => "success",
-            Some(false) => "failed",
-            None => "any",
+            Some(true) => "éxito",
+            Some(false) => "fallido",
+            None => "cualquiera",
         };
         let filter_row = div()
             .flex()
@@ -2733,9 +2986,9 @@ impl ControlPlane {
             .child(self.render_search_box(cx))
             .child(self.render_filter_control(
                 "filter-window",
-                "window",
+                "ventana",
                 if self.filters.window.is_some() {
-                    "custom".to_string()
+                    "personalizada".to_string()
                 } else {
                     self.filters.range.label().to_string()
                 },
@@ -2745,7 +2998,7 @@ impl ControlPlane {
             ))
             .child(self.render_filter_control(
                 "filter-instance",
-                "instance",
+                "instancia",
                 instance_label,
                 Picker::Instance,
                 self.filters.instance.is_some(),
@@ -2753,7 +3006,7 @@ impl ControlPlane {
             ))
             .child(self.render_filter_control(
                 "filter-database",
-                "database",
+                "base de datos",
                 database_label,
                 Picker::Database,
                 self.filters.database.is_some(),
@@ -2761,7 +3014,7 @@ impl ControlPlane {
             ))
             .child(self.render_filter_control(
                 "filter-outcome",
-                "outcome",
+                "resultado",
                 outcome_label.to_string(),
                 Picker::Outcome,
                 self.filters.success.is_some(),
@@ -2770,7 +3023,7 @@ impl ControlPlane {
 
         let mut tabs: Vec<AnyElement> = Vec::new();
         let all_active = self.filters.category.is_none();
-        tabs.push(self.render_tab("all", "All", overview.event_count, all_active, None, cx));
+        tabs.push(self.render_tab("all", "Todo", overview.event_count, all_active, None, cx));
         for (category_key, label) in CATEGORIES {
             let active = self.filters.category.as_deref() == Some(category_key);
             let count = overview
@@ -2780,7 +3033,7 @@ impl ControlPlane {
                 .unwrap_or(0);
             tabs.push(self.render_tab(category_key, label, count, active, Some(category_key), cx));
         }
-        let clear_button = action_button("clear-filters", "Clear filters", TEXT)
+        let clear_button = action_button("clear-filters", "Limpiar filtros", TEXT)
             .on_click(cx.listener(|this, _, _, cx| this.clear_filters(cx)));
         let tabs_row = div()
             .flex()
@@ -2803,17 +3056,17 @@ impl ControlPlane {
         let selection_hint = match events.items.get(selected) {
             Some(event) if !events.items.is_empty() => {
                 let mut hint = format!(
-                    "selected {}/{} · {}",
+                    "seleccionado {}/{} · {}",
                     selected + 1,
                     events.items.len(),
                     event.action
                 );
                 if self.expanded_event.is_some() {
-                    hint.push_str(" · Enter collapses details · Esc closes");
+                    hint.push_str(" · Enter oculta detalles · Esc cierra");
                 } else {
-                    hint.push_str(" · Enter opens details");
+                    hint.push_str(" · Enter abre detalles");
                     if !self.filters.is_empty() {
-                        hint.push_str(" · Esc clears filter");
+                        hint.push_str(" · Esc limpia el filtro");
                     }
                 }
                 hint
@@ -2832,7 +3085,7 @@ impl ControlPlane {
                     .text_size(px(10.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(FAINT))
-                    .child("EVENTS"),
+                    .child("EVENTOS"),
             )
             .child(
                 div()
@@ -2852,14 +3105,14 @@ impl ControlPlane {
             .border_color(rgb(LINE))
             .child(header_bar())
             .child(header_gutter())
-            .child(header_cell("TIME", Some(W_TIME)))
-            .child(header_cell("INSTANCE", None))
-            .child(header_cell("DATABASE", None))
-            .child(header_cell("CATEGORY", Some(W_CAT)))
-            .child(header_cell("ACTION", Some(W_ACTION)))
+            .child(header_cell("HORA", Some(W_TIME)))
+            .child(header_cell("INSTANCIA", None))
+            .child(header_cell("BASE DE DATOS", None))
+            .child(header_cell("CATEGORÍA", Some(W_CAT)))
+            .child(header_cell("ACCIÓN", Some(W_ACTION)))
             .child(header_cell("PRINCIPAL", None))
-            .child(header_cell("OUTCOME", Some(W_OUTCOME)))
-            .child(header_cell("CLIENT HOST", Some(W_HOST)));
+            .child(header_cell("RESULTADO", Some(W_OUTCOME)))
+            .child(header_cell("HOST CLIENTE", Some(W_HOST)));
 
         let mut rows: Vec<AnyElement> = Vec::new();
         for (index, event) in events.items.iter().enumerate() {
@@ -2881,7 +3134,7 @@ impl ControlPlane {
                 .child(cell_text(&event.instance_id, MUTED, None, false, 11.0))
                 .child(match &event.database_name {
                     Some(database) => cell_text(database, MUTED, None, false, 11.0),
-                    None => cell_text("server", FAINT, None, false, 11.0),
+                    None => cell_text("servidor", FAINT, None, false, 11.0),
                 })
                 .child(category_cell(event, Some(W_CAT)))
                 .child(cell_text(&event.action, TEXT, Some(W_ACTION), true, 11.0))
@@ -2934,13 +3187,13 @@ impl ControlPlane {
     fn empty_events(&self) -> Div {
         if self.filters.is_empty() {
             empty_state(
-                "No events yet",
-                "Events appear here once an agent reports audit activity.",
+                "Aún no hay eventos",
+                "Los eventos aparecen aquí cuando un agente informa actividad de auditoría.",
             )
         } else {
             empty_state(
-                "No events match the current filters",
-                "Click Clear filters or press Esc, or pick another filter.",
+                "Ningún evento coincide con los filtros actuales",
+                "Haz clic en Limpiar filtros o pulsa Esc, o elige otro filtro.",
             )
         }
     }
@@ -2953,13 +3206,16 @@ impl ControlPlane {
     ) -> Div {
         let instances = &snapshot.instances;
         let subtitle = match &self.filters.instance {
-            Some(instance) => format!("{} registered · audit filter: {instance}", instances.len()),
-            None => format!("{} registered", instances.len()),
+            Some(instance) => format!(
+                "{} registradas · filtro de auditoría: {instance}",
+                instances.len()
+            ),
+            None => format!("{} registradas", instances.len()),
         };
         let header = view_header(
-            "INSTANCES",
+            "INSTANCIAS",
             subtitle,
-            "Click a row/Enter audit · click buttons or n add · e edit · p prepare · s scripts",
+            "Clic en fila/Enter auditoría · botones o n añadir · e editar · p preparar · s scripts",
         );
         let actions = div()
             .flex()
@@ -2967,37 +3223,37 @@ impl ControlPlane {
             .gap(px(6.0))
             .pb(px(6.0))
             .child(
-                action_button("instances-add", "+ Add server (n)", TEXT)
+                action_button("instances-add", "+ Añadir servidor (n)", TEXT)
                     .on_click(cx.listener(|this, _, _, cx| this.open_add_server_form(cx))),
             )
             .child(
-                action_button("instances-edit", "Edit selected (e)", TEXT)
+                action_button("instances-edit", "Editar seleccionada (e)", TEXT)
                     .on_click(cx.listener(|this, _, _, cx| this.edit_selected_instance(cx))),
             )
             .child(
-                action_button("instances-prepare", "Prepare agent (p)", TEXT)
+                action_button("instances-prepare", "Preparar agente (p)", TEXT)
                     .on_click(cx.listener(|this, _, _, cx| this.ask_prepare_os(cx))),
             )
             .child(
-                action_button("instances-scripts", "SQL scripts (s)", TEXT)
+                action_button("instances-scripts", "Scripts SQL (s)", TEXT)
                     .on_click(cx.listener(|this, _, _, cx| this.open_scripts(cx))),
             );
         let table_head = table_head(&[
-            ("INSTANCE", None),
-            ("ENGINE", Some(78.0)),
-            ("HOST:PORT", Some(136.0)),
-            ("ENVIRONMENT", Some(90.0)),
-            ("EVENTS", Some(64.0)),
-            ("LAST EVENT", Some(98.0)),
-            ("AGENT", Some(132.0)),
+            ("INSTANCIA", None),
+            ("MOTOR", Some(78.0)),
+            ("HOST:PUERTO", Some(136.0)),
+            ("ENTORNO", Some(90.0)),
+            ("EVENTOS", Some(64.0)),
+            ("ÚLTIMO EVENTO", Some(98.0)),
+            ("AGENTE", Some(132.0)),
         ]);
         let selected = self.selected_index();
         let mut rows: Vec<AnyElement> = Vec::new();
         if instances.is_empty() {
             rows.push(
                 empty_state(
-                    "No instances registered yet",
-                    "Instances appear here once a factory or agent enrolls them.",
+                    "Aún no hay instancias registradas",
+                    "Las instancias aparecen aquí cuando una fábrica o un agente las registra.",
                 )
                 .into_any_element(),
             );
@@ -3086,23 +3342,23 @@ impl ControlPlane {
     ) -> Div {
         let databases = &snapshot.databases;
         let header = view_header(
-            "DATABASES",
-            format!("{} tracked", databases.len()),
-            "Enter drills into audit log · Esc clears filter",
+            "BASES DE DATOS",
+            format!("{} rastreadas", databases.len()),
+            "Enter profundiza en el registro de auditoría · Esc limpia el filtro",
         );
         let table_head = table_head(&[
-            ("INSTANCE", None),
-            ("DATABASE", None),
-            ("EVENTS", Some(90.0)),
-            ("LAST EVENT", Some(120.0)),
+            ("INSTANCIA", None),
+            ("BASE DE DATOS", None),
+            ("EVENTOS", Some(90.0)),
+            ("ÚLTIMO EVENTO", Some(120.0)),
         ]);
         let selected = self.selected_index();
         let mut rows: Vec<AnyElement> = Vec::new();
         if databases.is_empty() {
             rows.push(
                 empty_state(
-                    "No databases yet",
-                    "Databases appear once agents report audit events.",
+                    "Aún no hay bases de datos",
+                    "Las bases de datos aparecen cuando los agentes informan eventos de auditoría.",
                 )
                 .into_any_element(),
             );
@@ -3172,33 +3428,33 @@ impl ControlPlane {
         let updates = agents.iter().filter(|agent| agent.update_available).count();
         let subtitle = if updates > 0 {
             format!(
-                "{} registered · {online} online · {updates} update{}",
+                "{} registrados · {online} en línea · {updates} actualización{}",
                 agents.len(),
-                if updates == 1 { "" } else { "s" }
+                if updates == 1 { "" } else { "es" }
             )
         } else {
-            format!("{} registered · {online} online", agents.len())
+            format!("{} registrados · {online} en línea", agents.len())
         };
         let header = view_header(
-            "AGENTS",
+            "AGENTES",
             subtitle,
-            "u updates the selected agent · click Update · Esc clears filter",
+            "u actualiza el agente seleccionado · clic en Actualizar · Esc limpia el filtro",
         );
         let table_head = table_head(&[
-            ("AGENT", None),
-            ("INSTANCE", None),
-            ("STATUS", Some(88.0)),
-            ("LAST SEEN", Some(96.0)),
-            ("VERSION", Some(78.0)),
-            ("UPDATE", Some(250.0)),
+            ("AGENTE", None),
+            ("INSTANCIA", None),
+            ("ESTADO", Some(88.0)),
+            ("ÚLTIMA SEÑAL", Some(96.0)),
+            ("VERSIÓN", Some(78.0)),
+            ("ACTUALIZACIÓN", Some(250.0)),
         ]);
         let selected = self.selected_index();
         let mut rows: Vec<AnyElement> = Vec::new();
         if agents.is_empty() {
             rows.push(
                 empty_state(
-                    "No agents connected yet",
-                    "Agents appear here once an instance enrolls and reports a heartbeat.",
+                    "Aún no hay agentes conectados",
+                    "Los agentes aparecen aquí cuando una instancia se registra e informa de su latido.",
                 )
                 .into_any_element(),
             );
@@ -3235,13 +3491,13 @@ impl ControlPlane {
     ) -> Div {
         let alarms = &snapshot.alarms;
         let header = view_header(
-            "ALARMS",
+            "ALARMAS",
             format!(
-                "{} active incidents · {} rules",
+                "{} incidencias activas · {} reglas",
                 alarms.incidents.len(),
                 alarms.rules.len()
             ),
-            "Click pane/buttons or Tab · n new rule · t template",
+            "Clic en panel/botones o Tab · n nueva regla · t plantilla",
         );
         let in_incidents = self.alarm_pane == AlarmPane::Incidents;
         let sel_incident =
@@ -3260,14 +3516,14 @@ impl ControlPlane {
                     .gap(px(4.0))
                     .child(self.render_pane_tab(
                         "alarm-pane-incidents",
-                        "Incidents (Tab)",
+                        "Incidencias (Tab)",
                         AlarmPane::Incidents,
                         in_incidents,
                         cx,
                     ))
                     .child(self.render_pane_tab(
                         "alarm-pane-rules",
-                        "Rules (Tab)",
+                        "Reglas (Tab)",
                         AlarmPane::Rules,
                         !in_incidents,
                         cx,
@@ -3279,11 +3535,11 @@ impl ControlPlane {
                     .items_center()
                     .gap(px(6.0))
                     .child(
-                        action_button("alarms-new-rule", "+ New rule (n)", TEXT)
+                        action_button("alarms-new-rule", "+ Nueva regla (n)", TEXT)
                             .on_click(cx.listener(|this, _, _, cx| this.open_rule_form(cx))),
                     )
                     .child(
-                        action_button("alarms-template", "Template (t)", TEXT)
+                        action_button("alarms-template", "Plantilla (t)", TEXT)
                             .on_click(cx.listener(|this, _, _, cx| this.create_template_rule(cx))),
                     ),
             );
@@ -3291,7 +3547,8 @@ impl ControlPlane {
         let mut incident_rows: Vec<AnyElement> = Vec::new();
         if alarms.incidents.is_empty() {
             incident_rows.push(
-                empty_state("No open incidents", "Nothing needs attention.").into_any_element(),
+                empty_state("Sin incidencias abiertas", "Nada requiere atención.")
+                    .into_any_element(),
             );
         }
         for (index, incident) in alarms.incidents.iter().enumerate() {
@@ -3331,7 +3588,11 @@ impl ControlPlane {
                         false,
                         11.0,
                     ))
-                    .child(status_cell(&incident.status, status_color, Some(88.0)))
+                    .child(status_cell(
+                        incident_status_label(&incident.status),
+                        status_color,
+                        Some(88.0),
+                    ))
                     .child(
                         div()
                             .flex()
@@ -3343,7 +3604,7 @@ impl ControlPlane {
                             .child(
                                 action_button(
                                     SharedString::from(format!("incident-ack-{}", incident.id)),
-                                    "ack (a)",
+                                    "reconocer (a)",
                                     OK,
                                 )
                                 .on_click(cx.listener(
@@ -3356,7 +3617,7 @@ impl ControlPlane {
                             .child(
                                 action_button(
                                     SharedString::from(format!("incident-resolve-{}", incident.id)),
-                                    "resolve (x)",
+                                    "resolver (x)",
                                     ACCENT,
                                 )
                                 .on_click(cx.listener(
@@ -3375,8 +3636,8 @@ impl ControlPlane {
         if alarms.rules.is_empty() {
             rule_rows.push(
                 empty_state(
-                    "No alarm rules",
-                    "Click + New rule or press n, or use Template (t) for failed logins.",
+                    "Sin reglas de alarma",
+                    "Haz clic en + Nueva regla o pulsa n, o usa Plantilla (t) para inicios de sesión fallidos.",
                 )
                 .into_any_element(),
             );
@@ -3413,16 +3674,16 @@ impl ControlPlane {
                         11.0,
                     ))
                     .child(cell_text(
-                        non_empty(&rule.notify_channel),
+                        &rule_channel_summary(rule),
                         MUTED,
-                        Some(76.0),
+                        Some(170.0),
                         false,
                         11.0,
                     ))
                     .child(if rule.enabled {
-                        status_cell("enabled", OK, Some(88.0))
+                        status_cell("habilitada", OK, Some(88.0))
                     } else {
-                        status_cell("disabled", FAINT, Some(88.0))
+                        status_cell("deshabilitada", FAINT, Some(88.0))
                     })
                     .child(
                         div()
@@ -3436,9 +3697,9 @@ impl ControlPlane {
                                 action_button(
                                     SharedString::from(format!("rule-toggle-{}", rule.id)),
                                     if rule.enabled {
-                                        "disable (e)"
+                                        "deshabilitar (e)"
                                     } else {
-                                        "enable (e)"
+                                        "habilitar (e)"
                                     },
                                     TEXT,
                                 )
@@ -3453,9 +3714,9 @@ impl ControlPlane {
                                 action_button(
                                     SharedString::from(format!("rule-delete-{}", rule.id)),
                                     if pending_delete {
-                                        "confirm delete"
+                                        "confirmar eliminar"
                                     } else {
-                                        "delete (d)"
+                                        "eliminar (d)"
                                     },
                                     if pending_delete { WARN } else { FAIL },
                                 )
@@ -3484,23 +3745,23 @@ impl ControlPlane {
                     .pb(px(6.0))
                     .text_size(px(11.0))
                     .text_color(rgb(FAIL))
-                    .child(format!("Alarms unavailable: {error}")),
+                    .child(format!("Alarmas no disponibles: {error}")),
             );
         }
         column
             .child(section_label(
-                "INCIDENTS (open + acknowledged)",
+                "INCIDENCIAS (abiertas + reconocidas)",
                 in_incidents,
-                "click or a ack · x resolve",
+                "clic o a reconocer · x resolver",
             ))
             .child(table_head(&[
-                ("RULE", None),
-                ("GROUP KEY", None),
-                ("EVENTS", Some(64.0)),
-                ("OPENED", Some(98.0)),
-                ("LAST EVENT", Some(98.0)),
-                ("STATUS", Some(88.0)),
-                ("ACTIONS", Some(150.0)),
+                ("REGLA", None),
+                ("CLAVE DE GRUPO", None),
+                ("EVENTOS", Some(64.0)),
+                ("ABIERTA", Some(98.0)),
+                ("ÚLTIMO EVENTO", Some(98.0)),
+                ("ESTADO", Some(88.0)),
+                ("ACCIONES", Some(150.0)),
             ]))
             .child(
                 div()
@@ -3514,18 +3775,18 @@ impl ControlPlane {
                     .children(incident_rows),
             )
             .child(section_label(
-                "RULES",
+                "REGLAS",
                 !in_incidents,
-                "click or e toggle · d delete (twice) · n new rule · t template",
+                "clic o e alternar · d eliminar (dos veces) · n nueva regla · t plantilla",
             ))
             .child(table_head(&[
-                ("NAME", None),
-                ("FILTER", None),
-                ("GROUP BY", None),
-                ("THRESHOLD", Some(100.0)),
-                ("CHANNEL", Some(76.0)),
-                ("ENABLED", Some(88.0)),
-                ("ACTIONS", Some(170.0)),
+                ("NOMBRE", None),
+                ("FILTRO", None),
+                ("AGRUPAR POR", None),
+                ("UMBRAL", Some(100.0)),
+                ("CANAL", Some(170.0)),
+                ("HABILITADA", Some(88.0)),
+                ("ACCIONES", Some(170.0)),
             ]))
             .child(
                 div()
@@ -3538,6 +3799,181 @@ impl ControlPlane {
                     .track_scroll(&self.scroll[6])
                     .children(rule_rows),
             )
+    }
+
+    fn render_settings(&self, now: DateTime<Utc>, cx: &mut Context<Self>) -> Div {
+        let subtitle = if self.storage_loading {
+            "actualizando…".to_string()
+        } else {
+            "almacenamiento y backup del plano de control".to_string()
+        };
+        let header = view_header(
+            "AJUSTES",
+            subtitle,
+            "e editar retención · s guardar · b backup · r actualizar · 1-8 vistas · q salir",
+        );
+        let root = div().flex().flex_col().flex_1().min_h_0().child(header);
+        if self.storage.is_none() {
+            let error = self
+                .storage_error
+                .clone()
+                .or_else(|| self.startup_error.clone());
+            return match error {
+                Some(error) => root.child(render_error_state(&error)),
+                None => root.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(rgb(TEXT))
+                                .child("Cargando ajustes…"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(rgb(FAINT))
+                                .child(format!("desde {}", self.api_base)),
+                        ),
+                ),
+            };
+        }
+        let storage = self
+            .storage
+            .as_ref()
+            .expect("se comprobó el almacenamiento antes");
+        let mut body = div()
+            .id("settings-scroll")
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll[View::Settings.index()]);
+        if let Some(error) = &self.storage_error {
+            body = body.child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(rgb(FAIL))
+                    .child(format!(
+                        "Error al actualizar — mostrando los últimos datos: {error}"
+                    )),
+            );
+        }
+        let mut storage_section = dash_section(
+            "ALMACENAMIENTO",
+            "tamaño y eventos de la base de datos".to_string(),
+        );
+        if storage.events == 0 {
+            storage_section = storage_section.child(
+                div()
+                    .py(px(6.0))
+                    .text_size(px(11.0))
+                    .text_color(rgb(FAINT))
+                    .child("Sin eventos almacenados todavía."),
+            );
+        }
+        storage_section = storage_section
+            .child(settings_row(
+                "Tamaño de la base de datos",
+                format!(
+                    "{} (BD {} · WAL {})",
+                    format::format_size(storage.db_bytes + storage.wal_bytes),
+                    format::format_size(storage.db_bytes),
+                    format::format_size(storage.wal_bytes)
+                ),
+            ))
+            .child(settings_row(
+                "Eventos",
+                format::format_count(storage.events),
+            ))
+            .child(settings_row(
+                "Evento más antiguo",
+                event_time_label(storage.oldest_event_at.as_deref(), now),
+            ))
+            .child(settings_row(
+                "Evento más reciente",
+                event_time_label(storage.newest_event_at.as_deref(), now),
+            ));
+        let focused = self.retention_focused;
+        let cursor = if focused { "▏" } else { "" };
+        let retention_field = div()
+            .id("settings-retention-field")
+            .flex()
+            .items_center()
+            .h(px(30.0))
+            .w(px(140.0))
+            .px(px(8.0))
+            .border_1()
+            .border_color(rgb(if focused { SEL_BAR } else { LINE2 }))
+            .rounded_sm()
+            .bg(rgb(if focused { SEL_BG } else { BG2 }))
+            .cursor_pointer()
+            .text_size(px(12.0))
+            .text_color(rgb(TEXT))
+            .child(format!("{}{cursor}", self.retention_draft))
+            .on_click(cx.listener(|this, _, window, cx| {
+                window.focus(&this.focus_handle, cx);
+                this.retention_focused = true;
+                cx.notify();
+            }))
+            .hover(|style| style.border_color(rgb(SEL_BAR)).bg(rgb(BG3)));
+        let retention_section = dash_section(
+            "RETENCIÓN",
+            "días de retención · la limpieza se ejecuta cada hora".to_string(),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(MUTED))
+                        .child("Retención (días)"),
+                )
+                .child(retention_field)
+                .child(
+                    action_button("settings-save-retention", "Guardar", OK)
+                        .on_click(cx.listener(|this, _, _, cx| this.submit_retention(cx))),
+                ),
+        )
+        .child(
+            div()
+                .pt(px(6.0))
+                .text_size(px(10.5))
+                .text_color(rgb(FAINT))
+                .whitespace_normal()
+                .child("0 = conservar siempre · la limpieza se ejecuta cada hora"),
+        );
+        let backup_section = dash_section(
+            "BACKUP",
+            "copia de seguridad del plano de control".to_string(),
+        )
+        .child(
+            action_button("settings-backup", "Descargar backup (.zip)", ACCENT)
+                .on_click(cx.listener(|this, _, _, cx| this.open_backup_save_chooser(cx))),
+        )
+        .child(
+            div()
+                .pt(px(6.0))
+                .text_size(px(10.5))
+                .text_color(rgb(WARN))
+                .whitespace_normal()
+                .child("El backup incluye la clave CA y la clave maestra; guárdalo en un lugar seguro."),
+        );
+        root.child(
+            body.child(storage_section)
+                .child(retention_section)
+                .child(backup_section),
+        )
     }
 
     fn render_notice(&self, cx: &mut Context<Self>) -> Option<Div> {
@@ -3567,7 +4003,7 @@ impl ControlPlane {
                         div()
                             .truncate()
                             .text_color(rgb(color))
-                            .child(format!("Download installer for {instance_id}:")),
+                            .child(format!("Descargar instalador para {instance_id}:")),
                     )
                     .child(
                         action_button("prepare-windows", "Windows (w)", TEXT).on_click(
@@ -3584,7 +4020,7 @@ impl ControlPlane {
                         )),
                     )
                     .child(
-                        action_button("prepare-cancel", "Cancel (Esc)", MUTED).on_click(
+                        action_button("prepare-cancel", "Cancelar (Esc)", MUTED).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.pending_prepare = None;
                                 this.notice = None;
@@ -3610,38 +4046,41 @@ impl ControlPlane {
 
     fn key_hints(&self) -> &'static str {
         if self.save_prompt.is_open() {
-            return "type/click path · quick folders · Enter/click Save · Esc/click Cancel";
+            return "escribe/haz clic en la ruta · carpetas rápidas · Enter/clic Guardar · Esc/clic Cancelar";
         }
         if self.form.is_some() {
-            return "type/space/click edit · Tab/↑↓ field · Enter/click Save · Esc/click Cancel";
+            return "escribe/espacio/clic editar · Tab/↑↓ campo · Enter/clic Guardar · Esc/clic Cancelar";
         }
         if self.view == View::Noise && self.noise.form.is_some() {
-            return "type/click edit · Tab/↑↓ field · ←/→ choice · Enter/click Create · Esc/click Cancel";
+            return "escribe/clic editar · Tab/↑↓ campo · ←/→ opción · Enter/clic Crear · Esc/clic Cancelar";
         }
         if self.view == View::Instances && self.scripts_open() {
-            return "j/k script · Tab options · Enter generate · c copy · s save .sql · Esc close · Ctrl+C/S in options";
+            return "j/k script · Tab opciones · Enter generar · c copiar · s guardar .sql · Esc cerrar · Ctrl+C/S en opciones";
         }
         match self.view {
             View::Dashboard => {
-                "click bars/numbers/rows to drill down · t range · r refresh · 1-7 views · q quit"
+                "clic en barras/números/filas para profundizar · t rango · r actualizar · 1-8 vistas · q salir"
             }
             View::Audit => {
-                "click or j/k select · Enter details · c copy JSON · / search · 1-7 views · r refresh · q quit"
+                "clic o j/k seleccionar · Enter detalles · c copiar JSON · / buscar · 1-8 vistas · r actualizar · q salir"
             }
             View::Databases => {
-                "click or j/k select · Enter details · / search · 1-7 views · r refresh · q quit"
+                "clic o j/k seleccionar · Enter detalles · / buscar · 1-8 vistas · r actualizar · q salir"
             }
             View::Agents => {
-                "click or j/k select · u update selected agent · 1-7 views · r refresh · q quit"
+                "clic o j/k seleccionar · u actualizar agente seleccionado · 1-8 vistas · r actualizar · q salir"
             }
             View::Instances => {
-                "click or j/k select · Enter audit · click buttons or n add · e edit · p prepare · s scripts · 1-7 · q quit"
+                "clic o j/k seleccionar · Enter auditoría · botones o n añadir · e editar · p preparar · s scripts · 1-8 · q salir"
             }
             View::Noise => {
-                "click or j/k select · Tab pane · x/Enter exclude · e toggle · d delete · n new rule · i scope · t range · 1-7 · q quit"
+                "clic o j/k seleccionar · Tab panel · x/Enter excluir · e alternar · d eliminar · n nueva regla · i ámbito · t rango · 1-8 · q salir"
             }
             View::Alarms => {
-                "click or j/k select · Tab pane · click/ a ack · x resolve · e toggle · d delete · n new rule · t template · q quit"
+                "clic o j/k seleccionar · Tab panel · clic/ a reconocer · x resolver · e alternar · d eliminar · n nueva regla · t plantilla · q salir"
+            }
+            View::Settings => {
+                "e editar retención · s guardar · b backup · r actualizar · 1-8 vistas · q salir"
             }
         }
     }
@@ -3654,11 +4093,12 @@ impl ControlPlane {
         let home = save_dialog::current_home();
         let target = match &self.pending_save {
             Some(PendingSave::Installer { instance_id, os }) => {
-                format!("save {os} installer for {instance_id}")
+                format!("guardar instalador {os} para {instance_id}")
             }
             Some(PendingSave::Script { .. }) | None => {
-                format!("save {}", chooser.filename())
+                format!("guardar {}", chooser.filename())
             }
+            Some(PendingSave::Backup) => format!("guardar backup {}", chooser.filename()),
         };
         let error = chooser
             .error()
@@ -3704,7 +4144,7 @@ impl ControlPlane {
                             .text_size(px(12.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(TEXT))
-                            .child("SAVE TO…"),
+                            .child("Guardar en…"),
                     )
                     .child(
                         div()
@@ -3718,7 +4158,7 @@ impl ControlPlane {
                 div()
                     .text_size(px(10.0))
                     .text_color(rgb(FAINT))
-                    .child("DESTINATION FOLDER"),
+                    .child("CARPETA DE DESTINO"),
             )
             .child(
                 div()
@@ -3755,7 +4195,7 @@ impl ControlPlane {
                         div()
                             .text_size(px(10.0))
                             .text_color(rgb(FAINT))
-                            .child("QUICK"),
+                            .child("RÁPIDAS"),
                     )
                     .child(quick_buttons),
             )
@@ -3768,7 +4208,7 @@ impl ControlPlane {
                         div()
                             .text_size(px(10.0))
                             .text_color(rgb(FAINT))
-                            .child("FILE PREVIEW"),
+                            .child("VISTA PREVIA DEL ARCHIVO"),
                     )
                     .child(
                         div()
@@ -3793,18 +4233,18 @@ impl ControlPlane {
                     .gap(px(8.0))
                     .pt(px(4.0))
                     .child(
-                        action_button("save-cancel", "Cancel (Esc)", MUTED)
+                        action_button("save-cancel", "Cancelar (Esc)", MUTED)
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_save_chooser(cx))),
                     )
                     .child(
-                        action_button("save-confirm", "Save (Enter)", OK)
+                        action_button("save-confirm", "Guardar (Enter)", OK)
                             .on_click(cx.listener(|this, _, _, cx| this.confirm_save_chooser(cx))),
                     )
                     .child(
                         div()
                             .text_size(px(10.5))
                             .text_color(rgb(FAINT))
-                            .child("Creates the folder if it does not exist yet."),
+                            .child("Crea la carpeta si todavía no existe."),
                     ),
             )
     }
@@ -3832,20 +4272,22 @@ impl ControlPlane {
         let filters = self.filters_summary();
         let len = self.current_len();
         let row = if len == 0 {
-            "row 0/0".to_string()
+            "fila 0/0".to_string()
         } else {
-            format!("row {}/{}", self.selected_index() + 1, len)
+            format!("fila {}/{}", self.selected_index() + 1, len)
         };
         let left = if self.view == View::Noise {
             self.noise.status_line()
         } else if self.view == View::Dashboard {
             format!(
-                "view: dashboard · range: {} · instance: {}",
+                "vista: panel · rango: {} · instancia: {}",
                 self.dashboard_range.key(),
-                self.dashboard_instance.as_deref().unwrap_or("all")
+                self.dashboard_instance.as_deref().unwrap_or("todas")
             )
+        } else if self.view == View::Settings {
+            "vista: ajustes · almacenamiento".to_string()
         } else {
-            format!("view: {view} · filters: {filters} · {row}")
+            format!("vista: {view} · filtros: {filters} · {row}")
         };
         div()
             .flex()
@@ -3880,9 +4322,12 @@ impl Render for ControlPlane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Utc::now();
         let system_now = SystemTime::now();
-        let bar = titlebar::titlebar("SQL Audit · control plane", true, window, |window, _| {
-            window.remove_window()
-        });
+        let bar = titlebar::titlebar(
+            "SQL Audit · plano de control",
+            true,
+            window,
+            |window, _| window.remove_window(),
+        );
         let mut content = div()
             .relative()
             .flex()
@@ -4111,9 +4556,9 @@ fn category_cell(event: &Event, width: Option<f32>) -> Div {
 
 fn outcome_cell(success: bool, width: Option<f32>) -> Div {
     let (glyph, label, color) = if success {
-        ("✓", "success", OK)
+        ("✓", "éxito", OK)
     } else {
-        ("✗", "failed", FAIL)
+        ("✗", "fallido", FAIL)
     };
     let cell = div()
         .flex()
@@ -4165,11 +4610,11 @@ impl EventFilter {
     fn label(self) -> &'static str {
         match self {
             EventFilter::Principal => "principal",
-            EventFilter::Instance => "instance",
-            EventFilter::Database => "database",
-            EventFilter::ClientHost => "client host",
-            EventFilter::Application => "application",
-            EventFilter::Action => "action",
+            EventFilter::Instance => "instancia",
+            EventFilter::Database => "base de datos",
+            EventFilter::ClientHost => "host cliente",
+            EventFilter::Application => "aplicación",
+            EventFilter::Action => "acción",
         }
     }
 
@@ -4223,6 +4668,28 @@ const EVENT_FIELDS: [&str; 16] = [
     "sequence_no",
 ];
 
+fn event_field_label(field: &str) -> &'static str {
+    match field {
+        "id" => "id",
+        "occurred_at" => "ocurrido",
+        "received_at" => "recibido",
+        "instance_id" => "instancia",
+        "database_name" => "base de datos",
+        "engine" => "motor",
+        "category" => "categoría",
+        "action" => "acción",
+        "principal" => "principal",
+        "outcome" => "resultado",
+        "severity" => "severidad",
+        "client_host" => "host cliente",
+        "application_name" => "aplicación",
+        "object_name" => "objeto",
+        "session_id" => "sesión",
+        "sequence_no" => "secuencia",
+        _ => "campo",
+    }
+}
+
 /// Plain value of one event field, as copied to the clipboard (empty when
 /// the field has no value).
 fn event_field_text(event: &Event, field: &str) -> String {
@@ -4255,7 +4722,8 @@ fn event_field_display(event: &Event, field: &str, now: DateTime<Utc>) -> String
             format::format_relative(&event.occurred_at, now)
         ),
         "received_at" => format::format_exact(&event.received_at),
-        "database_name" if event.database_name.is_none() => "server level".to_string(),
+        "database_name" if event.database_name.is_none() => "nivel de servidor".to_string(),
+        "outcome" => if event.success { "éxito" } else { "fallido" }.to_string(),
         "client_host" | "application_name" | "object_name"
             if event_field_text(event, field).is_empty() =>
         {
@@ -4319,14 +4787,14 @@ fn fact_item(
         div()
             .text_size(px(9.5))
             .text_color(rgb(FAINT))
-            .child(field.to_uppercase()),
+            .child(event_field_label(field).to_uppercase()),
     );
     if let Some(kind) = EventFilter::for_field(field).filter(|_| !copy.is_empty()) {
         let value = copy.clone();
         label_row = label_row.child(
             action_button(
                 SharedString::from(format!("filter-{}-{field}", event.id)),
-                "filter by",
+                "filtrar por",
                 ACCENT,
             )
             .h(px(16.0))
@@ -4355,7 +4823,7 @@ fn fact_item(
                 .whitespace_normal()
                 .child(display)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.copy_text(field, copy.clone(), cx);
+                    this.copy_text(event_field_label(field), copy.clone(), cx);
                 })),
         )
 }
@@ -4393,7 +4861,7 @@ fn render_event_detail(event: &Event, now: DateTime<Utc>, cx: &mut Context<Contr
                         .text_size(px(9.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(FAINT))
-                        .child("RAW PAYLOAD"),
+                        .child("DATOS SIN PROCESAR"),
                 )
                 .child(
                     div()
@@ -4403,24 +4871,24 @@ fn render_event_detail(event: &Event, now: DateTime<Utc>, cx: &mut Context<Contr
                         .child(
                             action_button(
                                 SharedString::from(format!("copy-json-{}", event.id)),
-                                "Copy JSON (c)",
+                                "Copiar JSON (c)",
                                 TEXT,
                             )
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
-                                    this.copy_text("raw JSON", copy_raw.clone(), cx);
+                                    this.copy_text("JSON sin procesar", copy_raw.clone(), cx);
                                 },
                             )),
                         )
                         .child(
                             action_button(
                                 SharedString::from(format!("copy-event-{}", event.id)),
-                                "Copy event",
+                                "Copiar evento",
                                 TEXT,
                             )
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
-                                    this.copy_text("event JSON", event_json.clone(), cx);
+                                    this.copy_text("JSON del evento", event_json.clone(), cx);
                                 },
                             )),
                         ),
@@ -4559,7 +5027,8 @@ fn render_ranked(
     now: DateTime<Utc>,
     cx: &mut Context<ControlPlane>,
 ) -> Div {
-    let mut section = dash_section(title, "click filters the Audit log".to_string()).flex_1();
+    let mut section =
+        dash_section(title, "clic filtra el registro de auditoría".to_string()).flex_1();
     if rows.is_empty() {
         section = section.child(
             div()
@@ -4606,11 +5075,11 @@ fn instance_title(id: &str, name: &str) -> String {
 
 fn dashboard_empty_state(range: DashRange) -> (&'static str, String) {
     let message = if range == DashRange::All {
-        "No audit events yet"
+        "Aún no hay eventos de auditoría"
     } else {
-        "No events in this window — try 7d, 30d or All"
+        "Sin eventos en esta ventana — prueba 7d, 30d o Todo"
     };
-    (message, format!("Window: {}", range.window_label()))
+    (message, format!("Ventana: {}", range.window_label()))
 }
 
 impl ControlPlane {
@@ -4618,7 +5087,7 @@ impl ControlPlane {
         let instance_label = self
             .dashboard_instance
             .clone()
-            .unwrap_or_else(|| "all".to_string());
+            .unwrap_or_else(|| "todas".to_string());
         let mut range_buttons = div().flex().items_center().gap(px(4.0));
         for range in DashRange::ALL {
             let active = self.dashboard_range == range;
@@ -4663,7 +5132,7 @@ impl ControlPlane {
                             .text_size(px(12.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(TEXT))
-                            .child("DASHBOARD"),
+                            .child("PANEL"),
                     )
                     .child(
                         div()
@@ -4671,7 +5140,7 @@ impl ControlPlane {
                             .text_color(rgb(MUTED))
                             .truncate()
                             .child(format!(
-                                "{} · instance {instance_label}",
+                                "{} · instancia {instance_label}",
                                 self.dashboard_range.window_label()
                             )),
                     ),
@@ -4685,7 +5154,7 @@ impl ControlPlane {
                     .child(range_buttons)
                     .child(self.render_filter_control(
                         "dash-instance",
-                        "instance",
+                        "instancia",
                         instance_label,
                         Picker::DashInstance,
                         self.dashboard_instance.is_some(),
@@ -4695,9 +5164,9 @@ impl ControlPlane {
                         action_button(
                             "dash-refresh",
                             if self.dashboard_loading {
-                                "↻ Refreshing…"
+                                "↻ Actualizando…"
                             } else {
-                                "↻ Refresh (r)"
+                                "↻ Actualizar (r)"
                             },
                             TEXT,
                         )
@@ -4742,7 +5211,9 @@ impl ControlPlane {
                 div()
                     .text_size(px(11.0))
                     .text_color(rgb(FAIL))
-                    .child(format!("Refresh failed — showing the last data: {error}")),
+                    .child(format!(
+                        "Error al actualizar — mostrando los últimos datos: {error}"
+                    )),
             );
         }
         body = body.child(self.render_activity(d, cx));
@@ -4756,7 +5227,7 @@ impl ControlPlane {
                 .gap(px(6.0))
                 .child(summary_chip(
                     "dash-total-events",
-                    "EVENTS",
+                    "EVENTOS",
                     totals.events,
                     TEXT,
                     DashboardTarget::Events,
@@ -4764,7 +5235,7 @@ impl ControlPlane {
                 ))
                 .child(summary_chip(
                     "dash-total-failed",
-                    "FAILED",
+                    "FALLIDOS",
                     totals.failed,
                     FAIL,
                     DashboardTarget::Failed,
@@ -4772,7 +5243,7 @@ impl ControlPlane {
                 ))
                 .child(summary_chip(
                     "dash-total-failed-logins",
-                    "FAILED LOGINS",
+                    "ACCESOS FALLIDOS",
                     totals.failed_logins,
                     FAIL,
                     DashboardTarget::FailedLogins,
@@ -4788,7 +5259,7 @@ impl ControlPlane {
                 ))
                 .child(summary_chip(
                     "dash-total-permission",
-                    "PERMISSION",
+                    "PERMISOS",
                     totals.permission,
                     PERMISSION,
                     DashboardTarget::Permission,
@@ -4823,16 +5294,16 @@ impl ControlPlane {
                 .gap(px(10.0))
                 .child(render_ranked(
                     "dash-principal",
-                    "TOP FAILED PRINCIPALS",
-                    "No failed events in this range",
+                    "PRINCIPALES CON MÁS FALLOS",
+                    "Sin eventos fallidos en este rango",
                     principals,
                     now,
                     cx,
                 ))
                 .child(render_ranked(
                     "dash-host",
-                    "TOP FAILED CLIENT HOSTS",
-                    "No failed events in this range",
+                    "HOSTS CLIENTE CON MÁS FALLOS",
+                    "Sin eventos fallidos en este rango",
                     hosts,
                     now,
                     cx,
@@ -4846,8 +5317,9 @@ impl ControlPlane {
 
     fn render_activity(&self, d: &Dashboard, cx: &mut Context<Self>) -> Div {
         let mut section = dash_section(
-            "ACTIVITY",
-            "hover a bar for counts · click opens that window in the Audit log".to_string(),
+            "ACTIVIDAD",
+            "pasa el ratón por una barra para ver recuentos · clic abre esa ventana en el registro de auditoría"
+                .to_string(),
         );
         if d.totals.events == 0 {
             let (message, window) = dashboard_empty_state(self.dashboard_range);
@@ -4887,12 +5359,12 @@ impl ControlPlane {
                 .gap(px(4.0))
                 .text_color(rgb(MUTED))
                 .child(div().flex_none().w(px(7.0)).h(px(3.0)).bg(rgb(FAIL)))
-                .child("failed (marker)"),
+                .child("fallidos (marca)"),
         );
 
         let readout = match self.hover_bucket.and_then(|index| series.get(index)) {
             Some(point) => format!(
-                "{} · {} events · login {} · ddl {} · dml {} · permission {} · admin {} · failed {}",
+                "{} · {} eventos · acceso {} · ddl {} · dml {} · permisos {} · administración {} · fallidos {}",
                 format::format_bucket_tooltip(&point.t, bucket_seconds),
                 format::format_count(point.total()),
                 point.login,
@@ -4997,8 +5469,8 @@ impl ControlPlane {
         cx: &mut Context<Self>,
     ) -> Div {
         let mut section = dash_section(
-            "RECENT CHANGES (DDL / PERMISSION)",
-            "click opens the event in the Audit log".to_string(),
+            "CAMBIOS RECIENTES (DDL / PERMISOS)",
+            "clic abre el evento en el registro de auditoría".to_string(),
         );
         if d.recent_changes.is_empty() {
             return section.child(
@@ -5006,7 +5478,7 @@ impl ControlPlane {
                     .py(px(8.0))
                     .text_size(px(11.0))
                     .text_color(rgb(FAINT))
-                    .child("No DDL or permission changes in this range"),
+                    .child("Sin cambios de DDL o permisos en este rango"),
             );
         }
         for (index, event) in d.recent_changes.iter().enumerate() {
@@ -5029,7 +5501,7 @@ impl ControlPlane {
                     .child(cell_text(&event.instance_id, MUTED, None, false, 11.0))
                     .child(match &event.database_name {
                         Some(database) => cell_text(database, MUTED, None, false, 11.0),
-                        None => cell_text("server", FAINT, None, false, 11.0),
+                        None => cell_text("servidor", FAINT, None, false, 11.0),
                     })
                     .child(outcome_cell(event.success, Some(W_OUTCOME))),
             );
@@ -5040,8 +5512,8 @@ impl ControlPlane {
     fn render_fleet(&self, d: &Dashboard, now: DateTime<Utc>, cx: &mut Context<Self>) -> Div {
         let fleet = &d.fleet;
         let mut section = dash_section(
-            "FLEET",
-            "click an instance to open its Audit log".to_string(),
+            "FLOTA",
+            "haz clic en una instancia para abrir su registro de auditoría".to_string(),
         )
         .child(
             div()
@@ -5052,12 +5524,12 @@ impl ControlPlane {
                 .child(
                     div()
                         .text_color(rgb(TEXT))
-                        .child(format!("{} instances", fleet.instances)),
+                        .child(format!("{} instancias", fleet.instances)),
                 )
                 .child(
                     div()
                         .text_color(rgb(OK))
-                        .child(format!("{} agents online", fleet.agents_online)),
+                        .child(format!("{} agentes en línea", fleet.agents_online)),
                 )
                 .child(
                     div()
@@ -5066,12 +5538,12 @@ impl ControlPlane {
                         } else {
                             MUTED
                         }))
-                        .child(format!("{} offline", fleet.agents_offline)),
+                        .child(format!("{} desconectados", fleet.agents_offline)),
                 )
                 .child(
                     div()
                         .text_color(rgb(MUTED))
-                        .child(format!("{} without agent", fleet.instances_without_agent)),
+                        .child(format!("{} sin agente", fleet.instances_without_agent)),
                 ),
         );
         if fleet.items.is_empty() {
@@ -5080,24 +5552,24 @@ impl ControlPlane {
                     .py(px(8.0))
                     .text_size(px(11.0))
                     .text_color(rgb(FAINT))
-                    .child("No instances registered yet"),
+                    .child("Aún no hay instancias registradas"),
             );
         }
         section = section.child(table_head(&[
-            ("INSTANCE", None),
-            ("AGENT", Some(100.0)),
-            ("LAST SEEN", Some(110.0)),
-            ("LAST EVENT", Some(110.0)),
-            ("EVENTS", Some(80.0)),
+            ("INSTANCIA", None),
+            ("AGENTE", Some(100.0)),
+            ("ÚLTIMA SEÑAL", Some(110.0)),
+            ("ÚLTIMO EVENTO", Some(110.0)),
+            ("EVENTOS", Some(80.0)),
         ]));
         for (index, item) in fleet.items.iter().enumerate() {
             let id = item.id.clone();
             let agent = if item.agent_online {
-                status_cell("online", OK, Some(100.0))
+                status_cell("en línea", OK, Some(100.0))
             } else if item.agent_last_seen_at.is_none() {
-                status_cell("no agent", FAINT, Some(100.0))
+                status_cell("sin agente", FAINT, Some(100.0))
             } else {
-                status_cell("offline", FAIL, Some(100.0))
+                status_cell("desconectado", FAIL, Some(100.0))
             };
             section = section.child(
                 selectable_row(format!("dash-fleet-{index}"), false)
@@ -5147,7 +5619,7 @@ impl ControlPlane {
         cx: &mut Context<Self>,
     ) -> Div {
         let incidents = &d.incidents;
-        let mut section = dash_section("ALARMS", "click opens Alarms".to_string()).child(
+        let mut section = dash_section("ALARMAS", "clic abre Alarmas".to_string()).child(
             div()
                 .flex()
                 .gap_x(px(12.0))
@@ -5155,12 +5627,12 @@ impl ControlPlane {
                 .child(
                     div()
                         .text_color(rgb(if incidents.open > 0 { FAIL } else { MUTED }))
-                        .child(format!("{} open", incidents.open)),
+                        .child(format!("{} abiertas", incidents.open)),
                 )
                 .child(
                     div()
                         .text_color(rgb(if incidents.ack > 0 { WARN } else { MUTED }))
-                        .child(format!("{} acknowledged", incidents.ack)),
+                        .child(format!("{} reconocidas", incidents.ack)),
                 ),
         );
         if incidents.latest.is_empty() {
@@ -5169,7 +5641,7 @@ impl ControlPlane {
                     .py(px(8.0))
                     .text_size(px(11.0))
                     .text_color(rgb(FAINT))
-                    .child("No open incidents"),
+                    .child("Sin incidencias abiertas"),
             );
         }
         for incident in &incidents.latest {
@@ -5199,7 +5671,11 @@ impl ControlPlane {
                         false,
                         11.0,
                     ))
-                    .child(status_cell(&incident.status, status_color, Some(88.0))),
+                    .child(status_cell(
+                        incident_status_label(&incident.status),
+                        status_color,
+                        Some(88.0),
+                    )),
             );
         }
         section
@@ -5235,7 +5711,7 @@ fn agent_row(
                 .child(
                     action_button(
                         SharedString::from(format!("agent-update-{}", agent.id)),
-                        "Update (u)",
+                        "Actualizar (u)",
                         TEXT,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -5250,7 +5726,7 @@ fn agent_row(
                 div()
                     .text_size(px(10.5))
                     .text_color(rgb(FAINT))
-                    .child("up to date"),
+                    .child("al día"),
             ),
             Some(250.0),
         ),
@@ -5270,7 +5746,11 @@ fn agent_row(
             11.0,
         ))
         .child(status_cell(
-            if agent.online { "online" } else { "offline" },
+            if agent.online {
+                "en línea"
+            } else {
+                "desconectado"
+            },
             if agent.online { OK } else { FAIL },
             Some(88.0),
         ))
@@ -5308,11 +5788,11 @@ fn instance_agent_cell(
 ) -> Div {
     let last_seen = instance.agent_last_seen_at.as_deref();
     let (label, color) = if last_seen.is_none() {
-        ("no agent", FAINT)
+        ("sin agente", FAINT)
     } else if format::is_online(last_seen, now) {
-        ("online", OK)
+        ("en línea", OK)
     } else {
-        ("offline", FAIL)
+        ("desconectado", FAIL)
     };
     let mut cell = div()
         .flex()
@@ -5367,6 +5847,61 @@ fn relative_or_dash(value: Option<&str>, now: DateTime<Utc>) -> String {
         Some(value) if !value.is_empty() => format::format_relative(value, now),
         _ => "—".to_string(),
     }
+}
+
+fn incident_status_label(status: &str) -> &str {
+    match status {
+        "open" => "abierta",
+        "ack" => "reconocida",
+        _ => "cerrada",
+    }
+}
+
+fn rule_channel_summary(rule: &AlarmRule) -> String {
+    let channel = non_empty(&rule.notify_channel);
+    if rule.silence_minutes > 0 {
+        format!("{channel} · silencio {}m", rule.silence_minutes)
+    } else {
+        channel.to_string()
+    }
+}
+
+fn event_time_label(value: Option<&str>, now: DateTime<Utc>) -> String {
+    match value.filter(|value| !value.is_empty()) {
+        Some(value) => format!(
+            "{} · {}",
+            format::format_relative(value, now),
+            format::format_exact(value)
+        ),
+        None => "Sin eventos almacenados".to_string(),
+    }
+}
+
+fn settings_row(label: &str, value: String) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(12.0))
+        .py(px(4.0))
+        .border_b_1()
+        .border_color(rgb(LINE))
+        .child(
+            div()
+                .flex_none()
+                .w(px(220.0))
+                .text_size(px(11.0))
+                .text_color(rgb(MUTED))
+                .child(label.to_string()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(11.5))
+                .text_color(rgb(TEXT))
+                .whitespace_normal()
+                .child(value),
+        )
 }
 
 fn view_header(title: &str, subtitle: String, hint: &str) -> Div {
@@ -5453,6 +5988,7 @@ fn rule_draft_from_form(form: &TextForm) -> api::RuleDraft {
         window_minutes: form.fields[RULE_WINDOW_FIELD].value.clone(),
         channel: form.fields[RULE_CHANNEL_FIELD].value.clone(),
         target: form.fields[RULE_TARGET_FIELD].value.clone(),
+        silence_minutes: form.fields[RULE_SILENCE_FIELD].value.clone(),
     }
 }
 
@@ -5466,17 +6002,14 @@ fn render_form(form: &TextForm, cx: &mut Context<ControlPlane>) -> Div {
         let navigable = form.is_navigable(index);
         let cursor = if active { "▏" } else { "" };
         let (value, value_color) = match &field.kind {
-            FieldKind::Text {
-                secret,
-                placeholder,
-            } => {
+            FieldKind::Text { secret, .. } => {
                 let raw = if *secret {
                     "•".repeat(field.value.chars().count())
                 } else {
                     field.value.clone()
                 };
                 if raw.is_empty() {
-                    match placeholder {
+                    match form.text_placeholder(index) {
                         Some(text) => (format!("{text}{cursor}"), FAINT),
                         None => (cursor.to_string(), TEXT),
                     }
@@ -5491,7 +6024,7 @@ fn render_form(form: &TextForm, cx: &mut Context<ControlPlane>) -> Div {
                     format!(
                         "{} {}{cursor}",
                         if on { "[x]" } else { "[ ]" },
-                        if on { "on" } else { "off" }
+                        if on { "sí" } else { "no" }
                     ),
                     if on { OK } else { MUTED },
                 )
@@ -5559,9 +6092,9 @@ fn render_form(form: &TextForm, cx: &mut Context<ControlPlane>) -> Div {
     }
     let status = if form.submitting {
         let text = match form.mode {
-            FormMode::AddServer => "Adding server…",
-            FormMode::EditServer => "Saving changes…",
-            FormMode::NewRule => "Creating rule…",
+            FormMode::AddServer => "Añadiendo servidor…",
+            FormMode::EditServer => "Guardando cambios…",
+            FormMode::NewRule => "Creando regla…",
         };
         Some((text.to_string(), ACCENT))
     } else {
@@ -5569,36 +6102,53 @@ fn render_form(form: &TextForm, cx: &mut Context<ControlPlane>) -> Div {
     };
     let (title, subtitle, footer) = match form.mode {
         FormMode::AddServer => (
-            "ADD SERVER",
-            "register a SQL Server instance".to_string(),
-            "After adding, select the server and click Prepare agent or press p.",
+            "AÑADIR SERVIDOR",
+            "registrar una instancia de SQL Server".to_string(),
+            "Después de añadir, selecciona el servidor y haz clic en Preparar agente o pulsa p.",
         ),
         FormMode::EditServer => (
-            "EDIT SERVER",
-            format!("update {}", form.editing_id.as_deref().unwrap_or_default()),
-            "Password blank keeps the current password.",
+            "EDITAR SERVIDOR",
+            format!("actualizar {}", form.editing_id.as_deref().unwrap_or_default()),
+            "Dejar la contraseña vacía mantiene la actual.",
         ),
         FormMode::NewRule => (
-            "NEW ALARM RULE",
-            "create a recurrence alarm rule".to_string(),
-            "Click a field or use Space to cycle choices/toggles. Blank filter matches every event.",
+            "NUEVA REGLA DE ALARMA",
+            "crear una regla de alarma de recurrencia".to_string(),
+            "Haz clic en un campo o usa Espacio para alternar opciones/interruptores. Un filtro vacío coincide con todos los eventos.",
         ),
     };
+    let help = match form.mode {
+        FormMode::NewRule => {
+            let target_help = match form.fields[RULE_CHANNEL_FIELD].value.as_str() {
+                "webhook" => "Destino: URL del webhook (http:// o https://)",
+                "email" => "Destino: correos separados por coma",
+                "slack" => "Destino: URL del webhook de Slack",
+                _ => "",
+            };
+            let silence_help = "Silencio (minutos): no volver a notificar la misma regla+grupo en esta ventana; 0 = notificar siempre";
+            if target_help.is_empty() {
+                silence_help.to_string()
+            } else {
+                format!("{target_help} · {silence_help}")
+            }
+        }
+        _ => String::new(),
+    };
     let save_label = match form.mode {
-        FormMode::AddServer => "Save server",
-        FormMode::EditServer => "Save changes",
-        FormMode::NewRule => "Create rule",
+        FormMode::AddServer => "Guardar servidor",
+        FormMode::EditServer => "Guardar cambios",
+        FormMode::NewRule => "Crear regla",
     };
     let save_button = action_button("form-save", save_label, OK)
         .on_click(cx.listener(|this, _, _, cx| this.submit_form(cx)));
     let cancel_button =
-        action_button("form-cancel", "Cancel", MUTED).on_click(cx.listener(|this, _, _, cx| {
+        action_button("form-cancel", "Cancelar", MUTED).on_click(cx.listener(|this, _, _, cx| {
             if this.form.as_ref().is_some_and(|form| !form.submitting) {
                 this.form = None;
                 cx.notify();
             }
         }));
-    div()
+    let mut form_view = div()
         .flex()
         .flex_col()
         .flex_1()
@@ -5607,9 +6157,20 @@ fn render_form(form: &TextForm, cx: &mut Context<ControlPlane>) -> Div {
         .child(view_header(
             title,
             subtitle,
-            "Click a field or Space cycles choice/toggle · Enter/click Save · Esc/click Cancel",
+            "Haz clic en un campo o Espacio alterna opción/interruptor · Enter/clic Guardar · Esc/clic Cancelar",
         ))
-        .child(div().flex().flex_col().children(rows))
+        .child(div().flex().flex_col().children(rows));
+    if !help.is_empty() {
+        form_view = form_view.child(
+            div()
+                .pt(px(6.0))
+                .text_size(px(10.5))
+                .text_color(rgb(FAINT))
+                .whitespace_normal()
+                .child(help),
+        );
+    }
+    form_view
         .children(status.map(|(text, color)| {
             div()
                 .pt(px(8.0))
@@ -5665,12 +6226,13 @@ fn unauthorized_lines(no_token: bool, searched: &[String]) -> Vec<String> {
         } else {
             searched.join(", ")
         };
-        lines.push(format!("Tokens searched: {paths}"));
+        lines.push(format!("Tokens buscados: {paths}"));
         lines.push(
-            "Is the control plane service running? (sc query SqlAuditPlatformControl)".to_string(),
+            "¿Está en ejecución el servicio del plano de control? (sc query SqlAuditPlatformControl)"
+                .to_string(),
         );
     }
-    lines.push("Press r to retry.".to_string());
+    lines.push("Pulsa r para reintentar.".to_string());
     lines
 }
 
@@ -5730,7 +6292,7 @@ fn render_error_state(error: &str) -> Div {
                 .text_size(px(11.0))
                 .text_color(rgb(MUTED))
                 .text_center()
-                .child("Press r to retry."),
+                .child("Pulsa r para reintentar."),
         )
 }
 
@@ -5746,13 +6308,13 @@ fn render_loading_state(api_base: &str) -> Div {
             div()
                 .text_size(px(12.0))
                 .text_color(rgb(TEXT))
-                .child("Loading audit data…"),
+                .child("Cargando datos de auditoría…"),
         )
         .child(
             div()
                 .text_size(px(11.0))
                 .text_color(rgb(FAINT))
-                .child(format!("from {api_base}")),
+                .child(format!("desde {api_base}")),
         )
 }
 
@@ -5765,28 +6327,53 @@ mod tests {
         assert_eq!(
             dashboard_empty_state(DashRange::Last24h),
             (
-                "No events in this window — try 7d, 30d or All",
-                "Window: last 24h".to_string()
+                "Sin eventos en esta ventana — prueba 7d, 30d o Todo",
+                "Ventana: últimas 24 h".to_string()
             )
         );
         assert_eq!(
             dashboard_empty_state(DashRange::Last7d),
             (
-                "No events in this window — try 7d, 30d or All",
-                "Window: last 7d".to_string()
+                "Sin eventos en esta ventana — prueba 7d, 30d o Todo",
+                "Ventana: últimos 7 d".to_string()
             )
         );
         assert_eq!(
             dashboard_empty_state(DashRange::Last30d),
             (
-                "No events in this window — try 7d, 30d or All",
-                "Window: last 30d".to_string()
+                "Sin eventos en esta ventana — prueba 7d, 30d o Todo",
+                "Ventana: últimos 30 d".to_string()
             )
         );
         assert_eq!(
             dashboard_empty_state(DashRange::All),
-            ("No audit events yet", "Window: all time".to_string())
+            (
+                "Aún no hay eventos de auditoría",
+                "Ventana: todo el tiempo".to_string()
+            )
         );
+    }
+
+    #[test]
+    fn settings_event_time_label_combines_relative_and_absolute() {
+        let now = format::parse_time("2026-03-05T14:35:10Z").unwrap();
+        assert_eq!(
+            event_time_label(Some("2026-03-05T14:30:10Z"), now),
+            "hace 5 min · 2026-03-05 14:30:10 UTC"
+        );
+        assert_eq!(event_time_label(None, now), "Sin eventos almacenados");
+    }
+
+    #[test]
+    fn rule_channel_summary_shows_silence_only_when_positive() {
+        let with_silence: AlarmRule = serde_json::from_str(
+            r#"{"id":"r1","name":"R","notify_channel":"log","silence_minutes":60}"#,
+        )
+        .unwrap();
+        assert_eq!(rule_channel_summary(&with_silence), "log · silencio 60m");
+        let without_silence: AlarmRule =
+            serde_json::from_str(r#"{"id":"r2","name":"R","notify_channel":"email"}"#).unwrap();
+        assert_eq!(rule_channel_summary(&without_silence), "email");
     }
 
     #[test]
@@ -5957,7 +6544,7 @@ mod tests {
         match &form.fields[7].kind {
             FieldKind::Text {
                 secret: true,
-                placeholder: Some("leave blank to keep current"),
+                placeholder: Some("déjalo vacío para mantener la actual"),
             } => {}
             _ => panic!("password field must be a secret with the keep-current placeholder"),
         }
@@ -5996,6 +6583,44 @@ mod tests {
         assert_eq!(body["window_seconds"], 600);
         assert_eq!(body["notify_channel"], "webhook");
         assert_eq!(body["notify_target"], "https://hook.example/x");
+        assert_eq!(body["silence_minutes"], 0);
+    }
+
+    #[test]
+    fn new_rule_form_supports_email_slack_and_silence() {
+        let mut form = TextForm::new_rule(&[sample_instance()]);
+        assert_eq!(form.fields[RULE_SILENCE_FIELD].value, "0");
+        form.fields[RULE_CHANNEL_FIELD].value = "email".to_string();
+        assert!(form.is_visible(RULE_TARGET_FIELD));
+        assert_eq!(
+            form.text_placeholder(RULE_TARGET_FIELD),
+            Some("correos separados por coma")
+        );
+        form.fields[RULE_TARGET_FIELD].value = "ops@example.com, dba@example.com".to_string();
+        form.fields[RULE_SILENCE_FIELD].value = "60".to_string();
+        form.fields[0].value = "Mail rule".to_string();
+        form.toggle(RULE_GROUP_BY_START);
+        let body = api::rule_body(&rule_draft_from_form(&form)).unwrap();
+        assert_eq!(body["notify_channel"], "email");
+        assert_eq!(body["notify_target"], "ops@example.com, dba@example.com");
+        assert_eq!(body["silence_minutes"], 60);
+
+        form.fields[RULE_CHANNEL_FIELD].value = "slack".to_string();
+        assert!(form.is_visible(RULE_TARGET_FIELD));
+        assert_eq!(
+            form.text_placeholder(RULE_TARGET_FIELD),
+            Some("URL del webhook de Slack")
+        );
+        form.fields[RULE_TARGET_FIELD].value = "https://hooks.slack.com/services/T/B/X".to_string();
+        let body = api::rule_body(&rule_draft_from_form(&form)).unwrap();
+        assert_eq!(body["notify_channel"], "slack");
+        assert_eq!(
+            body["notify_target"],
+            "https://hooks.slack.com/services/T/B/X"
+        );
+
+        form.fields[RULE_CHANNEL_FIELD].value = "log".to_string();
+        assert!(!form.is_visible(RULE_TARGET_FIELD));
     }
 
     #[test]
@@ -6003,7 +6628,10 @@ mod tests {
         let mut form = TextForm::new_rule(&[sample_instance()]);
         form.active = RULE_CHANNEL_FIELD;
         form.move_active(1);
-        assert_eq!(form.active, 0, "hidden webhook target is skipped");
+        assert_eq!(
+            form.active, RULE_SILENCE_FIELD,
+            "hidden target is skipped to the next visible field"
+        );
         form.move_active(-1);
         assert_eq!(form.active, RULE_CHANNEL_FIELD);
         form.fields[RULE_CHANNEL_FIELD].value = "webhook".to_string();
@@ -6025,14 +6653,14 @@ mod tests {
         assert_eq!(
             unauthorized_lines(true, &searched),
             vec![
-                "Tokens searched: controld-data/admin.token, C:\\ProgramData\\SQL Audit Platform\\admin.token",
-                "Is the control plane service running? (sc query SqlAuditPlatformControl)",
-                "Press r to retry.",
+                "Tokens buscados: controld-data/admin.token, C:\\ProgramData\\SQL Audit Platform\\admin.token",
+                "¿Está en ejecución el servicio del plano de control? (sc query SqlAuditPlatformControl)",
+                "Pulsa r para reintentar.",
             ]
         );
         assert_eq!(
             unauthorized_lines(false, &searched),
-            vec!["Press r to retry."]
+            vec!["Pulsa r para reintentar."]
         );
     }
 }

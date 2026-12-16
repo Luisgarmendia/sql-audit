@@ -10,23 +10,51 @@ pub fn parse_time(value: &str) -> Option<DateTime<Utc>> {
         .map(|time| time.with_timezone(&Utc))
 }
 
+fn spanish_month_abbr(month: u32) -> &'static str {
+    match month {
+        1 => "ene",
+        2 => "feb",
+        3 => "mar",
+        4 => "abr",
+        5 => "may",
+        6 => "jun",
+        7 => "jul",
+        8 => "ago",
+        9 => "sep",
+        10 => "oct",
+        11 => "nov",
+        12 => "dic",
+        _ => "",
+    }
+}
+
 pub fn format_relative(value: &str, now: DateTime<Utc>) -> String {
     let Some(time) = parse_time(value) else {
         return value.to_string();
     };
     let seconds = now.signed_duration_since(time).num_seconds().max(0);
     if seconds < 5 {
-        "just now".to_string()
+        "justo ahora".to_string()
     } else if seconds < 60 {
-        format!("{seconds}s ago")
+        format!("hace {seconds} s")
     } else if seconds < 3600 {
-        format!("{}m ago", seconds / 60)
+        format!("hace {} min", seconds / 60)
     } else if seconds < 86_400 {
-        format!("{}h ago", seconds / 3600)
-    } else if seconds < 30 * 86_400 {
-        format!("{}d ago", seconds / 86_400)
+        format!("hace {} h", seconds / 3600)
     } else {
-        format!("{} {}, {}", time.format("%b"), time.day(), time.year())
+        let days = seconds / 86_400;
+        if days == 1 {
+            "ayer".to_string()
+        } else if days < 30 {
+            format!("hace {days} d")
+        } else {
+            format!(
+                "{} {} {}",
+                time.day(),
+                spanish_month_abbr(time.month()),
+                time.year()
+            )
+        }
     }
 }
 
@@ -39,25 +67,25 @@ pub fn format_exact(value: &str) -> String {
 
 pub fn format_freshness(updated: Option<SystemTime>, now: SystemTime) -> String {
     let Some(updated) = updated else {
-        return "Not updated yet".to_string();
+        return "Sin actualizar todavía".to_string();
     };
     let seconds = now.duration_since(updated).unwrap_or_default().as_secs();
     if seconds == 0 {
-        "Updated just now".to_string()
+        "Actualizado ahora mismo".to_string()
     } else if seconds < 60 {
-        format!("Updated {seconds}s ago")
+        format!("Actualizado hace {seconds} s")
     } else if seconds < 3600 {
         let minutes = seconds / 60;
         let rest = seconds % 60;
         if rest == 0 {
-            format!("Updated {minutes}m ago")
+            format!("Actualizado hace {minutes} min")
         } else {
-            format!("Updated {minutes}m {rest}s ago")
+            format!("Actualizado hace {minutes} min {rest} s")
         }
     } else if seconds < 86_400 {
-        format!("Updated {}h ago", seconds / 3600)
+        format!("Actualizado hace {} h", seconds / 3600)
     } else {
-        format!("Updated {}d ago", seconds / 86_400)
+        format!("Actualizado hace {} d", seconds / 86_400)
     }
 }
 
@@ -78,7 +106,7 @@ pub fn format_bucket_label(t: &str, bucket_seconds: i64) -> String {
         return t.to_string();
     };
     if bucket_seconds >= 86_400 {
-        time.format("%d %b").to_string()
+        format!("{:02} {}", time.day(), spanish_month_abbr(time.month()))
     } else if bucket_seconds >= 3600 {
         time.format("%d %H:%M").to_string()
     } else {
@@ -118,13 +146,13 @@ pub fn axis_label_indexes(count: usize) -> Vec<usize> {
 
 pub fn format_showing(shown: usize, total: i64) -> String {
     if shown == 0 {
-        format!("Showing 0 of {}", total.max(0))
+        format!("Mostrando 0 de {}", total.max(0))
     } else {
-        format!("Showing 1–{shown} of {}", total.max(shown as i64))
+        format!("Mostrando 1–{shown} de {}", total.max(shown as i64))
     }
 }
 
-/// `≥5 in 10m` style label for an alarm rule threshold.
+/// `≥5 en 10m` style label for an alarm rule threshold.
 pub fn format_threshold(threshold: i64, window_seconds: i64) -> String {
     let window = if window_seconds > 0 && window_seconds % 3600 == 0 {
         format!("{}h", window_seconds / 3600)
@@ -133,7 +161,24 @@ pub fn format_threshold(threshold: i64, window_seconds: i64) -> String {
     } else {
         format!("{window_seconds}s")
     };
-    format!("≥{threshold} in {window}")
+    format!("≥{threshold} en {window}")
+}
+
+/// Human-readable database/backup size using MB below one GiB and GB above.
+pub fn format_size(bytes: i64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let value = bytes.max(0) as f64;
+    if value >= GB {
+        format!("{:.2} GB", value / GB)
+    } else if value >= MB {
+        format!("{:.1} MB", value / MB)
+    } else if value > 0.0 {
+        format!("{:.2} MB", value / MB)
+    } else {
+        "0 MB".to_string()
+    }
 }
 
 pub fn format_count(value: i64) -> String {
@@ -172,11 +217,11 @@ mod bucket_tests {
         assert_eq!(format_bucket_label(t, 900), "14:30");
         assert_eq!(format_bucket_label(t, 3600), "05 14:30");
         assert_eq!(format_bucket_label(t, 21_600), "05 14:30");
-        assert_eq!(format_bucket_label(t, 86_400), "05 Mar");
-        assert_eq!(format_bucket_label(t, 2 * 86_400), "05 Mar");
+        assert_eq!(format_bucket_label(t, 86_400), "05 mar");
+        assert_eq!(format_bucket_label(t, 2 * 86_400), "05 mar");
         assert_eq!(
             format_bucket_label("2026-12-16T00:00:00Z", 86_400),
-            "16 Dec"
+            "16 dic"
         );
         assert_eq!(format_bucket_label("nope", 900), "nope");
     }
@@ -211,9 +256,9 @@ mod bucket_tests {
 mod tests {
     #[test]
     fn threshold_label() {
-        assert_eq!(super::format_threshold(5, 600), "≥5 in 10m");
-        assert_eq!(super::format_threshold(3, 7200), "≥3 in 2h");
-        assert_eq!(super::format_threshold(2, 45), "≥2 in 45s");
+        assert_eq!(super::format_threshold(5, 600), "≥5 en 10m");
+        assert_eq!(super::format_threshold(3, 7200), "≥3 en 2h");
+        assert_eq!(super::format_threshold(2, 45), "≥2 en 45s");
     }
 
     use super::*;
@@ -226,15 +271,16 @@ mod tests {
 
     #[test]
     fn relative_time_covers_ranges() {
-        assert_eq!(format_relative("2026-12-15T17:15:28Z", now()), "just now");
-        assert_eq!(format_relative("2026-12-15T17:15:00Z", now()), "30s ago");
-        assert_eq!(format_relative("2026-12-15T17:13:30Z", now()), "2m ago");
-        assert_eq!(format_relative("2026-12-15T15:15:30Z", now()), "2h ago");
-        assert_eq!(format_relative("2026-12-13T17:15:30Z", now()), "2d ago");
         assert_eq!(
-            format_relative("2026-11-01T17:15:30Z", now()),
-            "Nov 1, 2026"
+            format_relative("2026-12-15T17:15:28Z", now()),
+            "justo ahora"
         );
+        assert_eq!(format_relative("2026-12-15T17:15:00Z", now()), "hace 30 s");
+        assert_eq!(format_relative("2026-12-15T17:13:30Z", now()), "hace 2 min");
+        assert_eq!(format_relative("2026-12-15T15:15:30Z", now()), "hace 2 h");
+        assert_eq!(format_relative("2026-12-14T17:15:30Z", now()), "ayer");
+        assert_eq!(format_relative("2026-12-13T17:15:30Z", now()), "hace 2 d");
+        assert_eq!(format_relative("2026-11-01T17:15:30Z", now()), "1 nov 2026");
         assert_eq!(format_relative("not-a-time", now()), "not-a-time");
     }
 
@@ -250,23 +296,26 @@ mod tests {
     #[test]
     fn freshness_updates_with_age() {
         let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
-        assert_eq!(format_freshness(None, base), "Not updated yet");
-        assert_eq!(format_freshness(Some(base), base), "Updated just now");
+        assert_eq!(format_freshness(None, base), "Sin actualizar todavía");
+        assert_eq!(
+            format_freshness(Some(base), base),
+            "Actualizado ahora mismo"
+        );
         assert_eq!(
             format_freshness(Some(base), base + Duration::from_secs(12)),
-            "Updated 12s ago"
+            "Actualizado hace 12 s"
         );
         assert_eq!(
             format_freshness(Some(base), base + Duration::from_secs(120)),
-            "Updated 2m ago"
+            "Actualizado hace 2 min"
         );
         assert_eq!(
             format_freshness(Some(base), base + Duration::from_secs(125)),
-            "Updated 2m 5s ago"
+            "Actualizado hace 2 min 5 s"
         );
         assert_eq!(
             format_freshness(Some(base), base + Duration::from_secs(3 * 3600)),
-            "Updated 3h ago"
+            "Actualizado hace 3 h"
         );
     }
 
@@ -282,10 +331,18 @@ mod tests {
 
     #[test]
     fn showing_range_formats_counts() {
-        assert_eq!(format_showing(0, 0), "Showing 0 of 0");
-        assert_eq!(format_showing(0, 12), "Showing 0 of 12");
-        assert_eq!(format_showing(12, 12), "Showing 1–12 of 12");
-        assert_eq!(format_showing(200, 1250), "Showing 1–200 of 1250");
+        assert_eq!(format_showing(0, 0), "Mostrando 0 de 0");
+        assert_eq!(format_showing(0, 12), "Mostrando 0 de 12");
+        assert_eq!(format_showing(12, 12), "Mostrando 1–12 de 12");
+        assert_eq!(format_showing(200, 1250), "Mostrando 1–200 de 1250");
+    }
+
+    #[test]
+    fn sizes_use_mb_and_gb() {
+        assert_eq!(format_size(0), "0 MB");
+        assert_eq!(format_size(512 * 1024), "0.50 MB");
+        assert_eq!(format_size(12 * 1024 * 1024), "12.0 MB");
+        assert_eq!(format_size(3 * 1024 * 1024 * 1024), "3.00 GB");
     }
 
     #[test]

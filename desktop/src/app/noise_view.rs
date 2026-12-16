@@ -4,7 +4,7 @@ use super::*;
 use crate::inputs::{KeyOutcome, MiniField, MiniForm};
 use crate::noise::{self, ExclusionRule, Preview, Suggestion, Suggestions};
 
-const ALL_INSTANCES: &str = "all instances";
+const ALL_INSTANCES: &str = "todas las instancias";
 const PREVIEW_DEBOUNCE: Duration = Duration::from_millis(400);
 const BAR_W: f32 = 120.0;
 const FORM_FIELD: usize = 0;
@@ -111,8 +111,8 @@ impl NoiseState {
 
     pub(super) fn status_line(&self) -> String {
         format!(
-            "view: noise · scope: {} · range: {}",
-            self.scope.as_deref().unwrap_or("all"),
+            "vista: ruido · ámbito: {} · rango: {}",
+            self.scope.as_deref().unwrap_or("todas"),
             self.range.key()
         )
     }
@@ -326,10 +326,7 @@ impl ControlPlane {
         };
         if excluded {
             self.transient_notice(
-                format!(
-                    "{} “{value}” is already excluded",
-                    noise::field_label(field)
-                ),
+                format!("{} «{value}» ya está excluido", noise::field_label(field)),
                 WARN,
                 cx,
             );
@@ -440,17 +437,17 @@ impl ControlPlane {
             }
         };
         let label = format!(
-            "{} “{}” ({})",
+            "{} «{}» ({})",
             noise::field_label(pending.field),
             pending.value,
             scope_text(pending.instance.as_deref())
         );
         self.noise.pending = None;
         self.run_action(
-            format!("Excluding {label}…"),
+            format!("Excluyendo {label}…"),
             move |base, token, tls| {
                 noise::create_rule(base, token, tls, &body)
-                    .map(|_| format!("Excluded {label} · applies within ~60 s"))
+                    .map(|_| format!("Excluido {label} · se aplica en ~60 s"))
             },
             cx,
         );
@@ -468,12 +465,16 @@ impl ControlPlane {
         else {
             return;
         };
-        let state = if enabled { "enabled" } else { "disabled" };
+        let state = if enabled {
+            "habilitada"
+        } else {
+            "deshabilitada"
+        };
         self.run_action(
-            format!("Updating rule {pattern}…"),
+            format!("Actualizando regla {pattern}…"),
             move |base, token, tls| {
                 noise::set_enabled(base, token, tls, &id, enabled)
-                    .map(|_| format!("Rule {pattern} {state}"))
+                    .map(|_| format!("Regla {pattern} {state}"))
             },
             cx,
         );
@@ -493,7 +494,7 @@ impl ControlPlane {
         if self.noise.confirm_delete.as_deref() != Some(id.as_str()) {
             self.noise.confirm_delete = Some(id);
             self.set_notice(
-                format!("Press d or Enter again, or click delete again, to delete rule {pattern} · any other key cancels"),
+                format!("Pulsa d o Enter de nuevo, o haz clic en eliminar otra vez, para borrar la regla {pattern} · cualquier otra tecla cancela"),
                 WARN,
                 cx,
             );
@@ -501,9 +502,10 @@ impl ControlPlane {
         }
         self.noise.confirm_delete = None;
         self.run_action(
-            format!("Deleting rule {pattern}…"),
+            format!("Eliminando regla {pattern}…"),
             move |base, token, tls| {
-                noise::delete_rule(base, token, tls, &id).map(|_| format!("Rule {pattern} deleted"))
+                noise::delete_rule(base, token, tls, &id)
+                    .map(|_| format!("Regla {pattern} eliminada"))
             },
             cx,
         );
@@ -522,10 +524,11 @@ impl ControlPlane {
         }
         let fields: Vec<String> = noise::FIELDS.iter().map(|(f, _)| f.to_string()).collect();
         let mut form = MiniForm::new(vec![
-            MiniField::choice("Field", "principal", fields),
-            MiniField::text("Pattern *", "").with_hint("* any run of characters · ? one character"),
-            MiniField::choice("Scope", &current, scopes),
-            MiniField::text("Note", "").with_hint("optional"),
+            MiniField::choice("Campo", "principal", fields),
+            MiniField::text("Patrón *", "")
+                .with_hint("* cualquier secuencia de caracteres · ? un carácter"),
+            MiniField::choice("Ámbito", &current, scopes),
+            MiniField::text("Nota", "").with_hint("opcional"),
         ]);
         form.set_active(FORM_PATTERN);
         self.noise.form = Some(RuleForm {
@@ -677,7 +680,7 @@ impl ControlPlane {
                     this.noise.form = None;
                     this.set_notice(
                         format!(
-                            "Rule created: {} {pattern} ({}) · applies within ~60 s",
+                            "Regla creada: {} {pattern} ({}) · se aplica en ~60 s",
                             noise::field_label(&field),
                             scope_text(scope.as_deref())
                         ),
@@ -741,7 +744,7 @@ impl ControlPlane {
                     .gap(px(6.0))
                     .child(self.render_filter_control(
                         "noise-scope",
-                        "scope (i)",
+                        "ámbito (i)",
                         scope_label.clone(),
                         Picker::NoiseInstance,
                         self.noise.scope.is_some(),
@@ -750,13 +753,13 @@ impl ControlPlane {
                     .child(range_buttons)
                     .child(self.noise_pane_tab(
                         "noise-pane-suggestions",
-                        "Suggestions (Tab)",
+                        "Sugerencias (Tab)",
                         NoisePane::Suggestions,
                         cx,
                     ))
                     .child(self.noise_pane_tab(
                         "noise-pane-rules",
-                        "Rules (Tab)",
+                        "Reglas (Tab)",
                         NoisePane::Rules,
                         cx,
                     )),
@@ -767,16 +770,16 @@ impl ControlPlane {
                     .items_center()
                     .gap(px(6.0))
                     .child(
-                        action_button("noise-new-rule", "+ new rule (n)", TEXT)
+                        action_button("noise-new-rule", "+ nueva regla (n)", TEXT)
                             .on_click(cx.listener(|this, _, _, cx| this.open_noise_form(cx))),
                     )
                     .child(
                         action_button(
                             "noise-refresh",
                             if self.noise.loading {
-                                "↻ Loading…"
+                                "↻ Cargando…"
                             } else {
-                                "↻ Refresh (r)"
+                                "↻ Actualizar (r)"
                             },
                             TEXT,
                         )
@@ -790,12 +793,12 @@ impl ControlPlane {
             .flex_1()
             .min_h_0()
             .child(view_header(
-                "NOISE / EXCLUSIONS",
+                "RUIDO / EXCLUSIONES",
                 format!(
-                    "{scope_label} · last {} · {rules_count} rules",
+                    "{scope_label} · últimas {} · {rules_count} reglas",
                     self.noise.range.key()
                 ),
-                "i scope · t range · Tab pane · x/Enter exclude · n new rule · r refresh",
+                "i ámbito · t rango · Tab panel · x/Enter excluir · n nueva regla · r actualizar",
             ))
             .child(controls)
             .child(
@@ -803,7 +806,7 @@ impl ControlPlane {
                     .pb(px(6.0))
                     .text_size(px(10.5))
                     .text_color(rgb(FAINT))
-                    .child("Rules are applied by the agents inside SQL Server within ~60 s and are not retroactive: events already stored stay in the audit log."),
+                    .child("Los agentes aplican las reglas dentro de SQL Server en ~60 s y no son retroactivas: los eventos ya almacenados permanecen en el registro de auditoría."),
             );
         if self.open_picker == Some(Picker::NoiseInstance) {
             root = root.child(self.render_picker_panel(Picker::NoiseInstance, cx));
@@ -829,7 +832,9 @@ impl ControlPlane {
                     .pb(px(4.0))
                     .text_size(px(11.0))
                     .text_color(rgb(FAIL))
-                    .child(format!("{error} · showing last loaded data · r retries")),
+                    .child(format!(
+                        "{error} · mostrando los últimos datos cargados · r reintenta"
+                    )),
             );
         }
         match self.noise.pane {
@@ -880,8 +885,8 @@ impl ControlPlane {
         if suggestions.total == 0 {
             children.push(
                 empty_state(
-                    "No events in this range",
-                    "Suggestions are ranked from stored events; try a longer range.",
+                    "Sin eventos en este rango",
+                    "Las sugerencias se obtienen de los eventos almacenados; prueba un rango mayor.",
                 )
                 .into_any_element(),
             );
@@ -907,7 +912,7 @@ impl ControlPlane {
                         div()
                             .text_size(px(10.0))
                             .text_color(rgb(FAINT))
-                            .child(format!("{} values", rows.len())),
+                            .child(format!("{} valores", rows.len())),
                     )
                     .into_any_element(),
             );
@@ -918,7 +923,7 @@ impl ControlPlane {
                         .px(px(8.0))
                         .text_size(px(11.0))
                         .text_color(rgb(FAINT))
-                        .child("no values in this range")
+                        .child("sin valores en este rango")
                         .into_any_element(),
                 );
             }
@@ -970,12 +975,12 @@ impl ControlPlane {
                 .text_size(px(10.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(OK))
-                .child("✓ excluded")
+                .child("✓ excluido")
                 .into_any_element()
         } else {
             action_button(
                 SharedString::from(format!("noise-exclude-{field}-{index}")),
-                "Exclude",
+                "Excluir",
                 WARN,
             )
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1035,8 +1040,8 @@ impl ControlPlane {
         if rules.is_empty() {
             rows.push(
                 empty_state(
-                    "No exclusion rules",
-                    "Exclude a suggested value, or click + new rule to write a pattern.",
+                    "Sin reglas de exclusión",
+                    "Excluye un valor sugerido o haz clic en + nueva regla para escribir un patrón.",
                 )
                 .into_any_element(),
             );
@@ -1051,11 +1056,11 @@ impl ControlPlane {
             .flex_1()
             .min_h_0()
             .child(table_head(&[
-                ("SCOPE", Some(130.0)),
-                ("FIELD", Some(100.0)),
-                ("PATTERN", None),
-                ("NOTE", Some(200.0)),
-                ("STATE", Some(96.0)),
+                ("ÁMBITO", Some(130.0)),
+                ("CAMPO", Some(100.0)),
+                ("PATRÓN", None),
+                ("NOTA", Some(200.0)),
+                ("ESTADO", Some(96.0)),
                 ("", Some(96.0)),
             ]))
             .child(
@@ -1080,9 +1085,9 @@ impl ControlPlane {
     ) -> AnyElement {
         let confirming = self.noise.confirm_delete.as_deref() == Some(rule.id.as_str());
         let (state_label, state_color) = if rule.enabled {
-            ("● enabled", OK)
+            ("● habilitada", OK)
         } else {
-            ("○ disabled", FAINT)
+            ("○ deshabilitada", FAINT)
         };
         let text_color = if rule.enabled { TEXT } else { FAINT };
         let select = div()
@@ -1134,7 +1139,11 @@ impl ControlPlane {
                 div().flex_none().w(px(96.0)).px(px(4.0)).child(
                     action_button(
                         SharedString::from(format!("noise-delete-{index}")),
-                        if confirming { "Confirm?" } else { "Delete (d)" },
+                        if confirming {
+                            "¿Confirmar?"
+                        } else {
+                            "Eliminar (d)"
+                        },
                         if confirming { FAIL } else { MUTED },
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1148,10 +1157,10 @@ impl ControlPlane {
     fn render_noise_form(&self, rule_form: &RuleForm, cx: &mut Context<Self>) -> Div {
         let preview = match &rule_form.preview {
             None => (
-                "Type a pattern to see how many stored events it would match.".to_string(),
+                "Escribe un patrón para ver cuántos eventos almacenados coincidirían.".to_string(),
                 FAINT,
             ),
-            Some(PreviewState::Loading) => ("checking…".to_string(), ACCENT),
+            Some(PreviewState::Loading) => ("comprobando…".to_string(), ACCENT),
             Some(PreviewState::Failed(message)) => (message.clone(), FAIL),
             Some(PreviewState::Ready(preview)) => {
                 let samples = preview.samples_line(3);
@@ -1164,7 +1173,7 @@ impl ControlPlane {
             }
         };
         let status = if rule_form.submitting {
-            Some(("Creating rule…".to_string(), ACCENT))
+            Some(("Creando regla…".to_string(), ACCENT))
         } else {
             rule_form.error.clone().map(|error| (error, FAIL))
         };
@@ -1175,9 +1184,9 @@ impl ControlPlane {
             .min_h_0()
             .max_w(px(760.0))
             .child(view_header(
-                "NEW EXCLUSION RULE",
-                "hide a noisy value from the audit log".to_string(),
-                "Click a field or Space/←/→ cycle choices · Enter/click Save · Esc/click Cancel",
+                "NUEVA REGLA DE EXCLUSIÓN",
+                "oculta un valor ruidoso del registro de auditoría".to_string(),
+                "Haz clic en un campo o Espacio/←/→ alterna opciones · Enter/clic Guardar · Esc/clic Cancelar",
             ))
             .child(render_mini_fields(
                 &rule_form.form,
@@ -1192,7 +1201,7 @@ impl ControlPlane {
                     .text_size(px(11.0))
                     .text_color(rgb(preview.1))
                     .child(format!(
-                        "Preview ({}): {}",
+                        "Vista previa ({}): {}",
                         self.noise.range.key(),
                         preview.0
                     )),
@@ -1211,18 +1220,18 @@ impl ControlPlane {
                     .gap(px(8.0))
                     .pt(px(10.0))
                     .child(
-                        action_button("noise-form-save", "Create rule", OK)
+                        action_button("noise-form-save", "Crear regla", OK)
                             .on_click(cx.listener(|this, _, _, cx| this.submit_noise_form(cx))),
                     )
                     .child(
-                        action_button("noise-form-cancel", "Cancel", MUTED)
+                        action_button("noise-form-cancel", "Cancelar", MUTED)
                             .on_click(cx.listener(|this, _, _, cx| this.close_noise_form(cx))),
                     )
                     .child(
                         div()
                             .text_size(px(10.5))
                             .text_color(rgb(FAINT))
-                            .child("Applied by agents within ~60 s · not retroactive"),
+                            .child("Los agentes lo aplican en ~60 s · no es retroactivo"),
                     ),
             )
     }
@@ -1231,18 +1240,20 @@ impl ControlPlane {
     pub(super) fn render_pending_exclude(&self, cx: &mut Context<Self>) -> Option<Div> {
         let pending = self.noise.pending.as_ref()?;
         let (impact, color, ready) = match &pending.preview {
-            PreviewState::Loading => ("checking impact…".to_string(), ACCENT, false),
-            PreviewState::Failed(message) => (format!("preview failed: {message}"), WARN, true),
+            PreviewState::Loading => ("comprobando impacto…".to_string(), ACCENT, false),
+            PreviewState::Failed(message) => {
+                (format!("error de vista previa: {message}"), WARN, true)
+            }
             PreviewState::Ready(preview) => (preview.line(), WARN, true),
         };
         let approx = if noise::has_glob_chars(&pending.value) {
-            " · contains * or ?, matched as ? (one character)"
+            " · contiene * o ?, se compara como ? (un carácter)"
         } else {
             ""
         };
         let mut confirm = action_button(
             "noise-confirm-exclude",
-            "Confirm (Enter)",
+            "Confirmar (Enter)",
             if ready { OK } else { FAINT },
         );
         if ready {
@@ -1260,14 +1271,14 @@ impl ControlPlane {
                 .border_color(rgb(LINE))
                 .text_size(px(11.0))
                 .child(div().truncate().text_color(rgb(color)).child(format!(
-                    "Exclude {} “{}” for {}: {impact}{approx}",
+                    "Excluir {} «{}» en {}: {impact}{approx}",
                     noise::field_label(pending.field),
                     pending.value,
                     scope_text(pending.instance.as_deref()),
                 )))
                 .child(confirm)
                 .child(
-                    action_button("noise-cancel-exclude", "Cancel (Esc)", MUTED)
+                    action_button("noise-cancel-exclude", "Cancelar (Esc)", MUTED)
                         .on_click(cx.listener(|this, _, _, cx| this.cancel_exclude(cx))),
                 ),
         )
@@ -1376,7 +1387,7 @@ mod tests {
 
     #[test]
     fn scope_text_names_all_instances() {
-        assert_eq!(scope_text(None), "all instances");
+        assert_eq!(scope_text(None), "todas las instancias");
         assert_eq!(scope_text(Some("sql-01")), "sql-01");
     }
 
@@ -1414,6 +1425,9 @@ mod tests {
         assert_eq!(state.sel_suggestion, 2);
         state.reset_transient();
         assert!(state.pending.is_none() && state.form.is_none());
-        assert_eq!(state.status_line(), "view: noise · scope: all · range: 24h");
+        assert_eq!(
+            state.status_line(),
+            "vista: ruido · ámbito: todas · rango: 24h"
+        );
     }
 }

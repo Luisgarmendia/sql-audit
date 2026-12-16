@@ -18,11 +18,11 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 /// Exclusion fields as `(api key, label)`, in suggestion display order.
 pub const FIELDS: [(&str, &str); 6] = [
     ("principal", "Principal"),
-    ("action", "Action"),
-    ("application", "Application"),
-    ("database", "Database"),
-    ("client_host", "Client host"),
-    ("object", "Object"),
+    ("action", "Acción"),
+    ("application", "Aplicación"),
+    ("database", "Base de datos"),
+    ("client_host", "Host cliente"),
+    ("object", "Objeto"),
 ];
 
 pub fn field_label(field: &str) -> &str {
@@ -93,7 +93,7 @@ impl Suggestions {
 /// Parses suggestions and ranks every field by count (descending, then value).
 pub fn parse_suggestions(body: &[u8]) -> Result<Suggestions, String> {
     let mut parsed: Suggestions = serde_json::from_slice(body)
-        .map_err(|err| format!("Invalid suggestions response: {err}"))?;
+        .map_err(|err| format!("Respuesta de sugerencias no válida: {err}"))?;
     for rows in parsed.fields.values_mut() {
         rows.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.value.cmp(&b.value)));
     }
@@ -119,14 +119,15 @@ impl ExclusionRule {
     pub fn scope_label(&self) -> String {
         match (self.scope.as_str(), &self.instance_id) {
             ("instance", Some(id)) => id.clone(),
-            ("instance", None) => "instance".to_string(),
-            _ => "all instances".to_string(),
+            ("instance", None) => "instancia".to_string(),
+            _ => "todas las instancias".to_string(),
         }
     }
 }
 
 pub fn parse_rules(body: &[u8]) -> Result<Vec<ExclusionRule>, String> {
-    serde_json::from_slice(body).map_err(|err| format!("Invalid exclusion rules response: {err}"))
+    serde_json::from_slice(body)
+        .map_err(|err| format!("Respuesta de reglas de exclusión no válida: {err}"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -149,17 +150,17 @@ pub struct Preview {
 }
 
 impl Preview {
-    /// `matches 12 of 3,402 in 24h`
+    /// `coincide con 12 de 3,402 en 24h`
     pub fn line(&self) -> String {
         format!(
-            "matches {} of {} in {}",
+            "coincide con {} de {} en {}",
             format::format_count(self.matched),
             format::format_count(self.total),
             self.range
         )
     }
 
-    /// `e.g. sa (12), app (3)` for the top samples, or empty.
+    /// `p. ej. sa (12), app (3)` for the top samples, or empty.
     pub fn samples_line(&self, limit: usize) -> String {
         if self.samples.is_empty() {
             return String::new();
@@ -170,12 +171,13 @@ impl Preview {
             .take(limit)
             .map(|sample| format!("{} ({})", sample.value, format::format_count(sample.count)))
             .collect();
-        format!("e.g. {}", items.join(", "))
+        format!("p. ej. {}", items.join(", "))
     }
 }
 
 pub fn parse_preview(body: &[u8]) -> Result<Preview, String> {
-    serde_json::from_slice(body).map_err(|err| format!("Invalid preview response: {err}"))
+    serde_json::from_slice(body)
+        .map_err(|err| format!("Respuesta de vista previa no válida: {err}"))
 }
 
 /// Pattern for an exact match of `value`.
@@ -200,15 +202,15 @@ pub fn has_glob_chars(value: &str) -> bool {
 /// Validates a pattern the way the control plane does.
 pub fn validate_pattern(pattern: &str) -> Result<(), String> {
     if pattern.trim().is_empty() {
-        return Err("Pattern must not be empty".to_string());
+        return Err("El patrón no puede estar vacío".to_string());
     }
     if pattern.chars().count() > MAX_PATTERN_LEN {
         return Err(format!(
-            "Pattern must be at most {MAX_PATTERN_LEN} characters"
+            "El patrón no puede superar {MAX_PATTERN_LEN} caracteres"
         ));
     }
     if pattern.chars().any(char::is_control) {
-        return Err("Pattern must not contain control characters".to_string());
+        return Err("El patrón no puede contener caracteres de control".to_string());
     }
     Ok(())
 }
@@ -217,7 +219,7 @@ fn validate_field(field: &str) -> Result<(), String> {
     if FIELDS.iter().any(|(key, _)| *key == field) {
         Ok(())
     } else {
-        Err(format!("Unknown field {field:?}"))
+        Err(format!("Campo desconocido {field:?}"))
     }
 }
 
@@ -428,7 +430,7 @@ mod tests {
     #[test]
     fn suggestions_reject_garbage() {
         let err = parse_suggestions(b"not json").unwrap_err();
-        assert!(err.starts_with("Invalid suggestions response"));
+        assert!(err.starts_with("Respuesta de sugerencias no válida"));
     }
 
     #[test]
@@ -438,7 +440,7 @@ mod tests {
             {"id":"r2","scope":"instance","instance_id":"sql-01","field":"action","pattern":"BATCH_COMPLETED","enabled":false,"note":""}]"#;
         let rules = parse_rules(body).unwrap();
         assert_eq!(rules.len(), 2);
-        assert_eq!(rules[0].scope_label(), "all instances");
+        assert_eq!(rules[0].scope_label(), "todas las instancias");
         assert!(rules[0].enabled);
         assert_eq!(rules[0].note, "noise");
         assert_eq!(rules[1].scope_label(), "sql-01");
@@ -452,12 +454,12 @@ mod tests {
         let body = br#"{"matched":1234,"total":50000,"range":"7d","samples":[{"value":"sa","count":1000},{"value":"app","count":234}]}"#;
         let p = parse_preview(body).unwrap();
         assert_eq!(p.matched, 1234);
-        assert_eq!(p.line(), "matches 1,234 of 50,000 in 7d");
-        assert_eq!(p.samples_line(1), "e.g. sa (1,000)");
-        assert_eq!(p.samples_line(5), "e.g. sa (1,000), app (234)");
+        assert_eq!(p.line(), "coincide con 1,234 de 50,000 en 7d");
+        assert_eq!(p.samples_line(1), "p. ej. sa (1,000)");
+        assert_eq!(p.samples_line(5), "p. ej. sa (1,000), app (234)");
         let empty =
             parse_preview(br#"{"matched":0,"total":0,"range":"24h","samples":[]}"#).unwrap();
-        assert_eq!(empty.line(), "matches 0 of 0 in 24h");
+        assert_eq!(empty.line(), "coincide con 0 de 0 en 24h");
         assert_eq!(empty.samples_line(3), "");
         assert!(parse_preview(b"\"x\"").is_err());
     }
@@ -503,19 +505,19 @@ mod tests {
     fn create_body_validates_field_and_pattern() {
         assert_eq!(
             create_body(None, "nope", "x", "").unwrap_err(),
-            "Unknown field \"nope\""
+            "Campo desconocido \"nope\""
         );
         assert_eq!(
             create_body(None, "action", "  ", "").unwrap_err(),
-            "Pattern must not be empty"
+            "El patrón no puede estar vacío"
         );
         assert_eq!(
             create_body(None, "action", "a\nb", "").unwrap_err(),
-            "Pattern must not contain control characters"
+            "El patrón no puede contener caracteres de control"
         );
         assert_eq!(
             create_body(None, "action", &"x".repeat(257), "").unwrap_err(),
-            "Pattern must be at most 256 characters"
+            "El patrón no puede superar 256 caracteres"
         );
         assert!(create_body(None, "action", &"x".repeat(256), "").is_ok());
     }
@@ -552,7 +554,7 @@ mod tests {
 
     #[test]
     fn field_labels_cover_every_suggestion_field() {
-        assert_eq!(field_label("client_host"), "Client host");
+        assert_eq!(field_label("client_host"), "Host cliente");
         assert_eq!(field_label("other"), "other");
         assert_eq!(FIELDS.len(), 6);
     }

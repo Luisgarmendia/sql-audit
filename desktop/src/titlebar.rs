@@ -161,16 +161,16 @@ pub fn titlebar(
     let maximized = window.is_maximized();
     let mut controls = div().flex().flex_none().h_full().child(control_button(
         "win-min",
-        "Minimize",
+        "Minimizar",
         Icon::Minimize,
         WindowControlArea::Min,
         |window, _| window.minimize_window(),
     ));
     if maximizable {
         let (label, icon) = if maximized {
-            ("Restore", Icon::Restore)
+            ("Restaurar", Icon::Restore)
         } else {
-            ("Maximize", Icon::Maximize)
+            ("Maximizar", Icon::Maximize)
         };
         controls = controls.child(control_button(
             "win-max",
@@ -182,7 +182,7 @@ pub fn titlebar(
     }
     controls = controls.child(control_button(
         "win-close",
-        "Close",
+        "Cerrar",
         Icon::Close,
         WindowControlArea::Close,
         on_close,

@@ -18,9 +18,9 @@ impl QuickFolder {
 
     pub fn label(self) -> &'static str {
         match self {
-            QuickFolder::Downloads => "Downloads",
-            QuickFolder::Documents => "Documents",
-            QuickFolder::Desktop => "Desktop",
+            QuickFolder::Downloads => "Descargas",
+            QuickFolder::Documents => "Documentos",
+            QuickFolder::Desktop => "Escritorio",
         }
     }
 
@@ -33,7 +33,11 @@ impl QuickFolder {
     }
 
     pub fn dir_name(self) -> &'static str {
-        self.label()
+        match self {
+            QuickFolder::Downloads => "Downloads",
+            QuickFolder::Documents => "Documents",
+            QuickFolder::Desktop => "Desktop",
+        }
     }
 }
 
@@ -114,7 +118,7 @@ impl SaveChooser {
     ) -> Result<SaveRequest, String> {
         let folder_text = self.folder.trim();
         if folder_text.is_empty() {
-            let message = "Folder path is required".to_string();
+            let message = "La ruta de la carpeta es obligatoria".to_string();
             self.error = Some(message.clone());
             return Err(message);
         }
@@ -228,17 +232,17 @@ pub fn folder_issue(
 ) -> Option<String> {
     let folder = folder.trim();
     if folder.is_empty() {
-        return Some("Enter a folder path".to_string());
+        return Some("Introduce una ruta de carpeta".to_string());
     }
     let path = Path::new(folder);
     if !exists(path) {
-        return Some("folder does not exist — Save will create it".to_string());
+        return Some("la carpeta no existe — Guardar la creará".to_string());
     }
     if !is_dir(path) {
-        return Some("path is not a folder".to_string());
+        return Some("la ruta no es una carpeta".to_string());
     }
     if !is_writable(path) {
-        return Some("folder is not writable".to_string());
+        return Some("la carpeta no tiene permiso de escritura".to_string());
     }
     None
 }
@@ -301,11 +305,14 @@ mod tests {
     fn quick_folders_resolve_under_home() {
         let home = Path::new("/home/u");
         for quick in QuickFolder::ALL {
-            assert_eq!(quick_folder_path(home, quick), home.join(quick.label()));
+            assert_eq!(quick_folder_path(home, quick), home.join(quick.dir_name()));
         }
-        assert_eq!(QuickFolder::Downloads.label(), "Downloads");
-        assert_eq!(QuickFolder::Documents.label(), "Documents");
-        assert_eq!(QuickFolder::Desktop.label(), "Desktop");
+        assert_eq!(QuickFolder::Downloads.label(), "Descargas");
+        assert_eq!(QuickFolder::Documents.label(), "Documentos");
+        assert_eq!(QuickFolder::Desktop.label(), "Escritorio");
+        assert_eq!(QuickFolder::Downloads.dir_name(), "Downloads");
+        assert_eq!(QuickFolder::Documents.dir_name(), "Documents");
+        assert_eq!(QuickFolder::Desktop.dir_name(), "Desktop");
     }
 
     #[test]
@@ -331,19 +338,19 @@ mod tests {
     fn folder_issue_checks_empty_missing_not_dir_and_unwritable() {
         assert_eq!(
             folder_issue("  ", |_| true, |_| true, |_| true),
-            Some("Enter a folder path".to_string())
+            Some("Introduce una ruta de carpeta".to_string())
         );
         assert_eq!(
             folder_issue("missing", |_| false, |_| false, |_| false),
-            Some("folder does not exist — Save will create it".to_string())
+            Some("la carpeta no existe — Guardar la creará".to_string())
         );
         assert_eq!(
             folder_issue("file", |_| true, |_| false, |_| false),
-            Some("path is not a folder".to_string())
+            Some("la ruta no es una carpeta".to_string())
         );
         assert_eq!(
             folder_issue("readonly", |_| true, |_| true, |_| false),
-            Some("folder is not writable".to_string())
+            Some("la carpeta no tiene permiso de escritura".to_string())
         );
         assert_eq!(folder_issue("ok", |_| true, |_| true, |_| true), None);
     }
@@ -407,8 +414,11 @@ mod tests {
 
         let mut chooser = SaveChooser::open("a.sql", Some("  "), Path::new(""));
         let result = chooser.confirm(|_, _| panic!("should not create with blank folder"));
-        assert_eq!(result.unwrap_err(), "Folder path is required");
-        assert_eq!(chooser.error(), Some("Folder path is required"));
+        assert_eq!(result.unwrap_err(), "La ruta de la carpeta es obligatoria");
+        assert_eq!(
+            chooser.error(),
+            Some("La ruta de la carpeta es obligatoria")
+        );
     }
 
     #[test]

@@ -42,7 +42,7 @@ pub struct ScriptInfo {
 }
 
 pub fn parse_catalog(body: &[u8]) -> Result<Vec<ScriptInfo>, String> {
-    serde_json::from_slice(body).map_err(|err| format!("Invalid scripts response: {err}"))
+    serde_json::from_slice(body).map_err(|err| format!("Respuesta de scripts no válida: {err}"))
 }
 
 pub fn catalog_path(instance_id: &str) -> String {
@@ -104,7 +104,7 @@ pub fn warnings(name: &str, generated: Option<&str>) -> Vec<String> {
     let mut out = Vec::new();
     if name == "rollback" {
         out.push(
-            "Rollback switches the audit and its specifications off: auditing stops until you re-run the setup scripts."
+            "La reversión desactiva la auditoría y sus especificaciones: la auditoría se detiene hasta que vuelvas a ejecutar los scripts de configuración."
                 .to_string(),
         );
     }
@@ -112,7 +112,7 @@ pub fn warnings(name: &str, generated: Option<&str>) -> Vec<String> {
         name == "agent-permissions" || generated.is_some_and(|text| text.contains(PASSWORD_MARKER));
     if placeholder {
         out.push(format!(
-            "Replace the password placeholder {PASSWORD_MARKER} with a strong password before running the script."
+            "Sustituye el marcador de contraseña {PASSWORD_MARKER} por una contraseña segura antes de ejecutar el script."
         ));
     }
     out
@@ -236,7 +236,7 @@ mod tests {
         assert!(warnings("verify", Some("SELECT 1")).is_empty());
         let rollback = warnings("rollback", Some("x"));
         assert_eq!(rollback.len(), 1);
-        assert!(rollback[0].starts_with("Rollback switches"));
+        assert!(rollback[0].starts_with("La reversión desactiva"));
         let perms = warnings("agent-permissions", None);
         assert_eq!(perms.len(), 1);
         assert!(perms[0].contains(PASSWORD_MARKER));

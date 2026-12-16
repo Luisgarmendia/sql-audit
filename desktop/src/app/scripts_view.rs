@@ -60,7 +60,7 @@ impl ScriptsState {
                         "{} · {}",
                         option.key,
                         if option.kind.is_empty() {
-                            "string"
+                            "texto"
                         } else {
                             &option.kind
                         }
@@ -245,10 +245,10 @@ impl ControlPlane {
             .as_ref()
             .and_then(|state| state.generated_text().map(str::to_string))
         else {
-            self.transient_notice("Generate a script first", WARN, cx);
+            self.transient_notice("Genera un script primero", WARN, cx);
             return;
         };
-        self.copy_text("SQL script", text, cx);
+        self.copy_text("script SQL", text, cx);
     }
 
     fn save_script(&mut self, cx: &mut Context<Self>) {
@@ -260,7 +260,7 @@ impl ControlPlane {
                 output.as_ref().ok()?.clone(),
             ))
         }) else {
-            self.transient_notice("Generate a script first", WARN, cx);
+            self.transient_notice("Genera un script primero", WARN, cx);
             return;
         };
         let filename = scripts::script_filename(&instance_id, &name);
@@ -352,12 +352,12 @@ impl ControlPlane {
             return div();
         };
         let header = view_header(
-            "SQL SCRIPTS",
-            format!("instance {}", state.instance_id),
-            "j/k script · Tab options · Enter generate · c copy · s save · Esc close",
+            "SCRIPTS SQL",
+            format!("instancia {}", state.instance_id),
+            "j/k script · Tab opciones · Enter generar · c copiar · s guardar · Esc cerrar",
         );
         let toolbar = div().flex().items_center().gap(px(6.0)).pb(px(6.0)).child(
-            action_button("scripts-close", "← Instances (Esc)", MUTED)
+            action_button("scripts-close", "← Instancias (Esc)", MUTED)
                 .on_click(cx.listener(|this, _, _, cx| this.close_scripts(cx))),
         );
         let root = div()
@@ -373,7 +373,7 @@ impl ControlPlane {
                     .py(px(24.0))
                     .text_size(px(12.0))
                     .text_color(rgb(MUTED))
-                    .child("Loading scripts…"),
+                    .child("Cargando scripts…"),
             );
         }
         if let Some(error) = &state.error {
@@ -390,7 +390,7 @@ impl ControlPlane {
                             .child(error.clone()),
                     )
                     .child(
-                        action_button("scripts-retry", "Retry (r)", TEXT)
+                        action_button("scripts-retry", "Reintentar (r)", TEXT)
                             .w(px(80.0))
                             .on_click(cx.listener(|this, _, _, cx| this.load_script_catalog(cx))),
                     ),
@@ -398,8 +398,8 @@ impl ControlPlane {
         }
         let Some(catalog) = state.catalog.as_ref().filter(|c| !c.is_empty()) else {
             return root.child(empty_state(
-                "No scripts available",
-                "The control plane returned an empty script catalog.",
+                "No hay scripts disponibles",
+                "El plano de control devolvió un catálogo de scripts vacío.",
             ));
         };
         let mut list = div()
@@ -493,7 +493,7 @@ impl ControlPlane {
                 div()
                     .text_size(px(10.5))
                     .text_color(rgb(FAINT))
-                    .child("This script has no options."),
+                    .child("Este script no tiene opciones."),
             );
         } else {
             detail = detail
@@ -502,9 +502,9 @@ impl ControlPlane {
                         .text_size(px(10.0))
                         .text_color(rgb(FAINT))
                         .child(if state.in_options {
-                            "OPTIONS · type to edit · Tab/↑↓ field · Enter generate · Esc back to list"
+                            "OPCIONES · escribe para editar · Tab/↑↓ campo · Enter generar · Esc vuelve a la lista"
                         } else {
-                            "OPTIONS · click a field or press Tab to edit · blank uses the server default"
+                            "OPCIONES · haz clic en un campo o pulsa Tab para editar · vacío usa el valor predeterminado del servidor"
                         }),
                 )
                 .child(render_mini_fields(
@@ -524,9 +524,9 @@ impl ControlPlane {
                 action_button(
                     "script-generate",
                     if state.generating {
-                        "Generating…"
+                        "Generando…"
                     } else {
-                        "Generate (Enter)"
+                        "Generar (Enter)"
                     },
                     OK,
                 )
@@ -535,7 +535,7 @@ impl ControlPlane {
             .child(
                 action_button(
                     "script-copy",
-                    "Copy (c)",
+                    "Copiar (c)",
                     if can_use { TEXT } else { FAINT },
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.copy_script(cx))),
@@ -543,7 +543,7 @@ impl ControlPlane {
             .child(
                 action_button(
                     "script-save",
-                    "Save .sql (s)",
+                    "Guardar .sql (s)",
                     if can_use { TEXT } else { FAINT },
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.save_script(cx))),
@@ -600,7 +600,7 @@ impl ControlPlane {
                     div()
                         .text_size(px(11.0))
                         .text_color(rgb(ACCENT))
-                        .child("Generating…"),
+                        .child("Generando…"),
                 );
             }
             _ => {
@@ -608,7 +608,7 @@ impl ControlPlane {
                     div()
                         .text_size(px(11.0))
                         .text_color(rgb(FAINT))
-                        .child("Press Generate to render the T-SQL for this instance."),
+                        .child("Pulsa Generar para renderizar el T-SQL de esta instancia."),
                 );
             }
         }

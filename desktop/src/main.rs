@@ -47,7 +47,7 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: titlebar::titlebar_options("SQL Audit — Control Plane"),
+                titlebar: titlebar::titlebar_options("SQL Audit — Plano de control"),
                 window_decorations: Some(WindowDecorations::Client),
                 window_min_size: Some(size(px(900.0), px(600.0))),
                 focus: true,
