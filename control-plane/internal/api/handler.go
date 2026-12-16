@@ -29,6 +29,7 @@ type Store interface {
 	ListAgents(ctx context.Context) ([]store.Agent, error)
 	Dashboard(ctx context.Context, p store.DashboardParams) (store.Dashboard, error)
 	AlarmStore
+	ExclusionStore
 }
 
 type server struct {
@@ -102,6 +103,8 @@ func newHandler(st Store, log *slog.Logger, deps *FactoryDeps, adminToken string
 	mux.HandleFunc("/api/alarm-rules/", s.handleAlarmRuleByID)
 	mux.HandleFunc("/api/incidents", s.handleIncidents)
 	mux.HandleFunc("/api/incidents/", s.handleIncidentSub)
+	mux.HandleFunc("/api/exclusions", s.handleExclusions)
+	mux.HandleFunc("/api/exclusions/", s.handleExclusionSub)
 	mux.HandleFunc("/api/", s.handleNotFound)
 	mux.HandleFunc("/api", s.handleNotFound)
 	mux.Handle("/", newStaticHandler())
