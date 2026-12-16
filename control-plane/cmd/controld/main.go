@@ -42,6 +42,11 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "restore-backup":
+			if err := restoreBackupCommand(os.Args[2:], os.Stdout); err != nil {
+				commandError("restore-backup failed", err, log)
+			}
+			return
 		case "service":
 			if err := serviceCommand(os.Args[2:], log); err != nil {
 				commandError("service failed", err, log)
@@ -205,6 +210,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		return fmt.Errorf("open store: %w", err)
 	}
 	defer func() { _ = st.Close() }()
+	if err := st.SeedRetentionDays(ctx, cfg.RetentionDays); err != nil {
+		return fmt.Errorf("seed retention days: %w", err)
+	}
 
 	lis, err := net.Listen("tcp", cfg.GRPCAddr)
 	if err != nil {
@@ -242,7 +250,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 
 	// /api requires the admin bearer token; Host is checked against loopback
 	// plus the configured allowlist, and non-loopback binds require HTTPS.
-	api.SetSMTPHost(cfg.SMTPHost)
 	httpSrv := &http.Server{
 		Handler: api.NewHandlerWithFactory(st, log, api.FactoryDeps{
 			Store:          st,
@@ -250,7 +257,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 			CA:             authority,
 			AgentBinaryDir: cfg.AgentBinaryDir,
 			AdvertiseAddr:  cfg.AdvertiseAddr,
-		}, adminToken, api.WithAllowedHTTPHosts(cfg.HTTPHostList()...)),
+		}, adminToken, api.WithAllowedHTTPHosts(cfg.HTTPHostList()...), api.WithDataDir(cfg.DataDir), api.WithSMTPHost(cfg.SMTPHost)),
 		TLSConfig:         httpTLSConfig,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -268,6 +275,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		if err := engine.Run(engineCtx, cfg.RulesInterval); !errors.Is(err, context.Canceled) {
 			errC <- fmt.Errorf("rules engine: %w", err)
 		}
+	}()
+	retentionCtx, stopRetention := context.WithCancel(ctx)
+	retentionDone := make(chan struct{})
+	defer func() { stopRetention(); <-retentionDone }()
+	go func() {
+		defer close(retentionDone)
+		runRetentionLoop(retentionCtx, st, cfg.RetentionInterval, log)
 	}()
 	// haltEngine stops the loop and waits for it so the store outlives it.
 	haltEngine := func() { stopEngine(); <-engineDone }

@@ -20,6 +20,7 @@ func TestLoad(t *testing.T) {
 			TLSCert: filepath.Join(d, "server.crt"), TLSKey: filepath.Join(d, "server.key"), TLSCA: filepath.Join(d, "ca.crt"),
 			AgentBinaryDir: filepath.Join(d, "agent-bin"), AdvertiseAddr: "https://127.0.0.1:9443",
 			AdminTokenFile: filepath.Join(d, "admin.token"), RulesInterval: 30 * time.Second,
+			RetentionDays: 90, RetentionInterval: time.Hour,
 		}
 	}
 	with := func(c Config, f func(*Config)) Config { f(&c); return c }
@@ -91,6 +92,26 @@ func TestLoad(t *testing.T) {
 		{"rules interval zero", []string{"--rules-interval", "0s"}, nil, Config{}, true},
 		{"rules interval negative", []string{"--rules-interval", "-1s"}, nil, Config{}, true},
 		{"rules interval invalid env", nil, map[string]string{"CONTROLD_RULES_INTERVAL": "soon"}, Config{}, true},
+		{"retention days flag", []string{"--retention-days", "30"}, nil,
+			with(dd("controld-data"), func(c *Config) { c.RetentionDays = 30 }), false},
+		{"retention days env", nil, map[string]string{"CONTROLD_RETENTION_DAYS": "45"},
+			with(dd("controld-data"), func(c *Config) { c.RetentionDays = 45 }), false},
+		{"retention days flag wins over env", []string{"--retention-days", "7"}, map[string]string{"CONTROLD_RETENTION_DAYS": "45"},
+			with(dd("controld-data"), func(c *Config) { c.RetentionDays = 7 }), false},
+		{"retention days zero keeps forever", []string{"--retention-days", "0"}, nil,
+			with(dd("controld-data"), func(c *Config) { c.RetentionDays = 0 }), false},
+		{"retention days negative", []string{"--retention-days", "-1"}, nil, Config{}, true},
+		{"retention days negative env", nil, map[string]string{"CONTROLD_RETENTION_DAYS": "-1"}, Config{}, true},
+		{"retention days invalid env", nil, map[string]string{"CONTROLD_RETENTION_DAYS": "forever"}, Config{}, true},
+		{"retention interval flag", []string{"--retention-interval", "5m"}, nil,
+			with(dd("controld-data"), func(c *Config) { c.RetentionInterval = 5 * time.Minute }), false},
+		{"retention interval env", nil, map[string]string{"CONTROLD_RETENTION_INTERVAL": "2h"},
+			with(dd("controld-data"), func(c *Config) { c.RetentionInterval = 2 * time.Hour }), false},
+		{"retention interval flag wins over env", []string{"--retention-interval", "5m"}, map[string]string{"CONTROLD_RETENTION_INTERVAL": "2h"},
+			with(dd("controld-data"), func(c *Config) { c.RetentionInterval = 5 * time.Minute }), false},
+		{"retention interval zero", []string{"--retention-interval", "0s"}, nil, Config{}, true},
+		{"retention interval negative", []string{"--retention-interval", "-1s"}, nil, Config{}, true},
+		{"retention interval invalid env", nil, map[string]string{"CONTROLD_RETENTION_INTERVAL": "often"}, Config{}, true},
 		{"unknown flag", []string{"--nope"}, nil, Config{}, true},
 	}
 	for _, tt := range tests {

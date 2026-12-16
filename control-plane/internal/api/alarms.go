@@ -6,9 +6,7 @@ import (
 	"errors"
 	"mime"
 	"net/http"
-	"os"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/sqlaudit/control-plane/internal/store"
@@ -31,27 +29,8 @@ type AlarmStore interface {
 // API status for an acknowledged incident; the store calls it "acknowledged".
 const incidentStatusAck = "ack"
 
-var (
-	smtpHostMu    sync.RWMutex
-	smtpHostValue string
-)
-
-// SetSMTPHost records the configured SMTP host used to validate email alarm
-// rules. Call it from the daemon wiring before serving requests.
-func SetSMTPHost(host string) {
-	smtpHostMu.Lock()
-	smtpHostValue = strings.TrimSpace(host)
-	smtpHostMu.Unlock()
-}
-
-func smtpHostConfigured() bool {
-	smtpHostMu.RLock()
-	configured := smtpHostValue != ""
-	smtpHostMu.RUnlock()
-	if configured {
-		return true
-	}
-	return strings.TrimSpace(os.Getenv("CONTROLD_SMTP_HOST")) != ""
+func (s *server) smtpHostConfigured() bool {
+	return strings.TrimSpace(s.smtpHost) != ""
 }
 
 type alarmFilterJSON struct {
@@ -227,7 +206,7 @@ func (s *server) handleCreateAlarmRule(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
-	if req.NotifyChannel == "email" && !smtpHostConfigured() {
+	if req.NotifyChannel == "email" && !s.smtpHostConfigured() {
 		writeError(w, http.StatusBadRequest, "email notifications require SMTP configuration (--smtp-host)")
 		return
 	}

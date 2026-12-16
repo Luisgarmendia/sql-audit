@@ -339,6 +339,42 @@ func TestListAndEffectiveExclusions(t *testing.T) {
 	}
 }
 
+func TestEffectiveExclusionsOrderTiesByCreation(t *testing.T) {
+	ctx := context.Background()
+	s := exOpen(t)
+	exInstance(t, s, "i1")
+	const n = 20
+	created := make([]ExclusionRule, 0, n)
+	for i := 0; i < n; i++ {
+		r, err := s.CreateExclusion(ctx, ExclusionRule{Scope: "global", Field: "principal", Pattern: fmt.Sprintf("p%02d", i), Enabled: true}, exNow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		created = append(created, r)
+	}
+	checkOrder := func(name string, got []ExclusionRule) {
+		t.Helper()
+		if len(got) != n {
+			t.Fatalf("%s len = %d, want %d", name, len(got), n)
+		}
+		for i := range got {
+			if got[i].ID != created[i].ID {
+				t.Fatalf("%s[%d] = %s (%s), want %s (%s)", name, i, got[i].ID, got[i].Pattern, created[i].ID, created[i].Pattern)
+			}
+		}
+	}
+	eff, err := s.EffectiveExclusions(ctx, "i1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkOrder("effective", eff)
+	all, err := s.ListExclusions(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkOrder("list", all)
+}
+
 func TestPreviewExclusion(t *testing.T) {
 	ctx := context.Background()
 	s := exOpen(t)

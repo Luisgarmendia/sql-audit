@@ -17,7 +17,7 @@ func TestLoadServiceDefaults(t *testing.T) {
 			TLSCert: filepath.Join(dataDir, "server.crt"), TLSKey: filepath.Join(dataDir, "server.key"),
 			TLSCA: filepath.Join(dataDir, "ca.crt"), AgentBinaryDir: filepath.Join(dataDir, "agent-bin"),
 			AdvertiseAddr: "https://127.0.0.1:9443", AdminTokenFile: filepath.Join(dataDir, "admin.token"),
-			RulesInterval: 30 * time.Second,
+			RulesInterval: 30 * time.Second, RetentionDays: 90, RetentionInterval: time.Hour,
 		}
 	}
 	tests := []struct {

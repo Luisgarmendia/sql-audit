@@ -52,6 +52,12 @@ type Config struct {
 	// RulesInterval is how often the alarm engine evaluates the rules; default 30s.
 	RulesInterval time.Duration
 
+	// RetentionDays deletes audit events older than this many days on the
+	// retention schedule; 0 keeps events forever. Default 90.
+	RetentionDays int
+	// RetentionInterval is how often retention deletes old events; default 1h.
+	RetentionInterval time.Duration
+
 	// SMTP settings for email alarm notifications. When any SMTP setting is
 	// provided, port defaults to 587, tls to starttls and from to user.
 	// SMTPPassword is never logged.
@@ -118,6 +124,24 @@ func load(args []string, getenv func(string) string, defaultDataDir string, serv
 		rulesDefault = d
 	}
 	fs.DurationVar(&c.RulesInterval, "rules-interval", rulesDefault, "how often the alarm engine evaluates rules (env CONTROLD_RULES_INTERVAL, e.g. 30s)")
+	retentionDaysDefault := 90
+	if v := getenv("CONTROLD_RETENTION_DAYS"); v != "" {
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil {
+			return Config{}, fmt.Errorf("CONTROLD_RETENTION_DAYS %q: %w", v, err)
+		}
+		retentionDaysDefault = n
+	}
+	fs.IntVar(&c.RetentionDays, "retention-days", retentionDaysDefault, "delete audit events older than this many days; 0 keeps them forever (env CONTROLD_RETENTION_DAYS; default 90)")
+	retentionIntervalDefault := time.Hour
+	if v := getenv("CONTROLD_RETENTION_INTERVAL"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("CONTROLD_RETENTION_INTERVAL %q: %w", v, err)
+		}
+		retentionIntervalDefault = d
+	}
+	fs.DurationVar(&c.RetentionInterval, "retention-interval", retentionIntervalDefault, "how often retention deletes old events (env CONTROLD_RETENTION_INTERVAL, default 1h)")
 	smtpHostDefault := def("CONTROLD_SMTP_HOST", "")
 	smtpUserDefault := def("CONTROLD_SMTP_USER", "")
 	smtpFromDefault := def("CONTROLD_SMTP_FROM", "")
@@ -165,6 +189,12 @@ func load(args []string, getenv func(string) string, defaultDataDir string, serv
 	c.HTTPHosts = strings.Join(hosts, ",")
 	if c.RulesInterval <= 0 {
 		return Config{}, fmt.Errorf("rules interval must be positive, got %s", c.RulesInterval)
+	}
+	if c.RetentionDays < 0 {
+		return Config{}, fmt.Errorf("retention days must be non-negative, got %d", c.RetentionDays)
+	}
+	if c.RetentionInterval <= 0 {
+		return Config{}, fmt.Errorf("retention interval must be positive, got %s", c.RetentionInterval)
 	}
 	seenFlags := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) { seenFlags[f.Name] = true })

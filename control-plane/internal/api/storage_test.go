@@ -1,0 +1,410 @@
+package api_test
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sqlaudit/control-plane/internal/api"
+	"github.com/sqlaudit/control-plane/internal/store"
+	"github.com/sqlaudit/control-plane/internal/version"
+)
+
+func newStorageEnv(t *testing.T, dataDir string, opts ...api.Option) (http.Handler, *store.Store) {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "controld.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	all := append([]api.Option{}, opts...)
+	if dataDir != "" {
+		all = append(all, api.WithDataDir(dataDir))
+	}
+	h := api.NewHandler(st, slog.New(slog.NewTextHandler(io.Discard, nil)), testAdminToken, all...)
+	return withToken(h), st
+}
+
+func storageReq(h http.Handler, method, target, body string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, target, strings.NewReader(body))
+	r.Host = "127.0.0.1:8080"
+	if body != "" {
+		r.Header.Set("Content-Type", "application/json")
+	}
+	r.Header.Set("Authorization", "Bearer "+testAdminToken)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+type storageJSON struct {
+	Events        int64   `json:"events"`
+	DBBytes       int64   `json:"db_bytes"`
+	WALBytes      int64   `json:"wal_bytes"`
+	OldestEventAt *string `json:"oldest_event_at"`
+	NewestEventAt *string `json:"newest_event_at"`
+	RetentionDays int     `json:"retention_days"`
+}
+
+func decodeStorage(t *testing.T, w *httptest.ResponseRecorder) storageJSON {
+	t.Helper()
+	var v storageJSON
+	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
+		t.Fatalf("decode storage %q: %v", w.Body, err)
+	}
+	return v
+}
+
+func TestStorageRoutesRequireAuthAndHost(t *testing.T) {
+	st := mustStore(t)
+	h := api.NewHandler(st, slog.New(slog.NewTextHandler(io.Discard, nil)), testAdminToken, api.WithDataDir(t.TempDir()))
+	routes := [][3]string{
+		{"GET", "/api/storage", ""},
+		{"PATCH", "/api/storage", `{"retention_days":5}`},
+		{"GET", "/api/backup", ""},
+	}
+	for _, rt := range routes {
+		for _, authz := range []string{"", "Bearer wrong-token"} {
+			if w := doAuth(h, rt[0], rt[1], rt[2], authz); w.Code != http.StatusUnauthorized {
+				t.Errorf("%s %s authz=%q = %d, want 401", rt[0], rt[1], authz, w.Code)
+			}
+		}
+	}
+	for _, rt := range routes {
+		r := httptest.NewRequest(rt[0], rt[1], strings.NewReader(rt[2]))
+		r.Host = "evil.example.com"
+		r.Header.Set("Authorization", "Bearer "+testAdminToken)
+		if rt[2] != "" {
+			r.Header.Set("Content-Type", "application/json")
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("%s %s bad host = %d, want 403", rt[0], rt[1], w.Code)
+		}
+	}
+}
+
+func TestStorageGet(t *testing.T) {
+	h, st := newStorageEnv(t, "")
+	ctx := context.Background()
+	w := storageReq(h, "GET", "/api/storage", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("empty storage = %d %s", w.Code, w.Body)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) != 6 {
+		t.Fatalf("storage keys = %d %v, want 6", len(raw), raw)
+	}
+	empty := decodeStorage(t, w)
+	if empty.Events != 0 || empty.OldestEventAt != nil || empty.NewestEventAt != nil || empty.RetentionDays != store.DefaultRetentionDays {
+		t.Fatalf("empty storage = %+v", empty)
+	}
+	if _, _, _, _, _, err := st.StorageStats(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	seedStore(t, st)
+	w = storageReq(h, "GET", "/api/storage", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("storage = %d %s", w.Code, w.Body)
+	}
+	got := decodeStorage(t, w)
+	events, dbBytes, walBytes, oldest, newest, err := st.StorageStats(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Events != 4 || events != 4 {
+		t.Fatalf("events = %d (store %d), want 4", got.Events, events)
+	}
+	if got.DBBytes != dbBytes || got.WALBytes != walBytes {
+		t.Fatalf("bytes = %d/%d, store %d/%d", got.DBBytes, got.WALBytes, dbBytes, walBytes)
+	}
+	if oldest == nil || newest == nil {
+		t.Fatalf("store times = %v / %v", oldest, newest)
+	}
+	if got.OldestEventAt == nil || *got.OldestEventAt != "2026-02-01T09:00:01Z" {
+		t.Fatalf("oldest = %v, want 2026-02-01T09:00:01Z", got.OldestEventAt)
+	}
+	if got.NewestEventAt == nil || *got.NewestEventAt != "2026-02-01T09:00:04Z" {
+		t.Fatalf("newest = %v, want 2026-02-01T09:00:04Z", got.NewestEventAt)
+	}
+	if got.RetentionDays != 90 {
+		t.Fatalf("retention_days = %d, want 90", got.RetentionDays)
+	}
+}
+
+func TestStoragePatchRetentionDays(t *testing.T) {
+	h, _ := newStorageEnv(t, "")
+	checkGet := func(want int) {
+		t.Helper()
+		w := storageReq(h, "GET", "/api/storage", "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET storage = %d %s", w.Code, w.Body)
+		}
+		if got := decodeStorage(t, w).RetentionDays; got != want {
+			t.Fatalf("retention_days = %d, want %d", got, want)
+		}
+	}
+	checkGet(90)
+	for _, days := range []int{30, 0, 365} {
+		w := storageReq(h, "PATCH", "/api/storage", `{"retention_days":`+itoa(days)+`}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("PATCH %d = %d %s", days, w.Code, w.Body)
+		}
+		var resp struct {
+			RetentionDays int `json:"retention_days"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.RetentionDays != days {
+			t.Fatalf("PATCH response = %s, err %v", w.Body, err)
+		}
+		if len(strings.Split(strings.TrimSpace(w.Body.String()), ",")) != 1 {
+			t.Fatalf("PATCH response has unexpected fields: %s", w.Body)
+		}
+		checkGet(days)
+	}
+	// Leave a known value for the rejected-request checks.
+	if w := storageReq(h, "PATCH", "/api/storage", `{"retention_days":44}`); w.Code != http.StatusOK {
+		t.Fatal(w.Body)
+	}
+	rejections := []struct {
+		name, body string
+		mention    bool
+	}{
+		{"negative", `{"retention_days":-1}`, true},
+		{"non-integer string", `{"retention_days":"30"}`, true},
+		{"non-integer float", `{"retention_days":1.5}`, true},
+		{"non-integer bool", `{"retention_days":true}`, true},
+		{"null", `{"retention_days":null}`, true},
+		{"missing", `{}`, true},
+		{"unknown field", `{"retention_days":5,"bogus":1}`, false},
+		{"invalid json", `{`, false},
+	}
+	for _, tc := range rejections {
+		t.Run(tc.name, func(t *testing.T) {
+			w := storageReq(h, "PATCH", "/api/storage", tc.body)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d %s, want 400", w.Code, w.Body)
+			}
+			var body map[string]string
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body["error"] == "" {
+				t.Fatalf("error body = %s (%v)", w.Body, err)
+			}
+			if tc.mention && !strings.Contains(body["error"], "retention_days") {
+				t.Fatalf("error = %q, want mention of retention_days", body["error"])
+			}
+			checkGet(44)
+		})
+	}
+	r := httptest.NewRequest("PATCH", "/api/storage", strings.NewReader(`{"retention_days":5}`))
+	r.Host = "127.0.0.1:8080"
+	r.Header.Set("Authorization", "Bearer "+testAdminToken)
+	r.Header.Set("Content-Type", "text/plain")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("wrong content type = %d", w.Code)
+	}
+	if w := storageReq(h, "POST", "/api/storage", ""); w.Code != http.StatusMethodNotAllowed || w.Header().Get("Allow") != "GET, PATCH" {
+		t.Fatalf("POST storage = %d Allow=%q", w.Code, w.Header().Get("Allow"))
+	}
+	checkGet(44)
+}
+
+func itoa(n int) string {
+	b, _ := json.Marshal(n)
+	return string(b)
+}
+
+type manifestFileJSON struct {
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256"`
+}
+
+type manifestJSON struct {
+	Version   string                      `json:"version"`
+	CreatedAt string                      `json:"created_at"`
+	Files     map[string]manifestFileJSON `json:"files"`
+}
+
+func writeBackupFixtureDir(t *testing.T, withMaster bool) string {
+	t.Helper()
+	dir := t.TempDir()
+	files := map[string]string{
+		"ca.crt":        "CA-CERT-PEM",
+		"ca.key.enc":    "ENCRYPTED-CA-KEY",
+		"unrelated.txt": "must not be backed up",
+	}
+	if withMaster {
+		files["master.key"] = "MASTER-KEY-BASE64"
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func TestBackupEndpointZipAndManifest(t *testing.T) {
+	prev := version.Version
+	version.Version = "1.2.3"
+	t.Cleanup(func() { version.Version = prev })
+
+	for _, withMaster := range []bool{true, false} {
+		name := "with master key"
+		if !withMaster {
+			name = "without master key"
+		}
+		t.Run(name, func(t *testing.T) {
+			dataDir := writeBackupFixtureDir(t, withMaster)
+			h, st := newStorageEnv(t, dataDir)
+			seedStore(t, st)
+
+			w := storageReq(h, "GET", "/api/backup", "")
+			if w.Code != http.StatusOK {
+				t.Fatalf("backup = %d %s", w.Code, w.Body)
+			}
+			if ct := w.Header().Get("Content-Type"); ct != "application/zip" {
+				t.Fatalf("Content-Type = %q", ct)
+			}
+			if cc := w.Header().Get("Cache-Control"); cc != "no-store" {
+				t.Fatalf("Cache-Control = %q", cc)
+			}
+			cd := w.Header().Get("Content-Disposition")
+			if !regexp.MustCompile(`^attachment; filename="sqlaudit-backup-\d{8}-\d{6}\.zip"$`).MatchString(cd) {
+				t.Fatalf("Content-Disposition = %q", cd)
+			}
+
+			zr, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
+			if err != nil {
+				t.Fatalf("open zip: %v", err)
+			}
+			entries := map[string][]byte{}
+			for _, f := range zr.File {
+				if f.FileInfo().IsDir() {
+					t.Fatalf("unexpected directory entry %q", f.Name)
+				}
+				rc, err := f.Open()
+				if err != nil {
+					t.Fatal(err)
+				}
+				data, err := io.ReadAll(rc)
+				_ = rc.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+				entries[f.Name] = data
+			}
+			wantNames := []string{"ca.crt", "ca.key.enc", "controld.db", "manifest.json"}
+			if withMaster {
+				wantNames = append(wantNames, "master.key")
+			}
+			sort.Strings(wantNames)
+			var gotNames []string
+			for n := range entries {
+				gotNames = append(gotNames, n)
+			}
+			sort.Strings(gotNames)
+			if strings.Join(gotNames, ",") != strings.Join(wantNames, ",") {
+				t.Fatalf("zip entries = %v, want %v", gotNames, wantNames)
+			}
+
+			var m manifestJSON
+			if err := json.Unmarshal(entries["manifest.json"], &m); err != nil {
+				t.Fatalf("manifest json: %v (%s)", err, entries["manifest.json"])
+			}
+			if m.Version != "1.2.3" {
+				t.Fatalf("manifest version = %q", m.Version)
+			}
+			if _, err := time.Parse(time.RFC3339, m.CreatedAt); err != nil {
+				t.Fatalf("manifest created_at = %q: %v", m.CreatedAt, err)
+			}
+			if _, ok := m.Files["manifest.json"]; ok {
+				t.Fatal("manifest lists itself")
+			}
+			if len(m.Files) != len(wantNames)-1 {
+				t.Fatalf("manifest files = %v, want %d entries", m.Files, len(wantNames)-1)
+			}
+			for _, n := range wantNames {
+				if n == "manifest.json" {
+					continue
+				}
+				mf, ok := m.Files[n]
+				if !ok {
+					t.Fatalf("manifest missing %q", n)
+				}
+				sum := sha256.Sum256(entries[n])
+				if mf.Size != int64(len(entries[n])) || mf.SHA256 != hex.EncodeToString(sum[:]) {
+					t.Fatalf("manifest entry %q = %+v, data len %d", n, mf, len(entries[n]))
+				}
+			}
+			if !withMaster {
+				if _, ok := entries["master.key"]; ok {
+					t.Fatal("master.key included when absent")
+				}
+			}
+			if string(entries["ca.crt"]) != "CA-CERT-PEM" || string(entries["ca.key.enc"]) != "ENCRYPTED-CA-KEY" {
+				t.Fatalf("CA entries corrupted")
+			}
+			if withMaster && string(entries["master.key"]) != "MASTER-KEY-BASE64" {
+				t.Fatalf("master key entry corrupted")
+			}
+
+			snapPath := filepath.Join(t.TempDir(), "snapshot.db")
+			if err := os.WriteFile(snapPath, entries["controld.db"], 0o600); err != nil {
+				t.Fatal(err)
+			}
+			snap, err := store.Open(snapPath)
+			if err != nil {
+				t.Fatalf("open backup db: %v", err)
+			}
+			defer snap.Close()
+			_, total, err := snap.QueryEvents(context.Background(), store.EventFilter{Limit: store.MaxEventLimit})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if total != 4 {
+				t.Fatalf("backup db events = %d, want 4", total)
+			}
+		})
+	}
+}
+
+func TestBackupEndpointErrorIsJSONAndNoPartialFile(t *testing.T) {
+	h, _ := newStorageEnv(t, t.TempDir())
+	w := storageReq(h, "GET", "/api/backup", "")
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("backup with missing CA files = %d %s, want 500", w.Code, w.Body)
+	}
+	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Fatalf("Content-Type = %q, want JSON", ct)
+	}
+	if cd := w.Header().Get("Content-Disposition"); cd != "" {
+		t.Fatalf("failed backup set Content-Disposition = %q", cd)
+	}
+	var body map[string]string
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body["error"] == "" {
+		t.Fatalf("error body = %s (%v)", w.Body, err)
+	}
+	if w := storageReq(h, "POST", "/api/backup", ""); w.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST backup = %d", w.Code)
+	}
+}

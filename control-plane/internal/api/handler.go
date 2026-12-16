@@ -31,13 +31,16 @@ type Store interface {
 	Dashboard(ctx context.Context, p store.DashboardParams) (store.Dashboard, error)
 	AlarmStore
 	ExclusionStore
+	StorageStore
 }
 
 type server struct {
-	store   Store
-	log     *slog.Logger
-	factory *FactoryDeps
-	version string
+	store    Store
+	log      *slog.Logger
+	factory  *FactoryDeps
+	version  string
+	dataDir  string
+	smtpHost string
 }
 
 var validCategories = map[string]bool{
@@ -55,6 +58,8 @@ type Option func(*handlerOptions)
 
 type handlerOptions struct {
 	allowedHosts []string
+	dataDir      string
+	smtpHost     string
 }
 
 // WithAllowedHTTPHosts adds Host header names/IPs to the loopback allowlist.
@@ -62,6 +67,20 @@ type handlerOptions struct {
 func WithAllowedHTTPHosts(hosts ...string) Option {
 	return func(o *handlerOptions) {
 		o.allowedHosts = append(o.allowedHosts, hosts...)
+	}
+}
+
+// WithDataDir sets the control-plane data directory used by GET /api/backup.
+func WithDataDir(dir string) Option {
+	return func(o *handlerOptions) {
+		o.dataDir = dir
+	}
+}
+
+// WithSMTPHost sets the configured SMTP host used to validate email alarm rules.
+func WithSMTPHost(host string) Option {
+	return func(o *handlerOptions) {
+		o.smtpHost = strings.TrimSpace(host)
 	}
 }
 
@@ -90,7 +109,7 @@ func newHandler(st Store, log *slog.Logger, deps *FactoryDeps, adminToken string
 			opt(&o)
 		}
 	}
-	s := &server{store: st, log: log, factory: deps, version: version.Current()}
+	s := &server{store: st, log: log, factory: deps, version: version.Current(), dataDir: o.dataDir, smtpHost: o.smtpHost}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/session", s.handleSession)
 	mux.HandleFunc("/api/events", s.handleEvents)
@@ -107,6 +126,8 @@ func newHandler(st Store, log *slog.Logger, deps *FactoryDeps, adminToken string
 	mux.HandleFunc("/api/incidents/", s.handleIncidentSub)
 	mux.HandleFunc("/api/exclusions", s.handleExclusions)
 	mux.HandleFunc("/api/exclusions/", s.handleExclusionSub)
+	mux.HandleFunc("/api/storage", s.handleStorage)
+	mux.HandleFunc("/api/backup", s.handleBackup)
 	mux.HandleFunc("/api/", s.handleNotFound)
 	mux.HandleFunc("/api", s.handleNotFound)
 	mux.Handle("/", newStaticHandler())

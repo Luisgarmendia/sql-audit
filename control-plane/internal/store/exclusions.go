@@ -256,7 +256,7 @@ func scanExclusion(sc interface{ Scan(...any) error }) (ExclusionRule, error) {
 }
 
 func (s *Store) queryExclusions(ctx context.Context, where string, args ...any) ([]ExclusionRule, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+exclusionCols+` FROM exclusion_rules `+where+` ORDER BY created_at, id`, args...)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+exclusionCols+` FROM exclusion_rules `+where+` ORDER BY created_at, rowid`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query exclusions: %w", err)
 	}
@@ -285,7 +285,7 @@ func (s *Store) ListExclusions(ctx context.Context, instanceID string) ([]Exclus
 }
 
 // EffectiveExclusions returns the enabled global rules plus the enabled rules
-// of instanceID, in a stable order (creation time, then id).
+// of instanceID, in a stable order (creation time, then insertion order).
 func (s *Store) EffectiveExclusions(ctx context.Context, instanceID string) ([]ExclusionRule, error) {
 	return s.queryExclusions(ctx, `WHERE enabled = 1 AND (scope = 'global' OR instance_id = ?)`, instanceID)
 }
