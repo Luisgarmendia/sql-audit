@@ -50,16 +50,17 @@ type AlarmFilter struct {
 
 // AlarmRule is filter + group_by + threshold + window + notify action (S5).
 type AlarmRule struct {
-	ID            string
-	Name          string
-	Filter        AlarmFilter
-	GroupBy       []string
-	Threshold     int
-	WindowSeconds int
-	NotifyChannel string
-	NotifyTarget  string
-	Enabled       bool
-	CreatedAt     time.Time
+	ID             string
+	Name           string
+	Filter         AlarmFilter
+	GroupBy        []string
+	Threshold      int
+	WindowSeconds  int
+	SilenceMinutes int
+	NotifyChannel  string
+	NotifyTarget   string
+	Enabled        bool
+	CreatedAt      time.Time
 }
 
 // Incident is an alarm occurrence for one rule and group key.
@@ -72,6 +73,7 @@ type Incident struct {
 	OpenedAt    time.Time
 	LastEventAt time.Time
 	ClosedAt    *time.Time
+	NotifiedAt  *time.Time
 }
 
 // GroupCount is one group of matching events that reached the rule threshold.
@@ -98,6 +100,9 @@ func validateRule(r AlarmRule) error {
 	}
 	if r.WindowSeconds <= 0 {
 		return fmt.Errorf("%w: window_seconds must be positive, got %d", ErrInvalidAlarmRule, r.WindowSeconds)
+	}
+	if r.SilenceMinutes < 0 {
+		return fmt.Errorf("%w: silence_minutes must be non-negative, got %d", ErrInvalidAlarmRule, r.SilenceMinutes)
 	}
 	if len(r.GroupBy) == 0 {
 		return fmt.Errorf("%w: group_by needs at least one field", ErrInvalidAlarmRule)
@@ -129,9 +134,9 @@ func (s *Store) CreateRule(ctx context.Context, r AlarmRule, now time.Time) (Ala
 	}
 	r.ID, r.CreatedAt = id, now.UTC()
 	_, err = s.db.ExecContext(ctx, `INSERT INTO alarm_rules (id, name, filter, group_by, threshold,
-		window_seconds, notify_channel, notify_target, enabled, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.ID, r.Name, string(filter), string(groupBy), r.Threshold, r.WindowSeconds,
+		window_seconds, silence_minutes, notify_channel, notify_target, enabled, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.Name, string(filter), string(groupBy), r.Threshold, r.WindowSeconds, r.SilenceMinutes,
 		r.NotifyChannel, r.NotifyTarget, r.Enabled, r.CreatedAt.Format(timeLayout))
 	if err != nil {
 		return AlarmRule{}, fmt.Errorf("create alarm rule %s: %w", r.Name, err)
@@ -158,7 +163,7 @@ func (s *Store) GetRule(ctx context.Context, id string) (AlarmRule, error) {
 
 func (s *Store) queryRules(ctx context.Context, where string, args ...any) ([]AlarmRule, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, name, filter, group_by, threshold, window_seconds,
-		notify_channel, notify_target, enabled, created_at FROM alarm_rules `+where+` ORDER BY created_at, id`, args...)
+		silence_minutes, notify_channel, notify_target, enabled, created_at FROM alarm_rules `+where+` ORDER BY created_at, id`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list alarm rules: %w", err)
 	}
@@ -168,7 +173,7 @@ func (s *Store) queryRules(ctx context.Context, where string, args ...any) ([]Al
 		var r AlarmRule
 		var filter, groupBy, created string
 		if err := rows.Scan(&r.ID, &r.Name, &filter, &groupBy, &r.Threshold, &r.WindowSeconds,
-			&r.NotifyChannel, &r.NotifyTarget, &r.Enabled, &created); err != nil {
+			&r.SilenceMinutes, &r.NotifyChannel, &r.NotifyTarget, &r.Enabled, &created); err != nil {
 			return nil, fmt.Errorf("scan alarm rule: %w", err)
 		}
 		if err := json.Unmarshal([]byte(filter), &r.Filter); err != nil {
@@ -206,6 +211,15 @@ func requireOne(res sql.Result, err error, what string) error {
 func (s *Store) SetRuleEnabled(ctx context.Context, id string, enabled bool) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE alarm_rules SET enabled = ? WHERE id = ?`, enabled, id)
 	return requireOne(res, err, "set alarm rule "+id+" enabled")
+}
+
+// SetRuleSilenceMinutes updates the notification silence window of a rule.
+func (s *Store) SetRuleSilenceMinutes(ctx context.Context, id string, minutes int) error {
+	if minutes < 0 {
+		return fmt.Errorf("set alarm rule %s silence_minutes: %w: silence_minutes must be non-negative, got %d", id, ErrInvalidAlarmRule, minutes)
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE alarm_rules SET silence_minutes = ? WHERE id = ?`, minutes, id)
+	return requireOne(res, err, "set alarm rule "+id+" silence_minutes")
 }
 
 // DeleteRule removes a rule and its incidents.
@@ -361,6 +375,31 @@ func (s *Store) AckIncident(ctx context.Context, id string) error {
 	return requireOne(res, err, "acknowledge incident "+id)
 }
 
+// MarkIncidentNotified records when a notification was sent for an incident.
+func (s *Store) MarkIncidentNotified(ctx context.Context, id string, at time.Time) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE alarm_incidents SET notified_at = ? WHERE id = ?`,
+		at.UTC().Format(timeLayout), id)
+	return requireOne(res, err, "mark incident "+id+" notified")
+}
+
+// LastNotifiedAt returns the most recent notification time for a rule and group
+// key across all incidents, or nil when none has been sent.
+func (s *Store) LastNotifiedAt(ctx context.Context, ruleID, groupKey string) (*time.Time, error) {
+	var last sql.NullString
+	if err := s.db.QueryRowContext(ctx, `SELECT MAX(notified_at) FROM alarm_incidents
+		WHERE rule_id = ? AND group_key = ? AND notified_at IS NOT NULL`, ruleID, groupKey).Scan(&last); err != nil {
+		return nil, fmt.Errorf("last notified at of rule %s group %s: %w", ruleID, groupKey, err)
+	}
+	if !last.Valid {
+		return nil, nil
+	}
+	t, err := time.Parse(timeLayout, last.String)
+	if err != nil {
+		return nil, fmt.Errorf("parse last notified at of rule %s group %s: %w", ruleID, groupKey, err)
+	}
+	return &t, nil
+}
+
 // ResolveIncident closes an active incident at now.
 func (s *Store) ResolveIncident(ctx context.Context, id string, now time.Time) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE alarm_incidents SET status = ?, closed_at = ?
@@ -400,7 +439,7 @@ func (s *Store) GetIncident(ctx context.Context, id string) (Incident, error) {
 }
 
 func (s *Store) queryIncidents(ctx context.Context, where string, args ...any) ([]Incident, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, rule_id, group_key, status, event_count, opened_at, last_event_at, closed_at
+	rows, err := s.db.QueryContext(ctx, `SELECT id, rule_id, group_key, status, event_count, opened_at, last_event_at, closed_at, notified_at
 		FROM alarm_incidents `+where+" ORDER BY opened_at DESC, id", args...)
 	if err != nil {
 		return nil, fmt.Errorf("list incidents: %w", err)
@@ -410,8 +449,8 @@ func (s *Store) queryIncidents(ctx context.Context, where string, args ...any) (
 	for rows.Next() {
 		var i Incident
 		var opened, last string
-		var closed sql.NullString
-		if err := rows.Scan(&i.ID, &i.RuleID, &i.GroupKey, &i.Status, &i.EventCount, &opened, &last, &closed); err != nil {
+		var closed, notified sql.NullString
+		if err := rows.Scan(&i.ID, &i.RuleID, &i.GroupKey, &i.Status, &i.EventCount, &opened, &last, &closed, &notified); err != nil {
 			return nil, fmt.Errorf("scan incident: %w", err)
 		}
 		if i.OpenedAt, err = time.Parse(timeLayout, opened); err != nil {
@@ -426,6 +465,13 @@ func (s *Store) queryIncidents(ctx context.Context, where string, args ...any) (
 				return nil, fmt.Errorf("parse closed_at of incident %s: %w", i.ID, err)
 			}
 			i.ClosedAt = &t
+		}
+		if notified.Valid {
+			t, err := time.Parse(timeLayout, notified.String)
+			if err != nil {
+				return nil, fmt.Errorf("parse notified_at of incident %s: %w", i.ID, err)
+			}
+			i.NotifiedAt = &t
 		}
 		out = append(out, i)
 	}

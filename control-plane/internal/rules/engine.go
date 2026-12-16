@@ -71,11 +71,26 @@ func (e *Engine) evaluateRule(ctx context.Context, r store.AlarmRule, now time.T
 			}
 			continue
 		}
-		if _, err := e.store.OpenIncident(ctx, r.ID, g.Key, g.Count, now, g.LastEventAt); err != nil {
+		inc, err := e.store.OpenIncident(ctx, r.ID, g.Key, g.Count, now, g.LastEventAt)
+		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		e.notify(ctx, Notification{Rule: r, GroupKey: g.Key, EventCount: g.Count, OpenedAt: now})
+		if r.SilenceMinutes > 0 {
+			last, err := e.store.LastNotifiedAt(ctx, r.ID, g.Key)
+			if err != nil {
+				errs = append(errs, err)
+			} else if last != nil && now.Sub(*last) < time.Duration(r.SilenceMinutes)*time.Minute {
+				e.Logger.InfoContext(ctx, fmt.Sprintf("notification suppressed for %s/%s (silence %d min)", r.Name, g.Key, r.SilenceMinutes),
+					"rule_id", r.ID, "rule", r.Name, "group_key", g.Key, "silence_minutes", r.SilenceMinutes)
+				continue
+			}
+		}
+		if e.notify(ctx, Notification{Rule: r, GroupKey: g.Key, EventCount: g.Count, OpenedAt: now}) {
+			if err := e.store.MarkIncidentNotified(ctx, inc.ID, now); err != nil {
+				errs = append(errs, err)
+			}
+		}
 	}
 	for _, inc := range active {
 		if breaching[inc.GroupKey] || now.Sub(inc.LastEventAt) < window {
@@ -88,16 +103,19 @@ func (e *Engine) evaluateRule(ctx context.Context, r store.AlarmRule, now time.T
 	return errors.Join(errs...)
 }
 
-// notify delivers a notification; failures are logged and never returned.
-func (e *Engine) notify(ctx context.Context, n Notification) {
+// notify delivers a notification, reporting whether it succeeded; failures are
+// logged and never returned.
+func (e *Engine) notify(ctx context.Context, n Notification) bool {
 	nt, ok := e.notifiers[n.Rule.NotifyChannel]
 	if !ok {
 		e.Logger.WarnContext(ctx, "no notifier for channel", "rule", n.Rule.Name, "channel", n.Rule.NotifyChannel)
-		return
+		return false
 	}
 	if err := nt.Notify(ctx, n); err != nil {
 		e.Logger.ErrorContext(ctx, "notify failed", "rule", n.Rule.Name, "channel", n.Rule.NotifyChannel, "err", err)
+		return false
 	}
+	return true
 }
 
 // Run evaluates every interval until ctx is cancelled, returning ctx.Err().

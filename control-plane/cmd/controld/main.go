@@ -242,6 +242,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 
 	// /api requires the admin bearer token; Host is checked against loopback
 	// plus the configured allowlist, and non-loopback binds require HTTPS.
+	api.SetSMTPHost(cfg.SMTPHost)
 	httpSrv := &http.Server{
 		Handler: api.NewHandlerWithFactory(st, log, api.FactoryDeps{
 			Store:          st,
@@ -254,7 +255,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errC := make(chan error, 3)
-	engine := rules.NewEngine(st, rules.DefaultNotifiers())
+	smtpCfg := rules.SMTPConfig{
+		Host: cfg.SMTPHost, Port: cfg.SMTPPort, User: cfg.SMTPUser,
+		Password: cfg.SMTPPassword, From: cfg.SMTPFrom, TLS: cfg.SMTPTLS,
+	}
+	engine := rules.NewEngine(st, rules.DefaultNotifiers(smtpCfg))
 	engine.Logger = log
 	engineCtx, stopEngine := context.WithCancel(ctx)
 	engineDone := make(chan struct{})

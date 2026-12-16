@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -183,5 +184,199 @@ func TestCreateRuleValidationIsTyped(t *testing.T) {
 		WindowSeconds: 60, NotifyChannel: "log"}, time.Now())
 	if !errors.Is(err, ErrInvalidAlarmRule) {
 		t.Fatalf("err = %v, want ErrInvalidAlarmRule", err)
+	}
+}
+
+func tableHasColumn(t *testing.T, db *sql.DB, table, column string) (found, notNull bool, dflt string) {
+	t.Helper()
+	rows, err := db.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid, pk int
+		var name, typ string
+		var nn int
+		var d sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &nn, &d, &pk); err != nil {
+			t.Fatal(err)
+		}
+		if name == column {
+			return true, nn == 1, d.String
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return false, false, ""
+}
+
+func TestAlarmNotificationsMigration(t *testing.T) {
+	ctx := context.Background()
+	t.Run("fresh schema has notification columns", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "fresh.db")
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		found, nn, dflt := tableHasColumn(t, db, "alarm_rules", "silence_minutes")
+		if !found || !nn || dflt != "0" {
+			t.Fatalf("alarm_rules.silence_minutes = found %v notnull %v default %q", found, nn, dflt)
+		}
+		found, nn, _ = tableHasColumn(t, db, "alarm_incidents", "notified_at")
+		if !found || nn {
+			t.Fatalf("alarm_incidents.notified_at = found %v notnull %v", found, nn)
+		}
+	})
+
+	t.Run("existing database upgrades preserving rows", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "legacy.db")
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, `CREATE TABLE schema_migrations (
+			version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)`); err != nil {
+			t.Fatal(err)
+		}
+		ms, err := loadMigrations()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range ms {
+			if m.version > 5 {
+				continue
+			}
+			if err := applyMigration(ctx, db, m); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ts := "2026-01-02T03:04:05.000000000Z"
+		if _, err := db.ExecContext(ctx, `INSERT INTO alarm_rules
+			(id, name, filter, group_by, threshold, window_seconds, notify_channel, notify_target, enabled, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			"legacy-rule", "legacy", "{}", `["principal"]`, 1, 60, "log", "", 1, ts); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO alarm_incidents
+			(id, rule_id, group_key, status, event_count, opened_at, last_event_at, closed_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			"legacy-inc", "legacy-rule", "{}", IncidentOpen, 1, ts, ts, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		rules, err := s.ListRules(ctx)
+		if err != nil || len(rules) != 1 {
+			t.Fatalf("rules = %+v, %v", rules, err)
+		}
+		if rules[0].ID != "legacy-rule" || rules[0].SilenceMinutes != 0 {
+			t.Fatalf("legacy rule = %+v", rules[0])
+		}
+		inc, err := s.GetIncident(ctx, "legacy-inc")
+		if err != nil || inc.EventCount != 1 || inc.NotifiedAt != nil {
+			t.Fatalf("legacy incident = %+v, %v", inc, err)
+		}
+	})
+}
+
+func TestAlarmRuleSilenceMinutes(t *testing.T) {
+	ctx := context.Background()
+	s := openAlarmStore(t)
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	r, err := s.CreateRule(ctx, AlarmRule{Name: "r", GroupBy: []string{"principal"}, Threshold: 1,
+		WindowSeconds: 60, NotifyChannel: "log", SilenceMinutes: 15}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetRule(ctx, r.ID)
+	if err != nil || got.SilenceMinutes != 15 {
+		t.Fatalf("rule silence = %+v, %v", got, err)
+	}
+	if _, err := s.CreateRule(ctx, AlarmRule{Name: "default", GroupBy: []string{"principal"}, Threshold: 1,
+		WindowSeconds: 60, NotifyChannel: "log"}, now); err != nil {
+		t.Fatal(err)
+	}
+	rules, _ := s.ListRules(ctx)
+	if len(rules) != 2 {
+		t.Fatalf("rules = %+v, want 2", rules)
+	}
+	for _, rule := range rules {
+		if rule.Name == "default" && rule.SilenceMinutes != 0 {
+			t.Fatalf("default silence rule = %+v", rule)
+		}
+	}
+	if _, err := s.CreateRule(ctx, AlarmRule{Name: "negative", GroupBy: []string{"principal"}, Threshold: 1,
+		WindowSeconds: 60, NotifyChannel: "log", SilenceMinutes: -1}, now); !errors.Is(err, ErrInvalidAlarmRule) {
+		t.Fatalf("negative silence err = %v, want ErrInvalidAlarmRule", err)
+	}
+	if rules, _ := s.ListRules(ctx); len(rules) != 2 {
+		t.Fatalf("rejected rule stored: %d rules", len(rules))
+	}
+	if err := s.SetRuleSilenceMinutes(ctx, r.ID, 7); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.GetRule(ctx, r.ID); got.SilenceMinutes != 7 {
+		t.Fatalf("updated silence = %d, want 7", got.SilenceMinutes)
+	}
+	if err := s.SetRuleSilenceMinutes(ctx, r.ID, -1); !errors.Is(err, ErrInvalidAlarmRule) {
+		t.Fatalf("negative update err = %v", err)
+	}
+	if err := s.SetRuleSilenceMinutes(ctx, "nope", 1); !errors.Is(err, ErrAlarmNotFound) {
+		t.Fatalf("missing update err = %v", err)
+	}
+}
+
+func TestIncidentNotifiedAt(t *testing.T) {
+	ctx := context.Background()
+	s := openAlarmStore(t)
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	r, err := s.CreateRule(ctx, AlarmRule{Name: "r", GroupBy: []string{"principal"}, Threshold: 1,
+		WindowSeconds: 60, NotifyChannel: "log", Enabled: true}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inc, err := s.OpenIncident(ctx, r.ID, "k1", 1, now, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inc.NotifiedAt != nil {
+		t.Fatalf("new incident notified_at = %v", inc.NotifiedAt)
+	}
+	got, err := s.GetIncident(ctx, inc.ID)
+	if err != nil || got.NotifiedAt != nil {
+		t.Fatalf("incident = %+v, %v", got, err)
+	}
+	notified := now.Add(time.Minute)
+	if err := s.MarkIncidentNotified(ctx, inc.ID, notified); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.GetIncident(ctx, inc.ID)
+	if err != nil || got.NotifiedAt == nil || !got.NotifiedAt.Equal(notified) {
+		t.Fatalf("notified incident = %+v, %v", got, err)
+	}
+	last, err := s.LastNotifiedAt(ctx, r.ID, "k1")
+	if err != nil || last == nil || !last.Equal(notified) {
+		t.Fatalf("last notified = %v, %v", last, err)
+	}
+	if other, err := s.LastNotifiedAt(ctx, r.ID, "other"); err != nil || other != nil {
+		t.Fatalf("other group last notified = %v, %v", other, err)
+	}
+	if err := s.MarkIncidentNotified(ctx, "nope", notified); !errors.Is(err, ErrAlarmNotFound) {
+		t.Fatalf("missing incident err = %v", err)
 	}
 }

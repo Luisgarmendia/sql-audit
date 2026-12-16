@@ -3,18 +3,31 @@ package rules
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/smtp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sqlaudit/control-plane/internal/store"
 )
 
-// webhookTimeout bounds one webhook delivery.
-const webhookTimeout = 5 * time.Second
+const (
+	// webhookTimeout bounds one webhook delivery chain, including retries.
+	webhookTimeout = 5 * time.Second
+	// smtpTimeout bounds one email delivery.
+	smtpTimeout = 10 * time.Second
+	// webhookMaxAttempts is the number of attempts for webhook delivery.
+	webhookMaxAttempts = 3
+)
+
+var defaultWebhookBackoff = []time.Duration{300 * time.Millisecond, time.Second}
 
 // Notification describes an incident that just opened.
 type Notification struct {
@@ -44,7 +57,10 @@ func (l LogNotifier) Notify(ctx context.Context, n Notification) error {
 }
 
 // WebhookNotifier POSTs a JSON payload to the rule's notify_target URL.
-type WebhookNotifier struct{ Client *http.Client }
+type WebhookNotifier struct {
+	Client  *http.Client
+	Backoff []time.Duration
+}
 
 // NewWebhookNotifier returns a notifier with the 5s delivery timeout.
 func NewWebhookNotifier() *WebhookNotifier {
@@ -58,10 +74,22 @@ type webhookPayload struct {
 	OpenedAt   string `json:"opened_at"`
 }
 
-// Notify implements Notifier.
+func validHTTPURL(target string) bool {
+	return strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://")
+}
+
+func boundedContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= timeout {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, timeout)
+}
+
+// Notify implements Notifier. Network errors and 5xx responses are retried up
+// to three attempts with short backoff; the whole chain is bounded by 5s.
 func (w *WebhookNotifier) Notify(ctx context.Context, n Notification) error {
 	target := n.Rule.NotifyTarget
-	if !strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://") {
+	if !validHTTPURL(target) {
 		return fmt.Errorf("webhook target must be an http or https URL")
 	}
 	body, err := json.Marshal(webhookPayload{Rule: n.Rule.Name, GroupKey: n.GroupKey,
@@ -69,23 +97,281 @@ func (w *WebhookNotifier) Notify(ctx context.Context, n Notification) error {
 	if err != nil {
 		return fmt.Errorf("encode webhook payload: %w", err)
 	}
+	ctx, cancel := boundedContext(ctx, webhookTimeout)
+	defer cancel()
+	backoff := w.Backoff
+	if len(backoff) == 0 {
+		backoff = defaultWebhookBackoff
+	}
+	client := w.Client
+	if client == nil {
+		client = &http.Client{Timeout: webhookTimeout}
+	}
+	var lastErr error
+	for attempt := 0; attempt < webhookMaxAttempts; attempt++ {
+		if attempt > 0 {
+			delay := backoff[min(attempt-1, len(backoff)-1)]
+			if delay > 0 {
+				t := time.NewTimer(delay)
+				select {
+				case <-ctx.Done():
+					t.Stop()
+					return fmt.Errorf("post webhook: %w", ctx.Err())
+				case <-t.C:
+				}
+			}
+		}
+		retryable, err := postWebhook(ctx, client, target, body)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if !retryable {
+			return err
+		}
+	}
+	return lastErr
+}
+
+func postWebhook(ctx context.Context, client *http.Client, target string, body []byte) (bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("build webhook request: %w", err)
+		return false, fmt.Errorf("build webhook request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := w.Client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("post webhook: %w", err)
+		return ctx.Err() == nil, fmt.Errorf("post webhook: %w", err)
 	}
 	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	if resp.StatusCode >= 200 && resp.StatusCode <= 299 {
+		return false, nil
+	}
+	err = fmt.Errorf("post webhook: status %d", resp.StatusCode)
+	return resp.StatusCode >= 500 && resp.StatusCode <= 599 && ctx.Err() == nil, err
+}
+
+// SlackNotifier POSTs {"text": ...} to a Slack incoming webhook URL.
+type SlackNotifier struct{ Client *http.Client }
+
+// NewSlackNotifier returns a notifier with the 5s delivery timeout.
+func NewSlackNotifier() *SlackNotifier {
+	return &SlackNotifier{Client: &http.Client{Timeout: webhookTimeout}}
+}
+
+func notificationSubject(n Notification) string {
+	return fmt.Sprintf("[SQL Audit] %s: %s (%d events)",
+		sanitizeLine(n.Rule.Name), sanitizeLine(n.GroupKey), n.EventCount)
+}
+
+func slackSummary(n Notification) string {
+	return fmt.Sprintf("[SQL Audit] %s: %s (%d events) opened at %s",
+		sanitizeLine(n.Rule.Name), sanitizeLine(n.GroupKey), n.EventCount, n.OpenedAt.UTC().Format(time.RFC3339))
+}
+
+func sanitizeLine(s string) string {
+	return strings.TrimSpace(strings.NewReplacer("\r", " ", "\n", " ").Replace(s))
+}
+
+// Notify implements Notifier.
+func (s *SlackNotifier) Notify(ctx context.Context, n Notification) error {
+	target := n.Rule.NotifyTarget
+	if !validHTTPURL(target) {
+		return fmt.Errorf("slack target must be an http or https URL")
+	}
+	body, err := json.Marshal(struct {
+		Text string `json:"text"`
+	}{Text: slackSummary(n)})
+	if err != nil {
+		return fmt.Errorf("encode slack payload: %w", err)
+	}
+	ctx, cancel := boundedContext(ctx, webhookTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("build slack request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	client := s.Client
+	if client == nil {
+		client = &http.Client{Timeout: webhookTimeout}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("post slack: %w", err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return fmt.Errorf("post webhook: status %d", resp.StatusCode)
+		return fmt.Errorf("post slack: status %d", resp.StatusCode)
 	}
 	return nil
 }
 
-// DefaultNotifiers maps the v1 channels to their notifiers.
-func DefaultNotifiers() map[string]Notifier {
-	return map[string]Notifier{"log": LogNotifier{}, "webhook": NewWebhookNotifier()}
+// SMTPConfig holds the daemon SMTP settings used by EmailNotifier.
+type SMTPConfig struct {
+	Host     string
+	Port     int
+	User     string
+	Password string
+	From     string
+	TLS      string // starttls (default), tls or none
+}
+
+// EmailNotifier sends a plain-text email through SMTP.
+type EmailNotifier struct{ SMTP SMTPConfig }
+
+// NewEmailNotifier returns an email notifier for cfg.
+func NewEmailNotifier(cfg SMTPConfig) *EmailNotifier {
+	return &EmailNotifier{SMTP: cfg}
+}
+
+func validEmailAddress(s string) bool {
+	if s == "" || strings.ContainsAny(s, " \t\r\n") {
+		return false
+	}
+	at := strings.IndexByte(s, '@')
+	return at > 0 && at == strings.LastIndexByte(s, '@') && at < len(s)-1
+}
+
+func parseEmailTargets(target string) ([]string, error) {
+	if strings.TrimSpace(target) == "" {
+		return nil, fmt.Errorf("email notify_target must list at least one address")
+	}
+	parts := strings.Split(target, ",")
+	out := make([]string, 0, len(parts))
+	for _, raw := range parts {
+		addr := strings.TrimSpace(raw)
+		if !validEmailAddress(addr) {
+			return nil, fmt.Errorf("invalid email address %q in email notify_target", strings.TrimSpace(raw))
+		}
+		out = append(out, addr)
+	}
+	return out, nil
+}
+
+func buildEmailMessage(from string, recipients []string, n Notification) []byte {
+	var b strings.Builder
+	fmt.Fprintf(&b, "From: %s\r\n", sanitizeLine(from))
+	fmt.Fprintf(&b, "To: %s\r\n", strings.Join(recipients, ", "))
+	fmt.Fprintf(&b, "Subject: %s\r\n", notificationSubject(n))
+	b.WriteString("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n")
+	fmt.Fprintf(&b, "Rule: %s\r\n", sanitizeLine(n.Rule.Name))
+	fmt.Fprintf(&b, "Group: %s\r\n", sanitizeLine(n.GroupKey))
+	fmt.Fprintf(&b, "Events: %d\r\n", n.EventCount)
+	fmt.Fprintf(&b, "Opened at: %s\r\n", n.OpenedAt.UTC().Format(time.RFC3339))
+	return []byte(b.String())
+}
+
+// Notify implements Notifier using STARTTLS, implicit TLS or plain SMTP.
+func (e *EmailNotifier) Notify(ctx context.Context, n Notification) error {
+	cfg := e.SMTP
+	host := strings.TrimSpace(cfg.Host)
+	if host == "" {
+		return fmt.Errorf("smtp host is not configured")
+	}
+	recipients, err := parseEmailTargets(n.Rule.NotifyTarget)
+	if err != nil {
+		return err
+	}
+	port := cfg.Port
+	if port == 0 {
+		port = 587
+	}
+	if port < 1 || port > 65535 {
+		return fmt.Errorf("smtp port %d must be between 1 and 65535", port)
+	}
+	from := strings.TrimSpace(cfg.From)
+	if from == "" {
+		from = strings.TrimSpace(cfg.User)
+	}
+	if from == "" {
+		return fmt.Errorf("smtp from address is not configured")
+	}
+	tlsMode := strings.ToLower(strings.TrimSpace(cfg.TLS))
+	if tlsMode == "" {
+		tlsMode = "starttls"
+	}
+	if tlsMode != "starttls" && tlsMode != "tls" && tlsMode != "none" {
+		return fmt.Errorf("smtp tls mode %q must be starttls, tls or none", cfg.TLS)
+	}
+	ctx, cancel := boundedContext(ctx, smtpTimeout)
+	defer cancel()
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	tlsCfg := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
+	var conn net.Conn
+	if tlsMode == "tls" {
+		dialer := &tls.Dialer{NetDialer: &net.Dialer{Timeout: smtpTimeout}, Config: tlsCfg}
+		conn, err = dialer.DialContext(ctx, "tcp", addr)
+	} else {
+		var dialer net.Dialer
+		conn, err = dialer.DialContext(ctx, "tcp", addr)
+	}
+	if err != nil {
+		return fmt.Errorf("dial smtp %s: %w", addr, err)
+	}
+	defer conn.Close()
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := conn.SetDeadline(deadline); err != nil {
+			return fmt.Errorf("set smtp deadline: %w", err)
+		}
+	}
+	c, err := smtp.NewClient(conn, host)
+	if err != nil {
+		return fmt.Errorf("connect smtp %s: %w", host, err)
+	}
+	defer c.Close()
+	if tlsMode == "starttls" {
+		if ok, _ := c.Extension("STARTTLS"); !ok {
+			return fmt.Errorf("smtp server %s does not support STARTTLS", host)
+		}
+		if err := c.StartTLS(tlsCfg); err != nil {
+			return fmt.Errorf("start smtp tls: %w", err)
+		}
+	}
+	if cfg.User != "" {
+		auth := smtp.PlainAuth("", cfg.User, cfg.Password, host)
+		if err := c.Auth(auth); err != nil {
+			return fmt.Errorf("smtp auth: %w", err)
+		}
+	}
+	if err := c.Mail(from); err != nil {
+		return fmt.Errorf("smtp mail from: %w", err)
+	}
+	for _, rcpt := range recipients {
+		if err := c.Rcpt(rcpt); err != nil {
+			return fmt.Errorf("smtp rcpt to: %w", err)
+		}
+	}
+	w, err := c.Data()
+	if err != nil {
+		return fmt.Errorf("smtp data: %w", err)
+	}
+	if _, err := w.Write(buildEmailMessage(from, recipients, n)); err != nil {
+		_ = w.Close()
+		return fmt.Errorf("write smtp data: %w", err)
+	}
+	if err := w.Close(); err != nil {
+		return fmt.Errorf("finish smtp data: %w", err)
+	}
+	if err := c.Quit(); err != nil {
+		return fmt.Errorf("smtp quit: %w", err)
+	}
+	return nil
+}
+
+// DefaultNotifiers maps the supported channels to their notifiers. Optional
+// SMTP settings configure the email notifier.
+func DefaultNotifiers(smtpConfig ...SMTPConfig) map[string]Notifier {
+	var cfg SMTPConfig
+	if len(smtpConfig) > 0 {
+		cfg = smtpConfig[0]
+	}
+	return map[string]Notifier{
+		"log":     LogNotifier{},
+		"webhook": NewWebhookNotifier(),
+		"email":   NewEmailNotifier(cfg),
+		"slack":   NewSlackNotifier(),
+	}
 }

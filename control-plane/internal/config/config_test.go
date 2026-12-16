@@ -1,6 +1,8 @@
 package config
 
 import (
+	"errors"
+	"flag"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -243,5 +245,132 @@ func TestParseHTTPHostsEmpty(t *testing.T) {
 		if len(got) != 0 {
 			t.Fatalf("ParseHTTPHosts(%q) = %v, want empty", csv, got)
 		}
+	}
+}
+
+func TestSMTPConfig(t *testing.T) {
+	old := hostname
+	hostname = func() (string, error) { return "testhost", nil }
+	t.Cleanup(func() { hostname = old })
+	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+	base, err := Load(nil, env(nil))
+	if err != nil {
+		t.Fatalf("baseline Load: %v", err)
+	}
+	with := func(f func(*Config)) Config {
+		c := base
+		f(&c)
+		return c
+	}
+	tests := []struct {
+		name    string
+		args    []string
+		env     map[string]string
+		want    Config
+		wantErr bool
+	}{
+		{
+			name: "host applies defaults",
+			args: []string{"--smtp-host", "mail.example.com"},
+			want: with(func(c *Config) {
+				c.SMTPHost = "mail.example.com"
+				c.SMTPPort = 587
+				c.SMTPTLS = "starttls"
+			}),
+		},
+		{
+			name: "user sets from and password flag",
+			args: []string{"--smtp-host", "mail.example.com", "--smtp-user", "alerts@example.com", "--smtp-password", "s3cret"},
+			want: with(func(c *Config) {
+				c.SMTPHost = "mail.example.com"
+				c.SMTPPort = 587
+				c.SMTPUser = "alerts@example.com"
+				c.SMTPPassword = "s3cret"
+				c.SMTPFrom = "alerts@example.com"
+				c.SMTPTLS = "starttls"
+			}),
+		},
+		{
+			name: "env values",
+			env: map[string]string{
+				"CONTROLD_SMTP_HOST": "smtp.env.example", "CONTROLD_SMTP_PORT": "2525",
+				"CONTROLD_SMTP_USER": "u@env.example", "CONTROLD_SMTP_PASSWORD": "envpass",
+				"CONTROLD_SMTP_FROM": "from@env.example", "CONTROLD_SMTP_TLS": "tls",
+			},
+			want: with(func(c *Config) {
+				c.SMTPHost = "smtp.env.example"
+				c.SMTPPort = 2525
+				c.SMTPUser = "u@env.example"
+				c.SMTPPassword = "envpass"
+				c.SMTPFrom = "from@env.example"
+				c.SMTPTLS = "tls"
+			}),
+		},
+		{
+			name: "flags override env",
+			args: []string{"--smtp-host", "flag.example", "--smtp-port", "1025", "--smtp-from", "from@flag.example", "--smtp-tls", "none"},
+			env: map[string]string{
+				"CONTROLD_SMTP_HOST": "env.example", "CONTROLD_SMTP_PORT": "2525",
+				"CONTROLD_SMTP_FROM": "from@env.example", "CONTROLD_SMTP_TLS": "tls",
+			},
+			want: with(func(c *Config) {
+				c.SMTPHost = "flag.example"
+				c.SMTPPort = 1025
+				c.SMTPFrom = "from@flag.example"
+				c.SMTPTLS = "none"
+			}),
+		},
+		{name: "invalid tls flag", args: []string{"--smtp-host", "h", "--smtp-tls", "ssl"}, wantErr: true},
+		{name: "invalid tls env", env: map[string]string{"CONTROLD_SMTP_HOST": "h", "CONTROLD_SMTP_TLS": "ssl"}, wantErr: true},
+		{name: "negative port", args: []string{"--smtp-host", "h", "--smtp-port", "-1"}, wantErr: true},
+		{name: "port out of range", args: []string{"--smtp-host", "h", "--smtp-port", "70000"}, wantErr: true},
+		{name: "explicit zero port", args: []string{"--smtp-host", "h", "--smtp-port", "0"}, wantErr: true},
+		{name: "zero port env", env: map[string]string{"CONTROLD_SMTP_HOST": "h", "CONTROLD_SMTP_PORT": "0"}, wantErr: true},
+		{name: "invalid port env", env: map[string]string{"CONTROLD_SMTP_HOST": "h", "CONTROLD_SMTP_PORT": "smtp"}, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Load(tt.args, env(tt.env))
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
+			}
+			if err == nil && got != tt.want {
+				t.Fatalf("got  %+v\nwant %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSMTPPasswordNeverLogged(t *testing.T) {
+	old := hostname
+	hostname = func() (string, error) { return "testhost", nil }
+	t.Cleanup(func() { hostname = old })
+	const secret = "top-secret-smtp-pw"
+	env := func(k string) string {
+		if k == "CONTROLD_SMTP_PASSWORD" {
+			return secret
+		}
+		return ""
+	}
+	_, err := Load([]string{"--help"}, env)
+	if !errors.Is(err, flag.ErrHelp) {
+		t.Fatalf("help err = %v, want flag.ErrHelp", err)
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Fatalf("help output leaked SMTP password: %s", err)
+	}
+	c, err := Load([]string{"--smtp-host", "mail.example.com", "--smtp-user", "u@example.com"}, env)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if c.SMTPPassword != secret {
+		t.Fatal("env SMTP password not loaded")
+	}
+	c, err = Load([]string{"--smtp-host", "mail.example.com", "--smtp-password", "flagpw"}, env)
+	if err != nil {
+		t.Fatalf("load flag password: %v", err)
+	}
+	if c.SMTPPassword != "flagpw" {
+		t.Fatal("flag SMTP password did not override env")
 	}
 }

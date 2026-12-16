@@ -324,3 +324,140 @@ func TestResolveOpenIncidentDirectly(t *testing.T) {
 		}
 	}
 }
+
+func TestAlarmRuleSilenceMinutesJSONAndPatch(t *testing.T) {
+	h, _ := newTestHandler(t)
+	type ruleJSON struct {
+		ID             string `json:"id"`
+		Enabled        bool   `json:"enabled"`
+		SilenceMinutes int    `json:"silence_minutes"`
+	}
+	createBody := strings.TrimSuffix(s5Rule, "}") + `,"silence_minutes":15}`
+	w := alarmReq(h, "POST", "/api/alarm-rules", createBody)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create = %d %s", w.Code, w.Body)
+	}
+	if _, ok := rawFields(t, w)["silence_minutes"]; !ok {
+		t.Fatalf("response missing silence_minutes: %s", w.Body)
+	}
+	r := decode[ruleJSON](t, w)
+	if r.ID == "" || r.SilenceMinutes != 15 || !r.Enabled {
+		t.Fatalf("created rule = %+v", r)
+	}
+
+	if got := decode[[]ruleJSON](t, alarmReq(h, "GET", "/api/alarm-rules", "")); len(got) != 1 || got[0].SilenceMinutes != 15 {
+		t.Fatalf("list = %+v", got)
+	}
+	w = alarmReq(h, "PATCH", "/api/alarm-rules/"+r.ID, `{"silence_minutes":5}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("patch silence = %d %s", w.Code, w.Body)
+	}
+	if got := decode[ruleJSON](t, w); got.SilenceMinutes != 5 || !got.Enabled {
+		t.Fatalf("patched rule = %+v", got)
+	}
+
+	w = alarmReq(h, "PATCH", "/api/alarm-rules/"+r.ID, `{"enabled":false,"silence_minutes":7}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("patch both = %d %s", w.Code, w.Body)
+	}
+	if got := decode[ruleJSON](t, w); got.SilenceMinutes != 7 || got.Enabled {
+		t.Fatalf("patched both = %+v", got)
+	}
+
+	if w := alarmReq(h, "PATCH", "/api/alarm-rules/"+r.ID, `{"silence_minutes":-1}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("patch negative silence = %d %s", w.Code, w.Body)
+	}
+	if got := decode[[]ruleJSON](t, alarmReq(h, "GET", "/api/alarm-rules", "")); len(got) != 1 || got[0].SilenceMinutes != 7 || got[0].Enabled {
+		t.Fatalf("rejected patch changed rule: %+v", got)
+	}
+	if w := alarmReq(h, "PATCH", "/api/alarm-rules/nope", `{"silence_minutes":1}`); w.Code != http.StatusNotFound {
+		t.Fatalf("patch missing silence = %d %s", w.Code, w.Body)
+	}
+
+	w = alarmReq(h, "POST", "/api/alarm-rules", s5Rule)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create default = %d %s", w.Code, w.Body)
+	}
+	if _, ok := rawFields(t, w)["silence_minutes"]; !ok || decode[ruleJSON](t, w).SilenceMinutes != 0 {
+		t.Fatalf("default silence response = %s", w.Body)
+	}
+}
+
+func notifyRuleBody(channel, target, extra string) string {
+	body := `{"name":"n","filter":{},"group_by":["principal"],"threshold":5,"window_seconds":60,"notify_channel":"` + channel + `"`
+	if target != "" {
+		body += `,"notify_target":"` + target + `"`
+	}
+	return body + extra + "}"
+}
+
+func TestAlarmRuleNotificationValidation(t *testing.T) {
+	api.SetSMTPHost("smtp.example.com")
+	t.Cleanup(func() { api.SetSMTPHost("") })
+	rejections := []struct {
+		name, body string
+	}{
+		{"negative silence", notifyRuleBody("log", "", `,"silence_minutes":-1`)},
+		{"bad channel", notifyRuleBody("sms", "", "")},
+		{"email without target", notifyRuleBody("email", "", "")},
+		{"email blank target", notifyRuleBody("email", "   ", "")},
+		{"email malformed", notifyRuleBody("email", "not-an-email", "")},
+		{"email missing domain", notifyRuleBody("email", "ops@", "")},
+		{"email missing local", notifyRuleBody("email", "@example.com", "")},
+		{"email trailing comma", notifyRuleBody("email", "ops@example.com,", "")},
+		{"email bad second address", notifyRuleBody("email", "ops@example.com, nope", "")},
+		{"slack without target", notifyRuleBody("slack", "", "")},
+		{"slack ftp target", notifyRuleBody("slack", "ftp://hooks.example/x", "")},
+		{"slack malformed target", notifyRuleBody("slack", "not-a-url", "")},
+	}
+	for _, tt := range rejections {
+		t.Run(tt.name, func(t *testing.T) {
+			h, _ := newTestHandler(t)
+			w := alarmReq(h, "POST", "/api/alarm-rules", tt.body)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400: %s", w.Code, w.Body)
+			}
+			if l := alarmReq(h, "GET", "/api/alarm-rules", ""); strings.TrimSpace(l.Body.String()) != "[]" {
+				t.Fatalf("rejected input stored a rule: %s", l.Body)
+			}
+		})
+	}
+
+	valid := []struct {
+		name, channel, target string
+	}{
+		{"email list", "email", "ops@example.com, oncall@example.com"},
+		{"email basic form", "email", "a@b"},
+		{"slack https url", "slack", "https://hooks.slack.com/services/T000/B000/XXX"},
+		{"slack local http url", "slack", "http://127.0.0.1:8080/hook"},
+	}
+	for _, tt := range valid {
+		t.Run(tt.name, func(t *testing.T) {
+			h, _ := newTestHandler(t)
+			w := alarmReq(h, "POST", "/api/alarm-rules", notifyRuleBody(tt.channel, tt.target, ""))
+			if w.Code != http.StatusCreated {
+				t.Fatalf("status = %d, want 201: %s", w.Code, w.Body)
+			}
+			got := decode[struct {
+				NotifyChannel string `json:"notify_channel"`
+				NotifyTarget  string `json:"notify_target"`
+			}](t, w)
+			if got.NotifyChannel != tt.channel || got.NotifyTarget != tt.target {
+				t.Fatalf("response = %+v", got)
+			}
+		})
+	}
+}
+
+func TestEmailRuleRequiresSMTPConfig(t *testing.T) {
+	api.SetSMTPHost("")
+	t.Cleanup(func() { api.SetSMTPHost("") })
+	h, _ := newTestHandler(t)
+	w := alarmReq(h, "POST", "/api/alarm-rules", notifyRuleBody("email", "ops@example.com", ""))
+	if w.Code != http.StatusBadRequest || !strings.Contains(strings.ToLower(w.Body.String()), "smtp") {
+		t.Fatalf("email without SMTP = %d %s", w.Code, w.Body)
+	}
+	if l := alarmReq(h, "GET", "/api/alarm-rules", ""); strings.TrimSpace(l.Body.String()) != "[]" {
+		t.Fatalf("rejected input stored a rule: %s", l.Body)
+	}
+}

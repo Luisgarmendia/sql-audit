@@ -51,6 +51,16 @@ type Config struct {
 
 	// RulesInterval is how often the alarm engine evaluates the rules; default 30s.
 	RulesInterval time.Duration
+
+	// SMTP settings for email alarm notifications. When any SMTP setting is
+	// provided, port defaults to 587, tls to starttls and from to user.
+	// SMTPPassword is never logged.
+	SMTPHost     string
+	SMTPPort     int
+	SMTPUser     string
+	SMTPPassword string
+	SMTPFrom     string
+	SMTPTLS      string
 }
 
 // hostname is overridable in tests.
@@ -108,6 +118,27 @@ func load(args []string, getenv func(string) string, defaultDataDir string, serv
 		rulesDefault = d
 	}
 	fs.DurationVar(&c.RulesInterval, "rules-interval", rulesDefault, "how often the alarm engine evaluates rules (env CONTROLD_RULES_INTERVAL, e.g. 30s)")
+	smtpHostDefault := def("CONTROLD_SMTP_HOST", "")
+	smtpUserDefault := def("CONTROLD_SMTP_USER", "")
+	smtpFromDefault := def("CONTROLD_SMTP_FROM", "")
+	smtpTLSDefault := def("CONTROLD_SMTP_TLS", "")
+	smtpPortDefault := 0
+	if v := getenv("CONTROLD_SMTP_PORT"); v != "" {
+		p, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil {
+			return Config{}, fmt.Errorf("CONTROLD_SMTP_PORT %q: %w", v, err)
+		}
+		if p < 1 || p > 65535 {
+			return Config{}, fmt.Errorf("CONTROLD_SMTP_PORT %d must be between 1 and 65535", p)
+		}
+		smtpPortDefault = p
+	}
+	fs.StringVar(&c.SMTPHost, "smtp-host", smtpHostDefault, "SMTP host for email alarm notifications (env CONTROLD_SMTP_HOST)")
+	fs.IntVar(&c.SMTPPort, "smtp-port", smtpPortDefault, "SMTP server port (env CONTROLD_SMTP_PORT; default 587)")
+	fs.StringVar(&c.SMTPUser, "smtp-user", smtpUserDefault, "SMTP username (env CONTROLD_SMTP_USER)")
+	fs.StringVar(&c.SMTPPassword, "smtp-password", "", "SMTP password (env CONTROLD_SMTP_PASSWORD; never logged)")
+	fs.StringVar(&c.SMTPFrom, "smtp-from", smtpFromDefault, "SMTP from address (env CONTROLD_SMTP_FROM; default --smtp-user)")
+	fs.StringVar(&c.SMTPTLS, "smtp-tls", smtpTLSDefault, "SMTP TLS mode: starttls, tls or none (env CONTROLD_SMTP_TLS; default starttls)")
 	fs.BoolVar(&c.Insecure, "insecure", false, "DEVELOPMENT ONLY: serve plaintext gRPC without mTLS or agent authentication (default off)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -134,6 +165,35 @@ func load(args []string, getenv func(string) string, defaultDataDir string, serv
 	c.HTTPHosts = strings.Join(hosts, ",")
 	if c.RulesInterval <= 0 {
 		return Config{}, fmt.Errorf("rules interval must be positive, got %s", c.RulesInterval)
+	}
+	seenFlags := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) { seenFlags[f.Name] = true })
+	if !seenFlags["smtp-password"] {
+		c.SMTPPassword = getenv("CONTROLD_SMTP_PASSWORD")
+	}
+	if seenFlags["smtp-port"] && c.SMTPPort == 0 {
+		return Config{}, errors.New("smtp port must be between 1 and 65535")
+	}
+	smtpConfigured := c.SMTPHost != "" || c.SMTPUser != "" || c.SMTPPassword != "" ||
+		c.SMTPFrom != "" || c.SMTPPort != 0 || c.SMTPTLS != ""
+	if smtpConfigured {
+		if c.SMTPPort == 0 {
+			c.SMTPPort = 587
+		}
+		if c.SMTPTLS == "" {
+			c.SMTPTLS = "starttls"
+		}
+		if c.SMTPFrom == "" {
+			c.SMTPFrom = c.SMTPUser
+		}
+		if c.SMTPPort < 1 || c.SMTPPort > 65535 {
+			return Config{}, fmt.Errorf("smtp port %d must be between 1 and 65535", c.SMTPPort)
+		}
+		switch c.SMTPTLS {
+		case "starttls", "tls", "none":
+		default:
+			return Config{}, fmt.Errorf("smtp tls mode %q must be starttls, tls or none", c.SMTPTLS)
+		}
 	}
 	if c.DataDir == "" {
 		return Config{}, errors.New("data directory must not be empty")

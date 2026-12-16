@@ -6,7 +6,9 @@ import (
 	"errors"
 	"mime"
 	"net/http"
+	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sqlaudit/control-plane/internal/store"
@@ -18,6 +20,7 @@ type AlarmStore interface {
 	ListRules(ctx context.Context) ([]store.AlarmRule, error)
 	GetRule(ctx context.Context, id string) (store.AlarmRule, error)
 	SetRuleEnabled(ctx context.Context, id string, enabled bool) error
+	SetRuleSilenceMinutes(ctx context.Context, id string, minutes int) error
 	DeleteRule(ctx context.Context, id string) error
 	ListIncidents(ctx context.Context, ruleID string, statuses ...string) ([]store.Incident, error)
 	GetIncident(ctx context.Context, id string) (store.Incident, error)
@@ -28,6 +31,29 @@ type AlarmStore interface {
 // API status for an acknowledged incident; the store calls it "acknowledged".
 const incidentStatusAck = "ack"
 
+var (
+	smtpHostMu    sync.RWMutex
+	smtpHostValue string
+)
+
+// SetSMTPHost records the configured SMTP host used to validate email alarm
+// rules. Call it from the daemon wiring before serving requests.
+func SetSMTPHost(host string) {
+	smtpHostMu.Lock()
+	smtpHostValue = strings.TrimSpace(host)
+	smtpHostMu.Unlock()
+}
+
+func smtpHostConfigured() bool {
+	smtpHostMu.RLock()
+	configured := smtpHostValue != ""
+	smtpHostMu.RUnlock()
+	if configured {
+		return true
+	}
+	return strings.TrimSpace(os.Getenv("CONTROLD_SMTP_HOST")) != ""
+}
+
 type alarmFilterJSON struct {
 	Category string `json:"category,omitempty"`
 	Action   string `json:"action,omitempty"`
@@ -37,16 +63,17 @@ type alarmFilterJSON struct {
 }
 
 type alarmRuleResponse struct {
-	ID            string          `json:"id"`
-	Name          string          `json:"name"`
-	Filter        alarmFilterJSON `json:"filter"`
-	GroupBy       []string        `json:"group_by"`
-	Threshold     int             `json:"threshold"`
-	WindowSeconds int             `json:"window_seconds"`
-	NotifyChannel string          `json:"notify_channel"`
-	NotifyTarget  string          `json:"notify_target"`
-	Enabled       bool            `json:"enabled"`
-	CreatedAt     string          `json:"created_at"`
+	ID             string          `json:"id"`
+	Name           string          `json:"name"`
+	Filter         alarmFilterJSON `json:"filter"`
+	GroupBy        []string        `json:"group_by"`
+	Threshold      int             `json:"threshold"`
+	WindowSeconds  int             `json:"window_seconds"`
+	SilenceMinutes int             `json:"silence_minutes"`
+	NotifyChannel  string          `json:"notify_channel"`
+	NotifyTarget   string          `json:"notify_target"`
+	Enabled        bool            `json:"enabled"`
+	CreatedAt      string          `json:"created_at"`
 }
 
 func toAlarmRuleResponse(r store.AlarmRule) alarmRuleResponse {
@@ -56,19 +83,21 @@ func toAlarmRuleResponse(r store.AlarmRule) alarmRuleResponse {
 	}
 	return alarmRuleResponse{
 		ID: r.ID, Name: r.Name, Filter: alarmFilterJSON(r.Filter), GroupBy: gb,
-		Threshold: r.Threshold, WindowSeconds: r.WindowSeconds, NotifyChannel: r.NotifyChannel,
-		NotifyTarget: r.NotifyTarget, Enabled: r.Enabled, CreatedAt: formatTime(r.CreatedAt),
+		Threshold: r.Threshold, WindowSeconds: r.WindowSeconds, SilenceMinutes: r.SilenceMinutes,
+		NotifyChannel: r.NotifyChannel, NotifyTarget: r.NotifyTarget, Enabled: r.Enabled,
+		CreatedAt: formatTime(r.CreatedAt),
 	}
 }
 
 type createAlarmRuleRequest struct {
-	Name          string          `json:"name"`
-	Filter        alarmFilterJSON `json:"filter"`
-	GroupBy       []string        `json:"group_by"`
-	Threshold     int             `json:"threshold"`
-	WindowSeconds int             `json:"window_seconds"`
-	NotifyChannel string          `json:"notify_channel"`
-	NotifyTarget  string          `json:"notify_target"`
+	Name           string          `json:"name"`
+	Filter         alarmFilterJSON `json:"filter"`
+	GroupBy        []string        `json:"group_by"`
+	Threshold      int             `json:"threshold"`
+	WindowSeconds  int             `json:"window_seconds"`
+	SilenceMinutes int             `json:"silence_minutes"`
+	NotifyChannel  string          `json:"notify_channel"`
+	NotifyTarget   string          `json:"notify_target"`
 }
 
 type incidentResponse struct {
@@ -161,9 +190,32 @@ func validNotify(channel, target string) string {
 			return "notify_target must be an http or https URL for webhook"
 		}
 		return ""
+	case "slack":
+		if !strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://") {
+			return "notify_target must be an http or https URL for slack"
+		}
+		return ""
+	case "email":
+		if strings.TrimSpace(target) == "" {
+			return "notify_target must list at least one email address for email"
+		}
+		for _, raw := range strings.Split(target, ",") {
+			if !validEmailAddress(strings.TrimSpace(raw)) {
+				return "notify_target must be a comma-separated list of valid email addresses for email"
+			}
+		}
+		return ""
 	default:
-		return "notify_channel must be log or webhook"
+		return "notify_channel must be log, webhook, email or slack"
 	}
+}
+
+func validEmailAddress(addr string) bool {
+	if addr == "" || strings.ContainsAny(addr, " \t\r\n") {
+		return false
+	}
+	at := strings.IndexByte(addr, '@')
+	return at > 0 && at == strings.LastIndexByte(addr, '@') && at < len(addr)-1
 }
 
 func (s *server) handleCreateAlarmRule(w http.ResponseWriter, r *http.Request) {
@@ -175,9 +227,17 @@ func (s *server) handleCreateAlarmRule(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
+	if req.NotifyChannel == "email" && !smtpHostConfigured() {
+		writeError(w, http.StatusBadRequest, "email notifications require SMTP configuration (--smtp-host)")
+		return
+	}
+	if req.SilenceMinutes < 0 {
+		writeError(w, http.StatusBadRequest, "silence_minutes must be non-negative")
+		return
+	}
 	rule, err := s.store.CreateRule(r.Context(), store.AlarmRule{
 		Name: req.Name, Filter: store.AlarmFilter(req.Filter), GroupBy: req.GroupBy,
-		Threshold: req.Threshold, WindowSeconds: req.WindowSeconds,
+		Threshold: req.Threshold, WindowSeconds: req.WindowSeconds, SilenceMinutes: req.SilenceMinutes,
 		NotifyChannel: req.NotifyChannel, NotifyTarget: req.NotifyTarget, Enabled: true,
 	}, time.Now())
 	switch {
@@ -210,16 +270,27 @@ func (s *server) handleAlarmRuleByID(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPatch:
 		var req struct {
-			Enabled *bool `json:"enabled"`
+			Enabled        *bool `json:"enabled"`
+			SilenceMinutes *int  `json:"silence_minutes"`
 		}
 		if !decodeJSONBody(w, r, &req) {
 			return
 		}
-		if req.Enabled == nil {
-			writeError(w, http.StatusBadRequest, "enabled is required")
+		if req.Enabled == nil && req.SilenceMinutes == nil {
+			writeError(w, http.StatusBadRequest, "enabled or silence_minutes is required")
 			return
 		}
-		err := s.store.SetRuleEnabled(r.Context(), id, *req.Enabled)
+		if req.SilenceMinutes != nil && *req.SilenceMinutes < 0 {
+			writeError(w, http.StatusBadRequest, "silence_minutes must be non-negative")
+			return
+		}
+		var err error
+		if req.Enabled != nil {
+			err = s.store.SetRuleEnabled(r.Context(), id, *req.Enabled)
+		}
+		if err == nil && req.SilenceMinutes != nil {
+			err = s.store.SetRuleSilenceMinutes(r.Context(), id, *req.SilenceMinutes)
+		}
 		if err == nil {
 			var rule store.AlarmRule
 			if rule, err = s.store.GetRule(r.Context(), id); err == nil {
