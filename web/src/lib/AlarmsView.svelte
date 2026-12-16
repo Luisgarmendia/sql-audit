@@ -369,7 +369,7 @@
       <thead>
         <tr>
           <th>{t("alarms.thRule")}</th><th>{t("alarms.thGroupKey")}</th><th class="num">{t("alarms.thEvents")}</th><th>{t("alarms.thOpened")}</th>
-          <th>{t("alarms.thLastEvent")}</th><th>{t("alarms.thStatus")}</th><th>{t("alarms.thActions")}</th>
+          <th>{t("alarms.thLastEvent")}</th><th>{t("alarms.thStatus")}</th><th class="col-actions">{t("alarms.thActions")}</th>
         </tr>
       </thead>
       <tbody>
@@ -415,9 +415,11 @@
               <td><time datetime={inc.opened_at} title={fmtExact(inc.opened_at)}>{fmtRelative(inc.opened_at, now)}</time></td>
               <td><time datetime={inc.last_event_at} title={fmtExact(inc.last_event_at)}>{fmtRelative(inc.last_event_at, now)}</time></td>
               <td><span class={"inc-status st-" + inc.status}>{t("alarmStatus." + inc.status)}</span></td>
-              <td class="row-actions">
-                <button type="button" class="copy-btn" disabled={inc.status !== "open" || busyId === inc.id} onclick={() => incidentAction(inc, "ack")}>{t("alarms.ackButton")}</button>
-                <button type="button" class="copy-btn" disabled={inc.status === "resolved" || busyId === inc.id} onclick={() => incidentAction(inc, "resolve")}>{t("alarms.resolveButton")}</button>
+              <td class="col-actions">
+                <span class="row-actions">
+                  <button type="button" class="copy-btn" disabled={inc.status !== "open" || busyId === inc.id} onclick={() => incidentAction(inc, "ack")}>{t("alarms.ackButton")}</button>
+                  <button type="button" class="copy-btn" disabled={inc.status === "resolved" || busyId === inc.id} onclick={() => incidentAction(inc, "resolve")}>{t("alarms.resolveButton")}</button>
+                </span>
               </td>
             </tr>
           {/each}
@@ -481,7 +483,7 @@
       <thead>
         <tr>
           <th>{t("alarms.thName")}</th><th>{t("alarms.thFilter")}</th><th>{t("alarms.thGroupBy")}</th><th>{t("alarms.thThreshold")}</th>
-          <th>{t("alarms.thChannel")}</th><th>{t("alarms.thEnabled")}</th><th>{t("alarms.thActions")}</th>
+          <th>{t("alarms.thChannel")}</th><th>{t("alarms.thEnabled")}</th><th class="col-actions">{t("alarms.thActions")}</th>
         </tr>
       </thead>
       <tbody>
@@ -523,22 +525,24 @@
                   onclick={() => toggleRule(rule)}
                 >{rule.enabled ? t("common.on") : t("common.off")}</button>
               </td>
-              <td class="row-actions">
-                {#if confirmId === rule.id}
-                  <span role="alert">{t("alarms.deleteConfirm", { name: rule.name })}</span>
-                  <button type="button" class="copy-btn danger" onclick={() => deleteRule(rule)}>{t("common.confirm")}</button>
-                  <button type="button" class="copy-btn" onclick={() => (confirmId = null)}>{t("common.cancel")}</button>
-                {:else}
-                  <button type="button" class="copy-btn" onclick={() => onOpenEvents?.(rule)}>{t("alarms.eventsAction")}</button>
-                  <button type="button" class="copy-btn" onclick={() => showRuleIncidents(rule)}>{t("alarms.incidentsAction")}</button>
-                  <button
-                    type="button"
-                    class="copy-btn"
-                    aria-expanded={previewRuleId === rule.id}
-                    onclick={(event) => openSavedPreview(rule, event.currentTarget)}
-                  >{t("alarms.previewAction")}</button>
-                  <button type="button" class="copy-btn" onclick={() => (confirmId = rule.id)}>{t("common.delete")}</button>
-                {/if}
+              <td class="col-actions">
+                <span class="row-actions">
+                  {#if confirmId === rule.id}
+                    <span role="alert">{t("alarms.deleteConfirm", { name: rule.name })}</span>
+                    <button type="button" class="copy-btn danger" onclick={() => deleteRule(rule)}>{t("common.confirm")}</button>
+                    <button type="button" class="copy-btn" onclick={() => (confirmId = null)}>{t("common.cancel")}</button>
+                  {:else}
+                    <button type="button" class="copy-btn" onclick={() => onOpenEvents?.(rule)}>{t("alarms.eventsAction")}</button>
+                    <button type="button" class="copy-btn" onclick={() => showRuleIncidents(rule)}>{t("alarms.incidentsAction")}</button>
+                    <button
+                      type="button"
+                      class="copy-btn"
+                      aria-expanded={previewRuleId === rule.id}
+                      onclick={(event) => openSavedPreview(rule, event.currentTarget)}
+                    >{t("alarms.previewAction")}</button>
+                    <button type="button" class="copy-btn" onclick={() => (confirmId = rule.id)}>{t("common.delete")}</button>
+                  {/if}
+                </span>
               </td>
             </tr>
           {/each}

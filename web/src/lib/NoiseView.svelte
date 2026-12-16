@@ -573,7 +573,7 @@
       <caption class="sr-only">{t("noise.captionRules")}</caption>
       <thead>
         <tr>
-          <th>{t("noise.thScope")}</th><th>{t("noise.thField")}</th><th>{t("noise.thPattern")}</th><th>{t("noise.thNote")}</th><th>{t("noise.thEnabled")}</th><th>{t("noise.thActions")}</th>
+          <th>{t("noise.thScope")}</th><th>{t("noise.thField")}</th><th>{t("noise.thPattern")}</th><th>{t("noise.thNote")}</th><th>{t("noise.thEnabled")}</th><th class="col-actions">{t("noise.thActions")}</th>
         </tr>
       </thead>
       <tbody>
@@ -631,18 +631,20 @@
                   onclick={() => toggleRule(rule)}
                 >{rule.enabled ? t("common.on") : t("common.off")}</button>
               </td>
-              <td class="row-actions">
-                {#if editId === rule.id}
-                  <button type="button" class="copy-btn primary" disabled={busyId === rule.id} onclick={() => saveEdit(rule)}>{t("common.save")}</button>
-                  <button type="button" class="copy-btn" onclick={() => (editId = null)}>{t("common.cancel")}</button>
-                {:else if confirmDeleteId === rule.id}
-                  <span role="alert">{t("noise.deleteConfirm", { pattern: rule.pattern })}</span>
-                  <button type="button" class="copy-btn danger" onclick={() => deleteRule(rule)}>{t("common.confirm")}</button>
-                  <button type="button" class="copy-btn" onclick={() => (confirmDeleteId = null)}>{t("common.cancel")}</button>
-                {:else}
-                  <button type="button" class="copy-btn" onclick={() => startEdit(rule)}>{t("common.edit")}</button>
-                  <button type="button" class="copy-btn" onclick={() => (confirmDeleteId = rule.id)}>{t("common.delete")}</button>
-                {/if}
+              <td class="col-actions">
+                <span class="row-actions">
+                  {#if editId === rule.id}
+                    <button type="button" class="copy-btn primary" disabled={busyId === rule.id} onclick={() => saveEdit(rule)}>{t("common.save")}</button>
+                    <button type="button" class="copy-btn" onclick={() => (editId = null)}>{t("common.cancel")}</button>
+                  {:else if confirmDeleteId === rule.id}
+                    <span role="alert">{t("noise.deleteConfirm", { pattern: rule.pattern })}</span>
+                    <button type="button" class="copy-btn danger" onclick={() => deleteRule(rule)}>{t("common.confirm")}</button>
+                    <button type="button" class="copy-btn" onclick={() => (confirmDeleteId = null)}>{t("common.cancel")}</button>
+                  {:else}
+                    <button type="button" class="copy-btn" onclick={() => startEdit(rule)}>{t("common.edit")}</button>
+                    <button type="button" class="copy-btn" onclick={() => (confirmDeleteId = rule.id)}>{t("common.delete")}</button>
+                  {/if}
+                </span>
               </td>
             </tr>
           {/each}

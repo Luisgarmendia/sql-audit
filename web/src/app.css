@@ -1735,6 +1735,69 @@ tr.inc-row:focus-visible {
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
+  white-space: normal;
+}
+
+.row-actions > [role="alert"] {
+  flex: 1 1 100%;
+  overflow-wrap: anywhere;
+}
+
+/* Row-actions column: pinned to the right edge of the scrolling .table-wrap so
+   its buttons are never cut off at narrow widths; the buttons wrap inside the
+   cell. Opaque backgrounds (matching the row state) hide what scrolls beneath. */
+.deck thead th.col-actions,
+.deck tbody td.col-actions {
+  position: sticky;
+  right: 0;
+  min-width: 172px;
+  padding-left: 6px;
+  padding-right: 8px;
+  box-shadow: -1px 0 0 var(--line);
+}
+
+.deck thead th.col-actions {
+  background: var(--bg-2);
+}
+
+.deck tbody td.col-actions {
+  background: var(--bg);
+}
+
+/* Agents only has a single short button in this column. */
+.agents-deck thead th.col-actions,
+.agents-deck tbody td.col-actions {
+  min-width: 0;
+}
+
+tr.clickable:hover td.col-actions,
+tr.inc-row:hover td.col-actions {
+  background: var(--hover-bg);
+}
+
+tr.clickable.is-selected td.col-actions,
+tr.inc-row.is-selected td.col-actions {
+  background: var(--sel-bg);
+}
+
+tr.clickable.is-selected:hover td.col-actions {
+  background: var(--sel-hover);
+}
+
+/* The opaque pinned cell would hide the focused row's outline: redraw it there
+   (3px at the bottom because the collapsed row border paints over the last pixel). */
+tr.clickable:focus-visible td.col-actions,
+tr.inc-row:focus-visible td.col-actions {
+  box-shadow:
+    -1px 0 0 var(--line),
+    inset 0 2px 0 var(--accent),
+    inset 0 -3px 0 var(--accent),
+    inset -2px 0 0 var(--accent);
+}
+
+/* Keep keyboard-focused controls (e.g. the enabled toggle) clear of the pinned column. */
+.table-wrap:has(.col-actions) {
+  scroll-padding-right: 180px;
 }
 
 .toggle {

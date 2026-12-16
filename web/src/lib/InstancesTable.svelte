@@ -60,7 +60,7 @@
         <th class="num">{t("instances.thEvents")}</th>
         <th>{t("instances.thLastEvent")}</th>
         <th>{t("instances.thAgent")}</th>
-        <th><span class="sr-only">{t("instances.thActions")}</span></th>
+        <th class="col-actions"><span class="sr-only">{t("instances.thActions")}</span></th>
       </tr>
     </thead>
     <tbody>
@@ -155,7 +155,7 @@
                 {/if}
               {/if}
             </td>
-            <td>
+            <td class="col-actions">
               <span class="row-actions">
                 <button
                   type="button"

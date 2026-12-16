@@ -18,27 +18,28 @@
         <th>{t("agents.thLastSeen")}</th>
         <th>{t("agents.thVersion")}</th>
         <th>{t("agents.thState")}</th>
+        <th class="col-actions">{t("agents.thActions")}</th>
       </tr>
     </thead>
     <tbody>
       {#if rows === null && loading}
         {#each skeletonRows as _, index (index)}
           <tr class="skeleton-row" aria-hidden="true">
-            {#each Array.from({ length: 6 }) as _, cell (cell)}
+            {#each Array.from({ length: 7 }) as _, cell (cell)}
               <td><span class="skeleton-bar short"></span></td>
             {/each}
           </tr>
         {/each}
       {:else if rows === null}
         <tr class="empty-row">
-          <td colspan="6">
+          <td colspan="7">
             <p>{t("agents.unable")}</p>
             <p>{t("common.retryHint")}</p>
           </td>
         </tr>
       {:else if rows.length === 0}
         <tr class="empty-row">
-          <td colspan="6">
+          <td colspan="7">
             <p>{t("agents.none")}</p>
             <p>{t("agents.noneHint")}</p>
           </td>
@@ -70,6 +71,13 @@
                   <span class="update-badge">
                     {agent.latest_version ? t("agents.updateTo", { version: agent.latest_version }) : t("agents.updateAvailable")}
                   </span>
+                {/if}
+              </span>
+            </td>
+            <td class="c-dim">{agent.status || "—"}</td>
+            <td class="col-actions">
+              <span class="row-actions">
+                {#if agent.update_available}
                   <button
                     type="button"
                     class="copy-btn"
@@ -78,10 +86,11 @@
                   >
                     {t("agents.update")}
                   </button>
+                {:else}
+                  <span class="c-faint">—</span>
                 {/if}
               </span>
             </td>
-            <td class="c-dim">{agent.status || "—"}</td>
           </tr>
         {/each}
       {/if}
