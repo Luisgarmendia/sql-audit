@@ -24,6 +24,7 @@ type AlarmStore interface {
 	GetIncident(ctx context.Context, id string) (store.Incident, error)
 	AckIncident(ctx context.Context, id string) error
 	ResolveIncident(ctx context.Context, id string, now time.Time) error
+	PreviewAlarmRule(ctx context.Context, r store.AlarmRule, rng string, now time.Time) (store.AlarmPreview, error)
 }
 
 // API status for an acknowledged incident; the store calls it "acknowledged".
@@ -77,6 +78,38 @@ type createAlarmRuleRequest struct {
 	SilenceMinutes int             `json:"silence_minutes"`
 	NotifyChannel  string          `json:"notify_channel"`
 	NotifyTarget   string          `json:"notify_target"`
+}
+
+type previewAlarmRuleRequest struct {
+	Filter        alarmFilterJSON `json:"filter"`
+	GroupBy       []string        `json:"group_by"`
+	Threshold     int             `json:"threshold"`
+	WindowSeconds int             `json:"window_seconds"`
+	Range         string          `json:"range"`
+}
+
+type alarmPreviewRangeResponse struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+type alarmPreviewGroupResponse struct {
+	Key       json.RawMessage `json:"key"`
+	Count     int             `json:"count"`
+	LastAt    string          `json:"last_at"`
+	Breaching bool            `json:"breaching"`
+}
+
+type alarmPreviewResponse struct {
+	Range           alarmPreviewRangeResponse   `json:"range"`
+	Matched         int64                       `json:"matched"`
+	Total           int64                       `json:"total"`
+	Threshold       int                         `json:"threshold"`
+	WindowSeconds   int                         `json:"window_seconds"`
+	GroupBy         []string                    `json:"group_by"`
+	Groups          []alarmPreviewGroupResponse `json:"groups"`
+	BreachingGroups int                         `json:"breaching_groups"`
+	Sample          []eventResponse             `json:"sample"`
 }
 
 type incidentResponse struct {
@@ -231,6 +264,77 @@ func (s *server) handleCreateAlarmRule(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, toAlarmRuleResponse(rule))
 }
 
+func toAlarmPreviewResponse(r store.AlarmRule, p store.AlarmPreview) alarmPreviewResponse {
+	gb := r.GroupBy
+	if gb == nil {
+		gb = []string{}
+	}
+	groups := make([]alarmPreviewGroupResponse, 0, len(p.Groups))
+	for _, g := range p.Groups {
+		groups = append(groups, alarmPreviewGroupResponse{
+			Key: json.RawMessage(g.Key), Count: g.Count, LastAt: formatTime(g.LastAt), Breaching: g.Breaching,
+		})
+	}
+	sample := make([]eventResponse, 0, len(p.Sample))
+	for _, e := range p.Sample {
+		sample = append(sample, toEventResponse(e))
+	}
+	return alarmPreviewResponse{
+		Range:   alarmPreviewRangeResponse{From: formatTime(p.From), To: formatTime(p.To)},
+		Matched: p.Matched, Total: p.Total, Threshold: r.Threshold, WindowSeconds: r.WindowSeconds,
+		GroupBy: gb, Groups: groups, BreachingGroups: p.BreachingGroups, Sample: sample,
+	}
+}
+
+func (s *server) alarmPreviewErr(w http.ResponseWriter, err error, logMsg string) {
+	switch {
+	case errors.Is(err, store.ErrInvalidAlarmRule):
+		writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, store.ErrInvalidAlarmRange):
+		writeError(w, http.StatusBadRequest, "range must be 1h, 24h, 7d, 30d or all")
+	default:
+		s.internalError(w, logMsg, err)
+	}
+}
+
+func (s *server) handleAlarmPreview(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		methodNotAllowed(w, http.MethodPost)
+		return
+	}
+	var req previewAlarmRuleRequest
+	if !decodeJSONBody(w, r, &req) {
+		return
+	}
+	rule := store.AlarmRule{
+		Filter: store.AlarmFilter(req.Filter), GroupBy: req.GroupBy,
+		Threshold: req.Threshold, WindowSeconds: req.WindowSeconds,
+	}
+	p, err := s.store.PreviewAlarmRule(r.Context(), rule, req.Range, time.Now())
+	if err != nil {
+		s.alarmPreviewErr(w, err, "preview alarm rule failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, toAlarmPreviewResponse(rule, p))
+}
+
+func (s *server) handleSavedAlarmPreview(w http.ResponseWriter, r *http.Request, id string) {
+	if !requireGET(w, r) {
+		return
+	}
+	rule, err := s.store.GetRule(r.Context(), id)
+	if err != nil {
+		s.alarmErr(w, err, "alarm rule not found", "get alarm rule failed", "rule_id", id)
+		return
+	}
+	p, err := s.store.PreviewAlarmRule(r.Context(), rule, r.URL.Query().Get("range"), time.Now())
+	if err != nil {
+		s.alarmPreviewErr(w, err, "preview alarm rule failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, toAlarmPreviewResponse(rule, p))
+}
+
 // pathID returns the single path segment after prefix, or "" if absent or nested.
 func pathID(r *http.Request, prefix string) string {
 	id := strings.TrimPrefix(r.URL.Path, prefix)
@@ -241,11 +345,24 @@ func pathID(r *http.Request, prefix string) string {
 }
 
 func (s *server) handleAlarmRuleByID(w http.ResponseWriter, r *http.Request) {
-	id := pathID(r, "/api/alarm-rules/")
-	if id == "" {
+	rest := strings.TrimPrefix(r.URL.Path, "/api/alarm-rules/")
+	if rest == "" {
 		s.handleNotFound(w, r)
 		return
 	}
+	if id, sub, nested := strings.Cut(rest, "/"); nested {
+		if id == "" || sub != "preview" {
+			s.handleNotFound(w, r)
+			return
+		}
+		s.handleSavedAlarmPreview(w, r, id)
+		return
+	}
+	if rest == "preview" {
+		s.handleAlarmPreview(w, r)
+		return
+	}
+	id := rest
 	switch r.Method {
 	case http.MethodPatch:
 		var req struct {
@@ -312,11 +429,13 @@ func (s *server) handleIncidents(w http.ResponseWriter, r *http.Request) {
 		statuses = []string{store.IncidentAcknowledged}
 	case "resolved":
 		statuses = []string{store.IncidentResolved}
+	case "all":
+		statuses = nil
 	default:
-		writeError(w, http.StatusBadRequest, "status must be open, ack or resolved")
+		writeError(w, http.StatusBadRequest, "status must be open, ack, resolved or all")
 		return
 	}
-	incs, err := s.store.ListIncidents(r.Context(), "", statuses...)
+	incs, err := s.store.ListIncidents(r.Context(), r.URL.Query().Get("rule_id"), statuses...)
 	if err != nil {
 		s.internalError(w, "list incidents failed", err)
 		return

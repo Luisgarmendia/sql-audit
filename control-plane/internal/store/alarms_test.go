@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -338,6 +339,249 @@ func TestAlarmRuleSilenceMinutes(t *testing.T) {
 	}
 	if err := s.SetRuleSilenceMinutes(ctx, "nope", 1); !errors.Is(err, ErrAlarmNotFound) {
 		t.Fatalf("missing update err = %v", err)
+	}
+}
+
+func seedPreviewAlarmEvent(t *testing.T, s *Store, id string, seq uint64, at time.Time, inst, category, action, principal string) {
+	t.Helper()
+	err := s.Insert(context.Background(), Event{
+		ID: id, OccurredAt: at, ReceivedAt: at, InstanceID: inst, Engine: "sqlserver",
+		Category: category, Action: action, Principal: principal, Success: false,
+		Severity: "info", SessionID: "s", SequenceNo: seq, Raw: "{}",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPreviewAlarmRuleRangesAndSample(t *testing.T) {
+	ctx := context.Background()
+	s := openAlarmStore(t)
+	now := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+	events := []struct {
+		id     string
+		at     time.Time
+		cat    string
+		action string
+		princ  string
+	}{
+		{"e1", now.Add(-30 * time.Minute), "login", "LOGIN_FAILED", "alice"},
+		{"e2", now.Add(-3 * time.Hour), "login", "LOGIN_FAILED", "bob"},
+		{"e3", now.Add(-72 * time.Hour), "login", "LOGIN_FAILED", "alice"},
+		{"e4", now.Add(-40 * 24 * time.Hour), "login", "LOGIN_FAILED", "alice"},
+		{"e5", now.Add(-10 * time.Minute), "ddl", "CREATE_TABLE", "alice"},
+		{"e6", now.Add(-2 * time.Hour), "login", "LOGIN_SUCCESS", "alice"},
+		{"e7", now.Add(-50 * 24 * time.Hour), "ddl", "CREATE_TABLE", "alice"},
+	}
+	for i, e := range events {
+		seedPreviewAlarmEvent(t, s, e.id, uint64(i+1), e.at, "i1", e.cat, e.action, e.princ)
+	}
+	rule := AlarmRule{
+		Filter:        AlarmFilter{Category: "login", Action: "LOGIN_FAILED"},
+		GroupBy:       []string{"principal"},
+		Threshold:     2,
+		WindowSeconds: 600,
+	}
+	spans := map[string]time.Duration{
+		"1h": time.Hour, "24h": 24 * time.Hour, "7d": 7 * 24 * time.Hour, "30d": 30 * 24 * time.Hour,
+	}
+	cases := []struct {
+		name, rng         string
+		wantMatched, want int64
+	}{
+		{"1h", "1h", 1, 2},
+		{"24h", "24h", 2, 4},
+		{"7d", "7d", 3, 5},
+		{"30d", "30d", 3, 5},
+		{"all", "all", 4, 7},
+		{"default 24h", "", 2, 4},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := s.PreviewAlarmRule(ctx, rule, tc.rng, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.Matched != tc.wantMatched || p.Total != tc.want {
+				t.Fatalf("matched/total = %d/%d, want %d/%d", p.Matched, p.Total, tc.wantMatched, tc.want)
+			}
+			if !p.To.Equal(now) {
+				t.Fatalf("to = %v, want %v", p.To, now)
+			}
+			if tc.rng == "all" {
+				if !p.From.Equal(events[6].at) {
+					t.Fatalf("all from = %v, want earliest %v", p.From, events[6].at)
+				}
+			} else if !p.From.Equal(now.Add(-spans[tc.rng])) && tc.rng != "" {
+				t.Fatalf("from = %v", p.From)
+			} else if tc.rng == "" && !p.From.Equal(now.Add(-24*time.Hour)) {
+				t.Fatalf("default from = %v, want 24h", p.From)
+			}
+			if len(p.Sample) != int(min(tc.wantMatched, 5)) {
+				t.Fatalf("sample = %d events, want %d", len(p.Sample), min(tc.wantMatched, 5))
+			}
+			for _, e := range p.Sample {
+				if e.Category != "login" || e.Action != "LOGIN_FAILED" {
+					t.Fatalf("sample contains non-matching event %+v", e)
+				}
+			}
+		})
+	}
+}
+
+func TestPreviewAlarmRuleSampleLimit(t *testing.T) {
+	ctx := context.Background()
+	s := openAlarmStore(t)
+	now := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+	var seq uint64
+	for i := 0; i < 7; i++ {
+		seq++
+		seedPreviewAlarmEvent(t, s, fmt.Sprintf("m%d", i), seq, now.Add(-time.Duration(i+2)*time.Second),
+			"i1", "login", "LOGIN_FAILED", "alice")
+	}
+	seq++
+	seedPreviewAlarmEvent(t, s, "other", seq, now.Add(-time.Second), "i1", "ddl", "CREATE_TABLE", "alice")
+	rule := AlarmRule{Filter: AlarmFilter{Category: "login", Action: "LOGIN_FAILED"},
+		GroupBy: []string{"principal"}, Threshold: 1, WindowSeconds: 600}
+	p, err := s.PreviewAlarmRule(ctx, rule, "24h", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Matched != 7 || p.Total != 8 || len(p.Sample) != 5 {
+		t.Fatalf("matched/total/sample = %d/%d/%d, want 7/8/5", p.Matched, p.Total, len(p.Sample))
+	}
+	if p.Sample[0].ID != "m0" {
+		t.Fatalf("sample newest first = %s, want m0", p.Sample[0].ID)
+	}
+	for _, e := range p.Sample {
+		if e.ID == "other" || e.Action != "LOGIN_FAILED" {
+			t.Fatalf("sample contains non-matching event %+v", e)
+		}
+	}
+}
+
+func TestPreviewAlarmRuleGroupsWindowOrderAndBreaching(t *testing.T) {
+	ctx := context.Background()
+	s := openAlarmStore(t)
+	now := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+	var seq uint64
+	add := func(princ string, n int, base time.Time) {
+		for i := 0; i < n; i++ {
+			seq++
+			seedPreviewAlarmEvent(t, s, fmt.Sprintf("g%d", seq), seq, base.Add(time.Duration(i)*time.Second),
+				"i1", "login", "LOGIN_FAILED", princ)
+		}
+	}
+	aliceNewest := now.Add(-120 * time.Second).Add(4 * time.Second)
+	add("alice", 5, now.Add(-120*time.Second))
+	add("bob", 3, now.Add(-110*time.Second))
+	add("carol", 3, now.Add(-105*time.Second))
+	add("dave", 2, now.Add(-100*time.Second))
+	add("alice", 4, now.Add(-30*time.Minute))
+	rule := AlarmRule{
+		Filter:        AlarmFilter{Category: "login", Action: "LOGIN_FAILED"},
+		GroupBy:       []string{"principal", "instance_id"},
+		Threshold:     3,
+		WindowSeconds: 600,
+	}
+	p, err := s.PreviewAlarmRule(ctx, rule, "24h", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Matched != 17 || p.Total != 17 {
+		t.Fatalf("matched/total = %d/%d, want 17/17", p.Matched, p.Total)
+	}
+	wantKeys := []string{
+		`{"principal":"alice","instance_id":"i1"}`,
+		`{"principal":"bob","instance_id":"i1"}`,
+		`{"principal":"carol","instance_id":"i1"}`,
+		`{"principal":"dave","instance_id":"i1"}`,
+	}
+	wantCounts := []int{5, 3, 3, 2}
+	wantBreach := []bool{true, true, true, false}
+	if len(p.Groups) != len(wantKeys) {
+		t.Fatalf("groups = %+v, want %d", p.Groups, len(wantKeys))
+	}
+	for i, g := range p.Groups {
+		if g.Key != wantKeys[i] || g.Count != wantCounts[i] || g.Breaching != wantBreach[i] {
+			t.Fatalf("group %d = %+v, want key %s count %d breaching %v", i, g, wantKeys[i], wantCounts[i], wantBreach[i])
+		}
+	}
+	if !p.Groups[0].LastAt.Equal(aliceNewest) {
+		t.Fatalf("alice last_at = %v, want %v", p.Groups[0].LastAt, aliceNewest)
+	}
+	if p.BreachingGroups != 3 {
+		t.Fatalf("breaching_groups = %d, want 3", p.BreachingGroups)
+	}
+}
+
+func TestPreviewAlarmRuleBreachingGroupsBeyondLimit(t *testing.T) {
+	ctx := context.Background()
+	s := openAlarmStore(t)
+	now := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+	for i := 0; i < 60; i++ {
+		seedPreviewAlarmEvent(t, s, fmt.Sprintf("b%d", i), uint64(i+1), now.Add(-time.Duration(i+1)*time.Second),
+			"i1", "login", "LOGIN_FAILED", fmt.Sprintf("p%02d", i))
+	}
+	rule := AlarmRule{
+		Filter:        AlarmFilter{Category: "login", Action: "LOGIN_FAILED"},
+		GroupBy:       []string{"principal"},
+		Threshold:     1,
+		WindowSeconds: 600,
+	}
+	p, err := s.PreviewAlarmRule(ctx, rule, "24h", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Groups) != 50 || p.BreachingGroups != 60 {
+		t.Fatalf("groups = %d breaching_groups = %d, want 50 and 60", len(p.Groups), p.BreachingGroups)
+	}
+	if p.Groups[0].Key != `{"principal":"p00"}` || p.Groups[49].Key != `{"principal":"p49"}` {
+		t.Fatalf("group keys = first %s last %s", p.Groups[0].Key, p.Groups[49].Key)
+	}
+	for _, g := range p.Groups {
+		if !g.Breaching || g.Count != 1 {
+			t.Fatalf("group = %+v", g)
+		}
+	}
+}
+
+func TestPreviewAlarmRuleValidationAndFilterRules(t *testing.T) {
+	ctx := context.Background()
+	s := openAlarmStore(t)
+	now := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+	valid := AlarmRule{
+		Filter:        AlarmFilter{Category: "login"},
+		GroupBy:       []string{"principal"},
+		Threshold:     2,
+		WindowSeconds: 600,
+	}
+	cases := []struct {
+		name string
+		rule AlarmRule
+		rng  string
+		want error
+	}{
+		{"bad range", valid, "2h", ErrInvalidAlarmRange},
+		{"zero threshold", func() AlarmRule { r := valid; r.Threshold = 0; return r }(), "24h", ErrInvalidAlarmRule},
+		{"zero window", func() AlarmRule { r := valid; r.WindowSeconds = 0; return r }(), "24h", ErrInvalidAlarmRule},
+		{"empty group_by", func() AlarmRule { r := valid; r.GroupBy = nil; return r }(), "24h", ErrInvalidAlarmRule},
+		{"bad group_by", func() AlarmRule { r := valid; r.GroupBy = []string{"object_name"}; return r }(), "24h", ErrInvalidAlarmRule},
+		{"bad category", func() AlarmRule { r := valid; r.Filter.Category = "bogus"; return r }(), "24h", ErrInvalidAlarmRule},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := s.PreviewAlarmRule(ctx, tc.rule, tc.rng, now); !errors.Is(err, tc.want) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
+			}
+		})
+	}
+	if _, err := s.CreateRule(ctx, AlarmRule{Name: "bad filter", Filter: AlarmFilter{Category: "bogus"},
+		GroupBy: []string{"principal"}, Threshold: 1, WindowSeconds: 60, NotifyChannel: "log"}, now); !errors.Is(err, ErrInvalidAlarmRule) {
+		t.Fatalf("create with bad category err = %v, want ErrInvalidAlarmRule", err)
+	}
+	if rules, _ := s.ListRules(ctx); len(rules) != 0 {
+		t.Fatalf("rejected rule stored: %+v", rules)
 	}
 }
 

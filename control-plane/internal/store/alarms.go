@@ -27,6 +27,13 @@ var (
 	ErrIncidentActive = errors.New("incident already active for rule and group key")
 	// ErrInvalidAlarmRule is wrapped by every alarm rule validation failure.
 	ErrInvalidAlarmRule = errors.New("invalid alarm rule")
+	// ErrInvalidAlarmRange is returned by PreviewAlarmRule for an unknown range.
+	ErrInvalidAlarmRange = errors.New("invalid alarm range")
+)
+
+const (
+	alarmPreviewGroupLimit  = 50
+	alarmPreviewSampleLimit = 5
 )
 
 // groupColumns maps the allowed group_by fields to audit_events columns. Only
@@ -83,6 +90,25 @@ type GroupCount struct {
 	LastEventAt time.Time
 }
 
+// AlarmPreviewGroup is one group of matching events in a preview window.
+type AlarmPreviewGroup struct {
+	Key       string // JSON object of group_by field -> value, in group_by order
+	Count     int
+	LastAt    time.Time
+	Breaching bool
+}
+
+// AlarmPreview is the effect an alarm rule definition would have over stored events.
+type AlarmPreview struct {
+	From            time.Time
+	To              time.Time
+	Matched         int64
+	Total           int64
+	Groups          []AlarmPreviewGroup
+	BreachingGroups int
+	Sample          []Event
+}
+
 func newID() (string, error) {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
@@ -91,18 +117,31 @@ func newID() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-func validateRule(r AlarmRule) error {
-	if strings.TrimSpace(r.Name) == "" {
-		return fmt.Errorf("%w: name is required", ErrInvalidAlarmRule)
+func validAlarmCategory(c string) bool {
+	for _, allowed := range dashboardCategories {
+		if c == allowed {
+			return true
+		}
+	}
+	return false
+}
+
+func validateAlarmFilter(f AlarmFilter) error {
+	if f.Category != "" && !validAlarmCategory(f.Category) {
+		return fmt.Errorf("%w: category %q not allowed", ErrInvalidAlarmRule, f.Category)
+	}
+	return nil
+}
+
+func validateRuleShape(r AlarmRule) error {
+	if err := validateAlarmFilter(r.Filter); err != nil {
+		return err
 	}
 	if r.Threshold <= 0 {
 		return fmt.Errorf("%w: threshold must be positive, got %d", ErrInvalidAlarmRule, r.Threshold)
 	}
 	if r.WindowSeconds <= 0 {
 		return fmt.Errorf("%w: window_seconds must be positive, got %d", ErrInvalidAlarmRule, r.WindowSeconds)
-	}
-	if r.SilenceMinutes < 0 {
-		return fmt.Errorf("%w: silence_minutes must be non-negative, got %d", ErrInvalidAlarmRule, r.SilenceMinutes)
 	}
 	if len(r.GroupBy) == 0 {
 		return fmt.Errorf("%w: group_by needs at least one field", ErrInvalidAlarmRule)
@@ -113,6 +152,16 @@ func validateRule(r AlarmRule) error {
 		}
 	}
 	return nil
+}
+
+func validateRule(r AlarmRule) error {
+	if strings.TrimSpace(r.Name) == "" {
+		return fmt.Errorf("%w: name is required", ErrInvalidAlarmRule)
+	}
+	if r.SilenceMinutes < 0 {
+		return fmt.Errorf("%w: silence_minutes must be non-negative, got %d", ErrInvalidAlarmRule, r.SilenceMinutes)
+	}
+	return validateRuleShape(r)
 }
 
 // CreateRule validates and stores a rule, returning it with its generated id.
@@ -242,19 +291,17 @@ func (s *Store) DeleteRule(ctx context.Context, id string) error {
 	return nil
 }
 
-// CountGroups counts events matching the rule filter in [from, to), grouped by
-// the rule's group_by fields, keeping only groups with count >= threshold.
-func (s *Store) CountGroups(ctx context.Context, r AlarmRule, from, to time.Time) ([]GroupCount, error) {
-	if err := validateRule(r); err != nil {
-		return nil, fmt.Errorf("count groups: %w", err)
-	}
-	cols := make([]string, len(r.GroupBy))
-	for i, g := range r.GroupBy {
+func alarmGroupColumns(fields []string) []string {
+	cols := make([]string, len(fields))
+	for i, g := range fields {
 		cols[i] = "COALESCE(" + groupColumns[g] + ", '')"
 	}
-	conds := []string{"occurred_at >= ?", "occurred_at < ?"}
-	args := []any{from.UTC().Format(timeLayout), to.UTC().Format(timeLayout)}
-	f := r.Filter
+	return cols
+}
+
+func alarmFilterConditions(f AlarmFilter) ([]string, []any) {
+	var conds []string
+	var args []any
 	add := func(cond string, v any) {
 		conds = append(conds, cond)
 		args = append(args, v)
@@ -266,7 +313,11 @@ func (s *Store) CountGroups(ctx context.Context, r AlarmRule, from, to time.Time
 		add("action = ?", f.Action)
 	}
 	if f.Success != nil {
-		add("success = ?", *f.Success)
+		success := 0
+		if *f.Success {
+			success = 1
+		}
+		add("success = ?", success)
 	}
 	if f.Instance != "" {
 		add("instance_id = ?", f.Instance)
@@ -274,6 +325,21 @@ func (s *Store) CountGroups(ctx context.Context, r AlarmRule, from, to time.Time
 	if f.Database != "" {
 		add("database_name = ?", f.Database)
 	}
+	return conds, args
+}
+
+// CountGroups counts events matching the rule filter in [from, to), grouped by
+// the rule's group_by fields, keeping only groups with count >= threshold.
+func (s *Store) CountGroups(ctx context.Context, r AlarmRule, from, to time.Time) ([]GroupCount, error) {
+	if err := validateRule(r); err != nil {
+		return nil, fmt.Errorf("count groups: %w", err)
+	}
+	cols := alarmGroupColumns(r.GroupBy)
+	conds := []string{"occurred_at >= ?", "occurred_at < ?"}
+	args := []any{from.UTC().Format(timeLayout), to.UTC().Format(timeLayout)}
+	filterConds, filterArgs := alarmFilterConditions(r.Filter)
+	conds = append(conds, filterConds...)
+	args = append(args, filterArgs...)
 	args = append(args, r.Threshold)
 	list := strings.Join(cols, ", ")
 	rows, err := s.db.QueryContext(ctx, "SELECT "+list+", COUNT(*), MAX(occurred_at) FROM audit_events WHERE "+
@@ -307,6 +373,134 @@ func (s *Store) CountGroups(ctx context.Context, r AlarmRule, from, to time.Time
 		return nil, fmt.Errorf("iterate groups of rule %s: %w", r.ID, err)
 	}
 	return out, nil
+}
+
+var alarmPreviewRanges = map[string]time.Duration{
+	"1h":  time.Hour,
+	"24h": 24 * time.Hour,
+	"7d":  7 * 24 * time.Hour,
+	"30d": 30 * 24 * time.Hour,
+}
+
+// alarmPreviewRange resolves a preview range identifier ("" means 24h) to
+// its [from, to) bounds relative to now. The all range starts at the earliest
+// event in the filter's instance/database scope, or now when there is none.
+func (s *Store) alarmPreviewRange(ctx context.Context, f AlarmFilter, rng string, now time.Time) (time.Time, time.Time, error) {
+	if rng == "" {
+		rng = "24h"
+	}
+	to := now.UTC()
+	if rng == "all" {
+		where, args := eventConditions(EventFilter{InstanceID: f.Instance, DatabaseName: f.Database}, true)
+		var earliest sql.NullString
+		if err := s.db.QueryRowContext(ctx, `SELECT MIN(occurred_at) FROM audit_events `+where, args...).Scan(&earliest); err != nil {
+			return time.Time{}, time.Time{}, fmt.Errorf("preview alarm rule earliest event: %w", err)
+		}
+		from := to
+		if earliest.Valid && earliest.String != "" {
+			t, err := time.Parse(timeLayout, earliest.String)
+			if err != nil {
+				return time.Time{}, time.Time{}, fmt.Errorf("parse preview alarm rule earliest occurred_at: %w", err)
+			}
+			if t.Before(to) {
+				from = t.UTC()
+			}
+		}
+		return from, to, nil
+	}
+	span, ok := alarmPreviewRanges[rng]
+	if !ok {
+		return time.Time{}, time.Time{}, fmt.Errorf("preview alarm rule range %q: %w", rng, ErrInvalidAlarmRange)
+	}
+	return to.Add(-span), to, nil
+}
+
+// PreviewAlarmRule reports the effect an alarm rule definition would have over
+// stored events: matched and total counts plus a sample over the selected
+// range, and grouped counts with breaching flags over the rule window ending at now.
+func (s *Store) PreviewAlarmRule(ctx context.Context, r AlarmRule, rng string, now time.Time) (AlarmPreview, error) {
+	if err := validateRuleShape(r); err != nil {
+		return AlarmPreview{}, fmt.Errorf("preview alarm rule: %w", err)
+	}
+	from, to, err := s.alarmPreviewRange(ctx, r.Filter, rng, now)
+	if err != nil {
+		return AlarmPreview{}, err
+	}
+	totalWhere, totalArgs := eventConditions(EventFilter{From: from, To: to}, false)
+	var total int64
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events `+totalWhere, totalArgs...).Scan(&total); err != nil {
+		return AlarmPreview{}, fmt.Errorf("preview alarm rule total: %w", err)
+	}
+	sample, matched, err := s.QueryEvents(ctx, EventFilter{
+		InstanceID: r.Filter.Instance, DatabaseName: r.Filter.Database,
+		Category: r.Filter.Category, Action: r.Filter.Action, Success: r.Filter.Success,
+		From: from, To: to, Limit: alarmPreviewSampleLimit,
+	})
+	if err != nil {
+		return AlarmPreview{}, fmt.Errorf("preview alarm rule events: %w", err)
+	}
+	window := time.Duration(r.WindowSeconds) * time.Second
+	groups, breachingGroups, err := s.previewAlarmGroups(ctx, r, to.Add(-window), to)
+	if err != nil {
+		return AlarmPreview{}, err
+	}
+	return AlarmPreview{
+		From: from, To: to, Matched: int64(matched), Total: total,
+		Groups: groups, BreachingGroups: breachingGroups, Sample: sample,
+	}, nil
+}
+
+func (s *Store) previewAlarmGroups(ctx context.Context, r AlarmRule, from, to time.Time) ([]AlarmPreviewGroup, int, error) {
+	cols := alarmGroupColumns(r.GroupBy)
+	list := strings.Join(cols, ", ")
+	conds := []string{"occurred_at >= ?", "occurred_at < ?"}
+	args := []any{from.UTC().Format(timeLayout), to.UTC().Format(timeLayout)}
+	filterConds, filterArgs := alarmFilterConditions(r.Filter)
+	conds = append(conds, filterConds...)
+	args = append(args, filterArgs...)
+	where := strings.Join(conds, " AND ")
+	groupArgs := append(append([]any{}, args...), alarmPreviewGroupLimit)
+	rows, err := s.db.QueryContext(ctx, "SELECT "+list+", COUNT(*), MAX(occurred_at) FROM audit_events WHERE "+
+		where+" GROUP BY "+list+" ORDER BY COUNT(*) DESC, "+list+" LIMIT ?", groupArgs...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("preview alarm rule groups: %w", err)
+	}
+	defer rows.Close()
+	out := []AlarmPreviewGroup{}
+	for rows.Next() {
+		vals := make([]string, len(cols))
+		dest := make([]any, 0, len(cols)+2)
+		for i := range vals {
+			dest = append(dest, &vals[i])
+		}
+		var g AlarmPreviewGroup
+		var last string
+		dest = append(dest, &g.Count, &last)
+		if err := rows.Scan(dest...); err != nil {
+			return nil, 0, fmt.Errorf("scan preview alarm rule group: %w", err)
+		}
+		if g.LastAt, err = time.Parse(timeLayout, last); err != nil {
+			return nil, 0, fmt.Errorf("parse preview alarm rule last_at: %w", err)
+		}
+		if g.Key, err = GroupKey(r.GroupBy, vals); err != nil {
+			return nil, 0, err
+		}
+		g.Breaching = g.Count >= r.Threshold
+		out = append(out, g)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("iterate preview alarm rule groups: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, 0, fmt.Errorf("close preview alarm rule groups: %w", err)
+	}
+	var breaching int
+	countArgs := append(append([]any{}, args...), r.Threshold)
+	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM (SELECT 1 FROM audit_events WHERE "+where+
+		" GROUP BY "+list+" HAVING COUNT(*) >= ?) AS breaching_groups", countArgs...).Scan(&breaching); err != nil {
+		return nil, 0, fmt.Errorf("preview alarm rule breaching groups: %w", err)
+	}
+	return out, breaching, nil
 }
 
 // GroupKey renders group_by fields and their values as a JSON object, keeping field order.
