@@ -50,6 +50,8 @@ message AuditEvent {
   uint64 sequence_no = 15;
   // Original engine payload as JSON.
   string raw = 16;
+  // Client application name (e.g. from fn_get_audit_file application_name).
+  optional string application_name = 17;
 }
 
 // ReportSummary acknowledges a ReportEvents stream.
@@ -62,6 +64,19 @@ message ReportSummary {
 message AuditConfig {
   string instance_id = 1;
   repeated Category categories = 2;
+  // Central exclusion rules the agent applies before reporting.
+  repeated ExclusionRule exclusions = 3;
+  // How often the agent should refresh its config, in seconds.
+  int32 config_refresh_seconds = 4;
+}
+
+// ExclusionRule drops matching events at the agent.
+message ExclusionRule {
+  string id = 1;
+  // One of principal|database|action|object|client_host|application.
+  string field = 2;
+  // Case-insensitive glob: * matches any run of characters, ? exactly one.
+  string pattern = 3;
 }
 
 message FetchConfigRequest {

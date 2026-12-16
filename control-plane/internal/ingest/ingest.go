@@ -21,7 +21,11 @@ type Store interface {
 	Insert(ctx context.Context, e store.Event) error
 	UpsertAgent(ctx context.Context, agentID, instanceID, version string, now time.Time) error
 	TouchAgent(ctx context.Context, agentID, instanceID string, now time.Time) error
+	EffectiveExclusions(ctx context.Context, instanceID string) ([]store.ExclusionRule, error)
 }
+
+// configRefreshSeconds is how often agents are told to refetch their config.
+const configRefreshSeconds = 60
 
 // touchInterval bounds how often one stream refreshes the agent's liveness.
 const touchInterval = 30 * time.Second
@@ -89,7 +93,7 @@ func toStore(e *pb.AuditEvent, receivedAt time.Time) (store.Event, bool) {
 		InstanceID: e.GetInstanceId(), DatabaseName: e.DatabaseName, Engine: engine, Category: category,
 		Action: e.GetAction(), Principal: e.GetPrincipal(), ClientHost: e.ClientHost, ObjectName: e.ObjectName,
 		Success: e.GetSuccess(), Severity: e.GetSeverity(), SessionID: e.GetSessionId(),
-		SequenceNo: e.GetSequenceNo(), Raw: e.GetRaw(),
+		SequenceNo: e.GetSequenceNo(), Raw: e.GetRaw(), ApplicationName: e.ApplicationName,
 	}, true
 }
 
@@ -146,8 +150,8 @@ func (s *Server) ReportEvents(stream pb.AuditService_ReportEventsServer) error {
 	return stream.SendAndClose(&pb.ReportSummary{Accepted: accepted, Rejected: rejected})
 }
 
-// FetchConfig returns the default audit config for the instance: the v1
-// prioritized categories (S7).
+// FetchConfig returns the audit config for the instance: the v1 prioritized
+// categories (S7) and its effective (enabled global + instance) exclusions.
 func (s *Server) FetchConfig(ctx context.Context, req *pb.FetchConfigRequest) (*pb.AuditConfig, error) {
 	if req.GetInstanceId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "instance_id is required")
@@ -159,10 +163,21 @@ func (s *Server) FetchConfig(ctx context.Context, req *pb.FetchConfigRequest) (*
 	if checkClaim(identity, req.GetInstanceId()) != nil {
 		return nil, s.denyClaim(identity, req.GetInstanceId())
 	}
-	s.log.Info("config fetched", "instance_id", req.GetInstanceId(), "agent_id", agentID(identity, req.GetInstanceId()))
+	rules, err := s.store.EffectiveExclusions(ctx, req.GetInstanceId())
+	if err != nil {
+		s.log.Error("load exclusions failed", "instance_id", req.GetInstanceId(), "agent_id", agentID(identity, req.GetInstanceId()), "error", err)
+		return nil, status.Error(codes.Internal, "load exclusions failed")
+	}
+	exclusions := make([]*pb.ExclusionRule, 0, len(rules))
+	for _, r := range rules {
+		exclusions = append(exclusions, &pb.ExclusionRule{Id: r.ID, Field: r.Field, Pattern: r.Pattern})
+	}
+	s.log.Info("config fetched", "instance_id", req.GetInstanceId(), "agent_id", agentID(identity, req.GetInstanceId()), "exclusions", len(exclusions))
 	return &pb.AuditConfig{
-		InstanceId: req.GetInstanceId(),
-		Categories: []pb.Category{pb.Category_CATEGORY_LOGIN, pb.Category_CATEGORY_PERMISSION, pb.Category_CATEGORY_DDL},
+		InstanceId:           req.GetInstanceId(),
+		Categories:           []pb.Category{pb.Category_CATEGORY_LOGIN, pb.Category_CATEGORY_PERMISSION, pb.Category_CATEGORY_DDL},
+		Exclusions:           exclusions,
+		ConfigRefreshSeconds: configRefreshSeconds,
 	}, nil
 }
 

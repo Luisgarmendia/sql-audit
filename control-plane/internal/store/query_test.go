@@ -298,6 +298,24 @@ func TestQueryEventsLimitDefaultAndMax(t *testing.T) {
 	})
 }
 
+func TestQueryEventsQueryMatchesApplicationName(t *testing.T) {
+	s := seedFilterEvents(t)
+	e := filterEvent("app", "i9", nil, "login", "LOGIN", 99)
+	e.ApplicationName = strPtr("Power BI Gateway")
+	if err := s.Insert(context.Background(), e); err != nil {
+		t.Fatal(err)
+	}
+	got, total, err := s.QueryEvents(context.Background(), store.EventFilter{Query: "power bi"})
+	if err != nil || total != 1 || len(got) != 1 || got[0].ID != "app" ||
+		got[0].ApplicationName == nil || *got[0].ApplicationName != "Power BI Gateway" {
+		t.Fatalf("got %v total %d err %v", got, total, err)
+	}
+	byID, err := s.EventByID(context.Background(), "app")
+	if err != nil || byID.ApplicationName == nil || *byID.ApplicationName != "Power BI Gateway" {
+		t.Fatalf("EventByID = %+v, %v", byID, err)
+	}
+}
+
 func TestEventByID(t *testing.T) {
 	s := seedFilterEvents(t)
 	ctx := context.Background()

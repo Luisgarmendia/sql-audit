@@ -431,6 +431,40 @@ func TestEventsEndpointCanonicalJSON(t *testing.T) {
 	}
 }
 
+func TestEventsEndpointApplicationName(t *testing.T) {
+	h, st := newTestHandler(t)
+	seedStore(t, st)
+	base := time.Date(2026, 2, 1, 12, 0, 0, 0, time.UTC)
+	if err := st.Insert(context.Background(), store.Event{
+		ID: "app", OccurredAt: base, ReceivedAt: base, InstanceID: "i1", Engine: "sql_server",
+		Category: "login", Action: "LOGIN", Principal: "p", ApplicationName: strPtr("Tableau Server"),
+		Success: true, Severity: "info", SessionID: "s", SequenceNo: 100, Raw: "{}",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec := get(t, h, "/api/events?q=tableau")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	page := decodePage(t, rec.Body.Bytes())
+	if got := eventIDs(page.Items); !sameStrings(got, []string{"app"}) || page.Items[0]["application_name"] != "Tableau Server" {
+		t.Fatalf("unexpected page: %#v", page.Items)
+	}
+	rec = get(t, h, "/api/events/app")
+	var one map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &one); err != nil || one["application_name"] != "Tableau Server" {
+		t.Fatalf("by id: %v %s", err, rec.Body.String())
+	}
+	rec = get(t, h, "/api/events/e1")
+	one = nil
+	if err := json.Unmarshal(rec.Body.Bytes(), &one); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := one["application_name"]; !ok || v != nil {
+		t.Fatalf("application_name = %v (present %v), want null", v, ok)
+	}
+}
+
 func TestEventByIDEndpoint(t *testing.T) {
 	h, st := newTestHandler(t)
 	seedStore(t, st)

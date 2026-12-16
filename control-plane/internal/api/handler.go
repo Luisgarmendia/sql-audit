@@ -197,6 +197,8 @@ type eventResponse struct {
 	SessionID    string  `json:"session_id"`
 	SequenceNo   uint64  `json:"sequence_no"`
 	Raw          string  `json:"raw"`
+
+	ApplicationName *string `json:"application_name"`
 }
 
 func toEventResponse(e store.Event) eventResponse {
@@ -217,6 +219,8 @@ func toEventResponse(e store.Event) eventResponse {
 		SessionID:    e.SessionID,
 		SequenceNo:   e.SequenceNo,
 		Raw:          e.Raw,
+
+		ApplicationName: e.ApplicationName,
 	}
 }
 

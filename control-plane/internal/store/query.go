@@ -37,7 +37,7 @@ type EventFilter struct {
 
 const eventColumns = `id, occurred_at, received_at, instance_id, database_name,
 	engine, category, action, principal, client_host, object_name, success, severity, session_id,
-	sequence_no, raw`
+	sequence_no, raw, application_name`
 
 type eventScanner interface {
 	Scan(dest ...any) error
@@ -49,7 +49,7 @@ func scanEvent(sc eventScanner) (Event, error) {
 	var seq int64
 	if err := sc.Scan(&e.ID, &occ, &rec, &e.InstanceID, &e.DatabaseName, &e.Engine, &e.Category,
 		&e.Action, &e.Principal, &e.ClientHost, &e.ObjectName, &e.Success, &e.Severity, &e.SessionID,
-		&seq, &e.Raw); err != nil {
+		&seq, &e.Raw, &e.ApplicationName); err != nil {
 		return Event{}, err
 	}
 	var err error
@@ -100,8 +100,8 @@ func eventConditions(f EventFilter, scopeOnly bool) (string, []any) {
 		}
 		if f.Query != "" {
 			pattern := "%" + escapeLike(strings.ToLower(f.Query)) + "%"
-			conds = append(conds, `(LOWER(principal) LIKE ? ESCAPE '\' OR LOWER(action) LIKE ? ESCAPE '\' OR LOWER(COALESCE(client_host, '')) LIKE ? ESCAPE '\' OR LOWER(COALESCE(object_name, '')) LIKE ? ESCAPE '\' OR LOWER(COALESCE(database_name, '')) LIKE ? ESCAPE '\')`)
-			args = append(args, pattern, pattern, pattern, pattern, pattern)
+			conds = append(conds, `(LOWER(principal) LIKE ? ESCAPE '\' OR LOWER(action) LIKE ? ESCAPE '\' OR LOWER(COALESCE(client_host, '')) LIKE ? ESCAPE '\' OR LOWER(COALESCE(object_name, '')) LIKE ? ESCAPE '\' OR LOWER(COALESCE(database_name, '')) LIKE ? ESCAPE '\' OR LOWER(COALESCE(application_name, '')) LIKE ? ESCAPE '\')`)
+			args = append(args, pattern, pattern, pattern, pattern, pattern, pattern)
 		}
 	}
 	if !f.From.IsZero() {

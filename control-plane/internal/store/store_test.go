@@ -122,6 +122,27 @@ func TestInsertQueryRoundTrip(t *testing.T) {
 	}
 }
 
+func TestInsertQueryRoundTripApplicationName(t *testing.T) {
+	s, _ := openTemp(t)
+	ctx := context.Background()
+	in := event("e1", "i1", nil, 1)
+	in.ApplicationName = strPtr("SSMS")
+	none := event("e2", "i1", nil, 2)
+	if err := s.Insert(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Insert(ctx, none); err != nil {
+		t.Fatal(err)
+	}
+	out, err := s.QueryByInstance(ctx, "i1", 10)
+	if err != nil || len(out) != 2 {
+		t.Fatalf("query: %v %v", out, err)
+	}
+	if out[0].ID != "e2" || out[0].ApplicationName != nil || out[1].ApplicationName == nil || *out[1].ApplicationName != "SSMS" {
+		t.Errorf("application_name mismatch: %+v", out)
+	}
+}
+
 func TestQueryFilters(t *testing.T) {
 	s, _ := openTemp(t)
 	ctx := context.Background()

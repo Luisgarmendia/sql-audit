@@ -136,6 +136,78 @@ func TestFetchConfig(t *testing.T) {
 	}
 }
 
+func TestReportEventsStoresApplicationName(t *testing.T) {
+	ctx := context.Background()
+	c, st := setup(t)
+	withApp := ev("app1", 1)
+	app := "SSMS - Query"
+	withApp.ApplicationName = &app
+	stream, err := c.ReportEvents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []*pb.AuditEvent{withApp, ev("app2", 2)} {
+		if err := stream.Send(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := stream.CloseAndRecv(); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]*string{"app1": &app, "app2": nil} {
+		got, err := st.EventByID(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (got.ApplicationName == nil) != (want == nil) || (want != nil && *got.ApplicationName != *want) {
+			t.Fatalf("event %s application_name = %v, want %v", id, got.ApplicationName, want)
+		}
+	}
+}
+
+func TestFetchConfigReturnsEffectiveExclusions(t *testing.T) {
+	ctx := context.Background()
+	c, st := setup(t)
+	if err := st.CreateInstance(ctx, store.InstanceRecord{ID: "inst1", Name: "inst1", Engine: "sqlserver", Host: "h", Port: 1433}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateInstance(ctx, store.InstanceRecord{ID: "other", Name: "other", Engine: "sqlserver", Host: "h", Port: 1433}); err != nil {
+		t.Fatal(err)
+	}
+	inst1, other := "inst1", "other"
+	mk := func(scope string, inst *string, field, pattern string, enabled bool) store.ExclusionRule {
+		r, err := st.CreateExclusion(ctx, store.ExclusionRule{Scope: scope, InstanceID: inst, Field: field, Pattern: pattern, Enabled: enabled}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	g := mk(store.ExclusionScopeGlobal, nil, "principal", "svc_*", true)
+	i := mk(store.ExclusionScopeInstance, &inst1, "application", "Monitor?", true)
+	mk(store.ExclusionScopeGlobal, nil, "action", "OFF", false)
+	mk(store.ExclusionScopeInstance, &inst1, "database", "off", false)
+	mk(store.ExclusionScopeInstance, &other, "object", "other_*", true)
+
+	cfg, err := c.FetchConfig(ctx, &pb.FetchConfigRequest{InstanceId: "inst1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range cfg.Exclusions {
+		got = append(got, r.Id+"|"+r.Field+"|"+r.Pattern)
+	}
+	want := []string{g.ID + "|principal|svc_*", i.ID + "|application|Monitor?"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("exclusions = %v, want %v", got, want)
+	}
+	if cfg.ConfigRefreshSeconds != 60 {
+		t.Fatalf("config_refresh_seconds = %d, want 60", cfg.ConfigRefreshSeconds)
+	}
+	if len(cfg.Categories) != 3 {
+		t.Fatalf("categories = %v", cfg.Categories)
+	}
+}
+
 func TestReportEventsRefreshesAgentLiveness(t *testing.T) {
 	ctx := context.Background()
 	c, st := setup(t)

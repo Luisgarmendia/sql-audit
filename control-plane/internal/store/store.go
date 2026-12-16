@@ -36,6 +36,8 @@ type Event struct {
 	SessionID    string
 	SequenceNo   uint64
 	Raw          string
+	// ApplicationName is the client application; nil when unknown.
+	ApplicationName *string
 }
 
 // Store is the embedded database handle.
@@ -67,11 +69,11 @@ func (s *Store) Insert(ctx context.Context, e Event) error {
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO audit_events
 		(id, occurred_at, received_at, instance_id, database_name, engine, category, action,
-		 principal, client_host, object_name, success, severity, session_id, sequence_no, raw)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 principal, client_host, object_name, success, severity, session_id, sequence_no, raw, application_name)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		e.ID, e.OccurredAt.UTC().Format(timeLayout), e.ReceivedAt.UTC().Format(timeLayout),
 		e.InstanceID, e.DatabaseName, e.Engine, e.Category, e.Action,
-		e.Principal, e.ClientHost, e.ObjectName, e.Success, e.Severity, e.SessionID, int64(e.SequenceNo), e.Raw)
+		e.Principal, e.ClientHost, e.ObjectName, e.Success, e.Severity, e.SessionID, int64(e.SequenceNo), e.Raw, e.ApplicationName)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
 			return fmt.Errorf("insert event %s: %w", e.ID, ErrDuplicateEvent)
@@ -97,7 +99,7 @@ func (s *Store) query(ctx context.Context, limit int, where string, args ...any)
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id, occurred_at, received_at, instance_id, database_name,
 		engine, category, action, principal, client_host, object_name, success, severity, session_id,
-		sequence_no, raw FROM audit_events `+where+` ORDER BY occurred_at DESC, sequence_no DESC LIMIT ?`,
+		sequence_no, raw, application_name FROM audit_events `+where+` ORDER BY occurred_at DESC, sequence_no DESC LIMIT ?`,
 		append(args, limit)...)
 	if err != nil {
 		return nil, fmt.Errorf("query events: %w", err)
@@ -110,7 +112,7 @@ func (s *Store) query(ctx context.Context, limit int, where string, args ...any)
 		var seq int64
 		if err := rows.Scan(&e.ID, &occ, &rec, &e.InstanceID, &e.DatabaseName, &e.Engine, &e.Category,
 			&e.Action, &e.Principal, &e.ClientHost, &e.ObjectName, &e.Success, &e.Severity, &e.SessionID,
-			&seq, &e.Raw); err != nil {
+			&seq, &e.Raw, &e.ApplicationName); err != nil {
 			return nil, fmt.Errorf("scan event: %w", err)
 		}
 		if e.OccurredAt, err = time.Parse(timeLayout, occ); err != nil {
