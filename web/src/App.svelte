@@ -8,6 +8,7 @@
   import { buildQuery, DEFAULT_FILTERS, parseUrlState } from "./lib/url.js";
   import AgentsTable from "./lib/AgentsTable.svelte";
   import AlarmsView from "./lib/AlarmsView.svelte";
+  import Dashboard from "./lib/Dashboard.svelte";
   import ServerPanel from "./lib/ServerPanel.svelte";
   import CommandPalette from "./lib/CommandPalette.svelte";
   import DatabasesTable from "./lib/DatabasesTable.svelte";
@@ -25,6 +26,10 @@
 
   let overview = $state(null);
   let overviewLoading = $state(true);
+  let dashboard = $state(null);
+  let dashboardLoading = $state(initial.view === "dashboard");
+  let dashboardFailed = $state(false);
+  let pendingExpandId = null;
   let instances = $state(null);
   let databases = $state(null);
   let optionsLoading = $state(true);
@@ -59,6 +64,8 @@
 
   let eventsSeq = 0;
   let eventsAbort = null;
+  let dashboardSeq = 0;
+  let dashboardAbort = null;
   let overviewSeq = 0;
   let overviewAbort = null;
   let optionsSeq = 0;
@@ -69,7 +76,7 @@
   let detailAbort = null;
 
   let mainError = $derived(Boolean(errorState.message) && errorState.source !== "detail");
-  let busy = $derived(eventsLoading || overviewLoading || optionsLoading || agentsLoading);
+  let busy = $derived(dashboardLoading || eventsLoading || overviewLoading || optionsLoading || agentsLoading);
   let stale = $derived(
     mainError ||
       (autoRefresh &&
@@ -154,6 +161,7 @@
   );
 
   let listTitle = $derived.by(() => {
+    if (view === "dashboard") return "dashboard · last " + filters.range;
     if (view === "audit") return "events · " + rangeLabel;
     if (view === "instances") return "instances · " + (instances ? fmtNumber(instances.length) : "…");
     if (view === "databases") return "databases · " + (databases ? fmtNumber(databases.length) : "…");
@@ -493,7 +501,14 @@
       events = data;
       eventsLoading = false;
       lastUpdatedAt = Date.now();
-      if (data.items.length === 0) {
+      const pending = pendingExpandId;
+      pendingExpandId = null;
+      if (pending && data.items.some((item) => item.id === pending)) {
+        selectedId = pending;
+        expandedId = pending;
+        loadDetail(pending);
+        focusRow(pending);
+      } else if (data.items.length === 0) {
         selectedId = null;
         if (expandedId) collapseDetail();
       } else {
@@ -509,6 +524,53 @@
       eventsLoading = false;
       reportError("Failed to load events", err, { retry: () => refreshAll() });
     }
+  }
+
+  function dashboardQuery() {
+    const params = new URLSearchParams();
+    params.set("range", filters.range);
+    if (filters.instance) params.set("instance", filters.instance);
+    return "/api/dashboard?" + params.toString();
+  }
+
+  async function loadDashboard({ clear = false } = {}) {
+    const seq = ++dashboardSeq;
+    dashboardAbort?.abort();
+    const controller = new AbortController();
+    dashboardAbort = controller;
+    if (clear) dashboard = null;
+    dashboardLoading = true;
+    try {
+      const data = await apiJSON(dashboardQuery(), { signal: controller.signal });
+      if (seq !== dashboardSeq) return;
+      dashboard = data;
+      dashboardFailed = false;
+      dashboardLoading = false;
+      lastUpdatedAt = Date.now();
+    } catch (err) {
+      if (seq !== dashboardSeq || err?.name === "AbortError") return;
+      dashboardLoading = false;
+      dashboardFailed = true;
+      reportError("Failed to load dashboard", err, { retry: () => loadDashboard() });
+    }
+  }
+
+  function setDashboard(patch) {
+    filters = { ...filters, ...patch };
+    clearError();
+    writeUrl();
+    loadDashboard({ clear: true });
+  }
+
+  function dashboardAudit(patch) {
+    const next = { range: "custom", ...patch };
+    if (!("instance" in patch) && filters.instance) next.instance = filters.instance;
+    commitFilters(next, { reset: true });
+  }
+
+  function dashboardOpenEvent(item, patch) {
+    dashboardAudit(patch);
+    pendingExpandId = item.id;
   }
 
   async function loadOverview() {
@@ -581,10 +643,17 @@
     loadOverview();
     loadOptions();
     loadAgents();
+    if (view === "dashboard") loadDashboard();
     if (view === "audit") loadEvents({ clear: false });
   }
 
   function abortIfNotNeeded() {
+    if (view !== "dashboard") {
+      dashboardSeq++;
+      dashboardAbort?.abort();
+      dashboardAbort = null;
+      dashboardLoading = false;
+    }
     if (view !== "audit") {
       eventsSeq++;
       eventsAbort?.abort();
@@ -596,6 +665,7 @@
   function commitFilters(next, { reset = false, overview: refreshOverview = true } = {}) {
     cancelSearchTimer();
     view = "audit";
+    pendingExpandId = null;
     const base = reset ? { ...DEFAULT_FILTERS } : { ...filters };
     filters = { ...base, ...next };
     if (filters.database && databases !== null) {
@@ -687,7 +757,7 @@
     if (view === nextView) return;
     cancelSearchTimer();
     view = nextView;
-    filters = { ...DEFAULT_FILTERS };
+    filters = { ...DEFAULT_FILTERS, ...(nextView === "dashboard" ? { range: "24h" } : {}) };
     page = 1;
     serverPanel = null;
     instanceNotice = "";
@@ -699,6 +769,7 @@
     loadOverview();
     if (instances === null || databases === null) loadOptions();
     if (nextView === "agents" && agentRows === null) loadAgents();
+    if (nextView === "dashboard") loadDashboard({ clear: true });
     if (nextView === "audit") loadEvents({ clear: true });
   }
 
@@ -728,6 +799,7 @@
     clearError();
     loadOverview();
     if (instances === null || databases === null) loadOptions();
+    if (view === "dashboard") loadDashboard({ clear: true });
     if (view === "audit") loadEvents({ clear: true });
     else if (view === "agents" && agentRows === null) loadAgents();
   }
@@ -918,6 +990,7 @@
     loadOverview();
     loadOptions();
     loadAgents();
+    if (view === "dashboard") loadDashboard({ clear: true });
     if (view === "audit") loadEvents({ clear: true });
 
     const ticker = setInterval(() => {
@@ -937,6 +1010,7 @@
       window.removeEventListener("popstate", handlePopState);
       window.removeEventListener("keydown", handleGlobalKeydown);
       eventsAbort?.abort();
+      dashboardAbort?.abort();
       overviewAbort?.abort();
       optionsAbort?.abort();
       agentsAbort?.abort();
@@ -1024,7 +1098,11 @@
 
     <div class="list-head">
       <span class="list-title">{listTitle}</span>
-      {#if view === "audit"}
+      {#if view === "dashboard"}
+        <span class="list-hint">
+          click any figure, bar or row to open the matching audit log · <b>1</b>–<b>{NAV_ITEMS.length}</b> switch views
+        </span>
+      {:else if view === "audit"}
         <span class="list-hint">
           {#if eventsLoading && !events}
             loading events…
@@ -1061,7 +1139,30 @@
       {/if}
     </div>
 
-    {#if view === "audit"}
+    {#if view === "dashboard"}
+      <section class="content">
+        <Dashboard
+          data={dashboard}
+          loading={dashboardLoading}
+          failed={dashboardFailed}
+          now={nowMs}
+          range={filters.range}
+          instance={filters.instance}
+          {instanceOptions}
+          {freshnessText}
+          onRange={(value) => setDashboard({ range: value })}
+          onInstance={(value) => setDashboard({ instance: value })}
+          onRefresh={() => refreshAll()}
+          onRetry={() => {
+            clearError();
+            loadDashboard();
+          }}
+          onAudit={dashboardAudit}
+          onOpenEvent={dashboardOpenEvent}
+          onNavigate={navigate}
+        />
+      </section>
+    {:else if view === "audit"}
       <section class="content" aria-busy={eventsLoading}>
         <EventsTable
           rows={events}
@@ -1170,7 +1271,11 @@
 
   <footer class="statusbar">
     <div class="status-left" role="status" aria-live="polite">
-      {#if view === "audit"}
+      {#if view === "dashboard"}
+        view: <b>dashboard</b> · window: <b>last {filters.range}</b> · scope:
+        <b>{filters.instance || "all instances"}</b>
+        · <b>{dashboard ? fmtNumber(dashboard.totals?.events || 0) : "—"}</b> events
+      {:else if view === "audit"}
         view: <b>{scopeLabel}</b> · window: <b>{windowText}</b> · filters: <b>{activeFilterText}</b>
         · <b>{shownText}</b> shown · row <b>{rowText}</b>
       {:else if view === "instances"}

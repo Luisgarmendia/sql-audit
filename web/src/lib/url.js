@@ -1,4 +1,4 @@
-import { ALARM_STATUS_VALUES, CATEGORY_VALUES, OUTCOME_VALUES, RANGE_VALUES, VIEW_IDS } from "./constants.js";
+import { ALARM_STATUS_VALUES, CATEGORY_VALUES, DASHBOARD_RANGE_VALUES, OUTCOME_VALUES, RANGE_VALUES, VIEW_IDS } from "./constants.js";
 
 export const DEFAULT_FILTERS = {
   q: "",
@@ -14,9 +14,9 @@ export const DEFAULT_FILTERS = {
 
 export function parseUrlState(search) {
   const params = new URLSearchParams(search || "");
-  let view = params.get("view") || "audit";
+  let view = params.get("view") || "dashboard";
   if (view === "global") view = "audit";
-  if (!VIEW_IDS.includes(view)) view = "audit";
+  if (!VIEW_IDS.includes(view)) view = "dashboard";
 
   const rangeParam = params.get("range");
   const category = params.get("category");
@@ -30,6 +30,9 @@ export function parseUrlState(search) {
   if (RANGE_VALUES.includes(rangeParam)) range = rangeParam;
   else if (from || to) range = "custom";
   else range = DEFAULT_FILTERS.range;
+
+  // The dashboard only knows 24h / 7d / 30d; anything else falls back to 24h.
+  if (view === "dashboard" && !DASHBOARD_RANGE_VALUES.includes(range)) range = "24h";
 
   return {
     view,
@@ -50,7 +53,7 @@ export function parseUrlState(search) {
 
 export function buildQuery({ view, filters, page }) {
   const params = new URLSearchParams();
-  if (view !== "audit") params.set("view", view);
+  if (view !== "dashboard") params.set("view", view);
   if (filters.q) params.set("q", filters.q);
   if (filters.range && filters.range !== "all") params.set("range", filters.range);
   if (filters.range === "custom") {

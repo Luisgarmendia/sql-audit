@@ -17,6 +17,7 @@ export function categoryLabel(value) {
 }
 
 export const NAV_ITEMS = [
+  { id: "dashboard", label: "Dashboard" },
   { id: "audit", label: "Audit log" },
   { id: "instances", label: "Instances" },
   { id: "databases", label: "Databases" },
@@ -50,10 +51,19 @@ export const RANGES = [
   { value: "1h", label: "last 1h" },
   { value: "24h", label: "last 24h" },
   { value: "7d", label: "last 7d" },
+  { value: "30d", label: "last 30d" },
   { value: "custom", label: "custom" },
 ];
 
 export const RANGE_VALUES = RANGES.map((range) => range.value);
+
+export const DASHBOARD_RANGES = [
+  { value: "24h", label: "24h" },
+  { value: "7d", label: "7d" },
+  { value: "30d", label: "30d" },
+];
+
+export const DASHBOARD_RANGE_VALUES = DASHBOARD_RANGES.map((range) => range.value);
 
 export const OUTCOMES = [
   { value: "any", label: "any" },
