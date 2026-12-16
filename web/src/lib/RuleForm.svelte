@@ -5,7 +5,7 @@
   import { t } from "./i18n.svelte.js";
   import AlarmPreview from "./AlarmPreview.svelte";
 
-  let { instances = [], now = Date.now(), onClose, onCreated } = $props();
+  let { instances = [], now = Date.now(), onClose, onCreated, onOpenSettings } = $props();
 
   let name = $state("");
   let category = $state("");
@@ -21,6 +21,7 @@
   let submitting = $state(false);
   let errors = $state({});
   let formError = $state("");
+  let smtpError = $state(false);
   let firstEl = $state();
   let returnFocus = null;
 
@@ -97,6 +98,11 @@
 
   function placeServerError(message) {
     const lower = message.toLowerCase();
+    if (lower.includes("smtp")) {
+      formError = message;
+      smtpError = true;
+      return;
+    }
     const map = {
       name: "name",
       threshold: "threshold",
@@ -206,6 +212,7 @@
   async function submit(event) {
     event.preventDefault();
     formError = "";
+    smtpError = false;
     errors = validate();
     if (Object.keys(errors).length > 0) return;
     const filter = buildFilter();
@@ -374,7 +381,14 @@
         {now}
       />
     </section>
-    {#if formError}<p class="form-error wide" role="alert">{formError}</p>{/if}
+    {#if formError}
+      <p class="form-error wide" role="alert">
+        {formError}
+        {#if smtpError && onOpenSettings}
+          <button type="button" class="copy-btn" onclick={onOpenSettings}>{t("ruleForm.smtpGoSettings")}</button>
+        {/if}
+      </p>
+    {/if}
     <div class="form-actions wide">
       <button type="submit" class="copy-btn primary" disabled={submitting}>
         {submitting ? t("ruleForm.creating") : t("ruleForm.create")}

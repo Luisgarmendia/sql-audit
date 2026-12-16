@@ -1397,6 +1397,7 @@
         now={nowMs}
         refreshToken={alarmsTick}
         instances={instances || []}
+        onOpenSettings={() => navigate("settings")}
         bind:ruleFormOpen
         bind:summary={alarmSummary}
       />

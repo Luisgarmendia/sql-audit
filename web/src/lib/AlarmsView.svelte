@@ -27,6 +27,7 @@
     now,
     refreshToken = 0,
     instances = [],
+    onOpenSettings,
     ruleFormOpen = $bindable(false),
     summary = $bindable({ open: null, ack: null, rules: null }),
   } = $props();
@@ -438,7 +439,7 @@
   </div>
 
   {#if ruleFormOpen}
-    <RuleForm {instances} {now} onClose={closeRuleForm} onCreated={() => { closeRuleForm(); loadRules(); }} />
+    <RuleForm {instances} {now} {onOpenSettings} onClose={closeRuleForm} onCreated={() => { closeRuleForm(); loadRules(); }} />
   {/if}
 
   {#if previewRuleId}

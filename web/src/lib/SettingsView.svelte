@@ -3,6 +3,7 @@
   import { apiDownload, apiJSON, downloadBlob } from "./api.js";
   import { fmtBytes, fmtExact, fmtNumber, fmtRelative, fmtUtc } from "./format.js";
   import { t } from "./i18n.svelte.js";
+  import SmtpSettings from "./SmtpSettings.svelte";
 
   let { refreshToken = 0 } = $props();
 
@@ -213,6 +214,8 @@
       {#if backupNotice}<p class="form-ok" role="status">{backupNotice}</p>{/if}
     </section>
   {/if}
+
+  <SmtpSettings />
 </section>
 
 <style>
