@@ -9,6 +9,7 @@ mod inputs;
 mod noise;
 mod save_dialog;
 mod scripts;
+mod smtp;
 mod titlebar;
 pub use titlebar::theme;
 

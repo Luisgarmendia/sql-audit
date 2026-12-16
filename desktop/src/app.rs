@@ -17,11 +17,13 @@ use crate::api::{
 use crate::dropdown;
 use crate::format;
 use crate::save_dialog::{self, QuickFolder, SavePrompt};
+use crate::smtp;
 use crate::theme::{self, theme};
 use crate::titlebar;
 
 mod noise_view;
 mod scripts_view;
+mod smtp_view;
 
 #[cfg(target_os = "windows")]
 const MONO: &str = "Consolas";
@@ -83,6 +85,7 @@ enum Picker {
     FormChoice(usize),
     NoiseFormChoice(usize),
     ScriptFormChoice(usize),
+    SmtpTls,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,6 +101,7 @@ enum PickerValue {
     FormChoice(String),
     NoiseFormChoice(String),
     ScriptFormChoice(String),
+    SmtpTls(String),
 }
 
 #[derive(Clone, Debug)]
@@ -119,6 +123,7 @@ fn picker_id(picker: Picker) -> String {
         Picker::FormChoice(index) => format!("form-choice-{index}"),
         Picker::NoiseFormChoice(index) => format!("noise-form-choice-{index}"),
         Picker::ScriptFormChoice(index) => format!("script-form-choice-{index}"),
+        Picker::SmtpTls => "smtp-tls".to_string(),
     }
 }
 
@@ -756,6 +761,7 @@ pub struct ControlPlane {
     storage_generation: u64,
     retention_draft: String,
     retention_focused: bool,
+    smtp: smtp::SmtpForm,
 }
 
 impl ControlPlane {
@@ -825,6 +831,7 @@ impl ControlPlane {
             storage_generation: 0,
             retention_draft: String::new(),
             retention_focused: false,
+            smtp: smtp::SmtpForm::default(),
         };
         app.spawn_timers(cx);
         app.refresh(cx);
@@ -966,6 +973,7 @@ impl ControlPlane {
         }
         if self.view == View::Settings {
             self.refresh_storage(cx);
+            self.refresh_smtp(cx);
         }
         self.fetch_generation = self.fetch_generation.wrapping_add(1);
         let generation = self.fetch_generation;
@@ -1484,6 +1492,7 @@ impl ControlPlane {
             self.notice = None;
             self.scripts = None;
             self.retention_focused = false;
+            self.smtp.close();
             self.noise.reset_transient();
             if view == View::Dashboard {
                 self.refresh_dashboard(cx);
@@ -1496,6 +1505,7 @@ impl ControlPlane {
             }
             if view == View::Settings {
                 self.refresh_storage(cx);
+                self.refresh_smtp(cx);
             }
             cx.notify();
         }
@@ -1582,6 +1592,7 @@ impl ControlPlane {
             Picker::FormChoice(index) => self.form_choice_options(index),
             Picker::NoiseFormChoice(index) => self.noise_form_choice_options(index),
             Picker::ScriptFormChoice(index) => self.script_form_choice_options(index),
+            Picker::SmtpTls => smtp_view::tls_picker_options(),
         }
     }
 
@@ -1678,6 +1689,7 @@ impl ControlPlane {
                     .map(|field| field.value.clone())
                     .unwrap_or_default(),
             ),
+            Picker::SmtpTls => PickerValue::SmtpTls(self.smtp.tls().to_string()),
         }
     }
 
@@ -1813,6 +1825,10 @@ impl ControlPlane {
                 } else {
                     cx.notify();
                 }
+                return;
+            }
+            (Picker::SmtpTls, PickerValue::SmtpTls(value)) => {
+                self.smtp_choose_tls(&value, cx);
                 return;
             }
             (Picker::ScriptFormChoice(index), PickerValue::ScriptFormChoice(value)) => {
@@ -2044,6 +2060,10 @@ impl ControlPlane {
             self.scripts_key(event, cx);
             return;
         }
+        if self.view == View::Settings && self.smtp.focused && !self.unauthorized {
+            self.smtp_key(event, cx);
+            return;
+        }
         if self.view == View::Settings && self.retention_focused {
             self.on_retention_key(event, cx);
             return;
@@ -2125,6 +2145,7 @@ impl ControlPlane {
                 self.retention_focused = true;
                 cx.notify();
             }
+            "c" if self.view == View::Settings => self.focus_smtp(cx),
             "s" if self.view == View::Settings => self.submit_retention(cx),
             "b" if self.view == View::Settings => self.open_backup_save_chooser(cx),
             "u" if self.view == View::Agents => self.update_selected_agent(cx),
@@ -2807,6 +2828,7 @@ impl ControlPlane {
         self.pending_prepare = None;
         self.search_focused = false;
         self.retention_focused = false;
+        self.smtp.blur();
         self.dropdown.close();
         self.notice = None;
         cx.notify();
@@ -5063,12 +5085,12 @@ impl ControlPlane {
         let subtitle = if self.storage_loading {
             "actualizando…".to_string()
         } else {
-            "tema, almacenamiento y backup del plano de control".to_string()
+            "tema, almacenamiento, correo y backup del plano de control".to_string()
         };
         let header = view_header(
             "AJUSTES",
             subtitle,
-            "e editar retención · s guardar · b backup · F2 tema · r actualizar · 1-8 vistas · q salir",
+            "e retención · c correo · s guardar retención · b backup · F2 tema · r actualizar · 1-8 vistas · q salir",
         );
         let theme_section = self.render_theme_section(cx);
         let root = div().flex().flex_col().flex_1().min_h_0().child(header);
@@ -5196,6 +5218,7 @@ impl ControlPlane {
             .child(format!("{}{cursor}", self.retention_draft))
             .on_click(cx.listener(|this, _, window, cx| {
                 window.focus(&this.focus_handle, cx);
+                this.smtp.blur();
                 this.retention_focused = true;
                 cx.notify();
             }))
@@ -5253,6 +5276,8 @@ impl ControlPlane {
             body.child(theme_section)
                 .child(storage_section)
                 .child(retention_section)
+                // Keep in step with `SECTION_CHILD` in `smtp_view.rs`.
+                .child(self.render_smtp_section(cx))
                 .child(backup_section),
         )
     }
@@ -5338,6 +5363,9 @@ impl ControlPlane {
         if self.view == View::Instances && self.scripts_open() {
             return "j/k script · Tab opciones · Enter generar · c copiar · s guardar .sql · Esc cerrar · Ctrl+C/S en opciones · F2 tema";
         }
+        if self.view == View::Settings && self.smtp.focused {
+            return "escribe/clic editar · Tab/↑↓ campo · ←/→/Espacio seguridad · Enter guardar (en «Para»: probar envío) · Esc descartar · F2 tema";
+        }
         match self.view {
             View::Dashboard => {
                 "clic en barras/números/filas para profundizar · t rango · r actualizar · F2 tema · 1-8 vistas · q salir"
@@ -5361,7 +5389,7 @@ impl ControlPlane {
                 "clic o j/k · Tab panel · a reconocer · x resolver · s estado · v eventos · i incidentes · p vista previa · e alternar · d eliminar · n nueva regla · t plantilla · F2 tema · q salir"
             }
             View::Settings => {
-                "e editar retención · s guardar · b backup · F2 tema · r actualizar · 1-8 vistas · q salir"
+                "e retención · c correo · s guardar retención · b backup · F2 tema · r actualizar · 1-8 vistas · q salir"
             }
         }
     }
@@ -5641,6 +5669,10 @@ impl Render for ControlPlane {
                     window.focus(&this.focus_handle, cx);
                     if this.search_focused {
                         this.search_focused = false;
+                        cx.notify();
+                    }
+                    if this.smtp.focused {
+                        this.smtp.blur();
                         cx.notify();
                     }
                 }),
@@ -8348,6 +8380,36 @@ mod tests {
             "hace 5 min · 2026-03-05 14:30:10 UTC"
         );
         assert_eq!(event_time_label(None, now), "Sin eventos almacenados");
+    }
+
+    #[test]
+    fn smtp_security_dropdown_lists_the_three_modes_in_order() {
+        let options = smtp_view::tls_picker_options();
+        let labels: Vec<&str> = options.iter().map(|option| option.label.as_str()).collect();
+        assert_eq!(labels, vec!["starttls", "tls", "none"]);
+        let values: Vec<PickerValue> = options.iter().map(|option| option.value.clone()).collect();
+        assert_eq!(values[1], PickerValue::SmtpTls("tls".to_string()));
+        assert_eq!(
+            dropdown::current_index(&values, &PickerValue::SmtpTls("none".to_string())),
+            2
+        );
+        assert_eq!(
+            dropdown::current_index(&values, &PickerValue::SmtpTls("bogus".to_string())),
+            0
+        );
+    }
+
+    #[test]
+    fn picker_ids_stay_stable_and_the_smtp_dropdown_has_its_own() {
+        assert_eq!(picker_id(Picker::Window), "window");
+        assert_eq!(picker_id(Picker::IncidentStatus), "incident-status");
+        assert_eq!(picker_id(Picker::FormChoice(3)), "form-choice-3");
+        assert_eq!(picker_id(Picker::NoiseFormChoice(1)), "noise-form-choice-1");
+        assert_eq!(
+            picker_id(Picker::ScriptFormChoice(2)),
+            "script-form-choice-2"
+        );
+        assert_eq!(picker_id(Picker::SmtpTls), "smtp-tls");
     }
 
     #[test]
