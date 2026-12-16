@@ -49,6 +49,51 @@ fn object_kind(class_type: Option<&str>) -> &'static str {
     }
 }
 
+/// How a known `action_id` is named in the canonical event.
+#[derive(Clone, Copy)]
+enum Name {
+    Fixed(&'static str),
+    /// `<prefix>_<object kind of class_type>`, e.g. `CREATE_TABLE`.
+    OnObject(&'static str),
+}
+
+/// The mapping table: every known `action_id` with its category and action name.
+/// Single source of truth for [`classify`] and for the SQL category filter
+/// ([`action_ids`], [`known_action_ids`]). Anything not listed is `admin`.
+const KNOWN: &[(&str, Category, Name)] = &[
+    ("LGIS", Category::Login, Name::Fixed("LOGIN_SUCCEEDED")),
+    ("LGIF", Category::Login, Name::Fixed("LOGIN_FAILED")),
+    ("LGO", Category::Login, Name::Fixed("LOGOUT")),
+    ("CR", Category::Ddl, Name::OnObject("CREATE")),
+    ("AL", Category::Ddl, Name::OnObject("ALTER")),
+    ("DR", Category::Ddl, Name::OnObject("DROP")),
+    ("G", Category::Permission, Name::Fixed("GRANT")),
+    ("GWG", Category::Permission, Name::Fixed("GRANT")),
+    ("R", Category::Permission, Name::Fixed("REVOKE")),
+    ("RWG", Category::Permission, Name::Fixed("REVOKE")),
+    ("D", Category::Permission, Name::Fixed("DENY")),
+    ("DWG", Category::Permission, Name::Fixed("DENY")),
+    ("SL", Category::Dml, Name::Fixed("SELECT")),
+    ("IN", Category::Dml, Name::Fixed("INSERT")),
+    ("UP", Category::Dml, Name::Fixed("UPDATE")),
+    ("DL", Category::Dml, Name::Fixed("DELETE")),
+];
+
+/// `action_id`s that map to `category` by the table. Empty for `admin`, which is
+/// "everything not in the table".
+pub fn action_ids(category: Category) -> Vec<&'static str> {
+    KNOWN
+        .iter()
+        .filter(|(_, c, _)| *c == category)
+        .map(|(id, _, _)| *id)
+        .collect()
+}
+
+/// Every `action_id` the table maps to a non-admin category.
+pub fn known_action_ids() -> Vec<&'static str> {
+    KNOWN.iter().map(|(id, _, _)| *id).collect()
+}
+
 /// Maps `action_id` and `class_type` to the canonical category and action name.
 /// Unknown actions are `admin` and keep their `action_id` as the name.
 pub fn classify(action_id: Option<&str>, class_type: Option<&str>) -> (Category, String) {
@@ -56,23 +101,15 @@ pub fn classify(action_id: Option<&str>, class_type: Option<&str>) -> (Category,
         .map(str::trim)
         .unwrap_or_default()
         .to_ascii_uppercase();
-    let fixed = |c, a: &str| (c, a.to_string());
-    match id.as_str() {
-        "LGIS" => fixed(Category::Login, "LOGIN_SUCCEEDED"),
-        "LGIF" => fixed(Category::Login, "LOGIN_FAILED"),
-        "LGO" => fixed(Category::Login, "LOGOUT"),
-        "CR" => (Category::Ddl, format!("CREATE_{}", object_kind(class_type))),
-        "AL" => (Category::Ddl, format!("ALTER_{}", object_kind(class_type))),
-        "DR" => (Category::Ddl, format!("DROP_{}", object_kind(class_type))),
-        "G" | "GWG" => fixed(Category::Permission, "GRANT"),
-        "R" | "RWG" => fixed(Category::Permission, "REVOKE"),
-        "D" | "DWG" => fixed(Category::Permission, "DENY"),
-        "SL" => fixed(Category::Dml, "SELECT"),
-        "IN" => fixed(Category::Dml, "INSERT"),
-        "UP" => fixed(Category::Dml, "UPDATE"),
-        "DL" => fixed(Category::Dml, "DELETE"),
-        "" => fixed(Category::Admin, "UNKNOWN"),
-        other => (Category::Admin, other.to_string()),
+    if id.is_empty() {
+        return (Category::Admin, "UNKNOWN".to_string());
+    }
+    match KNOWN.iter().find(|(known, _, _)| *known == id) {
+        Some((_, category, Name::Fixed(name))) => (*category, (*name).to_string()),
+        Some((_, category, Name::OnObject(prefix))) => {
+            (*category, format!("{prefix}_{}", object_kind(class_type)))
+        }
+        None => (Category::Admin, id),
     }
 }
 
@@ -181,6 +218,30 @@ mod tests {
             let (c, a) = classify(Some(id), Some(class));
             assert_eq!((c, a.as_str()), (cat, action), "{id}/{class}");
         }
+    }
+
+    #[test]
+    fn action_id_sets_come_from_the_mapping_table() {
+        assert_eq!(action_ids(Category::Login), ["LGIS", "LGIF", "LGO"]);
+        assert_eq!(action_ids(Category::Ddl), ["CR", "AL", "DR"]);
+        assert_eq!(
+            action_ids(Category::Permission),
+            ["G", "GWG", "R", "RWG", "D", "DWG"]
+        );
+        assert_eq!(action_ids(Category::Dml), ["SL", "IN", "UP", "DL"]);
+        assert!(action_ids(Category::Admin).is_empty());
+        // Every listed id classifies back to its category.
+        for category in [
+            Category::Login,
+            Category::Ddl,
+            Category::Permission,
+            Category::Dml,
+        ] {
+            for id in action_ids(category) {
+                assert_eq!(classify(Some(id), None).0, category, "{id}");
+            }
+        }
+        assert_eq!(known_action_ids().len(), 16);
     }
 
     #[test]

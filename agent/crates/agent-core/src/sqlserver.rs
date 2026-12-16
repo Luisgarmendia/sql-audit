@@ -3,7 +3,9 @@
 use crate::pb::{AuditEvent, Category};
 use crate::source::{Source, SourceError};
 use crate::sqlserver_cursor::{initial_cursor, Cursor, Position, StartFrom};
-use crate::sqlserver_map::{category_selected, classify, normalize, AuditRow};
+use crate::sqlserver_map::{
+    action_ids, category_selected, classify, known_action_ids, normalize, AuditRow,
+};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tiberius::{AuthMethod, Client, Config, Query, Row};
@@ -18,7 +20,7 @@ const IDLE_LOG_INTERVAL: Duration = Duration::from_secs(60);
 /// Upper bound of pages a peek reads while looking for matching events.
 const PEEK_MAX_PAGES: usize = 100;
 
-const COLUMNS: &str = "SELECT TOP (@P2) \
+const SELECT_LIST: &str = "SELECT TOP (@P2) \
     CAST(event_time AS datetime2(7)) AS event_time, \
     CAST(action_id AS nvarchar(8)) AS action_id, \
     CAST(class_type AS nvarchar(8)) AS class_type, \
@@ -33,13 +35,87 @@ const COLUMNS: &str = "SELECT TOP (@P2) \
     CAST(additional_information AS nvarchar(4000)) AS additional_information, \
     CAST(file_name AS nvarchar(520)) AS file_name, \
     CAST(audit_file_offset AS bigint) AS audit_file_offset, \
-    CAST(sequence_number AS bigint) AS sequence_number \
-    FROM sys.fn_get_audit_file(@P1, DEFAULT, DEFAULT)";
+    CAST(sequence_number AS bigint) AS sequence_number";
 /// Same key order as `Position`'s derived `Ord`.
 const ORDER: &str = " ORDER BY event_time, file_name, audit_file_offset, sequence_number";
 const AFTER_CURSOR: &str = " WHERE event_time > @P3 OR (event_time = @P3 AND \
     (file_name > @P4 OR (file_name = @P4 AND (audit_file_offset > @P5 OR \
     (audit_file_offset = @P5 AND sequence_number > @P6)))))";
+/// `fn_get_audit_file` arguments of a full read.
+const FILES_ALL: &str = " FROM sys.fn_get_audit_file(@P1, DEFAULT, DEFAULT)";
+/// Incremental read: starts at the cursor's file and offset (`@P4`, `@P5`) instead of
+/// scanning every file. The tuple filter still decides which rows are new.
+const FILES_FROM_CURSOR: &str = " FROM sys.fn_get_audit_file(@P1, @P4, @P5)";
+
+/// SQL predicate selecting the rows of `categories` (empty or all five = no filter).
+/// Built from the mapping table of `sqlserver_map`: known ids by category, and for
+/// `admin` (everything unmapped, including a missing id) `NOT IN` all known ids.
+fn category_filter(categories: &[Category]) -> Option<String> {
+    let mut wanted: Vec<Category> = Vec::new();
+    for c in categories {
+        if !wanted.contains(c) {
+            wanted.push(*c);
+        }
+    }
+    let list = |ids: Vec<&str>| {
+        ids.iter()
+            .map(|id| format!("'{id}'"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let non_admin = [
+        Category::Login,
+        Category::Permission,
+        Category::Ddl,
+        Category::Dml,
+    ];
+    let admin = wanted.contains(&Category::Admin);
+    let selected: Vec<&str> = non_admin
+        .iter()
+        .filter(|c| wanted.contains(c))
+        .flat_map(|c| action_ids(*c))
+        .collect();
+    if wanted.is_empty() || (admin && selected.len() == known_action_ids().len()) {
+        return None;
+    }
+    let mut terms = Vec::new();
+    if !selected.is_empty() {
+        terms.push(format!("action_id IN ({})", list(selected)));
+    }
+    if admin {
+        terms.push(format!(
+            "action_id IS NULL OR action_id NOT IN ({})",
+            list(known_action_ids())
+        ));
+    }
+    if terms.is_empty() {
+        // Only categories without audit actions (e.g. unspecified): nothing matches.
+        return Some("1 = 0".into());
+    }
+    Some(format!("({})", terms.join(" OR ")))
+}
+
+/// The SQL of one poll: rows after the cursor (when `has_cursor`) that are in
+/// `categories`, in cursor order. `incremental` reads from the cursor's file onward
+/// (needs `has_cursor`); otherwise every file is read.
+fn poll_sql(categories: &[Category], has_cursor: bool, incremental: bool) -> String {
+    let files = if has_cursor && incremental {
+        FILES_FROM_CURSOR
+    } else {
+        FILES_ALL
+    };
+    let mut conditions = Vec::new();
+    if has_cursor {
+        conditions.push(format!("({})", AFTER_CURSOR.trim_start_matches(" WHERE ")));
+    }
+    conditions.extend(category_filter(categories));
+    let filter = if conditions.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", conditions.join(" AND "))
+    };
+    format!("{SELECT_LIST}{files}{filter}{ORDER}")
+}
 
 const NEWEST: &str = "SELECT TOP (1) \
     CAST(event_time AS datetime2(7)) AS event_time, \
@@ -202,6 +278,10 @@ pub struct SqlServerSource {
     pending: Option<Cursor>,
     backoff: Duration,
     pattern_hint_logged: bool,
+    /// The cursor's file vanished and the full-scan fallback was already reported.
+    fallback_logged: bool,
+    /// How long the last audit query took.
+    last_query: Duration,
     /// Polls since start (successful reads, with or without rows).
     polls: u64,
     last_idle_log: Instant,
@@ -273,6 +353,8 @@ impl SqlServerSource {
             pending: None,
             backoff: BACKOFF_INITIAL,
             pattern_hint_logged: false,
+            fallback_logged: false,
+            last_query: Duration::ZERO,
             polls: 0,
             last_idle_log: Instant::now(),
         })
@@ -304,16 +386,52 @@ impl SqlServerSource {
         Ok(initial_cursor(self.cfg.start_from, newest))
     }
 
-    /// Up to `limit` rows strictly after `cursor`, in cursor order.
+    /// Up to `limit` rows of the selected categories strictly after `cursor`, in cursor
+    /// order. Reads from the cursor's file onward; when that fails (e.g. the file was
+    /// rolled away) the poll falls back to reading every file and warns once.
     async fn rows_after(&mut self, cursor: &Cursor, limit: usize) -> Result<Vec<AuditRow>, String> {
+        let started = Instant::now();
+        let incremental = cursor.last.is_some();
+        let first = self.run_poll(cursor, limit, incremental).await;
+        let result = match first {
+            Err(e) if incremental && !is_transport_error(&e) => {
+                if !self.fallback_logged {
+                    self.fallback_logged = true;
+                    tracing::warn!(
+                        instance_id = %self.cfg.instance_id,
+                        error = %self.redact(&e),
+                        cursor = %cursor.describe(),
+                        "incremental audit read failed (cursor file gone?); reading all files"
+                    );
+                }
+                self.run_poll(cursor, limit, false).await
+            }
+            other => other,
+        };
+        self.last_query = started.elapsed();
+        result
+    }
+
+    async fn run_poll(
+        &mut self,
+        cursor: &Cursor,
+        limit: usize,
+        incremental: bool,
+    ) -> Result<Vec<AuditRow>, String> {
         let Some(client) = self.client.as_mut() else {
             return Err("no connection".into());
         };
         let limit = i64::try_from(limit.max(1)).unwrap_or(i64::MAX);
-        let sql = match &cursor.last {
-            Some(_) => format!("{COLUMNS}{AFTER_CURSOR}{ORDER}"),
-            None => format!("{COLUMNS}{ORDER}"),
-        };
+        let sql = poll_sql(&self.cfg.categories, cursor.last.is_some(), incremental);
+        tracing::debug!(
+            instance_id = %self.cfg.instance_id,
+            limit,
+            cursor = %cursor.describe(),
+            row_seq = cursor.last.as_ref().map(|p| p.row_seq),
+            incremental,
+            sql = %sql,
+            "sql poll query"
+        );
         let mut query = Query::new(sql);
         query.bind(self.cfg.audit_path.as_str());
         query.bind(limit);
@@ -323,14 +441,6 @@ impl SqlServerSource {
             query.bind(p.offset);
             query.bind(p.row_seq);
         }
-        tracing::debug!(
-            instance_id = %self.cfg.instance_id,
-            limit,
-            cursor = %cursor.describe(),
-            row_seq = cursor.last.as_ref().map(|p| p.row_seq),
-            "sql poll query: {}",
-            if cursor.last.is_some() { "after cursor" } else { "from the beginning" }
-        );
         let rows = run_query(client, query).await?;
         rows.iter().map(read_row).collect()
     }
@@ -363,11 +473,13 @@ impl SqlServerSource {
         let mut cursor = start.clone();
         let (mut read, mut filtered) = (0, 0);
         let mut events = Vec::new();
+        let mut queries = Vec::new();
         for _ in 0..PEEK_MAX_PAGES {
             let rows = self
                 .rows_after(&cursor, self.cfg.batch_size)
                 .await
                 .map_err(|e| fail(self, e))?;
+            queries.push(self.last_query);
             if rows.is_empty() {
                 break;
             }
@@ -392,6 +504,7 @@ impl SqlServerSource {
             read,
             filtered,
             end: cursor,
+            queries,
             events,
         })
     }
@@ -410,6 +523,8 @@ pub struct Peek {
     pub filtered: usize,
     /// Cursor after the rows read (never saved).
     pub end: Cursor,
+    /// Duration of each audit query issued.
+    pub queries: Vec<Duration>,
     pub events: Vec<AuditEvent>,
 }
 
@@ -696,6 +811,13 @@ fn read_row(row: &Row) -> Result<AuditRow, String> {
     })
 }
 
+/// Timeouts and dropped connections: retrying with a full scan would not help.
+fn is_transport_error(message: &str) -> bool {
+    message.contains("timed out")
+        || message.contains("no connection")
+        || message.contains("os error")
+}
+
 /// True when a page of `read` rows may be followed by more rows already in the files.
 fn page_was_full(read: usize, batch_size: usize) -> bool {
     read >= batch_size.max(1)
@@ -735,6 +857,7 @@ impl Source for SqlServerSource {
                     self.last_idle_log = Instant::now();
                     tracing::info!(
                         instance_id = %self.cfg.instance_id,
+                        query_ms = u64::try_from(self.last_query.as_millis()).unwrap_or(u64::MAX),
                         "sql poll: read={} emitted={} filtered={} cursor={}",
                         rows.len(),
                         events.len(),
@@ -846,6 +969,123 @@ mod tests {
         assert!(ORDER.ends_with("event_time, file_name, audit_file_offset, sequence_number"));
         assert!(AFTER_CURSOR.contains("audit_file_offset = @P5 AND sequence_number > @P6"));
         assert!(NEWEST.contains("sequence_number DESC"));
+    }
+
+    #[test]
+    fn empty_categories_add_no_action_filter() {
+        assert_eq!(category_filter(&[]), None);
+        let sql = poll_sql(&[], false, false);
+        assert!(
+            !sql.contains("action_id IN") && !sql.contains("WHERE"),
+            "{sql}"
+        );
+        assert!(sql.ends_with(ORDER));
+    }
+
+    #[test]
+    fn all_categories_selected_is_no_filter() {
+        let all = [
+            Category::Login,
+            Category::Ddl,
+            Category::Dml,
+            Category::Permission,
+            Category::Admin,
+        ];
+        assert_eq!(category_filter(&all), None);
+    }
+
+    #[test]
+    fn category_filter_lists_the_action_ids_of_the_selection() {
+        assert_eq!(
+            category_filter(&[Category::Login]).unwrap(),
+            "(action_id IN ('LGIS', 'LGIF', 'LGO'))"
+        );
+        assert_eq!(
+            category_filter(&[Category::Login, Category::Permission, Category::Ddl]).unwrap(),
+            "(action_id IN ('LGIS', 'LGIF', 'LGO', 'G', 'GWG', 'R', 'RWG', 'D', 'DWG', \
+             'CR', 'AL', 'DR'))"
+        );
+        // Repeats change nothing; dml never leaks in.
+        let f = category_filter(&[Category::Ddl, Category::Ddl]).unwrap();
+        assert_eq!(f, "(action_id IN ('CR', 'AL', 'DR'))");
+        assert!(!f.contains("'SL'"));
+    }
+
+    #[test]
+    fn admin_means_not_in_every_known_id() {
+        let known = "'LGIS', 'LGIF', 'LGO', 'CR', 'AL', 'DR', 'G', 'GWG', 'R', 'RWG', 'D', \
+                     'DWG', 'SL', 'IN', 'UP', 'DL'";
+        assert_eq!(
+            category_filter(&[Category::Admin]).unwrap(),
+            format!("(action_id IS NULL OR action_id NOT IN ({known}))")
+        );
+        assert_eq!(
+            category_filter(&[Category::Login, Category::Admin]).unwrap(),
+            format!(
+                "(action_id IN ('LGIS', 'LGIF', 'LGO') OR action_id IS NULL OR \
+                 action_id NOT IN ({known}))"
+            )
+        );
+    }
+
+    #[test]
+    fn filter_ids_agree_with_classify() {
+        for c in [
+            Category::Login,
+            Category::Ddl,
+            Category::Dml,
+            Category::Permission,
+        ] {
+            for id in action_ids(c) {
+                assert_eq!(classify(Some(id), None).0, c);
+            }
+        }
+        for id in known_action_ids() {
+            assert_ne!(classify(Some(id), None).0, Category::Admin);
+        }
+    }
+
+    #[test]
+    fn poll_sql_combines_cursor_and_category_filter() {
+        let sql = poll_sql(&[Category::Login], true, false);
+        assert!(sql.contains("FROM sys.fn_get_audit_file(@P1, DEFAULT, DEFAULT)"));
+        assert!(sql.contains(" WHERE (event_time > @P3 OR "), "{sql}");
+        assert!(
+            sql.contains(") AND (action_id IN ('LGIS', 'LGIF', 'LGO'))"),
+            "{sql}"
+        );
+        assert!(sql.ends_with(ORDER));
+        // Without a cursor there is only the category filter.
+        let first = poll_sql(&[Category::Login], false, false);
+        assert!(first.contains(" WHERE (action_id IN ("), "{first}");
+        assert!(!first.contains("@P3"));
+    }
+
+    #[test]
+    fn incremental_read_starts_at_the_cursor_file_and_offset() {
+        let inc = poll_sql(&[], true, true);
+        assert!(
+            inc.contains("FROM sys.fn_get_audit_file(@P1, @P4, @P5)"),
+            "{inc}"
+        );
+        // The tuple filter stays so rows at the same offset with a lower seq are excluded.
+        assert!(inc.contains("sequence_number > @P6"));
+        // Fallback and no-cursor polls read every file.
+        for sql in [poll_sql(&[], true, false), poll_sql(&[], false, true)] {
+            assert!(
+                sql.contains("fn_get_audit_file(@P1, DEFAULT, DEFAULT)"),
+                "{sql}"
+            );
+        }
+    }
+
+    #[test]
+    fn transport_errors_do_not_trigger_the_full_scan_fallback() {
+        assert!(is_transport_error("query timed out"));
+        assert!(is_transport_error("no connection"));
+        assert!(!is_transport_error(
+            "query: Msg 33223 initial file not found"
+        ));
     }
 
     #[test]

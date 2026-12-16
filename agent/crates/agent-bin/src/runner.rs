@@ -11,7 +11,10 @@ use std::future::Future;
 use std::time::Duration;
 use tokio::sync::watch;
 
+/// Events per gRPC report.
 const BATCH_SIZE: usize = 100;
+/// Audit rows read per SQL poll (bounded; a full page is followed by an immediate re-poll).
+const SQL_BATCH_SIZE: usize = 1000;
 
 /// SQL Server source settings derived from `cfg`; the cursor file sits next to the buffer.
 pub fn sql_source_config(cfg: &Config) -> Result<SqlServerConfig> {
@@ -26,7 +29,7 @@ pub fn sql_source_config(cfg: &Config) -> Result<SqlServerConfig> {
         instance_id: cfg.instance_id.clone(),
         state_path: state_path.into(),
         poll_interval: Duration::from_secs(cfg.poll_seconds),
-        batch_size: BATCH_SIZE,
+        batch_size: SQL_BATCH_SIZE,
         start_from: cfg.start_from,
         categories: cfg.categories.clone(),
     })

@@ -42,6 +42,12 @@ pub async fn run(cfg: &Config, n: usize) -> Result<()> {
         peek.filtered,
         peek.events.len()
     );
+    let times: Vec<String> = peek
+        .queries
+        .iter()
+        .map(|d| format!("{}ms", d.as_millis()))
+        .collect();
+    println!("queries: {} ({})", times.len(), times.join(", "));
     for e in &peek.events {
         let at = e.occurred_at.as_ref().map_or(0, |t| t.seconds);
         println!(
