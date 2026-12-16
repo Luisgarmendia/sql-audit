@@ -4,9 +4,9 @@ use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
 use gpui::{
-    div, point, prelude::*, px, rgb, rgba, AnyElement, ClipboardItem, Context, Div, FocusHandle,
-    FontWeight, KeyDownEvent, Keystroke, MouseButton, Render, ScrollHandle, SharedString, Stateful,
-    Window,
+    anchored, deferred, div, point, prelude::*, px, rgb, rgba, AnchoredPositionMode, AnyElement,
+    ClipboardItem, Context, Div, FocusHandle, FontWeight, KeyDownEvent, Keystroke, MouseButton,
+    Render, ScrollHandle, SharedString, Stateful, Window,
 };
 use serde_json::Value;
 
@@ -14,6 +14,7 @@ use crate::api::{
     self, Agent, AlarmPreview, AlarmPreviewGroup, AlarmRule, DashRange, Dashboard, DashboardTarget,
     Event, Filters, Incident, IncidentStatus, Instance, PreviewRange, RangePreset, Snapshot,
 };
+use crate::dropdown;
 use crate::format;
 use crate::save_dialog::{self, QuickFolder, SavePrompt};
 use crate::theme::{self, theme};
@@ -77,6 +78,11 @@ enum Picker {
     NoiseInstance,
     Database,
     Outcome,
+    IncidentRule,
+    IncidentStatus,
+    FormChoice(usize),
+    NoiseFormChoice(usize),
+    ScriptFormChoice(usize),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,12 +93,156 @@ enum PickerValue {
     NoiseInstance(Option<String>),
     Database(Option<String>),
     Outcome(Option<bool>),
+    IncidentRule(Option<String>),
+    IncidentStatus(IncidentStatus),
+    FormChoice(String),
+    NoiseFormChoice(String),
+    ScriptFormChoice(String),
 }
 
 #[derive(Clone, Debug)]
 struct PickerOption {
     value: PickerValue,
     label: String,
+}
+
+fn picker_id(picker: Picker) -> String {
+    match picker {
+        Picker::Window => "window".to_string(),
+        Picker::Instance => "instance".to_string(),
+        Picker::DashInstance => "dash-instance".to_string(),
+        Picker::NoiseInstance => "noise-instance".to_string(),
+        Picker::Database => "database".to_string(),
+        Picker::Outcome => "outcome".to_string(),
+        Picker::IncidentRule => "incident-rule".to_string(),
+        Picker::IncidentStatus => "incident-status".to_string(),
+        Picker::FormChoice(index) => format!("form-choice-{index}"),
+        Picker::NoiseFormChoice(index) => format!("noise-form-choice-{index}"),
+        Picker::ScriptFormChoice(index) => format!("script-form-choice-{index}"),
+    }
+}
+
+fn range_picker_options() -> Vec<PickerOption> {
+    RangePreset::ALL
+        .iter()
+        .map(|range| PickerOption {
+            value: PickerValue::Window(*range),
+            label: range.label().to_string(),
+        })
+        .collect()
+}
+
+fn outcome_picker_options() -> Vec<PickerOption> {
+    vec![
+        PickerOption {
+            value: PickerValue::Outcome(None),
+            label: "cualquier resultado".to_string(),
+        },
+        PickerOption {
+            value: PickerValue::Outcome(Some(true)),
+            label: "éxito".to_string(),
+        },
+        PickerOption {
+            value: PickerValue::Outcome(Some(false)),
+            label: "fallido".to_string(),
+        },
+    ]
+}
+
+fn instance_picker_options(
+    current: Option<&String>,
+    instances: &[Instance],
+    wrap: fn(Option<String>) -> PickerValue,
+) -> Vec<PickerOption> {
+    let mut options = vec![PickerOption {
+        value: wrap(None),
+        label: "todas las instancias".to_string(),
+    }];
+    for instance in instances {
+        let label = if instance.name.is_empty() || instance.name == instance.id {
+            instance.id.clone()
+        } else {
+            format!("{} ({})", instance.name, instance.id)
+        };
+        options.push(PickerOption {
+            value: wrap(Some(instance.id.clone())),
+            label,
+        });
+    }
+    if let Some(current) = current {
+        let value = wrap(Some(current.clone()));
+        if !options.iter().any(|option| option.value == value) {
+            options.push(PickerOption {
+                value,
+                label: current.clone(),
+            });
+        }
+    }
+    options
+}
+
+fn database_picker_options(current: Option<&String>, names: &[String]) -> Vec<PickerOption> {
+    let mut options = vec![PickerOption {
+        value: PickerValue::Database(None),
+        label: "todas las bases de datos".to_string(),
+    }];
+    for name in names {
+        options.push(PickerOption {
+            value: PickerValue::Database(Some(name.clone())),
+            label: name.clone(),
+        });
+    }
+    if let Some(current) = current {
+        let value = PickerValue::Database(Some(current.clone()));
+        if !options.iter().any(|option| option.value == value) {
+            options.push(PickerOption {
+                value,
+                label: current.clone(),
+            });
+        }
+    }
+    options
+}
+
+fn incident_rule_picker_options(
+    current: Option<&(String, String)>,
+    rules: &[AlarmRule],
+) -> Vec<PickerOption> {
+    let mut options = vec![PickerOption {
+        value: PickerValue::IncidentRule(None),
+        label: "todas las reglas".to_string(),
+    }];
+    for rule in rules {
+        let label = if rule.name.is_empty() {
+            rule.id.clone()
+        } else {
+            rule.name.clone()
+        };
+        options.push(PickerOption {
+            value: PickerValue::IncidentRule(Some(rule.id.clone())),
+            label,
+        });
+    }
+    if let Some((id, name)) = current {
+        let value = PickerValue::IncidentRule(Some(id.clone()));
+        if !options.iter().any(|option| option.value == value) {
+            options.push(PickerOption {
+                value,
+                label: name.clone(),
+            });
+        }
+    }
+    options
+}
+
+fn incident_status_picker_options() -> Vec<PickerOption> {
+    IncidentStatus::ALL
+        .iter()
+        .map(|status| PickerOption {
+            value: PickerValue::IncidentStatus(*status),
+            label: status.label().to_string(),
+        })
+        .collect()
 }
 
 const RULE_GROUP_BY_START: usize = 6;
@@ -568,8 +718,7 @@ pub struct ControlPlane {
     detail_scroll: ScrollHandle,
     search_focused: bool,
     search_draft: String,
-    open_picker: Option<Picker>,
-    picker_highlight: usize,
+    dropdown: dropdown::Dropdown<Picker>,
     focus_handle: FocusHandle,
     scroll: [ScrollHandle; 9],
     fetch_generation: u64,
@@ -638,8 +787,7 @@ impl ControlPlane {
             detail_scroll: ScrollHandle::new(),
             search_focused: false,
             search_draft: String::new(),
-            open_picker: None,
-            picker_highlight: 0,
+            dropdown: dropdown::Dropdown::new(),
             focus_handle,
             scroll: std::array::from_fn(|_| ScrollHandle::new()),
             fetch_generation: 0,
@@ -1222,7 +1370,7 @@ impl ControlPlane {
         self.search_draft = filters.q.clone();
         self.filters = filters;
         self.search_focused = false;
-        self.open_picker = None;
+        self.dropdown.close();
         self.set_expanded_event(None);
         self.view = View::Audit;
         self.filters_changed(cx);
@@ -1273,7 +1421,7 @@ impl ControlPlane {
     fn filter_by(&mut self, kind: EventFilter, value: String, cx: &mut Context<Self>) {
         apply_event_filter(&mut self.filters, kind, &value);
         self.search_draft = self.filters.q.clone();
-        self.open_picker = None;
+        self.dropdown.close();
         self.filters_changed(cx);
         self.transient_notice(
             format!("Filtrando por {}: {value}", kind.label()),
@@ -1314,7 +1462,7 @@ impl ControlPlane {
         if !self.filters.is_empty() {
             self.filters = Filters::cleared();
             self.search_draft.clear();
-            self.open_picker = None;
+            self.dropdown.close();
             self.selected = [0; 9];
             self.filters_changed(cx);
         }
@@ -1329,7 +1477,7 @@ impl ControlPlane {
             self.reset_form_preview();
             self.close_saved_preview_state();
             self.search_focused = false;
-            self.open_picker = None;
+            self.dropdown.close();
             self.instance_detail_generation = self.instance_detail_generation.wrapping_add(1);
             self.pending_prepare = None;
             self.confirm_delete = None;
@@ -1358,7 +1506,7 @@ impl ControlPlane {
             return;
         }
         self.filters.category = category;
-        self.open_picker = None;
+        self.dropdown.close();
         self.filters_changed(cx);
     }
 
@@ -1375,98 +1523,125 @@ impl ControlPlane {
 
     fn picker_options(&self, picker: Picker) -> Vec<PickerOption> {
         match picker {
-            Picker::Window => RangePreset::ALL
-                .iter()
-                .map(|range| PickerOption {
-                    value: PickerValue::Window(*range),
-                    label: range.label().to_string(),
-                })
-                .collect(),
+            Picker::Window => range_picker_options(),
             Picker::Instance => {
-                self.instance_options(self.filters.instance.as_ref(), PickerValue::Instance)
+                let instances = self
+                    .snapshot
+                    .as_ref()
+                    .map(|snapshot| snapshot.instances.as_slice())
+                    .unwrap_or(&[]);
+                instance_picker_options(
+                    self.filters.instance.as_ref(),
+                    instances,
+                    PickerValue::Instance,
+                )
             }
             Picker::DashInstance => {
-                self.instance_options(self.dashboard_instance.as_ref(), PickerValue::DashInstance)
+                let instances = self
+                    .snapshot
+                    .as_ref()
+                    .map(|snapshot| snapshot.instances.as_slice())
+                    .unwrap_or(&[]);
+                instance_picker_options(
+                    self.dashboard_instance.as_ref(),
+                    instances,
+                    PickerValue::DashInstance,
+                )
             }
             Picker::NoiseInstance => {
-                self.instance_options(self.noise.scope(), PickerValue::NoiseInstance)
+                let instances = self
+                    .snapshot
+                    .as_ref()
+                    .map(|snapshot| snapshot.instances.as_slice())
+                    .unwrap_or(&[]);
+                instance_picker_options(self.noise.scope(), instances, PickerValue::NoiseInstance)
             }
             Picker::Database => {
-                let mut options = vec![PickerOption {
-                    value: PickerValue::Database(None),
-                    label: "todas las bases de datos".to_string(),
-                }];
-                if let Some(snapshot) = &self.snapshot {
-                    for name in api::database_names_for(
-                        &snapshot.databases,
-                        self.filters.instance.as_deref(),
-                    ) {
-                        options.push(PickerOption {
-                            value: PickerValue::Database(Some(name.clone())),
-                            label: name,
-                        });
-                    }
-                }
-                if let Some(current) = &self.filters.database {
-                    let value = PickerValue::Database(Some(current.clone()));
-                    if !options.iter().any(|option| option.value == value) {
-                        options.push(PickerOption {
-                            value,
-                            label: current.clone(),
-                        });
-                    }
-                }
-                options
+                let names = self
+                    .snapshot
+                    .as_ref()
+                    .map(|snapshot| {
+                        api::database_names_for(
+                            &snapshot.databases,
+                            self.filters.instance.as_deref(),
+                        )
+                    })
+                    .unwrap_or_default();
+                database_picker_options(self.filters.database.as_ref(), &names)
             }
-            Picker::Outcome => vec![
-                PickerOption {
-                    value: PickerValue::Outcome(None),
-                    label: "cualquier resultado".to_string(),
-                },
-                PickerOption {
-                    value: PickerValue::Outcome(Some(true)),
-                    label: "éxito".to_string(),
-                },
-                PickerOption {
-                    value: PickerValue::Outcome(Some(false)),
-                    label: "fallido".to_string(),
-                },
-            ],
+            Picker::Outcome => outcome_picker_options(),
+            Picker::IncidentRule => {
+                let rules = self
+                    .snapshot
+                    .as_ref()
+                    .map(|snapshot| snapshot.alarms.rules.as_slice())
+                    .unwrap_or(&[]);
+                incident_rule_picker_options(self.incident_rule_filter.as_ref(), rules)
+            }
+            Picker::IncidentStatus => incident_status_picker_options(),
+            Picker::FormChoice(index) => self.form_choice_options(index),
+            Picker::NoiseFormChoice(index) => self.noise_form_choice_options(index),
+            Picker::ScriptFormChoice(index) => self.script_form_choice_options(index),
         }
     }
 
-    fn instance_options(
-        &self,
-        current: Option<&String>,
-        wrap: fn(Option<String>) -> PickerValue,
-    ) -> Vec<PickerOption> {
-        let mut options = vec![PickerOption {
-            value: wrap(None),
-            label: "todas las instancias".to_string(),
-        }];
-        if let Some(snapshot) = &self.snapshot {
-            for instance in &snapshot.instances {
-                let label = if instance.name.is_empty() || instance.name == instance.id {
-                    instance.id.clone()
-                } else {
-                    format!("{} ({})", instance.name, instance.id)
-                };
-                options.push(PickerOption {
-                    value: wrap(Some(instance.id.clone())),
-                    label,
-                });
-            }
+    fn form_choice_options(&self, index: usize) -> Vec<PickerOption> {
+        let Some(field) = self.form.as_ref().and_then(|form| form.fields.get(index)) else {
+            return Vec::new();
+        };
+        match &field.kind {
+            FieldKind::Choice { options } => options
+                .iter()
+                .map(|option| PickerOption {
+                    value: PickerValue::FormChoice(option.clone()),
+                    label: option.clone(),
+                })
+                .collect(),
+            _ => Vec::new(),
         }
-        if let Some(current) = current {
-            let value = wrap(Some(current.clone()));
-            if !options.iter().any(|option| option.value == value) {
-                options.push(PickerOption {
-                    value,
-                    label: current.clone(),
-                });
-            }
+    }
+
+    fn noise_form_choice_options(&self, index: usize) -> Vec<PickerOption> {
+        let Some(field) = self
+            .noise
+            .form
+            .as_ref()
+            .and_then(|form| form.form.fields.get(index))
+        else {
+            return Vec::new();
+        };
+        if !field.is_choice() {
+            return Vec::new();
         }
-        options
+        field
+            .choices
+            .iter()
+            .map(|choice| PickerOption {
+                value: PickerValue::NoiseFormChoice(choice.clone()),
+                label: choice.clone(),
+            })
+            .collect()
+    }
+
+    fn script_form_choice_options(&self, index: usize) -> Vec<PickerOption> {
+        let Some(field) = self
+            .scripts
+            .as_ref()
+            .and_then(|state| state.form.fields.get(index))
+        else {
+            return Vec::new();
+        };
+        if !field.is_choice() {
+            return Vec::new();
+        }
+        field
+            .choices
+            .iter()
+            .map(|choice| PickerOption {
+                value: PickerValue::ScriptFormChoice(choice.clone()),
+                label: choice.clone(),
+            })
+            .collect()
     }
 
     fn picker_current_value(&self, picker: Picker) -> PickerValue {
@@ -1477,42 +1652,47 @@ impl ControlPlane {
             Picker::NoiseInstance => PickerValue::NoiseInstance(self.noise.scope().cloned()),
             Picker::Database => PickerValue::Database(self.filters.database.clone()),
             Picker::Outcome => PickerValue::Outcome(self.filters.success),
+            Picker::IncidentRule => PickerValue::IncidentRule(
+                self.incident_rule_filter.as_ref().map(|(id, _)| id.clone()),
+            ),
+            Picker::IncidentStatus => PickerValue::IncidentStatus(self.incident_status),
+            Picker::FormChoice(index) => PickerValue::FormChoice(
+                self.form
+                    .as_ref()
+                    .and_then(|form| form.fields.get(index))
+                    .map(|field| field.value.clone())
+                    .unwrap_or_default(),
+            ),
+            Picker::NoiseFormChoice(index) => PickerValue::NoiseFormChoice(
+                self.noise
+                    .form
+                    .as_ref()
+                    .and_then(|form| form.form.fields.get(index))
+                    .map(|field| field.value.clone())
+                    .unwrap_or_default(),
+            ),
+            Picker::ScriptFormChoice(index) => PickerValue::ScriptFormChoice(
+                self.scripts
+                    .as_ref()
+                    .and_then(|state| state.form.fields.get(index))
+                    .map(|field| field.value.clone())
+                    .unwrap_or_default(),
+            ),
         }
     }
 
     fn toggle_picker(&mut self, picker: Picker, cx: &mut Context<Self>) {
-        if self.open_picker == Some(picker) {
-            self.open_picker = None;
-            cx.notify();
-            return;
-        }
         let options = self.picker_options(picker);
         let current = self.picker_current_value(picker);
-        self.picker_highlight = options
-            .iter()
-            .position(|option| option.value == current)
-            .unwrap_or(0);
-        self.open_picker = Some(picker);
+        let values: Vec<PickerValue> = options.iter().map(|option| option.value.clone()).collect();
+        let current = dropdown::current_index(&values, &current);
+        self.dropdown.toggle(picker, current);
         self.search_focused = false;
         cx.notify();
     }
 
-    fn move_picker_highlight(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let Some(picker) = self.open_picker else {
-            return;
-        };
-        let len = self.picker_options(picker).len();
-        if len == 0 {
-            return;
-        }
-        let current = self.picker_highlight.min(len - 1) as isize;
-        let len = len as isize;
-        self.picker_highlight = (((current + delta) % len + len) % len) as usize;
-        cx.notify();
-    }
-
     fn apply_picker_value(&mut self, picker: Picker, value: PickerValue, cx: &mut Context<Self>) {
-        self.open_picker = None;
+        self.dropdown.close();
         match (picker, value) {
             (Picker::Window, PickerValue::Window(range)) => {
                 if self.filters.range == range && self.filters.window.is_none() {
@@ -1556,6 +1736,101 @@ impl ControlPlane {
                 }
                 self.filters.success = success;
             }
+            (Picker::IncidentRule, PickerValue::IncidentRule(rule_id)) => {
+                let next = rule_id.map(|id| {
+                    let name = self
+                        .snapshot
+                        .as_ref()
+                        .and_then(|snapshot| {
+                            snapshot
+                                .alarms
+                                .rules
+                                .iter()
+                                .find(|rule| rule.id == id)
+                                .map(|rule| rule.name.clone())
+                        })
+                        .or_else(|| {
+                            self.incident_rule_filter
+                                .as_ref()
+                                .filter(|(current, _)| current == &id)
+                                .map(|(_, name)| name.clone())
+                        })
+                        .unwrap_or_else(|| id.clone());
+                    (id, name)
+                });
+                if self.incident_rule_filter == next {
+                    cx.notify();
+                    return;
+                }
+                self.set_incident_rule_filter(next, cx);
+                return;
+            }
+            (Picker::IncidentStatus, PickerValue::IncidentStatus(status)) => {
+                self.set_incident_status(status, cx);
+                return;
+            }
+            (Picker::FormChoice(index), PickerValue::FormChoice(value)) => {
+                let updated = (|| {
+                    let form = self.form.as_mut().filter(|form| !form.submitting)?;
+                    let field = form.fields.get_mut(index)?;
+                    match &field.kind {
+                        FieldKind::Choice { options }
+                            if options.iter().any(|option| option == &value) => {}
+                        _ => return None,
+                    }
+                    field.value = value;
+                    form.error = None;
+                    Some(())
+                })()
+                .is_some();
+                if updated {
+                    self.schedule_rule_form_preview(cx);
+                }
+                cx.notify();
+                return;
+            }
+            (Picker::NoiseFormChoice(index), PickerValue::NoiseFormChoice(value)) => {
+                let updated = self
+                    .noise
+                    .form
+                    .as_mut()
+                    .filter(|form| !form.submitting)
+                    .is_some_and(|rule_form| {
+                        let Some(field) = rule_form.form.fields.get_mut(index) else {
+                            return false;
+                        };
+                        if !field.is_choice()
+                            || !field.choices.iter().any(|choice| choice == &value)
+                        {
+                            return false;
+                        }
+                        field.value = value;
+                        rule_form.error = None;
+                        true
+                    });
+                if updated {
+                    self.after_noise_form_input(crate::inputs::KeyOutcome::Edited, cx);
+                } else {
+                    cx.notify();
+                }
+                return;
+            }
+            (Picker::ScriptFormChoice(index), PickerValue::ScriptFormChoice(value)) => {
+                let _updated = self.scripts.as_mut().is_some_and(|state| {
+                    let valid = state.form.fields.get(index).is_some_and(|field| {
+                        field.is_choice() && field.choices.iter().any(|choice| choice == &value)
+                    });
+                    if !valid {
+                        return false;
+                    }
+                    state.form.fields[index].value = value;
+                    state.output = None;
+                    state.in_options = true;
+                    true
+                });
+                cx.notify();
+                return;
+            }
             _ => {
                 cx.notify();
                 return;
@@ -1564,26 +1839,37 @@ impl ControlPlane {
         self.filters_changed(cx);
     }
 
-    fn apply_highlighted_picker(&mut self, cx: &mut Context<Self>) {
-        let Some(picker) = self.open_picker else {
-            return;
-        };
-        let options = self.picker_options(picker);
-        if options.is_empty() {
-            self.open_picker = None;
-            cx.notify();
+    fn on_dropdown_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let pressed = event.keystroke.key.as_str();
+        if event.is_held && !matches!(pressed, "up" | "down" | "j" | "k") {
             return;
         }
-        let index = self.picker_highlight.min(options.len() - 1);
-        let value = options[index].value.clone();
-        self.apply_picker_value(picker, value, cx);
+        let Some(picker) = self.dropdown.open_key() else {
+            return;
+        };
+        let len = self.picker_options(picker).len();
+        match self.dropdown.handle_key(pressed, len) {
+            dropdown::KeyOutcome::Moved => cx.notify(),
+            dropdown::KeyOutcome::Selected(picker, index) => {
+                let value = self
+                    .picker_options(picker)
+                    .get(index)
+                    .map(|option| option.value.clone());
+                match value {
+                    Some(value) => self.apply_picker_value(picker, value, cx),
+                    None => cx.notify(),
+                }
+            }
+            dropdown::KeyOutcome::Cancelled(_) => cx.notify(),
+            dropdown::KeyOutcome::Ignored => {}
+        }
     }
 
     fn clear_filters(&mut self, cx: &mut Context<Self>) {
         self.filters = Filters::cleared();
         self.search_draft.clear();
         self.search_focused = false;
-        self.open_picker = None;
+        self.dropdown.close();
         self.confirm_delete = None;
         self.filters_changed(cx);
     }
@@ -1605,7 +1891,7 @@ impl ControlPlane {
             self.noise.reset_transient();
         }
         self.search_focused = true;
-        self.open_picker = None;
+        self.dropdown.close();
         cx.notify();
     }
 
@@ -1726,6 +2012,10 @@ impl ControlPlane {
         let Keystroke { modifiers, key, .. } = &event.keystroke;
         let primary = modifiers.control || modifiers.platform;
         let pressed = key.as_str();
+        if self.dropdown.is_open() {
+            self.on_dropdown_key(event, cx);
+            return;
+        }
         if pressed == "f2" && !event.is_held {
             self.toggle_theme(cx);
             return;
@@ -1787,19 +2077,6 @@ impl ControlPlane {
                 self.notice = None;
                 cx.notify();
             }
-        }
-        if self.open_picker.is_some() {
-            match pressed {
-                "up" | "k" => self.move_picker_highlight(-1, cx),
-                "down" | "j" => self.move_picker_highlight(1, cx),
-                "enter" => self.apply_highlighted_picker(cx),
-                "escape" | "tab" => {
-                    self.open_picker = None;
-                    cx.notify();
-                }
-                _ => {}
-            }
-            return;
         }
         if self.view == View::Noise && self.noise_key(pressed, cx) {
             return;
@@ -1872,7 +2149,7 @@ impl ControlPlane {
     fn open_add_server_form(&mut self, cx: &mut Context<Self>) {
         self.form = Some(TextForm::add_server());
         self.notice = None;
-        self.open_picker = None;
+        self.dropdown.close();
         cx.notify();
     }
 
@@ -2292,18 +2569,39 @@ impl ControlPlane {
             return;
         };
         self.alarm_pane = AlarmPane::Incidents;
-        self.incident_rule_filter = Some((id, name));
+        self.scroll[View::Alarms.index()].scroll_to_item(0);
+        self.set_incident_rule_filter(Some((id, name)), cx);
+    }
+
+    fn set_incident_rule_filter(
+        &mut self,
+        filter: Option<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.incident_rule_filter = filter;
         self.selected[View::Alarms.index()] = 0;
         self.alarm_incidents = None;
         self.alarm_incidents_error = None;
-        self.scroll[View::Alarms.index()].scroll_to_item(0);
-        self.refresh_alarm_incidents(cx);
+        if self.view == View::Alarms {
+            self.refresh_alarm_incidents(cx);
+        } else {
+            cx.notify();
+        }
     }
 
     fn clear_incident_rule_filter(&mut self, cx: &mut Context<Self>) {
-        if self.incident_rule_filter.take().is_none() {
+        if self.incident_rule_filter.is_none() {
             return;
         }
+        self.set_incident_rule_filter(None, cx);
+    }
+
+    fn set_incident_status(&mut self, status: IncidentStatus, cx: &mut Context<Self>) {
+        if self.incident_status == status {
+            cx.notify();
+            return;
+        }
+        self.incident_status = status;
         self.selected[View::Alarms.index()] = 0;
         self.alarm_incidents = None;
         self.alarm_incidents_error = None;
@@ -2315,15 +2613,8 @@ impl ControlPlane {
     }
 
     fn cycle_incident_status(&mut self, cx: &mut Context<Self>) {
-        self.incident_status = self.incident_status.next();
-        self.selected[View::Alarms.index()] = 0;
-        self.alarm_incidents = None;
-        self.alarm_incidents_error = None;
-        if self.view == View::Alarms {
-            self.refresh_alarm_incidents(cx);
-        } else {
-            cx.notify();
-        }
+        let next = self.incident_status.next();
+        self.set_incident_status(next, cx);
     }
 
     fn clamp_incident_selection(&mut self) {
@@ -2387,7 +2678,7 @@ impl ControlPlane {
         self.form = Some(TextForm::new_rule(&instances));
         self.reset_form_preview();
         self.notice = None;
-        self.open_picker = None;
+        self.dropdown.close();
         cx.notify();
     }
 
@@ -2516,7 +2807,7 @@ impl ControlPlane {
         self.pending_prepare = None;
         self.search_focused = false;
         self.retention_focused = false;
-        self.open_picker = None;
+        self.dropdown.close();
         self.notice = None;
         cx.notify();
     }
@@ -3179,7 +3470,7 @@ impl ControlPlane {
             FormMode::NewRule => self.view == View::Alarms,
         });
         if let Some(form) = form_for_view {
-            container = container.child(render_form(form, &self.form_preview, now, cx));
+            container = container.child(self.render_form(form, &self.form_preview, now, cx));
         } else if self.unauthorized {
             container = container.child(render_unauthorized_state(self.token.is_none()));
         } else if self.view == View::Instances && self.scripts_open() {
@@ -3312,7 +3603,7 @@ impl ControlPlane {
             .on_click(cx.listener(|this, _, window, cx| {
                 window.focus(&this.focus_handle, cx);
                 this.search_focused = true;
-                this.open_picker = None;
+                this.dropdown.close();
                 cx.notify();
             }))
             .child(
@@ -3352,7 +3643,8 @@ impl ControlPlane {
         active: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let open = self.open_picker == Some(picker);
+        let open = self.dropdown.is_open_for(picker);
+        let parts = dropdown::control_parts(label, &value);
         let border = if open || active {
             theme().sel_bar
         } else {
@@ -3363,12 +3655,19 @@ impl ControlPlane {
         } else {
             theme().muted
         };
+        let chevron_color = if open {
+            theme().accent
+        } else if active {
+            theme().sel_bar
+        } else {
+            theme().faint
+        };
         let control = div()
             .id(SharedString::from(id))
             .flex()
             .items_center()
             .gap(px(5.0))
-            .h(px(26.0))
+            .h(px(28.0))
             .px(px(8.0))
             .border_1()
             .border_color(rgb(border))
@@ -3383,114 +3682,117 @@ impl ControlPlane {
                     .flex_none()
                     .text_size(px(10.0))
                     .text_color(rgb(theme().faint))
-                    .child(label),
+                    .child(parts.label.to_string()),
             )
             .child(
                 div()
                     .flex_none()
-                    .max_w(px(170.0))
+                    .max_w(px(176.0))
                     .truncate()
-                    .text_size(px(11.0))
+                    .text_size(px(11.5))
                     .text_color(rgb(value_color))
-                    .child(value),
+                    .child(parts.value.to_string()),
             )
             .child(
                 div()
                     .flex_none()
                     .text_size(px(9.0))
-                    .text_color(rgb(theme().faint))
-                    .child("▾"),
+                    .text_color(rgb(chevron_color))
+                    .child(parts.chevron),
             )
             .hover(|style| {
                 style
                     .bg(rgb(theme().hover))
                     .border_color(rgb(theme().sel_bar))
             });
-        control.into_any_element()
+        let mut wrapper = div().relative().flex().child(control);
+        if open {
+            let options = self.picker_options(picker);
+            let current = self.picker_current_value(picker);
+            let panel = self.render_dropdown_panel(picker, options, &current, cx);
+            wrapper = wrapper.child(deferred(
+                anchored()
+                    .position_mode(AnchoredPositionMode::Local)
+                    .position(point(px(0.0), px(28.0)))
+                    .snap_to_window_with_margin(px(4.0))
+                    .child(panel),
+            ));
+        }
+        wrapper.into_any_element()
     }
 
-    fn render_picker_panel(&self, picker: Picker, cx: &mut Context<Self>) -> Div {
-        let options = self.picker_options(picker);
-        let current = self.picker_current_value(picker);
-        let count = options.len();
+    fn render_dropdown_panel(
+        &self,
+        picker: Picker,
+        options: Vec<PickerOption>,
+        current: &PickerValue,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let key = picker_id(picker);
+        let highlight = self.dropdown.highlight();
         let mut items: Vec<AnyElement> = Vec::new();
         for (index, option) in options.into_iter().enumerate() {
-            let highlighted = index == self.picker_highlight;
-            let selected = option.value == current;
+            let selected = &option.value == current;
             let value = option.value;
             let label = option.label;
             let item = div()
-                .id(SharedString::from(format!("picker-option-{index}")))
+                .id(SharedString::from(format!("{key}-option-{index}")))
                 .flex()
                 .items_center()
                 .justify_between()
-                .h(px(26.0))
-                .px(px(10.0))
+                .gap(px(6.0))
+                .h(px(28.0))
+                .px(px(8.0))
                 .rounded_sm()
                 .cursor_pointer()
-                .text_size(px(11.0))
+                .text_size(px(11.5))
                 .text_color(rgb(if selected {
                     theme().text
                 } else {
                     theme().muted
                 }))
-                .child(div().truncate().child(if selected {
-                    format!("✓ {label}")
-                } else {
-                    label
-                }))
+                .child(div().flex_1().min_w_0().truncate().child(label))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.apply_picker_value(picker, value.clone(), cx);
                 }));
-            let item = if highlighted {
+            let item = if selected {
+                item.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(11.0))
+                        .text_color(rgb(theme().accent))
+                        .child("✓"),
+                )
+            } else {
+                item.child(div().flex_none().w(px(10.0)).h(px(10.0)))
+            };
+            let item = if index == highlight {
                 item.bg(rgb(theme().selection))
                     .border_l_2()
                     .border_color(rgb(theme().sel_bar))
+            } else if selected {
+                item.bg(rgb(theme().bg3))
+                    .hover(|style| style.bg(rgb(theme().hover)))
             } else {
                 item.hover(|style| style.bg(rgb(theme().hover)))
             };
             items.push(item.into_any_element());
         }
-        let title = match picker {
-            Picker::Window => "ventana",
-            Picker::Instance | Picker::DashInstance | Picker::NoiseInstance => "instancia",
-            Picker::Database => "base de datos",
-            Picker::Outcome => "resultado",
-        };
         div()
+            .id(SharedString::from(format!("dropdown-{key}")))
             .flex()
             .flex_col()
-            .gap(px(2.0))
-            .mb(px(6.0))
-            .p(px(6.0))
+            .gap(px(1.0))
+            .w(px(280.0))
+            .max_h(px(280.0))
+            .overflow_y_scroll()
+            .p(px(4.0))
             .border_1()
             .border_color(rgb(theme().sel_bar))
             .rounded_sm()
             .bg(rgb(theme().bg2))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(4.0))
-                    .pb(px(2.0))
-                    .text_size(px(10.0))
-                    .text_color(rgb(theme().faint))
-                    .child(format!(
-                        "{title} · haz clic en una opción o ↑↓ + Enter · Esc cierra"
-                    ))
-                    .child(format!("{count} opciones")),
-            )
-            .child(
-                div()
-                    .id("picker-options")
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.0))
-                    .max_h(px(220.0))
-                    .overflow_y_scroll()
-                    .children(items),
-            )
+            .occlude()
+            .children(items)
     }
 
     fn render_pane_tab(
@@ -3902,18 +4204,15 @@ impl ControlPlane {
             scroll = scroll.children(rows);
         }
 
-        let mut root = div()
+        div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .child(header)
             .child(overview_row)
-            .child(filter_row);
-        if let Some(picker) = self.open_picker {
-            root = root.child(self.render_picker_panel(picker, cx));
-        }
-        root.child(tabs_row)
+            .child(filter_row)
+            .child(tabs_row)
             .child(list_head)
             .child(table_head)
             .child(scroll)
@@ -4283,17 +4582,6 @@ impl ControlPlane {
                     .items_center()
                     .gap(px(6.0))
                     .child(
-                        action_button(
-                            "alarms-status",
-                            SharedString::from(format!(
-                                "Estado: {} (s)",
-                                self.incident_status.label()
-                            )),
-                            theme().text,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.cycle_incident_status(cx))),
-                    )
-                    .child(
                         action_button("alarms-new-rule", "+ Nueva regla (n)", theme().text)
                             .on_click(cx.listener(|this, _, _, cx| this.open_rule_form(cx))),
                     )
@@ -4302,6 +4590,34 @@ impl ControlPlane {
                             .on_click(cx.listener(|this, _, _, cx| this.create_template_rule(cx))),
                     ),
             );
+        let incident_filters = in_incidents.then(|| {
+            let rule_label = self
+                .incident_rule_filter
+                .as_ref()
+                .map(|(_, name)| name.clone())
+                .unwrap_or_else(|| "todas las reglas".to_string());
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .pb(px(4.0))
+                .child(self.render_filter_control(
+                    "alarms-rule-filter",
+                    "regla",
+                    rule_label,
+                    Picker::IncidentRule,
+                    self.incident_rule_filter.is_some(),
+                    cx,
+                ))
+                .child(self.render_filter_control(
+                    "alarms-status",
+                    "estado",
+                    self.incident_status.label().to_string(),
+                    Picker::IncidentStatus,
+                    self.incident_status != IncidentStatus::default(),
+                    cx,
+                ))
+        });
 
         let mut incident_rows: Vec<AnyElement> = Vec::new();
         if self.alarm_incidents_loading && incidents.is_empty() {
@@ -4548,6 +4864,9 @@ impl ControlPlane {
             .min_h_0()
             .child(header)
             .child(actions_row);
+        if let Some(filters) = incident_filters {
+            column = column.child(filters);
+        }
         if let Some((_, rule_name)) = &self.incident_rule_filter {
             column = column.child(
                 div()
@@ -5311,7 +5630,7 @@ impl Render for ControlPlane {
         if self.save_prompt.is_open() {
             content = content.child(self.render_save_overlay(cx));
         }
-        let body = div()
+        let mut body = div()
             .id("root")
             .key_context("sql-audit")
             .track_focus(&self.focus_handle)
@@ -5326,6 +5645,7 @@ impl Render for ControlPlane {
                     }
                 }),
             )
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -5336,6 +5656,24 @@ impl Render for ControlPlane {
             .line_height(px(18.0))
             .child(bar)
             .child(content);
+        if self.dropdown.is_open() {
+            body = body.child(
+                div()
+                    .id("dropdown-backdrop")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .occlude()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.dropdown.close();
+                            cx.notify();
+                        }),
+                    ),
+            );
+        }
         titlebar::frame(window, body)
     }
 }
@@ -6661,10 +6999,7 @@ impl ControlPlane {
                         .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     ),
             );
-        let mut root = div().flex().flex_col().flex_1().min_h_0().child(header);
-        if self.open_picker == Some(Picker::DashInstance) {
-            root = root.child(self.render_picker_panel(Picker::DashInstance, cx));
-        }
+        let root = div().flex().flex_col().flex_1().min_h_0().child(header);
         let error = self
             .dashboard_error
             .clone()
@@ -7532,232 +7867,318 @@ fn rule_draft_from_form(form: &TextForm) -> api::RuleDraft {
     }
 }
 
-fn render_form(
-    form: &TextForm,
-    preview: &PreviewState,
-    now: DateTime<Utc>,
-    cx: &mut Context<ControlPlane>,
-) -> Div {
-    let mut rows: Vec<AnyElement> = Vec::new();
-    for (index, field) in form.fields.iter().enumerate() {
-        if !form.is_visible(index) {
-            continue;
-        }
-        let active = index == form.active && form.is_navigable(index);
-        let navigable = form.is_navigable(index);
-        let cursor = if active { "▏" } else { "" };
-        let (value, value_color) = match &field.kind {
-            FieldKind::Text { secret, .. } => {
-                let raw = if *secret {
-                    "•".repeat(field.value.chars().count())
+impl ControlPlane {
+    fn render_form(
+        &self,
+        form: &TextForm,
+        preview: &PreviewState,
+        now: DateTime<Utc>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (index, field) in form.fields.iter().enumerate() {
+            if !form.is_visible(index) {
+                continue;
+            }
+            let active = index == form.active && form.is_navigable(index);
+            let navigable = form.is_navigable(index);
+            let cursor = if active { "▏" } else { "" };
+            let is_choice = matches!(field.kind, FieldKind::Choice { .. });
+            let picker = Picker::FormChoice(index);
+            let open = is_choice && self.dropdown.is_open_for(picker);
+            let mut row = div()
+                .id(SharedString::from(format!("form-field-{index}")))
+                .flex()
+                .items_center()
+                .h(px(30.0))
+                .border_b_1()
+                .border_color(rgb(theme().line))
+                .bg(rgb(if active {
+                    theme().selection
                 } else {
-                    field.value.clone()
-                };
-                if raw.is_empty() {
-                    match form.text_placeholder(index) {
-                        Some(text) => (format!("{text}{cursor}"), theme().faint),
-                        None => (cursor.to_string(), theme().text),
+                    theme().bg
+                }))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(W_BAR))
+                        .h(px(29.0))
+                        .bg(rgb(if active { theme().sel_bar } else { theme().bg })),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(220.0))
+                        .px(px(10.0))
+                        .text_size(px(11.0))
+                        .text_color(rgb(if active { theme().text } else { theme().muted }))
+                        .child(field.label.to_string()),
+                );
+            if is_choice {
+                let control = div()
+                    .id(SharedString::from(format!("form-choice-{index}")))
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.0))
+                    .h(px(26.0))
+                    .px(px(8.0))
+                    .border_1()
+                    .border_color(rgb(if open || active {
+                        theme().sel_bar
+                    } else {
+                        theme().line2
+                    }))
+                    .rounded_sm()
+                    .bg(rgb(if open { theme().selection } else { theme().bg2 }))
+                    .cursor_pointer()
+                    .text_size(px(12.0))
+                    .text_color(rgb(if active || open {
+                        theme().text
+                    } else {
+                        theme().muted
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(format!("{}{cursor}", field.value)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(9.0))
+                            .text_color(rgb(if open { theme().accent } else { theme().faint }))
+                            .child(dropdown::CHEVRON),
+                    )
+                    .hover(|style| {
+                        style
+                            .bg(rgb(theme().hover))
+                            .border_color(rgb(theme().sel_bar))
+                    });
+                let mut value_cell = div()
+                    .relative()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(30.0))
+                    .items_center()
+                    .pr(px(8.0))
+                    .child(control);
+                if open {
+                    let options = self.picker_options(picker);
+                    let current = self.picker_current_value(picker);
+                    let panel = self.render_dropdown_panel(picker, options, &current, cx);
+                    value_cell = value_cell.child(deferred(
+                        anchored()
+                            .position_mode(AnchoredPositionMode::Local)
+                            .position(point(px(0.0), px(30.0)))
+                            .snap_to_window_with_margin(px(4.0))
+                            .child(panel),
+                    ));
+                }
+                row = row.child(value_cell);
+            } else {
+                let (value, value_color) = match &field.kind {
+                    FieldKind::Text { secret, .. } => {
+                        let raw = if *secret {
+                            "•".repeat(field.value.chars().count())
+                        } else {
+                            field.value.clone()
+                        };
+                        if raw.is_empty() {
+                            match form.text_placeholder(index) {
+                                Some(text) => (format!("{text}{cursor}"), theme().faint),
+                                None => (cursor.to_string(), theme().text),
+                            }
+                        } else {
+                            (format!("{raw}{cursor}"), theme().text)
+                        }
                     }
-                } else {
-                    (format!("{raw}{cursor}"), theme().text)
+                    FieldKind::Choice { .. } => {
+                        (format!("‹ {} ›{cursor}", field.value), theme().text)
+                    }
+                    FieldKind::Toggle => {
+                        let on = field.value == "1";
+                        (
+                            format!(
+                                "{} {}{cursor}",
+                                if on { "[x]" } else { "[ ]" },
+                                if on { "sí" } else { "no" }
+                            ),
+                            if on { theme().success } else { theme().muted },
+                        )
+                    }
+                    FieldKind::Static => (field.value.clone(), theme().muted),
+                };
+                row = row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.0))
+                        .text_color(rgb(value_color))
+                        .child(value),
+                );
+            }
+            if navigable {
+                row = row
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        window.focus(&this.focus_handle, cx);
+                        let field_type = {
+                            let Some(form) = this.form.as_mut().filter(|form| !form.submitting)
+                            else {
+                                return;
+                            };
+                            if !form.is_navigable(index) {
+                                return;
+                            }
+                            form.active = index;
+                            let field_type = form.field_type(index);
+                            if field_type == FieldType::Toggle {
+                                form.toggle(index);
+                            }
+                            form.error = None;
+                            field_type
+                        };
+                        match field_type {
+                            FieldType::Choice => this.toggle_picker(Picker::FormChoice(index), cx),
+                            FieldType::Text | FieldType::Toggle => {
+                                this.schedule_rule_form_preview(cx);
+                                cx.notify();
+                            }
+                            FieldType::Static => {}
+                        }
+                    }));
+                if !active && !open {
+                    row = row.hover(|style| style.bg(rgb(theme().hover)));
                 }
             }
-            FieldKind::Choice { .. } => (format!("‹ {} ›{cursor}", field.value), theme().text),
-
-            FieldKind::Toggle => {
-                let on = field.value == "1";
-                (
-                    format!(
-                        "{} {}{cursor}",
-                        if on { "[x]" } else { "[ ]" },
-                        if on { "sí" } else { "no" }
-                    ),
-                    if on { theme().success } else { theme().muted },
-                )
-            }
-            FieldKind::Static => (field.value.clone(), theme().muted),
+            rows.push(row.into_any_element());
+        }
+        let status = if form.submitting {
+            let text = match form.mode {
+                FormMode::AddServer => "Añadiendo servidor…",
+                FormMode::EditServer => "Guardando cambios…",
+                FormMode::NewRule => "Creando regla…",
+            };
+            Some((text.to_string(), theme().accent))
+        } else {
+            form.error.clone().map(|error| (error, theme().danger))
         };
-        let mut row = div()
-            .id(SharedString::from(format!("form-field-{index}")))
+        let (title, subtitle, footer) = match form.mode {
+            FormMode::AddServer => (
+                "AÑADIR SERVIDOR",
+                "registrar una instancia de SQL Server".to_string(),
+                "Después de añadir, selecciona el servidor y haz clic en Preparar agente o pulsa p.",
+            ),
+            FormMode::EditServer => (
+                "EDITAR SERVIDOR",
+                format!("actualizar {}", form.editing_id.as_deref().unwrap_or_default()),
+                "Dejar la contraseña vacía mantiene la actual.",
+            ),
+            FormMode::NewRule => (
+                "NUEVA REGLA DE ALARMA",
+                "crear una regla de alarma de recurrencia".to_string(),
+                "Haz clic en una opción para abrir su lista o usa Espacio/←/→ para cambiarla; ↑↓ + Enter elige, Esc cierra. Un filtro vacío coincide con todos los eventos.",
+            ),
+        };
+        let help = match form.mode {
+            FormMode::NewRule => {
+                let target_help = match form.fields[RULE_CHANNEL_FIELD].value.as_str() {
+                    "webhook" => "Destino: URL del webhook (http:// o https://)",
+                    "email" => "Destino: correos separados por coma",
+                    "slack" => "Destino: URL del webhook de Slack",
+                    _ => "",
+                };
+                let silence_help = "Silencio (minutos): no volver a notificar la misma regla+grupo en esta ventana; 0 = notificar siempre";
+                if target_help.is_empty() {
+                    silence_help.to_string()
+                } else {
+                    format!("{target_help} · {silence_help}")
+                }
+            }
+            _ => String::new(),
+        };
+        let save_label = match form.mode {
+            FormMode::AddServer => "Guardar servidor",
+            FormMode::EditServer => "Guardar cambios",
+            FormMode::NewRule => "Crear regla",
+        };
+        let save_button = action_button("form-save", save_label, theme().success)
+            .on_click(cx.listener(|this, _, _, cx| this.submit_form(cx)));
+        let cancel_button = action_button("form-cancel", "Cancelar", theme().muted).on_click(
+            cx.listener(|this, _, _, cx| {
+                if this.form.as_ref().is_some_and(|form| !form.submitting) {
+                    this.dropdown.close();
+                    this.form = None;
+                    this.reset_form_preview();
+                    cx.notify();
+                }
+            }),
+        );
+        let mut form_view = div()
             .flex()
-            .items_center()
-            .h(px(30.0))
-            .border_b_1()
-            .border_color(rgb(theme().line))
-            .bg(rgb(if active {
-                theme().selection
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .max_w(px(if form.mode == FormMode::NewRule {
+                980.0
             } else {
-                theme().bg
+                760.0
+            }))
+            .child(view_header(
+                title,
+                subtitle,
+                "Haz clic en un campo u opción · Espacio/←/→ cambia · ↑↓ + Enter elige · Enter/clic Guardar · Esc/clic Cancelar",
+            ))
+            .child(div().flex().flex_col().children(rows));
+        if !help.is_empty() {
+            form_view = form_view.child(
+                div()
+                    .pt(px(6.0))
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme().faint))
+                    .whitespace_normal()
+                    .child(help),
+            );
+        }
+        if form.mode == FormMode::NewRule {
+            form_view = form_view.child(div().pt(px(8.0)).child(render_preview_panel(
+                preview,
+                PreviewKind::Form,
+                now,
+                cx,
+            )));
+        }
+        form_view
+            .children(status.map(|(text, color)| {
+                div()
+                    .pt(px(8.0))
+                    .text_size(px(11.0))
+                    .text_color(rgb(color))
+                    .child(text)
             }))
             .child(
                 div()
-                    .flex_none()
-                    .w(px(W_BAR))
-                    .h(px(29.0))
-                    .bg(rgb(if active { theme().sel_bar } else { theme().bg })),
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .pt(px(10.0))
+                    .child(save_button)
+                    .child(cancel_button)
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(rgb(theme().faint))
+                            .child(footer),
+                    ),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(220.0))
-                    .px(px(10.0))
-                    .text_size(px(11.0))
-                    .text_color(rgb(if active { theme().text } else { theme().muted }))
-                    .child(field.label.to_string()),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(12.0))
-                    .text_color(rgb(value_color))
-                    .child(value),
-            );
-        if navigable {
-            row = row
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    window.focus(&this.focus_handle, cx);
-                    let Some(form) = this.form.as_mut().filter(|form| !form.submitting) else {
-                        return;
-                    };
-                    if !form.is_navigable(index) {
-                        return;
-                    }
-                    form.active = index;
-                    match form.field_type(index) {
-                        FieldType::Choice => form.cycle_choice(index, 1),
-                        FieldType::Toggle => form.toggle(index),
-                        _ => {}
-                    }
-                    form.error = None;
-                    this.schedule_rule_form_preview(cx);
-                    cx.notify();
-                }));
-            if !active {
-                row = row.hover(|style| style.bg(rgb(theme().hover)));
-            }
-        }
-        rows.push(row.into_any_element());
     }
-    let status = if form.submitting {
-        let text = match form.mode {
-            FormMode::AddServer => "Añadiendo servidor…",
-            FormMode::EditServer => "Guardando cambios…",
-            FormMode::NewRule => "Creando regla…",
-        };
-        Some((text.to_string(), theme().accent))
-    } else {
-        form.error.clone().map(|error| (error, theme().danger))
-    };
-    let (title, subtitle, footer) = match form.mode {
-        FormMode::AddServer => (
-            "AÑADIR SERVIDOR",
-            "registrar una instancia de SQL Server".to_string(),
-            "Después de añadir, selecciona el servidor y haz clic en Preparar agente o pulsa p.",
-        ),
-        FormMode::EditServer => (
-            "EDITAR SERVIDOR",
-            format!("actualizar {}", form.editing_id.as_deref().unwrap_or_default()),
-            "Dejar la contraseña vacía mantiene la actual.",
-        ),
-        FormMode::NewRule => (
-            "NUEVA REGLA DE ALARMA",
-            "crear una regla de alarma de recurrencia".to_string(),
-            "Haz clic en un campo o usa Espacio para alternar opciones/interruptores. Un filtro vacío coincide con todos los eventos.",
-        ),
-    };
-    let help = match form.mode {
-        FormMode::NewRule => {
-            let target_help = match form.fields[RULE_CHANNEL_FIELD].value.as_str() {
-                "webhook" => "Destino: URL del webhook (http:// o https://)",
-                "email" => "Destino: correos separados por coma",
-                "slack" => "Destino: URL del webhook de Slack",
-                _ => "",
-            };
-            let silence_help = "Silencio (minutos): no volver a notificar la misma regla+grupo en esta ventana; 0 = notificar siempre";
-            if target_help.is_empty() {
-                silence_help.to_string()
-            } else {
-                format!("{target_help} · {silence_help}")
-            }
-        }
-        _ => String::new(),
-    };
-    let save_label = match form.mode {
-        FormMode::AddServer => "Guardar servidor",
-        FormMode::EditServer => "Guardar cambios",
-        FormMode::NewRule => "Crear regla",
-    };
-    let save_button = action_button("form-save", save_label, theme().success)
-        .on_click(cx.listener(|this, _, _, cx| this.submit_form(cx)));
-    let cancel_button = action_button("form-cancel", "Cancelar", theme().muted).on_click(
-        cx.listener(|this, _, _, cx| {
-            if this.form.as_ref().is_some_and(|form| !form.submitting) {
-                this.form = None;
-                this.reset_form_preview();
-                cx.notify();
-            }
-        }),
-    );
-    let mut form_view = div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_h_0()
-        .max_w(px(if form.mode == FormMode::NewRule {
-            980.0
-        } else {
-            760.0
-        }))
-        .child(view_header(
-            title,
-            subtitle,
-            "Haz clic en un campo o Espacio alterna opción/interruptor · Enter/clic Guardar · Esc/clic Cancelar",
-        ))
-        .child(div().flex().flex_col().children(rows));
-    if !help.is_empty() {
-        form_view = form_view.child(
-            div()
-                .pt(px(6.0))
-                .text_size(px(10.5))
-                .text_color(rgb(theme().faint))
-                .whitespace_normal()
-                .child(help),
-        );
-    }
-    if form.mode == FormMode::NewRule {
-        form_view = form_view.child(div().pt(px(8.0)).child(render_preview_panel(
-            preview,
-            PreviewKind::Form,
-            now,
-            cx,
-        )));
-    }
-    form_view
-        .children(status.map(|(text, color)| {
-            div()
-                .pt(px(8.0))
-                .text_size(px(11.0))
-                .text_color(rgb(color))
-                .child(text)
-        }))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .pt(px(10.0))
-                .child(save_button)
-                .child(cancel_button)
-                .child(
-                    div()
-                        .text_size(px(10.5))
-                        .text_color(rgb(theme().faint))
-                        .child(footer),
-                ),
-        )
 }
 
 fn empty_state(title: &str, detail: &str) -> Div {
@@ -8287,6 +8708,66 @@ mod tests {
         edit.active = 0;
         edit.move_active(1);
         assert_eq!(edit.active, 2, "static id field is skipped");
+    }
+
+    #[test]
+    fn picker_option_lists_keep_natural_order_and_highlight_current() {
+        let windows = range_picker_options();
+        let labels: Vec<&str> = windows.iter().map(|option| option.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "Todo el tiempo",
+                "Últimos 15 minutos",
+                "Última hora",
+                "Últimas 24 horas",
+                "Últimos 7 días",
+            ]
+        );
+        let values: Vec<PickerValue> = windows.iter().map(|option| option.value.clone()).collect();
+        assert_eq!(
+            dropdown::current_index(&values, &PickerValue::Window(RangePreset::Last1h)),
+            2
+        );
+
+        let outcomes = outcome_picker_options();
+        let labels: Vec<&str> = outcomes
+            .iter()
+            .map(|option| option.label.as_str())
+            .collect();
+        assert_eq!(labels, vec!["cualquier resultado", "éxito", "fallido"]);
+
+        let instance = sample_instance();
+        let missing = "missing".to_string();
+        let instances = instance_picker_options(
+            Some(&missing),
+            std::slice::from_ref(&instance),
+            PickerValue::Instance,
+        );
+        let labels: Vec<&str> = instances
+            .iter()
+            .map(|option| option.label.as_str())
+            .collect();
+        assert_eq!(
+            labels,
+            vec!["todas las instancias", "SQL 01 (sql-01)", "missing"]
+        );
+
+        let statuses = incident_status_picker_options();
+        let labels: Vec<&str> = statuses
+            .iter()
+            .map(|option| option.label.as_str())
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                "todas",
+                "abiertas",
+                "reconocidas",
+                "resueltas",
+                "abiertas + reconocidas"
+            ]
+        );
     }
 
     #[test]

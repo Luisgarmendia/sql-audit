@@ -1,7 +1,7 @@
 //! Per-instance SQL scripts center: pick a script, edit its options, generate
 //! the T-SQL, then copy or save it.
 
-use super::noise_view::{render_mini_fields, FormTarget};
+use super::noise_view::FormTarget;
 use super::*;
 use crate::inputs::{KeyOutcome, MiniField, MiniForm};
 use crate::scripts::{self, ScriptInfo};
@@ -15,11 +15,11 @@ pub(super) struct ScriptsState {
     loading: bool,
     error: Option<String>,
     selected: usize,
-    form: MiniForm,
-    in_options: bool,
+    pub(super) form: MiniForm,
+    pub(super) in_options: bool,
     generating: bool,
     /// Script name the output belongs to, and the text or the server error.
-    output: Option<(String, Result<String, String>)>,
+    pub(super) output: Option<(String, Result<String, String>)>,
     seq: u64,
     output_scroll: ScrollHandle,
 }
@@ -101,13 +101,14 @@ impl ControlPlane {
         };
         self.form = None;
         self.notice = None;
-        self.open_picker = None;
+        self.dropdown.close();
         self.scripts = Some(ScriptsState::new(instance_id));
         self.load_script_catalog(cx);
         cx.notify();
     }
 
     fn close_scripts(&mut self, cx: &mut Context<Self>) {
+        self.dropdown.close();
         if self.scripts.take().is_some() {
             cx.notify();
         }
@@ -269,12 +270,23 @@ impl ControlPlane {
     }
 
     pub(super) fn scripts_form_click(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(state) = self.scripts.as_mut() else {
-            return;
+        let is_choice = {
+            let Some(state) = self.scripts.as_mut() else {
+                return;
+            };
+            state.in_options = true;
+            state.form.set_active(index);
+            state
+                .form
+                .fields
+                .get(index)
+                .is_some_and(|field| field.is_choice())
         };
-        state.in_options = true;
-        state.form.set_active(index);
-        cx.notify();
+        if is_choice {
+            self.toggle_picker(Picker::ScriptFormChoice(index), cx);
+        } else {
+            cx.notify();
+        }
     }
 
     /// Keys while the scripts center is open; every key is consumed.
@@ -516,7 +528,7 @@ impl ControlPlane {
                             "OPCIONES · haz clic en un campo o pulsa Tab para editar · vacío usa el valor predeterminado del servidor"
                         }),
                 )
-                .child(render_mini_fields(
+                .child(self.render_mini_fields(
                     &state.form,
                     "script-option",
                     FormTarget::Script,

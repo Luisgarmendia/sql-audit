@@ -3,6 +3,7 @@
 
 mod api;
 mod app;
+mod dropdown;
 mod format;
 mod inputs;
 mod noise;

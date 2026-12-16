@@ -51,11 +51,11 @@ struct PendingExclude {
 }
 
 pub(super) struct RuleForm {
-    form: MiniForm,
+    pub(super) form: MiniForm,
     preview: Option<PreviewState>,
     seq: u64,
-    submitting: bool,
-    error: Option<String>,
+    pub(super) submitting: bool,
+    pub(super) error: Option<String>,
 }
 
 pub(super) struct NoiseState {
@@ -540,12 +540,13 @@ impl ControlPlane {
             error: None,
         });
         self.notice = None;
-        self.open_picker = None;
+        self.dropdown.close();
         cx.notify();
     }
 
     fn close_noise_form(&mut self, cx: &mut Context<Self>) {
         if self.noise.form.as_ref().is_some_and(|f| !f.submitting) {
+            self.dropdown.close();
             self.noise.form = None;
             cx.notify();
         }
@@ -608,7 +609,7 @@ impl ControlPlane {
         self.after_noise_form_input(outcome, cx);
     }
 
-    fn after_noise_form_input(&mut self, outcome: KeyOutcome, cx: &mut Context<Self>) {
+    pub(super) fn after_noise_form_input(&mut self, outcome: KeyOutcome, cx: &mut Context<Self>) {
         match outcome {
             KeyOutcome::Ignored => {}
             KeyOutcome::Cancel => self.close_noise_form(cx),
@@ -628,14 +629,20 @@ impl ControlPlane {
     }
 
     pub(super) fn noise_form_click(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(rule_form) = self.noise.form.as_mut().filter(|f| !f.submitting) else {
-            return;
+        let is_choice = {
+            let Some(rule_form) = self.noise.form.as_mut().filter(|f| !f.submitting) else {
+                return;
+            };
+            rule_form.form.set_active(index);
+            rule_form.error = None;
+            rule_form
+                .form
+                .fields
+                .get(index)
+                .is_some_and(|field| field.is_choice())
         };
-        rule_form.form.set_active(index);
-        let edited = rule_form.form.cycle_choice(index, 1);
-        rule_form.error = None;
-        if edited {
-            self.after_noise_form_input(KeyOutcome::Edited, cx);
+        if is_choice {
+            self.toggle_picker(Picker::NoiseFormChoice(index), cx);
         } else {
             cx.notify();
         }
@@ -821,9 +828,6 @@ impl ControlPlane {
                     .text_color(rgb(theme().faint))
                     .child("Los agentes aplican las reglas dentro de SQL Server en ~60 s y no son retroactivas: los eventos ya almacenados permanecen en el registro de auditoría."),
             );
-        if self.open_picker == Some(Picker::NoiseInstance) {
-            root = root.child(self.render_picker_panel(Picker::NoiseInstance, cx));
-        }
         let error = self
             .noise
             .error
@@ -1244,9 +1248,9 @@ impl ControlPlane {
             .child(view_header(
                 "NUEVA REGLA DE EXCLUSIÓN",
                 "oculta un valor ruidoso del registro de auditoría".to_string(),
-                "Haz clic en un campo o Espacio/←/→ alterna opciones · Enter/clic Guardar · Esc/clic Cancelar",
+                "Haz clic en un campo u opción · Espacio/←/→ cambia · ↑↓ + Enter elige · Enter/clic Guardar · Esc/clic Cancelar",
             ))
-            .child(render_mini_fields(
+            .child(self.render_mini_fields(
                 &rule_form.form,
                 "noise-form-field",
                 FormTarget::Noise,
@@ -1358,81 +1362,154 @@ fn step(current: usize, delta: isize, len: usize) -> usize {
     }
 }
 
-/// Editable rows of a [`MiniForm`] (shared by the rule and script forms).
-pub(super) fn render_mini_fields(
-    form: &MiniForm,
-    id_prefix: &'static str,
-    target: FormTarget,
-    label_width: f32,
-    cx: &mut Context<ControlPlane>,
-) -> Div {
-    let mut rows: Vec<AnyElement> = Vec::new();
-    for (index, field) in form.fields.iter().enumerate() {
-        let active = index == form.active;
-        let cursor = if active { "▏" } else { "" };
-        let (value, value_color) = if field.is_choice() {
-            (format!("‹ {} ›{cursor}", field.value), theme().text)
-        } else if field.value.is_empty() {
-            if field.hint.is_empty() {
-                (cursor.to_string(), theme().text)
-            } else {
-                (format!("{cursor}{}", field.hint), theme().faint)
-            }
-        } else {
-            (format!("{}{cursor}", field.value), theme().text)
-        };
-        let mut row = div()
-            .id(SharedString::from(format!("{id_prefix}-{index}")))
-            .flex()
-            .items_center()
-            .h(px(30.0))
-            .border_b_1()
-            .border_color(rgb(theme().line))
-            .bg(rgb(if active {
-                theme().selection
-            } else {
-                theme().bg
-            }))
-            .cursor_pointer()
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(W_BAR))
-                    .h(px(29.0))
-                    .bg(rgb(if active { theme().sel_bar } else { theme().bg })),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(label_width))
-                    .px(px(10.0))
-                    .truncate()
-                    .text_size(px(11.0))
-                    .text_color(rgb(if active { theme().text } else { theme().muted }))
-                    .child(field.label.clone()),
-            )
-            .child(
-                div()
+impl ControlPlane {
+    /// Editable rows of a [`MiniForm`] (shared by the rule and script forms).
+    pub(super) fn render_mini_fields(
+        &self,
+        form: &MiniForm,
+        id_prefix: &'static str,
+        target: FormTarget,
+        label_width: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (index, field) in form.fields.iter().enumerate() {
+            let active = index == form.active;
+            let cursor = if active { "▏" } else { "" };
+            let picker = match target {
+                FormTarget::Noise => Picker::NoiseFormChoice(index),
+                FormTarget::Script => Picker::ScriptFormChoice(index),
+            };
+            let is_choice = field.is_choice();
+            let open = is_choice && self.dropdown.is_open_for(picker);
+            let mut row = div()
+                .id(SharedString::from(format!("{id_prefix}-{index}")))
+                .flex()
+                .items_center()
+                .h(px(30.0))
+                .border_b_1()
+                .border_color(rgb(theme().line))
+                .bg(rgb(if active {
+                    theme().selection
+                } else {
+                    theme().bg
+                }))
+                .cursor_pointer()
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(W_BAR))
+                        .h(px(29.0))
+                        .bg(rgb(if active { theme().sel_bar } else { theme().bg })),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(label_width))
+                        .px(px(10.0))
+                        .truncate()
+                        .text_size(px(11.0))
+                        .text_color(rgb(if active { theme().text } else { theme().muted }))
+                        .child(field.label.clone()),
+                );
+            if is_choice {
+                let control = div()
+                    .id(SharedString::from(format!("{id_prefix}-choice-{index}")))
+                    .flex()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.0))
+                    .h(px(26.0))
+                    .px(px(8.0))
+                    .border_1()
+                    .border_color(rgb(if open || active {
+                        theme().sel_bar
+                    } else {
+                        theme().line2
+                    }))
+                    .rounded_sm()
+                    .bg(rgb(if open { theme().selection } else { theme().bg2 }))
                     .text_size(px(12.0))
-                    .text_color(rgb(value_color))
-                    .child(value),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
+                    .text_color(rgb(if active || open {
+                        theme().text
+                    } else {
+                        theme().muted
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(format!("{}{cursor}", field.value)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(9.0))
+                            .text_color(rgb(if open { theme().accent } else { theme().faint }))
+                            .child(dropdown::CHEVRON),
+                    )
+                    .hover(|style| {
+                        style
+                            .bg(rgb(theme().hover))
+                            .border_color(rgb(theme().sel_bar))
+                    });
+                let mut value_cell = div()
+                    .relative()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(30.0))
+                    .items_center()
+                    .pr(px(8.0))
+                    .child(control);
+                if open {
+                    let options = self.picker_options(picker);
+                    let current = self.picker_current_value(picker);
+                    let panel = self.render_dropdown_panel(picker, options, &current, cx);
+                    value_cell = value_cell.child(deferred(
+                        anchored()
+                            .position_mode(AnchoredPositionMode::Local)
+                            .position(point(px(0.0), px(30.0)))
+                            .snap_to_window_with_margin(px(4.0))
+                            .child(panel),
+                    ));
+                }
+                row = row.child(value_cell);
+            } else {
+                let (value, value_color) = if field.value.is_empty() {
+                    if field.hint.is_empty() {
+                        (cursor.to_string(), theme().text)
+                    } else {
+                        (format!("{cursor}{}", field.hint), theme().faint)
+                    }
+                } else {
+                    (format!("{}{cursor}", field.value), theme().text)
+                };
+                row = row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.0))
+                        .text_color(rgb(value_color))
+                        .child(value),
+                );
+            }
+            row = row.on_click(cx.listener(move |this, _, window, cx| {
                 window.focus(&this.focus_handle, cx);
                 this.mini_form_click(target, index, cx);
             }));
-        if !active {
-            row = row.hover(|style| style.bg(rgb(theme().hover)));
+            if !active && !open {
+                row = row.hover(|style| style.bg(rgb(theme().hover)));
+            }
+            rows.push(row.into_any_element());
         }
-        rows.push(row.into_any_element());
+        div().flex().flex_col().children(rows)
     }
-    div().flex().flex_col().children(rows)
-}
 
-impl ControlPlane {
     fn mini_form_click(&mut self, target: FormTarget, index: usize, cx: &mut Context<Self>) {
         match target {
             FormTarget::Noise => self.noise_form_click(index, cx),
