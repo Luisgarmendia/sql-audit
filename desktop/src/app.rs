@@ -4,14 +4,15 @@ use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
 use gpui::{
-    div, prelude::*, px, rgb, rgba, AnyElement, ClipboardItem, Context, Div, FocusHandle,
+    div, point, prelude::*, px, rgb, rgba, AnyElement, ClipboardItem, Context, Div, FocusHandle,
     FontWeight, KeyDownEvent, Keystroke, MouseButton, Render, ScrollHandle, SharedString, Stateful,
     Window,
 };
+use serde_json::Value;
 
 use crate::api::{
-    self, Agent, AlarmRule, DashRange, Dashboard, DashboardTarget, Event, Filters, Incident,
-    Instance, RangePreset, Snapshot,
+    self, Agent, AlarmPreview, AlarmPreviewGroup, AlarmRule, DashRange, Dashboard, DashboardTarget,
+    Event, Filters, Incident, IncidentStatus, Instance, PreviewRange, RangePreset, Snapshot,
 };
 use crate::format;
 use crate::save_dialog::{self, QuickFolder, SavePrompt};
@@ -461,6 +462,30 @@ struct Notice {
     color: u32,
 }
 
+#[derive(Default)]
+struct PreviewState {
+    range: PreviewRange,
+    /// Form preview: last valid request body (also marks whether the
+    /// definition is previewable). Saved preview: unused.
+    body: Option<Value>,
+    preview: Option<AlarmPreview>,
+    loading: bool,
+    error: Option<String>,
+    generation: u64,
+}
+
+struct SavedPreviewState {
+    rule_id: String,
+    rule_name: String,
+    state: PreviewState,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PreviewKind {
+    Form,
+    Saved,
+}
+
 enum PendingSave {
     Installer {
         instance_id: String,
@@ -539,6 +564,7 @@ pub struct ControlPlane {
     last_updated: Option<SystemTime>,
     selected: [usize; 9],
     expanded_event: Option<String>,
+    detail_scroll: ScrollHandle,
     search_focused: bool,
     search_draft: String,
     open_picker: Option<Picker>,
@@ -559,6 +585,15 @@ pub struct ControlPlane {
     pending_prepare: Option<String>,
     confirm_delete: Option<String>,
     form: Option<TextForm>,
+    form_preview: PreviewState,
+    saved_preview: Option<SavedPreviewState>,
+    saved_preview_serial: u64,
+    alarm_incidents: Option<Vec<Incident>>,
+    alarm_incidents_loading: bool,
+    alarm_incidents_error: Option<String>,
+    alarm_incidents_generation: u64,
+    incident_rule_filter: Option<(String, String)>,
+    incident_status: IncidentStatus,
     instance_detail_generation: u64,
     noise: noise_view::NoiseState,
     scripts: Option<scripts_view::ScriptsState>,
@@ -598,6 +633,7 @@ impl ControlPlane {
             last_updated: None,
             selected: [0; 9],
             expanded_event: None,
+            detail_scroll: ScrollHandle::new(),
             search_focused: false,
             search_draft: String::new(),
             open_picker: None,
@@ -618,6 +654,15 @@ impl ControlPlane {
             pending_prepare: None,
             confirm_delete: None,
             form: None,
+            form_preview: PreviewState::default(),
+            saved_preview: None,
+            saved_preview_serial: 0,
+            alarm_incidents: None,
+            alarm_incidents_loading: false,
+            alarm_incidents_error: None,
+            alarm_incidents_generation: 0,
+            incident_rule_filter: None,
+            incident_status: IncidentStatus::default(),
             instance_detail_generation: 0,
             noise: noise_view::NoiseState::new(),
             scripts: None,
@@ -751,9 +796,20 @@ impl ControlPlane {
         .detach();
     }
 
+    fn reset_detail_scroll(&self) {
+        self.detail_scroll.set_offset(point(px(0.0), px(0.0)));
+    }
+
+    fn set_expanded_event(&mut self, next: Option<String>) -> bool {
+        apply_expanded_event(&mut self.expanded_event, &self.detail_scroll, next)
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.view == View::Dashboard {
             self.refresh_dashboard(cx);
+        }
+        if self.view == View::Alarms {
+            self.refresh_alarm_incidents(cx);
         }
         if self.view == View::Noise {
             self.refresh_noise(cx);
@@ -808,7 +864,7 @@ impl ControlPlane {
                             _ => false,
                         };
                         if expanded_missing {
-                            this.expanded_event = None;
+                            this.set_expanded_event(None);
                         }
                     }
                     Err(api::FetchError::Unauthorized) => {
@@ -825,6 +881,7 @@ impl ControlPlane {
     }
 
     fn clamp_selections(&mut self) {
+        let incident_count = self.incident_count();
         let counts = match &self.snapshot {
             Some(snapshot) => [
                 0,
@@ -832,7 +889,7 @@ impl ControlPlane {
                 snapshot.instances.len(),
                 snapshot.databases.len(),
                 snapshot.agents.len(),
-                snapshot.alarms.incidents.len(),
+                incident_count,
                 snapshot.alarms.rules.len(),
                 0,
                 0,
@@ -842,6 +899,24 @@ impl ControlPlane {
         for (slot, count) in self.selected.iter_mut().zip(counts) {
             *slot = (*slot).min(count.saturating_sub(1));
         }
+    }
+
+    fn incidents_for_display(&self) -> &[Incident] {
+        if let Some(incidents) = &self.alarm_incidents {
+            return incidents;
+        }
+        if self.incident_rule_filter.is_none() && self.incident_status == IncidentStatus::Active {
+            return self
+                .snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.alarms.incidents.as_slice())
+                .unwrap_or(&[]);
+        }
+        &[]
+    }
+
+    fn incident_count(&self) -> usize {
+        self.incidents_for_display().len()
     }
 
     fn current_len(&self) -> usize {
@@ -855,7 +930,7 @@ impl ControlPlane {
             View::Databases => snapshot.databases.len(),
             View::Agents => snapshot.agents.len(),
             View::Alarms => match self.alarm_pane {
-                AlarmPane::Incidents => snapshot.alarms.incidents.len(),
+                AlarmPane::Incidents => self.incident_count(),
                 AlarmPane::Rules => snapshot.alarms.rules.len(),
             },
         }
@@ -880,7 +955,7 @@ impl ControlPlane {
     }
 
     fn selected_incident(&self) -> Option<&Incident> {
-        let incidents = &self.snapshot.as_ref()?.alarms.incidents;
+        let incidents = self.incidents_for_display();
         incidents.get(self.selected[View::Alarms.index()].min(incidents.len().saturating_sub(1)))
     }
 
@@ -919,6 +994,7 @@ impl ControlPlane {
         }
         self.selected[view_index] = next;
         let child = if self.view == View::Audit {
+            self.reset_detail_scroll();
             self.event_child_index(next)
         } else {
             next
@@ -937,6 +1013,7 @@ impl ControlPlane {
         }
         self.selected[view_index] = index;
         let child = if view == View::Audit {
+            self.reset_detail_scroll();
             self.event_child_index(index)
         } else {
             index
@@ -974,7 +1051,8 @@ impl ControlPlane {
                 }) else {
                     return;
                 };
-                self.expanded_event = toggled_event_expansion(self.expanded_event.as_deref(), &id);
+                let next = toggled_event_expansion(self.expanded_event.as_deref(), &id);
+                self.set_expanded_event(next);
                 if self.expanded_event.is_some() {
                     let child = event_detail_child_index(
                         self.selected_index(),
@@ -1027,10 +1105,10 @@ impl ControlPlane {
         self.filters = filters;
         self.search_focused = false;
         self.open_picker = None;
-        self.expanded_event = None;
+        self.set_expanded_event(None);
         self.view = View::Audit;
         self.filters_changed(cx);
-        self.expanded_event = expand;
+        self.set_expanded_event(expand);
     }
 
     fn dashboard_click(&mut self, target: DashboardTarget, cx: &mut Context<Self>) {
@@ -1102,8 +1180,16 @@ impl ControlPlane {
             cx.notify();
             return;
         }
+        if self.incident_rule_filter.is_some() {
+            self.clear_incident_rule_filter(cx);
+            return;
+        }
+        if self.saved_preview.is_some() {
+            self.close_saved_preview(cx);
+            return;
+        }
         if self.view == View::Audit && self.expanded_event.is_some() {
-            self.expanded_event = None;
+            self.set_expanded_event(None);
             cx.notify();
             return;
         }
@@ -1111,7 +1197,7 @@ impl ControlPlane {
             self.filters = Filters::cleared();
             self.search_draft.clear();
             self.open_picker = None;
-            self.expanded_event = None;
+            self.set_expanded_event(None);
             self.selected = [0; 9];
             self.refresh(cx);
         }
@@ -1120,8 +1206,11 @@ impl ControlPlane {
     fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
         if self.view != view {
             self.view = view;
-            self.expanded_event = None;
+            self.set_expanded_event(None);
+            self.reset_detail_scroll();
             self.form = None;
+            self.reset_form_preview();
+            self.close_saved_preview_state();
             self.search_focused = false;
             self.open_picker = None;
             self.instance_detail_generation = self.instance_detail_generation.wrapping_add(1);
@@ -1133,6 +1222,9 @@ impl ControlPlane {
             self.noise.reset_transient();
             if view == View::Dashboard {
                 self.refresh_dashboard(cx);
+            }
+            if view == View::Alarms {
+                self.refresh_alarm_incidents(cx);
             }
             if view == View::Noise {
                 self.refresh_noise(cx);
@@ -1155,7 +1247,8 @@ impl ControlPlane {
 
     fn filters_changed(&mut self, cx: &mut Context<Self>) {
         self.selected[View::Audit.index()] = 0;
-        self.expanded_event = None;
+        self.reset_detail_scroll();
+        self.set_expanded_event(None);
         self.refresh(cx);
     }
 
@@ -1378,8 +1471,11 @@ impl ControlPlane {
         self.retention_focused = false;
         if self.view != View::Audit {
             self.view = View::Audit;
-            self.expanded_event = None;
+            self.set_expanded_event(None);
+            self.reset_detail_scroll();
             self.form = None;
+            self.reset_form_preview();
+            self.close_saved_preview_state();
             self.instance_detail_generation = self.instance_detail_generation.wrapping_add(1);
             self.pending_prepare = None;
             self.confirm_delete = None;
@@ -1603,6 +1699,10 @@ impl ControlPlane {
             "d" if alarms => self.delete_rule(cx),
             "n" if alarms => self.open_rule_form(cx),
             "t" if alarms => self.create_template_rule(cx),
+            "v" if alarms && self.alarm_pane == AlarmPane::Rules => self.open_rule_events(cx),
+            "i" if alarms && self.alarm_pane == AlarmPane::Rules => self.open_rule_incidents(cx),
+            "p" if alarms && self.alarm_pane == AlarmPane::Rules => self.toggle_rule_preview(cx),
+            "s" if alarms => self.cycle_incident_status(cx),
             "c" if self.view == View::Audit => self.copy_expanded_json(cx),
             "t" if self.view == View::Dashboard => {
                 self.dashboard_range = self.dashboard_range.next();
@@ -1773,6 +1873,22 @@ impl ControlPlane {
             return;
         }
         self.confirm_delete = None;
+        if self
+            .incident_rule_filter
+            .as_ref()
+            .is_some_and(|(rule_id, _)| rule_id == &id)
+        {
+            self.incident_rule_filter = None;
+            self.alarm_incidents = None;
+            self.alarm_incidents_error = None;
+        }
+        if self
+            .saved_preview
+            .as_ref()
+            .is_some_and(|saved| saved.rule_id == id)
+        {
+            self.close_saved_preview_state();
+        }
         self.run_action(
             format!("Eliminando regla {name}…"),
             move |base, token, tls| {
@@ -1794,6 +1910,342 @@ impl ControlPlane {
         );
     }
 
+    fn reset_form_preview(&mut self) {
+        let generation = self.form_preview.generation.wrapping_add(1);
+        self.form_preview = PreviewState {
+            generation,
+            ..PreviewState::default()
+        };
+    }
+
+    fn form_preview_definition(&self) -> Option<Value> {
+        let form = self
+            .form
+            .as_ref()
+            .filter(|form| form.mode == FormMode::NewRule)?;
+        api::preview_body(&rule_draft_from_form(form), self.form_preview.range).ok()
+    }
+
+    fn schedule_rule_form_preview(&mut self, cx: &mut Context<Self>) {
+        let body = self.form_preview_definition();
+        if self.form_preview.body == body {
+            return;
+        }
+        self.form_preview.body = body.clone();
+        self.form_preview.error = None;
+        let Some(body) = body else {
+            self.form_preview.generation = self.form_preview.generation.wrapping_add(1);
+            self.form_preview.preview = None;
+            self.form_preview.loading = false;
+            cx.notify();
+            return;
+        };
+        self.start_form_preview(body, Some(Duration::from_millis(400)), cx);
+    }
+
+    fn start_form_preview(&mut self, body: Value, delay: Option<Duration>, cx: &mut Context<Self>) {
+        self.form_preview.generation = self.form_preview.generation.wrapping_add(1);
+        let generation = self.form_preview.generation;
+        self.form_preview.loading = true;
+        self.form_preview.error = None;
+        let Some(token) = self.token.clone() else {
+            self.form_preview.loading = false;
+            self.form_preview.preview = None;
+            self.form_preview.error = Some(api::UNAUTHORIZED_MESSAGE.to_string());
+            cx.notify();
+            return;
+        };
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            if let Some(delay) = delay {
+                cx.background_executor().timer(delay).await;
+            }
+            let still_current = this.update(cx, |this, _| {
+                this.form_preview.generation == generation && this.form_preview.loading
+            });
+            if !matches!(still_current, Ok(true)) {
+                return;
+            }
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move { api::fetch_rule_preview(&api_base, &token, &tls, &body) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.form_preview.generation != generation {
+                    return;
+                }
+                this.form_preview.loading = false;
+                match result {
+                    Ok(preview) => {
+                        this.form_preview.preview = Some(preview);
+                        this.form_preview.error = None;
+                    }
+                    Err(message) => {
+                        this.form_preview.preview = None;
+                        this.form_preview.error = Some(message);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_form_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(body) = self.form_preview_definition() else {
+            return;
+        };
+        self.form_preview.body = Some(body.clone());
+        self.start_form_preview(body, None, cx);
+    }
+
+    fn set_form_preview_range(&mut self, range: PreviewRange, cx: &mut Context<Self>) {
+        if self.form_preview.range == range {
+            return;
+        }
+        self.form_preview.range = range;
+        self.form_preview.preview = None;
+        self.form_preview.error = None;
+        let body = self.form_preview_definition();
+        if self.form_preview.body == body {
+            cx.notify();
+        } else {
+            self.schedule_rule_form_preview(cx);
+        }
+    }
+
+    fn cycle_form_preview_range(&mut self, cx: &mut Context<Self>) {
+        let next = self.form_preview.range.next();
+        self.set_form_preview_range(next, cx);
+    }
+
+    fn close_saved_preview_state(&mut self) {
+        self.saved_preview = None;
+        self.saved_preview_serial = self.saved_preview_serial.wrapping_add(1);
+    }
+
+    fn close_saved_preview(&mut self, cx: &mut Context<Self>) {
+        self.close_saved_preview_state();
+        cx.notify();
+    }
+
+    fn open_saved_preview_for(
+        &mut self,
+        rule_id: String,
+        rule_name: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .saved_preview
+            .as_ref()
+            .is_some_and(|saved| saved.rule_id == rule_id)
+        {
+            self.close_saved_preview(cx);
+            return;
+        }
+        self.saved_preview_serial = self.saved_preview_serial.wrapping_add(1);
+        let generation = self.saved_preview_serial;
+        self.saved_preview = Some(SavedPreviewState {
+            rule_id,
+            rule_name,
+            state: PreviewState {
+                generation,
+                ..PreviewState::default()
+            },
+        });
+        self.load_saved_preview(cx);
+    }
+
+    fn toggle_rule_preview(&mut self, cx: &mut Context<Self>) {
+        let Some((id, name)) = self
+            .selected_rule()
+            .map(|rule| (rule.id.clone(), rule.name.clone()))
+        else {
+            return;
+        };
+        self.alarm_pane = AlarmPane::Rules;
+        self.open_saved_preview_for(id, name, cx);
+    }
+
+    fn load_saved_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(saved) = self.saved_preview.as_ref() else {
+            return;
+        };
+        let rule_id = saved.rule_id.clone();
+        let range = saved.state.range;
+        self.saved_preview_serial = self.saved_preview_serial.wrapping_add(1);
+        let generation = self.saved_preview_serial;
+        if let Some(saved) = self.saved_preview.as_mut() {
+            saved.state.generation = generation;
+            saved.state.loading = true;
+            saved.state.error = None;
+        }
+        let Some(token) = self.token.clone() else {
+            if let Some(saved) = self.saved_preview.as_mut() {
+                saved.state.loading = false;
+                saved.state.error = Some(api::UNAUTHORIZED_MESSAGE.to_string());
+            }
+            cx.notify();
+            return;
+        };
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let fetch_id = rule_id.clone();
+            let result = executor
+                .spawn(async move {
+                    api::fetch_saved_rule_preview(&api_base, &token, &tls, &fetch_id, range)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(saved) = this.saved_preview.as_mut() else {
+                    return;
+                };
+                if saved.rule_id != rule_id || saved.state.generation != generation {
+                    return;
+                }
+                saved.state.loading = false;
+                match result {
+                    Ok(preview) => {
+                        saved.state.preview = Some(preview);
+                        saved.state.error = None;
+                    }
+                    Err(message) => {
+                        saved.state.preview = None;
+                        saved.state.error = Some(message);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_saved_preview(&mut self, cx: &mut Context<Self>) {
+        self.load_saved_preview(cx);
+    }
+
+    fn set_saved_preview_range(&mut self, range: PreviewRange, cx: &mut Context<Self>) {
+        let Some(saved) = self.saved_preview.as_mut() else {
+            return;
+        };
+        if saved.state.range == range {
+            return;
+        }
+        saved.state.range = range;
+        saved.state.preview = None;
+        saved.state.error = None;
+        self.load_saved_preview(cx);
+    }
+
+    fn open_rule_events(&mut self, cx: &mut Context<Self>) {
+        let Some(filters) = self
+            .selected_rule()
+            .map(|rule| api::filters_for_rule_filter(&rule.filter))
+        else {
+            return;
+        };
+        self.open_audit(filters, None, cx);
+    }
+
+    fn open_rule_incidents(&mut self, cx: &mut Context<Self>) {
+        let Some((id, name)) = self
+            .selected_rule()
+            .map(|rule| (rule.id.clone(), rule.name.clone()))
+        else {
+            return;
+        };
+        self.alarm_pane = AlarmPane::Incidents;
+        self.incident_rule_filter = Some((id, name));
+        self.selected[View::Alarms.index()] = 0;
+        self.alarm_incidents = None;
+        self.alarm_incidents_error = None;
+        self.scroll[View::Alarms.index()].scroll_to_item(0);
+        self.refresh_alarm_incidents(cx);
+    }
+
+    fn clear_incident_rule_filter(&mut self, cx: &mut Context<Self>) {
+        if self.incident_rule_filter.take().is_none() {
+            return;
+        }
+        self.selected[View::Alarms.index()] = 0;
+        self.alarm_incidents = None;
+        self.alarm_incidents_error = None;
+        if self.view == View::Alarms {
+            self.refresh_alarm_incidents(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn cycle_incident_status(&mut self, cx: &mut Context<Self>) {
+        self.incident_status = self.incident_status.next();
+        self.selected[View::Alarms.index()] = 0;
+        self.alarm_incidents = None;
+        self.alarm_incidents_error = None;
+        if self.view == View::Alarms {
+            self.refresh_alarm_incidents(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn clamp_incident_selection(&mut self) {
+        let count = self.incident_count();
+        let slot = View::Alarms.index();
+        self.selected[slot] = self.selected[slot].min(count.saturating_sub(1));
+    }
+
+    fn refresh_alarm_incidents(&mut self, cx: &mut Context<Self>) {
+        self.alarm_incidents_generation = self.alarm_incidents_generation.wrapping_add(1);
+        let generation = self.alarm_incidents_generation;
+        if self.startup_error.is_some() {
+            return;
+        }
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        self.alarm_incidents_loading = true;
+        self.alarm_incidents_error = None;
+        let rule_id = self.incident_rule_filter.as_ref().map(|(id, _)| id.clone());
+        let status = self.incident_status;
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move {
+                    api::fetch_incidents(&api_base, &token, &tls, rule_id.as_deref(), status)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.alarm_incidents_generation != generation {
+                    return;
+                }
+                this.alarm_incidents_loading = false;
+                match result {
+                    Ok(rows) => {
+                        this.alarm_incidents = Some(rows);
+                        this.alarm_incidents_error = None;
+                        this.clamp_incident_selection();
+                    }
+                    Err(api::FetchError::Unauthorized) => this.unauthorized = true,
+                    Err(api::FetchError::Other(message)) => {
+                        this.alarm_incidents = None;
+                        this.alarm_incidents_error = Some(message);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn open_rule_form(&mut self, cx: &mut Context<Self>) {
         let instances = self
             .snapshot
@@ -1801,6 +2253,7 @@ impl ControlPlane {
             .map(|snapshot| snapshot.instances.clone())
             .unwrap_or_default();
         self.form = Some(TextForm::new_rule(&instances));
+        self.reset_form_preview();
         self.notice = None;
         self.open_picker = None;
         cx.notify();
@@ -2182,6 +2635,7 @@ impl ControlPlane {
             "escape" => {
                 if self.form.as_ref().is_some_and(|form| !form.submitting) {
                     self.form = None;
+                    self.reset_form_preview();
                     cx.notify();
                 }
                 return;
@@ -2192,26 +2646,52 @@ impl ControlPlane {
             }
             _ => {}
         }
+        let new_rule_form = self
+            .form
+            .as_ref()
+            .is_some_and(|form| form.mode == FormMode::NewRule && !form.submitting);
+        if new_rule_form && pressed.eq_ignore_ascii_case("t") && (primary || modifiers.alt) {
+            self.cycle_form_preview_range(cx);
+            return;
+        }
+        let non_text_t = new_rule_form
+            && !primary
+            && !modifiers.alt
+            && !modifiers.shift
+            && pressed == "t"
+            && self
+                .form
+                .as_ref()
+                .is_some_and(|form| form.field_type(form.active) != FieldType::Text);
+        if non_text_t {
+            self.cycle_form_preview_range(cx);
+            return;
+        }
         let Some(form) = self.form.as_mut().filter(|form| !form.submitting) else {
             return;
         };
         let index = form.active;
         if primary && pressed.eq_ignore_ascii_case("v") {
+            let mut pasted = false;
             if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                 let line = text.lines().next().unwrap_or("").trim_end().to_string();
                 match form.field_type(index) {
                     FieldType::Text => {
                         form.fields[index].value.push_str(&line);
                         form.error = None;
-                        cx.notify();
+                        pasted = true;
                     }
                     FieldType::Choice => {
                         form.select_pasted_choice(index, line.trim());
                         form.error = None;
-                        cx.notify();
+                        pasted = true;
                     }
                     _ => {}
                 }
+            }
+            if pasted {
+                self.schedule_rule_form_preview(cx);
+                cx.notify();
             }
             return;
         }
@@ -2274,6 +2754,7 @@ impl ControlPlane {
                 _ => return,
             },
         }
+        self.schedule_rule_form_preview(cx);
         cx.notify();
     }
 
@@ -2348,6 +2829,7 @@ impl ControlPlane {
             let _ = this.update(cx, |this, cx| match result {
                 Ok(message) => {
                     this.form = None;
+                    this.reset_form_preview();
                     this.set_notice(message, theme().success, cx);
                     this.refresh(cx);
                 }
@@ -2565,7 +3047,7 @@ impl ControlPlane {
             FormMode::NewRule => self.view == View::Alarms,
         });
         if let Some(form) = form_for_view {
-            container = container.child(render_form(form, cx));
+            container = container.child(render_form(form, &self.form_preview, now, cx));
         } else if self.unauthorized {
             container = container.child(render_unauthorized_state(self.token.is_none()));
         } else if self.view == View::Instances && self.scripts_open() {
@@ -3236,7 +3718,9 @@ impl ControlPlane {
                 ));
             rows.push(row.into_any_element());
             if is_expanded {
-                rows.push(render_event_detail(event, now, cx).into_any_element());
+                rows.push(
+                    render_event_detail(event, now, &self.detail_scroll, cx).into_any_element(),
+                );
             }
         }
 
@@ -3599,8 +4083,9 @@ impl ControlPlane {
             "Clic en panel/botones o Tab · n nueva regla · t plantilla",
         );
         let in_incidents = self.alarm_pane == AlarmPane::Incidents;
+        let incidents = self.incidents_for_display();
         let sel_incident =
-            self.selected[View::Alarms.index()].min(alarms.incidents.len().saturating_sub(1));
+            self.selected[View::Alarms.index()].min(incidents.len().saturating_sub(1));
         let sel_rule = self.selected[6].min(alarms.rules.len().saturating_sub(1));
         let actions_row = div()
             .flex()
@@ -3634,6 +4119,17 @@ impl ControlPlane {
                     .items_center()
                     .gap(px(6.0))
                     .child(
+                        action_button(
+                            "alarms-status",
+                            SharedString::from(format!(
+                                "Estado: {} (s)",
+                                self.incident_status.label()
+                            )),
+                            theme().text,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.cycle_incident_status(cx))),
+                    )
+                    .child(
                         action_button("alarms-new-rule", "+ Nueva regla (n)", theme().text)
                             .on_click(cx.listener(|this, _, _, cx| this.open_rule_form(cx))),
                     )
@@ -3644,13 +4140,37 @@ impl ControlPlane {
             );
 
         let mut incident_rows: Vec<AnyElement> = Vec::new();
-        if alarms.incidents.is_empty() {
+        if self.alarm_incidents_loading && incidents.is_empty() {
             incident_rows.push(
-                empty_state("Sin incidencias abiertas", "Nada requiere atención.")
+                div()
+                    .py(px(12.0))
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme().muted))
+                    .child("Cargando incidencias…")
                     .into_any_element(),
             );
+        } else if incidents.is_empty() {
+            if self.incident_rule_filter.is_some() {
+                incident_rows.push(
+                    empty_state(
+                        "Esta regla no tiene incidentes",
+                        "Prueba otro estado o «Todas» para ver su historial.",
+                    )
+                    .into_any_element(),
+                );
+            } else if self.incident_status == IncidentStatus::Active {
+                incident_rows.push(
+                    empty_state("Sin incidencias abiertas", "Nada requiere atención.")
+                        .into_any_element(),
+                );
+            } else {
+                incident_rows.push(
+                    empty_state("Sin incidencias", "No hay incidencias en este estado.")
+                        .into_any_element(),
+                );
+            }
         }
-        for (index, incident) in alarms.incidents.iter().enumerate() {
+        for (index, incident) in incidents.iter().enumerate() {
             let is_selected = in_incidents && index == sel_incident;
             let status_color = match incident.status.as_str() {
                 "open" => theme().danger,
@@ -3864,6 +4384,31 @@ impl ControlPlane {
             .min_h_0()
             .child(header)
             .child(actions_row);
+        if let Some((_, rule_name)) = &self.incident_rule_filter {
+            column = column.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .pb(px(4.0))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(theme().accent))
+                            .child(format!("filtro: regla {rule_name}")),
+                    )
+                    .child(
+                        action_button(
+                            "alarms-clear-rule-filter",
+                            "Quitar filtro (Esc)",
+                            theme().muted,
+                        )
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.clear_incident_rule_filter(cx)),
+                        ),
+                    ),
+            );
+        }
         if let Some(error) = &alarms.error {
             column = column.child(
                 div()
@@ -3873,11 +4418,21 @@ impl ControlPlane {
                     .child(format!("Alarmas no disponibles: {error}")),
             );
         }
-        column
+        if let Some(error) = &self.alarm_incidents_error {
+            column = column.child(
+                div()
+                    .pb(px(6.0))
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme().danger))
+                    .child(format!("Incidencias no disponibles: {error}")),
+            );
+        }
+        let incidents_title = format!("INCIDENCIAS ({})", self.incident_status.label());
+        column = column
             .child(section_label(
-                "INCIDENCIAS (abiertas + reconocidas)",
+                &incidents_title,
                 in_incidents,
-                "clic o a reconocer · x resolver",
+                "clic o a reconocer · x resolver · s estado",
             ))
             .child(table_head(&[
                 ("REGLA", None),
@@ -3902,8 +4457,75 @@ impl ControlPlane {
             .child(section_label(
                 "REGLAS",
                 !in_incidents,
-                "clic o e alternar · d eliminar (dos veces) · n nueva regla · t plantilla",
-            ))
+                "clic o e alternar · d eliminar (dos veces) · n nueva regla · t plantilla · v eventos · i incidentes · p vista previa",
+            ));
+        let selected_rule_label = alarms
+            .rules
+            .get(sel_rule)
+            .map(|rule| format!("regla seleccionada: {}", rule.name))
+            .unwrap_or_else(|| "sin regla seleccionada".to_string());
+        column = column.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .pb(px(4.0))
+                .child(
+                    action_button("rule-events", "Eventos (v)", theme().text)
+                        .on_click(cx.listener(|this, _, _, cx| this.open_rule_events(cx))),
+                )
+                .child(
+                    action_button("rule-incidents", "Incidentes (i)", theme().text)
+                        .on_click(cx.listener(|this, _, _, cx| this.open_rule_incidents(cx))),
+                )
+                .child(
+                    action_button("rule-preview", "Vista previa (p)", theme().text)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_rule_preview(cx))),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(rgb(theme().muted))
+                        .truncate()
+                        .child(selected_rule_label),
+                ),
+        );
+        if let Some(saved) = &self.saved_preview {
+            column = column.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .pb(px(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(theme().accent))
+                                    .child(format!("vista previa · {}", saved.rule_name)),
+                            )
+                            .child(
+                                action_button("saved-preview-close", "Cerrar (Esc)", theme().muted)
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.close_saved_preview(cx)),
+                                    ),
+                            ),
+                    )
+                    .child(render_preview_panel(
+                        &saved.state,
+                        PreviewKind::Saved,
+                        now,
+                        cx,
+                    )),
+            );
+        }
+        column
             .child(table_head(&[
                 ("NOMBRE", None),
                 ("FILTRO", None),
@@ -4253,7 +4875,7 @@ impl ControlPlane {
                 "clic o j/k seleccionar · Tab panel · x/Enter excluir · e alternar · d eliminar · n nueva regla · i ámbito · t rango · F2 tema · 1-8 · q salir"
             }
             View::Alarms => {
-                "clic o j/k seleccionar · Tab panel · clic/ a reconocer · x resolver · e alternar · d eliminar · n nueva regla · t plantilla · F2 tema · q salir"
+                "clic o j/k · Tab panel · a reconocer · x resolver · s estado · v eventos · i incidentes · p vista previa · e alternar · d eliminar · n nueva regla · t plantilla · F2 tema · q salir"
             }
             View::Settings => {
                 "e editar retención · s guardar · b backup · F2 tema · r actualizar · 1-8 vistas · q salir"
@@ -4576,6 +5198,447 @@ fn event_row_child_index(
 
 fn event_detail_child_index(row_index: usize, header_children: usize) -> usize {
     header_children + row_index + 1
+}
+
+fn apply_expanded_event(
+    expanded: &mut Option<String>,
+    detail_scroll: &ScrollHandle,
+    next: Option<String>,
+) -> bool {
+    if *expanded == next {
+        return false;
+    }
+    *expanded = next;
+    detail_scroll.set_offset(point(px(0.0), px(0.0)));
+    true
+}
+
+fn preview_group_field_label(field: &str) -> &str {
+    match field {
+        "principal" => "principal",
+        "instance_id" => "instancia",
+        "database_name" => "base de datos",
+        "client_host" => "host cliente",
+        "action" => "acción",
+        other => other,
+    }
+}
+
+fn preview_group_value(value: &Value) -> String {
+    match value {
+        Value::Null => "—".to_string(),
+        Value::String(text) if text.is_empty() => "—".to_string(),
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn preview_group_label(group: &AlarmPreviewGroup, group_by: &[String]) -> String {
+    let key = match &group.key {
+        Value::String(raw) => {
+            serde_json::from_str::<Value>(raw).unwrap_or_else(|_| Value::String(raw.clone()))
+        }
+        other => other.clone(),
+    };
+    if let Value::Object(map) = key {
+        let mut parts = Vec::new();
+        let mut used: Vec<&str> = Vec::new();
+        for field in group_by {
+            if let Some(value) = map.get(field.as_str()) {
+                parts.push(format!(
+                    "{}={}",
+                    preview_group_field_label(field),
+                    preview_group_value(value)
+                ));
+                used.push(field.as_str());
+            }
+        }
+        for (field, value) in &map {
+            if !used.contains(&field.as_str()) {
+                parts.push(format!(
+                    "{}={}",
+                    preview_group_field_label(field),
+                    preview_group_value(value)
+                ));
+            }
+        }
+        if parts.is_empty() {
+            "—".to_string()
+        } else {
+            parts.join(" · ")
+        }
+    } else {
+        let text = preview_group_value(&key);
+        if text.is_empty() {
+            "—".to_string()
+        } else {
+            text
+        }
+    }
+}
+
+fn sorted_preview_groups(preview: &AlarmPreview) -> Vec<&AlarmPreviewGroup> {
+    let mut groups: Vec<&AlarmPreviewGroup> = preview.groups.iter().collect();
+    groups.sort_by(|a, b| {
+        b.breaching
+            .cmp(&a.breaching)
+            .then_with(|| b.count.cmp(&a.count))
+            .then_with(|| b.last_at.cmp(&a.last_at))
+    });
+    groups
+}
+
+fn render_preview_panel(
+    state: &PreviewState,
+    kind: PreviewKind,
+    now: DateTime<Utc>,
+    cx: &mut Context<ControlPlane>,
+) -> Div {
+    let id_prefix = match kind {
+        PreviewKind::Form => "form-preview",
+        PreviewKind::Saved => "saved-preview",
+    };
+    let mut ranges = div().flex().items_center().gap(px(4.0));
+    for range in PreviewRange::ALL {
+        let active = state.range == range;
+        ranges = ranges.child(
+            div()
+                .id(SharedString::from(format!(
+                    "{}-range-{}",
+                    id_prefix,
+                    range.key()
+                )))
+                .flex()
+                .items_center()
+                .h(px(20.0))
+                .px(px(7.0))
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(if active {
+                    theme().sel_bar
+                } else {
+                    theme().line2
+                }))
+                .bg(rgb(if active {
+                    theme().selection
+                } else {
+                    theme().bg3
+                }))
+                .cursor_pointer()
+                .text_size(px(10.0))
+                .text_color(rgb(if active { theme().text } else { theme().muted }))
+                .child(range.label())
+                .on_click(cx.listener(move |this, _, _, cx| match kind {
+                    PreviewKind::Form => this.set_form_preview_range(range, cx),
+                    PreviewKind::Saved => this.set_saved_preview_range(range, cx),
+                }))
+                .hover(|style| {
+                    style
+                        .bg(rgb(theme().selection))
+                        .border_color(rgb(theme().sel_bar))
+                }),
+        );
+    }
+    let refresh_label = if state.loading {
+        "↻ Actualizando…"
+    } else {
+        "↻ Actualizar"
+    };
+    let toolbar = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(theme().accent))
+                        .child("VISTA PREVIA"),
+                )
+                .child(ranges)
+                .child(
+                    div()
+                        .text_size(px(9.5))
+                        .text_color(rgb(theme().faint))
+                        .child("t rango · Ctrl+T"),
+                ),
+        )
+        .child(
+            action_button(
+                SharedString::from(format!("{id_prefix}-preview-refresh")),
+                refresh_label,
+                theme().text,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| match kind {
+                PreviewKind::Form => this.refresh_form_preview(cx),
+                PreviewKind::Saved => this.refresh_saved_preview(cx),
+            })),
+        );
+    let mut body = div()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .p(px(8.0))
+        .border_1()
+        .border_color(rgb(theme().line))
+        .rounded_sm()
+        .bg(rgb(theme().bg2))
+        .child(toolbar);
+    if let Some(error) = &state.error {
+        body = body.child(
+            div()
+                .text_size(px(11.0))
+                .text_color(rgb(theme().danger))
+                .whitespace_normal()
+                .child(format!("La vista previa falló: {error}")),
+        );
+    } else if state.loading {
+        body = body.child(
+            div()
+                .text_size(px(11.0))
+                .text_color(rgb(theme().muted))
+                .child("Cargando vista previa…"),
+        );
+    } else if let Some(preview) = &state.preview {
+        let headline = format!(
+            "{} eventos afectados de {} en {}",
+            format::format_count(preview.matched),
+            format::format_count(preview.total),
+            state.range.window_label()
+        );
+        body = body.child(
+            div()
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(theme().text))
+                .child(headline),
+        );
+        body = body.child(
+            div()
+                .text_size(px(10.5))
+                .text_color(rgb(if preview.breaching_groups > 0 {
+                    theme().danger
+                } else {
+                    theme().muted
+                }))
+                .child(format!(
+                    "{} grupos dispararían ahora",
+                    format::format_count(preview.breaching_groups)
+                )),
+        );
+        let groups = sorted_preview_groups(preview);
+        let mut groups_col = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .flex_1()
+            .min_w_0()
+            .child(
+                div()
+                    .text_size(px(9.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(theme().faint))
+                    .child("GRUPOS"),
+            );
+        if groups.is_empty() {
+            groups_col = groups_col.child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme().faint))
+                    .child("No hay grupos en este rango."),
+            );
+        } else {
+            for group in groups.iter().take(10) {
+                let label = preview_group_label(group, &preview.group_by);
+                let badge = if group.breaching { "dispararía" } else { "ok" };
+                let badge_color = if group.breaching {
+                    theme().danger
+                } else {
+                    theme().success
+                };
+                groups_col = groups_col.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .h(px(18.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(10.5))
+                                .text_color(rgb(theme().text))
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(44.0))
+                                .text_size(px(10.5))
+                                .text_color(rgb(theme().text))
+                                .child(format::format_count(group.count)),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(64.0))
+                                .truncate()
+                                .text_size(px(10.0))
+                                .text_color(rgb(theme().muted))
+                                .child(relative_or_dash(group.last_at.as_deref(), now)),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(56.0))
+                                .text_size(px(10.0))
+                                .text_color(rgb(badge_color))
+                                .child(badge),
+                        ),
+                );
+            }
+            if groups.len() > 10 {
+                groups_col = groups_col.child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(rgb(theme().faint))
+                        .child(format!(
+                            "+{} más",
+                            format::format_count((groups.len() - 10) as i64)
+                        )),
+                );
+            }
+        }
+
+        let mut samples_col = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .flex_1()
+            .min_w_0()
+            .child(
+                div()
+                    .text_size(px(9.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(theme().faint))
+                    .child("EVENTOS DE EJEMPLO"),
+            );
+        if preview.sample.is_empty() {
+            samples_col = samples_col.child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme().faint))
+                    .child("Sin eventos de ejemplo."),
+            );
+        } else {
+            samples_col = samples_col.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .text_size(px(9.5))
+                    .text_color(rgb(theme().faint))
+                    .child(div().flex_none().w(px(64.0)).child("HORA"))
+                    .child(div().flex_1().min_w_0().child("INSTANCIA"))
+                    .child(div().flex_1().min_w_0().child("BASE DE DATOS"))
+                    .child(div().flex_1().min_w_0().child("ACCIÓN"))
+                    .child(div().flex_1().min_w_0().child("PRINCIPAL")),
+            );
+            for event in preview.sample.iter().take(5) {
+                samples_col = samples_col.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .h(px(18.0))
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(64.0))
+                                .truncate()
+                                .text_size(px(10.0))
+                                .text_color(rgb(theme().muted))
+                                .child(format::format_relative(&event.occurred_at, now)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(10.0))
+                                .text_color(rgb(theme().muted))
+                                .child(event.instance_id.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(10.0))
+                                .text_color(rgb(match &event.database_name {
+                                    Some(_) => theme().muted,
+                                    None => theme().faint,
+                                }))
+                                .child(
+                                    event
+                                        .database_name
+                                        .clone()
+                                        .unwrap_or_else(|| "servidor".to_string()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(10.0))
+                                .text_color(rgb(theme().text))
+                                .child(event.action.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(10.0))
+                                .text_color(rgb(theme().text))
+                                .child(event.principal.clone()),
+                        ),
+                );
+            }
+        }
+        body = body.child(
+            div()
+                .flex()
+                .items_start()
+                .gap(px(12.0))
+                .child(groups_col)
+                .child(samples_col),
+        );
+    } else if kind == PreviewKind::Form && state.body.is_none() {
+        body = body.child(
+            div()
+                .text_size(px(11.0))
+                .text_color(rgb(theme().faint))
+                .whitespace_normal()
+                .child("Define un umbral, una ventana y al menos un campo de agrupación válidos para previsualizar."),
+        );
+    } else {
+        body = body.child(
+            div()
+                .text_size(px(11.0))
+                .text_color(rgb(theme().faint))
+                .child("Elige un rango para previsualizar la regla."),
+        );
+    }
+    body
 }
 
 fn theme_toggle_label() -> String {
@@ -5017,7 +6080,12 @@ fn fact_item(
         )
 }
 
-fn render_event_detail(event: &Event, now: DateTime<Utc>, cx: &mut Context<ControlPlane>) -> Div {
+fn render_event_detail(
+    event: &Event,
+    now: DateTime<Utc>,
+    detail_scroll: &ScrollHandle,
+    cx: &mut Context<ControlPlane>,
+) -> Div {
     let mut fact_rows: Vec<AnyElement> = Vec::new();
     for chunk in EVENT_FIELDS.chunks(3) {
         let mut row = div().flex().items_start().gap(px(16.0)).w_full();
@@ -5088,6 +6156,8 @@ fn render_event_detail(event: &Event, now: DateTime<Utc>, cx: &mut Context<Contr
                 .id(SharedString::from(format!("raw-{}", event.id)))
                 .max_h(px(260.0))
                 .overflow_y_scroll()
+                .track_scroll(detail_scroll)
+                .occlude()
                 .bg(rgb(theme().bg))
                 .border_1()
                 .border_color(rgb(theme().line))
@@ -6249,7 +7319,12 @@ fn rule_draft_from_form(form: &TextForm) -> api::RuleDraft {
     }
 }
 
-fn render_form(form: &TextForm, cx: &mut Context<ControlPlane>) -> Div {
+fn render_form(
+    form: &TextForm,
+    preview: &PreviewState,
+    now: DateTime<Utc>,
+    cx: &mut Context<ControlPlane>,
+) -> Div {
     let mut rows: Vec<AnyElement> = Vec::new();
     for (index, field) in form.fields.iter().enumerate() {
         if !form.is_visible(index) {
@@ -6344,6 +7419,7 @@ fn render_form(form: &TextForm, cx: &mut Context<ControlPlane>) -> Div {
                         _ => {}
                     }
                     form.error = None;
+                    this.schedule_rule_form_preview(cx);
                     cx.notify();
                 }));
             if !active {
@@ -6407,6 +7483,7 @@ fn render_form(form: &TextForm, cx: &mut Context<ControlPlane>) -> Div {
         cx.listener(|this, _, _, cx| {
             if this.form.as_ref().is_some_and(|form| !form.submitting) {
                 this.form = None;
+                this.reset_form_preview();
                 cx.notify();
             }
         }),
@@ -6416,7 +7493,11 @@ fn render_form(form: &TextForm, cx: &mut Context<ControlPlane>) -> Div {
         .flex_col()
         .flex_1()
         .min_h_0()
-        .max_w(px(760.0))
+        .max_w(px(if form.mode == FormMode::NewRule {
+            980.0
+        } else {
+            760.0
+        }))
         .child(view_header(
             title,
             subtitle,
@@ -6432,6 +7513,14 @@ fn render_form(form: &TextForm, cx: &mut Context<ControlPlane>) -> Div {
                 .whitespace_normal()
                 .child(help),
         );
+    }
+    if form.mode == FormMode::NewRule {
+        form_view = form_view.child(div().pt(px(8.0)).child(render_preview_panel(
+            preview,
+            PreviewKind::Form,
+            now,
+            cx,
+        )));
     }
     form_view
         .children(status.map(|(text, color)| {
@@ -6647,6 +7736,67 @@ mod tests {
             Some("b".to_string())
         );
         assert_eq!(toggled_event_expansion(Some("a"), "a"), None);
+    }
+
+    #[test]
+    fn detail_scroll_resets_when_expanded_event_changes() {
+        let handle = ScrollHandle::new();
+        handle.set_offset(point(px(-12.0), px(-80.0)));
+        let mut expanded = Some("a".to_string());
+        assert!(!apply_expanded_event(
+            &mut expanded,
+            &handle,
+            Some("a".to_string())
+        ));
+        assert_eq!(handle.offset(), point(px(-12.0), px(-80.0)));
+        assert!(apply_expanded_event(
+            &mut expanded,
+            &handle,
+            Some("b".to_string())
+        ));
+        assert_eq!(expanded.as_deref(), Some("b"));
+        assert_eq!(handle.offset(), point(px(0.0), px(0.0)));
+
+        handle.set_offset(point(px(0.0), px(-40.0)));
+        assert!(apply_expanded_event(&mut expanded, &handle, None));
+        assert_eq!(expanded, None);
+        assert_eq!(handle.offset(), point(px(0.0), px(0.0)));
+    }
+
+    #[test]
+    fn preview_groups_sort_breaching_first_and_label_in_group_by_order() {
+        let preview: AlarmPreview = serde_json::from_str(
+            r#"{
+                "group_by":["principal","instance_id"],
+                "groups":[
+                    {"key":{"instance_id":"localhost","principal":"sa"},"count":2,"last_at":"2026-03-05T14:00:00Z","breaching":false},
+                    {"key":{"instance_id":"db01","principal":"app"},"count":5,"last_at":"2026-03-05T14:10:00Z","breaching":true},
+                    {"key":{"instance_id":"db02","principal":"ops"},"count":4,"last_at":"2026-03-05T14:20:00Z","breaching":false}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let groups = sorted_preview_groups(&preview);
+        assert!(groups[0].breaching);
+        assert_eq!(groups[0].count, 5);
+        assert_eq!(groups[1].count, 4);
+        assert_eq!(groups[2].count, 2);
+        assert_eq!(
+            preview_group_label(groups[0], &preview.group_by),
+            "principal=app · instancia=db01"
+        );
+        assert_eq!(
+            preview_group_label(
+                &AlarmPreviewGroup {
+                    key: Value::String(
+                        "{\"instance_id\":\"localhost\",\"principal\":\"sa\"}".into()
+                    ),
+                    ..AlarmPreviewGroup::default()
+                },
+                &preview.group_by
+            ),
+            "principal=sa · instancia=localhost"
+        );
     }
 
     #[test]

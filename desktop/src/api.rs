@@ -79,6 +79,68 @@ impl RangePreset {
     }
 }
 
+/// Range presets accepted by the alarm-rule preview endpoints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PreviewRange {
+    Last1h,
+    #[default]
+    Last24h,
+    Last7d,
+    Last30d,
+    All,
+}
+
+impl PreviewRange {
+    pub const ALL: [PreviewRange; 5] = [
+        PreviewRange::Last1h,
+        PreviewRange::Last24h,
+        PreviewRange::Last7d,
+        PreviewRange::Last30d,
+        PreviewRange::All,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            PreviewRange::Last1h => "1h",
+            PreviewRange::Last24h => "24h",
+            PreviewRange::Last7d => "7d",
+            PreviewRange::Last30d => "30d",
+            PreviewRange::All => "all",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PreviewRange::Last1h => "1 h",
+            PreviewRange::Last24h => "24 h",
+            PreviewRange::Last7d => "7 d",
+            PreviewRange::Last30d => "30 d",
+            PreviewRange::All => "Todo",
+        }
+    }
+
+    /// Human-readable window for the preview headline ("en …").
+    pub fn window_label(self) -> &'static str {
+        match self {
+            PreviewRange::Last1h => "la última hora",
+            PreviewRange::Last24h => "las últimas 24 h",
+            PreviewRange::Last7d => "los últimos 7 días",
+            PreviewRange::Last30d => "los últimos 30 días",
+            PreviewRange::All => "todo el tiempo",
+        }
+    }
+
+    pub fn next(self) -> PreviewRange {
+        match self {
+            PreviewRange::Last1h => PreviewRange::Last24h,
+            PreviewRange::Last24h => PreviewRange::Last7d,
+            PreviewRange::Last7d => PreviewRange::Last30d,
+            PreviewRange::Last30d => PreviewRange::All,
+            PreviewRange::All => PreviewRange::Last1h,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Filters {
     pub instance: Option<String>,
@@ -389,6 +451,106 @@ pub struct Incident {
     pub closed_at: Option<String>,
 }
 
+/// Filter over incident statuses in the Alarms pane. `Active` keeps the
+/// existing default of open + acknowledged incidents; `All` includes
+/// resolved ones in a single request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum IncidentStatus {
+    #[default]
+    Active,
+    Open,
+    Ack,
+    Resolved,
+    All,
+}
+
+impl IncidentStatus {
+    /// Cycle order: from the default active state the next value is `all`,
+    /// followed by `open`, `ack` and `resolved`.
+    pub const ALL: [IncidentStatus; 5] = [
+        IncidentStatus::All,
+        IncidentStatus::Open,
+        IncidentStatus::Ack,
+        IncidentStatus::Resolved,
+        IncidentStatus::Active,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            IncidentStatus::Active => "abiertas + reconocidas",
+            IncidentStatus::Open => "abiertas",
+            IncidentStatus::Ack => "reconocidas",
+            IncidentStatus::Resolved => "resueltas",
+            IncidentStatus::All => "todas",
+        }
+    }
+
+    /// Status values requested from `GET /api/incidents` for this filter.
+    pub fn api_statuses(self) -> &'static [&'static str] {
+        match self {
+            IncidentStatus::Active => &["open", "ack"],
+            IncidentStatus::Open => &["open"],
+            IncidentStatus::Ack => &["ack"],
+            IncidentStatus::Resolved => &["resolved"],
+            IncidentStatus::All => &["all"],
+        }
+    }
+
+    pub fn next(self) -> IncidentStatus {
+        let index = Self::ALL
+            .iter()
+            .position(|status| *status == self)
+            .unwrap_or(0);
+        Self::ALL[(index + 1) % Self::ALL.len()]
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[allow(dead_code)]
+pub struct AlarmPreviewRange {
+    #[serde(default)]
+    pub from: String,
+    #[serde(default)]
+    pub to: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct AlarmPreviewGroup {
+    #[serde(default)]
+    pub key: Value,
+    #[serde(default)]
+    pub count: i64,
+    #[serde(default)]
+    pub last_at: Option<String>,
+    #[serde(default)]
+    pub breaching: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct AlarmPreview {
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub range: AlarmPreviewRange,
+    #[serde(default)]
+    pub matched: i64,
+    #[serde(default)]
+    pub total: i64,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub threshold: i64,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub window_seconds: i64,
+    #[serde(default)]
+    pub group_by: Vec<String>,
+    #[serde(default)]
+    pub groups: Vec<AlarmPreviewGroup>,
+    #[serde(default)]
+    pub breaching_groups: i64,
+    #[serde(default)]
+    pub sample: Vec<Event>,
+}
+
 /// Alarm data is fetched best-effort: the alarm endpoints failing must not
 /// take down the rest of the console.
 #[derive(Debug, Clone, Default)]
@@ -648,6 +810,24 @@ fn event_window(occurred_at: &str) -> Option<(String, String)> {
         (at - second).to_rfc3339_opts(SecondsFormat::Secs, true),
         (at + second).to_rfc3339_opts(SecondsFormat::Secs, true),
     ))
+}
+
+/// Audit log filters for an alarm rule's event filter.
+pub fn filters_for_rule_filter(filter: &RuleFilter) -> Filters {
+    let mut out = Filters::cleared();
+    let non_blank = |value: &Option<String>| {
+        value
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    out.category = non_blank(&filter.category);
+    out.q = non_blank(&filter.action).unwrap_or_default();
+    out.success = filter.success;
+    out.instance = non_blank(&filter.instance);
+    out.database = non_blank(&filter.database);
+    out
 }
 
 /// Audit log filters for a dashboard click.
@@ -1001,6 +1181,21 @@ fn path_with_query(path: &str, query: Vec<String>) -> String {
     }
 }
 
+pub fn incidents_path(rule_id: Option<&str>, status: &str) -> String {
+    let mut query = Vec::new();
+    push_param(&mut query, "rule_id", rule_id);
+    push_param(&mut query, "status", Some(status));
+    path_with_query("/api/incidents", query)
+}
+
+pub fn incident_paths(rule_id: Option<&str>, status: IncidentStatus) -> Vec<String> {
+    status
+        .api_statuses()
+        .iter()
+        .map(|status| incidents_path(rule_id, status))
+        .collect()
+}
+
 pub fn events_path_for_bounds(filters: &Filters, from: Option<&str>, to: Option<&str>) -> String {
     let mut query = Vec::new();
     push_param(&mut query, "instance", filters.instance.as_deref());
@@ -1137,14 +1332,11 @@ pub fn fetch_snapshot(
 fn fetch_alarms(agent: &ureq::Agent, base: &str, token: &str) -> Result<Alarms, FetchError> {
     let result = (|| {
         let rules: Vec<AlarmRule> = get_json(agent, base, token, "/api/alarm-rules")?;
-        let mut incidents: Vec<Incident> =
-            get_json(agent, base, token, "/api/incidents?status=open")?;
-        incidents.extend(get_json::<Vec<Incident>>(
-            agent,
-            base,
-            token,
-            "/api/incidents?status=ack",
-        )?);
+        let mut incidents = Vec::new();
+        for path in incident_paths(None, IncidentStatus::Active) {
+            let mut rows: Vec<Incident> = get_json(agent, base, token, &path)?;
+            incidents.append(&mut rows);
+        }
         incidents.sort_by(|a, b| b.opened_at.cmp(&a.opened_at));
         Ok(Alarms {
             rules,
@@ -1160,6 +1352,24 @@ fn fetch_alarms(agent: &ureq::Agent, base: &str, token: &str) -> Result<Alarms, 
         }),
         Ok(alarms) => Ok(alarms),
     }
+}
+
+/// Fetches incidents for the Alarms pane, optionally restricted to one rule.
+pub fn fetch_incidents(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    rule_id: Option<&str>,
+    status: IncidentStatus,
+) -> Result<Vec<Incident>, FetchError> {
+    let agent = tls.agent(Duration::from_secs(8));
+    let mut incidents = Vec::new();
+    for path in incident_paths(rule_id, status) {
+        let mut rows: Vec<Incident> = get_json(&agent, base, token, &path)?;
+        incidents.append(&mut rows);
+    }
+    incidents.sort_by(|a, b| b.opened_at.cmp(&a.opened_at));
+    Ok(incidents)
 }
 
 /// Sends a request and returns the raw response body. Errors are
@@ -1312,6 +1522,52 @@ pub fn delete_rule(base: &str, token: &str, tls: &TlsConfig, id: &str) -> Result
 
 pub fn create_rule(base: &str, token: &str, tls: &TlsConfig, body: &Value) -> Result<(), String> {
     send_action(base, token, tls, "POST", "/api/alarm-rules", Some(body))
+}
+
+pub const PREVIEW_PATH: &str = "/api/alarm-rules/preview";
+
+pub fn saved_preview_path(id: &str, range: PreviewRange) -> String {
+    let path = format!("/api/alarm-rules/{}/preview", encode_query_value(id));
+    path_with_query(
+        &path,
+        vec![format!("range={}", encode_query_value(range.key()))],
+    )
+}
+
+fn parse_preview(base: &str, bytes: &[u8]) -> Result<AlarmPreview, String> {
+    serde_json::from_slice(bytes).map_err(|err| {
+        format!("Respuesta de vista previa no válida del plano de control en {base}: {err}")
+    })
+}
+
+pub fn fetch_rule_preview(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    body: &Value,
+) -> Result<AlarmPreview, String> {
+    let bytes = send_request(
+        base,
+        token,
+        tls,
+        "POST",
+        PREVIEW_PATH,
+        Some(body),
+        ACTION_TIMEOUT,
+    )?;
+    parse_preview(base, &bytes)
+}
+
+pub fn fetch_saved_rule_preview(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    id: &str,
+    range: PreviewRange,
+) -> Result<AlarmPreview, String> {
+    let path = saved_preview_path(id, range);
+    let bytes = send_request(base, token, tls, "GET", &path, None, ACTION_TIMEOUT)?;
+    parse_preview(base, &bytes)
 }
 
 /// `action` is `ack` or `resolve`.
@@ -1499,12 +1755,16 @@ pub struct RuleDraft {
     pub silence_minutes: String,
 }
 
-/// Validates the rule form and builds the `POST /api/alarm-rules` body.
-pub fn rule_body(draft: &RuleDraft) -> Result<Value, String> {
-    let name = draft.name.trim();
-    if name.is_empty() {
-        return Err("El nombre es obligatorio".to_string());
-    }
+struct RuleShape {
+    filter: Value,
+    group_by: Vec<String>,
+    threshold: i64,
+    window_seconds: i64,
+}
+
+/// Validates the previewable part of a rule (filter, group_by, threshold and
+/// window) and builds its JSON filter.
+fn rule_shape(draft: &RuleDraft) -> Result<RuleShape, String> {
     let category = draft.category.trim();
     if !matches!(
         category,
@@ -1544,6 +1804,46 @@ pub fn rule_body(draft: &RuleDraft) -> Result<Value, String> {
         .checked_mul(60)
         .filter(|v| *v >= 1)
         .ok_or_else(|| "La ventana (minutos) es demasiado grande".to_string())?;
+    let mut filter = serde_json::Map::new();
+    if !matches!(category, "" | "any") {
+        filter.insert("category".into(), json!(category));
+    }
+    let action = draft.action.trim();
+    if !action.is_empty() {
+        filter.insert("action".into(), json!(action));
+    }
+    match outcome {
+        "success" => {
+            filter.insert("success".into(), json!(true));
+        }
+        "failed" => {
+            filter.insert("success".into(), json!(false));
+        }
+        _ => {}
+    }
+    let instance = draft.instance.trim();
+    if !matches!(instance, "" | "any") {
+        filter.insert("instance".into(), json!(instance));
+    }
+    let database = draft.database.trim();
+    if !database.is_empty() {
+        filter.insert("database".into(), json!(database));
+    }
+    Ok(RuleShape {
+        filter: Value::Object(filter),
+        group_by: draft.group_by.clone(),
+        threshold,
+        window_seconds,
+    })
+}
+
+/// Validates the rule form and builds the `POST /api/alarm-rules` body.
+pub fn rule_body(draft: &RuleDraft) -> Result<Value, String> {
+    let name = draft.name.trim();
+    if name.is_empty() {
+        return Err("El nombre es obligatorio".to_string());
+    }
+    let shape = rule_shape(draft)?;
     let silence_raw = draft.silence_minutes.trim();
     let silence_minutes = if silence_raw.is_empty() {
         0
@@ -1600,40 +1900,27 @@ pub fn rule_body(draft: &RuleDraft) -> Result<Value, String> {
         }
         _ => {}
     }
-    let mut filter = serde_json::Map::new();
-    if !matches!(category, "" | "any") {
-        filter.insert("category".into(), json!(category));
-    }
-    let action = draft.action.trim();
-    if !action.is_empty() {
-        filter.insert("action".into(), json!(action));
-    }
-    match outcome {
-        "success" => {
-            filter.insert("success".into(), json!(true));
-        }
-        "failed" => {
-            filter.insert("success".into(), json!(false));
-        }
-        _ => {}
-    }
-    let instance = draft.instance.trim();
-    if !matches!(instance, "" | "any") {
-        filter.insert("instance".into(), json!(instance));
-    }
-    let database = draft.database.trim();
-    if !database.is_empty() {
-        filter.insert("database".into(), json!(database));
-    }
     Ok(json!({
         "name": name,
-        "filter": Value::Object(filter),
-        "group_by": draft.group_by,
-        "threshold": threshold,
-        "window_seconds": window_seconds,
+        "filter": shape.filter,
+        "group_by": shape.group_by,
+        "threshold": shape.threshold,
+        "window_seconds": shape.window_seconds,
         "notify_channel": channel,
         "notify_target": target,
         "silence_minutes": silence_minutes,
+    }))
+}
+
+/// Builds the `POST /api/alarm-rules/preview` body from the rule form.
+pub fn preview_body(draft: &RuleDraft, range: PreviewRange) -> Result<Value, String> {
+    let shape = rule_shape(draft)?;
+    Ok(json!({
+        "filter": shape.filter,
+        "group_by": shape.group_by,
+        "threshold": shape.threshold,
+        "window_seconds": shape.window_seconds,
+        "range": range.key(),
     }))
 }
 
@@ -2277,6 +2564,176 @@ mod tests {
         .unwrap();
         assert_eq!(incidents[0].event_count, 7);
         assert_eq!(incidents[0].closed_at, None);
+    }
+
+    #[test]
+    fn alarm_preview_payload_parses_groups_breaching_and_sample() {
+        let preview: AlarmPreview = serde_json::from_str(
+            r#"{
+                "range":{"from":"2026-03-04T15:00:00Z","to":"2026-03-05T15:00:00Z"},
+                "matched":3,"total":10,"threshold":2,"window_seconds":600,
+                "group_by":["principal","instance_id"],
+                "groups":[
+                    {"key":{"principal":"sa","instance_id":"localhost"},"count":3,"last_at":"2026-03-05T14:30:00Z","breaching":true},
+                    {"key":{"principal":"app","instance_id":"db01"},"count":1,"last_at":"2026-03-05T13:00:00Z","breaching":false}
+                ],
+                "breaching_groups":1,
+                "sample":[{
+                    "id":"ev-1","occurred_at":"2026-03-05T14:30:10Z","received_at":"2026-03-05T14:30:11Z",
+                    "instance_id":"sql-01","database_name":"Sales","engine":"sqlserver","category":"login",
+                    "action":"LOGIN_FAILED","principal":"sa","client_host":null,"object_name":null,
+                    "success":false,"severity":"high","session_id":"s1","sequence_no":7,"raw":"{}"
+                }]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(preview.range.from, "2026-03-04T15:00:00Z");
+        assert_eq!(preview.range.to, "2026-03-05T15:00:00Z");
+        assert_eq!(preview.matched, 3);
+        assert_eq!(preview.total, 10);
+        assert_eq!(preview.threshold, 2);
+        assert_eq!(preview.window_seconds, 600);
+        assert_eq!(preview.group_by, ["principal", "instance_id"]);
+        assert_eq!(preview.breaching_groups, 1);
+        assert_eq!(preview.groups.len(), 2);
+        assert_eq!(preview.groups[0].key["principal"], "sa");
+        assert_eq!(preview.groups[0].count, 3);
+        assert_eq!(
+            preview.groups[0].last_at.as_deref(),
+            Some("2026-03-05T14:30:00Z")
+        );
+        assert!(preview.groups[0].breaching);
+        assert!(!preview.groups[1].breaching);
+        assert_eq!(preview.sample.len(), 1);
+        assert_eq!(preview.sample[0].action, "LOGIN_FAILED");
+        assert_eq!(preview.sample[0].principal, "sa");
+    }
+
+    #[test]
+    fn preview_ranges_cycle_through_all_presets() {
+        assert_eq!(
+            PreviewRange::ALL.map(PreviewRange::key),
+            ["1h", "24h", "7d", "30d", "all"]
+        );
+        assert_eq!(
+            PreviewRange::ALL.map(PreviewRange::label),
+            ["1 h", "24 h", "7 d", "30 d", "Todo"]
+        );
+        assert_eq!(PreviewRange::default(), PreviewRange::Last24h);
+        assert_eq!(PreviewRange::Last1h.window_label(), "la última hora");
+        assert_eq!(PreviewRange::Last24h.window_label(), "las últimas 24 h");
+        assert_eq!(PreviewRange::Last7d.window_label(), "los últimos 7 días");
+        assert_eq!(PreviewRange::Last30d.window_label(), "los últimos 30 días");
+        assert_eq!(PreviewRange::All.window_label(), "todo el tiempo");
+        assert_eq!(PreviewRange::Last30d.next(), PreviewRange::All);
+        assert_eq!(PreviewRange::All.next(), PreviewRange::Last1h);
+        let mut range = PreviewRange::default();
+        for _ in 0..PreviewRange::ALL.len() {
+            range = range.next();
+        }
+        assert_eq!(range, PreviewRange::default());
+    }
+
+    #[test]
+    fn rule_filter_maps_to_audit_filters() {
+        let filter = RuleFilter {
+            category: Some(" login ".into()),
+            action: Some(" LOGIN_FAILED ".into()),
+            success: Some(false),
+            instance: Some("sql-01".into()),
+            database: Some("Sales".into()),
+        };
+        let filters = filters_for_rule_filter(&filter);
+        assert_eq!(filters.category.as_deref(), Some("login"));
+        assert_eq!(filters.q, "LOGIN_FAILED");
+        assert_eq!(filters.success, Some(false));
+        assert_eq!(filters.instance.as_deref(), Some("sql-01"));
+        assert_eq!(filters.database.as_deref(), Some("Sales"));
+        assert_eq!(filters.range, RangePreset::All);
+        assert_eq!(filters.window, None);
+        assert!(!filters.is_empty());
+
+        let blank = RuleFilter {
+            category: Some("  ".into()),
+            action: Some("".into()),
+            success: None,
+            instance: Some(" ".into()),
+            database: Some("".into()),
+        };
+        assert_eq!(filters_for_rule_filter(&blank), Filters::cleared());
+    }
+
+    #[test]
+    fn incident_paths_include_rule_and_status() {
+        assert_eq!(
+            incidents_path(Some("r1"), "all"),
+            "/api/incidents?rule_id=r1&status=all"
+        );
+        assert_eq!(
+            incidents_path(Some("a b"), "open"),
+            "/api/incidents?rule_id=a%20b&status=open"
+        );
+        assert_eq!(incidents_path(None, "open"), "/api/incidents?status=open");
+        assert_eq!(
+            incident_paths(Some("r1"), IncidentStatus::Active),
+            vec![
+                "/api/incidents?rule_id=r1&status=open".to_string(),
+                "/api/incidents?rule_id=r1&status=ack".to_string(),
+            ]
+        );
+        assert_eq!(
+            incident_paths(Some("r1"), IncidentStatus::All),
+            vec!["/api/incidents?rule_id=r1&status=all".to_string()]
+        );
+    }
+
+    #[test]
+    fn incident_status_cycle_includes_all_and_keeps_active_default() {
+        assert_eq!(IncidentStatus::default(), IncidentStatus::Active);
+        assert_eq!(
+            IncidentStatus::ALL,
+            [
+                IncidentStatus::All,
+                IncidentStatus::Open,
+                IncidentStatus::Ack,
+                IncidentStatus::Resolved,
+                IncidentStatus::Active,
+            ]
+        );
+        assert_eq!(IncidentStatus::Active.next(), IncidentStatus::All);
+        assert_eq!(IncidentStatus::All.next(), IncidentStatus::Open);
+        assert_eq!(IncidentStatus::Open.next(), IncidentStatus::Ack);
+        assert_eq!(IncidentStatus::Ack.next(), IncidentStatus::Resolved);
+        assert_eq!(IncidentStatus::Resolved.next(), IncidentStatus::Active);
+        assert_eq!(IncidentStatus::Active.api_statuses(), &["open", "ack"]);
+        assert_eq!(IncidentStatus::All.api_statuses(), &["all"]);
+    }
+
+    #[test]
+    fn preview_body_and_paths_build_requests() {
+        let mut draft = rule_draft();
+        draft.group_by = vec!["principal".into(), "instance_id".into()];
+        let body = preview_body(&draft, PreviewRange::All).unwrap();
+        assert_eq!(body["filter"]["category"], "login");
+        assert_eq!(body["filter"]["action"], "LOGIN_FAILED");
+        assert_eq!(body["filter"]["success"], false);
+        assert_eq!(body["filter"]["instance"], "sql-prod-01");
+        assert_eq!(body["filter"]["database"], "Billing");
+        assert_eq!(body["group_by"], json!(["principal", "instance_id"]));
+        assert_eq!(body["threshold"], 5);
+        assert_eq!(body["window_seconds"], 600);
+        assert_eq!(body["range"], "all");
+        assert!(body.get("name").is_none());
+
+        draft.group_by.clear();
+        assert_eq!(
+            preview_body(&draft, PreviewRange::Last24h).unwrap_err(),
+            "Agrupar por necesita al menos un campo"
+        );
+        assert_eq!(
+            saved_preview_path("r 1", PreviewRange::Last7d),
+            "/api/alarm-rules/r%201/preview?range=7d"
+        );
     }
 
     #[test]
