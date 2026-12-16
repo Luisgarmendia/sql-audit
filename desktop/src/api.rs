@@ -121,6 +121,8 @@ pub struct Event {
     pub principal: String,
     pub client_host: Option<String>,
     pub object_name: Option<String>,
+    #[serde(default)]
+    pub application_name: Option<String>,
     pub success: bool,
     pub severity: String,
     pub session_id: String,
@@ -1527,6 +1529,12 @@ pub fn downloads_dir(home: Option<&str>, is_dir: impl Fn(&Path) -> bool) -> Path
 
 /// Saves installer bytes into the Downloads folder and returns the written path.
 pub fn save_installer(instance_id: &str, os: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    save_download(&installer_filename(instance_id, os), bytes)
+}
+
+/// Saves `bytes` as `filename` in the Downloads folder (current directory when
+/// there is none) and returns the written path.
+pub fn save_download(filename: &str, bytes: &[u8]) -> Result<PathBuf, String> {
     let home = std::env::var("USERPROFILE")
         .ok()
         .or_else(|| std::env::var("HOME").ok());
@@ -1536,7 +1544,7 @@ pub fn save_installer(instance_id: &str, os: &str, bytes: &[u8]) -> Result<PathB
     } else {
         dir
     };
-    let path = dir.join(installer_filename(instance_id, os));
+    let path = dir.join(filename);
     std::fs::write(&path, bytes)
         .map_err(|err| format!("Could not save {}: {err}", path.display()))?;
     Ok(path)

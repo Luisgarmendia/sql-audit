@@ -15,6 +15,9 @@ use crate::api::{
 use crate::format;
 use crate::titlebar;
 
+mod noise_view;
+mod scripts_view;
+
 // Deck palette (design/audit-console/03-deck.html).
 const BG: u32 = 0x050708;
 const BG2: u32 = 0x080b0e;
@@ -73,6 +76,7 @@ pub enum View {
     Databases,
     Agents,
     Alarms,
+    Noise,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -86,6 +90,7 @@ enum Picker {
     Window,
     Instance,
     DashInstance,
+    NoiseInstance,
     Database,
     Outcome,
 }
@@ -95,6 +100,7 @@ enum PickerValue {
     Window(RangePreset),
     Instance(Option<String>),
     DashInstance(Option<String>),
+    NoiseInstance(Option<String>),
     Database(Option<String>),
     Outcome(Option<bool>),
 }
@@ -442,13 +448,14 @@ struct Notice {
 }
 
 impl View {
-    pub const ALL: [View; 6] = [
+    pub const ALL: [View; 7] = [
         View::Dashboard,
         View::Audit,
         View::Instances,
         View::Databases,
         View::Agents,
         View::Alarms,
+        View::Noise,
     ];
 
     pub fn index(self) -> usize {
@@ -459,6 +466,8 @@ impl View {
             View::Databases => 3,
             View::Agents => 4,
             View::Alarms => 5,
+            // Slot 6 belongs to the alarm rules table.
+            View::Noise => 7,
         }
     }
 
@@ -470,6 +479,7 @@ impl View {
             View::Databases => "Databases",
             View::Agents => "Agents",
             View::Alarms => "Alarms",
+            View::Noise => "Noise / Exclusions",
         }
     }
 
@@ -481,6 +491,7 @@ impl View {
             View::Databases => "4",
             View::Agents => "5",
             View::Alarms => "6",
+            View::Noise => "7",
         }
     }
 }
@@ -497,14 +508,14 @@ pub struct ControlPlane {
     loading: bool,
     error: Option<String>,
     last_updated: Option<SystemTime>,
-    selected: [usize; 7],
+    selected: [usize; 8],
     expanded_event: Option<String>,
     search_focused: bool,
     search_draft: String,
     open_picker: Option<Picker>,
     picker_highlight: usize,
     focus_handle: FocusHandle,
-    scroll: [ScrollHandle; 7],
+    scroll: [ScrollHandle; 8],
     fetch_generation: u64,
     dashboard: Option<Dashboard>,
     dashboard_range: DashRange,
@@ -520,6 +531,8 @@ pub struct ControlPlane {
     confirm_delete: Option<String>,
     form: Option<TextForm>,
     instance_detail_generation: u64,
+    noise: noise_view::NoiseState,
+    scripts: Option<scripts_view::ScriptsState>,
 }
 
 impl ControlPlane {
@@ -545,7 +558,7 @@ impl ControlPlane {
             loading: false,
             error: startup_error,
             last_updated: None,
-            selected: [0; 7],
+            selected: [0; 8],
             expanded_event: None,
             search_focused: false,
             search_draft: String::new(),
@@ -568,6 +581,8 @@ impl ControlPlane {
             confirm_delete: None,
             form: None,
             instance_detail_generation: 0,
+            noise: noise_view::NoiseState::new(),
+            scripts: None,
         };
         app.spawn_timers(cx);
         app.refresh(cx);
@@ -652,6 +667,9 @@ impl ControlPlane {
         if self.view == View::Dashboard {
             self.refresh_dashboard(cx);
         }
+        if self.view == View::Noise {
+            self.refresh_noise(cx);
+        }
         self.fetch_generation = self.fetch_generation.wrapping_add(1);
         let generation = self.fetch_generation;
         if let Some(error) = &self.startup_error {
@@ -725,8 +743,9 @@ impl ControlPlane {
                 snapshot.agents.len(),
                 snapshot.alarms.incidents.len(),
                 snapshot.alarms.rules.len(),
+                0,
             ],
-            None => [0; 7],
+            None => [0; 8],
         };
         for (slot, count) in self.selected.iter_mut().zip(counts) {
             *slot = (*slot).min(count.saturating_sub(1));
@@ -738,7 +757,7 @@ impl ControlPlane {
             return 0;
         };
         match self.view {
-            View::Dashboard => 0,
+            View::Dashboard | View::Noise => 0,
             View::Audit => snapshot.events.items.len(),
             View::Instances => snapshot.instances.len(),
             View::Databases => snapshot.databases.len(),
@@ -845,7 +864,9 @@ impl ControlPlane {
                 self.selected[view.index()] = index;
                 self.activate_selection(cx);
             }
-            View::Dashboard | View::Agents | View::Alarms => self.select_row(view, index, cx),
+            View::Dashboard | View::Agents | View::Alarms | View::Noise => {
+                self.select_row(view, index, cx)
+            }
         }
     }
 
@@ -902,7 +923,7 @@ impl ControlPlane {
                 filters.database = Some(database_name);
                 self.open_audit(filters, None, cx);
             }
-            View::Dashboard | View::Agents | View::Alarms => {}
+            View::Dashboard | View::Agents | View::Alarms | View::Noise => {}
         }
     }
 
@@ -994,7 +1015,7 @@ impl ControlPlane {
             self.search_draft.clear();
             self.open_picker = None;
             self.expanded_event = None;
-            self.selected = [0; 7];
+            self.selected = [0; 8];
             self.refresh(cx);
         }
     }
@@ -1010,8 +1031,13 @@ impl ControlPlane {
             self.pending_prepare = None;
             self.confirm_delete = None;
             self.notice = None;
+            self.scripts = None;
+            self.noise.reset_transient();
             if view == View::Dashboard {
                 self.refresh_dashboard(cx);
+            }
+            if view == View::Noise {
+                self.refresh_noise(cx);
             }
             cx.notify();
         }
@@ -1046,6 +1072,9 @@ impl ControlPlane {
             }
             Picker::DashInstance => {
                 self.instance_options(self.dashboard_instance.as_ref(), PickerValue::DashInstance)
+            }
+            Picker::NoiseInstance => {
+                self.instance_options(self.noise.scope(), PickerValue::NoiseInstance)
             }
             Picker::Database => {
                 let mut options = vec![PickerOption {
@@ -1130,6 +1159,7 @@ impl ControlPlane {
             Picker::Window => PickerValue::Window(self.filters.range),
             Picker::Instance => PickerValue::Instance(self.filters.instance.clone()),
             Picker::DashInstance => PickerValue::DashInstance(self.dashboard_instance.clone()),
+            Picker::NoiseInstance => PickerValue::NoiseInstance(self.noise.scope().cloned()),
             Picker::Database => PickerValue::Database(self.filters.database.clone()),
             Picker::Outcome => PickerValue::Outcome(self.filters.success),
         }
@@ -1183,6 +1213,10 @@ impl ControlPlane {
                     self.refresh_dashboard(cx);
                 }
                 cx.notify();
+                return;
+            }
+            (Picker::NoiseInstance, PickerValue::NoiseInstance(instance)) => {
+                self.set_noise_scope(instance, cx);
                 return;
             }
             (Picker::Instance, PickerValue::Instance(instance)) => {
@@ -1248,6 +1282,8 @@ impl ControlPlane {
             self.pending_prepare = None;
             self.confirm_delete = None;
             self.notice = None;
+            self.scripts = None;
+            self.noise.reset_transient();
         }
         self.search_focused = true;
         self.open_picker = None;
@@ -1324,6 +1360,14 @@ impl ControlPlane {
             self.on_search_key(event, cx);
             return;
         }
+        if self.view == View::Noise && self.noise.form.is_some() {
+            self.noise_form_key(event, cx);
+            return;
+        }
+        if self.view == View::Instances && self.scripts_open() {
+            self.scripts_key(event, cx);
+            return;
+        }
         if primary || modifiers.alt {
             return;
         }
@@ -1367,6 +1411,9 @@ impl ControlPlane {
             }
             return;
         }
+        if self.view == View::Noise && self.noise_key(pressed, cx) {
+            return;
+        }
         let alarms = self.view == View::Alarms;
         match pressed {
             "/" => self.focus_search(cx),
@@ -1391,6 +1438,7 @@ impl ControlPlane {
             "n" if self.view == View::Instances => self.open_add_server_form(cx),
             "e" if self.view == View::Instances => self.edit_selected_instance(cx),
             "p" if self.view == View::Instances => self.ask_prepare_os(cx),
+            "s" if self.view == View::Instances => self.open_scripts(cx),
             "j" | "down" => self.move_selection(1, cx),
             "k" | "up" => self.move_selection(-1, cx),
             "enter" => self.activate_selection(cx),
@@ -1401,6 +1449,7 @@ impl ControlPlane {
             "4" => self.set_view(View::Databases, cx),
             "5" => self.set_view(View::Agents, cx),
             "6" => self.set_view(View::Alarms, cx),
+            "7" => self.set_view(View::Noise, cx),
             "r" => self.refresh(cx),
             "q" => cx.quit(),
             _ => {}
@@ -2025,8 +2074,12 @@ impl ControlPlane {
             container = container.child(render_form(form, cx));
         } else if self.unauthorized {
             container = container.child(render_unauthorized_state(self.token.is_none()));
+        } else if self.view == View::Instances && self.scripts_open() {
+            container = container.child(self.render_scripts(cx));
         } else if self.view == View::Dashboard {
             container = container.child(self.render_dashboard(now, cx));
+        } else if self.view == View::Noise {
+            container = container.child(self.render_noise(now, cx));
         } else if let Some(error) = &self.error {
             container = container.child(render_error_state(error));
         } else if let Some(snapshot) = &self.snapshot {
@@ -2037,6 +2090,7 @@ impl ControlPlane {
                 View::Databases => self.render_databases(snapshot, now, cx),
                 View::Agents => self.render_agents(snapshot, now, cx),
                 View::Alarms => self.render_alarms(snapshot, now, cx),
+                View::Noise => self.render_noise(now, cx),
             });
         } else {
             container = container.child(render_loading_state(&self.api_base));
@@ -2243,7 +2297,7 @@ impl ControlPlane {
         }
         let title = match picker {
             Picker::Window => "window",
-            Picker::Instance | Picker::DashInstance => "instance",
+            Picker::Instance | Picker::DashInstance | Picker::NoiseInstance => "instance",
             Picker::Database => "database",
             Picker::Outcome => "outcome",
         };
@@ -2679,7 +2733,7 @@ impl ControlPlane {
         let header = view_header(
             "INSTANCES",
             subtitle,
-            "Click a row/Enter audit · click buttons or n add · e edit · p prepare",
+            "Click a row/Enter audit · click buttons or n add · e edit · p prepare · s scripts",
         );
         let actions = div()
             .flex()
@@ -2697,6 +2751,10 @@ impl ControlPlane {
             .child(
                 action_button("instances-prepare", "Prepare agent (p)", TEXT)
                     .on_click(cx.listener(|this, _, _, cx| this.ask_prepare_os(cx))),
+            )
+            .child(
+                action_button("instances-scripts", "SQL scripts (s)", TEXT)
+                    .on_click(cx.listener(|this, _, _, cx| this.open_scripts(cx))),
             );
         let table_head = table_head(&[
             ("INSTANCE", None),
@@ -3240,6 +3298,9 @@ impl ControlPlane {
     }
 
     fn render_notice(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if let Some(pending) = self.render_pending_exclude(cx) {
+            return Some(pending);
+        }
         if let Some(instance_id) = &self.pending_prepare {
             let windows_id = instance_id.clone();
             let linux_id = instance_id.clone();
@@ -3308,18 +3369,27 @@ impl ControlPlane {
         if self.form.is_some() {
             return "type/space/click edit · Tab/↑↓ field · Enter/click Save · Esc/click Cancel";
         }
+        if self.view == View::Noise && self.noise.form.is_some() {
+            return "type/click edit · Tab/↑↓ field · ←/→ choice · Enter/click Create · Esc/click Cancel";
+        }
+        if self.view == View::Instances && self.scripts_open() {
+            return "j/k script · Tab options · Enter generate · c copy · s save .sql · Esc close · Ctrl+C/S in options";
+        }
         match self.view {
             View::Dashboard => {
-                "click bars/numbers/rows to drill down · t range · r refresh · 1-6 views · q quit"
+                "click bars/numbers/rows to drill down · t range · r refresh · 1-7 views · q quit"
             }
             View::Audit => {
-                "click or j/k select · Enter details · c copy JSON · / search · 1-6 views · r refresh · q quit"
+                "click or j/k select · Enter details · c copy JSON · / search · 1-7 views · r refresh · q quit"
             }
             View::Databases | View::Agents => {
-                "click or j/k select · Enter details · / search · 1-6 views · r refresh · q quit"
+                "click or j/k select · Enter details · / search · 1-7 views · r refresh · q quit"
             }
             View::Instances => {
-                "click or j/k select · Enter audit · click buttons or n add · e edit · p prepare · 1-6 · q quit"
+                "click or j/k select · Enter audit · click buttons or n add · e edit · p prepare · s scripts · 1-7 · q quit"
+            }
+            View::Noise => {
+                "click or j/k select · Tab pane · x/Enter exclude · e toggle · d delete · n new rule · i scope · t range · 1-7 · q quit"
             }
             View::Alarms => {
                 "click or j/k select · Tab pane · click/ a ack · x resolve · e toggle · d delete · n new rule · t template · q quit"
@@ -3336,7 +3406,9 @@ impl ControlPlane {
         } else {
             format!("row {}/{}", self.selected_index() + 1, len)
         };
-        let left = if self.view == View::Dashboard {
+        let left = if self.view == View::Noise {
+            self.noise.status_line()
+        } else if self.view == View::Dashboard {
             format!(
                 "view: dashboard · range: {} · instance: {}",
                 self.dashboard_range.key(),
@@ -3652,6 +3724,7 @@ enum EventFilter {
     Instance,
     Database,
     ClientHost,
+    Application,
     Action,
 }
 
@@ -3662,6 +3735,7 @@ impl EventFilter {
             EventFilter::Instance => "instance",
             EventFilter::Database => "database",
             EventFilter::ClientHost => "client host",
+            EventFilter::Application => "application",
             EventFilter::Action => "action",
         }
     }
@@ -3672,6 +3746,7 @@ impl EventFilter {
             "instance_id" => Some(EventFilter::Instance),
             "database_name" => Some(EventFilter::Database),
             "client_host" => Some(EventFilter::ClientHost),
+            "application_name" => Some(EventFilter::Application),
             "action" => Some(EventFilter::Action),
             _ => None,
         }
@@ -3687,13 +3762,16 @@ fn apply_event_filter(filters: &mut Filters, kind: EventFilter, value: &str) {
             filters.database = None;
         }
         EventFilter::Database => filters.database = Some(value.to_string()),
-        EventFilter::Principal | EventFilter::ClientHost | EventFilter::Action => {
+        EventFilter::Principal
+        | EventFilter::ClientHost
+        | EventFilter::Application
+        | EventFilter::Action => {
             filters.q = value.to_string();
         }
     }
 }
 
-const EVENT_FIELDS: [&str; 15] = [
+const EVENT_FIELDS: [&str; 16] = [
     "id",
     "occurred_at",
     "received_at",
@@ -3706,6 +3784,7 @@ const EVENT_FIELDS: [&str; 15] = [
     "outcome",
     "severity",
     "client_host",
+    "application_name",
     "object_name",
     "session_id",
     "sequence_no",
@@ -3727,6 +3806,7 @@ fn event_field_text(event: &Event, field: &str) -> String {
         "outcome" => if event.success { "success" } else { "failed" }.to_string(),
         "severity" => event.severity.clone(),
         "client_host" => event.client_host.clone().unwrap_or_default(),
+        "application_name" => event.application_name.clone().unwrap_or_default(),
         "object_name" => event.object_name.clone().unwrap_or_default(),
         "session_id" => event.session_id.clone(),
         "sequence_no" => event.sequence_no.to_string(),
@@ -3743,7 +3823,9 @@ fn event_field_display(event: &Event, field: &str, now: DateTime<Utc>) -> String
         ),
         "received_at" => format::format_exact(&event.received_at),
         "database_name" if event.database_name.is_none() => "server level".to_string(),
-        "client_host" | "object_name" if event_field_text(event, field).is_empty() => {
+        "client_host" | "application_name" | "object_name"
+            if event_field_text(event, field).is_empty() =>
+        {
             "—".to_string()
         }
         _ => event_field_text(event, field),
@@ -3775,6 +3857,7 @@ fn event_json_text(event: &Event) -> String {
         "action": event.action,
         "principal": event.principal,
         "client_host": event.client_host,
+        "application_name": event.application_name,
         "object_name": event.object_name,
         "success": event.success,
         "severity": event.severity,
@@ -5185,6 +5268,7 @@ mod tests {
             action: "CREATE_TABLE".to_string(),
             principal: "alice".to_string(),
             client_host: None,
+            application_name: Some("SSMS".to_string()),
             object_name: Some("dbo.t".to_string()),
             success: false,
             severity: "info".to_string(),
@@ -5230,6 +5314,26 @@ mod tests {
         assert_eq!(filters.database, None);
         apply_event_filter(&mut filters, EventFilter::Database, "Sales");
         assert_eq!(filters.database.as_deref(), Some("Sales"));
+    }
+
+    #[test]
+    fn application_name_is_copyable_filterable_and_in_event_json() {
+        let mut event = sample_event();
+        assert_eq!(event_field_text(&event, "application_name"), "SSMS");
+        assert_eq!(
+            EventFilter::for_field("application_name"),
+            Some(EventFilter::Application)
+        );
+        let mut filters = Filters::cleared();
+        apply_event_filter(&mut filters, EventFilter::Application, "SSMS");
+        assert_eq!(filters.q, "SSMS");
+        assert!(event_json_text(&event).contains("\"application_name\": \"SSMS\""));
+        event.application_name = None;
+        assert_eq!(
+            event_field_display(&event, "application_name", Utc::now()),
+            "—"
+        );
+        assert!(EVENT_FIELDS.contains(&"application_name"));
     }
 
     #[test]

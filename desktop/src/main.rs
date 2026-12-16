@@ -4,6 +4,9 @@
 mod api;
 mod app;
 mod format;
+mod inputs;
+mod noise;
+mod scripts;
 mod titlebar;
 
 use gpui::{prelude::*, px, size, App, Bounds, WindowBounds, WindowDecorations, WindowOptions};
