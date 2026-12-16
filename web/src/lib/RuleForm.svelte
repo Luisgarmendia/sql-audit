@@ -1,7 +1,8 @@
 <script>
   import { onDestroy, onMount } from "svelte";
   import { apiJSON } from "./api.js";
-  import { CATEGORIES, GROUP_BY_FIELDS } from "./constants.js";
+  import { CATEGORIES, GROUP_BY_FIELDS, categoryLabel } from "./constants.js";
+  import { t } from "./i18n.svelte.js";
 
   let { instances = [], onClose, onCreated } = $props();
 
@@ -13,6 +14,7 @@
   let groupBy = $state([]);
   let threshold = $state("5");
   let windowMin = $state("10");
+  let silence = $state(0);
   let channel = $state("log");
   let target = $state("");
   let submitting = $state(false);
@@ -21,8 +23,23 @@
   let firstEl = $state();
   let returnFocus = null;
 
+  let targetLabel = $derived(
+    channel === "email"
+      ? t("ruleForm.emailRecipients")
+      : channel === "slack"
+        ? t("ruleForm.slackUrl")
+        : t("ruleForm.webhookUrl")
+  );
+  let targetPlaceholder = $derived(
+    channel === "email"
+      ? t("ruleForm.emailPlaceholder")
+      : channel === "slack"
+        ? t("ruleForm.slackPlaceholder")
+        : t("ruleForm.webhookPlaceholder")
+  );
+
   function applyTemplate() {
-    name = "Brute-force logins";
+    name = t("ruleForm.templateName");
     category = "login";
     action = "LOGIN_FAILED";
     outcome = "any";
@@ -30,26 +47,59 @@
     groupBy = ["principal", "instance_id"];
     threshold = "5";
     windowMin = "10";
+    silence = 0;
     errors = {};
     formError = "";
   }
 
   function validate() {
     const next = {};
-    if (!name.trim()) next.name = "name is required";
-    const t = Number(threshold);
-    if (!Number.isInteger(t) || t < 1) next.threshold = "threshold must be a whole number ≥ 1";
+    if (!name.trim()) next.name = t("ruleForm.requiredName");
+    const thresholdValue = Number(threshold);
+    if (!Number.isInteger(thresholdValue) || thresholdValue < 1) {
+      next.threshold = t("ruleForm.thresholdInvalid");
+    }
     const w = Number(windowMin);
-    if (!Number.isFinite(w) || w <= 0) next.window = "window must be > 0 minutes";
-    if (channel === "webhook" && !/^https?:\/\/\S+$/i.test(target.trim())) {
-      next.target = "webhook needs an http(s) URL";
+    if (!Number.isFinite(w) || w <= 0) next.window = t("ruleForm.windowInvalid");
+    const s = silence === "" || silence === null || silence === undefined ? NaN : Number(silence);
+    if (!Number.isInteger(s) || s < 0) next.silence = t("ruleForm.silenceInvalid");
+    const channelTarget = target.trim();
+    if (channel !== "log") {
+      if (!channelTarget) {
+        next.target = t("ruleForm.targetRequired");
+      } else if (channel === "webhook" && !/^https?:\/\/\S+$/i.test(channelTarget)) {
+        next.target = t("ruleForm.webhookInvalid");
+      } else if (channel === "slack" && !/^https?:\/\/\S+$/i.test(channelTarget)) {
+        next.target = t("ruleForm.slackInvalid");
+      } else if (channel === "email") {
+        const emails = channelTarget
+          .split(",")
+          .map((item) => item.trim())
+          .filter(Boolean);
+        if (
+          emails.length === 0 ||
+          emails.some((email) => !/^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/.test(email))
+        ) {
+          next.target = t("ruleForm.emailInvalid");
+        }
+      }
     }
     return next;
   }
 
   function placeServerError(message) {
     const lower = message.toLowerCase();
-    const map = { name: "name", threshold: "threshold", window: "window", notify: "target", webhook: "target" };
+    const map = {
+      name: "name",
+      threshold: "threshold",
+      window: "window",
+      silence: "silence",
+      notify: "target",
+      channel: "target",
+      webhook: "target",
+      slack: "target",
+      email: "target",
+    };
     for (const [word, field] of Object.entries(map)) {
       if (lower.includes(word)) {
         errors = { [field]: message };
@@ -75,9 +125,10 @@
       group_by: [...groupBy],
       threshold: Number(threshold),
       window_seconds: Math.round(Number(windowMin) * 60),
+      silence_minutes: Number(silence),
       notify_channel: channel,
     };
-    if (channel === "webhook") body.notify_target = target.trim();
+    if (channel !== "log") body.notify_target = target.trim();
     submitting = true;
     try {
       await apiJSON("/api/alarm-rules", { method: "POST", body });
@@ -115,74 +166,95 @@
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <section class="panel" aria-labelledby="rule-panel-title" onkeydown={keydown}>
   <header class="panel-head">
-    <h2 id="rule-panel-title">new alarm rule</h2>
+    <h2 id="rule-panel-title">{t("ruleForm.title")}</h2>
     <span class="panel-actions">
       <button type="button" class="copy-btn" onclick={applyTemplate}>
-        template: Brute-force logins (S5 example)
+        {t("ruleForm.templateButton", { name: t("ruleForm.templateName") })}
       </button>
-      <button type="button" class="copy-btn" onclick={onClose}>close <kbd>esc</kbd></button>
+      <button type="button" class="copy-btn" onclick={onClose}>{t("common.close")} <kbd>esc</kbd></button>
     </span>
   </header>
   <form class="form-grid" onsubmit={submit} novalidate>
     <label class="fld">
-      <span>name *</span>
+      <span>{t("ruleForm.name")}</span>
       <input bind:this={firstEl} bind:value={name} aria-invalid={errors.name ? "true" : undefined} required />
       {#if errors.name}<em class="fld-err">{errors.name}</em>{/if}
     </label>
     <label class="fld">
-      <span>category</span>
+      <span>{t("ruleForm.category")}</span>
       <select bind:value={category}>
-        <option value="">any</option>
-        {#each CATEGORIES as cat (cat.value)}<option value={cat.value}>{cat.label}</option>{/each}
+        <option value="">{t("outcome.any")}</option>
+        {#each CATEGORIES as cat (cat.value)}<option value={cat.value}>{categoryLabel(cat.value)}</option>{/each}
       </select>
     </label>
     <label class="fld">
-      <span>action</span>
+      <span>{t("ruleForm.action")}</span>
       <input bind:value={action} placeholder="LOGIN_FAILED" />
     </label>
     <label class="fld">
-      <span>outcome</span>
+      <span>{t("ruleForm.outcome")}</span>
       <select bind:value={outcome}>
-        <option value="any">any</option>
-        <option value="success">success</option>
-        <option value="failed">failed</option>
+        <option value="any">{t("outcome.any")}</option>
+        <option value="success">{t("outcome.success")}</option>
+        <option value="failed">{t("outcome.failed")}</option>
       </select>
     </label>
     <label class="fld">
-      <span>instance</span>
+      <span>{t("ruleForm.instance")}</span>
       <select bind:value={instance}>
-        <option value="">any</option>
+        <option value="">{t("outcome.any")}</option>
         {#each instances as inst (inst.id)}
           <option value={inst.id}>{inst.name && inst.name !== inst.id ? inst.name + " (" + inst.id + ")" : inst.id}</option>
         {/each}
       </select>
     </label>
     <label class="fld">
-      <span>threshold (events) *</span>
+      <span>{t("ruleForm.threshold")}</span>
       <input bind:value={threshold} inputmode="numeric" aria-invalid={errors.threshold ? "true" : undefined} />
       {#if errors.threshold}<em class="fld-err">{errors.threshold}</em>{/if}
     </label>
     <label class="fld">
-      <span>window (minutes) *</span>
+      <span>{t("ruleForm.window")}</span>
       <input bind:value={windowMin} inputmode="decimal" aria-invalid={errors.window ? "true" : undefined} />
       {#if errors.window}<em class="fld-err">{errors.window}</em>{/if}
     </label>
     <label class="fld">
-      <span>channel</span>
+      <span>{t("ruleForm.silence")}</span>
+      <input
+        type="number"
+        min="0"
+        step="1"
+        inputmode="numeric"
+        bind:value={silence}
+        aria-invalid={errors.silence ? "true" : undefined}
+        aria-describedby="rule-silence-help"
+      />
+      <small id="rule-silence-help">{t("ruleForm.silenceHelp")}</small>
+      {#if errors.silence}<em class="fld-err">{errors.silence}</em>{/if}
+    </label>
+    <label class="fld">
+      <span>{t("ruleForm.channel")}</span>
       <select bind:value={channel}>
-        <option value="log">log</option>
-        <option value="webhook">webhook</option>
+        <option value="log">{t("channel.log")}</option>
+        <option value="webhook">{t("channel.webhook")}</option>
+        <option value="email">{t("channel.email")}</option>
+        <option value="slack">{t("channel.slack")}</option>
       </select>
     </label>
-    {#if channel === "webhook"}
+    {#if channel !== "log"}
       <label class="fld">
-        <span>webhook url *</span>
-        <input type="url" bind:value={target} placeholder="webhook endpoint (http or https URL)" aria-invalid={errors.target ? "true" : undefined} />
+        <span>{targetLabel}</span>
+        <input
+          type={channel === "email" ? "text" : "url"}
+          bind:value={target}
+          placeholder={targetPlaceholder}
+          aria-invalid={errors.target ? "true" : undefined}
+        />
         {#if errors.target}<em class="fld-err">{errors.target}</em>{/if}
       </label>
     {/if}
     <fieldset class="fld-group wide">
-      <legend>group by (one incident per distinct combination)</legend>
+      <legend>{t("ruleForm.groupByLegend")}</legend>
       {#each GROUP_BY_FIELDS as field (field.value)}
         <label class="check">
           <input
@@ -190,16 +262,16 @@
             checked={groupBy.includes(field.value)}
             onchange={(e) => toggleGroup(field.value, e.currentTarget.checked)}
           />
-          <span>{field.label}</span>
+          <span>{t("groupBy." + field.value)}</span>
         </label>
       {/each}
     </fieldset>
     {#if formError}<p class="form-error wide" role="alert">{formError}</p>{/if}
     <div class="form-actions wide">
       <button type="submit" class="copy-btn primary" disabled={submitting}>
-        {submitting ? "creating…" : "create rule"}
+        {submitting ? t("ruleForm.creating") : t("ruleForm.create")}
       </button>
-      <button type="button" class="copy-btn" onclick={onClose}>cancel</button>
+      <button type="button" class="copy-btn" onclick={onClose}>{t("common.cancel")}</button>
     </div>
   </form>
 </section>

@@ -1,6 +1,7 @@
 <script>
   import { categoryLabel } from "./constants.js";
   import { fmtExact, fmtNumber, fmtRelative, isOnline } from "./format.js";
+  import { t } from "./i18n.svelte.js";
 
   let {
     rows,
@@ -46,20 +47,20 @@
 <div class="table-wrap">
   <table class="deck instances-deck" aria-busy={loading}>
     <caption class="sr-only">
-      Registered database instances. Activate a row to open its audit events.
+      {t("instances.caption")}
     </caption>
     <thead>
       <tr>
-        <th>instance</th>
-        <th>name</th>
-        <th>engine</th>
-        <th>host</th>
-        <th>environment</th>
-        <th>categories</th>
-        <th class="num">events</th>
-        <th>last event</th>
-        <th>agent</th>
-        <th><span class="sr-only">actions</span></th>
+        <th>{t("instances.thInstance")}</th>
+        <th>{t("instances.thName")}</th>
+        <th>{t("instances.thEngine")}</th>
+        <th>{t("instances.thHost")}</th>
+        <th>{t("instances.thEnvironment")}</th>
+        <th>{t("instances.thCategories")}</th>
+        <th class="num">{t("instances.thEvents")}</th>
+        <th>{t("instances.thLastEvent")}</th>
+        <th>{t("instances.thAgent")}</th>
+        <th><span class="sr-only">{t("instances.thActions")}</span></th>
       </tr>
     </thead>
     <tbody>
@@ -74,15 +75,15 @@
       {:else if rows === null}
         <tr class="empty-row">
           <td colspan="10">
-            <p>Unable to load instances</p>
-            <p>Use retry to try again.</p>
+            <p>{t("instances.unable")}</p>
+            <p>{t("common.retryHint")}</p>
           </td>
         </tr>
       {:else if rows.length === 0}
         <tr class="empty-row">
           <td colspan="10">
-            <p>No instances registered yet</p>
-            <p>Use “+ add server” to register one and prepare its agent.</p>
+            <p>{t("instances.none")}</p>
+            <p>{t("instances.noneHint")}</p>
           </td>
         </tr>
       {:else}
@@ -92,7 +93,7 @@
             class="clickable"
             class:is-selected={selectedId === row.id}
             tabindex="0"
-            title={"Open audit log for " + row.id}
+            title={t("instances.openAuditFor", { id: row.id })}
             onfocus={() => onSelect?.(row.id)}
             onclick={() => {
               onSelect?.(row.id);
@@ -111,7 +112,7 @@
               {hostLabel(row)}
               {#if row.sql_auth || row.audit_path}
                 <div class="c-faint inst-meta" title={row.audit_path || ""}>
-                  {#if row.sql_auth}{row.sql_auth === "sql" ? "SQL login" : "Windows auth"}{/if}{#if row.sql_auth && row.audit_path} · {/if}{#if row.audit_path}{row.audit_path}{/if}
+                  {#if row.sql_auth}{row.sql_auth === "sql" ? t("instances.sqlLogin") : t("instances.windowsAuth")}{/if}{#if row.sql_auth && row.audit_path} · {/if}{#if row.audit_path}{row.audit_path}{/if}
                 </div>
               {/if}
             </td>
@@ -141,14 +142,14 @@
               {#if row.agent_last_seen_at}
                 <span class={"status " + (isOnline(row.agent_last_seen_at, now) ? "online" : "offline")}>
                   <span class="dot" aria-hidden="true"></span>
-                  {isOnline(row.agent_last_seen_at, now) ? "online" : "offline"}
+                  {isOnline(row.agent_last_seen_at, now) ? t("status.online") : t("status.offline")}
                 </span>
                 <span class="c-faint"> · {fmtRelative(row.agent_last_seen_at, now)}</span>
                 {#if agentVersion(row)}
                   <span class="c-dim"> · v{agentVersion(row)}</span>
                 {/if}
               {:else}
-                <span class="c-faint">no agent</span>
+                <span class="c-faint">{t("instances.noAgent")}</span>
                 {#if agentVersion(row)}
                   <span class="c-dim"> · v{agentVersion(row)}</span>
                 {/if}
@@ -159,37 +160,37 @@
                 <button
                   type="button"
                   class="copy-btn"
-                  title={"Edit " + row.id}
+                  title={t("instances.editTitle", { id: row.id })}
                   onclick={(event) => {
                     event.stopPropagation();
                     onSelect?.(row.id);
                     onEdit?.(row);
                   }}
                 >
-                  edit
+                  {t("instances.edit")}
                 </button>
                 <button
                   type="button"
                   class="copy-btn"
-                  title={"Download the agent bundle for " + row.id}
+                  title={t("instances.prepareTitle", { id: row.id })}
                   onclick={(event) => {
                     event.stopPropagation();
                     onPrepare?.(row);
                   }}
                 >
-                  prepare agent
+                  {t("instances.prepareAgent")}
                 </button>
                 <button
                   type="button"
                   class="copy-btn"
-                  title={"SQL scripts for " + row.id}
+                  title={t("instances.scriptsTitle", { id: row.id })}
                   onclick={(event) => {
                     event.stopPropagation();
                     onSelect?.(row.id);
                     onScripts?.(row);
                   }}
                 >
-                  scripts
+                  {t("instances.scripts")}
                 </button>
               </span>
             </td>

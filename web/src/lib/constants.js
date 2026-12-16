@@ -1,3 +1,5 @@
+import { t } from "./i18n.svelte.js";
+
 export const CATEGORIES = [
   { value: "login", label: "Login" },
   { value: "ddl", label: "DDL" },
@@ -13,7 +15,8 @@ export const CATEGORY_LABELS = Object.fromEntries(
 export const CATEGORY_VALUES = CATEGORIES.map((category) => category.value);
 
 export function categoryLabel(value) {
-  return CATEGORY_LABELS[value] || value || "—";
+  if (CATEGORY_LABELS[value]) return t("category." + value);
+  return value || "—";
 }
 
 export const NAV_ITEMS = [
@@ -24,6 +27,7 @@ export const NAV_ITEMS = [
   { id: "agents", label: "Agents" },
   { id: "alarms", label: "Alarms" },
   { id: "noise", label: "Noise" },
+  { id: "settings", label: "Settings" },
 ];
 
 export const ALARM_STATUSES = [

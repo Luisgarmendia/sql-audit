@@ -1,6 +1,7 @@
 <script>
-  import { CATEGORIES } from "./constants.js";
+  import { CATEGORIES, categoryLabel } from "./constants.js";
   import { bucketFullLabel, bucketTickLabel, fmtNumber } from "./format.js";
+  import { t } from "./i18n.svelte.js";
 
   let { series, bucketSeconds, onBucket } = $props();
 
@@ -75,16 +76,12 @@
   let active = $derived(activeIdx !== null ? series[activeIdx] : null);
 
   function summary(b) {
-    return (
-      bucketFullLabel(b.t, bucketSeconds) +
-      ": " +
-      fmtNumber(total(b)) +
-      " events, " +
-      fmtNumber(b.failed || 0) +
-      " failed (" +
-      CATEGORIES.map((c) => c.value + " " + (b[c.value] || 0)).join(", ") +
-      ")"
-    );
+    return t("chart.summary", {
+      bucket: bucketFullLabel(b.t, bucketSeconds),
+      total: fmtNumber(total(b)),
+      failed: fmtNumber(b.failed || 0),
+      cats: CATEGORIES.map((c) => categoryLabel(c.value) + " " + (b[c.value] || 0)).join(", "),
+    });
   }
 
   let tipLeft = $derived.by(() => {
@@ -119,7 +116,7 @@
     height={HEIGHT}
     role="group"
     tabindex="0"
-    aria-label="Activity by time bucket. Use left and right arrow keys to move between buckets and Enter to open the audit log for that bucket."
+    aria-label={t("chart.aria")}
     onkeydown={onKeydown}
     onfocus={() => {
       focused = true;
@@ -174,23 +171,23 @@
   {#if active}
     <div class="tip" style={"left:" + tipLeft + "px"} aria-hidden="true">
       <div class="tip-head">{bucketFullLabel(active.t, bucketSeconds)}</div>
-      <div class="tip-row"><span>total</span><b>{fmtNumber(total(active))}</b></div>
+      <div class="tip-row"><span>{t("chart.total")}</span><b>{fmtNumber(total(active))}</b></div>
       {#each CATEGORIES as c (c.value)}
         <div class={"tip-row cat-" + c.value}>
-          <span class="cat-tag">{c.label}</span><b>{fmtNumber(active[c.value] || 0)}</b>
+          <span class="cat-tag">{categoryLabel(c.value)}</span><b>{fmtNumber(active[c.value] || 0)}</b>
         </div>
       {/each}
-      <div class="tip-row tip-failed"><span>✕ failed</span><b>{fmtNumber(active.failed || 0)}</b></div>
+      <div class="tip-row tip-failed"><span>{t("chart.failed")}</span><b>{fmtNumber(active.failed || 0)}</b></div>
     </div>
   {/if}
 
   <div class="sr-only" role="status">{focused && active ? summary(active) : ""}</div>
 
-  <ul class="legend" aria-label="Legend">
+  <ul class="legend" aria-label={t("chart.legendAria")}>
     {#each CATEGORIES as c (c.value)}
-      <li class={"cat-" + c.value}><span class="cat-tag">{c.label}</span></li>
+      <li class={"cat-" + c.value}><span class="cat-tag">{categoryLabel(c.value)}</span></li>
     {/each}
-    <li class="legend-failed"><svg width="18" height="10" aria-hidden="true"><path d="M0 5 H18" class="failed-line" /><path d="M9 1 l4 4 l-4 4 l-4 -4 z" class="failed-mark" /></svg> failed</li>
+    <li class="legend-failed"><svg width="18" height="10" aria-hidden="true"><path d="M0 5 H18" class="failed-line" /><path d="M9 1 l4 4 l-4 4 l-4 -4 z" class="failed-mark" /></svg> {t("chart.legendFailed")}</li>
   </ul>
 </div>
 

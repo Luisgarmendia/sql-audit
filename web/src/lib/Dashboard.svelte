@@ -1,6 +1,7 @@
 <script>
   import { DASHBOARD_RANGES, RANGES, categoryLabel } from "./constants.js";
   import { fmtExact, fmtNumber, fmtRelative, timeOf } from "./format.js";
+  import { t } from "./i18n.svelte.js";
   import ActivityChart from "./ActivityChart.svelte";
 
   let {
@@ -27,7 +28,7 @@
   let isEmpty = $derived(Boolean(data) && (data.totals?.events || 0) === 0);
   let rangeLabel = $derived.by(() => {
     const item = RANGES.find((r) => r.value === range);
-    return item ? item.label : range;
+    return item ? t("range." + item.value) : range;
   });
 
   function windowPatch(extra = {}) {
@@ -42,16 +43,11 @@
   }
 
   const summaryItems = [
-    { key: "events", label: "events", patch: {} },
-    { key: "failed", label: "failed", patch: { outcome: "failed" }, bad: true },
-    {
-      key: "failed_logins",
-      label: "failed logins",
-      patch: { category: "login", outcome: "failed" },
-      bad: true,
-    },
-    { key: "ddl", label: "DDL changes", patch: { category: "ddl" } },
-    { key: "permission", label: "permission changes", patch: { category: "permission" } },
+    { key: "events", patch: {} },
+    { key: "failed", patch: { outcome: "failed" }, bad: true },
+    { key: "failed_logins", patch: { category: "login", outcome: "failed" }, bad: true },
+    { key: "ddl", patch: { category: "ddl" } },
+    { key: "permission", patch: { category: "permission" } },
   ];
 
   function recentWindow(item) {
@@ -77,9 +73,9 @@
   }
 </script>
 
-<section class="dash" aria-busy={loading} aria-label="Dashboard">
+<section class="dash" aria-busy={loading} aria-label={t("dashboard.aria")}>
   <div class="dash-head">
-    <div class="seg-group" role="group" aria-label="Time range">
+    <div class="seg-group" role="group" aria-label={t("dashboard.timeRangeAria")}>
       {#each DASHBOARD_RANGES as item (item.value)}
         <button
           type="button"
@@ -87,26 +83,26 @@
           aria-pressed={range === item.value}
           onclick={() => onRange(item.value)}
         >
-          {item.label}
+          {t("rangeShort." + item.value)}
         </button>
       {/each}
     </div>
     <label class="f">
-      <span class="f-label">instance</span>
+      <span class="f-label">{t("filters.instance")}</span>
       <select
-        aria-label="Instance"
+        aria-label={t("filters.instanceAria")}
         value={instance}
         onchange={(event) => onInstance(event.currentTarget.value)}
       >
-        <option value="">all</option>
+        <option value="">{t("common.all")}</option>
         {#each instanceOptions as option (option.value)}
           <option value={option.value}>{option.label}</option>
         {/each}
       </select>
     </label>
     <span class="dash-fresh" role="status">{freshnessText}</span>
-    <button type="button" class="mini-btn" onclick={onRefresh} title="Refresh dashboard">
-      ↻ refresh
+    <button type="button" class="mini-btn" onclick={onRefresh} title={t("dashboard.refreshTitle")}>
+      ↻ {t("common.refresh")}
     </button>
   </div>
 
@@ -129,18 +125,18 @@
     </div>
   {:else if !data}
     <div class="dash-panel dash-empty" role="alert">
-      <p>Unable to load dashboard</p>
-      <button type="button" class="copy-btn" onclick={onRetry}>retry</button>
+      <p>{t("dashboard.unable")}</p>
+      <button type="button" class="copy-btn" onclick={onRetry}>{t("common.retry")}</button>
     </div>
   {:else}
     {#if failed}
       <p class="dash-stale" role="status">
-        Showing the last successful load · refresh failed.
-        <button type="button" class="copy-btn" onclick={onRetry}>retry</button>
+        {t("dashboard.stale")}
+        <button type="button" class="copy-btn" onclick={onRetry}>{t("common.retry")}</button>
       </p>
     {/if}
 
-    <ul class="summary" aria-label="Summary for the selected window">
+    <ul class="summary" aria-label={t("dashboard.summaryAria")}>
       {#each summaryItems as item (item.key)}
         <li>
           <button
@@ -148,25 +144,25 @@
             class="summary-item"
             class:bad={item.bad && (data.totals?.[item.key] || 0) > 0}
             onclick={() => onAudit(windowPatch(item.patch))}
-            title={"Open audit log: " + item.label}
+            title={t("dashboard.openAuditFor", { label: t("dashboard.summary." + item.key) })}
           >
             <b>{fmtNumber(data.totals?.[item.key] || 0)}</b>
-            <span>{item.label}</span>
+            <span>{t("dashboard.summary." + item.key)}</span>
           </button>
         </li>
       {/each}
     </ul>
 
     <div class="dash-panel">
-      <h2 class="dash-title">Activity <span>events per bucket · click a bar to open it in the audit log</span></h2>
+      <h2 class="dash-title">{t("dashboard.activity")} <span>{t("dashboard.activitySub")}</span></h2>
       {#if isEmpty}
         <div class="dash-empty">
           {#if range === "all"}
-            <p>No audit events yet</p>
+            <p>{t("dashboard.noEventsYet")}</p>
           {:else}
-            <p>No events in this window — try a wider range (7d, 30d or All)</p>
+            <p>{t("dashboard.noEventsWindow")}</p>
           {/if}
-          <p>Window: {rangeLabel}</p>
+          <p>{t("dashboard.window", { label: rangeLabel })}</p>
         </div>
       {:else}
         <ActivityChart
@@ -179,13 +175,13 @@
 
     <div class="dash-grid">
       <div class="dash-panel">
-        <h2 class="dash-title">Failed logins <span>top sources</span></h2>
+        <h2 class="dash-title">{t("dashboard.failedLogins")} <span>{t("dashboard.topSources")}</span></h2>
         <div class="rank-cols">
-          {#each [{ title: "principals", rows: data.top_failed_principals || [], key: "principal" }, { title: "client hosts", rows: data.top_failed_hosts || [], key: "client_host" }] as list (list.title)}
+          {#each [{ titleKey: "dashboard.principals", rows: data.top_failed_principals || [], key: "principal" }, { titleKey: "dashboard.clientHosts", rows: data.top_failed_hosts || [], key: "client_host" }] as list (list.titleKey)}
             <div>
-              <h3 class="dash-sub">{list.title}</h3>
+              <h3 class="dash-sub">{t(list.titleKey)}</h3>
               {#if list.rows.length === 0}
-                <p class="dash-none">none in this range</p>
+                <p class="dash-none">{t("dashboard.noneRange")}</p>
               {:else}
                 <ol class="rank">
                   {#each list.rows as row (row[list.key] || "—")}
@@ -197,7 +193,7 @@
                           onAudit(
                             windowPatch({ q: row[list.key], category: "login", outcome: "failed" })
                           )}
-                        title={"Open failed logins for " + row[list.key]}
+                        title={t("dashboard.openFailedFor", { name: row[list.key] })}
                       >
                         <span class="rank-name">{row[list.key] || "—"}</span>
                         <b class="rank-count">{fmtNumber(row.count)}</b>
@@ -213,22 +209,22 @@
       </div>
 
       <div class="dash-panel">
-        <h2 class="dash-title">Alarms <span>incidents</span></h2>
+        <h2 class="dash-title">{t("dashboard.alarms")} <span>{t("dashboard.incidents")}</span></h2>
         <p class="alarm-counts">
           <button type="button" class="summary-item" class:bad={(data.incidents?.open || 0) > 0} onclick={() => onNavigate("alarms")}>
-            <b>{fmtNumber(data.incidents?.open || 0)}</b><span>open</span>
+            <b>{fmtNumber(data.incidents?.open || 0)}</b><span>{t("dashboard.open")}</span>
           </button>
           <button type="button" class="summary-item" onclick={() => onNavigate("alarms")}>
-            <b>{fmtNumber(data.incidents?.ack || 0)}</b><span>ack</span>
+            <b>{fmtNumber(data.incidents?.ack || 0)}</b><span>{t("dashboard.ack")}</span>
           </button>
         </p>
         {#if (data.incidents?.latest || []).length === 0}
-          <p class="dash-none">no open or acknowledged incidents</p>
+          <p class="dash-none">{t("dashboard.noIncidents")}</p>
         {:else}
           <table class="deck mini">
-            <caption class="sr-only">Latest incidents. Activate a row to open the alarms view.</caption>
+            <caption class="sr-only">{t("dashboard.latestIncidentsCaption")}</caption>
             <thead>
-              <tr><th scope="col">rule</th><th scope="col">group</th><th scope="col" class="num">events</th><th scope="col">opened</th></tr>
+              <tr><th scope="col">{t("dashboard.thRule")}</th><th scope="col">{t("dashboard.thGroup")}</th><th scope="col" class="num">{t("dashboard.thEvents")}</th><th scope="col">{t("dashboard.thOpened")}</th></tr>
             </thead>
             <tbody>
               {#each data.incidents.latest as inc (inc.id)}
@@ -254,17 +250,17 @@
 
     <div class="dash-grid wide-left">
       <div class="dash-panel">
-        <h2 class="dash-title">Recent changes <span>DDL + permission</span></h2>
+        <h2 class="dash-title">{t("dashboard.recentChanges")} <span>{t("dashboard.recentChangesSub")}</span></h2>
         {#if (data.recent_changes || []).length === 0}
-          <p class="dash-none">no DDL or permission changes in this range</p>
+          <p class="dash-none">{t("dashboard.noRecent")}</p>
         {:else}
           <div class="table-wrap">
             <table class="deck mini">
-              <caption class="sr-only">Recent DDL and permission changes. Activate a row to open it in the audit log.</caption>
+              <caption class="sr-only">{t("dashboard.recentCaption")}</caption>
               <thead>
                 <tr>
-                  <th scope="col">time</th><th scope="col">instance</th><th scope="col">database</th>
-                  <th scope="col">action</th><th scope="col">principal</th><th scope="col">object</th>
+                  <th scope="col">{t("dashboard.thTime")}</th><th scope="col">{t("dashboard.thInstance")}</th><th scope="col">{t("dashboard.thDatabase")}</th>
+                  <th scope="col">{t("dashboard.thAction")}</th><th scope="col">{t("dashboard.thPrincipal")}</th><th scope="col">{t("dashboard.thObject")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -282,7 +278,7 @@
                       <span class="sr-only">{timeOf(item.occurred_at)} UTC</span>
                     </td>
                     <td class="c-dim">{item.instance_id || "—"}</td>
-                    <td class={item.database_name ? "c-dim" : "c-server"}>{item.database_name || "server"}</td>
+                    <td class={item.database_name ? "c-dim" : "c-server"}>{item.database_name || t("common.server")}</td>
                     <td class="c-action">
                       <span class={"cat-tag cat-" + item.category}><span class="sr-only">{categoryLabel(item.category)}</span></span> {item.action || "—"}
                     </td>
@@ -297,21 +293,21 @@
       </div>
 
       <div class="dash-panel">
-        <h2 class="dash-title">Fleet <span>agents</span></h2>
+        <h2 class="dash-title">{t("dashboard.fleet")} <span>{t("dashboard.fleetSub")}</span></h2>
         <p class="alarm-counts">
-          <span class="summary-item static"><b>{fmtNumber(data.fleet?.instances || 0)}</b><span>instances</span></span>
+          <span class="summary-item static"><b>{fmtNumber(data.fleet?.instances || 0)}</b><span>{t("overview.instances")}</span></span>
           <button type="button" class="summary-item" onclick={() => onNavigate("agents")}>
-            <b class="ok">{fmtNumber(data.fleet?.agents_online || 0)}</b><span>online</span>
+            <b class="ok">{fmtNumber(data.fleet?.agents_online || 0)}</b><span>{t("status.online")}</span>
           </button>
           <button type="button" class="summary-item" class:bad={(data.fleet?.agents_offline || 0) > 0} onclick={() => onNavigate("agents")}>
-            <b>{fmtNumber(data.fleet?.agents_offline || 0)}</b><span>offline</span>
+            <b>{fmtNumber(data.fleet?.agents_offline || 0)}</b><span>{t("status.offline")}</span>
           </button>
           <button type="button" class="summary-item" class:bad={(data.fleet?.instances_without_agent || 0) > 0} onclick={() => onNavigate("instances")}>
-            <b>{fmtNumber(data.fleet?.instances_without_agent || 0)}</b><span>no agent</span>
+            <b>{fmtNumber(data.fleet?.instances_without_agent || 0)}</b><span>{t("dashboard.noAgent")}</span>
           </button>
         </p>
         {#if (data.fleet?.items || []).length === 0}
-          <p class="dash-none">no instances registered</p>
+          <p class="dash-none">{t("dashboard.noInstances")}</p>
         {:else}
           <ul class="fleet-list">
             {#each data.fleet.items as inst (inst.id)}
@@ -320,24 +316,24 @@
                   type="button"
                   class="fleet-main"
                   onclick={() => onAudit({ instance: inst.id })}
-                  title={"Open audit log for " + inst.id}
+                  title={t("dashboard.openAuditForId", { id: inst.id })}
                 >
                   <span class={"fleet-state " + (inst.agent_online ? "ok" : "off")}>
-                    <span class="dot" aria-hidden="true"></span>{inst.agent_online ? "online" : "offline"}
+                    <span class="dot" aria-hidden="true"></span>{inst.agent_online ? t("status.online") : t("status.offline")}
                   </span>
                   <span class="fleet-name">{inst.name && inst.name !== inst.id ? inst.name : inst.id}</span>
-                  <span class="fleet-meta" title={fmtExact(inst.agent_last_seen_at)}>seen {fmtRelative(inst.agent_last_seen_at, now)}</span>
-                  <span class="fleet-meta" title={fmtExact(inst.last_event_at)}>event {fmtRelative(inst.last_event_at, now)}</span>
+                  <span class="fleet-meta" title={fmtExact(inst.agent_last_seen_at)}>{t("dashboard.seen", { rel: fmtRelative(inst.agent_last_seen_at, now) })}</span>
+                  <span class="fleet-meta" title={fmtExact(inst.last_event_at)}>{t("dashboard.event", { rel: fmtRelative(inst.last_event_at, now) })}</span>
                   <b class="fleet-count">{fmtNumber(inst.events_in_range || 0)}</b>
                 </button>
                 <button
                   type="button"
                   class="mini-btn"
                   onclick={() => onNavigate("agents")}
-                  aria-label={"Open agents for " + inst.id}
-                  title="Open agents view"
+                  aria-label={t("dashboard.openAgentsFor", { id: inst.id })}
+                  title={t("dashboard.openAgentsView")}
                 >
-                  agents
+                  {t("dashboard.agentsButton")}
                 </button>
               </li>
             {/each}

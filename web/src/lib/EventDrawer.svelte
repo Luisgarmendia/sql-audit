@@ -1,6 +1,8 @@
 <script>
   import { onDestroy } from "svelte";
+  import { categoryLabel } from "./constants.js";
   import { fmtRelative, fmtUtc, prettyJSON } from "./format.js";
+  import { t } from "./i18n.svelte.js";
 
   let { event, loading, error, now, onRetry } = $props();
 
@@ -56,77 +58,77 @@
     <div class="expander">
       <dl class="facts">
         <div>
-          <dt>id</dt>
+          <dt>{t("event.facts.id")}</dt>
           <dd>{event.id}</dd>
         </div>
         <div>
-          <dt>occurred_at</dt>
+          <dt>{t("event.facts.occurred_at")}</dt>
           <dd>{fmtUtc(event.occurred_at)} · {fmtRelative(event.occurred_at, now)}</dd>
         </div>
         <div>
-          <dt>received_at</dt>
+          <dt>{t("event.facts.received_at")}</dt>
           <dd>{fmtUtc(event.received_at)}</dd>
         </div>
         <div>
-          <dt>instance_id</dt>
+          <dt>{t("event.facts.instance_id")}</dt>
           <dd>{event.instance_id || "—"}</dd>
         </div>
         <div>
-          <dt>database_name</dt>
-          <dd>{event.database_name ? event.database_name : "server level"}</dd>
+          <dt>{t("event.facts.database_name")}</dt>
+          <dd>{event.database_name ? event.database_name : t("event.serverLevel")}</dd>
         </div>
         <div>
-          <dt>engine</dt>
+          <dt>{t("event.facts.engine")}</dt>
           <dd>{event.engine || "—"}</dd>
         </div>
         <div>
-          <dt>category</dt>
-          <dd>{event.category || "—"}</dd>
+          <dt>{t("event.facts.category")}</dt>
+          <dd>{event.category ? categoryLabel(event.category) : "—"}</dd>
         </div>
         <div>
-          <dt>action</dt>
+          <dt>{t("event.facts.action")}</dt>
           <dd>{event.action || "—"}</dd>
         </div>
         <div>
-          <dt>principal</dt>
+          <dt>{t("event.facts.principal")}</dt>
           <dd>{event.principal || "—"}</dd>
         </div>
         <div>
-          <dt>client_host</dt>
+          <dt>{t("event.facts.client_host")}</dt>
           <dd>{event.client_host || "—"}</dd>
         </div>
         <div>
-          <dt>application_name</dt>
+          <dt>{t("event.facts.application_name")}</dt>
           <dd>{event.application_name || "—"}</dd>
         </div>
         <div>
-          <dt>object_name</dt>
+          <dt>{t("event.facts.object_name")}</dt>
           <dd>{event.object_name || "—"}</dd>
         </div>
         <div>
-          <dt>outcome</dt>
-          <dd class={outcomeOk ? "ok" : "fail"}>{outcomeOk ? "success" : "failed"}</dd>
+          <dt>{t("event.facts.outcome")}</dt>
+          <dd class={outcomeOk ? "ok" : "fail"}>{outcomeOk ? t("outcome.success") : t("outcome.failed")}</dd>
         </div>
         <div>
-          <dt>severity</dt>
+          <dt>{t("event.facts.severity")}</dt>
           <dd>{event.severity || "—"}</dd>
         </div>
         <div>
-          <dt>session_id</dt>
+          <dt>{t("event.facts.session_id")}</dt>
           <dd>{event.session_id || "—"}</dd>
         </div>
         <div>
-          <dt>sequence_no</dt>
+          <dt>{t("event.facts.sequence_no")}</dt>
           <dd>{event.sequence_no ?? "—"}</dd>
         </div>
       </dl>
 
       <div class="raw-block">
         <div class="raw-head">
-          <h3>raw payload</h3>
+          <h3>{t("event.rawPayload")}</h3>
           <div class="raw-actions">
             {#if loading}
-              <span class="detail-sync" aria-live="polite">syncing…</span>
+              <span class="detail-sync" aria-live="polite">{t("event.syncing")}</span>
             {/if}
             <button
               type="button"
@@ -134,29 +136,29 @@
               onclick={copyJSON}
               disabled={!prettyRaw}
             >
-              {copied === "copied" ? "copied" : copied === "failed" ? "copy failed" : "copy json"}
+              {copied === "copied" ? t("common.copied") : copied === "failed" ? t("common.copyFailed") : t("common.copyJson")}
             </button>
           </div>
         </div>
         {#if error}
           <div class="detail-error" role="alert">
             <span>{error}</span>
-            <button type="button" class="copy-btn" onclick={onRetry}>retry</button>
+            <button type="button" class="copy-btn" onclick={onRetry}>{t("common.retry")}</button>
           </div>
         {/if}
         {#if prettyRaw}
           <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-          <pre class="raw" tabindex="0" aria-label={"Raw JSON for " + (event.action || "event")}
+          <pre class="raw" tabindex="0" aria-label={t("event.rawAria", { action: event.action || t("event.eventFallback") })}
             >{prettyRaw}</pre
           >
         {:else}
-          <p class="c-faint">No raw payload recorded.</p>
+          <p class="c-faint">{t("event.noRaw")}</p>
         {/if}
         <span class="sr-only" aria-live="polite">
           {copied === "copied"
-            ? "Copied JSON to clipboard"
+            ? t("event.copiedAria")
             : copied === "failed"
-              ? "Could not copy JSON"
+              ? t("event.copyFailedAria")
               : ""}
         </span>
       </div>

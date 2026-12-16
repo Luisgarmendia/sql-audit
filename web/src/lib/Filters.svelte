@@ -1,6 +1,7 @@
 <script>
-  import { CATEGORIES, OUTCOMES, RANGES } from "./constants.js";
+  import { CATEGORIES, OUTCOMES, RANGES, categoryLabel } from "./constants.js";
   import { fmtNumber, isoToLocalInput, localInputToISO } from "./format.js";
+  import { t } from "./i18n.svelte.js";
 
   let {
     filters,
@@ -40,14 +41,14 @@
 </script>
 
 <div class="querybar">
-  <div class="tabs" role="group" aria-label="Filter by category">
+  <div class="tabs" role="group" aria-label={t("category.filterBy")}>
     <button
       type="button"
       class="tab"
       aria-pressed={filters.category === ""}
       onclick={() => onToggleCategory("all")}
     >
-      <span class="br" aria-hidden="true">[</span>all<span class="n">{categoryCount("")}</span
+      <span class="br" aria-hidden="true">[</span>{t("category.all")}<span class="n">{categoryCount("")}</span
       ><span class="br" aria-hidden="true">]</span>
     </button>
     {#each CATEGORIES as category (category.value)}
@@ -57,7 +58,7 @@
         aria-pressed={filters.category === category.value}
         onclick={() => onToggleCategory(category.value)}
       >
-        <span class="br" aria-hidden="true">[</span>{category.value}<span class="n"
+        <span class="br" aria-hidden="true">[</span>{categoryLabel(category.value)}<span class="n"
           >{categoryCount(category.value)}</span
         ><span class="br" aria-hidden="true">]</span>
       </button>
@@ -67,12 +68,12 @@
   <div class="filters">
     <label class="f">
       <span class="f-label" aria-hidden="true">/</span>
-      <span class="sr-only">Search audit events</span>
+      <span class="sr-only">{t("filters.searchAria")}</span>
       <input
         type="search"
         bind:this={searchEl}
         value={filters.q}
-        placeholder="search action, principal, host…"
+        placeholder={t("filters.searchPlaceholder")}
         autocomplete="off"
         spellcheck="false"
         oninput={(event) => onSearchInput(event.currentTarget.value)}
@@ -81,35 +82,35 @@
     </label>
 
     <label class="f">
-      <span class="f-label">window</span>
+      <span class="f-label">{t("filters.window")}</span>
       <select
-        aria-label="Time range"
+        aria-label={t("filters.timeRangeAria")}
         value={filters.range}
         onchange={(event) => onFilterChange("range", event.currentTarget.value)}
       >
         {#each RANGES as range (range.value)}
-          <option value={range.value}>{range.label}</option>
+          <option value={range.value}>{t("range." + range.value)}</option>
         {/each}
       </select>
     </label>
 
     {#if filters.range === "custom"}
       <label class="f">
-        <span class="f-label">from</span>
+        <span class="f-label">{t("filters.from")}</span>
         <input
           type="datetime-local"
           class="dt-input"
-          aria-label="From time"
+          aria-label={t("filters.fromAria")}
           value={isoToLocalInput(filters.from)}
           onchange={(event) => onFilterChange("from", localInputToISO(event.currentTarget.value))}
         />
       </label>
       <label class="f">
-        <span class="f-label">to</span>
+        <span class="f-label">{t("filters.to")}</span>
         <input
           type="datetime-local"
           class="dt-input"
-          aria-label="To time"
+          aria-label={t("filters.toAria")}
           value={isoToLocalInput(filters.to)}
           onchange={(event) => onFilterChange("to", localInputToISO(event.currentTarget.value))}
         />
@@ -117,13 +118,13 @@
     {/if}
 
     <label class="f">
-      <span class="f-label">instance</span>
+      <span class="f-label">{t("filters.instance")}</span>
       <select
-        aria-label="Instance"
+        aria-label={t("filters.instanceAria")}
         value={filters.instance}
         onchange={(event) => onFilterChange("instance", event.currentTarget.value)}
       >
-        <option value="">all</option>
+        <option value="">{t("common.all")}</option>
         {#each instanceOptions as option (option.value)}
           <option value={option.value}>{option.label}</option>
         {/each}
@@ -131,13 +132,13 @@
     </label>
 
     <label class="f">
-      <span class="f-label">database</span>
+      <span class="f-label">{t("filters.database")}</span>
       <select
-        aria-label="Database"
+        aria-label={t("filters.databaseAria")}
         value={filters.database}
         onchange={(event) => onFilterChange("database", event.currentTarget.value)}
       >
-        <option value="">all</option>
+        <option value="">{t("common.all")}</option>
         {#each databaseOptions as name (name)}
           <option value={name}>{name}</option>
         {/each}
@@ -145,14 +146,14 @@
     </label>
 
     <label class="f">
-      <span class="f-label">outcome</span>
+      <span class="f-label">{t("filters.outcome")}</span>
       <select
-        aria-label="Outcome"
+        aria-label={t("filters.outcomeAria")}
         value={filters.outcome}
         onchange={(event) => onFilterChange("outcome", event.currentTarget.value)}
       >
         {#each OUTCOMES as outcome (outcome.value)}
-          <option value={outcome.value}>{outcome.label}</option>
+          <option value={outcome.value}>{t("outcome." + outcome.value)}</option>
         {/each}
       </select>
     </label>
@@ -163,7 +164,7 @@
         class="clear-btn"
         onclick={() => onClearAll({ focusSearch: true })}
       >
-        clear
+        {t("filters.clear")}
       </button>
     {/if}
   </div>

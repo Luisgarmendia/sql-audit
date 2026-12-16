@@ -206,6 +206,50 @@ button:disabled {
   accent-color: var(--accent);
 }
 
+.lang-toggle {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--line-2);
+  border-radius: 5px;
+  background: var(--bg-3);
+  overflow: hidden;
+}
+
+.lang-btn {
+  min-height: 24px;
+  padding: 1px 6px;
+  border: 0;
+  border-right: 1px solid var(--line-2);
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.lang-btn:last-child {
+  border-right: 0;
+}
+
+.lang-btn:hover {
+  color: var(--text);
+}
+
+.lang-btn.active {
+  background: var(--sel-bg);
+  color: var(--accent);
+  box-shadow: inset 0 -1px 0 var(--sel-bar);
+}
+
+.login-lang {
+  display: inline-flex;
+  align-self: flex-end;
+  border: 1px solid var(--line-2);
+  border-radius: 5px;
+  background: var(--bg-3);
+  overflow: hidden;
+}
+
 .palette-btn,
 .mini-btn {
   display: inline-flex;

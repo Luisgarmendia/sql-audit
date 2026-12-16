@@ -5,6 +5,7 @@
   import { AUTO_REFRESH_MS, NAV_ITEMS, PAGE_SIZE, RANGES } from "./lib/constants.js";
   import { clearError, errorState, reportError } from "./lib/errors.svelte.js";
   import { fmtNumber, fmtRelative, rangeBounds } from "./lib/format.js";
+  import { locale, setLocale, t } from "./lib/i18n.svelte.js";
   import { buildQuery, DEFAULT_FILTERS, parseUrlState } from "./lib/url.js";
   import AgentsTable from "./lib/AgentsTable.svelte";
   import AlarmsView from "./lib/AlarmsView.svelte";
@@ -18,6 +19,7 @@
   import NavPanel from "./lib/NavPanel.svelte";
   import NoiseView from "./lib/NoiseView.svelte";
   import SqlScripts from "./lib/SqlScripts.svelte";
+  import SettingsView from "./lib/SettingsView.svelte";
   import Overview from "./lib/Overview.svelte";
 
   const initial = parseUrlState(typeof window !== "undefined" ? window.location.search : "");
@@ -89,11 +91,13 @@
 
   let freshnessText = $derived.by(() => {
     if (lastUpdatedAt === null) {
-      if (mainError) return "unavailable";
-      return busy ? "loading…" : "not updated";
+      if (mainError) return t("app.unavailable");
+      return busy ? t("app.loading") : t("app.notUpdated");
     }
-    const updated = "updated " + fmtRelative(new Date(lastUpdatedAt).toISOString(), nowMs);
-    return stale ? "stale · " + updated : updated;
+    const updated = t("app.updated", {
+      rel: fmtRelative(new Date(lastUpdatedAt).toISOString(), nowMs),
+    });
+    return stale ? t("app.stale", { updated }) : updated;
   });
 
   let brandPath = $derived.by(() => {
@@ -130,7 +134,7 @@
 
   let rangeLabel = $derived.by(() => {
     const range = RANGES.find((item) => item.value === filters.range);
-    return range ? range.label : filters.range;
+    return range ? t("range." + range.value) : filters.range;
   });
 
   let windowText = $derived.by(() => {
@@ -138,7 +142,9 @@
       const from = filters.from
         ? filters.from.replace("T", " ").replace(/\.\d+Z$/, "Z")
         : "…";
-      const to = filters.to ? filters.to.replace("T", " ").replace(/\.\d+Z$/, "Z") : "now";
+      const to = filters.to
+        ? filters.to.replace("T", " ").replace(/\.\d+Z$/, "Z")
+        : t("common.now");
       return from + " → " + to;
     }
     return rangeLabel;
@@ -151,7 +157,7 @@
     if (filters.instance) parts.push("instance=" + filters.instance);
     if (filters.database) parts.push("database=" + filters.database);
     if (filters.outcome !== "any") parts.push("outcome=" + filters.outcome);
-    return parts.length ? parts.join(", ") : "none";
+    return parts.length ? parts.join(", ") : t("common.none");
   });
 
   let hasActiveFilters = $derived(
@@ -164,13 +170,20 @@
   );
 
   let listTitle = $derived.by(() => {
-    if (view === "dashboard") return "dashboard · " + rangeLabel;
-    if (view === "audit") return "events · " + rangeLabel;
-    if (view === "instances") return "instances · " + (instances ? fmtNumber(instances.length) : "…");
-    if (view === "databases") return "databases · " + (databases ? fmtNumber(databases.length) : "…");
-    if (view === "agents") return "agents · " + (agentRows ? fmtNumber(agentRows.length) : "…");
-    if (view === "alarms") return "alarms";
-    if (view === "noise") return "noise / exclusions · last " + filters.range;
+    if (view === "dashboard") return t("listTitle.dashboard", { range: rangeLabel });
+    if (view === "audit") return t("listTitle.events", { range: rangeLabel });
+    if (view === "instances") {
+      return t("listTitle.instances", { count: instances ? fmtNumber(instances.length) : "…" });
+    }
+    if (view === "databases") {
+      return t("listTitle.databases", { count: databases ? fmtNumber(databases.length) : "…" });
+    }
+    if (view === "agents") {
+      return t("listTitle.agents", { count: agentRows ? fmtNumber(agentRows.length) : "…" });
+    }
+    if (view === "alarms") return t("listTitle.alarms");
+    if (view === "noise") return t("listTitle.noise", { range: filters.range });
+    if (view === "settings") return t("listTitle.settings");
     return view;
   });
 
@@ -218,8 +231,8 @@
     for (const item of NAV_ITEMS) {
       cmds.push({
         id: "view-" + item.id,
-        label: "switch to " + item.label,
-        desc: view === item.id ? "current view" : "view=" + item.id,
+        label: t("palette.switchTo", { label: t("nav." + item.id) }),
+        desc: view === item.id ? t("palette.currentView") : "view=" + item.id,
         shortcut: "view=" + item.id,
         run: () => {
           navigate(item.id);
@@ -230,37 +243,41 @@
     cmds.push(
       {
         id: "add-server",
-        label: "add server / prepare agent",
-        desc: "register a SQL Server instance",
+        label: t("palette.addServer"),
+        desc: t("palette.addServerDesc"),
         shortcut: "n",
         run: () => openAddServer(),
       },
       {
         id: "edit-instance",
-        label: "edit instance",
-        desc: selectedInstance ? "edit " + selectedInstance.id : "no instance registered",
+        label: t("palette.editInstance"),
+        desc: selectedInstance
+          ? t("palette.editInstanceDesc", { id: selectedInstance.id })
+          : t("palette.noInstance"),
         shortcut: "e",
         run: () => openEditServer(),
       },
       {
         id: "open-scripts",
-        label: "open SQL scripts",
-        desc: selectedInstance ? "generate T-SQL for " + selectedInstance.id : "no instance registered",
+        label: t("palette.openScripts"),
+        desc: selectedInstance
+          ? t("palette.openScriptsDesc", { id: selectedInstance.id })
+          : t("palette.noInstance"),
         shortcut: "sql",
         run: () => openScripts(),
       },
       {
         id: "new-rule",
-        label: "new alarm rule",
-        desc: "open the alarms rule form",
+        label: t("palette.newRule"),
+        desc: t("palette.newRuleDesc"),
         shortcut: "n",
         run: () => openNewRule(),
       }
     );
     cmds.push({
       id: "focus-search",
-      label: "focus search filter",
-      desc: "type to narrow rows",
+      label: t("palette.focusSearch"),
+      desc: t("palette.focusSearchDesc"),
       shortcut: "/",
       run: () => {
         focusSearch();
@@ -270,8 +287,8 @@
       if (range.value === "custom") continue;
       cmds.push({
         id: "range-" + range.value,
-        label: "set time range: " + range.label,
-        desc: "window filter",
+        label: t("palette.setRange", { label: t("range." + range.value) }),
+        desc: t("palette.windowFilter"),
         shortcut: "range=" + range.value,
         run: () => {
           applyFilterChange("range", range.value);
@@ -281,8 +298,8 @@
     }
     cmds.push({
       id: "clear-filters",
-      label: "clear filters",
-      desc: "show all events",
+      label: t("palette.clearFilters"),
+      desc: t("palette.showAllEvents"),
       shortcut: "all",
       run: () => {
         clearAllFilters();
@@ -291,8 +308,8 @@
     });
     cmds.push({
       id: "toggle-auto-refresh",
-      label: "toggle auto-refresh",
-      desc: autoRefresh ? "currently on · every 15s" : "currently paused",
+      label: t("palette.toggleAuto"),
+      desc: autoRefresh ? t("palette.autoOn") : t("palette.autoPaused"),
       shortcut: "auto",
       run: () => {
         toggleAutoRefresh();
@@ -301,8 +318,8 @@
     });
     cmds.push({
       id: "refresh",
-      label: "refresh now",
-      desc: "reload data from api",
+      label: t("palette.refreshNow"),
+      desc: t("palette.reloadData"),
       shortcut: "r",
       run: () => {
         refreshAll();
@@ -311,7 +328,7 @@
     });
     cmds.push({
       id: "show-failed",
-      label: "show failed only",
+      label: t("palette.showFailed"),
       desc: "outcome=failed",
       shortcut: "outcome=failed",
       run: () => {
@@ -321,7 +338,7 @@
     });
     cmds.push({
       id: "show-login",
-      label: "show login events",
+      label: t("palette.showLogin"),
       desc: "category=login",
       shortcut: "cat=login",
       run: () => {
@@ -331,7 +348,7 @@
     });
     cmds.push({
       id: "show-ddl",
-      label: "show ddl events",
+      label: t("palette.showDdl"),
       desc: "category=ddl",
       shortcut: "cat=ddl",
       run: () => {
@@ -340,9 +357,19 @@
       },
     });
     cmds.push({
+      id: "language",
+      label: t("palette.language"),
+      desc: t("palette.languageDesc"),
+      shortcut: "lang",
+      run: () => {
+        setLocale(locale.current === "es" ? "en" : "es");
+        focusPaletteButton();
+      },
+    });
+    cmds.push({
       id: "lock",
-      label: "lock console",
-      desc: "clear admin token and sign out",
+      label: t("palette.lock"),
+      desc: t("palette.lockDesc"),
       shortcut: "lock",
       run: () => clearToken(),
     });
@@ -350,22 +377,22 @@
       cmds.push(
         {
           id: "next-event",
-          label: "next event",
-          desc: "move selection down",
+          label: t("palette.nextEvent"),
+          desc: t("palette.nextEventDesc"),
           shortcut: "j",
           run: () => moveSelection(1),
         },
         {
           id: "prev-event",
-          label: "previous event",
-          desc: "move selection up",
+          label: t("palette.prevEvent"),
+          desc: t("palette.prevEventDesc"),
           shortcut: "k",
           run: () => moveSelection(-1),
         },
         {
           id: "toggle-details",
-          label: "toggle details",
-          desc: "expand or collapse selected row",
+          label: t("palette.toggleDetails"),
+          desc: t("palette.toggleDetailsDesc"),
           shortcut: "⏎",
           run: () => toggleExpand(),
         }
@@ -403,7 +430,7 @@
       if (view !== "instances") return;
       serverPanel = { mode: "edit", instance: detail };
     } catch (err) {
-      reportError("Failed to load instance", err, { retry: () => openEditServer(instance) });
+      reportError(t("errors.loadInstance"), err, { retry: () => openEditServer(instance) });
     }
   }
 
@@ -510,7 +537,7 @@
       if (seq !== detailSeq || err?.name === "AbortError") return;
       detailLoading = false;
       detailError =
-        "Failed to load event details: " + (err instanceof Error ? err.message : String(err));
+        t("errors.loadEventDetails") + ": " + (err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -561,7 +588,7 @@
     } catch (err) {
       if (seq !== eventsSeq || err?.name === "AbortError") return;
       eventsLoading = false;
-      reportError("Failed to load events", err, { retry: () => refreshAll() });
+      reportError(t("errors.loadEvents"), err, { retry: () => refreshAll() });
     }
   }
 
@@ -590,7 +617,7 @@
       if (seq !== dashboardSeq || err?.name === "AbortError") return;
       dashboardLoading = false;
       dashboardFailed = true;
-      reportError("Failed to load dashboard", err, { retry: () => loadDashboard() });
+      reportError(t("errors.loadDashboard"), err, { retry: () => loadDashboard() });
     }
   }
 
@@ -627,7 +654,7 @@
     } catch (err) {
       if (seq !== overviewSeq || err?.name === "AbortError") return;
       overviewLoading = false;
-      reportError("Failed to load overview", err, { retry: () => refreshAll() });
+      reportError(t("errors.loadOverview"), err, { retry: () => refreshAll() });
     }
   }
 
@@ -653,7 +680,7 @@
     } catch (err) {
       if (seq !== optionsSeq || err?.name === "AbortError") return;
       optionsLoading = false;
-      reportError("Failed to load instances and databases", err, { retry: () => refreshAll() });
+      reportError(t("errors.loadOptions"), err, { retry: () => refreshAll() });
     }
   }
 
@@ -672,7 +699,7 @@
     } catch (err) {
       if (seq !== agentsSeq || err?.name === "AbortError") return;
       agentsLoading = false;
-      reportError("Failed to load agents", err, { retry: () => refreshAll() });
+      reportError(t("errors.loadAgents"), err, { retry: () => refreshAll() });
     }
   }
 
@@ -1083,21 +1110,21 @@
       <span class="freshness" class:stale class:bad={mainError} title={freshnessText}>
         {freshnessText}
       </span>
-      <label class="auto-toggle" title="Auto-refresh every 15 seconds">
+      <label class="auto-toggle" title={t("topbar.autoTitle")}>
         <input
           type="checkbox"
           checked={autoRefresh}
           onchange={(event) => onAutoRefreshChange(event.currentTarget.checked)}
         />
-        <span>auto 15s</span>
+        <span>{t("topbar.autoLabel")}</span>
       </label>
       <button
         type="button"
         class="mini-btn"
         onclick={() => refreshAll()}
-        title="Refresh now"
+        title={t("topbar.refreshTitle")}
       >
-        ↻ refresh
+        ↻ {t("common.refresh")}
       </button>
       <button
         type="button"
@@ -1108,10 +1135,26 @@
         aria-keyshortcuts="Control+K Meta+K"
         onclick={openPalette}
       >
-        <kbd>⌘K</kbd> commands
+        <kbd>⌘K</kbd> {t("topbar.commands")}
       </button>
-      <button type="button" class="mini-btn" onclick={() => clearToken()} title="Clear token and sign out">
-        ⏻ lock
+      <span class="lang-toggle" role="group" aria-label={t("common.switchLang")}>
+        <button
+          type="button"
+          class="lang-btn"
+          class:active={locale.current === "es"}
+          aria-pressed={locale.current === "es"}
+          onclick={() => setLocale("es")}
+        >ES</button>
+        <button
+          type="button"
+          class="lang-btn"
+          class:active={locale.current === "en"}
+          aria-pressed={locale.current === "en"}
+          onclick={() => setLocale("en")}
+        >EN</button>
+      </span>
+      <button type="button" class="mini-btn" onclick={() => clearToken()} title={t("topbar.lockTitle")}>
+        ⏻ {t("topbar.lock")}
       </button>
     </div>
   </header>
@@ -1136,7 +1179,7 @@
     {#if mainError}
       <div class="error-banner" role="alert">
         <span>{errorState.message}</span>
-        <button type="button" class="copy-btn" onclick={retryError}>retry</button>
+        <button type="button" class="copy-btn" onclick={retryError}>{t("common.retry")}</button>
       </div>
     {/if}
 
@@ -1144,44 +1187,46 @@
       <span class="list-title">{listTitle}</span>
       {#if view === "dashboard"}
         <span class="list-hint">
-          click any figure, bar or row to open the matching audit log · <b>1</b>–<b>{NAV_ITEMS.length}</b> switch views
+          {t("hint.dashboardClick")} <b>1</b>–<b>{NAV_ITEMS.length}</b> {t("hint.switchViews")}
         </span>
       {:else if view === "audit"}
         <span class="list-hint">
           {#if eventsLoading && !events}
-            loading events…
+            {t("hint.loadingEvents")}
           {:else if events && events.items.length === 0}
             {#if hasActiveFilters}
-              no matching events · press <b>/</b> to change the filter
+              {t("hint.noMatchingEventsBefore")} <b>/</b> {t("hint.toChangeFilter")}
             {:else}
-              no events yet
+              {t("hint.noEventsYet")}
             {/if}
           {:else if selectedEvent && events}
-            selected <b>{selectedIndex + 1}/{events.items.length}</b> ·
+            {t("hint.selected")} <b>{selectedIndex + 1}/{events.items.length}</b> ·
             <b>{selectedEvent.action}</b> · <span class="accent">⏎</span>
-            {expandedId === selectedEvent.id ? "collapses" : "expands"} details
+            {expandedId === selectedEvent.id ? t("hint.collapses") : t("hint.expands")} {t("hint.details")}
           {:else if events}
-            no row selected
+            {t("hint.noRowSelected")}
           {:else}
-            unable to load events
+            {t("hint.unableLoadEvents")}
           {/if}
         </span>
       {:else if view === "instances"}
         <span class="list-hint">
-          click a row to open its audit log · <b>e</b> edits the selected instance
+          {t("hint.instancesClick")} <b>e</b> {t("hint.instancesEdit")}
         </span>
       {:else if view === "alarms"}
         <span class="list-hint">
-          <b>{alarmSummary.open ?? "—"}</b> open · <b>{alarmSummary.ack ?? "—"}</b> ack
+          <b>{alarmSummary.open ?? "—"}</b> {t("hint.open")} · <b>{alarmSummary.ack ?? "—"}</b> {t("hint.ack")}
         </span>
       {:else if view === "noise"}
-        <span class="list-hint">exclude noisy values so agents stop collecting them</span>
+        <span class="list-hint">{t("hint.noise")}</span>
       {:else if view === "databases"}
-        <span class="list-hint">click a row to open its audit log</span>
+        <span class="list-hint">{t("hint.databasesClick")}</span>
       {:else if view === "agents"}
         <span class="list-hint">
-          <b>{agentOnlineCount}</b> online · <b>{agentOfflineCount}</b> offline
+          <b>{agentOnlineCount}</b> {t("hint.agentsOnline")} · <b>{agentOfflineCount}</b> {t("hint.agentsOffline")}
         </span>
+      {:else if view === "settings"}
+        <span class="list-hint">{t("hint.settings")}</span>
       {/if}
     </div>
 
@@ -1229,7 +1274,14 @@
       {#if events && events.total > 0}
         <div class="note pager">
           <span class="pager-info">
-            rows {fmtNumber(pageStart)}–{fmtNumber(pageEnd)} of {fmtNumber(events.total)} · page {page}/{totalPages} · {events.limit || PAGE_SIZE}/page
+            {t("pager.info", {
+              start: fmtNumber(pageStart),
+              end: fmtNumber(pageEnd),
+              total: fmtNumber(events.total),
+              page,
+              pages: totalPages,
+              limit: events.limit || PAGE_SIZE,
+            })}
           </span>
           <div class="pager-buttons">
             <button
@@ -1238,7 +1290,7 @@
               disabled={page <= 1}
               onclick={() => setPage(page - 1)}
             >
-              ‹ prev
+              {t("pager.prev")}
             </button>
             <button
               type="button"
@@ -1246,7 +1298,7 @@
               disabled={page >= totalPages}
               onclick={() => setPage(page + 1)}
             >
-              next ›
+              {t("pager.next")}
             </button>
           </div>
         </div>
@@ -1261,7 +1313,7 @@
               aria-expanded={serverPanel?.mode === "add"}
               onclick={openAddServer}
             >
-              + add server <kbd>n</kbd>
+              {t("instances.addServer")} <kbd>n</kbd>
             </button>
           </span>
         </div>
@@ -1277,7 +1329,10 @@
               onCreated={() => loadOptions()}
               onUpdated={(inst) => {
                 serverPanel = null;
-                instanceNotice = "updated " + (inst.name || inst.id) + " (" + inst.id + ")";
+                instanceNotice = t("app.instanceUpdated", {
+                  name: inst.name || inst.id,
+                  id: inst.id,
+                });
                 loadOptions();
               }}
             />
@@ -1332,41 +1387,45 @@
           onUpdate={openAgentUpdate}
         />
       </section>
+    {:else if view === "settings"}
+      <SettingsView refreshToken={alarmsTick} />
     {/if}
   </main>
 
   <footer class="statusbar">
     <div class="status-left" role="status" aria-live="polite">
       {#if view === "dashboard"}
-        view: <b>dashboard</b> · window: <b>{rangeLabel}</b> · scope:
-        <b>{filters.instance || "all instances"}</b>
-        · <b>{dashboard ? fmtNumber(dashboard.totals?.events || 0) : "—"}</b> events
+        {t("status.view")} <b>{t("status.view.dashboard")}</b> · {t("status.window")} <b>{rangeLabel}</b> · {t("status.scope")}
+        <b>{filters.instance || t("status.allInstances")}</b>
+        · <b>{dashboard ? fmtNumber(dashboard.totals?.events || 0) : "—"}</b> {t("status.events")}
       {:else if view === "audit"}
-        view: <b>{scopeLabel}</b> · window: <b>{windowText}</b> · filters: <b>{activeFilterText}</b>
-        · <b>{shownText}</b> shown · row <b>{rowText}</b>
+        {t("status.view")} <b>{scopeLabel}</b> · {t("status.window")} <b>{windowText}</b> · {t("status.filters")} <b>{activeFilterText}</b>
+        · <b>{shownText}</b> {t("status.shown")} · {t("status.row")} <b>{rowText}</b>
       {:else if view === "instances"}
-        view: <b>instances</b> · <b>{instances ? instances.length : "—"}</b> registered · agents
-        <b>{agentOnlineCount}</b> online
+        {t("status.view")} <b>{t("status.view.instances")}</b> · <b>{instances ? instances.length : "—"}</b> {t("status.registered")} · {t("status.agents")}
+        <b>{agentOnlineCount}</b> {t("status.online")}
       {:else if view === "databases"}
-        view: <b>databases</b> · <b>{databases ? databases.length : "—"}</b> rows · agents
-        <b>{agentOnlineCount}</b> online
+        {t("status.view")} <b>{t("status.view.databases")}</b> · <b>{databases ? databases.length : "—"}</b> {t("status.rows")} · {t("status.agents")}
+        <b>{agentOnlineCount}</b> {t("status.online")}
       {:else if view === "agents"}
-        view: <b>agents</b> · <b>{agentRows ? agentRows.length : "—"}</b> registered · <b
+        {t("status.view")} <b>{t("status.view.agents")}</b> · <b>{agentRows ? agentRows.length : "—"}</b> {t("status.registered")} · <b
           >{agentOnlineCount}</b
-        > online · <b>{agentOfflineCount}</b> offline
+        > {t("status.online")} · <b>{agentOfflineCount}</b> {t("status.offline")}
       {:else if view === "noise"}
-        view: <b>noise / exclusions</b> · scope: <b>{filters.instance || "all instances"}</b> · window:
-        <b>last {filters.range}</b>
+        {t("status.view")} <b>{t("status.view.noise")}</b> · {t("status.scope")} <b>{filters.instance || t("status.allInstances")}</b> · {t("status.window")}
+        <b>{t("status.windowLast", { range: filters.range })}</b>
       {:else if view === "alarms"}
-        view: <b>alarms</b> · <b>{alarmSummary.open ?? "—"}</b> open · <b>{alarmSummary.ack ?? "—"}</b>
-        ack · <b>{alarmSummary.rules ?? "—"}</b> rules
+        {t("status.view")} <b>{t("status.view.alarms")}</b> · <b>{alarmSummary.open ?? "—"}</b> {t("status.open")} · <b>{alarmSummary.ack ?? "—"}</b>
+        {t("status.ack")} · <b>{alarmSummary.rules ?? "—"}</b> {t("status.rules")}
+      {:else if view === "settings"}
+        {t("status.view")} <b>{t("status.view.settings")}</b>
       {/if}
       {#if overview?.version}
-        <span class="cp-version"> · control plane v{overview.version}</span>
+        <span class="cp-version"> {t("status.cpVersion", { version: overview.version })}</span>
       {/if}
     </div>
-    <div class="status-right" aria-label="Keyboard shortcuts">
-      <kbd>1</kbd>–<kbd>{NAV_ITEMS.length}</kbd> views · <kbd>j</kbd>/<kbd>k</kbd> move · <kbd>⏎</kbd> expand · <kbd>/</kbd> filter · <kbd>⌘K</kbd> palette
+    <div class="status-right" aria-label={t("statusbar.shortcutsAria")}>
+      <kbd>1</kbd>–<kbd>{NAV_ITEMS.length}</kbd> {t("statusbar.views")} · <kbd>j</kbd>/<kbd>k</kbd> {t("statusbar.move")} · <kbd>⏎</kbd> {t("statusbar.expand")} · <kbd>/</kbd> {t("statusbar.filter")} · <kbd>⌘K</kbd> {t("statusbar.palette")}
     </div>
   </footer>
 

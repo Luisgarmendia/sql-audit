@@ -1,9 +1,21 @@
 <script>
   import { onMount, tick, untrack } from "svelte";
   import { apiJSON } from "./api.js";
-  import { ALARM_STATUSES } from "./constants.js";
+  import { ALARM_STATUSES, GROUP_BY_FIELDS } from "./constants.js";
   import { fmtExact, fmtNumber, fmtRelative } from "./format.js";
+  import { t } from "./i18n.svelte.js";
   import RuleForm from "./RuleForm.svelte";
+
+  const GROUP_BY_VALUES = new Set(GROUP_BY_FIELDS.map((field) => field.value));
+  const CHANNEL_VALUES = ["log", "webhook", "email", "slack"];
+
+  function groupByLabel(value) {
+    return GROUP_BY_VALUES.has(value) ? t("groupBy." + value) : value;
+  }
+
+  function channelLabel(value) {
+    return value ? (CHANNEL_VALUES.includes(value) ? t("channel." + value) : value) : "—";
+  }
 
   let {
     status,
@@ -51,7 +63,7 @@
       refreshSummary();
     } catch (err) {
       if (seq !== incSeq) return;
-      incError = "Failed to load incidents: " + (err instanceof Error ? err.message : String(err));
+      incError = t("alarms.loadIncidentsFailed") + ": " + (err instanceof Error ? err.message : String(err));
     } finally {
       if (seq === incSeq) incLoading = false;
     }
@@ -68,7 +80,7 @@
       refreshSummary();
     } catch (err) {
       if (seq !== ruleSeq) return;
-      ruleError = "Failed to load rules: " + (err instanceof Error ? err.message : String(err));
+      ruleError = t("alarms.loadRulesFailed") + ": " + (err instanceof Error ? err.message : String(err));
     } finally {
       if (seq === ruleSeq) ruleLoading = false;
     }
@@ -97,12 +109,12 @@
   });
   onMount(loadRules);
 
-  async function act(path, options, label) {
+  async function act(path, options, failKey) {
     actionError = "";
     try {
       await apiJSON(path, options);
     } catch (err) {
-      actionError = label + " failed: " + (err instanceof Error ? err.message : String(err));
+      actionError = t(failKey) + ": " + (err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -111,7 +123,11 @@
     if (verb === "ack" && inc.status !== "open") return;
     if (verb === "resolve" && inc.status === "resolved") return;
     busyId = inc.id;
-    await act("/api/incidents/" + encodeURIComponent(inc.id) + "/" + verb, { method: "POST" }, verb + " incident");
+    await act(
+      "/api/incidents/" + encodeURIComponent(inc.id) + "/" + verb,
+      { method: "POST" },
+      verb === "ack" ? "alarms.ackFailed" : "alarms.resolveFailed"
+    );
     busyId = null;
     loadIncidents();
   }
@@ -120,14 +136,14 @@
     await act(
       "/api/alarm-rules/" + encodeURIComponent(rule.id),
       { method: "PATCH", body: { enabled: !rule.enabled } },
-      "update rule"
+      "alarms.updateRuleFailed"
     );
     loadRules();
   }
 
   async function deleteRule(rule) {
     confirmId = null;
-    await act("/api/alarm-rules/" + encodeURIComponent(rule.id), { method: "DELETE" }, "delete rule");
+    await act("/api/alarm-rules/" + encodeURIComponent(rule.id), { method: "DELETE" }, "alarms.deleteRuleFailed");
     loadRules();
   }
 
@@ -144,7 +160,7 @@
       if (filter && filter[key]) parts.push(key + "=" + filter[key]);
     }
     if (filter && typeof filter.success === "boolean") parts.push(filter.success ? "outcome=success" : "outcome=failed");
-    return parts.length ? parts.join(" ") : "all events";
+    return parts.length ? parts.join(" ") : t("alarms.allEvents");
   }
 
   async function moveSelection(delta) {
@@ -192,37 +208,37 @@
   {#if actionError}
     <div class="error-banner" role="alert">
       <span>{actionError}</span>
-      <button type="button" class="copy-btn" onclick={() => (actionError = "")}>dismiss</button>
+      <button type="button" class="copy-btn" onclick={() => (actionError = "")}>{t("common.dismiss")}</button>
     </div>
   {/if}
 
   <div class="section-head">
-    <h2 class="section-title">incidents · {incidents ? fmtNumber(incidents.length) : "…"}</h2>
+    <h2 class="section-title">{t("alarms.incidents", { count: incidents ? fmtNumber(incidents.length) : "…" })}</h2>
     <span class="section-tools">
       <label class="f">
-        <span class="f-label">status</span>
+        <span class="f-label">{t("alarms.status")}</span>
         <select value={status} onchange={(e) => onStatusChange(e.currentTarget.value)}>
-          {#each ALARM_STATUSES as s (s.value)}<option value={s.value}>{s.label}</option>{/each}
+          {#each ALARM_STATUSES as s (s.value)}<option value={s.value}>{t("alarmStatus." + s.value)}</option>{/each}
         </select>
       </label>
-      <span class="list-hint"><kbd>j</kbd>/<kbd>k</kbd> move · <kbd>a</kbd> ack · <kbd>x</kbd> resolve</span>
+      <span class="list-hint"><kbd>j</kbd>/<kbd>k</kbd> {t("alarms.move")} · <kbd>a</kbd> {t("alarms.ack")} · <kbd>x</kbd> {t("alarms.resolve")}</span>
     </span>
   </div>
 
   {#if incError}
     <div class="error-banner" role="alert">
       <span>{incError}</span>
-      <button type="button" class="copy-btn" onclick={loadIncidents}>retry</button>
+      <button type="button" class="copy-btn" onclick={loadIncidents}>{t("common.retry")}</button>
     </div>
   {/if}
 
   <div class="table-wrap">
     <table class="deck alarms-deck" aria-busy={incLoading}>
-      <caption class="sr-only">Alarm incidents. Select a row, then press a to acknowledge or x to resolve.</caption>
+      <caption class="sr-only">{t("alarms.captionIncidents")}</caption>
       <thead>
         <tr>
-          <th>rule</th><th>group key</th><th class="num">events</th><th>opened</th>
-          <th>last event</th><th>status</th><th>actions</th>
+          <th>{t("alarms.thRule")}</th><th>{t("alarms.thGroupKey")}</th><th class="num">{t("alarms.thEvents")}</th><th>{t("alarms.thOpened")}</th>
+          <th>{t("alarms.thLastEvent")}</th><th>{t("alarms.thStatus")}</th><th>{t("alarms.thActions")}</th>
         </tr>
       </thead>
       <tbody>
@@ -233,12 +249,18 @@
             </tr>
           {/each}
         {:else if incidents === null}
-          <tr class="empty-row"><td colspan="7"><p>Unable to load incidents</p></td></tr>
+          <tr class="empty-row"><td colspan="7"><p>{t("alarms.unableIncidents")}</p></td></tr>
         {:else if incidents.length === 0}
           <tr class="empty-row">
             <td colspan="7">
-              <p>No {status === "active" ? "open or acknowledged" : status === "all" ? "" : status} incidents</p>
-              <p>Incidents appear here when a rule's threshold is crossed.</p>
+              {#if status === "active"}
+                <p>{t("alarms.emptyActive")}</p>
+              {:else if status === "all"}
+                <p>{t("alarms.emptyAll")}</p>
+              {:else}
+                <p>{t("alarms.emptyStatus", { status: t("alarmStatus." + status) })}</p>
+              {/if}
+              <p>{t("alarms.emptyIncidentsHint")}</p>
             </td>
           </tr>
         {:else}
@@ -258,10 +280,10 @@
               <td class="num">{fmtNumber(inc.event_count || 0)}</td>
               <td><time datetime={inc.opened_at} title={fmtExact(inc.opened_at)}>{fmtRelative(inc.opened_at, now)}</time></td>
               <td><time datetime={inc.last_event_at} title={fmtExact(inc.last_event_at)}>{fmtRelative(inc.last_event_at, now)}</time></td>
-              <td><span class={"inc-status st-" + inc.status}>{inc.status}</span></td>
+              <td><span class={"inc-status st-" + inc.status}>{t("alarmStatus." + inc.status)}</span></td>
               <td class="row-actions">
-                <button type="button" class="copy-btn" disabled={inc.status !== "open" || busyId === inc.id} onclick={() => incidentAction(inc, "ack")}>ack</button>
-                <button type="button" class="copy-btn" disabled={inc.status === "resolved" || busyId === inc.id} onclick={() => incidentAction(inc, "resolve")}>resolve</button>
+                <button type="button" class="copy-btn" disabled={inc.status !== "open" || busyId === inc.id} onclick={() => incidentAction(inc, "ack")}>{t("alarms.ackButton")}</button>
+                <button type="button" class="copy-btn" disabled={inc.status === "resolved" || busyId === inc.id} onclick={() => incidentAction(inc, "resolve")}>{t("alarms.resolveButton")}</button>
               </td>
             </tr>
           {/each}
@@ -271,10 +293,10 @@
   </div>
 
   <div class="section-head">
-    <h2 class="section-title">rules · {rules ? fmtNumber(rules.length) : "…"}</h2>
+    <h2 class="section-title">{t("alarms.rules", { count: rules ? fmtNumber(rules.length) : "…" })}</h2>
     <span class="section-tools">
       <button type="button" class="copy-btn primary" bind:this={newRuleBtn} onclick={() => (ruleFormOpen = true)} aria-expanded={ruleFormOpen}>
-        + new rule <kbd>n</kbd>
+        {t("alarms.newRule")} <kbd>n</kbd>
       </button>
     </span>
   </div>
@@ -286,17 +308,17 @@
   {#if ruleError}
     <div class="error-banner" role="alert">
       <span>{ruleError}</span>
-      <button type="button" class="copy-btn" onclick={loadRules}>retry</button>
+      <button type="button" class="copy-btn" onclick={loadRules}>{t("common.retry")}</button>
     </div>
   {/if}
 
   <div class="table-wrap">
     <table class="deck alarms-deck" aria-busy={ruleLoading}>
-      <caption class="sr-only">Alarm rules</caption>
+      <caption class="sr-only">{t("alarms.captionRules")}</caption>
       <thead>
         <tr>
-          <th>name</th><th>filter</th><th>group by</th><th>threshold</th>
-          <th>channel</th><th>enabled</th><th>actions</th>
+          <th>{t("alarms.thName")}</th><th>{t("alarms.thFilter")}</th><th>{t("alarms.thGroupBy")}</th><th>{t("alarms.thThreshold")}</th>
+          <th>{t("alarms.thChannel")}</th><th>{t("alarms.thEnabled")}</th><th>{t("alarms.thActions")}</th>
         </tr>
       </thead>
       <tbody>
@@ -307,12 +329,12 @@
             </tr>
           {/each}
         {:else if rules === null}
-          <tr class="empty-row"><td colspan="7"><p>Unable to load rules</p></td></tr>
+          <tr class="empty-row"><td colspan="7"><p>{t("alarms.unableRules")}</p></td></tr>
         {:else if rules.length === 0}
           <tr class="empty-row">
             <td colspan="7">
-              <p>No alarm rules defined</p>
-              <p>Press <kbd>n</kbd> or use “+ new rule” — the brute-force template is a good start.</p>
+              <p>{t("alarms.noneRules")}</p>
+              <p>{t("alarms.noneRulesHintPrefix")} <kbd>n</kbd> {t("alarms.noneRulesHintSuffix")}</p>
             </td>
           </tr>
         {:else}
@@ -320,26 +342,31 @@
             <tr>
               <td class="c-action">{rule.name}</td>
               <td class="c-dim">{filterSummary(rule.filter)}</td>
-              <td class="c-dim">{rule.group_by && rule.group_by.length ? rule.group_by.join(", ") : "—"}</td>
-              <td>≥{rule.threshold} in {fmtWindow(rule.window_seconds)}</td>
-              <td class="c-dim" title={rule.notify_target || ""}>{rule.notify_channel}{rule.notify_target ? " → " + rule.notify_target : ""}</td>
+              <td class="c-dim">{rule.group_by && rule.group_by.length ? rule.group_by.map(groupByLabel).join(", ") : "—"}</td>
+              <td>
+                {t("alarms.thresholdIn", { threshold: rule.threshold, window: fmtWindow(rule.window_seconds) })}
+                {#if rule.silence_minutes > 0}
+                  <span class="c-faint"> · {t("alarms.silenceBadge", { n: rule.silence_minutes })}</span>
+                {/if}
+              </td>
+              <td class="c-dim" title={rule.notify_target || ""}>{channelLabel(rule.notify_channel)}{rule.notify_target ? " → " + rule.notify_target : ""}</td>
               <td>
                 <button
                   type="button"
                   class={"toggle " + (rule.enabled ? "on" : "off")}
                   role="switch"
                   aria-checked={rule.enabled}
-                  aria-label={"Enable rule " + rule.name}
+                  aria-label={t("alarms.toggleAria", { name: rule.name })}
                   onclick={() => toggleRule(rule)}
-                >{rule.enabled ? "on" : "off"}</button>
+                >{rule.enabled ? t("common.on") : t("common.off")}</button>
               </td>
               <td class="row-actions">
                 {#if confirmId === rule.id}
-                  <span role="alert">delete “{rule.name}”?</span>
-                  <button type="button" class="copy-btn danger" onclick={() => deleteRule(rule)}>confirm</button>
-                  <button type="button" class="copy-btn" onclick={() => (confirmId = null)}>cancel</button>
+                  <span role="alert">{t("alarms.deleteConfirm", { name: rule.name })}</span>
+                  <button type="button" class="copy-btn danger" onclick={() => deleteRule(rule)}>{t("common.confirm")}</button>
+                  <button type="button" class="copy-btn" onclick={() => (confirmId = null)}>{t("common.cancel")}</button>
                 {:else}
-                  <button type="button" class="copy-btn" onclick={() => (confirmId = rule.id)}>delete</button>
+                  <button type="button" class="copy-btn" onclick={() => (confirmId = rule.id)}>{t("common.delete")}</button>
                 {/if}
               </td>
             </tr>

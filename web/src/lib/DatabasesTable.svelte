@@ -1,5 +1,6 @@
 <script>
   import { fmtExact, fmtNumber, fmtRelative } from "./format.js";
+  import { t } from "./i18n.svelte.js";
 
   let { rows, loading, now, onDrill } = $props();
 
@@ -16,14 +17,14 @@
 <div class="table-wrap">
   <table class="deck databases-deck" aria-busy={loading}>
     <caption class="sr-only">
-      Databases seen in audit events. Activate a row to inspect instance and database events.
+      {t("databases.caption")}
     </caption>
     <thead>
       <tr>
-        <th>instance</th>
-        <th>database</th>
-        <th class="num">events</th>
-        <th>last event</th>
+        <th>{t("databases.thInstance")}</th>
+        <th>{t("databases.thDatabase")}</th>
+        <th class="num">{t("databases.thEvents")}</th>
+        <th>{t("databases.thLastEvent")}</th>
       </tr>
     </thead>
     <tbody>
@@ -38,15 +39,15 @@
       {:else if rows === null}
         <tr class="empty-row">
           <td colspan="4">
-            <p>Unable to load databases</p>
-            <p>Use retry to try again.</p>
+            <p>{t("databases.unable")}</p>
+            <p>{t("common.retryHint")}</p>
           </td>
         </tr>
       {:else if rows.length === 0}
         <tr class="empty-row">
           <td colspan="4">
-            <p>No databases seen yet</p>
-            <p>Databases appear once agents report audit events.</p>
+            <p>{t("databases.none")}</p>
+            <p>{t("databases.noneHint")}</p>
           </td>
         </tr>
       {:else}
@@ -55,7 +56,7 @@
           <tr
             class="clickable"
             tabindex="0"
-            title={"Open audit log for " + row.instance_id + " · " + row.database_name}
+            title={t("databases.openAuditFor", { instance: row.instance_id, database: row.database_name })}
             onclick={() => onDrill(row.instance_id, row.database_name)}
             onkeydown={(event) =>
               rowKeydown(event, () => onDrill(row.instance_id, row.database_name))}

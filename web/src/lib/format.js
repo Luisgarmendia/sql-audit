@@ -1,22 +1,63 @@
 import { AGENT_ONLINE_WINDOW_MS } from "./constants.js";
+import { getLocale, localeTag } from "./i18n.svelte.js";
 
 function pad2(value) {
   return String(value).padStart(2, "0");
 }
 
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+function intlLocale() {
+  return localeTag();
+}
+
+function utcDay(d) {
+  return new Intl.DateTimeFormat(intlLocale(), {
+    timeZone: "UTC",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(d);
+}
 
 export function fmtNumber(value) {
   if (typeof value !== "number" || Number.isNaN(value)) return "0";
   return value.toLocaleString("en-US");
 }
 
+export function fmtBytes(value) {
+  const bytes = typeof value === "number" && Number.isFinite(value) ? Math.max(0, value) : 0;
+  if (bytes < 1024) return bytes.toLocaleString(intlLocale()) + " B";
+  const units = ["KB", "MB", "GB", "TB"];
+  let amount = bytes;
+  let unit = -1;
+  do {
+    amount /= 1024;
+    unit++;
+  } while (amount >= 1024 && unit < units.length - 1);
+  const digits = amount >= 100 ? 0 : amount >= 10 ? 1 : 2;
+  const number = amount.toLocaleString(intlLocale(), {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: digits,
+  });
+  return number + " " + units[unit];
+}
+
 export function bucketTickLabel(value, bucketSeconds, bucketCount = 1) {
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return "";
-  if (bucketSeconds >= 86400) return d.getUTCDate() + " " + MONTHS[d.getUTCMonth()];
+  if (bucketSeconds >= 86400) {
+    return new Intl.DateTimeFormat(intlLocale(), {
+      timeZone: "UTC",
+      day: "numeric",
+      month: "short",
+    }).format(d);
+  }
   if (bucketCount * bucketSeconds > 2 * 86400) {
-    return pad2(d.getUTCMonth() + 1) + "-" + pad2(d.getUTCDate()) + " " + pad2(d.getUTCHours()) + "h";
+    const day = new Intl.DateTimeFormat(intlLocale(), {
+      timeZone: "UTC",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(d);
+    return day + " " + pad2(d.getUTCHours()) + "h";
   }
   return pad2(d.getUTCHours()) + ":" + pad2(d.getUTCMinutes());
 }
@@ -24,12 +65,11 @@ export function bucketTickLabel(value, bucketSeconds, bucketCount = 1) {
 export function bucketFullLabel(value, bucketSeconds) {
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return String(value);
-  const day = d.getUTCFullYear() + "-" + pad2(d.getUTCMonth() + 1) + "-" + pad2(d.getUTCDate());
+  const day = utcDay(d);
   if (bucketSeconds >= 86400) {
     if (bucketSeconds > 86400) {
       const end = new Date(d.getTime() + bucketSeconds * 1000 - 1000);
-      const endDay =
-        end.getUTCFullYear() + "-" + pad2(end.getUTCMonth() + 1) + "-" + pad2(end.getUTCDate());
+      const endDay = utcDay(end);
       if (endDay !== day) return day + " – " + endDay;
     }
     return day;
@@ -51,18 +91,16 @@ export function fmtUtc(value) {
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return String(value);
   return (
-    d.getUTCFullYear() +
-    "-" +
-    pad2(d.getUTCMonth() + 1) +
-    "-" +
-    pad2(d.getUTCDate()) +
-    " " +
-    pad2(d.getUTCHours()) +
-    ":" +
-    pad2(d.getUTCMinutes()) +
-    ":" +
-    pad2(d.getUTCSeconds()) +
-    " UTC"
+    new Intl.DateTimeFormat(intlLocale(), {
+      timeZone: "UTC",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+    }).format(d) + " UTC"
   );
 }
 
@@ -82,13 +120,30 @@ export function fmtRelative(value, now = Date.now()) {
   const t = new Date(value).getTime();
   if (Number.isNaN(t)) return String(value);
   const diff = Math.max(0, now - t);
-  if (diff < 5000) return "just now";
-  if (diff < 60000) return Math.floor(diff / 1000) + "s ago";
-  if (diff < 3600000) return Math.floor(diff / 60000) + "m ago";
-  if (diff < 86400000) return Math.floor(diff / 3600000) + "h ago";
-  if (diff < 30 * 86400000) return Math.floor(diff / 86400000) + "d ago";
-  const d = new Date(t);
-  return d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+  const spanish = getLocale() === "es";
+  if (diff < 5000) return spanish ? "ahora mismo" : "just now";
+  if (diff < 60000) {
+    const s = Math.floor(diff / 1000);
+    return spanish ? "hace " + s + " s" : s + "s ago";
+  }
+  if (diff < 3600000) {
+    const m = Math.floor(diff / 60000);
+    return spanish ? "hace " + m + " min" : m + "m ago";
+  }
+  if (diff < 86400000) {
+    const h = Math.floor(diff / 3600000);
+    return spanish ? "hace " + h + " h" : h + "h ago";
+  }
+  const days = Math.floor(diff / 86400000);
+  if (days < 30) {
+    if (spanish) return days === 1 ? "ayer" : "hace " + days + " d";
+    return days + "d ago";
+  }
+  return new Intl.DateTimeFormat(intlLocale(), {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  }).format(new Date(t));
 }
 
 export function rangeFrom(range, now = Date.now()) {

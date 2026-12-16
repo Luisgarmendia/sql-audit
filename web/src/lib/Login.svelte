@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { apiJSON } from "./api.js";
   import { auth, setToken } from "./auth.svelte.js";
+  import { locale, setLocale, t } from "./i18n.svelte.js";
 
   let value = $state("");
   let busy = $state(false);
@@ -24,8 +25,8 @@
     } catch (err) {
       rejected =
         err?.status === 401
-          ? "Token rejected"
-          : "Could not verify token: " + (err instanceof Error ? err.message : String(err));
+          ? t("login.tokenRejected")
+          : t("login.verifyFailed") + ": " + (err instanceof Error ? err.message : String(err));
       inputEl?.focus();
     } finally {
       busy = false;
@@ -40,7 +41,7 @@
       <span class="brand-name">sqlaudit</span>
       <span class="brand-path">/login</span>
     </div>
-    <label class="login-label" for="admin-token">Admin token</label>
+    <label class="login-label" for="admin-token">{t("login.tokenLabel")}</label>
     <input
       id="admin-token"
       type="password"
@@ -53,10 +54,26 @@
     />
     <div id="login-msg" class="login-msg" role="alert">{message}</div>
     <button type="submit" class="mini-btn login-submit" disabled={busy || !value.trim()}>
-      {busy ? "checking…" : "unlock ⏎"}
+      {busy ? t("login.checking") : t("login.unlock")}
     </button>
     <p id="login-hint" class="login-hint">
-      Paste the token from controld-data/admin.token (controld logs its path on first start)
+      {t("login.hint")}
     </p>
+    <div class="login-lang" role="group" aria-label={t("common.switchLang")}>
+      <button
+        type="button"
+        class="lang-btn"
+        class:active={locale.current === "es"}
+        aria-pressed={locale.current === "es"}
+        onclick={() => setLocale("es")}
+      >ES</button>
+      <button
+        type="button"
+        class="lang-btn"
+        class:active={locale.current === "en"}
+        aria-pressed={locale.current === "en"}
+        onclick={() => setLocale("en")}
+      >EN</button>
+    </div>
   </form>
 </div>

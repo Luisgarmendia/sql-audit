@@ -1,6 +1,7 @@
 <script>
   import { onMount } from "svelte";
   import { trapTabKey } from "./focus.js";
+  import { t } from "./i18n.svelte.js";
 
   let { commands, onClose, onRun } = $props();
 
@@ -74,7 +75,7 @@
   <button
     type="button"
     class="palette-scrim"
-    aria-label="Close command palette"
+    aria-label={t("palette.closeAria")}
     tabindex="-1"
     onclick={onClose}
   ></button>
@@ -86,7 +87,7 @@
     tabindex="-1"
     bind:this={dialogEl}
   >
-    <h2 class="sr-only" id="paletteTitle">Command palette</h2>
+    <h2 class="sr-only" id="paletteTitle">{t("palette.title")}</h2>
     <div class="palette-row">
       <span class="palette-prompt" aria-hidden="true">&gt;</span>
       <input
@@ -94,10 +95,10 @@
         type="text"
         value={query}
         oninput={(event) => (query = event.currentTarget.value)}
-        placeholder="type a command…"
+        placeholder={t("palette.placeholder")}
         autocomplete="off"
         spellcheck="false"
-        aria-label="Filter commands"
+        aria-label={t("palette.filterAria")}
         aria-controls="paletteList"
       />
       <kbd>esc</kbd>
@@ -115,9 +116,9 @@
         </li>
       {/each}
       {#if filtered.length === 0}
-        <li class="palette-none">no commands match</li>
+        <li class="palette-none">{t("palette.none")}</li>
       {/if}
     </ul>
-    <p class="palette-foot">↑↓ move · enter run · esc close</p>
+    <p class="palette-foot">{t("palette.foot")}</p>
   </div>
 </div>

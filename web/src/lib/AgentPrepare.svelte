@@ -1,6 +1,7 @@
 <script>
   import { onDestroy } from "svelte";
   import { apiDownload, downloadBlob } from "./api.js";
+  import { t } from "./i18n.svelte.js";
 
   let { instance } = $props();
 
@@ -49,14 +50,14 @@
 
 <div class="prep">
   <fieldset class="fld-group">
-    <legend>agent os for <b>{instance.name || instance.id}</b></legend>
+    <legend>{t("agentPrepare.osFor")} <b>{instance.name || instance.id}</b></legend>
     <label class="check"><input type="radio" name="agent-os" value="windows" bind:group={os} /> Windows</label>
     <label class="check"><input type="radio" name="agent-os" value="linux" bind:group={os} /> Linux</label>
     <button type="button" class="copy-btn primary" onclick={() => download("installer")} disabled={busy}>
-      {busy ? "preparing…" : os === "windows" ? "↓ Download installer (.exe)" : "↓ Download installer (.run)"}
+      {busy ? t("agentPrepare.preparing") : os === "windows" ? t("agentPrepare.downloadExe") : t("agentPrepare.downloadRun")}
     </button>
     <button type="button" class="copy-btn" onclick={() => download("bundle")} disabled={busy}>
-      manual bundle (.zip)
+      {t("agentPrepare.manualBundle")}
     </button>
   </fieldset>
   {#if error}
@@ -64,11 +65,11 @@
   {/if}
   {#if done}
     <p class="form-ok" role="status">
-      downloaded <b>{done.name}</b> ·
-      <a href={done.url} download={done.name}>save again</a>
+      {t("agentPrepare.downloaded")} <b>{done.name}</b> ·
+      <a href={done.url} download={done.name}>{t("common.saveAgain")}</a>
     </p>
     <p class="form-hint">
-      Run the setup as Administrator — it lets you review the variables, checks the connection and installs the service
+      {t("agentPrepare.hint")}
     </p>
   {/if}
 </div>

@@ -1,6 +1,7 @@
 <script>
   import { onDestroy, onMount, tick } from "svelte";
   import { apiDownload, apiJSON, downloadBlob } from "./api.js";
+  import { t } from "./i18n.svelte.js";
 
   let { instance, onClose } = $props();
 
@@ -36,7 +37,7 @@
       scripts = data.map((s) => ({ ...s, options: s.options ?? [] }));
       if (scripts.length > 0 && !selected) select(scripts[0].name);
     } catch (err) {
-      loadError = "Failed to load scripts: " + errMsg(err);
+      loadError = t("scripts.loadFailed") + ": " + errMsg(err);
     } finally {
       loading = false;
     }
@@ -162,22 +163,22 @@
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <section class="panel scripts-panel" aria-labelledby="scripts-title" bind:this={panelEl} onkeydown={keydown}>
   <header class="panel-head">
-    <h2 id="scripts-title">SQL scripts · {instance.id}</h2>
-    <button type="button" class="copy-btn" onclick={onClose}>close <kbd>esc</kbd></button>
+    <h2 id="scripts-title">{t("scripts.title", { id: instance.id })}</h2>
+    <button type="button" class="copy-btn" onclick={onClose}>{t("common.close")} <kbd>esc</kbd></button>
   </header>
 
   {#if loading}
-    <p class="c-faint" role="status">Loading scripts…</p>
+    <p class="c-faint" role="status">{t("scripts.loading")}</p>
   {:else if loadError}
     <div class="error-banner" role="alert">
       <span>{loadError}</span>
-      <button type="button" class="copy-btn" onclick={load}>retry</button>
+      <button type="button" class="copy-btn" onclick={load}>{t("common.retry")}</button>
     </div>
   {:else if !scripts || scripts.length === 0}
-    <p class="c-faint">No scripts available.</p>
+    <p class="c-faint">{t("scripts.none")}</p>
   {:else}
     <div class="scripts-layout">
-      <ul class="scripts-list" aria-label="Scripts">
+      <ul class="scripts-list" aria-label={t("scripts.listAria")}>
         {#each scripts as s (s.name)}
           <li>
             <button
@@ -200,12 +201,12 @@
 
           {#if script.name === "rollback"}
             <p class="form-error" role="alert">
-              Warning: this switches the audit and its specifications off — auditing stops until they are re-enabled.
+              {t("scripts.rollbackWarning")}
             </p>
           {/if}
           {#if script.name === "agent-permissions"}
             <p class="form-hint">
-              Note: the generated script contains a password placeholder. Replace it with a real password before running it.
+              {t("scripts.permNote")}
             </p>
           {/if}
 
@@ -222,18 +223,18 @@
                   <input
                     bind:value={values[opt.key]}
                     inputmode={opt.type === "int" ? "numeric" : undefined}
-                    placeholder={opt.type === "list" ? "comma separated" : ""}
+                    placeholder={opt.type === "list" ? t("scripts.commaSeparated") : ""}
                   />
-                  <small><span class="mono">{opt.key}</span> · {opt.type}{opt.default ? " · default " + opt.default : ""}</small>
+                  <small><span class="mono">{opt.key}</span> · {opt.type}{opt.default ? " · " + t("common.default") + " " + opt.default : ""}</small>
                 </label>
               {/if}
             {/each}
             <div class="form-actions wide">
-              <button type="submit" class="copy-btn primary" disabled={generating}>{generating ? "generating…" : "Generate"}</button>
+              <button type="submit" class="copy-btn primary" disabled={generating}>{generating ? t("scripts.generating") : t("scripts.generate")}</button>
               <button type="button" class="copy-btn" onclick={copy} disabled={!generated}>
-                {copied === "copied" ? "copied" : copied === "failed" ? "copy failed" : "Copy"}
+                {copied === "copied" ? t("common.copied") : copied === "failed" ? t("common.copyFailed") : t("common.copy")}
               </button>
-              <button type="button" class="copy-btn" onclick={download}>Download .sql</button>
+              <button type="button" class="copy-btn" onclick={download}>{t("scripts.downloadSql")}</button>
             </div>
           </form>
 
@@ -241,15 +242,15 @@
             <p class="form-error" role="alert">{genError}</p>
           {/if}
           {#if savedName}
-            <p class="form-ok" role="status">saved <b>{savedName}</b></p>
+            <p class="form-ok" role="status">{t("scripts.saved")} <b>{savedName}</b></p>
           {/if}
 
           {#if generated}
             {#if lines.length === 0}
-              <p class="c-faint">The script is empty.</p>
+              <p class="c-faint">{t("scripts.empty")}</p>
             {:else}
               <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-              <div class="sql-block" tabindex="0" role="region" aria-label={"Generated T-SQL for " + script.title}>
+              <div class="sql-block" tabindex="0" role="region" aria-label={t("scripts.generatedAria", { title: script.title })}>
                 <ol class="sql-lines">
                   {#each lines as line, i (i)}
                     <li><code>{line || " "}</code></li>
@@ -258,7 +259,7 @@
               </div>
             {/if}
           {/if}
-          <span class="sr-only" role="status">{copied === "copied" ? "Copied script to clipboard" : ""}</span>
+          <span class="sr-only" role="status">{copied === "copied" ? t("scripts.copiedAria") : ""}</span>
         </div>
       {/if}
     </div>

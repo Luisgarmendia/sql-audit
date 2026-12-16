@@ -1,5 +1,6 @@
 <script>
   import { fmtNumber, fmtRelative } from "./format.js";
+  import { t } from "./i18n.svelte.js";
 
   let { instances, databases, agents, overview, filters, now } = $props();
 
@@ -31,24 +32,32 @@
     const names = scopedAgents
       .filter((agent) => !agent.online)
       .map((agent) => agent.instance_id || agent.id);
-    return names.length ? names.join(", ") + " offline" : "no agents offline";
+    return names.length
+      ? t("overview.offlineList", { names: names.join(", ") })
+      : t("overview.noneOffline");
   });
   let lastEventText = $derived(
     overview && overview.last_event_at ? fmtRelative(overview.last_event_at, now) : "—"
   );
 </script>
 
-<div class="fleet-status" aria-label="Fleet status">
-  instances <b>{instanceCount ?? "…"}</b> ·
-  agents <span class="st-ok">{online} online</span> ·
-  <span class={offline > 0 ? "st-warn" : ""} title={offlineTitle}>{offline} offline</span>
+<div class="fleet-status" aria-label={t("overview.fleetAria")}>
+  {t("overview.instances")} <b>{instanceCount ?? "…"}</b> ·
+  {t("overview.agents")} <span class="st-ok">{t("overview.onlineCount", { n: online })}</span> ·
+  <span class={offline > 0 ? "st-warn" : ""} title={offlineTitle}
+    >{t("overview.offlineCount", { n: offline })}</span
+  >
   {#if overview}
     · <span
       class="fleet-scope"
-      title={"Scoped to current filters · last event " +
-        (overview.last_event_at ? lastEventText : "—")}
+      title={t("overview.scopeTitle", {
+        last: overview.last_event_at ? lastEventText : "—",
+      })}
     >
-      {fmtNumber(overview.event_count || 0)} events in scope · last {lastEventText}
+      {t("overview.eventsInScope", {
+        n: fmtNumber(overview.event_count || 0),
+        last: lastEventText,
+      })}
     </span>
   {/if}
 </div>

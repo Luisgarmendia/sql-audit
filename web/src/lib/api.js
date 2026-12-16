@@ -1,4 +1,5 @@
 import { clearToken, getToken } from "./auth.svelte.js";
+import { t } from "./i18n.svelte.js";
 
 export const EXPIRED_MESSAGE = "Session expired or token rejected";
 
@@ -22,8 +23,8 @@ async function failFrom(res, token) {
   } catch {
     body = null;
   }
-  if (res.status === 401 && token === undefined) clearToken(EXPIRED_MESSAGE);
-  const msg = body && body.error ? body.error : "request failed with status " + res.status;
+  if (res.status === 401 && token === undefined) clearToken(t("login.sessionExpired"));
+  const msg = body && body.error ? body.error : t("errors.requestFailedStatus", { status: res.status });
   return new ApiError(msg, res.status);
 }
 

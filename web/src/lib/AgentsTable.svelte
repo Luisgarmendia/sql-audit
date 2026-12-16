@@ -1,5 +1,6 @@
 <script>
   import { fmtExact, fmtRelative } from "./format.js";
+  import { t } from "./i18n.svelte.js";
 
   let { rows, loading, now, onUpdate } = $props();
 
@@ -8,15 +9,15 @@
 
 <div class="table-wrap">
   <table class="deck agents-deck" aria-busy={loading}>
-    <caption class="sr-only">Registered agents, derived online status and last heartbeat.</caption>
+    <caption class="sr-only">{t("agents.caption")}</caption>
     <thead>
       <tr>
-        <th>agent</th>
-        <th>instance</th>
-        <th>status</th>
-        <th>last seen</th>
-        <th>version</th>
-        <th>reported state</th>
+        <th>{t("agents.thAgent")}</th>
+        <th>{t("agents.thInstance")}</th>
+        <th>{t("agents.thStatus")}</th>
+        <th>{t("agents.thLastSeen")}</th>
+        <th>{t("agents.thVersion")}</th>
+        <th>{t("agents.thState")}</th>
       </tr>
     </thead>
     <tbody>
@@ -31,15 +32,15 @@
       {:else if rows === null}
         <tr class="empty-row">
           <td colspan="6">
-            <p>Unable to load agents</p>
-            <p>Use retry to try again.</p>
+            <p>{t("agents.unable")}</p>
+            <p>{t("common.retryHint")}</p>
           </td>
         </tr>
       {:else if rows.length === 0}
         <tr class="empty-row">
           <td colspan="6">
-            <p>No agents registered yet</p>
-            <p>Agents appear here once instances enroll and report a heartbeat.</p>
+            <p>{t("agents.none")}</p>
+            <p>{t("agents.noneHint")}</p>
           </td>
         </tr>
       {:else}
@@ -50,7 +51,7 @@
             <td>
               <span class={"status " + (agent.online ? "online" : "offline")}>
                 <span class="dot" aria-hidden="true"></span>
-                {agent.online ? "online" : "offline"}
+                {agent.online ? t("status.online") : t("status.offline")}
               </span>
             </td>
             <td>
@@ -59,7 +60,7 @@
                   {fmtRelative(agent.last_seen_at, now)}
                 </time>
               {:else}
-                <span class="c-faint">never</span>
+                <span class="c-faint">{t("agents.never")}</span>
               {/if}
             </td>
             <td>
@@ -67,15 +68,15 @@
                 <span class="c-dim">{agent.version ? "v" + agent.version : "—"}</span>
                 {#if agent.update_available}
                   <span class="update-badge">
-                    {agent.latest_version ? "update → v" + agent.latest_version : "update available"}
+                    {agent.latest_version ? t("agents.updateTo", { version: agent.latest_version }) : t("agents.updateAvailable")}
                   </span>
                   <button
                     type="button"
                     class="copy-btn"
-                    title={"Prepare the updated agent for " + (agent.instance_id || agent.id)}
+                    title={t("agents.updateTitle", { id: agent.instance_id || agent.id })}
                     onclick={() => onUpdate?.(agent)}
                   >
-                    Update
+                    {t("agents.update")}
                   </button>
                 {/if}
               </span>

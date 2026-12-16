@@ -1,7 +1,8 @@
 <script>
   import { onDestroy, onMount, untrack } from "svelte";
   import { apiJSON } from "./api.js";
-  import { CATEGORIES } from "./constants.js";
+  import { CATEGORIES, categoryLabel } from "./constants.js";
+  import { t } from "./i18n.svelte.js";
   import AgentPrepare from "./AgentPrepare.svelte";
 
   let { mode, instance = null, onClose, onCreated, onUpdated } = $props();
@@ -34,13 +35,13 @@
 
   function validate() {
     const next = {};
-    if (!name.trim()) next.name = "name is required";
-    if (!host.trim()) next.host = "host is required";
+    if (!name.trim()) next.name = t("server.validation.nameRequired");
+    if (!host.trim()) next.host = t("server.validation.hostRequired");
     const p = Number(port);
-    if (port !== "" && (!Number.isInteger(p) || p < 1 || p > 65535)) next.port = "port must be 1–65535";
-    if (categories.length === 0) next.categories = "pick at least one category";
+    if (port !== "" && (!Number.isInteger(p) || p < 1 || p > 65535)) next.port = t("server.validation.portRange");
+    if (categories.length === 0) next.categories = t("server.validation.categoriesRequired");
     if (mode === "edit" && sqlAuth === "sql" && !sqlUsername.trim()) {
-      next.sql_username = "username is required for SQL login";
+      next.sql_username = t("server.validation.usernameRequired");
     }
     return next;
   }
@@ -100,7 +101,7 @@
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      if (err?.status === 409) formError = message || "an instance with this id already exists";
+      if (err?.status === 409) formError = message || t("server.validation.conflictFallback");
       else placeServerError(message);
     } finally {
       submitting = false;
@@ -135,41 +136,41 @@
 <section class="panel" aria-labelledby="server-panel-title" bind:this={panelEl} onkeydown={keydown}>
   <header class="panel-head">
     <h2 id="server-panel-title">
-      {#if mode === "prepare"}prepare agent · {instance.id}{:else if mode === "edit"}edit server · {instance.id}{:else if created}server added · {created.id}{:else}add server{/if}
+      {#if mode === "prepare"}{t("server.title.prepareAgent", { id: instance.id })}{:else if mode === "edit"}{t("server.title.editServer", { id: instance.id })}{:else if created}{t("server.title.serverAdded", { id: created.id })}{:else}{t("server.title.addServer")}{/if}
     </h2>
-    <button type="button" class="copy-btn" onclick={onClose}>close <kbd>esc</kbd></button>
+    <button type="button" class="copy-btn" onclick={onClose}>{t("common.close")} <kbd>esc</kbd></button>
   </header>
 
   {#if (mode === "add" || mode === "edit") && !created}
     <form class="form-grid" onsubmit={submit} novalidate autocomplete="off">
       <label class="fld">
-        <span>name *</span>
+        <span>{t("server.name")}</span>
         <input bind:this={firstEl} bind:value={name} aria-invalid={errors.name ? "true" : undefined} aria-describedby={errors.name ? "e-name" : undefined} required />
         {#if errors.name}<em id="e-name" class="fld-err">{errors.name}</em>{/if}
       </label>
       <label class="fld">
-        <span>host *</span>
+        <span>{t("server.host")}</span>
         <input bind:value={host} placeholder="sql01.corp.local" aria-invalid={errors.host ? "true" : undefined} aria-describedby={errors.host ? "e-host" : undefined} required />
         {#if errors.host}<em id="e-host" class="fld-err">{errors.host}</em>{/if}
       </label>
       <label class="fld">
-        <span>port</span>
+        <span>{t("server.port")}</span>
         <input bind:value={port} inputmode="numeric" aria-invalid={errors.port ? "true" : undefined} aria-describedby={errors.port ? "e-port" : undefined} />
         {#if errors.port}<em id="e-port" class="fld-err">{errors.port}</em>{/if}
       </label>
       <label class="fld">
-        <span>environment</span>
+        <span>{t("server.environment")}</span>
         <input bind:value={environment} placeholder="prod" aria-invalid={errors.environment ? "true" : undefined} />
         {#if errors.environment}<em class="fld-err">{errors.environment}</em>{/if}
       </label>
       <fieldset class="fld-group wide">
-        <legend>authentication</legend>
-        <label class="check"><input type="radio" name="sql-auth" value="windows" bind:group={sqlAuth} /> Windows integrated</label>
-        <label class="check"><input type="radio" name="sql-auth" value="sql" bind:group={sqlAuth} /> SQL login</label>
+        <legend>{t("server.auth")}</legend>
+        <label class="check"><input type="radio" name="sql-auth" value="windows" bind:group={sqlAuth} /> {t("server.windowsIntegrated")}</label>
+        <label class="check"><input type="radio" name="sql-auth" value="sql" bind:group={sqlAuth} /> {t("server.sqlLogin")}</label>
       </fieldset>
       {#if sqlAuth === "sql"}
         <label class="fld">
-          <span>sql username</span>
+          <span>{t("server.sqlUsername")}</span>
           <input
             bind:value={sqlUsername}
             autocomplete="off"
@@ -179,24 +180,24 @@
           {#if errors.sql_username}<em id="e-sql-username" class="fld-err">{errors.sql_username}</em>{/if}
         </label>
         <label class="fld">
-          <span>sql password</span>
+          <span>{t("server.sqlPassword")}</span>
           <input
             type="password"
             bind:value={sqlPassword}
             autocomplete="new-password"
-            placeholder={mode === "edit" ? "leave blank to keep the current password" : ""}
+            placeholder={mode === "edit" ? t("server.passwordKeepPlaceholder") : ""}
           />
-          <small>sent once, never shown back</small>
+          <small>{t("server.passwordSmall")}</small>
         </label>
       {/if}
       <label class="fld wide">
-        <span>audit files path</span>
+        <span>{t("server.auditPath")}</span>
         <input bind:value={auditPath} placeholder="F:\SQLAudit\*.sqlaudit" aria-invalid={errors.audit_path ? "true" : undefined} />
-        <small>folder/pattern where SQL Server Audit writes .sqlaudit files</small>
+        <small>{t("server.auditPathSmall")}</small>
         {#if errors.audit_path}<em class="fld-err">{errors.audit_path}</em>{/if}
       </label>
       <fieldset class="fld-group wide">
-        <legend>audited categories</legend>
+        <legend>{t("server.auditedCategories")}</legend>
         {#each CATEGORIES as cat (cat.value)}
           <label class="check">
             <input
@@ -204,7 +205,7 @@
               checked={categories.includes(cat.value)}
               onchange={(e) => toggleCategory(cat.value, e.currentTarget.checked)}
             />
-            <span class={"cat-tag cat-" + cat.value}>{cat.label}</span>
+            <span class={"cat-tag cat-" + cat.value}>{categoryLabel(cat.value)}</span>
           </label>
         {/each}
         {#if errors.categories}<em class="fld-err">{errors.categories}</em>{/if}
@@ -214,19 +215,19 @@
         <button type="submit" class="copy-btn primary" disabled={submitting}>
           {submitting
             ? mode === "edit"
-              ? "saving…"
-              : "adding…"
+              ? t("server.saving")
+              : t("server.adding")
             : mode === "edit"
-              ? "save changes"
-              : "add server"}
+              ? t("server.saveChanges")
+              : t("server.addServer")}
         </button>
-        <button type="button" class="copy-btn" onclick={onClose}>cancel</button>
+        <button type="button" class="copy-btn" onclick={onClose}>{t("common.cancel")}</button>
       </div>
     </form>
   {:else if target}
     {#if created}
       <p class="form-ok" role="status">
-        created <b>{created.name || created.id}</b> ({created.id}) · {created.host}{created.port ? ":" + created.port : ""}
+        {t("server.createdPrefix")} <b>{created.name || created.id}</b> ({created.id}) · {created.host}{created.port ? ":" + created.port : ""}
       </p>
     {/if}
     <AgentPrepare instance={target} />

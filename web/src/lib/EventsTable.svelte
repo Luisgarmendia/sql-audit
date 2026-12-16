@@ -1,6 +1,7 @@
 <script>
   import { categoryLabel } from "./constants.js";
   import { fmtExact, fmtRelative, timeOf } from "./format.js";
+  import { t } from "./i18n.svelte.js";
   import EventDetailRow from "./EventDrawer.svelte";
 
   let {
@@ -34,21 +35,20 @@
 <div class="table-wrap">
   <table class="deck events-deck" aria-busy={loading}>
     <caption class="sr-only">
-      Audit events. Use j and k or the arrow keys to move the selected row, Enter to expand inline
-      details, and slash to focus the search filter.
+      {t("events.caption")}
     </caption>
     <thead>
       <tr>
-        <th scope="col"><span class="sr-only">Selection</span></th>
-        <th scope="col" class="col-time">time</th>
-        <th scope="col">cat</th>
-        <th scope="col">action</th>
-        <th scope="col">principal</th>
-        <th scope="col">instance</th>
-        <th scope="col">database</th>
-        <th scope="col">host</th>
-        <th scope="col">result</th>
-        <th scope="col">seq</th>
+        <th scope="col"><span class="sr-only">{t("events.thSelection")}</span></th>
+        <th scope="col" class="col-time">{t("events.thTime")}</th>
+        <th scope="col">{t("events.thCat")}</th>
+        <th scope="col">{t("events.thAction")}</th>
+        <th scope="col">{t("events.thPrincipal")}</th>
+        <th scope="col">{t("events.thInstance")}</th>
+        <th scope="col">{t("events.thDatabase")}</th>
+        <th scope="col">{t("events.thHost")}</th>
+        <th scope="col">{t("events.thResult")}</th>
+        <th scope="col">{t("events.thSeq")}</th>
       </tr>
     </thead>
     <tbody>
@@ -65,22 +65,22 @@
       {:else if rows === null}
         <tr class="empty-row">
           <td colspan="10">
-            <p>Unable to load events</p>
-            <p>Use retry to try again.</p>
+            <p>{t("events.unable")}</p>
+            <p>{t("common.retryHint")}</p>
           </td>
         </tr>
       {:else if rows.items.length === 0}
         <tr class="empty-row">
           <td colspan="10">
             {#if hasActiveFilters}
-              <p>no events match the current filters.</p>
+              <p>{t("events.noMatch")}</p>
               {#if query}
-                <p class="empty-query">Search: <span class="mono">“{query}”</span></p>
+                <p class="empty-query">{t("events.search")} <span class="mono">“{query}”</span></p>
               {/if}
-              <button type="button" onclick={onClearFilters}>clear filters</button>
+              <button type="button" onclick={onClearFilters}>{t("events.clearFilters")}</button>
             {:else}
-              <p>No events yet</p>
-              <p>Events appear here when agents report activity from your database instances.</p>
+              <p>{t("events.noneYet")}</p>
+              <p>{t("events.noneYetHint")}</p>
             {/if}
           </td>
         </tr>
@@ -114,13 +114,13 @@
             <td class="c-principal">{item.principal || "—"}</td>
             <td class="c-dim">{item.instance_id || "—"}</td>
             <td class={item.database_name ? "c-dim" : "c-server"}>
-              {item.database_name || "server"}
+              {item.database_name || t("common.server")}
             </td>
             <td class="c-dim">{item.client_host || "—"}</td>
             <td>
               <span class={"result " + (item.success ? "ok" : "fail")}>
                 <span class="glyph" aria-hidden="true">{item.success ? "✓" : "✕"}</span>
-                {item.success ? "success" : "failed"}
+                {item.success ? t("outcome.success") : t("outcome.failed")}
               </span>
             </td>
             <td class="c-faint">{item.sequence_no}</td>
