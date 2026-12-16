@@ -6,20 +6,145 @@
 use crate::buffer::{AsyncBuffer, BufferError};
 use crate::pb::audit_service_client::AuditServiceClient;
 use crate::pb::HeartbeatRequest;
+use hyper_util::rt::TokioIo;
+use std::fmt;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use tokio::net::TcpStream;
 use tokio::sync::watch;
-use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint, Identity};
+use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint, Identity, Uri};
+use tower::service_fn;
 
 const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const ADDRESS_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Joins an error and every `source()` cause as `outer: inner: root`.
+fn format_error_chain(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut out = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        out.push_str(": ");
+        out.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    out
+}
+
+/// Connector failures before the TLS handshake.
+#[derive(Debug)]
+enum ConnectorError {
+    NoHost,
+    NoAddresses {
+        host: String,
+        port: u16,
+    },
+    Resolve {
+        host: String,
+        port: u16,
+        source: std::io::Error,
+    },
+    AllFailed(Vec<(SocketAddr, String)>),
+}
+
+impl fmt::Display for ConnectorError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoHost => f.write_str("endpoint URI has no host"),
+            Self::NoAddresses { host, port } => {
+                write!(f, "no addresses resolved for {host}:{port}")
+            }
+            Self::Resolve { host, port, .. } => write!(f, "resolve {host}:{port}"),
+            Self::AllFailed(failures) => {
+                let rendered: Vec<String> = failures
+                    .iter()
+                    .map(|(addr, err)| format!("{addr}: {err}"))
+                    .collect();
+                f.write_str(&rendered.join("; "))
+            }
+        }
+    }
+}
+
+impl std::error::Error for ConnectorError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Resolve { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
+
+fn is_ipv6_link_local(addr: IpAddr) -> bool {
+    match addr {
+        IpAddr::V4(_) => false,
+        IpAddr::V6(v6) => (v6.segments()[0] & 0xffc0) == 0xfe80,
+    }
+}
+
+/// IPv4 first, then non-link-local IPv6, then link-local IPv6, preserving lookup
+/// order within each group and dropping duplicates.
+fn order_addresses(addrs: impl IntoIterator<Item = SocketAddr>) -> Vec<SocketAddr> {
+    fn rank(addr: &SocketAddr) -> u8 {
+        match addr.ip() {
+            IpAddr::V4(_) => 0,
+            ip if is_ipv6_link_local(ip) => 2,
+            IpAddr::V6(_) => 1,
+        }
+    }
+
+    let mut unique = Vec::new();
+    for addr in addrs {
+        if !unique.contains(&addr) {
+            unique.push(addr);
+        }
+    }
+    unique.sort_by_key(rank);
+    unique
+}
+
+async fn connect_uri(uri: Uri) -> Result<TokioIo<TcpStream>, ConnectorError> {
+    let host = uri.host().ok_or(ConnectorError::NoHost)?;
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let port = uri.port_u16().unwrap_or(443);
+    let resolved = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|source| ConnectorError::Resolve {
+            host: host.to_string(),
+            port,
+            source,
+        })?;
+    let addresses = order_addresses(resolved);
+    if addresses.is_empty() {
+        return Err(ConnectorError::NoAddresses {
+            host: host.to_string(),
+            port,
+        });
+    }
+    let mut failures = Vec::new();
+    for addr in addresses {
+        match tokio::time::timeout(ADDRESS_CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
+            Ok(Ok(stream)) => {
+                let _ = stream.set_nodelay(true);
+                return Ok(TokioIo::new(stream));
+            }
+            Ok(Err(err)) => failures.push((addr, err.to_string())),
+            Err(_) => failures.push((
+                addr,
+                format!("timed out after {}s", ADDRESS_CONNECT_TIMEOUT.as_secs()),
+            )),
+        }
+    }
+    Err(ConnectorError::AllFailed(failures))
+}
 
 /// Reporter failures. All of them leave unacked events in the buffer.
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
     /// Could not establish the channel.
-    #[error("connect failed: {0}")]
+    #[error("connect failed: {}", format_error_chain(.0))]
     Connect(#[from] tonic::transport::Error),
     /// A certificate or key file could not be read.
     #[error("read TLS file {path}: {source}")]
@@ -90,7 +215,7 @@ async fn open_channel(endpoint: &str, tls: &TlsConfig) -> Result<Channel, Client
         .tls_config(tls)?
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(REQUEST_TIMEOUT)
-        .connect()
+        .connect_with_connector(service_fn(connect_uri))
         .await?)
 }
 
@@ -277,7 +402,11 @@ async fn sleep_or_stop(delay: Duration, shutdown: &mut watch::Receiver<bool>) ->
 
 #[cfg(test)]
 mod tests {
-    use super::Backoff;
+    use super::{
+        format_error_chain, order_addresses, Backoff, ConnectorError, ADDRESS_CONNECT_TIMEOUT,
+    };
+    use std::fmt;
+    use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
     use std::time::Duration;
 
     #[test]
@@ -291,5 +420,90 @@ mod tests {
         }
         b.reset();
         assert_eq!(b.next_delay(), ms(100));
+    }
+
+    #[test]
+    fn addresses_are_ordered_ipv4_then_non_link_local_then_link_local_and_deduped() {
+        let v4_a: SocketAddr = "172.16.1.9:9443".parse().unwrap();
+        let v4_b: SocketAddr = "172.26.160.1:9443".parse().unwrap();
+        let v6_global: SocketAddr = "[2001:db8::1]:9443".parse().unwrap();
+        let v6_link_a = SocketAddr::V6(SocketAddrV6::new(
+            "fe80::f9e7:c895:7e5a:174a".parse::<Ipv6Addr>().unwrap(),
+            9443,
+            0,
+            17,
+        ));
+        let v6_link_b = SocketAddr::V6(SocketAddrV6::new(
+            "fe80::cf49:ef7b:db8f:c4c3".parse::<Ipv6Addr>().unwrap(),
+            9443,
+            0,
+            39,
+        ));
+        let input = vec![v6_link_a, v4_a, v6_global, v6_link_b, v4_a, v6_link_a, v4_b];
+        assert_eq!(
+            order_addresses(input),
+            vec![v4_a, v4_b, v6_global, v6_link_a, v6_link_b]
+        );
+    }
+
+    #[test]
+    fn single_address_is_unchanged() {
+        let addr: SocketAddr = "127.0.0.1:9443".parse().unwrap();
+        assert_eq!(order_addresses([addr]), vec![addr]);
+    }
+
+    #[derive(Debug)]
+    struct ChainError {
+        message: &'static str,
+        source: Option<Box<ChainError>>,
+    }
+
+    impl fmt::Display for ChainError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(self.message)
+        }
+    }
+
+    impl std::error::Error for ChainError {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            self.source
+                .as_deref()
+                .map(|e| e as &(dyn std::error::Error + 'static))
+        }
+    }
+
+    #[test]
+    fn error_chain_formatting_includes_every_source() {
+        let error = ChainError {
+            message: "outer",
+            source: Some(Box::new(ChainError {
+                message: "middle",
+                source: Some(Box::new(ChainError {
+                    message: "root",
+                    source: None,
+                })),
+            })),
+        };
+        assert_eq!(format_error_chain(&error), "outer: middle: root");
+    }
+
+    #[test]
+    fn all_addresses_failure_lists_each_address_and_error() {
+        let a: SocketAddr = "172.16.1.9:9443".parse().unwrap();
+        let b = SocketAddr::V6(SocketAddrV6::new(
+            "fe80::1".parse::<Ipv6Addr>().unwrap(),
+            9443,
+            0,
+            17,
+        ));
+        let error = ConnectorError::AllFailed(vec![
+            (a, "Connection refused".into()),
+            (b, "Network unreachable".into()),
+        ]);
+        assert_eq!(
+            error.to_string(),
+            "172.16.1.9:9443: Connection refused; [fe80::1%17]:9443: Network unreachable"
+        );
+        assert_eq!(ADDRESS_CONNECT_TIMEOUT, Duration::from_secs(3));
     }
 }

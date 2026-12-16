@@ -20,6 +20,7 @@ name = "agent-core"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "hyper-util",
  "prost",
  "prost-types",
  "protoc-bin-vendored",
@@ -34,6 +35,7 @@ dependencies = [
  "tokio-util",
  "tonic",
  "tonic-build",
+ "tower 0.4.13",
  "tracing",
 ]
 

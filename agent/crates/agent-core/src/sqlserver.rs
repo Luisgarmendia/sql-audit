@@ -405,6 +405,8 @@ fn format_audit_path_failure(
 /// Audit file facts reported by [`check_sql_server`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditFiles {
+    /// Rows across every file matching the configured pattern.
+    pub total_rows: i64,
     /// File holding the newest record; `None` when the path has no records.
     pub newest_file: Option<String>,
     pub newest_file_rows: i64,
@@ -419,8 +421,8 @@ pub struct SqlCheck {
     pub audit: Result<AuditFiles, String>,
 }
 
-/// Read-only diagnostics: connects, then reads the newest audit file and counts its rows.
-/// Errors never contain the password.
+/// Read-only diagnostics: connects, counts rows across the audit pattern and in the
+/// newest file. Errors never contain the password.
 pub async fn check_sql_server(
     conn: &SqlConnection,
     audit_path: &str,
@@ -482,30 +484,40 @@ async fn query_server_audits(
         .collect()
 }
 
+async fn count_audit_rows(
+    client: &mut Client<Compat<TcpStream>>,
+    path: &str,
+) -> Result<i64, String> {
+    let mut query = Query::new(FILE_ROWS);
+    query.bind(path);
+    let rows = run_query(client, query).await?;
+    Ok(rows
+        .first()
+        .and_then(|r| r.try_get::<i64, _>("n").ok().flatten())
+        .unwrap_or(0))
+}
+
 async fn read_audit_files(
     client: &mut Client<Compat<TcpStream>>,
     audit_path: &str,
 ) -> Result<AuditFiles, String> {
+    let total_rows = count_audit_rows(client, audit_path).await?;
     let mut query = Query::new(NEWEST_FILE);
     query.bind(audit_path);
     let rows = run_query(client, query).await?;
     let Some(file) = rows.first().map(|r| text(r, "file_name")).transpose()? else {
         return Ok(AuditFiles {
+            total_rows,
             newest_file: None,
             newest_file_rows: 0,
         });
     };
     let file = file.unwrap_or_default();
-    let mut query = Query::new(FILE_ROWS);
-    query.bind(file.as_str());
-    let rows = run_query(client, query).await?;
-    let n = rows
-        .first()
-        .and_then(|r| r.try_get::<i64, _>("n").ok().flatten())
-        .unwrap_or(0);
+    let newest_file_rows = count_audit_rows(client, &file).await?;
     Ok(AuditFiles {
+        total_rows,
         newest_file: Some(file),
-        newest_file_rows: n,
+        newest_file_rows,
     })
 }
 

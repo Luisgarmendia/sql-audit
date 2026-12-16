@@ -1,11 +1,27 @@
 //! `--check`: read-only diagnostics of the local setup. Never prints secrets.
 
 use crate::config::{Config, SourceKind};
-use agent_core::{check_sql_server, probe_endpoint, SqlAuth, SqlConnection, TlsConfig};
+use agent_core::{check_sql_server, probe_endpoint, AuditFiles, SqlAuth, SqlConnection, TlsConfig};
 use std::path::Path;
 use std::time::Duration;
 
 const CONTROLD_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn audit_path_line(audit_path: &str, audit: &AuditFiles) -> String {
+    if audit.total_rows == 0 {
+        return format!("[OK]   audit path {audit_path}: readable, no audit records yet");
+    }
+    match &audit.newest_file {
+        Some(file) => format!(
+            "[OK]   audit path {audit_path}: readable; {} records (newest file {file}: {})",
+            audit.total_rows, audit.newest_file_rows
+        ),
+        None => format!(
+            "[OK]   audit path {audit_path}: readable; {} records",
+            audit.total_rows
+        ),
+    }
+}
 
 fn describe(conn: &SqlConnection) -> String {
     match conn {
@@ -49,15 +65,7 @@ pub async fn run(cfg: &Config, config_file: Option<&Path>, warnings: &[String]) 
                         r.login
                     );
                     match r.audit {
-                        Ok(a) => match a.newest_file {
-                            Some(f) => println!(
-                                "[OK]   audit path {audit_path}: readable; newest file {f} has {} rows",
-                                a.newest_file_rows
-                            ),
-                            None => println!(
-                                "[OK]   audit path {audit_path}: readable, no audit records yet"
-                            ),
-                        },
+                        Ok(a) => println!("{}", audit_path_line(audit_path, &a)),
                         Err(e) => {
                             ok = false;
                             println!("[FAIL] audit path {audit_path}: {e}");
@@ -89,4 +97,49 @@ pub async fn run(cfg: &Config, config_file: Option<&Path>, warnings: &[String]) 
     }
     println!("Result: {}", if ok { "OK" } else { "FAILED" });
     ok
+}
+
+#[cfg(test)]
+mod tests {
+    use super::audit_path_line;
+    use agent_core::AuditFiles;
+
+    #[test]
+    fn audit_summary_reports_total_and_newest_file_rows() {
+        let audit = AuditFiles {
+            total_rows: 455_795,
+            newest_file: Some("TEST_20240101.sqlaudit".into()),
+            newest_file_rows: 0,
+        };
+        assert_eq!(
+            audit_path_line("F:\\SQLAudit\\*.sqlaudit", &audit),
+            "[OK]   audit path F:\\SQLAudit\\*.sqlaudit: readable; 455795 records (newest file TEST_20240101.sqlaudit: 0)"
+        );
+    }
+
+    #[test]
+    fn audit_summary_keeps_no_records_wording_when_total_is_zero() {
+        let audit = AuditFiles {
+            total_rows: 0,
+            newest_file: None,
+            newest_file_rows: 0,
+        };
+        assert_eq!(
+            audit_path_line("F:\\SQLAudit\\*.sqlaudit", &audit),
+            "[OK]   audit path F:\\SQLAudit\\*.sqlaudit: readable, no audit records yet"
+        );
+    }
+
+    #[test]
+    fn audit_summary_handles_missing_newest_file_with_total_rows() {
+        let audit = AuditFiles {
+            total_rows: 12,
+            newest_file: None,
+            newest_file_rows: 0,
+        };
+        assert_eq!(
+            audit_path_line("F:\\SQLAudit\\*.sqlaudit", &audit),
+            "[OK]   audit path F:\\SQLAudit\\*.sqlaudit: readable; 12 records"
+        );
+    }
 }
