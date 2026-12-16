@@ -1,6 +1,6 @@
 <script>
   import { CATEGORIES } from "./constants.js";
-  import { fmtNumber } from "./format.js";
+  import { bucketFullLabel, bucketTickLabel, fmtNumber } from "./format.js";
 
   let { series, bucketSeconds, onBucket } = $props();
 
@@ -64,31 +64,11 @@
 
   let failedPoints = $derived(series.map((b, i) => cx(i) + "," + y(b.failed || 0)).join(" "));
 
-  function pad(v) {
-    return String(v).padStart(2, "0");
-  }
-  function tickLabel(t) {
-    const d = new Date(t);
-    if (Number.isNaN(d.getTime())) return "";
-    const md = pad(d.getUTCMonth() + 1) + "-" + pad(d.getUTCDate());
-    const hm = pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes());
-    if (bucketSeconds >= 86400) return md;
-    if (n * bucketSeconds > 2 * 86400) return md + " " + pad(d.getUTCHours()) + "h";
-    return hm;
-  }
-  function fullLabel(t) {
-    const d = new Date(t);
-    if (Number.isNaN(d.getTime())) return String(t);
-    const end = new Date(d.getTime() + bucketSeconds * 1000);
-    const day = d.getUTCFullYear() + "-" + pad(d.getUTCMonth() + 1) + "-" + pad(d.getUTCDate());
-    const hm = (x) => pad(x.getUTCHours()) + ":" + pad(x.getUTCMinutes());
-    if (bucketSeconds >= 86400) return day;
-    return day + " " + hm(d) + "–" + hm(end) + " UTC";
-  }
-
   let tickStep = $derived(Math.max(1, Math.ceil((n * 64) / innerW)));
   let ticks = $derived(
-    series.map((b, i) => ({ i, label: tickLabel(b.t) })).filter((t) => t.i % tickStep === 0)
+    series
+      .map((b, i) => ({ i, label: bucketTickLabel(b.t, bucketSeconds, n) }))
+      .filter((t) => t.i % tickStep === 0)
   );
 
   let activeIdx = $derived(hoverIdx ?? (focused ? kbIdx : null));
@@ -96,7 +76,7 @@
 
   function summary(b) {
     return (
-      fullLabel(b.t) +
+      bucketFullLabel(b.t, bucketSeconds) +
       ": " +
       fmtNumber(total(b)) +
       " events, " +
@@ -193,7 +173,7 @@
 
   {#if active}
     <div class="tip" style={"left:" + tipLeft + "px"} aria-hidden="true">
-      <div class="tip-head">{fullLabel(active.t)}</div>
+      <div class="tip-head">{bucketFullLabel(active.t, bucketSeconds)}</div>
       <div class="tip-row"><span>total</span><b>{fmtNumber(total(active))}</b></div>
       {#each CATEGORIES as c (c.value)}
         <div class={"tip-row cat-" + c.value}>

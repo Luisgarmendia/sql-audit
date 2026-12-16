@@ -164,7 +164,7 @@
   );
 
   let listTitle = $derived.by(() => {
-    if (view === "dashboard") return "dashboard · last " + filters.range;
+    if (view === "dashboard") return "dashboard · " + rangeLabel;
     if (view === "audit") return "events · " + rangeLabel;
     if (view === "instances") return "instances · " + (instances ? fmtNumber(instances.length) : "…");
     if (view === "databases") return "databases · " + (databases ? fmtNumber(databases.length) : "…");
@@ -1338,7 +1338,7 @@
   <footer class="statusbar">
     <div class="status-left" role="status" aria-live="polite">
       {#if view === "dashboard"}
-        view: <b>dashboard</b> · window: <b>last {filters.range}</b> · scope:
+        view: <b>dashboard</b> · window: <b>{rangeLabel}</b> · scope:
         <b>{filters.instance || "all instances"}</b>
         · <b>{dashboard ? fmtNumber(dashboard.totals?.events || 0) : "—"}</b> events
       {:else if view === "audit"}

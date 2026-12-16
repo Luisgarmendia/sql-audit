@@ -257,8 +257,167 @@ func TestDashboardInvalidRange(t *testing.T) {
 	if !errors.Is(err, store.ErrInvalidDashboardRange) {
 		t.Fatalf("err = %v", err)
 	}
-	if store.ValidDashboardRange("1h") || !store.ValidDashboardRange("7d") {
+	if store.ValidDashboardRange("1h") || !store.ValidDashboardRange("7d") || !store.ValidDashboardRange("all") {
 		t.Error("ValidDashboardRange wrong")
+	}
+}
+
+func TestDashboardAllRangeDailyBucketsAndTotals(t *testing.T) {
+	s, _ := openTemp(t)
+	ctx := context.Background()
+	day := func(d, h, m int) time.Time { return time.Date(2026, 2, d, h, m, 0, 0, time.UTC) }
+	events := []store.Event{
+		dashEvent("a1", "i1", "login", false, "sa", "203.0.113.7", day(1, 9, 0), 1),
+		dashEvent("a2", "i1", "login", true, "alice", "10.0.0.1", day(1, 10, 0), 2),
+		dashEvent("a3", "i1", "ddl", true, "alice", "", day(4, 23, 30), 3),
+		dashEvent("a4", "i2", "permission", false, "bob", "198.51.100.2", day(5, 0, 0), 4),
+		dashEvent("a5", "i1", "dml", true, "alice", "10.0.0.1", day(9, 12, 0), 5),
+		dashEvent("a6", "i1", "admin", true, "alice", "10.0.0.1", day(10, 10, 0), 6),
+	}
+	for _, e := range events {
+		if err := s.Insert(ctx, e); err != nil {
+			t.Fatalf("insert %s: %v", e.ID, err)
+		}
+	}
+	d := dash(t, s, "all", "")
+	wantFrom := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	wantTo := time.Date(2026, 2, 11, 0, 0, 0, 0, time.UTC)
+	if !d.From.Equal(wantFrom) || !d.To.Equal(wantTo) || d.BucketSeconds != 86400 {
+		t.Fatalf("range = %v..%v bucket %d", d.From, d.To, d.BucketSeconds)
+	}
+	if len(d.Series) != 10 {
+		t.Fatalf("series len = %d, want 10", len(d.Series))
+	}
+	var eventsSum, failedSum int64
+	catSum := map[string]int64{}
+	for i, p := range d.Series {
+		if want := wantFrom.Add(time.Duration(i) * 24 * time.Hour); !p.Start.Equal(want) {
+			t.Fatalf("series[%d].Start = %v, want %v", i, p.Start, want)
+		}
+		for c, n := range p.Categories {
+			catSum[c] += n
+			eventsSum += n
+		}
+		failedSum += p.Failed
+	}
+	if eventsSum != 6 || failedSum != 2 || d.Totals != (store.DashboardTotals{Events: 6, Failed: 2, FailedLogins: 1, DDL: 1, Permission: 1}) {
+		t.Errorf("series events=%d failed=%d totals=%+v", eventsSum, failedSum, d.Totals)
+	}
+	wantCat := map[string]int64{"login": 2, "ddl": 1, "dml": 1, "permission": 1, "admin": 1}
+	for c, want := range wantCat {
+		if d.ByCategory[c] != want || catSum[c] != want {
+			t.Errorf("by_category[%s] = %d series=%d, want %d", c, d.ByCategory[c], catSum[c], want)
+		}
+	}
+	for _, i := range []int{1, 2, 5, 6, 7} {
+		p := d.Series[i]
+		if p.Categories["login"]+p.Categories["ddl"]+p.Categories["dml"]+p.Categories["permission"]+p.Categories["admin"] != 0 || p.Failed != 0 {
+			t.Errorf("series[%d] should be zero-filled: %+v", i, p)
+		}
+	}
+	if p := d.Series[0]; p.Categories["login"] != 2 || p.Failed != 1 {
+		t.Errorf("series[0] = %+v", p)
+	}
+	if p := d.Series[3]; p.Categories["ddl"] != 1 {
+		t.Errorf("series[3] = %+v", p)
+	}
+	if p := d.Series[4]; p.Categories["permission"] != 1 || p.Failed != 1 {
+		t.Errorf("series[4] = %+v", p)
+	}
+	if p := d.Series[8]; p.Categories["dml"] != 1 {
+		t.Errorf("series[8] = %+v", p)
+	}
+	if p := d.Series[9]; p.Categories["admin"] != 1 {
+		t.Errorf("series[9] = %+v", p)
+	}
+}
+
+func TestDashboardAllRangeEmptyStore(t *testing.T) {
+	s, _ := openTemp(t)
+	d := dash(t, s, "all", "")
+	from := time.Date(2026, 2, 10, 0, 0, 0, 0, time.UTC)
+	to := time.Date(2026, 2, 11, 0, 0, 0, 0, time.UTC)
+	if !d.From.Equal(from) || !d.To.Equal(to) || d.BucketSeconds != 86400 {
+		t.Fatalf("range = %v..%v bucket %d", d.From, d.To, d.BucketSeconds)
+	}
+	if len(d.Series) != 1 || !d.Series[0].Start.Equal(from) {
+		t.Fatalf("series = %+v", d.Series)
+	}
+	if d.Totals != (store.DashboardTotals{}) {
+		t.Errorf("totals = %+v", d.Totals)
+	}
+	for c, n := range d.ByCategory {
+		if n != 0 {
+			t.Errorf("by_category[%s] = %d, want 0", c, n)
+		}
+	}
+	for c, n := range d.Series[0].Categories {
+		if n != 0 {
+			t.Errorf("series[0].%s = %d, want 0", c, n)
+		}
+	}
+	if len(d.TopFailedPrincipals) != 0 || len(d.TopFailedHosts) != 0 || len(d.RecentChanges) != 0 {
+		t.Errorf("top/recent not empty: %d/%d/%d", len(d.TopFailedPrincipals), len(d.TopFailedHosts), len(d.RecentChanges))
+	}
+}
+
+func TestDashboardAllRangeVeryOldEventCapsBuckets(t *testing.T) {
+	s, _ := openTemp(t)
+	earliest := dashNow.Add(-400 * 24 * time.Hour)
+	e := dashEvent("old", "i1", "login", false, "sa", "203.0.113.7", earliest, 1)
+	if err := s.Insert(context.Background(), e); err != nil {
+		t.Fatal(err)
+	}
+	d := dash(t, s, "all", "")
+	if d.BucketSeconds != 2*86400 {
+		t.Fatalf("bucket_seconds = %d, want %d", d.BucketSeconds, 2*86400)
+	}
+	if len(d.Series) > 200 || len(d.Series) == 0 {
+		t.Fatalf("series len = %d, want 1..200", len(d.Series))
+	}
+	wantFrom := time.Date(2025, 1, 6, 0, 0, 0, 0, time.UTC)
+	wantTo := time.Date(2026, 2, 11, 0, 0, 0, 0, time.UTC)
+	if !d.From.Equal(wantFrom) || !d.To.Equal(wantTo) {
+		t.Fatalf("range = %v..%v", d.From, d.To)
+	}
+	var sum int64
+	for i, p := range d.Series {
+		if want := wantFrom.Add(time.Duration(i*d.BucketSeconds) * time.Second); !p.Start.Equal(want) {
+			t.Fatalf("series[%d].Start = %v, want %v", i, p.Start, want)
+		}
+		for _, n := range p.Categories {
+			sum += n
+		}
+	}
+	if sum != 1 || d.Totals.Events != 1 || d.ByCategory["login"] != 1 || d.Series[0].Categories["login"] != 1 {
+		t.Errorf("old event lost: series sum=%d totals=%+v by_cat=%v first=%+v", sum, d.Totals, d.ByCategory, d.Series[0])
+	}
+}
+
+func TestDashboardAllRangeInstanceScope(t *testing.T) {
+	s, _ := openTemp(t)
+	ctx := context.Background()
+	i1 := dashEvent("s1", "i1", "login", false, "sa", "203.0.113.7", time.Date(2026, 2, 5, 10, 0, 0, 0, time.UTC), 1)
+	i2 := dashEvent("s2", "i2", "ddl", true, "alice", "", time.Date(2026, 1, 20, 10, 0, 0, 0, time.UTC), 2)
+	for _, e := range []store.Event{i1, i2} {
+		if err := s.Insert(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d1 := dash(t, s, "all", "i1")
+	if !d1.From.Equal(time.Date(2026, 2, 5, 0, 0, 0, 0, time.UTC)) || len(d1.Series) != 6 ||
+		d1.Totals != (store.DashboardTotals{Events: 1, Failed: 1, FailedLogins: 1}) ||
+		d1.ByCategory["login"] != 1 || d1.ByCategory["ddl"] != 0 {
+		t.Errorf("i1 all = from %v len %d totals %+v by_cat %v", d1.From, len(d1.Series), d1.Totals, d1.ByCategory)
+	}
+	d2 := dash(t, s, "all", "i2")
+	if !d2.From.Equal(time.Date(2026, 1, 20, 0, 0, 0, 0, time.UTC)) || len(d2.Series) != 22 ||
+		d2.Totals != (store.DashboardTotals{Events: 1, DDL: 1}) || d2.ByCategory["ddl"] != 1 || d2.ByCategory["login"] != 0 {
+		t.Errorf("i2 all = from %v len %d totals %+v by_cat %v", d2.From, len(d2.Series), d2.Totals, d2.ByCategory)
+	}
+	none := dash(t, s, "all", "nope")
+	if !none.From.Equal(time.Date(2026, 2, 10, 0, 0, 0, 0, time.UTC)) || len(none.Series) != 1 || none.Totals != (store.DashboardTotals{}) {
+		t.Errorf("unknown instance all = from %v len %d totals %+v", none.From, len(none.Series), none.Totals)
 	}
 }
 

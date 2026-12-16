@@ -1,7 +1,7 @@
 <script>
   import { onDestroy, tick, untrack } from "svelte";
   import { apiJSON } from "./api.js";
-  import { DASHBOARD_RANGES } from "./constants.js";
+  import { NOISE_RANGES } from "./constants.js";
   import { fmtNumber } from "./format.js";
 
   let { instances = [], instance = "", range = "24h", refreshToken = 0, onChange } = $props();
@@ -371,7 +371,7 @@
       <label class="f">
         <span class="f-label">range</span>
         <select value={range} onchange={(e) => onChange({ range: e.currentTarget.value })}>
-          {#each DASHBOARD_RANGES as r (r.value)}<option value={r.value}>{r.label}</option>{/each}
+          {#each NOISE_RANGES as r (r.value)}<option value={r.value}>{r.label}</option>{/each}
         </select>
       </label>
     </span>

@@ -1,5 +1,5 @@
 <script>
-  import { DASHBOARD_RANGES, categoryLabel } from "./constants.js";
+  import { DASHBOARD_RANGES, RANGES, categoryLabel } from "./constants.js";
   import { fmtExact, fmtNumber, fmtRelative, timeOf } from "./format.js";
   import ActivityChart from "./ActivityChart.svelte";
 
@@ -25,6 +25,10 @@
 
   let win = $derived(data ? { from: data.range?.from || "", to: data.range?.to || "" } : null);
   let isEmpty = $derived(Boolean(data) && (data.totals?.events || 0) === 0);
+  let rangeLabel = $derived.by(() => {
+    const item = RANGES.find((r) => r.value === range);
+    return item ? item.label : range;
+  });
 
   function windowPatch(extra = {}) {
     return { from: win.from, to: win.to, ...extra };
@@ -157,8 +161,12 @@
       <h2 class="dash-title">Activity <span>events per bucket · click a bar to open it in the audit log</span></h2>
       {#if isEmpty}
         <div class="dash-empty">
-          <p>No audit events in this range</p>
-          <p>Try a longer range or another instance.</p>
+          {#if range === "all"}
+            <p>No audit events yet</p>
+          {:else}
+            <p>No events in this window — try a wider range (7d, 30d or All)</p>
+          {/if}
+          <p>Window: {rangeLabel}</p>
         </div>
       {:else}
         <ActivityChart

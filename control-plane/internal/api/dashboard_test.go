@@ -107,11 +107,70 @@ func TestDashboardBadRangeAndMethod(t *testing.T) {
 	if w.Code != http.StatusBadRequest || w.Header().Get("Content-Type") != "application/json" {
 		t.Fatalf("bad range = %d %q", w.Code, w.Header().Get("Content-Type"))
 	}
-	if got := decode[map[string]string](t, w)["error"]; got != "range must be 24h, 7d or 30d" {
+	if got := decode[map[string]string](t, w)["error"]; got != "range must be 24h, 7d, 30d or all" {
 		t.Errorf("error = %q", got)
 	}
 	if w := alarmReq(h, "POST", "/api/dashboard", ""); w.Code != http.StatusMethodNotAllowed {
 		t.Errorf("POST = %d, want 405", w.Code)
+	}
+}
+
+func TestDashboardAllRange(t *testing.T) {
+	h, st := newTestHandler(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	old := now.Add(-9 * 24 * time.Hour)
+	ev := func(id, cat string, ok bool, at time.Time, seq uint64) store.Event {
+		host := "203.0.113.7"
+		return store.Event{ID: id, OccurredAt: at, ReceivedAt: at, InstanceID: "i1", Engine: "sql_server",
+			Category: cat, Action: "A", Principal: "sa", ClientHost: &host, Success: ok, Severity: "info",
+			SessionID: "s", SequenceNo: seq, Raw: "{}"}
+	}
+	for _, e := range []store.Event{
+		ev("all1", "login", false, old, 1),
+		ev("all2", "ddl", true, now.Add(-time.Minute), 2),
+	} {
+		if err := st.Insert(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := alarmReq(h, "GET", "/api/dashboard?range=all&instance=i1", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", w.Code, w.Body)
+	}
+	body := decode[dashBody](t, w)
+	from, err := time.Parse(time.RFC3339, body.Range.From)
+	if err != nil {
+		t.Fatalf("range.from: %v", err)
+	}
+	to, err := time.Parse(time.RFC3339, body.Range.To)
+	if err != nil {
+		t.Fatalf("range.to: %v", err)
+	}
+	wantFrom := old.UTC().Truncate(24 * time.Hour)
+	if !from.Equal(wantFrom) || to.Hour() != 0 || to.Minute() != 0 || to.Second() != 0 || to.Nanosecond() != 0 {
+		t.Errorf("range = %v..%v, want from %v and UTC midnight to", from, to, wantFrom)
+	}
+	if body.Range.BucketSeconds != 86400 {
+		t.Errorf("bucket_seconds = %d, want 86400", body.Range.BucketSeconds)
+	}
+	wantSeries := int(to.Sub(from) / (24 * time.Hour))
+	if len(body.Series) != wantSeries || wantSeries < 10 {
+		t.Errorf("series len = %d, want %d (>=10)", len(body.Series), wantSeries)
+	}
+	if body.Series[0]["t"] != body.Range.From || body.Series[0]["login"] != float64(1) || body.Series[0]["failed"] != float64(1) {
+		t.Errorf("series[0] = %v", body.Series[0])
+	}
+	ddlIdx := int(now.Add(-time.Minute).Sub(from) / (24 * time.Hour))
+	if ddlIdx < 0 || ddlIdx >= len(body.Series) {
+		t.Fatalf("ddl bucket index %d out of range 0..%d", ddlIdx, len(body.Series))
+	}
+	if body.Series[ddlIdx]["ddl"] != float64(1) {
+		t.Errorf("series[%d] = %v, want ddl 1", ddlIdx, body.Series[ddlIdx])
+	}
+	if body.Totals["events"] != 2 || body.Totals["failed"] != 1 || body.Totals["ddl"] != 1 ||
+		body.ByCategory["login"] != 1 || body.ByCategory["ddl"] != 1 {
+		t.Errorf("totals=%v by_category=%v", body.Totals, body.ByCategory)
 	}
 }
 

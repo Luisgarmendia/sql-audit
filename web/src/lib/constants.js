@@ -62,9 +62,14 @@ export const DASHBOARD_RANGES = [
   { value: "24h", label: "24h" },
   { value: "7d", label: "7d" },
   { value: "30d", label: "30d" },
+  { value: "all", label: "All" },
 ];
 
 export const DASHBOARD_RANGE_VALUES = DASHBOARD_RANGES.map((range) => range.value);
+
+export const NOISE_RANGES = DASHBOARD_RANGES.filter((range) => range.value !== "all");
+
+export const NOISE_RANGE_VALUES = NOISE_RANGES.map((range) => range.value);
 
 export const OUTCOMES = [
   { value: "any", label: "any" },

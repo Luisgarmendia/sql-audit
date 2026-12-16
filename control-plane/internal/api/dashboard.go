@@ -86,7 +86,7 @@ type dashboardResponse struct {
 	Incidents           dashboardIncidents   `json:"incidents"`
 }
 
-// handleDashboard serves GET /api/dashboard?range=24h|7d|30d&instance=<id>.
+// handleDashboard serves GET /api/dashboard?range=24h|7d|30d|all&instance=<id>.
 func (s *server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	if !requireGET(w, r) {
 		return
@@ -97,7 +97,7 @@ func (s *server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		rng = store.DashboardRange24h
 	}
 	if !store.ValidDashboardRange(rng) {
-		writeError(w, http.StatusBadRequest, "range must be 24h, 7d or 30d")
+		writeError(w, http.StatusBadRequest, "range must be 24h, 7d, 30d or all")
 		return
 	}
 	d, err := s.store.Dashboard(r.Context(), store.DashboardParams{

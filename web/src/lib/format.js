@@ -4,9 +4,39 @@ function pad2(value) {
   return String(value).padStart(2, "0");
 }
 
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
 export function fmtNumber(value) {
   if (typeof value !== "number" || Number.isNaN(value)) return "0";
   return value.toLocaleString("en-US");
+}
+
+export function bucketTickLabel(value, bucketSeconds, bucketCount = 1) {
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return "";
+  if (bucketSeconds >= 86400) return d.getUTCDate() + " " + MONTHS[d.getUTCMonth()];
+  if (bucketCount * bucketSeconds > 2 * 86400) {
+    return pad2(d.getUTCMonth() + 1) + "-" + pad2(d.getUTCDate()) + " " + pad2(d.getUTCHours()) + "h";
+  }
+  return pad2(d.getUTCHours()) + ":" + pad2(d.getUTCMinutes());
+}
+
+export function bucketFullLabel(value, bucketSeconds) {
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value);
+  const day = d.getUTCFullYear() + "-" + pad2(d.getUTCMonth() + 1) + "-" + pad2(d.getUTCDate());
+  if (bucketSeconds >= 86400) {
+    if (bucketSeconds > 86400) {
+      const end = new Date(d.getTime() + bucketSeconds * 1000 - 1000);
+      const endDay =
+        end.getUTCFullYear() + "-" + pad2(end.getUTCMonth() + 1) + "-" + pad2(end.getUTCDate());
+      if (endDay !== day) return day + " – " + endDay;
+    }
+    return day;
+  }
+  const end = new Date(d.getTime() + bucketSeconds * 1000);
+  const hm = (x) => pad2(x.getUTCHours()) + ":" + pad2(x.getUTCMinutes());
+  return day + " " + hm(d) + "–" + hm(end) + " UTC";
 }
 
 export function fmtExact(value) {
