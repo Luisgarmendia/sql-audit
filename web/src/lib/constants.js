@@ -23,6 +23,7 @@ export const NAV_ITEMS = [
   { id: "databases", label: "Databases" },
   { id: "agents", label: "Agents" },
   { id: "alarms", label: "Alarms" },
+  { id: "noise", label: "Noise" },
 ];
 
 export const ALARM_STATUSES = [

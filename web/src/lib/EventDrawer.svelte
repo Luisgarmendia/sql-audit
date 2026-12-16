@@ -96,6 +96,10 @@
           <dd>{event.client_host || "—"}</dd>
         </div>
         <div>
+          <dt>application_name</dt>
+          <dd>{event.application_name || "—"}</dd>
+        </div>
+        <div>
           <dt>object_name</dt>
           <dd>{event.object_name || "—"}</dd>
         </div>

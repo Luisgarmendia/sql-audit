@@ -16,6 +16,8 @@
   import Filters from "./lib/Filters.svelte";
   import InstancesTable from "./lib/InstancesTable.svelte";
   import NavPanel from "./lib/NavPanel.svelte";
+  import NoiseView from "./lib/NoiseView.svelte";
+  import SqlScripts from "./lib/SqlScripts.svelte";
   import Overview from "./lib/Overview.svelte";
 
   const initial = parseUrlState(typeof window !== "undefined" ? window.location.search : "");
@@ -42,6 +44,7 @@
   let instanceNotice = $state("");
   let selectedInstanceId = $state(null);
   let ruleFormOpen = $state(false);
+  let scriptsFor = $state(null); // instance whose SQL scripts panel is open
   let alarmsTick = $state(0);
   let alarmSummary = $state({ open: null, ack: null, rules: null });
 
@@ -167,6 +170,7 @@
     if (view === "databases") return "databases · " + (databases ? fmtNumber(databases.length) : "…");
     if (view === "agents") return "agents · " + (agentRows ? fmtNumber(agentRows.length) : "…");
     if (view === "alarms") return "alarms";
+    if (view === "noise") return "noise / exclusions · last " + filters.range;
     return view;
   });
 
@@ -237,6 +241,13 @@
         desc: selectedInstance ? "edit " + selectedInstance.id : "no instance registered",
         shortcut: "e",
         run: () => openEditServer(),
+      },
+      {
+        id: "open-scripts",
+        label: "open SQL scripts",
+        desc: selectedInstance ? "generate T-SQL for " + selectedInstance.id : "no instance registered",
+        shortcut: "sql",
+        run: () => openScripts(),
       },
       {
         id: "new-rule",
@@ -382,6 +393,14 @@
     }
   }
 
+  async function openScripts(instance = selectedInstance) {
+    if (!instance) return;
+    if (view !== "instances") navigate("instances");
+    serverPanel = null;
+    instanceNotice = "";
+    scriptsFor = instance;
+  }
+
   async function openNewRule() {
     if (view !== "alarms") navigate("alarms");
     ruleFormOpen = true;
@@ -389,6 +408,12 @@
 
   function closeServerPanel() {
     serverPanel = null;
+  }
+
+  function setNoise(patch) {
+    filters = { ...filters, ...patch };
+    clearError();
+    writeUrl();
   }
 
   function setAlarmStatus(value) {
@@ -757,9 +782,13 @@
     if (view === nextView) return;
     cancelSearchTimer();
     view = nextView;
-    filters = { ...DEFAULT_FILTERS, ...(nextView === "dashboard" ? { range: "24h" } : {}) };
+    filters = {
+      ...DEFAULT_FILTERS,
+      ...(nextView === "dashboard" || nextView === "noise" ? { range: "24h" } : {}),
+    };
     page = 1;
     serverPanel = null;
+    scriptsFor = null;
     instanceNotice = "";
     ruleFormOpen = false;
     collapseDetail();
@@ -793,6 +822,7 @@
     filters = { ...next.filters };
     page = next.page;
     serverPanel = null;
+    scriptsFor = null;
     ruleFormOpen = false;
     collapseDetail();
     abortIfNotNeeded();
@@ -1130,6 +1160,8 @@
         <span class="list-hint">
           <b>{alarmSummary.open ?? "—"}</b> open · <b>{alarmSummary.ack ?? "—"}</b> ack
         </span>
+      {:else if view === "noise"}
+        <span class="list-hint">exclude noisy values so agents stop collecting them</span>
       {:else if view === "databases"}
         <span class="list-hint">click a row to open its audit log</span>
       {:else if view === "agents"}
@@ -1237,6 +1269,11 @@
             />
           {/key}
         {/if}
+        {#if scriptsFor}
+          {#key scriptsFor.id}
+            <SqlScripts instance={scriptsFor} onClose={() => (scriptsFor = null)} />
+          {/key}
+        {/if}
         <InstancesTable
           rows={instances}
           loading={optionsLoading}
@@ -1246,6 +1283,7 @@
           onDrill={drillTo}
           onPrepare={(row) => (serverPanel = { mode: "prepare", instance: row })}
           onEdit={(row) => openEditServer(row)}
+          onScripts={(row) => openScripts(row)}
         />
       </section>
     {:else if view === "alarms"}
@@ -1257,6 +1295,14 @@
         instances={instances || []}
         bind:ruleFormOpen
         bind:summary={alarmSummary}
+      />
+    {:else if view === "noise"}
+      <NoiseView
+        instances={instances || []}
+        instance={filters.instance}
+        range={filters.range}
+        refreshToken={alarmsTick}
+        onChange={setNoise}
       />
     {:else if view === "databases"}
       <section class="content" aria-busy={optionsLoading}>
@@ -1288,6 +1334,9 @@
         view: <b>agents</b> · <b>{agentRows ? agentRows.length : "—"}</b> registered · <b
           >{agentOnlineCount}</b
         > online · <b>{agentOfflineCount}</b> offline
+      {:else if view === "noise"}
+        view: <b>noise / exclusions</b> · scope: <b>{filters.instance || "all instances"}</b> · window:
+        <b>last {filters.range}</b>
       {:else if view === "alarms"}
         view: <b>alarms</b> · <b>{alarmSummary.open ?? "—"}</b> open · <b>{alarmSummary.ack ?? "—"}</b>
         ack · <b>{alarmSummary.rules ?? "—"}</b> rules

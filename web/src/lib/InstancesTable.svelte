@@ -11,6 +11,7 @@
     onPrepare,
     onSelect,
     onEdit,
+    onScripts,
   } = $props();
 
   const skeletonRows = Array.from({ length: 6 });
@@ -158,6 +159,18 @@
                   }}
                 >
                   prepare agent
+                </button>
+                <button
+                  type="button"
+                  class="copy-btn"
+                  title={"SQL scripts for " + row.id}
+                  onclick={(event) => {
+                    event.stopPropagation();
+                    onSelect?.(row.id);
+                    onScripts?.(row);
+                  }}
+                >
+                  scripts
                 </button>
               </span>
             </td>

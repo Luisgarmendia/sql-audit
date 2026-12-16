@@ -32,7 +32,7 @@ export function parseUrlState(search) {
   else range = DEFAULT_FILTERS.range;
 
   // The dashboard only knows 24h / 7d / 30d; anything else falls back to 24h.
-  if (view === "dashboard" && !DASHBOARD_RANGE_VALUES.includes(range)) range = "24h";
+  if ((view === "dashboard" || view === "noise") && !DASHBOARD_RANGE_VALUES.includes(range)) range = "24h";
 
   return {
     view,

@@ -1,0 +1,263 @@
+<script>
+  import { onDestroy, onMount, tick } from "svelte";
+  import { apiDownload, apiJSON } from "./api.js";
+
+  let { instance, onClose } = $props();
+
+  let scripts = $state(null);
+  let loading = $state(true);
+  let loadError = $state("");
+  let selected = $state(null); // script name
+  let values = $state({});
+  let output = $state("");
+  let generated = $state(false);
+  let genError = $state("");
+  let generating = $state(false);
+  let copied = $state("");
+  let panelEl = $state();
+  let returnFocus = null;
+  let copyTimer = null;
+  let genSeq = 0;
+
+  let script = $derived((scripts || []).find((s) => s.name === selected) || null);
+  let lines = $derived(output ? output.replace(/\r?\n$/, "").split(/\r?\n/) : []);
+  let base = $derived("/api/instances/" + encodeURIComponent(instance.id) + "/scripts");
+
+  function errMsg(err) {
+    return err instanceof Error ? err.message : String(err);
+  }
+
+  async function load() {
+    loading = true;
+    loadError = "";
+    try {
+      scripts = (await apiJSON(base)) || [];
+      if (scripts.length > 0 && !selected) select(scripts[0].name);
+    } catch (err) {
+      loadError = "Failed to load scripts: " + errMsg(err);
+    } finally {
+      loading = false;
+    }
+  }
+
+  function select(name) {
+    selected = name;
+    genSeq++;
+    output = "";
+    generated = false;
+    genError = "";
+    generating = false;
+    const found = (scripts || []).find((s) => s.name === name);
+    const next = {};
+    for (const opt of found?.options || []) {
+      next[opt.key] = opt.type === "bool" ? opt.default === "true" || opt.default === "1" : opt.default ?? "";
+    }
+    values = next;
+  }
+
+  function query(download) {
+    const params = new URLSearchParams();
+    for (const opt of script?.options || []) {
+      const v = values[opt.key];
+      if (opt.type === "bool") params.set(opt.key, v ? "true" : "false");
+      else if (String(v ?? "").trim() !== "") params.set(opt.key, String(v).trim());
+    }
+    if (download) params.set("download", "1");
+    const qs = params.toString();
+    return base + "/" + encodeURIComponent(script.name) + (qs ? "?" + qs : "");
+  }
+
+  async function generate(event) {
+    event?.preventDefault();
+    if (!script || generating) return;
+    const seq = ++genSeq;
+    generating = true;
+    genError = "";
+    try {
+      const { blob } = await apiDownload(query(false));
+      const text = await blob.text();
+      if (seq !== genSeq) return;
+      output = text;
+      generated = true;
+    } catch (err) {
+      if (seq !== genSeq) return;
+      output = "";
+      generated = false;
+      genError = errMsg(err);
+    } finally {
+      if (seq === genSeq) generating = false;
+    }
+  }
+
+  async function download() {
+    if (!script) return;
+    genError = "";
+    try {
+      const { blob, filename } = await apiDownload(query(true));
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename || "sqlaudit-" + instance.id + "-" + script.name + ".sql";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      genError = errMsg(err);
+    }
+  }
+
+  function fallbackCopy(text) {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.className = "sr-only";
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand("copy");
+    area.remove();
+    if (!ok) throw new Error("copy failed");
+  }
+
+  async function copy() {
+    if (!output) return;
+    try {
+      if (navigator.clipboard?.writeText && window.isSecureContext) await navigator.clipboard.writeText(output);
+      else fallbackCopy(output);
+      copied = "copied";
+    } catch {
+      try {
+        fallbackCopy(output);
+        copied = "copied";
+      } catch {
+        copied = "failed";
+      }
+    }
+    if (copyTimer) clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => (copied = ""), 1400);
+  }
+
+  function keydown(event) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+    }
+  }
+
+  onMount(async () => {
+    returnFocus = document.activeElement;
+    load();
+    await tick();
+    panelEl?.querySelector("button")?.focus();
+  });
+
+  onDestroy(() => {
+    if (copyTimer) clearTimeout(copyTimer);
+    const el = returnFocus;
+    if (el && document.contains(el) && typeof el.focus === "function") el.focus();
+  });
+</script>
+
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<section class="panel scripts-panel" aria-labelledby="scripts-title" bind:this={panelEl} onkeydown={keydown}>
+  <header class="panel-head">
+    <h2 id="scripts-title">SQL scripts · {instance.id}</h2>
+    <button type="button" class="copy-btn" onclick={onClose}>close <kbd>esc</kbd></button>
+  </header>
+
+  {#if loading}
+    <p class="c-faint" role="status">Loading scripts…</p>
+  {:else if loadError}
+    <div class="error-banner" role="alert">
+      <span>{loadError}</span>
+      <button type="button" class="copy-btn" onclick={load}>retry</button>
+    </div>
+  {:else if !scripts || scripts.length === 0}
+    <p class="c-faint">No scripts available.</p>
+  {:else}
+    <div class="scripts-layout">
+      <ul class="scripts-list" aria-label="Scripts">
+        {#each scripts as s (s.name)}
+          <li>
+            <button
+              type="button"
+              class="scripts-item"
+              class:is-selected={s.name === selected}
+              aria-pressed={s.name === selected}
+              onclick={() => select(s.name)}
+            >
+              <b>{s.title}</b>
+              <span class="c-dim">{s.description}</span>
+            </button>
+          </li>
+        {/each}
+      </ul>
+
+      {#if script}
+        <div class="scripts-main">
+          <h3 class="section-title">{script.title} · <span class="mono">{script.name}</span></h3>
+
+          {#if script.name === "rollback"}
+            <p class="form-error" role="alert">
+              Warning: this switches the audit and its specifications off — auditing stops until they are re-enabled.
+            </p>
+          {/if}
+          {#if script.name === "agent-permissions"}
+            <p class="form-hint">
+              Note: the generated script contains a password placeholder. Replace it with a real password before running it.
+            </p>
+          {/if}
+
+          <form class="form-grid" onsubmit={generate} novalidate autocomplete="off">
+            {#each script.options || [] as opt (opt.key)}
+              {#if opt.type === "bool"}
+                <label class="check wide">
+                  <input type="checkbox" bind:checked={values[opt.key]} />
+                  <span>{opt.label}</span>
+                </label>
+              {:else}
+                <label class="fld" class:wide={opt.type !== "int"}>
+                  <span>{opt.label}</span>
+                  <input
+                    bind:value={values[opt.key]}
+                    inputmode={opt.type === "int" ? "numeric" : undefined}
+                    placeholder={opt.type === "list" ? "comma separated" : ""}
+                  />
+                  <small><span class="mono">{opt.key}</span> · {opt.type}{opt.default ? " · default " + opt.default : ""}</small>
+                </label>
+              {/if}
+            {/each}
+            <div class="form-actions wide">
+              <button type="submit" class="copy-btn primary" disabled={generating}>{generating ? "generating…" : "Generate"}</button>
+              <button type="button" class="copy-btn" onclick={copy} disabled={!generated}>
+                {copied === "copied" ? "copied" : copied === "failed" ? "copy failed" : "Copy"}
+              </button>
+              <button type="button" class="copy-btn" onclick={download}>Download .sql</button>
+            </div>
+          </form>
+
+          {#if genError}
+            <p class="form-error" role="alert">{genError}</p>
+          {/if}
+
+          {#if generated}
+            {#if lines.length === 0}
+              <p class="c-faint">The script is empty.</p>
+            {:else}
+              <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+              <div class="sql-block" tabindex="0" role="region" aria-label={"Generated T-SQL for " + script.title}>
+                <ol class="sql-lines">
+                  {#each lines as line, i (i)}
+                    <li><code>{line || " "}</code></li>
+                  {/each}
+                </ol>
+              </div>
+            {/if}
+          {/if}
+          <span class="sr-only" role="status">{copied === "copied" ? "Copied script to clipboard" : ""}</span>
+        </div>
+      {/if}
+    </div>
+  {/if}
+</section>
