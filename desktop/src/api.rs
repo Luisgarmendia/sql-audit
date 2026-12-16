@@ -87,6 +87,9 @@ pub struct Filters {
     pub q: String,
     pub success: Option<bool>,
     pub range: RangePreset,
+    /// Explicit `(from, to)` bounds (RFC3339) that override `range`, set when
+    /// drilling down from the dashboard.
+    pub window: Option<(String, String)>,
 }
 
 impl Filters {
@@ -101,6 +104,7 @@ impl Filters {
             && self.q.trim().is_empty()
             && self.success.is_none()
             && self.range == RangePreset::All
+            && self.window.is_none()
     }
 }
 
@@ -347,6 +351,285 @@ pub struct Snapshot {
     pub databases: Vec<Database>,
     pub agents: Vec<Agent>,
     pub alarms: Alarms,
+}
+
+/// Range presets of the dashboard (`GET /api/dashboard?range=`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DashRange {
+    #[default]
+    Last24h,
+    Last7d,
+    Last30d,
+}
+
+impl DashRange {
+    pub const ALL: [DashRange; 3] = [DashRange::Last24h, DashRange::Last7d, DashRange::Last30d];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            DashRange::Last24h => "24h",
+            DashRange::Last7d => "7d",
+            DashRange::Last30d => "30d",
+        }
+    }
+
+    pub fn next(self) -> DashRange {
+        match self {
+            DashRange::Last24h => DashRange::Last7d,
+            DashRange::Last7d => DashRange::Last30d,
+            DashRange::Last30d => DashRange::Last24h,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DashboardRange {
+    #[serde(default)]
+    pub from: String,
+    #[serde(default)]
+    pub to: String,
+    #[serde(default)]
+    pub bucket_seconds: i64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DashboardTotals {
+    #[serde(default)]
+    pub events: i64,
+    #[serde(default)]
+    pub failed: i64,
+    #[serde(default)]
+    pub failed_logins: i64,
+    #[serde(default)]
+    pub ddl: i64,
+    #[serde(default)]
+    pub permission: i64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[allow(dead_code)]
+pub struct DashboardCategories {
+    #[serde(default)]
+    pub login: i64,
+    #[serde(default)]
+    pub ddl: i64,
+    #[serde(default)]
+    pub dml: i64,
+    #[serde(default)]
+    pub permission: i64,
+    #[serde(default)]
+    pub admin: i64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DashboardPoint {
+    #[serde(default)]
+    pub t: String,
+    #[serde(default)]
+    pub login: i64,
+    #[serde(default)]
+    pub ddl: i64,
+    #[serde(default)]
+    pub dml: i64,
+    #[serde(default)]
+    pub permission: i64,
+    #[serde(default)]
+    pub admin: i64,
+    #[serde(default)]
+    pub failed: i64,
+}
+
+impl DashboardPoint {
+    pub fn total(&self) -> i64 {
+        self.login + self.ddl + self.dml + self.permission + self.admin
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct TopPrincipal {
+    #[serde(default)]
+    pub principal: String,
+    #[serde(default)]
+    pub count: i64,
+    #[serde(default)]
+    pub last_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct TopHost {
+    #[serde(default)]
+    pub client_host: String,
+    #[serde(default)]
+    pub count: i64,
+    #[serde(default)]
+    pub last_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct FleetItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub agent_online: bool,
+    #[serde(default)]
+    pub agent_last_seen_at: Option<String>,
+    #[serde(default)]
+    pub last_event_at: Option<String>,
+    #[serde(default)]
+    pub events_in_range: i64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Fleet {
+    #[serde(default)]
+    pub instances: i64,
+    #[serde(default)]
+    pub agents_online: i64,
+    #[serde(default)]
+    pub agents_offline: i64,
+    #[serde(default)]
+    pub instances_without_agent: i64,
+    #[serde(default)]
+    pub items: Vec<FleetItem>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DashboardIncidents {
+    #[serde(default)]
+    pub open: i64,
+    #[serde(default)]
+    pub ack: i64,
+    #[serde(default)]
+    pub latest: Vec<Incident>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Dashboard {
+    #[serde(default)]
+    pub range: DashboardRange,
+    #[serde(default)]
+    pub totals: DashboardTotals,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub by_category: DashboardCategories,
+    #[serde(default)]
+    pub series: Vec<DashboardPoint>,
+    #[serde(default)]
+    pub top_failed_principals: Vec<TopPrincipal>,
+    #[serde(default)]
+    pub top_failed_hosts: Vec<TopHost>,
+    #[serde(default)]
+    pub recent_changes: Vec<Event>,
+    #[serde(default)]
+    pub fleet: Fleet,
+    #[serde(default)]
+    pub incidents: DashboardIncidents,
+}
+
+/// What a dashboard click drills into.
+#[derive(Debug, Clone)]
+pub enum DashboardTarget {
+    Bucket { t: String },
+    Events,
+    Failed,
+    FailedLogins,
+    Ddl,
+    Permission,
+    Principal(String),
+    Host(String),
+    Instance(String),
+    Change(Box<Event>),
+}
+
+/// `[t, t + bucket_seconds)` as RFC3339 bounds, `None` when `t` is not a time.
+pub fn bucket_window(t: &str, bucket_seconds: i64) -> Option<(String, String)> {
+    let start = DateTime::parse_from_rfc3339(t).ok()?.with_timezone(&Utc);
+    let end = start + ChronoDuration::seconds(bucket_seconds.max(1));
+    Some((
+        start.to_rfc3339_opts(SecondsFormat::Secs, true),
+        end.to_rfc3339_opts(SecondsFormat::Secs, true),
+    ))
+}
+
+/// A one-second margin around an event time, to open exactly that event.
+fn event_window(occurred_at: &str) -> Option<(String, String)> {
+    let at = DateTime::parse_from_rfc3339(occurred_at)
+        .ok()?
+        .with_timezone(&Utc);
+    let second = ChronoDuration::seconds(1);
+    Some((
+        (at - second).to_rfc3339_opts(SecondsFormat::Secs, true),
+        (at + second).to_rfc3339_opts(SecondsFormat::Secs, true),
+    ))
+}
+
+/// Audit log filters for a dashboard click.
+pub fn dashboard_filters(
+    target: &DashboardTarget,
+    range: &DashboardRange,
+    instance: Option<&str>,
+) -> Filters {
+    let window = if range.from.is_empty() || range.to.is_empty() {
+        None
+    } else {
+        Some((range.from.clone(), range.to.clone()))
+    };
+    let mut filters = Filters {
+        instance: instance.map(str::to_string),
+        window,
+        ..Filters::default()
+    };
+    match target {
+        DashboardTarget::Bucket { t } => {
+            if let Some(window) = bucket_window(t, range.bucket_seconds) {
+                filters.window = Some(window);
+            }
+        }
+        DashboardTarget::Events => {}
+        DashboardTarget::Failed => filters.success = Some(false),
+        DashboardTarget::FailedLogins => {
+            filters.category = Some("login".to_string());
+            filters.success = Some(false);
+        }
+        DashboardTarget::Ddl => filters.category = Some("ddl".to_string()),
+        DashboardTarget::Permission => filters.category = Some("permission".to_string()),
+        DashboardTarget::Principal(value) | DashboardTarget::Host(value) => {
+            filters.category = Some("login".to_string());
+            filters.success = Some(false);
+            filters.q = value.clone();
+        }
+        DashboardTarget::Instance(id) => {
+            filters.instance = Some(id.clone());
+            filters.window = None;
+        }
+        DashboardTarget::Change(event) => {
+            filters.instance = Some(event.instance_id.clone());
+            filters.category = Some(event.category.clone());
+            if let Some(window) = event_window(&event.occurred_at) {
+                filters.window = Some(window);
+            }
+        }
+    }
+    filters
+}
+
+pub fn dashboard_path(range: DashRange, instance: Option<&str>) -> String {
+    let mut query = vec![format!("range={}", range.key())];
+    push_param(&mut query, "instance", instance);
+    path_with_query("/api/dashboard", query)
+}
+
+pub fn fetch_dashboard(
+    base: &str,
+    token: &str,
+    range: DashRange,
+    instance: Option<&str>,
+    tls: &TlsConfig,
+) -> Result<Dashboard, FetchError> {
+    let agent = tls.agent(Duration::from_secs(8));
+    get_json(&agent, base, token, &dashboard_path(range, instance))
 }
 
 pub fn normalize_api_base(raw: &str) -> String {
@@ -653,6 +936,9 @@ pub fn events_path_for_bounds(filters: &Filters, from: Option<&str>, to: Option<
 }
 
 pub fn events_path(filters: &Filters, now: DateTime<Utc>) -> String {
+    if let Some((from, to)) = &filters.window {
+        return events_path_for_bounds(filters, Some(from), Some(to));
+    }
     let from = filters.range.lower_bound_rfc3339(now);
     events_path_for_bounds(filters, from.as_deref(), None)
 }
@@ -667,6 +953,9 @@ pub fn overview_path_for_bounds(filters: &Filters, from: Option<&str>, to: Optio
 }
 
 pub fn overview_path(filters: &Filters, now: DateTime<Utc>) -> String {
+    if let Some((from, to)) = &filters.window {
+        return overview_path_for_bounds(filters, Some(from), Some(to));
+    }
     let from = filters.range.lower_bound_rfc3339(now);
     overview_path_for_bounds(filters, from.as_deref(), None)
 }
@@ -2391,5 +2680,149 @@ mod tests {
         .unwrap();
         assert!(agents[0].online);
         assert_eq!(agents[0].version, "0.1.0");
+    }
+}
+
+#[cfg(test)]
+mod dashboard_tests {
+    use super::*;
+
+    const SAMPLE: &str = r#"{
+        "range": {"from": "2026-03-04T15:00:00Z", "to": "2026-03-05T15:00:00Z", "bucket_seconds": 3600},
+        "totals": {"events": 10, "failed": 4, "failed_logins": 3, "ddl": 2, "permission": 1},
+        "by_category": {"login": 5, "ddl": 2, "dml": 1, "permission": 1, "admin": 1},
+        "series": [
+            {"t": "2026-03-04T15:00:00Z", "login": 1, "ddl": 0, "dml": 0, "permission": 0, "admin": 0, "failed": 1},
+            {"t": "2026-03-04T16:00:00Z", "login": 0, "ddl": 2, "dml": 1, "permission": 1, "admin": 1, "failed": 0}
+        ],
+        "top_failed_principals": [{"principal": "sa", "count": 3, "last_at": "2026-03-05T14:00:00Z"}],
+        "top_failed_hosts": [{"client_host": "10.0.0.5", "count": 2, "last_at": null}],
+        "recent_changes": [{
+            "id": "ev-1", "occurred_at": "2026-03-05T14:30:10Z", "received_at": "2026-03-05T14:30:11Z",
+            "instance_id": "sql-01", "database_name": null, "engine": "sqlserver", "category": "ddl",
+            "action": "CREATE_TABLE", "principal": "alice", "client_host": null, "object_name": null,
+            "success": true, "severity": "info", "session_id": "s", "sequence_no": 1, "raw": "{}"
+        }],
+        "fleet": {"instances": 2, "agents_online": 1, "agents_offline": 0, "instances_without_agent": 1,
+            "items": [{"id": "sql-01", "name": "SQL 01", "agent_online": true,
+                "agent_last_seen_at": "2026-03-05T14:59:00Z", "last_event_at": null, "events_in_range": 9}]},
+        "incidents": {"open": 1, "ack": 2, "latest": [{"id": "i1", "rule_name": "Failed logins", "status": "open"}]}
+    }"#;
+
+    fn sample() -> Dashboard {
+        serde_json::from_str(SAMPLE).unwrap()
+    }
+
+    #[test]
+    fn dashboard_payload_parses() {
+        let d = sample();
+        assert_eq!(d.range.bucket_seconds, 3600);
+        assert_eq!(d.totals.failed_logins, 3);
+        assert_eq!(d.by_category.admin, 1);
+        assert_eq!(d.series.len(), 2);
+        assert_eq!(d.series[1].total(), 5);
+        assert_eq!(d.top_failed_principals[0].principal, "sa");
+        assert_eq!(d.top_failed_hosts[0].last_at, None);
+        assert_eq!(d.recent_changes[0].action, "CREATE_TABLE");
+        assert!(d.fleet.items[0].agent_online);
+        assert_eq!(d.fleet.items[0].events_in_range, 9);
+        assert_eq!(d.incidents.latest[0].rule_name, "Failed logins");
+        assert_eq!(d.incidents.ack, 2);
+    }
+
+    #[test]
+    fn dashboard_path_carries_range_and_instance() {
+        assert_eq!(
+            dashboard_path(DashRange::Last24h, None),
+            "/api/dashboard?range=24h"
+        );
+        assert_eq!(
+            dashboard_path(DashRange::Last30d, Some("sql 01")),
+            "/api/dashboard?range=30d&instance=sql%2001"
+        );
+    }
+
+    #[test]
+    fn dashboard_clicks_map_to_audit_filters() {
+        let d = sample();
+        let window = Some((d.range.from.clone(), d.range.to.clone()));
+
+        let bucket = dashboard_filters(
+            &DashboardTarget::Bucket {
+                t: "2026-03-04T16:00:00Z".to_string(),
+            },
+            &d.range,
+            Some("sql-01"),
+        );
+        assert_eq!(
+            bucket.window,
+            Some((
+                "2026-03-04T16:00:00Z".to_string(),
+                "2026-03-04T17:00:00Z".to_string()
+            ))
+        );
+        assert_eq!(bucket.instance.as_deref(), Some("sql-01"));
+
+        let failed = dashboard_filters(&DashboardTarget::Failed, &d.range, None);
+        assert_eq!(failed.success, Some(false));
+        assert_eq!(failed.category, None);
+        assert_eq!(failed.window, window);
+
+        let logins = dashboard_filters(&DashboardTarget::FailedLogins, &d.range, None);
+        assert_eq!(logins.category.as_deref(), Some("login"));
+        assert_eq!(logins.success, Some(false));
+
+        let ddl = dashboard_filters(&DashboardTarget::Ddl, &d.range, None);
+        assert_eq!(ddl.category.as_deref(), Some("ddl"));
+        assert_eq!(ddl.success, None);
+
+        let principal = dashboard_filters(
+            &DashboardTarget::Principal("sa".to_string()),
+            &d.range,
+            None,
+        );
+        assert_eq!(principal.q, "sa");
+        assert_eq!(principal.category.as_deref(), Some("login"));
+        assert_eq!(principal.success, Some(false));
+        assert_eq!(principal.window, window);
+
+        let instance = dashboard_filters(
+            &DashboardTarget::Instance("sql-02".to_string()),
+            &d.range,
+            None,
+        );
+        assert_eq!(instance.instance.as_deref(), Some("sql-02"));
+        assert_eq!(instance.window, None);
+
+        let change = dashboard_filters(
+            &DashboardTarget::Change(Box::new(d.recent_changes[0].clone())),
+            &d.range,
+            None,
+        );
+        assert_eq!(change.instance.as_deref(), Some("sql-01"));
+        assert_eq!(change.category.as_deref(), Some("ddl"));
+        assert_eq!(
+            change.window,
+            Some((
+                "2026-03-05T14:30:09Z".to_string(),
+                "2026-03-05T14:30:11Z".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn custom_window_overrides_the_preset_in_request_paths() {
+        let filters = Filters {
+            window: Some((
+                "2026-03-04T16:00:00Z".to_string(),
+                "2026-03-04T17:00:00Z".to_string(),
+            )),
+            range: RangePreset::Last1h,
+            ..Filters::default()
+        };
+        let path = events_path(&filters, Utc::now());
+        assert!(path.contains("from=2026-03-04T16%3A00%3A00Z"), "{path}");
+        assert!(path.contains("to=2026-03-04T17%3A00%3A00Z"), "{path}");
+        assert!(!filters.is_empty());
     }
 }

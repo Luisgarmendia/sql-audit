@@ -71,6 +71,29 @@ pub fn pretty_raw_json(raw: &str) -> String {
     }
 }
 
+/// Axis/hover label of a dashboard bucket start: time of day for sub-hour
+/// buckets, day + hour for hourly ones, and the date for daily ones.
+pub fn format_bucket_label(t: &str, bucket_seconds: i64) -> String {
+    let Some(time) = parse_time(t) else {
+        return t.to_string();
+    };
+    if bucket_seconds >= 86_400 {
+        time.format("%b %d").to_string()
+    } else if bucket_seconds >= 3600 {
+        time.format("%d %H:%M").to_string()
+    } else {
+        time.format("%H:%M").to_string()
+    }
+}
+
+/// Indexes of the buckets that carry an axis label (about six per chart).
+pub fn axis_label_indexes(count: usize) -> Vec<usize> {
+    let step = count.div_ceil(6).max(1);
+    (0..count)
+        .filter(|index| index % step == 0 && (step == 1 || index + step <= count))
+        .collect()
+}
+
 pub fn format_showing(shown: usize, total: i64) -> String {
     if shown == 0 {
         format!("Showing 0 of {}", total.max(0))
@@ -115,6 +138,29 @@ pub fn is_online(last_seen_at: Option<&str>, now: DateTime<Utc>) -> bool {
         return false;
     };
     now.signed_duration_since(time).num_seconds() <= 120
+}
+
+#[cfg(test)]
+mod bucket_tests {
+    use super::*;
+
+    #[test]
+    fn bucket_label_depends_on_bucket_size() {
+        let t = "2026-03-05T14:30:00Z";
+        assert_eq!(format_bucket_label(t, 900), "14:30");
+        assert_eq!(format_bucket_label(t, 3600), "05 14:30");
+        assert_eq!(format_bucket_label(t, 21_600), "05 14:30");
+        assert_eq!(format_bucket_label(t, 86_400), "Mar 05");
+        assert_eq!(format_bucket_label("nope", 900), "nope");
+    }
+
+    #[test]
+    fn axis_labels_are_spread_and_stay_inside_the_chart() {
+        assert_eq!(axis_label_indexes(0), Vec::<usize>::new());
+        assert_eq!(axis_label_indexes(5), vec![0, 1, 2, 3, 4]);
+        assert_eq!(axis_label_indexes(24), vec![0, 4, 8, 12, 16, 20]);
+        assert_eq!(axis_label_indexes(7), vec![0, 2, 4]);
+    }
 }
 
 #[cfg(test)]

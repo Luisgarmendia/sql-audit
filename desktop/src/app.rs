@@ -4,12 +4,13 @@ use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
 use gpui::{
-    div, prelude::*, px, rgb, AnyElement, Context, Div, FocusHandle, FontWeight, KeyDownEvent,
-    Keystroke, MouseButton, Render, ScrollHandle, SharedString, Stateful, Window,
+    div, prelude::*, px, rgb, AnyElement, ClipboardItem, Context, Div, FocusHandle, FontWeight,
+    KeyDownEvent, Keystroke, MouseButton, Render, ScrollHandle, SharedString, Stateful, Window,
 };
 
 use crate::api::{
-    self, Agent, AlarmRule, Event, Filters, Incident, Instance, RangePreset, Snapshot,
+    self, Agent, AlarmRule, DashRange, Dashboard, DashboardTarget, Event, Filters, Incident,
+    Instance, RangePreset, Snapshot,
 };
 use crate::format;
 use crate::titlebar;
@@ -57,6 +58,8 @@ const W_CAT: f32 = 84.0;
 const W_ACTION: f32 = 120.0;
 const W_OUTCOME: f32 = 76.0;
 const W_HOST: f32 = 92.0;
+const CHART_H: f32 = 150.0;
+const NOTICE_SECONDS: u64 = 3;
 
 /// Direct children of the audit scroll container before the first event row.
 /// The table header lives outside the scrollable, so rows start at child 0.
@@ -64,6 +67,7 @@ const AUDIT_SCROLL_HEADER_CHILDREN: usize = 0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum View {
+    Dashboard,
     Audit,
     Instances,
     Databases,
@@ -81,6 +85,7 @@ enum AlarmPane {
 enum Picker {
     Window,
     Instance,
+    DashInstance,
     Database,
     Outcome,
 }
@@ -89,6 +94,7 @@ enum Picker {
 enum PickerValue {
     Window(RangePreset),
     Instance(Option<String>),
+    DashInstance(Option<String>),
     Database(Option<String>),
     Outcome(Option<bool>),
 }
@@ -436,7 +442,8 @@ struct Notice {
 }
 
 impl View {
-    pub const ALL: [View; 5] = [
+    pub const ALL: [View; 6] = [
+        View::Dashboard,
         View::Audit,
         View::Instances,
         View::Databases,
@@ -446,16 +453,18 @@ impl View {
 
     pub fn index(self) -> usize {
         match self {
-            View::Audit => 0,
-            View::Instances => 1,
-            View::Databases => 2,
-            View::Agents => 3,
-            View::Alarms => 4,
+            View::Dashboard => 0,
+            View::Audit => 1,
+            View::Instances => 2,
+            View::Databases => 3,
+            View::Agents => 4,
+            View::Alarms => 5,
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
+            View::Dashboard => "Dashboard",
             View::Audit => "Audit log",
             View::Instances => "Instances",
             View::Databases => "Databases",
@@ -466,11 +475,12 @@ impl View {
 
     pub fn shortcut(self) -> &'static str {
         match self {
-            View::Audit => "1",
-            View::Instances => "2",
-            View::Databases => "3",
-            View::Agents => "4",
-            View::Alarms => "5",
+            View::Dashboard => "1",
+            View::Audit => "2",
+            View::Instances => "3",
+            View::Databases => "4",
+            View::Agents => "5",
+            View::Alarms => "6",
         }
     }
 }
@@ -487,17 +497,25 @@ pub struct ControlPlane {
     loading: bool,
     error: Option<String>,
     last_updated: Option<SystemTime>,
-    selected: [usize; 6],
+    selected: [usize; 7],
     expanded_event: Option<String>,
     search_focused: bool,
     search_draft: String,
     open_picker: Option<Picker>,
     picker_highlight: usize,
     focus_handle: FocusHandle,
-    scroll: [ScrollHandle; 6],
+    scroll: [ScrollHandle; 7],
     fetch_generation: u64,
+    dashboard: Option<Dashboard>,
+    dashboard_range: DashRange,
+    dashboard_instance: Option<String>,
+    dashboard_loading: bool,
+    dashboard_error: Option<String>,
+    dashboard_generation: u64,
+    hover_bucket: Option<usize>,
     alarm_pane: AlarmPane,
     notice: Option<Notice>,
+    notice_generation: u64,
     pending_prepare: Option<String>,
     confirm_delete: Option<String>,
     form: Option<TextForm>,
@@ -521,13 +539,13 @@ impl ControlPlane {
             tls,
             startup_error: startup_error.clone(),
             unauthorized: false,
-            view: View::Audit,
+            view: View::Dashboard,
             filters: Filters::default(),
             snapshot: None,
             loading: false,
             error: startup_error,
             last_updated: None,
-            selected: [0; 6],
+            selected: [0; 7],
             expanded_event: None,
             search_focused: false,
             search_draft: String::new(),
@@ -536,8 +554,16 @@ impl ControlPlane {
             focus_handle,
             scroll: std::array::from_fn(|_| ScrollHandle::new()),
             fetch_generation: 0,
+            dashboard: None,
+            dashboard_range: DashRange::default(),
+            dashboard_instance: None,
+            dashboard_loading: false,
+            dashboard_error: None,
+            dashboard_generation: 0,
+            hover_bucket: None,
             alarm_pane: AlarmPane::Incidents,
             notice: None,
+            notice_generation: 0,
             pending_prepare: None,
             confirm_delete: None,
             form: None,
@@ -578,7 +604,54 @@ impl ControlPlane {
         .detach();
     }
 
+    /// Fetches the dashboard in the background; only the visible Dashboard
+    /// view needs it, so other views never call this.
+    fn refresh_dashboard(&mut self, cx: &mut Context<Self>) {
+        self.dashboard_generation = self.dashboard_generation.wrapping_add(1);
+        let generation = self.dashboard_generation;
+        if self.startup_error.is_some() {
+            return;
+        }
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        self.dashboard_loading = true;
+        cx.notify();
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        let range = self.dashboard_range;
+        let instance = self.dashboard_instance.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move {
+                    api::fetch_dashboard(&api_base, &token, range, instance.as_deref(), &tls)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.dashboard_generation != generation {
+                    return;
+                }
+                this.dashboard_loading = false;
+                match result {
+                    Ok(dashboard) => {
+                        this.dashboard = Some(dashboard);
+                        this.dashboard_error = None;
+                        this.hover_bucket = None;
+                    }
+                    Err(api::FetchError::Unauthorized) => this.unauthorized = true,
+                    Err(api::FetchError::Other(message)) => this.dashboard_error = Some(message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.view == View::Dashboard {
+            self.refresh_dashboard(cx);
+        }
         self.fetch_generation = self.fetch_generation.wrapping_add(1);
         let generation = self.fetch_generation;
         if let Some(error) = &self.startup_error {
@@ -645,6 +718,7 @@ impl ControlPlane {
     fn clamp_selections(&mut self) {
         let counts = match &self.snapshot {
             Some(snapshot) => [
+                0,
                 snapshot.events.items.len(),
                 snapshot.instances.len(),
                 snapshot.databases.len(),
@@ -652,7 +726,7 @@ impl ControlPlane {
                 snapshot.alarms.incidents.len(),
                 snapshot.alarms.rules.len(),
             ],
-            None => [0; 6],
+            None => [0; 7],
         };
         for (slot, count) in self.selected.iter_mut().zip(counts) {
             *slot = (*slot).min(count.saturating_sub(1));
@@ -664,6 +738,7 @@ impl ControlPlane {
             return 0;
         };
         match self.view {
+            View::Dashboard => 0,
             View::Audit => snapshot.events.items.len(),
             View::Instances => snapshot.instances.len(),
             View::Databases => snapshot.databases.len(),
@@ -678,7 +753,7 @@ impl ControlPlane {
     /// Selection/scroll slot of the focused table (Alarms has two tables).
     fn slot(&self) -> usize {
         if self.view == View::Alarms && self.alarm_pane == AlarmPane::Rules {
-            5
+            6
         } else {
             self.view.index()
         }
@@ -695,12 +770,12 @@ impl ControlPlane {
 
     fn selected_incident(&self) -> Option<&Incident> {
         let incidents = &self.snapshot.as_ref()?.alarms.incidents;
-        incidents.get(self.selected[4].min(incidents.len().saturating_sub(1)))
+        incidents.get(self.selected[View::Alarms.index()].min(incidents.len().saturating_sub(1)))
     }
 
     fn selected_rule(&self) -> Option<&AlarmRule> {
         let rules = &self.snapshot.as_ref()?.alarms.rules;
-        rules.get(self.selected[5].min(rules.len().saturating_sub(1)))
+        rules.get(self.selected[6].min(rules.len().saturating_sub(1)))
     }
 
     fn event_child_index(&self, row_index: usize) -> usize {
@@ -770,7 +845,7 @@ impl ControlPlane {
                 self.selected[view.index()] = index;
                 self.activate_selection(cx);
             }
-            View::Agents | View::Alarms => self.select_row(view, index, cx),
+            View::Dashboard | View::Agents | View::Alarms => self.select_row(view, index, cx),
         }
     }
 
@@ -807,13 +882,7 @@ impl ControlPlane {
                 };
                 let mut filters = Filters::cleared();
                 filters.instance = Some(instance_id);
-                self.filters = filters;
-                self.search_draft.clear();
-                self.search_focused = false;
-                self.open_picker = None;
-                self.expanded_event = None;
-                self.view = View::Audit;
-                self.filters_changed(cx);
+                self.open_audit(filters, None, cx);
             }
             View::Databases => {
                 let Some((instance_id, database_name)) =
@@ -831,16 +900,72 @@ impl ControlPlane {
                 let mut filters = Filters::cleared();
                 filters.instance = Some(instance_id);
                 filters.database = Some(database_name);
-                self.filters = filters;
-                self.search_draft.clear();
-                self.search_focused = false;
-                self.open_picker = None;
-                self.expanded_event = None;
-                self.view = View::Audit;
-                self.filters_changed(cx);
+                self.open_audit(filters, None, cx);
             }
-            View::Agents | View::Alarms => {}
+            View::Dashboard | View::Agents | View::Alarms => {}
         }
+    }
+
+    /// Switches to the Audit log with `filters` applied, optionally expanding
+    /// one event once the refreshed list contains it.
+    fn open_audit(&mut self, filters: Filters, expand: Option<String>, cx: &mut Context<Self>) {
+        self.search_draft = filters.q.clone();
+        self.filters = filters;
+        self.search_focused = false;
+        self.open_picker = None;
+        self.expanded_event = None;
+        self.view = View::Audit;
+        self.filters_changed(cx);
+        self.expanded_event = expand;
+    }
+
+    fn dashboard_click(&mut self, target: DashboardTarget, cx: &mut Context<Self>) {
+        let Some(dashboard) = &self.dashboard else {
+            return;
+        };
+        let filters = api::dashboard_filters(
+            &target,
+            &dashboard.range,
+            self.dashboard_instance.as_deref(),
+        );
+        let expand = match &target {
+            DashboardTarget::Change(event) => Some(event.id.clone()),
+            _ => None,
+        };
+        self.open_audit(filters, expand, cx);
+    }
+
+    fn copy_text(&mut self, label: &str, text: String, cx: &mut Context<Self>) {
+        if text.is_empty() {
+            self.transient_notice(format!("{label} is empty, nothing copied"), WARN, cx);
+            return;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.transient_notice(format!("Copied {label}"), OK, cx);
+    }
+
+    fn copy_expanded_json(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = self.snapshot.as_ref().and_then(|snapshot| {
+            let id = self.expanded_event.as_ref()?;
+            let event = snapshot.events.items.iter().find(|event| &event.id == id)?;
+            Some(raw_json_text(event))
+        }) else {
+            return;
+        };
+        self.copy_text("raw JSON", text, cx);
+    }
+
+    /// Applies one of the event's values as an Audit log filter and refreshes.
+    fn filter_by(&mut self, kind: EventFilter, value: String, cx: &mut Context<Self>) {
+        apply_event_filter(&mut self.filters, kind, &value);
+        self.search_draft = self.filters.q.clone();
+        self.open_picker = None;
+        self.filters_changed(cx);
+        self.transient_notice(
+            format!("Filtering by {}: {value}", kind.label()),
+            ACCENT,
+            cx,
+        );
     }
 
     fn select_alarm_row(&mut self, pane: AlarmPane, index: usize, cx: &mut Context<Self>) {
@@ -869,7 +994,7 @@ impl ControlPlane {
             self.search_draft.clear();
             self.open_picker = None;
             self.expanded_event = None;
-            self.selected = [0; 6];
+            self.selected = [0; 7];
             self.refresh(cx);
         }
     }
@@ -885,6 +1010,9 @@ impl ControlPlane {
             self.pending_prepare = None;
             self.confirm_delete = None;
             self.notice = None;
+            if view == View::Dashboard {
+                self.refresh_dashboard(cx);
+            }
             cx.notify();
         }
     }
@@ -914,33 +1042,10 @@ impl ControlPlane {
                 })
                 .collect(),
             Picker::Instance => {
-                let mut options = vec![PickerOption {
-                    value: PickerValue::Instance(None),
-                    label: "all instances".to_string(),
-                }];
-                if let Some(snapshot) = &self.snapshot {
-                    for instance in &snapshot.instances {
-                        let label = if instance.name.is_empty() || instance.name == instance.id {
-                            instance.id.clone()
-                        } else {
-                            format!("{} ({})", instance.name, instance.id)
-                        };
-                        options.push(PickerOption {
-                            value: PickerValue::Instance(Some(instance.id.clone())),
-                            label,
-                        });
-                    }
-                }
-                if let Some(current) = &self.filters.instance {
-                    let value = PickerValue::Instance(Some(current.clone()));
-                    if !options.iter().any(|option| option.value == value) {
-                        options.push(PickerOption {
-                            value,
-                            label: current.clone(),
-                        });
-                    }
-                }
-                options
+                self.instance_options(self.filters.instance.as_ref(), PickerValue::Instance)
+            }
+            Picker::DashInstance => {
+                self.instance_options(self.dashboard_instance.as_ref(), PickerValue::DashInstance)
             }
             Picker::Database => {
                 let mut options = vec![PickerOption {
@@ -986,10 +1091,45 @@ impl ControlPlane {
         }
     }
 
+    fn instance_options(
+        &self,
+        current: Option<&String>,
+        wrap: fn(Option<String>) -> PickerValue,
+    ) -> Vec<PickerOption> {
+        let mut options = vec![PickerOption {
+            value: wrap(None),
+            label: "all instances".to_string(),
+        }];
+        if let Some(snapshot) = &self.snapshot {
+            for instance in &snapshot.instances {
+                let label = if instance.name.is_empty() || instance.name == instance.id {
+                    instance.id.clone()
+                } else {
+                    format!("{} ({})", instance.name, instance.id)
+                };
+                options.push(PickerOption {
+                    value: wrap(Some(instance.id.clone())),
+                    label,
+                });
+            }
+        }
+        if let Some(current) = current {
+            let value = wrap(Some(current.clone()));
+            if !options.iter().any(|option| option.value == value) {
+                options.push(PickerOption {
+                    value,
+                    label: current.clone(),
+                });
+            }
+        }
+        options
+    }
+
     fn picker_current_value(&self, picker: Picker) -> PickerValue {
         match picker {
             Picker::Window => PickerValue::Window(self.filters.range),
             Picker::Instance => PickerValue::Instance(self.filters.instance.clone()),
+            Picker::DashInstance => PickerValue::DashInstance(self.dashboard_instance.clone()),
             Picker::Database => PickerValue::Database(self.filters.database.clone()),
             Picker::Outcome => PickerValue::Outcome(self.filters.success),
         }
@@ -1030,11 +1170,20 @@ impl ControlPlane {
         self.open_picker = None;
         match (picker, value) {
             (Picker::Window, PickerValue::Window(range)) => {
-                if self.filters.range == range {
+                if self.filters.range == range && self.filters.window.is_none() {
                     cx.notify();
                     return;
                 }
                 self.filters.range = range;
+                self.filters.window = None;
+            }
+            (Picker::DashInstance, PickerValue::DashInstance(instance)) => {
+                if self.dashboard_instance != instance {
+                    self.dashboard_instance = instance;
+                    self.refresh_dashboard(cx);
+                }
+                cx.notify();
+                return;
             }
             (Picker::Instance, PickerValue::Instance(instance)) => {
                 if self.filters.instance == instance {
@@ -1234,6 +1383,11 @@ impl ControlPlane {
             "d" if alarms => self.delete_rule(cx),
             "n" if alarms => self.open_rule_form(cx),
             "t" if alarms => self.create_template_rule(cx),
+            "c" if self.view == View::Audit => self.copy_expanded_json(cx),
+            "t" if self.view == View::Dashboard => {
+                self.dashboard_range = self.dashboard_range.next();
+                self.refresh_dashboard(cx);
+            }
             "n" if self.view == View::Instances => self.open_add_server_form(cx),
             "e" if self.view == View::Instances => self.edit_selected_instance(cx),
             "p" if self.view == View::Instances => self.ask_prepare_os(cx),
@@ -1241,11 +1395,12 @@ impl ControlPlane {
             "k" | "up" => self.move_selection(-1, cx),
             "enter" => self.activate_selection(cx),
             "escape" => self.escape(cx),
-            "1" => self.set_view(View::Audit, cx),
-            "2" => self.set_view(View::Instances, cx),
-            "3" => self.set_view(View::Databases, cx),
-            "4" => self.set_view(View::Agents, cx),
-            "5" => self.set_view(View::Alarms, cx),
+            "1" => self.set_view(View::Dashboard, cx),
+            "2" => self.set_view(View::Audit, cx),
+            "3" => self.set_view(View::Instances, cx),
+            "4" => self.set_view(View::Databases, cx),
+            "5" => self.set_view(View::Agents, cx),
+            "6" => self.set_view(View::Alarms, cx),
             "r" => self.refresh(cx),
             "q" => cx.quit(),
             _ => {}
@@ -1260,11 +1415,30 @@ impl ControlPlane {
     }
 
     fn set_notice(&mut self, text: impl Into<String>, color: u32, cx: &mut Context<Self>) {
+        self.notice_generation = self.notice_generation.wrapping_add(1);
         self.notice = Some(Notice {
             text: text.into(),
             color,
         });
         cx.notify();
+    }
+
+    /// A notice that clears itself unless something replaced it meanwhile.
+    fn transient_notice(&mut self, text: impl Into<String>, color: u32, cx: &mut Context<Self>) {
+        self.set_notice(text, color, cx);
+        let generation = self.notice_generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(NOTICE_SECONDS))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.notice_generation == generation {
+                    this.notice = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Runs a mutating API job off the UI thread, reports its outcome in the
@@ -1679,7 +1853,9 @@ impl ControlPlane {
         if !q.is_empty() {
             parts.push(format!("q=\"{q}\""));
         }
-        if self.filters.range != RangePreset::All {
+        if let Some((from, to)) = &self.filters.window {
+            parts.push(format!("window={from}→{to}"));
+        } else if self.filters.range != RangePreset::All {
             parts.push(format!("window={}", self.filters.range.key()));
         }
         if let Some(instance) = &self.filters.instance {
@@ -1849,10 +2025,13 @@ impl ControlPlane {
             container = container.child(render_form(form, cx));
         } else if self.unauthorized {
             container = container.child(render_unauthorized_state(self.token.is_none()));
+        } else if self.view == View::Dashboard {
+            container = container.child(self.render_dashboard(now, cx));
         } else if let Some(error) = &self.error {
             container = container.child(render_error_state(error));
         } else if let Some(snapshot) = &self.snapshot {
             container = container.child(match self.view {
+                View::Dashboard => self.render_dashboard(now, cx),
                 View::Audit => self.render_audit(snapshot, now, cx),
                 View::Instances => self.render_instances(snapshot, now, cx),
                 View::Databases => self.render_databases(snapshot, now, cx),
@@ -2064,7 +2243,7 @@ impl ControlPlane {
         }
         let title = match picker {
             Picker::Window => "window",
-            Picker::Instance => "instance",
+            Picker::Instance | Picker::DashInstance => "instance",
             Picker::Database => "database",
             Picker::Outcome => "outcome",
         };
@@ -2173,7 +2352,14 @@ impl ControlPlane {
                             .child(format!(
                                 "{} · {}",
                                 self.scope_summary(),
-                                self.filters.range.label()
+                                match &self.filters.window {
+                                    Some((from, to)) => format!(
+                                        "{} → {}",
+                                        format::format_exact(from),
+                                        format::format_exact(to)
+                                    ),
+                                    None => self.filters.range.label().to_string(),
+                                }
                             )),
                     ),
             )
@@ -2268,9 +2454,13 @@ impl ControlPlane {
             .child(self.render_filter_control(
                 "filter-window",
                 "window",
-                self.filters.range.label().to_string(),
+                if self.filters.window.is_some() {
+                    "custom".to_string()
+                } else {
+                    self.filters.range.label().to_string()
+                },
                 Picker::Window,
-                self.filters.range != RangePreset::All,
+                self.filters.range != RangePreset::All || self.filters.window.is_some(),
                 cx,
             ))
             .child(self.render_filter_control(
@@ -2426,7 +2616,7 @@ impl ControlPlane {
                 ));
             rows.push(row.into_any_element());
             if is_expanded {
-                rows.push(render_event_detail(event, now).into_any_element());
+                rows.push(render_event_detail(event, now, cx).into_any_element());
             }
         }
 
@@ -2753,8 +2943,9 @@ impl ControlPlane {
             "Click pane/buttons or Tab · n new rule · t template",
         );
         let in_incidents = self.alarm_pane == AlarmPane::Incidents;
-        let sel_incident = self.selected[4].min(alarms.incidents.len().saturating_sub(1));
-        let sel_rule = self.selected[5].min(alarms.rules.len().saturating_sub(1));
+        let sel_incident =
+            self.selected[View::Alarms.index()].min(alarms.incidents.len().saturating_sub(1));
+        let sel_rule = self.selected[6].min(alarms.rules.len().saturating_sub(1));
         let actions_row = div()
             .flex()
             .items_center()
@@ -3018,7 +3209,7 @@ impl ControlPlane {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .track_scroll(&self.scroll[4])
+                    .track_scroll(&self.scroll[View::Alarms.index()])
                     .children(incident_rows),
             )
             .child(section_label(
@@ -3043,7 +3234,7 @@ impl ControlPlane {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .track_scroll(&self.scroll[5])
+                    .track_scroll(&self.scroll[6])
                     .children(rule_rows),
             )
     }
@@ -3118,11 +3309,17 @@ impl ControlPlane {
             return "type/space/click edit · Tab/↑↓ field · Enter/click Save · Esc/click Cancel";
         }
         match self.view {
-            View::Audit | View::Databases | View::Agents => {
-                "click or j/k select · Enter details · / search · 1-5 views · r refresh · q quit"
+            View::Dashboard => {
+                "click bars/numbers/rows to drill down · t range · r refresh · 1-6 views · q quit"
+            }
+            View::Audit => {
+                "click or j/k select · Enter details · c copy JSON · / search · 1-6 views · r refresh · q quit"
+            }
+            View::Databases | View::Agents => {
+                "click or j/k select · Enter details · / search · 1-6 views · r refresh · q quit"
             }
             View::Instances => {
-                "click or j/k select · Enter audit · click buttons or n add · e edit · p prepare · 1-5 · q quit"
+                "click or j/k select · Enter audit · click buttons or n add · e edit · p prepare · 1-6 · q quit"
             }
             View::Alarms => {
                 "click or j/k select · Tab pane · click/ a ack · x resolve · e toggle · d delete · n new rule · t template · q quit"
@@ -3139,7 +3336,15 @@ impl ControlPlane {
         } else {
             format!("row {}/{}", self.selected_index() + 1, len)
         };
-        let left = format!("view: {view} · filters: {filters} · {row}");
+        let left = if self.view == View::Dashboard {
+            format!(
+                "view: dashboard · range: {} · instance: {}",
+                self.dashboard_range.key(),
+                self.dashboard_instance.as_deref().unwrap_or("all")
+            )
+        } else {
+            format!("view: {view} · filters: {filters} · {row}")
+        };
         div()
             .flex()
             .flex_none()
@@ -3440,89 +3645,211 @@ fn status_cell(label: &str, color: u32, width: Option<f32>) -> Div {
     sized_cell(cell, width)
 }
 
-fn fact_item(label: &str, value: &str, color: u32) -> Div {
+/// Event values the Audit log can be filtered by from the detail pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EventFilter {
+    Principal,
+    Instance,
+    Database,
+    ClientHost,
+    Action,
+}
+
+impl EventFilter {
+    fn label(self) -> &'static str {
+        match self {
+            EventFilter::Principal => "principal",
+            EventFilter::Instance => "instance",
+            EventFilter::Database => "database",
+            EventFilter::ClientHost => "client host",
+            EventFilter::Action => "action",
+        }
+    }
+
+    fn for_field(field: &str) -> Option<EventFilter> {
+        match field {
+            "principal" => Some(EventFilter::Principal),
+            "instance_id" => Some(EventFilter::Instance),
+            "database_name" => Some(EventFilter::Database),
+            "client_host" => Some(EventFilter::ClientHost),
+            "action" => Some(EventFilter::Action),
+            _ => None,
+        }
+    }
+}
+
+/// Principal, client host and action go to the free-text search (`q`); the
+/// instance and database use their pickers.
+fn apply_event_filter(filters: &mut Filters, kind: EventFilter, value: &str) {
+    match kind {
+        EventFilter::Instance => {
+            filters.instance = Some(value.to_string());
+            filters.database = None;
+        }
+        EventFilter::Database => filters.database = Some(value.to_string()),
+        EventFilter::Principal | EventFilter::ClientHost | EventFilter::Action => {
+            filters.q = value.to_string();
+        }
+    }
+}
+
+const EVENT_FIELDS: [&str; 15] = [
+    "id",
+    "occurred_at",
+    "received_at",
+    "instance_id",
+    "database_name",
+    "engine",
+    "category",
+    "action",
+    "principal",
+    "outcome",
+    "severity",
+    "client_host",
+    "object_name",
+    "session_id",
+    "sequence_no",
+];
+
+/// Plain value of one event field, as copied to the clipboard (empty when
+/// the field has no value).
+fn event_field_text(event: &Event, field: &str) -> String {
+    match field {
+        "id" => event.id.clone(),
+        "occurred_at" => event.occurred_at.clone(),
+        "received_at" => event.received_at.clone(),
+        "instance_id" => event.instance_id.clone(),
+        "database_name" => event.database_name.clone().unwrap_or_default(),
+        "engine" => event.engine.clone(),
+        "category" => event.category.clone(),
+        "action" => event.action.clone(),
+        "principal" => event.principal.clone(),
+        "outcome" => if event.success { "success" } else { "failed" }.to_string(),
+        "severity" => event.severity.clone(),
+        "client_host" => event.client_host.clone().unwrap_or_default(),
+        "object_name" => event.object_name.clone().unwrap_or_default(),
+        "session_id" => event.session_id.clone(),
+        "sequence_no" => event.sequence_no.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn event_field_display(event: &Event, field: &str, now: DateTime<Utc>) -> String {
+    match field {
+        "occurred_at" => format!(
+            "{} · {}",
+            format::format_exact(&event.occurred_at),
+            format::format_relative(&event.occurred_at, now)
+        ),
+        "received_at" => format::format_exact(&event.received_at),
+        "database_name" if event.database_name.is_none() => "server level".to_string(),
+        "client_host" | "object_name" if event_field_text(event, field).is_empty() => {
+            "—".to_string()
+        }
+        _ => event_field_text(event, field),
+    }
+}
+
+/// Pretty-printed raw payload (`{}` when the event carries none).
+fn raw_json_text(event: &Event) -> String {
+    let raw = format::pretty_raw_json(&event.raw);
+    if raw.is_empty() {
+        "{}".to_string()
+    } else {
+        raw
+    }
+}
+
+/// Every event field as pretty JSON, with the raw payload nested.
+fn event_json_text(event: &Event) -> String {
+    let raw = serde_json::from_str::<serde_json::Value>(&event.raw)
+        .unwrap_or_else(|_| serde_json::Value::String(event.raw.clone()));
+    let value = serde_json::json!({
+        "id": event.id,
+        "occurred_at": event.occurred_at,
+        "received_at": event.received_at,
+        "instance_id": event.instance_id,
+        "database_name": event.database_name,
+        "engine": event.engine,
+        "category": event.category,
+        "action": event.action,
+        "principal": event.principal,
+        "client_host": event.client_host,
+        "object_name": event.object_name,
+        "success": event.success,
+        "severity": event.severity,
+        "session_id": event.session_id,
+        "sequence_no": event.sequence_no,
+        "raw": raw,
+    });
+    serde_json::to_string_pretty(&value).unwrap_or_default()
+}
+
+fn fact_item(
+    event: &Event,
+    field: &'static str,
+    now: DateTime<Utc>,
+    cx: &mut Context<ControlPlane>,
+) -> Div {
+    let display = event_field_display(event, field, now);
+    let copy = event_field_text(event, field);
+    let color = match field {
+        "category" => category_color(&event.category),
+        "outcome" if event.success => OK,
+        "outcome" => FAIL,
+        _ => TEXT,
+    };
+    let mut label_row = div().flex().items_center().gap(px(6.0)).child(
+        div()
+            .text_size(px(9.5))
+            .text_color(rgb(FAINT))
+            .child(field.to_uppercase()),
+    );
+    if let Some(kind) = EventFilter::for_field(field).filter(|_| !copy.is_empty()) {
+        let value = copy.clone();
+        label_row = label_row.child(
+            action_button(
+                SharedString::from(format!("filter-{}-{field}", event.id)),
+                "filter by",
+                ACCENT,
+            )
+            .h(px(16.0))
+            .px(px(5.0))
+            .text_size(px(9.0))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.filter_by(kind, value.clone(), cx);
+            })),
+        );
+    }
     div()
         .flex()
         .flex_col()
         .gap(px(2.0))
         .flex_1()
         .min_w_0()
+        .child(label_row)
         .child(
             div()
-                .text_size(px(9.5))
-                .text_color(rgb(FAINT))
-                .child(label.to_uppercase()),
-        )
-        .child(
-            div()
+                .id(SharedString::from(format!("copy-{}-{field}", event.id)))
+                .cursor_pointer()
+                .rounded_sm()
+                .hover(|style| style.bg(rgb(BG3)))
                 .text_size(px(11.0))
                 .text_color(rgb(color))
                 .whitespace_normal()
-                .child(value.to_string()),
+                .child(display)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.copy_text(field, copy.clone(), cx);
+                })),
         )
 }
 
-fn render_event_detail(event: &Event, now: DateTime<Utc>) -> Div {
-    let occurred = format!(
-        "{} · {}",
-        format::format_exact(&event.occurred_at),
-        format::format_relative(&event.occurred_at, now)
-    );
-    let outcome_color = if event.success { OK } else { FAIL };
-    let facts: Vec<(&str, String, u32)> = vec![
-        ("id", event.id.clone(), TEXT),
-        ("occurred_at", occurred, TEXT),
-        (
-            "received_at",
-            format::format_exact(&event.received_at),
-            TEXT,
-        ),
-        ("instance_id", event.instance_id.clone(), TEXT),
-        (
-            "database_name",
-            event
-                .database_name
-                .clone()
-                .unwrap_or_else(|| "server level".to_string()),
-            TEXT,
-        ),
-        ("engine", event.engine.clone(), TEXT),
-        (
-            "category",
-            event.category.clone(),
-            category_color(&event.category),
-        ),
-        ("action", event.action.clone(), TEXT),
-        ("principal", event.principal.clone(), TEXT),
-        (
-            "outcome",
-            if event.success {
-                "success".to_string()
-            } else {
-                "failed".to_string()
-            },
-            outcome_color,
-        ),
-        ("severity", event.severity.clone(), TEXT),
-        (
-            "client_host",
-            event.client_host.clone().unwrap_or_else(|| "—".to_string()),
-            TEXT,
-        ),
-        (
-            "object_name",
-            event.object_name.clone().unwrap_or_else(|| "—".to_string()),
-            TEXT,
-        ),
-        ("session_id", event.session_id.clone(), TEXT),
-        ("sequence_no", event.sequence_no.to_string(), TEXT),
-    ];
-
+fn render_event_detail(event: &Event, now: DateTime<Utc>, cx: &mut Context<ControlPlane>) -> Div {
     let mut fact_rows: Vec<AnyElement> = Vec::new();
-    for chunk in facts.chunks(3) {
+    for chunk in EVENT_FIELDS.chunks(3) {
         let mut row = div().flex().items_start().gap(px(16.0)).w_full();
-        for (label, value, color) in chunk {
-            row = row.child(fact_item(label, value, *color));
+        for field in chunk {
+            row = row.child(fact_item(event, field, now, cx));
         }
         for _ in chunk.len()..3 {
             row = row.child(div().flex_1().min_w_0());
@@ -3530,12 +3857,9 @@ fn render_event_detail(event: &Event, now: DateTime<Utc>) -> Div {
         fact_rows.push(row.into_any_element());
     }
 
-    let raw = format::pretty_raw_json(&event.raw);
-    let raw_text = if raw.is_empty() {
-        "{}".to_string()
-    } else {
-        raw
-    };
+    let raw_json = raw_json_text(event);
+    let event_json = event_json_text(event);
+    let copy_raw = raw_json.clone();
     let raw_block = div()
         .flex()
         .flex_col()
@@ -3544,15 +3868,52 @@ fn render_event_detail(event: &Event, now: DateTime<Utc>) -> Div {
         .min_w_0()
         .child(
             div()
-                .text_size(px(9.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(FAINT))
-                .child("RAW PAYLOAD"),
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(9.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(FAINT))
+                        .child("RAW PAYLOAD"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(
+                            action_button(
+                                SharedString::from(format!("copy-json-{}", event.id)),
+                                "Copy JSON (c)",
+                                TEXT,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.copy_text("raw JSON", copy_raw.clone(), cx);
+                                },
+                            )),
+                        )
+                        .child(
+                            action_button(
+                                SharedString::from(format!("copy-event-{}", event.id)),
+                                "Copy event",
+                                TEXT,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.copy_text("event JSON", event_json.clone(), cx);
+                                },
+                            )),
+                        ),
+                ),
         )
         .child(
             div()
                 .id(SharedString::from(format!("raw-{}", event.id)))
-                .max_h(px(196.0))
+                .max_h(px(260.0))
                 .overflow_y_scroll()
                 .bg(rgb(BG))
                 .border_1()
@@ -3561,8 +3922,8 @@ fn render_event_detail(event: &Event, now: DateTime<Utc>) -> Div {
                 .p(px(8.0))
                 .text_size(px(10.5))
                 .text_color(rgb(0xc4d0dc))
-                .whitespace_nowrap()
-                .child(raw_text),
+                .whitespace_normal()
+                .child(raw_json),
         );
 
     div()
@@ -3591,6 +3952,735 @@ fn render_event_detail(event: &Event, now: DateTime<Utc>) -> Div {
                 )
                 .child(raw_block),
         )
+}
+
+fn dash_section(title: &str, hint: String) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .gap(px(4.0))
+        .p(px(8.0))
+        .border_1()
+        .border_color(rgb(LINE))
+        .rounded_sm()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(ACCENT))
+                        .child(title.to_string()),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(rgb(FAINT))
+                        .truncate()
+                        .child(hint),
+                ),
+        )
+}
+
+fn summary_chip(
+    id: &'static str,
+    label: &'static str,
+    value: i64,
+    color: u32,
+    target: DashboardTarget,
+    cx: &mut Context<ControlPlane>,
+) -> AnyElement {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .h(px(30.0))
+        .px(px(10.0))
+        .border_1()
+        .border_color(rgb(LINE2))
+        .rounded_sm()
+        .bg(rgb(BG3))
+        .cursor_pointer()
+        .child(
+            div()
+                .text_size(px(10.0))
+                .text_color(rgb(FAINT))
+                .child(label),
+        )
+        .child(
+            div()
+                .text_size(px(14.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(color))
+                .child(format::format_count(value)),
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.dashboard_click(target.clone(), cx);
+        }))
+        .hover(|style| style.bg(rgb(SEL_BG)).border_color(rgb(SEL_BAR)))
+        .into_any_element()
+}
+
+/// One entry of a ranked list: value, count, last seen, click target.
+struct RankedRow {
+    value: String,
+    count: i64,
+    last_at: Option<String>,
+    target: DashboardTarget,
+}
+
+fn render_ranked(
+    id: &'static str,
+    title: &str,
+    empty: &str,
+    rows: Vec<RankedRow>,
+    now: DateTime<Utc>,
+    cx: &mut Context<ControlPlane>,
+) -> Div {
+    let mut section = dash_section(title, "click filters the Audit log".to_string()).flex_1();
+    if rows.is_empty() {
+        section = section.child(
+            div()
+                .py(px(8.0))
+                .text_size(px(11.0))
+                .text_color(rgb(FAINT))
+                .child(empty.to_string()),
+        );
+    }
+    for (index, row) in rows.into_iter().enumerate() {
+        let target = row.target;
+        section = section.child(
+            selectable_row(format!("{id}-{index}"), false)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.dashboard_click(target.clone(), cx);
+                }))
+                .child(cell_text(&row.value, TEXT, None, false, 11.0))
+                .child(cell_text(
+                    &format::format_count(row.count),
+                    FAIL,
+                    Some(64.0),
+                    true,
+                    11.0,
+                ))
+                .child(cell_text(
+                    &relative_or_dash(row.last_at.as_deref(), now),
+                    MUTED,
+                    Some(90.0),
+                    false,
+                    11.0,
+                )),
+        );
+    }
+    section
+}
+
+fn instance_title(id: &str, name: &str) -> String {
+    if name.is_empty() || name == id {
+        id.to_string()
+    } else {
+        format!("{name} ({id})")
+    }
+}
+
+impl ControlPlane {
+    fn render_dashboard(&self, now: DateTime<Utc>, cx: &mut Context<Self>) -> Div {
+        let instance_label = self
+            .dashboard_instance
+            .clone()
+            .unwrap_or_else(|| "all".to_string());
+        let mut range_buttons = div().flex().items_center().gap(px(4.0));
+        for range in DashRange::ALL {
+            let active = self.dashboard_range == range;
+            range_buttons = range_buttons.child(
+                div()
+                    .id(SharedString::from(format!("dash-range-{}", range.key())))
+                    .flex()
+                    .items_center()
+                    .h(px(26.0))
+                    .px(px(10.0))
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(rgb(if active { SEL_BAR } else { LINE2 }))
+                    .bg(rgb(if active { SEL_BG } else { BG3 }))
+                    .cursor_pointer()
+                    .text_size(px(11.0))
+                    .text_color(rgb(if active { TEXT } else { MUTED }))
+                    .child(range.key())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.dashboard_range != range {
+                            this.dashboard_range = range;
+                            this.refresh_dashboard(cx);
+                        }
+                    }))
+                    .hover(|style| style.bg(rgb(SEL_BG)).border_color(rgb(SEL_BAR))),
+            );
+        }
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .pb(px(6.0))
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap(px(8.0))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(TEXT))
+                            .child("DASHBOARD"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(MUTED))
+                            .truncate()
+                            .child(format!(
+                                "last {} · instance {instance_label}",
+                                self.dashboard_range.key()
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(range_buttons)
+                    .child(self.render_filter_control(
+                        "dash-instance",
+                        "instance",
+                        instance_label,
+                        Picker::DashInstance,
+                        self.dashboard_instance.is_some(),
+                        cx,
+                    ))
+                    .child(
+                        action_button(
+                            "dash-refresh",
+                            if self.dashboard_loading {
+                                "↻ Refreshing…"
+                            } else {
+                                "↻ Refresh (r)"
+                            },
+                            TEXT,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                    ),
+            );
+        let mut root = div().flex().flex_col().flex_1().min_h_0().child(header);
+        if self.open_picker == Some(Picker::DashInstance) {
+            root = root.child(self.render_picker_panel(Picker::DashInstance, cx));
+        }
+        let error = self
+            .dashboard_error
+            .clone()
+            .or_else(|| self.startup_error.clone());
+        match (&self.dashboard, error) {
+            (None, Some(error)) => root.child(render_error_state(&error)),
+            (None, None) => root.child(render_loading_state(&self.api_base)),
+            (Some(dashboard), error) => {
+                root.child(self.render_dashboard_body(dashboard, error, now, cx))
+            }
+        }
+    }
+
+    fn render_dashboard_body(
+        &self,
+        d: &Dashboard,
+        error: Option<String>,
+        now: DateTime<Utc>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let mut body = div()
+            .id("dashboard-scroll")
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll[View::Dashboard.index()]);
+        if let Some(error) = error {
+            body = body.child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(rgb(FAIL))
+                    .child(format!("Refresh failed — showing the last data: {error}")),
+            );
+        }
+        body = body.child(self.render_activity(d, cx));
+
+        let totals = &d.totals;
+        body = body.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.0))
+                .child(summary_chip(
+                    "dash-total-events",
+                    "EVENTS",
+                    totals.events,
+                    TEXT,
+                    DashboardTarget::Events,
+                    cx,
+                ))
+                .child(summary_chip(
+                    "dash-total-failed",
+                    "FAILED",
+                    totals.failed,
+                    FAIL,
+                    DashboardTarget::Failed,
+                    cx,
+                ))
+                .child(summary_chip(
+                    "dash-total-failed-logins",
+                    "FAILED LOGINS",
+                    totals.failed_logins,
+                    FAIL,
+                    DashboardTarget::FailedLogins,
+                    cx,
+                ))
+                .child(summary_chip(
+                    "dash-total-ddl",
+                    "DDL",
+                    totals.ddl,
+                    DDL,
+                    DashboardTarget::Ddl,
+                    cx,
+                ))
+                .child(summary_chip(
+                    "dash-total-permission",
+                    "PERMISSION",
+                    totals.permission,
+                    PERMISSION,
+                    DashboardTarget::Permission,
+                    cx,
+                )),
+        );
+
+        let principals = d
+            .top_failed_principals
+            .iter()
+            .map(|item| RankedRow {
+                value: item.principal.clone(),
+                count: item.count,
+                last_at: item.last_at.clone(),
+                target: DashboardTarget::Principal(item.principal.clone()),
+            })
+            .collect();
+        let hosts = d
+            .top_failed_hosts
+            .iter()
+            .map(|item| RankedRow {
+                value: item.client_host.clone(),
+                count: item.count,
+                last_at: item.last_at.clone(),
+                target: DashboardTarget::Host(item.client_host.clone()),
+            })
+            .collect();
+        body = body.child(
+            div()
+                .flex()
+                .items_start()
+                .gap(px(10.0))
+                .child(render_ranked(
+                    "dash-principal",
+                    "TOP FAILED PRINCIPALS",
+                    "No failed events in this range",
+                    principals,
+                    now,
+                    cx,
+                ))
+                .child(render_ranked(
+                    "dash-host",
+                    "TOP FAILED CLIENT HOSTS",
+                    "No failed events in this range",
+                    hosts,
+                    now,
+                    cx,
+                )),
+        );
+
+        body = body.child(self.render_recent_changes(d, now, cx));
+        body = body.child(self.render_fleet(d, now, cx));
+        body.child(self.render_dashboard_alarms(d, now, cx))
+    }
+
+    fn render_activity(&self, d: &Dashboard, cx: &mut Context<Self>) -> Div {
+        let mut section = dash_section(
+            "ACTIVITY",
+            "hover a bar for counts · click opens that window in the Audit log".to_string(),
+        );
+        if d.totals.events == 0 && d.series.iter().all(|point| point.total() == 0) {
+            return section.child(empty_state(
+                "No audit events in this range",
+                "Try a wider range or another instance.",
+            ));
+        }
+        let series = &d.series;
+        let bucket_seconds = d.range.bucket_seconds;
+        let max = series
+            .iter()
+            .map(|point| point.total())
+            .max()
+            .unwrap_or(0)
+            .max(1) as f32;
+        let scale = (CHART_H - 4.0) / max;
+
+        let mut legend = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(10.0))
+            .text_size(px(10.0));
+        for (key, label) in CATEGORIES {
+            legend = legend.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .text_color(rgb(MUTED))
+                    .child(div().flex_none().size(px(7.0)).bg(rgb(category_color(key))))
+                    .child(label),
+            );
+        }
+        legend = legend.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .text_color(rgb(MUTED))
+                .child(div().flex_none().w(px(7.0)).h(px(3.0)).bg(rgb(FAIL)))
+                .child("failed (marker)"),
+        );
+
+        let readout = match self.hover_bucket.and_then(|index| series.get(index)) {
+            Some(point) => format!(
+                "{} · {} events · login {} · ddl {} · dml {} · permission {} · admin {} · failed {}",
+                format::format_exact(&point.t),
+                format::format_count(point.total()),
+                point.login,
+                point.ddl,
+                point.dml,
+                point.permission,
+                point.admin,
+                point.failed
+            ),
+            None => "—".to_string(),
+        };
+
+        let mut columns: Vec<AnyElement> = Vec::new();
+        let mut axis: Vec<AnyElement> = Vec::new();
+        let labelled = format::axis_label_indexes(series.len());
+        for (index, point) in series.iter().enumerate() {
+            let hovered = self.hover_bucket == Some(index);
+            let t = point.t.clone();
+            let mut column = div()
+                .id(SharedString::from(format!("bar-{index}")))
+                .flex()
+                .flex_col()
+                .justify_end()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .cursor_pointer()
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    if *hovered {
+                        this.hover_bucket = Some(index);
+                    } else if this.hover_bucket == Some(index) {
+                        this.hover_bucket = None;
+                    }
+                    cx.notify();
+                }))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.dashboard_click(DashboardTarget::Bucket { t: t.clone() }, cx);
+                }));
+            if hovered {
+                column = column.bg(rgb(BG3));
+            }
+            if point.failed > 0 {
+                column = column.child(div().flex_none().w_full().h(px(3.0)).bg(rgb(FAIL)));
+            }
+            for (count, color) in [
+                (point.admin, ADMIN),
+                (point.permission, PERMISSION),
+                (point.dml, DML),
+                (point.ddl, DDL),
+                (point.login, LOGIN),
+            ] {
+                if count > 0 {
+                    let height = (count as f32 * scale).max(1.0);
+                    column = column.child(div().flex_none().w_full().h(px(height)).bg(rgb(color)));
+                }
+            }
+            columns.push(column.into_any_element());
+
+            let mut cell = div().relative().flex_1().min_w_0().h_full();
+            if labelled.contains(&index) {
+                cell = cell.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .whitespace_nowrap()
+                        .text_size(px(9.5))
+                        .text_color(rgb(FAINT))
+                        .child(format::format_bucket_label(&point.t, bucket_seconds)),
+                );
+            }
+            axis.push(cell.into_any_element());
+        }
+
+        section = section
+            .child(legend)
+            .child(
+                div()
+                    .h(px(16.0))
+                    .text_size(px(10.5))
+                    .text_color(rgb(MUTED))
+                    .truncate()
+                    .child(readout),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap(px(1.0))
+                    .h(px(CHART_H))
+                    .border_b_1()
+                    .border_color(rgb(LINE2))
+                    .children(columns),
+            )
+            .child(div().flex().gap(px(1.0)).h(px(16.0)).children(axis));
+        section
+    }
+
+    fn render_recent_changes(
+        &self,
+        d: &Dashboard,
+        now: DateTime<Utc>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut section = dash_section(
+            "RECENT CHANGES (DDL / PERMISSION)",
+            "click opens the event in the Audit log".to_string(),
+        );
+        if d.recent_changes.is_empty() {
+            return section.child(
+                div()
+                    .py(px(8.0))
+                    .text_size(px(11.0))
+                    .text_color(rgb(FAINT))
+                    .child("No DDL or permission changes in this range"),
+            );
+        }
+        for (index, event) in d.recent_changes.iter().enumerate() {
+            let target = DashboardTarget::Change(Box::new(event.clone()));
+            section = section.child(
+                selectable_row(format!("dash-change-{index}"), false)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.dashboard_click(target.clone(), cx);
+                    }))
+                    .child(cell_text(
+                        &format::format_relative(&event.occurred_at, now),
+                        MUTED,
+                        Some(W_TIME),
+                        false,
+                        11.0,
+                    ))
+                    .child(category_cell(event, Some(W_CAT)))
+                    .child(cell_text(&event.action, TEXT, Some(W_ACTION), true, 11.0))
+                    .child(cell_text(&event.principal, TEXT, None, false, 11.0))
+                    .child(cell_text(&event.instance_id, MUTED, None, false, 11.0))
+                    .child(match &event.database_name {
+                        Some(database) => cell_text(database, MUTED, None, false, 11.0),
+                        None => cell_text("server", FAINT, None, false, 11.0),
+                    })
+                    .child(outcome_cell(event.success, Some(W_OUTCOME))),
+            );
+        }
+        section
+    }
+
+    fn render_fleet(&self, d: &Dashboard, now: DateTime<Utc>, cx: &mut Context<Self>) -> Div {
+        let fleet = &d.fleet;
+        let mut section = dash_section(
+            "FLEET",
+            "click an instance to open its Audit log".to_string(),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_x(px(12.0))
+                .text_size(px(11.0))
+                .child(
+                    div()
+                        .text_color(rgb(TEXT))
+                        .child(format!("{} instances", fleet.instances)),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(OK))
+                        .child(format!("{} agents online", fleet.agents_online)),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(if fleet.agents_offline > 0 {
+                            FAIL
+                        } else {
+                            MUTED
+                        }))
+                        .child(format!("{} offline", fleet.agents_offline)),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(MUTED))
+                        .child(format!("{} without agent", fleet.instances_without_agent)),
+                ),
+        );
+        if fleet.items.is_empty() {
+            return section.child(
+                div()
+                    .py(px(8.0))
+                    .text_size(px(11.0))
+                    .text_color(rgb(FAINT))
+                    .child("No instances registered yet"),
+            );
+        }
+        section = section.child(table_head(&[
+            ("INSTANCE", None),
+            ("AGENT", Some(100.0)),
+            ("LAST SEEN", Some(110.0)),
+            ("LAST EVENT", Some(110.0)),
+            ("EVENTS", Some(80.0)),
+        ]));
+        for (index, item) in fleet.items.iter().enumerate() {
+            let id = item.id.clone();
+            let agent = if item.agent_online {
+                status_cell("online", OK, Some(100.0))
+            } else if item.agent_last_seen_at.is_none() {
+                status_cell("no agent", FAINT, Some(100.0))
+            } else {
+                status_cell("offline", FAIL, Some(100.0))
+            };
+            section = section.child(
+                selectable_row(format!("dash-fleet-{index}"), false)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.dashboard_click(DashboardTarget::Instance(id.clone()), cx);
+                    }))
+                    .child(row_bar(false))
+                    .child(row_gutter(false))
+                    .child(cell_text(
+                        &instance_title(&item.id, &item.name),
+                        TEXT,
+                        None,
+                        true,
+                        11.0,
+                    ))
+                    .child(agent)
+                    .child(cell_text(
+                        &relative_or_dash(item.agent_last_seen_at.as_deref(), now),
+                        MUTED,
+                        Some(110.0),
+                        false,
+                        11.0,
+                    ))
+                    .child(cell_text(
+                        &relative_or_dash(item.last_event_at.as_deref(), now),
+                        MUTED,
+                        Some(110.0),
+                        false,
+                        11.0,
+                    ))
+                    .child(cell_text(
+                        &format::format_count(item.events_in_range),
+                        TEXT,
+                        Some(80.0),
+                        false,
+                        11.0,
+                    )),
+            );
+        }
+        section
+    }
+
+    fn render_dashboard_alarms(
+        &self,
+        d: &Dashboard,
+        now: DateTime<Utc>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let incidents = &d.incidents;
+        let mut section = dash_section("ALARMS", "click opens Alarms".to_string()).child(
+            div()
+                .flex()
+                .gap_x(px(12.0))
+                .text_size(px(11.0))
+                .child(
+                    div()
+                        .text_color(rgb(if incidents.open > 0 { FAIL } else { MUTED }))
+                        .child(format!("{} open", incidents.open)),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(if incidents.ack > 0 { WARN } else { MUTED }))
+                        .child(format!("{} acknowledged", incidents.ack)),
+                ),
+        );
+        if incidents.latest.is_empty() {
+            return section.child(
+                div()
+                    .py(px(8.0))
+                    .text_size(px(11.0))
+                    .text_color(rgb(FAINT))
+                    .child("No open incidents"),
+            );
+        }
+        for incident in &incidents.latest {
+            let status_color = match incident.status.as_str() {
+                "open" => FAIL,
+                "ack" => WARN,
+                _ => OK,
+            };
+            section = section.child(
+                selectable_row(format!("dash-incident-{}", incident.id), false)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.set_view(View::Alarms, cx);
+                    }))
+                    .child(cell_text(&incident.rule_name, TEXT, None, true, 11.0))
+                    .child(cell_text(&incident.group_key, MUTED, None, false, 11.0))
+                    .child(cell_text(
+                        &format::format_count(incident.event_count),
+                        FAINT,
+                        Some(64.0),
+                        false,
+                        11.0,
+                    ))
+                    .child(cell_text(
+                        &relative_or_dash(incident.opened_at.as_deref(), now),
+                        MUTED,
+                        Some(98.0),
+                        false,
+                        11.0,
+                    ))
+                    .child(status_cell(&incident.status, status_color, Some(88.0))),
+            );
+        }
+        section
+    }
 }
 
 fn agent_row(
@@ -4081,6 +5171,65 @@ mod tests {
         assert_eq!(event_row_child_index(4, Some(2), 0), 5);
         assert_eq!(event_row_child_index(0, Some(2), 0), 0);
         assert_eq!(event_row_child_index(4, Some(2), 2), 7);
+    }
+
+    fn sample_event() -> Event {
+        Event {
+            id: "ev-1".to_string(),
+            occurred_at: "2026-03-05T14:30:10Z".to_string(),
+            received_at: "2026-03-05T14:30:12Z".to_string(),
+            instance_id: "sql-01".to_string(),
+            database_name: Some("Sales".to_string()),
+            engine: "sqlserver".to_string(),
+            category: "ddl".to_string(),
+            action: "CREATE_TABLE".to_string(),
+            principal: "alice".to_string(),
+            client_host: None,
+            object_name: Some("dbo.t".to_string()),
+            success: false,
+            severity: "info".to_string(),
+            session_id: "s1".to_string(),
+            sequence_no: 7,
+            raw: "{\"a\":{\"b\":1}}".to_string(),
+        }
+    }
+
+    #[test]
+    fn copy_text_builders_pretty_print_json_and_field_values() {
+        let event = sample_event();
+        assert_eq!(raw_json_text(&event), "{\n  \"a\": {\n    \"b\": 1\n  }\n}");
+        let mut empty = event.clone();
+        empty.raw = String::new();
+        assert_eq!(raw_json_text(&empty), "{}");
+
+        assert_eq!(event_field_text(&event, "outcome"), "failed");
+        assert_eq!(event_field_text(&event, "sequence_no"), "7");
+        assert_eq!(
+            event_field_text(&event, "occurred_at"),
+            "2026-03-05T14:30:10Z"
+        );
+        assert_eq!(event_field_text(&event, "client_host"), "");
+
+        let full: serde_json::Value = serde_json::from_str(&event_json_text(&event)).unwrap();
+        assert_eq!(full["action"], "CREATE_TABLE");
+        assert_eq!(full["success"], false);
+        assert!(full["client_host"].is_null());
+        assert_eq!(full["raw"]["a"]["b"], 1);
+    }
+
+    #[test]
+    fn event_filters_map_to_search_and_pickers() {
+        let mut filters = Filters::default();
+        apply_event_filter(&mut filters, EventFilter::Principal, "alice");
+        assert_eq!(filters.q, "alice");
+        apply_event_filter(&mut filters, EventFilter::ClientHost, "10.0.0.5");
+        assert_eq!(filters.q, "10.0.0.5");
+        filters.database = Some("old".to_string());
+        apply_event_filter(&mut filters, EventFilter::Instance, "sql-02");
+        assert_eq!(filters.instance.as_deref(), Some("sql-02"));
+        assert_eq!(filters.database, None);
+        apply_event_filter(&mut filters, EventFilter::Database, "Sales");
+        assert_eq!(filters.database.as_deref(), Some("Sales"));
     }
 
     #[test]
