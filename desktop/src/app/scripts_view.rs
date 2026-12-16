@@ -5,6 +5,7 @@ use super::noise_view::{render_mini_fields, FormTarget};
 use super::*;
 use crate::inputs::{KeyOutcome, MiniField, MiniForm};
 use crate::scripts::{self, ScriptInfo};
+use crate::theme::theme;
 
 const LIST_W: f32 = 300.0;
 
@@ -185,7 +186,7 @@ impl ControlPlane {
 
     fn generate_script(&mut self, cx: &mut Context<Self>) {
         let Some(token) = self.token.clone() else {
-            self.set_notice(api::UNAUTHORIZED_MESSAGE, FAIL, cx);
+            self.set_notice(api::UNAUTHORIZED_MESSAGE, theme().danger, cx);
             return;
         };
         let Some(state) = self.scripts.as_mut() else {
@@ -245,7 +246,7 @@ impl ControlPlane {
             .as_ref()
             .and_then(|state| state.generated_text().map(str::to_string))
         else {
-            self.transient_notice("Genera un script primero", WARN, cx);
+            self.transient_notice("Genera un script primero", theme().warn, cx);
             return;
         };
         self.copy_text("script SQL", text, cx);
@@ -260,7 +261,7 @@ impl ControlPlane {
                 output.as_ref().ok()?.clone(),
             ))
         }) else {
-            self.transient_notice("Genera un script primero", WARN, cx);
+            self.transient_notice("Genera un script primero", theme().warn, cx);
             return;
         };
         let filename = scripts::script_filename(&instance_id, &name);
@@ -357,7 +358,7 @@ impl ControlPlane {
             "j/k script · Tab opciones · Enter generar · c copiar · s guardar · Esc cerrar",
         );
         let toolbar = div().flex().items_center().gap(px(6.0)).pb(px(6.0)).child(
-            action_button("scripts-close", "← Instancias (Esc)", MUTED)
+            action_button("scripts-close", "← Instancias (Esc)", theme().muted)
                 .on_click(cx.listener(|this, _, _, cx| this.close_scripts(cx))),
         );
         let root = div()
@@ -372,7 +373,7 @@ impl ControlPlane {
                 div()
                     .py(px(24.0))
                     .text_size(px(12.0))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(theme().muted))
                     .child("Cargando scripts…"),
             );
         }
@@ -386,11 +387,11 @@ impl ControlPlane {
                     .child(
                         div()
                             .text_size(px(12.0))
-                            .text_color(rgb(FAIL))
+                            .text_color(rgb(theme().danger))
                             .child(error.clone()),
                     )
                     .child(
-                        action_button("scripts-retry", "Reintentar (r)", TEXT)
+                        action_button("scripts-retry", "Reintentar (r)", theme().text)
                             .w(px(80.0))
                             .on_click(cx.listener(|this, _, _, cx| this.load_script_catalog(cx))),
                     ),
@@ -418,7 +419,11 @@ impl ControlPlane {
                 .px(px(10.0))
                 .py(px(6.0))
                 .border_l_2()
-                .border_color(rgb(if selected { SEL_BAR } else { BG }))
+                .border_color(rgb(if selected {
+                    theme().sel_bar
+                } else {
+                    theme().bg
+                }))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(state) = this.scripts.as_mut() {
@@ -430,19 +435,23 @@ impl ControlPlane {
                     div()
                         .text_size(px(11.5))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(if selected { TEXT } else { MUTED }))
+                        .text_color(rgb(if selected {
+                            theme().text
+                        } else {
+                            theme().muted
+                        }))
                         .child(script.title.clone()),
                 )
                 .child(
                     div()
                         .text_size(px(10.0))
-                        .text_color(rgb(FAINT))
+                        .text_color(rgb(theme().faint))
                         .child(script.name.clone()),
                 );
             list = list.child(if selected {
-                item.bg(rgb(SEL_BG))
+                item.bg(rgb(theme().selection))
             } else {
-                item.hover(|style| style.bg(rgb(BG3)))
+                item.hover(|style| style.bg(rgb(theme().hover)))
             });
         }
         let list = div()
@@ -478,13 +487,13 @@ impl ControlPlane {
                 div()
                     .text_size(px(12.0))
                     .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(TEXT))
+                    .text_color(rgb(theme().text))
                     .child(script.title.clone()),
             )
             .child(
                 div()
                     .text_size(px(11.0))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(theme().muted))
                     .whitespace_normal()
                     .child(script.description.clone()),
             );
@@ -492,7 +501,7 @@ impl ControlPlane {
             detail = detail.child(
                 div()
                     .text_size(px(10.5))
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(theme().faint))
                     .child("Este script no tiene opciones."),
             );
         } else {
@@ -500,7 +509,7 @@ impl ControlPlane {
                 .child(
                     div()
                         .text_size(px(10.0))
-                        .text_color(rgb(FAINT))
+                        .text_color(rgb(theme().faint))
                         .child(if state.in_options {
                             "OPCIONES · escribe para editar · Tab/↑↓ campo · Enter generar · Esc vuelve a la lista"
                         } else {
@@ -528,7 +537,7 @@ impl ControlPlane {
                     } else {
                         "Generar (Enter)"
                     },
-                    OK,
+                    theme().success,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.generate_script(cx))),
             )
@@ -536,7 +545,7 @@ impl ControlPlane {
                 action_button(
                     "script-copy",
                     "Copiar (c)",
-                    if can_use { TEXT } else { FAINT },
+                    if can_use { theme().text } else { theme().faint },
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.copy_script(cx))),
             )
@@ -544,7 +553,7 @@ impl ControlPlane {
                 action_button(
                     "script-save",
                     "Guardar .sql (s)",
-                    if can_use { TEXT } else { FAINT },
+                    if can_use { theme().text } else { theme().faint },
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.save_script(cx))),
             );
@@ -552,7 +561,7 @@ impl ControlPlane {
             buttons = buttons.child(
                 div()
                     .text_size(px(10.0))
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(theme().faint))
                     .child(scripts::script_filename(&state.instance_id, &script.name)),
             );
         }
@@ -561,7 +570,7 @@ impl ControlPlane {
             detail = detail.child(
                 div()
                     .text_size(px(11.0))
-                    .text_color(rgb(WARN))
+                    .text_color(rgb(theme().warn))
                     .whitespace_normal()
                     .child(format!("⚠ {warning}")),
             );
@@ -571,7 +580,7 @@ impl ControlPlane {
                 detail = detail.child(
                     div()
                         .text_size(px(11.5))
-                        .text_color(rgb(FAIL))
+                        .text_color(rgb(theme().danger))
                         .whitespace_normal()
                         .child(message.clone()),
                 );
@@ -584,14 +593,14 @@ impl ControlPlane {
                         .min_h(px(120.0))
                         .overflow_y_scroll()
                         .track_scroll(&state.output_scroll)
-                        .bg(rgb(BG))
+                        .bg(rgb(theme().bg))
                         .border_1()
-                        .border_color(rgb(LINE))
+                        .border_color(rgb(theme().line))
                         .rounded_sm()
                         .p(px(8.0))
                         .font_family(MONO)
                         .text_size(px(11.0))
-                        .text_color(rgb(0xc4d0dc))
+                        .text_color(rgb(theme().detail_text))
                         .child(text.clone()),
                 );
             }
@@ -599,7 +608,7 @@ impl ControlPlane {
                 detail = detail.child(
                     div()
                         .text_size(px(11.0))
-                        .text_color(rgb(ACCENT))
+                        .text_color(rgb(theme().accent))
                         .child("Generando…"),
                 );
             }
@@ -607,7 +616,7 @@ impl ControlPlane {
                 detail = detail.child(
                     div()
                         .text_size(px(11.0))
-                        .text_color(rgb(FAINT))
+                        .text_color(rgb(theme().faint))
                         .child("Pulsa Generar para renderizar el T-SQL de esta instancia."),
                 );
             }

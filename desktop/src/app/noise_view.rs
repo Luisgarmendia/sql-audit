@@ -3,6 +3,7 @@
 use super::*;
 use crate::inputs::{KeyOutcome, MiniField, MiniForm};
 use crate::noise::{self, ExclusionRule, Preview, Suggestion, Suggestions};
+use crate::theme::theme;
 
 const ALL_INSTANCES: &str = "todas las instancias";
 const PREVIEW_DEBOUNCE: Duration = Duration::from_millis(400);
@@ -327,7 +328,7 @@ impl ControlPlane {
         if excluded {
             self.transient_notice(
                 format!("{} «{value}» ya está excluido", noise::field_label(field)),
-                WARN,
+                theme().warn,
                 cx,
             );
             return;
@@ -338,7 +339,7 @@ impl ControlPlane {
         {
             Ok(body) => body,
             Err(message) => {
-                self.transient_notice(message, FAIL, cx);
+                self.transient_notice(message, theme().danger, cx);
                 return;
             }
         };
@@ -432,7 +433,7 @@ impl ControlPlane {
             Ok(body) => body,
             Err(message) => {
                 self.noise.pending = None;
-                self.set_notice(message, FAIL, cx);
+                self.set_notice(message, theme().danger, cx);
                 return;
             }
         };
@@ -495,7 +496,7 @@ impl ControlPlane {
             self.noise.confirm_delete = Some(id);
             self.set_notice(
                 format!("Pulsa d o Enter de nuevo, o haz clic en eliminar otra vez, para borrar la regla {pattern} · cualquier otra tecla cancela"),
-                WARN,
+                theme().warn,
                 cx,
             );
             return;
@@ -684,7 +685,7 @@ impl ControlPlane {
                             noise::field_label(&field),
                             scope_text(scope.as_deref())
                         ),
-                        OK,
+                        theme().success,
                         cx,
                     );
                     this.refresh_noise(cx);
@@ -721,14 +722,26 @@ impl ControlPlane {
                     .px(px(10.0))
                     .rounded_sm()
                     .border_1()
-                    .border_color(rgb(if active { SEL_BAR } else { LINE2 }))
-                    .bg(rgb(if active { SEL_BG } else { BG3 }))
+                    .border_color(rgb(if active {
+                        theme().sel_bar
+                    } else {
+                        theme().line2
+                    }))
+                    .bg(rgb(if active {
+                        theme().selection
+                    } else {
+                        theme().bg3
+                    }))
                     .cursor_pointer()
                     .text_size(px(11.0))
-                    .text_color(rgb(if active { TEXT } else { MUTED }))
+                    .text_color(rgb(if active { theme().text } else { theme().muted }))
                     .child(range.key())
                     .on_click(cx.listener(move |this, _, _, cx| this.set_noise_range(range, cx)))
-                    .hover(|style| style.bg(rgb(SEL_BG)).border_color(rgb(SEL_BAR))),
+                    .hover(|style| {
+                        style
+                            .bg(rgb(theme().selection))
+                            .border_color(rgb(theme().sel_bar))
+                    }),
             );
         }
         let controls = div()
@@ -770,7 +783,7 @@ impl ControlPlane {
                     .items_center()
                     .gap(px(6.0))
                     .child(
-                        action_button("noise-new-rule", "+ nueva regla (n)", TEXT)
+                        action_button("noise-new-rule", "+ nueva regla (n)", theme().text)
                             .on_click(cx.listener(|this, _, _, cx| this.open_noise_form(cx))),
                     )
                     .child(
@@ -781,7 +794,7 @@ impl ControlPlane {
                             } else {
                                 "↻ Actualizar (r)"
                             },
-                            TEXT,
+                            theme().text,
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.refresh_noise(cx))),
                     ),
@@ -805,7 +818,7 @@ impl ControlPlane {
                 div()
                     .pb(px(6.0))
                     .text_size(px(10.5))
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(theme().faint))
                     .child("Los agentes aplican las reglas dentro de SQL Server en ~60 s y no son retroactivas: los eventos ya almacenados permanecen en el registro de auditoría."),
             );
         if self.open_picker == Some(Picker::NoiseInstance) {
@@ -831,7 +844,7 @@ impl ControlPlane {
                 div()
                     .pb(px(4.0))
                     .text_size(px(11.0))
-                    .text_color(rgb(FAIL))
+                    .text_color(rgb(theme().danger))
                     .child(format!(
                         "{error} · mostrando los últimos datos cargados · r reintenta"
                     )),
@@ -859,8 +872,16 @@ impl ControlPlane {
             .px(px(10.0))
             .rounded_sm()
             .border_1()
-            .border_color(rgb(if active { SEL_BAR } else { LINE2 }))
-            .bg(rgb(if active { SEL_BG } else { BG3 }))
+            .border_color(rgb(if active {
+                theme().sel_bar
+            } else {
+                theme().line2
+            }))
+            .bg(rgb(if active {
+                theme().selection
+            } else {
+                theme().bg3
+            }))
             .cursor_pointer()
             .text_size(px(11.0))
             .font_weight(if active {
@@ -868,10 +889,14 @@ impl ControlPlane {
             } else {
                 FontWeight::NORMAL
             })
-            .text_color(rgb(if active { TEXT } else { MUTED }))
+            .text_color(rgb(if active { theme().text } else { theme().muted }))
             .child(label)
             .on_click(cx.listener(move |this, _, _, cx| this.set_noise_pane(pane, cx)))
-            .hover(|style| style.bg(rgb(SEL_BG)).border_color(rgb(SEL_BAR)))
+            .hover(|style| {
+                style
+                    .bg(rgb(theme().selection))
+                    .border_color(rgb(theme().sel_bar))
+            })
             .into_any_element()
     }
 
@@ -905,13 +930,13 @@ impl ControlPlane {
                         div()
                             .text_size(px(10.0))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(ACCENT))
+                            .text_color(rgb(theme().accent))
                             .child(label.to_uppercase()),
                     )
                     .child(
                         div()
                             .text_size(px(10.0))
-                            .text_color(rgb(FAINT))
+                            .text_color(rgb(theme().faint))
                             .child(format!("{} valores", rows.len())),
                     )
                     .into_any_element(),
@@ -922,7 +947,7 @@ impl ControlPlane {
                         .py(px(4.0))
                         .px(px(8.0))
                         .text_size(px(11.0))
-                        .text_color(rgb(FAINT))
+                        .text_color(rgb(theme().faint))
                         .child("sin valores en este rango")
                         .into_any_element(),
                 );
@@ -956,13 +981,17 @@ impl ControlPlane {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let fraction = noise::bar_fraction(row.count, max);
-        let color = if row.excluded { FAINT } else { ACCENT };
+        let color = if row.excluded {
+            theme().faint
+        } else {
+            theme().accent
+        };
         let bar = div()
             .flex_none()
             .w(px(BAR_W))
             .h(px(6.0))
             .rounded_sm()
-            .bg(rgb(LINE))
+            .bg(rgb(theme().line))
             .child(
                 div()
                     .h(px(6.0))
@@ -974,14 +1003,14 @@ impl ControlPlane {
             div()
                 .text_size(px(10.5))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(OK))
+                .text_color(rgb(theme().success))
                 .child("✓ excluido")
                 .into_any_element()
         } else {
             action_button(
                 SharedString::from(format!("noise-exclude-{field}-{index}")),
                 "Excluir",
-                WARN,
+                theme().warn,
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.noise.pane = NoisePane::Suggestions;
@@ -1003,14 +1032,22 @@ impl ControlPlane {
             }))
             .child(cell_text(
                 &row.value,
-                if row.excluded { FAINT } else { TEXT },
+                if row.excluded {
+                    theme().faint
+                } else {
+                    theme().text
+                },
                 None,
                 false,
                 11.0,
             ))
             .child(cell_text(
                 &format::format_count(row.count),
-                if row.excluded { FAINT } else { FAIL },
+                if row.excluded {
+                    theme().faint
+                } else {
+                    theme().danger
+                },
                 Some(64.0),
                 true,
                 11.0,
@@ -1085,11 +1122,15 @@ impl ControlPlane {
     ) -> AnyElement {
         let confirming = self.noise.confirm_delete.as_deref() == Some(rule.id.as_str());
         let (state_label, state_color) = if rule.enabled {
-            ("● habilitada", OK)
+            ("● habilitada", theme().success)
         } else {
-            ("○ deshabilitada", FAINT)
+            ("○ deshabilitada", theme().faint)
         };
-        let text_color = if rule.enabled { TEXT } else { FAINT };
+        let text_color = if rule.enabled {
+            theme().text
+        } else {
+            theme().faint
+        };
         let select = div()
             .id(SharedString::from(format!("noise-rule-{index}")))
             .flex()
@@ -1104,20 +1145,26 @@ impl ControlPlane {
             }))
             .child(cell_text(
                 &rule.scope_label(),
-                MUTED,
+                theme().muted,
                 Some(130.0),
                 false,
                 11.0,
             ))
             .child(cell_text(
                 noise::field_label(&rule.field),
-                MUTED,
+                theme().muted,
                 Some(100.0),
                 false,
                 11.0,
             ))
             .child(cell_text(&rule.pattern, text_color, None, true, 11.0))
-            .child(cell_text(&rule.note, FAINT, Some(200.0), false, 10.5));
+            .child(cell_text(
+                &rule.note,
+                theme().faint,
+                Some(200.0),
+                false,
+                10.5,
+            ));
         selectable_row(format!("noise-rule-row-{index}"), selected)
             .child(row_bar(selected))
             .child(row_gutter(selected))
@@ -1144,7 +1191,11 @@ impl ControlPlane {
                         } else {
                             "Eliminar (d)"
                         },
-                        if confirming { FAIL } else { MUTED },
+                        if confirming {
+                            theme().danger
+                        } else {
+                            theme().muted
+                        },
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.delete_noise_rule(index, cx);
@@ -1158,10 +1209,10 @@ impl ControlPlane {
         let preview = match &rule_form.preview {
             None => (
                 "Escribe un patrón para ver cuántos eventos almacenados coincidirían.".to_string(),
-                FAINT,
+                theme().faint,
             ),
-            Some(PreviewState::Loading) => ("comprobando…".to_string(), ACCENT),
-            Some(PreviewState::Failed(message)) => (message.clone(), FAIL),
+            Some(PreviewState::Loading) => ("comprobando…".to_string(), theme().accent),
+            Some(PreviewState::Failed(message)) => (message.clone(), theme().danger),
             Some(PreviewState::Ready(preview)) => {
                 let samples = preview.samples_line(3);
                 let line = if samples.is_empty() {
@@ -1169,13 +1220,20 @@ impl ControlPlane {
                 } else {
                     format!("{} · {samples}", preview.line())
                 };
-                (line, if preview.matched > 0 { WARN } else { MUTED })
+                (
+                    line,
+                    if preview.matched > 0 {
+                        theme().warn
+                    } else {
+                        theme().muted
+                    },
+                )
             }
         };
         let status = if rule_form.submitting {
-            Some(("Creando regla…".to_string(), ACCENT))
+            Some(("Creando regla…".to_string(), theme().accent))
         } else {
-            rule_form.error.clone().map(|error| (error, FAIL))
+            rule_form.error.clone().map(|error| (error, theme().danger))
         };
         div()
             .flex()
@@ -1220,17 +1278,17 @@ impl ControlPlane {
                     .gap(px(8.0))
                     .pt(px(10.0))
                     .child(
-                        action_button("noise-form-save", "Crear regla", OK)
+                        action_button("noise-form-save", "Crear regla", theme().success)
                             .on_click(cx.listener(|this, _, _, cx| this.submit_noise_form(cx))),
                     )
                     .child(
-                        action_button("noise-form-cancel", "Cancelar", MUTED)
+                        action_button("noise-form-cancel", "Cancelar", theme().muted)
                             .on_click(cx.listener(|this, _, _, cx| this.close_noise_form(cx))),
                     )
                     .child(
                         div()
                             .text_size(px(10.5))
-                            .text_color(rgb(FAINT))
+                            .text_color(rgb(theme().faint))
                             .child("Los agentes lo aplican en ~60 s · no es retroactivo"),
                     ),
             )
@@ -1240,11 +1298,13 @@ impl ControlPlane {
     pub(super) fn render_pending_exclude(&self, cx: &mut Context<Self>) -> Option<Div> {
         let pending = self.noise.pending.as_ref()?;
         let (impact, color, ready) = match &pending.preview {
-            PreviewState::Loading => ("comprobando impacto…".to_string(), ACCENT, false),
-            PreviewState::Failed(message) => {
-                (format!("error de vista previa: {message}"), WARN, true)
-            }
-            PreviewState::Ready(preview) => (preview.line(), WARN, true),
+            PreviewState::Loading => ("comprobando impacto…".to_string(), theme().accent, false),
+            PreviewState::Failed(message) => (
+                format!("error de vista previa: {message}"),
+                theme().warn,
+                true,
+            ),
+            PreviewState::Ready(preview) => (preview.line(), theme().warn, true),
         };
         let approx = if noise::has_glob_chars(&pending.value) {
             " · contiene * o ?, se compara como ? (un carácter)"
@@ -1254,7 +1314,11 @@ impl ControlPlane {
         let mut confirm = action_button(
             "noise-confirm-exclude",
             "Confirmar (Enter)",
-            if ready { OK } else { FAINT },
+            if ready {
+                theme().success
+            } else {
+                theme().faint
+            },
         );
         if ready {
             confirm = confirm.on_click(cx.listener(|this, _, _, cx| this.confirm_exclude(cx)));
@@ -1268,7 +1332,7 @@ impl ControlPlane {
                 .px(px(16.0))
                 .py(px(4.0))
                 .border_t_1()
-                .border_color(rgb(LINE))
+                .border_color(rgb(theme().line))
                 .text_size(px(11.0))
                 .child(div().truncate().text_color(rgb(color)).child(format!(
                     "Excluir {} «{}» en {}: {impact}{approx}",
@@ -1278,7 +1342,7 @@ impl ControlPlane {
                 )))
                 .child(confirm)
                 .child(
-                    action_button("noise-cancel-exclude", "Cancelar (Esc)", MUTED)
+                    action_button("noise-cancel-exclude", "Cancelar (Esc)", theme().muted)
                         .on_click(cx.listener(|this, _, _, cx| this.cancel_exclude(cx))),
                 ),
         )
@@ -1307,15 +1371,15 @@ pub(super) fn render_mini_fields(
         let active = index == form.active;
         let cursor = if active { "▏" } else { "" };
         let (value, value_color) = if field.is_choice() {
-            (format!("‹ {} ›{cursor}", field.value), TEXT)
+            (format!("‹ {} ›{cursor}", field.value), theme().text)
         } else if field.value.is_empty() {
             if field.hint.is_empty() {
-                (cursor.to_string(), TEXT)
+                (cursor.to_string(), theme().text)
             } else {
-                (format!("{cursor}{}", field.hint), FAINT)
+                (format!("{cursor}{}", field.hint), theme().faint)
             }
         } else {
-            (format!("{}{cursor}", field.value), TEXT)
+            (format!("{}{cursor}", field.value), theme().text)
         };
         let mut row = div()
             .id(SharedString::from(format!("{id_prefix}-{index}")))
@@ -1323,15 +1387,19 @@ pub(super) fn render_mini_fields(
             .items_center()
             .h(px(30.0))
             .border_b_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(if active { SEL_BG } else { BG }))
+            .border_color(rgb(theme().line))
+            .bg(rgb(if active {
+                theme().selection
+            } else {
+                theme().bg
+            }))
             .cursor_pointer()
             .child(
                 div()
                     .flex_none()
                     .w(px(W_BAR))
                     .h(px(29.0))
-                    .bg(rgb(if active { SEL_BAR } else { BG })),
+                    .bg(rgb(if active { theme().sel_bar } else { theme().bg })),
             )
             .child(
                 div()
@@ -1340,7 +1408,7 @@ pub(super) fn render_mini_fields(
                     .px(px(10.0))
                     .truncate()
                     .text_size(px(11.0))
-                    .text_color(rgb(if active { TEXT } else { MUTED }))
+                    .text_color(rgb(if active { theme().text } else { theme().muted }))
                     .child(field.label.clone()),
             )
             .child(
@@ -1357,7 +1425,7 @@ pub(super) fn render_mini_fields(
                 this.mini_form_click(target, index, cx);
             }));
         if !active {
-            row = row.hover(|style| style.bg(rgb(BG3)));
+            row = row.hover(|style| style.bg(rgb(theme().hover)));
         }
         rows.push(row.into_any_element());
     }

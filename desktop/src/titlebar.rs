@@ -11,16 +11,13 @@ use gpui::{
     SharedString, Size, TitlebarOptions, Window, WindowControlArea,
 };
 
-const BG: u32 = 0x050708;
-const BG2: u32 = 0x080b0e;
-const BG3: u32 = 0x0c1116;
-const LINE: u32 = 0x1a222a;
-const LINE2: u32 = 0x2a3540;
-const TEXT: u32 = 0xdde3ea;
-const MUTED: u32 = 0x9aa5b1;
-const FAINT: u32 = 0x7d8895;
-const ACCENT: u32 = 0x8cc4ff;
-const CLOSE_HOVER: u32 = 0xc42b1c;
+// Shared with the setup wizards, which include this file without the app's
+// module tree; the palette module travels with the title bar.
+#[allow(dead_code)]
+#[path = "theme.rs"]
+pub mod theme;
+
+use self::theme::theme;
 
 const TITLEBAR_HEIGHT: f32 = 32.0;
 const BUTTON_WIDTH: f32 = 42.0;
@@ -57,10 +54,10 @@ impl Render for Tip {
         div()
             .px(px(8.0))
             .py(px(4.0))
-            .bg(rgb(BG3))
+            .bg(rgb(theme().bg3))
             .border_1()
-            .border_color(rgb(LINE2))
-            .text_color(rgb(TEXT))
+            .border_color(rgb(theme().line2))
+            .text_color(rgb(theme().text))
             .font_family(MONO)
             .text_size(px(11.0))
             .child(self.0.clone())
@@ -120,7 +117,13 @@ fn control_button(
         .h_full()
         .window_control_area(area)
         .cursor(CursorStyle::Arrow)
-        .hover(move |s| s.bg(rgb(if danger { CLOSE_HOVER } else { LINE })))
+        .hover(move |s| {
+            s.bg(rgb(if danger {
+                theme().close_hover
+            } else {
+                theme().line
+            }))
+        })
         .tooltip(move |_, cx| cx.new(|_| Tip(label.into())).into())
         .child(
             canvas(
@@ -128,12 +131,12 @@ fn control_button(
                 move |bounds, hitbox, window, _| {
                     let color = if hitbox.is_hovered(window) {
                         if danger {
-                            rgb(0xffffff)
+                            rgb(theme().close_icon_hover)
                         } else {
-                            rgb(TEXT)
+                            rgb(theme().text)
                         }
                     } else {
-                        rgb(MUTED)
+                        rgb(theme().muted)
                     };
                     paint_icon(icon, bounds, color.into(), window);
                 },
@@ -208,10 +211,10 @@ pub fn titlebar(
                 .justify_center()
                 .size(px(14.0))
                 .rounded(px(4.0))
-                .bg(rgb(0x0d1620))
+                .bg(rgb(theme().logo_bg))
                 .border_1()
-                .border_color(rgb(0x3e7fba))
-                .child(div().size(px(6.0)).rounded(px(1.5)).bg(rgb(ACCENT)))
+                .border_color(rgb(theme().logo_border))
+                .child(div().size(px(6.0)).rounded(px(1.5)).bg(rgb(theme().accent)))
                 .child(
                     div()
                         .absolute()
@@ -219,15 +222,15 @@ pub fn titlebar(
                         .bottom(px(1.0))
                         .size(px(5.0))
                         .rounded_full()
-                        .bg(rgb(0xf5b547))
+                        .bg(rgb(theme().logo_dot))
                         .border_1()
-                        .border_color(rgb(0x0d1620)),
+                        .border_color(rgb(theme().logo_bg)),
                 ),
         )
         .child(
             div()
                 .text_size(px(11.0))
-                .text_color(rgb(FAINT))
+                .text_color(rgb(theme().faint))
                 .whitespace_nowrap()
                 .child(title),
         );
@@ -252,9 +255,9 @@ pub fn titlebar(
         .items_center()
         .h(px(TITLEBAR_HEIGHT))
         .w_full()
-        .bg(rgb(BG2))
+        .bg(rgb(theme().bg2))
         .border_b_1()
-        .border_color(rgb(LINE))
+        .border_color(rgb(theme().line))
         .font_family(MONO)
         .child(drag)
         .child(controls)
@@ -290,15 +293,17 @@ pub fn frame(window: &mut Window, content: impl IntoElement) -> gpui::Div {
         .flex_col()
         .size_full()
         .overflow_hidden()
-        .bg(rgb(BG))
+        .bg(rgb(theme().bg))
         .child(content);
     match decorations {
         Decorations::Server => {
             window.set_client_inset(px(0.0));
             div()
                 .size_full()
-                .bg(rgb(BG))
-                .when(!maximized, |d| d.border_1().border_color(rgb(LINE2)))
+                .bg(rgb(theme().bg))
+                .when(!maximized, |d| {
+                    d.border_1().border_color(rgb(theme().line2))
+                })
                 .child(inner)
         }
         Decorations::Client { tiling } => {
@@ -365,7 +370,7 @@ pub fn frame(window: &mut Window, content: impl IntoElement) -> gpui::Div {
                     inner
                         .cursor(CursorStyle::Arrow)
                         .when(framed, |d| {
-                            d.border_1().border_color(rgb(LINE2)).shadow(vec![
+                            d.border_1().border_color(rgb(theme().line2)).shadow(vec![
                                 gpui::BoxShadow::new(
                                     px(0.0),
                                     px(0.0),

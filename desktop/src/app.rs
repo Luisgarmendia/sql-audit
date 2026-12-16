@@ -15,31 +15,11 @@ use crate::api::{
 };
 use crate::format;
 use crate::save_dialog::{self, QuickFolder, SavePrompt};
+use crate::theme::{self, theme};
 use crate::titlebar;
 
 mod noise_view;
 mod scripts_view;
-
-// Deck palette (design/audit-console/03-deck.html).
-const BG: u32 = 0x050708;
-const BG2: u32 = 0x080b0e;
-const BG3: u32 = 0x0c1116;
-const LINE: u32 = 0x1a222a;
-const LINE2: u32 = 0x2a3540;
-const TEXT: u32 = 0xdde3ea;
-const MUTED: u32 = 0x9aa5b1;
-const FAINT: u32 = 0x7d8895;
-const ACCENT: u32 = 0x8cc4ff;
-const SEL_BG: u32 = 0x0d1a25;
-const SEL_BAR: u32 = 0x7fb6ff;
-const LOGIN: u32 = 0x8cc4ff;
-const DDL: u32 = 0xc9a7ff;
-const DML: u32 = 0x74e0c8;
-const PERMISSION: u32 = 0xe8b866;
-const ADMIN: u32 = 0xff8a80;
-const OK: u32 = 0x7fcf9b;
-const FAIL: u32 = 0xff7b72;
-const WARN: u32 = 0xe8b866;
 
 #[cfg(target_os = "windows")]
 const MONO: &str = "Consolas";
@@ -1071,11 +1051,15 @@ impl ControlPlane {
 
     fn copy_text(&mut self, label: &str, text: String, cx: &mut Context<Self>) {
         if text.is_empty() {
-            self.transient_notice(format!("{label} está vacío, no se copió nada"), WARN, cx);
+            self.transient_notice(
+                format!("{label} está vacío, no se copió nada"),
+                theme().warn,
+                cx,
+            );
             return;
         }
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.transient_notice(format!("Copiado {label}"), OK, cx);
+        self.transient_notice(format!("Copiado {label}"), theme().success, cx);
     }
 
     fn copy_expanded_json(&mut self, cx: &mut Context<Self>) {
@@ -1097,7 +1081,7 @@ impl ControlPlane {
         self.filters_changed(cx);
         self.transient_notice(
             format!("Filtrando por {}: {value}", kind.label()),
-            ACCENT,
+            theme().accent,
             cx,
         );
     }
@@ -1525,6 +1509,10 @@ impl ControlPlane {
         let Keystroke { modifiers, key, .. } = &event.keystroke;
         let primary = modifiers.control || modifiers.platform;
         let pressed = key.as_str();
+        if pressed == "f2" && !event.is_held {
+            self.toggle_theme(cx);
+            return;
+        }
         if self.save_prompt.is_open() {
             self.on_save_chooser_key(event, cx);
             return;
@@ -1656,6 +1644,11 @@ impl ControlPlane {
         cx.notify();
     }
 
+    fn toggle_theme(&mut self, cx: &mut Context<Self>) {
+        theme::toggle();
+        cx.notify();
+    }
+
     fn set_notice(&mut self, text: impl Into<String>, color: u32, cx: &mut Context<Self>) {
         self.notice_generation = self.notice_generation.wrapping_add(1);
         self.notice = Some(Notice {
@@ -1692,10 +1685,10 @@ impl ControlPlane {
         cx: &mut Context<Self>,
     ) {
         let Some(token) = self.token.clone() else {
-            self.set_notice(api::UNAUTHORIZED_MESSAGE, FAIL, cx);
+            self.set_notice(api::UNAUTHORIZED_MESSAGE, theme().danger, cx);
             return;
         };
-        self.set_notice(pending, ACCENT, cx);
+        self.set_notice(pending, theme().accent, cx);
         let api_base = self.api_base.clone();
         let tls = self.tls.clone();
         cx.spawn(async move |this, cx| {
@@ -1705,8 +1698,8 @@ impl ControlPlane {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(message) => this.set_notice(message, OK, cx),
-                    Err(message) => this.set_notice(message, FAIL, cx),
+                    Ok(message) => this.set_notice(message, theme().success, cx),
+                    Err(message) => this.set_notice(message, theme().danger, cx),
                 }
                 this.refresh(cx);
             });
@@ -1774,7 +1767,7 @@ impl ControlPlane {
             self.confirm_delete = Some(id);
             self.set_notice(
                 format!("Pulsa d o Enter de nuevo, o haz clic en eliminar otra vez, para borrar la regla {name} · cualquier otra tecla cancela"),
-                WARN,
+                theme().warn,
                 cx,
             );
             return;
@@ -1824,13 +1817,13 @@ impl ControlPlane {
         };
         let Some(token) = self.token.clone() else {
             self.form = Some(TextForm::edit_server(&instance));
-            self.set_notice(api::UNAUTHORIZED_MESSAGE, FAIL, cx);
+            self.set_notice(api::UNAUTHORIZED_MESSAGE, theme().danger, cx);
             return;
         };
         let id = instance.id.clone();
         self.instance_detail_generation = self.instance_detail_generation.wrapping_add(1);
         let generation = self.instance_detail_generation;
-        self.set_notice(format!("Cargando instancia {id}…"), ACCENT, cx);
+        self.set_notice(format!("Cargando instancia {id}…"), theme().accent, cx);
         let api_base = self.api_base.clone();
         let tls = self.tls.clone();
         cx.spawn(async move |this, cx| {
@@ -1855,7 +1848,7 @@ impl ControlPlane {
                         this.form = Some(TextForm::edit_server(&instance));
                         this.set_notice(
                             format!("No se pudo cargar el detalle de la instancia: {message}"),
-                            FAIL,
+                            theme().danger,
                             cx,
                         );
                     }
@@ -1882,7 +1875,7 @@ impl ControlPlane {
             format!(
                 "Descargar instalador para {instance_id}: pulsa w para Windows o l para Linux · Esc cancela"
             ),
-            ACCENT,
+            theme().accent,
             cx,
         );
         self.pending_prepare = Some(instance_id);
@@ -1909,7 +1902,11 @@ impl ControlPlane {
             return;
         };
         if !update_available {
-            self.transient_notice(format!("El agente {agent_id} está al día"), MUTED, cx);
+            self.transient_notice(
+                format!("El agente {agent_id} está al día"),
+                theme().muted,
+                cx,
+            );
             return;
         }
         self.ask_prepare_os_for(instance_id, cx);
@@ -1961,7 +1958,7 @@ impl ControlPlane {
                         self.last_save_folder = Some(request.folder.display().to_string());
                         self.set_notice(
                             format!("Script guardado: {}", request.path.display()),
-                            OK,
+                            theme().success,
                             cx,
                         );
                     }
@@ -2011,12 +2008,12 @@ impl ControlPlane {
         cx: &mut Context<Self>,
     ) {
         let Some(token) = self.token.clone() else {
-            self.set_notice(api::UNAUTHORIZED_MESSAGE, FAIL, cx);
+            self.set_notice(api::UNAUTHORIZED_MESSAGE, theme().danger, cx);
             return;
         };
         self.set_notice(
             format!("Descargando instalador {os} para {instance_id}…"),
-            ACCENT,
+            theme().accent,
             cx,
         );
         let api_base = self.api_base.clone();
@@ -2036,9 +2033,13 @@ impl ControlPlane {
                 match result {
                     Ok(path) => {
                         this.last_save_folder = Some(folder_text);
-                        this.set_notice(format!("Instalador guardado: {}", path.display()), OK, cx);
+                        this.set_notice(
+                            format!("Instalador guardado: {}", path.display()),
+                            theme().success,
+                            cx,
+                        );
                     }
-                    Err(message) => this.set_notice(message, FAIL, cx),
+                    Err(message) => this.set_notice(message, theme().danger, cx),
                 }
                 this.refresh(cx);
             });
@@ -2109,7 +2110,7 @@ impl ControlPlane {
         let days = match api::parse_retention_days(&self.retention_draft) {
             Ok(days) => days,
             Err(message) => {
-                self.set_notice(message, FAIL, cx);
+                self.set_notice(message, theme().danger, cx);
                 return;
             }
         };
@@ -2137,10 +2138,10 @@ impl ControlPlane {
 
     fn start_backup_download(&mut self, request: save_dialog::SaveRequest, cx: &mut Context<Self>) {
         let Some(token) = self.token.clone() else {
-            self.set_notice(api::UNAUTHORIZED_MESSAGE, FAIL, cx);
+            self.set_notice(api::UNAUTHORIZED_MESSAGE, theme().danger, cx);
             return;
         };
-        self.set_notice("Descargando backup…", ACCENT, cx);
+        self.set_notice("Descargando backup…", theme().accent, cx);
         let api_base = self.api_base.clone();
         let tls = self.tls.clone();
         let folder_text = request.folder.display().to_string();
@@ -2156,9 +2157,13 @@ impl ControlPlane {
             let _ = this.update(cx, |this, cx| match result {
                 Ok(path) => {
                     this.last_save_folder = Some(folder_text);
-                    this.set_notice(format!("Backup guardado: {}", path.display()), OK, cx);
+                    this.set_notice(
+                        format!("Backup guardado: {}", path.display()),
+                        theme().success,
+                        cx,
+                    );
                 }
-                Err(message) => this.set_notice(message, FAIL, cx),
+                Err(message) => this.set_notice(message, theme().danger, cx),
             });
         })
         .detach();
@@ -2343,7 +2348,7 @@ impl ControlPlane {
             let _ = this.update(cx, |this, cx| match result {
                 Ok(message) => {
                     this.form = None;
-                    this.set_notice(message, OK, cx);
+                    this.set_notice(message, theme().success, cx);
                     this.refresh(cx);
                 }
                 Err(message) => {
@@ -2416,7 +2421,11 @@ impl ControlPlane {
                 .h(px(34.0))
                 .px(px(12.0))
                 .border_l_2()
-                .border_color(if active { rgb(SEL_BAR) } else { rgb(BG2) })
+                .border_color(if active {
+                    rgb(theme().sel_bar)
+                } else {
+                    rgb(theme().bg2)
+                })
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, window, cx| {
                     window.focus(&this.focus_handle, cx);
@@ -2430,19 +2439,23 @@ impl ControlPlane {
                         } else {
                             FontWeight::NORMAL
                         })
-                        .text_color(if active { rgb(TEXT) } else { rgb(MUTED) })
+                        .text_color(if active {
+                            rgb(theme().text)
+                        } else {
+                            rgb(theme().muted)
+                        })
                         .child(label),
                 )
                 .child(
                     div()
                         .text_size(px(10.0))
-                        .text_color(rgb(FAINT))
+                        .text_color(rgb(theme().faint))
                         .child(shortcut),
                 );
             if active {
-                item = item.bg(rgb(SEL_BG));
+                item = item.bg(rgb(theme().selection));
             } else {
-                item = item.hover(|style| style.bg(rgb(BG3)));
+                item = item.hover(|style| style.bg(rgb(theme().hover)));
             }
             nav.push(item.into_any_element());
         }
@@ -2453,9 +2466,9 @@ impl ControlPlane {
             .flex_col()
             .w(px(232.0))
             .h_full()
-            .bg(rgb(BG2))
+            .bg(rgb(theme().bg2))
             .border_r_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(theme().line))
             .child(div().flex().flex_col().py(px(8.0)).children(nav))
             .child(div().flex_1())
             .child(self.render_sidebar_footer(now, cx))
@@ -2463,19 +2476,19 @@ impl ControlPlane {
 
     fn render_sidebar_footer(&self, now: SystemTime, cx: &mut Context<Self>) -> Div {
         let (dot_color, status) = if self.unauthorized {
-            (FAIL, "no autorizado".to_string())
+            (theme().danger, "no autorizado".to_string())
         } else if self.error.is_some() {
-            (FAIL, "sin conexión".to_string())
+            (theme().danger, "sin conexión".to_string())
         } else if self.snapshot.is_some() {
             if self.loading {
-                (WARN, "actualizando…".to_string())
+                (theme().warn, "actualizando…".to_string())
             } else {
-                (OK, "conectado".to_string())
+                (theme().success, "conectado".to_string())
             }
         } else if self.loading {
-            (WARN, "conectando…".to_string())
+            (theme().warn, "conectando…".to_string())
         } else {
-            (FAINT, "inactivo".to_string())
+            (theme().faint, "inactivo".to_string())
         };
         div()
             .flex()
@@ -2484,7 +2497,7 @@ impl ControlPlane {
             .px(px(16.0))
             .py(px(12.0))
             .border_t_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(theme().line))
             .child(
                 div()
                     .flex()
@@ -2500,33 +2513,38 @@ impl ControlPlane {
                     .child(
                         div()
                             .text_size(px(11.0))
-                            .text_color(rgb(TEXT))
+                            .text_color(rgb(theme().text))
                             .child(status),
                     ),
             )
             .child(
-                div().text_size(px(10.5)).text_color(rgb(MUTED)).child(
-                    api::control_plane_version_line(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme().muted))
+                    .child(api::control_plane_version_line(
                         self.snapshot
                             .as_ref()
                             .and_then(|snapshot| snapshot.overview.version.as_deref()),
-                    ),
-                ),
+                    )),
             )
             .child(
                 div()
                     .text_size(px(10.5))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(theme().muted))
                     .child(format::format_freshness(self.last_updated, now)),
             )
             .child(
-                action_button("sidebar-refresh", "↻ Actualizar (r)", TEXT)
+                action_button("sidebar-theme", theme_toggle_label(), theme().accent)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx))),
+            )
+            .child(
+                action_button("sidebar-refresh", "↻ Actualizar (r)", theme().text)
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             )
             .child(
                 div()
                     .text_size(px(10.0))
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(theme().faint))
                     .truncate()
                     .child(self.api_base.clone()),
             )
@@ -2610,19 +2628,30 @@ impl ControlPlane {
                     } else {
                         FontWeight::NORMAL
                     })
-                    .text_color(if active { rgb(TEXT) } else { rgb(MUTED) })
+                    .text_color(if active {
+                        rgb(theme().text)
+                    } else {
+                        rgb(theme().muted)
+                    })
                     .child(label),
             )
             .child(
                 div()
                     .text_size(px(10.0))
-                    .text_color(if active { rgb(ACCENT) } else { rgb(FAINT) })
+                    .text_color(if active {
+                        rgb(theme().accent)
+                    } else {
+                        rgb(theme().faint)
+                    })
                     .child(count_text),
             );
         if active {
-            tab = tab.bg(rgb(SEL_BG)).border_b_1().border_color(rgb(SEL_BAR));
+            tab = tab
+                .bg(rgb(theme().selection))
+                .border_b_1()
+                .border_color(rgb(theme().sel_bar));
         } else {
-            tab = tab.hover(|style| style.bg(rgb(BG3)));
+            tab = tab.hover(|style| style.bg(rgb(theme().hover)));
         }
         tab.into_any_element()
     }
@@ -2641,9 +2670,9 @@ impl ControlPlane {
             self.search_draft.clone()
         };
         let color = if self.search_draft.is_empty() && !focused {
-            FAINT
+            theme().faint
         } else {
-            TEXT
+            theme().text
         };
         let box_div = div()
             .id("audit-search")
@@ -2654,9 +2683,17 @@ impl ControlPlane {
             .w(px(280.0))
             .px(px(8.0))
             .border_1()
-            .border_color(rgb(if focused { SEL_BAR } else { LINE2 }))
+            .border_color(rgb(if focused {
+                theme().sel_bar
+            } else {
+                theme().line2
+            }))
             .rounded_sm()
-            .bg(rgb(if focused { SEL_BG } else { BG2 }))
+            .bg(rgb(if focused {
+                theme().selection
+            } else {
+                theme().bg2
+            }))
             .cursor_pointer()
             .on_click(cx.listener(|this, _, window, cx| {
                 window.focus(&this.focus_handle, cx);
@@ -2668,7 +2705,11 @@ impl ControlPlane {
                 div()
                     .flex_none()
                     .text_size(px(10.5))
-                    .text_color(rgb(if focused { ACCENT } else { FAINT }))
+                    .text_color(rgb(if focused {
+                        theme().accent
+                    } else {
+                        theme().faint
+                    }))
                     .child("/"),
             )
             .child(
@@ -2680,7 +2721,11 @@ impl ControlPlane {
                     .text_color(rgb(color))
                     .child(text),
             )
-            .hover(|style| style.border_color(rgb(SEL_BAR)).bg(rgb(BG3)));
+            .hover(|style| {
+                style
+                    .border_color(rgb(theme().sel_bar))
+                    .bg(rgb(theme().bg3))
+            });
         box_div.into_any_element()
     }
 
@@ -2694,8 +2739,16 @@ impl ControlPlane {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let open = self.open_picker == Some(picker);
-        let border = if open || active { SEL_BAR } else { LINE2 };
-        let value_color = if active || open { TEXT } else { MUTED };
+        let border = if open || active {
+            theme().sel_bar
+        } else {
+            theme().line2
+        };
+        let value_color = if active || open {
+            theme().text
+        } else {
+            theme().muted
+        };
         let control = div()
             .id(SharedString::from(id))
             .flex()
@@ -2706,7 +2759,7 @@ impl ControlPlane {
             .border_1()
             .border_color(rgb(border))
             .rounded_sm()
-            .bg(rgb(if open { SEL_BG } else { BG2 }))
+            .bg(rgb(if open { theme().selection } else { theme().bg2 }))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.toggle_picker(picker, cx);
@@ -2715,7 +2768,7 @@ impl ControlPlane {
                 div()
                     .flex_none()
                     .text_size(px(10.0))
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(theme().faint))
                     .child(label),
             )
             .child(
@@ -2731,10 +2784,14 @@ impl ControlPlane {
                 div()
                     .flex_none()
                     .text_size(px(9.0))
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(theme().faint))
                     .child("▾"),
             )
-            .hover(|style| style.bg(rgb(BG3)).border_color(rgb(SEL_BAR)));
+            .hover(|style| {
+                style
+                    .bg(rgb(theme().hover))
+                    .border_color(rgb(theme().sel_bar))
+            });
         control.into_any_element()
     }
 
@@ -2758,7 +2815,11 @@ impl ControlPlane {
                 .rounded_sm()
                 .cursor_pointer()
                 .text_size(px(11.0))
-                .text_color(rgb(if selected { TEXT } else { MUTED }))
+                .text_color(rgb(if selected {
+                    theme().text
+                } else {
+                    theme().muted
+                }))
                 .child(div().truncate().child(if selected {
                     format!("✓ {label}")
                 } else {
@@ -2768,9 +2829,11 @@ impl ControlPlane {
                     this.apply_picker_value(picker, value.clone(), cx);
                 }));
             let item = if highlighted {
-                item.bg(rgb(SEL_BG)).border_l_2().border_color(rgb(SEL_BAR))
+                item.bg(rgb(theme().selection))
+                    .border_l_2()
+                    .border_color(rgb(theme().sel_bar))
             } else {
-                item.hover(|style| style.bg(rgb(BG3)))
+                item.hover(|style| style.bg(rgb(theme().hover)))
             };
             items.push(item.into_any_element());
         }
@@ -2787,9 +2850,9 @@ impl ControlPlane {
             .mb(px(6.0))
             .p(px(6.0))
             .border_1()
-            .border_color(rgb(SEL_BAR))
+            .border_color(rgb(theme().sel_bar))
             .rounded_sm()
-            .bg(rgb(BG2))
+            .bg(rgb(theme().bg2))
             .child(
                 div()
                     .flex()
@@ -2798,7 +2861,7 @@ impl ControlPlane {
                     .px(px(4.0))
                     .pb(px(2.0))
                     .text_size(px(10.0))
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(theme().faint))
                     .child(format!(
                         "{title} · haz clic en una opción o ↑↓ + Enter · Esc cierra"
                     ))
@@ -2832,8 +2895,16 @@ impl ControlPlane {
             .px(px(10.0))
             .rounded_sm()
             .border_1()
-            .border_color(rgb(if active { SEL_BAR } else { LINE2 }))
-            .bg(rgb(if active { SEL_BG } else { BG3 }))
+            .border_color(rgb(if active {
+                theme().sel_bar
+            } else {
+                theme().line2
+            }))
+            .bg(rgb(if active {
+                theme().selection
+            } else {
+                theme().bg3
+            }))
             .cursor_pointer()
             .text_size(px(11.0))
             .font_weight(if active {
@@ -2841,14 +2912,18 @@ impl ControlPlane {
             } else {
                 FontWeight::NORMAL
             })
-            .text_color(rgb(if active { TEXT } else { MUTED }))
+            .text_color(rgb(if active { theme().text } else { theme().muted }))
             .child(label)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.alarm_pane = pane;
                 this.confirm_delete = None;
                 cx.notify();
             }))
-            .hover(|style| style.bg(rgb(SEL_BG)).border_color(rgb(SEL_BAR)));
+            .hover(|style| {
+                style
+                    .bg(rgb(theme().selection))
+                    .border_color(rgb(theme().sel_bar))
+            });
         tab.into_any_element()
     }
 
@@ -2874,13 +2949,13 @@ impl ControlPlane {
                         div()
                             .text_size(px(12.0))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(TEXT))
+                            .text_color(rgb(theme().text))
                             .child("REGISTRO DE AUDITORÍA"),
                     )
                     .child(
                         div()
                             .text_size(px(11.0))
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(theme().muted))
                             .truncate()
                             .child(format!(
                                 "{} · {}",
@@ -2900,7 +2975,7 @@ impl ControlPlane {
                 div()
                     .flex_none()
                     .text_size(px(11.0))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(theme().muted))
                     .child(format::format_showing(events.items.len(), events.total)),
             );
 
@@ -2923,7 +2998,7 @@ impl ControlPlane {
                     )
                     .child(
                         div()
-                            .text_color(rgb(FAINT))
+                            .text_color(rgb(theme().faint))
                             .child(format::format_count(count)),
                     ),
             );
@@ -2941,26 +3016,26 @@ impl ControlPlane {
             .gap_y(px(4.0))
             .pb(px(6.0))
             .text_size(px(11.0))
-            .child(div().text_color(rgb(TEXT)).child(format!(
+            .child(div().text_color(rgb(theme().text)).child(format!(
                 "{} eventos",
                 format::format_count(overview.event_count)
             )))
-            .child(div().text_color(rgb(FAINT)).child("·"))
+            .child(div().text_color(rgb(theme().faint)).child("·"))
             .child(category_counts)
-            .child(div().text_color(rgb(FAINT)).child("·"))
+            .child(div().text_color(rgb(theme().faint)).child("·"))
             .child(
                 div()
                     .text_color(rgb(if overview.agents_online > 0 {
-                        OK
+                        theme().success
                     } else {
-                        MUTED
+                        theme().muted
                     }))
                     .child(format!("agentes {} en línea", overview.agents_online)),
             )
-            .child(div().text_color(rgb(FAINT)).child("·"))
+            .child(div().text_color(rgb(theme().faint)).child("·"))
             .child(
                 div()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(theme().muted))
                     .child(format!("último evento {last_event}")),
             );
 
@@ -3033,7 +3108,7 @@ impl ControlPlane {
                 .unwrap_or(0);
             tabs.push(self.render_tab(category_key, label, count, active, Some(category_key), cx));
         }
-        let clear_button = action_button("clear-filters", "Limpiar filtros", TEXT)
+        let clear_button = action_button("clear-filters", "Limpiar filtros", theme().text)
             .on_click(cx.listener(|this, _, _, cx| this.clear_filters(cx)));
         let tabs_row = div()
             .flex()
@@ -3042,7 +3117,7 @@ impl ControlPlane {
             .gap(px(8.0))
             .py(px(6.0))
             .border_b_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(theme().line))
             .child(
                 div()
                     .flex()
@@ -3084,13 +3159,13 @@ impl ControlPlane {
                 div()
                     .text_size(px(10.0))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(theme().faint))
                     .child("EVENTOS"),
             )
             .child(
                 div()
                     .text_size(px(10.5))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(theme().muted))
                     .truncate()
                     .child(selection_hint),
             );
@@ -3099,10 +3174,10 @@ impl ControlPlane {
             .flex()
             .items_center()
             .h(px(28.0))
-            .bg(rgb(BG2))
+            .bg(rgb(theme().bg2))
             .border_t_1()
             .border_b_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(theme().line))
             .child(header_bar())
             .child(header_gutter())
             .child(header_cell("HORA", Some(W_TIME)))
@@ -3126,23 +3201,35 @@ impl ControlPlane {
                 .child(row_gutter(is_selected))
                 .child(cell_text(
                     &format::format_relative(&event.occurred_at, now),
-                    MUTED,
+                    theme().muted,
                     Some(W_TIME),
                     false,
                     11.0,
                 ))
-                .child(cell_text(&event.instance_id, MUTED, None, false, 11.0))
+                .child(cell_text(
+                    &event.instance_id,
+                    theme().muted,
+                    None,
+                    false,
+                    11.0,
+                ))
                 .child(match &event.database_name {
-                    Some(database) => cell_text(database, MUTED, None, false, 11.0),
-                    None => cell_text("servidor", FAINT, None, false, 11.0),
+                    Some(database) => cell_text(database, theme().muted, None, false, 11.0),
+                    None => cell_text("servidor", theme().faint, None, false, 11.0),
                 })
                 .child(category_cell(event, Some(W_CAT)))
-                .child(cell_text(&event.action, TEXT, Some(W_ACTION), true, 11.0))
-                .child(cell_text(&event.principal, TEXT, None, false, 11.0))
+                .child(cell_text(
+                    &event.action,
+                    theme().text,
+                    Some(W_ACTION),
+                    true,
+                    11.0,
+                ))
+                .child(cell_text(&event.principal, theme().text, None, false, 11.0))
                 .child(outcome_cell(event.success, Some(W_OUTCOME)))
                 .child(cell_text(
                     event.client_host.as_deref().unwrap_or("—"),
-                    FAINT,
+                    theme().faint,
                     Some(W_HOST),
                     false,
                     11.0,
@@ -3223,19 +3310,19 @@ impl ControlPlane {
             .gap(px(6.0))
             .pb(px(6.0))
             .child(
-                action_button("instances-add", "+ Añadir servidor (n)", TEXT)
+                action_button("instances-add", "+ Añadir servidor (n)", theme().text)
                     .on_click(cx.listener(|this, _, _, cx| this.open_add_server_form(cx))),
             )
             .child(
-                action_button("instances-edit", "Editar seleccionada (e)", TEXT)
+                action_button("instances-edit", "Editar seleccionada (e)", theme().text)
                     .on_click(cx.listener(|this, _, _, cx| this.edit_selected_instance(cx))),
             )
             .child(
-                action_button("instances-prepare", "Preparar agente (p)", TEXT)
+                action_button("instances-prepare", "Preparar agente (p)", theme().text)
                     .on_click(cx.listener(|this, _, _, cx| this.ask_prepare_os(cx))),
             )
             .child(
-                action_button("instances-scripts", "Scripts SQL (s)", TEXT)
+                action_button("instances-scripts", "Scripts SQL (s)", theme().text)
                     .on_click(cx.listener(|this, _, _, cx| this.open_scripts(cx))),
             );
         let table_head = table_head(&[
@@ -3268,38 +3355,38 @@ impl ControlPlane {
                         }))
                         .child(row_bar(is_selected))
                         .child(row_gutter(is_selected))
-                        .child(cell_text(&instance.id, TEXT, None, true, 11.0))
+                        .child(cell_text(&instance.id, theme().text, None, true, 11.0))
                         .child(cell_text(
                             non_empty(&instance.engine),
-                            MUTED,
+                            theme().muted,
                             Some(78.0),
                             false,
                             11.0,
                         ))
                         .child(cell_text(
                             &host_label(instance),
-                            MUTED,
+                            theme().muted,
                             Some(136.0),
                             false,
                             11.0,
                         ))
                         .child(cell_text(
                             non_empty(&instance.environment),
-                            MUTED,
+                            theme().muted,
                             Some(90.0),
                             false,
                             11.0,
                         ))
                         .child(cell_text(
                             &format::format_count(instance.event_count),
-                            FAINT,
+                            theme().faint,
                             Some(64.0),
                             false,
                             11.0,
                         ))
                         .child(cell_text(
                             &relative_or_dash(instance.last_event_at.as_deref(), now),
-                            MUTED,
+                            theme().muted,
                             Some(98.0),
                             false,
                             11.0,
@@ -3378,18 +3465,30 @@ impl ControlPlane {
                     }))
                     .child(row_bar(is_selected))
                     .child(row_gutter(is_selected))
-                    .child(cell_text(&database.instance_id, TEXT, None, true, 11.0))
-                    .child(cell_text(&database.database_name, TEXT, None, false, 11.0))
+                    .child(cell_text(
+                        &database.instance_id,
+                        theme().text,
+                        None,
+                        true,
+                        11.0,
+                    ))
+                    .child(cell_text(
+                        &database.database_name,
+                        theme().text,
+                        None,
+                        false,
+                        11.0,
+                    ))
                     .child(cell_text(
                         &format::format_count(database.event_count),
-                        FAINT,
+                        theme().faint,
                         Some(90.0),
                         false,
                         11.0,
                     ))
                     .child(cell_text(
                         &relative_or_dash(database.last_event_at.as_deref(), now),
-                        MUTED,
+                        theme().muted,
                         Some(120.0),
                         false,
                         11.0,
@@ -3535,11 +3634,11 @@ impl ControlPlane {
                     .items_center()
                     .gap(px(6.0))
                     .child(
-                        action_button("alarms-new-rule", "+ Nueva regla (n)", TEXT)
+                        action_button("alarms-new-rule", "+ Nueva regla (n)", theme().text)
                             .on_click(cx.listener(|this, _, _, cx| this.open_rule_form(cx))),
                     )
                     .child(
-                        action_button("alarms-template", "Plantilla (t)", TEXT)
+                        action_button("alarms-template", "Plantilla (t)", theme().text)
                             .on_click(cx.listener(|this, _, _, cx| this.create_template_rule(cx))),
                     ),
             );
@@ -3554,9 +3653,9 @@ impl ControlPlane {
         for (index, incident) in alarms.incidents.iter().enumerate() {
             let is_selected = in_incidents && index == sel_incident;
             let status_color = match incident.status.as_str() {
-                "open" => FAIL,
-                "ack" => WARN,
-                _ => OK,
+                "open" => theme().danger,
+                "ack" => theme().warn,
+                _ => theme().success,
             };
             incident_rows.push(
                 selectable_row(format!("incident-row-{}", incident.id), is_selected)
@@ -3565,25 +3664,37 @@ impl ControlPlane {
                     }))
                     .child(row_bar(is_selected))
                     .child(row_gutter(is_selected))
-                    .child(cell_text(&incident.rule_name, TEXT, None, true, 11.0))
-                    .child(cell_text(&incident.group_key, MUTED, None, false, 11.0))
+                    .child(cell_text(
+                        &incident.rule_name,
+                        theme().text,
+                        None,
+                        true,
+                        11.0,
+                    ))
+                    .child(cell_text(
+                        &incident.group_key,
+                        theme().muted,
+                        None,
+                        false,
+                        11.0,
+                    ))
                     .child(cell_text(
                         &format::format_count(incident.event_count),
-                        FAINT,
+                        theme().faint,
                         Some(64.0),
                         false,
                         11.0,
                     ))
                     .child(cell_text(
                         &relative_or_dash(incident.opened_at.as_deref(), now),
-                        MUTED,
+                        theme().muted,
                         Some(98.0),
                         false,
                         11.0,
                     ))
                     .child(cell_text(
                         &relative_or_dash(incident.last_event_at.as_deref(), now),
-                        MUTED,
+                        theme().muted,
                         Some(98.0),
                         false,
                         11.0,
@@ -3605,7 +3716,7 @@ impl ControlPlane {
                                 action_button(
                                     SharedString::from(format!("incident-ack-{}", incident.id)),
                                     "reconocer (a)",
-                                    OK,
+                                    theme().success,
                                 )
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
@@ -3618,7 +3729,7 @@ impl ControlPlane {
                                 action_button(
                                     SharedString::from(format!("incident-resolve-{}", incident.id)),
                                     "resolver (x)",
-                                    ACCENT,
+                                    theme().accent,
                                 )
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
@@ -3659,31 +3770,41 @@ impl ControlPlane {
                     .child(row_gutter(is_selected))
                     .child(cell_text(
                         &rule.name,
-                        if pending_delete { WARN } else { TEXT },
+                        if pending_delete {
+                            theme().warn
+                        } else {
+                            theme().text
+                        },
                         None,
                         true,
                         11.0,
                     ))
-                    .child(cell_text(&rule.filter.summary(), MUTED, None, false, 11.0))
-                    .child(cell_text(&group_by, MUTED, None, false, 11.0))
+                    .child(cell_text(
+                        &rule.filter.summary(),
+                        theme().muted,
+                        None,
+                        false,
+                        11.0,
+                    ))
+                    .child(cell_text(&group_by, theme().muted, None, false, 11.0))
                     .child(cell_text(
                         &format::format_threshold(rule.threshold, rule.window_seconds),
-                        TEXT,
+                        theme().text,
                         Some(100.0),
                         false,
                         11.0,
                     ))
                     .child(cell_text(
                         &rule_channel_summary(rule),
-                        MUTED,
+                        theme().muted,
                         Some(170.0),
                         false,
                         11.0,
                     ))
                     .child(if rule.enabled {
-                        status_cell("habilitada", OK, Some(88.0))
+                        status_cell("habilitada", theme().success, Some(88.0))
                     } else {
-                        status_cell("deshabilitada", FAINT, Some(88.0))
+                        status_cell("deshabilitada", theme().faint, Some(88.0))
                     })
                     .child(
                         div()
@@ -3701,7 +3822,7 @@ impl ControlPlane {
                                     } else {
                                         "habilitar (e)"
                                     },
-                                    TEXT,
+                                    theme().text,
                                 )
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
@@ -3718,7 +3839,11 @@ impl ControlPlane {
                                     } else {
                                         "eliminar (d)"
                                     },
-                                    if pending_delete { WARN } else { FAIL },
+                                    if pending_delete {
+                                        theme().warn
+                                    } else {
+                                        theme().danger
+                                    },
                                 )
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
@@ -3744,7 +3869,7 @@ impl ControlPlane {
                 div()
                     .pb(px(6.0))
                     .text_size(px(11.0))
-                    .text_color(rgb(FAIL))
+                    .text_color(rgb(theme().danger))
                     .child(format!("Alarmas no disponibles: {error}")),
             );
         }
@@ -3801,45 +3926,83 @@ impl ControlPlane {
             )
     }
 
+    fn render_theme_section(&self, cx: &mut Context<Self>) -> Div {
+        let current = theme::current();
+        dash_section(
+            "TEMA",
+            "aspecto de la interfaz · F2 alterna oscuro/claro".to_string(),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(theme().muted))
+                        .child(current.label()),
+                )
+                .child(
+                    action_button(
+                        "settings-theme-toggle",
+                        theme_toggle_label(),
+                        theme().accent,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx))),
+                ),
+        )
+    }
+
     fn render_settings(&self, now: DateTime<Utc>, cx: &mut Context<Self>) -> Div {
         let subtitle = if self.storage_loading {
             "actualizando…".to_string()
         } else {
-            "almacenamiento y backup del plano de control".to_string()
+            "tema, almacenamiento y backup del plano de control".to_string()
         };
         let header = view_header(
             "AJUSTES",
             subtitle,
-            "e editar retención · s guardar · b backup · r actualizar · 1-8 vistas · q salir",
+            "e editar retención · s guardar · b backup · F2 tema · r actualizar · 1-8 vistas · q salir",
         );
+        let theme_section = self.render_theme_section(cx);
         let root = div().flex().flex_col().flex_1().min_h_0().child(header);
         if self.storage.is_none() {
             let error = self
                 .storage_error
                 .clone()
                 .or_else(|| self.startup_error.clone());
+            let column = div()
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .flex_1()
+                .min_h_0()
+                .child(theme_section);
             return match error {
-                Some(error) => root.child(render_error_state(&error)),
+                Some(error) => root.child(column.child(render_error_state(&error))),
                 None => root.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(rgb(TEXT))
-                                .child("Cargando ajustes…"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(rgb(FAINT))
-                                .child(format!("desde {}", self.api_base)),
-                        ),
+                    column.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(theme().text))
+                                    .child("Cargando ajustes…"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(theme().faint))
+                                    .child(format!("desde {}", self.api_base)),
+                            ),
+                    ),
                 ),
             };
         }
@@ -3860,7 +4023,7 @@ impl ControlPlane {
             body = body.child(
                 div()
                     .text_size(px(11.0))
-                    .text_color(rgb(FAIL))
+                    .text_color(rgb(theme().danger))
                     .child(format!(
                         "Error al actualizar — mostrando los últimos datos: {error}"
                     )),
@@ -3875,7 +4038,7 @@ impl ControlPlane {
                 div()
                     .py(px(6.0))
                     .text_size(px(11.0))
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(theme().faint))
                     .child("Sin eventos almacenados todavía."),
             );
         }
@@ -3911,19 +4074,31 @@ impl ControlPlane {
             .w(px(140.0))
             .px(px(8.0))
             .border_1()
-            .border_color(rgb(if focused { SEL_BAR } else { LINE2 }))
+            .border_color(rgb(if focused {
+                theme().sel_bar
+            } else {
+                theme().line2
+            }))
             .rounded_sm()
-            .bg(rgb(if focused { SEL_BG } else { BG2 }))
+            .bg(rgb(if focused {
+                theme().selection
+            } else {
+                theme().bg2
+            }))
             .cursor_pointer()
             .text_size(px(12.0))
-            .text_color(rgb(TEXT))
+            .text_color(rgb(theme().text))
             .child(format!("{}{cursor}", self.retention_draft))
             .on_click(cx.listener(|this, _, window, cx| {
                 window.focus(&this.focus_handle, cx);
                 this.retention_focused = true;
                 cx.notify();
             }))
-            .hover(|style| style.border_color(rgb(SEL_BAR)).bg(rgb(BG3)));
+            .hover(|style| {
+                style
+                    .border_color(rgb(theme().sel_bar))
+                    .bg(rgb(theme().bg3))
+            });
         let retention_section = dash_section(
             "RETENCIÓN",
             "días de retención · la limpieza se ejecuta cada hora".to_string(),
@@ -3936,12 +4111,12 @@ impl ControlPlane {
                 .child(
                     div()
                         .text_size(px(11.0))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(theme().muted))
                         .child("Retención (días)"),
                 )
                 .child(retention_field)
                 .child(
-                    action_button("settings-save-retention", "Guardar", OK)
+                    action_button("settings-save-retention", "Guardar", theme().success)
                         .on_click(cx.listener(|this, _, _, cx| this.submit_retention(cx))),
                 ),
         )
@@ -3949,7 +4124,7 @@ impl ControlPlane {
             div()
                 .pt(px(6.0))
                 .text_size(px(10.5))
-                .text_color(rgb(FAINT))
+                .text_color(rgb(theme().faint))
                 .whitespace_normal()
                 .child("0 = conservar siempre · la limpieza se ejecuta cada hora"),
         );
@@ -3958,19 +4133,20 @@ impl ControlPlane {
             "copia de seguridad del plano de control".to_string(),
         )
         .child(
-            action_button("settings-backup", "Descargar backup (.zip)", ACCENT)
+            action_button("settings-backup", "Descargar backup (.zip)", theme().accent)
                 .on_click(cx.listener(|this, _, _, cx| this.open_backup_save_chooser(cx))),
         )
         .child(
             div()
                 .pt(px(6.0))
                 .text_size(px(10.5))
-                .text_color(rgb(WARN))
+                .text_color(rgb(theme().warn))
                 .whitespace_normal()
                 .child("El backup incluye la clave CA y la clave maestra; guárdalo en un lugar seguro."),
         );
         root.child(
-            body.child(storage_section)
+            body.child(theme_section)
+                .child(storage_section)
                 .child(retention_section)
                 .child(backup_section),
         )
@@ -3987,7 +4163,7 @@ impl ControlPlane {
                 .notice
                 .as_ref()
                 .map(|notice| notice.color)
-                .unwrap_or(ACCENT);
+                .unwrap_or(theme().accent);
             return Some(
                 div()
                     .flex()
@@ -3997,7 +4173,7 @@ impl ControlPlane {
                     .px(px(16.0))
                     .py(px(4.0))
                     .border_t_1()
-                    .border_color(rgb(LINE))
+                    .border_color(rgb(theme().line))
                     .text_size(px(11.0))
                     .child(
                         div()
@@ -4006,21 +4182,21 @@ impl ControlPlane {
                             .child(format!("Descargar instalador para {instance_id}:")),
                     )
                     .child(
-                        action_button("prepare-windows", "Windows (w)", TEXT).on_click(
+                        action_button("prepare-windows", "Windows (w)", theme().text).on_click(
                             cx.listener(move |this, _, _, cx| {
                                 this.prepare_agent(windows_id.clone(), "windows", cx);
                             }),
                         ),
                     )
                     .child(
-                        action_button("prepare-linux", "Linux (l)", TEXT).on_click(cx.listener(
-                            move |this, _, _, cx| {
+                        action_button("prepare-linux", "Linux (l)", theme().text).on_click(
+                            cx.listener(move |this, _, _, cx| {
                                 this.prepare_agent(linux_id.clone(), "linux", cx);
-                            },
-                        )),
+                            }),
+                        ),
                     )
                     .child(
-                        action_button("prepare-cancel", "Cancelar (Esc)", MUTED).on_click(
+                        action_button("prepare-cancel", "Cancelar (Esc)", theme().muted).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.pending_prepare = None;
                                 this.notice = None;
@@ -4036,7 +4212,7 @@ impl ControlPlane {
                 .px(px(16.0))
                 .py(px(4.0))
                 .border_t_1()
-                .border_color(rgb(LINE))
+                .border_color(rgb(theme().line))
                 .text_size(px(11.0))
                 .text_color(rgb(notice.color))
                 .truncate()
@@ -4046,41 +4222,41 @@ impl ControlPlane {
 
     fn key_hints(&self) -> &'static str {
         if self.save_prompt.is_open() {
-            return "escribe/haz clic en la ruta · carpetas rápidas · Enter/clic Guardar · Esc/clic Cancelar";
+            return "escribe/haz clic en la ruta · carpetas rápidas · Enter/clic Guardar · Esc/clic Cancelar · F2 tema";
         }
         if self.form.is_some() {
-            return "escribe/espacio/clic editar · Tab/↑↓ campo · Enter/clic Guardar · Esc/clic Cancelar";
+            return "escribe/espacio/clic editar · Tab/↑↓ campo · Enter/clic Guardar · Esc/clic Cancelar · F2 tema";
         }
         if self.view == View::Noise && self.noise.form.is_some() {
-            return "escribe/clic editar · Tab/↑↓ campo · ←/→ opción · Enter/clic Crear · Esc/clic Cancelar";
+            return "escribe/clic editar · Tab/↑↓ campo · ←/→ opción · Enter/clic Crear · Esc/clic Cancelar · F2 tema";
         }
         if self.view == View::Instances && self.scripts_open() {
-            return "j/k script · Tab opciones · Enter generar · c copiar · s guardar .sql · Esc cerrar · Ctrl+C/S en opciones";
+            return "j/k script · Tab opciones · Enter generar · c copiar · s guardar .sql · Esc cerrar · Ctrl+C/S en opciones · F2 tema";
         }
         match self.view {
             View::Dashboard => {
-                "clic en barras/números/filas para profundizar · t rango · r actualizar · 1-8 vistas · q salir"
+                "clic en barras/números/filas para profundizar · t rango · r actualizar · F2 tema · 1-8 vistas · q salir"
             }
             View::Audit => {
-                "clic o j/k seleccionar · Enter detalles · c copiar JSON · / buscar · 1-8 vistas · r actualizar · q salir"
+                "clic o j/k seleccionar · Enter detalles · c copiar JSON · / buscar · F2 tema · 1-8 vistas · r actualizar · q salir"
             }
             View::Databases => {
-                "clic o j/k seleccionar · Enter detalles · / buscar · 1-8 vistas · r actualizar · q salir"
+                "clic o j/k seleccionar · Enter detalles · / buscar · F2 tema · 1-8 vistas · r actualizar · q salir"
             }
             View::Agents => {
-                "clic o j/k seleccionar · u actualizar agente seleccionado · 1-8 vistas · r actualizar · q salir"
+                "clic o j/k seleccionar · u actualizar agente seleccionado · F2 tema · 1-8 vistas · r actualizar · q salir"
             }
             View::Instances => {
-                "clic o j/k seleccionar · Enter auditoría · botones o n añadir · e editar · p preparar · s scripts · 1-8 · q salir"
+                "clic o j/k seleccionar · Enter auditoría · botones o n añadir · e editar · p preparar · s scripts · F2 tema · 1-8 · q salir"
             }
             View::Noise => {
-                "clic o j/k seleccionar · Tab panel · x/Enter excluir · e alternar · d eliminar · n nueva regla · i ámbito · t rango · 1-8 · q salir"
+                "clic o j/k seleccionar · Tab panel · x/Enter excluir · e alternar · d eliminar · n nueva regla · i ámbito · t rango · F2 tema · 1-8 · q salir"
             }
             View::Alarms => {
-                "clic o j/k seleccionar · Tab panel · clic/ a reconocer · x resolver · e alternar · d eliminar · n nueva regla · t plantilla · q salir"
+                "clic o j/k seleccionar · Tab panel · clic/ a reconocer · x resolver · e alternar · d eliminar · n nueva regla · t plantilla · F2 tema · q salir"
             }
             View::Settings => {
-                "e editar retención · s guardar · b backup · r actualizar · 1-8 vistas · q salir"
+                "e editar retención · s guardar · b backup · F2 tema · r actualizar · 1-8 vistas · q salir"
             }
         }
     }
@@ -4111,7 +4287,7 @@ impl ControlPlane {
                 action_button(
                     SharedString::from(format!("save-quick-{}", quick.key())),
                     quick.label(),
-                    TEXT,
+                    theme().text,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(chooser) = this.save_prompt.chooser_mut() {
@@ -4129,9 +4305,9 @@ impl ControlPlane {
             .gap(px(10.0))
             .w(px(640.0))
             .p(px(16.0))
-            .bg(rgb(BG2))
+            .bg(rgb(theme().bg2))
             .border_1()
-            .border_color(rgb(SEL_BAR))
+            .border_color(rgb(theme().sel_bar))
             .rounded_sm()
             .child(
                 div()
@@ -4143,13 +4319,13 @@ impl ControlPlane {
                         div()
                             .text_size(px(12.0))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(TEXT))
+                            .text_color(rgb(theme().text))
                             .child("Guardar en…"),
                     )
                     .child(
                         div()
                             .text_size(px(11.0))
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(theme().muted))
                             .truncate()
                             .child(target),
                     ),
@@ -4157,7 +4333,7 @@ impl ControlPlane {
             .child(
                 div()
                     .text_size(px(10.0))
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(theme().faint))
                     .child("CARPETA DE DESTINO"),
             )
             .child(
@@ -4168,9 +4344,9 @@ impl ControlPlane {
                     .h(px(30.0))
                     .px(px(8.0))
                     .border_1()
-                    .border_color(rgb(SEL_BAR))
+                    .border_color(rgb(theme().sel_bar))
                     .rounded_sm()
-                    .bg(rgb(SEL_BG))
+                    .bg(rgb(theme().selection))
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, window, cx| {
                         window.focus(&this.focus_handle, cx);
@@ -4182,7 +4358,7 @@ impl ControlPlane {
                             .min_w_0()
                             .truncate()
                             .text_size(px(12.0))
-                            .text_color(rgb(TEXT))
+                            .text_color(rgb(theme().text))
                             .child(field_text),
                     ),
             )
@@ -4194,7 +4370,7 @@ impl ControlPlane {
                     .child(
                         div()
                             .text_size(px(10.0))
-                            .text_color(rgb(FAINT))
+                            .text_color(rgb(theme().faint))
                             .child("RÁPIDAS"),
                     )
                     .child(quick_buttons),
@@ -4207,14 +4383,14 @@ impl ControlPlane {
                     .child(
                         div()
                             .text_size(px(10.0))
-                            .text_color(rgb(FAINT))
+                            .text_color(rgb(theme().faint))
                             .child("VISTA PREVIA DEL ARCHIVO"),
                     )
                     .child(
                         div()
                             .id("save-preview")
                             .text_size(px(11.5))
-                            .text_color(rgb(TEXT))
+                            .text_color(rgb(theme().text))
                             .whitespace_normal()
                             .child(chooser.preview()),
                     ),
@@ -4222,7 +4398,7 @@ impl ControlPlane {
             .children(error.map(|message| {
                 div()
                     .text_size(px(11.0))
-                    .text_color(rgb(FAIL))
+                    .text_color(rgb(theme().danger))
                     .whitespace_normal()
                     .child(message)
             }))
@@ -4233,17 +4409,17 @@ impl ControlPlane {
                     .gap(px(8.0))
                     .pt(px(4.0))
                     .child(
-                        action_button("save-cancel", "Cancelar (Esc)", MUTED)
+                        action_button("save-cancel", "Cancelar (Esc)", theme().muted)
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_save_chooser(cx))),
                     )
                     .child(
-                        action_button("save-confirm", "Guardar (Enter)", OK)
+                        action_button("save-confirm", "Guardar (Enter)", theme().success)
                             .on_click(cx.listener(|this, _, _, cx| this.confirm_save_chooser(cx))),
                     )
                     .child(
                         div()
                             .text_size(px(10.5))
-                            .text_color(rgb(FAINT))
+                            .text_color(rgb(theme().faint))
                             .child("Crea la carpeta si todavía no existe."),
                     ),
             )
@@ -4260,7 +4436,7 @@ impl ControlPlane {
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgba(0x000000b0));
+            .bg(rgba(theme().overlay));
         match self.save_prompt.chooser() {
             Some(chooser) => overlay.child(self.render_save_modal(chooser, cx)),
             None => overlay,
@@ -4297,22 +4473,22 @@ impl ControlPlane {
             .gap(px(12.0))
             .h(px(26.0))
             .px(px(16.0))
-            .bg(rgb(BG2))
+            .bg(rgb(theme().bg2))
             .border_t_1()
-            .border_color(rgb(LINE2))
+            .border_color(rgb(theme().line2))
             .text_size(px(10.5))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(theme().muted))
                     .child(left),
             )
             .child(
                 div()
                     .flex_none()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(theme().muted))
                     .child(self.key_hints()),
             )
     }
@@ -4367,8 +4543,8 @@ impl Render for ControlPlane {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(BG))
-            .text_color(rgb(TEXT))
+            .bg(rgb(theme().bg))
+            .text_color(rgb(theme().text))
             .font_family(MONO)
             .text_size(px(12.0))
             .line_height(px(18.0))
@@ -4402,14 +4578,19 @@ fn event_detail_child_index(row_index: usize, header_children: usize) -> usize {
     header_children + row_index + 1
 }
 
+fn theme_toggle_label() -> String {
+    let current = theme::current();
+    format!("{} {} (F2)", current.icon(), current.label())
+}
+
 fn category_color(category: &str) -> u32 {
     match category {
-        "login" => LOGIN,
-        "ddl" => DDL,
-        "dml" => DML,
-        "permission" => PERMISSION,
-        "admin" => ADMIN,
-        _ => MUTED,
+        "login" => theme().login,
+        "ddl" => theme().ddl,
+        "dml" => theme().dml,
+        "permission" => theme().permission,
+        "admin" => theme().admin,
+        _ => theme().muted,
     }
 }
 
@@ -4434,13 +4615,17 @@ fn action_button(
         .px(px(8.0))
         .rounded_sm()
         .border_1()
-        .border_color(rgb(LINE2))
-        .bg(rgb(BG3))
+        .border_color(rgb(theme().line2))
+        .bg(rgb(theme().bg3))
         .cursor_pointer()
         .text_size(px(10.5))
         .text_color(rgb(color))
         .child(label.into())
-        .hover(|style| style.bg(rgb(SEL_BG)).border_color(rgb(SEL_BAR)))
+        .hover(|style| {
+            style
+                .bg(rgb(theme().accent_soft))
+                .border_color(rgb(theme().sel_bar))
+        })
 }
 
 fn header_bar() -> Div {
@@ -4457,7 +4642,7 @@ fn header_cell(label: &str, width: Option<f32>) -> Div {
         .truncate()
         .text_size(px(10.0))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(rgb(FAINT))
+        .text_color(rgb(theme().faint))
         .child(label.to_string());
     sized_cell(cell, width)
 }
@@ -4467,10 +4652,10 @@ fn table_head(columns: &[(&str, Option<f32>)]) -> Div {
         .flex()
         .items_center()
         .h(px(28.0))
-        .bg(rgb(BG2))
+        .bg(rgb(theme().bg2))
         .border_t_1()
         .border_b_1()
-        .border_color(rgb(LINE))
+        .border_color(rgb(theme().line))
         .child(header_bar())
         .child(header_gutter());
     for (label, width) in columns {
@@ -4486,12 +4671,12 @@ fn selectable_row(id: String, selected: bool) -> Stateful<Div> {
         .items_center()
         .h(px(28.0))
         .border_b_1()
-        .border_color(rgb(LINE))
+        .border_color(rgb(theme().line))
         .cursor_pointer();
     if selected {
-        row.bg(rgb(SEL_BG))
+        row.bg(rgb(theme().selection))
     } else {
-        row.hover(|style| style.bg(rgb(BG3)))
+        row.hover(|style| style.bg(rgb(theme().hover)))
     }
 }
 
@@ -4500,7 +4685,11 @@ fn row_bar(selected: bool) -> Div {
         .flex_none()
         .w(px(W_BAR))
         .h(px(27.0))
-        .bg(rgb(if selected { SEL_BAR } else { BG }))
+        .bg(rgb(if selected {
+            theme().sel_bar
+        } else {
+            theme().bg
+        }))
 }
 
 fn row_gutter(selected: bool) -> Div {
@@ -4513,7 +4702,7 @@ fn row_gutter(selected: bool) -> Div {
         .pl(px(4.0))
         .text_size(px(11.0))
         .font_weight(FontWeight::BOLD)
-        .text_color(rgb(SEL_BAR))
+        .text_color(rgb(theme().sel_bar))
         .child(if selected { "›" } else { "" })
 }
 
@@ -4556,9 +4745,9 @@ fn category_cell(event: &Event, width: Option<f32>) -> Div {
 
 fn outcome_cell(success: bool, width: Option<f32>) -> Div {
     let (glyph, label, color) = if success {
-        ("✓", "éxito", OK)
+        ("✓", "éxito", theme().success)
     } else {
-        ("✗", "fallido", FAIL)
+        ("✗", "fallido", theme().danger)
     };
     let cell = div()
         .flex()
@@ -4779,14 +4968,14 @@ fn fact_item(
     let copy = event_field_text(event, field);
     let color = match field {
         "category" => category_color(&event.category),
-        "outcome" if event.success => OK,
-        "outcome" => FAIL,
-        _ => TEXT,
+        "outcome" if event.success => theme().success,
+        "outcome" => theme().danger,
+        _ => theme().text,
     };
     let mut label_row = div().flex().items_center().gap(px(6.0)).child(
         div()
             .text_size(px(9.5))
-            .text_color(rgb(FAINT))
+            .text_color(rgb(theme().faint))
             .child(event_field_label(field).to_uppercase()),
     );
     if let Some(kind) = EventFilter::for_field(field).filter(|_| !copy.is_empty()) {
@@ -4795,7 +4984,7 @@ fn fact_item(
             action_button(
                 SharedString::from(format!("filter-{}-{field}", event.id)),
                 "filtrar por",
-                ACCENT,
+                theme().accent,
             )
             .h(px(16.0))
             .px(px(5.0))
@@ -4817,7 +5006,7 @@ fn fact_item(
                 .id(SharedString::from(format!("copy-{}-{field}", event.id)))
                 .cursor_pointer()
                 .rounded_sm()
-                .hover(|style| style.bg(rgb(BG3)))
+                .hover(|style| style.bg(rgb(theme().hover)))
                 .text_size(px(11.0))
                 .text_color(rgb(color))
                 .whitespace_normal()
@@ -4860,7 +5049,7 @@ fn render_event_detail(event: &Event, now: DateTime<Utc>, cx: &mut Context<Contr
                     div()
                         .text_size(px(9.5))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(FAINT))
+                        .text_color(rgb(theme().faint))
                         .child("DATOS SIN PROCESAR"),
                 )
                 .child(
@@ -4872,7 +5061,7 @@ fn render_event_detail(event: &Event, now: DateTime<Utc>, cx: &mut Context<Contr
                             action_button(
                                 SharedString::from(format!("copy-json-{}", event.id)),
                                 "Copiar JSON (c)",
-                                TEXT,
+                                theme().text,
                             )
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
@@ -4884,7 +5073,7 @@ fn render_event_detail(event: &Event, now: DateTime<Utc>, cx: &mut Context<Contr
                             action_button(
                                 SharedString::from(format!("copy-event-{}", event.id)),
                                 "Copiar evento",
-                                TEXT,
+                                theme().text,
                             )
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
@@ -4899,23 +5088,23 @@ fn render_event_detail(event: &Event, now: DateTime<Utc>, cx: &mut Context<Contr
                 .id(SharedString::from(format!("raw-{}", event.id)))
                 .max_h(px(260.0))
                 .overflow_y_scroll()
-                .bg(rgb(BG))
+                .bg(rgb(theme().bg))
                 .border_1()
-                .border_color(rgb(LINE))
+                .border_color(rgb(theme().line))
                 .rounded_sm()
                 .p(px(8.0))
                 .text_size(px(10.5))
-                .text_color(rgb(0xc4d0dc))
+                .text_color(rgb(theme().detail_text))
                 .whitespace_normal()
                 .child(raw_json),
         );
 
     div()
         .flex()
-        .bg(rgb(BG2))
+        .bg(rgb(theme().bg2))
         .border_b_1()
-        .border_color(rgb(LINE2))
-        .child(div().flex_none().w(px(W_BAR)).bg(rgb(SEL_BAR)))
+        .border_color(rgb(theme().line2))
+        .child(div().flex_none().w(px(W_BAR)).bg(rgb(theme().sel_bar)))
         .child(
             div()
                 .flex()
@@ -4946,7 +5135,7 @@ fn dash_section(title: &str, hint: String) -> Div {
         .gap(px(4.0))
         .p(px(8.0))
         .border_1()
-        .border_color(rgb(LINE))
+        .border_color(rgb(theme().line))
         .rounded_sm()
         .child(
             div()
@@ -4958,13 +5147,13 @@ fn dash_section(title: &str, hint: String) -> Div {
                     div()
                         .text_size(px(10.0))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(ACCENT))
+                        .text_color(rgb(theme().accent))
                         .child(title.to_string()),
                 )
                 .child(
                     div()
                         .text_size(px(10.0))
-                        .text_color(rgb(FAINT))
+                        .text_color(rgb(theme().faint))
                         .truncate()
                         .child(hint),
                 ),
@@ -4987,14 +5176,14 @@ fn summary_chip(
         .h(px(30.0))
         .px(px(10.0))
         .border_1()
-        .border_color(rgb(LINE2))
+        .border_color(rgb(theme().line2))
         .rounded_sm()
-        .bg(rgb(BG3))
+        .bg(rgb(theme().bg3))
         .cursor_pointer()
         .child(
             div()
                 .text_size(px(10.0))
-                .text_color(rgb(FAINT))
+                .text_color(rgb(theme().faint))
                 .child(label),
         )
         .child(
@@ -5007,7 +5196,11 @@ fn summary_chip(
         .on_click(cx.listener(move |this, _, _, cx| {
             this.dashboard_click(target.clone(), cx);
         }))
-        .hover(|style| style.bg(rgb(SEL_BG)).border_color(rgb(SEL_BAR)))
+        .hover(|style| {
+            style
+                .bg(rgb(theme().selection))
+                .border_color(rgb(theme().sel_bar))
+        })
         .into_any_element()
 }
 
@@ -5034,7 +5227,7 @@ fn render_ranked(
             div()
                 .py(px(8.0))
                 .text_size(px(11.0))
-                .text_color(rgb(FAINT))
+                .text_color(rgb(theme().faint))
                 .child(empty.to_string()),
         );
     }
@@ -5045,17 +5238,17 @@ fn render_ranked(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.dashboard_click(target.clone(), cx);
                 }))
-                .child(cell_text(&row.value, TEXT, None, false, 11.0))
+                .child(cell_text(&row.value, theme().text, None, false, 11.0))
                 .child(cell_text(
                     &format::format_count(row.count),
-                    FAIL,
+                    theme().danger,
                     Some(64.0),
                     true,
                     11.0,
                 ))
                 .child(cell_text(
                     &relative_or_dash(row.last_at.as_deref(), now),
-                    MUTED,
+                    theme().muted,
                     Some(90.0),
                     false,
                     11.0,
@@ -5100,11 +5293,19 @@ impl ControlPlane {
                     .px(px(10.0))
                     .rounded_sm()
                     .border_1()
-                    .border_color(rgb(if active { SEL_BAR } else { LINE2 }))
-                    .bg(rgb(if active { SEL_BG } else { BG3 }))
+                    .border_color(rgb(if active {
+                        theme().sel_bar
+                    } else {
+                        theme().line2
+                    }))
+                    .bg(rgb(if active {
+                        theme().selection
+                    } else {
+                        theme().bg3
+                    }))
                     .cursor_pointer()
                     .text_size(px(11.0))
-                    .text_color(rgb(if active { TEXT } else { MUTED }))
+                    .text_color(rgb(if active { theme().text } else { theme().muted }))
                     .child(range.label())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.dashboard_range != range {
@@ -5112,7 +5313,11 @@ impl ControlPlane {
                             this.refresh_dashboard(cx);
                         }
                     }))
-                    .hover(|style| style.bg(rgb(SEL_BG)).border_color(rgb(SEL_BAR))),
+                    .hover(|style| {
+                        style
+                            .bg(rgb(theme().selection))
+                            .border_color(rgb(theme().sel_bar))
+                    }),
             );
         }
         let header = div()
@@ -5131,13 +5336,13 @@ impl ControlPlane {
                         div()
                             .text_size(px(12.0))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(TEXT))
+                            .text_color(rgb(theme().text))
                             .child("PANEL"),
                     )
                     .child(
                         div()
                             .text_size(px(11.0))
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(theme().muted))
                             .truncate()
                             .child(format!(
                                 "{} · instancia {instance_label}",
@@ -5168,7 +5373,7 @@ impl ControlPlane {
                             } else {
                                 "↻ Actualizar (r)"
                             },
-                            TEXT,
+                            theme().text,
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     ),
@@ -5210,7 +5415,7 @@ impl ControlPlane {
             body = body.child(
                 div()
                     .text_size(px(11.0))
-                    .text_color(rgb(FAIL))
+                    .text_color(rgb(theme().danger))
                     .child(format!(
                         "Error al actualizar — mostrando los últimos datos: {error}"
                     )),
@@ -5229,7 +5434,7 @@ impl ControlPlane {
                     "dash-total-events",
                     "EVENTOS",
                     totals.events,
-                    TEXT,
+                    theme().text,
                     DashboardTarget::Events,
                     cx,
                 ))
@@ -5237,7 +5442,7 @@ impl ControlPlane {
                     "dash-total-failed",
                     "FALLIDOS",
                     totals.failed,
-                    FAIL,
+                    theme().danger,
                     DashboardTarget::Failed,
                     cx,
                 ))
@@ -5245,7 +5450,7 @@ impl ControlPlane {
                     "dash-total-failed-logins",
                     "ACCESOS FALLIDOS",
                     totals.failed_logins,
-                    FAIL,
+                    theme().danger,
                     DashboardTarget::FailedLogins,
                     cx,
                 ))
@@ -5253,7 +5458,7 @@ impl ControlPlane {
                     "dash-total-ddl",
                     "DDL",
                     totals.ddl,
-                    DDL,
+                    theme().ddl,
                     DashboardTarget::Ddl,
                     cx,
                 ))
@@ -5261,7 +5466,7 @@ impl ControlPlane {
                     "dash-total-permission",
                     "PERMISOS",
                     totals.permission,
-                    PERMISSION,
+                    theme().permission,
                     DashboardTarget::Permission,
                     cx,
                 )),
@@ -5347,7 +5552,7 @@ impl ControlPlane {
                     .flex()
                     .items_center()
                     .gap(px(4.0))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(theme().muted))
                     .child(div().flex_none().size(px(7.0)).bg(rgb(category_color(key))))
                     .child(label),
             );
@@ -5357,8 +5562,14 @@ impl ControlPlane {
                 .flex()
                 .items_center()
                 .gap(px(4.0))
-                .text_color(rgb(MUTED))
-                .child(div().flex_none().w(px(7.0)).h(px(3.0)).bg(rgb(FAIL)))
+                .text_color(rgb(theme().muted))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(7.0))
+                        .h(px(3.0))
+                        .bg(rgb(theme().danger)),
+                )
                 .child("fallidos (marca)"),
         );
 
@@ -5404,17 +5615,23 @@ impl ControlPlane {
                     this.dashboard_click(DashboardTarget::Bucket { t: t.clone() }, cx);
                 }));
             if hovered {
-                column = column.bg(rgb(BG3));
+                column = column.bg(rgb(theme().bg3));
             }
             if point.failed > 0 {
-                column = column.child(div().flex_none().w_full().h(px(3.0)).bg(rgb(FAIL)));
+                column = column.child(
+                    div()
+                        .flex_none()
+                        .w_full()
+                        .h(px(3.0))
+                        .bg(rgb(theme().danger)),
+                );
             }
             for (count, color) in [
-                (point.admin, ADMIN),
-                (point.permission, PERMISSION),
-                (point.dml, DML),
-                (point.ddl, DDL),
-                (point.login, LOGIN),
+                (point.admin, theme().admin),
+                (point.permission, theme().permission),
+                (point.dml, theme().dml),
+                (point.ddl, theme().ddl),
+                (point.login, theme().login),
             ] {
                 if count > 0 {
                     let height = (count as f32 * scale).max(1.0);
@@ -5431,7 +5648,7 @@ impl ControlPlane {
                         .left_0()
                         .whitespace_nowrap()
                         .text_size(px(9.5))
-                        .text_color(rgb(FAINT))
+                        .text_color(rgb(theme().faint))
                         .child(format::format_bucket_label(&point.t, bucket_seconds)),
                 );
             }
@@ -5444,7 +5661,7 @@ impl ControlPlane {
                 div()
                     .h(px(16.0))
                     .text_size(px(10.5))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(theme().muted))
                     .truncate()
                     .child(readout),
             )
@@ -5455,7 +5672,7 @@ impl ControlPlane {
                     .gap(px(1.0))
                     .h(px(CHART_H))
                     .border_b_1()
-                    .border_color(rgb(LINE2))
+                    .border_color(rgb(theme().line2))
                     .children(columns),
             )
             .child(div().flex().gap(px(1.0)).h(px(16.0)).children(axis));
@@ -5477,7 +5694,7 @@ impl ControlPlane {
                 div()
                     .py(px(8.0))
                     .text_size(px(11.0))
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(theme().faint))
                     .child("Sin cambios de DDL o permisos en este rango"),
             );
         }
@@ -5490,18 +5707,30 @@ impl ControlPlane {
                     }))
                     .child(cell_text(
                         &format::format_relative(&event.occurred_at, now),
-                        MUTED,
+                        theme().muted,
                         Some(W_TIME),
                         false,
                         11.0,
                     ))
                     .child(category_cell(event, Some(W_CAT)))
-                    .child(cell_text(&event.action, TEXT, Some(W_ACTION), true, 11.0))
-                    .child(cell_text(&event.principal, TEXT, None, false, 11.0))
-                    .child(cell_text(&event.instance_id, MUTED, None, false, 11.0))
+                    .child(cell_text(
+                        &event.action,
+                        theme().text,
+                        Some(W_ACTION),
+                        true,
+                        11.0,
+                    ))
+                    .child(cell_text(&event.principal, theme().text, None, false, 11.0))
+                    .child(cell_text(
+                        &event.instance_id,
+                        theme().muted,
+                        None,
+                        false,
+                        11.0,
+                    ))
                     .child(match &event.database_name {
-                        Some(database) => cell_text(database, MUTED, None, false, 11.0),
-                        None => cell_text("servidor", FAINT, None, false, 11.0),
+                        Some(database) => cell_text(database, theme().muted, None, false, 11.0),
+                        None => cell_text("servidor", theme().faint, None, false, 11.0),
                     })
                     .child(outcome_cell(event.success, Some(W_OUTCOME))),
             );
@@ -5523,26 +5752,26 @@ impl ControlPlane {
                 .text_size(px(11.0))
                 .child(
                     div()
-                        .text_color(rgb(TEXT))
+                        .text_color(rgb(theme().text))
                         .child(format!("{} instancias", fleet.instances)),
                 )
                 .child(
                     div()
-                        .text_color(rgb(OK))
+                        .text_color(rgb(theme().success))
                         .child(format!("{} agentes en línea", fleet.agents_online)),
                 )
                 .child(
                     div()
                         .text_color(rgb(if fleet.agents_offline > 0 {
-                            FAIL
+                            theme().danger
                         } else {
-                            MUTED
+                            theme().muted
                         }))
                         .child(format!("{} desconectados", fleet.agents_offline)),
                 )
                 .child(
                     div()
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(theme().muted))
                         .child(format!("{} sin agente", fleet.instances_without_agent)),
                 ),
         );
@@ -5551,7 +5780,7 @@ impl ControlPlane {
                 div()
                     .py(px(8.0))
                     .text_size(px(11.0))
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(theme().faint))
                     .child("Aún no hay instancias registradas"),
             );
         }
@@ -5565,11 +5794,11 @@ impl ControlPlane {
         for (index, item) in fleet.items.iter().enumerate() {
             let id = item.id.clone();
             let agent = if item.agent_online {
-                status_cell("en línea", OK, Some(100.0))
+                status_cell("en línea", theme().success, Some(100.0))
             } else if item.agent_last_seen_at.is_none() {
-                status_cell("sin agente", FAINT, Some(100.0))
+                status_cell("sin agente", theme().faint, Some(100.0))
             } else {
-                status_cell("desconectado", FAIL, Some(100.0))
+                status_cell("desconectado", theme().danger, Some(100.0))
             };
             section = section.child(
                 selectable_row(format!("dash-fleet-{index}"), false)
@@ -5580,7 +5809,7 @@ impl ControlPlane {
                     .child(row_gutter(false))
                     .child(cell_text(
                         &instance_title(&item.id, &item.name),
-                        TEXT,
+                        theme().text,
                         None,
                         true,
                         11.0,
@@ -5588,21 +5817,21 @@ impl ControlPlane {
                     .child(agent)
                     .child(cell_text(
                         &relative_or_dash(item.agent_last_seen_at.as_deref(), now),
-                        MUTED,
+                        theme().muted,
                         Some(110.0),
                         false,
                         11.0,
                     ))
                     .child(cell_text(
                         &relative_or_dash(item.last_event_at.as_deref(), now),
-                        MUTED,
+                        theme().muted,
                         Some(110.0),
                         false,
                         11.0,
                     ))
                     .child(cell_text(
                         &format::format_count(item.events_in_range),
-                        TEXT,
+                        theme().text,
                         Some(80.0),
                         false,
                         11.0,
@@ -5626,12 +5855,20 @@ impl ControlPlane {
                 .text_size(px(11.0))
                 .child(
                     div()
-                        .text_color(rgb(if incidents.open > 0 { FAIL } else { MUTED }))
+                        .text_color(rgb(if incidents.open > 0 {
+                            theme().danger
+                        } else {
+                            theme().muted
+                        }))
                         .child(format!("{} abiertas", incidents.open)),
                 )
                 .child(
                     div()
-                        .text_color(rgb(if incidents.ack > 0 { WARN } else { MUTED }))
+                        .text_color(rgb(if incidents.ack > 0 {
+                            theme().warn
+                        } else {
+                            theme().muted
+                        }))
                         .child(format!("{} reconocidas", incidents.ack)),
                 ),
         );
@@ -5640,33 +5877,45 @@ impl ControlPlane {
                 div()
                     .py(px(8.0))
                     .text_size(px(11.0))
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(theme().faint))
                     .child("Sin incidencias abiertas"),
             );
         }
         for incident in &incidents.latest {
             let status_color = match incident.status.as_str() {
-                "open" => FAIL,
-                "ack" => WARN,
-                _ => OK,
+                "open" => theme().danger,
+                "ack" => theme().warn,
+                _ => theme().success,
             };
             section = section.child(
                 selectable_row(format!("dash-incident-{}", incident.id), false)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.set_view(View::Alarms, cx);
                     }))
-                    .child(cell_text(&incident.rule_name, TEXT, None, true, 11.0))
-                    .child(cell_text(&incident.group_key, MUTED, None, false, 11.0))
+                    .child(cell_text(
+                        &incident.rule_name,
+                        theme().text,
+                        None,
+                        true,
+                        11.0,
+                    ))
+                    .child(cell_text(
+                        &incident.group_key,
+                        theme().muted,
+                        None,
+                        false,
+                        11.0,
+                    ))
                     .child(cell_text(
                         &format::format_count(incident.event_count),
-                        FAINT,
+                        theme().faint,
                         Some(64.0),
                         false,
                         11.0,
                     ))
                     .child(cell_text(
                         &relative_or_dash(incident.opened_at.as_deref(), now),
-                        MUTED,
+                        theme().muted,
                         Some(98.0),
                         false,
                         11.0,
@@ -5705,14 +5954,14 @@ fn agent_row(
                         .truncate()
                         .text_size(px(10.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(WARN))
+                        .text_color(rgb(theme().warn))
                         .child(badge),
                 )
                 .child(
                     action_button(
                         SharedString::from(format!("agent-update-{}", agent.id)),
                         "Actualizar (u)",
-                        TEXT,
+                        theme().text,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.select_row(View::Agents, index, cx);
@@ -5725,7 +5974,7 @@ fn agent_row(
             div().flex().items_center().px(px(6.0)).child(
                 div()
                     .text_size(px(10.5))
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(theme().faint))
                     .child("al día"),
             ),
             Some(250.0),
@@ -5737,10 +5986,10 @@ fn agent_row(
         }))
         .child(row_bar(is_selected))
         .child(row_gutter(is_selected))
-        .child(cell_text(&agent.id, TEXT, None, true, 11.0))
+        .child(cell_text(&agent.id, theme().text, None, true, 11.0))
         .child(cell_text(
             non_empty(&agent.instance_id),
-            MUTED,
+            theme().muted,
             None,
             false,
             11.0,
@@ -5751,19 +6000,23 @@ fn agent_row(
             } else {
                 "desconectado"
             },
-            if agent.online { OK } else { FAIL },
+            if agent.online {
+                theme().success
+            } else {
+                theme().danger
+            },
             Some(88.0),
         ))
         .child(cell_text(
             &relative_or_dash(agent.last_seen_at.as_deref(), now),
-            MUTED,
+            theme().muted,
             Some(96.0),
             false,
             11.0,
         ))
         .child(cell_text(
             &api::version_label(&agent.version),
-            MUTED,
+            theme().muted,
             Some(78.0),
             false,
             11.0,
@@ -5788,11 +6041,11 @@ fn instance_agent_cell(
 ) -> Div {
     let last_seen = instance.agent_last_seen_at.as_deref();
     let (label, color) = if last_seen.is_none() {
-        ("sin agente", FAINT)
+        ("sin agente", theme().faint)
     } else if format::is_online(last_seen, now) {
-        ("en línea", OK)
+        ("en línea", theme().success)
     } else {
-        ("desconectado", FAIL)
+        ("desconectado", theme().danger)
     };
     let mut cell = div()
         .flex()
@@ -5817,7 +6070,7 @@ fn instance_agent_cell(
                 .flex_none()
                 .text_size(px(10.0))
                 .font_weight(FontWeight::NORMAL)
-                .text_color(rgb(MUTED))
+                .text_color(rgb(theme().muted))
                 .child(api::version_label(version)),
         );
     }
@@ -5884,13 +6137,13 @@ fn settings_row(label: &str, value: String) -> Div {
         .gap(px(12.0))
         .py(px(4.0))
         .border_b_1()
-        .border_color(rgb(LINE))
+        .border_color(rgb(theme().line))
         .child(
             div()
                 .flex_none()
                 .w(px(220.0))
                 .text_size(px(11.0))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(theme().muted))
                 .child(label.to_string()),
         )
         .child(
@@ -5898,7 +6151,7 @@ fn settings_row(label: &str, value: String) -> Div {
                 .flex_1()
                 .min_w_0()
                 .text_size(px(11.5))
-                .text_color(rgb(TEXT))
+                .text_color(rgb(theme().text))
                 .whitespace_normal()
                 .child(value),
         )
@@ -5921,13 +6174,13 @@ fn view_header(title: &str, subtitle: String, hint: &str) -> Div {
                     div()
                         .text_size(px(12.0))
                         .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(TEXT))
+                        .text_color(rgb(theme().text))
                         .child(title.to_string()),
                 )
                 .child(
                     div()
                         .text_size(px(11.0))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(theme().muted))
                         .truncate()
                         .child(subtitle),
                 ),
@@ -5936,7 +6189,7 @@ fn view_header(title: &str, subtitle: String, hint: &str) -> Div {
             div()
                 .flex_none()
                 .text_size(px(10.5))
-                .text_color(rgb(FAINT))
+                .text_color(rgb(theme().faint))
                 .child(hint.to_string()),
         )
 }
@@ -5953,7 +6206,11 @@ fn section_label(title: &str, active: bool, hint: &str) -> Div {
             div()
                 .text_size(px(10.0))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(if active { ACCENT } else { FAINT }))
+                .text_color(rgb(if active {
+                    theme().accent
+                } else {
+                    theme().faint
+                }))
                 .child(if active {
                     format!("› {title}")
                 } else {
@@ -5963,7 +6220,7 @@ fn section_label(title: &str, active: bool, hint: &str) -> Div {
         .child(
             div()
                 .text_size(px(10.5))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(theme().muted))
                 .truncate()
                 .child(if active { hint } else { "" }.to_string()),
         )
@@ -6010,14 +6267,15 @@ fn render_form(form: &TextForm, cx: &mut Context<ControlPlane>) -> Div {
                 };
                 if raw.is_empty() {
                     match form.text_placeholder(index) {
-                        Some(text) => (format!("{text}{cursor}"), FAINT),
-                        None => (cursor.to_string(), TEXT),
+                        Some(text) => (format!("{text}{cursor}"), theme().faint),
+                        None => (cursor.to_string(), theme().text),
                     }
                 } else {
-                    (format!("{raw}{cursor}"), TEXT)
+                    (format!("{raw}{cursor}"), theme().text)
                 }
             }
-            FieldKind::Choice { .. } => (format!("‹ {} ›{cursor}", field.value), TEXT),
+            FieldKind::Choice { .. } => (format!("‹ {} ›{cursor}", field.value), theme().text),
+
             FieldKind::Toggle => {
                 let on = field.value == "1";
                 (
@@ -6026,10 +6284,10 @@ fn render_form(form: &TextForm, cx: &mut Context<ControlPlane>) -> Div {
                         if on { "[x]" } else { "[ ]" },
                         if on { "sí" } else { "no" }
                     ),
-                    if on { OK } else { MUTED },
+                    if on { theme().success } else { theme().muted },
                 )
             }
-            FieldKind::Static => (field.value.clone(), MUTED),
+            FieldKind::Static => (field.value.clone(), theme().muted),
         };
         let mut row = div()
             .id(SharedString::from(format!("form-field-{index}")))
@@ -6037,14 +6295,18 @@ fn render_form(form: &TextForm, cx: &mut Context<ControlPlane>) -> Div {
             .items_center()
             .h(px(30.0))
             .border_b_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(if active { SEL_BG } else { BG }))
+            .border_color(rgb(theme().line))
+            .bg(rgb(if active {
+                theme().selection
+            } else {
+                theme().bg
+            }))
             .child(
                 div()
                     .flex_none()
                     .w(px(W_BAR))
                     .h(px(29.0))
-                    .bg(rgb(if active { SEL_BAR } else { BG })),
+                    .bg(rgb(if active { theme().sel_bar } else { theme().bg })),
             )
             .child(
                 div()
@@ -6052,7 +6314,7 @@ fn render_form(form: &TextForm, cx: &mut Context<ControlPlane>) -> Div {
                     .w(px(220.0))
                     .px(px(10.0))
                     .text_size(px(11.0))
-                    .text_color(rgb(if active { TEXT } else { MUTED }))
+                    .text_color(rgb(if active { theme().text } else { theme().muted }))
                     .child(field.label.to_string()),
             )
             .child(
@@ -6085,7 +6347,7 @@ fn render_form(form: &TextForm, cx: &mut Context<ControlPlane>) -> Div {
                     cx.notify();
                 }));
             if !active {
-                row = row.hover(|style| style.bg(rgb(BG3)));
+                row = row.hover(|style| style.bg(rgb(theme().hover)));
             }
         }
         rows.push(row.into_any_element());
@@ -6096,9 +6358,9 @@ fn render_form(form: &TextForm, cx: &mut Context<ControlPlane>) -> Div {
             FormMode::EditServer => "Guardando cambios…",
             FormMode::NewRule => "Creando regla…",
         };
-        Some((text.to_string(), ACCENT))
+        Some((text.to_string(), theme().accent))
     } else {
-        form.error.clone().map(|error| (error, FAIL))
+        form.error.clone().map(|error| (error, theme().danger))
     };
     let (title, subtitle, footer) = match form.mode {
         FormMode::AddServer => (
@@ -6139,15 +6401,16 @@ fn render_form(form: &TextForm, cx: &mut Context<ControlPlane>) -> Div {
         FormMode::EditServer => "Guardar cambios",
         FormMode::NewRule => "Crear regla",
     };
-    let save_button = action_button("form-save", save_label, OK)
+    let save_button = action_button("form-save", save_label, theme().success)
         .on_click(cx.listener(|this, _, _, cx| this.submit_form(cx)));
-    let cancel_button =
-        action_button("form-cancel", "Cancelar", MUTED).on_click(cx.listener(|this, _, _, cx| {
+    let cancel_button = action_button("form-cancel", "Cancelar", theme().muted).on_click(
+        cx.listener(|this, _, _, cx| {
             if this.form.as_ref().is_some_and(|form| !form.submitting) {
                 this.form = None;
                 cx.notify();
             }
-        }));
+        }),
+    );
     let mut form_view = div()
         .flex()
         .flex_col()
@@ -6165,7 +6428,7 @@ fn render_form(form: &TextForm, cx: &mut Context<ControlPlane>) -> Div {
             div()
                 .pt(px(6.0))
                 .text_size(px(10.5))
-                .text_color(rgb(FAINT))
+                .text_color(rgb(theme().faint))
                 .whitespace_normal()
                 .child(help),
         );
@@ -6189,7 +6452,7 @@ fn render_form(form: &TextForm, cx: &mut Context<ControlPlane>) -> Div {
                 .child(
                     div()
                         .text_size(px(10.5))
-                        .text_color(rgb(FAINT))
+                        .text_color(rgb(theme().faint))
                         .child(footer),
                 ),
         )
@@ -6207,13 +6470,13 @@ fn empty_state(title: &str, detail: &str) -> Div {
         .child(
             div()
                 .text_size(px(12.0))
-                .text_color(rgb(TEXT))
+                .text_color(rgb(theme().text))
                 .child(title.to_string()),
         )
         .child(
             div()
                 .text_size(px(11.0))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(theme().muted))
                 .child(detail.to_string()),
         )
 }
@@ -6254,7 +6517,7 @@ fn render_unauthorized_state(no_token: bool) -> Div {
             div()
                 .text_size(px(12.5))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(FAIL))
+                .text_color(rgb(theme().danger))
                 .text_center()
                 .child(api::UNAUTHORIZED_MESSAGE),
         );
@@ -6262,7 +6525,7 @@ fn render_unauthorized_state(no_token: bool) -> Div {
         state = state.child(
             div()
                 .text_size(px(11.0))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(theme().muted))
                 .text_center()
                 .child(line),
         );
@@ -6283,14 +6546,14 @@ fn render_error_state(error: &str) -> Div {
             div()
                 .text_size(px(12.5))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(FAIL))
+                .text_color(rgb(theme().danger))
                 .text_center()
                 .child(error.to_string()),
         )
         .child(
             div()
                 .text_size(px(11.0))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(theme().muted))
                 .text_center()
                 .child("Pulsa r para reintentar."),
         )
@@ -6307,13 +6570,13 @@ fn render_loading_state(api_base: &str) -> Div {
         .child(
             div()
                 .text_size(px(12.0))
-                .text_color(rgb(TEXT))
+                .text_color(rgb(theme().text))
                 .child("Cargando datos de auditoría…"),
         )
         .child(
             div()
                 .text_size(px(11.0))
-                .text_color(rgb(FAINT))
+                .text_color(rgb(theme().faint))
                 .child(format!("desde {api_base}")),
         )
 }

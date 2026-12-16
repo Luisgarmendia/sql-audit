@@ -9,6 +9,7 @@ mod noise;
 mod save_dialog;
 mod scripts;
 mod titlebar;
+pub use titlebar::theme;
 
 use gpui::{prelude::*, px, size, App, Bounds, WindowBounds, WindowDecorations, WindowOptions};
 use gpui_platform::application;
@@ -17,6 +18,7 @@ use app::ControlPlane;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    theme::set(theme::initial_theme(&args));
     let api_base = api::resolve_api_base(args.clone(), std::env::var("SQLAUDIT_API").ok());
     let token = api::resolve_token(
         &args,
