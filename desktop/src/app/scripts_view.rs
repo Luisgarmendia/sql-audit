@@ -263,10 +263,8 @@ impl ControlPlane {
             self.transient_notice("Generate a script first", WARN, cx);
             return;
         };
-        match scripts::save_script(&instance_id, &name, &text) {
-            Ok(path) => self.set_notice(format!("Saved script: {}", path.display()), OK, cx),
-            Err(message) => self.set_notice(message, FAIL, cx),
-        }
+        let filename = scripts::script_filename(&instance_id, &name);
+        self.open_save_chooser(filename, PendingSave::Script { text }, cx);
     }
 
     pub(super) fn scripts_form_click(&mut self, index: usize, cx: &mut Context<Self>) {

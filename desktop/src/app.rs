@@ -4,8 +4,9 @@ use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
 use gpui::{
-    div, prelude::*, px, rgb, AnyElement, ClipboardItem, Context, Div, FocusHandle, FontWeight,
-    KeyDownEvent, Keystroke, MouseButton, Render, ScrollHandle, SharedString, Stateful, Window,
+    div, prelude::*, px, rgb, rgba, AnyElement, ClipboardItem, Context, Div, FocusHandle,
+    FontWeight, KeyDownEvent, Keystroke, MouseButton, Render, ScrollHandle, SharedString, Stateful,
+    Window,
 };
 
 use crate::api::{
@@ -13,6 +14,7 @@ use crate::api::{
     Instance, RangePreset, Snapshot,
 };
 use crate::format;
+use crate::save_dialog::{self, QuickFolder, SavePrompt};
 use crate::titlebar;
 
 mod noise_view;
@@ -447,6 +449,16 @@ struct Notice {
     color: u32,
 }
 
+enum PendingSave {
+    Installer {
+        instance_id: String,
+        os: &'static str,
+    },
+    Script {
+        text: String,
+    },
+}
+
 impl View {
     pub const ALL: [View; 7] = [
         View::Dashboard,
@@ -533,6 +545,9 @@ pub struct ControlPlane {
     instance_detail_generation: u64,
     noise: noise_view::NoiseState,
     scripts: Option<scripts_view::ScriptsState>,
+    save_prompt: SavePrompt,
+    pending_save: Option<PendingSave>,
+    last_save_folder: Option<String>,
 }
 
 impl ControlPlane {
@@ -583,6 +598,9 @@ impl ControlPlane {
             instance_detail_generation: 0,
             noise: noise_view::NoiseState::new(),
             scripts: None,
+            save_prompt: SavePrompt::default(),
+            pending_save: None,
+            last_save_folder: None,
         };
         app.spawn_timers(cx);
         app.refresh(cx);
@@ -1344,10 +1362,73 @@ impl ControlPlane {
         }
     }
 
+    fn on_save_chooser_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let Keystroke {
+            modifiers,
+            key,
+            key_char,
+            ..
+        } = &event.keystroke;
+        let pressed = key.as_str();
+        let primary = modifiers.control || modifiers.platform;
+        match pressed {
+            "escape" => {
+                self.cancel_save_chooser(cx);
+                return;
+            }
+            "enter" if !event.is_held => {
+                self.confirm_save_chooser(cx);
+                return;
+            }
+            "v" if primary => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    let line = text.lines().next().unwrap_or("").trim_end().to_string();
+                    if let Some(chooser) = self.save_prompt.chooser_mut() {
+                        chooser.push_text(&line);
+                        cx.notify();
+                    }
+                }
+                return;
+            }
+            "backspace" => {
+                if let Some(chooser) = self.save_prompt.chooser_mut() {
+                    chooser.backspace();
+                    cx.notify();
+                }
+                return;
+            }
+            "space" if !primary && !modifiers.alt => {
+                if let Some(chooser) = self.save_prompt.chooser_mut() {
+                    chooser.push_char(' ');
+                    cx.notify();
+                }
+                return;
+            }
+            _ => {}
+        }
+        if primary || modifiers.alt {
+            return;
+        }
+        if let Some(text) = key_char.as_deref() {
+            if !text.chars().any(char::is_control) {
+                if let Some(chooser) = self.save_prompt.chooser_mut() {
+                    for ch in text.chars() {
+                        chooser.push_char(ch);
+                    }
+                    cx.notify();
+                }
+            }
+        }
+    }
+
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let Keystroke { modifiers, key, .. } = &event.keystroke;
         let primary = modifiers.control || modifiers.platform;
         let pressed = key.as_str();
+        if self.save_prompt.is_open() {
+            self.on_save_chooser_key(event, cx);
+            return;
+        }
         if primary && pressed.eq_ignore_ascii_case("q") {
             cx.quit();
             return;
@@ -1439,6 +1520,7 @@ impl ControlPlane {
             "e" if self.view == View::Instances => self.edit_selected_instance(cx),
             "p" if self.view == View::Instances => self.ask_prepare_os(cx),
             "s" if self.view == View::Instances => self.open_scripts(cx),
+            "u" if self.view == View::Agents => self.update_selected_agent(cx),
             "j" | "down" => self.move_selection(1, cx),
             "k" | "up" => self.move_selection(-1, cx),
             "enter" => self.activate_selection(cx),
@@ -1676,27 +1758,162 @@ impl ControlPlane {
         }) else {
             return;
         };
+        self.ask_prepare_os_for(id, cx);
+    }
+
+    fn ask_prepare_os_for(&mut self, instance_id: String, cx: &mut Context<Self>) {
         self.set_notice(
             format!(
-                "Download installer for {id}: press w for Windows or l for Linux · Esc cancels"
+                "Download installer for {instance_id}: press w for Windows or l for Linux · Esc cancels"
             ),
             ACCENT,
             cx,
         );
-        self.pending_prepare = Some(id);
+        self.pending_prepare = Some(instance_id);
+    }
+
+    fn update_selected_agent(&mut self, cx: &mut Context<Self>) {
+        let Some((agent_id, instance_id, update_available)) = self
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| {
+                snapshot.agents.get(
+                    self.selected[View::Agents.index()]
+                        .min(snapshot.agents.len().saturating_sub(1)),
+                )
+            })
+            .map(|agent| {
+                (
+                    agent.id.clone(),
+                    agent.instance_id.clone(),
+                    agent.update_available,
+                )
+            })
+        else {
+            return;
+        };
+        if !update_available {
+            self.transient_notice(format!("Agent {agent_id} is up to date"), MUTED, cx);
+            return;
+        }
+        self.ask_prepare_os_for(instance_id, cx);
     }
 
     fn prepare_agent(&mut self, instance_id: String, os: &'static str, cx: &mut Context<Self>) {
         self.pending_prepare = None;
-        self.run_action(
+        let filename = api::installer_filename(&instance_id, os);
+        self.open_save_chooser(filename, PendingSave::Installer { instance_id, os }, cx);
+    }
+
+    fn open_save_chooser(
+        &mut self,
+        filename: String,
+        pending: PendingSave,
+        cx: &mut Context<Self>,
+    ) {
+        let default_folder = save_dialog::current_default_save_folder();
+        self.save_prompt
+            .open(filename, self.last_save_folder.as_deref(), &default_folder);
+        self.pending_save = Some(pending);
+        self.pending_prepare = None;
+        self.search_focused = false;
+        self.open_picker = None;
+        self.notice = None;
+        cx.notify();
+    }
+
+    fn cancel_save_chooser(&mut self, cx: &mut Context<Self>) {
+        self.save_prompt.cancel();
+        self.pending_save = None;
+        cx.notify();
+    }
+
+    fn confirm_save_chooser(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending_save.take() else {
+            self.save_prompt.cancel();
+            cx.notify();
+            return;
+        };
+        match pending {
+            PendingSave::Script { text } => {
+                let outcome = self
+                    .save_prompt
+                    .confirm(|_folder, path| api::save_to_path(path, text.as_bytes()).map(|_| ()));
+                match outcome {
+                    Some(Ok(request)) => {
+                        self.last_save_folder = Some(request.folder.display().to_string());
+                        self.set_notice(
+                            format!("Saved script: {}", request.path.display()),
+                            OK,
+                            cx,
+                        );
+                    }
+                    Some(Err(_)) => {
+                        self.pending_save = Some(PendingSave::Script { text });
+                        cx.notify();
+                    }
+                    None => {}
+                }
+            }
+            PendingSave::Installer { instance_id, os } => {
+                let outcome = self
+                    .save_prompt
+                    .confirm(|folder, _path| api::ensure_folder(folder));
+                match outcome {
+                    Some(Ok(request)) => {
+                        self.start_installer_download(instance_id, os, request, cx);
+                    }
+                    Some(Err(_)) => {
+                        self.pending_save = Some(PendingSave::Installer { instance_id, os });
+                        cx.notify();
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+
+    fn start_installer_download(
+        &mut self,
+        instance_id: String,
+        os: &'static str,
+        request: save_dialog::SaveRequest,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(token) = self.token.clone() else {
+            self.set_notice(api::UNAUTHORIZED_MESSAGE, FAIL, cx);
+            return;
+        };
+        self.set_notice(
             format!("Downloading {os} installer for {instance_id}…"),
-            move |base, token, tls| {
-                let bytes = api::fetch_agent_installer(base, token, tls, &instance_id, os)?;
-                let path = api::save_installer(&instance_id, os, &bytes)?;
-                Ok(format!("Saved installer: {}", path.display()))
-            },
+            ACCENT,
             cx,
         );
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        let folder_text = request.folder.display().to_string();
+        let path = request.path;
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move {
+                    let bytes =
+                        api::fetch_agent_installer(&api_base, &token, &tls, &instance_id, os)?;
+                    api::save_to_path(&path, &bytes)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(path) => {
+                        this.last_save_folder = Some(folder_text);
+                        this.set_notice(format!("Saved installer: {}", path.display()), OK, cx);
+                    }
+                    Err(message) => this.set_notice(message, FAIL, cx),
+                }
+                this.refresh(cx);
+            });
+        })
+        .detach();
     }
 
     fn on_form_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
@@ -2036,6 +2253,15 @@ impl ControlPlane {
                             .text_color(rgb(TEXT))
                             .child(status),
                     ),
+            )
+            .child(
+                div().text_size(px(10.5)).text_color(rgb(MUTED)).child(
+                    api::control_plane_version_line(
+                        self.snapshot
+                            .as_ref()
+                            .and_then(|snapshot| snapshot.overview.version.as_deref()),
+                    ),
+                ),
             )
             .child(
                 div()
@@ -2763,7 +2989,7 @@ impl ControlPlane {
             ("ENVIRONMENT", Some(90.0)),
             ("EVENTS", Some(64.0)),
             ("LAST EVENT", Some(98.0)),
-            ("AGENT", Some(88.0)),
+            ("AGENT", Some(132.0)),
         ]);
         let selected = self.selected_index();
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -2778,6 +3004,7 @@ impl ControlPlane {
         } else {
             for (index, instance) in instances.iter().enumerate() {
                 let is_selected = index == selected;
+                let agent_version = agent_version_for_instance(&snapshot.agents, &instance.id);
                 rows.push(
                     selectable_row(format!("instance-row-{}", instance.id), is_selected)
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -2821,7 +3048,12 @@ impl ControlPlane {
                             false,
                             11.0,
                         ))
-                        .child(instance_status_cell(instance, now, Some(88.0)))
+                        .child(instance_agent_cell(
+                            instance,
+                            agent_version,
+                            now,
+                            Some(132.0),
+                        ))
                         .into_any_element(),
                 );
             }
@@ -2937,17 +3169,28 @@ impl ControlPlane {
     ) -> Div {
         let agents = &snapshot.agents;
         let online = agents.iter().filter(|agent| agent.online).count();
+        let updates = agents.iter().filter(|agent| agent.update_available).count();
+        let subtitle = if updates > 0 {
+            format!(
+                "{} registered · {online} online · {updates} update{}",
+                agents.len(),
+                if updates == 1 { "" } else { "s" }
+            )
+        } else {
+            format!("{} registered · {online} online", agents.len())
+        };
         let header = view_header(
             "AGENTS",
-            format!("{} registered · {online} online", agents.len()),
-            "Esc clears filter",
+            subtitle,
+            "u updates the selected agent · click Update · Esc clears filter",
         );
         let table_head = table_head(&[
             ("AGENT", None),
             ("INSTANCE", None),
-            ("STATUS", Some(100.0)),
-            ("LAST SEEN", Some(120.0)),
-            ("VERSION", Some(90.0)),
+            ("STATUS", Some(88.0)),
+            ("LAST SEEN", Some(96.0)),
+            ("VERSION", Some(78.0)),
+            ("UPDATE", Some(250.0)),
         ]);
         let selected = self.selected_index();
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -3366,6 +3609,9 @@ impl ControlPlane {
     }
 
     fn key_hints(&self) -> &'static str {
+        if self.save_prompt.is_open() {
+            return "type/click path · quick folders · Enter/click Save · Esc/click Cancel";
+        }
         if self.form.is_some() {
             return "type/space/click edit · Tab/↑↓ field · Enter/click Save · Esc/click Cancel";
         }
@@ -3382,8 +3628,11 @@ impl ControlPlane {
             View::Audit => {
                 "click or j/k select · Enter details · c copy JSON · / search · 1-7 views · r refresh · q quit"
             }
-            View::Databases | View::Agents => {
+            View::Databases => {
                 "click or j/k select · Enter details · / search · 1-7 views · r refresh · q quit"
+            }
+            View::Agents => {
+                "click or j/k select · u update selected agent · 1-7 views · r refresh · q quit"
             }
             View::Instances => {
                 "click or j/k select · Enter audit · click buttons or n add · e edit · p prepare · s scripts · 1-7 · q quit"
@@ -3394,6 +3643,187 @@ impl ControlPlane {
             View::Alarms => {
                 "click or j/k select · Tab pane · click/ a ack · x resolve · e toggle · d delete · n new rule · t template · q quit"
             }
+        }
+    }
+
+    fn render_save_modal(
+        &self,
+        chooser: &save_dialog::SaveChooser,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let home = save_dialog::current_home();
+        let target = match &self.pending_save {
+            Some(PendingSave::Installer { instance_id, os }) => {
+                format!("save {os} installer for {instance_id}")
+            }
+            Some(PendingSave::Script { .. }) | None => {
+                format!("save {}", chooser.filename())
+            }
+        };
+        let error = chooser
+            .error()
+            .map(str::to_string)
+            .or_else(|| save_dialog::current_folder_issue(chooser.folder()));
+        let mut quick_buttons = div().flex().items_center().gap(px(6.0));
+        for quick in QuickFolder::ALL {
+            let home_for_click = home.clone();
+            quick_buttons = quick_buttons.child(
+                action_button(
+                    SharedString::from(format!("save-quick-{}", quick.key())),
+                    quick.label(),
+                    TEXT,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(chooser) = this.save_prompt.chooser_mut() {
+                        chooser.select_quick(home_for_click.as_deref(), quick);
+                        cx.notify();
+                    }
+                })),
+            );
+        }
+        let field_text = format!("{}▏", chooser.folder());
+        div()
+            .id("save-modal")
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .w(px(640.0))
+            .p(px(16.0))
+            .bg(rgb(BG2))
+            .border_1()
+            .border_color(rgb(SEL_BAR))
+            .rounded_sm()
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(TEXT))
+                            .child("SAVE TO…"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(MUTED))
+                            .truncate()
+                            .child(target),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(rgb(FAINT))
+                    .child("DESTINATION FOLDER"),
+            )
+            .child(
+                div()
+                    .id("save-folder-field")
+                    .flex()
+                    .items_center()
+                    .h(px(30.0))
+                    .px(px(8.0))
+                    .border_1()
+                    .border_color(rgb(SEL_BAR))
+                    .rounded_sm()
+                    .bg(rgb(SEL_BG))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        window.focus(&this.focus_handle, cx);
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.0))
+                            .text_color(rgb(TEXT))
+                            .child(field_text),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(rgb(FAINT))
+                            .child("QUICK"),
+                    )
+                    .child(quick_buttons),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(rgb(FAINT))
+                            .child("FILE PREVIEW"),
+                    )
+                    .child(
+                        div()
+                            .id("save-preview")
+                            .text_size(px(11.5))
+                            .text_color(rgb(TEXT))
+                            .whitespace_normal()
+                            .child(chooser.preview()),
+                    ),
+            )
+            .children(error.map(|message| {
+                div()
+                    .text_size(px(11.0))
+                    .text_color(rgb(FAIL))
+                    .whitespace_normal()
+                    .child(message)
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .pt(px(4.0))
+                    .child(
+                        action_button("save-cancel", "Cancel (Esc)", MUTED)
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_save_chooser(cx))),
+                    )
+                    .child(
+                        action_button("save-confirm", "Save (Enter)", OK)
+                            .on_click(cx.listener(|this, _, _, cx| this.confirm_save_chooser(cx))),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(rgb(FAINT))
+                            .child("Creates the folder if it does not exist yet."),
+                    ),
+            )
+    }
+
+    fn render_save_overlay(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let overlay = div()
+            .id("save-overlay")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(0x000000b0));
+        match self.save_prompt.chooser() {
+            Some(chooser) => overlay.child(self.render_save_modal(chooser, cx)),
+            None => overlay,
         }
     }
 
@@ -3453,6 +3883,27 @@ impl Render for ControlPlane {
         let bar = titlebar::titlebar("SQL Audit · control plane", true, window, |window, _| {
             window.remove_window()
         });
+        let mut content = div()
+            .relative()
+            .flex()
+            .flex_row()
+            .flex_1()
+            .min_h_0()
+            .child(self.render_sidebar(system_now, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(self.render_main(now, cx))
+                    .children(self.render_notice(cx))
+                    .child(self.render_status_bar()),
+            );
+        if self.save_prompt.is_open() {
+            content = content.child(self.render_save_overlay(cx));
+        }
         let body = div()
             .id("root")
             .key_context("sql-audit")
@@ -3477,25 +3928,7 @@ impl Render for ControlPlane {
             .text_size(px(12.0))
             .line_height(px(18.0))
             .child(bar)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.render_sidebar(system_now, cx))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .child(self.render_main(now, cx))
-                            .children(self.render_notice(cx))
-                            .child(self.render_status_bar()),
-                    ),
-            );
+            .child(content);
         titlebar::frame(window, body)
     }
 }
@@ -4773,6 +5206,48 @@ fn agent_row(
     now: DateTime<Utc>,
     cx: &mut Context<ControlPlane>,
 ) -> AnyElement {
+    let update_cell = match api::update_badge(agent) {
+        Some(badge) => {
+            let instance_id = agent.instance_id.clone();
+            let cell = div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .px(px(6.0))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(WARN))
+                        .child(badge),
+                )
+                .child(
+                    action_button(
+                        SharedString::from(format!("agent-update-{}", agent.id)),
+                        "Update (u)",
+                        TEXT,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_row(View::Agents, index, cx);
+                        this.ask_prepare_os_for(instance_id.clone(), cx);
+                    })),
+                );
+            sized_cell(cell, Some(250.0))
+        }
+        None => sized_cell(
+            div().flex().items_center().px(px(6.0)).child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(rgb(FAINT))
+                    .child("up to date"),
+            ),
+            Some(250.0),
+        ),
+    };
     selectable_row(format!("agent-row-{}", agent.id), is_selected)
         .on_click(cx.listener(move |this, _, _, cx| {
             this.select_row(View::Agents, index, cx);
@@ -4790,35 +5265,76 @@ fn agent_row(
         .child(status_cell(
             if agent.online { "online" } else { "offline" },
             if agent.online { OK } else { FAIL },
-            Some(100.0),
+            Some(88.0),
         ))
         .child(cell_text(
             &relative_or_dash(agent.last_seen_at.as_deref(), now),
             MUTED,
-            Some(120.0),
+            Some(96.0),
             false,
             11.0,
         ))
         .child(cell_text(
-            non_empty(&agent.version),
+            &api::version_label(&agent.version),
             MUTED,
-            Some(90.0),
+            Some(78.0),
             false,
             11.0,
         ))
+        .child(update_cell)
         .into_any_element()
 }
 
-fn instance_status_cell(instance: &Instance, now: DateTime<Utc>, width: Option<f32>) -> Div {
+fn agent_version_for_instance<'a>(agents: &'a [Agent], instance_id: &str) -> Option<&'a str> {
+    agents
+        .iter()
+        .filter(|agent| agent.instance_id == instance_id)
+        .map(|agent| agent.version.trim())
+        .find(|version| !version.is_empty())
+}
+
+fn instance_agent_cell(
+    instance: &Instance,
+    version: Option<&str>,
+    now: DateTime<Utc>,
+    width: Option<f32>,
+) -> Div {
     let last_seen = instance.agent_last_seen_at.as_deref();
-    if last_seen.is_none() {
-        return status_cell("no agent", FAINT, width);
-    }
-    if format::is_online(last_seen, now) {
-        status_cell("online", OK, width)
+    let (label, color) = if last_seen.is_none() {
+        ("no agent", FAINT)
+    } else if format::is_online(last_seen, now) {
+        ("online", OK)
     } else {
-        status_cell("offline", FAIL, width)
+        ("offline", FAIL)
+    };
+    let mut cell = div()
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .px(px(6.0))
+        .overflow_hidden()
+        .text_size(px(10.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(color))
+        .child(
+            div()
+                .flex_none()
+                .size(px(5.0))
+                .rounded_full()
+                .bg(rgb(color)),
+        )
+        .child(label.to_string());
+    if let Some(version) = version {
+        cell = cell.child(
+            div()
+                .flex_none()
+                .text_size(px(10.0))
+                .font_weight(FontWeight::NORMAL)
+                .text_color(rgb(MUTED))
+                .child(api::version_label(version)),
+        );
     }
+    sized_cell(cell, width)
 }
 
 fn host_label(instance: &Instance) -> String {
@@ -5360,6 +5876,32 @@ mod tests {
             agent_status: None,
             agent_last_seen_at: None,
         }
+    }
+
+    fn sample_agent(instance_id: &str, version: &str) -> Agent {
+        Agent {
+            id: format!("agent-{instance_id}"),
+            instance_id: instance_id.to_string(),
+            version: version.to_string(),
+            latest_version: None,
+            update_available: false,
+            status: "online".to_string(),
+            online: true,
+            last_seen_at: None,
+        }
+    }
+
+    #[test]
+    fn agent_version_lookup_uses_matching_agents_instance() {
+        let agents = vec![
+            sample_agent("sql-01", "0.1.6"),
+            sample_agent("sql-02", "0.1.0"),
+            sample_agent("sql-03", "  "),
+        ];
+        assert_eq!(agent_version_for_instance(&agents, "sql-01"), Some("0.1.6"));
+        assert_eq!(agent_version_for_instance(&agents, "sql-02"), Some("0.1.0"));
+        assert_eq!(agent_version_for_instance(&agents, "sql-03"), None);
+        assert_eq!(agent_version_for_instance(&agents, "missing"), None);
     }
 
     #[test]

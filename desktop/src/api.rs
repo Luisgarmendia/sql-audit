@@ -9,7 +9,7 @@ use std::time::Duration;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use rustls::pki_types::CertificateDer;
 use serde::de::DeserializeOwned;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
 use ureq::rustls;
 
@@ -140,6 +140,15 @@ pub struct Overview {
     pub agents_online: i64,
     #[serde(default)]
     pub last_event_at: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+}
+
+fn null_as_false<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<bool>::deserialize(deserializer)?.unwrap_or(false))
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -247,10 +256,52 @@ pub struct Agent {
     pub id: String,
     pub instance_id: String,
     pub version: String,
+    #[serde(default)]
+    pub latest_version: Option<String>,
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub update_available: bool,
     #[allow(dead_code)]
     pub status: String,
     pub online: bool,
     pub last_seen_at: Option<String>,
+}
+
+/// Formats a version as `v<version>` (without doubling an existing `v`).
+pub fn version_label(version: &str) -> String {
+    let trimmed = version.trim();
+    if trimmed.is_empty() {
+        return "v—".to_string();
+    }
+    let bare = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    format!("v{bare}")
+}
+
+pub fn optional_version_label(version: Option<&str>) -> Option<String> {
+    version
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(version_label)
+}
+
+pub fn control_plane_version_line(version: Option<&str>) -> String {
+    match optional_version_label(version) {
+        Some(label) => format!("control plane {label}"),
+        None => "control plane version unknown".to_string(),
+    }
+}
+
+/// Badge shown on an agent row when an update is available.
+pub fn update_badge(agent: &Agent) -> Option<String> {
+    if !agent.update_available {
+        return None;
+    }
+    match optional_version_label(agent.latest_version.as_deref()) {
+        Some(latest) => Some(format!("update available → {latest}")),
+        None => Some("update available".to_string()),
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
@@ -1516,38 +1567,23 @@ pub fn installer_filename(instance_id: &str, os: &str) -> String {
     }
 }
 
-/// The user's Downloads folder if it exists, else the current directory.
-pub fn downloads_dir(home: Option<&str>, is_dir: impl Fn(&Path) -> bool) -> PathBuf {
-    if let Some(home) = home.map(str::trim).filter(|h| !h.is_empty()) {
-        let dir = Path::new(home).join("Downloads");
-        if is_dir(&dir) {
-            return dir;
-        }
+/// Creates `folder` (and missing parents) if needed.
+pub fn ensure_folder(folder: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(folder)
+        .map_err(|err| format!("Could not create folder {}: {err}", folder.display()))
+}
+
+/// Writes `bytes` to `path`, creating its parent folder when missing.
+pub fn save_to_path(path: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        ensure_folder(parent)?;
     }
-    PathBuf::from(".")
-}
-
-/// Saves installer bytes into the Downloads folder and returns the written path.
-pub fn save_installer(instance_id: &str, os: &str, bytes: &[u8]) -> Result<PathBuf, String> {
-    save_download(&installer_filename(instance_id, os), bytes)
-}
-
-/// Saves `bytes` as `filename` in the Downloads folder (current directory when
-/// there is none) and returns the written path.
-pub fn save_download(filename: &str, bytes: &[u8]) -> Result<PathBuf, String> {
-    let home = std::env::var("USERPROFILE")
-        .ok()
-        .or_else(|| std::env::var("HOME").ok());
-    let dir = downloads_dir(home.as_deref(), |p| p.is_dir());
-    let dir = if dir == Path::new(".") {
-        std::env::current_dir().unwrap_or(dir)
-    } else {
-        dir
-    };
-    let path = dir.join(filename);
-    std::fs::write(&path, bytes)
+    std::fs::write(path, bytes)
         .map_err(|err| format!("Could not save {}: {err}", path.display()))?;
-    Ok(path)
+    Ok(path.to_path_buf())
 }
 
 #[cfg(test)]
@@ -2382,17 +2418,14 @@ mod tests {
     }
 
     #[test]
-    fn downloads_dir_uses_home_downloads_or_current_dir() {
-        let downloads = Path::new("/home/u").join("Downloads");
-        assert_eq!(
-            downloads_dir(Some("/home/u"), |p| p == downloads),
-            downloads
-        );
-        assert_eq!(
-            downloads_dir(Some("/home/u"), |_| false),
-            PathBuf::from(".")
-        );
-        assert_eq!(downloads_dir(None, |_| true), PathBuf::from("."));
+    fn save_to_path_creates_missing_folders_and_writes_bytes() {
+        let root = temp_test_dir("save-to-path");
+        let folder = root.join("nested").join("out");
+        let path = folder.join("sqlaudit-verify.sql");
+        let written = save_to_path(&path, b"SELECT 1;\n").unwrap();
+        assert_eq!(written, path);
+        assert_eq!(std::fs::read(&path).unwrap(), b"SELECT 1;\n");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -2688,6 +2721,76 @@ mod tests {
         .unwrap();
         assert!(agents[0].online);
         assert_eq!(agents[0].version, "0.1.0");
+        assert_eq!(agents[0].latest_version, None);
+        assert!(!agents[0].update_available);
+    }
+
+    #[test]
+    fn overview_version_is_optional_and_tolerant() {
+        let overview: Overview =
+            serde_json::from_str(r#"{"event_count":1,"version":"0.1.6"}"#).unwrap();
+        assert_eq!(overview.version.as_deref(), Some("0.1.6"));
+        assert_eq!(overview.event_count, 1);
+        let missing: Overview = serde_json::from_str(r#"{"event_count":2}"#).unwrap();
+        assert_eq!(missing.version, None);
+        let nulled: Overview = serde_json::from_str(r#"{"version":null}"#).unwrap();
+        assert_eq!(nulled.version, None);
+    }
+
+    #[test]
+    fn version_labels_and_control_plane_line_format_v() {
+        assert_eq!(version_label("0.1.6"), "v0.1.6");
+        assert_eq!(version_label("v0.1.6"), "v0.1.6");
+        assert_eq!(version_label("  "), "v—");
+        assert_eq!(
+            optional_version_label(Some(" 0.1.6 ")),
+            Some("v0.1.6".to_string())
+        );
+        assert_eq!(optional_version_label(None), None);
+        assert_eq!(
+            control_plane_version_line(Some("0.1.6")),
+            "control plane v0.1.6"
+        );
+        assert_eq!(
+            control_plane_version_line(None),
+            "control plane version unknown"
+        );
+        assert_eq!(
+            control_plane_version_line(Some(" ")),
+            "control plane version unknown"
+        );
+    }
+
+    #[test]
+    fn agent_parsing_tolerates_missing_and_null_update_fields_and_decides_badge() {
+        let agents: Vec<Agent> = serde_json::from_str(
+            r#"[
+                {"id":"a1","instance_id":"sql-01","version":"0.1.6","latest_version":"0.1.6","update_available":false,"status":"online","online":true,"last_seen_at":null},
+                {"id":"a2","instance_id":"sql-02","version":"0.1.0","latest_version":"0.1.6","update_available":true,"status":"offline","online":false,"last_seen_at":null},
+                {"id":"a3","instance_id":"sql-03","version":"0.1.0","status":"online","online":true,"last_seen_at":null},
+                {"id":"a4","instance_id":"sql-04","version":"0.1.0","latest_version":null,"update_available":null,"status":"online","online":true,"last_seen_at":null},
+                {"id":"a5","instance_id":"sql-05","version":"0.1.0","latest_version":null,"update_available":true,"status":"online","online":true,"last_seen_at":null}
+            ]"#,
+        )
+        .unwrap();
+        assert_eq!(agents.len(), 5);
+        assert_eq!(agents[1].latest_version.as_deref(), Some("0.1.6"));
+        assert!(agents[1].update_available);
+        assert_eq!(agents[2].latest_version, None);
+        assert!(!agents[2].update_available);
+        assert_eq!(agents[3].latest_version, None);
+        assert!(!agents[3].update_available);
+        assert_eq!(
+            update_badge(&agents[1]),
+            Some("update available → v0.1.6".to_string())
+        );
+        assert_eq!(update_badge(&agents[0]), None);
+        assert_eq!(update_badge(&agents[2]), None);
+        assert_eq!(update_badge(&agents[3]), None);
+        assert_eq!(
+            update_badge(&agents[4]),
+            Some("update available".to_string())
+        );
     }
 }
 

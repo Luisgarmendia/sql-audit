@@ -1,7 +1,6 @@
 //! Per-instance SQL script catalog: API shapes, option query builder and the
 //! blocking calls (`GET /api/instances/{id}/scripts[/{name}]`).
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::{Deserialize, Deserializer};
@@ -144,10 +143,6 @@ pub fn fetch_script(
     let path = script_path(instance_id, name, options, values);
     let bytes = api::send_request(base, token, tls, "GET", &path, None, TIMEOUT)?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
-}
-
-pub fn save_script(instance_id: &str, name: &str, text: &str) -> Result<PathBuf, String> {
-    api::save_download(&script_filename(instance_id, name), text.as_bytes())
 }
 
 #[cfg(test)]

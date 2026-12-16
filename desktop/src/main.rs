@@ -6,6 +6,7 @@ mod app;
 mod format;
 mod inputs;
 mod noise;
+mod save_dialog;
 mod scripts;
 mod titlebar;
 
