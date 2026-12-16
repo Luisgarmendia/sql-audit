@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 use crate::api::{self, encode_query_value, TlsConfig};
 
@@ -23,6 +23,14 @@ pub struct ScriptOption {
     pub default: String,
 }
 
+fn null_to_empty_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<Vec<T>>::deserialize(deserializer).map(|value| value.unwrap_or_default())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ScriptInfo {
     pub name: String,
@@ -30,7 +38,7 @@ pub struct ScriptInfo {
     pub title: String,
     #[serde(default)]
     pub description: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
     pub options: Vec<ScriptOption>,
 }
 
@@ -169,6 +177,17 @@ mod tests {
         assert_eq!(scripts[0].options[1].default, "256");
         assert!(scripts[1].options.is_empty());
         assert!(parse_catalog(b"{").is_err());
+    }
+
+    #[test]
+    fn catalog_accepts_null_options_as_empty() {
+        let body = br#"[
+          {"name":"verify","title":"Verify","description":"ro","options":null},
+          {"name":"rollback","title":"Roll back","description":"d","options":[]}]"#;
+        let scripts = parse_catalog(body).unwrap();
+        assert_eq!(scripts.len(), 2);
+        assert!(scripts[0].options.is_empty());
+        assert!(scripts[1].options.is_empty());
     }
 
     #[test]

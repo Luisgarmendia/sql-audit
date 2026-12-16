@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -37,6 +38,55 @@ type dashBody struct {
 		Ack    int              `json:"ack"`
 		Latest []map[string]any `json:"latest"`
 	} `json:"incidents"`
+}
+
+func TestDashboardEmptyStoreKeepsArraysNonNull(t *testing.T) {
+	h, _ := newTestHandler(t)
+	w := alarmReq(h, "GET", "/api/dashboard", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", w.Code, w.Body)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("decode %s: %v", w.Body, err)
+	}
+	if len(raw["series"]) == 0 || raw["series"][0] != '[' {
+		t.Errorf("series = %s, want array", raw["series"])
+	}
+	for _, key := range []string{"top_failed_principals", "top_failed_hosts", "recent_changes"} {
+		if string(raw[key]) != "[]" {
+			t.Errorf("%s = %s, want []", key, raw[key])
+		}
+	}
+	var fleet map[string]json.RawMessage
+	if err := json.Unmarshal(raw["fleet"], &fleet); err != nil {
+		t.Fatalf("decode fleet %s: %v", raw["fleet"], err)
+	}
+	if string(fleet["items"]) != "[]" {
+		t.Errorf("fleet.items = %s, want []", fleet["items"])
+	}
+	var incidents map[string]json.RawMessage
+	if err := json.Unmarshal(raw["incidents"], &incidents); err != nil {
+		t.Fatalf("decode incidents %s: %v", raw["incidents"], err)
+	}
+	if string(incidents["latest"]) != "[]" {
+		t.Errorf("incidents.latest = %s, want []", incidents["latest"])
+	}
+}
+
+func TestEventsEmptyStoreKeepsItemsArray(t *testing.T) {
+	h, _ := newTestHandler(t)
+	w := alarmReq(h, "GET", "/api/events", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", w.Code, w.Body)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("decode %s: %v", w.Body, err)
+	}
+	if string(raw["items"]) != "[]" {
+		t.Errorf("items = %s, want []", raw["items"])
+	}
 }
 
 func TestDashboardRequiresToken(t *testing.T) {

@@ -1,6 +1,7 @@
 package factory
 
 import (
+	"encoding/json"
 	"errors"
 	"regexp"
 	"strings"
@@ -56,6 +57,37 @@ func TestScriptCatalog(t *testing.T) {
 			if o.Key == "" || o.Label == "" || !strings.Contains("string int list bool", o.Type) {
 				t.Errorf("%s bad option %+v", s.Name, o)
 			}
+		}
+	}
+}
+
+func TestScriptCatalogOptionsSerializeAsEmptyArray(t *testing.T) {
+	for _, s := range Scripts() {
+		if s.Options == nil {
+			t.Errorf("%s has nil options", s.Name)
+		}
+	}
+	raw, err := json.Marshal(Scripts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"options":null`) {
+		t.Fatalf("catalog contains null options: %s", raw)
+	}
+	var got []struct {
+		Name    string          `json:"name"`
+		Options json.RawMessage `json:"options"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]string{}
+	for _, s := range got {
+		byName[s.Name] = string(s.Options)
+	}
+	for _, name := range []string{"verify", "rollback"} {
+		if byName[name] != "[]" {
+			t.Errorf("%s options = %s, want []", name, byName[name])
 		}
 	}
 }

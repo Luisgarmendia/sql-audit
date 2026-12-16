@@ -83,7 +83,12 @@
       if (instance) params.set("instance", instance);
       const data = await apiJSON("/api/exclusions/suggestions?" + params.toString());
       if (seq !== sugSeq) return;
-      suggestions = data;
+      suggestions = data && {
+        ...data,
+        fields: Object.fromEntries(
+          Object.entries(data.fields ?? {}).map(([key, rows]) => [key, rows ?? []])
+        ),
+      };
       sugError = "";
     } catch (err) {
       if (seq !== sugSeq) return;
@@ -283,7 +288,7 @@
       if (formScope) body.instance_id = formScope;
       const res = await apiJSON("/api/exclusions/preview", { method: "POST", body });
       if (seq !== previewSeq) return;
-      preview = res;
+      preview = res && { ...res, samples: res.samples ?? [] };
       previewError = "";
     } catch (err) {
       if (seq !== previewSeq) return;
@@ -428,12 +433,12 @@
     <p class="c-faint" role="status">Loading suggestions…</p>
   {:else if suggestions === null}
     <p class="c-faint">Unable to load suggestions.</p>
-  {:else if FIELDS.every(([key]) => !(suggestions.fields?.[key]?.length > 0))}
+  {:else if FIELDS.every(([key]) => (suggestions.fields?.[key] ?? []).length === 0)}
     <p class="c-faint">No events in the last {range} for this scope — nothing to suggest yet.</p>
   {:else}
     <div class="noise-grid">
       {#each FIELDS as [key, label] (key)}
-        {@const items = suggestions.fields?.[key] || []}
+        {@const items = suggestions.fields?.[key] ?? []}
         <section class="panel noise-card" aria-labelledby={"sug-" + key}>
           <h3 id={"sug-" + key} class="section-title">{label}</h3>
           {#if items.length === 0}
@@ -528,9 +533,9 @@
             <span class="fld-err">Preview failed: {previewError}</span>
           {:else if preview && !previewLoading}
             Matches <b>{fmtNumber(preview.matched)}</b> of <b>{fmtNumber(preview.total)}</b> events in the last {rangeText(preview.range || range)}.
-            {#if preview.samples && preview.samples.length > 0}
+            {#if (preview.samples ?? []).length > 0}
               <ul class="noise-samples">
-                {#each preview.samples as s (s.value)}
+                {#each preview.samples ?? [] as s (s.value)}
                   <li><span class="mono">{s.value || "(empty)"}</span> <span class="c-faint">×{fmtNumber(s.count)}</span></li>
                 {/each}
               </ul>

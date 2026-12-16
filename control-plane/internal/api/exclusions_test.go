@@ -72,6 +72,41 @@ func TestExclusionsRequireAuthAndHost(t *testing.T) {
 	}
 }
 
+func TestExclusionEmptyStoreKeepsArraysNonNull(t *testing.T) {
+	h, _ := newTestHandler(t)
+	if w := exReq(h, "GET", "/api/exclusions", ""); w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != "[]" {
+		t.Fatalf("rules = %d %q, want []", w.Code, w.Body)
+	}
+
+	w := exReq(h, "POST", "/api/exclusions/preview", `{"field":"principal","pattern":"svc_*"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("preview = %d %s", w.Code, w.Body)
+	}
+	var preview map[string]json.RawMessage
+	if err := json.Unmarshal(w.Body.Bytes(), &preview); err != nil {
+		t.Fatalf("decode preview %s: %v", w.Body, err)
+	}
+	if string(preview["samples"]) != "[]" {
+		t.Errorf("preview.samples = %s, want []", preview["samples"])
+	}
+
+	w = exReq(h, "GET", "/api/exclusions/suggestions", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("suggestions = %d %s", w.Code, w.Body)
+	}
+	var suggestions struct {
+		Fields map[string]json.RawMessage `json:"fields"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &suggestions); err != nil {
+		t.Fatalf("decode suggestions %s: %v", w.Body, err)
+	}
+	for _, field := range []string{"principal", "action", "application", "database", "client_host", "object"} {
+		if got := string(suggestions.Fields[field]); got != "[]" {
+			t.Errorf("suggestions.fields[%s] = %s, want []", field, got)
+		}
+	}
+}
+
 func TestExclusionCreateListPatchDelete(t *testing.T) {
 	h, st := newTestHandler(t)
 	exAddInstance(t, st, "i1")

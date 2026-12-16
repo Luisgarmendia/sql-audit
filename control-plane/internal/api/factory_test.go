@@ -70,6 +70,36 @@ func (e factoryEnv) do(method, target, contentType, body string) *httptest.Respo
 
 const validBody = `{"name":"SQL 01","host":"db01.example","sql_username":"sa","sql_password":"` + apiPassword + `","categories":["login","ddl"]}`
 
+func TestScriptsListEmptyOptionsAreArrays(t *testing.T) {
+	e := newFactoryEnv(t)
+	if w := e.do("POST", "/api/instances", "application/json", validBody); w.Code != http.StatusCreated {
+		t.Fatalf("seed status = %d body=%s", w.Code, w.Body)
+	}
+	w := e.do("GET", "/api/instances/sql-01/scripts", "", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", w.Code, w.Body)
+	}
+	if strings.Contains(w.Body.String(), `"options":null`) {
+		t.Fatalf("scripts response has null options: %s", w.Body)
+	}
+	var got []struct {
+		Name    string          `json:"name"`
+		Options json.RawMessage `json:"options"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]string{}
+	for _, s := range got {
+		byName[s.Name] = string(s.Options)
+	}
+	for _, name := range []string{"verify", "rollback"} {
+		if byName[name] != "[]" {
+			t.Errorf("%s options = %s, want []", name, byName[name])
+		}
+	}
+}
+
 func TestPostInstanceCreates(t *testing.T) {
 	e := newFactoryEnv(t)
 	w := e.do("POST", "/api/instances", "application/json; charset=utf-8", validBody)

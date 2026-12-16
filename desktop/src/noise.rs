@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
 
 use crate::api::{self, encode_query_value, DashRange, TlsConfig};
@@ -42,13 +42,36 @@ pub struct Suggestion {
     pub excluded: bool,
 }
 
+fn null_to_empty_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<Vec<T>>::deserialize(deserializer).map(|value| value.unwrap_or_default())
+}
+
+fn null_to_empty_fields<'de, D>(
+    deserializer: D,
+) -> Result<HashMap<String, Vec<Suggestion>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Option::<HashMap<String, Option<Vec<Suggestion>>>>::deserialize(deserializer).map(|fields| {
+        fields
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(field, rows)| (field, rows.unwrap_or_default()))
+            .collect()
+    })
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Suggestions {
     #[serde(default)]
     pub range: String,
     #[serde(default)]
     pub total: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_empty_fields")]
     pub fields: HashMap<String, Vec<Suggestion>>,
 }
 
@@ -121,7 +144,7 @@ pub struct Preview {
     pub total: i64,
     #[serde(default)]
     pub range: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
     pub samples: Vec<PreviewSample>,
 }
 
@@ -390,6 +413,19 @@ mod tests {
     }
 
     #[test]
+    fn suggestions_accept_null_fields_and_null_arrays() {
+        let body = br#"{"range":"24h","total":0,"fields":{"principal":null,"action":[]}}"#;
+        let s = parse_suggestions(body).unwrap();
+        assert!(s.rows("principal").is_empty());
+        assert!(s.rows("action").is_empty());
+
+        let body = br#"{"range":"24h","total":0,"fields":null}"#;
+        let s = parse_suggestions(body).unwrap();
+        assert!(s.rows("principal").is_empty());
+        assert_eq!(s.max_count("principal"), 0);
+    }
+
+    #[test]
     fn suggestions_reject_garbage() {
         let err = parse_suggestions(b"not json").unwrap_err();
         assert!(err.starts_with("Invalid suggestions response"));
@@ -424,6 +460,13 @@ mod tests {
         assert_eq!(empty.line(), "matches 0 of 0 in 24h");
         assert_eq!(empty.samples_line(3), "");
         assert!(parse_preview(b"\"x\"").is_err());
+    }
+
+    #[test]
+    fn preview_accepts_null_samples() {
+        let p = parse_preview(br#"{"matched":1,"total":2,"range":"24h","samples":null}"#).unwrap();
+        assert!(p.samples.is_empty());
+        assert_eq!(p.samples_line(3), "");
     }
 
     #[test]

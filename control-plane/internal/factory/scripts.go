@@ -85,10 +85,12 @@ var scriptDefs = []scriptDef{
 	{ScriptInfo{
 		Name: "verify", Title: "Verify the audit configuration",
 		Description: "Read-only report of the audit, its specifications, runtime status and newest recorded event.",
+		Options:     []ScriptOption{},
 	}, genVerify},
 	{ScriptInfo{
 		Name: "rollback", Title: "Roll back the audit configuration",
 		Description: "Switches the audit and its specifications off. Removing them is possible only after uncommenting a clearly marked block.",
+		Options:     []ScriptOption{},
 	}, genRollback},
 }
 

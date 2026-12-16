@@ -31,7 +31,8 @@
     loading = true;
     loadError = "";
     try {
-      scripts = (await apiJSON(base)) || [];
+      const data = (await apiJSON(base)) || [];
+      scripts = data.map((s) => ({ ...s, options: s.options ?? [] }));
       if (scripts.length > 0 && !selected) select(scripts[0].name);
     } catch (err) {
       loadError = "Failed to load scripts: " + errMsg(err);
@@ -49,7 +50,7 @@
     generating = false;
     const found = (scripts || []).find((s) => s.name === name);
     const next = {};
-    for (const opt of found?.options || []) {
+    for (const opt of found?.options ?? []) {
       next[opt.key] = opt.type === "bool" ? opt.default === "true" || opt.default === "1" : opt.default ?? "";
     }
     values = next;
@@ -57,7 +58,7 @@
 
   function query(download) {
     const params = new URLSearchParams();
-    for (const opt of script?.options || []) {
+    for (const opt of script?.options ?? []) {
       const v = values[opt.key];
       if (opt.type === "bool") params.set(opt.key, v ? "true" : "false");
       else if (String(v ?? "").trim() !== "") params.set(opt.key, String(v).trim());
@@ -210,7 +211,7 @@
           {/if}
 
           <form class="form-grid" onsubmit={generate} novalidate autocomplete="off">
-            {#each script.options || [] as opt (opt.key)}
+            {#each script.options ?? [] as opt (opt.key)}
               {#if opt.type === "bool"}
                 <label class="check wide">
                   <input type="checkbox" bind:checked={values[opt.key]} />
