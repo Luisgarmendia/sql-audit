@@ -1196,7 +1196,12 @@ pub fn incident_paths(rule_id: Option<&str>, status: IncidentStatus) -> Vec<Stri
         .collect()
 }
 
-pub fn events_path_for_bounds(filters: &Filters, from: Option<&str>, to: Option<&str>) -> String {
+pub fn events_path_for_bounds(
+    filters: &Filters,
+    from: Option<&str>,
+    to: Option<&str>,
+    offset: usize,
+) -> String {
     let mut query = Vec::new();
     push_param(&mut query, "instance", filters.instance.as_deref());
     push_param(&mut query, "database", filters.database.as_deref());
@@ -1211,16 +1216,44 @@ pub fn events_path_for_bounds(filters: &Filters, from: Option<&str>, to: Option<
     push_param(&mut query, "from", from);
     push_param(&mut query, "to", to);
     query.push(format!("limit={EVENT_PAGE_LIMIT}"));
-    query.push("offset=0".to_string());
+    query.push(format!("offset={offset}"));
     path_with_query("/api/events", query)
 }
 
-pub fn events_path(filters: &Filters, now: DateTime<Utc>) -> String {
+pub fn events_path(filters: &Filters, now: DateTime<Utc>, offset: usize) -> String {
     if let Some((from, to)) = &filters.window {
-        return events_path_for_bounds(filters, Some(from), Some(to));
+        return events_path_for_bounds(filters, Some(from), Some(to), offset);
     }
     let from = filters.range.lower_bound_rfc3339(now);
-    events_path_for_bounds(filters, from.as_deref(), None)
+    events_path_for_bounds(filters, from.as_deref(), None, offset)
+}
+
+pub fn next_event_offset(offset: usize, total: i64) -> Option<usize> {
+    if total <= 0 {
+        return None;
+    }
+    let next = offset.checked_add(EVENT_PAGE_LIMIT)?;
+    (next < total as usize).then_some(next)
+}
+
+pub fn prev_event_offset(offset: usize) -> Option<usize> {
+    if offset == 0 {
+        None
+    } else {
+        Some(offset.saturating_sub(EVENT_PAGE_LIMIT))
+    }
+}
+
+pub fn clamp_event_offset(offset: usize, total: i64) -> usize {
+    if total <= 0 {
+        return 0;
+    }
+    let total = total as usize;
+    if offset < total {
+        offset
+    } else {
+        ((total - 1) / EVENT_PAGE_LIMIT) * EVENT_PAGE_LIMIT
+    }
 }
 
 pub fn overview_path_for_bounds(filters: &Filters, from: Option<&str>, to: Option<&str>) -> String {
@@ -1305,16 +1338,29 @@ fn get_json<T: DeserializeOwned>(
     }
 }
 
+pub fn fetch_events(
+    base: &str,
+    token: &str,
+    filters: &Filters,
+    offset: usize,
+    tls: &TlsConfig,
+) -> Result<EventsResponse, FetchError> {
+    let agent = tls.agent(Duration::from_secs(3));
+    let now = Utc::now();
+    get_json(&agent, base, token, &events_path(filters, now, offset))
+}
+
 pub fn fetch_snapshot(
     base: &str,
     token: &str,
     filters: &Filters,
+    offset: usize,
     tls: &TlsConfig,
 ) -> Result<Snapshot, FetchError> {
     let agent = tls.agent(Duration::from_secs(3));
     let now = Utc::now();
     let overview = get_json(&agent, base, token, &overview_path(filters, now))?;
-    let events = get_json(&agent, base, token, &events_path(filters, now))?;
+    let events = get_json(&agent, base, token, &events_path(filters, now, offset))?;
     let instances = get_json(&agent, base, token, "/api/instances")?;
     let databases = get_json(&agent, base, token, "/api/databases")?;
     let agents = get_json(&agent, base, token, "/api/agents")?;
@@ -2376,13 +2422,45 @@ mod tests {
         filters.category = Some("ddl".into());
         let now = fixed_now();
         assert_eq!(
-            events_path(&filters, now),
+            events_path(&filters, now, 0),
             "/api/events?instance=sql-prod-01&database=Billing&category=ddl&limit=200&offset=0"
         );
         assert_eq!(
-            events_path(&Filters::default(), now),
+            events_path(&Filters::default(), now, 0),
             "/api/events?limit=200&offset=0"
         );
+        assert_eq!(
+            events_path(&filters, now, 200),
+            "/api/events?instance=sql-prod-01&database=Billing&category=ddl&limit=200&offset=200"
+        );
+    }
+
+    #[test]
+    fn event_page_offset_helpers_enforce_first_and_last_page_bounds() {
+        assert_eq!(prev_event_offset(0), None);
+        assert_eq!(prev_event_offset(200), Some(0));
+        assert_eq!(prev_event_offset(400), Some(200));
+        assert_eq!(prev_event_offset(5200), Some(5000));
+
+        assert_eq!(next_event_offset(0, 5230), Some(200));
+        assert_eq!(next_event_offset(5000, 5230), Some(5200));
+        assert_eq!(next_event_offset(5200, 5230), None);
+        assert_eq!(next_event_offset(0, 200), None);
+        assert_eq!(next_event_offset(200, 400), None);
+        assert_eq!(next_event_offset(200, 401), Some(400));
+        assert_eq!(next_event_offset(0, 0), None);
+    }
+
+    #[test]
+    fn event_page_offset_clamps_to_last_valid_page_after_total_shrinks() {
+        assert_eq!(clamp_event_offset(5200, 5230), 5200);
+        assert_eq!(clamp_event_offset(5200, 340), 200);
+        assert_eq!(clamp_event_offset(5200, 200), 0);
+        assert_eq!(clamp_event_offset(400, 350), 200);
+        assert_eq!(clamp_event_offset(400, 201), 200);
+        assert_eq!(clamp_event_offset(400, 200), 0);
+        assert_eq!(clamp_event_offset(400, 0), 0);
+        assert_eq!(clamp_event_offset(0, 0), 0);
     }
 
     fn fixed_now() -> DateTime<Utc> {
@@ -2403,15 +2481,16 @@ mod tests {
             events_path_for_bounds(
                 &filters,
                 Some("2024-01-02T03:04:05Z"),
-                Some("2024-01-02T04:05:06Z")
+                Some("2024-01-02T04:05:06Z"),
+                0
             ),
             "/api/events?instance=sql-prod-01&database=Billing&category=ddl&q=login%20fail&success=false&from=2024-01-02T03%3A04%3A05Z&to=2024-01-02T04%3A05%3A06Z&limit=200&offset=0"
         );
         filters.success = Some(true);
         filters.q = "  ".into();
         assert_eq!(
-            events_path_for_bounds(&filters, None, None),
-            "/api/events?instance=sql-prod-01&database=Billing&category=ddl&success=true&limit=200&offset=0"
+            events_path_for_bounds(&filters, None, None, 400),
+            "/api/events?instance=sql-prod-01&database=Billing&category=ddl&success=true&limit=200&offset=400"
         );
     }
 
@@ -2438,7 +2517,7 @@ mod tests {
         let mut filters = Filters::default();
         filters.range = RangePreset::Last15m;
         assert_eq!(
-            events_path(&filters, now),
+            events_path(&filters, now, 0),
             "/api/events?from=2024-03-04T04%3A51%3A07Z&limit=200&offset=0"
         );
         assert_eq!(
@@ -3775,7 +3854,7 @@ mod dashboard_tests {
             range: RangePreset::Last1h,
             ..Filters::default()
         };
-        let path = events_path(&filters, Utc::now());
+        let path = events_path(&filters, Utc::now(), 0);
         assert!(path.contains("from=2026-03-04T16%3A00%3A00Z"), "{path}");
         assert!(path.contains("to=2026-03-04T17%3A00%3A00Z"), "{path}");
         assert!(!filters.is_empty());

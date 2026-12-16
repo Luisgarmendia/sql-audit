@@ -558,6 +558,7 @@ pub struct ControlPlane {
     unauthorized: bool,
     view: View,
     filters: Filters,
+    event_offset: usize,
     snapshot: Option<Snapshot>,
     loading: bool,
     error: Option<String>,
@@ -627,6 +628,7 @@ impl ControlPlane {
             unauthorized: false,
             view: View::Dashboard,
             filters: Filters::default(),
+            event_offset: 0,
             snapshot: None,
             loading: false,
             error: startup_error,
@@ -839,11 +841,15 @@ impl ControlPlane {
 
         let api_base = self.api_base.clone();
         let filters = self.filters.clone();
+        let offset = self.event_offset;
+        let fetch_offset = offset;
         let tls = self.tls.clone();
         cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
             let result = executor
-                .spawn(async move { api::fetch_snapshot(&api_base, &token, &filters, &tls) })
+                .spawn(async move {
+                    api::fetch_snapshot(&api_base, &token, &filters, fetch_offset, &tls)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.fetch_generation != generation {
@@ -852,6 +858,8 @@ impl ControlPlane {
                 this.loading = false;
                 match result {
                     Ok(snapshot) => {
+                        let clamped = api::clamp_event_offset(offset, snapshot.events.total);
+                        this.event_offset = clamped;
                         this.last_updated = Some(SystemTime::now());
                         this.snapshot = Some(snapshot);
                         this.error = None;
@@ -866,6 +874,15 @@ impl ControlPlane {
                         if expanded_missing {
                             this.set_expanded_event(None);
                         }
+                        if clamped != offset {
+                            reset_audit_page_position(
+                                &mut this.selected[View::Audit.index()],
+                                &mut this.expanded_event,
+                                &this.detail_scroll,
+                                &this.scroll[View::Audit.index()],
+                            );
+                            this.refresh_events_page(cx);
+                        }
                     }
                     Err(api::FetchError::Unauthorized) => {
                         this.unauthorized = true;
@@ -878,6 +895,107 @@ impl ControlPlane {
             });
         })
         .detach();
+    }
+
+    /// Fetches only the current events page, leaving the rest of the
+    /// snapshot (overview, instances, databases, agents, alarms) untouched.
+    fn refresh_events_page(&mut self, cx: &mut Context<Self>) {
+        self.fetch_events_page(false, cx);
+    }
+
+    fn fetch_events_page(&mut self, clamp_retry: bool, cx: &mut Context<Self>) {
+        if self.startup_error.is_some() {
+            return;
+        }
+        let Some(token) = self.token.clone() else {
+            self.unauthorized = true;
+            cx.notify();
+            return;
+        };
+        self.fetch_generation = self.fetch_generation.wrapping_add(1);
+        let generation = self.fetch_generation;
+        let api_base = self.api_base.clone();
+        let filters = self.filters.clone();
+        let offset = self.event_offset;
+        let tls = self.tls.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move { api::fetch_events(&api_base, &token, &filters, offset, &tls) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.fetch_generation != generation {
+                    return;
+                }
+                this.loading = false;
+                match result {
+                    Ok(events) => {
+                        let clamped = api::clamp_event_offset(offset, events.total);
+                        if let Some(snapshot) = this.snapshot.as_mut() {
+                            snapshot.events = events;
+                        }
+                        this.error = None;
+                        if clamped != offset {
+                            this.event_offset = clamped;
+                            reset_audit_page_position(
+                                &mut this.selected[View::Audit.index()],
+                                &mut this.expanded_event,
+                                &this.detail_scroll,
+                                &this.scroll[View::Audit.index()],
+                            );
+                            if !clamp_retry {
+                                this.fetch_events_page(true, cx);
+                            }
+                        } else {
+                            this.clamp_selections();
+                            let expanded_missing =
+                                match (&this.expanded_event, this.snapshot.as_ref()) {
+                                    (Some(id), Some(snapshot)) => {
+                                        !snapshot.events.items.iter().any(|event| &event.id == id)
+                                    }
+                                    _ => false,
+                                };
+                            if expanded_missing {
+                                this.set_expanded_event(None);
+                            }
+                        }
+                    }
+                    Err(api::FetchError::Unauthorized) => {
+                        this.unauthorized = true;
+                    }
+                    Err(api::FetchError::Other(message)) => {
+                        this.error = Some(message);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn navigate_event_page(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let total = match &self.snapshot {
+            Some(snapshot) => snapshot.events.total,
+            None => return,
+        };
+        let next = if delta < 0 {
+            api::prev_event_offset(self.event_offset)
+        } else {
+            api::next_event_offset(self.event_offset, total)
+        };
+        let Some(next) = next else {
+            return;
+        };
+        self.event_offset = next;
+        reset_audit_page_position(
+            &mut self.selected[View::Audit.index()],
+            &mut self.expanded_event,
+            &self.detail_scroll,
+            &self.scroll[View::Audit.index()],
+        );
+        self.scroll[View::Audit.index()].scroll_to_item(AUDIT_SCROLL_HEADER_CHILDREN);
+        self.refresh_events_page(cx);
+        cx.notify();
     }
 
     fn clamp_selections(&mut self) {
@@ -1197,9 +1315,8 @@ impl ControlPlane {
             self.filters = Filters::cleared();
             self.search_draft.clear();
             self.open_picker = None;
-            self.set_expanded_event(None);
             self.selected = [0; 9];
-            self.refresh(cx);
+            self.filters_changed(cx);
         }
     }
 
@@ -1246,9 +1363,13 @@ impl ControlPlane {
     }
 
     fn filters_changed(&mut self, cx: &mut Context<Self>) {
-        self.selected[View::Audit.index()] = 0;
-        self.reset_detail_scroll();
-        self.set_expanded_event(None);
+        reset_audit_for_filter_change(
+            &mut self.event_offset,
+            &mut self.selected[View::Audit.index()],
+            &mut self.expanded_event,
+            &self.detail_scroll,
+            &self.scroll[View::Audit.index()],
+        );
         self.refresh(cx);
     }
 
@@ -1682,6 +1803,17 @@ impl ControlPlane {
         }
         if self.view == View::Noise && self.noise_key(pressed, cx) {
             return;
+        }
+        if self.view == View::Audit {
+            let key_char = event.keystroke.key_char.as_deref();
+            if matches!(pressed, "pageup" | "page_up" | "<") || key_char == Some("<") {
+                self.navigate_event_page(-1, cx);
+                return;
+            }
+            if matches!(pressed, "pagedown" | "page_down" | ">") || key_char == Some(">") {
+                self.navigate_event_page(1, cx);
+                return;
+            }
         }
         let alarms = self.view == View::Alarms;
         match pressed {
@@ -3415,9 +3547,47 @@ impl ControlPlane {
         let selected = self.selected_index();
         let expanded = self.expanded_event.as_deref();
 
+        let prev_enabled = api::prev_event_offset(self.event_offset).is_some();
+        let next_enabled = api::next_event_offset(self.event_offset, events.total).is_some();
+        let pagination = if let Some(info) =
+            format::format_event_page(self.event_offset, api::EVENT_PAGE_LIMIT, events.total)
+        {
+            let prev = pager_button("events-prev-page", "‹ Anterior", prev_enabled);
+            let prev = if prev_enabled {
+                prev.on_click(cx.listener(|this, _, _, cx| this.navigate_event_page(-1, cx)))
+            } else {
+                prev
+            };
+            let next = pager_button("events-next-page", "Siguiente ›", next_enabled);
+            let next = if next_enabled {
+                next.on_click(cx.listener(|this, _, _, cx| this.navigate_event_page(1, cx)))
+            } else {
+                next
+            };
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(theme().muted))
+                        .child(info),
+                )
+                .child(prev)
+                .child(next)
+        } else {
+            div()
+                .flex_none()
+                .text_size(px(11.0))
+                .text_color(rgb(theme().muted))
+                .child(format::format_showing(events.items.len(), events.total))
+        };
+
         let header = div()
             .flex()
-            .items_baseline()
+            .items_center()
             .justify_between()
             .gap(px(12.0))
             .pb(px(6.0))
@@ -3453,13 +3623,7 @@ impl ControlPlane {
                             )),
                     ),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(11.0))
-                    .text_color(rgb(theme().muted))
-                    .child(format::format_showing(events.items.len(), events.total)),
-            );
+            .child(pagination);
 
         let mut category_counts = div().flex().items_center().gap(px(8.0));
         for (category_key, category_label) in CATEGORIES {
@@ -5213,6 +5377,29 @@ fn apply_expanded_event(
     true
 }
 
+fn reset_audit_page_position(
+    selected: &mut usize,
+    expanded: &mut Option<String>,
+    detail_scroll: &ScrollHandle,
+    events_scroll: &ScrollHandle,
+) {
+    *selected = 0;
+    *expanded = None;
+    detail_scroll.set_offset(point(px(0.0), px(0.0)));
+    events_scroll.set_offset(point(px(0.0), px(0.0)));
+}
+
+fn reset_audit_for_filter_change(
+    event_offset: &mut usize,
+    selected: &mut usize,
+    expanded: &mut Option<String>,
+    detail_scroll: &ScrollHandle,
+    events_scroll: &ScrollHandle,
+) {
+    *event_offset = 0;
+    reset_audit_page_position(selected, expanded, detail_scroll, events_scroll);
+}
+
 fn preview_group_field_label(field: &str) -> &str {
     match field {
         "principal" => "principal",
@@ -5689,6 +5876,32 @@ fn action_button(
                 .bg(rgb(theme().accent_soft))
                 .border_color(rgb(theme().sel_bar))
         })
+}
+
+fn pager_button(id: &'static str, label: &'static str, enabled: bool) -> Stateful<Div> {
+    let button = div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(22.0))
+        .px(px(8.0))
+        .rounded_sm()
+        .border_1()
+        .border_color(rgb(if enabled { theme().line2 } else { theme().line }))
+        .bg(rgb(if enabled { theme().bg3 } else { theme().bg2 }))
+        .text_size(px(10.5))
+        .text_color(rgb(if enabled { theme().text } else { theme().faint }))
+        .child(label);
+    if enabled {
+        button.cursor_pointer().hover(|style| {
+            style
+                .bg(rgb(theme().accent_soft))
+                .border_color(rgb(theme().sel_bar))
+        })
+    } else {
+        button
+    }
 }
 
 fn header_bar() -> Div {
@@ -7736,6 +7949,25 @@ mod tests {
             Some("b".to_string())
         );
         assert_eq!(toggled_event_expansion(Some("a"), "a"), None);
+    }
+
+    #[test]
+    fn filter_change_resets_event_offset_selection_expansion_and_scroll() {
+        let mut offset = 400;
+        let mut selected = 3;
+        let mut expanded = Some("ev-1".to_string());
+        let detail = ScrollHandle::new();
+        let events = ScrollHandle::new();
+        detail.set_offset(point(px(0.0), px(-40.0)));
+        events.set_offset(point(px(0.0), px(-120.0)));
+
+        reset_audit_for_filter_change(&mut offset, &mut selected, &mut expanded, &detail, &events);
+
+        assert_eq!(offset, 0);
+        assert_eq!(selected, 0);
+        assert_eq!(expanded, None);
+        assert_eq!(detail.offset(), point(px(0.0), px(0.0)));
+        assert_eq!(events.offset(), point(px(0.0), px(0.0)));
     }
 
     #[test]

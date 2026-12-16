@@ -152,6 +152,26 @@ pub fn format_showing(shown: usize, total: i64) -> String {
     }
 }
 
+/// Spanish pagination summary for the Audit log, e.g.
+/// `1–200 de 5.230 · página 1/27`. Returns `None` when there are no events.
+pub fn format_event_page(offset: usize, limit: usize, total: i64) -> Option<String> {
+    if total <= 0 || limit == 0 {
+        return None;
+    }
+    let total = total as usize;
+    let offset = offset.min(((total - 1) / limit) * limit);
+    let start = offset + 1;
+    let end = offset.saturating_add(limit).min(total);
+    let page = offset / limit + 1;
+    let pages = total.div_ceil(limit);
+    Some(format!(
+        "{}–{} de {} · página {page}/{pages}",
+        format_count_dot(start),
+        format_count_dot(end),
+        format_count_dot(total),
+    ))
+}
+
 /// `≥5 en 10m` style label for an alarm rule threshold.
 pub fn format_threshold(threshold: i64, window_seconds: i64) -> String {
     let window = if window_seconds > 0 && window_seconds % 3600 == 0 {
@@ -181,12 +201,12 @@ pub fn format_size(bytes: i64) -> String {
     }
 }
 
-pub fn format_count(value: i64) -> String {
+fn group_thousands(value: i64, separator: char) -> String {
     let digits = value.unsigned_abs().to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (index, ch) in digits.chars().enumerate() {
         if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push(',');
+            out.push(separator);
         }
         out.push(ch);
     }
@@ -195,6 +215,14 @@ pub fn format_count(value: i64) -> String {
     } else {
         out
     }
+}
+
+pub fn format_count(value: i64) -> String {
+    group_thousands(value, ',')
+}
+
+fn format_count_dot(value: usize) -> String {
+    group_thousands(value as i64, '.')
 }
 
 pub fn is_online(last_seen_at: Option<&str>, now: DateTime<Utc>) -> bool {
@@ -335,6 +363,27 @@ mod tests {
         assert_eq!(format_showing(0, 12), "Mostrando 0 de 12");
         assert_eq!(format_showing(12, 12), "Mostrando 1–12 de 12");
         assert_eq!(format_showing(200, 1250), "Mostrando 1–200 de 1250");
+    }
+
+    #[test]
+    fn event_pagination_info_formats_spanish_range_and_pages() {
+        assert_eq!(format_event_page(0, 200, 0), None);
+        assert_eq!(
+            format_event_page(0, 200, 5230).as_deref(),
+            Some("1–200 de 5.230 · página 1/27")
+        );
+        assert_eq!(
+            format_event_page(5200, 200, 5230).as_deref(),
+            Some("5.201–5.230 de 5.230 · página 27/27")
+        );
+        assert_eq!(
+            format_event_page(200, 200, 350).as_deref(),
+            Some("201–350 de 350 · página 2/2")
+        );
+        assert_eq!(
+            format_event_page(1000, 200, 350).as_deref(),
+            Some("201–350 de 350 · página 2/2")
+        );
     }
 
     #[test]
