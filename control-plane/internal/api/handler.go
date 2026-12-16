@@ -27,6 +27,7 @@ type Store interface {
 	ListInstances(ctx context.Context) ([]store.Instance, error)
 	ListDatabases(ctx context.Context, instanceID string) ([]store.Database, error)
 	ListAgents(ctx context.Context) ([]store.Agent, error)
+	Dashboard(ctx context.Context, p store.DashboardParams) (store.Dashboard, error)
 	AlarmStore
 }
 
@@ -96,6 +97,7 @@ func newHandler(st Store, log *slog.Logger, deps *FactoryDeps, adminToken string
 	mux.HandleFunc("/api/databases", s.handleDatabases)
 	mux.HandleFunc("/api/agents", s.handleAgents)
 	mux.HandleFunc("/api/overview", s.handleOverview)
+	mux.HandleFunc("/api/dashboard", s.handleDashboard)
 	mux.HandleFunc("/api/alarm-rules", s.handleAlarmRules)
 	mux.HandleFunc("/api/alarm-rules/", s.handleAlarmRuleByID)
 	mux.HandleFunc("/api/incidents", s.handleIncidents)
