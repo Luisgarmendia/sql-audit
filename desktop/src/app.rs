@@ -4508,14 +4508,16 @@ impl ControlPlane {
             subtitle,
             "u actualiza el agente seleccionado · clic en Actualizar · Esc limpia el filtro",
         );
-        let table_head = table_head(&[
-            ("AGENTE", None),
-            ("INSTANCIA", None),
-            ("ESTADO", Some(88.0)),
-            ("ÚLTIMA SEÑAL", Some(96.0)),
-            ("VERSIÓN", Some(78.0)),
-            ("ACTUALIZACIÓN", Some(250.0)),
-        ]);
+        let table_head = table_head_actions(
+            &[
+                ("AGENTE", None),
+                ("INSTANCIA", None),
+                ("ESTADO", Some(88.0)),
+                ("ÚLTIMA SEÑAL", Some(96.0)),
+                ("VERSIÓN", Some(78.0)),
+            ],
+            &[("ACTUALIZACIÓN", 250.0)],
+        );
         let selected = self.selected_index();
         let mut rows: Vec<AnyElement> = Vec::new();
         if agents.is_empty() {
@@ -4574,6 +4576,7 @@ impl ControlPlane {
         let sel_rule = self.selected[6].min(alarms.rules.len().saturating_sub(1));
         let actions_row = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap(px(8.0))
@@ -4733,7 +4736,7 @@ impl ControlPlane {
                             .items_center()
                             .gap(px(4.0))
                             .px(px(6.0))
-                            .w(px(150.0))
+                            .w(px(actions_width(&INCIDENT_ACTION_LABELS)))
                             .child(
                                 action_button(
                                     SharedString::from(format!("incident-ack-{}", incident.id)),
@@ -4835,7 +4838,7 @@ impl ControlPlane {
                             .items_center()
                             .gap(px(4.0))
                             .px(px(6.0))
-                            .w(px(170.0))
+                            .w(px(actions_width(&RULE_ACTION_LABELS)))
                             .child(
                                 action_button(
                                     SharedString::from(format!("rule-toggle-{}", rule.id)),
@@ -4939,15 +4942,17 @@ impl ControlPlane {
                 in_incidents,
                 "clic o a reconocer · x resolver · s estado",
             ))
-            .child(table_head(&[
-                ("REGLA", None),
-                ("CLAVE DE GRUPO", None),
-                ("EVENTOS", Some(64.0)),
-                ("ABIERTA", Some(98.0)),
-                ("ÚLTIMO EVENTO", Some(98.0)),
-                ("ESTADO", Some(88.0)),
-                ("ACCIONES", Some(150.0)),
-            ]))
+            .child(table_head_actions(
+                &[
+                    ("REGLA", None),
+                    ("CLAVE DE GRUPO", None),
+                    ("EVENTOS", Some(64.0)),
+                    ("ABIERTA", Some(98.0)),
+                    ("ÚLTIMO EVENTO", Some(98.0)),
+                    ("ESTADO", Some(88.0)),
+                ],
+                &[("ACCIONES", actions_width(&INCIDENT_ACTION_LABELS))],
+            ))
             .child(
                 div()
                     .id("incidents-scroll")
@@ -5031,15 +5036,17 @@ impl ControlPlane {
             );
         }
         column
-            .child(table_head(&[
-                ("NOMBRE", None),
-                ("FILTRO", None),
-                ("AGRUPAR POR", None),
-                ("UMBRAL", Some(100.0)),
-                ("CANAL", Some(170.0)),
-                ("HABILITADA", Some(88.0)),
-                ("ACCIONES", Some(170.0)),
-            ]))
+            .child(table_head_actions(
+                &[
+                    ("NOMBRE", None),
+                    ("FILTRO", None),
+                    ("AGRUPAR POR", None),
+                    ("UMBRAL", Some(100.0)),
+                    ("CANAL", Some(170.0)),
+                    ("HABILITADA", Some(88.0)),
+                ],
+                &[("ACCIONES", actions_width(&RULE_ACTION_LABELS))],
+            ))
             .child(
                 div()
                     .id("rules-scroll")
@@ -6216,10 +6223,35 @@ fn category_color(category: &str) -> u32 {
 
 fn sized_cell(cell: Div, width: Option<f32>) -> Div {
     match width {
-        Some(width) => cell.flex_none().w(px(width)),
+        Some(width) => cell.flex_shrink(1.0).min_w_0().w(px(width)),
         None => cell.flex_1().min_w_0(),
     }
 }
+
+/// Column that never shrinks: used for per-row action buttons so they are
+/// never clipped; the other columns give up space (and truncate) instead.
+fn fixed_cell(cell: Div, width: f32) -> Div {
+    cell.flex_none().w(px(width))
+}
+
+/// Conservative width (px) of a cell holding `labels` as `action_button`s
+/// side by side: label text at 10.5px, button padding/border, gaps and the
+/// cell padding. Pass the longest label each button can show.
+fn actions_width(labels: &[&str]) -> f32 {
+    const CHAR_W: f32 = 6.4;
+    const BUTTON_CHROME: f32 = 18.0;
+    const GAP: f32 = 4.0;
+    const CELL_PAD: f32 = 12.0;
+    let buttons: f32 = labels
+        .iter()
+        .map(|label| label.chars().count() as f32 * CHAR_W + BUTTON_CHROME)
+        .sum();
+    let gaps = GAP * labels.len().saturating_sub(1) as f32;
+    (buttons + gaps + CELL_PAD).ceil()
+}
+
+const INCIDENT_ACTION_LABELS: [&str; 2] = ["reconocer (a)", "resolver (x)"];
+const RULE_ACTION_LABELS: [&str; 2] = ["deshabilitar (e)", "confirmar eliminar"];
 
 fn action_button(
     id: impl Into<SharedString>,
@@ -6229,11 +6261,13 @@ fn action_button(
     div()
         .id(id.into())
         .flex()
+        .flex_none()
         .items_center()
         .justify_center()
         .h(px(22.0))
         .px(px(8.0))
         .rounded_sm()
+        .whitespace_nowrap()
         .border_1()
         .border_color(rgb(theme().line2))
         .bg(rgb(theme().bg3))
@@ -6294,6 +6328,12 @@ fn header_cell(label: &str, width: Option<f32>) -> Div {
 }
 
 fn table_head(columns: &[(&str, Option<f32>)]) -> Div {
+    table_head_actions(columns, &[])
+}
+
+/// Table header whose trailing `actions` columns are fixed-width (never
+/// shrink), matching rows that use `fixed_cell` for their action buttons.
+fn table_head_actions(columns: &[(&str, Option<f32>)], actions: &[(&str, f32)]) -> Div {
     let mut head = div()
         .flex()
         .items_center()
@@ -6306,6 +6346,9 @@ fn table_head(columns: &[(&str, Option<f32>)]) -> Div {
         .child(header_gutter());
     for (label, width) in columns {
         head = head.child(header_cell(label, *width));
+    }
+    for (label, width) in actions {
+        head = head.child(fixed_cell(header_cell(label, None), *width));
     }
     head
 }
@@ -7618,16 +7661,16 @@ fn agent_row(
                         this.ask_prepare_os_for(instance_id.clone(), cx);
                     })),
                 );
-            sized_cell(cell, Some(250.0))
+            fixed_cell(cell, 250.0)
         }
-        None => sized_cell(
+        None => fixed_cell(
             div().flex().items_center().px(px(6.0)).child(
                 div()
                     .text_size(px(10.5))
                     .text_color(rgb(theme().faint))
                     .child("al día"),
             ),
-            Some(250.0),
+            250.0,
         ),
     };
     selectable_row(format!("agent-row-{}", agent.id), is_selected)
@@ -7854,6 +7897,7 @@ fn section_label(title: &str, active: bool, hint: &str) -> Div {
         .pb(px(4.0))
         .child(
             div()
+                .flex_none()
                 .text_size(px(10.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(if active {
@@ -7869,6 +7913,7 @@ fn section_label(title: &str, active: bool, hint: &str) -> Div {
         )
         .child(
             div()
+                .min_w_0()
                 .text_size(px(10.5))
                 .text_color(rgb(theme().muted))
                 .truncate()
@@ -8339,6 +8384,28 @@ fn render_loading_state(api_base: &str) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn actions_width_is_zero_chrome_for_no_buttons_and_grows_with_labels() {
+        assert_eq!(actions_width(&[]), 12.0);
+        let one = actions_width(&["abc"]);
+        assert_eq!(one, (3.0_f32 * 6.4 + 18.0 + 12.0).ceil());
+        let two = actions_width(&["abc", "abc"]);
+        assert_eq!(two, (2.0_f32 * (3.0 * 6.4 + 18.0) + 4.0 + 12.0).ceil());
+        assert!(actions_width(&["abcd"]) > one);
+    }
+
+    #[test]
+    fn actions_width_counts_chars_not_bytes() {
+        assert_eq!(actions_width(&["¿ñ?"]), actions_width(&["abc"]));
+    }
+
+    #[test]
+    fn alarm_action_columns_fit_their_buttons() {
+        // Widest labels at 10.5px (~6.4px/char) plus chrome, gaps and padding.
+        assert!(actions_width(&INCIDENT_ACTION_LABELS) >= 182.0);
+        assert!(actions_width(&RULE_ACTION_LABELS) >= 250.0);
+    }
 
     #[test]
     fn dashboard_empty_state_names_the_window_and_suggests_a_wider_range() {

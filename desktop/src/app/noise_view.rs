@@ -1096,14 +1096,18 @@ impl ControlPlane {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(table_head(&[
-                ("ÁMBITO", Some(130.0)),
-                ("CAMPO", Some(100.0)),
-                ("PATRÓN", None),
-                ("NOTA", Some(200.0)),
-                ("ESTADO", Some(96.0)),
-                ("", Some(96.0)),
-            ]))
+            .child(table_head_actions(
+                &[
+                    ("ÁMBITO", Some(130.0)),
+                    ("CAMPO", Some(100.0)),
+                    ("PATRÓN", None),
+                    ("NOTA", Some(200.0)),
+                ],
+                &[
+                    ("ESTADO", actions_width(&["○ deshabilitada"])),
+                    ("", actions_width(&["Eliminar (d)"])),
+                ],
+            ))
             .child(
                 div()
                     .id("noise-rules-scroll")
@@ -1174,37 +1178,41 @@ impl ControlPlane {
             .child(row_gutter(selected))
             .child(select)
             .child(
-                div().flex_none().w(px(96.0)).px(px(4.0)).child(
-                    action_button(
-                        SharedString::from(format!("noise-toggle-{index}")),
-                        state_label,
-                        state_color,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.noise.sel_rule = index;
-                        this.toggle_noise_rule(index, cx);
-                    })),
-                ),
+                fixed_cell(div(), actions_width(&["○ deshabilitada"]))
+                    .px(px(4.0))
+                    .child(
+                        action_button(
+                            SharedString::from(format!("noise-toggle-{index}")),
+                            state_label,
+                            state_color,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.noise.sel_rule = index;
+                            this.toggle_noise_rule(index, cx);
+                        })),
+                    ),
             )
             .child(
-                div().flex_none().w(px(96.0)).px(px(4.0)).child(
-                    action_button(
-                        SharedString::from(format!("noise-delete-{index}")),
-                        if confirming {
-                            "¿Confirmar?"
-                        } else {
-                            "Eliminar (d)"
-                        },
-                        if confirming {
-                            theme().danger
-                        } else {
-                            theme().muted
-                        },
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.delete_noise_rule(index, cx);
-                    })),
-                ),
+                fixed_cell(div(), actions_width(&["Eliminar (d)"]))
+                    .px(px(4.0))
+                    .child(
+                        action_button(
+                            SharedString::from(format!("noise-delete-{index}")),
+                            if confirming {
+                                "¿Confirmar?"
+                            } else {
+                                "Eliminar (d)"
+                            },
+                            if confirming {
+                                theme().danger
+                            } else {
+                                theme().muted
+                            },
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.delete_noise_rule(index, cx);
+                        })),
+                    ),
             )
             .into_any_element()
     }
