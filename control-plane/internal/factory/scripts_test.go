@@ -1,0 +1,288 @@
+package factory
+
+import (
+	"errors"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sqlaudit/control-plane/internal/store"
+)
+
+var scriptNow = time.Date(2025, 3, 4, 5, 6, 7, 0, time.UTC)
+
+func scriptInst() store.InstanceRecord {
+	return store.InstanceRecord{
+		ID: "sql-01", Name: "SQL 01", Engine: "sqlserver", Host: "db01",
+		Categories: "login,dml", AuditPath: `E:\Audits\sql01\*.sqlaudit`, SQLAuth: "windows",
+	}
+}
+
+func gen(t *testing.T, inst store.InstanceRecord, name string, p map[string]string) string {
+	t.Helper()
+	out, err := GenerateScript(inst, name, p, scriptNow)
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return out
+}
+
+var (
+	blockComment = regexp.MustCompile(`(?s)/\*.*?\*/`)
+	lineComment  = regexp.MustCompile(`(?m)--.*$`)
+)
+
+func stripComments(s string) string {
+	return lineComment.ReplaceAllString(blockComment.ReplaceAllString(s, ""), "")
+}
+
+func isValidation(err error) bool {
+	var ve *ValidationError
+	return errors.As(err, &ve)
+}
+
+func TestScriptCatalog(t *testing.T) {
+	want := []string{"server-audit", "server-spec", "database-spec", "agent-permissions", "verify", "rollback"}
+	got := Scripts()
+	if len(got) != len(want) {
+		t.Fatalf("got %d scripts", len(got))
+	}
+	for i, s := range got {
+		if s.Name != want[i] || s.Title == "" || s.Description == "" {
+			t.Errorf("script %d = %+v", i, s)
+		}
+		for _, o := range s.Options {
+			if o.Key == "" || o.Label == "" || !strings.Contains("string int list bool", o.Type) {
+				t.Errorf("%s bad option %+v", s.Name, o)
+			}
+		}
+	}
+}
+
+func TestAllScriptsCommon(t *testing.T) {
+	for _, s := range Scripts() {
+		out := gen(t, scriptInst(), s.Name, map[string]string{"databases": "AppDb"})
+		for _, want := range []string{"sql-01", "SQL 01", "2025-03-04T05:06:07Z", "SET NOCOUNT ON;"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("%s missing %q", s.Name, want)
+			}
+		}
+		if s.Name != "rollback" && strings.Contains(strings.ToUpper(out), "DROP ") {
+			t.Errorf("%s contains DROP", s.Name)
+		}
+	}
+}
+
+func TestServerAuditScript(t *testing.T) {
+	out := gen(t, scriptInst(), "server-audit", nil)
+	for _, want := range []string{
+		"IF NOT EXISTS (SELECT 1 FROM sys.server_audits WHERE name = N'SqlAuditPlatform')",
+		"CREATE SERVER AUDIT [SqlAuditPlatform]", `FILEPATH = N'E:\Audits\sql01\'`,
+		"MAXSIZE = 256 MB", "MAX_ROLLOVER_FILES = 50", "RESERVE_DISK_SPACE = OFF",
+		"QUEUE_DELAY = 1000", "ON_FAILURE = CONTINUE", "ALTER SERVER AUDIT [SqlAuditPlatform] WITH (STATE = ON)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "sqlaudit'") || strings.Contains(stripComments(out), "WHERE server_principal_name") {
+		t.Error("unexpected pattern or predicate")
+	}
+	out = gen(t, scriptInst(), "server-audit", map[string]string{
+		"audit_dir": `F:\O'Brien`, "max_size_mb": "512", "max_files": "7",
+		"exclude_principals": `NT SERVICE\*, svc_?bk,`,
+	})
+	for _, want := range []string{
+		`FILEPATH = N'F:\O''Brien\'`, "MAXSIZE = 512 MB", "MAX_ROLLOVER_FILES = 7",
+		`WHERE server_principal_name NOT LIKE 'NT SERVICE\%' AND server_principal_name NOT LIKE 'svc__bk'`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q\n%s", want, out)
+		}
+	}
+	inst := scriptInst()
+	inst.AuditPath = ""
+	if out := gen(t, inst, "server-audit", nil); !strings.Contains(out, `FILEPATH = N'D:\SqlAudit\'`) {
+		t.Errorf("default dir missing:\n%s", out)
+	}
+}
+
+func TestServerSpecScript(t *testing.T) {
+	out := gen(t, scriptInst(), "server-spec", nil)
+	for _, want := range []string{
+		"CREATE SERVER AUDIT SPECIFICATION [SqlAuditPlatform_Server]", "FOR SERVER AUDIT [SqlAuditPlatform]",
+		"ADD (SUCCESSFUL_LOGIN_GROUP)", "ADD (FAILED_LOGIN_GROUP)", "ADD (SCHEMA_OBJECT_ACCESS_GROUP)",
+		"WITH (STATE = ON)", "IF NOT EXISTS (SELECT 1 FROM sys.server_audit_specifications WHERE name = N'SqlAuditPlatform_Server')",
+		"STATE = OFF", "noisiest", "sys.server_audit_specification_details",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "BACKUP_RESTORE_GROUP") {
+		t.Error("unselected group")
+	}
+	out = gen(t, scriptInst(), "server-spec", map[string]string{"categories": "admin"})
+	if !strings.Contains(out, "BACKUP_RESTORE_GROUP") || strings.Contains(out, "FAILED_LOGIN_GROUP") {
+		t.Errorf("categories option ignored:\n%s", out)
+	}
+	if _, err := GenerateScript(scriptInst(), "server-spec", map[string]string{"categories": "bogus"}, scriptNow); !isValidation(err) {
+		t.Errorf("bad category err = %v", err)
+	}
+}
+
+func TestDatabaseSpecScript(t *testing.T) {
+	out := gen(t, scriptInst(), "database-spec", map[string]string{"databases": "AppDb, Other", "schema": "sales"})
+	for _, want := range []string{
+		"USE [AppDb];", "USE [Other];",
+		"CREATE DATABASE AUDIT SPECIFICATION [SqlAuditPlatform_DB]", "FOR SERVER AUDIT [SqlAuditPlatform]",
+		"ADD (INSERT ON SCHEMA::[sales] BY [public])", "ADD (UPDATE ON SCHEMA::[sales] BY [public])",
+		"ADD (DELETE ON SCHEMA::[sales] BY [public])", "WITH (STATE = ON)",
+		"IF NOT EXISTS (SELECT 1 FROM sys.database_audit_specifications WHERE name = N'SqlAuditPlatform_DB')",
+		"SET NOEXEC ON", "SET NOEXEC OFF",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "SELECT ON SCHEMA") {
+		t.Error("default actions should not include SELECT")
+	}
+	out = gen(t, scriptInst(), "database-spec", map[string]string{"databases": "x", "actions": "select,execute"})
+	if !strings.Contains(out, "ADD (SELECT ON SCHEMA::[dbo] BY [public])") || !strings.Contains(out, "ADD (EXECUTE ON SCHEMA::[dbo]") {
+		t.Errorf("actions ignored:\n%s", out)
+	}
+}
+
+func TestOptionValidation(t *testing.T) {
+	bad := []struct {
+		script string
+		p      map[string]string
+	}{
+		{"database-spec", nil},
+		{"database-spec", map[string]string{"databases": " , "}},
+		{"database-spec", map[string]string{"databases": "x]y"}},
+		{"database-spec", map[string]string{"databases": "a\nb"}},
+		{"database-spec", map[string]string{"databases": "a", "schema": "d]bo"}},
+		{"database-spec", map[string]string{"databases": "a", "actions": "TRUNCATE"}},
+		{"server-audit", map[string]string{"max_size_mb": "abc"}},
+		{"server-audit", map[string]string{"max_size_mb": "1"}},
+		{"server-audit", map[string]string{"max_files": "0"}},
+		{"server-audit", map[string]string{"audit_dir": "a\nb"}},
+		{"server-audit", map[string]string{"exclude_principals": "a\x00b"}},
+		{"agent-permissions", map[string]string{"service_account": "a]b"}},
+	}
+	for _, c := range bad {
+		out, err := GenerateScript(scriptInst(), c.script, c.p, scriptNow)
+		if !isValidation(err) || out != "" {
+			t.Errorf("%s %v: out=%q err=%v", c.script, c.p, out, err)
+		}
+	}
+	if _, err := GenerateScript(scriptInst(), "nope", nil, scriptNow); !errors.Is(err, ErrUnknownScript) {
+		t.Errorf("unknown script err = %v", err)
+	}
+}
+
+func TestDatabaseNameQuotedAndLiteralEscaped(t *testing.T) {
+	out := gen(t, scriptInst(), "database-spec", map[string]string{"databases": "O'Neil db"})
+	for _, want := range []string{"USE [O'Neil db];", "DB_ID(N'O''Neil db')"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q\n%s", want, out)
+		}
+	}
+}
+
+func TestAgentPermissionsScript(t *testing.T) {
+	out := gen(t, scriptInst(), "agent-permissions", nil)
+	for _, want := range []string{
+		`N'NT AUTHORITY\SYSTEM'`, "CREATE LOGIN", "FROM WINDOWS", "sys.server_principals",
+		"SERVERPROPERTY('ProductMajorVersion')", ">= 16", "VIEW SERVER SECURITY AUDIT", "CONTROL SERVER", "QUOTENAME",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q\n%s", want, out)
+		}
+	}
+	out = gen(t, scriptInst(), "agent-permissions", map[string]string{"service_account": `CORP\svc'x`})
+	if !strings.Contains(out, `N'CORP\svc''x'`) {
+		t.Errorf("literal not escaped:\n%s", out)
+	}
+
+	inst := scriptInst()
+	inst.SQLAuth, inst.SQLUsername = "sql", "audit_agent"
+	inst.SQLPasswordEnc = []byte("ciphertext-should-never-appear")
+	out = gen(t, inst, "agent-permissions", nil)
+	for _, want := range []string{"N'audit_agent'", "<<SET_A_STRONG_PASSWORD>>", "CHECK_POLICY = ON", "VIEW SERVER SECURITY AUDIT"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "ciphertext") || strings.Contains(out, "FROM WINDOWS") {
+		t.Error("sql variant leaked secret or used windows login")
+	}
+	inst.SQLUsername = ""
+	if _, err := GenerateScript(inst, "agent-permissions", nil, scriptNow); !isValidation(err) {
+		t.Errorf("empty sql username err = %v", err)
+	}
+}
+
+func TestVerifyScriptIsReadOnly(t *testing.T) {
+	out := gen(t, scriptInst(), "verify", nil)
+	for _, want := range []string{
+		"sys.server_audits", "is_state_enabled", "sys.server_file_audits", "log_file_path",
+		"sys.server_audit_specifications", "sys.server_audit_specification_details", "sys.database_audit_specifications",
+		"sys.databases", "sp_executesql", "sys.dm_server_audit_status", "audit_file_path", "audit_file_size", "fn_get_audit_file",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	code := strings.ToUpper(stripComments(out))
+	for _, bad := range []string{"CREATE SERVER", "CREATE LOGIN", "GRANT ", "ALTER SERVER", "ALTER DATABASE", "DELETE ", "UPDATE ", "DROP "} {
+		if strings.Contains(code, bad) {
+			t.Errorf("verify contains %q", bad)
+		}
+	}
+}
+
+func TestRollbackScript(t *testing.T) {
+	out := gen(t, scriptInst(), "rollback", nil)
+	code := stripComments(out)
+	for _, want := range []string{
+		"ALTER SERVER AUDIT SPECIFICATION [SqlAuditPlatform_Server]", "ALTER SERVER AUDIT [SqlAuditPlatform] WITH (STATE = OFF)",
+		"ALTER DATABASE AUDIT SPECIFICATION", "STATE = OFF",
+	} {
+		if !strings.Contains(code, want) {
+			t.Errorf("active code missing %q\n%s", want, out)
+		}
+	}
+	if strings.Contains(strings.ToUpper(code), "DROP ") {
+		t.Errorf("DROP outside comment:\n%s", code)
+	}
+	for _, want := range []string{"/*", "DROP SERVER AUDIT SPECIFICATION [SqlAuditPlatform_Server]", "DROP SERVER AUDIT [SqlAuditPlatform]", "DROP DATABASE AUDIT SPECIFICATION", "WARNING", "uncomment"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+}
+
+func TestHeaderSanitizesInstanceName(t *testing.T) {
+	inst := scriptInst()
+	inst.Name = "x\nDROP LOGIN sa;--"
+	out := gen(t, inst, "server-spec", nil)
+	if strings.Contains(stripComments(out), "DROP LOGIN") {
+		t.Errorf("name escaped the header comment:\n%s", out)
+	}
+}
+
+func TestSetupSQLAuditEqualsServerAuditPlusSpec(t *testing.T) {
+	inst := scriptInst()
+	want := gen(t, inst, "server-audit", nil) + "\n" + gen(t, inst, "server-spec", nil)
+	if got := setupSQLAuditScript(inst, scriptNow); got != want {
+		t.Errorf("bundle script differs from generator output:\n%s", got)
+	}
+	inst.AuditPath = ""
+	if got := setupSQLAuditScript(inst, scriptNow); !strings.Contains(got, "N'$(AUDIT_DIR)'") {
+		t.Errorf("bundle without audit path must keep the sqlcmd variable:\n%s", got)
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sqlaudit/control-plane/internal/ca"
 	"github.com/sqlaudit/control-plane/internal/store"
@@ -137,7 +138,7 @@ func PrepareAgent(ctx context.Context, st *store.Store, authority *ca.CA, opts O
 		{"install-windows.ps1", []byte(windowsInstallScript(cfg, inst.ID)), 0o644},
 		{"run-agent.cmd", []byte(runAgentCmd(cfg)), 0o644},
 		{"run-agent.sh", []byte(runAgentSh(cfg)), 0o755},
-		{"setup-sql-audit.sql", []byte(setupSQLAuditScript(inst.Categories)), 0o644},
+		{"setup-sql-audit.sql", []byte(setupSQLAuditScript(inst, time.Now())), 0o644},
 		{"README.txt", []byte(readmeText(cfg, inst.ID)), 0o644},
 	}
 	files, err := writeZip(w, entries)
@@ -363,48 +364,6 @@ var categoryGroups = []struct {
 	{"ddl", []string{"DATABASE_OBJECT_CHANGE_GROUP", "SCHEMA_OBJECT_CHANGE_GROUP", "DATABASE_CHANGE_GROUP"}},
 	{"dml", []string{"SCHEMA_OBJECT_ACCESS_GROUP"}},
 	{"admin", []string{"BACKUP_RESTORE_GROUP", "SERVER_STATE_CHANGE_GROUP"}},
-}
-
-// setupSQLAuditScript returns an idempotent T-SQL script creating the server
-// audit and specification for categories (CSV; empty selects all). It skips
-// everything when the audit already exists and never drops anything.
-func setupSQLAuditScript(categories string) string {
-	selected := map[string]bool{}
-	for _, c := range strings.Split(categories, ",") {
-		selected[strings.ToLower(strings.TrimSpace(c))] = true
-	}
-	all := len(selected) == 1 && selected[""]
-	var groups []string
-	for _, cg := range categoryGroups {
-		if all || selected[cg.category] {
-			groups = append(groups, cg.groups...)
-		}
-	}
-	var b strings.Builder
-	b.WriteString("-- SQL Audit: creates the SQL Server audit the agent reads. Safe to re-run:\n")
-	b.WriteString("-- nothing is changed when the audit already exists, and nothing is removed.\n")
-	b.WriteString("-- Run with sqlcmd, passing the audit folder (must exist and be writable by the\n")
-	b.WriteString("-- SQL Server service account). AUDIT_PATH in agent.conf is the file pattern\n")
-	b.WriteString("-- <dir>\\*.sqlaudit, e.g. D:\\SqlAudit\\*.sqlaudit, not just the folder:\n")
-	b.WriteString("--   sqlcmd -S <host> -E -i setup-sql-audit.sql -v AUDIT_DIR=\"D:\\SqlAudit\"\n")
-	b.WriteString("USE [master];\nGO\n\n")
-	b.WriteString("IF NOT EXISTS (SELECT 1 FROM sys.server_audits WHERE name = N'SqlAuditPlatform')\nBEGIN\n")
-	b.WriteString("    CREATE SERVER AUDIT [SqlAuditPlatform]\n")
-	b.WriteString("    TO FILE (FILEPATH = N'$(AUDIT_DIR)', MAXSIZE = 100 MB, MAX_ROLLOVER_FILES = 20, RESERVE_DISK_SPACE = OFF)\n")
-	b.WriteString("    WITH (QUEUE_DELAY = 1000, ON_FAILURE = CONTINUE);\n\n")
-	b.WriteString("    CREATE SERVER AUDIT SPECIFICATION [SqlAuditPlatform_Spec]\n")
-	b.WriteString("    FOR SERVER AUDIT [SqlAuditPlatform]\n")
-	for i, g := range groups {
-		sep := ","
-		if i == len(groups)-1 {
-			sep = ""
-		}
-		b.WriteString("        ADD (" + g + ")" + sep + "\n")
-	}
-	b.WriteString("    WITH (STATE = ON);\n\n")
-	b.WriteString("    ALTER SERVER AUDIT [SqlAuditPlatform] WITH (STATE = ON);\n")
-	b.WriteString("END\nGO\n")
-	return b.String()
 }
 
 func readmeText(cfg agentConfig, instanceID string) string {

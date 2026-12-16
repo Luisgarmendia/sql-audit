@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/sqlaudit/control-plane/internal/ca"
 	"github.com/sqlaudit/control-plane/internal/store"
@@ -53,7 +54,7 @@ func PrepareInstaller(ctx context.Context, st *store.Store, authority *ca.CA, op
 		{"client.crt", m.certPEM, 0o644},
 		{"client.key", m.keyPEM, 0o600},
 		{"ca.crt", m.caPEM, 0o644},
-		{"setup-sql-audit.sql", []byte(setupSQLAuditScript(m.inst.Categories)), 0o644},
+		{"setup-sql-audit.sql", []byte(setupSQLAuditScript(m.inst, time.Now())), 0o644},
 		{"README.txt", []byte(installerReadme(osName, m.cfg, m.inst.ID)), 0o644},
 	}
 	var out bytes.Buffer

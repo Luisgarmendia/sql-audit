@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sqlaudit/control-plane/internal/ca"
 	"github.com/sqlaudit/control-plane/internal/store"
@@ -316,7 +317,7 @@ func TestSetupSQLAuditScript(t *testing.T) {
 }
 
 func TestSetupSQLAuditAllGroups(t *testing.T) {
-	got := setupSQLAuditScript("permission,ddl,dml")
+	got := setupSQLAuditScript(store.InstanceRecord{Categories: "permission,ddl,dml"}, time.Now())
 	for _, g := range []string{
 		"SERVER_PERMISSION_CHANGE_GROUP", "DATABASE_PERMISSION_CHANGE_GROUP",
 		"SERVER_ROLE_MEMBER_CHANGE_GROUP", "DATABASE_ROLE_MEMBER_CHANGE_GROUP",

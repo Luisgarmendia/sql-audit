@@ -213,8 +213,9 @@ func (s *server) handleGetInstance(w http.ResponseWriter, r *http.Request, id st
 }
 
 // handleInstanceSub serves PATCH/GET /api/instances/{id},
-// /api/instances/{id}/agent-bundle (advanced/manual ZIP) and
-// /api/instances/{id}/agent-installer (self-contained installer).
+// /api/instances/{id}/agent-bundle (advanced/manual ZIP),
+// /api/instances/{id}/agent-installer (self-contained installer) and
+// /api/instances/{id}/scripts[/{name}] (generated T-SQL).
 func (s *server) handleInstanceSub(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, "/api/instances/")
 	id, sub, ok := strings.Cut(rest, "/")
@@ -231,6 +232,15 @@ func (s *server) handleInstanceSub(w http.ResponseWriter, r *http.Request) {
 		default:
 			s.handleNotFound(w, r)
 		}
+		return
+	}
+	if id != "" && (sub == "scripts" || strings.HasPrefix(sub, "scripts/")) {
+		name := strings.TrimPrefix(sub, "scripts/")
+		if sub != "scripts" && (name == "" || strings.Contains(name, "/")) {
+			s.handleNotFound(w, r)
+			return
+		}
+		s.handleScripts(w, r, id, name, sub == "scripts")
 		return
 	}
 	if id == "" || (sub != "agent-bundle" && sub != "agent-installer") {
@@ -355,4 +365,55 @@ func (s *server) serveInstaller(w http.ResponseWriter, r *http.Request, id strin
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Length", strconv.Itoa(buf.Len()))
 	_, _ = w.Write(buf.Bytes())
+}
+
+// handleScripts serves GET /api/instances/{id}/scripts (catalog) and
+// GET /api/instances/{id}/scripts/{name}?<options> (T-SQL, text/plain).
+// name is empty for the catalog; download=1 adds a Content-Disposition header.
+func (s *server) handleScripts(w http.ResponseWriter, r *http.Request, id string, name string, list bool) {
+	if !requireGET(w, r) {
+		return
+	}
+	if s.factoryUnavailable(w) {
+		return
+	}
+	inst, err := s.factory.Store.GetInstance(r.Context(), id)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "instance not found")
+		return
+	}
+	if err != nil {
+		s.log.Error("get instance failed", "instance_id", id, "error", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	if list {
+		writeJSON(w, http.StatusOK, factory.Scripts())
+		return
+	}
+	query := r.URL.Query()
+	params := make(map[string]string, len(query))
+	for k := range query {
+		params[k] = query.Get(k)
+	}
+	script, err := factory.GenerateScript(inst, name, params, time.Now())
+	var ve *factory.ValidationError
+	switch {
+	case errors.Is(err, factory.ErrUnknownScript):
+		writeError(w, http.StatusNotFound, "script not found")
+		return
+	case errors.As(err, &ve):
+		writeError(w, http.StatusBadRequest, ve.Error())
+		return
+	case err != nil:
+		s.log.Error("generate script failed", "instance_id", id, "script", name, "error", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	if query.Get("download") == "1" {
+		w.Header().Set("Content-Disposition", `attachment; filename="sqlaudit-`+id+`-`+name+`.sql"`)
+	}
+	_, _ = w.Write([]byte(script))
 }
