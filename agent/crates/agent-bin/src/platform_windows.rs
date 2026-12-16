@@ -177,7 +177,7 @@ fn register_uninstall_entry(dir: &str) -> Result<()> {
     let (key, _) = RegKey::predef(HKEY_LOCAL_MACHINE)
         .create_subkey_with_flags(plan::uninstall_key(), KEY_WRITE)
         .context("creating the Add/Remove Programs entry")?;
-    for (name, value) in plan::uninstall_values(dir, env!("CARGO_PKG_VERSION")) {
+    for (name, value) in plan::uninstall_values(dir, agent_core::VERSION) {
         match value {
             RegValue::Str(s) => key.set_value(name, &s),
             RegValue::Dword(d) => key.set_value(name, &d),

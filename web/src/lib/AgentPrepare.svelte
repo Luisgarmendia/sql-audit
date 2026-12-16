@@ -1,6 +1,6 @@
 <script>
   import { onDestroy } from "svelte";
-  import { apiDownload } from "./api.js";
+  import { apiDownload, downloadBlob } from "./api.js";
 
   let { instance } = $props();
 
@@ -16,10 +16,9 @@
   }
 
   async function download(kind) {
+    if (busy) return;
     busy = true;
     error = "";
-    done = null;
-    revoke();
     try {
       const { blob, filename } = await apiDownload(
         "/api/instances/" + encodeURIComponent(instance.id) + "/agent-" + kind + "?os=" + os
@@ -31,15 +30,14 @@
             ? "sqlaudit-agent-setup-" + instance.id + ".exe"
             : "sqlaudit-agent-" + instance.id + ".run"
           : "sqlaudit-agent-" + instance.id + "-" + os + ".zip");
+      const saved = await downloadBlob(name, blob);
+      if (!saved) return;
+      revoke();
       url = URL.createObjectURL(blob);
-      done = { name, url, os };
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = name;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
+      done = { name: saved.filename || name, url, os };
     } catch (err) {
+      revoke();
+      done = null;
       error = err instanceof Error ? err.message : String(err);
     } finally {
       busy = false;

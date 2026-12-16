@@ -1,7 +1,7 @@
 <script>
   import { fmtExact, fmtRelative } from "./format.js";
 
-  let { rows, loading, now } = $props();
+  let { rows, loading, now, onUpdate } = $props();
 
   const skeletonRows = Array.from({ length: 5 });
 </script>
@@ -62,7 +62,24 @@
                 <span class="c-faint">never</span>
               {/if}
             </td>
-            <td class="c-dim">{agent.version || "—"}</td>
+            <td>
+              <span class="agent-version">
+                <span class="c-dim">{agent.version ? "v" + agent.version : "—"}</span>
+                {#if agent.update_available}
+                  <span class="update-badge">
+                    {agent.latest_version ? "update → v" + agent.latest_version : "update available"}
+                  </span>
+                  <button
+                    type="button"
+                    class="copy-btn"
+                    title={"Prepare the updated agent for " + (agent.instance_id || agent.id)}
+                    onclick={() => onUpdate?.(agent)}
+                  >
+                    Update
+                  </button>
+                {/if}
+              </span>
+            </td>
             <td class="c-dim">{agent.status || "—"}</td>
           </tr>
         {/each}

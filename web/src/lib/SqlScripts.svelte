@@ -1,6 +1,6 @@
 <script>
   import { onDestroy, onMount, tick } from "svelte";
-  import { apiDownload, apiJSON } from "./api.js";
+  import { apiDownload, apiJSON, downloadBlob } from "./api.js";
 
   let { instance, onClose } = $props();
 
@@ -14,6 +14,7 @@
   let genError = $state("");
   let generating = $state(false);
   let copied = $state("");
+  let savedName = $state("");
   let panelEl = $state();
   let returnFocus = null;
   let copyTimer = null;
@@ -48,6 +49,7 @@
     generated = false;
     genError = "";
     generating = false;
+    savedName = "";
     const found = (scripts || []).find((s) => s.name === name);
     const next = {};
     for (const opt of found?.options ?? []) {
@@ -95,15 +97,12 @@
     genError = "";
     try {
       const { blob, filename } = await apiDownload(query(true));
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = filename || "sqlaudit-" + instance.id + "-" + script.name + ".sql";
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      const name = filename || "sqlaudit-" + instance.id + "-" + script.name + ".sql";
+      const saved = await downloadBlob(name, blob);
+      if (!saved) return;
+      savedName = saved.filename || name;
     } catch (err) {
+      savedName = "";
       genError = errMsg(err);
     }
   }
@@ -240,6 +239,9 @@
 
           {#if genError}
             <p class="form-error" role="alert">{genError}</p>
+          {/if}
+          {#if savedName}
+            <p class="form-ok" role="status">saved <b>{savedName}</b></p>
           {/if}
 
           {#if generated}

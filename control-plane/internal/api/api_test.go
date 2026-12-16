@@ -16,6 +16,7 @@ import (
 
 	"github.com/sqlaudit/control-plane/internal/api"
 	"github.com/sqlaudit/control-plane/internal/store"
+	"github.com/sqlaudit/control-plane/internal/version"
 )
 
 func strPtr(s string) *string { return &s }
@@ -29,6 +30,14 @@ func newTestHandler(t *testing.T) (http.Handler, *store.Store) {
 	t.Cleanup(func() { _ = st.Close() })
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	return withToken(api.NewHandler(st, log, testAdminToken)), st
+}
+
+func newTestHandlerWithVersion(t *testing.T, v string) (http.Handler, *store.Store) {
+	t.Helper()
+	prev := version.Version
+	version.Version = v
+	t.Cleanup(func() { version.Version = prev })
+	return newTestHandler(t)
 }
 
 var (
@@ -754,16 +763,80 @@ func TestAgentsEndpoint(t *testing.T) {
 	first := rows[0]
 	if first["id"] != "ag1" || first["instance_id"] != "i1" || first["version"] != "1.2.3" ||
 		first["status"] != "online" || first["online"] != false ||
-		first["last_seen_at"] != "2026-02-01T09:00:00Z" {
+		first["last_seen_at"] != "2026-02-01T09:00:00Z" ||
+		first["latest_version"] != "dev" || first["update_available"] != false {
 		t.Fatalf("unexpected ag1 row: %#v", first)
 	}
 	second := rows[1]
 	if second["id"] != "ag2" || second["instance_id"] != "i2" || second["online"] != false ||
-		second["last_seen_at"] != "2026-02-01T09:01:00Z" {
+		second["last_seen_at"] != "2026-02-01T09:01:00Z" ||
+		second["latest_version"] != "dev" || second["update_available"] != false {
 		t.Fatalf("unexpected ag2 row: %#v", second)
 	}
-	if len(first) != 6 {
-		t.Fatalf("agent row has %d keys, want 6: %#v", len(first), first)
+	if len(first) != 8 {
+		t.Fatalf("agent row has %d keys, want 8: %#v", len(first), first)
+	}
+}
+
+func TestAgentsUpdateAvailable(t *testing.T) {
+	h, st := newTestHandlerWithVersion(t, "0.1.6")
+	ctx := context.Background()
+	now := time.Now().UTC()
+	cases := []struct {
+		id      string
+		version string
+		want    bool
+	}{
+		{"ag-same", "0.1.6", false},
+		{"ag-old", "0.1.0", true},
+		{"ag-empty", "", false},
+		{"ag-dev", "dev", false},
+	}
+	for _, tc := range cases {
+		if err := st.UpsertAgent(ctx, tc.id, "i-"+tc.id, tc.version, now); err != nil {
+			t.Fatalf("upsert %s: %v", tc.id, err)
+		}
+	}
+	rec := get(t, h, "/api/agents")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	byID := map[string]map[string]any{}
+	for _, row := range decodeObjects(t, rec.Body.Bytes()) {
+		id, _ := row["id"].(string)
+		byID[id] = row
+	}
+	if len(byID) != len(cases) {
+		t.Fatalf("got %d agents, want %d", len(byID), len(cases))
+	}
+	for _, tc := range cases {
+		row, ok := byID[tc.id]
+		if !ok {
+			t.Fatalf("missing agent %s in %v", tc.id, byID)
+		}
+		if row["version"] != tc.version || row["latest_version"] != "0.1.6" || row["update_available"] != tc.want {
+			t.Fatalf("agent %s row = %#v, want version=%q latest=0.1.6 update=%v", tc.id, row, tc.version, tc.want)
+		}
+	}
+}
+
+func TestAgentsUpdateAvailableDevControlPlane(t *testing.T) {
+	h, st := newTestHandlerWithVersion(t, "dev")
+	ctx := context.Background()
+	now := time.Now().UTC()
+	if err := st.UpsertAgent(ctx, "ag-old", "i-old", "0.1.0", now); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	rec := get(t, h, "/api/agents")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	rows := decodeObjects(t, rec.Body.Bytes())
+	if len(rows) != 1 {
+		t.Fatalf("got %d agents, want 1", len(rows))
+	}
+	if rows[0]["latest_version"] != "dev" || rows[0]["update_available"] != false {
+		t.Fatalf("unexpected row: %#v", rows[0])
 	}
 }
 
@@ -805,7 +878,7 @@ func TestOverviewEndpoint(t *testing.T) {
 		t.Fatalf("decode: %v", err)
 	}
 	if body["event_count"] != float64(4) || body["agents_online"] != float64(0) ||
-		body["last_event_at"] != "2026-02-01T09:00:04Z" {
+		body["last_event_at"] != "2026-02-01T09:00:04Z" || body["version"] != "dev" {
 		t.Fatalf("unexpected overview: %#v", body)
 	}
 	byCat := decodeCounts(t, body["events_by_category"])
@@ -813,11 +886,26 @@ func TestOverviewEndpoint(t *testing.T) {
 	if !equalCounts(byCat, want) {
 		t.Fatalf("events_by_category = %#v, want %v", byCat, want)
 	}
-	if len(body) != 4 {
-		t.Fatalf("overview has %d keys, want 4: %#v", len(body), body)
+	if len(body) != 5 {
+		t.Fatalf("overview has %d keys, want 5: %#v", len(body), body)
 	}
 	if _, ok := body["active_agents"]; ok {
 		t.Fatalf("overview still exposes active_agents: %#v", body)
+	}
+}
+
+func TestOverviewReportsInjectedVersion(t *testing.T) {
+	h, _ := newTestHandlerWithVersion(t, "0.1.6")
+	rec := get(t, h, "/api/overview")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if body["version"] != "0.1.6" {
+		t.Fatalf("version = %#v, want 0.1.6", body["version"])
 	}
 }
 

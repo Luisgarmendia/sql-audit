@@ -42,6 +42,7 @@ FLAGS:
     --start-from <now|beginning>, --categories, --controld-addr, --instance-id,
     --buffer-path, --buffer-max-bytes, --tls-cert, --tls-key, --tls-ca, --tls-domain
                    settings; precedence: flags > SQLAUDIT_<KEY> env > agent.conf
+    --version      print the agent version and exit
     -h, --help     show this help
 ";
 
@@ -50,6 +51,10 @@ fn main() -> Result<ExitCode> {
     match args.first().map(String::as_str) {
         Some("--help" | "-h") => {
             print!("{HELP}");
+            Ok(ExitCode::SUCCESS)
+        }
+        Some("--version") => {
+            println!("{}", agent_core::VERSION);
             Ok(ExitCode::SUCCESS)
         }
         Some("service") => service::run(args[1..].to_vec()),

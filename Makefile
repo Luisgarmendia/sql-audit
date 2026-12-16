@@ -1,4 +1,5 @@
 VERSION ?= 0.1.6
+GO_VERSION_LDFLAGS := -X github.com/sqlaudit/control-plane/internal/version.Version=$(VERSION)
 
 .PHONY: build lint fmt test web-install web-build desktop-build desktop-run host-installer
 
@@ -15,8 +16,8 @@ desktop-run:
 	cd desktop && cargo run
 
 build: web-build
-	cd control-plane && go build ./...
-	cd agent && cargo build
+	cd control-plane && go build -ldflags "$(GO_VERSION_LDFLAGS)" ./...
+	cd agent && SQLAUDIT_VERSION=$(VERSION) cargo build
 
 lint:
 	cd proto && buf lint
@@ -33,9 +34,9 @@ test:
 	cd agent && cargo test --workspace
 
 host-installer:
-	cd control-plane && go build -o dist/controld.exe ./cmd/controld
+	cd control-plane && go build -ldflags "$(GO_VERSION_LDFLAGS)" -o dist/controld.exe ./cmd/controld
 	cd desktop && cargo build --release --bin sql-audit-desktop --bin sqlaudit-platform-setup --bin sqlaudit-agent-setup
-	cd agent && cargo build --release --package agent-bin
+	cd agent && SQLAUDIT_VERSION=$(VERSION) cargo build --release --package agent-bin
 	mkdir -p dist
 	cd control-plane && go run ./cmd/packhost \
 		-setup ../desktop/target/release/sqlaudit-platform-setup.exe \

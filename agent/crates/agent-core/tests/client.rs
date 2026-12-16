@@ -129,7 +129,7 @@ async fn flush_sends_events_heartbeats_and_acks() {
         let hb = state.heartbeats.lock().unwrap();
         assert_eq!(hb.len(), 1);
         assert_eq!(hb[0].instance_id, "inst-1");
-        assert!(!hb[0].agent_version.is_empty());
+        assert_eq!(hb[0].agent_version, agent_core::VERSION);
     }
     // Nothing left: a further flush is a no-op.
     assert_eq!(reporter.flush_once(&mut client).await.unwrap(), 0);

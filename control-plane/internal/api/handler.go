@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sqlaudit/control-plane/internal/store"
+	"github.com/sqlaudit/control-plane/internal/version"
 )
 
 //go:embed static
@@ -36,6 +37,7 @@ type server struct {
 	store   Store
 	log     *slog.Logger
 	factory *FactoryDeps
+	version string
 }
 
 var validCategories = map[string]bool{
@@ -88,7 +90,7 @@ func newHandler(st Store, log *slog.Logger, deps *FactoryDeps, adminToken string
 			opt(&o)
 		}
 	}
-	s := &server{store: st, log: log, factory: deps}
+	s := &server{store: st, log: log, factory: deps, version: version.Current()}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/session", s.handleSession)
 	mux.HandleFunc("/api/events", s.handleEvents)
@@ -435,12 +437,14 @@ func (s *server) handleDatabases(w http.ResponseWriter, r *http.Request) {
 }
 
 type agentResponse struct {
-	ID         string  `json:"id"`
-	InstanceID string  `json:"instance_id"`
-	Version    string  `json:"version"`
-	Status     string  `json:"status"`
-	Online     bool    `json:"online"`
-	LastSeenAt *string `json:"last_seen_at"`
+	ID              string  `json:"id"`
+	InstanceID      string  `json:"instance_id"`
+	Version         string  `json:"version"`
+	Status          string  `json:"status"`
+	Online          bool    `json:"online"`
+	LastSeenAt      *string `json:"last_seen_at"`
+	LatestVersion   string  `json:"latest_version"`
+	UpdateAvailable bool    `json:"update_available"`
 }
 
 func isAgentOnline(lastSeen, now time.Time) bool {
@@ -466,6 +470,7 @@ func (s *server) handleAgents(w http.ResponseWriter, r *http.Request) {
 		out = append(out, agentResponse{
 			ID: a.ID, InstanceID: a.InstanceID, Version: a.Version, Status: a.Status,
 			Online: isAgentOnline(a.LastSeenAt, now), LastSeenAt: formatTimePtr(a.LastSeenAt),
+			LatestVersion: s.version, UpdateAvailable: version.UpdateAvailable(a.Version, s.version),
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -476,6 +481,7 @@ type overviewResponse struct {
 	EventsByCategory map[string]int64 `json:"events_by_category"`
 	AgentsOnline     int              `json:"agents_online"`
 	LastEventAt      *string          `json:"last_event_at"`
+	Version          string           `json:"version"`
 }
 
 func (s *server) handleOverview(w http.ResponseWriter, r *http.Request) {
@@ -557,6 +563,7 @@ func (s *server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, overviewResponse{
 		EventCount: total, EventsByCategory: byCategory, AgentsOnline: online, LastEventAt: last,
+		Version: s.version,
 	})
 }
 

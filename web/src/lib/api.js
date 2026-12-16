@@ -68,3 +68,43 @@ export async function apiDownload(path, { signal } = {}) {
   if (!res.ok) throw await failFrom(res);
   return { blob: await res.blob(), filename: filenameFrom(res) };
 }
+
+// Save a blob to disk. Uses the browser save picker when available (Chromium
+// in a secure context), otherwise falls back to an anchor download. Resolves to
+// { filename } after a save/download, or null when the user cancels the picker;
+// throws when the picker or writing the file fails.
+export async function downloadBlob(filename, blob) {
+  const suggested = filename || "download";
+  if (typeof window !== "undefined" && typeof window.showSaveFilePicker === "function") {
+    let handle;
+    try {
+      handle = await window.showSaveFilePicker({ suggestedName: suggested });
+    } catch (err) {
+      if (err?.name === "AbortError") return null;
+      throw err;
+    }
+    let writable;
+    try {
+      writable = await handle.createWritable();
+      await writable.write(blob);
+      await writable.close();
+    } catch (err) {
+      try {
+        await writable?.abort?.();
+      } catch {
+        /* ignore abort errors while surfacing the write failure */
+      }
+      throw err;
+    }
+    return { filename: handle.name || suggested };
+  }
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = suggested;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return { filename: suggested };
+}

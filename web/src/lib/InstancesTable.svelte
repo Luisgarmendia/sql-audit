@@ -6,6 +6,7 @@
     rows,
     loading,
     now,
+    agents = null,
     selectedId = null,
     onDrill,
     onPrepare,
@@ -15,6 +16,18 @@
   } = $props();
 
   const skeletonRows = Array.from({ length: 6 });
+
+  let agentVersions = $derived.by(() => {
+    const versions = new Map();
+    for (const agent of agents || []) {
+      if (agent?.instance_id && agent.version) versions.set(agent.instance_id, agent.version);
+    }
+    return versions;
+  });
+
+  function agentVersion(row) {
+    return row.agent_version || agentVersions.get(row.id) || "";
+  }
 
   function rowKeydown(event, action) {
     if (event.target !== event.currentTarget) return;
@@ -131,8 +144,14 @@
                   {isOnline(row.agent_last_seen_at, now) ? "online" : "offline"}
                 </span>
                 <span class="c-faint"> · {fmtRelative(row.agent_last_seen_at, now)}</span>
+                {#if agentVersion(row)}
+                  <span class="c-dim"> · v{agentVersion(row)}</span>
+                {/if}
               {:else}
                 <span class="c-faint">no agent</span>
+                {#if agentVersion(row)}
+                  <span class="c-dim"> · v{agentVersion(row)}</span>
+                {/if}
               {/if}
             </td>
             <td>

@@ -26,12 +26,16 @@ import (
 	"github.com/sqlaudit/control-plane/internal/rules"
 	"github.com/sqlaudit/control-plane/internal/store"
 	"github.com/sqlaudit/control-plane/internal/svc"
+	"github.com/sqlaudit/control-plane/internal/version"
 )
 
 func main() {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "--version":
+			fmt.Println(version.Current())
+			return
 		case "issue-agent":
 			if err := issueAgent(os.Args[2:], os.Getenv, log); err != nil {
 				log.Error("issue-agent failed", "error", err)

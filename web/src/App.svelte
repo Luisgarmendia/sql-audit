@@ -380,6 +380,20 @@
     serverPanel = { mode: "add" };
   }
 
+  function openAgentUpdate(agent) {
+    if (!agent?.instance_id) return;
+    const row =
+      (instances || []).find((inst) => inst.id === agent.instance_id) || {
+        id: agent.instance_id,
+        name: agent.instance_id,
+      };
+    if (view !== "instances") navigate("instances");
+    selectedInstanceId = row.id;
+    instanceNotice = "";
+    scriptsFor = null;
+    serverPanel = { mode: "prepare", instance: row };
+  }
+
   async function openEditServer(instance = selectedInstance) {
     if (!instance) return;
     if (view !== "instances") navigate("instances");
@@ -1278,6 +1292,7 @@
           rows={instances}
           loading={optionsLoading}
           now={nowMs}
+          agents={agentRows}
           selectedId={selectedInstance?.id ?? null}
           onSelect={(id) => (selectedInstanceId = id)}
           onDrill={drillTo}
@@ -1310,7 +1325,12 @@
       </section>
     {:else if view === "agents"}
       <section class="content" aria-busy={agentsLoading}>
-        <AgentsTable rows={agentRows} loading={agentsLoading} now={nowMs} />
+        <AgentsTable
+          rows={agentRows}
+          loading={agentsLoading}
+          now={nowMs}
+          onUpdate={openAgentUpdate}
+        />
       </section>
     {/if}
   </main>
@@ -1340,6 +1360,9 @@
       {:else if view === "alarms"}
         view: <b>alarms</b> · <b>{alarmSummary.open ?? "—"}</b> open · <b>{alarmSummary.ack ?? "—"}</b>
         ack · <b>{alarmSummary.rules ?? "—"}</b> rules
+      {/if}
+      {#if overview?.version}
+        <span class="cp-version"> · control plane v{overview.version}</span>
       {/if}
     </div>
     <div class="status-right" aria-label="Keyboard shortcuts">

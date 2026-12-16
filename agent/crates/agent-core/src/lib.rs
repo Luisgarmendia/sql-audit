@@ -33,6 +33,10 @@ pub mod pb {
     tonic::include_proto!("audit.v1");
 }
 
+/// Product version compiled into the agent: `SQLAUDIT_VERSION` at build time,
+/// falling back to the crate version when it is unset.
+pub const VERSION: &str = env!("SQLAUDIT_VERSION");
+
 /// Returns the crate name.
 pub fn name() -> &'static str {
     "agent-core"
@@ -63,5 +67,16 @@ mod tests {
         assert_eq!(decoded.database_name.as_deref(), Some("orders"));
         assert_eq!(decoded.client_host, None);
         assert_eq!(decoded.received_at, None);
+    }
+
+    #[test]
+    fn version_is_injected_or_falls_back_to_crate_version() {
+        assert!(!super::VERSION.is_empty());
+        match std::env::var("SQLAUDIT_VERSION") {
+            Ok(injected) if !injected.trim().is_empty() => {
+                assert_eq!(super::VERSION, injected.trim());
+            }
+            _ => assert_eq!(super::VERSION, env!("CARGO_PKG_VERSION")),
+        }
     }
 }

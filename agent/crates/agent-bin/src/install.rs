@@ -264,7 +264,7 @@ pub fn install(args: &[String]) -> Result<ExitCode> {
     );
     println!("  directory: {}", dir.display());
     println!("  config:    {}", install_plan.installed_conf.display());
-    println!("  version:   {}", env!("CARGO_PKG_VERSION"));
+    println!("  version:   {}", agent_core::VERSION);
     println!(
         "  uninstall: {} uninstall",
         dir.join(plan::exe_name()).display()

@@ -17,7 +17,6 @@ use tokio::sync::watch;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint, Identity, Uri};
 use tower::service_fn;
 
-const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const ADDRESS_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -375,7 +374,7 @@ impl Reporter {
         let resp = client
             .heartbeat(HeartbeatRequest {
                 instance_id: self.cfg.instance_id.clone(),
-                agent_version: AGENT_VERSION.to_string(),
+                agent_version: crate::VERSION.to_string(),
             })
             .await?
             .into_inner();

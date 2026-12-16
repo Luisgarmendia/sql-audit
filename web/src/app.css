@@ -706,6 +706,23 @@ tr.event-row.is-selected td {
   background: currentColor;
 }
 
+.agent-version {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.update-badge {
+  padding: 1px 6px;
+  border: 1px solid var(--warn);
+  border-radius: 9px;
+  background: rgba(232, 184, 102, 0.08);
+  color: var(--warn);
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 .empty-row td {
   padding: 22px 8px 24px;
   white-space: normal;
@@ -954,6 +971,10 @@ tr.detail-row td {
 
 .status-left .accent {
   color: var(--accent);
+}
+
+.status-left .cp-version {
+  color: var(--faint);
 }
 
 .status-right {
