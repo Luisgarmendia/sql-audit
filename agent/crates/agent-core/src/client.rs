@@ -20,6 +20,9 @@ const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const ADDRESS_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Default wait between heartbeats on a live connection (controld treats an agent as
+/// online for 2 minutes after its last one).
+pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Joins an error and every `source()` cause as `outer: inner: root`.
 fn format_error_chain(error: &(dyn std::error::Error + 'static)) -> String {
@@ -239,6 +242,8 @@ pub struct ClientConfig {
     pub batch_size: usize,
     /// Wait between checks when the buffer is empty.
     pub idle_poll: Duration,
+    /// Wait between heartbeats while connected; [`HEARTBEAT_INTERVAL`] by default.
+    pub heartbeat_interval: Duration,
     pub backoff_initial: Duration,
     pub backoff_max: Duration,
 }
@@ -292,6 +297,20 @@ impl Reporter {
         }
         let channel = open_channel(&self.cfg.endpoint, &self.cfg.tls).await?;
         let mut client = AuditServiceClient::new(channel);
+        let config_changed = self.heartbeat(&mut client).await?;
+        tracing::info!(
+            instance_id = %self.cfg.instance_id,
+            config_changed,
+            "connected to controld"
+        );
+        Ok(client)
+    }
+
+    /// Sends one `Heartbeat`; returns the server's `config_changed` flag.
+    pub async fn heartbeat(
+        &self,
+        client: &mut AuditServiceClient<Channel>,
+    ) -> Result<bool, ClientError> {
         let resp = client
             .heartbeat(HeartbeatRequest {
                 instance_id: self.cfg.instance_id.clone(),
@@ -299,12 +318,7 @@ impl Reporter {
             })
             .await?
             .into_inner();
-        tracing::info!(
-            instance_id = %self.cfg.instance_id,
-            config_changed = resp.config_changed,
-            "connected to controld"
-        );
-        Ok(client)
+        Ok(resp.config_changed)
     }
 
     /// Sends one batch of the oldest buffered events and acks it. Returns how many
@@ -378,7 +392,12 @@ impl Reporter {
         backoff: &mut Backoff,
     ) -> Result<(), ClientError> {
         let mut client = self.connect().await?;
+        let mut last_heartbeat = tokio::time::Instant::now();
         loop {
+            if last_heartbeat.elapsed() >= self.cfg.heartbeat_interval {
+                self.heartbeat(&mut client).await?;
+                last_heartbeat = tokio::time::Instant::now();
+            }
             let sent = self.flush_once(&mut client).await?;
             if sent > 0 {
                 backoff.reset();

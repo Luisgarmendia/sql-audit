@@ -4,7 +4,7 @@
 use crate::config::{Config, SourceKind};
 use agent_core::{
     AsyncBuffer, BufferError, ClientConfig, DiskBuffer, MockSource, Reporter, Source,
-    SqlServerConfig, SqlServerSource, TlsConfig,
+    SqlServerConfig, SqlServerSource, TlsConfig, HEARTBEAT_INTERVAL,
 };
 use anyhow::{Context, Result};
 use std::future::Future;
@@ -44,6 +44,7 @@ pub async fn run(cfg: Config, shutdown: impl Future<Output = Result<()>>) -> Res
             instance_id: cfg.instance_id.clone(),
             batch_size: BATCH_SIZE,
             idle_poll: Duration::from_secs(1),
+            heartbeat_interval: HEARTBEAT_INTERVAL,
             backoff_initial: Duration::from_secs(1),
             backoff_max: Duration::from_secs(60),
         },

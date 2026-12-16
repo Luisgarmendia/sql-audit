@@ -67,6 +67,7 @@ fn reporter(endpoint: String, tls: TlsConfig, dir: &tempfile::TempDir) -> Report
             instance_id: "inst-1".into(),
             batch_size: 4,
             idle_poll: Duration::from_millis(10),
+            heartbeat_interval: Duration::from_secs(30),
             backoff_initial: Duration::from_millis(10),
             backoff_max: Duration::from_millis(40),
             tls,

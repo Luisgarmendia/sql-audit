@@ -11,7 +11,9 @@ mod sqlserver_cursor;
 mod sqlserver_map;
 
 pub use buffer::{AsyncBuffer, BufferError, DiskBuffer};
-pub use client::{probe_endpoint, Backoff, ClientConfig, ClientError, Reporter, TlsConfig};
+pub use client::{
+    probe_endpoint, Backoff, ClientConfig, ClientError, Reporter, TlsConfig, HEARTBEAT_INTERVAL,
+};
 pub use mock::MockSource;
 pub use source::{Source, SourceError};
 pub use sqlserver::{

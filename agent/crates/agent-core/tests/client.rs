@@ -18,6 +18,7 @@ struct State {
     received: Mutex<Vec<AuditEvent>>,
     heartbeats: Mutex<Vec<HeartbeatRequest>>,
     fail_first: AtomicUsize,
+    fail_heartbeats_after: AtomicUsize,
     summary_override: Mutex<Option<(u64, u64)>>,
 }
 
@@ -56,7 +57,13 @@ impl AuditService for Mock {
         &self,
         request: Request<HeartbeatRequest>,
     ) -> Result<Response<HeartbeatResponse>, Status> {
-        self.0.heartbeats.lock().unwrap().push(request.into_inner());
+        let mut hb = self.0.heartbeats.lock().unwrap();
+        hb.push(request.into_inner());
+        let limit = self.0.fail_heartbeats_after.load(Ordering::SeqCst);
+        if limit > 0 && hb.len() == limit + 1 {
+            return Err(Status::internal("heartbeat boom"));
+        }
+        drop(hb);
         Ok(Response::new(HeartbeatResponse {
             config_changed: false,
         }))
@@ -91,6 +98,7 @@ fn cfg(addr: SocketAddr, tls: TlsConfig) -> ClientConfig {
         instance_id: "inst-1".into(),
         batch_size: 4,
         idle_poll: Duration::from_millis(10),
+        heartbeat_interval: Duration::from_secs(30),
         backoff_initial: Duration::from_millis(10),
         backoff_max: Duration::from_millis(40),
     }
@@ -160,6 +168,55 @@ async fn inconsistent_summary_keeps_events_and_rejected_are_acked() {
 
     *state.summary_override.lock().unwrap() = Some((2, 1));
     assert_eq!(reporter.flush_once(&mut client).await.unwrap(), 3);
+    assert_eq!(buffer.len().await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn run_sends_periodic_heartbeats_while_connected() {
+    let (addr, state, tls, _keep) = start_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let buffer = AsyncBuffer::new(DiskBuffer::open(dir.path().join("b"), 1 << 20).unwrap());
+    let mut config = cfg(addr, tls);
+    config.heartbeat_interval = Duration::from_millis(50);
+    let reporter = Reporter::new(config, buffer);
+    let (tx, rx) = watch::channel(false);
+    let task = tokio::spawn(async move { reporter.run(rx).await });
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while state.heartbeats.lock().unwrap().len() < 3 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no periodic heartbeats"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tx.send(true).unwrap();
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn heartbeat_error_triggers_reconnect() {
+    let (addr, state, tls, _keep) = start_server().await;
+    // Heartbeat #1 is the connect-time one; #2 (first periodic) fails.
+    state.fail_heartbeats_after.store(1, Ordering::SeqCst);
+    let dir = tempfile::tempdir().unwrap();
+    let (buffer, sent) = filled_buffer(&dir, 3).await;
+    let mut config = cfg(addr, tls);
+    config.heartbeat_interval = Duration::from_millis(50);
+    let reporter = Reporter::new(config, buffer.clone());
+    let (tx, rx) = watch::channel(false);
+    let task = tokio::spawn(async move { reporter.run(rx).await });
+
+    // After the failure the session reconnects (a new connect-time heartbeat) and keeps going.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while state.heartbeats.lock().unwrap().len() < 4 {
+        assert!(tokio::time::Instant::now() < deadline, "no reconnect");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tx.send(true).unwrap();
+    task.await.unwrap();
+
+    assert_eq!(*state.received.lock().unwrap(), sent);
     assert_eq!(buffer.len().await.unwrap(), 0);
 }
 
