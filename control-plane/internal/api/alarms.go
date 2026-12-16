@@ -31,7 +31,7 @@ type AlarmStore interface {
 const incidentStatusAck = "ack"
 
 func (s *server) smtpHostConfigured() bool {
-	return strings.TrimSpace(s.smtpHost) != ""
+	return s.smtp.Configured()
 }
 
 type alarmFilterJSON struct {
@@ -240,7 +240,7 @@ func (s *server) handleCreateAlarmRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.NotifyChannel == "email" && !s.smtpHostConfigured() {
-		writeError(w, http.StatusBadRequest, "email notifications require SMTP configuration (--smtp-host)")
+		writeError(w, http.StatusBadRequest, "email notifications require SMTP configuration (Settings > SMTP)")
 		return
 	}
 	if req.SilenceMinutes < 0 {

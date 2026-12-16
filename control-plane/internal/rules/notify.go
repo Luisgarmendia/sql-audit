@@ -13,6 +13,7 @@ import (
 	"net/smtp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sqlaudit/control-plane/internal/store"
@@ -219,12 +220,50 @@ type SMTPConfig struct {
 	TLS      string // starttls (default), tls or none
 }
 
-// EmailNotifier sends a plain-text email through SMTP.
-type EmailNotifier struct{ SMTP SMTPConfig }
+// SMTPSettings is a concurrency-safe holder for the live SMTP configuration,
+// shared by the email notifier and the API so changes apply without restart.
+type SMTPSettings struct {
+	mu  sync.RWMutex
+	cfg SMTPConfig
+}
+
+// NewSMTPSettings returns a holder initialised with cfg.
+func NewSMTPSettings(cfg SMTPConfig) *SMTPSettings { return &SMTPSettings{cfg: cfg} }
+
+// Get returns the current configuration.
+func (h *SMTPSettings) Get() SMTPConfig {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.cfg
+}
+
+// Set replaces the current configuration.
+func (h *SMTPSettings) Set(cfg SMTPConfig) {
+	h.mu.Lock()
+	h.cfg = cfg
+	h.mu.Unlock()
+}
+
+// Configured reports whether an SMTP host is set.
+func (h *SMTPSettings) Configured() bool {
+	return strings.TrimSpace(h.Get().Host) != ""
+}
+
+// EmailNotifier sends a plain-text email through SMTP. When Live is set its
+// current value is used instead of SMTP.
+type EmailNotifier struct {
+	SMTP SMTPConfig
+	Live *SMTPSettings
+}
 
 // NewEmailNotifier returns an email notifier for cfg.
 func NewEmailNotifier(cfg SMTPConfig) *EmailNotifier {
 	return &EmailNotifier{SMTP: cfg}
+}
+
+// NewLiveEmailNotifier returns an email notifier that reads settings on every send.
+func NewLiveEmailNotifier(live *SMTPSettings) *EmailNotifier {
+	return &EmailNotifier{Live: live}
 }
 
 func validEmailAddress(s string) bool {
@@ -267,14 +306,45 @@ func buildEmailMessage(from string, recipients []string, n Notification) []byte 
 // Notify implements Notifier using STARTTLS, implicit TLS or plain SMTP.
 func (e *EmailNotifier) Notify(ctx context.Context, n Notification) error {
 	cfg := e.SMTP
-	host := strings.TrimSpace(cfg.Host)
-	if host == "" {
+	if e.Live != nil {
+		cfg = e.Live.Get()
+	}
+	if strings.TrimSpace(cfg.Host) == "" {
 		return fmt.Errorf("smtp host is not configured")
 	}
 	recipients, err := parseEmailTargets(n.Rule.NotifyTarget)
 	if err != nil {
 		return err
 	}
+	return sendMail(ctx, cfg, recipients, func(from string) []byte {
+		return buildEmailMessage(from, recipients, n)
+	})
+}
+
+// SendTestEmail sends a short Spanish test message to the comma-separated
+// addresses in to using cfg.
+func SendTestEmail(ctx context.Context, cfg SMTPConfig, to string) error {
+	recipients, err := parseEmailTargets(to)
+	if err != nil {
+		return err
+	}
+	return sendMail(ctx, cfg, recipients, func(from string) []byte {
+		var b strings.Builder
+		fmt.Fprintf(&b, "From: %s\r\n", sanitizeLine(from))
+		fmt.Fprintf(&b, "To: %s\r\n", strings.Join(recipients, ", "))
+		b.WriteString("Subject: [SQL Audit] Correo de prueba\r\n")
+		b.WriteString("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n")
+		b.WriteString("Este es un correo de prueba de SQL Audit. Si lo recibiste, la configuración SMTP es correcta.\r\n")
+		return []byte(b.String())
+	})
+}
+
+func sendMail(ctx context.Context, cfg SMTPConfig, recipients []string, build func(from string) []byte) error {
+	host := strings.TrimSpace(cfg.Host)
+	if host == "" {
+		return fmt.Errorf("smtp host is not configured")
+	}
+	var err error
 	port := cfg.Port
 	if port == 0 {
 		port = 587
@@ -348,7 +418,7 @@ func (e *EmailNotifier) Notify(ctx context.Context, n Notification) error {
 	if err != nil {
 		return fmt.Errorf("smtp data: %w", err)
 	}
-	if _, err := w.Write(buildEmailMessage(from, recipients, n)); err != nil {
+	if _, err := w.Write(build(from)); err != nil {
 		_ = w.Close()
 		return fmt.Errorf("write smtp data: %w", err)
 	}

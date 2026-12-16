@@ -11,8 +11,10 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/sqlaudit/control-plane/internal/rules"
 	"github.com/sqlaudit/control-plane/internal/store"
 	"github.com/sqlaudit/control-plane/internal/version"
 )
@@ -32,15 +34,18 @@ type Store interface {
 	AlarmStore
 	ExclusionStore
 	StorageStore
+	SMTPStore
 }
 
 type server struct {
-	store    Store
-	log      *slog.Logger
-	factory  *FactoryDeps
-	version  string
-	dataDir  string
-	smtpHost string
+	store   Store
+	log     *slog.Logger
+	factory *FactoryDeps
+	version string
+	dataDir string
+	smtp    *rules.SMTPSettings
+	smtpKey []byte
+	smtpMu  sync.Mutex // serialises smtp settings writes
 }
 
 var validCategories = map[string]bool{
@@ -59,7 +64,8 @@ type Option func(*handlerOptions)
 type handlerOptions struct {
 	allowedHosts []string
 	dataDir      string
-	smtpHost     string
+	smtp         *rules.SMTPSettings
+	smtpKey      []byte
 }
 
 // WithAllowedHTTPHosts adds Host header names/IPs to the loopback allowlist.
@@ -77,10 +83,13 @@ func WithDataDir(dir string) Option {
 	}
 }
 
-// WithSMTPHost sets the configured SMTP host used to validate email alarm rules.
-func WithSMTPHost(host string) Option {
+// WithSMTPSettings shares the live SMTP settings holder with the API and sets
+// the master key used to encrypt the stored SMTP password. When the key is
+// omitted the factory master key is used.
+func WithSMTPSettings(live *rules.SMTPSettings, masterKey []byte) Option {
 	return func(o *handlerOptions) {
-		o.smtpHost = strings.TrimSpace(host)
+		o.smtp = live
+		o.smtpKey = masterKey
 	}
 }
 
@@ -109,7 +118,13 @@ func newHandler(st Store, log *slog.Logger, deps *FactoryDeps, adminToken string
 			opt(&o)
 		}
 	}
-	s := &server{store: st, log: log, factory: deps, version: version.Current(), dataDir: o.dataDir, smtpHost: o.smtpHost}
+	if o.smtp == nil {
+		o.smtp = rules.NewSMTPSettings(rules.SMTPConfig{})
+	}
+	if len(o.smtpKey) == 0 && deps != nil {
+		o.smtpKey = deps.MasterKey
+	}
+	s := &server{store: st, log: log, factory: deps, version: version.Current(), dataDir: o.dataDir, smtp: o.smtp, smtpKey: o.smtpKey}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/session", s.handleSession)
 	mux.HandleFunc("/api/events", s.handleEvents)
@@ -128,6 +143,8 @@ func newHandler(st Store, log *slog.Logger, deps *FactoryDeps, adminToken string
 	mux.HandleFunc("/api/exclusions/", s.handleExclusionSub)
 	mux.HandleFunc("/api/storage", s.handleStorage)
 	mux.HandleFunc("/api/backup", s.handleBackup)
+	mux.HandleFunc("/api/settings/smtp", s.handleSMTPSettings)
+	mux.HandleFunc("/api/settings/smtp/test", s.handleSMTPTest)
 	mux.HandleFunc("/api/", s.handleNotFound)
 	mux.HandleFunc("/api", s.handleNotFound)
 	mux.Handle("/", newStaticHandler())

@@ -157,7 +157,7 @@ func load(args []string, getenv func(string) string, defaultDataDir string, serv
 		}
 		smtpPortDefault = p
 	}
-	fs.StringVar(&c.SMTPHost, "smtp-host", smtpHostDefault, "SMTP host for email alarm notifications (env CONTROLD_SMTP_HOST)")
+	fs.StringVar(&c.SMTPHost, "smtp-host", smtpHostDefault, "SMTP host used to seed the SMTP settings on first run; afterwards edit them in the UI (env CONTROLD_SMTP_HOST)")
 	fs.IntVar(&c.SMTPPort, "smtp-port", smtpPortDefault, "SMTP server port (env CONTROLD_SMTP_PORT; default 587)")
 	fs.StringVar(&c.SMTPUser, "smtp-user", smtpUserDefault, "SMTP username (env CONTROLD_SMTP_USER)")
 	fs.StringVar(&c.SMTPPassword, "smtp-password", "", "SMTP password (env CONTROLD_SMTP_PASSWORD; never logged)")

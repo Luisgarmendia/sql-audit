@@ -213,6 +213,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err := st.SeedRetentionDays(ctx, cfg.RetentionDays); err != nil {
 		return fmt.Errorf("seed retention days: %w", err)
 	}
+	smtpLive, err := loadSMTPSettings(ctx, st, masterKey, cfg)
+	if err != nil {
+		return err
+	}
 
 	lis, err := net.Listen("tcp", cfg.GRPCAddr)
 	if err != nil {
@@ -257,16 +261,14 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 			CA:             authority,
 			AgentBinaryDir: cfg.AgentBinaryDir,
 			AdvertiseAddr:  cfg.AdvertiseAddr,
-		}, adminToken, api.WithAllowedHTTPHosts(cfg.HTTPHostList()...), api.WithDataDir(cfg.DataDir), api.WithSMTPHost(cfg.SMTPHost)),
+		}, adminToken, api.WithAllowedHTTPHosts(cfg.HTTPHostList()...), api.WithDataDir(cfg.DataDir), api.WithSMTPSettings(smtpLive, masterKey)),
 		TLSConfig:         httpTLSConfig,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errC := make(chan error, 3)
-	smtpCfg := rules.SMTPConfig{
-		Host: cfg.SMTPHost, Port: cfg.SMTPPort, User: cfg.SMTPUser,
-		Password: cfg.SMTPPassword, From: cfg.SMTPFrom, TLS: cfg.SMTPTLS,
-	}
-	engine := rules.NewEngine(st, rules.DefaultNotifiers(smtpCfg))
+	notifiers := rules.DefaultNotifiers()
+	notifiers["email"] = rules.NewLiveEmailNotifier(smtpLive)
+	engine := rules.NewEngine(st, notifiers)
 	engine.Logger = log
 	engineCtx, stopEngine := context.WithCancel(ctx)
 	engineDone := make(chan struct{})
@@ -335,6 +337,30 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		log.Warn("http shutdown did not complete cleanly", "error", err)
 	}
 	return nil
+}
+
+// loadSMTPSettings seeds the stored SMTP settings from flags/env when none
+// exist (stored settings always win) and returns the live holder.
+func loadSMTPSettings(ctx context.Context, st *store.Store, masterKey []byte, cfg config.Config) (*rules.SMTPSettings, error) {
+	if cfg.SMTPHost != "" {
+		if _, err := st.SeedSMTP(ctx, masterKey, store.SMTPSettings{
+			Host: cfg.SMTPHost, Port: cfg.SMTPPort, User: cfg.SMTPUser,
+			Password: cfg.SMTPPassword, From: cfg.SMTPFrom, TLS: cfg.SMTPTLS,
+		}); err != nil {
+			return nil, fmt.Errorf("seed smtp settings: %w", err)
+		}
+	}
+	stored, ok, err := st.LoadSMTP(ctx, masterKey)
+	if err != nil {
+		return nil, fmt.Errorf("load smtp settings: %w", err)
+	}
+	if !ok {
+		return rules.NewSMTPSettings(rules.SMTPConfig{}), nil
+	}
+	return rules.NewSMTPSettings(rules.SMTPConfig{
+		Host: stored.Host, Port: stored.Port, User: stored.User,
+		Password: stored.Password, From: stored.From, TLS: stored.TLS,
+	}), nil
 }
 
 // displayAddr renders a listener address for a browser URL, replacing an

@@ -420,7 +420,7 @@ func TestAlarmRuleNotificationValidation(t *testing.T) {
 	}
 	for _, tt := range rejections {
 		t.Run(tt.name, func(t *testing.T) {
-			h, _ := newTestHandlerWithOptions(t, api.WithSMTPHost("smtp.example.com"))
+			h, _ := newTestHandlerWithOptions(t, api.WithSMTPSettings(rules.NewSMTPSettings(rules.SMTPConfig{Host: "smtp.example.com"}), nil))
 			w := alarmReq(h, "POST", "/api/alarm-rules", tt.body)
 			if w.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, want 400: %s", w.Code, w.Body)
@@ -441,7 +441,7 @@ func TestAlarmRuleNotificationValidation(t *testing.T) {
 	}
 	for _, tt := range valid {
 		t.Run(tt.name, func(t *testing.T) {
-			h, _ := newTestHandlerWithOptions(t, api.WithSMTPHost("smtp.example.com"))
+			h, _ := newTestHandlerWithOptions(t, api.WithSMTPSettings(rules.NewSMTPSettings(rules.SMTPConfig{Host: "smtp.example.com"}), nil))
 			w := alarmReq(h, "POST", "/api/alarm-rules", notifyRuleBody(tt.channel, tt.target, ""))
 			if w.Code != http.StatusCreated {
 				t.Fatalf("status = %d, want 201: %s", w.Code, w.Body)
