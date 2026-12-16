@@ -194,8 +194,8 @@ func TestPrepareAgentBundle(t *testing.T) {
 			t.Errorf("agent.conf %s = %q, want %q", k, conf[k], want)
 		}
 	}
-	if conf["AUDIT_PATH"] == "" || !strings.Contains(rawConf, "set AUDIT_PATH") {
-		t.Errorf("AUDIT_PATH should carry a placeholder with a comment, got %q", conf["AUDIT_PATH"])
+	if conf["AUDIT_PATH"] != `D:\SqlAudit\*.sqlaudit` || !strings.Contains(rawConf, "set AUDIT_PATH") {
+		t.Errorf("AUDIT_PATH should carry the file pattern placeholder with a comment, got %q", conf["AUDIT_PATH"])
 	}
 
 	systemd := string(entries["install-systemd.sh"])
@@ -222,7 +222,7 @@ func TestPrepareAgentBundle(t *testing.T) {
 		}
 	}
 	readme := string(entries["README.txt"])
-	for _, want := range []string{"inst-01", "agent.conf", "setup-sql-audit.sql", "run-agent", addr, "SQL_TRUST_CERT"} {
+	for _, want := range []string{"inst-01", "agent.conf", "setup-sql-audit.sql", "run-agent", addr, "SQL_TRUST_CERT", `*.sqlaudit`} {
 		if !strings.Contains(readme, want) {
 			t.Errorf("README.txt missing %q:\n%s", want, readme)
 		}
@@ -246,7 +246,7 @@ func TestPrepareAgentConfWithoutPasswordAndAuditPath(t *testing.T) {
 	in := validInput()
 	in.ID = "w1"
 	in.SQLUsername, in.SQLPassword = "", ""
-	in.AuditPath = "D:\\SqlAudit"
+	in.AuditPath = `D:\SqlAudit\*.sqlaudit`
 	in.Port = 14330
 	in.Categories = "dml"
 	if _, err := Register(context.Background(), st, prepKey, in); err != nil {
@@ -259,7 +259,7 @@ func TestPrepareAgentConfWithoutPasswordAndAuditPath(t *testing.T) {
 	raw := readZip(t, buf.Bytes())["agent.conf"]
 	conf := parseConf(t, raw)
 	if conf["SQL_AUTH"] != "windows" || conf["SQL_USER"] != "" || conf["SQL_PASSWORD"] != "" ||
-		conf["AUDIT_PATH"] != "D:\\SqlAudit" || conf["SQL_PORT"] != "14330" || conf["CATEGORIES"] != "dml" {
+		conf["AUDIT_PATH"] != `D:\SqlAudit\*.sqlaudit` || conf["SQL_PORT"] != "14330" || conf["CATEGORIES"] != "dml" {
 		t.Fatalf("conf: %v", conf)
 	}
 	if !strings.Contains(string(raw), "set this") {
@@ -297,7 +297,7 @@ func TestSetupSQLAuditScript(t *testing.T) {
 	for _, want := range []string{
 		"$(AUDIT_DIR)", "CREATE SERVER AUDIT", "CREATE SERVER AUDIT SPECIFICATION", "TO FILE",
 		"IF NOT EXISTS", "SUCCESSFUL_LOGIN_GROUP", "FAILED_LOGIN_GROUP",
-		"BACKUP_RESTORE_GROUP", "SERVER_STATE_CHANGE_GROUP", "STATE = ON",
+		"BACKUP_RESTORE_GROUP", "SERVER_STATE_CHANGE_GROUP", "STATE = ON", `*.sqlaudit`,
 	} {
 		if !strings.Contains(sqlText, want) {
 			t.Errorf("setup-sql-audit.sql missing %q:\n%s", want, sqlText)

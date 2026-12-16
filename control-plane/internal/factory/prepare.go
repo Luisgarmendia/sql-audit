@@ -19,7 +19,7 @@ const (
 	defaultAgentBinaryName = "agent-bin"
 	defaultBufferPath      = "audit-buffer.dat"
 	confName               = "agent.conf"
-	auditPathPlaceholder   = "D:\\SqlAudit"
+	auditPathPlaceholder   = `D:\SqlAudit\*.sqlaudit`
 )
 
 // Options configures agent bundle generation. GRPCAdvertiseAddr must be an
@@ -256,7 +256,7 @@ var confVars = []struct{ key, desc string }{
 	{"SQL_USER", "SQL login name (only when SQL_AUTH=sql)"},
 	{"SQL_PASSWORD", "SQL login password (only when SQL_AUTH=sql); this file is protected like the key"},
 	{"SQL_TRUST_CERT", "true accepts the SQL Server TLS certificate without validation; false validates it"},
-	{"AUDIT_PATH", "folder (or file pattern) where the SQL Server audit writes its .sqlaudit files"},
+	{"AUDIT_PATH", `file pattern of the SQL Server audit files, e.g. <dir>\*.sqlaudit (not just the folder)`},
 	{"POLL_SECONDS", "seconds between reads of new audit records"},
 	{"START_FROM", "now = only new events; beginning = read existing audit files from the start"},
 	{"CATEGORIES", "comma list of event categories to collect (login,permission,ddl,dml,admin); empty = all"},
@@ -329,7 +329,7 @@ func agentConf(cfg agentConfig, inst store.InstanceRecord, masterKey []byte) ([]
 		case v.key == "SQL_PASSWORD" && len(password) == 0:
 			b.WriteString("# NOTE: SQL_PASSWORD is empty - set this when SQL_AUTH=sql.\n")
 		case v.key == "AUDIT_PATH" && auditPath == "":
-			b.WriteString("# NOTE: placeholder - set AUDIT_PATH to the folder used in setup-sql-audit.sql (AUDIT_DIR).\n")
+			b.WriteString(`# NOTE: placeholder - set AUDIT_PATH to the file pattern <dir>\*.sqlaudit for the folder used in setup-sql-audit.sql (AUDIT_DIR), e.g. D:\SqlAudit\*.sqlaudit.` + "\n")
 		}
 		b.WriteString(line)
 	}
@@ -384,7 +384,8 @@ func setupSQLAuditScript(categories string) string {
 	b.WriteString("-- SQL Audit: creates the SQL Server audit the agent reads. Safe to re-run:\n")
 	b.WriteString("-- nothing is changed when the audit already exists, and nothing is removed.\n")
 	b.WriteString("-- Run with sqlcmd, passing the audit folder (must exist and be writable by the\n")
-	b.WriteString("-- SQL Server service account; use the same value as AUDIT_PATH in agent.conf):\n")
+	b.WriteString("-- SQL Server service account). AUDIT_PATH in agent.conf is the file pattern\n")
+	b.WriteString("-- <dir>\\*.sqlaudit, e.g. D:\\SqlAudit\\*.sqlaudit, not just the folder:\n")
 	b.WriteString("--   sqlcmd -S <host> -E -i setup-sql-audit.sql -v AUDIT_DIR=\"D:\\SqlAudit\"\n")
 	b.WriteString("USE [master];\nGO\n\n")
 	b.WriteString("IF NOT EXISTS (SELECT 1 FROM sys.server_audits WHERE name = N'SqlAuditPlatform')\nBEGIN\n")
@@ -415,7 +416,9 @@ func readmeText(cfg agentConfig, instanceID string) string {
 	b.WriteString("Steps\n")
 	b.WriteString("  1. Edit agent.conf: set SQL_PASSWORD if empty (SQL_AUTH=sql) and AUDIT_PATH.\n")
 	b.WriteString("  2. Optional: create the SQL Server audit (skip if you already have one):\n")
-	b.WriteString("       sqlcmd -S <host> -E -i setup-sql-audit.sql -v AUDIT_DIR=\"<AUDIT_PATH folder>\"\n")
+	b.WriteString("       sqlcmd -S <host> -E -i setup-sql-audit.sql -v AUDIT_DIR=\"<audit folder>\"\n")
+	b.WriteString("     AUDIT_PATH in agent.conf must be the matching file pattern <dir>\\*.sqlaudit\n")
+	b.WriteString("     (e.g. D:\\SqlAudit\\*.sqlaudit), not just the folder.\n")
 	b.WriteString("     It is idempotent and never drops anything.\n")
 	b.WriteString("  3. Run it:\n")
 	b.WriteString("       Test, foreground:  run-agent.cmd (Windows)  /  sh run-agent.sh (Linux)\n")

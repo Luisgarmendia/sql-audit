@@ -45,6 +45,14 @@ const NEWEST_FILE: &str = "SELECT TOP (1) CAST(file_name AS nvarchar(520)) AS fi
     ORDER BY event_time DESC, file_name DESC, audit_file_offset DESC";
 const FILE_ROWS: &str =
     "SELECT COUNT_BIG(*) AS n FROM sys.fn_get_audit_file(@P1, DEFAULT, DEFAULT)";
+const SERVER_AUDITS: &str = "SELECT CAST(sa.name AS nvarchar(128)) AS name, \
+    CAST(sa.is_state_enabled AS int) AS is_state_enabled, \
+    CAST(sfa.log_file_path AS nvarchar(520)) AS log_file_path, \
+    (SELECT COUNT_BIG(*) FROM sys.server_audit_specifications sas \
+     WHERE sas.audit_guid = sa.audit_guid) AS spec_count \
+    FROM sys.server_audits sa \
+    LEFT JOIN sys.server_file_audits sfa ON sfa.audit_id = sa.audit_id \
+    ORDER BY sa.name";
 
 /// A value that never appears in `Debug` output (passwords, connection strings).
 #[derive(Clone, PartialEq, Eq)]
@@ -185,6 +193,7 @@ pub struct SqlServerSource {
     /// Cursor after the batch last returned; persisted by [`Source::commit`].
     pending: Option<Cursor>,
     backoff: Duration,
+    pattern_hint_logged: bool,
 }
 
 async fn open(tds: &Config) -> Result<Client<Compat<TcpStream>>, String> {
@@ -248,6 +257,7 @@ impl SqlServerSource {
             needs_init,
             pending: None,
             backoff: BACKOFF_INITIAL,
+            pattern_hint_logged: false,
         })
     }
 
@@ -295,6 +305,103 @@ impl SqlServerSource {
     }
 }
 
+/// Server audit configuration read from `sys.server_audits` and related views.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ServerAudit {
+    name: String,
+    running: bool,
+    file_path: Option<String>,
+    spec_count: i64,
+}
+
+fn is_pattern_no_files_error(message: &str) -> bool {
+    message.contains("33224")
+        || message
+            .to_ascii_lowercase()
+            .contains("did not return any files")
+}
+
+fn suggest_pattern(path: &str) -> String {
+    let trimmed = path.trim();
+    if trimmed.contains('*') {
+        return trimmed.to_string();
+    }
+    if trimmed.to_ascii_lowercase().ends_with(".sqlaudit") {
+        if let Some(index) = trimmed.rfind(['\\', '/']) {
+            return format!("{}*.sqlaudit", &trimmed[..=index]);
+        }
+        return "*.sqlaudit".into();
+    }
+    if trimmed.ends_with('\\') || trimmed.ends_with('/') {
+        format!("{trimmed}*.sqlaudit")
+    } else {
+        format!("{trimmed}\\*.sqlaudit")
+    }
+}
+
+fn format_audit_path_failure(
+    audit_path: &str,
+    error: &str,
+    audits: Option<&[ServerAudit]>,
+) -> String {
+    if !is_pattern_no_files_error(error) {
+        return error.to_string();
+    }
+    let mut out = String::from("no .sqlaudit files match.");
+    if let Some(audits) = audits {
+        if audits.is_empty() {
+            out.push_str(" no server audit is configured — run setup-sql-audit.sql as sysadmin.");
+        } else {
+            let described: Vec<String> = audits
+                .iter()
+                .map(|audit| {
+                    let state = if audit.running { 1 } else { 0 };
+                    match audit
+                        .file_path
+                        .as_deref()
+                        .filter(|path| !path.trim().is_empty())
+                    {
+                        Some(path) => {
+                            format!("{} (running={state}) -> {path}", audit.name)
+                        }
+                        None => format!("{} (running={state})", audit.name),
+                    }
+                })
+                .collect();
+            out.push_str(" SQL Server audits configured: ");
+            out.push_str(&described.join("; "));
+            out.push('.');
+            let patterns: Vec<String> = audits
+                .iter()
+                .filter_map(|audit| {
+                    audit
+                        .file_path
+                        .as_deref()
+                        .filter(|path| !path.trim().is_empty())
+                        .map(suggest_pattern)
+                })
+                .collect();
+            if !patterns.is_empty() {
+                out.push_str(" Use pattern ");
+                out.push_str(&patterns.join(" or "));
+                out.push('.');
+            }
+            if audits.iter().all(|audit| audit.spec_count == 0) {
+                out.push_str(
+                    " No server audit specification is configured; run setup-sql-audit.sql as sysadmin.",
+                );
+            }
+        }
+    }
+    if !audit_path.contains('*') {
+        out.push_str(&format!(
+            " Configured path has no wildcard; use pattern {}.",
+            suggest_pattern(audit_path)
+        ));
+    }
+    out
+}
+
 /// Audit file facts reported by [`check_sql_server`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditFiles {
@@ -335,10 +442,44 @@ pub async fn check_sql_server(
         .and_then(|r| r.try_get::<&str, _>("login_name").ok().flatten())
         .unwrap_or_default()
         .to_string();
-    let audit = read_audit_files(&mut client, audit_path)
-        .await
-        .map_err(|m| conn.redact(&m));
+    let audit = match read_audit_files(&mut client, audit_path).await {
+        Ok(files) => Ok(files),
+        Err(message) => {
+            let message = if is_pattern_no_files_error(&message) {
+                let audits = query_server_audits(&mut client).await.ok();
+                format_audit_path_failure(audit_path, &message, audits.as_deref())
+            } else {
+                message
+            };
+            Err(conn.redact(&message))
+        }
+    };
     Ok(SqlCheck { login, audit })
+}
+
+async fn query_server_audits(
+    client: &mut Client<Compat<TcpStream>>,
+) -> Result<Vec<ServerAudit>, String> {
+    let rows = run_query(client, Query::new(SERVER_AUDITS)).await?;
+    rows.iter()
+        .map(|row| {
+            Ok(ServerAudit {
+                name: text(row, "name")?.unwrap_or_default(),
+                running: row
+                    .try_get::<i32, _>("is_state_enabled")
+                    .ok()
+                    .flatten()
+                    .unwrap_or(0)
+                    != 0,
+                file_path: text(row, "log_file_path")?,
+                spec_count: row
+                    .try_get::<i64, _>("spec_count")
+                    .ok()
+                    .flatten()
+                    .unwrap_or(0),
+            })
+        })
+        .collect()
 }
 
 async fn read_audit_files(
@@ -438,10 +579,12 @@ impl Source for SqlServerSource {
             match self.fetch().await {
                 Ok(rows) if rows.is_empty() => {
                     self.backoff = BACKOFF_INITIAL;
+                    self.pattern_hint_logged = false;
                     tokio::time::sleep(self.cfg.poll_interval).await;
                 }
                 Ok(rows) => {
                     self.backoff = BACKOFF_INITIAL;
+                    self.pattern_hint_logged = false;
                     let (next, events) = build_batch(
                         &self.cursor,
                         &rows,
@@ -458,13 +601,40 @@ impl Source for SqlServerSource {
                     return Ok(Some(events));
                 }
                 Err(msg) => {
+                    let no_files = is_pattern_no_files_error(&msg);
+                    if no_files && !self.pattern_hint_logged {
+                        self.pattern_hint_logged = true;
+                        let audits = match self.client.as_mut() {
+                            Some(client) => query_server_audits(client).await.ok(),
+                            None => None,
+                        };
+                        let error = self.redact(&format_audit_path_failure(
+                            &self.cfg.audit_path,
+                            &msg,
+                            audits.as_deref(),
+                        ));
+                        tracing::warn!(
+                            instance_id = %self.cfg.instance_id,
+                            error = %error,
+                            retry_in_secs = self.backoff.as_secs(),
+                            "sql server audit path matches no files; will retry"
+                        );
+                    } else if no_files {
+                        tracing::debug!(
+                            instance_id = %self.cfg.instance_id,
+                            error = %self.redact(&msg),
+                            retry_in_secs = self.backoff.as_secs(),
+                            "sql server audit path still matches no files; will retry"
+                        );
+                    } else {
+                        tracing::warn!(
+                            instance_id = %self.cfg.instance_id,
+                            error = %self.redact(&msg),
+                            retry_in_secs = self.backoff.as_secs(),
+                            "sql server audit read failed; will retry"
+                        );
+                    }
                     self.client = None;
-                    tracing::warn!(
-                        instance_id = %self.cfg.instance_id,
-                        error = %self.redact(&msg),
-                        retry_in_secs = self.backoff.as_secs(),
-                        "sql server audit read failed; will retry"
-                    );
                     tokio::time::sleep(self.backoff).await;
                     self.backoff = (self.backoff * 2).min(BACKOFF_MAX);
                 }
@@ -620,5 +790,82 @@ mod tests {
         assert!(events.is_empty());
         assert_eq!(next.sequence, 0);
         assert_eq!(next.last.unwrap().offset, 7);
+    }
+
+    const ERR_33224: &str = "query: The specified pattern did not return any files or does not represent a valid file share. code 33224";
+
+    #[test]
+    fn pattern_no_files_error_detection() {
+        assert!(is_pattern_no_files_error(ERR_33224));
+        assert!(is_pattern_no_files_error(
+            "The specified pattern did not return any files"
+        ));
+        assert!(!is_pattern_no_files_error("login failed"));
+    }
+
+    #[test]
+    fn audit_path_failure_names_configured_audit_and_patterns() {
+        let audits = [ServerAudit {
+            name: "TEST".into(),
+            running: true,
+            file_path: Some("F:\\SQLAudit\\".into()),
+            spec_count: 1,
+        }];
+        let msg = format_audit_path_failure("D:\\SqlAudit\\", ERR_33224, Some(&audits));
+        assert_eq!(
+            msg,
+            "no .sqlaudit files match. SQL Server audits configured: TEST (running=1) -> F:\\SQLAudit\\. Use pattern F:\\SQLAudit\\*.sqlaudit. Configured path has no wildcard; use pattern D:\\SqlAudit\\*.sqlaudit."
+        );
+    }
+
+    #[test]
+    fn audit_path_failure_with_wildcard_skips_corrected_path_hint() {
+        let audits = [ServerAudit {
+            name: "TEST".into(),
+            running: false,
+            file_path: Some("F:\\SQLAudit\\".into()),
+            spec_count: 1,
+        }];
+        let msg = format_audit_path_failure("F:\\SQLAudit\\*.sqlaudit", ERR_33224, Some(&audits));
+        assert_eq!(
+            msg,
+            "no .sqlaudit files match. SQL Server audits configured: TEST (running=0) -> F:\\SQLAudit\\. Use pattern F:\\SQLAudit\\*.sqlaudit."
+        );
+    }
+
+    #[test]
+    fn audit_path_failure_reports_no_configured_audit() {
+        let msg = format_audit_path_failure("D:\\SqlAudit\\", ERR_33224, Some(&[]));
+        assert_eq!(
+            msg,
+            "no .sqlaudit files match. no server audit is configured — run setup-sql-audit.sql as sysadmin. Configured path has no wildcard; use pattern D:\\SqlAudit\\*.sqlaudit."
+        );
+    }
+
+    #[test]
+    fn audit_path_failure_mentions_missing_specification() {
+        let audits = [ServerAudit {
+            name: "TEST".into(),
+            running: true,
+            file_path: Some("F:\\SQLAudit\\".into()),
+            spec_count: 0,
+        }];
+        let msg = format_audit_path_failure("F:\\SQLAudit\\*.sqlaudit", ERR_33224, Some(&audits));
+        assert_eq!(
+            msg,
+            "no .sqlaudit files match. SQL Server audits configured: TEST (running=1) -> F:\\SQLAudit\\. Use pattern F:\\SQLAudit\\*.sqlaudit. No server audit specification is configured; run setup-sql-audit.sql as sysadmin."
+        );
+    }
+
+    #[test]
+    fn audit_path_failure_preserves_unrelated_errors() {
+        assert_eq!(
+            format_audit_path_failure("D:\\SqlAudit\\", "login failed", Some(&[])),
+            "login failed"
+        );
+        assert_eq!(
+            format_audit_path_failure("D:\\SqlAudit\\", "connection reset", None),
+            "connection reset"
+        );
     }
 }

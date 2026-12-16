@@ -255,6 +255,10 @@ func validateInput(in InstanceInput) (InstanceInput, error) {
 	if strings.IndexFunc(auditPath, func(r rune) bool { return r < ' ' || r == 0x7f || strings.ContainsRune("\"'`", r) }) >= 0 {
 		return InstanceInput{}, errors.New("audit path contains control characters or quotes")
 	}
+	if auditPath != "" && !strings.Contains(auditPath, "*") &&
+		!strings.HasSuffix(strings.ToLower(auditPath), ".sqlaudit") {
+		return InstanceInput{}, errors.New("audit_path must be a file pattern such as F:\\SQLAudit\\*.sqlaudit (not just the folder)")
+	}
 	sqlAuth := strings.ToLower(strings.TrimSpace(in.SQLAuth))
 	switch sqlAuth {
 	case "":

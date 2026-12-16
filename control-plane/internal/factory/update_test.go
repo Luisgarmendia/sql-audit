@@ -37,7 +37,7 @@ func TestUpdatePartialUpdateKeepsUnchangedFields(t *testing.T) {
 	in.ID = "inst-1"
 	in.Environment = "dev"
 	in.Categories = "login,ddl"
-	in.AuditPath = `D:\OldAudit`
+	in.AuditPath = `D:\OldAudit\*.sqlaudit`
 	original := seededInstance(t, st, key, in)
 
 	oldUpdated := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -100,7 +100,7 @@ func TestUpdateNormalizesAllEditableFields(t *testing.T) {
 		SQLUsername: ptrString("newuser"),
 		SQLPassword: ptrString(newPassword),
 		Categories:  ptrString(" Admin, ddl ,admin "),
-		AuditPath:   ptrString(`  D:\NewAudit  `),
+		AuditPath:   ptrString(`  D:\NewAudit\*.sqlaudit  `),
 	})
 	if err != nil {
 		t.Fatalf("update: %v", err)
@@ -108,7 +108,7 @@ func TestUpdateNormalizesAllEditableFields(t *testing.T) {
 	if got.ID != "inst-1" || got.Name != "Renamed" || got.Host != "new.example" ||
 		got.Port != 1433 || got.Environment != "staging" || got.SQLAuth != "sql" ||
 		got.SQLUsername != "newuser" || got.Categories != "admin,ddl" ||
-		got.AuditPath != `D:\NewAudit` {
+		got.AuditPath != `D:\NewAudit\*.sqlaudit` {
 		t.Fatalf("normalization mismatch: %+v", got)
 	}
 	if bytes.Equal(got.SQLPasswordEnc, original.SQLPasswordEnc) {
@@ -286,6 +286,7 @@ func TestUpdateRejectsInvalidInputAndLeavesStoreUnchanged(t *testing.T) {
 		{"newline in audit path", UpdateInput{AuditPath: ptrString("D:\\a\nCATEGORIES=x")}},
 		{"quote in audit path", UpdateInput{AuditPath: ptrString("D:\\a'b")}},
 		{"too long audit path", UpdateInput{AuditPath: ptrString(longPath)}},
+		{"bare audit folder", UpdateInput{AuditPath: ptrString(`D:\SqlAudit\`)}},
 		{"bad host with password", UpdateInput{Host: ptrString(""), SQLPassword: ptrString(leakPassword)}},
 	}
 	for _, tc := range cases {
@@ -321,6 +322,44 @@ func TestUpdateRejectsInvalidInputAndLeavesStoreUnchanged(t *testing.T) {
 				t.Fatalf("rejected update changed stored row: before %+v after %+v", before, after)
 			}
 		})
+	}
+}
+
+func TestUpdateRejectsBareAuditFolderWithClearError(t *testing.T) {
+	st := newFactoryStore(t)
+	key := testKey(t)
+	ctx := context.Background()
+	in := validInput()
+	in.ID = "inst-1"
+	seededInstance(t, st, key, in)
+	before, err := st.GetInstance(ctx, "inst-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = Update(ctx, st, key, "inst-1", UpdateInput{AuditPath: ptrString(`D:\SqlAudit\`)})
+	const want = "audit_path must be a file pattern such as F:\\SQLAudit\\*.sqlaudit (not just the folder)"
+	if err == nil || err.Error() != want {
+		t.Fatalf("error = %v, want %q", err, want)
+	}
+	var ve *ValidationError
+	if !errors.As(err, &ve) {
+		t.Fatalf("error = %v, want *ValidationError", err)
+	}
+	after, err := st.GetInstance(ctx, "inst-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.AuditPath != before.AuditPath || !after.UpdatedAt.Equal(before.UpdatedAt) {
+		t.Fatalf("rejected update changed stored row: before %+v after %+v", before, after)
+	}
+
+	good, err := Update(ctx, st, key, "inst-1", UpdateInput{AuditPath: ptrString(`F:\SQLAudit\*.sqlaudit`)})
+	if err != nil {
+		t.Fatalf("update valid pattern: %v", err)
+	}
+	if good.AuditPath != `F:\SQLAudit\*.sqlaudit` {
+		t.Fatalf("audit_path = %q", good.AuditPath)
 	}
 }
 

@@ -243,7 +243,7 @@ func TestFactoryRoutesUnavailableWithoutFactory(t *testing.T) {
 
 func TestPostInstanceAuditPathSQLAuthAndBundleConf(t *testing.T) {
 	e := newFactoryEnv(t)
-	body := `{"name":"Win 01","host":"win01.example","audit_path":"D:\\SqlAudit","categories":["dml"]}`
+	body := `{"name":"Win 01","host":"win01.example","audit_path":"F:\\SQLAudit\\*.sqlaudit","categories":["dml"]}`
 	w := e.do("POST", "/api/instances", "application/json", body)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("status = %d body=%s", w.Code, w.Body)
@@ -252,7 +252,7 @@ func TestPostInstanceAuditPathSQLAuthAndBundleConf(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got["audit_path"] != "D:\\SqlAudit" || got["sql_auth"] != "windows" {
+	if got["audit_path"] != "F:\\SQLAudit\\*.sqlaudit" || got["sql_auth"] != "windows" {
 		t.Fatalf("response = %v", got)
 	}
 	// SQL user given: default auth is sql; password never echoed.
@@ -510,7 +510,7 @@ func TestPatchInstanceUpdatesOnlyProvidedFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	patch := `{"name":"Renamed","port":14330,"environment":"prod","audit_path":"D:\\SqlAudit","categories":["ddl","admin"]}`
+	patch := `{"name":"Renamed","port":14330,"environment":"prod","audit_path":"F:\\SQLAudit\\*.sqlaudit","categories":["ddl","admin"]}`
 	w := e.do("PATCH", "/api/instances/sql-01", "application/json", patch)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", w.Code, w.Body)
@@ -528,7 +528,7 @@ func TestPatchInstanceUpdatesOnlyProvidedFields(t *testing.T) {
 	if got["id"] != "sql-01" || got["name"] != "Renamed" || got["host"] != "db01.example" ||
 		got["port"] != float64(14330) || got["environment"] != "prod" ||
 		got["engine"] != "sqlserver" || got["sql_username"] != "sa" ||
-		got["sql_auth"] != "sql" || got["audit_path"] != `D:\SqlAudit` {
+		got["sql_auth"] != "sql" || got["audit_path"] != `F:\SQLAudit\*.sqlaudit` {
 		t.Fatalf("unexpected response: %v", got)
 	}
 	cats, ok := got["categories"].([]any)
@@ -545,7 +545,7 @@ func TestPatchInstanceUpdatesOnlyProvidedFields(t *testing.T) {
 	if stored.ID != "sql-01" || stored.Name != "Renamed" || stored.Host != "db01.example" ||
 		stored.Port != 14330 || stored.Environment != "prod" || stored.Engine != "sqlserver" ||
 		stored.SQLUsername != "sa" || stored.SQLAuth != "sql" ||
-		stored.AuditPath != `D:\SqlAudit` || stored.Categories != "ddl,admin" {
+		stored.AuditPath != `F:\SQLAudit\*.sqlaudit` || stored.Categories != "ddl,admin" {
 		t.Fatalf("stored row mismatch: %+v", stored)
 	}
 	if !bytes.Equal(stored.SQLPasswordEnc, before.SQLPasswordEnc) {
@@ -642,7 +642,7 @@ func TestPatchInstancePasswordKeepReplaceClear(t *testing.T) {
 
 func TestPatchInstanceSwitchToSQLRequiresUsername(t *testing.T) {
 	e := newFactoryEnv(t)
-	winBody := `{"name":"Win 01","host":"win01.example","audit_path":"D:\\SqlAudit","categories":["login"]}`
+	winBody := `{"name":"Win 01","host":"win01.example","audit_path":"F:\\SQLAudit\\*.sqlaudit","categories":["login"]}`
 	if w := e.do("POST", "/api/instances", "application/json", winBody); w.Code != http.StatusCreated {
 		t.Fatalf("seed status = %d body=%s", w.Code, w.Body)
 	}

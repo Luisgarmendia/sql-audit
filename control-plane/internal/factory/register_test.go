@@ -324,8 +324,8 @@ func TestRegisterAuditPathAndSQLAuth(t *testing.T) {
 		{"explicit windows with audit path", func(in *InstanceInput) {
 			in.SQLUsername, in.SQLPassword = "", ""
 			in.SQLAuth = "windows"
-			in.AuditPath = " D:\\Audit "
-		}, "windows", "D:\\Audit"},
+			in.AuditPath = " D:\\Audit\\*.sqlaudit "
+		}, "windows", "D:\\Audit\\*.sqlaudit"},
 		{"explicit sql", func(in *InstanceInput) { in.SQLAuth = "SQL" }, "sql", ""},
 	}
 	for _, tc := range cases {
@@ -368,6 +368,53 @@ func TestRegisterRejectsBadAuditPathAndSQLAuth(t *testing.T) {
 			}
 			if _, err := st.GetInstance(context.Background(), "x"); err == nil {
 				t.Fatal("rejected input was stored")
+			}
+		})
+	}
+}
+
+func TestRegisterAuditPathRequiresFilePattern(t *testing.T) {
+	const wantErr = "audit_path must be a file pattern such as F:\\SQLAudit\\*.sqlaudit (not just the folder)"
+	cases := []struct {
+		name    string
+		path    string
+		wantErr bool
+	}{
+		{"empty is allowed", "", false},
+		{"wildcard pattern", `F:\SQLAudit\*.sqlaudit`, false},
+		{"explicit sqlaudit suffix", `F:\SQLAudit\TEST.sqlaudit`, false},
+		{"bare folder", `D:\SqlAudit`, true},
+		{"bare folder with trailing slash", `D:\SqlAudit\`, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newFactoryStore(t)
+			in := validInput()
+			in.ID = "x"
+			in.AuditPath = tc.path
+			_, err := Register(context.Background(), st, testKey(t), in)
+			if tc.wantErr {
+				var ve *ValidationError
+				if !errors.As(err, &ve) {
+					t.Fatalf("error = %v, want *ValidationError", err)
+				}
+				if err.Error() != wantErr {
+					t.Fatalf("error = %q, want %q", err.Error(), wantErr)
+				}
+				if _, err := st.GetInstance(context.Background(), "x"); err == nil {
+					t.Fatal("rejected audit path was stored")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("register valid audit path %q: %v", tc.path, err)
+			}
+			stored, err := st.GetInstance(context.Background(), "x")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stored.AuditPath != tc.path {
+				t.Fatalf("audit_path = %q, want %q", stored.AuditPath, tc.path)
 			}
 		})
 	}
