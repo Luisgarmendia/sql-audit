@@ -355,7 +355,9 @@ func loadSMTPSettings(ctx context.Context, st *store.Store, masterKey []byte, lo
 	stored, ok, err := st.LoadSMTP(ctx, masterKey)
 	if err != nil {
 		log.Error("stored smtp settings are unreadable; email delivery is disabled until they are fixed or cleared", "error", err)
-		return rules.NewSMTPSettings(rules.SMTPConfig{}), nil
+		live := rules.NewSMTPSettings(rules.SMTPConfig{})
+		live.MarkLoadFailed()
+		return live, nil
 	}
 	if !ok {
 		return rules.NewSMTPSettings(rules.SMTPConfig{}), nil

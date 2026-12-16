@@ -103,3 +103,24 @@ func TestLoadSMTPSettingsCorruptRowDisablesSMTP(t *testing.T) {
 		t.Fatalf("rows changed: %+v ok %v err %v", got, ok, err)
 	}
 }
+
+func TestLoadSMTPSettingsMarksLoadFailure(t *testing.T) {
+	ctx := context.Background()
+	key := bytes.Repeat([]byte{5}, 32)
+	st, err := store.Open(filepath.Join(t.TempDir(), "c.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ok, err := loadSMTPSettings(ctx, st, key, discardLog(), config.Config{})
+	if err != nil || ok.LoadFailed() {
+		t.Fatalf("empty store: load failed %v err %v", ok.LoadFailed(), err)
+	}
+	if err := st.SaveSMTP(ctx, key, store.SMTPSettings{Host: "h.example", Port: 25, Password: "pw", TLS: "none"}); err != nil {
+		t.Fatal(err)
+	}
+	live, err := loadSMTPSettings(ctx, st, bytes.Repeat([]byte{6}, 32), discardLog(), config.Config{})
+	if err != nil || !live.LoadFailed() {
+		t.Fatalf("corrupt row: load failed %v err %v", live.LoadFailed(), err)
+	}
+}

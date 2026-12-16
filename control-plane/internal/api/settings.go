@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/textproto"
 	"strings"
 
 	"github.com/sqlaudit/control-plane/internal/rules"
@@ -30,7 +31,10 @@ type smtpResponse struct {
 	PasswordSet bool   `json:"password_set"`
 	From        string `json:"from"`
 	TLS         string `json:"tls"`
+	LoadError   bool   `json:"load_error,omitempty"`
 }
+
+const errSMTPUnavailable = "smtp settings unavailable; restart controld after fixing the database"
 
 type smtpPutRequest struct {
 	Host     *string `json:"host"`
@@ -85,7 +89,9 @@ func decodeStrict(w http.ResponseWriter, r *http.Request, dst any, allowEmpty bo
 func (s *server) handleSMTPSettings(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		writeJSON(w, http.StatusOK, smtpView(s.smtp.Get()))
+		view := smtpView(s.smtp.Get())
+		view.LoadError = s.smtp.LoadFailed()
+		writeJSON(w, http.StatusOK, view)
 	case http.MethodPut:
 		s.putSMTP(w, r)
 	default:
@@ -100,6 +106,12 @@ func (s *server) putSMTP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.smtpMu.Lock()
 	defer s.smtpMu.Unlock()
+	// While the stored settings are unreadable only an explicit clear is
+	// safe; anything else could overwrite the stored password with an empty one.
+	if s.smtp.LoadFailed() && (req.Host == nil || *req.Host != "") {
+		writeError(w, http.StatusServiceUnavailable, errSMTPUnavailable)
+		return
+	}
 	cur := s.smtp.Get()
 	if req == (smtpPutRequest{}) {
 		writeJSON(w, http.StatusOK, smtpView(cur))
@@ -146,6 +158,7 @@ func (s *server) putSMTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.smtp.Set(rules.SMTPConfig{})
+		s.smtp.ClearLoadFailed()
 		s.log.Info("smtp settings cleared")
 		writeJSON(w, http.StatusOK, smtpView(rules.SMTPConfig{}))
 		return
@@ -185,6 +198,10 @@ func (s *server) handleSMTPTest(w http.ResponseWriter, r *http.Request) {
 	if !decodeStrict(w, r, &req, true) {
 		return
 	}
+	if s.smtp.LoadFailed() {
+		writeError(w, http.StatusServiceUnavailable, errSMTPUnavailable)
+		return
+	}
 	cfg := s.smtp.Get()
 	if strings.TrimSpace(cfg.Host) == "" {
 		writeError(w, http.StatusBadRequest, "SMTP is not configured")
@@ -206,16 +223,19 @@ func (s *server) handleSMTPTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := rules.SendTestEmail(r.Context(), cfg, to); err != nil {
-		msg := err.Error()
-		if cfg.Password != "" {
-			msg = strings.ReplaceAll(msg, cfg.Password, "[redacted]")
-		}
-		s.log.Warn("smtp test email failed", "error", msg)
 		category := "send failed"
 		var sf *rules.SMTPFailure
 		if errors.As(err, &sf) {
 			category = sf.Category
 		}
+		// Server text can echo credentials in any encoding, so log only the
+		// safe category and the numeric reply code.
+		attrs := []any{"category", category}
+		var tpErr *textproto.Error
+		if errors.As(err, &tpErr) {
+			attrs = append(attrs, "code", tpErr.Code)
+		}
+		s.log.Warn("smtp test email failed", attrs...)
 		writeError(w, http.StatusBadGateway, "SMTP test failed: "+category)
 		return
 	}

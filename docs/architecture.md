@@ -34,3 +34,11 @@ flowchart LR
 ```
 
 See `odd/tasks/sql-audit-platform.md` for the complete specs, ADRs and tasks.
+
+## SMTP (email notifications)
+
+- SMTP is configured in the UI under **Ajustes** (`GET/PUT /api/settings/smtp`, `POST /api/settings/smtp/test`); changes apply live without restarting `controld`.
+- The `--smtp-*` flags and `CONTROLD_SMTP_*` environment variables only **seed** the settings on the first start, when nothing is stored yet. After an upgrade from a build that read SMTP only from flags/env, the first start re-seeds once from them; from then on the stored settings always win.
+- Clearing the settings in the UI sticks across restarts: flags/env are not re-applied.
+- The SMTP password is stored encrypted with the master key and is never returned by the API.
+- If the stored settings cannot be read at startup (for example a transient database error or a wrong master key), email delivery stays disabled, `GET` reports `"load_error": true`, and `PUT`/`test` answer 503 until `controld` is restarted after fixing the cause; an explicit clear is still allowed.

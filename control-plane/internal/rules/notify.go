@@ -224,8 +224,9 @@ type SMTPConfig struct {
 // SMTPSettings is a concurrency-safe holder for the live SMTP configuration,
 // shared by the email notifier and the API so changes apply without restart.
 type SMTPSettings struct {
-	mu  sync.RWMutex
-	cfg SMTPConfig
+	mu         sync.RWMutex
+	cfg        SMTPConfig
+	loadFailed bool
 }
 
 // NewSMTPSettings returns a holder initialised with cfg.
@@ -242,6 +243,29 @@ func (h *SMTPSettings) Get() SMTPConfig {
 func (h *SMTPSettings) Set(cfg SMTPConfig) {
 	h.mu.Lock()
 	h.cfg = cfg
+	h.mu.Unlock()
+}
+
+// MarkLoadFailed records that the stored settings could not be read, so the
+// empty live configuration must not be mistaken for "nothing stored".
+func (h *SMTPSettings) MarkLoadFailed() {
+	h.mu.Lock()
+	h.loadFailed = true
+	h.mu.Unlock()
+}
+
+// LoadFailed reports whether the stored settings were unreadable at startup
+// and have not been explicitly cleared since.
+func (h *SMTPSettings) LoadFailed() bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.loadFailed
+}
+
+// ClearLoadFailed resets the load-failed state after an explicit clear.
+func (h *SMTPSettings) ClearLoadFailed() {
+	h.mu.Lock()
+	h.loadFailed = false
 	h.mu.Unlock()
 }
 
