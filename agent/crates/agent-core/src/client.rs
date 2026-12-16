@@ -352,10 +352,12 @@ impl Reporter {
             );
         }
         self.buffer.ack(sent).await?;
-        tracing::debug!(
+        tracing::info!(
             instance_id = %self.cfg.instance_id,
-            accepted = summary.accepted,
-            "batch acknowledged"
+            "reported {} events (accepted {}, rejected {})",
+            sent,
+            summary.accepted,
+            summary.rejected
         );
         Ok(sent)
     }

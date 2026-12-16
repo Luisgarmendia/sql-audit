@@ -24,6 +24,8 @@ pub struct AuditRow {
     pub additional_information: Option<String>,
     pub file_name: Option<String>,
     pub audit_file_offset: i64,
+    /// Row within one audit record (records with many statements span several rows).
+    pub sequence_number: i64,
 }
 
 fn clean(v: &Option<String>) -> Option<&str> {

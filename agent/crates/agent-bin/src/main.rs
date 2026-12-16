@@ -2,13 +2,14 @@
 //!
 //! Runs the pipeline `Source -> DiskBuffer -> Reporter`, where the source is the
 //! mock (default) or the SQL Server audit source (`--source sqlserver`); `--check`
-//! diagnoses the setup and exits. Subcommands: `service` (service-manager entry
+//! diagnoses the setup and exits; `--peek <n>` prints the next `n` SQL events read-only. Subcommands: `service` (service-manager entry
 //! point), `install`, `uninstall`, `status`.
 
 mod check;
 mod config;
 mod install;
 mod logfile;
+mod peek;
 mod plan;
 mod runner;
 mod service;
@@ -24,9 +25,33 @@ use anyhow::{Context, Result};
 use std::process::ExitCode;
 use tracing_subscriber::EnvFilter;
 
+const HELP: &str = "\
+SQL Audit agent
+
+USAGE:
+    agent-bin [FLAGS]                 run in the foreground (until ctrl-c)
+    agent-bin service|install|uninstall|status ...
+
+FLAGS:
+    --check        diagnose the setup (SQL Server, audit path, controld) and exit
+    --peek <n>     connect to SQL Server, show the current cursor (or what START_FROM
+                   would initialise) and print the next <n> mapped events. Read-only:
+                   the cursor is neither advanced nor saved and controld is not contacted
+    --config <file>, --source <mock|sqlserver>, --sql-host, --sql-port, --sql-auth,
+    --sql-user, --sql-conn, --sql-trust-cert, --audit-path, --poll-seconds,
+    --start-from <now|beginning>, --categories, --controld-addr, --instance-id,
+    --buffer-path, --buffer-max-bytes, --tls-cert, --tls-key, --tls-ca, --tls-domain
+                   settings; precedence: flags > SQLAUDIT_<KEY> env > agent.conf
+    -h, --help     show this help
+";
+
 fn main() -> Result<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("--help" | "-h") => {
+            print!("{HELP}");
+            Ok(ExitCode::SUCCESS)
+        }
         Some("service") => service::run(args[1..].to_vec()),
         Some("install") => install::install(&args[1..]),
         Some("uninstall") => install::uninstall(&args[1..]),
@@ -63,6 +88,10 @@ pub fn run_foreground(args: Vec<String>) -> Result<ExitCode> {
         } else {
             ExitCode::FAILURE
         });
+    }
+    if let Some(n) = invocation.peek {
+        runtime.block_on(peek::run(&invocation.config, n))?;
+        return Ok(ExitCode::SUCCESS);
     }
     for w in &invocation.warnings {
         tracing::warn!("{w}");

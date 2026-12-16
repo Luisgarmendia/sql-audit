@@ -5,7 +5,7 @@ use crate::source::{Source, SourceError};
 use crate::sqlserver_cursor::{initial_cursor, Cursor, Position, StartFrom};
 use crate::sqlserver_map::{category_selected, classify, normalize, AuditRow};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tiberius::{AuthMethod, Client, Config, Query, Row};
 use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
@@ -13,6 +13,10 @@ use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
 const BACKOFF_INITIAL: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
+/// Idle polls log a heartbeat at most this often.
+const IDLE_LOG_INTERVAL: Duration = Duration::from_secs(60);
+/// Upper bound of pages a peek reads while looking for matching events.
+const PEEK_MAX_PAGES: usize = 100;
 
 const COLUMNS: &str = "SELECT TOP (@P2) \
     CAST(event_time AS datetime2(7)) AS event_time, \
@@ -28,18 +32,22 @@ const COLUMNS: &str = "SELECT TOP (@P2) \
     CAST(statement AS nvarchar(4000)) AS statement, \
     CAST(additional_information AS nvarchar(4000)) AS additional_information, \
     CAST(file_name AS nvarchar(520)) AS file_name, \
-    CAST(audit_file_offset AS bigint) AS audit_file_offset \
+    CAST(audit_file_offset AS bigint) AS audit_file_offset, \
+    CAST(sequence_number AS bigint) AS sequence_number \
     FROM sys.fn_get_audit_file(@P1, DEFAULT, DEFAULT)";
-const ORDER: &str = " ORDER BY event_time, file_name, audit_file_offset";
+/// Same key order as `Position`'s derived `Ord`.
+const ORDER: &str = " ORDER BY event_time, file_name, audit_file_offset, sequence_number";
 const AFTER_CURSOR: &str = " WHERE event_time > @P3 OR (event_time = @P3 AND \
-    (file_name > @P4 OR (file_name = @P4 AND audit_file_offset > @P5)))";
+    (file_name > @P4 OR (file_name = @P4 AND (audit_file_offset > @P5 OR \
+    (audit_file_offset = @P5 AND sequence_number > @P6)))))";
 
 const NEWEST: &str = "SELECT TOP (1) \
     CAST(event_time AS datetime2(7)) AS event_time, \
     CAST(file_name AS nvarchar(520)) AS file_name, \
-    CAST(audit_file_offset AS bigint) AS audit_file_offset \
+    CAST(audit_file_offset AS bigint) AS audit_file_offset, \
+    CAST(sequence_number AS bigint) AS sequence_number \
     FROM sys.fn_get_audit_file(@P1, DEFAULT, DEFAULT) \
-    ORDER BY event_time DESC, file_name DESC, audit_file_offset DESC";
+    ORDER BY event_time DESC, file_name DESC, audit_file_offset DESC, sequence_number DESC";
 const NEWEST_FILE: &str = "SELECT TOP (1) CAST(file_name AS nvarchar(520)) AS file_name \
     FROM sys.fn_get_audit_file(@P1, DEFAULT, DEFAULT) \
     ORDER BY event_time DESC, file_name DESC, audit_file_offset DESC";
@@ -194,6 +202,9 @@ pub struct SqlServerSource {
     pending: Option<Cursor>,
     backoff: Duration,
     pattern_hint_logged: bool,
+    /// Polls since start (successful reads, with or without rows).
+    polls: u64,
+    last_idle_log: Instant,
 }
 
 async fn open(tds: &Config) -> Result<Client<Compat<TcpStream>>, String> {
@@ -238,6 +249,10 @@ async fn newest_position(
                     .try_get("audit_file_offset")
                     .map_err(|e| format!("column audit_file_offset: {e}"))?
                     .unwrap_or(0),
+                row_seq: r
+                    .try_get("sequence_number")
+                    .map_err(|e| format!("column sequence_number: {e}"))?
+                    .unwrap_or(0),
             })
         })
         .transpose()
@@ -258,6 +273,8 @@ impl SqlServerSource {
             pending: None,
             backoff: BACKOFF_INITIAL,
             pattern_hint_logged: false,
+            polls: 0,
+            last_idle_log: Instant::now(),
         })
     }
 
@@ -265,44 +282,135 @@ impl SqlServerSource {
         self.cfg.connection.redact(msg)
     }
 
-    async fn fetch(&mut self) -> Result<Vec<AuditRow>, String> {
+    async fn connect(&mut self) -> Result<(), String> {
         if self.client.is_none() {
             let c = tokio::time::timeout(IO_TIMEOUT, open(&self.tds))
                 .await
                 .map_err(|_| "connect timed out".to_string())??;
             self.client = Some(c);
         }
+        Ok(())
+    }
+
+    /// The cursor a source without state file starts from (not persisted here).
+    async fn start_cursor(&mut self) -> Result<Cursor, String> {
         let Some(client) = self.client.as_mut() else {
             return Err("no connection".into());
         };
-        if self.needs_init {
-            let newest = match self.cfg.start_from {
-                StartFrom::Now => newest_position(client, &self.cfg.audit_path).await?,
-                StartFrom::Beginning => None,
-            };
-            let cursor = initial_cursor(self.cfg.start_from, newest);
-            cursor
-                .save(&self.cfg.state_path)
-                .map_err(|e| e.to_string())?;
-            self.cursor = cursor;
-            self.needs_init = false;
-        }
-        let limit = i64::try_from(self.cfg.batch_size.max(1)).unwrap_or(i64::MAX);
-        let sql = match &self.cursor.last {
+        let newest = match self.cfg.start_from {
+            StartFrom::Now => newest_position(client, &self.cfg.audit_path).await?,
+            StartFrom::Beginning => None,
+        };
+        Ok(initial_cursor(self.cfg.start_from, newest))
+    }
+
+    /// Up to `limit` rows strictly after `cursor`, in cursor order.
+    async fn rows_after(&mut self, cursor: &Cursor, limit: usize) -> Result<Vec<AuditRow>, String> {
+        let Some(client) = self.client.as_mut() else {
+            return Err("no connection".into());
+        };
+        let limit = i64::try_from(limit.max(1)).unwrap_or(i64::MAX);
+        let sql = match &cursor.last {
             Some(_) => format!("{COLUMNS}{AFTER_CURSOR}{ORDER}"),
             None => format!("{COLUMNS}{ORDER}"),
         };
         let mut query = Query::new(sql);
         query.bind(self.cfg.audit_path.as_str());
         query.bind(limit);
-        if let Some(p) = &self.cursor.last {
+        if let Some(p) = &cursor.last {
             query.bind(p.event_time);
             query.bind(p.file_name.as_str());
             query.bind(p.offset);
+            query.bind(p.row_seq);
         }
+        tracing::debug!(
+            instance_id = %self.cfg.instance_id,
+            limit,
+            cursor = %cursor.describe(),
+            row_seq = cursor.last.as_ref().map(|p| p.row_seq),
+            "sql poll query: {}",
+            if cursor.last.is_some() { "after cursor" } else { "from the beginning" }
+        );
         let rows = run_query(client, query).await?;
         rows.iter().map(read_row).collect()
     }
+
+    async fn fetch(&mut self) -> Result<Vec<AuditRow>, String> {
+        self.connect().await?;
+        if self.needs_init {
+            let cursor = self.start_cursor().await?;
+            cursor
+                .save(&self.cfg.state_path)
+                .map_err(|e| e.to_string())?;
+            self.cursor = cursor;
+            self.needs_init = false;
+        }
+        let cursor = self.cursor.clone();
+        self.rows_after(&cursor, self.cfg.batch_size).await
+    }
+
+    /// Read-only look at what the next polls would emit: connects, resolves the start
+    /// cursor (without saving it) and maps up to `max_events` events after it. Never
+    /// advances or persists the cursor.
+    pub async fn peek(&mut self, max_events: usize) -> Result<Peek, SourceError> {
+        let fail = |this: &Self, e: String| SourceError::Read(this.redact(&e));
+        self.connect().await.map_err(|e| fail(self, e))?;
+        let (start, initialised) = if self.needs_init {
+            (self.start_cursor().await.map_err(|e| fail(self, e))?, true)
+        } else {
+            (self.cursor.clone(), false)
+        };
+        let mut cursor = start.clone();
+        let (mut read, mut filtered) = (0, 0);
+        let mut events = Vec::new();
+        for _ in 0..PEEK_MAX_PAGES {
+            let rows = self
+                .rows_after(&cursor, self.cfg.batch_size)
+                .await
+                .map_err(|e| fail(self, e))?;
+            if rows.is_empty() {
+                break;
+            }
+            let (next, batch) =
+                build_batch(&cursor, &rows, &self.cfg.instance_id, &self.cfg.categories);
+            read += rows.len();
+            filtered += rows.len() - batch.len();
+            events.extend(batch);
+            let more = page_was_full(rows.len(), self.cfg.batch_size);
+            cursor = next;
+            if !more {
+                break;
+            }
+            if events.len() >= max_events {
+                break;
+            }
+        }
+        events.truncate(max_events);
+        Ok(Peek {
+            start,
+            initialised,
+            read,
+            filtered,
+            end: cursor,
+            events,
+        })
+    }
+}
+
+/// Result of [`SqlServerSource::peek`].
+#[derive(Debug)]
+pub struct Peek {
+    /// Cursor the peek started from (what `START_FROM` would initialise when `initialised`).
+    pub start: Cursor,
+    /// True when no cursor file exists yet, so `start` was derived from `START_FROM`.
+    pub initialised: bool,
+    /// Audit rows read after `start`, before category filtering.
+    pub read: usize,
+    /// Rows read that the category filter dropped.
+    pub filtered: usize,
+    /// Cursor after the rows read (never saved).
+    pub end: Cursor,
+    pub events: Vec<AuditEvent>,
 }
 
 /// Server audit configuration read from `sys.server_audits` and related views.
@@ -541,6 +649,7 @@ fn build_batch(
             event_time: row.event_time,
             file_name: row.file_name.clone().unwrap_or_default(),
             offset: row.audit_file_offset,
+            row_seq: row.sequence_number,
         });
     }
     (next, events)
@@ -580,7 +689,16 @@ fn read_row(row: &Row) -> Result<AuditRow, String> {
             .try_get("audit_file_offset")
             .map_err(|e| err("audit_file_offset", e))?
             .unwrap_or(0),
+        sequence_number: row
+            .try_get("sequence_number")
+            .map_err(|e| err("sequence_number", e))?
+            .unwrap_or(0),
     })
+}
+
+/// True when a page of `read` rows may be followed by more rows already in the files.
+fn page_was_full(read: usize, batch_size: usize) -> bool {
+    read >= batch_size.max(1)
 }
 
 impl Source for SqlServerSource {
@@ -592,6 +710,16 @@ impl Source for SqlServerSource {
                 Ok(rows) if rows.is_empty() => {
                     self.backoff = BACKOFF_INITIAL;
                     self.pattern_hint_logged = false;
+                    self.polls += 1;
+                    if self.last_idle_log.elapsed() >= IDLE_LOG_INTERVAL {
+                        self.last_idle_log = Instant::now();
+                        tracing::info!(
+                            instance_id = %self.cfg.instance_id,
+                            "sql poll idle: last cursor={}, polls={}",
+                            self.cursor.describe(),
+                            self.polls
+                        );
+                    }
                     tokio::time::sleep(self.cfg.poll_interval).await;
                 }
                 Ok(rows) => {
@@ -603,10 +731,25 @@ impl Source for SqlServerSource {
                         &self.cfg.instance_id,
                         &self.cfg.categories,
                     );
+                    self.polls += 1;
+                    self.last_idle_log = Instant::now();
+                    tracing::info!(
+                        instance_id = %self.cfg.instance_id,
+                        "sql poll: read={} emitted={} filtered={} cursor={}",
+                        rows.len(),
+                        events.len(),
+                        rows.len() - events.len(),
+                        next.describe()
+                    );
                     if events.is_empty() {
                         // Everything was filtered out: move past it without emitting.
+                        let more = page_was_full(rows.len(), self.cfg.batch_size);
                         next.save(&self.cfg.state_path)?;
                         self.cursor = next;
+                        if !more {
+                            // Caught up: waiting avoids re-reading our own audited queries.
+                            tokio::time::sleep(self.cfg.poll_interval).await;
+                        }
                         continue;
                     }
                     self.pending = Some(next);
@@ -696,6 +839,29 @@ mod tests {
             audit_file_offset: offset,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn cursor_queries_use_the_full_ordering_key() {
+        assert!(ORDER.ends_with("event_time, file_name, audit_file_offset, sequence_number"));
+        assert!(AFTER_CURSOR.contains("audit_file_offset = @P5 AND sequence_number > @P6"));
+        assert!(NEWEST.contains("sequence_number DESC"));
+    }
+
+    #[test]
+    fn rows_of_one_record_advance_the_cursor_by_sequence_number() {
+        let mut a = row("SL", 5);
+        a.sequence_number = 100;
+        let (next, _) = build_batch(&Cursor::default(), &[a], "i", &[]);
+        let p = next.last.unwrap();
+        assert_eq!((p.offset, p.row_seq), (5, 100));
+    }
+
+    #[test]
+    fn a_full_page_means_more_rows_may_wait() {
+        assert!(page_was_full(10, 10));
+        assert!(!page_was_full(9, 10));
+        assert!(!page_was_full(0, 10));
     }
 
     #[test]

@@ -109,6 +109,8 @@ pub struct Invocation {
     pub config: Config,
     /// `--check`: diagnose and exit instead of running.
     pub check: bool,
+    /// `--peek <n>`: print the next `n` mapped events without advancing the cursor.
+    pub peek: Option<usize>,
     /// The config file that was loaded, if any.
     pub config_file: Option<PathBuf>,
     /// Non-fatal findings (unknown config keys).
@@ -120,6 +122,7 @@ pub struct Invocation {
 struct Flags {
     values: BTreeMap<&'static str, String>,
     check: bool,
+    peek: Option<usize>,
 }
 
 impl Flags {
@@ -129,6 +132,16 @@ impl Flags {
         while let Some(flag) = args.next() {
             if flag == "--check" {
                 flags.check = true;
+                continue;
+            }
+            if flag == "--peek" {
+                let n = args.next().context("missing value for --peek")?;
+                let n: usize = n
+                    .parse()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .context("--peek needs a positive number of events")?;
+                flags.peek = Some(n);
                 continue;
             }
             let Some((_, key)) = FLAGS.iter().find(|(f, _)| *f == flag) else {
@@ -427,6 +440,7 @@ impl Config {
                 categories,
             },
             check: flags.check,
+            peek: flags.peek,
             config_file: None,
             warnings,
         })
@@ -786,6 +800,15 @@ mod tests {
         assert!(parse(&["--buffer-max-bytes", "0"], &[]).is_err());
         assert!(parse(&["--poll-seconds", "0"], &[]).is_err());
         assert!(parse(&["--poll-seconds", "x"], &[]).is_err());
+    }
+
+    #[test]
+    fn peek_flag_needs_a_positive_number() {
+        assert_eq!(build(&["--peek", "7"], &[], None).unwrap().peek, Some(7));
+        assert_eq!(build(&[], &[], None).unwrap().peek, None);
+        assert!(build(&["--peek", "0"], &[], None).is_err());
+        assert!(build(&["--peek", "x"], &[], None).is_err());
+        assert!(build(&["--peek"], &[], None).is_err());
     }
 
     #[test]

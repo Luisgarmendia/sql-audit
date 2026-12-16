@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 const TIME_FORMAT: &str = "%Y-%m-%dT%H:%M:%S%.9f";
 
-/// Position of the last emitted row: (event_time, file_name, audit_file_offset),
-/// plus the per-instance sequence counter derived alongside it.
+/// Position of the last emitted row: (event_time, file_name, audit_file_offset,
+/// sequence_number), plus the per-instance sequence counter derived alongside it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Cursor {
     pub last: Option<Position>,
@@ -36,12 +36,21 @@ pub fn initial_cursor(start_from: StartFrom, newest: Option<Position>) -> Cursor
     }
 }
 
-/// Ordering key of an audit row.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Ordering key of an audit row. The derived order (field order) is the SQL
+/// `ORDER BY`: one audit record can span many rows sharing time, file and offset
+/// (e.g. a batch of 167 statements), told apart only by `sequence_number`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Position {
     pub event_time: NaiveDateTime,
     pub file_name: String,
     pub offset: i64,
+    pub row_seq: i64,
+}
+
+/// `row_seq` of cursor files written before it existed: everything at that offset was
+/// already consumed, so a restart never re-emits it.
+fn legacy_row_seq() -> i64 {
+    i64::MAX
 }
 
 #[derive(Serialize, Deserialize)]
@@ -49,10 +58,25 @@ struct Stored {
     event_time: Option<String>,
     file_name: String,
     offset: i64,
+    #[serde(default = "legacy_row_seq")]
+    row_seq: i64,
     sequence: u64,
 }
 
 impl Cursor {
+    /// `<event_time>/<file>/<offset>` for logs, or `none` before the first row.
+    pub fn describe(&self) -> String {
+        match &self.last {
+            Some(p) => format!(
+                "{}/{}/{}",
+                p.event_time.format(TIME_FORMAT),
+                p.file_name,
+                p.offset
+            ),
+            None => "none".into(),
+        }
+    }
+
     /// Loads the cursor; a missing file is a fresh cursor, a corrupt one is an error
     /// (resetting silently would re-emit history).
     pub fn load(path: &Path) -> Result<Self, SourceError> {
@@ -69,6 +93,7 @@ impl Cursor {
                     .map_err(|e| SourceError::Read(format!("corrupt cursor time: {e}")))?,
                 file_name: stored.file_name,
                 offset: stored.offset,
+                row_seq: stored.row_seq,
             }),
             None => None,
         };
@@ -91,6 +116,7 @@ impl Cursor {
                 .map(|p| p.file_name.clone())
                 .unwrap_or_default(),
             offset: self.last.as_ref().map_or(0, |p| p.offset),
+            row_seq: self.last.as_ref().map_or(0, |p| p.row_seq),
             sequence: self.sequence,
         };
         let body = serde_json::to_vec(&stored)
@@ -125,6 +151,7 @@ mod tests {
                     .unwrap(),
                 file_name: r"C:\SQLAudit\a_1.sqlaudit".into(),
                 offset: 4096,
+                row_seq: 3,
             }),
             sequence: 77,
         };
@@ -148,7 +175,48 @@ mod tests {
                 .unwrap(),
             file_name: "f".into(),
             offset,
+            row_seq: 1,
         }
+    }
+
+    fn at(time_s: u32, file: &str, offset: i64, row_seq: i64) -> Position {
+        Position {
+            event_time: NaiveDate::from_ymd_opt(2024, 3, 1)
+                .unwrap()
+                .and_hms_nano_opt(1, 2, time_s, 100)
+                .unwrap(),
+            file_name: file.into(),
+            offset,
+            row_seq,
+        }
+    }
+
+    #[test]
+    fn position_order_is_time_then_file_then_offset_then_row_seq() {
+        // Time wins over file: a newer row in an older-named rotated file is still later.
+        assert!(at(5, "z.sqlaudit", 9, 9) < at(6, "a.sqlaudit", 1, 1));
+        // Same time: file, then offset, then row_seq.
+        assert!(at(5, "a.sqlaudit", 9, 9) < at(5, "b.sqlaudit", 1, 1));
+        assert!(at(5, "a.sqlaudit", 1, 9) < at(5, "a.sqlaudit", 2, 1));
+        assert!(at(5, "a.sqlaudit", 2, 1) < at(5, "a.sqlaudit", 2, 2));
+        // Sub-microsecond precision is part of the key.
+        let mut later = at(5, "a.sqlaudit", 1, 1);
+        later.event_time += chrono::Duration::nanoseconds(100);
+        assert!(at(5, "a.sqlaudit", 1, 1) < later);
+    }
+
+    #[test]
+    fn cursor_file_without_row_seq_resumes_after_the_whole_offset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.cursor");
+        std::fs::write(
+            &path,
+            r#"{"event_time":"2024-03-01T01:02:03.123456700","file_name":"f","offset":8,"sequence":4}"#,
+        )
+        .unwrap();
+        let last = Cursor::load(&path).unwrap().last.unwrap();
+        assert_eq!(last.row_seq, i64::MAX);
+        assert_eq!(last.offset, 8);
     }
 
     #[test]

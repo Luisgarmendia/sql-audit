@@ -17,7 +17,7 @@ pub use client::{
 pub use mock::MockSource;
 pub use source::{Source, SourceError};
 pub use sqlserver::{
-    check_sql_server, AuditFiles, Secret, SqlAuth, SqlCheck, SqlConnection, SqlServerConfig,
+    check_sql_server, AuditFiles, Peek, Secret, SqlAuth, SqlCheck, SqlConnection, SqlServerConfig,
     SqlServerSource,
 };
 pub use sqlserver_cursor::{initial_cursor, Cursor, Position, StartFrom};

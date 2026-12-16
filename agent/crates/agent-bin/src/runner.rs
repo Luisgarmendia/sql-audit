@@ -13,6 +13,25 @@ use tokio::sync::watch;
 
 const BATCH_SIZE: usize = 100;
 
+/// SQL Server source settings derived from `cfg`; the cursor file sits next to the buffer.
+pub fn sql_source_config(cfg: &Config) -> Result<SqlServerConfig> {
+    let (Some(conn), Some(audit_path)) = (cfg.sql.clone(), cfg.audit_path.clone()) else {
+        anyhow::bail!("sqlserver source needs SQL connection settings and an audit path");
+    };
+    let mut state_path = cfg.buffer_path.clone().into_os_string();
+    state_path.push(".cursor");
+    Ok(SqlServerConfig {
+        connection: conn,
+        audit_path,
+        instance_id: cfg.instance_id.clone(),
+        state_path: state_path.into(),
+        poll_interval: Duration::from_secs(cfg.poll_seconds),
+        batch_size: BATCH_SIZE,
+        start_from: cfg.start_from,
+        categories: cfg.categories.clone(),
+    })
+}
+
 /// Runs the pipeline until `shutdown` resolves, then stops the collector and the
 /// reporter gracefully (buffered events stay on disk).
 pub async fn run(cfg: Config, shutdown: impl Future<Output = Result<()>>) -> Result<()> {
@@ -62,22 +81,8 @@ pub async fn run(cfg: Config, shutdown: impl Future<Output = Result<()>>) -> Res
             tokio::spawn(collect(source, buffer, stop_rx))
         }
         SourceKind::SqlServer => {
-            let (Some(conn), Some(audit_path)) = (cfg.sql.clone(), cfg.audit_path.clone()) else {
-                anyhow::bail!("sqlserver source needs SQL connection settings and an audit path");
-            };
-            let mut state_path = cfg.buffer_path.clone().into_os_string();
-            state_path.push(".cursor");
-            let source = SqlServerSource::new(SqlServerConfig {
-                connection: conn,
-                audit_path,
-                instance_id: cfg.instance_id.clone(),
-                state_path: state_path.into(),
-                poll_interval: Duration::from_secs(cfg.poll_seconds),
-                batch_size: BATCH_SIZE,
-                start_from: cfg.start_from,
-                categories: cfg.categories.clone(),
-            })
-            .context("opening SQL Server source")?;
+            let source = SqlServerSource::new(sql_source_config(&cfg)?)
+                .context("opening SQL Server source")?;
             tokio::spawn(collect(source, buffer, stop_rx))
         }
     };
