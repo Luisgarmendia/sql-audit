@@ -782,18 +782,22 @@ pub fn fetch_instance_detail(
     Ok(detail.into())
 }
 
-pub fn fetch_agent_bundle(
+pub fn agent_installer_path(instance_id: &str, os: &str) -> String {
+    format!(
+        "/api/instances/{}/agent-installer?os={}",
+        encode_query_value(instance_id),
+        encode_query_value(os)
+    )
+}
+
+pub fn fetch_agent_installer(
     base: &str,
     token: &str,
     tls: &TlsConfig,
     instance_id: &str,
     os: &str,
 ) -> Result<Vec<u8>, String> {
-    let path = format!(
-        "/api/instances/{}/agent-bundle?os={}",
-        encode_query_value(instance_id),
-        encode_query_value(os)
-    );
+    let path = agent_installer_path(instance_id, os);
     send_request(
         base,
         token,
@@ -1098,8 +1102,9 @@ pub fn rule_body(draft: &RuleDraft) -> Result<Value, String> {
     }))
 }
 
-/// `sqlaudit-agent-<id>-<os>.zip` with path-hostile characters replaced.
-pub fn bundle_filename(instance_id: &str, os: &str) -> String {
+/// Single-file installer name with path-hostile characters replaced:
+/// `sqlaudit-agent-setup-<id>.exe` on Windows, `sqlaudit-agent-<id>.run` on Linux.
+pub fn installer_filename(instance_id: &str, os: &str) -> String {
     let safe: String = instance_id
         .chars()
         .map(|c| {
@@ -1110,7 +1115,10 @@ pub fn bundle_filename(instance_id: &str, os: &str) -> String {
             }
         })
         .collect();
-    format!("sqlaudit-agent-{safe}-{os}.zip")
+    match os {
+        "windows" => format!("sqlaudit-agent-setup-{safe}.exe"),
+        _ => format!("sqlaudit-agent-{safe}.run"),
+    }
 }
 
 /// The user's Downloads folder if it exists, else the current directory.
@@ -1124,8 +1132,8 @@ pub fn downloads_dir(home: Option<&str>, is_dir: impl Fn(&Path) -> bool) -> Path
     PathBuf::from(".")
 }
 
-/// Saves bundle bytes into the Downloads folder and returns the written path.
-pub fn save_bundle(instance_id: &str, os: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+/// Saves installer bytes into the Downloads folder and returns the written path.
+pub fn save_installer(instance_id: &str, os: &str, bytes: &[u8]) -> Result<PathBuf, String> {
     let home = std::env::var("USERPROFILE")
         .ok()
         .or_else(|| std::env::var("HOME").ok());
@@ -1135,7 +1143,7 @@ pub fn save_bundle(instance_id: &str, os: &str, bytes: &[u8]) -> Result<PathBuf,
     } else {
         dir
     };
-    let path = dir.join(bundle_filename(instance_id, os));
+    let path = dir.join(installer_filename(instance_id, os));
     std::fs::write(&path, bytes)
         .map_err(|err| format!("Could not save {}: {err}", path.display()))?;
     Ok(path)
@@ -1805,15 +1813,35 @@ mod tests {
     }
 
     #[test]
-    fn bundle_filename_and_downloads_dir() {
+    fn installer_filename_and_path_per_os() {
         assert_eq!(
-            bundle_filename("sql-prod_01", "windows"),
-            "sqlaudit-agent-sql-prod_01-windows.zip"
+            installer_filename("sql-prod_01", "windows"),
+            "sqlaudit-agent-setup-sql-prod_01.exe"
         );
         assert_eq!(
-            bundle_filename("a/b c", "linux"),
-            "sqlaudit-agent-a_b_c-linux.zip"
+            installer_filename("sql-prod_01", "linux"),
+            "sqlaudit-agent-sql-prod_01.run"
         );
+        assert_eq!(
+            installer_filename("a/b c", "windows"),
+            "sqlaudit-agent-setup-a_b_c.exe"
+        );
+        assert_eq!(
+            installer_filename("a/b c", "linux"),
+            "sqlaudit-agent-a_b_c.run"
+        );
+        assert_eq!(
+            agent_installer_path("sql-prod-01", "windows"),
+            "/api/instances/sql-prod-01/agent-installer?os=windows"
+        );
+        assert_eq!(
+            agent_installer_path("a b/c", "linux"),
+            "/api/instances/a%20b%2Fc/agent-installer?os=linux"
+        );
+    }
+
+    #[test]
+    fn downloads_dir_uses_home_downloads_or_current_dir() {
         let downloads = Path::new("/home/u").join("Downloads");
         assert_eq!(
             downloads_dir(Some("/home/u"), |p| p == downloads),

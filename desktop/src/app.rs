@@ -1128,7 +1128,9 @@ impl ControlPlane {
             return;
         };
         self.set_notice(
-            format!("Prepare agent for {id}: press w for Windows or l for Linux · Esc cancels"),
+            format!(
+                "Download installer for {id}: press w for Windows or l for Linux · Esc cancels"
+            ),
             ACCENT,
             cx,
         );
@@ -1137,11 +1139,11 @@ impl ControlPlane {
 
     fn prepare_agent(&mut self, instance_id: String, os: &'static str, cx: &mut Context<Self>) {
         self.run_action(
-            format!("Preparing {os} agent bundle for {instance_id}…"),
+            format!("Downloading {os} installer for {instance_id}…"),
             move |base, token, tls| {
-                let bytes = api::fetch_agent_bundle(base, token, tls, &instance_id, os)?;
-                let path = api::save_bundle(&instance_id, os, &bytes)?;
-                Ok(format!("Saved agent bundle: {}", path.display()))
+                let bytes = api::fetch_agent_installer(base, token, tls, &instance_id, os)?;
+                let path = api::save_installer(&instance_id, os, &bytes)?;
+                Ok(format!("Saved installer: {}", path.display()))
             },
             cx,
         );
@@ -1848,7 +1850,7 @@ impl ControlPlane {
         let header = view_header(
             "INSTANCES",
             subtitle,
-            "Enter audit log · p prepare agent · n add server · e edit · Esc clears filter",
+            "Enter audit log · p prepare agent installer · n add server · e edit · Esc clears filter",
         );
         let table_head = table_head(&[
             ("INSTANCE", None),
@@ -2287,7 +2289,7 @@ impl ControlPlane {
                 "j/k select · Enter details · 1-5 views · r refresh · q quit"
             }
             View::Instances => {
-                "j/k select · Enter audit · p prepare agent · n add server · e edit · 1-5 views · r refresh · q quit"
+                "j/k select · Enter audit · p prepare agent installer · n add server · e edit · 1-5 views · r refresh · q quit"
             }
             View::Alarms => {
                 "j/k select · Tab table · a ack · x resolve · e toggle · d delete · n new rule · t template · 1-5 · q quit"
@@ -2989,7 +2991,7 @@ fn render_form(form: &TextForm) -> Div {
         FormMode::AddServer => (
             "ADD SERVER",
             "register a SQL Server instance".to_string(),
-            "After adding, select the server and press p to prepare its agent.",
+            "After adding, select the server and press p to download its installer.",
         ),
         FormMode::EditServer => (
             "EDIT SERVER",
