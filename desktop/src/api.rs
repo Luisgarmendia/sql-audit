@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use rustls::pki_types::CertificateDer;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -25,16 +26,81 @@ pub enum FetchError {
     Other(String),
 }
 
+/// Time window presets for the audit log filter bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RangePreset {
+    #[default]
+    All,
+    Last15m,
+    Last1h,
+    Last24h,
+    Last7d,
+}
+
+impl RangePreset {
+    pub const ALL: [RangePreset; 5] = [
+        RangePreset::All,
+        RangePreset::Last15m,
+        RangePreset::Last1h,
+        RangePreset::Last24h,
+        RangePreset::Last7d,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            RangePreset::All => "All time",
+            RangePreset::Last15m => "Last 15 minutes",
+            RangePreset::Last1h => "Last hour",
+            RangePreset::Last24h => "Last 24 hours",
+            RangePreset::Last7d => "Last 7 days",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            RangePreset::All => "all",
+            RangePreset::Last15m => "15m",
+            RangePreset::Last1h => "1h",
+            RangePreset::Last24h => "24h",
+            RangePreset::Last7d => "7d",
+        }
+    }
+
+    /// Lower bound as RFC3339 (UTC, whole seconds), or `None` for all time.
+    pub fn lower_bound_rfc3339(self, now: DateTime<Utc>) -> Option<String> {
+        let seconds = match self {
+            RangePreset::All => return None,
+            RangePreset::Last15m => 15 * 60,
+            RangePreset::Last1h => 60 * 60,
+            RangePreset::Last24h => 24 * 60 * 60,
+            RangePreset::Last7d => 7 * 24 * 60 * 60,
+        };
+        Some((now - ChronoDuration::seconds(seconds)).to_rfc3339_opts(SecondsFormat::Secs, true))
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Filters {
     pub instance: Option<String>,
     pub database: Option<String>,
     pub category: Option<String>,
+    pub q: String,
+    pub success: Option<bool>,
+    pub range: RangePreset,
 }
 
 impl Filters {
+    pub fn cleared() -> Self {
+        Self::default()
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.instance.is_none() && self.database.is_none() && self.category.is_none()
+        self.instance.is_none()
+            && self.database.is_none()
+            && self.category.is_none()
+            && self.q.trim().is_empty()
+            && self.success.is_none()
+            && self.range == RangePreset::All
     }
 }
 
@@ -567,21 +633,58 @@ fn path_with_query(path: &str, query: Vec<String>) -> String {
     }
 }
 
-pub fn events_path(filters: &Filters) -> String {
+pub fn events_path_for_bounds(filters: &Filters, from: Option<&str>, to: Option<&str>) -> String {
     let mut query = Vec::new();
     push_param(&mut query, "instance", filters.instance.as_deref());
     push_param(&mut query, "database", filters.database.as_deref());
     push_param(&mut query, "category", filters.category.as_deref());
+    let q = filters.q.trim();
+    if !q.is_empty() {
+        push_param(&mut query, "q", Some(q));
+    }
+    if let Some(success) = filters.success {
+        query.push(format!("success={success}"));
+    }
+    push_param(&mut query, "from", from);
+    push_param(&mut query, "to", to);
     query.push(format!("limit={EVENT_PAGE_LIMIT}"));
     query.push("offset=0".to_string());
     path_with_query("/api/events", query)
 }
 
-pub fn overview_path(filters: &Filters) -> String {
+pub fn events_path(filters: &Filters, now: DateTime<Utc>) -> String {
+    let from = filters.range.lower_bound_rfc3339(now);
+    events_path_for_bounds(filters, from.as_deref(), None)
+}
+
+pub fn overview_path_for_bounds(filters: &Filters, from: Option<&str>, to: Option<&str>) -> String {
     let mut query = Vec::new();
     push_param(&mut query, "instance", filters.instance.as_deref());
     push_param(&mut query, "database", filters.database.as_deref());
+    push_param(&mut query, "from", from);
+    push_param(&mut query, "to", to);
     path_with_query("/api/overview", query)
+}
+
+pub fn overview_path(filters: &Filters, now: DateTime<Utc>) -> String {
+    let from = filters.range.lower_bound_rfc3339(now);
+    overview_path_for_bounds(filters, from.as_deref(), None)
+}
+
+/// Distinct, sorted database names scoped to an instance (or all instances).
+pub fn database_names_for(databases: &[Database], instance: Option<&str>) -> Vec<String> {
+    let mut names: Vec<String> = databases
+        .iter()
+        .filter(|database| match instance {
+            Some(instance) => database.instance_id == instance,
+            None => true,
+        })
+        .map(|database| database.database_name.clone())
+        .filter(|name| !name.is_empty())
+        .collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 pub fn unreachable_message(base: &str) -> String {
@@ -640,8 +743,9 @@ pub fn fetch_snapshot(
     tls: &TlsConfig,
 ) -> Result<Snapshot, FetchError> {
     let agent = tls.agent(Duration::from_secs(3));
-    let overview = get_json(&agent, base, token, &overview_path(filters))?;
-    let events = get_json(&agent, base, token, &events_path(filters))?;
+    let now = Utc::now();
+    let overview = get_json(&agent, base, token, &overview_path(filters, now))?;
+    let events = get_json(&agent, base, token, &events_path(filters, now))?;
     let instances = get_json(&agent, base, token, "/api/instances")?;
     let databases = get_json(&agent, base, token, "/api/databases")?;
     let agents = get_json(&agent, base, token, "/api/agents")?;
@@ -1459,33 +1563,173 @@ mod tests {
 
     #[test]
     fn event_path_applies_filters_and_paging() {
-        let filters = Filters {
-            instance: Some("sql-prod-01".into()),
-            database: Some("Billing".into()),
-            category: Some("ddl".into()),
-        };
+        let mut filters = Filters::default();
+        filters.instance = Some("sql-prod-01".into());
+        filters.database = Some("Billing".into());
+        filters.category = Some("ddl".into());
+        let now = fixed_now();
         assert_eq!(
-            events_path(&filters),
+            events_path(&filters, now),
             "/api/events?instance=sql-prod-01&database=Billing&category=ddl&limit=200&offset=0"
         );
         assert_eq!(
-            events_path(&Filters::default()),
+            events_path(&Filters::default(), now),
             "/api/events?limit=200&offset=0"
         );
     }
 
+    fn fixed_now() -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339("2024-03-04T05:06:07Z")
+            .unwrap()
+            .with_timezone(&Utc)
+    }
+
+    #[test]
+    fn audit_filter_builder_encodes_all_supported_params() {
+        let mut filters = Filters::default();
+        filters.instance = Some("sql-prod-01".into());
+        filters.database = Some("Billing".into());
+        filters.category = Some("ddl".into());
+        filters.q = "login fail".into();
+        filters.success = Some(false);
+        assert_eq!(
+            events_path_for_bounds(
+                &filters,
+                Some("2024-01-02T03:04:05Z"),
+                Some("2024-01-02T04:05:06Z")
+            ),
+            "/api/events?instance=sql-prod-01&database=Billing&category=ddl&q=login%20fail&success=false&from=2024-01-02T03%3A04%3A05Z&to=2024-01-02T04%3A05%3A06Z&limit=200&offset=0"
+        );
+        filters.success = Some(true);
+        filters.q = "  ".into();
+        assert_eq!(
+            events_path_for_bounds(&filters, None, None),
+            "/api/events?instance=sql-prod-01&database=Billing&category=ddl&success=true&limit=200&offset=0"
+        );
+    }
+
+    #[test]
+    fn window_presets_compute_rfc3339_from_now() {
+        let now = fixed_now();
+        assert_eq!(RangePreset::All.lower_bound_rfc3339(now), None);
+        assert_eq!(
+            RangePreset::Last15m.lower_bound_rfc3339(now).as_deref(),
+            Some("2024-03-04T04:51:07Z")
+        );
+        assert_eq!(
+            RangePreset::Last1h.lower_bound_rfc3339(now).as_deref(),
+            Some("2024-03-04T04:06:07Z")
+        );
+        assert_eq!(
+            RangePreset::Last24h.lower_bound_rfc3339(now).as_deref(),
+            Some("2024-03-03T05:06:07Z")
+        );
+        assert_eq!(
+            RangePreset::Last7d.lower_bound_rfc3339(now).as_deref(),
+            Some("2024-02-26T05:06:07Z")
+        );
+        let mut filters = Filters::default();
+        filters.range = RangePreset::Last15m;
+        assert_eq!(
+            events_path(&filters, now),
+            "/api/events?from=2024-03-04T04%3A51%3A07Z&limit=200&offset=0"
+        );
+        assert_eq!(
+            overview_path(&filters, now),
+            "/api/overview?from=2024-03-04T04%3A51%3A07Z"
+        );
+    }
+
+    #[test]
+    fn overview_path_uses_scope_and_window_not_event_only_filters() {
+        let mut filters = Filters::default();
+        filters.instance = Some("sql-prod-01".into());
+        filters.database = Some("Billing".into());
+        filters.category = Some("ddl".into());
+        filters.q = "login fail".into();
+        filters.success = Some(true);
+        filters.range = RangePreset::Last1h;
+        assert_eq!(
+            overview_path(&filters, fixed_now()),
+            "/api/overview?instance=sql-prod-01&database=Billing&from=2024-03-04T04%3A06%3A07Z"
+        );
+    }
+
+    #[test]
+    fn database_names_are_filtered_by_instance_and_sorted_unique() {
+        let databases = vec![
+            Database {
+                instance_id: "a".into(),
+                database_name: "zeta".into(),
+                event_count: 1,
+                last_event_at: None,
+            },
+            Database {
+                instance_id: "a".into(),
+                database_name: "alpha".into(),
+                event_count: 1,
+                last_event_at: None,
+            },
+            Database {
+                instance_id: "a".into(),
+                database_name: "alpha".into(),
+                event_count: 1,
+                last_event_at: None,
+            },
+            Database {
+                instance_id: "b".into(),
+                database_name: "beta".into(),
+                event_count: 1,
+                last_event_at: None,
+            },
+        ];
+        assert_eq!(
+            database_names_for(&databases, Some("a")),
+            vec!["alpha".to_string(), "zeta".to_string()]
+        );
+        assert_eq!(
+            database_names_for(&databases, Some("missing")),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            database_names_for(&databases, None),
+            vec!["alpha".to_string(), "beta".to_string(), "zeta".to_string()]
+        );
+    }
+
+    #[test]
+    fn clear_filters_resets_every_field_to_defaults() {
+        let mut filters = Filters::default();
+        filters.instance = Some("sql-prod-01".into());
+        filters.database = Some("Billing".into());
+        filters.category = Some("ddl".into());
+        filters.q = "login fail".into();
+        filters.success = Some(false);
+        filters.range = RangePreset::Last24h;
+        assert!(!filters.is_empty());
+        let cleared = Filters::cleared();
+        assert_eq!(cleared, Filters::default());
+        assert!(cleared.is_empty());
+        assert_eq!(cleared.range, RangePreset::All);
+        assert!(cleared.q.is_empty());
+        assert_eq!(cleared.success, None);
+        assert_eq!(cleared.instance, None);
+        assert_eq!(cleared.database, None);
+        assert_eq!(cleared.category, None);
+    }
+
     #[test]
     fn overview_path_only_uses_scope_filters() {
-        let filters = Filters {
-            instance: Some("sql-prod-01".into()),
-            database: Some("Billing".into()),
-            category: Some("ddl".into()),
-        };
+        let mut filters = Filters::default();
+        filters.instance = Some("sql-prod-01".into());
+        filters.database = Some("Billing".into());
+        filters.category = Some("ddl".into());
+        let now = fixed_now();
         assert_eq!(
-            overview_path(&filters),
+            overview_path(&filters, now),
             "/api/overview?instance=sql-prod-01&database=Billing"
         );
-        assert_eq!(overview_path(&Filters::default()), "/api/overview");
+        assert_eq!(overview_path(&Filters::default(), now), "/api/overview");
     }
 
     #[test]

@@ -8,7 +8,9 @@ use gpui::{
     Keystroke, MouseButton, Render, ScrollHandle, SharedString, Stateful, Window,
 };
 
-use crate::api::{self, Agent, AlarmRule, Event, Filters, Incident, Instance, Snapshot};
+use crate::api::{
+    self, Agent, AlarmRule, Event, Filters, Incident, Instance, RangePreset, Snapshot,
+};
 use crate::format;
 use crate::titlebar;
 
@@ -73,6 +75,28 @@ pub enum View {
 enum AlarmPane {
     Incidents,
     Rules,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Picker {
+    Window,
+    Instance,
+    Database,
+    Outcome,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PickerValue {
+    Window(RangePreset),
+    Instance(Option<String>),
+    Database(Option<String>),
+    Outcome(Option<bool>),
+}
+
+#[derive(Clone, Debug)]
+struct PickerOption {
+    value: PickerValue,
+    label: String,
 }
 
 const RULE_GROUP_BY_START: usize = 6;
@@ -465,6 +489,10 @@ pub struct ControlPlane {
     last_updated: Option<SystemTime>,
     selected: [usize; 6],
     expanded_event: Option<String>,
+    search_focused: bool,
+    search_draft: String,
+    open_picker: Option<Picker>,
+    picker_highlight: usize,
     focus_handle: FocusHandle,
     scroll: [ScrollHandle; 6],
     fetch_generation: u64,
@@ -501,6 +529,10 @@ impl ControlPlane {
             last_updated: None,
             selected: [0; 6],
             expanded_event: None,
+            search_focused: false,
+            search_draft: String::new(),
+            open_picker: None,
+            picker_highlight: 0,
             focus_handle,
             scroll: std::array::from_fn(|_| ScrollHandle::new()),
             fetch_generation: 0,
@@ -773,15 +805,15 @@ impl ControlPlane {
                 }) else {
                     return;
                 };
-                self.filters = Filters {
-                    instance: Some(instance_id),
-                    database: None,
-                    category: None,
-                };
+                let mut filters = Filters::cleared();
+                filters.instance = Some(instance_id);
+                self.filters = filters;
+                self.search_draft.clear();
+                self.search_focused = false;
+                self.open_picker = None;
                 self.expanded_event = None;
-                self.selected[View::Audit.index()] = 0;
                 self.view = View::Audit;
-                self.refresh(cx);
+                self.filters_changed(cx);
             }
             View::Databases => {
                 let Some((instance_id, database_name)) =
@@ -796,15 +828,16 @@ impl ControlPlane {
                 else {
                     return;
                 };
-                self.filters = Filters {
-                    instance: Some(instance_id),
-                    database: Some(database_name),
-                    category: None,
-                };
+                let mut filters = Filters::cleared();
+                filters.instance = Some(instance_id);
+                filters.database = Some(database_name);
+                self.filters = filters;
+                self.search_draft.clear();
+                self.search_focused = false;
+                self.open_picker = None;
                 self.expanded_event = None;
-                self.selected[View::Audit.index()] = 0;
                 self.view = View::Audit;
-                self.refresh(cx);
+                self.filters_changed(cx);
             }
             View::Agents | View::Alarms => {}
         }
@@ -832,7 +865,9 @@ impl ControlPlane {
             return;
         }
         if !self.filters.is_empty() {
-            self.filters = Filters::default();
+            self.filters = Filters::cleared();
+            self.search_draft.clear();
+            self.open_picker = None;
             self.expanded_event = None;
             self.selected = [0; 6];
             self.refresh(cx);
@@ -844,6 +879,8 @@ impl ControlPlane {
             self.view = view;
             self.expanded_event = None;
             self.form = None;
+            self.search_focused = false;
+            self.open_picker = None;
             self.instance_detail_generation = self.instance_detail_generation.wrapping_add(1);
             self.pending_prepare = None;
             self.confirm_delete = None;
@@ -857,9 +894,269 @@ impl ControlPlane {
             return;
         }
         self.filters.category = category;
+        self.open_picker = None;
+        self.filters_changed(cx);
+    }
+
+    fn filters_changed(&mut self, cx: &mut Context<Self>) {
         self.selected[View::Audit.index()] = 0;
         self.expanded_event = None;
         self.refresh(cx);
+    }
+
+    fn picker_options(&self, picker: Picker) -> Vec<PickerOption> {
+        match picker {
+            Picker::Window => RangePreset::ALL
+                .iter()
+                .map(|range| PickerOption {
+                    value: PickerValue::Window(*range),
+                    label: range.label().to_string(),
+                })
+                .collect(),
+            Picker::Instance => {
+                let mut options = vec![PickerOption {
+                    value: PickerValue::Instance(None),
+                    label: "all instances".to_string(),
+                }];
+                if let Some(snapshot) = &self.snapshot {
+                    for instance in &snapshot.instances {
+                        let label = if instance.name.is_empty() || instance.name == instance.id {
+                            instance.id.clone()
+                        } else {
+                            format!("{} ({})", instance.name, instance.id)
+                        };
+                        options.push(PickerOption {
+                            value: PickerValue::Instance(Some(instance.id.clone())),
+                            label,
+                        });
+                    }
+                }
+                if let Some(current) = &self.filters.instance {
+                    let value = PickerValue::Instance(Some(current.clone()));
+                    if !options.iter().any(|option| option.value == value) {
+                        options.push(PickerOption {
+                            value,
+                            label: current.clone(),
+                        });
+                    }
+                }
+                options
+            }
+            Picker::Database => {
+                let mut options = vec![PickerOption {
+                    value: PickerValue::Database(None),
+                    label: "all databases".to_string(),
+                }];
+                if let Some(snapshot) = &self.snapshot {
+                    for name in api::database_names_for(
+                        &snapshot.databases,
+                        self.filters.instance.as_deref(),
+                    ) {
+                        options.push(PickerOption {
+                            value: PickerValue::Database(Some(name.clone())),
+                            label: name,
+                        });
+                    }
+                }
+                if let Some(current) = &self.filters.database {
+                    let value = PickerValue::Database(Some(current.clone()));
+                    if !options.iter().any(|option| option.value == value) {
+                        options.push(PickerOption {
+                            value,
+                            label: current.clone(),
+                        });
+                    }
+                }
+                options
+            }
+            Picker::Outcome => vec![
+                PickerOption {
+                    value: PickerValue::Outcome(None),
+                    label: "any outcome".to_string(),
+                },
+                PickerOption {
+                    value: PickerValue::Outcome(Some(true)),
+                    label: "success".to_string(),
+                },
+                PickerOption {
+                    value: PickerValue::Outcome(Some(false)),
+                    label: "failed".to_string(),
+                },
+            ],
+        }
+    }
+
+    fn picker_current_value(&self, picker: Picker) -> PickerValue {
+        match picker {
+            Picker::Window => PickerValue::Window(self.filters.range),
+            Picker::Instance => PickerValue::Instance(self.filters.instance.clone()),
+            Picker::Database => PickerValue::Database(self.filters.database.clone()),
+            Picker::Outcome => PickerValue::Outcome(self.filters.success),
+        }
+    }
+
+    fn toggle_picker(&mut self, picker: Picker, cx: &mut Context<Self>) {
+        if self.open_picker == Some(picker) {
+            self.open_picker = None;
+            cx.notify();
+            return;
+        }
+        let options = self.picker_options(picker);
+        let current = self.picker_current_value(picker);
+        self.picker_highlight = options
+            .iter()
+            .position(|option| option.value == current)
+            .unwrap_or(0);
+        self.open_picker = Some(picker);
+        self.search_focused = false;
+        cx.notify();
+    }
+
+    fn move_picker_highlight(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(picker) = self.open_picker else {
+            return;
+        };
+        let len = self.picker_options(picker).len();
+        if len == 0 {
+            return;
+        }
+        let current = self.picker_highlight.min(len - 1) as isize;
+        let len = len as isize;
+        self.picker_highlight = (((current + delta) % len + len) % len) as usize;
+        cx.notify();
+    }
+
+    fn apply_picker_value(&mut self, picker: Picker, value: PickerValue, cx: &mut Context<Self>) {
+        self.open_picker = None;
+        match (picker, value) {
+            (Picker::Window, PickerValue::Window(range)) => {
+                if self.filters.range == range {
+                    cx.notify();
+                    return;
+                }
+                self.filters.range = range;
+            }
+            (Picker::Instance, PickerValue::Instance(instance)) => {
+                if self.filters.instance == instance {
+                    cx.notify();
+                    return;
+                }
+                self.filters.instance = instance;
+                self.filters.database = None;
+            }
+            (Picker::Database, PickerValue::Database(database)) => {
+                if self.filters.database == database {
+                    cx.notify();
+                    return;
+                }
+                self.filters.database = database;
+            }
+            (Picker::Outcome, PickerValue::Outcome(success)) => {
+                if self.filters.success == success {
+                    cx.notify();
+                    return;
+                }
+                self.filters.success = success;
+            }
+            _ => {
+                cx.notify();
+                return;
+            }
+        }
+        self.filters_changed(cx);
+    }
+
+    fn apply_highlighted_picker(&mut self, cx: &mut Context<Self>) {
+        let Some(picker) = self.open_picker else {
+            return;
+        };
+        let options = self.picker_options(picker);
+        if options.is_empty() {
+            self.open_picker = None;
+            cx.notify();
+            return;
+        }
+        let index = self.picker_highlight.min(options.len() - 1);
+        let value = options[index].value.clone();
+        self.apply_picker_value(picker, value, cx);
+    }
+
+    fn clear_filters(&mut self, cx: &mut Context<Self>) {
+        self.filters = Filters::cleared();
+        self.search_draft.clear();
+        self.search_focused = false;
+        self.open_picker = None;
+        self.confirm_delete = None;
+        self.filters_changed(cx);
+    }
+
+    fn focus_search(&mut self, cx: &mut Context<Self>) {
+        if self.view != View::Audit {
+            self.view = View::Audit;
+            self.expanded_event = None;
+            self.form = None;
+            self.instance_detail_generation = self.instance_detail_generation.wrapping_add(1);
+            self.pending_prepare = None;
+            self.confirm_delete = None;
+            self.notice = None;
+        }
+        self.search_focused = true;
+        self.open_picker = None;
+        cx.notify();
+    }
+
+    fn submit_search(&mut self, cx: &mut Context<Self>) {
+        let q = self.search_draft.trim().to_string();
+        if self.filters.q == q {
+            cx.notify();
+            return;
+        }
+        self.filters.q = q;
+        self.filters_changed(cx);
+    }
+
+    fn on_search_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let Keystroke {
+            modifiers,
+            key,
+            key_char,
+            ..
+        } = &event.keystroke;
+        let pressed = key.as_str();
+        let primary = modifiers.control || modifiers.platform;
+        match pressed {
+            "escape" => {
+                self.search_focused = false;
+                cx.notify();
+                return;
+            }
+            "enter" if !event.is_held => {
+                self.submit_search(cx);
+                return;
+            }
+            "backspace" => {
+                self.search_draft.pop();
+                cx.notify();
+                return;
+            }
+            "space" if !primary && !modifiers.alt => {
+                self.search_draft.push(' ');
+                cx.notify();
+                return;
+            }
+            _ => {}
+        }
+        if primary || modifiers.alt {
+            return;
+        }
+        if let Some(text) = key_char.as_deref() {
+            if !text.chars().any(char::is_control) {
+                for ch in text.chars() {
+                    self.search_draft.push(ch);
+                }
+                cx.notify();
+            }
+        }
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -872,6 +1169,10 @@ impl ControlPlane {
         }
         if self.form.is_some() {
             self.on_form_key(event, cx);
+            return;
+        }
+        if self.search_focused {
+            self.on_search_key(event, cx);
             return;
         }
         if primary || modifiers.alt {
@@ -893,12 +1194,33 @@ impl ControlPlane {
                 }
             }
         }
-        if pressed != "d" && self.confirm_delete.take().is_some() {
-            self.notice = None;
-            cx.notify();
+        if self.confirm_delete.is_some() {
+            if pressed == "enter" && !event.is_held {
+                self.delete_rule(cx);
+                return;
+            }
+            if pressed != "d" {
+                self.confirm_delete = None;
+                self.notice = None;
+                cx.notify();
+            }
+        }
+        if self.open_picker.is_some() {
+            match pressed {
+                "up" | "k" => self.move_picker_highlight(-1, cx),
+                "down" | "j" => self.move_picker_highlight(1, cx),
+                "enter" => self.apply_highlighted_picker(cx),
+                "escape" | "tab" => {
+                    self.open_picker = None;
+                    cx.notify();
+                }
+                _ => {}
+            }
+            return;
         }
         let alarms = self.view == View::Alarms;
         match pressed {
+            "/" => self.focus_search(cx),
             "tab" if alarms => {
                 self.alarm_pane = match self.alarm_pane {
                     AlarmPane::Incidents => AlarmPane::Rules,
@@ -912,11 +1234,7 @@ impl ControlPlane {
             "d" if alarms => self.delete_rule(cx),
             "n" if alarms => self.open_rule_form(cx),
             "t" if alarms => self.create_template_rule(cx),
-            "n" if self.view == View::Instances => {
-                self.form = Some(TextForm::add_server());
-                self.notice = None;
-                cx.notify();
-            }
+            "n" if self.view == View::Instances => self.open_add_server_form(cx),
             "e" if self.view == View::Instances => self.edit_selected_instance(cx),
             "p" if self.view == View::Instances => self.ask_prepare_os(cx),
             "j" | "down" => self.move_selection(1, cx),
@@ -932,6 +1250,13 @@ impl ControlPlane {
             "q" => cx.quit(),
             _ => {}
         }
+    }
+
+    fn open_add_server_form(&mut self, cx: &mut Context<Self>) {
+        self.form = Some(TextForm::add_server());
+        self.notice = None;
+        self.open_picker = None;
+        cx.notify();
     }
 
     fn set_notice(&mut self, text: impl Into<String>, color: u32, cx: &mut Context<Self>) {
@@ -1028,7 +1353,7 @@ impl ControlPlane {
         if self.confirm_delete.as_deref() != Some(id.as_str()) {
             self.confirm_delete = Some(id);
             self.set_notice(
-                format!("Press d again to delete rule {name} · any other key cancels"),
+                format!("Press d or Enter again, or click delete again, to delete rule {name} · any other key cancels"),
                 WARN,
                 cx,
             );
@@ -1063,6 +1388,7 @@ impl ControlPlane {
             .unwrap_or_default();
         self.form = Some(TextForm::new_rule(&instances));
         self.notice = None;
+        self.open_picker = None;
         cx.notify();
     }
 
@@ -1138,6 +1464,7 @@ impl ControlPlane {
     }
 
     fn prepare_agent(&mut self, instance_id: String, os: &'static str, cx: &mut Context<Self>) {
+        self.pending_prepare = None;
         self.run_action(
             format!("Downloading {os} installer for {instance_id}…"),
             move |base, token, tls| {
@@ -1345,14 +1672,26 @@ impl ControlPlane {
 
     fn filters_summary(&self) -> String {
         let mut parts = Vec::new();
+        if let Some(category) = &self.filters.category {
+            parts.push(format!("category={category}"));
+        }
+        let q = self.filters.q.trim();
+        if !q.is_empty() {
+            parts.push(format!("q=\"{q}\""));
+        }
+        if self.filters.range != RangePreset::All {
+            parts.push(format!("window={}", self.filters.range.key()));
+        }
         if let Some(instance) = &self.filters.instance {
             parts.push(format!("instance={instance}"));
         }
         if let Some(database) = &self.filters.database {
             parts.push(format!("database={database}"));
         }
-        if let Some(category) = &self.filters.category {
-            parts.push(format!("category={category}"));
+        match self.filters.success {
+            Some(true) => parts.push("outcome=success".to_string()),
+            Some(false) => parts.push("outcome=failed".to_string()),
+            None => {}
         }
         if parts.is_empty() {
             "none".to_string()
@@ -1427,10 +1766,10 @@ impl ControlPlane {
             .border_color(rgb(LINE))
             .child(div().flex().flex_col().py(px(8.0)).children(nav))
             .child(div().flex_1())
-            .child(self.render_sidebar_footer(now))
+            .child(self.render_sidebar_footer(now, cx))
     }
 
-    fn render_sidebar_footer(&self, now: SystemTime) -> Div {
+    fn render_sidebar_footer(&self, now: SystemTime, cx: &mut Context<Self>) -> Div {
         let (dot_color, status) = if self.unauthorized {
             (FAIL, "unauthorized".to_string())
         } else if self.error.is_some() {
@@ -1480,6 +1819,10 @@ impl ControlPlane {
                     .child(format::format_freshness(self.last_updated, now)),
             )
             .child(
+                action_button("sidebar-refresh", "↻ Refresh (r)", TEXT)
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+            )
+            .child(
                 div()
                     .text_size(px(10.0))
                     .text_color(rgb(FAINT))
@@ -1503,7 +1846,7 @@ impl ControlPlane {
             FormMode::NewRule => self.view == View::Alarms,
         });
         if let Some(form) = form_for_view {
-            container = container.child(render_form(form));
+            container = container.child(render_form(form, cx));
         } else if self.unauthorized {
             container = container.child(render_unauthorized_state(self.token.is_none()));
         } else if let Some(error) = &self.error {
@@ -1572,6 +1915,231 @@ impl ControlPlane {
         tab.into_any_element()
     }
 
+    fn render_search_box(&self, cx: &mut Context<Self>) -> AnyElement {
+        let focused = self.search_focused;
+        let text = if self.search_draft.is_empty() {
+            if focused {
+                "▏".to_string()
+            } else {
+                "search action, principal, host…".to_string()
+            }
+        } else if focused {
+            format!("{}▏", self.search_draft)
+        } else {
+            self.search_draft.clone()
+        };
+        let color = if self.search_draft.is_empty() && !focused {
+            FAINT
+        } else {
+            TEXT
+        };
+        let box_div = div()
+            .id("audit-search")
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .h(px(26.0))
+            .w(px(280.0))
+            .px(px(8.0))
+            .border_1()
+            .border_color(rgb(if focused { SEL_BAR } else { LINE2 }))
+            .rounded_sm()
+            .bg(rgb(if focused { SEL_BG } else { BG2 }))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, window, cx| {
+                window.focus(&this.focus_handle, cx);
+                this.search_focused = true;
+                this.open_picker = None;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(10.5))
+                    .text_color(rgb(if focused { ACCENT } else { FAINT }))
+                    .child("/"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(11.0))
+                    .text_color(rgb(color))
+                    .child(text),
+            )
+            .hover(|style| style.border_color(rgb(SEL_BAR)).bg(rgb(BG3)));
+        box_div.into_any_element()
+    }
+
+    fn render_filter_control(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        value: String,
+        picker: Picker,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = self.open_picker == Some(picker);
+        let border = if open || active { SEL_BAR } else { LINE2 };
+        let value_color = if active || open { TEXT } else { MUTED };
+        let control = div()
+            .id(SharedString::from(id))
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .h(px(26.0))
+            .px(px(8.0))
+            .border_1()
+            .border_color(rgb(border))
+            .rounded_sm()
+            .bg(rgb(if open { SEL_BG } else { BG2 }))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.toggle_picker(picker, cx);
+            }))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(10.0))
+                    .text_color(rgb(FAINT))
+                    .child(label),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(px(170.0))
+                    .truncate()
+                    .text_size(px(11.0))
+                    .text_color(rgb(value_color))
+                    .child(value),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(9.0))
+                    .text_color(rgb(FAINT))
+                    .child("▾"),
+            )
+            .hover(|style| style.bg(rgb(BG3)).border_color(rgb(SEL_BAR)));
+        control.into_any_element()
+    }
+
+    fn render_picker_panel(&self, picker: Picker, cx: &mut Context<Self>) -> Div {
+        let options = self.picker_options(picker);
+        let current = self.picker_current_value(picker);
+        let count = options.len();
+        let mut items: Vec<AnyElement> = Vec::new();
+        for (index, option) in options.into_iter().enumerate() {
+            let highlighted = index == self.picker_highlight;
+            let selected = option.value == current;
+            let value = option.value;
+            let label = option.label;
+            let item = div()
+                .id(SharedString::from(format!("picker-option-{index}")))
+                .flex()
+                .items_center()
+                .justify_between()
+                .h(px(26.0))
+                .px(px(10.0))
+                .rounded_sm()
+                .cursor_pointer()
+                .text_size(px(11.0))
+                .text_color(rgb(if selected { TEXT } else { MUTED }))
+                .child(div().truncate().child(if selected {
+                    format!("✓ {label}")
+                } else {
+                    label
+                }))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.apply_picker_value(picker, value.clone(), cx);
+                }));
+            let item = if highlighted {
+                item.bg(rgb(SEL_BG)).border_l_2().border_color(rgb(SEL_BAR))
+            } else {
+                item.hover(|style| style.bg(rgb(BG3)))
+            };
+            items.push(item.into_any_element());
+        }
+        let title = match picker {
+            Picker::Window => "window",
+            Picker::Instance => "instance",
+            Picker::Database => "database",
+            Picker::Outcome => "outcome",
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .mb(px(6.0))
+            .p(px(6.0))
+            .border_1()
+            .border_color(rgb(SEL_BAR))
+            .rounded_sm()
+            .bg(rgb(BG2))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(4.0))
+                    .pb(px(2.0))
+                    .text_size(px(10.0))
+                    .text_color(rgb(FAINT))
+                    .child(format!(
+                        "{title} · click an option or ↑↓ + Enter · Esc closes"
+                    ))
+                    .child(format!("{count} options")),
+            )
+            .child(
+                div()
+                    .id("picker-options")
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .max_h(px(220.0))
+                    .overflow_y_scroll()
+                    .children(items),
+            )
+    }
+
+    fn render_pane_tab(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        pane: AlarmPane,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let tab = div()
+            .id(SharedString::from(id))
+            .flex()
+            .items_center()
+            .h(px(24.0))
+            .px(px(10.0))
+            .rounded_sm()
+            .border_1()
+            .border_color(rgb(if active { SEL_BAR } else { LINE2 }))
+            .bg(rgb(if active { SEL_BG } else { BG3 }))
+            .cursor_pointer()
+            .text_size(px(11.0))
+            .font_weight(if active {
+                FontWeight::MEDIUM
+            } else {
+                FontWeight::NORMAL
+            })
+            .text_color(rgb(if active { TEXT } else { MUTED }))
+            .child(label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.alarm_pane = pane;
+                this.confirm_delete = None;
+                cx.notify();
+            }))
+            .hover(|style| style.bg(rgb(SEL_BG)).border_color(rgb(SEL_BAR)));
+        tab.into_any_element()
+    }
+
     fn render_audit(&self, snapshot: &Snapshot, now: DateTime<Utc>, cx: &mut Context<Self>) -> Div {
         let overview = &snapshot.overview;
         let events = &snapshot.events;
@@ -1602,7 +2170,11 @@ impl ControlPlane {
                             .text_size(px(11.0))
                             .text_color(rgb(MUTED))
                             .truncate()
-                            .child(self.scope_summary()),
+                            .child(format!(
+                                "{} · {}",
+                                self.scope_summary(),
+                                self.filters.range.label()
+                            )),
                     ),
             )
             .child(
@@ -1673,6 +2245,59 @@ impl ControlPlane {
                     .child(format!("last event {last_event}")),
             );
 
+        let instance_label = match &self.filters.instance {
+            Some(instance) => instance.clone(),
+            None => "all".to_string(),
+        };
+        let database_label = match &self.filters.database {
+            Some(database) => database.clone(),
+            None => "all".to_string(),
+        };
+        let outcome_label = match self.filters.success {
+            Some(true) => "success",
+            Some(false) => "failed",
+            None => "any",
+        };
+        let filter_row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.0))
+            .py(px(6.0))
+            .child(self.render_search_box(cx))
+            .child(self.render_filter_control(
+                "filter-window",
+                "window",
+                self.filters.range.label().to_string(),
+                Picker::Window,
+                self.filters.range != RangePreset::All,
+                cx,
+            ))
+            .child(self.render_filter_control(
+                "filter-instance",
+                "instance",
+                instance_label,
+                Picker::Instance,
+                self.filters.instance.is_some(),
+                cx,
+            ))
+            .child(self.render_filter_control(
+                "filter-database",
+                "database",
+                database_label,
+                Picker::Database,
+                self.filters.database.is_some(),
+                cx,
+            ))
+            .child(self.render_filter_control(
+                "filter-outcome",
+                "outcome",
+                outcome_label.to_string(),
+                Picker::Outcome,
+                self.filters.success.is_some(),
+                cx,
+            ));
+
         let mut tabs: Vec<AnyElement> = Vec::new();
         let all_active = self.filters.category.is_none();
         tabs.push(self.render_tab("all", "All", overview.event_count, all_active, None, cx));
@@ -1685,15 +2310,25 @@ impl ControlPlane {
                 .unwrap_or(0);
             tabs.push(self.render_tab(category_key, label, count, active, Some(category_key), cx));
         }
+        let clear_button = action_button("clear-filters", "Clear filters", TEXT)
+            .on_click(cx.listener(|this, _, _, cx| this.clear_filters(cx)));
         let tabs_row = div()
             .flex()
-            .flex_wrap()
             .items_center()
-            .gap_x(px(4.0))
+            .justify_between()
+            .gap(px(8.0))
             .py(px(6.0))
             .border_b_1()
             .border_color(rgb(LINE))
-            .children(tabs);
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_x(px(4.0))
+                    .children(tabs),
+            )
+            .child(clear_button);
 
         let selection_hint = match events.items.get(selected) {
             Some(event) if !events.items.is_empty() => {
@@ -1809,14 +2444,18 @@ impl ControlPlane {
             scroll = scroll.children(rows);
         }
 
-        div()
+        let mut root = div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .child(header)
             .child(overview_row)
-            .child(tabs_row)
+            .child(filter_row);
+        if let Some(picker) = self.open_picker {
+            root = root.child(self.render_picker_panel(picker, cx));
+        }
+        root.child(tabs_row)
             .child(list_head)
             .child(table_head)
             .child(scroll)
@@ -1831,7 +2470,7 @@ impl ControlPlane {
         } else {
             empty_state(
                 "No events match the current filters",
-                "Press Esc to clear filters or pick another category tab.",
+                "Click Clear filters or press Esc, or pick another filter.",
             )
         }
     }
@@ -1850,8 +2489,25 @@ impl ControlPlane {
         let header = view_header(
             "INSTANCES",
             subtitle,
-            "Enter audit log · p prepare agent installer · n add server · e edit · Esc clears filter",
+            "Click a row/Enter audit · click buttons or n add · e edit · p prepare",
         );
+        let actions = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .pb(px(6.0))
+            .child(
+                action_button("instances-add", "+ Add server (n)", TEXT)
+                    .on_click(cx.listener(|this, _, _, cx| this.open_add_server_form(cx))),
+            )
+            .child(
+                action_button("instances-edit", "Edit selected (e)", TEXT)
+                    .on_click(cx.listener(|this, _, _, cx| this.edit_selected_instance(cx))),
+            )
+            .child(
+                action_button("instances-prepare", "Prepare agent (p)", TEXT)
+                    .on_click(cx.listener(|this, _, _, cx| this.ask_prepare_os(cx))),
+            );
         let table_head = table_head(&[
             ("INSTANCE", None),
             ("ENGINE", Some(78.0)),
@@ -1937,6 +2593,7 @@ impl ControlPlane {
             .flex_1()
             .min_h_0()
             .child(header)
+            .child(actions)
             .child(table_head)
             .child(scroll)
     }
@@ -2093,11 +2750,51 @@ impl ControlPlane {
                 alarms.incidents.len(),
                 alarms.rules.len()
             ),
-            "Tab switches table · n new rule · t S5 template",
+            "Click pane/buttons or Tab · n new rule · t template",
         );
         let in_incidents = self.alarm_pane == AlarmPane::Incidents;
         let sel_incident = self.selected[4].min(alarms.incidents.len().saturating_sub(1));
         let sel_rule = self.selected[5].min(alarms.rules.len().saturating_sub(1));
+        let actions_row = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .pb(px(4.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(self.render_pane_tab(
+                        "alarm-pane-incidents",
+                        "Incidents (Tab)",
+                        AlarmPane::Incidents,
+                        in_incidents,
+                        cx,
+                    ))
+                    .child(self.render_pane_tab(
+                        "alarm-pane-rules",
+                        "Rules (Tab)",
+                        AlarmPane::Rules,
+                        !in_incidents,
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        action_button("alarms-new-rule", "+ New rule (n)", TEXT)
+                            .on_click(cx.listener(|this, _, _, cx| this.open_rule_form(cx))),
+                    )
+                    .child(
+                        action_button("alarms-template", "Template (t)", TEXT)
+                            .on_click(cx.listener(|this, _, _, cx| this.create_template_rule(cx))),
+                    ),
+            );
 
         let mut incident_rows: Vec<AnyElement> = Vec::new();
         if alarms.incidents.is_empty() {
@@ -2143,6 +2840,41 @@ impl ControlPlane {
                         11.0,
                     ))
                     .child(status_cell(&incident.status, status_color, Some(88.0)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(4.0))
+                            .px(px(6.0))
+                            .w(px(150.0))
+                            .child(
+                                action_button(
+                                    SharedString::from(format!("incident-ack-{}", incident.id)),
+                                    "ack (a)",
+                                    OK,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.select_alarm_row(AlarmPane::Incidents, index, cx);
+                                        this.incident_action("ack", cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                action_button(
+                                    SharedString::from(format!("incident-resolve-{}", incident.id)),
+                                    "resolve (x)",
+                                    ACCENT,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.select_alarm_row(AlarmPane::Incidents, index, cx);
+                                        this.incident_action("resolve", cx);
+                                    },
+                                )),
+                            ),
+                    )
                     .into_any_element(),
             );
         }
@@ -2152,7 +2884,7 @@ impl ControlPlane {
             rule_rows.push(
                 empty_state(
                     "No alarm rules",
-                    "Press n to create a rule, or t for the failed-login template.",
+                    "Click + New rule or press n, or use Template (t) for failed logins.",
                 )
                 .into_any_element(),
             );
@@ -2200,11 +2932,60 @@ impl ControlPlane {
                     } else {
                         status_cell("disabled", FAINT, Some(88.0))
                     })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(4.0))
+                            .px(px(6.0))
+                            .w(px(170.0))
+                            .child(
+                                action_button(
+                                    SharedString::from(format!("rule-toggle-{}", rule.id)),
+                                    if rule.enabled {
+                                        "disable (e)"
+                                    } else {
+                                        "enable (e)"
+                                    },
+                                    TEXT,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.select_alarm_row(AlarmPane::Rules, index, cx);
+                                        this.toggle_rule(cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                action_button(
+                                    SharedString::from(format!("rule-delete-{}", rule.id)),
+                                    if pending_delete {
+                                        "confirm delete"
+                                    } else {
+                                        "delete (d)"
+                                    },
+                                    if pending_delete { WARN } else { FAIL },
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.select_alarm_row(AlarmPane::Rules, index, cx);
+                                        this.delete_rule(cx);
+                                    },
+                                )),
+                            ),
+                    )
                     .into_any_element(),
             );
         }
 
-        let mut column = div().flex().flex_col().flex_1().min_h_0().child(header);
+        let mut column = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(header)
+            .child(actions_row);
         if let Some(error) = &alarms.error {
             column = column.child(
                 div()
@@ -2218,7 +2999,7 @@ impl ControlPlane {
             .child(section_label(
                 "INCIDENTS (open + acknowledged)",
                 in_incidents,
-                "a ack · x resolve",
+                "click or a ack · x resolve",
             ))
             .child(table_head(&[
                 ("RULE", None),
@@ -2227,6 +3008,7 @@ impl ControlPlane {
                 ("OPENED", Some(98.0)),
                 ("LAST EVENT", Some(98.0)),
                 ("STATUS", Some(88.0)),
+                ("ACTIONS", Some(150.0)),
             ]))
             .child(
                 div()
@@ -2242,7 +3024,7 @@ impl ControlPlane {
             .child(section_label(
                 "RULES",
                 !in_incidents,
-                "e toggle enabled · d delete (twice) · n new rule · t template",
+                "click or e toggle · d delete (twice) · n new rule · t template",
             ))
             .child(table_head(&[
                 ("NAME", None),
@@ -2251,6 +3033,7 @@ impl ControlPlane {
                 ("THRESHOLD", Some(100.0)),
                 ("CHANNEL", Some(76.0)),
                 ("ENABLED", Some(88.0)),
+                ("ACTIONS", Some(170.0)),
             ]))
             .child(
                 div()
@@ -2265,7 +3048,57 @@ impl ControlPlane {
             )
     }
 
-    fn render_notice(&self) -> Option<Div> {
+    fn render_notice(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if let Some(instance_id) = &self.pending_prepare {
+            let windows_id = instance_id.clone();
+            let linux_id = instance_id.clone();
+            let color = self
+                .notice
+                .as_ref()
+                .map(|notice| notice.color)
+                .unwrap_or(ACCENT);
+            return Some(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.0))
+                    .px(px(16.0))
+                    .py(px(4.0))
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .text_size(px(11.0))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_color(rgb(color))
+                            .child(format!("Download installer for {instance_id}:")),
+                    )
+                    .child(
+                        action_button("prepare-windows", "Windows (w)", TEXT).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.prepare_agent(windows_id.clone(), "windows", cx);
+                            }),
+                        ),
+                    )
+                    .child(
+                        action_button("prepare-linux", "Linux (l)", TEXT).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.prepare_agent(linux_id.clone(), "linux", cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        action_button("prepare-cancel", "Cancel (Esc)", MUTED).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.pending_prepare = None;
+                                this.notice = None;
+                                cx.notify();
+                            }),
+                        ),
+                    ),
+            );
+        }
         self.notice.as_ref().map(|notice| {
             div()
                 .flex_none()
@@ -2282,17 +3115,17 @@ impl ControlPlane {
 
     fn key_hints(&self) -> &'static str {
         if self.form.is_some() {
-            return "type/space edit · Tab/↑↓ field · Ctrl+V paste · Enter submit · Esc cancel";
+            return "type/space/click edit · Tab/↑↓ field · Enter/click Save · Esc/click Cancel";
         }
         match self.view {
             View::Audit | View::Databases | View::Agents => {
-                "j/k select · Enter details · 1-5 views · r refresh · q quit"
+                "click or j/k select · Enter details · / search · 1-5 views · r refresh · q quit"
             }
             View::Instances => {
-                "j/k select · Enter audit · p prepare agent installer · n add server · e edit · 1-5 views · r refresh · q quit"
+                "click or j/k select · Enter audit · click buttons or n add · e edit · p prepare · 1-5 · q quit"
             }
             View::Alarms => {
-                "j/k select · Tab table · a ack · x resolve · e toggle · d delete · n new rule · t template · 1-5 · q quit"
+                "click or j/k select · Tab pane · click/ a ack · x resolve · e toggle · d delete · n new rule · t template · q quit"
             }
         }
     }
@@ -2352,6 +3185,10 @@ impl Render for ControlPlane {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     window.focus(&this.focus_handle, cx);
+                    if this.search_focused {
+                        this.search_focused = false;
+                        cx.notify();
+                    }
                 }),
             )
             .size_full()
@@ -2378,7 +3215,7 @@ impl Render for ControlPlane {
                             .min_w_0()
                             .h_full()
                             .child(self.render_main(now, cx))
-                            .children(self.render_notice())
+                            .children(self.render_notice(cx))
                             .child(self.render_status_bar()),
                     ),
             );
@@ -2426,6 +3263,29 @@ fn sized_cell(cell: Div, width: Option<f32>) -> Div {
         Some(width) => cell.flex_none().w(px(width)),
         None => cell.flex_1().min_w_0(),
     }
+}
+
+fn action_button(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    color: u32,
+) -> Stateful<Div> {
+    div()
+        .id(id.into())
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(22.0))
+        .px(px(8.0))
+        .rounded_sm()
+        .border_1()
+        .border_color(rgb(LINE2))
+        .bg(rgb(BG3))
+        .cursor_pointer()
+        .text_size(px(10.5))
+        .text_color(rgb(color))
+        .child(label.into())
+        .hover(|style| style.bg(rgb(SEL_BG)).border_color(rgb(SEL_BAR)))
 }
 
 fn header_bar() -> Div {
@@ -2900,13 +3760,14 @@ fn rule_draft_from_form(form: &TextForm) -> api::RuleDraft {
     }
 }
 
-fn render_form(form: &TextForm) -> Div {
+fn render_form(form: &TextForm, cx: &mut Context<ControlPlane>) -> Div {
     let mut rows: Vec<AnyElement> = Vec::new();
     for (index, field) in form.fields.iter().enumerate() {
         if !form.is_visible(index) {
             continue;
         }
         let active = index == form.active && form.is_navigable(index);
+        let navigable = form.is_navigable(index);
         let cursor = if active { "▏" } else { "" };
         let (value, value_color) = match &field.kind {
             FieldKind::Text {
@@ -2941,41 +3802,64 @@ fn render_form(form: &TextForm) -> Div {
             }
             FieldKind::Static => (field.value.clone(), MUTED),
         };
-        rows.push(
-            div()
-                .flex()
-                .items_center()
-                .h(px(30.0))
-                .border_b_1()
-                .border_color(rgb(LINE))
-                .bg(rgb(if active { SEL_BG } else { BG }))
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(W_BAR))
-                        .h(px(29.0))
-                        .bg(rgb(if active { SEL_BAR } else { BG })),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(220.0))
-                        .px(px(10.0))
-                        .text_size(px(11.0))
-                        .text_color(rgb(if active { TEXT } else { MUTED }))
-                        .child(field.label.to_string()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(12.0))
-                        .text_color(rgb(value_color))
-                        .child(value),
-                )
-                .into_any_element(),
-        );
+        let mut row = div()
+            .id(SharedString::from(format!("form-field-{index}")))
+            .flex()
+            .items_center()
+            .h(px(30.0))
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .bg(rgb(if active { SEL_BG } else { BG }))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(W_BAR))
+                    .h(px(29.0))
+                    .bg(rgb(if active { SEL_BAR } else { BG })),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(220.0))
+                    .px(px(10.0))
+                    .text_size(px(11.0))
+                    .text_color(rgb(if active { TEXT } else { MUTED }))
+                    .child(field.label.to_string()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.0))
+                    .text_color(rgb(value_color))
+                    .child(value),
+            );
+        if navigable {
+            row = row
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                    let Some(form) = this.form.as_mut().filter(|form| !form.submitting) else {
+                        return;
+                    };
+                    if !form.is_navigable(index) {
+                        return;
+                    }
+                    form.active = index;
+                    match form.field_type(index) {
+                        FieldType::Choice => form.cycle_choice(index, 1),
+                        FieldType::Toggle => form.toggle(index),
+                        _ => {}
+                    }
+                    form.error = None;
+                    cx.notify();
+                }));
+            if !active {
+                row = row.hover(|style| style.bg(rgb(BG3)));
+            }
+        }
+        rows.push(row.into_any_element());
     }
     let status = if form.submitting {
         let text = match form.mode {
@@ -2991,7 +3875,7 @@ fn render_form(form: &TextForm) -> Div {
         FormMode::AddServer => (
             "ADD SERVER",
             "register a SQL Server instance".to_string(),
-            "After adding, select the server and press p to download its installer.",
+            "After adding, select the server and click Prepare agent or press p.",
         ),
         FormMode::EditServer => (
             "EDIT SERVER",
@@ -3001,9 +3885,23 @@ fn render_form(form: &TextForm) -> Div {
         FormMode::NewRule => (
             "NEW ALARM RULE",
             "create a recurrence alarm rule".to_string(),
-            "Space cycles choices/toggles. Filter fields left at any match every event.",
+            "Click a field or use Space to cycle choices/toggles. Blank filter matches every event.",
         ),
     };
+    let save_label = match form.mode {
+        FormMode::AddServer => "Save server",
+        FormMode::EditServer => "Save changes",
+        FormMode::NewRule => "Create rule",
+    };
+    let save_button = action_button("form-save", save_label, OK)
+        .on_click(cx.listener(|this, _, _, cx| this.submit_form(cx)));
+    let cancel_button =
+        action_button("form-cancel", "Cancel", MUTED).on_click(cx.listener(|this, _, _, cx| {
+            if this.form.as_ref().is_some_and(|form| !form.submitting) {
+                this.form = None;
+                cx.notify();
+            }
+        }));
     div()
         .flex()
         .flex_col()
@@ -3013,7 +3911,7 @@ fn render_form(form: &TextForm) -> Div {
         .child(view_header(
             title,
             subtitle,
-            "Space cycles choice/toggle · Enter submit · Esc cancel",
+            "Click a field or Space cycles choice/toggle · Enter/click Save · Esc/click Cancel",
         ))
         .child(div().flex().flex_col().children(rows))
         .children(status.map(|(text, color)| {
@@ -3025,10 +3923,18 @@ fn render_form(form: &TextForm) -> Div {
         }))
         .child(
             div()
-                .pt(px(8.0))
-                .text_size(px(10.5))
-                .text_color(rgb(FAINT))
-                .child(footer),
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .pt(px(10.0))
+                .child(save_button)
+                .child(cancel_button)
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(rgb(FAINT))
+                        .child(footer),
+                ),
         )
 }
 
