@@ -6,6 +6,7 @@
   import { clearError, errorState, reportError } from "./lib/errors.svelte.js";
   import { fmtNumber, fmtRelative, rangeBounds } from "./lib/format.js";
   import { locale, setLocale, t } from "./lib/i18n.svelte.js";
+  import { toggleTheme } from "./lib/theme.svelte.js";
   import { buildQuery, DEFAULT_FILTERS, parseUrlState } from "./lib/url.js";
   import AgentsTable from "./lib/AgentsTable.svelte";
   import AlarmsView from "./lib/AlarmsView.svelte";
@@ -21,6 +22,7 @@
   import SqlScripts from "./lib/SqlScripts.svelte";
   import SettingsView from "./lib/SettingsView.svelte";
   import Overview from "./lib/Overview.svelte";
+  import ThemeToggle from "./lib/ThemeToggle.svelte";
 
   const initial = parseUrlState(typeof window !== "undefined" ? window.location.search : "");
 
@@ -363,6 +365,16 @@
       shortcut: "lang",
       run: () => {
         setLocale(locale.current === "es" ? "en" : "es");
+        focusPaletteButton();
+      },
+    });
+    cmds.push({
+      id: "theme",
+      label: t("palette.theme"),
+      desc: t("palette.themeDesc"),
+      shortcut: "theme",
+      run: () => {
+        toggleTheme();
         focusPaletteButton();
       },
     });
@@ -1126,6 +1138,7 @@
       >
         ↻ {t("common.refresh")}
       </button>
+      <ThemeToggle />
       <button
         type="button"
         class="palette-btn"

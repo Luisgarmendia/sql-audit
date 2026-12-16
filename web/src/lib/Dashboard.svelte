@@ -541,7 +541,7 @@
     font-size: 11.5px;
   }
   .rank-row:hover {
-    background: var(--sel-bg);
+    background: var(--hover-bg);
   }
   .rank-name {
     overflow: hidden;
@@ -592,7 +592,7 @@
   }
   table.mini tr.event-row:hover,
   table.mini tr.event-row:focus-visible {
-    background: var(--sel-bg);
+    background: var(--hover-bg);
   }
   table.mini tr.event-row:focus-visible {
     outline-offset: -2px;
@@ -626,7 +626,7 @@
     font-size: 11.5px;
   }
   .fleet-main:hover {
-    background: var(--sel-bg);
+    background: var(--hover-bg);
   }
   .fleet-name {
     overflow: hidden;

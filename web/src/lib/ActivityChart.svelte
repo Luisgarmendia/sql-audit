@@ -259,7 +259,7 @@
     font-size: 11px;
     pointer-events: none;
     z-index: 3;
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+    box-shadow: var(--shadow-md);
   }
   .tip-head {
     color: var(--muted);

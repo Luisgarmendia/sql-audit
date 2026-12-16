@@ -3,6 +3,7 @@
   import { apiJSON } from "./api.js";
   import { auth, setToken } from "./auth.svelte.js";
   import { locale, setLocale, t } from "./i18n.svelte.js";
+  import ThemeToggle from "./ThemeToggle.svelte";
 
   let value = $state("");
   let busy = $state(false);
@@ -36,10 +37,13 @@
 
 <div class="login-page">
   <form class="login" onsubmit={submit}>
-    <div class="brand">
-      <img class="brand-mark" src="/favicon.svg" alt="" aria-hidden="true" width="18" height="18" />
-      <span class="brand-name">sqlaudit</span>
-      <span class="brand-path">/login</span>
+    <div class="login-head">
+      <div class="brand">
+        <img class="brand-mark" src="/favicon.svg" alt="" aria-hidden="true" width="18" height="18" />
+        <span class="brand-name">sqlaudit</span>
+        <span class="brand-path">/login</span>
+      </div>
+      <ThemeToggle />
     </div>
     <label class="login-label" for="admin-token">{t("login.tokenLabel")}</label>
     <input

@@ -37,6 +37,8 @@ export const en = {
   "common.default": "default",
   "common.refresh": "refresh",
   "common.switchLang": "Switch language",
+  "theme.light": "Light mode",
+  "theme.dark": "Dark mode",
 
   "status.online": "online",
   "status.offline": "offline",
@@ -158,6 +160,8 @@ export const en = {
   "palette.toggleDetailsDesc": "expand or collapse selected row",
   "palette.language": "Language: Español / English",
   "palette.languageDesc": "switch interface language",
+  "palette.theme": "Toggle theme",
+  "palette.themeDesc": "switch between dark and light mode",
 
   "topbar.autoTitle": "Auto-refresh every 15 seconds",
   "topbar.autoLabel": "auto 15s",
@@ -671,6 +675,8 @@ export const es = {
   "common.default": "por defecto",
   "common.refresh": "actualizar",
   "common.switchLang": "Cambiar idioma",
+  "theme.light": "Tema claro",
+  "theme.dark": "Modo oscuro",
 
   "status.online": "en línea",
   "status.offline": "sin conexión",
@@ -792,6 +798,8 @@ export const es = {
   "palette.toggleDetailsDesc": "expandir o contraer la fila seleccionada",
   "palette.language": "Idioma: Español / English",
   "palette.languageDesc": "cambiar el idioma de la interfaz",
+  "palette.theme": "Cambiar tema",
+  "palette.themeDesc": "alternar entre modo oscuro y claro",
 
   "topbar.autoTitle": "Actualizar automáticamente cada 15 segundos",
   "topbar.autoLabel": "auto 15 s",
