@@ -413,16 +413,45 @@ pub enum DashRange {
     Last24h,
     Last7d,
     Last30d,
+    All,
 }
 
 impl DashRange {
-    pub const ALL: [DashRange; 3] = [DashRange::Last24h, DashRange::Last7d, DashRange::Last30d];
+    pub const ALL: [DashRange; 4] = [
+        DashRange::Last24h,
+        DashRange::Last7d,
+        DashRange::Last30d,
+        DashRange::All,
+    ];
+    /// Fixed windows accepted by the noise/exclusions endpoints.
+    pub const NOISE: [DashRange; 3] = [DashRange::Last24h, DashRange::Last7d, DashRange::Last30d];
 
     pub fn key(self) -> &'static str {
         match self {
             DashRange::Last24h => "24h",
             DashRange::Last7d => "7d",
             DashRange::Last30d => "30d",
+            DashRange::All => "all",
+        }
+    }
+
+    /// Compact range button label (`24h`, `7d`, `30d`, `All`).
+    pub fn label(self) -> &'static str {
+        match self {
+            DashRange::Last24h => "24h",
+            DashRange::Last7d => "7d",
+            DashRange::Last30d => "30d",
+            DashRange::All => "All",
+        }
+    }
+
+    /// Header and empty-state window label (`last 24h`, ..., `all time`).
+    pub fn window_label(self) -> &'static str {
+        match self {
+            DashRange::Last24h => "last 24h",
+            DashRange::Last7d => "last 7d",
+            DashRange::Last30d => "last 30d",
+            DashRange::All => "all time",
         }
     }
 
@@ -430,7 +459,8 @@ impl DashRange {
         match self {
             DashRange::Last24h => DashRange::Last7d,
             DashRange::Last7d => DashRange::Last30d,
-            DashRange::Last30d => DashRange::Last24h,
+            DashRange::Last30d => DashRange::All,
+            DashRange::All => DashRange::Last24h,
         }
     }
 }
@@ -2842,6 +2872,41 @@ mod dashboard_tests {
     }
 
     #[test]
+    fn dash_range_covers_all_and_cycles() {
+        assert_eq!(
+            DashRange::ALL,
+            [
+                DashRange::Last24h,
+                DashRange::Last7d,
+                DashRange::Last30d,
+                DashRange::All,
+            ]
+        );
+        assert_eq!(
+            DashRange::ALL.map(DashRange::key),
+            ["24h", "7d", "30d", "all"]
+        );
+        assert_eq!(
+            DashRange::ALL.map(DashRange::label),
+            ["24h", "7d", "30d", "All"]
+        );
+        assert_eq!(
+            DashRange::ALL.map(DashRange::window_label),
+            ["last 24h", "last 7d", "last 30d", "all time"]
+        );
+        assert_eq!(DashRange::Last30d.next(), DashRange::All);
+        assert_eq!(DashRange::All.next(), DashRange::Last24h);
+        assert_eq!(
+            DashRange::Last24h.next().next().next().next(),
+            DashRange::Last24h
+        );
+        assert_eq!(
+            DashRange::NOISE,
+            [DashRange::Last24h, DashRange::Last7d, DashRange::Last30d]
+        );
+    }
+
+    #[test]
     fn dashboard_path_carries_range_and_instance() {
         assert_eq!(
             dashboard_path(DashRange::Last24h, None),
@@ -2851,6 +2916,28 @@ mod dashboard_tests {
             dashboard_path(DashRange::Last30d, Some("sql 01")),
             "/api/dashboard?range=30d&instance=sql%2001"
         );
+        assert_eq!(
+            dashboard_path(DashRange::All, None),
+            "/api/dashboard?range=all"
+        );
+        assert_eq!(
+            dashboard_path(DashRange::All, Some("sql 01")),
+            "/api/dashboard?range=all&instance=sql%2001"
+        );
+    }
+
+    #[test]
+    fn dashboard_all_payload_parses_with_multi_day_bucket() {
+        let payload = r#"{
+            "range": {"from": "2025-01-01T00:00:00Z", "to": "2026-12-17T00:00:00Z", "bucket_seconds": 172800},
+            "totals": {"events": 0},
+            "series": []
+        }"#;
+        let d: Dashboard = serde_json::from_str(payload).unwrap();
+        assert_eq!(d.range.bucket_seconds, 172800);
+        assert_eq!(d.totals.events, 0);
+        assert!(d.series.is_empty());
+        assert!(d.recent_changes.is_empty());
     }
 
     #[test]

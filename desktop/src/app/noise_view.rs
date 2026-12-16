@@ -12,6 +12,14 @@ const FORM_PATTERN: usize = 1;
 const FORM_SCOPE: usize = 2;
 const FORM_NOTE: usize = 3;
 
+fn next_noise_range(range: DashRange) -> DashRange {
+    match range {
+        DashRange::Last24h => DashRange::Last7d,
+        DashRange::Last7d => DashRange::Last30d,
+        DashRange::Last30d | DashRange::All => DashRange::Last24h,
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum NoisePane {
     #[default]
@@ -283,7 +291,7 @@ impl ControlPlane {
         match pressed {
             "i" => self.toggle_picker(Picker::NoiseInstance, cx),
             "t" => {
-                let next = self.noise.range.next();
+                let next = next_noise_range(self.noise.range);
                 self.set_noise_range(next, cx);
             }
             "n" => self.open_noise_form(cx),
@@ -699,7 +707,7 @@ impl ControlPlane {
         }
         let scope_label = scope_text(self.noise.scope.as_deref()).to_string();
         let mut range_buttons = div().flex().items_center().gap(px(4.0));
-        for range in DashRange::ALL {
+        for range in DashRange::NOISE {
             let active = self.noise.range == range;
             range_buttons = range_buttons.child(
                 div()
@@ -1370,6 +1378,15 @@ mod tests {
     fn scope_text_names_all_instances() {
         assert_eq!(scope_text(None), "all instances");
         assert_eq!(scope_text(Some("sql-01")), "sql-01");
+    }
+
+    #[test]
+    fn noise_range_cycle_stays_within_supported_ranges() {
+        assert_eq!(next_noise_range(DashRange::Last24h), DashRange::Last7d);
+        assert_eq!(next_noise_range(DashRange::Last7d), DashRange::Last30d);
+        assert_eq!(next_noise_range(DashRange::Last30d), DashRange::Last24h);
+        assert_eq!(next_noise_range(DashRange::All), DashRange::Last24h);
+        assert!(!DashRange::NOISE.contains(&DashRange::All));
     }
 
     #[test]

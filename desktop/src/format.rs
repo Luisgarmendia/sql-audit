@@ -2,7 +2,7 @@
 
 use std::time::SystemTime;
 
-use chrono::{DateTime, Datelike, Utc};
+use chrono::{DateTime, Datelike, Duration as ChronoDuration, Utc};
 
 pub fn parse_time(value: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(value)
@@ -71,19 +71,41 @@ pub fn pretty_raw_json(raw: &str) -> String {
     }
 }
 
-/// Axis/hover label of a dashboard bucket start: time of day for sub-hour
-/// buckets, day + hour for hourly ones, and the date for daily ones.
+/// Axis label of a dashboard bucket start: time of day for sub-hour buckets,
+/// day + hour for hourly ones, and the date for daily or multi-day buckets.
 pub fn format_bucket_label(t: &str, bucket_seconds: i64) -> String {
     let Some(time) = parse_time(t) else {
         return t.to_string();
     };
     if bucket_seconds >= 86_400 {
-        time.format("%b %d").to_string()
+        time.format("%d %b").to_string()
     } else if bucket_seconds >= 3600 {
         time.format("%d %H:%M").to_string()
     } else {
         time.format("%H:%M").to_string()
     }
+}
+
+/// Hover label of a dashboard bucket: a date for daily buckets, a start–end
+/// date range for multi-day buckets, and the exact start for sub-day buckets.
+pub fn format_bucket_tooltip(t: &str, bucket_seconds: i64) -> String {
+    let Some(time) = parse_time(t) else {
+        return t.to_string();
+    };
+    if bucket_seconds >= 86_400 {
+        if bucket_seconds > 86_400 {
+            let end = time
+                .checked_add_signed(ChronoDuration::seconds(bucket_seconds - 1))
+                .unwrap_or(time);
+            let start_day = time.format("%Y-%m-%d").to_string();
+            let end_day = end.format("%Y-%m-%d").to_string();
+            if end_day != start_day {
+                return format!("{start_day} – {end_day}");
+            }
+        }
+        return time.format("%Y-%m-%d").to_string();
+    }
+    format_exact(t)
 }
 
 /// Indexes of the buckets that carry an axis label (about six per chart).
@@ -150,8 +172,30 @@ mod bucket_tests {
         assert_eq!(format_bucket_label(t, 900), "14:30");
         assert_eq!(format_bucket_label(t, 3600), "05 14:30");
         assert_eq!(format_bucket_label(t, 21_600), "05 14:30");
-        assert_eq!(format_bucket_label(t, 86_400), "Mar 05");
+        assert_eq!(format_bucket_label(t, 86_400), "05 Mar");
+        assert_eq!(format_bucket_label(t, 2 * 86_400), "05 Mar");
+        assert_eq!(
+            format_bucket_label("2026-12-16T00:00:00Z", 86_400),
+            "16 Dec"
+        );
         assert_eq!(format_bucket_label("nope", 900), "nope");
+    }
+
+    #[test]
+    fn bucket_tooltip_shows_day_and_multi_day_ranges() {
+        assert_eq!(
+            format_bucket_tooltip("2026-12-16T00:00:00Z", 86_400),
+            "2026-12-16"
+        );
+        assert_eq!(
+            format_bucket_tooltip("2026-12-16T00:00:00Z", 2 * 86_400),
+            "2026-12-16 – 2026-12-17"
+        );
+        assert_eq!(
+            format_bucket_tooltip("2026-12-15T17:14:22.123Z", 3600),
+            "2026-12-15 17:14:22 UTC"
+        );
+        assert_eq!(format_bucket_tooltip("nope", 86_400), "nope");
     }
 
     #[test]

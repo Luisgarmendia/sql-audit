@@ -4604,6 +4604,15 @@ fn instance_title(id: &str, name: &str) -> String {
     }
 }
 
+fn dashboard_empty_state(range: DashRange) -> (&'static str, String) {
+    let message = if range == DashRange::All {
+        "No audit events yet"
+    } else {
+        "No events in this window — try 7d, 30d or All"
+    };
+    (message, format!("Window: {}", range.window_label()))
+}
+
 impl ControlPlane {
     fn render_dashboard(&self, now: DateTime<Utc>, cx: &mut Context<Self>) -> Div {
         let instance_label = self
@@ -4627,7 +4636,7 @@ impl ControlPlane {
                     .cursor_pointer()
                     .text_size(px(11.0))
                     .text_color(rgb(if active { TEXT } else { MUTED }))
-                    .child(range.key())
+                    .child(range.label())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.dashboard_range != range {
                             this.dashboard_range = range;
@@ -4662,8 +4671,8 @@ impl ControlPlane {
                             .text_color(rgb(MUTED))
                             .truncate()
                             .child(format!(
-                                "last {} · instance {instance_label}",
-                                self.dashboard_range.key()
+                                "{} · instance {instance_label}",
+                                self.dashboard_range.window_label()
                             )),
                     ),
             )
@@ -4840,11 +4849,9 @@ impl ControlPlane {
             "ACTIVITY",
             "hover a bar for counts · click opens that window in the Audit log".to_string(),
         );
-        if d.totals.events == 0 && d.series.iter().all(|point| point.total() == 0) {
-            return section.child(empty_state(
-                "No audit events in this range",
-                "Try a wider range or another instance.",
-            ));
+        if d.totals.events == 0 {
+            let (message, window) = dashboard_empty_state(self.dashboard_range);
+            return section.child(empty_state(message, &window));
         }
         let series = &d.series;
         let bucket_seconds = d.range.bucket_seconds;
@@ -4886,7 +4893,7 @@ impl ControlPlane {
         let readout = match self.hover_bucket.and_then(|index| series.get(index)) {
             Some(point) => format!(
                 "{} · {} events · login {} · ddl {} · dml {} · permission {} · admin {} · failed {}",
-                format::format_exact(&point.t),
+                format::format_bucket_tooltip(&point.t, bucket_seconds),
                 format::format_count(point.total()),
                 point.login,
                 point.ddl,
@@ -5752,6 +5759,35 @@ fn render_loading_state(api_base: &str) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dashboard_empty_state_names_the_window_and_suggests_a_wider_range() {
+        assert_eq!(
+            dashboard_empty_state(DashRange::Last24h),
+            (
+                "No events in this window — try 7d, 30d or All",
+                "Window: last 24h".to_string()
+            )
+        );
+        assert_eq!(
+            dashboard_empty_state(DashRange::Last7d),
+            (
+                "No events in this window — try 7d, 30d or All",
+                "Window: last 7d".to_string()
+            )
+        );
+        assert_eq!(
+            dashboard_empty_state(DashRange::Last30d),
+            (
+                "No events in this window — try 7d, 30d or All",
+                "Window: last 30d".to_string()
+            )
+        );
+        assert_eq!(
+            dashboard_empty_state(DashRange::All),
+            ("No audit events yet", "Window: all time".to_string())
+        );
+    }
 
     #[test]
     fn toggled_event_expansion_opens_switches_and_collapses() {
