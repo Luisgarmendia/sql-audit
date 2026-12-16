@@ -10,6 +10,7 @@ export const DEFAULT_FILTERS = {
   category: "",
   outcome: "any",
   status: "active",
+  rule: "",
 };
 
 export function parseUrlState(search) {
@@ -22,6 +23,7 @@ export function parseUrlState(search) {
   const category = params.get("category");
   const outcome = params.get("outcome");
   const status = params.get("status");
+  const rule = params.get("rule") || "";
   const from = params.get("from") || "";
   const to = params.get("to") || "";
   const parsedPage = Number.parseInt(params.get("page") || "1", 10);
@@ -48,6 +50,7 @@ export function parseUrlState(search) {
       category: CATEGORY_VALUES.includes(category) ? category : "",
       outcome: OUTCOME_VALUES.includes(outcome) ? outcome : DEFAULT_FILTERS.outcome,
       status: ALARM_STATUS_VALUES.includes(status) ? status : DEFAULT_FILTERS.status,
+      rule,
     },
     page: Number.isFinite(parsedPage) && parsedPage > 1 ? parsedPage : 1,
   };
@@ -71,6 +74,7 @@ export function buildQuery({ view, filters, page }) {
   if (view === "alarms" && filters.status && filters.status !== DEFAULT_FILTERS.status) {
     params.set("status", filters.status);
   }
+  if (view === "alarms" && filters.rule) params.set("rule", filters.rule);
   if (page > 1) params.set("page", String(page));
   const query = params.toString();
   return query ? "?" + query : "";

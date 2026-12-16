@@ -71,6 +71,8 @@ export const DASHBOARD_RANGES = [
 
 export const DASHBOARD_RANGE_VALUES = DASHBOARD_RANGES.map((range) => range.value);
 
+export const PREVIEW_RANGES = ["1h", "24h", "7d", "30d", "all"];
+
 export const NOISE_RANGES = DASHBOARD_RANGES.filter((range) => range.value !== "all");
 
 export const NOISE_RANGE_VALUES = NOISE_RANGES.map((range) => range.value);

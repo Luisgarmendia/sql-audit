@@ -4,6 +4,7 @@
   import { ALARM_STATUSES, GROUP_BY_FIELDS } from "./constants.js";
   import { fmtExact, fmtNumber, fmtRelative } from "./format.js";
   import { t } from "./i18n.svelte.js";
+  import AlarmPreview from "./AlarmPreview.svelte";
   import RuleForm from "./RuleForm.svelte";
 
   const GROUP_BY_VALUES = new Set(GROUP_BY_FIELDS.map((field) => field.value));
@@ -20,6 +21,9 @@
   let {
     status,
     onStatusChange,
+    rule = "",
+    onRuleChange,
+    onOpenEvents,
     now,
     refreshToken = 0,
     instances = [],
@@ -42,6 +46,17 @@
   let ruleSeq = 0;
   let lastToken = untrack(() => refreshToken);
   let newRuleBtn = $state();
+  let ruleSelectEl = $state();
+  let previewPanelEl = $state();
+  let previewRuleId = $state(null);
+  let savedPreview = $state(null);
+  let savedPreviewLoading = $state(false);
+  let savedPreviewError = $state("");
+  let savedPreviewRange = $state("24h");
+  let savedPreviewSeq = 0;
+  let previewReturnFocus = null;
+
+  let previewRule = $derived((rules || []).find((r) => r.id === previewRuleId) || null);
 
   let activeStatuses = $derived(
     status === "all" ? ["open", "ack", "resolved"] : status === "active" ? ["open", "ack"] : [status]
@@ -51,8 +66,14 @@
     const seq = ++incSeq;
     incLoading = true;
     try {
+      const requested = status === "all" ? ["all"] : activeStatuses;
       const lists = await Promise.all(
-        activeStatuses.map((s) => apiJSON("/api/incidents?status=" + encodeURIComponent(s)))
+        requested.map((s) => {
+          const params = new URLSearchParams();
+          params.set("status", s);
+          if (rule) params.set("rule_id", rule);
+          return apiJSON("/api/incidents?" + params.toString());
+        })
       );
       if (seq !== incSeq) return;
       const rows = lists.flat().filter(Boolean);
@@ -96,9 +117,10 @@
     loadRules();
   }
 
-  // Reload when the status filter changes or the app-level refresh fires.
+  // Reload when the status/rule filter changes or the app-level refresh fires.
   $effect(() => {
     void status;
+    void rule;
     loadIncidents();
   });
   $effect(() => {
@@ -141,10 +163,98 @@
     loadRules();
   }
 
-  async function deleteRule(rule) {
+  async function deleteRule(target) {
     confirmId = null;
-    await act("/api/alarm-rules/" + encodeURIComponent(rule.id), { method: "DELETE" }, "alarms.deleteRuleFailed");
+    await act("/api/alarm-rules/" + encodeURIComponent(target.id), { method: "DELETE" }, "alarms.deleteRuleFailed");
+    if (previewRuleId === target.id) {
+      previewReturnFocus = null;
+      closeSavedPreview();
+    }
+    if (rule === target.id) onRuleChange?.("");
     loadRules();
+  }
+
+  async function loadSavedPreview(rangeValue = savedPreviewRange) {
+    const id = previewRuleId;
+    if (!id) return;
+    const seq = ++savedPreviewSeq;
+    savedPreviewLoading = true;
+    savedPreviewError = "";
+    try {
+      const params = new URLSearchParams();
+      if (rangeValue) params.set("range", rangeValue);
+      const data = await apiJSON(
+        "/api/alarm-rules/" + encodeURIComponent(id) + "/preview?" + params.toString()
+      );
+      if (seq !== savedPreviewSeq || previewRuleId !== id) return;
+      savedPreview = data;
+    } catch (err) {
+      if (seq !== savedPreviewSeq || previewRuleId !== id) return;
+      savedPreview = null;
+      savedPreviewError =
+        t("alarmPreview.failed") + ": " + (err instanceof Error ? err.message : String(err));
+    } finally {
+      if (seq === savedPreviewSeq) savedPreviewLoading = false;
+    }
+  }
+
+  function openSavedPreview(target, trigger) {
+    if (previewRuleId === target.id) {
+      closeSavedPreview();
+      return;
+    }
+    savedPreviewSeq++;
+    previewRuleId = target.id;
+    savedPreviewRange = "24h";
+    savedPreview = null;
+    savedPreviewError = "";
+    savedPreviewLoading = false;
+    previewReturnFocus = trigger || null;
+    loadSavedPreview("24h");
+    tick().then(() => previewPanelEl?.focus?.());
+  }
+
+  function closeSavedPreview() {
+    if (!previewRuleId) return;
+    savedPreviewSeq++;
+    previewRuleId = null;
+    savedPreview = null;
+    savedPreviewError = "";
+    savedPreviewLoading = false;
+    const target = previewReturnFocus;
+    previewReturnFocus = null;
+    tick().then(() => {
+      if (target && document.contains(target) && typeof target.focus === "function") {
+        target.focus();
+      }
+    });
+  }
+
+  function setSavedPreviewRange(next) {
+    if (next === savedPreviewRange) return;
+    savedPreviewRange = next;
+    savedPreview = null;
+    savedPreviewError = "";
+    loadSavedPreview(next);
+  }
+
+  function savedPreviewKeydown(event) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeSavedPreview();
+    }
+  }
+
+  async function showRuleIncidents(target) {
+    if (!target) return;
+    if (previewRuleId) {
+      previewReturnFocus = null;
+      closeSavedPreview();
+    }
+    onRuleChange?.(target.id);
+    await tick();
+    ruleSelectEl?.focus();
   }
 
   function fmtWindow(seconds) {
@@ -175,6 +285,11 @@
   function handleKeydown(event) {
     if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
     if (document.getElementById("paletteLayer")) return;
+    if (event.key === "Escape" && previewRuleId) {
+      event.preventDefault();
+      closeSavedPreview();
+      return;
+    }
     const tag = event.target?.tagName || "";
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || event.target?.isContentEditable) return;
     const selected = incidents?.find((i) => i.id === selectedId);
@@ -212,9 +327,25 @@
     </div>
   {/if}
 
-  <div class="section-head">
+  <div class="section-head" id="alarms-incidents">
     <h2 class="section-title">{t("alarms.incidents", { count: incidents ? fmtNumber(incidents.length) : "…" })}</h2>
     <span class="section-tools">
+      <label class="f">
+        <span class="f-label">{t("alarms.rule")}</span>
+        <select
+          bind:this={ruleSelectEl}
+          value={rule}
+          onchange={(e) => onRuleChange?.(e.currentTarget.value)}
+        >
+          <option value="">{t("alarms.allRules")}</option>
+          {#each rules || [] as r (r.id)}
+            <option value={r.id}>{r.name}</option>
+          {/each}
+          {#if rule && rules && !rules.some((r) => r.id === rule)}
+            <option value={rule}>{rule}</option>
+          {/if}
+        </select>
+      </label>
       <label class="f">
         <span class="f-label">{t("alarms.status")}</span>
         <select value={status} onchange={(e) => onStatusChange(e.currentTarget.value)}>
@@ -253,7 +384,10 @@
         {:else if incidents.length === 0}
           <tr class="empty-row">
             <td colspan="7">
-              {#if status === "active"}
+              {#if rule}
+                <p>{t("alarms.emptyRule")}</p>
+                <p>{t("alarms.emptyRuleHint")}</p>
+              {:else if status === "active"}
                 <p>{t("alarms.emptyActive")}</p>
               {:else if status === "all"}
                 <p>{t("alarms.emptyAll")}</p>
@@ -302,7 +436,36 @@
   </div>
 
   {#if ruleFormOpen}
-    <RuleForm {instances} onClose={closeRuleForm} onCreated={() => { closeRuleForm(); loadRules(); }} />
+    <RuleForm {instances} {now} onClose={closeRuleForm} onCreated={() => { closeRuleForm(); loadRules(); }} />
+  {/if}
+
+  {#if previewRuleId}
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+    <section
+      class="panel preview-panel"
+      aria-labelledby="saved-preview-title"
+      tabindex="-1"
+      bind:this={previewPanelEl}
+      onkeydown={savedPreviewKeydown}
+    >
+      <header class="panel-head">
+        <h2 id="saved-preview-title">
+          {t("alarms.previewFor", { name: previewRule?.name || previewRuleId })}
+        </h2>
+        <button type="button" class="copy-btn" onclick={closeSavedPreview}>
+          {t("common.close")} <kbd>esc</kbd>
+        </button>
+      </header>
+      <AlarmPreview
+        preview={savedPreview}
+        loading={savedPreviewLoading}
+        error={savedPreviewError}
+        range={savedPreviewRange}
+        onRange={setSavedPreviewRange}
+        onRefresh={() => loadSavedPreview()}
+        {now}
+      />
+    </section>
   {/if}
 
   {#if ruleError}
@@ -313,7 +476,7 @@
   {/if}
 
   <div class="table-wrap">
-    <table class="deck alarms-deck" aria-busy={ruleLoading}>
+    <table class="deck alarms-deck rules-deck" aria-busy={ruleLoading}>
       <caption class="sr-only">{t("alarms.captionRules")}</caption>
       <thead>
         <tr>
@@ -366,6 +529,14 @@
                   <button type="button" class="copy-btn danger" onclick={() => deleteRule(rule)}>{t("common.confirm")}</button>
                   <button type="button" class="copy-btn" onclick={() => (confirmId = null)}>{t("common.cancel")}</button>
                 {:else}
+                  <button type="button" class="copy-btn" onclick={() => onOpenEvents?.(rule)}>{t("alarms.eventsAction")}</button>
+                  <button type="button" class="copy-btn" onclick={() => showRuleIncidents(rule)}>{t("alarms.incidentsAction")}</button>
+                  <button
+                    type="button"
+                    class="copy-btn"
+                    aria-expanded={previewRuleId === rule.id}
+                    onclick={(event) => openSavedPreview(rule, event.currentTarget)}
+                  >{t("alarms.previewAction")}</button>
                   <button type="button" class="copy-btn" onclick={() => (confirmId = rule.id)}>{t("common.delete")}</button>
                 {/if}
               </td>

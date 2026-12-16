@@ -1,10 +1,11 @@
 <script>
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
   import { apiJSON } from "./api.js";
   import { CATEGORIES, GROUP_BY_FIELDS, categoryLabel } from "./constants.js";
   import { t } from "./i18n.svelte.js";
+  import AlarmPreview from "./AlarmPreview.svelte";
 
-  let { instances = [], onClose, onCreated } = $props();
+  let { instances = [], now = Date.now(), onClose, onCreated } = $props();
 
   let name = $state("");
   let category = $state("");
@@ -22,6 +23,13 @@
   let formError = $state("");
   let firstEl = $state();
   let returnFocus = null;
+
+  let previewRange = $state("24h");
+  let preview = $state(null);
+  let previewLoading = $state(false);
+  let previewError = $state("");
+  let previewSeq = 0;
+  let previewTimer = null;
 
   let targetLabel = $derived(
     channel === "email"
@@ -109,16 +117,98 @@
     formError = message;
   }
 
-  async function submit(event) {
-    event.preventDefault();
-    formError = "";
-    errors = validate();
-    if (Object.keys(errors).length > 0) return;
+  function buildFilter() {
     const filter = {};
     if (category) filter.category = category;
     if (action.trim()) filter.action = action.trim();
     if (outcome !== "any") filter.success = outcome === "success";
     if (instance) filter.instance = instance;
+    return filter;
+  }
+
+  let previewDefinition = $derived.by(() => {
+    const thresholdValue = Number(threshold);
+    if (!Number.isInteger(thresholdValue) || thresholdValue < 1) return null;
+    const w = Number(windowMin);
+    if (!Number.isFinite(w) || w <= 0) return null;
+    if (groupBy.length === 0) return null;
+    return {
+      filter: buildFilter(),
+      group_by: [...groupBy],
+      threshold: thresholdValue,
+      window_seconds: Math.round(w * 60),
+    };
+  });
+
+  function schedulePreview(definition = previewDefinition, range = previewRange) {
+    if (previewTimer) {
+      clearTimeout(previewTimer);
+      previewTimer = null;
+    }
+    previewSeq++;
+    previewError = "";
+    if (!definition) {
+      preview = null;
+      previewLoading = false;
+      return;
+    }
+    previewLoading = true;
+    previewTimer = setTimeout(() => {
+      previewTimer = null;
+      runPreview(definition, range);
+    }, 350);
+  }
+
+  async function runPreview(definition = previewDefinition, range = previewRange) {
+    if (!definition) return;
+    if (previewTimer) {
+      clearTimeout(previewTimer);
+      previewTimer = null;
+    }
+    const seq = ++previewSeq;
+    previewLoading = true;
+    previewError = "";
+    try {
+      const res = await apiJSON("/api/alarm-rules/preview", {
+        method: "POST",
+        body: { ...definition, range },
+      });
+      if (seq !== previewSeq) return;
+      preview = res;
+    } catch (err) {
+      if (seq !== previewSeq) return;
+      preview = null;
+      previewError =
+        t("alarmPreview.failed") + ": " + (err instanceof Error ? err.message : String(err));
+    } finally {
+      if (seq === previewSeq) previewLoading = false;
+    }
+  }
+
+  function refreshPreview() {
+    if (!previewDefinition) return;
+    runPreview(previewDefinition, previewRange);
+  }
+
+  function setPreviewRange(next) {
+    if (next === previewRange) return;
+    previewRange = next;
+    preview = null;
+    previewError = "";
+  }
+
+  $effect(() => {
+    const definition = previewDefinition;
+    const range = previewRange;
+    untrack(() => schedulePreview(definition, range));
+  });
+
+  async function submit(event) {
+    event.preventDefault();
+    formError = "";
+    errors = validate();
+    if (Object.keys(errors).length > 0) return;
+    const filter = buildFilter();
     const body = {
       name: name.trim(),
       filter,
@@ -158,6 +248,8 @@
   });
 
   onDestroy(() => {
+    if (previewTimer) clearTimeout(previewTimer);
+    previewSeq++;
     const el = returnFocus;
     if (el && document.contains(el) && typeof el.focus === "function") el.focus();
   });
@@ -266,6 +358,22 @@
         </label>
       {/each}
     </fieldset>
+    <section class="panel preview-panel wide" aria-labelledby="rule-preview-title">
+      <header class="panel-head">
+        <h2 id="rule-preview-title">{t("alarmPreview.title")}</h2>
+      </header>
+      <AlarmPreview
+        {preview}
+        loading={previewLoading}
+        error={previewError}
+        range={previewRange}
+        onRange={setPreviewRange}
+        onRefresh={refreshPreview}
+        refreshDisabled={!previewDefinition}
+        disabledMessage={previewDefinition ? "" : t("alarmPreview.invalid")}
+        {now}
+      />
+    </section>
     {#if formError}<p class="form-error wide" role="alert">{formError}</p>{/if}
     <div class="form-actions wide">
       <button type="submit" class="copy-btn primary" disabled={submitting}>

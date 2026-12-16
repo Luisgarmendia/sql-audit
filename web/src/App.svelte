@@ -474,6 +474,24 @@
     writeUrl();
   }
 
+  function setAlarmRule(value) {
+    filters = { ...filters, rule: value };
+    writeUrl();
+  }
+
+  function openRuleEvents(rule) {
+    const filter = (rule && rule.filter) || {};
+    const next = {
+      q: typeof filter.action === "string" ? filter.action.trim() : "",
+      category: filter.category || "",
+      outcome: typeof filter.success === "boolean" ? (filter.success ? "success" : "failed") : "any",
+      instance: filter.instance || "",
+      database: filter.database || "",
+      range: "24h",
+    };
+    commitFilters(next, { reset: true });
+  }
+
   function cancelSearchTimer() {
     if (searchTimer) {
       clearTimeout(searchTimer);
@@ -1373,6 +1391,9 @@
       <AlarmsView
         status={filters.status}
         onStatusChange={setAlarmStatus}
+        rule={filters.rule}
+        onRuleChange={setAlarmRule}
+        onOpenEvents={openRuleEvents}
         now={nowMs}
         refreshToken={alarmsTick}
         instances={instances || []}
