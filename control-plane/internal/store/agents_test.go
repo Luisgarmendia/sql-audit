@@ -55,3 +55,42 @@ func TestUpsertAgent(t *testing.T) {
 		}
 	})
 }
+
+func TestTouchAgent(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "a.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	t0 := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	t.Run("creates missing agent with empty version", func(t *testing.T) {
+		if err := s.TouchAgent(ctx, "ag1", "inst1", t0); err != nil {
+			t.Fatal(err)
+		}
+		a, err := s.GetAgent(ctx, "ag1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a.InstanceID != "inst1" || a.Version != "" || a.Status != "online" || !a.LastSeenAt.Equal(t0) {
+			t.Fatalf("unexpected agent %+v", a)
+		}
+	})
+	t.Run("preserves version and refreshes last_seen", func(t *testing.T) {
+		if err := s.UpsertAgent(ctx, "ag2", "inst2", "2.0.0", t0); err != nil {
+			t.Fatal(err)
+		}
+		t1 := t0.Add(time.Minute)
+		if err := s.TouchAgent(ctx, "ag2", "inst2", t1); err != nil {
+			t.Fatal(err)
+		}
+		a, err := s.GetAgent(ctx, "ag2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a.Version != "2.0.0" || a.Status != "online" || !a.LastSeenAt.Equal(t1) {
+			t.Fatalf("unexpected agent %+v", a)
+		}
+	})
+}

@@ -20,7 +20,11 @@ import (
 type Store interface {
 	Insert(ctx context.Context, e store.Event) error
 	UpsertAgent(ctx context.Context, agentID, instanceID, version string, now time.Time) error
+	TouchAgent(ctx context.Context, agentID, instanceID string, now time.Time) error
 }
+
+// touchInterval bounds how often one stream refreshes the agent's liveness.
+const touchInterval = 30 * time.Second
 
 // Server implements pb.AuditServiceServer.
 type Server struct {
@@ -99,6 +103,7 @@ func (s *Server) ReportEvents(stream pb.AuditService_ReportEventsServer) error {
 	}
 	var accepted, rejected, duplicates uint64
 	var instanceID string
+	var lastTouch time.Time
 	for {
 		e, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
@@ -125,6 +130,15 @@ func (s *Server) ReportEvents(stream pb.AuditService_ReportEventsServer) error {
 		default:
 			s.log.Error("store event failed", "instance_id", se.InstanceID, "event_id", se.ID, "error", err)
 			return status.Error(codes.Internal, "store event failed")
+		}
+		// Streaming events proves liveness: refresh on the first accepted
+		// event and then at most once per touchInterval.
+		if t := s.now().UTC(); lastTouch.IsZero() || t.Sub(lastTouch) >= touchInterval {
+			if err := s.store.TouchAgent(ctx, agentID(identity, instanceID), instanceID, t); err != nil {
+				s.log.Error("touch agent failed", "instance_id", instanceID, "agent_id", agentID(identity, instanceID), "error", err)
+				return status.Error(codes.Internal, "record agent liveness failed")
+			}
+			lastTouch = t
 		}
 	}
 	s.log.Info("events reported", "instance_id", instanceID, "agent_id", agentID(identity, instanceID), "accepted", accepted,

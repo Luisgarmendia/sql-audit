@@ -46,6 +46,32 @@ func (s *Store) UpsertAgent(ctx context.Context, agentID, instanceID, version st
 	return nil
 }
 
+// TouchAgent records that an agent was seen at now without changing its
+// version: it bootstraps the instance and agent rows if missing (version empty),
+// otherwise it only sets status online and last_seen_at = now.
+func (s *Store) TouchAgent(ctx context.Context, agentID, instanceID string, now time.Time) error {
+	ts := now.UTC().Format(timeLayout)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("touch agent %s: %w", agentID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO instances (id, name, engine, host, port, created_at)
+		VALUES (?, ?, 'unknown', '', 0, ?) ON CONFLICT (id) DO NOTHING`, instanceID, instanceID, ts); err != nil {
+		return fmt.Errorf("bootstrap instance %s: %w", instanceID, err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO agents (id, instance_id, version, status, last_seen_at, created_at)
+		VALUES (?, ?, '', ?, ?, ?)
+		ON CONFLICT (id) DO UPDATE SET status = excluded.status, last_seen_at = excluded.last_seen_at`,
+		agentID, instanceID, AgentStatusOnline, ts, ts); err != nil {
+		return fmt.Errorf("touch agent %s: %w", agentID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("touch agent %s: %w", agentID, err)
+	}
+	return nil
+}
+
 // GetAgent returns the agent with the given id, or an error wrapping sql.ErrNoRows.
 func (s *Store) GetAgent(ctx context.Context, agentID string) (Agent, error) {
 	var a Agent

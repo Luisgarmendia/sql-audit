@@ -135,3 +135,49 @@ func TestFetchConfig(t *testing.T) {
 		t.Fatalf("empty instance: code %v, want InvalidArgument", status.Code(err))
 	}
 }
+
+func TestReportEventsRefreshesAgentLiveness(t *testing.T) {
+	ctx := context.Background()
+	c, st := setup(t)
+	// Age the agent, then stream events: last_seen_at must move to the injected clock.
+	if err := st.UpsertAgent(ctx, "inst1", "inst1", "1.2.3", now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	stream, err := c.ReportEvents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Send(ev("e1", 1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.CloseAndRecv(); err != nil {
+		t.Fatal(err)
+	}
+	a, err := st.GetAgent(ctx, "inst1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Status != "online" || a.Version != "1.2.3" || !a.LastSeenAt.Equal(now) {
+		t.Fatalf("unexpected agent %+v", a)
+	}
+}
+
+func TestReportEventsOnlyInvalidDoesNotTouchAgent(t *testing.T) {
+	ctx := context.Background()
+	c, st := setup(t)
+	stream, err := c.ReportEvents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := ev("bad", 1)
+	bad.Category = pb.Category_CATEGORY_UNSPECIFIED
+	if err := stream.Send(bad); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.CloseAndRecv(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.GetAgent(ctx, "inst1"); err == nil {
+		t.Fatal("agent created although no event was accepted")
+	}
+}
