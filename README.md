@@ -20,6 +20,10 @@ odd/              task and specification documents
 Makefile
 ```
 
+## Brand
+
+Application logo sources and generated icons (SVG, PNGs, ICO) live in `brand/`; regenerate them with `node brand/build-assets.mjs`.
+
 ## Build
 
 | Target             | Action                                                       |

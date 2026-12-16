@@ -114,14 +114,18 @@ button:disabled {
 
 .brand {
   display: inline-flex;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
   font-size: 12px;
   white-space: nowrap;
 }
 
-.brand-prompt {
-  color: var(--faint);
+.brand-mark {
+  display: block;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
 }
 
 .brand-name {

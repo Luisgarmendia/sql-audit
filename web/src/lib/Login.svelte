@@ -36,7 +36,7 @@
 <div class="login-page">
   <form class="login" onsubmit={submit}>
     <div class="brand">
-      <span class="brand-prompt" aria-hidden="true">$</span>
+      <img class="brand-mark" src="/favicon.svg" alt="" aria-hidden="true" width="18" height="18" />
       <span class="brand-name">sqlaudit</span>
       <span class="brand-path">/login</span>
     </div>

@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "Native GPUI desktop console for the SQL Audit control plane"
 publish = false
+build = "build.rs"
 
 [[bin]]
 name = "sql-audit-desktop"
@@ -34,3 +35,6 @@ rcgen = "0.13"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_UI_Shell", "Win32_System_Registry"] }
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3.0"

@@ -201,10 +201,28 @@ pub fn titlebar(
         .window_control_area(WindowControlArea::Drag)
         .child(
             div()
+                .relative()
+                .flex()
                 .flex_none()
-                .size(px(8.0))
-                .bg(rgb(ACCENT))
-                .rounded(px(1.0)),
+                .items_center()
+                .justify_center()
+                .size(px(14.0))
+                .rounded(px(4.0))
+                .bg(rgb(0x0d1620))
+                .border_1()
+                .border_color(rgb(0x3e7fba))
+                .child(div().size(px(6.0)).rounded(px(1.5)).bg(rgb(ACCENT)))
+                .child(
+                    div()
+                        .absolute()
+                        .right(px(1.0))
+                        .bottom(px(1.0))
+                        .size(px(5.0))
+                        .rounded_full()
+                        .bg(rgb(0xf5b547))
+                        .border_1()
+                        .border_color(rgb(0x0d1620)),
+                ),
         )
         .child(
             div()

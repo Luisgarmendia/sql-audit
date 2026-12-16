@@ -948,7 +948,7 @@
 <div class="app">
   <header class="topbar">
     <div class="brand">
-      <span class="brand-prompt" aria-hidden="true">$</span>
+      <img class="brand-mark" src="/favicon.svg" alt="" aria-hidden="true" width="18" height="18" />
       <span class="brand-name">sqlaudit</span>
       <span class="brand-path">{brandPath}</span>
     </div>
