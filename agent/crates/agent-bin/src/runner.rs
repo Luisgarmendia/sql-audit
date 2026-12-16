@@ -3,8 +3,8 @@
 
 use crate::config::{Config, SourceKind};
 use agent_core::{
-    AsyncBuffer, BufferError, ClientConfig, DiskBuffer, MockSource, Reporter, Source,
-    SqlServerConfig, SqlServerSource, TlsConfig, HEARTBEAT_INTERVAL,
+    AsyncBuffer, BufferError, ClientConfig, DiskBuffer, MockSource, Reporter, SharedExclusions,
+    Source, SqlServerConfig, SqlServerSource, TlsConfig, HEARTBEAT_INTERVAL,
 };
 use anyhow::{Context, Result};
 use std::future::Future;
@@ -53,6 +53,7 @@ pub async fn run(cfg: Config, shutdown: impl Future<Output = Result<()>>) -> Res
     tracing::info!(recovered_events = disk.len(), "buffer opened");
     let buffer = AsyncBuffer::new(disk);
 
+    let exclusions = SharedExclusions::default();
     let (stop_tx, stop_rx) = watch::channel(false);
     let reporter = Reporter::new(
         ClientConfig {
@@ -71,7 +72,8 @@ pub async fn run(cfg: Config, shutdown: impl Future<Output = Result<()>>) -> Res
             backoff_max: Duration::from_secs(60),
         },
         buffer.clone(),
-    );
+    )
+    .with_exclusions(exclusions.clone());
     let report_task = tokio::spawn({
         let stop = stop_rx.clone();
         async move { reporter.run(stop).await }
@@ -85,7 +87,8 @@ pub async fn run(cfg: Config, shutdown: impl Future<Output = Result<()>>) -> Res
         }
         SourceKind::SqlServer => {
             let source = SqlServerSource::new(sql_source_config(&cfg)?)
-                .context("opening SQL Server source")?;
+                .context("opening SQL Server source")?
+                .with_exclusions(exclusions);
             tokio::spawn(collect(source, buffer, stop_rx))
         }
     };

@@ -20,6 +20,7 @@ pub struct AuditRow {
     pub schema_name: Option<String>,
     pub object_name: Option<String>,
     pub client_ip: Option<String>,
+    pub application_name: Option<String>,
     pub statement: Option<String>,
     pub additional_information: Option<String>,
     pub file_name: Option<String>,
@@ -32,21 +33,83 @@ fn clean(v: &Option<String>) -> Option<&str> {
     v.as_deref().map(str::trim).filter(|s| !s.is_empty())
 }
 
+/// Object kinds and the `class_type` codes that give them. Any other code is `OBJECT`.
+const OBJECT_KINDS: &[(&str, &[&str])] = &[
+    ("TABLE", &["U"]),
+    ("VIEW", &["V"]),
+    ("PROCEDURE", &["P", "PC"]),
+    ("FUNCTION", &["FN", "IF", "TF"]),
+    ("TRIGGER", &["TR"]),
+    ("SCHEMA", &["SC"]),
+    ("DATABASE", &["DB"]),
+    ("LOGIN", &["LX"]),
+    ("USER", &["US"]),
+    ("ROLE", &["RL"]),
+    ("SEQUENCE", &["SO"]),
+];
+
 fn object_kind(class_type: Option<&str>) -> &'static str {
-    match class_type.map(|c| c.trim().to_ascii_uppercase()).as_deref() {
-        Some("U") => "TABLE",
-        Some("V") => "VIEW",
-        Some("P" | "PC") => "PROCEDURE",
-        Some("FN" | "IF" | "TF") => "FUNCTION",
-        Some("TR") => "TRIGGER",
-        Some("SC") => "SCHEMA",
-        Some("DB") => "DATABASE",
-        Some("LX") => "LOGIN",
-        Some("US") => "USER",
-        Some("RL") => "ROLE",
-        Some("SO") => "SEQUENCE",
-        _ => "OBJECT",
+    let code = class_type.map(|c| c.trim().to_ascii_uppercase());
+    OBJECT_KINDS
+        .iter()
+        .find(|(_, codes)| code.as_deref().is_some_and(|c| codes.contains(&c)))
+        .map_or("OBJECT", |(kind, _)| kind)
+}
+
+/// Every `class_type` code that names a specific object kind.
+pub fn known_class_types() -> Vec<&'static str> {
+    OBJECT_KINDS
+        .iter()
+        .flat_map(|(_, codes)| codes.iter().copied())
+        .collect()
+}
+
+/// Which `class_type`s give an action its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClassTypes {
+    /// The name does not depend on the class type.
+    Any,
+    /// Only these codes.
+    Only(&'static [&'static str]),
+    /// Any code not in [`known_class_types`] (including none): the `OBJECT` kind.
+    Other,
+}
+
+/// A canonical action name with the `action_id` (and class types) that yield it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionName {
+    pub name: String,
+    pub action_id: &'static str,
+    pub class_types: ClassTypes,
+}
+
+/// Every canonical name [`classify`] can give a known `action_id`, with its source.
+pub fn action_names() -> Vec<ActionName> {
+    let mut out = Vec::new();
+    for (id, _, name) in KNOWN {
+        match name {
+            Name::Fixed(n) => out.push(ActionName {
+                name: (*n).to_string(),
+                action_id: id,
+                class_types: ClassTypes::Any,
+            }),
+            Name::OnObject(prefix) => {
+                for (kind, codes) in OBJECT_KINDS {
+                    out.push(ActionName {
+                        name: format!("{prefix}_{kind}"),
+                        action_id: id,
+                        class_types: ClassTypes::Only(codes),
+                    });
+                }
+                out.push(ActionName {
+                    name: format!("{prefix}_OBJECT"),
+                    action_id: id,
+                    class_types: ClassTypes::Other,
+                });
+            }
+        }
     }
+    out
 }
 
 /// How a known `action_id` is named in the canonical event.
@@ -160,6 +223,7 @@ pub fn normalize(row: &AuditRow, instance_id: &str, sequence_no: u64) -> AuditEv
             .unwrap_or_default()
             .to_string(),
         client_host: clean(&row.client_ip).map(str::to_string),
+        application_name: clean(&row.application_name).map(str::to_string),
         object_name,
         success: row.succeeded,
         severity: "info".into(),
@@ -275,6 +339,7 @@ mod tests {
         r.schema_name = Some("dbo".into());
         r.object_name = Some("t1".into());
         r.client_ip = Some("10.0.0.5".into());
+        r.application_name = Some("Azure Data Studio".into());
         r.session_id = Some(57);
         let e = normalize(&r, "inst", 9);
         assert_eq!(e.id, "inst-9");
@@ -287,6 +352,7 @@ mod tests {
         assert_eq!(e.database_name.as_deref(), Some("orders"));
         assert_eq!(e.object_name.as_deref(), Some("dbo.t1"));
         assert_eq!(e.client_host.as_deref(), Some("10.0.0.5"));
+        assert_eq!(e.application_name.as_deref(), Some("Azure Data Studio"));
         assert!(e.success);
         assert_eq!(e.session_id, "57");
         assert_eq!(e.received_at, None);
@@ -306,7 +372,9 @@ mod tests {
         r.schema_name = Some("  ".into());
         r.object_name = None;
         r.client_ip = Some(String::new());
+        r.application_name = Some("  ".into());
         let e = normalize(&r, "inst", 1);
+        assert_eq!(e.application_name, None);
         assert_eq!(e.database_name, None);
         assert_eq!(e.object_name, None);
         assert_eq!(e.client_host, None);
@@ -314,6 +382,24 @@ mod tests {
         assert_eq!(e.session_id, "");
         assert!(!e.success);
         assert_eq!(e.action, "LOGIN_FAILED");
+    }
+
+    #[test]
+    fn action_names_agree_with_classify() {
+        for a in action_names() {
+            let classes: Vec<Option<&str>> = match a.class_types {
+                ClassTypes::Any => vec![None],
+                ClassTypes::Only(codes) => codes.iter().map(|c| Some(*c)).collect(),
+                ClassTypes::Other => vec![None, Some("ZZ")],
+            };
+            for class in classes {
+                assert_eq!(classify(Some(a.action_id), class).1, a.name);
+            }
+        }
+        // Every known id is reachable by at least one name.
+        for id in known_action_ids() {
+            assert!(action_names().iter().any(|a| a.action_id == id), "{id}");
+        }
     }
 
     #[test]

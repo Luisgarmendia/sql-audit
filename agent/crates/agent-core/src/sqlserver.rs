@@ -1,6 +1,7 @@
 //! SQL Server Audit source: polls `sys.fn_get_audit_file` after a persisted cursor.
 
-use crate::pb::{AuditEvent, Category};
+use crate::exclusions::{build_predicates, SharedExclusions, SELF_APPLICATION};
+use crate::pb::{AuditEvent, Category, ExclusionRule};
 use crate::source::{Source, SourceError};
 use crate::sqlserver_cursor::{initial_cursor, Cursor, Position, StartFrom};
 use crate::sqlserver_map::{
@@ -31,6 +32,7 @@ const SELECT_LIST: &str = "SELECT TOP (@P2) \
     CAST(schema_name AS nvarchar(256)) AS schema_name, \
     CAST(object_name AS nvarchar(256)) AS object_name, \
     CAST(client_ip AS nvarchar(128)) AS client_ip, \
+    CAST(application_name AS nvarchar(256)) AS application_name, \
     CAST(statement AS nvarchar(4000)) AS statement, \
     CAST(additional_information AS nvarchar(4000)) AS additional_information, \
     CAST(file_name AS nvarchar(520)) AS file_name, \
@@ -95,20 +97,40 @@ fn category_filter(categories: &[Category]) -> Option<String> {
     Some(format!("({})", terms.join(" OR ")))
 }
 
-/// The SQL of one poll: rows after the cursor (when `has_cursor`) that are in
-/// `categories`, in cursor order. `incremental` reads from the cursor's file onward
-/// (needs `has_cursor`); otherwise every file is read.
-fn poll_sql(categories: &[Category], has_cursor: bool, incremental: bool) -> String {
-    let files = if has_cursor && incremental {
+/// First parameter number free for exclusions: after the cursor's `@P3..@P6` when
+/// there is a cursor, else after `@P1` (path) and `@P2` (limit).
+fn first_exclusion_param(has_cursor: bool) -> usize {
+    if has_cursor {
+        7
+    } else {
+        3
+    }
+}
+
+fn files_clause(has_cursor: bool, incremental: bool) -> &'static str {
+    if has_cursor && incremental {
         FILES_FROM_CURSOR
     } else {
         FILES_ALL
-    };
+    }
+}
+
+/// The SQL of one poll: rows after the cursor (when `has_cursor`) that are in
+/// `categories` and pass every `exclusions` predicate, in cursor order. `incremental`
+/// reads from the cursor's file onward (needs `has_cursor`); otherwise every file is read.
+fn poll_sql(
+    categories: &[Category],
+    has_cursor: bool,
+    incremental: bool,
+    exclusions: &[String],
+) -> String {
+    let files = files_clause(has_cursor, incremental);
     let mut conditions = Vec::new();
     if has_cursor {
         conditions.push(format!("({})", AFTER_CURSOR.trim_start_matches(" WHERE ")));
     }
     conditions.extend(category_filter(categories));
+    conditions.extend(exclusions.iter().cloned());
     let filter = if conditions.is_empty() {
         String::new()
     } else {
@@ -117,13 +139,56 @@ fn poll_sql(categories: &[Category], has_cursor: bool, incremental: bool) -> Str
     format!("{SELECT_LIST}{files}{filter}{ORDER}")
 }
 
-const NEWEST: &str = "SELECT TOP (1) \
+/// The newest record position seen in `files` (no category or exclusion filter: this is
+/// how far SQL Server has written, matching or not).
+fn newest_sql(files: &str) -> String {
+    format!(
+        "SELECT TOP (1) \
     CAST(event_time AS datetime2(7)) AS event_time, \
     CAST(file_name AS nvarchar(520)) AS file_name, \
     CAST(audit_file_offset AS bigint) AS audit_file_offset, \
-    CAST(sequence_number AS bigint) AS sequence_number \
-    FROM sys.fn_get_audit_file(@P1, DEFAULT, DEFAULT) \
-    ORDER BY event_time DESC, file_name DESC, audit_file_offset DESC, sequence_number DESC";
+    CAST(sequence_number AS bigint) AS sequence_number\
+    {files} \
+    ORDER BY event_time DESC, file_name DESC, audit_file_offset DESC, sequence_number DESC"
+    )
+}
+
+/// Where the scan position may jump after a poll: the newest position SQL Server had
+/// written *before* the poll ran, but only when the poll's page was not full. Then every
+/// row up to that position that matched the filter and exclusions is already in the page,
+/// so the rest is known not to match and later polls need not re-read it. A full page
+/// might hide matching rows beyond it, so the scan stays at the page's last row.
+fn scan_target(
+    after: Option<&Position>,
+    newest: Option<&Position>,
+    page_full: bool,
+) -> Option<Position> {
+    if page_full {
+        return None;
+    }
+    let newest = newest?;
+    match after {
+        Some(p) if p >= newest => None,
+        _ => Some(newest.clone()),
+    }
+}
+
+/// Moves `next` to [`scan_target`]; true when it moved. The event sequence is unchanged.
+fn advance_scan(next: &mut Cursor, newest: Option<&Position>, page_full: bool) -> bool {
+    match scan_target(next.last.as_ref(), newest, page_full) {
+        Some(target) => {
+            next.last = Some(target);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Rows of one poll plus the newest position seen right before it (with a cursor only).
+struct Page {
+    rows: Vec<AuditRow>,
+    newest: Option<Position>,
+}
 const NEWEST_FILE: &str = "SELECT TOP (1) CAST(file_name AS nvarchar(520)) AS file_name \
     FROM sys.fn_get_audit_file(@P1, DEFAULT, DEFAULT) \
     ORDER BY event_time DESC, file_name DESC, audit_file_offset DESC";
@@ -210,8 +275,12 @@ impl SqlConnection {
     /// Builds the tiberius configuration.
     fn tds(&self) -> Result<Config, SourceError> {
         match self {
-            Self::ConnectionString(conn) => Config::from_ado_string(conn.expose())
-                .map_err(|_| SourceError::Read("invalid SQL connection string".into())),
+            Self::ConnectionString(conn) => {
+                let mut tds = Config::from_ado_string(conn.expose())
+                    .map_err(|_| SourceError::Read("invalid SQL connection string".into()))?;
+                tds.application_name(SELF_APPLICATION);
+                Ok(tds)
+            }
             Self::Direct {
                 host,
                 port,
@@ -230,6 +299,7 @@ impl SqlConnection {
                 if *trust_cert {
                     tds.trust_cert();
                 }
+                tds.application_name(SELF_APPLICATION);
                 Ok(tds)
             }
         }
@@ -285,6 +355,10 @@ pub struct SqlServerSource {
     /// Polls since start (successful reads, with or without rows).
     polls: u64,
     last_idle_log: Instant,
+    /// Central exclusion rules, refreshed by the reporter.
+    exclusions: SharedExclusions,
+    /// Rules the last poll used, to report changes.
+    applied: Vec<ExclusionRule>,
 }
 
 async fn open(tds: &Config) -> Result<Client<Compat<TcpStream>>, String> {
@@ -309,33 +383,46 @@ async fn run_query(
     .map_err(|e| format!("query: {e}"))
 }
 
+/// Every result set of a multi-statement batch.
+async fn run_batch(
+    client: &mut Client<Compat<TcpStream>>,
+    query: Query<'_>,
+) -> Result<Vec<Vec<Row>>, String> {
+    tokio::time::timeout(IO_TIMEOUT, async {
+        query.query(client).await?.into_results().await
+    })
+    .await
+    .map_err(|_| "query timed out".to_string())?
+    .map_err(|e| format!("query: {e}"))
+}
+
+fn read_position(r: &Row) -> Result<Position, String> {
+    Ok(Position {
+        event_time: r
+            .try_get("event_time")
+            .map_err(|e| format!("column event_time: {e}"))?
+            .ok_or("event_time is null")?,
+        file_name: text(r, "file_name")?.unwrap_or_default(),
+        offset: r
+            .try_get("audit_file_offset")
+            .map_err(|e| format!("column audit_file_offset: {e}"))?
+            .unwrap_or(0),
+        row_seq: r
+            .try_get("sequence_number")
+            .map_err(|e| format!("column sequence_number: {e}"))?
+            .unwrap_or(0),
+    })
+}
+
 /// Position of the newest existing audit record, if any.
 async fn newest_position(
     client: &mut Client<Compat<TcpStream>>,
     audit_path: &str,
 ) -> Result<Option<Position>, String> {
-    let mut query = Query::new(NEWEST);
+    let mut query = Query::new(newest_sql(FILES_ALL));
     query.bind(audit_path);
     let rows = run_query(client, query).await?;
-    rows.first()
-        .map(|r| {
-            Ok(Position {
-                event_time: r
-                    .try_get("event_time")
-                    .map_err(|e| format!("column event_time: {e}"))?
-                    .ok_or("event_time is null")?,
-                file_name: text(r, "file_name")?.unwrap_or_default(),
-                offset: r
-                    .try_get("audit_file_offset")
-                    .map_err(|e| format!("column audit_file_offset: {e}"))?
-                    .unwrap_or(0),
-                row_seq: r
-                    .try_get("sequence_number")
-                    .map_err(|e| format!("column sequence_number: {e}"))?
-                    .unwrap_or(0),
-            })
-        })
-        .transpose()
+    rows.first().map(read_position).transpose()
 }
 
 impl SqlServerSource {
@@ -357,7 +444,16 @@ impl SqlServerSource {
             last_query: Duration::ZERO,
             polls: 0,
             last_idle_log: Instant::now(),
+            exclusions: SharedExclusions::default(),
+            applied: Vec::new(),
         })
+    }
+
+    /// Uses `exclusions` (refreshed by the reporter) instead of a private, empty set.
+    #[must_use]
+    pub fn with_exclusions(mut self, exclusions: SharedExclusions) -> Self {
+        self.exclusions = exclusions;
+        self
     }
 
     fn redact(&self, msg: &str) -> String {
@@ -389,7 +485,7 @@ impl SqlServerSource {
     /// Up to `limit` rows of the selected categories strictly after `cursor`, in cursor
     /// order. Reads from the cursor's file onward; when that fails (e.g. the file was
     /// rolled away) the poll falls back to reading every file and warns once.
-    async fn rows_after(&mut self, cursor: &Cursor, limit: usize) -> Result<Vec<AuditRow>, String> {
+    async fn rows_after(&mut self, cursor: &Cursor, limit: usize) -> Result<Page, String> {
         let started = Instant::now();
         let incremental = cursor.last.is_some();
         let first = self.run_poll(cursor, limit, incremental).await;
@@ -417,12 +513,36 @@ impl SqlServerSource {
         cursor: &Cursor,
         limit: usize,
         incremental: bool,
-    ) -> Result<Vec<AuditRow>, String> {
+    ) -> Result<Page, String> {
+        let rules = self.exclusions.get();
+        let has_cursor = cursor.last.is_some();
+        let predicates = build_predicates(&rules, first_exclusion_param(has_cursor));
+        if rules != self.applied {
+            tracing::info!(
+                instance_id = %self.cfg.instance_id,
+                rules = rules.len(),
+                ignored = predicates.skipped,
+                "exclusions changed for the SQL poll; the cursor is not rewound \
+                 (rows already read or skipped are not re-read)"
+            );
+            self.applied = rules;
+        }
         let Some(client) = self.client.as_mut() else {
             return Err("no connection".into());
         };
         let limit = i64::try_from(limit.max(1)).unwrap_or(i64::MAX);
-        let sql = poll_sql(&self.cfg.categories, cursor.last.is_some(), incremental);
+        let mut sql = poll_sql(
+            &self.cfg.categories,
+            has_cursor,
+            incremental,
+            &predicates.sql,
+        );
+        if has_cursor {
+            // Same round trip: the newest position is read before the poll, so rows
+            // written after it are never skipped by a scan-position advance.
+            let files = files_clause(has_cursor, incremental);
+            sql = format!("{}; {sql}", newest_sql(files));
+        }
         tracing::debug!(
             instance_id = %self.cfg.instance_id,
             limit,
@@ -441,11 +561,27 @@ impl SqlServerSource {
             query.bind(p.offset);
             query.bind(p.row_seq);
         }
-        let rows = run_query(client, query).await?;
-        rows.iter().map(read_row).collect()
+        for value in &predicates.params {
+            query.bind(value.as_str());
+        }
+        let mut sets = run_batch(client, query).await?.into_iter();
+        let newest = if has_cursor {
+            sets.next()
+                .and_then(|rows| rows.first().map(read_position))
+                .transpose()?
+        } else {
+            None
+        };
+        let rows = sets
+            .next()
+            .unwrap_or_default()
+            .iter()
+            .map(read_row)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Page { rows, newest })
     }
 
-    async fn fetch(&mut self) -> Result<Vec<AuditRow>, String> {
+    async fn fetch(&mut self) -> Result<Page, String> {
         self.connect().await?;
         if self.needs_init {
             let cursor = self.start_cursor().await?;
@@ -475,20 +611,23 @@ impl SqlServerSource {
         let mut events = Vec::new();
         let mut queries = Vec::new();
         for _ in 0..PEEK_MAX_PAGES {
-            let rows = self
+            let page = self
                 .rows_after(&cursor, self.cfg.batch_size)
                 .await
                 .map_err(|e| fail(self, e))?;
             queries.push(self.last_query);
+            let rows = page.rows;
+            let more = page_was_full(rows.len(), self.cfg.batch_size);
             if rows.is_empty() {
+                advance_scan(&mut cursor, page.newest.as_ref(), false);
                 break;
             }
-            let (next, batch) =
+            let (mut next, batch) =
                 build_batch(&cursor, &rows, &self.cfg.instance_id, &self.cfg.categories);
+            advance_scan(&mut next, page.newest.as_ref(), more);
             read += rows.len();
             filtered += rows.len() - batch.len();
             events.extend(batch);
-            let more = page_was_full(rows.len(), self.cfg.batch_size);
             cursor = next;
             if !more {
                 break;
@@ -797,6 +936,7 @@ fn read_row(row: &Row) -> Result<AuditRow, String> {
         schema_name: text(row, "schema_name")?,
         object_name: text(row, "object_name")?,
         client_ip: text(row, "client_ip")?,
+        application_name: text(row, "application_name")?,
         statement: text(row, "statement")?,
         additional_information: text(row, "additional_information")?,
         file_name: text(row, "file_name")?,
@@ -829,10 +969,22 @@ impl Source for SqlServerSource {
             // A batch not yet committed is re-read from the old cursor.
             self.pending = None;
             match self.fetch().await {
-                Ok(rows) if rows.is_empty() => {
+                Ok(page) if page.rows.is_empty() => {
                     self.backoff = BACKOFF_INITIAL;
                     self.pattern_hint_logged = false;
                     self.polls += 1;
+                    // Nothing matched: whatever SQL Server wrote up to now was filtered or
+                    // excluded, so persist that position instead of re-scanning it.
+                    let mut next = self.cursor.clone();
+                    if advance_scan(&mut next, page.newest.as_ref(), false) {
+                        next.save(&self.cfg.state_path)?;
+                        tracing::debug!(
+                            instance_id = %self.cfg.instance_id,
+                            cursor = %next.describe(),
+                            "scan position advanced past rows that do not match"
+                        );
+                        self.cursor = next;
+                    }
                     if self.last_idle_log.elapsed() >= IDLE_LOG_INTERVAL {
                         self.last_idle_log = Instant::now();
                         tracing::info!(
@@ -844,14 +996,20 @@ impl Source for SqlServerSource {
                     }
                     tokio::time::sleep(self.cfg.poll_interval).await;
                 }
-                Ok(rows) => {
+                Ok(page) => {
                     self.backoff = BACKOFF_INITIAL;
                     self.pattern_hint_logged = false;
-                    let (next, events) = build_batch(
+                    let rows = page.rows;
+                    let (mut next, events) = build_batch(
                         &self.cursor,
                         &rows,
                         &self.cfg.instance_id,
                         &self.cfg.categories,
+                    );
+                    advance_scan(
+                        &mut next,
+                        page.newest.as_ref(),
+                        page_was_full(rows.len(), self.cfg.batch_size),
                     );
                     self.polls += 1;
                     self.last_idle_log = Instant::now();
@@ -968,13 +1126,13 @@ mod tests {
     fn cursor_queries_use_the_full_ordering_key() {
         assert!(ORDER.ends_with("event_time, file_name, audit_file_offset, sequence_number"));
         assert!(AFTER_CURSOR.contains("audit_file_offset = @P5 AND sequence_number > @P6"));
-        assert!(NEWEST.contains("sequence_number DESC"));
+        assert!(newest_sql(FILES_ALL).contains("sequence_number DESC"));
     }
 
     #[test]
     fn empty_categories_add_no_action_filter() {
         assert_eq!(category_filter(&[]), None);
-        let sql = poll_sql(&[], false, false);
+        let sql = poll_sql(&[], false, false, &[]);
         assert!(
             !sql.contains("action_id IN") && !sql.contains("WHERE"),
             "{sql}"
@@ -1047,7 +1205,7 @@ mod tests {
 
     #[test]
     fn poll_sql_combines_cursor_and_category_filter() {
-        let sql = poll_sql(&[Category::Login], true, false);
+        let sql = poll_sql(&[Category::Login], true, false, &[]);
         assert!(sql.contains("FROM sys.fn_get_audit_file(@P1, DEFAULT, DEFAULT)"));
         assert!(sql.contains(" WHERE (event_time > @P3 OR "), "{sql}");
         assert!(
@@ -1056,14 +1214,14 @@ mod tests {
         );
         assert!(sql.ends_with(ORDER));
         // Without a cursor there is only the category filter.
-        let first = poll_sql(&[Category::Login], false, false);
+        let first = poll_sql(&[Category::Login], false, false, &[]);
         assert!(first.contains(" WHERE (action_id IN ("), "{first}");
         assert!(!first.contains("@P3"));
     }
 
     #[test]
     fn incremental_read_starts_at_the_cursor_file_and_offset() {
-        let inc = poll_sql(&[], true, true);
+        let inc = poll_sql(&[], true, true, &[]);
         assert!(
             inc.contains("FROM sys.fn_get_audit_file(@P1, @P4, @P5)"),
             "{inc}"
@@ -1071,12 +1229,102 @@ mod tests {
         // The tuple filter stays so rows at the same offset with a lower seq are excluded.
         assert!(inc.contains("sequence_number > @P6"));
         // Fallback and no-cursor polls read every file.
-        for sql in [poll_sql(&[], true, false), poll_sql(&[], false, true)] {
+        for sql in [
+            poll_sql(&[], true, false, &[]),
+            poll_sql(&[], false, true, &[]),
+        ] {
             assert!(
                 sql.contains("fn_get_audit_file(@P1, DEFAULT, DEFAULT)"),
                 "{sql}"
             );
         }
+    }
+
+    #[test]
+    fn exclusions_are_anded_into_the_poll_after_cursor_and_categories() {
+        let preds = build_predicates(&[], first_exclusion_param(true));
+        let sql = poll_sql(&[Category::Login], true, true, &preds.sql);
+        assert!(
+            sql.contains(") AND (action_id IN ('LGIS', 'LGIF', 'LGO')) AND NOT ("),
+            "{sql}"
+        );
+        assert!(sql.contains("LIKE @P7 ESCAPE '\\'"), "{sql}");
+        assert!(sql.ends_with(ORDER));
+        // Without a cursor the parameters start right after path and limit.
+        let preds = build_predicates(&[], first_exclusion_param(false));
+        let first = poll_sql(&[], false, false, &preds.sql);
+        assert!(
+            first.contains(" WHERE NOT (") && first.contains("@P3"),
+            "{first}"
+        );
+        assert!(!first.contains("@P7"));
+        // The newest-position read has no filters and shares the file clause.
+        let newest = newest_sql(files_clause(true, true));
+        assert!(
+            newest.contains("fn_get_audit_file(@P1, @P4, @P5) ORDER BY event_time DESC"),
+            "{newest}"
+        );
+        assert!(!newest.contains("WHERE"));
+    }
+
+    #[test]
+    fn the_connection_reports_the_agent_application_name() {
+        let conn = SqlConnection::Direct {
+            host: "h".into(),
+            port: 1433,
+            auth: SqlAuth::Sql {
+                user: "u".into(),
+                password: Secret::new("p"),
+            },
+            trust_cert: true,
+        };
+        assert!(format!("{:?}", conn.tds().unwrap()).contains(SELF_APPLICATION));
+        let ado = SqlConnection::ConnectionString(Secret::new(CONN));
+        assert!(format!("{:?}", ado.tds().unwrap()).contains(SELF_APPLICATION));
+    }
+
+    fn pos(offset: i64, row_seq: i64) -> Position {
+        Position {
+            event_time: row("SL", 0).event_time,
+            file_name: "f.sqlaudit".into(),
+            offset,
+            row_seq,
+        }
+    }
+
+    #[test]
+    fn scan_position_advances_only_past_rows_known_not_to_match() {
+        let (old, new) = (pos(5, 0), pos(9, 0));
+        // Empty poll: jump to the newest position seen before it.
+        assert_eq!(
+            scan_target(Some(&old), Some(&new), false),
+            Some(new.clone())
+        );
+        // Nothing newer, or no newest read: stay.
+        assert_eq!(scan_target(Some(&new), Some(&new), false), None);
+        assert_eq!(scan_target(Some(&new), Some(&old), false), None);
+        assert_eq!(scan_target(Some(&old), None, false), None);
+        // Same record, later row.
+        assert_eq!(
+            scan_target(Some(&pos(5, 1)), Some(&pos(5, 2)), false),
+            Some(pos(5, 2))
+        );
+        // A full page may hide matching rows beyond it: never jump.
+        assert_eq!(scan_target(Some(&old), Some(&new), true), None);
+        // No position yet: take the newest.
+        assert_eq!(scan_target(None, Some(&new), false), Some(new));
+    }
+
+    #[test]
+    fn advance_scan_keeps_the_event_sequence() {
+        let mut next = Cursor {
+            last: Some(pos(1, 0)),
+            sequence: 7,
+        };
+        assert!(advance_scan(&mut next, Some(&pos(4, 0)), false));
+        assert_eq!((next.last.clone(), next.sequence), (Some(pos(4, 0)), 7));
+        assert!(!advance_scan(&mut next, Some(&pos(9, 0)), true));
+        assert_eq!(next.last, Some(pos(4, 0)));
     }
 
     #[test]

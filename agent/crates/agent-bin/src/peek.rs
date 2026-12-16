@@ -3,8 +3,8 @@
 
 use crate::config::{Config, SourceKind};
 use crate::runner::sql_source_config;
-use agent_core::pb::{AuditEvent, Category};
-use agent_core::SqlServerSource;
+use agent_core::pb::{AuditEvent, Category, ExclusionRule};
+use agent_core::{SharedExclusions, SqlServerSource};
 use anyhow::{bail, Context, Result};
 
 fn category_name(event: &AuditEvent) -> &'static str {
@@ -18,13 +18,34 @@ fn category_name(event: &AuditEvent) -> &'static str {
     }
 }
 
+/// Test hook: `SQLAUDIT_TEST_EXCLUDE=field:pattern;field:pattern` simulates central
+/// exclusion rules for this read-only peek (the running agent only uses controld's).
+const TEST_EXCLUDE_ENV: &str = "SQLAUDIT_TEST_EXCLUDE";
+
+fn parse_test_exclusions(spec: &str) -> Vec<ExclusionRule> {
+    spec.split(';')
+        .filter_map(|part| part.split_once(':'))
+        .enumerate()
+        .map(|(i, (field, pattern))| ExclusionRule {
+            id: format!("test-{i}"),
+            field: field.trim().to_string(),
+            pattern: pattern.trim().to_string(),
+        })
+        .collect()
+}
+
 /// Prints the peek report for the configured SQL Server source.
 pub async fn run(cfg: &Config, n: usize) -> Result<()> {
     if cfg.source != SourceKind::SqlServer {
         bail!("--peek needs the sqlserver source (SOURCE=sqlserver)");
     }
-    let mut source =
-        SqlServerSource::new(sql_source_config(cfg)?).context("opening SQL Server source")?;
+    let exclusions = SharedExclusions::default();
+    if let Ok(spec) = std::env::var(TEST_EXCLUDE_ENV) {
+        exclusions.set(parse_test_exclusions(&spec));
+    }
+    let mut source = SqlServerSource::new(sql_source_config(cfg)?)
+        .context("opening SQL Server source")?
+        .with_exclusions(exclusions);
     let peek = source.peek(n).await.context("peeking the SQL source")?;
     let origin = if peek.initialised {
         "no cursor file yet; START_FROM would initialise it to"
@@ -61,4 +82,24 @@ pub async fn run(cfg: &Config, n: usize) -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_test_exclusions;
+
+    #[test]
+    fn test_exclusions_parse_field_and_pattern() {
+        let rules =
+            parse_test_exclusions("principal:CONTOSO\\jdoe; application:Azure*;junk");
+        assert_eq!(rules.len(), 2);
+        assert_eq!(
+            (rules[0].field.as_str(), rules[0].pattern.as_str()),
+            ("principal", "CONTOSO\\jdoe")
+        );
+        assert_eq!(
+            (rules[1].field.as_str(), rules[1].pattern.as_str()),
+            ("application", "Azure*")
+        );
+    }
 }

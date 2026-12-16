@@ -4,8 +4,9 @@
 //! and trusts only the control plane's CA. There is no plaintext mode.
 
 use crate::buffer::{AsyncBuffer, BufferError};
+use crate::exclusions::{clamp_refresh, SharedExclusions, DEFAULT_REFRESH};
 use crate::pb::audit_service_client::AuditServiceClient;
-use crate::pb::HeartbeatRequest;
+use crate::pb::{AuditConfig, FetchConfigRequest, HeartbeatRequest};
 use hyper_util::rt::TokioIo;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
@@ -283,11 +284,71 @@ impl Backoff {
 pub struct Reporter {
     cfg: ClientConfig,
     buffer: AsyncBuffer,
+    exclusions: SharedExclusions,
 }
 
 impl Reporter {
     pub fn new(cfg: ClientConfig, buffer: AsyncBuffer) -> Self {
-        Self { cfg, buffer }
+        Self {
+            cfg,
+            buffer,
+            exclusions: SharedExclusions::default(),
+        }
+    }
+
+    /// Publishes the exclusion rules fetched from controld into `exclusions`.
+    #[must_use]
+    pub fn with_exclusions(mut self, exclusions: SharedExclusions) -> Self {
+        self.exclusions = exclusions;
+        self
+    }
+
+    /// Calls `FetchConfig`.
+    pub async fn fetch_config(
+        &self,
+        client: &mut AuditServiceClient<Channel>,
+    ) -> Result<AuditConfig, ClientError> {
+        Ok(client
+            .fetch_config(FetchConfigRequest {
+                instance_id: self.cfg.instance_id.clone(),
+            })
+            .await?
+            .into_inner())
+    }
+
+    /// Fetches the config and publishes its exclusions; returns the wait until the next
+    /// refresh. A failure is not fatal (the last known rules stay in force): it is
+    /// logged and the refresh is retried after the default interval.
+    async fn refresh_config(&self, client: &mut AuditServiceClient<Channel>) -> Duration {
+        match self.fetch_config(client).await {
+            Ok(config) => {
+                let rules = config.exclusions;
+                let count = rules.len();
+                for rule in &rules {
+                    tracing::debug!(
+                        instance_id = %self.cfg.instance_id,
+                        field = %rule.field,
+                        pattern = %rule.pattern,
+                        "exclusion rule"
+                    );
+                }
+                if self.exclusions.set(rules) {
+                    tracing::info!(
+                        instance_id = %self.cfg.instance_id,
+                        "exclusions updated: {count} rules"
+                    );
+                }
+                clamp_refresh(config.config_refresh_seconds)
+            }
+            Err(error) => {
+                tracing::warn!(
+                    instance_id = %self.cfg.instance_id,
+                    error = %error,
+                    "fetching config failed; keeping the current exclusions"
+                );
+                DEFAULT_REFRESH
+            }
+        }
     }
 
     /// Connects to controld and sends a `Heartbeat`.
@@ -395,10 +456,17 @@ impl Reporter {
     ) -> Result<(), ClientError> {
         let mut client = self.connect().await?;
         let mut last_heartbeat = tokio::time::Instant::now();
+        let mut refresh_every = self.refresh_config(&mut client).await;
+        let mut last_refresh = tokio::time::Instant::now();
         loop {
+            let mut config_changed = false;
             if last_heartbeat.elapsed() >= self.cfg.heartbeat_interval {
-                self.heartbeat(&mut client).await?;
+                config_changed = self.heartbeat(&mut client).await?;
                 last_heartbeat = tokio::time::Instant::now();
+            }
+            if config_changed || last_refresh.elapsed() >= refresh_every {
+                refresh_every = self.refresh_config(&mut client).await;
+                last_refresh = tokio::time::Instant::now();
             }
             let sent = self.flush_once(&mut client).await?;
             if sent > 0 {

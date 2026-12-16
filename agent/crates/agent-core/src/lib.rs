@@ -4,6 +4,7 @@
 
 mod buffer;
 mod client;
+mod exclusions;
 mod mock;
 mod source;
 mod sqlserver;
@@ -13,6 +14,9 @@ mod sqlserver_map;
 pub use buffer::{AsyncBuffer, BufferError, DiskBuffer};
 pub use client::{
     probe_endpoint, Backoff, ClientConfig, ClientError, Reporter, TlsConfig, HEARTBEAT_INTERVAL,
+};
+pub use exclusions::{
+    build_predicates, clamp_refresh, glob_to_like, Predicates, SharedExclusions, SELF_APPLICATION,
 };
 pub use mock::MockSource;
 pub use source::{Source, SourceError};
