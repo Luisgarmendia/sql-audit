@@ -56,6 +56,13 @@ func smtpView(cfg rules.SMTPConfig) smtpResponse {
 	return out
 }
 
+func effectivePort(p int) int {
+	if p == 0 {
+		return defaultSMTPPort
+	}
+	return p
+}
+
 func decodeStrict(w http.ResponseWriter, r *http.Request, dst any, allowEmpty bool) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, maxCreateBodyBytes)
 	dec := json.NewDecoder(r.Body)
@@ -94,9 +101,17 @@ func (s *server) putSMTP(w http.ResponseWriter, r *http.Request) {
 	s.smtpMu.Lock()
 	defer s.smtpMu.Unlock()
 	cur := s.smtp.Get()
+	if req == (smtpPutRequest{}) {
+		writeJSON(w, http.StatusOK, smtpView(cur))
+		return
+	}
 	next := cur
 	if req.Host != nil {
 		next.Host = strings.TrimSpace(*req.Host)
+		if next.Host == "" && *req.Host != "" {
+			writeError(w, http.StatusBadRequest, "host must not be blank")
+			return
+		}
 	}
 	if req.Port != nil {
 		if *req.Port < 1 || *req.Port > 65535 {
@@ -137,6 +152,11 @@ func (s *server) putSMTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if next.Port == 0 {
 		next.Port = defaultSMTPPort
+	}
+	if cur.Password != "" && (req.Password == nil || *req.Password == "") &&
+		(next.Host != cur.Host || next.Port != effectivePort(cur.Port) || next.User != cur.User) {
+		writeError(w, http.StatusBadRequest, "password required when host, port or user changes")
+		return
 	}
 	if next.TLS == "" {
 		next.TLS = defaultSMTPTLS
@@ -181,13 +201,22 @@ func (s *server) handleSMTPTest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "no recipient: provide to, or configure from or user")
 		return
 	}
-	if !validEmailAddress(to) {
-		writeError(w, http.StatusBadRequest, "to must be a valid email address")
+	if err := rules.ValidateEmailTargets(to); err != nil {
+		writeError(w, http.StatusBadRequest, "to must be a comma-separated list of valid email addresses")
 		return
 	}
 	if err := rules.SendTestEmail(r.Context(), cfg, to); err != nil {
-		s.log.Warn("smtp test email failed", "error", err)
-		writeError(w, http.StatusBadGateway, err.Error())
+		msg := err.Error()
+		if cfg.Password != "" {
+			msg = strings.ReplaceAll(msg, cfg.Password, "[redacted]")
+		}
+		s.log.Warn("smtp test email failed", "error", msg)
+		category := "send failed"
+		var sf *rules.SMTPFailure
+		if errors.As(err, &sf) {
+			category = sf.Category
+		}
+		writeError(w, http.StatusBadGateway, "SMTP test failed: "+category)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})

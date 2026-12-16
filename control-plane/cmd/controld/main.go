@@ -213,7 +213,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err := st.SeedRetentionDays(ctx, cfg.RetentionDays); err != nil {
 		return fmt.Errorf("seed retention days: %w", err)
 	}
-	smtpLive, err := loadSMTPSettings(ctx, st, masterKey, cfg)
+	smtpLive, err := loadSMTPSettings(ctx, st, masterKey, log, cfg)
 	if err != nil {
 		return err
 	}
@@ -339,9 +339,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	return nil
 }
 
-// loadSMTPSettings seeds the stored SMTP settings from flags/env when none
-// exist (stored settings always win) and returns the live holder.
-func loadSMTPSettings(ctx context.Context, st *store.Store, masterKey []byte, cfg config.Config) (*rules.SMTPSettings, error) {
+// loadSMTPSettings seeds the stored SMTP settings from flags/env once (stored
+// settings always win, and clearing them is permanent) and returns the live
+// holder. Unreadable stored settings are logged and leave SMTP disabled
+// without touching the rows.
+func loadSMTPSettings(ctx context.Context, st *store.Store, masterKey []byte, log *slog.Logger, cfg config.Config) (*rules.SMTPSettings, error) {
 	if cfg.SMTPHost != "" {
 		if _, err := st.SeedSMTP(ctx, masterKey, store.SMTPSettings{
 			Host: cfg.SMTPHost, Port: cfg.SMTPPort, User: cfg.SMTPUser,
@@ -352,7 +354,8 @@ func loadSMTPSettings(ctx context.Context, st *store.Store, masterKey []byte, cf
 	}
 	stored, ok, err := st.LoadSMTP(ctx, masterKey)
 	if err != nil {
-		return nil, fmt.Errorf("load smtp settings: %w", err)
+		log.Error("stored smtp settings are unreadable; email delivery is disabled until they are fixed or cleared", "error", err)
+		return rules.NewSMTPSettings(rules.SMTPConfig{}), nil
 	}
 	if !ok {
 		return rules.NewSMTPSettings(rules.SMTPConfig{}), nil

@@ -70,3 +70,75 @@ func TestSeedSMTPOnlyWhenEmpty(t *testing.T) {
 		t.Fatalf("after second seed = %+v, want %+v", got, first)
 	}
 }
+
+func TestSeedSMTPMarkerSurvivesClear(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openStorageTemp(t)
+	cfg := SMTPSettings{Host: "a.example", Port: 587, TLS: "starttls"}
+	if seeded, err := s.SeedSMTP(ctx, testKey, cfg); err != nil || !seeded {
+		t.Fatalf("first seed = %v, %v", seeded, err)
+	}
+	if err := s.ClearSMTP(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if seeded, err := s.SeedSMTP(ctx, testKey, cfg); err != nil || seeded {
+		t.Fatalf("seed after clear = %v, %v", seeded, err)
+	}
+	if _, ok, _ := s.LoadSMTP(ctx, testKey); ok {
+		t.Fatal("cleared settings were re-seeded")
+	}
+}
+
+func TestSaveSMTPSetsSeedMarker(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openStorageTemp(t)
+	if err := s.SaveSMTP(ctx, testKey, SMTPSettings{Host: "u.example", Port: 25, TLS: "none"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ClearSMTP(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if seeded, err := s.SeedSMTP(ctx, testKey, SMTPSettings{Host: "c.example", Port: 25, TLS: "none"}); err != nil || seeded {
+		t.Fatalf("seed after ui save+clear = %v, %v", seeded, err)
+	}
+}
+
+func TestSeedSMTPWithExistingRowsSetsMarker(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openStorageTemp(t)
+	if _, err := s.db.Exec(`INSERT INTO settings (key, value) VALUES ('smtp.host', 'legacy.example')`); err != nil {
+		t.Fatal(err)
+	}
+	if seeded, err := s.SeedSMTP(ctx, testKey, SMTPSettings{Host: "c.example", Port: 25, TLS: "none"}); err != nil || seeded {
+		t.Fatalf("seed over rows = %v, %v", seeded, err)
+	}
+	if err := s.ClearSMTP(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if seeded, _ := s.SeedSMTP(ctx, testKey, SMTPSettings{Host: "c.example", Port: 25, TLS: "none"}); seeded {
+		t.Fatal("seeded after clear")
+	}
+}
+
+func TestLoadSMTPCorruptErrorsNameRowNotValue(t *testing.T) {
+	ctx := context.Background()
+	for _, tt := range []struct{ name, row, value string }{
+		{"port", "smtp.port", "not-a-port-SECRETVAL"},
+		{"password base64", "smtp.password_enc", "!!!SECRETVAL!!!"},
+		{"password blob", "smtp.password_enc", "c2VjcmV0dmFs"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, _ := openStorageTemp(t)
+			if err := s.SaveSMTP(ctx, testKey, SMTPSettings{Host: "h.example", Port: 25, TLS: "none"}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.db.Exec(`UPDATE settings SET value = ? WHERE key = ?`, tt.value, tt.row); err != nil {
+				t.Fatal(err)
+			}
+			_, _, err := s.LoadSMTP(ctx, testKey)
+			if err == nil || !strings.Contains(err.Error(), tt.row) || strings.Contains(err.Error(), "SECRETVAL") {
+				t.Fatalf("err = %v", err)
+			}
+		})
+	}
+}

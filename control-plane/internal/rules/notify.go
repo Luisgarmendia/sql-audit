@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -290,6 +291,28 @@ func parseEmailTargets(target string) ([]string, error) {
 	return out, nil
 }
 
+// ValidateEmailTargets reports whether target is a comma-separated list of
+// valid email addresses.
+func ValidateEmailTargets(target string) error {
+	_, err := parseEmailTargets(target)
+	return err
+}
+
+// SMTPFailure is a delivery error with a short, safe classification that can
+// be shown to API clients. Its Error text may contain server replies and must
+// only be logged.
+type SMTPFailure struct {
+	Category string
+	Err      error
+}
+
+func (e *SMTPFailure) Error() string { return e.Err.Error() }
+
+// Unwrap returns the underlying error.
+func (e *SMTPFailure) Unwrap() error { return e.Err }
+
+func smtpFail(category string, err error) error { return &SMTPFailure{Category: category, Err: err} }
+
 func buildEmailMessage(from string, recipients []string, n Notification) []byte {
 	var b strings.Builder
 	fmt.Fprintf(&b, "From: %s\r\n", sanitizeLine(from))
@@ -379,7 +402,12 @@ func sendMail(ctx context.Context, cfg SMTPConfig, recipients []string, build fu
 		conn, err = dialer.DialContext(ctx, "tcp", addr)
 	}
 	if err != nil {
-		return fmt.Errorf("dial smtp %s: %w", addr, err)
+		category := "connection failed"
+		var opErr *net.OpError
+		if tlsMode == "tls" && !(errors.As(err, &opErr) && opErr.Op == "dial") {
+			category = "TLS handshake failed"
+		}
+		return smtpFail(category, fmt.Errorf("dial smtp %s: %w", addr, err))
 	}
 	defer conn.Close()
 	if deadline, ok := ctx.Deadline(); ok {
@@ -389,29 +417,29 @@ func sendMail(ctx context.Context, cfg SMTPConfig, recipients []string, build fu
 	}
 	c, err := smtp.NewClient(conn, host)
 	if err != nil {
-		return fmt.Errorf("connect smtp %s: %w", host, err)
+		return smtpFail("connection failed", fmt.Errorf("connect smtp %s: %w", host, err))
 	}
 	defer c.Close()
 	if tlsMode == "starttls" {
 		if ok, _ := c.Extension("STARTTLS"); !ok {
-			return fmt.Errorf("smtp server %s does not support STARTTLS", host)
+			return smtpFail("TLS handshake failed", fmt.Errorf("smtp server %s does not support STARTTLS", host))
 		}
 		if err := c.StartTLS(tlsCfg); err != nil {
-			return fmt.Errorf("start smtp tls: %w", err)
+			return smtpFail("TLS handshake failed", fmt.Errorf("start smtp tls: %w", err))
 		}
 	}
 	if cfg.User != "" {
 		auth := smtp.PlainAuth("", cfg.User, cfg.Password, host)
 		if err := c.Auth(auth); err != nil {
-			return fmt.Errorf("smtp auth: %w", err)
+			return smtpFail("authentication failed", fmt.Errorf("smtp auth: %w", err))
 		}
 	}
 	if err := c.Mail(from); err != nil {
-		return fmt.Errorf("smtp mail from: %w", err)
+		return smtpFail("sender or recipient rejected", fmt.Errorf("smtp mail from: %w", err))
 	}
 	for _, rcpt := range recipients {
 		if err := c.Rcpt(rcpt); err != nil {
-			return fmt.Errorf("smtp rcpt to: %w", err)
+			return smtpFail("sender or recipient rejected", fmt.Errorf("smtp rcpt to: %w", err))
 		}
 	}
 	w, err := c.Data()

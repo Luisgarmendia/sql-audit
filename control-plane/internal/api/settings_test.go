@@ -202,13 +202,13 @@ func TestSMTPSettingsPasswordEncryptedKeptAndNeverReturned(t *testing.T) {
 		t.Fatalf("PUT = %d %s", code, body)
 	}
 	// Omitted and empty passwords keep the stored one.
-	for _, b := range []string{`{"port":2525}`, `{"password":""}`} {
+	for _, b := range []string{`{"from":"b@x.com"}`, `{"password":""}`} {
 		if code, body := putSMTP(sh.h, b); code != 200 || !strings.Contains(body, `"password_set":true`) || strings.Contains(body, "s3cr3t-pw") {
 			t.Fatalf("PUT %s = %d %s", b, code, body)
 		}
 	}
 	got, ok, err := sh.st.LoadSMTP(context.Background(), smtpTestKey)
-	if err != nil || !ok || got.Password != "s3cr3t-pw" || got.Port != 2525 || got.Host != "smtp.x.com" {
+	if err != nil || !ok || got.Password != "s3cr3t-pw" || got.From != "b@x.com" || got.Host != "smtp.x.com" {
 		t.Fatalf("stored = %+v ok %v err %v", got, ok, err)
 	}
 	if sh.live.Get().Password != "s3cr3t-pw" {
@@ -343,4 +343,212 @@ func TestSMTPHotApplyToEmailNotifier(t *testing.T) {
 	if err := notifier.Notify(context.Background(), n); err == nil {
 		t.Fatal("notify after clear succeeded")
 	}
+}
+
+func TestSMTPSettingsPasswordRequiredWhenEndpointChanges(t *testing.T) {
+	const wantErr = `{"error":"password required when host, port or user changes"}`
+	base := `{"host":"smtp.x.com","port":587,"user":"u","password":"old-pw","from":"a@x.com"}`
+	for _, tt := range []struct{ name, body string }{
+		{"host", `{"host":"evil.example"}`},
+		{"host padded", `{"host":"  evil.example  "}`},
+		{"port", `{"port":2525}`},
+		{"user", `{"user":"other"}`},
+		{"empty password", `{"host":"evil.example","password":""}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			sh := newSMTPHarness(t)
+			if code, b := putSMTP(sh.h, base); code != 200 {
+				t.Fatalf("seed PUT = %d %s", code, b)
+			}
+			code, body := putSMTP(sh.h, tt.body)
+			if code != http.StatusBadRequest || strings.TrimSpace(body) != wantErr {
+				t.Fatalf("PUT = %d %s", code, body)
+			}
+			got, ok, err := sh.st.LoadSMTP(context.Background(), smtpTestKey)
+			if err != nil || !ok || got.Host != "smtp.x.com" || got.Port != 587 || got.User != "u" || got.Password != "old-pw" {
+				t.Fatalf("stored changed: %+v ok %v err %v", got, ok, err)
+			}
+			if live := sh.live.Get(); live.Host != "smtp.x.com" || live.Password != "old-pw" {
+				t.Fatalf("live changed: %+v", live)
+			}
+		})
+	}
+	t.Run("new password allows change", func(t *testing.T) {
+		sh := newSMTPHarness(t)
+		putSMTP(sh.h, base)
+		if code, b := putSMTP(sh.h, `{"host":"new.example","password":"new-pw"}`); code != 200 {
+			t.Fatalf("PUT = %d %s", code, b)
+		}
+		got, _, _ := sh.st.LoadSMTP(context.Background(), smtpTestKey)
+		if got.Host != "new.example" || got.Password != "new-pw" {
+			t.Fatalf("stored = %+v", got)
+		}
+	})
+	t.Run("from and tls keep password", func(t *testing.T) {
+		sh := newSMTPHarness(t)
+		putSMTP(sh.h, base)
+		if code, b := putSMTP(sh.h, `{"from":"b@x.com","tls":"none"}`); code != 200 {
+			t.Fatalf("PUT = %d %s", code, b)
+		}
+		got, _, _ := sh.st.LoadSMTP(context.Background(), smtpTestKey)
+		if got.From != "b@x.com" || got.TLS != "none" || got.Password != "old-pw" {
+			t.Fatalf("stored = %+v", got)
+		}
+	})
+	t.Run("same endpoint resent keeps password", func(t *testing.T) {
+		sh := newSMTPHarness(t)
+		putSMTP(sh.h, base)
+		if code, b := putSMTP(sh.h, `{"host":" smtp.x.com ","port":587,"user":"u"}`); code != 200 {
+			t.Fatalf("PUT = %d %s", code, b)
+		}
+	})
+	t.Run("clear without password", func(t *testing.T) {
+		sh := newSMTPHarness(t)
+		putSMTP(sh.h, base)
+		if code, b := putSMTP(sh.h, `{"host":""}`); code != 200 {
+			t.Fatalf("PUT = %d %s", code, b)
+		}
+	})
+	t.Run("no stored password allows change", func(t *testing.T) {
+		sh := newSMTPHarness(t)
+		putSMTP(sh.h, `{"host":"smtp.x.com"}`)
+		if code, b := putSMTP(sh.h, `{"host":"other.example"}`); code != 200 {
+			t.Fatalf("PUT = %d %s", code, b)
+		}
+	})
+}
+
+func TestSMTPSettingsPutEdgeCases(t *testing.T) {
+	t.Run("blank host rejected", func(t *testing.T) {
+		sh := newSMTPHarness(t)
+		putSMTP(sh.h, `{"host":"smtp.x.com"}`)
+		code, body := putSMTP(sh.h, `{"host":"   "}`)
+		if code != http.StatusBadRequest || strings.TrimSpace(body) != `{"error":"host must not be blank"}` {
+			t.Fatalf("PUT = %d %s", code, body)
+		}
+		if got, ok, _ := sh.st.LoadSMTP(context.Background(), smtpTestKey); !ok || got.Host != "smtp.x.com" {
+			t.Fatalf("settings changed: %+v ok %v", got, ok)
+		}
+	})
+	t.Run("empty object is a no-op", func(t *testing.T) {
+		sh := newSMTPHarness(t)
+		putSMTP(sh.h, `{"host":"smtp.x.com","port":2525,"user":"u","password":"pw","tls":"none"}`)
+		code, body := putSMTP(sh.h, `{}`)
+		want := `{"host":"smtp.x.com","port":2525,"user":"u","password_set":true,"from":"","tls":"none"}`
+		if code != 200 || strings.TrimSpace(body) != want {
+			t.Fatalf("PUT {} = %d %s", code, body)
+		}
+		if got, _, _ := sh.st.LoadSMTP(context.Background(), smtpTestKey); got.Password != "pw" || got.Port != 2525 {
+			t.Fatalf("stored changed: %+v", got)
+		}
+	})
+	t.Run("empty object when unconfigured", func(t *testing.T) {
+		sh := newSMTPHarness(t)
+		if code, body := putSMTP(sh.h, `{}`); code != 200 || !strings.Contains(body, `"host":""`) {
+			t.Fatalf("PUT {} = %d %s", code, body)
+		}
+	})
+}
+
+func TestSMTPTestRecipientList(t *testing.T) {
+	sh := newSMTPHarness(t)
+	f := startFakeSMTP(t, false)
+	putSMTP(sh.h, fmt.Sprintf(`{"host":"%s","port":%d,"from":"alerts@x.com","tls":"none"}`, f.host, f.port))
+	w := alarmReq(sh.h, "POST", "/api/settings/smtp/test", `{"to":"a@x.com, b@x.com"}`)
+	if w.Code != 200 {
+		t.Fatalf("list = %d %s", w.Code, w.Body)
+	}
+	f.wait(t)
+	if _, rcpt := f.snapshot(); len(rcpt) != 2 {
+		t.Fatalf("rcpt = %v", rcpt)
+	}
+	for _, to := range []string{`a@x.com,`, `a@x.com,bad`, `bad`} {
+		w := alarmReq(sh.h, "POST", "/api/settings/smtp/test", fmt.Sprintf(`{"to":%q}`, to))
+		if w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != `{"error":"to must be a comma-separated list of valid email addresses"}` {
+			t.Fatalf("to %q = %d %s", to, w.Code, w.Body)
+		}
+	}
+}
+
+// startAuthRejectSMTP answers AUTH with a reply that echoes leak.
+func startAuthRejectSMTP(t *testing.T, leak string) (string, int) {
+	t.Helper()
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lis.Close() })
+	host, ps, _ := net.SplitHostPort(lis.Addr().String())
+	port, _ := strconv.Atoi(ps)
+	go func() {
+		for {
+			c, err := lis.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				r := bufio.NewReader(c)
+				_, _ = fmt.Fprintf(c, "220 ready\r\n")
+				for {
+					line, err := r.ReadString('\n')
+					if err != nil {
+						return
+					}
+					u := strings.ToUpper(strings.TrimSpace(line))
+					switch {
+					case strings.HasPrefix(u, "EHLO"):
+						_, _ = fmt.Fprintf(c, "250-fake\r\n250 AUTH PLAIN\r\n")
+					case strings.HasPrefix(u, "AUTH"):
+						_, _ = fmt.Fprintf(c, "535 bad credentials %s SERVER-REPLY-TEXT\r\n", leak)
+					case strings.HasPrefix(u, "QUIT"):
+						_, _ = fmt.Fprintf(c, "221 bye\r\n")
+						return
+					default:
+						_, _ = fmt.Fprintf(c, "250 OK\r\n")
+					}
+				}
+			}()
+		}
+	}()
+	return host, port
+}
+
+func TestSMTPTestFailureIsSanitized(t *testing.T) {
+	const pw = "topsecret-pw"
+	t.Run("auth", func(t *testing.T) {
+		sh := newSMTPHarness(t)
+		host, port := startAuthRejectSMTP(t, pw)
+		if code, b := putSMTP(sh.h, fmt.Sprintf(`{"host":"%s","port":%d,"user":"u","password":"%s","from":"f@x.com","tls":"none"}`, host, port, pw)); code != 200 {
+			t.Fatalf("PUT = %d %s", code, b)
+		}
+		w := alarmReq(sh.h, "POST", "/api/settings/smtp/test", `{"to":"ops@x.com"}`)
+		body := w.Body.String()
+		if w.Code != http.StatusBadGateway || strings.TrimSpace(body) != `{"error":"SMTP test failed: authentication failed"}` {
+			t.Fatalf("test = %d %s", w.Code, body)
+		}
+		if strings.Contains(body, pw) || strings.Contains(body, "SERVER-REPLY-TEXT") {
+			t.Fatalf("body leaks: %s", body)
+		}
+	})
+	t.Run("rejected sender", func(t *testing.T) {
+		sh := newSMTPHarness(t)
+		f := startFakeSMTP(t, true)
+		putSMTP(sh.h, fmt.Sprintf(`{"host":"%s","port":%d,"from":"f@x.com","tls":"none"}`, f.host, f.port))
+		w := alarmReq(sh.h, "POST", "/api/settings/smtp/test", `{"to":"ops@x.com"}`)
+		if w.Code != http.StatusBadGateway || strings.TrimSpace(w.Body.String()) != `{"error":"SMTP test failed: sender or recipient rejected"}` {
+			t.Fatalf("test = %d %s", w.Code, w.Body)
+		}
+	})
+	t.Run("connection", func(t *testing.T) {
+		sh := newSMTPHarness(t)
+		lis, _ := net.Listen("tcp", "127.0.0.1:0")
+		host, ps, _ := net.SplitHostPort(lis.Addr().String())
+		_ = lis.Close()
+		putSMTP(sh.h, fmt.Sprintf(`{"host":"%s","port":%s,"from":"f@x.com","tls":"none"}`, host, ps))
+		w := alarmReq(sh.h, "POST", "/api/settings/smtp/test", `{"to":"ops@x.com"}`)
+		if w.Code != http.StatusBadGateway || strings.TrimSpace(w.Body.String()) != `{"error":"SMTP test failed: connection failed"}` {
+			t.Fatalf("test = %d %s", w.Code, w.Body)
+		}
+	})
 }

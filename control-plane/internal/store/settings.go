@@ -15,6 +15,10 @@ const (
 	smtpPasswordKey = "smtp.password_enc"
 	smtpFromKey     = "smtp.from"
 	smtpTLSKey      = "smtp.tls"
+	// smtpSeededKey records that the SMTP settings were seeded or managed from
+	// the API. It deliberately sits outside the 'smtp.%' prefix so clearing the
+	// settings never removes it.
+	smtpSeededKey = "smtp_seeded"
 
 	smtpPasswordAAD = "sqlaudit-smtp-password-v1"
 )
@@ -55,17 +59,17 @@ func (s *Store) LoadSMTP(ctx context.Context, masterKey []byte) (cfg SMTPSetting
 	cfg = SMTPSettings{Host: vals[smtpHostKey], User: vals[smtpUserKey], From: vals[smtpFromKey], TLS: vals[smtpTLSKey]}
 	if raw := vals[smtpPortKey]; raw != "" {
 		if cfg.Port, err = strconv.Atoi(raw); err != nil {
-			return SMTPSettings{}, false, fmt.Errorf("parse smtp.port %q: %w", raw, err)
+			return SMTPSettings{}, false, fmt.Errorf("parse %s: not a valid port number", smtpPortKey)
 		}
 	}
 	if enc := vals[smtpPasswordKey]; enc != "" {
 		blob, err := base64.StdEncoding.DecodeString(enc)
 		if err != nil {
-			return SMTPSettings{}, false, fmt.Errorf("decode smtp password: %w", ErrOpenSecret)
+			return SMTPSettings{}, false, fmt.Errorf("decode %s: %w", smtpPasswordKey, ErrOpenSecret)
 		}
 		pt, err := OpenSecret(masterKey, blob, smtpPasswordAAD)
 		if err != nil {
-			return SMTPSettings{}, false, fmt.Errorf("open smtp password: %w", err)
+			return SMTPSettings{}, false, fmt.Errorf("open %s: %w", smtpPasswordKey, err)
 		}
 		cfg.Password = string(pt)
 	}
@@ -83,42 +87,78 @@ func (s *Store) SaveSMTP(ctx context.Context, masterKey []byte, cfg SMTPSettings
 		_ = tx.Rollback()
 		return err
 	}
+	if err := markSMTPSeeded(ctx, tx); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("save smtp settings: %w", err)
 	}
 	return nil
 }
 
-// SeedSMTP stores cfg only when no smtp settings rows exist yet and reports
-// whether it stored them.
+// SeedSMTP stores cfg only when SMTP was never seeded or managed before and
+// reports whether it stored them. Existing smtp rows without the marker (older
+// databases) are kept and the marker is set.
 func (s *Store) SeedSMTP(ctx context.Context, masterKey []byte, cfg SMTPSettings) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("seed smtp settings: %w", err)
 	}
-	var n int
+	var marked, n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM settings WHERE key = ?`, smtpSeededKey).Scan(&marked); err != nil {
+		_ = tx.Rollback()
+		return false, fmt.Errorf("seed smtp settings: %w", err)
+	}
+	if marked > 0 {
+		_ = tx.Rollback()
+		return false, nil
+	}
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM settings WHERE key LIKE 'smtp.%'`).Scan(&n); err != nil {
 		_ = tx.Rollback()
 		return false, fmt.Errorf("seed smtp settings: %w", err)
 	}
-	if n > 0 {
-		_ = tx.Rollback()
-		return false, nil
+	if n == 0 {
+		if err := writeSMTP(ctx, tx, masterKey, cfg, false); err != nil {
+			_ = tx.Rollback()
+			return false, err
+		}
 	}
-	if err := writeSMTP(ctx, tx, masterKey, cfg, false); err != nil {
+	if err := markSMTPSeeded(ctx, tx); err != nil {
 		_ = tx.Rollback()
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("seed smtp settings: %w", err)
 	}
-	return true, nil
+	return n == 0, nil
 }
 
-// ClearSMTP removes every stored smtp setting.
+// ClearSMTP removes every stored smtp setting and records that SMTP is
+// managed, so it is not seeded from flags/env again.
 func (s *Store) ClearSMTP(ctx context.Context) error {
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM settings WHERE key LIKE 'smtp.%'`); err != nil {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
 		return fmt.Errorf("clear smtp settings: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key LIKE 'smtp.%'`); err != nil {
+		_ = tx.Rollback()
+		return fmt.Errorf("clear smtp settings: %w", err)
+	}
+	if err := markSMTPSeeded(ctx, tx); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("clear smtp settings: %w", err)
+	}
+	return nil
+}
+
+func markSMTPSeeded(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES (?, '1')
+		ON CONFLICT (key) DO UPDATE SET value = excluded.value`, smtpSeededKey); err != nil {
+		return fmt.Errorf("write %s: %w", smtpSeededKey, err)
 	}
 	return nil
 }
