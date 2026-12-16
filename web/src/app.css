@@ -579,6 +579,7 @@ button:disabled {
 }
 
 .table-wrap {
+  container-type: inline-size;
   overflow-x: auto;
   border-top: 1px solid var(--line-2);
   border-bottom: 1px solid var(--line);
@@ -844,7 +845,13 @@ tr.event-row.is-selected td {
   white-space: nowrap;
 }
 
+/* Empty-state cell spans a min-width table: pin it to the left edge at the
+   visible width of the scroll container so it is readable at any scrollLeft. */
 .empty-row td {
+  position: sticky;
+  left: 0;
+  box-sizing: border-box;
+  width: 100cqw;
   padding: 22px 8px 24px;
   white-space: normal;
   color: var(--muted);

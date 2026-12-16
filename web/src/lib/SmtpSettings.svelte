@@ -33,6 +33,33 @@
     return err instanceof Error ? err.message : String(err);
   }
 
+  const PASSWORD_REQUIRED = "password required when host, port or user changes";
+  const API_ERRORS = {
+    [PASSWORD_REQUIRED]: "smtp.err.passwordRequired",
+    "host must not be blank": "smtp.err.hostBlank",
+    "port must be between 1 and 65535": "smtp.err.portRange",
+    "tls must be starttls, tls or none": "smtp.err.tlsInvalid",
+    "smtp settings storage is not available": "smtp.err.storageUnavailable",
+    "SMTP is not configured": "smtp.err.notConfigured",
+    "no recipient: provide to, or configure from or user": "smtp.err.noRecipient",
+    "to must be a comma-separated list of valid email addresses": "smtp.err.toInvalid",
+    "request body too large": "smtp.err.bodyTooLarge",
+    "invalid JSON body": "smtp.err.invalidBody",
+    "SMTP test failed: connection failed": "smtp.err.test.connectionFailed",
+    "SMTP test failed: TLS handshake failed": "smtp.err.test.tlsFailed",
+    "SMTP test failed: authentication failed": "smtp.err.test.authFailed",
+    "SMTP test failed: sender or recipient rejected": "smtp.err.test.rejected",
+    "SMTP test failed: send failed": "smtp.err.test.sendFailed",
+  };
+
+  // Known API error text -> localized message; unknown errors keep the raw server text.
+  function apiErrMsg(err) {
+    const key = API_ERRORS[errMsg(err).trim()];
+    return key ? t(key) : errMsg(err);
+  }
+
+  let passwordEl = $state();
+
   function apply(data) {
     host = data?.host ?? "";
     port = data?.port || 587;
@@ -72,7 +99,8 @@
       apply(await apiJSON("/api/settings/smtp", { method: "PUT", body }));
       saveNotice = okMessage;
     } catch (err) {
-      saveError = errMsg(err);
+      saveError = apiErrMsg(err);
+      if (errMsg(err).trim() === PASSWORD_REQUIRED) passwordEl?.focus();
     } finally {
       busy = false;
     }
@@ -129,7 +157,7 @@
       await apiJSON("/api/settings/smtp/test", { method: "POST", body: to ? { to } : {} });
       testNotice = t("smtp.testSent", { to: to || from || user });
     } catch (err) {
-      testError = errMsg(err);
+      testError = apiErrMsg(err);
     } finally {
       testing = false;
     }
@@ -178,6 +206,7 @@
         <span>{t("smtp.password")}{#if passwordSet} <em class="smtp-set">{t("smtp.passwordSet")}</em>{/if}</span>
         <input
           type="password"
+          bind:this={passwordEl}
           bind:value={password}
           autocomplete="new-password"
           placeholder={passwordSet ? t("smtp.passwordKeep") : ""}
