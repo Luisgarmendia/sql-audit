@@ -291,18 +291,6 @@ impl Message {
     }
 }
 
-/// `(primary, alt)` to pass to [`SmtpForm::handle_key`]. AltGr (reported as
-/// Ctrl+Alt on Windows) types characters such as `@` on many layouts and the
-/// platform flags those key presses as character input; they must not be read
-/// as shortcuts or e-mail addresses could not be typed.
-pub fn typing_modifiers(character_input: bool, primary: bool, alt: bool) -> (bool, bool) {
-    if character_input {
-        (false, false)
-    } else {
-        (primary, alt)
-    }
-}
-
 /// What the view must do after a key press.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyAction {
@@ -1347,16 +1335,12 @@ mod tests {
             KeyAction::Ignored,
             "a real Ctrl+Alt shortcut must not type"
         );
-        let (primary, alt) = typing_modifiers(true, true, true);
+        let (primary, alt) = crate::inputs::typing_modifiers("2", Some("@"), true, false, true);
         assert_eq!(
             state.handle_key("2", Some("@"), false, primary, alt, || None),
             KeyAction::Changed
         );
         assert_eq!(state.form.value(FROM), "audit@example.com@");
-        // Without character input the modifiers are kept as they are.
-        assert_eq!(typing_modifiers(false, true, false), (true, false));
-        assert_eq!(typing_modifiers(false, false, true), (false, true));
-        assert_eq!(typing_modifiers(false, false, false), (false, false));
     }
 
     #[test]

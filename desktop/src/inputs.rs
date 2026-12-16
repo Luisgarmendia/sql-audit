@@ -198,6 +198,33 @@ impl MiniForm {
     }
 }
 
+/// `(primary, alt)` to use when deciding whether a key press is a shortcut.
+/// AltGr arrives on Windows as Ctrl+Alt and types characters such as `@`, `€`
+/// or `\` on Spanish and other layouts; that combination with a printable
+/// `key_char` that differs from the bare key is text, not a shortcut, so both
+/// flags come back false. Real Ctrl/Alt shortcuts keep their flags.
+pub fn typing_modifiers(
+    key: &str,
+    key_char: Option<&str>,
+    control: bool,
+    platform: bool,
+    alt: bool,
+) -> (bool, bool) {
+    let altgr = control
+        && alt
+        && !platform
+        && key_char.is_some_and(|text| {
+            !text.is_empty()
+                && !text.chars().any(char::is_control)
+                && !text.eq_ignore_ascii_case(key)
+        });
+    if altgr {
+        (false, false)
+    } else {
+        (control || platform, alt)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,5 +320,79 @@ mod tests {
     fn choice_field_falls_back_to_first_choice() {
         let field = MiniField::choice("F", "nope", vec!["a".into(), "b".into()]);
         assert_eq!(field.value, "a");
+    }
+
+    #[test]
+    fn typing_modifiers_let_altgr_characters_through() {
+        // AltGr arrives as Ctrl+Alt with the produced character as key_char.
+        for (key, ch) in [("2", "@"), ("e", "€"), ("º", "\\"), ("1", "|"), ("3", "#")] {
+            assert_eq!(
+                typing_modifiers(key, Some(ch), true, false, true),
+                (false, false),
+                "{ch}"
+            );
+        }
+    }
+
+    #[test]
+    fn typing_modifiers_keep_real_shortcuts() {
+        // Ctrl+V: no printable char different from the key.
+        assert_eq!(
+            typing_modifiers("v", Some("v"), true, false, false),
+            (true, false)
+        );
+        assert_eq!(
+            typing_modifiers("v", None, true, false, false),
+            (true, false)
+        );
+        // Ctrl+Alt+x without a distinct character stays a shortcut.
+        assert_eq!(
+            typing_modifiers("x", Some("x"), true, false, true),
+            (true, true)
+        );
+        // Alt+x alone is not text.
+        assert_eq!(
+            typing_modifiers("x", Some("x"), false, false, true),
+            (false, true)
+        );
+        // Cmd+Alt never counts as AltGr.
+        assert_eq!(
+            typing_modifiers("2", Some("@"), false, true, true),
+            (true, true)
+        );
+        // Control characters are never typed.
+        assert_eq!(
+            typing_modifiers("m", Some("\r"), true, false, true),
+            (true, true)
+        );
+    }
+
+    #[test]
+    fn typing_modifiers_leave_plain_and_shifted_characters_alone() {
+        assert_eq!(
+            typing_modifiers("a", Some("a"), false, false, false),
+            (false, false)
+        );
+        // Shift only changes key_char; it is not a Ctrl/Alt modifier.
+        assert_eq!(
+            typing_modifiers("2", Some("\""), false, false, false),
+            (false, false)
+        );
+    }
+
+    #[test]
+    fn altgr_at_sign_reaches_the_mini_form_field() {
+        let mut form = form();
+        form.active = 1;
+        let (primary, alt) = typing_modifiers("2", Some("@"), true, false, true);
+        let outcome = form.handle_key("2", Some("@"), false, primary, alt, || None);
+        assert_eq!(outcome, KeyOutcome::Edited);
+        assert_eq!(form.fields[1].value, "@");
+        // The same key press read as a raw Ctrl+Alt shortcut is ignored.
+        assert_eq!(
+            form.handle_key("2", Some("@"), false, true, true, || None),
+            KeyOutcome::Ignored
+        );
+        assert_eq!(form.fields[1].value, "@");
     }
 }

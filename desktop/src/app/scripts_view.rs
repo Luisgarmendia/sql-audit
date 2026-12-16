@@ -298,7 +298,7 @@ impl ControlPlane {
             ..
         } = &event.keystroke;
         let pressed = key.as_str();
-        let primary = modifiers.control || modifiers.platform;
+        let (primary, alt) = super::key_modifiers(&event.keystroke);
         if primary {
             match pressed {
                 "c" if !event.is_held => self.copy_script(cx),
@@ -322,7 +322,7 @@ impl ControlPlane {
                 key_char.as_deref(),
                 modifiers.shift,
                 primary,
-                modifiers.alt,
+                alt,
                 || cx.read_from_clipboard().and_then(|item| item.text()),
             );
             match outcome {

@@ -110,6 +110,19 @@ struct PickerOption {
     label: String,
 }
 
+/// `(primary, alt)` of a key press with AltGr (Ctrl+Alt) text filtered out, so
+/// every text input accepts characters such as `@` and `\`.
+pub(crate) fn key_modifiers(keystroke: &Keystroke) -> (bool, bool) {
+    let modifiers = &keystroke.modifiers;
+    crate::inputs::typing_modifiers(
+        &keystroke.key,
+        keystroke.key_char.as_deref(),
+        modifiers.control,
+        modifiers.platform,
+        modifiers.alt,
+    )
+}
+
 fn picker_id(picker: Picker) -> String {
     match picker {
         Picker::Window => "window".to_string(),
@@ -511,6 +524,43 @@ impl TextForm {
 
     fn field_type(&self, index: usize) -> FieldType {
         self.fields[index].field_type()
+    }
+
+    /// Types printable `text` into the active field. Returns whether the
+    /// form changed (control characters are never inserted).
+    fn type_text(&mut self, text: &str) -> bool {
+        if text.chars().any(char::is_control) {
+            return false;
+        }
+        let index = self.active;
+        let mut changed = false;
+        for ch in text.chars() {
+            match self.field_type(index) {
+                FieldType::Text => {
+                    self.fields[index].value.push(ch);
+                    changed = true;
+                }
+                FieldType::Choice if ch == ' ' => {
+                    self.cycle_choice(index, 1);
+                    changed = true;
+                }
+                FieldType::Choice => {
+                    self.select_choice_by_char(index, ch);
+                    changed = true;
+                }
+                FieldType::Toggle => {
+                    if ch == ' ' {
+                        self.toggle(index);
+                        changed = true;
+                    }
+                }
+                FieldType::Static => {}
+            }
+        }
+        if changed {
+            self.error = None;
+        }
+        changed
     }
 
     fn move_active(&mut self, delta: isize) {
@@ -1922,14 +1972,9 @@ impl ControlPlane {
     }
 
     fn on_search_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let Keystroke {
-            modifiers,
-            key,
-            key_char,
-            ..
-        } = &event.keystroke;
+        let Keystroke { key, key_char, .. } = &event.keystroke;
         let pressed = key.as_str();
-        let primary = modifiers.control || modifiers.platform;
+        let (primary, alt) = key_modifiers(&event.keystroke);
         match pressed {
             "escape" => {
                 self.search_focused = false;
@@ -1945,14 +1990,14 @@ impl ControlPlane {
                 cx.notify();
                 return;
             }
-            "space" if !primary && !modifiers.alt => {
+            "space" if !primary && !alt => {
                 self.search_draft.push(' ');
                 cx.notify();
                 return;
             }
             _ => {}
         }
-        if primary || modifiers.alt {
+        if primary || alt {
             return;
         }
         if let Some(text) = key_char.as_deref() {
@@ -1966,14 +2011,9 @@ impl ControlPlane {
     }
 
     fn on_save_chooser_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let Keystroke {
-            modifiers,
-            key,
-            key_char,
-            ..
-        } = &event.keystroke;
+        let Keystroke { key, key_char, .. } = &event.keystroke;
         let pressed = key.as_str();
-        let primary = modifiers.control || modifiers.platform;
+        let (primary, alt) = key_modifiers(&event.keystroke);
         match pressed {
             "escape" => {
                 self.cancel_save_chooser(cx);
@@ -2000,7 +2040,7 @@ impl ControlPlane {
                 }
                 return;
             }
-            "space" if !primary && !modifiers.alt => {
+            "space" if !primary && !alt => {
                 if let Some(chooser) = self.save_prompt.chooser_mut() {
                     chooser.push_char(' ');
                     cx.notify();
@@ -2009,7 +2049,7 @@ impl ControlPlane {
             }
             _ => {}
         }
-        if primary || modifiers.alt {
+        if primary || alt {
             return;
         }
         if let Some(text) = key_char.as_deref() {
@@ -2025,8 +2065,8 @@ impl ControlPlane {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        let Keystroke { modifiers, key, .. } = &event.keystroke;
-        let primary = modifiers.control || modifiers.platform;
+        let Keystroke { key, .. } = &event.keystroke;
+        let (primary, alt) = key_modifiers(&event.keystroke);
         let pressed = key.as_str();
         if self.dropdown.is_open() {
             self.on_dropdown_key(event, cx);
@@ -2068,7 +2108,7 @@ impl ControlPlane {
             self.on_retention_key(event, cx);
             return;
         }
-        if primary || modifiers.alt {
+        if primary || alt {
             return;
         }
         if event.is_held && !matches!(pressed, "j" | "k" | "up" | "down") {
@@ -2946,14 +2986,9 @@ impl ControlPlane {
     }
 
     fn on_retention_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let Keystroke {
-            modifiers,
-            key,
-            key_char,
-            ..
-        } = &event.keystroke;
+        let Keystroke { key, key_char, .. } = &event.keystroke;
         let pressed = key.as_str();
-        let primary = modifiers.control || modifiers.platform;
+        let (primary, alt) = key_modifiers(&event.keystroke);
         match pressed {
             "escape" => {
                 self.retention_focused = false;
@@ -2985,7 +3020,7 @@ impl ControlPlane {
             }
             _ => {}
         }
-        if primary || modifiers.alt {
+        if primary || alt {
             return;
         }
         if let Some(text) = key_char.as_deref() {
@@ -3075,7 +3110,7 @@ impl ControlPlane {
             ..
         } = &event.keystroke;
         let pressed = key.as_str();
-        let primary = modifiers.control || modifiers.platform;
+        let (primary, alt) = key_modifiers(&event.keystroke);
         match pressed {
             "escape" => {
                 if self.form.as_ref().is_some_and(|form| !form.submitting) {
@@ -3095,13 +3130,13 @@ impl ControlPlane {
             .form
             .as_ref()
             .is_some_and(|form| form.mode == FormMode::NewRule && !form.submitting);
-        if new_rule_form && pressed.eq_ignore_ascii_case("t") && (primary || modifiers.alt) {
+        if new_rule_form && pressed.eq_ignore_ascii_case("t") && (primary || alt) {
             self.cycle_form_preview_range(cx);
             return;
         }
         let non_text_t = new_rule_form
             && !primary
-            && !modifiers.alt
+            && !alt
             && !modifiers.shift
             && pressed == "t"
             && self
@@ -3140,7 +3175,7 @@ impl ControlPlane {
             }
             return;
         }
-        if primary || modifiers.alt {
+        if primary || alt {
             return;
         }
         match pressed {
@@ -3166,36 +3201,7 @@ impl ControlPlane {
                 FieldType::Static => return,
             },
             _ => match key_char.as_deref() {
-                Some(text) if !text.chars().any(char::is_control) => {
-                    let mut changed = false;
-                    for ch in text.chars() {
-                        match form.field_type(index) {
-                            FieldType::Text => {
-                                form.fields[index].value.push(ch);
-                                changed = true;
-                            }
-                            FieldType::Choice if ch == ' ' => {
-                                form.cycle_choice(index, 1);
-                                changed = true;
-                            }
-                            FieldType::Choice => {
-                                form.select_choice_by_char(index, ch);
-                                changed = true;
-                            }
-                            FieldType::Toggle => {
-                                if ch == ' ' {
-                                    form.toggle(index);
-                                    changed = true;
-                                }
-                            }
-                            FieldType::Static => {}
-                        }
-                    }
-                    if !changed {
-                        return;
-                    }
-                    form.error = None;
-                }
+                Some(text) if form.type_text(text) => {}
                 _ => return,
             },
         }
@@ -8779,6 +8785,61 @@ mod tests {
         assert_eq!(body["notify_channel"], "webhook");
         assert_eq!(body["notify_target"], "https://hook.example/x");
         assert_eq!(body["silence_minutes"], 0);
+    }
+
+    fn keystroke(key: &str, key_char: Option<&str>, control: bool, alt: bool) -> Keystroke {
+        Keystroke {
+            modifiers: gpui::Modifiers {
+                control,
+                alt,
+                ..Default::default()
+            },
+            key: key.to_string(),
+            key_char: key_char.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn altgr_at_sign_is_typed_into_the_rule_form_target() {
+        let mut form = TextForm::new_rule(&[sample_instance()]);
+        form.fields[RULE_CHANNEL_FIELD].value = "email".to_string();
+        form.active = RULE_TARGET_FIELD;
+        form.error = Some("old".to_string());
+        // AltGr+2 on a Spanish layout: Ctrl+Alt with key_char "@".
+        assert_eq!(
+            key_modifiers(&keystroke("2", Some("@"), true, true)),
+            (false, false)
+        );
+        for text in ["ops", "@", "empresa.com"] {
+            assert!(form.type_text(text));
+        }
+        assert_eq!(form.fields[RULE_TARGET_FIELD].value, "ops@empresa.com");
+        assert_eq!(form.error, None);
+        // Control characters are rejected and leave the field untouched.
+        assert!(!form.type_text("\u{7f}"));
+        assert_eq!(form.fields[RULE_TARGET_FIELD].value, "ops@empresa.com");
+    }
+
+    #[test]
+    fn key_modifiers_keep_app_shortcuts_as_shortcuts() {
+        // Ctrl+Q (quit), Ctrl+V, Ctrl+K and Alt+T are not text.
+        assert_eq!(
+            key_modifiers(&keystroke("q", Some("q"), true, false)),
+            (true, false)
+        );
+        assert_eq!(
+            key_modifiers(&keystroke("v", None, true, false)),
+            (true, false)
+        );
+        assert_eq!(
+            key_modifiers(&keystroke("t", Some("t"), false, true)),
+            (false, true)
+        );
+        // AltGr+Q = "@" on a Spanish layout must not quit the app.
+        assert_eq!(
+            key_modifiers(&keystroke("q", Some("@"), true, true)),
+            (false, false)
+        );
     }
 
     #[test]

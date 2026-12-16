@@ -98,11 +98,7 @@ impl ControlPlane {
         if event.is_held && matches!(key.as_str(), "enter" | "escape") {
             return;
         }
-        let (primary, alt) = smtp::typing_modifiers(
-            event.prefer_character_input && key_char.is_some(),
-            modifiers.control || modifiers.platform,
-            modifiers.alt,
-        );
+        let (primary, alt) = super::key_modifiers(&event.keystroke);
         let action = self.smtp.handle_key(
             key,
             key_char.as_deref(),

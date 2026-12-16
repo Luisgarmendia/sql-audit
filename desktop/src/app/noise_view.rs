@@ -598,12 +598,13 @@ impl ControlPlane {
         if event.is_held && matches!(key.as_str(), "enter" | "escape") {
             return;
         }
+        let (primary, alt) = super::key_modifiers(&event.keystroke);
         let outcome = rule_form.form.handle_key(
             key,
             key_char.as_deref(),
             modifiers.shift,
-            modifiers.control || modifiers.platform,
-            modifiers.alt,
+            primary,
+            alt,
             || cx.read_from_clipboard().and_then(|item| item.text()),
         );
         self.after_noise_form_input(outcome, cx);
