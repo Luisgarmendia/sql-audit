@@ -4,7 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -47,6 +50,47 @@ func openTemp(t *testing.T) (*store.Store, string) {
 }
 
 func strPtr(s string) *string { return &s }
+
+func rawJournalMode(t *testing.T, path string) string {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var mode string
+	if err := db.QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil {
+		t.Fatal(err)
+	}
+	return mode
+}
+
+func explainQueryPlan(t *testing.T, path, query string, args ...any) string {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.Query("EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		t.Fatalf("explain %q: %v", query, err)
+	}
+	defer rows.Close()
+	var details []string
+	for rows.Next() {
+		var id, parent, notUsed int64
+		var detail string
+		if err := rows.Scan(&id, &parent, &notUsed, &detail); err != nil {
+			t.Fatal(err)
+		}
+		details = append(details, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(details, " | ")
+}
 
 func event(id, instance string, db *string, seq uint64) store.Event {
 	return store.Event{
@@ -94,6 +138,37 @@ func TestOpenAppliesMigrationsAndIsIdempotent(t *testing.T) {
 	}
 	defer s2.Close()
 	evs, err := s2.QueryByInstance(context.Background(), "i1", 10)
+	if err != nil || len(evs) != 1 {
+		t.Fatalf("data lost after reopen: %v %v", evs, err)
+	}
+}
+
+func TestOpenEnablesWALMode(t *testing.T) {
+	s, path := openTemp(t)
+	ctx := context.Background()
+	if err := s.Insert(ctx, event("e1", "i1", nil, 1)); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	if mode := rawJournalMode(t, path); !strings.EqualFold(mode, "wal") {
+		t.Fatalf("journal_mode = %q, want wal", mode)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if info, err := os.Stat(path + "-wal"); err == nil && info.Size() != 0 {
+		t.Fatalf("-wal not truncated on close: %d bytes", info.Size())
+	} else if err != nil && !os.IsNotExist(err) {
+		t.Fatalf("stat -wal: %v", err)
+	}
+	s2, err := store.Open(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer s2.Close()
+	if mode := rawJournalMode(t, path); !strings.EqualFold(mode, "wal") {
+		t.Fatalf("reopened journal_mode = %q, want wal", mode)
+	}
+	evs, err := s2.QueryByInstance(ctx, "i1", 10)
 	if err != nil || len(evs) != 1 {
 		t.Fatalf("data lost after reopen: %v %v", evs, err)
 	}
@@ -206,6 +281,86 @@ func TestInsertRejectsDuplicateAndLeavesDataUnchanged(t *testing.T) {
 	evs, _ := s.QueryByInstance(ctx, "i1", 10)
 	if len(evs) != 1 || evs[0].ID != "a" {
 		t.Fatalf("data changed: %+v", evs)
+	}
+}
+
+func TestInsertBatchCountsNewDuplicatesAndRejected(t *testing.T) {
+	s, _ := openTemp(t)
+	ctx := context.Background()
+	if err := s.Insert(ctx, event("existing", "i1", nil, 1)); err != nil {
+		t.Fatal(err)
+	}
+	toolarge := event("toolarge", "i1", nil, 9)
+	toolarge.SequenceNo = uint64(1) << 63
+	accepted, duplicates, rejected, err := s.InsertBatch(ctx, []store.Event{
+		event("new1", "i1", nil, 2),
+		event("existing", "i1", nil, 99),
+		event("dupseq", "i1", nil, 1),
+		event("new2", "i2", nil, 1),
+		event("new2", "i2", nil, 1),
+		toolarge,
+		event("new3", "i1", nil, 3),
+	})
+	if err != nil {
+		t.Fatalf("insert batch: %v", err)
+	}
+	if accepted != 3 || duplicates != 3 || rejected != 1 {
+		t.Fatalf("accepted=%d duplicates=%d rejected=%d, want 3/3/1", accepted, duplicates, rejected)
+	}
+	got, total, err := s.QueryEvents(ctx, store.EventFilter{Limit: store.MaxEventLimit})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 4 {
+		t.Fatalf("total = %d, want 4", total)
+	}
+	var ids []string
+	for _, e := range got {
+		ids = append(ids, e.ID)
+	}
+	slices.Sort(ids)
+	if !slices.Equal(ids, []string{"existing", "new1", "new2", "new3"}) {
+		t.Fatalf("stored ids = %v", ids)
+	}
+	if _, err := s.EventByID(ctx, "toolarge"); !errors.Is(err, store.ErrEventNotFound) {
+		t.Fatalf("rejected event lookup = %v, want ErrEventNotFound", err)
+	}
+}
+
+func TestInsertBatchEmptyIsNoOp(t *testing.T) {
+	s, _ := openTemp(t)
+	accepted, duplicates, rejected, err := s.InsertBatch(context.Background(), nil)
+	if err != nil || accepted != 0 || duplicates != 0 || rejected != 0 {
+		t.Fatalf("empty batch = %d/%d/%d err %v, want 0/0/0 nil", accepted, duplicates, rejected, err)
+	}
+}
+
+func TestInsertBatchRollsBackWholeBatchOnFailure(t *testing.T) {
+	s, path := openTemp(t)
+	ctx := context.Background()
+	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(15000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TRIGGER fail_boom BEFORE INSERT ON audit_events
+		WHEN NEW.id = 'boom' BEGIN SELECT RAISE(ABORT, 'boom'); END`); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+	_, _, _, err = s.InsertBatch(ctx, []store.Event{
+		event("ok1", "i1", nil, 1),
+		event("boom", "i1", nil, 2),
+		event("ok2", "i1", nil, 3),
+	})
+	if err == nil {
+		t.Fatal("want error from failing row")
+	}
+	evs, err := s.QueryByInstance(ctx, "i1", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 0 {
+		t.Fatalf("partial batch persisted: %+v", evs)
 	}
 }
 

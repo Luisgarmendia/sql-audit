@@ -18,11 +18,14 @@ import (
 
 // Store is the persistence the server needs; *store.Store satisfies it.
 type Store interface {
-	Insert(ctx context.Context, e store.Event) error
+	InsertBatch(ctx context.Context, events []store.Event) (accepted, duplicates, rejected int, err error)
 	UpsertAgent(ctx context.Context, agentID, instanceID, version string, now time.Time) error
 	TouchAgent(ctx context.Context, agentID, instanceID string, now time.Time) error
 	EffectiveExclusions(ctx context.Context, instanceID string) ([]store.ExclusionRule, error)
 }
+
+// eventBatchSize is how many streamed events are buffered before one store transaction.
+const eventBatchSize = 500
 
 // configRefreshSeconds is how often agents are told to refetch their config.
 const configRefreshSeconds = 60
@@ -108,6 +111,33 @@ func (s *Server) ReportEvents(stream pb.AuditService_ReportEventsServer) error {
 	var accepted, rejected, duplicates uint64
 	var instanceID string
 	var lastTouch time.Time
+	batch := make([]store.Event, 0, eventBatchSize)
+	flush := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		a, d, rej, err := s.store.InsertBatch(ctx, batch)
+		batch = batch[:0]
+		if err != nil {
+			s.log.Error("store event failed", "instance_id", instanceID, "error", err)
+			return status.Error(codes.Internal, "store event failed")
+		}
+		accepted += uint64(a + d)
+		duplicates += uint64(d)
+		rejected += uint64(rej)
+		if a+d > 0 {
+			// Streaming events proves liveness: refresh on the first accepted
+			// event and then at most once per touchInterval.
+			if t := s.now().UTC(); lastTouch.IsZero() || t.Sub(lastTouch) >= touchInterval {
+				if err := s.store.TouchAgent(ctx, agentID(identity, instanceID), instanceID, t); err != nil {
+					s.log.Error("touch agent failed", "instance_id", instanceID, "agent_id", agentID(identity, instanceID), "error", err)
+					return status.Error(codes.Internal, "record agent liveness failed")
+				}
+				lastTouch = t
+			}
+		}
+		return nil
+	}
 	for {
 		e, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
@@ -125,25 +155,15 @@ func (s *Server) ReportEvents(stream pb.AuditService_ReportEventsServer) error {
 			rejected++
 			continue
 		}
-		switch err := s.store.Insert(ctx, se); {
-		case err == nil:
-			accepted++
-		case errors.Is(err, store.ErrDuplicateEvent):
-			accepted++
-			duplicates++
-		default:
-			s.log.Error("store event failed", "instance_id", se.InstanceID, "event_id", se.ID, "error", err)
-			return status.Error(codes.Internal, "store event failed")
-		}
-		// Streaming events proves liveness: refresh on the first accepted
-		// event and then at most once per touchInterval.
-		if t := s.now().UTC(); lastTouch.IsZero() || t.Sub(lastTouch) >= touchInterval {
-			if err := s.store.TouchAgent(ctx, agentID(identity, instanceID), instanceID, t); err != nil {
-				s.log.Error("touch agent failed", "instance_id", instanceID, "agent_id", agentID(identity, instanceID), "error", err)
-				return status.Error(codes.Internal, "record agent liveness failed")
+		batch = append(batch, se)
+		if len(batch) >= eventBatchSize {
+			if err := flush(); err != nil {
+				return err
 			}
-			lastTouch = t
 		}
+	}
+	if err := flush(); err != nil {
+		return err
 	}
 	s.log.Info("events reported", "instance_id", instanceID, "agent_id", agentID(identity, instanceID), "accepted", accepted,
 		"duplicates", duplicates, "rejected", rejected)

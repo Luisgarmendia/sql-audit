@@ -45,10 +45,16 @@ type Store struct {
 	db *sql.DB
 }
 
+const insertEventSQL = `INSERT INTO audit_events
+		(id, occurred_at, received_at, instance_id, database_name, engine, category, action,
+		 principal, client_host, object_name, success, severity, session_id, sequence_no, raw, application_name)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+
 // Open opens (creating if needed) the SQLite database at path and applies
 // pending migrations.
 func Open(path string) (*Store, error) {
-	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
+	dsn := path + "?_pragma=busy_timeout(15000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)"
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %s: %w", path, err)
 	}
@@ -59,18 +65,21 @@ func Open(path string) (*Store, error) {
 	return &Store{db: db}, nil
 }
 
-// Close releases the database.
-func (s *Store) Close() error { return s.db.Close() }
+// Close checkpoints the WAL and releases the database.
+func (s *Store) Close() error {
+	if _, err := s.db.ExecContext(context.Background(), `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		_ = s.db.Close()
+		return fmt.Errorf("checkpoint sqlite: %w", err)
+	}
+	return s.db.Close()
+}
 
 // Insert stores one event. It returns ErrDuplicateEvent if the event already exists.
 func (s *Store) Insert(ctx context.Context, e Event) error {
 	if e.SequenceNo > 1<<63-1 {
 		return fmt.Errorf("insert event %s: sequence_no %d out of range", e.ID, e.SequenceNo)
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO audit_events
-		(id, occurred_at, received_at, instance_id, database_name, engine, category, action,
-		 principal, client_host, object_name, success, severity, session_id, sequence_no, raw, application_name)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := s.db.ExecContext(ctx, insertEventSQL,
 		e.ID, e.OccurredAt.UTC().Format(timeLayout), e.ReceivedAt.UTC().Format(timeLayout),
 		e.InstanceID, e.DatabaseName, e.Engine, e.Category, e.Action,
 		e.Principal, e.ClientHost, e.ObjectName, e.Success, e.Severity, e.SessionID, int64(e.SequenceNo), e.Raw, e.ApplicationName)
@@ -81,6 +90,53 @@ func (s *Store) Insert(ctx context.Context, e Event) error {
 		return fmt.Errorf("insert event %s: %w", e.ID, err)
 	}
 	return nil
+}
+
+// InsertBatch stores events in one transaction. accepted counts newly stored
+// events, duplicates counts events skipped because their id or
+// (instance_id, sequence_no) already existed (including earlier rows in the
+// same batch), and rejected counts events whose sequence_no is out of range.
+// Duplicates and rejected rows do not abort the batch.
+func (s *Store) InsertBatch(ctx context.Context, events []Event) (accepted, duplicates, rejected int, err error) {
+	if len(events) == 0 {
+		return 0, 0, 0, nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, 0, fmt.Errorf("insert event batch: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.PrepareContext(ctx, insertEventSQL+` ON CONFLICT DO NOTHING`)
+	if err != nil {
+		return 0, 0, 0, fmt.Errorf("prepare insert event batch: %w", err)
+	}
+	defer stmt.Close()
+	for _, e := range events {
+		if e.SequenceNo > 1<<63-1 {
+			rejected++
+			continue
+		}
+		res, err := stmt.ExecContext(ctx,
+			e.ID, e.OccurredAt.UTC().Format(timeLayout), e.ReceivedAt.UTC().Format(timeLayout),
+			e.InstanceID, e.DatabaseName, e.Engine, e.Category, e.Action,
+			e.Principal, e.ClientHost, e.ObjectName, e.Success, e.Severity, e.SessionID, int64(e.SequenceNo), e.Raw, e.ApplicationName)
+		if err != nil {
+			return 0, 0, 0, fmt.Errorf("insert event %s: %w", e.ID, err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return 0, 0, 0, fmt.Errorf("insert event %s: %w", e.ID, err)
+		}
+		if n == 0 {
+			duplicates++
+			continue
+		}
+		accepted++
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, 0, fmt.Errorf("commit event batch: %w", err)
+	}
+	return accepted, duplicates, rejected, nil
 }
 
 // QueryByInstance returns up to limit events of an instance, newest first.

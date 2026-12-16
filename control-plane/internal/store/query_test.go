@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,6 +68,75 @@ func equalStrings(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+func TestAuditEventIndexUsage(t *testing.T) {
+	_, path := openTemp(t)
+	t0 := time.Date(2026, 2, 1, 10, 0, 0, 0, time.UTC)
+	t1 := t0.Add(24 * time.Hour)
+	layout := "2006-01-02T15:04:05.000000000Z"
+	from, to := t0.Format(layout), t1.Format(layout)
+	tests := []struct {
+		name      string
+		query     string
+		args      []any
+		wantIndex string
+	}{
+		{
+			name:      "events pagination uses occurred index without temp sort",
+			query:     `SELECT * FROM audit_events ORDER BY occurred_at DESC, sequence_no DESC LIMIT ? OFFSET ?`,
+			args:      []any{50, 0},
+			wantIndex: "idx_audit_events_occurred",
+		},
+		{
+			name:      "instance list uses instance occurred index without temp sort",
+			query:     `SELECT id FROM audit_events WHERE instance_id = ? ORDER BY occurred_at DESC, sequence_no DESC LIMIT ?`,
+			args:      []any{"i1", 50},
+			wantIndex: "idx_audit_events_instance_occurred",
+		},
+		{
+			name:      "category range list uses category occurred index",
+			query:     `SELECT id FROM audit_events WHERE category = ? AND occurred_at >= ? AND occurred_at < ? ORDER BY occurred_at DESC, sequence_no DESC LIMIT ?`,
+			args:      []any{"login", from, to, 50},
+			wantIndex: "idx_audit_events_category_occurred",
+		},
+		{
+			name:      "failed aggregation uses partial failed index",
+			query:     `SELECT principal, COUNT(*) FROM audit_events WHERE success = 0 AND occurred_at >= ? AND occurred_at < ? GROUP BY principal`,
+			args:      []any{from, to},
+			wantIndex: "idx_audit_events_failed",
+		},
+		{
+			name:      "instance count uses instance occurred index",
+			query:     `SELECT COUNT(*) FROM audit_events WHERE instance_id = ? AND occurred_at >= ? AND occurred_at < ?`,
+			args:      []any{"i1", from, to},
+			wantIndex: "idx_audit_events_instance_occurred",
+		},
+		{
+			name:      "category count uses category occurred index",
+			query:     `SELECT COUNT(*) FROM audit_events WHERE category = ? AND occurred_at >= ? AND occurred_at < ?`,
+			args:      []any{"login", from, to},
+			wantIndex: "idx_audit_events_category_occurred",
+		},
+		{
+			name:      "time range count uses occurred index",
+			query:     `SELECT COUNT(*) FROM audit_events WHERE occurred_at >= ? AND occurred_at < ?`,
+			args:      []any{from, to},
+			wantIndex: "idx_audit_events_occurred",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			plan := explainQueryPlan(t, path, tt.query, tt.args...)
+			t.Logf("plan: %s", plan)
+			if !strings.Contains(plan, tt.wantIndex) {
+				t.Fatalf("plan %q does not use %s", plan, tt.wantIndex)
+			}
+			if strings.Contains(plan, "USE TEMP B-TREE FOR ORDER BY") {
+				t.Fatalf("plan uses a full temporary sort: %q", plan)
+			}
+		})
+	}
 }
 
 func TestQueryEventsFiltersAndOrdering(t *testing.T) {

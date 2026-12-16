@@ -2,6 +2,7 @@ package ingest_test
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -231,6 +232,49 @@ func TestReportEventsRefreshesAgentLiveness(t *testing.T) {
 	}
 	if a.Status != "online" || a.Version != "1.2.3" || !a.LastSeenAt.Equal(now) {
 		t.Fatalf("unexpected agent %+v", a)
+	}
+}
+
+func TestReportEventsBatchesLargeStreamsKeepingAccounting(t *testing.T) {
+	ctx := context.Background()
+	c, st := setup(t)
+	stream, err := c.ReportEvents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const unique = 502
+	for i := 1; i <= 500; i++ {
+		if err := stream.Send(ev(fmt.Sprintf("b%04d", i), uint64(i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Duplicate after the first batch boundary exercises dedup against stored rows.
+	if err := stream.Send(ev("b0001", 1)); err != nil {
+		t.Fatal(err)
+	}
+	bad := ev("bad", 9000)
+	bad.Category = pb.Category_CATEGORY_UNSPECIFIED
+	if err := stream.Send(bad); err != nil {
+		t.Fatal(err)
+	}
+	for i := 501; i <= unique; i++ {
+		if err := stream.Send(ev(fmt.Sprintf("b%04d", i), uint64(i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sum, err := stream.CloseAndRecv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Accepted != unique+1 || sum.Rejected != 1 {
+		t.Fatalf("summary accepted=%d rejected=%d, want %d/1", sum.Accepted, sum.Rejected, unique+1)
+	}
+	stored, err := st.QueryByInstance(ctx, "inst1", 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored) != unique {
+		t.Fatalf("stored %d events, want %d", len(stored), unique)
 	}
 }
 
