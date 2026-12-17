@@ -166,6 +166,35 @@ func TestReportEventsStoresApplicationName(t *testing.T) {
 	}
 }
 
+func TestReportEventsStoresStatement(t *testing.T) {
+	ctx := context.Background()
+	c, st := setup(t)
+	withStatement := ev("stmt1", 1)
+	statement := "DROP TABLE dbo.Clientes"
+	withStatement.Statement = &statement
+	stream, err := c.ReportEvents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []*pb.AuditEvent{withStatement, ev("stmt2", 2)} {
+		if err := stream.Send(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := stream.CloseAndRecv(); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]*string{"stmt1": &statement, "stmt2": nil} {
+		got, err := st.EventByID(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (got.Statement == nil) != (want == nil) || (want != nil && *got.Statement != *want) {
+			t.Fatalf("event %s statement = %v, want %v", id, got.Statement, want)
+		}
+	}
+}
+
 func TestFetchConfigReturnsEffectiveExclusions(t *testing.T) {
 	ctx := context.Background()
 	c, st := setup(t)

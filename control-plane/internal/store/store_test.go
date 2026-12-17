@@ -370,3 +370,33 @@ func TestQueryRejectsNonPositiveLimit(t *testing.T) {
 		t.Fatal("want error for limit 0")
 	}
 }
+
+func TestInsertQueryRoundTripStatement(t *testing.T) {
+	s, _ := openTemp(t)
+	ctx := context.Background()
+	in := event("e1", "i1", nil, 1)
+	in.Statement = strPtr("DROP TABLE dbo.Clientes")
+	none := event("e2", "i1", nil, 2)
+	for _, e := range []store.Event{in, none} {
+		if err := s.Insert(ctx, e); err != nil {
+			t.Fatalf("insert %s: %v", e.ID, err)
+		}
+	}
+	out, err := s.QueryByInstance(ctx, "i1", 10)
+	if err != nil || len(out) != 2 {
+		t.Fatalf("query: %v %v", out, err)
+	}
+	if out[0].ID != "e2" || out[0].Statement != nil {
+		t.Errorf("absent statement = %+v", out[0].Statement)
+	}
+	if out[1].Statement == nil || *out[1].Statement != "DROP TABLE dbo.Clientes" {
+		t.Errorf("statement = %v", out[1].Statement)
+	}
+	byID, err := s.EventByID(ctx, "e1")
+	if err != nil || byID.Statement == nil || *byID.Statement != "DROP TABLE dbo.Clientes" {
+		t.Errorf("EventByID statement = %v, %v", byID.Statement, err)
+	}
+	if byID, err := s.EventByID(ctx, "e2"); err != nil || byID.Statement != nil {
+		t.Errorf("EventByID absent statement = %v, %v", byID.Statement, err)
+	}
+}

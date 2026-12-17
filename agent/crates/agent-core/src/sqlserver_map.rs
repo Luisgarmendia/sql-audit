@@ -33,6 +33,27 @@ fn clean(v: &Option<String>) -> Option<&str> {
     v.as_deref().map(str::trim).filter(|s| !s.is_empty())
 }
 
+/// Longest statement text kept in one event, in UTF-8 bytes.
+const STATEMENT_MAX_BYTES: usize = 4096;
+/// Appended to a statement that had to be cut at [`STATEMENT_MAX_BYTES`].
+const STATEMENT_TRUNCATION_MARKER: &str = " [truncated]";
+
+/// Caps `statement` at [`STATEMENT_MAX_BYTES`] UTF-8 bytes, cutting only on a
+/// character boundary, and appends [`STATEMENT_TRUNCATION_MARKER`] when cut.
+fn truncate_statement(statement: &str) -> String {
+    if statement.len() <= STATEMENT_MAX_BYTES {
+        return statement.to_string();
+    }
+    let mut end = STATEMENT_MAX_BYTES;
+    while !statement.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = String::with_capacity(end + STATEMENT_TRUNCATION_MARKER.len());
+    out.push_str(&statement[..end]);
+    out.push_str(STATEMENT_TRUNCATION_MARKER);
+    out
+}
+
 /// Object kinds and the `class_type` codes that give them. Any other code is `OBJECT`.
 const OBJECT_KINDS: &[(&str, &[&str])] = &[
     ("TABLE", &["U"]),
@@ -224,6 +245,7 @@ pub fn normalize(row: &AuditRow, instance_id: &str, sequence_no: u64) -> AuditEv
             .to_string(),
         client_host: clean(&row.client_ip).map(str::to_string),
         application_name: clean(&row.application_name).map(str::to_string),
+        statement: clean(&row.statement).map(truncate_statement),
         object_name,
         success: row.succeeded,
         severity: "info".into(),
@@ -340,6 +362,7 @@ mod tests {
         r.object_name = Some("t1".into());
         r.client_ip = Some("10.0.0.5".into());
         r.application_name = Some("Azure Data Studio".into());
+        r.statement = Some("SELECT 1".into());
         r.session_id = Some(57);
         let e = normalize(&r, "inst", 9);
         assert_eq!(e.id, "inst-9");
@@ -353,6 +376,7 @@ mod tests {
         assert_eq!(e.object_name.as_deref(), Some("dbo.t1"));
         assert_eq!(e.client_host.as_deref(), Some("10.0.0.5"));
         assert_eq!(e.application_name.as_deref(), Some("Azure Data Studio"));
+        assert_eq!(e.statement.as_deref(), Some("SELECT 1"));
         assert!(e.success);
         assert_eq!(e.session_id, "57");
         assert_eq!(e.received_at, None);
@@ -373,8 +397,10 @@ mod tests {
         r.object_name = None;
         r.client_ip = Some(String::new());
         r.application_name = Some("  ".into());
+        r.statement = Some("  ".into());
         let e = normalize(&r, "inst", 1);
         assert_eq!(e.application_name, None);
+        assert_eq!(e.statement, None);
         assert_eq!(e.database_name, None);
         assert_eq!(e.object_name, None);
         assert_eq!(e.client_host, None);
@@ -382,6 +408,50 @@ mod tests {
         assert_eq!(e.session_id, "");
         assert!(!e.success);
         assert_eq!(e.action, "LOGIN_FAILED");
+    }
+
+    #[test]
+    fn statement_is_truncated_to_4096_bytes_on_a_char_boundary() {
+        // 4095 ASCII bytes, then a 2-byte char straddling the 4096-byte cap.
+        let text = format!("{}é{}", "a".repeat(4095), "b".repeat(100));
+        let mut r = row("SL", "U ");
+        r.statement = Some(text.clone());
+        let e = normalize(&r, "inst", 1);
+        let statement = e.statement.expect("statement");
+        assert_eq!(statement, format!("{} [truncated]", "a".repeat(4095)));
+        let body = statement.strip_suffix(" [truncated]").unwrap();
+        assert!(body.len() <= 4096);
+        // Nothing of the original text is lost up to the cut.
+        assert!(text.starts_with(body));
+    }
+
+    #[test]
+    fn statement_counts_bytes_not_chars() {
+        // 3000 two-byte chars = 6000 bytes: the cut lands exactly on 4096 bytes.
+        let mut r = row("SL", "U ");
+        r.statement = Some("á".repeat(3000));
+        let e = normalize(&r, "inst", 1);
+        let statement = e.statement.expect("statement");
+        assert_eq!(statement, format!("{} [truncated]", "á".repeat(2048)));
+    }
+
+    #[test]
+    fn statement_at_the_cap_is_kept_whole() {
+        let text = "á".repeat(2048);
+        assert_eq!(text.len(), 4096);
+        let mut r = row("SL", "U ");
+        r.statement = Some(text.clone());
+        assert_eq!(normalize(&r, "inst", 1).statement, Some(text));
+    }
+
+    #[test]
+    fn raw_keeps_the_untruncated_statement() {
+        let mut r = row("SL", "U ");
+        r.statement = Some("x".repeat(5000));
+        let e = normalize(&r, "inst", 1);
+        let raw: serde_json::Value = serde_json::from_str(&e.raw).unwrap();
+        assert_eq!(raw["statement"].as_str().unwrap().len(), 5000);
+        assert!(e.statement.unwrap().ends_with(" [truncated]"));
     }
 
     #[test]

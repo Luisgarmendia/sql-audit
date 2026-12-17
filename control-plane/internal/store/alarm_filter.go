@@ -118,6 +118,7 @@ type AlarmFilter struct {
 	Application *AlarmTextMatch `json:"application,omitempty"`
 	Principal   *AlarmTextMatch `json:"principal,omitempty"`
 	ClientHost  *AlarmTextMatch `json:"client_host,omitempty"`
+	Statement   *AlarmTextMatch `json:"statement,omitempty"`
 
 	CategoryMatch *AlarmTextMatch `json:"-"`
 	ActionMatch   *AlarmTextMatch `json:"-"`
@@ -182,7 +183,7 @@ func (f *AlarmFilter) UnmarshalJSON(data []byte) error {
 			case "database":
 				f.Database = m.Value
 			}
-		case "object", "application", "principal", "client_host":
+		case "object", "application", "principal", "client_host", "statement":
 			m, _, err := parseAlarmText(val)
 			if err != nil {
 				f.setInvalid(key, err)
@@ -197,6 +198,8 @@ func (f *AlarmFilter) UnmarshalJSON(data []byte) error {
 				f.Principal = &m
 			case "client_host":
 				f.ClientHost = &m
+			case "statement":
+				f.Statement = &m
 			}
 		case "success":
 			if string(bytes.TrimSpace(val)) == "null" {
@@ -218,7 +221,7 @@ func (f *AlarmFilter) UnmarshalJSON(data []byte) error {
 
 // MarshalJSON encodes the plain and operator forms under their shared keys.
 func (f AlarmFilter) MarshalJSON() ([]byte, error) {
-	m := make(map[string]any, 13)
+	m := make(map[string]any, 14)
 	add := func(key, plain string, match *AlarmTextMatch) {
 		if match != nil {
 			m[key] = match
@@ -247,6 +250,9 @@ func (f AlarmFilter) MarshalJSON() ([]byte, error) {
 	if f.ClientHost != nil {
 		m["client_host"] = f.ClientHost
 	}
+	if f.Statement != nil {
+		m["statement"] = f.Statement
+	}
 	return json.Marshal(m)
 }
 
@@ -265,6 +271,7 @@ func validateAlarmFilter(f AlarmFilter) error {
 		{"application", f.Application},
 		{"principal", f.Principal},
 		{"client_host", f.ClientHost},
+		{"statement", f.Statement},
 		{"category", f.CategoryMatch},
 		{"action", f.ActionMatch},
 		{"instance", f.InstanceMatch},
@@ -392,6 +399,7 @@ func alarmFilterConditions(f AlarmFilter) ([]string, []any) {
 	conds, args = addAlarmTextCondition(conds, args, "application_name", f.Application)
 	conds, args = addAlarmTextCondition(conds, args, "principal", f.Principal)
 	conds, args = addAlarmTextCondition(conds, args, "client_host", f.ClientHost)
+	conds, args = addAlarmTextCondition(conds, args, "statement", f.Statement)
 	conds, args = addAlarmTextCondition(conds, args, "category", f.CategoryMatch)
 	conds, args = addAlarmTextCondition(conds, args, "action", f.ActionMatch)
 	conds, args = addAlarmTextCondition(conds, args, "instance_id", f.InstanceMatch)

@@ -166,8 +166,12 @@ type AuditEvent struct {
 	Raw string `protobuf:"bytes,16,opt,name=raw,proto3" json:"raw,omitempty"`
 	// Client application name (e.g. from fn_get_audit_file application_name).
 	ApplicationName *string `protobuf:"bytes,17,opt,name=application_name,json=applicationName,proto3,oneof" json:"application_name,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// Statement text captured by the engine, truncated to at most 4096 UTF-8
+	// bytes on a character boundary, with a " [truncated]" marker appended only
+	// when it was cut. Absent when the engine reported no statement.
+	Statement     *string `protobuf:"bytes,18,opt,name=statement,proto3,oneof" json:"statement,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *AuditEvent) Reset() {
@@ -315,6 +319,13 @@ func (x *AuditEvent) GetRaw() string {
 func (x *AuditEvent) GetApplicationName() string {
 	if x != nil && x.ApplicationName != nil {
 		return *x.ApplicationName
+	}
+	return ""
+}
+
+func (x *AuditEvent) GetStatement() string {
+	if x != nil && x.Statement != nil {
+		return *x.Statement
 	}
 	return ""
 }
@@ -1043,7 +1054,7 @@ var File_audit_v1_audit_proto protoreflect.FileDescriptor
 
 const file_audit_v1_audit_proto_rawDesc = "" +
 	"\n" +
-	"\x14audit/v1/audit.proto\x12\baudit.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xbc\x05\n" +
+	"\x14audit/v1/audit.proto\x12\baudit.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xed\x05\n" +
 	"\n" +
 	"AuditEvent\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12;\n" +
@@ -1070,11 +1081,14 @@ const file_audit_v1_audit_proto_rawDesc = "" +
 	"\vsequence_no\x18\x0f \x01(\x04R\n" +
 	"sequenceNo\x12\x10\n" +
 	"\x03raw\x18\x10 \x01(\tR\x03raw\x12.\n" +
-	"\x10application_name\x18\x11 \x01(\tH\x03R\x0fapplicationName\x88\x01\x01B\x10\n" +
+	"\x10application_name\x18\x11 \x01(\tH\x03R\x0fapplicationName\x88\x01\x01\x12!\n" +
+	"\tstatement\x18\x12 \x01(\tH\x04R\tstatement\x88\x01\x01B\x10\n" +
 	"\x0e_database_nameB\x0e\n" +
 	"\f_client_hostB\x0e\n" +
 	"\f_object_nameB\x13\n" +
-	"\x11_application_name\"G\n" +
+	"\x11_application_nameB\f\n" +
+	"\n" +
+	"_statement\"G\n" +
 	"\rReportSummary\x12\x1a\n" +
 	"\baccepted\x18\x01 \x01(\x04R\baccepted\x12\x1a\n" +
 	"\brejected\x18\x02 \x01(\x04R\brejected\"\xa4\x01\n" +
