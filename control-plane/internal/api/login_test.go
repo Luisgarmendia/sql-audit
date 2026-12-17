@@ -72,7 +72,9 @@ type loginEnv struct {
 
 func (e *loginEnv) advance(d time.Duration) { *e.clock = e.clock.Add(d) }
 
-func newLoginEnv(t *testing.T) *loginEnv {
+func newLoginEnv(t *testing.T) *loginEnv { return newLoginEnvDelay(t, 0) }
+
+func newLoginEnvDelay(t *testing.T, delay time.Duration) *loginEnv {
 	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "audit.db"))
 	if err != nil {
@@ -89,7 +91,7 @@ func newLoginEnv(t *testing.T) *loginEnv {
 	key := bytes.Repeat([]byte{9}, 32)
 	h := api.NewHandler(st, slog.New(slog.NewTextHandler(logs, nil)), testAdminToken,
 		api.WithSMTPSettings(rules.NewSMTPSettings(rules.SMTPConfig{}), key),
-		api.WithDirectory(dir), api.WithClock(func() time.Time { return clock }), api.WithLoginFailureDelay(0))
+		api.WithDirectory(dir), api.WithClock(func() time.Time { return clock }), api.WithLoginFailureDelay(delay))
 	return &loginEnv{h: h, st: st, dir: dir, logs: logs, clock: &clock}
 }
 
@@ -283,12 +285,12 @@ func TestLoginThrottlingLockoutAndExpiry(t *testing.T) {
 	if w.Code != 429 || w.Header().Get("Retry-After") == "" {
 		t.Fatalf("locked user: %d %s", w.Code, w.Body)
 	}
-	// locked per IP even for another username
-	if w := e.call("POST", "/api/auth/login", loginBody("bob", "pw-bob"), "", "198.51.100.1:6000"); w.Code != 429 {
-		t.Fatalf("locked ip: %d", w.Code)
-	}
 	if e.dir.callCount() != calls {
 		t.Fatal("directory must not be contacted while locked out")
+	}
+	// 5 failures for one username do not lock the shared IP for others
+	if w := e.call("POST", "/api/auth/login", loginBody("bob", "pw-bob"), "", "198.51.100.1:6000"); w.Code != 200 {
+		t.Fatalf("other user from same ip: %d %s", w.Code, w.Body)
 	}
 	// a different user from a different IP is unaffected
 	if w := e.call("POST", "/api/auth/login", loginBody("bob", "pw-bob"), "", "198.51.100.3:1"); w.Code != 200 {
@@ -539,5 +541,47 @@ func TestLDAPSettingsTestEndpoint(t *testing.T) {
 	e.dir.err = io.ErrUnexpectedEOF
 	if w := e.admin("POST", "/api/settings/ldap/test", `{"username":"bob","password":"pw-bob"}`); w.Code != 502 || !strings.Contains(w.Body.String(), `"error"`) {
 		t.Fatalf("directory down: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestIPThrottleNeedsTwentyFailuresAcrossUsers(t *testing.T) {
+	e := newLoginEnv(t)
+	e.enable(t)
+	const ip = "192.0.2.7:4000"
+	for i := 0; i < 5; i++ {
+		if w := e.call("POST", "/api/auth/login", loginBody(fmt.Sprintf("ghost%d", i), "bad"), "", ip); w.Code != 401 {
+			t.Fatalf("attempt %d = %d", i, w.Code)
+		}
+	}
+	if w := e.call("POST", "/api/auth/login", loginBody("bob", "pw-bob"), "", ip); w.Code != 200 {
+		t.Fatalf("correct login after 5 distinct-user failures: %d %s", w.Code, w.Body)
+	}
+	for i := 5; i < 20; i++ {
+		if w := e.call("POST", "/api/auth/login", loginBody(fmt.Sprintf("ghost%d", i), "bad"), "", ip); w.Code != 401 {
+			t.Fatalf("attempt %d = %d", i, w.Code)
+		}
+	}
+	if w := e.call("POST", "/api/auth/login", loginBody("alice", "pw-alice"), "", ip); w.Code != 429 || w.Header().Get("Retry-After") == "" {
+		t.Fatalf("after 20 failures: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestUnknownUserAndBadPasswordFailTakeSamePaddedTime(t *testing.T) {
+	const floor = 200 * time.Millisecond
+	e := newLoginEnvDelay(t, floor)
+	e.enable(t)
+	for _, tc := range []struct{ name, body string }{
+		{"unknown user", loginBody("nobody", "x")},
+		{"bad password", loginBody("alice", "wrong")},
+	} {
+		start := time.Now()
+		w := e.call("POST", "/api/auth/login", tc.body, "", "")
+		took := time.Since(start)
+		if w.Code != 401 {
+			t.Fatalf("%s: %d", tc.name, w.Code)
+		}
+		if took < floor || took > floor+150*time.Millisecond {
+			t.Errorf("%s took %v, want about %v", tc.name, took, floor)
+		}
 	}
 }

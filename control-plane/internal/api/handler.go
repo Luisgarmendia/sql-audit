@@ -52,7 +52,8 @@ type server struct {
 
 	dir        auth.Directory
 	now        func() time.Time
-	throttle   *auth.Throttle
+	throttle   *auth.Throttle // per username
+	ipThrottle *auth.Throttle // per client IP, higher threshold (NAT/proxy)
 	loginDelay time.Duration
 	ldapMu     sync.Mutex // serialises directory settings writes
 }
@@ -81,8 +82,10 @@ type handlerOptions struct {
 	delaySet     bool
 }
 
-// defaultLoginFailureDelay is the minimum duration of a failed login.
-const defaultLoginFailureDelay = 300 * time.Millisecond
+// defaultLoginFailureDelay is the minimum duration of a failed login. It is
+// meant to cover a typical directory bind round trip so unknown users (no user
+// bind) and bad passwords (extra bind) are indistinguishable by timing.
+const defaultLoginFailureDelay = 750 * time.Millisecond
 
 // WithDirectory replaces the LDAP client used for directory login.
 func WithDirectory(d auth.Directory) Option {
@@ -166,7 +169,7 @@ func newHandler(st Store, log *slog.Logger, deps *FactoryDeps, adminToken string
 		o.loginDelay = defaultLoginFailureDelay
 	}
 	s := &server{store: st, log: log, factory: deps, version: version.Current(), dataDir: o.dataDir, smtp: o.smtp, smtpKey: o.smtpKey,
-		dir: o.dir, now: o.now, throttle: auth.NewThrottle(), loginDelay: o.loginDelay}
+		dir: o.dir, now: o.now, throttle: auth.NewThrottle(), ipThrottle: auth.NewThrottleWithLimit(auth.ThrottleIPMaxFailures), loginDelay: o.loginDelay}
 	mux, policies := s.newMux()
 	return withHSTS(requireAllowedHosts(o.allowedHosts, s.authenticate(adminToken, mux, policies)))
 }

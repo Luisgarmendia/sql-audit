@@ -1,9 +1,14 @@
 package auth
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/go-ldap/ldap/v3"
 )
 
 func TestNormalizeUsername(t *testing.T) {
@@ -123,5 +128,114 @@ func TestThrottleForgetsAfterQuietPeriodAndResets(t *testing.T) {
 		if locked, _ := th.Fail("k", now); locked {
 			t.Fatal("reset must clear the count")
 		}
+	}
+}
+
+func TestThrottleCapEvictsUnlockedOldestFirstAndKeepsLocked(t *testing.T) {
+	th := NewThrottle()
+	th.maxEntries = 100
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	for i := 0; i < 5; i++ {
+		th.Fail("locked", now)
+	}
+	if _, l := th.Locked("locked", now); !l {
+		t.Fatal("setup: key must be locked")
+	}
+	for i := 0; i < 5000; i++ {
+		now = now.Add(time.Millisecond)
+		th.Fail(fmt.Sprintf("flood-%d", i), now)
+		if len(th.entries) > th.maxEntries {
+			t.Fatalf("entries = %d, cap %d", len(th.entries), th.maxEntries)
+		}
+	}
+	if _, l := th.Locked("locked", now); !l {
+		t.Fatal("locked entry was evicted by the flood")
+	}
+	if _, ok := th.entries["flood-0"]; ok {
+		t.Fatal("oldest unlocked entry should have been evicted")
+	}
+	if _, ok := th.entries["flood-4999"]; !ok {
+		t.Fatal("newest entry should be tracked")
+	}
+}
+
+func TestThrottleAllLockedRefusesNewKeysWithoutBypass(t *testing.T) {
+	th := NewThrottle()
+	th.maxEntries = 3
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	for _, k := range []string{"a", "b", "c"} {
+		for i := 0; i < 5; i++ {
+			th.Fail(k, now)
+		}
+	}
+	for i := 0; i < 10; i++ {
+		if locked, _ := th.Fail(fmt.Sprintf("new-%d", i), now); locked {
+			t.Fatal("untracked key must not report a lockout")
+		}
+	}
+	if len(th.entries) != 3 {
+		t.Fatalf("entries = %d, want 3", len(th.entries))
+	}
+	for _, k := range []string{"a", "b", "c"} {
+		if _, l := th.Locked(k, now); !l {
+			t.Fatalf("%s lost its lock", k)
+		}
+	}
+}
+
+func TestThrottleWithLimit(t *testing.T) {
+	th := NewThrottleWithLimit(ThrottleIPMaxFailures)
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	for i := 1; i < 20; i++ {
+		if locked, _ := th.Fail("ip", now); locked {
+			t.Fatalf("locked after %d failures", i)
+		}
+	}
+	if locked, d := th.Fail("ip", now); !locked || d != 5*time.Minute {
+		t.Fatalf("20th failure: locked=%v d=%v", locked, d)
+	}
+}
+
+type fakeCloser struct{ closed chan struct{} }
+
+func (f fakeCloser) Close() error { close(f.closed); return nil }
+
+func TestWatchContextClosesOnCancelAndStopsCleanly(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	fc := fakeCloser{closed: make(chan struct{})}
+	stop := watchContext(ctx, fc)
+	cancel()
+	select {
+	case <-fc.closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("connection not closed after cancel")
+	}
+	stop()
+
+	// stopping before cancel must not close the connection
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	fc2 := fakeCloser{closed: make(chan struct{})}
+	stop2 := watchContext(ctx2, fc2)
+	stop2()
+	cancel2()
+	select {
+	case <-fc2.closed:
+		t.Fatal("closed after stop")
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func TestSearchErrorMapping(t *testing.T) {
+	size := &ldap.Error{ResultCode: ldap.LDAPResultSizeLimitExceeded, Err: errors.New("size limit")}
+	if err := searchError(size); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("size limit = %v, want ErrInvalidCredentials", err)
+	}
+	wrapped := fmt.Errorf("x: %w", size)
+	if err := searchError(wrapped); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("wrapped size limit = %v", err)
+	}
+	down := &ldap.Error{ResultCode: ldap.ErrorNetwork, Err: errors.New("closed")}
+	if err := searchError(down); errors.Is(err, ErrInvalidCredentials) || err == nil {
+		t.Fatalf("network error = %v, must stay an infrastructure error", err)
 	}
 }

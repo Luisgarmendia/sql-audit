@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"strings"
@@ -102,8 +103,42 @@ func serviceBind(conn *ldap.Conn, cfg Config) error {
 	return nil
 }
 
-// Authenticate implements Directory.
-func (LDAP) Authenticate(ctx context.Context, cfg Config, username, password string) (User, error) {
+// Authenticate implements Directory. Cancelling ctx closes the connection so
+// in-flight directory calls abort promptly.
+func (l LDAP) Authenticate(ctx context.Context, cfg Config, username, password string) (User, error) {
+	u, err := l.authenticate(ctx, cfg, username, password)
+	if err != nil && ctx.Err() != nil {
+		return User{}, ctx.Err()
+	}
+	return u, err
+}
+
+// watchContext closes cl when ctx is done; call the returned stop when finished.
+func watchContext(ctx context.Context, cl io.Closer) (stop func()) {
+	done, exited := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(exited)
+		select {
+		case <-ctx.Done():
+			_ = cl.Close()
+		case <-done:
+		}
+	}()
+	return func() { close(done); <-exited }
+}
+
+// searchError maps a user-search failure: a size-limit overflow means the
+// filter matched several entries (ambiguous), which is treated like an unknown
+// user so the throttle counts it; anything else is an infrastructure error.
+func searchError(err error) error {
+	var le *ldap.Error
+	if errors.As(err, &le) && le.ResultCode == ldap.LDAPResultSizeLimitExceeded {
+		return ErrInvalidCredentials
+	}
+	return fmt.Errorf("search user: %w", err)
+}
+
+func (LDAP) authenticate(ctx context.Context, cfg Config, username, password string) (User, error) {
 	// An empty password would turn the user bind into an anonymous (always
 	// successful) bind, so reject it before touching the network.
 	if password == "" {
@@ -121,6 +156,7 @@ func (LDAP) Authenticate(ctx context.Context, cfg Config, username, password str
 		return User{}, err
 	}
 	defer conn.Close()
+	defer watchContext(ctx, conn)()
 	if err := serviceBind(conn, cfg); err != nil {
 		return User{}, err
 	}
@@ -128,7 +164,7 @@ func (LDAP) Authenticate(ctx context.Context, cfg Config, username, password str
 		int(ldapTimeout/time.Second), false, BuildUserFilter(cfg.UserFilter, name),
 		[]string{"displayName", "cn", "sAMAccountName"}, nil))
 	if err != nil {
-		return User{}, fmt.Errorf("search user: %w", err)
+		return User{}, searchError(err)
 	}
 	if len(res.Entries) != 1 {
 		return User{}, ErrInvalidCredentials

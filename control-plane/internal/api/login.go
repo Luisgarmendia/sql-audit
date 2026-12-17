@@ -87,6 +87,14 @@ func (s *server) failDelay(ctx context.Context, start time.Time) {
 	}
 }
 
+// throttleFor picks the per-IP or per-username throttle from the key prefix.
+func (s *server) throttleFor(key string) *auth.Throttle {
+	if strings.HasPrefix(key, "ip:") {
+		return s.ipThrottle
+	}
+	return s.throttle
+}
+
 func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		methodNotAllowed(w, http.MethodPost)
@@ -109,7 +117,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	now := s.now()
 
 	for _, key := range []string{userKey, ipKey} {
-		if wait, locked := s.throttle.Locked(key, now); locked {
+		if wait, locked := s.throttleFor(key).Locked(key, now); locked {
 			s.log.Warn("login rejected", "event", "login_locked", "username", name, "client_ip", ip, "reason", "locked_out", "retry_after_s", int(wait.Seconds())+1)
 			s.failDelay(r.Context(), start)
 			w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
@@ -119,7 +127,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	fail := func(reason string) {
 		for _, key := range []string{userKey, ipKey} {
-			if locked, d := s.throttle.Fail(key, now); locked {
+			if locked, d := s.throttleFor(key).Fail(key, now); locked {
 				s.log.Warn("login lockout", "event", "login_lockout", "username", name, "client_ip", ip, "reason", "too_many_failures", "scope", key[:strings.Index(key, ":")], "lock_s", int(d.Seconds()))
 			}
 		}
