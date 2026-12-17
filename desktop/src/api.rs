@@ -1249,6 +1249,164 @@ pub struct DashboardIncidents {
     pub latest: Vec<Incident>,
 }
 
+/// Counters of the window immediately before the selected one. The API sends
+/// `previous: null` for `range=all`, so every counter is also tolerated as
+/// missing or null.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DashboardPrevious {
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub events: i64,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub failed: i64,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub failed_logins: i64,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub ddl: i64,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub permission_changes: i64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DashboardDatabaseCount {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub instance_id: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub database_name: String,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DashboardObjectCount {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub object_name: String,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DashboardApplicationCount {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub application_name: String,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DashboardAgentVersion {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub version: String,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DashboardInstanceRef {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub instance_id: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub name: String,
+}
+
+/// One row of the Panel's recent-incident list.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DashboardRecentIncident {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub id: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub rule_id: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub rule_name: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub status: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub group_key: String,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub event_count: i64,
+    #[serde(default)]
+    pub opened_at: Option<String>,
+    #[serde(default)]
+    pub last_event_at: Option<String>,
+}
+
+impl DashboardRecentIncident {
+    /// Adapts the legacy `incidents.latest` rows so the Panel keeps its old
+    /// incident list when the API does not send `recent_incidents` yet.
+    pub fn from_incident(incident: &Incident) -> Self {
+        Self {
+            id: incident.id.clone(),
+            rule_id: incident.rule_id.clone(),
+            rule_name: incident.rule_name.clone(),
+            status: incident.status.clone(),
+            group_key: incident.group_key.clone(),
+            event_count: incident.event_count,
+            opened_at: incident.opened_at.clone(),
+            last_event_at: incident.last_event_at.clone(),
+        }
+    }
+}
+
+/// Direction of a counter against its previous window. `NoPrevious` and
+/// `NoBase` are neutral: there is no meaningful percentage to show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeltaTrend {
+    Up,
+    Down,
+    Flat,
+    NoPrevious,
+    NoBase,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DashboardDelta {
+    pub trend: DeltaTrend,
+    pub change: i64,
+    pub percent: Option<i64>,
+}
+
+impl DashboardDelta {
+    pub fn label(self) -> String {
+        match self.trend {
+            DeltaTrend::Up => format!("↑ +{} %", self.percent.unwrap_or(0)),
+            DeltaTrend::Down => format!("↓ {} %", self.percent.unwrap_or(0)),
+            DeltaTrend::Flat => "→ 0 %".to_string(),
+            DeltaTrend::NoPrevious => "→ sin comparación".to_string(),
+            DeltaTrend::NoBase => "→ sin base".to_string(),
+        }
+    }
+}
+
+/// Delta of `current` against the previous window. A missing previous window
+/// or a zero/negative base is neutral instead of an infinite percentage.
+pub fn dashboard_delta(current: i64, previous: Option<i64>) -> DashboardDelta {
+    match previous {
+        None => DashboardDelta {
+            trend: DeltaTrend::NoPrevious,
+            change: 0,
+            percent: None,
+        },
+        Some(previous) if previous <= 0 => DashboardDelta {
+            trend: DeltaTrend::NoBase,
+            change: current - previous,
+            percent: None,
+        },
+        Some(previous) => {
+            let change = current - previous;
+            let percent = ((change as f64 / previous as f64) * 100.0).round() as i64;
+            let trend = match change {
+                change if change > 0 => DeltaTrend::Up,
+                change if change < 0 => DeltaTrend::Down,
+                _ => DeltaTrend::Flat,
+            };
+            DashboardDelta {
+                trend,
+                change,
+                percent: Some(percent),
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Dashboard {
     #[serde(default)]
@@ -1270,12 +1428,31 @@ pub struct Dashboard {
     pub fleet: Fleet,
     #[serde(default)]
     pub incidents: DashboardIncidents,
+    /// Previous equal-length window, `None` for `range=all` or when omitted.
+    #[serde(default)]
+    pub previous: Option<DashboardPrevious>,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub by_database: Vec<DashboardDatabaseCount>,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub top_objects: Vec<DashboardObjectCount>,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub top_applications: Vec<DashboardApplicationCount>,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub recent_incidents: Vec<DashboardRecentIncident>,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub agents_by_version: Vec<DashboardAgentVersion>,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub certs_expiring_30d: i64,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub instances_without_inventory: Vec<DashboardInstanceRef>,
 }
 
 /// What a dashboard click drills into.
 #[derive(Debug, Clone)]
 pub enum DashboardTarget {
-    Bucket { t: String },
+    Bucket {
+        t: String,
+    },
     Events,
     Failed,
     FailedLogins,
@@ -1284,6 +1461,11 @@ pub enum DashboardTarget {
     Principal(String),
     Host(String),
     Instance(String),
+    Database {
+        instance_id: String,
+        database_name: String,
+    },
+    Object(String),
     Change(Box<Event>),
 }
 
@@ -1364,6 +1546,14 @@ pub fn dashboard_filters(
             filters.instance = Some(id.clone());
             filters.window = None;
         }
+        DashboardTarget::Database {
+            instance_id,
+            database_name,
+        } => {
+            filters.instance = Some(instance_id.clone());
+            filters.database = Some(database_name.clone());
+        }
+        DashboardTarget::Object(name) => filters.object = Some(name.clone()),
         DashboardTarget::Change(event) => {
             filters.instance = Some(event.instance_id.clone());
             filters.category = Some(event.category.clone());
@@ -4564,6 +4754,9 @@ mod dashboard_tests {
         assert_eq!(d.fleet.items[0].events_in_range, 9);
         assert_eq!(d.incidents.latest[0].rule_name, "Failed logins");
         assert_eq!(d.incidents.ack, 2);
+        let legacy = DashboardRecentIncident::from_incident(&d.incidents.latest[0]);
+        assert_eq!(legacy.rule_name, "Failed logins");
+        assert_eq!(legacy.status, "open");
     }
 
     #[test]
@@ -4638,6 +4831,159 @@ mod dashboard_tests {
         assert_eq!(d.totals.events, 0);
         assert!(d.series.is_empty());
         assert!(d.recent_changes.is_empty());
+    }
+
+    #[test]
+    fn dashboard_insights_parse_the_additive_fields() {
+        let payload = r#"{
+            "range": {"from": "2026-03-04T15:00:00Z", "to": "2026-03-05T15:00:00Z", "bucket_seconds": 3600},
+            "previous": {"events": 8, "failed": 2, "failed_logins": null, "ddl": 1, "permission_changes": 3},
+            "by_database": [
+                {"instance_id": "sql-01", "database_name": "Billing", "count": 4},
+                {"instance_id": null, "database_name": null, "count": null}
+            ],
+            "top_objects": [{"object_name": "dbo.Clientes", "count": 7}],
+            "top_applications": [{"application_name": "SSMS", "count": 2}],
+            "recent_incidents": [{"id": "i1", "rule_id": "r1", "rule_name": "Failed logins",
+                "status": "open", "group_key": "sa", "event_count": 5,
+                "opened_at": "2026-03-05T14:00:00Z", "last_event_at": null}],
+            "agents_by_version": [{"version": "", "count": 2}, {"version": "0.1.6", "count": 1}],
+            "certs_expiring_30d": 2,
+            "instances_without_inventory": [{"instance_id": "sql-02", "name": "SQL 02"}]
+        }"#;
+        let d: Dashboard = serde_json::from_str(payload).unwrap();
+        let previous = d.previous.unwrap();
+        assert_eq!(previous.events, 8);
+        assert_eq!(previous.failed, 2);
+        assert_eq!(previous.failed_logins, 0);
+        assert_eq!(previous.ddl, 1);
+        assert_eq!(previous.permission_changes, 3);
+        assert_eq!(d.by_database.len(), 2);
+        assert_eq!(d.by_database[0].database_name, "Billing");
+        assert_eq!(d.by_database[1].instance_id, "");
+        assert_eq!(d.by_database[1].count, 0);
+        assert_eq!(d.top_objects[0].object_name, "dbo.Clientes");
+        assert_eq!(d.top_applications[0].application_name, "SSMS");
+        assert_eq!(d.recent_incidents[0].rule_name, "Failed logins");
+        assert_eq!(d.recent_incidents[0].last_event_at, None);
+        assert_eq!(d.agents_by_version[0].version, "");
+        assert_eq!(d.agents_by_version[1].count, 1);
+        assert_eq!(d.certs_expiring_30d, 2);
+        assert_eq!(d.instances_without_inventory[0].name, "SQL 02");
+    }
+
+    #[test]
+    fn dashboard_insights_default_when_missing_or_null() {
+        let payload = r#"{
+            "previous": null,
+            "by_database": null,
+            "top_objects": null,
+            "top_applications": null,
+            "recent_incidents": null,
+            "agents_by_version": null,
+            "certs_expiring_30d": null,
+            "instances_without_inventory": null
+        }"#;
+        let d: Dashboard = serde_json::from_str(payload).unwrap();
+        assert!(d.previous.is_none());
+        assert!(d.by_database.is_empty());
+        assert!(d.top_objects.is_empty());
+        assert!(d.top_applications.is_empty());
+        assert!(d.recent_incidents.is_empty());
+        assert!(d.agents_by_version.is_empty());
+        assert_eq!(d.certs_expiring_30d, 0);
+        assert!(d.instances_without_inventory.is_empty());
+
+        let missing: Dashboard = serde_json::from_str("{}").unwrap();
+        assert!(missing.previous.is_none());
+        assert!(missing.by_database.is_empty());
+        assert_eq!(missing.certs_expiring_30d, 0);
+
+        let empty_previous: Dashboard = serde_json::from_str(r#"{"previous": {}}"#).unwrap();
+        let previous = empty_previous.previous.unwrap();
+        assert_eq!(previous.events, 0);
+        assert_eq!(previous.permission_changes, 0);
+
+        let empty_arrays: Dashboard = serde_json::from_str(
+            r#"{"by_database": [], "top_objects": [], "top_applications": [],
+                "recent_incidents": [], "agents_by_version": [],
+                "instances_without_inventory": [], "certs_expiring_30d": 0}"#,
+        )
+        .unwrap();
+        assert!(empty_arrays.by_database.is_empty());
+        assert!(empty_arrays.top_objects.is_empty());
+        assert!(empty_arrays.top_applications.is_empty());
+        assert!(empty_arrays.recent_incidents.is_empty());
+        assert!(empty_arrays.agents_by_version.is_empty());
+        assert!(empty_arrays.instances_without_inventory.is_empty());
+        assert_eq!(empty_arrays.certs_expiring_30d, 0);
+    }
+
+    #[test]
+    fn dashboard_delta_formats_arrow_sign_and_percentage() {
+        let up = dashboard_delta(120, Some(100));
+        assert_eq!(up.trend, DeltaTrend::Up);
+        assert_eq!(up.change, 20);
+        assert_eq!(up.percent, Some(20));
+        assert_eq!(up.label(), "↑ +20 %");
+
+        let down = dashboard_delta(80, Some(100));
+        assert_eq!(down.trend, DeltaTrend::Down);
+        assert_eq!(down.change, -20);
+        assert_eq!(down.percent, Some(-20));
+        assert_eq!(down.label(), "↓ -20 %");
+
+        let flat = dashboard_delta(100, Some(100));
+        assert_eq!(flat.trend, DeltaTrend::Flat);
+        assert_eq!(flat.label(), "→ 0 %");
+
+        let rounded = dashboard_delta(1, Some(3));
+        assert_eq!(rounded.percent, Some(-67));
+        assert_eq!(rounded.label(), "↓ -67 %");
+    }
+
+    #[test]
+    fn dashboard_delta_is_neutral_without_previous_or_base() {
+        let none = dashboard_delta(10, None);
+        assert_eq!(none.trend, DeltaTrend::NoPrevious);
+        assert_eq!(none.percent, None);
+        assert_eq!(none.label(), "→ sin comparación");
+
+        let zero = dashboard_delta(10, Some(0));
+        assert_eq!(zero.trend, DeltaTrend::NoBase);
+        assert_eq!(zero.percent, None);
+        assert_eq!(zero.change, 10);
+        assert_eq!(zero.label(), "→ sin base");
+
+        let negative = dashboard_delta(10, Some(-5));
+        assert_eq!(negative.trend, DeltaTrend::NoBase);
+    }
+
+    #[test]
+    fn dashboard_breakdown_clicks_map_to_audit_filters() {
+        let d = sample();
+        let window = Some((d.range.from.clone(), d.range.to.clone()));
+
+        let database = dashboard_filters(
+            &DashboardTarget::Database {
+                instance_id: "sql-02".to_string(),
+                database_name: "Billing".to_string(),
+            },
+            &d.range,
+            Some("sql-01"),
+        );
+        assert_eq!(database.instance.as_deref(), Some("sql-02"));
+        assert_eq!(database.database.as_deref(), Some("Billing"));
+        assert_eq!(database.window, window);
+
+        let object = dashboard_filters(
+            &DashboardTarget::Object("dbo.Clientes".to_string()),
+            &d.range,
+            Some("sql-01"),
+        );
+        assert_eq!(object.instance.as_deref(), Some("sql-01"));
+        assert_eq!(object.object.as_deref(), Some("dbo.Clientes"));
+        assert_eq!(object.window, window);
     }
 
     #[test]
