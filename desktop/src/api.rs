@@ -194,6 +194,10 @@ pub struct Event {
     pub object_name: Option<String>,
     #[serde(default)]
     pub application_name: Option<String>,
+    /// Engine statement text, already truncated by the agent (the marker is
+    /// appended when it was cut).
+    #[serde(default)]
+    pub statement: Option<String>,
     pub success: bool,
     pub severity: String,
     pub session_id: String,
@@ -665,7 +669,7 @@ fn filter_summary_part(key: &str, value: &Value) -> Option<String> {
 }
 
 /// Text keys of an alarm rule filter, in form order, with their Spanish label.
-pub const RULE_FILTER_KEYS: [(&str, &str); 8] = [
+pub const RULE_FILTER_KEYS: [(&str, &str); 9] = [
     ("object", "objeto"),
     ("application", "aplicación"),
     ("principal", "principal"),
@@ -674,6 +678,7 @@ pub const RULE_FILTER_KEYS: [(&str, &str); 8] = [
     ("database", "base de datos"),
     ("instance", "instancia"),
     ("client_host", "host cliente"),
+    ("statement", "sentencia"),
 ];
 
 /// Maximum number of values accepted by the `in` operator.
@@ -4136,6 +4141,29 @@ mod tests {
     }
 
     #[test]
+    fn filter_form_edits_statement_like_other_text_keys() {
+        let index = RULE_FILTER_KEYS
+            .iter()
+            .position(|(name, _)| *name == "statement")
+            .expect("statement is an editable filter key");
+        for (operator, value) in [
+            (FilterOperator::Eq, "SELECT 1"),
+            (FilterOperator::Contains, "DROP"),
+            (FilterOperator::Prefix, "ALTER"),
+            (FilterOperator::Ne, "GRANT"),
+            (FilterOperator::In, "a, b"),
+        ] {
+            let form = filter_form(&[("statement", operator, value)], None);
+            let built = form.to_filter().unwrap();
+            let filter: RuleFilter = serde_json::from_value(built.clone()).unwrap();
+            let loaded = RuleFilterForm::from_filter(&filter);
+            assert_eq!(loaded.key(index).operator, operator);
+            assert_eq!(loaded.key(index).value, value);
+            assert_eq!(loaded.to_filter().unwrap(), built);
+        }
+    }
+
+    #[test]
     fn filter_form_validates_operator_values_and_in_limit() {
         let empty = filter_form(&[("object", FilterOperator::Contains, "  ")], None);
         assert_eq!(
@@ -4638,6 +4666,23 @@ mod tests {
             agents[0].revoked_at.as_deref(),
             Some("2026-12-17T10:00:00Z")
         );
+    }
+
+    #[test]
+    fn event_statement_is_optional_and_deserialized() {
+        let base = json!({
+            "id":"evt-1","occurred_at":"2026-12-15T17:05:35Z","received_at":"2026-12-15T17:05:36Z",
+            "instance_id":"sql-prod-01","database_name":null,"engine":"sqlserver",
+            "category":"login","action":"LOGIN_FAILED","principal":"sa","client_host":null,
+            "object_name":null,"success":false,"severity":"high","session_id":"s-1",
+            "sequence_no":12,"raw":"{}"
+        });
+        let event: Event = serde_json::from_value(base.clone()).unwrap();
+        assert_eq!(event.statement, None);
+        let mut with_statement = base;
+        with_statement["statement"] = json!("SELECT 1");
+        let event: Event = serde_json::from_value(with_statement).unwrap();
+        assert_eq!(event.statement.as_deref(), Some("SELECT 1"));
     }
 
     #[test]
