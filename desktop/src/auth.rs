@@ -601,16 +601,10 @@ mod tests {
     #[test]
     fn username_normalisation_matches_the_server_rules() {
         assert_eq!(normalize_username("CONTOSO\\jdoe"), "jdoe");
-        assert_eq!(
-            normalize_username("jdoe@contoso.local"),
-            "jdoe"
-        );
+        assert_eq!(normalize_username("jdoe@contoso.local"), "jdoe");
         assert_eq!(normalize_username("  jdoe "), "jdoe");
         assert_eq!(normalize_username("DOM\\user@realm"), "user");
-        assert_eq!(
-            normalized_hint("CONTOSO\\jdoe").as_deref(),
-            Some("jdoe")
-        );
+        assert_eq!(normalized_hint("CONTOSO\\jdoe").as_deref(), Some("jdoe"));
         assert_eq!(
             normalized_hint("jdoe@contoso.local").as_deref(),
             Some("jdoe")

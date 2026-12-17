@@ -83,6 +83,23 @@ macro_rules! field_slot {
                 .and_then(|state| $mini(&$($m)? state.form, i)),
             FieldId::Smtp(i) => $mini(&$($m)? $this.smtp.form, i),
             FieldId::Ldap(i) => $mini(&$($m)? $this.ldap.form, i),
+            FieldId::DatabaseSearch => Some((
+                &$($m)? $this.tables.database_filter,
+                &$($m)? $this.tables.database_filter_edit,
+                EditOpts::default(),
+            )),
+            FieldId::TableSearch => Some((
+                &$($m)? $this.tables.table_filter,
+                &$($m)? $this.tables.table_filter_edit,
+                EditOpts::default(),
+            )),
+            FieldId::FollowLabel => $this.tables.follow_form.$as().map(|form| {
+                let opts = EditOpts {
+                    max_chars: Some(crate::api::MAX_FOLLOWED_LABEL_RUNES),
+                    ..EditOpts::default()
+                };
+                (&$($m)? form.label, &$($m)? form.label_edit, opts)
+            }),
         }
     };
 }
@@ -142,6 +159,18 @@ impl ControlPlane {
         if let Some(form) = &self.form {
             return (!form.submitting && form.field_type(form.active) == FieldType::Text)
                 .then_some(FieldId::Form(form.active));
+        }
+        if self.view == View::Databases {
+            if let Some(form) = &self.tables.follow_form {
+                return (!form.submitting && form.label_active()).then_some(FieldId::FollowLabel);
+            }
+            if self.tables.open_database.is_some() {
+                if self.tables.table_search_focused {
+                    return Some(FieldId::TableSearch);
+                }
+            } else if self.tables.database_search_focused {
+                return Some(FieldId::DatabaseSearch);
+            }
         }
         if self.search_focused {
             return Some(FieldId::Search);
@@ -364,6 +393,16 @@ impl ControlPlane {
             }
             FieldId::Smtp(_) => self.smtp.edited(),
             FieldId::Ldap(_) => self.ldap.edited(),
+            FieldId::DatabaseSearch => self.tables.on_database_filter_edited(),
+            FieldId::TableSearch => {
+                self.tables.on_table_filter_edited();
+                self.ensure_selected_table_summary(cx);
+            }
+            FieldId::FollowLabel => {
+                if let Some(form) = self.tables.follow_form.as_mut() {
+                    form.error = None;
+                }
+            }
         }
         cx.notify();
     }

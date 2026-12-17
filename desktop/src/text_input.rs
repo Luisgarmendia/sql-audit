@@ -35,6 +35,9 @@ pub enum FieldId {
     Script(usize),
     Smtp(usize),
     Ldap(usize),
+    DatabaseSearch,
+    TableSearch,
+    FollowLabel,
 }
 
 /// What [`TextField`] needs to draw a field. Offsets are into `shown`, which

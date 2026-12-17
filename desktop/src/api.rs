@@ -145,6 +145,8 @@ impl PreviewRange {
 pub struct Filters {
     pub instance: Option<String>,
     pub database: Option<String>,
+    /// Exact case-insensitive `object_name` match on `GET /api/events`.
+    pub object: Option<String>,
     pub category: Option<String>,
     pub q: String,
     pub success: Option<bool>,
@@ -162,6 +164,7 @@ impl Filters {
     pub fn is_empty(&self) -> bool {
         self.instance.is_none()
             && self.database.is_none()
+            && self.object.is_none()
             && self.category.is_none()
             && self.q.trim().is_empty()
             && self.success.is_none()
@@ -211,6 +214,28 @@ where
     D: Deserializer<'de>,
 {
     Ok(Option::<bool>::deserialize(deserializer)?.unwrap_or(false))
+}
+
+fn null_as_empty_string<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn null_as_zero_i64<'de, D>(deserializer: D) -> Result<i64, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<i64>::deserialize(deserializer)?.unwrap_or(0))
+}
+
+fn null_to_empty_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<Vec<T>>::deserialize(deserializer).map(|value| value.unwrap_or_default())
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -317,6 +342,171 @@ pub struct Database {
     pub database_name: String,
     pub event_count: i64,
     pub last_event_at: Option<String>,
+}
+
+/// `GET /api/inventories/databases` row: one database snapshot reported by an
+/// agent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct InventoryDatabase {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub instance_id: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub database_name: String,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub tables: i64,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub columns: i64,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct InventoryDatabasesResponse {
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub items: Vec<InventoryDatabase>,
+}
+
+/// Column of a table in the stored inventory, including SQL Server native
+/// classification fields (empty when the server has none).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct InventoryColumn {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub name: String,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub ordinal: i64,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub data_type: String,
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub nullable: bool,
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub is_computed: bool,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub sensitivity_label: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub sensitivity_information_type: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub sensitivity_rank: String,
+}
+
+/// Followed-table projection embedded in `GET /api/inventories/tables`,
+/// including the coverage fields added by S7.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct FollowedSummary {
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub actions: Vec<String>,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub label: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub updated_at: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub status: String,
+    #[serde(default)]
+    pub last_event_at: Option<String>,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub events_since_followed: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct InventoryTable {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub schema_name: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub table_name: String,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub columns: Vec<InventoryColumn>,
+    #[serde(default)]
+    pub followed: Option<FollowedSummary>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct InventoryTablesResponse {
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub items: Vec<InventoryTable>,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    #[allow(dead_code)]
+    pub total: i64,
+}
+
+/// Range presets of `GET /api/followed-tables/summary`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TableRange {
+    Last1h,
+    #[default]
+    Last24h,
+    Last7d,
+    Last30d,
+    All,
+}
+
+impl TableRange {
+    pub const ALL: [TableRange; 5] = [
+        TableRange::Last1h,
+        TableRange::Last24h,
+        TableRange::Last7d,
+        TableRange::Last30d,
+        TableRange::All,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            TableRange::Last1h => "1h",
+            TableRange::Last24h => "24h",
+            TableRange::Last7d => "7d",
+            TableRange::Last30d => "30d",
+            TableRange::All => "all",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TableRange::Last1h => "1h",
+            TableRange::Last24h => "24h",
+            TableRange::Last7d => "7d",
+            TableRange::Last30d => "30d",
+            TableRange::All => "Todo",
+        }
+    }
+
+    pub fn next(self) -> TableRange {
+        match self {
+            TableRange::Last1h => TableRange::Last24h,
+            TableRange::Last24h => TableRange::Last7d,
+            TableRange::Last7d => TableRange::Last30d,
+            TableRange::Last30d => TableRange::All,
+            TableRange::All => TableRange::Last1h,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct TableActionCount {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub action: String,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct TablePrincipalCount {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub principal: String,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub count: i64,
+}
+
+/// `GET /api/followed-tables/summary` response.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct TableSummary {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub range: String,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub events: i64,
+    #[serde(default)]
+    pub last_event_at: Option<String>,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub by_action: Vec<TableActionCount>,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub by_principal: Vec<TablePrincipalCount>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1215,6 +1405,7 @@ pub fn events_path_for_bounds(
     let mut query = Vec::new();
     push_param(&mut query, "instance", filters.instance.as_deref());
     push_param(&mut query, "database", filters.database.as_deref());
+    push_param(&mut query, "object", filters.object.as_deref());
     push_param(&mut query, "category", filters.category.as_deref());
     let q = filters.q.trim();
     if !q.is_empty() {
@@ -1669,6 +1860,195 @@ pub fn fetch_saved_rule_preview(
     let path = saved_preview_path(id, range);
     let bytes = send_request(base, token, tls, "GET", &path, None, ACTION_TIMEOUT)?;
     parse_preview(base, &bytes)
+}
+
+pub const INVENTORY_DATABASES_PATH: &str = "/api/inventories/databases";
+pub const FOLLOWED_TABLES_PATH: &str = "/api/followed-tables";
+pub const FOLLOW_ACTION_NAMES: [&str; 4] = ["SELECT", "INSERT", "UPDATE", "DELETE"];
+pub const MAX_FOLLOWED_LABEL_RUNES: usize = 64;
+
+pub fn inventory_databases_path() -> &'static str {
+    INVENTORY_DATABASES_PATH
+}
+
+pub fn inventory_tables_path(instance_id: &str, database_name: &str) -> String {
+    let mut query = Vec::new();
+    push_param(&mut query, "instance_id", Some(instance_id));
+    push_param(&mut query, "database_name", Some(database_name));
+    path_with_query("/api/inventories/tables", query)
+}
+
+pub fn delete_followed_table_path(
+    instance_id: &str,
+    database_name: &str,
+    schema_name: &str,
+    table_name: &str,
+) -> String {
+    let mut query = Vec::new();
+    push_param(&mut query, "instance_id", Some(instance_id));
+    push_param(&mut query, "database_name", Some(database_name));
+    push_param(&mut query, "schema_name", Some(schema_name));
+    push_param(&mut query, "table_name", Some(table_name));
+    path_with_query(FOLLOWED_TABLES_PATH, query)
+}
+
+pub fn followed_tables_script_path(instance_id: &str, database_name: &str) -> String {
+    let mut query = Vec::new();
+    push_param(&mut query, "instance_id", Some(instance_id));
+    push_param(&mut query, "database_name", Some(database_name));
+    path_with_query("/api/followed-tables/script", query)
+}
+
+pub fn table_summary_path(
+    instance_id: &str,
+    database_name: &str,
+    schema_name: &str,
+    table_name: &str,
+    range: TableRange,
+) -> String {
+    let mut query = Vec::new();
+    push_param(&mut query, "instance_id", Some(instance_id));
+    push_param(&mut query, "database_name", Some(database_name));
+    push_param(&mut query, "schema_name", Some(schema_name));
+    push_param(&mut query, "table_name", Some(table_name));
+    query.push(format!("range={}", encode_query_value(range.key())));
+    path_with_query("/api/followed-tables/summary", query)
+}
+
+/// Suggested name of the database audit-spec script for the DBA.
+pub fn table_script_filename(database_name: &str) -> String {
+    let safe: String = database_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("sqlaudit-{safe}-tablas.sql")
+}
+
+/// Builds the `POST /api/followed-tables` body from the follow form: actions
+/// are uppercased, deduplicated and sorted; the label is trimmed and capped at
+/// 64 runes like the server.
+pub fn followed_table_body(
+    instance_id: &str,
+    database_name: &str,
+    schema_name: &str,
+    table_name: &str,
+    actions: &[&str],
+    label: &str,
+) -> Result<Value, String> {
+    let mut normalized: Vec<String> = Vec::new();
+    for action in actions {
+        let upper = action.trim().to_ascii_uppercase();
+        if !FOLLOW_ACTION_NAMES.contains(&upper.as_str()) {
+            return Err(format!("Acción no válida: {}", action.trim()));
+        }
+        if !normalized.contains(&upper) {
+            normalized.push(upper);
+        }
+    }
+    if normalized.is_empty() {
+        return Err("Selecciona al menos una acción".to_string());
+    }
+    normalized.sort();
+    let label = label.trim();
+    if label.chars().count() > MAX_FOLLOWED_LABEL_RUNES {
+        return Err("La etiqueta debe tener como máximo 64 caracteres".to_string());
+    }
+    Ok(json!({
+        "instance_id": instance_id,
+        "database_name": database_name,
+        "schema_name": schema_name,
+        "table_name": table_name,
+        "actions": normalized,
+        "label": label,
+    }))
+}
+
+pub fn fetch_inventory_databases(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+) -> Result<Vec<InventoryDatabase>, FetchError> {
+    let agent = tls.agent(Duration::from_secs(8));
+    let response: InventoryDatabasesResponse =
+        get_json(&agent, base, token, inventory_databases_path())?;
+    Ok(response.items)
+}
+
+pub fn fetch_inventory_tables(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    instance_id: &str,
+    database_name: &str,
+) -> Result<Vec<InventoryTable>, FetchError> {
+    let agent = tls.agent(Duration::from_secs(8));
+    let path = inventory_tables_path(instance_id, database_name);
+    let response: InventoryTablesResponse = get_json(&agent, base, token, &path)?;
+    Ok(response.items)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn fetch_table_summary(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    instance_id: &str,
+    database_name: &str,
+    schema_name: &str,
+    table_name: &str,
+    range: TableRange,
+) -> Result<TableSummary, FetchError> {
+    let agent = tls.agent(Duration::from_secs(8));
+    let path = table_summary_path(instance_id, database_name, schema_name, table_name, range);
+    get_json(&agent, base, token, &path)
+}
+
+pub fn fetch_followed_tables_script(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    instance_id: &str,
+    database_name: &str,
+) -> Result<String, String> {
+    let path = followed_tables_script_path(instance_id, database_name);
+    let bytes = send_request(
+        base,
+        token,
+        tls,
+        "GET",
+        &path,
+        None,
+        Duration::from_secs(30),
+    )?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+pub fn save_followed_table(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    body: &Value,
+) -> Result<(), String> {
+    send_action(base, token, tls, "POST", FOLLOWED_TABLES_PATH, Some(body))
+}
+
+pub fn delete_followed_table(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    instance_id: &str,
+    database_name: &str,
+    schema_name: &str,
+    table_name: &str,
+) -> Result<(), String> {
+    let path = delete_followed_table_path(instance_id, database_name, schema_name, table_name);
+    send_action(base, token, tls, "DELETE", &path, None)
 }
 
 /// `action` is `ack` or `resolve`.
@@ -3960,5 +4340,273 @@ mod dashboard_tests {
         assert!(path.contains("from=2026-03-04T16%3A00%3A00Z"), "{path}");
         assert!(path.contains("to=2026-03-04T17%3A00%3A00Z"), "{path}");
         assert!(!filters.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod table_tracking_api_tests {
+    use super::*;
+
+    #[test]
+    fn inventory_and_followed_paths_encode_parameters() {
+        assert_eq!(inventory_databases_path(), "/api/inventories/databases");
+        assert_eq!(
+            inventory_tables_path("sql 01", "Sales DB"),
+            "/api/inventories/tables?instance_id=sql%2001&database_name=Sales%20DB"
+        );
+        assert_eq!(
+            delete_followed_table_path("sql 01", "Sales DB", "dbo", "Clientes tabla"),
+            "/api/followed-tables?instance_id=sql%2001&database_name=Sales%20DB&schema_name=dbo&table_name=Clientes%20tabla"
+        );
+        assert_eq!(
+            followed_tables_script_path("sql 01", "Sales DB"),
+            "/api/followed-tables/script?instance_id=sql%2001&database_name=Sales%20DB"
+        );
+        assert_eq!(FOLLOWED_TABLES_PATH, "/api/followed-tables");
+    }
+
+    #[test]
+    fn table_summary_path_ranges_and_cycle_match_the_contract() {
+        assert_eq!(
+            TableRange::ALL.map(TableRange::key),
+            ["1h", "24h", "7d", "30d", "all"]
+        );
+        assert_eq!(
+            TableRange::ALL.map(TableRange::label),
+            ["1h", "24h", "7d", "30d", "Todo"]
+        );
+        assert_eq!(TableRange::default(), TableRange::Last24h);
+        assert_eq!(TableRange::Last30d.next(), TableRange::All);
+        assert_eq!(TableRange::All.next(), TableRange::Last1h);
+        let mut range = TableRange::default();
+        for _ in 0..TableRange::ALL.len() {
+            range = range.next();
+        }
+        assert_eq!(range, TableRange::default());
+        assert_eq!(
+            table_summary_path("sql 01", "Sales DB", "dbo", "Clientes tabla", TableRange::All),
+            "/api/followed-tables/summary?instance_id=sql%2001&database_name=Sales%20DB&schema_name=dbo&table_name=Clientes%20tabla&range=all"
+        );
+        assert_eq!(
+            table_summary_path("sql-01", "Sales", "dbo", "Clientes", TableRange::Last1h),
+            "/api/followed-tables/summary?instance_id=sql-01&database_name=Sales&schema_name=dbo&table_name=Clientes&range=1h"
+        );
+    }
+
+    #[test]
+    fn inventory_databases_payload_tolerates_nulls_and_empty_arrays() {
+        let response: InventoryDatabasesResponse = serde_json::from_str(
+            r#"{"items":[{"instance_id":"sql-01","database_name":"Sales","tables":3,"columns":9,"updated_at":"2026-03-05T14:00:00Z"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(response.items.len(), 1);
+        assert_eq!(response.items[0].tables, 3);
+        assert_eq!(response.items[0].columns, 9);
+        assert_eq!(response.items[0].updated_at, "2026-03-05T14:00:00Z");
+
+        let empty: InventoryDatabasesResponse = serde_json::from_str(r#"{"items":[]}"#).unwrap();
+        assert!(empty.items.is_empty());
+        let null_items: InventoryDatabasesResponse =
+            serde_json::from_str(r#"{"items":null}"#).unwrap();
+        assert!(null_items.items.is_empty());
+        let null_fields: InventoryDatabase = serde_json::from_str(
+            r#"{"instance_id":null,"database_name":"Sales","tables":null,"columns":null,"updated_at":null}"#,
+        )
+        .unwrap();
+        assert_eq!(null_fields.instance_id, "");
+        assert_eq!(null_fields.tables, 0);
+        assert_eq!(null_fields.columns, 0);
+        assert_eq!(null_fields.updated_at, "");
+    }
+
+    #[test]
+    fn inventory_tables_payload_parses_columns_followed_and_nulls() {
+        let response: InventoryTablesResponse = serde_json::from_str(
+            r#"{
+                "items": [
+                    {
+                        "schema_name": "dbo",
+                        "table_name": "Clientes",
+                        "columns": [
+                            {"name":"id","ordinal":1,"data_type":"int","nullable":false,"is_computed":false,
+                             "sensitivity_label":"","sensitivity_information_type":"","sensitivity_rank":""},
+                            {"name":"email","ordinal":2,"data_type":"nvarchar","nullable":true,"is_computed":true,
+                             "sensitivity_label":"Alto","sensitivity_information_type":"Contacto","sensitivity_rank":"3"}
+                        ],
+                        "followed": {
+                            "actions": ["DELETE", "SELECT"],
+                            "label": "CRM",
+                            "updated_at": "2026-03-05T14:00:00Z",
+                            "status": "covered",
+                            "last_event_at": "2026-03-05T14:30:00Z",
+                            "events_since_followed": 4
+                        }
+                    },
+                    {"schema_name":"dbo","table_name":"Pedidos","columns":[],"followed":null}
+                ],
+                "total": 2
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(response.total, 2);
+        assert_eq!(response.items.len(), 2);
+        let first = &response.items[0];
+        assert_eq!(first.columns.len(), 2);
+        assert_eq!(first.columns[1].name, "email");
+        assert!(first.columns[1].nullable);
+        assert!(first.columns[1].is_computed);
+        assert_eq!(first.columns[1].sensitivity_label, "Alto");
+        assert_eq!(first.columns[1].sensitivity_information_type, "Contacto");
+        assert_eq!(first.columns[1].sensitivity_rank, "3");
+        let followed = first.followed.as_ref().unwrap();
+        assert_eq!(followed.actions, ["DELETE", "SELECT"]);
+        assert_eq!(followed.label, "CRM");
+        assert_eq!(followed.status, "covered");
+        assert_eq!(
+            followed.last_event_at.as_deref(),
+            Some("2026-03-05T14:30:00Z")
+        );
+        assert_eq!(followed.events_since_followed, 4);
+        assert!(response.items[1].followed.is_none());
+        assert!(response.items[1].columns.is_empty());
+
+        let null_items: InventoryTablesResponse =
+            serde_json::from_str(r#"{"items":null}"#).unwrap();
+        assert!(null_items.items.is_empty());
+        assert_eq!(null_items.total, 0);
+        let tolerant: InventoryTable = serde_json::from_str(
+            r#"{"schema_name":"dbo","table_name":"T","columns":null,
+                "followed":{"actions":null,"label":null,"status":null,"last_event_at":null}}"#,
+        )
+        .unwrap();
+        assert!(tolerant.columns.is_empty());
+        let followed = tolerant.followed.as_ref().unwrap();
+        assert!(followed.actions.is_empty());
+        assert_eq!(followed.label, "");
+        assert_eq!(followed.status, "");
+        assert_eq!(followed.last_event_at, None);
+        assert_eq!(followed.events_since_followed, 0);
+        let null_column: InventoryColumn = serde_json::from_str(
+            r#"{"name":"x","nullable":null,"is_computed":null,"sensitivity_label":null}"#,
+        )
+        .unwrap();
+        assert!(!null_column.nullable);
+        assert!(!null_column.is_computed);
+        assert_eq!(null_column.sensitivity_label, "");
+    }
+
+    #[test]
+    fn table_summary_payload_parses_null_and_empty_lists() {
+        let summary: TableSummary = serde_json::from_str(
+            r#"{
+                "range":"24h",
+                "events":7,
+                "last_event_at":"2026-03-05T14:30:00Z",
+                "by_action":[{"action":"SELECT","count":5},{"action":"UPDATE","count":2}],
+                "by_principal":[{"principal":"sa","count":7}]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(summary.range, "24h");
+        assert_eq!(summary.events, 7);
+        assert_eq!(
+            summary.last_event_at.as_deref(),
+            Some("2026-03-05T14:30:00Z")
+        );
+        assert_eq!(summary.by_action.len(), 2);
+        assert_eq!(summary.by_action[0].action, "SELECT");
+        assert_eq!(summary.by_action[0].count, 5);
+        assert_eq!(summary.by_principal[0].principal, "sa");
+        assert_eq!(summary.by_principal[0].count, 7);
+
+        let nulls: TableSummary = serde_json::from_str(
+            r#"{"range":null,"events":0,"last_event_at":null,"by_action":null,"by_principal":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(nulls.range, "");
+        assert_eq!(nulls.events, 0);
+        assert_eq!(nulls.last_event_at, None);
+        assert!(nulls.by_action.is_empty());
+        assert!(nulls.by_principal.is_empty());
+    }
+
+    #[test]
+    fn followed_body_normalizes_actions_and_caps_label_runes() {
+        let body = followed_table_body(
+            "sql-01",
+            "Sales",
+            "dbo",
+            "Clientes",
+            &["update", "SELECT", "UPDATE"],
+            "  CRM  ",
+        )
+        .unwrap();
+        assert_eq!(
+            body,
+            json!({
+                "instance_id": "sql-01",
+                "database_name": "Sales",
+                "schema_name": "dbo",
+                "table_name": "Clientes",
+                "actions": ["SELECT", "UPDATE"],
+                "label": "CRM",
+            })
+        );
+        assert_eq!(
+            followed_table_body("sql-01", "Sales", "dbo", "Clientes", &[], "").unwrap_err(),
+            "Selecciona al menos una acción"
+        );
+        assert_eq!(
+            followed_table_body("sql-01", "Sales", "dbo", "Clientes", &["BOGUS"], "").unwrap_err(),
+            "Acción no válida: BOGUS"
+        );
+        let exactly_64 = "ñ".repeat(64);
+        assert!(followed_table_body(
+            "sql-01",
+            "Sales",
+            "dbo",
+            "Clientes",
+            &["SELECT"],
+            &exactly_64
+        )
+        .is_ok());
+        let too_long = "ñ".repeat(65);
+        assert_eq!(
+            followed_table_body("sql-01", "Sales", "dbo", "Clientes", &["SELECT"], &too_long)
+                .unwrap_err(),
+            "La etiqueta debe tener como máximo 64 caracteres"
+        );
+    }
+
+    #[test]
+    fn table_script_filename_sanitizes_the_database_name() {
+        assert_eq!(table_script_filename("Sales"), "sqlaudit-Sales-tablas.sql");
+        assert_eq!(
+            table_script_filename("Sales 2026/db"),
+            "sqlaudit-Sales_2026_db-tablas.sql"
+        );
+    }
+
+    #[test]
+    fn events_path_carries_the_object_filter_but_overview_does_not() {
+        let mut filters = Filters::cleared();
+        filters.object = Some("dbo.Clientes".to_string());
+        assert!(!filters.is_empty());
+        assert_eq!(
+            events_path(&filters, Utc::now(), 0),
+            "/api/events?object=dbo.Clientes&limit=200&offset=0"
+        );
+        assert_eq!(overview_path(&filters, Utc::now()), "/api/overview");
+
+        let mut scoped = Filters::cleared();
+        scoped.instance = Some("sql-01".to_string());
+        scoped.database = Some("Sales".to_string());
+        scoped.object = Some("dbo.Clientes".to_string());
+        scoped.category = Some("dml".to_string());
+        let path = events_path_for_bounds(&scoped, None, None, 200);
+        assert_eq!(
+            path,
+            "/api/events?instance=sql-01&database=Sales&object=dbo.Clientes&category=dml&limit=200&offset=200"
+        );
     }
 }

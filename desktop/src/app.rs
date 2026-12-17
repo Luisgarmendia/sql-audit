@@ -34,6 +34,7 @@ mod ldap_view;
 mod noise_view;
 mod scripts_view;
 mod smtp_view;
+mod tables_view;
 mod text_fields;
 
 #[cfg(target_os = "windows")]
@@ -821,6 +822,7 @@ pub struct ControlPlane {
     incident_status: IncidentStatus,
     instance_detail_generation: u64,
     noise: noise_view::NoiseState,
+    tables: tables_view::TablesState,
     scripts: Option<scripts_view::ScriptsState>,
     revoke_form: Option<certificates::RevokeForm>,
     certificate_panel: Option<certificates_view::CertificatesPanel>,
@@ -903,6 +905,7 @@ impl ControlPlane {
             incident_status: IncidentStatus::default(),
             instance_detail_generation: 0,
             noise: noise_view::NoiseState::new(),
+            tables: tables_view::TablesState::new(),
             scripts: None,
             revoke_form: None,
             certificate_panel: None,
@@ -1060,6 +1063,9 @@ impl ControlPlane {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.view == View::Dashboard {
             self.refresh_dashboard(cx);
+        }
+        if self.view == View::Databases {
+            self.refresh_databases_view(cx);
         }
         if self.view == View::Alarms {
             self.refresh_alarm_incidents(cx);
@@ -1301,7 +1307,7 @@ impl ControlPlane {
             View::Dashboard | View::Noise | View::Settings => 0,
             View::Audit => snapshot.events.items.len(),
             View::Instances => snapshot.instances.len(),
-            View::Databases => snapshot.databases.len(),
+            View::Databases => self.tables.visible_row_count(&snapshot.databases),
             View::Agents => snapshot.agents.len(),
             View::Alarms => match self.alarm_pane {
                 AlarmPane::Incidents => self.incident_count(),
@@ -1320,6 +1326,14 @@ impl ControlPlane {
     }
 
     fn selected_index(&self) -> usize {
+        if self.view == View::Databases {
+            let event_databases = self
+                .snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.databases.as_slice())
+                .unwrap_or(&[]);
+            return self.tables.selected_visible_index(event_databases);
+        }
         let len = self.current_len();
         if len == 0 {
             0
@@ -1475,6 +1489,7 @@ impl ControlPlane {
     /// one event once the refreshed list contains it.
     fn open_audit(&mut self, filters: Filters, expand: Option<String>, cx: &mut Context<Self>) {
         self.retention_focused = false;
+        self.tables.blur_search();
         self.set_search_draft(filters.q.clone());
         self.filters = filters;
         self.search_focused = false;
@@ -1578,6 +1593,7 @@ impl ControlPlane {
 
     fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
         if self.view != view {
+            let previous = self.view;
             self.view = view;
             self.set_expanded_event(None);
             self.reset_detail_scroll();
@@ -1598,6 +1614,9 @@ impl ControlPlane {
             self.smtp.close();
             self.ldap.close();
             self.noise.reset_transient();
+            if previous == View::Databases || view == View::Databases {
+                self.tables.reset_view();
+            }
             if view == View::Dashboard {
                 self.refresh_dashboard(cx);
             }
@@ -1611,6 +1630,9 @@ impl ControlPlane {
                 self.refresh_storage(cx);
                 self.refresh_smtp(cx);
                 self.refresh_ldap(cx);
+            }
+            if view == View::Databases {
+                self.refresh_databases_view(cx);
             }
             cx.notify();
         }
@@ -2076,6 +2098,16 @@ impl ControlPlane {
             self.on_form_key(event, cx);
             return;
         }
+        if self.view == View::Databases {
+            if self.tables.follow_form.is_some() {
+                self.follow_form_key(event, cx);
+                return;
+            }
+            if self.tables.search_is_focused() {
+                self.tables_search_key(event, cx);
+                return;
+            }
+        }
         if self.search_focused {
             self.on_search_key(event, cx);
             return;
@@ -2149,6 +2181,9 @@ impl ControlPlane {
             return;
         }
         if self.view == View::Noise && self.noise_key(pressed, cx) {
+            return;
+        }
+        if self.view == View::Databases && self.tables_key(pressed, cx) {
             return;
         }
         if self.view == View::Audit {
@@ -2903,6 +2938,7 @@ impl ControlPlane {
         self.save_dialog_open = true;
         self.pending_prepare = None;
         self.search_focused = false;
+        self.tables.blur_search();
         self.retention_focused = false;
         self.smtp.blur();
         self.dropdown.close();
@@ -3409,6 +3445,9 @@ impl ControlPlane {
         }
         if let Some(database) = &self.filters.database {
             parts.push(format!("base de datos={database}"));
+        }
+        if let Some(object) = &self.filters.object {
+            parts.push(format!("objeto={object}"));
         }
         match self.filters.success {
             Some(true) => parts.push("resultado=éxito".to_string()),
@@ -4522,93 +4561,7 @@ impl ControlPlane {
         now: DateTime<Utc>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let databases = &snapshot.databases;
-        let header = view_header(
-            "BASES DE DATOS",
-            format!("{} rastreadas", databases.len()),
-            "Enter profundiza en el registro de auditoría · Esc limpia el filtro",
-        );
-        let table_head = table_head(&[
-            ("INSTANCIA", None),
-            ("BASE DE DATOS", None),
-            ("EVENTOS", Some(90.0)),
-            ("ÚLTIMO EVENTO", Some(120.0)),
-        ]);
-        let selected = self.selected_index();
-        let mut rows: Vec<AnyElement> = Vec::new();
-        if databases.is_empty() {
-            rows.push(
-                empty_state(
-                    "Aún no hay bases de datos",
-                    "Las bases de datos aparecen cuando los agentes informan eventos de auditoría.",
-                )
-                .into_any_element(),
-            );
-        } else {
-            for (index, database) in databases.iter().enumerate() {
-                let is_selected = index == selected;
-                rows.push(
-                    selectable_row(
-                        format!(
-                            "database-row-{}-{}",
-                            database.instance_id, database.database_name
-                        ),
-                        is_selected,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.click_row(View::Databases, index, cx);
-                    }))
-                    .child(row_bar(is_selected))
-                    .child(row_gutter(is_selected))
-                    .child(cell_text(
-                        &database.instance_id,
-                        theme().text,
-                        None,
-                        true,
-                        11.0,
-                    ))
-                    .child(cell_text(
-                        &database.database_name,
-                        theme().text,
-                        None,
-                        false,
-                        11.0,
-                    ))
-                    .child(cell_text(
-                        &format::format_count(database.event_count),
-                        theme().faint,
-                        Some(90.0),
-                        false,
-                        11.0,
-                    ))
-                    .child(cell_text(
-                        &relative_or_dash(database.last_event_at.as_deref(), now),
-                        theme().muted,
-                        Some(120.0),
-                        false,
-                        11.0,
-                    ))
-                    .into_any_element(),
-                );
-            }
-        }
-        let scroll = div()
-            .id("databases-scroll")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll[View::Databases.index()])
-            .children(rows);
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .child(header)
-            .child(table_head)
-            .child(scroll)
+        self.render_table_tracking(snapshot, now, cx)
     }
 
     fn render_agents(
@@ -5570,6 +5523,15 @@ impl ControlPlane {
         if self.view == View::Settings && self.ldap.focused {
             return "escribe/clic editar · Tab/↑↓ campo · ←/→/Espacio alternar · Enter guardar (en «Usuario/Contraseña de prueba»: probar) · en «CA» Enter inserta línea, Ctrl+Enter guarda · Esc descartar · F2 tema";
         }
+        if self.view == View::Databases {
+            if self.tables.follow_form.is_some() {
+                return "Espacio/clic alterna acciones · Tab/↑↓ campo · escribe etiqueta (máx. 64) · Enter guardar · Esc cancelar · F2 tema";
+            }
+            if self.tables.open_database.is_some() {
+                return "j/k seleccionar · Enter columnas · f seguir/editar · d dejar de seguir · t rango · v eventos · s script · / buscar · Esc volver · F2 tema";
+            }
+            return "j/k seleccionar · Enter abrir tablas · / buscar · r actualizar · F2 tema · 1-8 vistas · q salir";
+        }
         match self.view {
             View::Dashboard => {
                 "clic en barras/números/filas para profundizar · t rango · r actualizar · F2 tema · 1-8 vistas · q salir"
@@ -5617,6 +5579,16 @@ impl ControlPlane {
             )
         } else if self.view == View::Settings {
             "vista: ajustes · almacenamiento".to_string()
+        } else if self.view == View::Databases {
+            format!(
+                "{} · {row}",
+                self.tables.status_line(
+                    self.snapshot
+                        .as_ref()
+                        .map(|snapshot| snapshot.databases.as_slice())
+                        .unwrap_or(&[])
+                )
+            )
         } else {
             format!("vista: {view} · filtros: {filters} · {row}")
         };
@@ -5691,6 +5663,10 @@ impl Render for ControlPlane {
                     window.focus(&this.focus_handle, cx);
                     if this.search_focused {
                         this.search_focused = false;
+                        cx.notify();
+                    }
+                    if this.tables.search_is_focused() {
+                        this.tables.blur_search();
                         cx.notify();
                     }
                     if this.smtp.focused || this.ldap.focused {
