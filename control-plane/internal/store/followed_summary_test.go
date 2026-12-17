@@ -189,6 +189,51 @@ func TestFollowedTableCoverageStatusTransitionsAndIsolation(t *testing.T) {
 	}
 }
 
+func TestUnicodeTableCoverageAndSummary(t *testing.T) {
+	ctx := t.Context()
+	st := openInventoryTestStore(t)
+	at := time.Date(2026, 8, 1, 10, 0, 0, 0, time.UTC)
+	if _, err := st.UpsertFollowedTable(ctx, FollowedTable{
+		InstanceID: "i1", DatabaseName: "db1", SchemaName: "dbo", TableName: "Órdenes",
+		Actions: []string{"SELECT"}, CreatedAt: at, UpdatedAt: at,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	insertCoverageEvent(t, st, "before", "i1", "db1", "dbo.Órdenes", "SELECT", "ana", at.Add(-time.Second), 1)
+	insertCoverageEvent(t, st, "boundary", "i1", "db1", "DBO.ÓRDENES", "SELECT", "ana", at, 2)
+	last := at.Add(time.Second)
+	insertCoverageEvent(t, st, "latest", "i1", "db1", "dbo.órdenes", "UPDATE", "bob", last, 3)
+	now := last.Add(time.Minute)
+	insertCoverageEvent(t, st, "schema", "i1", "db1", "sales.Órdenes", "SELECT", "x", now, 4)
+	insertCoverageEvent(t, st, "database", "i1", "db2", "dbo.órdenes", "SELECT", "x", now, 5)
+	insertCoverageEvent(t, st, "instance", "i2", "db1", "dbo.Órdenes", "SELECT", "x", now, 1)
+	insertCoverageEvent(t, st, "accent", "i1", "db1", "dbo.Ordenes", "SELECT", "x", now, 6)
+
+	rows, err := st.ListFollowedTablesForDatabase(ctx, "i1", "db1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Status != FollowedStatusCovered || rows[0].EventsSinceFollowed != 2 || !rows[0].LastEventAt.Equal(last) {
+		t.Errorf("coverage = %+v, want the two events since follow, latest %v", rows, last)
+	}
+
+	// Unlike coverage the summary includes the in-range event before the follow.
+	want := TableEventSummary{
+		Range: "1h", Events: 3, LastEventAt: last,
+		ByAction:    []TableActionCount{{"SELECT", 2}, {"UPDATE", 1}},
+		ByPrincipal: []TablePrincipalCount{{"ana", 2}, {"bob", 1}},
+	}
+	for _, name := range []string{"Órdenes", "órdenes"} {
+		t.Run(name, func(t *testing.T) {
+			got, err := st.TableSummary(ctx, "i1", "db1", "dbo", name, "1h", now)
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("summary = %+v, %v; want %+v", got, err, want)
+			}
+		})
+	}
+}
+
 func TestTableSummaryRangesGroupingOrderingAndTop10(t *testing.T) {
 	ctx := context.Background()
 	st := openInventoryTestStore(t)

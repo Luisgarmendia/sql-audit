@@ -3,11 +3,40 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
+
+	"modernc.org/sqlite"
 )
+
+// unicodeFoldFunc is a deterministic SQLite scalar function that folds text
+// with Go's Unicode-aware strings.ToLower. SQLite's built-in LOWER folds only
+// ASCII, which disagrees with Go for names such as "Áreas".
+const unicodeFoldFunc = "sql_audit_unicode_lower"
+
+func init() {
+	// Registration arguments are constants; failure would only occur on a
+	// duplicate name or unsupported arity, so there is nothing to recover here.
+	_ = sqlite.RegisterDeterministicScalarFunction(unicodeFoldFunc, 1, unicodeFold)
+}
+
+func unicodeFold(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+	switch v := args[0].(type) {
+	case nil:
+		return nil, nil
+	case string:
+		return strings.ToLower(v), nil
+	case []byte:
+		return strings.ToLower(string(v)), nil
+	default:
+		return strings.ToLower(fmt.Sprint(v)), nil
+	}
+}
+
+func unicodeFoldExpr(column string) string { return unicodeFoldFunc + "(" + column + ")" }
 
 const (
 	// DefaultEventLimit is the page size used when a query specifies no limit.
@@ -93,8 +122,8 @@ func eventConditions(f EventFilter, scopeOnly bool) (string, []any) {
 		addEq("category", f.Category)
 		addEq("action", f.Action)
 		if f.Object != "" {
-			conds = append(conds, "LOWER(object_name) = ?")
-			args = append(args, strings.ToLower(f.Object))
+			conds = append(conds, unicodeFoldExpr("object_name")+" = "+unicodeFoldExpr("?"))
+			args = append(args, f.Object)
 		}
 		if f.Success != nil {
 			success := 0
