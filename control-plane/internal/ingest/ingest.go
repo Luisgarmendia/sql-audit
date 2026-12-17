@@ -52,6 +52,9 @@ type Server struct {
 
 	allowInsecure bool
 
+	inventoryMaxTables  int
+	inventoryMaxColumns int
+
 	logMu       sync.Mutex
 	loggedDeny  map[string]struct{} // revoked certificate, per connection
 	loggedUnreg map[string]struct{} // unregistered certificate, per serial
@@ -69,11 +72,28 @@ type Option func(*Server)
 // claimed instance id.
 func AllowInsecure() Option { return func(s *Server) { s.allowInsecure = true } }
 
+// WithInventoryLimits overrides the per-snapshot table and column caps.
+// Non-positive values keep the production default.
+func WithInventoryLimits(maxTables, maxColumns int) Option {
+	return func(s *Server) {
+		if maxTables > 0 {
+			s.inventoryMaxTables = maxTables
+		}
+		if maxColumns > 0 {
+			s.inventoryMaxColumns = maxColumns
+		}
+	}
+}
+
 // NewServer builds a Server. now supplies the ingest clock (use time.Now in
 // production). Without AllowInsecure every RPC must carry a verified client
 // certificate, whose identity must match the instance id the agent claims.
 func NewServer(st Store, log *slog.Logger, now func() time.Time, opts ...Option) *Server {
-	s := &Server{store: st, log: log, now: now, loggedDeny: map[string]struct{}{}, loggedUnreg: map[string]struct{}{}}
+	s := &Server{
+		store: st, log: log, now: now,
+		inventoryMaxTables: maxInventoryTables, inventoryMaxColumns: maxInventoryColumns,
+		loggedDeny: map[string]struct{}{}, loggedUnreg: map[string]struct{}{},
+	}
 	for _, o := range opts {
 		o(s)
 	}
@@ -276,13 +296,13 @@ func (s *Server) ReportInventory(stream pb.AuditService_ReportInventoryServer) e
 			return status.Error(codes.InvalidArgument, "inventory batch after complete")
 		}
 		incoming := batch.GetTables()
-		if len(incoming) > maxInventoryTables-tableCount {
+		if len(incoming) > s.inventoryMaxTables-tableCount {
 			return status.Error(codes.ResourceExhausted, "inventory snapshot has too many tables")
 		}
 		incomingColumns := 0
 		for _, t := range incoming {
 			n := len(t.GetColumns())
-			if n > maxInventoryColumns-columnCount-incomingColumns {
+			if n > s.inventoryMaxColumns-columnCount-incomingColumns {
 				return status.Error(codes.ResourceExhausted, "inventory snapshot has too many columns")
 			}
 			incomingColumns += n
