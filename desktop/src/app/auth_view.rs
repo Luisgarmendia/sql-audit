@@ -1,0 +1,460 @@
+//! Login screen, session handling, user menu and viewer gating. State and
+//! rules live in `crate::auth` (pure, unit tested); this file renders them and
+//! spawns the blocking calls. The session token is kept in `self.token` only,
+//! in memory: nothing here writes it to disk.
+
+use super::*;
+use crate::auth::LoginAction;
+
+const CARD_WIDTH: f32 = 380.0;
+
+impl ControlPlane {
+    /// The login screen replaces the console while there is no valid token
+    /// (a broken CA bundle shows its own error instead).
+    pub(super) fn needs_login(&self) -> bool {
+        self.startup_error.is_none() && (self.token.is_none() || self.unauthorized)
+    }
+
+    /// Viewers cannot change anything: shows the hint and returns true so the
+    /// caller stops. Also guards the shortcuts, not only the buttons.
+    pub(super) fn deny_viewer(&mut self, cx: &mut Context<Self>) -> bool {
+        if auth::can_mutate(self.session.as_ref()) {
+            return false;
+        }
+        self.transient_notice(auth::VIEWER_HINT, theme().warn, cx);
+        true
+    }
+
+    /// A request answered 401: the token (admin or session) is no longer
+    /// valid, so it is dropped and the login screen comes back.
+    pub(super) fn on_unauthorized(&mut self) {
+        self.unauthorized = true;
+        if self.token.is_none() {
+            return;
+        }
+        let message = match &self.session {
+            Some(session) if session.method == auth::Method::Ldap => auth::SESSION_EXPIRED,
+            _ => auth::TOKEN_REJECTED,
+        };
+        self.drop_session(Some(message));
+    }
+
+    /// Forgets the token, the user and everything loaded with them. The
+    /// password of an earlier attempt is already gone from the login form.
+    fn drop_session(&mut self, message: Option<&str>) {
+        self.token = None;
+        self.session = None;
+        self.unauthorized = true;
+        self.me_generation = self.me_generation.wrapping_add(1);
+        self.fetch_generation = self.fetch_generation.wrapping_add(1);
+        self.dashboard_generation = self.dashboard_generation.wrapping_add(1);
+        self.storage_generation = self.storage_generation.wrapping_add(1);
+        self.snapshot = None;
+        self.dashboard = None;
+        self.storage = None;
+        self.alarm_incidents = None;
+        self.loading = false;
+        self.last_updated = None;
+        self.form = None;
+        self.scripts = None;
+        self.backup_form = None;
+        self.pending_prepare = None;
+        self.confirm_delete = None;
+        self.notice = None;
+        self.retention_focused = false;
+        self.search_focused = false;
+        self.dropdown.close();
+        self.smtp = smtp::SmtpForm::default();
+        self.ldap.reset();
+        self.noise = noise_view::NoiseState::new();
+        self.login.clear_password();
+        match message {
+            Some(text) => self.login.set_info(text),
+            None => self.login.message = None,
+        }
+    }
+
+    /// Called every second: an expired session goes back to the login screen.
+    pub(super) fn expire_session_if_due(&mut self) {
+        let expired = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.is_expired(Utc::now()));
+        if expired && self.token.is_some() {
+            self.drop_session(Some(auth::SESSION_EXPIRED));
+        }
+    }
+
+    /// `GET /api/auth/me`: who the token belongs to. A server without the
+    /// endpoint (404) means a plain admin token.
+    pub(super) fn refresh_me(&mut self, cx: &mut Context<Self>) {
+        if self.startup_error.is_some() {
+            return;
+        }
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        self.me_generation = self.me_generation.wrapping_add(1);
+        let generation = self.me_generation;
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move { auth::fetch_me(&api_base, &token, &tls) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.me_generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(session) => this.session = Some(session),
+                    Err(api::FetchError::Unauthorized) => this.on_unauthorized(),
+                    Err(api::FetchError::Other(message)) => {
+                        if message.contains("HTTP 404") && this.session.is_none() {
+                            this.session = Some(auth::Session::admin_token());
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn login_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let Keystroke {
+            modifiers,
+            key,
+            key_char,
+            ..
+        } = &event.keystroke;
+        if event.is_held && key.as_str() == "enter" {
+            return;
+        }
+        let (primary, alt) = super::key_modifiers(&event.keystroke);
+        let action = self.login.handle_key(
+            key,
+            key_char.as_deref(),
+            modifiers.shift,
+            primary,
+            alt,
+            || cx.read_from_clipboard().and_then(|item| item.text()),
+        );
+        match action {
+            LoginAction::Ignored => {}
+            LoginAction::Changed => cx.notify(),
+            LoginAction::Submit => self.login_submit(cx),
+            LoginAction::UseToken => self.use_admin_token(cx),
+        }
+    }
+
+    fn login_click_field(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.login.form.set_active(index);
+        cx.notify();
+    }
+
+    pub(super) fn login_submit(&mut self, cx: &mut Context<Self>) {
+        if self.login.busy {
+            return;
+        }
+        if let Err(text) = auth::login_body(
+            self.login.form.value(auth::USER),
+            self.login.form.value(auth::PASSWORD),
+        )
+        .map(|mut body| auth::wipe_passwords(&mut body))
+        {
+            self.login.set_error(text);
+            cx.notify();
+            return;
+        }
+        let (username, password) = self.login.begin();
+        cx.notify();
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move { auth::login(&api_base, &tls, &username, password) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok((token, session)) => {
+                        this.login.succeed();
+                        this.token = Some(token);
+                        this.session = Some(session);
+                        this.unauthorized = false;
+                        this.error = None;
+                        this.refresh(cx);
+                        this.refresh_me(cx);
+                    }
+                    Err(message) => {
+                        let hint = message == auth::NOT_CONFIGURED;
+                        this.login.fail(message);
+                        if let Some(shown) = this.login.message.as_mut() {
+                            // Not an error of the user: points to the token.
+                            shown.error = !hint;
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// "Usar token de administrador": reads the token like at startup
+    /// (flag, environment, admin.token file) and uses it.
+    pub(super) fn use_admin_token(&mut self, cx: &mut Context<Self>) {
+        if self.login.busy {
+            return;
+        }
+        let args: Vec<String> = std::env::args().collect();
+        let token = api::resolve_token(
+            &args,
+            |name| std::env::var(name).ok(),
+            |path| std::fs::read_to_string(path).ok(),
+        );
+        match token {
+            Some(token) => {
+                self.token = Some(token);
+                self.session = None;
+                self.unauthorized = false;
+                self.error = None;
+                self.login.message = None;
+                self.refresh(cx);
+            }
+            None => {
+                let paths = api::token_search_paths().join(", ");
+                self.login
+                    .set_error(format!("{}. Buscado en: {paths}", auth::TOKEN_NOT_FOUND));
+                cx.notify();
+            }
+        }
+    }
+
+    /// "Cerrar sesión": revokes a directory session on the server (best
+    /// effort) and returns to the login screen.
+    pub(super) fn logout(&mut self, cx: &mut Context<Self>) {
+        let revoke = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.method == auth::Method::Ldap);
+        if let (true, Some(token)) = (revoke, self.token.clone()) {
+            let api_base = self.api_base.clone();
+            let tls = self.tls.clone();
+            cx.background_executor()
+                .spawn(async move {
+                    let _ = auth::logout(&api_base, &token, &tls);
+                })
+                .detach();
+        }
+        self.drop_session(None);
+        cx.notify();
+    }
+
+    // ---- rendering -----------------------------------------------------
+
+    fn login_input(&self, index: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        let active = self.login.form.active == index;
+        let raw = self.login.form.value(index);
+        let cursor = if active && !self.login.busy {
+            "▏"
+        } else {
+            ""
+        };
+        let text = if index == auth::PASSWORD {
+            format!("{}{cursor}", "•".repeat(raw.chars().count()))
+        } else {
+            format!("{raw}{cursor}")
+        };
+        div()
+            .id(SharedString::from(format!("login-field-{index}")))
+            .flex()
+            .items_center()
+            .h(px(32.0))
+            .w_full()
+            .px(px(8.0))
+            .border_1()
+            .border_color(rgb(if active {
+                theme().sel_bar
+            } else {
+                theme().line2
+            }))
+            .rounded_sm()
+            .bg(rgb(if active {
+                theme().selection
+            } else {
+                theme().bg2
+            }))
+            .cursor_pointer()
+            .text_size(px(12.5))
+            .text_color(rgb(theme().text))
+            .child(div().flex_1().min_w_0().truncate().child(text))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                window.focus(&this.focus_handle, cx);
+                this.login_click_field(index, cx);
+            }))
+    }
+
+    fn login_label(&self, index: usize) -> Div {
+        let active = self.login.form.active == index;
+        div()
+            .text_size(px(11.0))
+            .text_color(rgb(if active { theme().text } else { theme().muted }))
+            .child(self.login.form.fields[index].label.clone())
+    }
+
+    /// Replaces the whole console while there is no valid token.
+    pub(super) fn render_login_screen(&self, cx: &mut Context<Self>) -> Div {
+        let busy = self.login.busy;
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .w(px(CARD_WIDTH))
+            .p(px(20.0))
+            .border_1()
+            .border_color(rgb(theme().line))
+            .rounded_sm()
+            .bg(rgb(theme().bg2))
+            .child(
+                div()
+                    .text_size(px(15.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(theme().text))
+                    .child("Iniciar sesión"),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme().faint))
+                    .whitespace_normal()
+                    .child("Cuenta del dominio: DOMINIO\\usuario, usuario o usuario@dominio"),
+            )
+            .child(self.login_label(auth::USER))
+            .child(self.login_input(auth::USER, cx));
+        if let Some(account) = auth::normalized_hint(self.login.form.value(auth::USER)) {
+            card = card.child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme().muted))
+                    .child(format!("Se buscará la cuenta: {account}")),
+            );
+        }
+        card = card
+            .child(self.login_label(auth::PASSWORD))
+            .child(self.login_input(auth::PASSWORD, cx));
+        if let Some(message) = &self.login.message {
+            card = card.child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(rgb(if message.error {
+                        theme().danger
+                    } else {
+                        theme().warn
+                    }))
+                    .whitespace_normal()
+                    .child(message.text.clone()),
+            );
+        }
+        card = card
+            .child(
+                div().pt(px(4.0)).child(
+                    action_button(
+                        "login-submit",
+                        if busy { "Entrando…" } else { "Entrar" },
+                        theme().success,
+                    )
+                    .w_full()
+                    .h(px(28.0))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        window.focus(&this.focus_handle, cx);
+                        this.login_submit(cx);
+                    })),
+                ),
+            )
+            .child(
+                div().flex().justify_center().child(
+                    action_button(
+                        "login-use-token",
+                        "Usar token de administrador (Ctrl+T)",
+                        theme().accent,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        window.focus(&this.focus_handle, cx);
+                        this.use_admin_token(cx);
+                    })),
+                ),
+            )
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(rgb(theme().faint))
+                    .whitespace_normal()
+                    .child("Enter entra · Tab cambia de campo · F2 tema"),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .items_center()
+            .justify_center()
+            .gap(px(8.0))
+            .child(card)
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(rgb(theme().faint))
+                    .truncate()
+                    .child(self.api_base.clone()),
+            )
+    }
+
+    /// Name, role / method and "Cerrar sesión" in the sidebar footer.
+    pub(super) fn render_user_menu(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let session = self.session.as_ref()?;
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(3.0))
+                .py(px(4.0))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(theme().text))
+                        .truncate()
+                        .child(session.user.shown_name().to_string()),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(rgb(theme().muted))
+                        .whitespace_normal()
+                        .child(session.summary()),
+                )
+                .child(
+                    action_button("sidebar-logout", "Cerrar sesión", theme().warn)
+                        .on_click(cx.listener(|this, _, _, cx| this.logout(cx))),
+                ),
+        )
+    }
+
+    /// Settings sections a viewer cannot open.
+    pub(super) fn render_admin_only_section(&self) -> Div {
+        dash_section(
+            "ADMINISTRACIÓN",
+            "correo, directorio (LDAP) y backup".to_string(),
+        )
+        .child(
+            div()
+                .py(px(6.0))
+                .text_size(px(11.0))
+                .text_color(rgb(theme().warn))
+                .child(auth::VIEWER_HINT),
+        )
+    }
+}

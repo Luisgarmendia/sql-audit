@@ -3,10 +3,12 @@
 
 mod api;
 mod app;
+mod auth;
 mod backup;
 mod dropdown;
 mod format;
 mod inputs;
+mod ldap;
 mod noise;
 mod save_dialog;
 mod scripts;

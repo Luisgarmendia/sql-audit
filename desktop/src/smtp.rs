@@ -276,14 +276,14 @@ pub struct Message {
 }
 
 impl Message {
-    fn ok(text: &str) -> Self {
+    pub fn ok(text: &str) -> Self {
         Self {
             text: text.to_string(),
             ok: true,
         }
     }
 
-    fn error(text: impl Into<String>) -> Self {
+    pub fn error(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
             ok: false,

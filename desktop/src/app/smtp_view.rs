@@ -26,7 +26,7 @@ impl ControlPlane {
     /// Loads the saved SMTP settings (Settings view open / refresh). Unsaved
     /// edits in the form are kept; see `SmtpForm::apply_loaded`.
     pub(super) fn refresh_smtp(&mut self, cx: &mut Context<Self>) {
-        if self.startup_error.is_some() {
+        if self.startup_error.is_some() || !auth::can_mutate(self.session.as_ref()) {
             return;
         }
         let Some(token) = self.token.clone() else {
@@ -53,6 +53,9 @@ impl ControlPlane {
 
     /// `c` on the Settings view: moves the keyboard into the SMTP form.
     pub(super) fn focus_smtp(&mut self, cx: &mut Context<Self>) {
+        if self.deny_viewer(cx) {
+            return;
+        }
         // The section is only on screen once the storage block has loaded too.
         if self.smtp.settings.is_none() || self.storage.is_none() {
             self.transient_notice(
@@ -62,6 +65,7 @@ impl ControlPlane {
             );
             return;
         }
+        self.ldap.blur();
         self.retention_focused = false;
         self.smtp.focus(smtp::HOST);
         self.scroll[View::Settings.index()]
@@ -71,6 +75,7 @@ impl ControlPlane {
 
     fn smtp_click_field(&mut self, index: usize, cx: &mut Context<Self>) {
         self.retention_focused = false;
+        self.ldap.blur();
         self.smtp.focus(index);
         if index == smtp::TLS {
             self.toggle_picker(Picker::SmtpTls, cx);
@@ -116,6 +121,9 @@ impl ControlPlane {
     }
 
     fn smtp_save(&mut self, cx: &mut Context<Self>) {
+        if self.deny_viewer(cx) {
+            return;
+        }
         let Some(token) = self.token.clone() else {
             self.smtp.set_error(api::UNAUTHORIZED_MESSAGE);
             cx.notify();
@@ -150,6 +158,9 @@ impl ControlPlane {
     }
 
     fn smtp_test(&mut self, cx: &mut Context<Self>) {
+        if self.deny_viewer(cx) {
+            return;
+        }
         let Some(token) = self.token.clone() else {
             self.smtp.set_error(api::UNAUTHORIZED_MESSAGE);
             cx.notify();

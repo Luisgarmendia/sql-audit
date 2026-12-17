@@ -317,6 +317,9 @@ impl ControlPlane {
     // ---- exclude from a suggestion -------------------------------------
 
     fn start_exclude(&mut self, flat_index: usize, cx: &mut Context<Self>) {
+        if self.deny_viewer(cx) {
+            return;
+        }
         let Some((field, value, excluded)) = self
             .noise
             .flat()
@@ -482,6 +485,9 @@ impl ControlPlane {
     }
 
     fn delete_noise_rule(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.deny_viewer(cx) {
+            return;
+        }
         let Some((id, pattern)) = self
             .noise
             .rules
@@ -515,6 +521,9 @@ impl ControlPlane {
     // ---- new rule form -------------------------------------------------
 
     pub(super) fn open_noise_form(&mut self, cx: &mut Context<Self>) {
+        if self.deny_viewer(cx) {
+            return;
+        }
         let mut scopes = vec![ALL_INSTANCES.to_string()];
         if let Some(snapshot) = &self.snapshot {
             scopes.extend(snapshot.instances.iter().map(|i| i.id.clone()));

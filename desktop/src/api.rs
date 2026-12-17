@@ -1305,6 +1305,10 @@ fn http_error_message(code: u16, path: &str, body: &str) -> String {
                 .map(str::to_string)
         })
         .unwrap_or_else(|| body.trim().to_string());
+    if code == 403 && detail == "forbidden" {
+        // The viewer role hit a mutating or secret-revealing endpoint.
+        return crate::auth::VIEWER_HINT.to_string();
+    }
     if detail.is_empty() {
         format!("El plano de control devolvió HTTP {code} para {path}")
     } else {
@@ -1443,9 +1447,11 @@ fn send_request_full(
     timeout: Duration,
 ) -> Result<(Vec<u8>, Option<String>), String> {
     let agent = tls.agent(timeout);
-    let request = agent
-        .request(method, &format!("{base}{path}"))
-        .set("Authorization", &format!("Bearer {token}"));
+    let mut request = agent.request(method, &format!("{base}{path}"));
+    // Login is the only unauthenticated call: it carries no token.
+    if !token.is_empty() {
+        request = request.set("Authorization", &format!("Bearer {token}"));
+    }
     let result = match body {
         Some(body) => request.send_json(body.clone()),
         None => request.call(),

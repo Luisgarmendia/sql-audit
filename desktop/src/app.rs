@@ -14,14 +14,18 @@ use crate::api::{
     self, Agent, AlarmPreview, AlarmPreviewGroup, AlarmRule, DashRange, Dashboard, DashboardTarget,
     Event, Filters, Incident, IncidentStatus, Instance, PreviewRange, RangePreset, Snapshot,
 };
+use crate::auth;
 use crate::backup;
 use crate::dropdown;
 use crate::format;
+use crate::ldap;
 use crate::save_dialog::{self, QuickFolder, SavePrompt};
 use crate::smtp;
 use crate::theme::{self, theme};
 use crate::titlebar;
 
+mod auth_view;
+mod ldap_view;
 mod noise_view;
 mod scripts_view;
 mod smtp_view;
@@ -813,7 +817,12 @@ pub struct ControlPlane {
     retention_draft: String,
     retention_focused: bool,
     smtp: smtp::SmtpForm,
+    ldap: ldap::LdapForm,
     backup_form: Option<backup::BackupForm>,
+    /// Who the token belongs to; `None` until `/api/auth/me` answers.
+    session: Option<auth::Session>,
+    login: auth::LoginForm,
+    me_generation: u64,
 }
 
 impl ControlPlane {
@@ -884,7 +893,11 @@ impl ControlPlane {
             retention_draft: String::new(),
             retention_focused: false,
             smtp: smtp::SmtpForm::default(),
+            ldap: ldap::LdapForm::default(),
             backup_form: None,
+            session: None,
+            login: auth::LoginForm::default(),
+            me_generation: 0,
         };
         app.spawn_timers(cx);
         app.refresh(cx);
@@ -895,7 +908,13 @@ impl ControlPlane {
         // Tick the "Updated Xs ago" freshness label once per second.
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_secs(1)).await;
-            if this.update(cx, |_, cx| cx.notify()).is_err() {
+            if this
+                .update(cx, |this, cx| {
+                    this.expire_session_if_due();
+                    cx.notify()
+                })
+                .is_err()
+            {
                 break;
             }
         })
@@ -956,7 +975,7 @@ impl ControlPlane {
                         this.dashboard_error = None;
                         this.hover_bucket = None;
                     }
-                    Err(api::FetchError::Unauthorized) => this.unauthorized = true,
+                    Err(api::FetchError::Unauthorized) => this.on_unauthorized(),
                     Err(api::FetchError::Other(message)) => this.dashboard_error = Some(message),
                 }
                 cx.notify();
@@ -997,7 +1016,7 @@ impl ControlPlane {
                         this.storage = Some(storage);
                         this.storage_error = None;
                     }
-                    Err(api::FetchError::Unauthorized) => this.unauthorized = true,
+                    Err(api::FetchError::Unauthorized) => this.on_unauthorized(),
                     Err(api::FetchError::Other(message)) => this.storage_error = Some(message),
                 }
                 cx.notify();
@@ -1027,6 +1046,7 @@ impl ControlPlane {
         if self.view == View::Settings {
             self.refresh_storage(cx);
             self.refresh_smtp(cx);
+            self.refresh_ldap(cx);
         }
         self.fetch_generation = self.fetch_generation.wrapping_add(1);
         let generation = self.fetch_generation;
@@ -1047,6 +1067,9 @@ impl ControlPlane {
         self.loading = true;
         self.unauthorized = false;
         cx.notify();
+        if self.session.is_none() {
+            self.refresh_me(cx);
+        }
 
         let api_base = self.api_base.clone();
         let filters = self.filters.clone();
@@ -1094,7 +1117,7 @@ impl ControlPlane {
                         }
                     }
                     Err(api::FetchError::Unauthorized) => {
-                        this.unauthorized = true;
+                        this.on_unauthorized();
                     }
                     Err(api::FetchError::Other(message)) => {
                         this.error = Some(message);
@@ -1170,7 +1193,7 @@ impl ControlPlane {
                         }
                     }
                     Err(api::FetchError::Unauthorized) => {
-                        this.unauthorized = true;
+                        this.on_unauthorized();
                     }
                     Err(api::FetchError::Other(message)) => {
                         this.error = Some(message);
@@ -1547,6 +1570,7 @@ impl ControlPlane {
             self.retention_focused = false;
             self.backup_form = None;
             self.smtp.close();
+            self.ldap.close();
             self.noise.reset_transient();
             if view == View::Dashboard {
                 self.refresh_dashboard(cx);
@@ -1560,6 +1584,7 @@ impl ControlPlane {
             if view == View::Settings {
                 self.refresh_storage(cx);
                 self.refresh_smtp(cx);
+                self.refresh_ldap(cx);
             }
             cx.notify();
         }
@@ -2088,6 +2113,10 @@ impl ControlPlane {
             cx.quit();
             return;
         }
+        if self.needs_login() {
+            self.login_key(event, cx);
+            return;
+        }
         if self.view == View::Settings && self.backup_form.is_some() {
             self.backup_key(event, cx);
             return;
@@ -2110,6 +2139,10 @@ impl ControlPlane {
         }
         if self.view == View::Settings && self.smtp.focused && !self.unauthorized {
             self.smtp_key(event, cx);
+            return;
+        }
+        if self.view == View::Settings && self.ldap.focused && !self.unauthorized {
+            self.ldap_key(event, cx);
             return;
         }
         if self.view == View::Settings && self.retention_focused {
@@ -2190,10 +2223,13 @@ impl ControlPlane {
             "p" if self.view == View::Instances => self.ask_prepare_os(cx),
             "s" if self.view == View::Instances => self.open_scripts(cx),
             "e" if self.view == View::Settings => {
-                self.retention_focused = true;
-                cx.notify();
+                if !self.deny_viewer(cx) {
+                    self.retention_focused = true;
+                    cx.notify();
+                }
             }
             "c" if self.view == View::Settings => self.focus_smtp(cx),
+            "l" if self.view == View::Settings => self.focus_ldap(cx),
             "s" if self.view == View::Settings => self.submit_retention(cx),
             "b" if self.view == View::Settings => self.open_backup_form(cx),
             "u" if self.view == View::Agents => self.update_selected_agent(cx),
@@ -2216,6 +2252,9 @@ impl ControlPlane {
     }
 
     fn open_add_server_form(&mut self, cx: &mut Context<Self>) {
+        if self.deny_viewer(cx) {
+            return;
+        }
         self.form = Some(TextForm::add_server());
         self.notice = None;
         self.dropdown.close();
@@ -2262,6 +2301,9 @@ impl ControlPlane {
         job: impl FnOnce(&str, &str, &api::TlsConfig) -> Result<String, String> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
+        if self.deny_viewer(cx) {
+            return;
+        }
         let Some(token) = self.token.clone() else {
             self.set_notice(api::UNAUTHORIZED_MESSAGE, theme().danger, cx);
             return;
@@ -2277,6 +2319,9 @@ impl ControlPlane {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(message) => this.set_notice(message, theme().success, cx),
+                    Err(message) if message == api::UNAUTHORIZED_MESSAGE => {
+                        this.on_unauthorized();
+                    }
                     Err(message) => this.set_notice(message, theme().danger, cx),
                 }
                 this.refresh(cx);
@@ -2332,7 +2377,7 @@ impl ControlPlane {
     }
 
     fn delete_rule(&mut self, cx: &mut Context<Self>) {
-        if self.alarm_pane != AlarmPane::Rules {
+        if self.alarm_pane != AlarmPane::Rules || self.deny_viewer(cx) {
             return;
         }
         let Some((id, name)) = self
@@ -2726,7 +2771,7 @@ impl ControlPlane {
                         this.alarm_incidents_error = None;
                         this.clamp_incident_selection();
                     }
-                    Err(api::FetchError::Unauthorized) => this.unauthorized = true,
+                    Err(api::FetchError::Unauthorized) => this.on_unauthorized(),
                     Err(api::FetchError::Other(message)) => {
                         this.alarm_incidents = None;
                         this.alarm_incidents_error = Some(message);
@@ -2739,6 +2784,9 @@ impl ControlPlane {
     }
 
     fn open_rule_form(&mut self, cx: &mut Context<Self>) {
+        if self.deny_viewer(cx) {
+            return;
+        }
         let instances = self
             .snapshot
             .as_ref()
@@ -2752,6 +2800,9 @@ impl ControlPlane {
     }
 
     fn edit_selected_instance(&mut self, cx: &mut Context<Self>) {
+        if self.deny_viewer(cx) {
+            return;
+        }
         let Some(instance) = self
             .snapshot
             .as_ref()
@@ -2816,6 +2867,9 @@ impl ControlPlane {
     }
 
     fn ask_prepare_os_for(&mut self, instance_id: String, cx: &mut Context<Self>) {
+        if self.deny_viewer(cx) {
+            return;
+        }
         self.set_notice(
             format!(
                 "Descargar instalador para {instance_id}: pulsa w para Windows o l para Linux · Esc cancela"
@@ -2859,6 +2913,9 @@ impl ControlPlane {
 
     fn prepare_agent(&mut self, instance_id: String, os: &'static str, cx: &mut Context<Self>) {
         self.pending_prepare = None;
+        if self.deny_viewer(cx) {
+            return;
+        }
         let filename = api::installer_filename(&instance_id, os);
         self.open_save_chooser(filename, PendingSave::Installer { instance_id, os }, cx);
     }
@@ -3051,6 +3108,9 @@ impl ControlPlane {
     }
 
     fn submit_retention(&mut self, cx: &mut Context<Self>) {
+        if self.deny_viewer(cx) {
+            return;
+        }
         let days = match api::parse_retention_days(&self.retention_draft) {
             Ok(days) => days,
             Err(message) => {
@@ -3076,6 +3136,9 @@ impl ControlPlane {
     }
 
     fn open_backup_form(&mut self, cx: &mut Context<Self>) {
+        if self.deny_viewer(cx) {
+            return;
+        }
         self.retention_focused = false;
         self.smtp.blur();
         self.search_focused = false;
@@ -3623,6 +3686,7 @@ impl ControlPlane {
                     .text_color(rgb(theme().muted))
                     .child(format::format_freshness(self.last_updated, now)),
             )
+            .children(self.render_user_menu(cx))
             .child(
                 action_button("sidebar-theme", theme_toggle_label(), theme().accent)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx))),
@@ -5260,7 +5324,7 @@ impl ControlPlane {
         let header = view_header(
             "AJUSTES",
             subtitle,
-            "e retención · c correo · s guardar retención · b backup · F2 tema · r actualizar · 1-8 vistas · q salir",
+            "e retención · c correo · l directorio · s guardar retención · b backup · F2 tema · r actualizar · 1-8 vistas · q salir",
         );
         let theme_section = self.render_theme_section(cx);
         let root = div().flex().flex_col().flex_1().min_h_0().child(header);
@@ -5388,7 +5452,11 @@ impl ControlPlane {
             .child(format!("{}{cursor}", self.retention_draft))
             .on_click(cx.listener(|this, _, window, cx| {
                 window.focus(&this.focus_handle, cx);
+                if this.deny_viewer(cx) {
+                    return;
+                }
                 this.smtp.blur();
+                this.ldap.blur();
                 this.retention_focused = true;
                 cx.notify();
             }))
@@ -5446,12 +5514,19 @@ impl ControlPlane {
                 .whitespace_normal()
                 .child("La copia va cifrada con la contraseña que elijas e incluye la clave CA y la clave maestra; guárdala en un lugar seguro. Se restaura con `controld restore-backup <archivo>`."),
         );
+        let body = body
+            .child(theme_section)
+            .child(storage_section)
+            .child(retention_section);
+        if !auth::can_mutate(self.session.as_ref()) {
+            // Mail, directory and backup reveal secrets or change config.
+            return root.child(body.child(self.render_admin_only_section()));
+        }
         root.child(
-            body.child(theme_section)
-                .child(storage_section)
-                .child(retention_section)
-                // Keep in step with `SECTION_CHILD` in `smtp_view.rs`.
-                .child(self.render_smtp_section(cx))
+            // Keep in step with `SECTION_CHILD` in `smtp_view.rs` and
+            // `ldap_view.rs`.
+            body.child(self.render_smtp_section(cx))
+                .child(self.render_ldap_section(cx))
                 .child(backup_section),
         )
     }
@@ -5540,6 +5615,9 @@ impl ControlPlane {
         if self.view == View::Settings && self.smtp.focused {
             return "escribe/clic editar · Tab/↑↓ campo · ←/→/Espacio seguridad · Enter guardar (en «Para»: probar envío) · Esc descartar · F2 tema";
         }
+        if self.view == View::Settings && self.ldap.focused {
+            return "escribe/clic editar · Tab/↑↓ campo · ←/→/Espacio alternar · Enter guardar (en «Usuario/Contraseña de prueba»: probar) · en «CA» Enter inserta línea, Ctrl+Enter guarda · Esc descartar · F2 tema";
+        }
         match self.view {
             View::Dashboard => {
                 "clic en barras/números/filas para profundizar · t rango · r actualizar · F2 tema · 1-8 vistas · q salir"
@@ -5563,7 +5641,7 @@ impl ControlPlane {
                 "clic o j/k · Tab panel · a reconocer · x resolver · s estado · v eventos · i incidentes · p vista previa · e alternar · d eliminar · n nueva regla · t plantilla · F2 tema · q salir"
             }
             View::Settings => {
-                "e retención · c correo · s guardar retención · b backup · F2 tema · r actualizar · 1-8 vistas · q salir"
+                "e retención · c correo · l directorio · s guardar retención · b backup · F2 tema · r actualizar · 1-8 vistas · q salir"
             }
         }
     }
@@ -5832,6 +5910,9 @@ impl Render for ControlPlane {
         if self.save_prompt.is_open() {
             content = content.child(self.render_save_overlay(cx));
         }
+        if self.needs_login() {
+            content = self.render_login_screen(cx);
+        }
         let mut body = div()
             .id("root")
             .key_context("sql-audit")
@@ -5845,8 +5926,9 @@ impl Render for ControlPlane {
                         this.search_focused = false;
                         cx.notify();
                     }
-                    if this.smtp.focused {
+                    if this.smtp.focused || this.ldap.focused {
                         this.smtp.blur();
+                        this.ldap.blur();
                         cx.notify();
                     }
                 }),

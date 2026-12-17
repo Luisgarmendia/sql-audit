@@ -91,6 +91,9 @@ impl ControlPlane {
     }
 
     pub(super) fn open_scripts(&mut self, cx: &mut Context<Self>) {
+        if self.deny_viewer(cx) {
+            return;
+        }
         let Some(instance_id) = self.snapshot.as_ref().and_then(|snapshot| {
             snapshot
                 .instances
