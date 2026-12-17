@@ -71,8 +71,10 @@ pub fn log_config(conf: &Conf) {
     for key in conf.keys() {
         let value = conf.get(&key).unwrap_or_default();
         let upper = key.to_ascii_uppercase();
-        let secret =
-            upper.contains("PASSWORD") || upper.contains("TOKEN") || upper.contains("SECRET");
+        let secret = !log::is_non_secret_key(&upper)
+            || upper.contains("PASSWORD")
+            || upper.contains("TOKEN")
+            || upper.contains("SECRET");
         let shown = if secret {
             if value.is_empty() {
                 "<empty>"

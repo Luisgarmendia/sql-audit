@@ -171,14 +171,291 @@ fn is_handoff_file(path: &Path) -> bool {
         .is_some_and(|n| n.starts_with(FILE_PREFIX) && n.ends_with(".json"))
 }
 
+const ATTR_DIRECTORY: u32 = 0x10;
+const ATTR_REPARSE_POINT: u32 = 0x400;
+
+/// Rejects anything that is not a plain file (directories, symlinks, junctions).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn reject_attrs(attrs: u32) -> Result<(), &'static str> {
+    if attrs & ATTR_REPARSE_POINT != 0 {
+        Err("handoff path is a reparse point")
+    } else if attrs & ATTR_DIRECTORY != 0 {
+        Err("handoff path is a directory")
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+mod win {
+    use std::ffi::c_void;
+    use std::fs::File;
+    use std::io;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    use std::path::Path;
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+
+    #[repr(C)]
+    struct ByHandleFileInformation {
+        attributes: u32,
+        // creation, last access, last write: FILETIME (two u32 each)
+        times: [u32; 6],
+        volume_serial: u32,
+        size_high: u32,
+        size_low: u32,
+        links: u32,
+        index_high: u32,
+        index_low: u32,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateFileW(
+            name: *const u16,
+            access: u32,
+            share: u32,
+            attrs: *const SECURITY_ATTRIBUTES,
+            disposition: u32,
+            flags: u32,
+            template: *mut c_void,
+        ) -> *mut c_void;
+        fn GetFileInformationByHandle(
+            handle: *mut c_void,
+            info: *mut ByHandleFileInformation,
+        ) -> i32;
+        fn SetFileInformationByHandle(
+            handle: *mut c_void,
+            class: i32,
+            info: *const c_void,
+            size: u32,
+        ) -> i32;
+        fn LocalFree(mem: *mut c_void) -> *mut c_void;
+    }
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn GetSecurityInfo(
+            handle: *mut c_void,
+            object_type: i32,
+            info: u32,
+            owner: *mut *mut c_void,
+            group: *mut *mut c_void,
+            dacl: *mut *mut c_void,
+            sacl: *mut *mut c_void,
+            descriptor: *mut *mut c_void,
+        ) -> u32;
+    }
+
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const DELETE: u32 = 0x0001_0000;
+    const OPEN_EXISTING: u32 = 3;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_DISPOSITION_INFO: i32 = 4;
+    const SE_FILE_OBJECT: i32 = 1;
+    const OWNER_SECURITY_INFORMATION: u32 = 1;
+
+    /// Opens `path` exclusively without following a final reparse point. Directories
+    /// open too (backup semantics) so the attribute check, not an open error, rejects them.
+    pub fn open(path: &Path) -> io::Result<File> {
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: `wide` is NUL-terminated and outlives the call; the handle is
+        // owned by the returned `File`, which closes it.
+        unsafe {
+            let handle = CreateFileW(
+                wide.as_ptr(),
+                GENERIC_READ | DELETE,
+                0,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+                std::ptr::null_mut(),
+            );
+            if handle as isize == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(File::from_raw_handle(handle))
+        }
+    }
+
+    pub fn attributes(file: &File) -> io::Result<u32> {
+        // SAFETY: the handle is valid for the life of `file`; the out struct is local.
+        unsafe {
+            let mut info: ByHandleFileInformation = std::mem::zeroed();
+            if GetFileInformationByHandle(file.as_raw_handle(), &mut info) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(info.attributes)
+        }
+    }
+
+    /// Marks the open file for deletion when its handle closes.
+    pub fn mark_delete(file: &File) -> io::Result<()> {
+        // FILE_DISPOSITION_INFO { BOOLEAN DeleteFile }
+        let delete: u8 = 1;
+        // SAFETY: valid handle opened with DELETE access; the buffer is 1 byte as declared.
+        let ok = unsafe {
+            SetFileInformationByHandle(
+                file.as_raw_handle(),
+                FILE_DISPOSITION_INFO,
+                &delete as *const u8 as *const c_void,
+                1,
+            )
+        };
+        if ok == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// True when the file's owner is the user of this process's token.
+    pub fn owned_by_current_user(file: &File) -> bool {
+        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows_sys::Win32::Security::{
+            EqualSid, GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER,
+        };
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+        // SAFETY: plain Win32 calls on local buffers; the descriptor and token are released.
+        unsafe {
+            let mut owner: *mut c_void = std::ptr::null_mut();
+            let mut descriptor: *mut c_void = std::ptr::null_mut();
+            if GetSecurityInfo(
+                file.as_raw_handle(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                &mut owner,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut descriptor,
+            ) != 0
+            {
+                return false;
+            }
+            let mut mine = false;
+            let mut token: HANDLE = std::ptr::null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) != 0 {
+                let mut needed = 0u32;
+                GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed);
+                if needed > 0 {
+                    // u64 elements keep the buffer 8-byte aligned for TOKEN_USER.
+                    let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
+                    if GetTokenInformation(
+                        token,
+                        TokenUser,
+                        buf.as_mut_ptr() as *mut c_void,
+                        needed,
+                        &mut needed,
+                    ) != 0
+                    {
+                        let user = &*(buf.as_ptr() as *const TOKEN_USER);
+                        mine = EqualSid(user.User.Sid, owner) != 0;
+                    }
+                }
+                CloseHandle(token);
+            }
+            LocalFree(descriptor);
+            mine
+        }
+    }
+}
+
+/// Opens `path` once, rejects non-regular files, reads through the handle and
+/// marks the same handle for deletion. Returns (read result, delete result); a
+/// rejected path is neither read nor deleted.
+#[cfg(windows)]
+fn read_and_delete(path: &Path) -> (io::Result<Vec<u8>>, io::Result<()>) {
+    use std::io::Read;
+    let mut file = match win::open(path) {
+        Ok(f) => f,
+        Err(e) => return (Err(e), Ok(())),
+    };
+    match win::attributes(&file) {
+        Ok(attrs) => {
+            if let Err(why) = reject_attrs(attrs) {
+                return (
+                    Err(io::Error::new(io::ErrorKind::InvalidInput, why)),
+                    Ok(()),
+                );
+            }
+        }
+        Err(e) => return (Err(e), Ok(())),
+    }
+    let mut bytes = Vec::new();
+    let read = file.read_to_end(&mut bytes).map(|_| bytes);
+    // The secret must not outlive this call, even when reading failed.
+    let removed = win::mark_delete(&file);
+    (read, removed)
+}
+
+#[cfg(not(windows))]
+fn read_and_delete(path: &Path) -> (io::Result<Vec<u8>>, io::Result<()>) {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_file() => (std::fs::read(path), std::fs::remove_file(path)),
+        Ok(_) => (
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "handoff path is not a regular file",
+            )),
+            Ok(()),
+        ),
+        Err(e) => (Err(e), Ok(())),
+    }
+}
+
+/// Deletes `<temp>/sqlaudit-handoff-*.json` files older than `max_age` that are
+/// owned by the current user and are plain files. Best effort: errors are ignored
+/// and links are never followed.
+pub fn sweep_stale(dir: &Path, max_age: std::time::Duration) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if is_handoff_file(&path) && is_stale(&path, max_age) {
+            delete_owned_file(&path);
+        }
+    }
+}
+
+fn is_stale(path: &Path, max_age: std::time::Duration) -> bool {
+    std::fs::symlink_metadata(path)
+        .ok()
+        .filter(|m| m.file_type().is_file())
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age > max_age)
+}
+
+#[cfg(windows)]
+fn delete_owned_file(path: &Path) {
+    let Ok(file) = win::open(path) else {
+        return;
+    };
+    let plain = win::attributes(&file).is_ok_and(|a| reject_attrs(a).is_ok());
+    if plain && win::owned_by_current_user(&file) {
+        let _ = win::mark_delete(&file);
+    }
+}
+
+#[cfg(not(windows))]
+fn delete_owned_file(path: &Path) {
+    let _ = std::fs::remove_file(path);
+}
+
 /// Reads the handoff file and deletes it, even when its content is invalid.
-/// Files that are not handoff files are neither read nor deleted.
+/// Files that are not handoff files are neither read nor deleted, and reparse
+/// points and directories are rejected without being followed.
 pub fn take(path: &Path) -> Result<Vec<String>, String> {
     if !is_handoff_file(path) {
         return Err(format!("not a handoff file: {}", path.display()));
     }
-    let read = std::fs::read(path);
-    let removed = std::fs::remove_file(path);
+    let (read, removed) = read_and_delete(path);
     let bytes = read.map_err(|e| format!("cannot read handoff file: {e}"))?;
     let args = decode(&bytes)?;
     removed.map_err(|e| format!("cannot delete handoff file: {e}"))?;
@@ -315,6 +592,96 @@ mod tests {
         assert!(take(&path).is_err());
         assert!(path.exists());
         let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn take_rejects_directories_and_links() {
+        let dir = scratch("links");
+        // A directory with a handoff-looking name is neither read nor removed.
+        let fake_dir = dir.join(format!("{FILE_PREFIX}dir.json"));
+        std::fs::create_dir(&fake_dir).unwrap();
+        assert!(take(&fake_dir).is_err());
+        assert!(fake_dir.is_dir());
+        let _ = std::fs::remove_dir(&fake_dir);
+
+        // A link to a valid handoff must not be followed; the target survives.
+        let target = write(&dir, &tricky()).unwrap();
+        let link = dir.join(format!("{FILE_PREFIX}link.json"));
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&target, &link).is_ok();
+        #[cfg(not(windows))]
+        let linked = std::os::unix::fs::symlink(&target, &link).is_ok();
+        if linked {
+            assert!(take(&link).is_err(), "a symlink must be rejected");
+            assert!(target.exists(), "the link target must not be touched");
+            let _ = std::fs::remove_file(&link);
+        }
+
+        #[cfg(windows)]
+        {
+            let junction_target = dir.join("jt");
+            std::fs::create_dir(&junction_target).unwrap();
+            let junction = dir.join(format!("{FILE_PREFIX}junction.json"));
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&junction)
+                .arg(&junction_target)
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+            if made {
+                assert!(take(&junction).is_err(), "a junction must be rejected");
+                assert!(junction_target.is_dir());
+                let _ = std::fs::remove_dir(&junction);
+            }
+            let _ = std::fs::remove_dir(&junction_target);
+        }
+        let _ = std::fs::remove_file(&target);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn reject_attrs_flags_reparse_points_and_directories() {
+        assert!(reject_attrs(0x80).is_ok());
+        assert!(reject_attrs(0x20).is_ok());
+        assert!(reject_attrs(0x400).is_err());
+        assert!(reject_attrs(0x10).is_err());
+        assert!(reject_attrs(0x410).is_err());
+    }
+
+    #[test]
+    fn sweep_deletes_only_old_matching_files() {
+        use std::time::{Duration, SystemTime};
+        let dir = scratch("sweep");
+        let old_match = dir.join(format!("{FILE_PREFIX}old.json"));
+        let new_match = dir.join(format!("{FILE_PREFIX}new.json"));
+        let old_other = dir.join("other-old.json");
+        let old_wrong_ext = dir.join(format!("{FILE_PREFIX}old.txt"));
+        for f in [&old_match, &new_match, &old_other, &old_wrong_ext] {
+            std::fs::write(f, b"[]").unwrap();
+        }
+        let old = SystemTime::now() - Duration::from_secs(3600);
+        for f in [&old_match, &old_other, &old_wrong_ext] {
+            std::fs::File::options()
+                .write(true)
+                .open(f)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        let old_dir = dir.join(format!("{FILE_PREFIX}olddir.json"));
+        std::fs::create_dir(&old_dir).unwrap();
+        sweep_stale(&dir, Duration::from_secs(600));
+        assert!(!old_match.exists());
+        assert!(new_match.exists());
+        assert!(old_other.exists());
+        assert!(old_wrong_ext.exists());
+        assert!(old_dir.is_dir());
+        for f in [&new_match, &old_other, &old_wrong_ext] {
+            let _ = std::fs::remove_file(f);
+        }
+        let _ = std::fs::remove_dir(&old_dir);
         let _ = std::fs::remove_dir(&dir);
     }
 

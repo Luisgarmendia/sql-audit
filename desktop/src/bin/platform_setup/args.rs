@@ -13,6 +13,17 @@ pub const OVERRIDE_KEYS: [&str; 6] = [
     "LAUNCH",
 ];
 
+const KNOWN_OPTIONS: [&str; 8] = [
+    "quiet",
+    "q",
+    "silent",
+    "installdir",
+    "extract",
+    "datadir",
+    "uninstall",
+    "keepdata",
+];
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Args {
     pub quiet: bool,
@@ -57,6 +68,15 @@ fn classify(arg: &str) -> Option<(String, Option<String>)> {
     None
 }
 
+/// Option name for error messages: only the known names are echoed, never free text.
+fn option_label(name: &str) -> &str {
+    if KNOWN_OPTIONS.contains(&name) {
+        name
+    } else {
+        "<unrecognised>"
+    }
+}
+
 /// True when any argument asks for unattended mode: such runs must never open a window.
 pub fn wants_quiet(args: &[String]) -> bool {
     args.iter().any(|a| {
@@ -78,7 +98,12 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
                 ("installdir", Some(v)) if !v.is_empty() => out.install_dir = Some(v.into()),
                 ("datadir", Some(v)) if !v.is_empty() => out.data_dir = Some(v.into()),
                 ("extract", Some(v)) if !v.is_empty() => out.extract = Some(v.into()),
-                _ => return Err(format!("unknown or incomplete option: {name}")),
+                _ => {
+                    return Err(format!(
+                        "unknown or incomplete option: {}",
+                        option_label(&name)
+                    ))
+                }
             }
             continue;
         }
@@ -89,7 +114,10 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
             {
                 let key = key.to_ascii_uppercase();
                 if !OVERRIDE_KEYS.contains(&key.as_str()) {
-                    return Err(format!("unknown variable: {key}"));
+                    return Err(format!(
+                        "unknown variable: {}",
+                        key.chars().take(32).collect::<String>()
+                    ));
                 }
                 match key.as_str() {
                     "LAUNCH" => {
@@ -105,7 +133,12 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
                 }
                 out.overrides.push((key, value.to_string()));
             }
-            _ => return Err(format!("unrecognised argument: {arg}")),
+            _ => {
+                return Err(format!(
+                    "unrecognised argument: {}",
+                    crate::log::arg_label(arg)
+                ))
+            }
         }
     }
     Ok(out)
@@ -209,6 +242,20 @@ mod tests {
                 ("LAUNCH".into(), "1".into()),
             ]
         );
+    }
+
+    #[test]
+    fn unknown_argument_errors_never_contain_the_value() {
+        for bad in [
+            "SQL-PASSWORD=Hunter2!",
+            "SQL PASSWORD=Hunter2!",
+            "--weird=Hunter2!",
+            "Hunter2!",
+            "--Hunter2!",
+        ] {
+            let e = p(&[bad]).unwrap_err();
+            assert!(!e.contains("Hunter2"), "{e}");
+        }
     }
 
     #[test]

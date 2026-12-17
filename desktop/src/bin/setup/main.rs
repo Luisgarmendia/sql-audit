@@ -19,6 +19,8 @@ mod ui;
 fn main() {
     let raw_argv: Vec<String> = std::env::args().skip(1).collect();
     log::init("sqlaudit-agent-setup.log", "SQL Audit Platform Agent Setup");
+    // A parent killed during the UAC wait leaves its handoff file behind.
+    handoff::sweep_stale(&std::env::temp_dir(), std::time::Duration::from_secs(600));
     let argv = match handoff::resolve(raw_argv.clone()) {
         Ok(a) => a,
         Err(e) => {

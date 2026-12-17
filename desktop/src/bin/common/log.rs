@@ -40,21 +40,56 @@ pub fn temp_log_path(log_name: &str) -> PathBuf {
     }
 }
 
-fn is_secret_override_key(key: &str) -> bool {
+/// Keys whose values are known not to be secret (options of both setups and the
+/// `agent.conf` / platform override keys they accept). Every other `KEY=value`
+/// is treated as a secret, whatever its name.
+const NON_SECRET_KEYS: [&str; 20] = [
+    "HTTP_ADDR",
+    "GRPC_ADDR",
+    "INSTALL_DIR",
+    "DATA_DIR",
+    "ADVERTISE_ADDR",
+    "LAUNCH",
+    "SQL_HOST",
+    "SQL_PORT",
+    "SQL_AUTH",
+    "SQL_USER",
+    "SQL_TRUST_CERT",
+    "AUDIT_PATH",
+    "CATEGORIES",
+    "START_FROM",
+    "POLL_SECONDS",
+    "INSTANCE_ID",
+    "CONTROLD_ADDR",
+    "INSTALLDIR",
+    "DATADIR",
+    "EXTRACT",
+];
+
+/// True when `key` (an override key or `/option` name) may be logged with its value.
+pub fn is_non_secret_key(key: &str) -> bool {
     let norm = key
         .trim()
         .trim_start_matches(['/', '-'])
         .to_ascii_uppercase();
-    ["PASSWORD", "PASSWD", "SECRET", "TOKEN"]
-        .iter()
-        .any(|needle| norm.contains(needle))
+    NON_SECRET_KEYS.contains(&norm.as_str())
 }
 
-/// Replaces the value of a secret override argument (`SQL_PASSWORD=...`, `PASSWORD=...`).
+/// Replaces the value of every `KEY=value` argument whose key is not allowlisted.
 pub fn redact_arg(arg: &str) -> String {
     match arg.split_once('=') {
-        Some((key, _)) if is_secret_override_key(key) => format!("{key}=<redacted>"),
+        Some((key, _)) if !is_non_secret_key(key) => format!("{key}=<redacted>"),
         _ => arg.to_string(),
+    }
+}
+
+/// Describes an argument in an error message without its value: the text before
+/// the first `=` (truncated), or `<redacted>` when there is no `=` (the whole
+/// argument could then be a bare secret).
+pub fn arg_label(arg: &str) -> String {
+    match arg.split_once('=') {
+        Some((key, _)) => key.chars().take(32).collect(),
+        None => "<redacted>".to_string(),
     }
 }
 
@@ -366,6 +401,33 @@ fn spawn_notepad(_path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unlisted_keys_are_redacted_and_listed_keys_are_not() {
+        assert_eq!(redact_arg("SQL_PWD=x"), "SQL_PWD=<redacted>");
+        assert_eq!(redact_arg("sql_pwd=x"), "sql_pwd=<redacted>");
+        assert_eq!(
+            redact_arg("SQL-PASSWORD=Hunter2!"),
+            "SQL-PASSWORD=<redacted>"
+        );
+        assert_eq!(
+            redact_arg("SQL PASSWORD=Hunter2!"),
+            "SQL PASSWORD=<redacted>"
+        );
+        assert_eq!(redact_arg("SQL_HOST=db1"), "SQL_HOST=db1");
+        assert_eq!(redact_arg("sql_host=db1"), "sql_host=db1");
+        assert_eq!(redact_arg("/installdir=C:\\A"), "/installdir=C:\\A");
+        assert_eq!(redact_arg("/quiet"), "/quiet");
+    }
+
+    #[test]
+    fn arg_label_never_carries_the_value() {
+        assert_eq!(arg_label("SQL-PASSWORD=Hunter2!"), "SQL-PASSWORD");
+        assert_eq!(arg_label("SQL PASSWORD=Hunter2!"), "SQL PASSWORD");
+        assert_eq!(arg_label("Hunter2!"), "<redacted>");
+        assert_eq!(arg_label(&format!("{}=x", "K".repeat(100))).len(), 32);
+        assert_eq!(arg_label(&"K".repeat(100)), "<redacted>");
+    }
 
     #[test]
     fn redacts_secret_override_values() {

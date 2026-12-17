@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+const KNOWN_OPTIONS: [&str; 5] = ["quiet", "q", "silent", "installdir", "extract"];
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Args {
     pub quiet: bool,
@@ -42,6 +44,15 @@ fn classify(arg: &str) -> Option<(String, Option<String>)> {
     None
 }
 
+/// Option name for error messages: only the known names are echoed, never free text.
+fn option_label(name: &str) -> &str {
+    if KNOWN_OPTIONS.contains(&name) {
+        name
+    } else {
+        "<unrecognised>"
+    }
+}
+
 /// True when any argument asks for unattended mode: such runs must never open a window.
 pub fn wants_quiet(args: &[String]) -> bool {
     args.iter()
@@ -56,7 +67,12 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
                 ("quiet" | "q" | "silent", None) => out.quiet = true,
                 ("installdir", Some(v)) if !v.is_empty() => out.install_dir = Some(v.into()),
                 ("extract", Some(v)) if !v.is_empty() => out.extract = Some(v.into()),
-                _ => return Err(format!("unknown or incomplete option: {name}")),
+                _ => {
+                    return Err(format!(
+                        "unknown or incomplete option: {}",
+                        option_label(&name)
+                    ))
+                }
             }
             continue;
         }
@@ -68,7 +84,12 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
                 out.overrides
                     .push((key.to_ascii_uppercase(), value.to_string()));
             }
-            _ => return Err(format!("unrecognised argument: {arg}")),
+            _ => {
+                return Err(format!(
+                    "unrecognised argument: {}",
+                    crate::log::arg_label(arg)
+                ))
+            }
         }
     }
     Ok(out)
@@ -136,6 +157,20 @@ mod tests {
                 ("SQL_USER".into(), String::new())
             ]
         );
+    }
+
+    #[test]
+    fn unknown_argument_errors_never_contain_the_value() {
+        for bad in [
+            "SQL-PASSWORD=Hunter2!",
+            "SQL PASSWORD=Hunter2!",
+            "--weird=Hunter2!",
+            "Hunter2!",
+            "--Hunter2!",
+        ] {
+            let e = p(&[bad]).unwrap_err();
+            assert!(!e.contains("Hunter2"), "{e}");
+        }
     }
 
     #[test]
