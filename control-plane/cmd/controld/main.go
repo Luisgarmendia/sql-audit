@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -168,30 +169,34 @@ func issueAgent(args []string, getenv func(string) string, log *slog.Logger) err
 		if v := getenv("CONTROLD_DATA_DIR"); v != "" {
 			return v
 		}
-		return "controld-data"
-	}(), "CA data directory (env CONTROLD_DATA_DIR)")
-	dbPath := fs.String("db-path", func() string {
-		if v := getenv("CONTROLD_DB_PATH"); v != "" {
-			return v
-		}
-		return "controld.db"
-	}(), "database holding the certificate registry; use the daemon's database (env CONTROLD_DB_PATH)")
+		return svc.DefaultDataDir()
+	}(), "CA data directory (env CONTROLD_DATA_DIR; default: the service data directory)")
+	dbPath := fs.String("db-path", getenv("CONTROLD_DB_PATH"),
+		"existing database of the daemon, holding the certificate registry (env CONTROLD_DB_PATH; default <data-dir>/controld.db)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *id == "" || *out == "" {
 		return errors.New("--instance-id and --out are required")
 	}
+	if *dbPath == "" {
+		*dbPath = filepath.Join(*dataDir, "controld.db")
+	}
+	// Open the daemon's database without creating it and require the instance
+	// before touching the CA or writing anything.
+	st, err := store.OpenExisting(*dbPath)
+	if err != nil {
+		return fmt.Errorf("open store (is --data-dir/--db-path the daemon's?): %w", err)
+	}
+	defer func() { _ = st.Close() }()
+	if _, err := st.GetInstance(context.Background(), *id); err != nil {
+		return fmt.Errorf("instance %q: %w", *id, err)
+	}
 	authority, mk, err := openCA(*dataDir, getenv, log)
 	if err != nil {
 		return err
 	}
 	clear(mk)
-	st, err := store.Open(*dbPath)
-	if err != nil {
-		return fmt.Errorf("open store: %w", err)
-	}
-	defer func() { _ = st.Close() }()
 	if err := authority.WriteAgentFiles(context.Background(), st, *id, *out); err != nil {
 		return fmt.Errorf("issue agent files: %w", err)
 	}

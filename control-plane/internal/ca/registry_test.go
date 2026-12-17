@@ -93,3 +93,30 @@ func TestIssueFailsWithoutRecorderOrWhenRecordingFails(t *testing.T) {
 		t.Fatal("client.key written although recording failed")
 	}
 }
+
+func TestWriteAgentFilesRecordsOnlyWhenFilesAreWritten(t *testing.T) {
+	c := newCA(t)
+	ctx := context.Background()
+
+	// Output location that cannot be created: nothing may be recorded.
+	blocker := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec := &memRec{}
+	if err := c.WriteAgentFiles(ctx, rec, "demo", filepath.Join(blocker, "out")); err == nil {
+		t.Fatal("WriteAgentFiles succeeded into an uncreatable directory")
+	}
+	if len(rec.certs) != 0 {
+		t.Fatalf("recorded %+v although no files were delivered", rec.certs)
+	}
+
+	// Recording failure: no key, certificate or temp file is left behind.
+	out := filepath.Join(t.TempDir(), "o")
+	if err := c.WriteAgentFiles(ctx, &memRec{err: errors.New("disk full")}, "demo", out); err == nil {
+		t.Fatal("WriteAgentFiles succeeded although recording failed")
+	}
+	if left, _ := os.ReadDir(out); len(left) != 0 {
+		t.Fatalf("files left after a recording failure: %v", left)
+	}
+}

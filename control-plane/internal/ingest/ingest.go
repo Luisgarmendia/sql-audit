@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 
 	pb "github.com/sqlaudit/control-plane/internal/pb/audit/v1"
@@ -123,9 +124,13 @@ func toStore(e *pb.AuditEvent, receivedAt time.Time) (store.Event, bool) {
 // (no or invalid client certificate) still fail the whole stream.
 func (s *Server) ReportEvents(stream pb.AuditService_ReportEventsServer) error {
 	ctx := stream.Context()
-	identity, err := s.identify(ctx)
+	identity, serial, err := s.identifyCert(ctx)
 	if err != nil {
 		return err
+	}
+	remote := ""
+	if p, ok := peer.FromContext(ctx); ok {
+		remote = remoteAddr(p)
 	}
 	var accepted, rejected, duplicates uint64
 	var emptyInstance, mismatchedInstance uint64
@@ -135,6 +140,13 @@ func (s *Server) ReportEvents(stream pb.AuditService_ReportEventsServer) error {
 	flush := func() error {
 		if len(batch) == 0 {
 			return nil
+		}
+		// The stream may outlive the certificate: re-check before storing.
+		if serial != "" {
+			if err := s.checkCert(ctx, identity, serial, remote); err != nil {
+				batch = batch[:0]
+				return err
+			}
 		}
 		a, d, rej, err := s.store.InsertBatch(ctx, batch)
 		batch = batch[:0]

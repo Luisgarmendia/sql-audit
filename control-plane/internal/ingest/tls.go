@@ -44,6 +44,13 @@ func ServerTLS(certFile, keyFile, caFile string) (credentials.TransportCredentia
 // the RPC. Connections without TLS are rejected unless the server was built
 // with AllowInsecure, in which case the identity is empty.
 func (s *Server) identify(ctx context.Context) (string, error) {
+	id, _, err := s.identifyCert(ctx)
+	return id, err
+}
+
+// identifyCert is identify that also returns the leaf serial (empty in
+// insecure mode) so a long-lived stream can re-check revocation later.
+func (s *Server) identifyCert(ctx context.Context) (identity, serial string, err error) {
 	p, ok := peer.FromContext(ctx)
 	var info credentials.TLSInfo
 	if ok {
@@ -51,40 +58,49 @@ func (s *Server) identify(ctx context.Context) (string, error) {
 	}
 	if !ok {
 		if s.allowInsecure {
-			return "", nil
+			return "", "", nil
 		}
-		return "", status.Error(codes.Unauthenticated, "client certificate required")
+		return "", "", status.Error(codes.Unauthenticated, "client certificate required")
 	}
 	if len(info.State.VerifiedChains) == 0 || len(info.State.VerifiedChains[0]) == 0 {
-		return "", status.Error(codes.Unauthenticated, "client certificate required")
+		return "", "", status.Error(codes.Unauthenticated, "client certificate required")
 	}
 	leaf := info.State.VerifiedChains[0][0]
 	id, err := ca.ClientIdentity(leaf)
 	if err != nil {
 		s.log.Warn("invalid client certificate identity", "error", err)
-		return "", status.Error(codes.Unauthenticated, "invalid client certificate identity")
+		return "", "", status.Error(codes.Unauthenticated, "invalid client certificate identity")
 	}
-	// Revocation is checked before any handler writes. Each call costs at
-	// most two primary-key lookups (see store.CertificateStatus), so there is
-	// no cache to invalidate and a revocation applies to the next RPC.
-	serial := ca.SerialHex(leaf)
+	serial = ca.SerialHex(leaf)
+	if err := s.checkCert(ctx, id, serial, remoteAddr(p)); err != nil {
+		return "", "", err
+	}
+	return id, serial, nil
+}
+
+// checkCert applies the revocation rules to a verified certificate. It runs
+// before any handler writes and, for ReportEvents, again before every batch is
+// stored. Each call costs at most two primary-key lookups (see
+// store.CertificateStatus), so there is no cache to invalidate and a
+// revocation applies to the next RPC or batch.
+func (s *Server) checkCert(ctx context.Context, id, serial, remote string) error {
 	cs, err := s.store.CertificateStatus(ctx, serial, id)
 	if err != nil {
 		s.log.Error("certificate status lookup failed", "agent_id", id, "serial", serial, "error", err)
-		return "", status.Error(codes.Internal, "certificate status check failed")
+		return status.Error(codes.Internal, "certificate status check failed")
 	}
 	switch {
 	case cs.Revoked || (!cs.Known && cs.IdentityRevoked):
-		s.logOnce(s.loggedDeny, serial+"@"+remoteAddr(p), func() {
+		s.logOnce(s.loggedDeny, serial+"@"+remote, func() {
 			s.log.Warn("revoked client certificate rejected", "agent_id", id, "serial", serial)
 		})
-		return "", status.Error(codes.PermissionDenied, "client certificate revoked")
+		return status.Error(codes.PermissionDenied, "client certificate revoked")
 	case !cs.Known:
 		s.logOnce(s.loggedUnreg, serial, func() {
 			s.log.Warn("unregistered certificate", "agent_id", id, "serial", serial)
 		})
 	}
-	return id, nil
+	return nil
 }
 
 func remoteAddr(p *peer.Peer) string {

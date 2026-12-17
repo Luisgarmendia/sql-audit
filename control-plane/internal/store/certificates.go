@@ -31,7 +31,8 @@ type IssuedCert struct {
 // CertStatus is what the ingest path needs to know about a presented client
 // certificate. Known reports whether its serial is in the registry; Revoked is
 // the registry state of that serial. IdentityRevoked is only filled for an
-// unknown serial: the instance the certificate names is revoked.
+// unknown serial: the instance the certificate names was ever revoked (sticky:
+// issuing a fresh certificate does not clear it).
 type CertStatus struct {
 	Known           bool
 	Revoked         bool
@@ -41,7 +42,8 @@ type CertStatus struct {
 // RecordCertificate stores an issued certificate. Recording a client
 // certificate also clears the revoked state of its instance (the older serials
 // stay revoked): issuing a fresh certificate is how an admin re-enables an
-// agent. Both happen in one transaction.
+// agent. Both happen in one transaction. It never clears legacy_revoked_at, so
+// unregistered certificates of a once-revoked identity stay rejected.
 func (s *Store) RecordCertificate(ctx context.Context, c IssuedCert) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -79,7 +81,7 @@ func (s *Store) CertificateStatus(ctx context.Context, serial, identity string) 
 	if !errors.Is(err, sql.ErrNoRows) {
 		return CertStatus{}, fmt.Errorf("look up certificate %s: %w", serial, err)
 	}
-	err = s.db.QueryRowContext(ctx, `SELECT revoked_at FROM instances WHERE id = ?`, identity).Scan(&revoked)
+	err = s.db.QueryRowContext(ctx, `SELECT legacy_revoked_at FROM instances WHERE id = ?`, identity).Scan(&revoked)
 	if errors.Is(err, sql.ErrNoRows) {
 		return CertStatus{}, nil
 	}
@@ -107,6 +109,10 @@ func (s *Store) RevokeInstance(ctx context.Context, instanceID, reason string, n
 	if _, err := tx.ExecContext(ctx, `UPDATE instances SET revoked_at = ?, revoked_reason = ?
 		WHERE id = ? AND revoked_at IS NULL`, ts, reason, instanceID); err != nil {
 		return fmt.Errorf("revoke instance %s: %w", instanceID, err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE instances SET legacy_revoked_at = ?
+		WHERE id = ? AND legacy_revoked_at IS NULL`, ts, instanceID); err != nil {
+		return fmt.Errorf("revoke legacy certificates of instance %s: %w", instanceID, err)
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE issued_certificates SET revoked_at = ?, revoked_reason = ?
 		WHERE identity = ? AND kind = ? AND revoked_at IS NULL`, ts, reason, instanceID, CertKindClient); err != nil {

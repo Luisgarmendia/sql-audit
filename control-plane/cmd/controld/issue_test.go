@@ -15,6 +15,7 @@ import (
 func TestIssueAgentRecordsCertificateInRegistry(t *testing.T) {
 	dir, out := t.TempDir(), filepath.Join(t.TempDir(), "out")
 	dbPath := filepath.Join(dir, "controld.db")
+	seedDB(t, dbPath, "cli-agent")
 	getenv := func(string) string { return "" }
 	args := []string{"--instance-id", "cli-agent", "--out", out, "--data-dir", dir, "--db-path", dbPath}
 	if err := issueAgent(args, getenv, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {

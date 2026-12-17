@@ -445,8 +445,8 @@ func TestPrepareAgentRejectsUnsafeInstanceIDs(t *testing.T) {
 	if err == nil {
 		t.Fatal("unsafe id accepted")
 	}
-	if !strings.Contains(err.Error(), "identity") {
-		t.Fatalf("error does not surface the CA identity error: %v", err)
+	if got, lerr := st.ListCertificates(ctx, "bad/id"); lerr != nil || len(got) != 0 {
+		t.Fatalf("unsafe id left registry entries %+v (err %v)", got, lerr)
 	}
 	if buf.Len() != 0 {
 		t.Fatalf("rejected id wrote %d bytes", buf.Len())
@@ -462,6 +462,9 @@ func TestPrepareAgentRejectsUnsafeInstanceIDs(t *testing.T) {
 	buf.Reset()
 	if _, err := PrepareAgent(ctx, st, authority, opts, "bad id", &buf); err == nil {
 		t.Fatal("shell-unsafe id accepted")
+	}
+	if got, lerr := st.ListCertificates(ctx, "bad id"); lerr != nil || len(got) != 0 {
+		t.Fatalf("shell-unsafe id left registry entries %+v (err %v)", got, lerr)
 	}
 	if buf.Len() != 0 {
 		t.Fatalf("rejected id wrote %d bytes", buf.Len())

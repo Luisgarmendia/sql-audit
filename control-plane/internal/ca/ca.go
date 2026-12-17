@@ -286,27 +286,72 @@ func (c *CA) issue(ctx context.Context, rec Recorder, tmpl *x509.Certificate, ki
 // WriteAgentFiles issues a client certificate for identity and writes
 // client.crt, client.key (mode 0600) and ca.crt into outDir, the files a
 // prepared agent needs. It refuses to overwrite existing files.
-func (c *CA) WriteAgentFiles(ctx context.Context, rec Recorder, identity, outDir string) error {
-	for _, n := range []string{"client.crt", "client.key", "ca.crt"} {
+//
+// The files are staged under temporary names first; the certificate is
+// recorded (which clears the instance's revoked state) only once all of them
+// are written, and the final names appear only after recording, so a failure
+// never leaves a registered certificate whose key was not delivered.
+func (c *CA) WriteAgentFiles(ctx context.Context, rec Recorder, identity, outDir string) (err error) {
+	names := []string{"client.crt", "client.key", "ca.crt"}
+	for _, n := range names {
 		if _, err := os.Stat(filepath.Join(outDir, n)); err == nil {
 			return fmt.Errorf("%s already exists in %s", n, outDir)
 		}
 	}
-	certPEM, keyPEM, err := c.IssueClientCert(ctx, rec, identity)
+	// Mint without recording; the real recorder runs after staging.
+	var issued store.IssuedCert
+	certPEM, keyPEM, err := c.IssueClientCert(ctx, recorderFunc(func(_ context.Context, ic store.IssuedCert) error {
+		issued = ic
+		return nil
+	}), identity)
 	if err != nil {
 		return err
 	}
 	defer clear(keyPEM)
+	if rec == nil {
+		return errors.New("certificate recorder is required")
+	}
 	if err := os.MkdirAll(outDir, 0o700); err != nil {
 		return fmt.Errorf("create output dir: %w", err)
 	}
-	if err := writeFile(filepath.Join(outDir, "client.key"), keyPEM, 0o600); err != nil {
-		return err
+	files := []struct {
+		name string
+		data []byte
+		mode os.FileMode
+	}{
+		{"client.key", keyPEM, 0o600},
+		{"client.crt", certPEM, 0o644},
+		{"ca.crt", c.certPEM, 0o644},
 	}
-	if err := writeFile(filepath.Join(outDir, "client.crt"), certPEM, 0o644); err != nil {
-		return err
+	staged := make([]string, 0, len(files))
+	defer func() {
+		for _, tmp := range staged {
+			_ = os.Remove(tmp) // no-op for those already renamed
+		}
+	}()
+	for _, f := range files {
+		tmp, err := stageFile(filepath.Join(outDir, f.name), f.data, f.mode)
+		if err != nil {
+			return err
+		}
+		staged = append(staged, tmp)
 	}
-	return writeFile(filepath.Join(outDir, "ca.crt"), c.certPEM, 0o644)
+	if err := rec.RecordCertificate(ctx, issued); err != nil {
+		return fmt.Errorf("record certificate: %w", err)
+	}
+	for i, f := range files {
+		if err := os.Rename(staged[i], filepath.Join(outDir, f.name)); err != nil {
+			return fmt.Errorf("install %s: %w", f.name, err)
+		}
+	}
+	return nil
+}
+
+// recorderFunc adapts a function to Recorder.
+type recorderFunc func(ctx context.Context, c store.IssuedCert) error
+
+func (f recorderFunc) RecordCertificate(ctx context.Context, c store.IssuedCert) error {
+	return f(ctx, c)
 }
 
 func newSerial() (*big.Int, error) {
@@ -356,15 +401,29 @@ func newGCM(masterKey []byte) (cipher.AEAD, error) {
 
 // writeFile writes atomically (temp file + rename) with the given mode.
 func writeFile(path string, data []byte, mode os.FileMode) error {
+	name, err := stageFile(path, data, mode)
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(name, path); err != nil {
+		_ = os.Remove(name)
+		return fmt.Errorf("install %s: %w", path, err)
+	}
+	return nil
+}
+
+// stageFile writes data to a synced temporary file next to path with the given
+// mode and returns its name; the caller renames it into place or removes it.
+func stageFile(path string, data []byte, mode os.FileMode) (string, error) {
 	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp*")
 	if err != nil {
-		return fmt.Errorf("create temp file: %w", err)
+		return "", fmt.Errorf("create temp file: %w", err)
 	}
 	name := tmp.Name()
-	fail := func(err error) error {
+	fail := func(err error) (string, error) {
 		_ = tmp.Close()
 		_ = os.Remove(name)
-		return err
+		return "", err
 	}
 	if err := tmp.Chmod(mode); err != nil {
 		return fail(fmt.Errorf("chmod %s: %w", path, err))
@@ -377,11 +436,7 @@ func writeFile(path string, data []byte, mode os.FileMode) error {
 	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(name)
-		return fmt.Errorf("close %s: %w", path, err)
+		return "", fmt.Errorf("close %s: %w", path, err)
 	}
-	if err := os.Rename(name, path); err != nil {
-		_ = os.Remove(name)
-		return fmt.Errorf("install %s: %w", path, err)
-	}
-	return nil
+	return name, nil
 }

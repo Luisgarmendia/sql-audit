@@ -2,6 +2,7 @@ package ingest_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -134,6 +135,83 @@ func TestMTLSRePrepareAfterRevokeIssuesWorkingCertOldStaysRejected(t *testing.T)
 	}
 	if hb, fc, re := allThreeRPCs(ctx, env.dial(t, env.ca.CertPEM(), oldCert, oldKey), "inst1"); hb != codes.PermissionDenied || fc != codes.PermissionDenied || re != codes.PermissionDenied {
 		t.Fatalf("old cert: %v %v %v, want all PermissionDenied", hb, fc, re)
+	}
+}
+
+func TestMTLSLegacyRevocationIsStickyAfterRePrepare(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	env := startMTLS(t)
+	seedInstance(t, env, "legacy")
+	legacyCert, legacyKey, err := env.ca.IssueClientCert(ctx, discardRecorder{}, "legacy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := env.dial(t, env.ca.CertPEM(), legacyCert, legacyKey)
+	if hb, _, _ := allThreeRPCs(ctx, legacy, "legacy"); hb != codes.OK {
+		t.Fatalf("legacy cert before revoke: %v, want OK", hb)
+	}
+	if err := env.st.RevokeInstance(ctx, "legacy", "decommissioned", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	newCert, newKey, err := env.ca.IssueClientCert(ctx, env.st, "legacy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hb, fc, re := allThreeRPCs(ctx, env.dial(t, env.ca.CertPEM(), newCert, newKey), "legacy"); hb != codes.OK || fc != codes.OK || re != codes.OK {
+		t.Fatalf("re-prepared cert: %v %v %v, want all OK", hb, fc, re)
+	}
+	if hb, fc, re := allThreeRPCs(ctx, legacy, "legacy"); hb != codes.PermissionDenied || fc != codes.PermissionDenied || re != codes.PermissionDenied {
+		t.Fatalf("legacy cert after re-prepare: %v %v %v, want all PermissionDenied", hb, fc, re)
+	}
+}
+
+func TestMTLSRevocationAppliesToOpenReportEventsStream(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	env := startMTLS(t)
+	seedInstance(t, env, "inst1")
+	certPEM, keyPEM, err := env.ca.IssueClientCert(ctx, env.st, "inst1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := env.dial(t, env.ca.CertPEM(), certPEM, keyPEM)
+	stream, err := c.ReportEvents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const batch = 500 // one full store batch is flushed by the server
+	for i := 0; i < batch; i++ {
+		if err := stream.Send(ev(fmt.Sprintf("a-%d", i), uint64(i+1))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stored := func() int {
+		evs, err := env.st.QueryByInstance(ctx, "inst1", 5000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(evs)
+	}
+	for deadline := time.Now().Add(10 * time.Second); stored() < batch; {
+		if time.Now().After(deadline) {
+			t.Fatalf("first batch not stored: %d", stored())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := env.st.RevokeInstance(ctx, "inst1", "stolen", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < batch; i++ {
+		if err := stream.Send(ev(fmt.Sprintf("b-%d", i), uint64(batch+i+1))); err != nil {
+			break // the server already closed the stream
+		}
+	}
+	if _, err := stream.CloseAndRecv(); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("stream after revoke: %v, want PermissionDenied", err)
+	}
+	if n := stored(); n != batch {
+		t.Fatalf("stored events = %d, want %d (nothing from the revoked batch)", n, batch)
 	}
 }
 

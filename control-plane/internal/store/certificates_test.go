@@ -108,6 +108,11 @@ func TestCertificateRegistryLifecycle(t *testing.T) {
 	if s := status("05", "a"); !s.Known || s.Revoked {
 		t.Fatalf("fresh cert status = %+v", s)
 	}
+	// The legacy revocation is sticky: unregistered serials of the identity
+	// stay denied after the fresh certificate cleared the instance state.
+	if s := status("ff", "a"); s.Known || !s.IdentityRevoked {
+		t.Fatalf("legacy revocation cleared by RecordCertificate: %+v", s)
+	}
 	if s := status("01", "a"); !s.Revoked {
 		t.Fatalf("old serial no longer revoked: %+v", s)
 	}
