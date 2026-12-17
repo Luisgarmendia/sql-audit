@@ -34,13 +34,8 @@ func (s *server) smtpHostConfigured() bool {
 	return s.smtp.Configured()
 }
 
-type alarmFilterJSON struct {
-	Category string `json:"category,omitempty"`
-	Action   string `json:"action,omitempty"`
-	Success  *bool  `json:"success,omitempty"`
-	Instance string `json:"instance,omitempty"`
-	Database string `json:"database,omitempty"`
-}
+// alarmFilterJSON is the filter wire shape, shared with the store matcher.
+type alarmFilterJSON = store.AlarmFilter
 
 type alarmRuleResponse struct {
 	ID             string          `json:"id"`

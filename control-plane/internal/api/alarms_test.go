@@ -335,6 +335,92 @@ func TestResolveOpenIncidentDirectly(t *testing.T) {
 	}
 }
 
+func TestAlarmRuleFilterNewKeysAtAPI(t *testing.T) {
+	ruleBody := func(filter string) string {
+		return `{"name":"n","filter":` + filter + `,"group_by":["principal"],"threshold":1,"window_seconds":60,"notify_channel":"log"}`
+	}
+	t.Run("valid new keys round trip", func(t *testing.T) {
+		h, _ := newTestHandler(t)
+		filter := `{"object":{"contains":"Clientes"},"application":"App","principal":{"in":["a","b"]},"client_host":{"prefix":"h"},"action":{"ne":"x"},"success":true}`
+		w := alarmReq(h, "POST", "/api/alarm-rules", ruleBody(filter))
+		if w.Code != http.StatusCreated {
+			t.Fatalf("create = %d %s", w.Code, w.Body)
+		}
+		got := decode[struct {
+			Filter map[string]json.RawMessage `json:"filter"`
+		}](t, w)
+		for _, k := range []string{"object", "application", "principal", "client_host", "action", "success"} {
+			if _, ok := got.Filter[k]; !ok {
+				t.Errorf("response filter missing %q: %s", k, w.Body)
+			}
+		}
+	})
+	for _, tc := range []struct {
+		name, filter, key string
+	}{
+		{"unknown key", `{"bogus":"x"}`, "bogus"},
+		{"unknown operator", `{"object":{"matches":"x"}}`, "object"},
+		{"wrong type", `{"object":1}`, "object"},
+		{"empty in", `{"object":{"in":[]}}`, "object"},
+		{"too many in values", `{"object":{"in":["a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q","r","s","t","u"]}}`, "object"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _ := newTestHandler(t)
+			w := alarmReq(h, "POST", "/api/alarm-rules", ruleBody(tc.filter))
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400: %s", w.Code, w.Body)
+			}
+			if !strings.Contains(w.Body.String(), tc.key) {
+				t.Fatalf("error %s does not name key %q", w.Body, tc.key)
+			}
+			if l := alarmReq(h, "GET", "/api/alarm-rules", ""); strings.TrimSpace(l.Body.String()) != "[]" {
+				t.Fatalf("rejected input stored a rule: %s", l.Body)
+			}
+		})
+	}
+}
+
+func TestAlarmPreviewUsesNewFilterMatcher(t *testing.T) {
+	h, st := newTestHandler(t)
+	now := time.Now().UTC()
+	seed := func(id string, seq uint64, at time.Time, object, app, host, principal string) {
+		t.Helper()
+		ev := store.Event{
+			ID: id, OccurredAt: at, ReceivedAt: at, InstanceID: "i1", Engine: "sql_server",
+			Category: "login", Action: "LOGIN_FAILED", Principal: principal, Success: false,
+			Severity: "info", SessionID: "s", SequenceNo: seq, Raw: "{}",
+		}
+		if object != "" {
+			ev.ObjectName = strPtr(object)
+		}
+		if app != "" {
+			ev.ApplicationName = strPtr(app)
+		}
+		if host != "" {
+			ev.ClientHost = strPtr(host)
+		}
+		if err := st.Insert(context.Background(), ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed("e1", 1, now.Add(-3*time.Minute), "Clientes", "AppUno", "HostA", "alice")
+	seed("e2", 2, now.Add(-2*time.Minute), "Pedidos", "AppDos", "HostB", "bob")
+	seed("e3", 3, now.Add(-time.Minute), "", "", "", "carol")
+	body := `{"filter":{"object":{"contains":"cli"},"principal":{"in":["alice","bob"]}},"group_by":["principal"],"threshold":1,"window_seconds":600,"range":"24h"}`
+	w := alarmReq(h, "POST", "/api/alarm-rules/preview", body)
+	if w.Code != http.StatusOK {
+		t.Fatalf("preview = %d %s", w.Code, w.Body)
+	}
+	p := decode[alarmPreviewJSON](t, w)
+	if p.Matched != 1 || p.Total != 3 || len(p.Sample) != 1 {
+		t.Fatalf("matched/total/sample = %d/%d/%d, want 1/3/1", p.Matched, p.Total, len(p.Sample))
+	}
+	var principal string
+	if err := json.Unmarshal(p.Sample[0]["principal"], &principal); err != nil || principal != "alice" {
+		t.Fatalf("sample principal = %q (%v)", principal, err)
+	}
+}
+
 func TestAlarmRuleSilenceMinutesJSONAndPatch(t *testing.T) {
 	h, _ := newTestHandler(t)
 	type ruleJSON struct {
