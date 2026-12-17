@@ -64,8 +64,14 @@ function filenameFrom(res) {
 
 // Authenticated binary download. Resolves to { blob, filename } (filename is
 // the server-provided one, or "" when the header is absent).
-export async function apiDownload(path, { signal } = {}) {
-  const res = await fetch(path, { headers: authHeaders(undefined), signal });
+export async function apiDownload(path, { signal, method = "GET", body } = {}) {
+  const headers = {};
+  const init = { method, signal };
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(body);
+  }
+  const res = await fetch(path, { ...init, headers: authHeaders(undefined, headers) });
   if (!res.ok) throw await failFrom(res);
   return { blob: await res.blob(), filename: filenameFrom(res) };
 }

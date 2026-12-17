@@ -1,6 +1,6 @@
 <script>
-  import { onMount, untrack } from "svelte";
-  import { apiDownload, apiJSON, downloadBlob } from "./api.js";
+  import { onMount, tick, untrack } from "svelte";
+  import { ApiError, apiDownload, apiJSON, downloadBlob } from "./api.js";
   import { fmtBytes, fmtExact, fmtNumber, fmtRelative, fmtUtc } from "./format.js";
   import { t } from "./i18n.svelte.js";
   import SmtpSettings from "./SmtpSettings.svelte";
@@ -17,6 +17,23 @@
   let backupBusy = $state(false);
   let backupError = $state("");
   let backupNotice = $state("");
+  let backupOpen = $state(false);
+  let passphrase = $state("");
+  let passphrase2 = $state("");
+  let backupBtn = $state();
+  let passInput = $state();
+
+  const MIN_PASS = 12;
+  let longEnough = $derived(passphrase.length >= MIN_PASS);
+  let matches = $derived(passphrase.length > 0 && passphrase === passphrase2);
+  let passValid = $derived(longEnough && matches);
+  let strength = $derived.by(() => {
+    const p = passphrase;
+    if (!p) return 0;
+    const classes = [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter((r) => r.test(p)).length;
+    const score = (p.length >= 12 ? 1 : 0) + (p.length >= 16 ? 1 : 0) + (classes >= 3 ? 1 : 0);
+    return p.length < MIN_PASS ? 1 : score >= 3 ? 3 : score >= 2 ? 2 : 1;
+  });
 
   let loadSeq = 0;
   let lastToken = untrack(() => refreshToken);
@@ -90,25 +107,69 @@
       pad(d.getHours()) +
       pad(d.getMinutes()) +
       pad(d.getSeconds()) +
-      ".zip"
+      ".sqlbackup"
     );
   }
 
-  async function downloadBackup() {
+  function clearPass() {
+    passphrase = "";
+    passphrase2 = "";
+  }
+
+  async function openBackup() {
+    backupError = "";
+    backupNotice = "";
+    backupOpen = true;
+    await tick();
+    passInput?.focus();
+  }
+
+  async function closeBackup() {
     if (backupBusy) return;
+    clearPass();
+    backupOpen = false;
+    await tick();
+    backupBtn?.focus();
+  }
+
+  function backupKey(event) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeBackup();
+    }
+  }
+
+  async function downloadBackup(event) {
+    event?.preventDefault();
+    if (backupBusy || !passValid) return;
     backupBusy = true;
     backupError = "";
     backupNotice = "";
+    const pass = passphrase;
+    let ok = false;
     try {
-      const { blob, filename } = await apiDownload("/api/backup");
+      const { blob, filename } = await apiDownload("/api/backup", {
+        method: "POST",
+        body: { passphrase: pass },
+      });
+      clearPass();
       const suggested = filename || fallbackBackupName();
       const saved = await downloadBlob(suggested, blob);
       if (!saved) return;
+      ok = true;
       backupNotice = t("settings.backupDownloaded") + ": " + (saved.filename || suggested);
     } catch (err) {
-      backupError = t("settings.backupFailed") + ": " + errMsg(err);
+      const msg =
+        err instanceof ApiError &&
+        err.status === 400 &&
+        err.message === "passphrase must be at least 12 characters"
+          ? t("settings.backupPassTooShort")
+          : errMsg(err);
+      backupError = t("settings.backupFailed") + ": " + msg;
     } finally {
+      clearPass();
       backupBusy = false;
+      if (ok) backupOpen = false;
     }
   }
 </script>
@@ -205,11 +266,60 @@
     </div>
     <section class="panel setting-panel">
       <p class="form-hint setting-warning">{t("settings.backupWarning")}</p>
-      <div class="form-actions">
-        <button type="button" class="copy-btn primary" onclick={downloadBackup} disabled={backupBusy}>
-          {backupBusy ? t("settings.preparingBackup") : t("settings.downloadBackup")}
-        </button>
-      </div>
+      {#if !backupOpen}
+        <div class="form-actions">
+          <button type="button" class="copy-btn primary" bind:this={backupBtn} onclick={openBackup}>
+            {t("settings.downloadBackup")}
+          </button>
+        </div>
+      {:else}
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+        <form class="backup-form" onsubmit={downloadBackup} onkeydown={backupKey} novalidate>
+          <div class="form-grid">
+            <label class="fld">
+              <span>{t("settings.backupPass")}</span>
+              <input
+                type="password"
+                autocomplete="new-password"
+                spellcheck="false"
+                bind:this={passInput}
+                bind:value={passphrase}
+                aria-describedby="backup-checks"
+                disabled={backupBusy}
+              />
+            </label>
+            <label class="fld">
+              <span>{t("settings.backupPassConfirm")}</span>
+              <input
+                type="password"
+                autocomplete="new-password"
+                spellcheck="false"
+                bind:value={passphrase2}
+                aria-describedby="backup-checks"
+                disabled={backupBusy}
+              />
+            </label>
+          </div>
+          <ul class="backup-checks" id="backup-checks" aria-live="polite">
+            <li class:ok={longEnough}>{longEnough ? "✓" : "✗"} {t("settings.backupCheckLength")}</li>
+            <li class:ok={matches}>{matches ? "✓" : "✗"} {t("settings.backupCheckMatch")}</li>
+            {#if passphrase}
+              <li class={"strength s" + strength}>
+                {t("settings.backupStrength")}: {t("settings.backupStrength" + strength)}
+              </li>
+            {/if}
+          </ul>
+          <p class="form-hint setting-warning">{t("settings.backupPassWarning")}</p>
+          <div class="form-actions">
+            <button type="submit" class="copy-btn primary" disabled={!passValid || backupBusy}>
+              {backupBusy ? t("settings.preparingBackup") : t("settings.backupDownloadBtn")}
+            </button>
+            <button type="button" class="copy-btn" onclick={closeBackup} disabled={backupBusy}>
+              {t("common.cancel")}
+            </button>
+          </div>
+        </form>
+      {/if}
       {#if backupError}<p class="form-error" role="alert">{backupError}</p>{/if}
       {#if backupNotice}<p class="form-ok" role="status">{backupNotice}</p>{/if}
     </section>
@@ -260,6 +370,28 @@
   }
   .setting-actions {
     align-self: end;
+  }
+  .backup-form {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .backup-checks {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    font-size: 11.5px;
+    color: var(--faint);
+  }
+  .backup-checks li.ok,
+  .backup-checks li.s3 {
+    color: var(--ok, var(--text));
+  }
+  .backup-checks li.s1 {
+    color: var(--warn);
   }
   .setting-warning {
     margin: 0;
