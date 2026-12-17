@@ -1,4 +1,4 @@
-VERSION ?= 0.1.13
+VERSION ?= 0.1.14
 GO_VERSION_LDFLAGS := -X github.com/sqlaudit/control-plane/internal/version.Version=$(VERSION)
 
 .PHONY: build lint fmt test web-install web-build desktop-build desktop-run host-installer
