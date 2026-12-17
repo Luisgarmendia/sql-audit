@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"net/http"
 	"os"
 	"os/signal"
 	"strings"
@@ -228,7 +227,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		return fmt.Errorf("listen http %s: %w", cfg.HTTPAddr, err)
 	}
 	var (
-		srvOpts   []grpc.ServerOption
+		srvOpts   = grpcServerOptions()
 		ingestOpt []ingest.Option
 	)
 	if cfg.Insecure {
@@ -254,17 +253,15 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 
 	// /api requires the admin bearer token; Host is checked against loopback
 	// plus the configured allowlist, and non-loopback binds require HTTPS.
-	httpSrv := &http.Server{
-		Handler: api.NewHandlerWithFactory(st, log, api.FactoryDeps{
+	httpSrv := newHTTPServer(
+		api.NewHandlerWithFactory(st, log, api.FactoryDeps{
 			Store:          st,
 			MasterKey:      masterKey,
 			CA:             authority,
 			AgentBinaryDir: cfg.AgentBinaryDir,
 			AdvertiseAddr:  cfg.AdvertiseAddr,
 		}, adminToken, api.WithAllowedHTTPHosts(cfg.HTTPHostList()...), api.WithDataDir(cfg.DataDir), api.WithSMTPSettings(smtpLive, masterKey)),
-		TLSConfig:         httpTLSConfig,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+		httpTLSConfig, defaultHTTPTimeouts)
 	errC := make(chan error, 3)
 	notifiers := rules.DefaultNotifiers()
 	notifiers["email"] = rules.NewLiveEmailNotifier(smtpLive)
@@ -322,7 +319,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}
 	log.Info("shutting down")
 	haltEngine()
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	done := make(chan struct{})
 	go func() { srv.GracefulStop(); close(done) }()
