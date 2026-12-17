@@ -16,6 +16,7 @@
   import DatabasesTable from "./lib/DatabasesTable.svelte";
   import EventsTable from "./lib/EventsTable.svelte";
   import Filters from "./lib/Filters.svelte";
+  import CertPanel from "./lib/CertPanel.svelte";
   import InstancesTable from "./lib/InstancesTable.svelte";
   import NavPanel from "./lib/NavPanel.svelte";
   import NoiseView from "./lib/NoiseView.svelte";
@@ -49,6 +50,7 @@
   let instanceNotice = $state("");
   let selectedInstanceId = $state(null);
   let ruleFormOpen = $state(false);
+  let certPanel = $state(null); // { mode: "revoke" | "certs", instance }
   let scriptsFor = $state(null); // instance whose SQL scripts panel is open
   let alarmsTick = $state(0);
   let alarmSummary = $state({ open: null, ack: null, rules: null });
@@ -448,6 +450,19 @@
     } catch (err) {
       reportError(t("errors.loadInstance"), err, { retry: () => openEditServer(instance) });
     }
+  }
+
+  function openCertPanel(mode, target) {
+    if (isViewer()) return;
+    const id = target?.instance_id || target?.id;
+    if (!id) return;
+    const row = (instances || []).find((inst) => inst.id === id) || { id };
+    if (view !== "instances" && view !== "agents") navigate("instances");
+    selectedInstanceId = id;
+    serverPanel = null;
+    scriptsFor = null;
+    instanceNotice = "";
+    certPanel = { mode, instance: row };
   }
 
   async function openScripts(instance = selectedInstance) {
@@ -865,6 +880,7 @@
     page = 1;
     serverPanel = null;
     scriptsFor = null;
+    certPanel = null;
     instanceNotice = "";
     ruleFormOpen = false;
     collapseDetail();
@@ -1379,6 +1395,19 @@
             <SqlScripts instance={scriptsFor} onClose={() => (scriptsFor = null)} />
           {/key}
         {/if}
+        {#if certPanel}
+          {#key certPanel.mode + certPanel.instance.id}
+            <CertPanel
+              mode={certPanel.mode}
+              instance={certPanel.instance}
+              onClose={() => (certPanel = null)}
+              onRevoked={() => {
+                loadOptions();
+                loadAgents();
+              }}
+            />
+          {/key}
+        {/if}
         <InstancesTable
           rows={instances}
           loading={optionsLoading}
@@ -1390,6 +1419,8 @@
           onPrepare={(row) => (serverPanel = { mode: "prepare", instance: row })}
           onEdit={(row) => openEditServer(row)}
           onScripts={(row) => openScripts(row)}
+          onRevoke={(row) => openCertPanel("revoke", row)}
+          onCerts={(row) => openCertPanel("certs", row)}
         />
       </section>
     {:else if view === "alarms"}
@@ -1420,11 +1451,26 @@
       </section>
     {:else if view === "agents"}
       <section class="content" aria-busy={agentsLoading}>
+        {#if certPanel}
+          {#key certPanel.mode + certPanel.instance.id}
+            <CertPanel
+              mode={certPanel.mode}
+              instance={certPanel.instance}
+              onClose={() => (certPanel = null)}
+              onRevoked={() => {
+                loadOptions();
+                loadAgents();
+              }}
+            />
+          {/key}
+        {/if}
         <AgentsTable
           rows={agentRows}
           loading={agentsLoading}
           now={nowMs}
           onUpdate={openAgentUpdate}
+          onRevoke={(row) => openCertPanel("revoke", row)}
+          onCerts={(row) => openCertPanel("certs", row)}
         />
       </section>
     {:else if view === "settings"}

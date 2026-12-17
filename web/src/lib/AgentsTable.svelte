@@ -5,7 +5,7 @@
 
   let ro = $derived(auth.role === "viewer");
 
-  let { rows, loading, now, onUpdate } = $props();
+  let { rows, loading, now, onUpdate, onRevoke, onCerts } = $props();
 
   const skeletonRows = Array.from({ length: 5 });
 </script>
@@ -57,6 +57,10 @@
                 <span class="dot" aria-hidden="true"></span>
                 {agent.online ? t("status.online") : t("status.offline")}
               </span>
+              {#if agent.revoked}
+                <span class="revoked-badge">{t("certs.revoked")}</span>
+                <time class="c-faint" datetime={agent.revoked_at} title={fmtExact(agent.revoked_at)}>{fmtExact(agent.revoked_at)}</time>
+              {/if}
             </td>
             <td>
               {#if agent.last_seen_at}
@@ -92,6 +96,26 @@
                   </button>
                 {:else}
                   <span class="c-faint">—</span>
+                {/if}
+                {#if agent.instance_id}
+                  <button
+                    type="button"
+                    class="copy-btn"
+                    disabled={ro}
+                    title={ro ? t("auth.needsAdmin") : t("certs.listTitle", { id: agent.instance_id })}
+                    onclick={() => onCerts?.(agent)}
+                  >
+                    {t("certs.list")}
+                  </button>
+                  <button
+                    type="button"
+                    class="copy-btn danger"
+                    disabled={ro}
+                    title={ro ? t("auth.needsAdmin") : t("certs.revokeRowTitle", { id: agent.instance_id })}
+                    onclick={() => onRevoke?.(agent)}
+                  >
+                    {t("certs.revoke")}
+                  </button>
                 {/if}
               </span>
             </td>

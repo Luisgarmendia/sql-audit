@@ -2169,3 +2169,23 @@ tr.inc-row:focus-visible td.col-actions {
   outline-offset: 1px;
   border-color: var(--accent);
 }
+
+.revoked-badge {
+  padding: 1px 6px;
+  border: 1px solid var(--fail);
+  border-radius: 9px;
+  background: var(--fail-soft);
+  color: var(--fail);
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.cert-panel .fld textarea {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.cert-actions {
+  margin-top: 8px;
+}

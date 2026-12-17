@@ -17,6 +17,8 @@
     onSelect,
     onEdit,
     onScripts,
+    onRevoke,
+    onCerts,
   } = $props();
 
   const skeletonRows = Array.from({ length: 6 });
@@ -157,6 +159,10 @@
                   <span class="c-dim"> · v{agentVersion(row)}</span>
                 {/if}
               {/if}
+              {#if row.revoked}
+                <span class="revoked-badge">{t("certs.revoked")}</span>
+                <time class="c-faint" datetime={row.revoked_at} title={fmtExact(row.revoked_at)}>{fmtExact(row.revoked_at)}</time>
+              {/if}
             </td>
             <td class="col-actions">
               <span class="row-actions">
@@ -196,6 +202,32 @@
                   }}
                 >
                   {t("instances.scripts")}
+                </button>
+                <button
+                  type="button"
+                  class="copy-btn"
+                  disabled={ro}
+                  title={ro ? t("auth.needsAdmin") : t("certs.listTitle", { id: row.id })}
+                  onclick={(event) => {
+                    event.stopPropagation();
+                    onSelect?.(row.id);
+                    onCerts?.(row);
+                  }}
+                >
+                  {t("certs.list")}
+                </button>
+                <button
+                  type="button"
+                  class="copy-btn danger"
+                  disabled={ro}
+                  title={ro ? t("auth.needsAdmin") : t("certs.revokeRowTitle", { id: row.id })}
+                  onclick={(event) => {
+                    event.stopPropagation();
+                    onSelect?.(row.id);
+                    onRevoke?.(row);
+                  }}
+                >
+                  {t("certs.revoke")}
                 </button>
               </span>
             </td>
