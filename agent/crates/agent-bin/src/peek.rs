@@ -90,8 +90,7 @@ mod tests {
 
     #[test]
     fn test_exclusions_parse_field_and_pattern() {
-        let rules =
-            parse_test_exclusions("principal:CONTOSO\\jdoe; application:Azure*;junk");
+        let rules = parse_test_exclusions("principal:CONTOSO\\jdoe; application:Azure*;junk");
         assert_eq!(rules.len(), 2);
         assert_eq!(
             (rules[0].field.as_str(), rules[0].pattern.as_str()),

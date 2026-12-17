@@ -1,0 +1,352 @@
+package ingest_test
+
+import (
+	"context"
+	"reflect"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	pb "github.com/sqlaudit/control-plane/internal/pb/audit/v1"
+	"github.com/sqlaudit/control-plane/internal/store"
+)
+
+func inventoryCol(name string, ordinal int32) *pb.InventoryColumn {
+	return &pb.InventoryColumn{Name: name, Ordinal: ordinal, DataType: "int"}
+}
+
+func inventoryTable(schema, table string, cols ...*pb.InventoryColumn) *pb.InventoryTable {
+	return &pb.InventoryTable{SchemaName: schema, TableName: table, Columns: cols}
+}
+
+func inventoryBatch(instance, database string, complete bool, tables ...*pb.InventoryTable) *pb.InventoryBatch {
+	return &pb.InventoryBatch{InstanceId: instance, DatabaseName: database, Tables: tables, Complete: complete}
+}
+
+func inventoryMTLSClient(t *testing.T, env mtlsEnv, id string) pb.AuditServiceClient {
+	t.Helper()
+	certPEM, keyPEM, err := env.ca.IssueClientCert(context.Background(), env.st, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return env.dial(t, env.ca.CertPEM(), certPEM, keyPEM)
+}
+
+func reportInventory(ctx context.Context, c pb.AuditServiceClient, batches ...*pb.InventoryBatch) (*pb.ReportInventorySummary, error) {
+	stream, err := c.ReportInventory(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i, batch := range batches {
+		if err := stream.Send(batch); err != nil && i == 0 {
+			return nil, err
+		}
+	}
+	return stream.CloseAndRecv()
+}
+
+func seedInventory(t *testing.T, st *store.Store, instance, database string) {
+	t.Helper()
+	err := st.ReplaceInventory(context.Background(), instance, database, []store.InventoryTable{
+		{SchemaName: "dbo", TableName: "old", Columns: []store.InventoryColumn{
+			{Name: "id", Ordinal: 1, DataType: "int"},
+		}},
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func inventoryTables(t *testing.T, st *store.Store, instance, database string) []store.InventoryTable {
+	t.Helper()
+	got, err := st.InventoryTables(context.Background(), instance, database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func TestMTLSReportInventoryReplacesSnapshots(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	env := startMTLS(t)
+	seedInstance(t, env, "inst1")
+	c := inventoryMTLSClient(t, env, "inst1")
+
+	classified := &pb.InventoryColumn{
+		Name: "total", Ordinal: 2, DataType: "money", Nullable: true, IsComputed: true,
+		SensitivityLabel: "Confidential", SensitivityInformationType: "Financial", SensitivityRank: "5",
+	}
+	sum, err := reportInventory(ctx, c,
+		inventoryBatch("inst1", "orders", false,
+			inventoryTable("dbo", "orders", inventoryCol("id", 1), classified)),
+		inventoryBatch("inst1", "orders", true,
+			inventoryTable("sales", "items", inventoryCol("sku", 1))),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Tables != 2 || sum.Columns != 3 {
+		t.Fatalf("summary = %d/%d, want 2/3", sum.Tables, sum.Columns)
+	}
+	if tables, columns, err := env.st.InventoryCounts(ctx, "inst1", "orders"); err != nil || tables != 2 || columns != 3 {
+		t.Fatalf("stored counts = %d/%d err %v, want 2/3", tables, columns, err)
+	}
+	want := []store.InventoryTable{
+		{SchemaName: "dbo", TableName: "orders", Columns: []store.InventoryColumn{
+			{Name: "id", Ordinal: 1, DataType: "int"},
+			{
+				Name: "total", Ordinal: 2, DataType: "money", Nullable: true, IsComputed: true,
+				SensitivityLabel: "Confidential", SensitivityInformationType: "Financial", SensitivityRank: "5",
+			},
+		}},
+		{SchemaName: "sales", TableName: "items", Columns: []store.InventoryColumn{
+			{Name: "sku", Ordinal: 1, DataType: "int"},
+		}},
+	}
+	if got := inventoryTables(t, env.st, "inst1", "orders"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("stored tables = %+v, want %+v", got, want)
+	}
+
+	// A snapshot of another database is independent.
+	if _, err := reportInventory(ctx, c,
+		inventoryBatch("inst1", "sales", true,
+			inventoryTable("dbo", "sale_orders", inventoryCol("id", 1))),
+	); err != nil {
+		t.Fatal(err)
+	}
+	salesBefore := inventoryTables(t, env.st, "inst1", "sales")
+
+	// The next orders snapshot replaces the previous tables.
+	sum, err = reportInventory(ctx, c,
+		inventoryBatch("inst1", "orders", true,
+			inventoryTable("dbo", "customers", inventoryCol("email", 1))),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Tables != 1 || sum.Columns != 1 {
+		t.Fatalf("second summary = %d/%d, want 1/1", sum.Tables, sum.Columns)
+	}
+	if tables, columns, err := env.st.InventoryCounts(ctx, "inst1", "orders"); err != nil || tables != 1 || columns != 1 {
+		t.Fatalf("replaced counts = %d/%d err %v, want 1/1", tables, columns, err)
+	}
+	wantReplaced := []store.InventoryTable{
+		{SchemaName: "dbo", TableName: "customers", Columns: []store.InventoryColumn{
+			{Name: "email", Ordinal: 1, DataType: "int"},
+		}},
+	}
+	if got := inventoryTables(t, env.st, "inst1", "orders"); !reflect.DeepEqual(got, wantReplaced) {
+		t.Fatalf("replaced tables = %+v, want %+v", got, wantReplaced)
+	}
+	if got := inventoryTables(t, env.st, "inst1", "sales"); !reflect.DeepEqual(got, salesBefore) {
+		t.Fatalf("other database snapshot changed: %+v, want %+v", got, salesBefore)
+	}
+}
+
+func TestMTLSReportInventoryErrorsLeaveSnapshotUntouched(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	env := startMTLS(t)
+	seedInstance(t, env, "inst1")
+	c := inventoryMTLSClient(t, env, "inst1")
+	seedInventory(t, env.st, "inst1", "orders")
+	old := inventoryTables(t, env.st, "inst1", "orders")
+
+	if sum, err := reportInventory(ctx, c,
+		inventoryBatch("inst1", "orders", true,
+			inventoryTable("dbo", "survivor", inventoryCol("id", 1))),
+	); err != nil || sum.Tables != 1 {
+		t.Fatalf("successful snapshot failed: sum=%v err=%v", sum, err)
+	}
+	seedInventory(t, env.st, "inst1", "orders")
+	old = inventoryTables(t, env.st, "inst1", "orders")
+
+	tests := []struct {
+		name    string
+		batches []*pb.InventoryBatch
+	}{
+		{
+			name: "incomplete stream",
+			batches: []*pb.InventoryBatch{
+				inventoryBatch("inst1", "orders", false,
+					inventoryTable("dbo", "new", inventoryCol("id", 1))),
+			},
+		},
+		{
+			name: "database changes mid-stream",
+			batches: []*pb.InventoryBatch{
+				inventoryBatch("inst1", "orders", false,
+					inventoryTable("dbo", "new", inventoryCol("id", 1))),
+				inventoryBatch("inst1", "sales", true,
+					inventoryTable("dbo", "new", inventoryCol("id", 1))),
+			},
+		},
+		{
+			name: "batch after complete",
+			batches: []*pb.InventoryBatch{
+				inventoryBatch("inst1", "orders", true,
+					inventoryTable("dbo", "new", inventoryCol("id", 1))),
+				inventoryBatch("inst1", "orders", true,
+					inventoryTable("dbo", "new2", inventoryCol("id", 1))),
+			},
+		},
+		{
+			name: "empty stream",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stream, err := c.ReportInventory(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, batch := range tt.batches {
+				if err := stream.Send(batch); err != nil && i == 0 {
+					t.Fatal(err)
+				}
+			}
+			_, err = stream.CloseAndRecv()
+			if status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("error = %v, want InvalidArgument", err)
+			}
+			if got := inventoryTables(t, env.st, "inst1", "orders"); !reflect.DeepEqual(got, old) {
+				t.Fatalf("previous snapshot changed: %+v, want %+v", got, old)
+			}
+			if got := inventoryTables(t, env.st, "inst1", "sales"); len(got) != 0 {
+				t.Fatalf("partial sales snapshot stored: %+v", got)
+			}
+		})
+	}
+}
+
+func TestMTLSReportInventoryRejectsIdentityMismatchAndEmptyInstance(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	env := startMTLS(t)
+	seedInstance(t, env, "inst1")
+	seedInventory(t, env.st, "inst1", "orders")
+	old := inventoryTables(t, env.st, "inst1", "orders")
+	c := inventoryMTLSClient(t, env, "inst1")
+
+	if _, err := reportInventory(ctx, c,
+		inventoryBatch("victim", "orders", true,
+			inventoryTable("dbo", "spoof", inventoryCol("id", 1))),
+	); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("claim mismatch on first batch: %v, want PermissionDenied", err)
+	}
+	if got := inventoryTables(t, env.st, "victim", "orders"); len(got) != 0 {
+		t.Fatalf("spoofed snapshot stored: %+v", got)
+	}
+
+	if _, err := reportInventory(ctx, c,
+		inventoryBatch("", "orders", true,
+			inventoryTable("dbo", "spoof", inventoryCol("id", 1))),
+	); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("empty instance: %v, want InvalidArgument", err)
+	}
+
+	// The claim is checked on every batch, not only the first.
+	stream, err := c.ReportInventory(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Send(inventoryBatch("inst1", "orders", false,
+		inventoryTable("dbo", "new", inventoryCol("id", 1)))); err != nil {
+		t.Fatal(err)
+	}
+	_ = stream.Send(inventoryBatch("victim", "orders", true,
+		inventoryTable("dbo", "new2", inventoryCol("id", 1))))
+	if _, err := stream.CloseAndRecv(); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("claim mismatch on later batch: %v, want PermissionDenied", err)
+	}
+	if got := inventoryTables(t, env.st, "inst1", "orders"); !reflect.DeepEqual(got, old) {
+		t.Fatalf("snapshot changed after mismatch: %+v, want %+v", got, old)
+	}
+}
+
+func TestMTLSReportInventoryRejectsRevokedCertificate(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	env := startMTLS(t)
+	seedInstance(t, env, "inst1")
+	c := inventoryMTLSClient(t, env, "inst1")
+	seedInventory(t, env.st, "inst1", "orders")
+	old := inventoryTables(t, env.st, "inst1", "orders")
+
+	if err := env.st.RevokeInstance(ctx, "inst1", "stolen", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reportInventory(ctx, c,
+		inventoryBatch("inst1", "orders", true,
+			inventoryTable("dbo", "new", inventoryCol("id", 1))),
+	); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("revoked cert: %v, want PermissionDenied", err)
+	}
+	if got := inventoryTables(t, env.st, "inst1", "orders"); !reflect.DeepEqual(got, old) {
+		t.Fatalf("revoked cert changed snapshot: %+v, want %+v", got, old)
+	}
+}
+
+func TestMTLSReportInventoryRevocationStopsOpenStream(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	env := startMTLS(t)
+	seedInstance(t, env, "inst1")
+	c := inventoryMTLSClient(t, env, "inst1")
+	seedInventory(t, env.st, "inst1", "orders")
+	old := inventoryTables(t, env.st, "inst1", "orders")
+
+	stream, err := c.ReportInventory(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Send(inventoryBatch("inst1", "orders", false,
+		inventoryTable("dbo", "new", inventoryCol("id", 1)))); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.st.RevokeInstance(ctx, "inst1", "stolen", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	_ = stream.Send(inventoryBatch("inst1", "orders", true,
+		inventoryTable("dbo", "new2", inventoryCol("id", 1))))
+	if _, err := stream.CloseAndRecv(); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("open stream after revoke: %v, want PermissionDenied", err)
+	}
+	if got := inventoryTables(t, env.st, "inst1", "orders"); !reflect.DeepEqual(got, old) {
+		t.Fatalf("revoked open stream changed snapshot: %+v, want %+v", got, old)
+	}
+}
+
+func TestMTLSReportInventoryLegacyUnregisteredCertAcceptedThenRejectedAfterRevoke(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	env := startMTLS(t)
+	seedInstance(t, env, "legacy")
+	certPEM, keyPEM, err := env.ca.IssueClientCert(ctx, discardRecorder{}, "legacy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := env.dial(t, env.ca.CertPEM(), certPEM, keyPEM)
+	if sum, err := reportInventory(ctx, c,
+		inventoryBatch("legacy", "orders", true,
+			inventoryTable("dbo", "t", inventoryCol("id", 1))),
+	); err != nil || sum.Tables != 1 || sum.Columns != 1 {
+		t.Fatalf("legacy cert before revoke: sum=%v err=%v", sum, err)
+	}
+	old := inventoryTables(t, env.st, "legacy", "orders")
+	if err := env.st.RevokeInstance(ctx, "legacy", "decommissioned", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reportInventory(ctx, c,
+		inventoryBatch("legacy", "orders", true,
+			inventoryTable("dbo", "new", inventoryCol("id", 1))),
+	); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("legacy cert after revoke: %v, want PermissionDenied", err)
+	}
+	if got := inventoryTables(t, env.st, "legacy", "orders"); !reflect.DeepEqual(got, old) {
+		t.Fatalf("legacy revoked cert changed snapshot: %+v, want %+v", got, old)
+	}
+}

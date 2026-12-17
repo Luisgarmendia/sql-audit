@@ -21,9 +21,10 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	AuditService_ReportEvents_FullMethodName = "/audit.v1.AuditService/ReportEvents"
-	AuditService_FetchConfig_FullMethodName  = "/audit.v1.AuditService/FetchConfig"
-	AuditService_Heartbeat_FullMethodName    = "/audit.v1.AuditService/Heartbeat"
+	AuditService_ReportEvents_FullMethodName    = "/audit.v1.AuditService/ReportEvents"
+	AuditService_ReportInventory_FullMethodName = "/audit.v1.AuditService/ReportInventory"
+	AuditService_FetchConfig_FullMethodName     = "/audit.v1.AuditService/FetchConfig"
+	AuditService_Heartbeat_FullMethodName       = "/audit.v1.AuditService/Heartbeat"
 )
 
 // AuditServiceClient is the client API for AuditService service.
@@ -33,6 +34,9 @@ type AuditServiceClient interface {
 	// buf:lint:ignore RPC_REQUEST_STANDARD_NAME
 	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
 	ReportEvents(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[AuditEvent, ReportSummary], error)
+	// buf:lint:ignore RPC_REQUEST_STANDARD_NAME
+	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
+	ReportInventory(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[InventoryBatch, ReportInventorySummary], error)
 	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
 	FetchConfig(ctx context.Context, in *FetchConfigRequest, opts ...grpc.CallOption) (*AuditConfig, error)
 	Heartbeat(ctx context.Context, in *HeartbeatRequest, opts ...grpc.CallOption) (*HeartbeatResponse, error)
@@ -58,6 +62,19 @@ func (c *auditServiceClient) ReportEvents(ctx context.Context, opts ...grpc.Call
 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type AuditService_ReportEventsClient = grpc.ClientStreamingClient[AuditEvent, ReportSummary]
+
+func (c *auditServiceClient) ReportInventory(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[InventoryBatch, ReportInventorySummary], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &AuditService_ServiceDesc.Streams[1], AuditService_ReportInventory_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[InventoryBatch, ReportInventorySummary]{ClientStream: stream}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type AuditService_ReportInventoryClient = grpc.ClientStreamingClient[InventoryBatch, ReportInventorySummary]
 
 func (c *auditServiceClient) FetchConfig(ctx context.Context, in *FetchConfigRequest, opts ...grpc.CallOption) (*AuditConfig, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
@@ -86,6 +103,9 @@ type AuditServiceServer interface {
 	// buf:lint:ignore RPC_REQUEST_STANDARD_NAME
 	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
 	ReportEvents(grpc.ClientStreamingServer[AuditEvent, ReportSummary]) error
+	// buf:lint:ignore RPC_REQUEST_STANDARD_NAME
+	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
+	ReportInventory(grpc.ClientStreamingServer[InventoryBatch, ReportInventorySummary]) error
 	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
 	FetchConfig(context.Context, *FetchConfigRequest) (*AuditConfig, error)
 	Heartbeat(context.Context, *HeartbeatRequest) (*HeartbeatResponse, error)
@@ -101,6 +121,9 @@ type UnimplementedAuditServiceServer struct{}
 
 func (UnimplementedAuditServiceServer) ReportEvents(grpc.ClientStreamingServer[AuditEvent, ReportSummary]) error {
 	return status.Error(codes.Unimplemented, "method ReportEvents not implemented")
+}
+func (UnimplementedAuditServiceServer) ReportInventory(grpc.ClientStreamingServer[InventoryBatch, ReportInventorySummary]) error {
+	return status.Error(codes.Unimplemented, "method ReportInventory not implemented")
 }
 func (UnimplementedAuditServiceServer) FetchConfig(context.Context, *FetchConfigRequest) (*AuditConfig, error) {
 	return nil, status.Error(codes.Unimplemented, "method FetchConfig not implemented")
@@ -135,6 +158,13 @@ func _AuditService_ReportEvents_Handler(srv interface{}, stream grpc.ServerStrea
 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type AuditService_ReportEventsServer = grpc.ClientStreamingServer[AuditEvent, ReportSummary]
+
+func _AuditService_ReportInventory_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(AuditServiceServer).ReportInventory(&grpc.GenericServerStream[InventoryBatch, ReportInventorySummary]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type AuditService_ReportInventoryServer = grpc.ClientStreamingServer[InventoryBatch, ReportInventorySummary]
 
 func _AuditService_FetchConfig_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(FetchConfigRequest)
@@ -192,6 +222,11 @@ var AuditService_ServiceDesc = grpc.ServiceDesc{
 		{
 			StreamName:    "ReportEvents",
 			Handler:       _AuditService_ReportEvents_Handler,
+			ClientStreams: true,
+		},
+		{
+			StreamName:    "ReportInventory",
+			Handler:       _AuditService_ReportInventory_Handler,
 			ClientStreams: true,
 		},
 	},

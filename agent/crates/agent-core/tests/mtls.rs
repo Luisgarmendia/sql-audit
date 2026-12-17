@@ -2,7 +2,8 @@ mod common;
 
 use agent_core::pb::audit_service_server::{AuditService, AuditServiceServer};
 use agent_core::pb::{
-    AuditConfig, AuditEvent, FetchConfigRequest, HeartbeatRequest, HeartbeatResponse, ReportSummary,
+    AuditConfig, AuditEvent, FetchConfigRequest, HeartbeatRequest, HeartbeatResponse,
+    InventoryBatch, ReportInventorySummary, ReportSummary,
 };
 use agent_core::{AsyncBuffer, ClientConfig, ClientError, DiskBuffer, Reporter, TlsConfig};
 use common::Pki;
@@ -20,6 +21,13 @@ impl AuditService for Mock {
         &self,
         _: Request<Streaming<AuditEvent>>,
     ) -> Result<Response<ReportSummary>, Status> {
+        Err(Status::unimplemented("not used"))
+    }
+
+    async fn report_inventory(
+        &self,
+        _: Request<Streaming<InventoryBatch>>,
+    ) -> Result<Response<ReportInventorySummary>, Status> {
         Err(Status::unimplemented("not used"))
     }
 
