@@ -33,6 +33,23 @@ var (
 	ErrNotInGroup = errors.New("user is not in an allowed group")
 )
 
+// ErrAmbiguousUser means the user filter matched more than one entry, which
+// points at a misconfigured user_filter. It also satisfies
+// errors.Is(err, ErrInvalidCredentials) so callers that do not care treat it
+// like an unknown user.
+var ErrAmbiguousUser = errors.New("user filter matched more than one entry")
+
+// AmbiguousUserError carries the match count when known (0 when only a
+// size-limit overflow was seen).
+type AmbiguousUserError struct{ Matches int }
+
+func (e *AmbiguousUserError) Error() string { return ErrAmbiguousUser.Error() }
+
+// Is makes the error match ErrAmbiguousUser and ErrInvalidCredentials.
+func (e *AmbiguousUserError) Is(target error) bool {
+	return target == ErrAmbiguousUser || target == ErrInvalidCredentials
+}
+
 // Config is the directory connection and role-mapping configuration.
 type Config struct {
 	URL                string

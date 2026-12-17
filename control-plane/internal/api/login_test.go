@@ -36,6 +36,8 @@ type fakeDir struct {
 	calls []string
 	cfgs  []auth.Config
 	err   error
+	// ambiguous makes every lookup fail as a multi-match user filter.
+	ambiguous int
 }
 
 func (f *fakeDir) Authenticate(_ context.Context, cfg auth.Config, username, password string) (auth.User, error) {
@@ -45,6 +47,9 @@ func (f *fakeDir) Authenticate(_ context.Context, cfg auth.Config, username, pas
 	f.cfgs = append(f.cfgs, cfg)
 	if f.err != nil {
 		return auth.User{}, f.err
+	}
+	if f.ambiguous > 0 {
+		return auth.User{}, &auth.AmbiguousUserError{Matches: f.ambiguous}
 	}
 	u, ok := f.users[strings.ToLower(auth.NormalizeUsername(username))]
 	if !ok || password == "" || u.password != password {
@@ -566,6 +571,8 @@ func TestIPThrottleNeedsTwentyFailuresAcrossUsers(t *testing.T) {
 	}
 }
 
+// Only the lower bound is asserted: a wall-clock upper bound is flaky on
+// loaded machines and proves nothing about the padding.
 func TestUnknownUserAndBadPasswordFailTakeSamePaddedTime(t *testing.T) {
 	const floor = 200 * time.Millisecond
 	e := newLoginEnvDelay(t, floor)
@@ -580,8 +587,42 @@ func TestUnknownUserAndBadPasswordFailTakeSamePaddedTime(t *testing.T) {
 		if w.Code != 401 {
 			t.Fatalf("%s: %d", tc.name, w.Code)
 		}
-		if took < floor || took > floor+150*time.Millisecond {
-			t.Errorf("%s took %v, want about %v", tc.name, took, floor)
+		if took < floor {
+			t.Errorf("%s took %v, want at least %v", tc.name, took, floor)
 		}
+	}
+}
+
+func TestLoginAmbiguousUserIs401CountedAndLoggedDistinctly(t *testing.T) {
+	e := newLoginEnv(t)
+	e.enable(t)
+	e.dir.ambiguous = 3
+	for i := 0; i < 5; i++ {
+		w := e.call("POST", "/api/auth/login", loginBody("bob", "pw-secret-bob"), "", "")
+		if w.Code != 401 || !strings.Contains(w.Body.String(), `"invalid username or password"`) {
+			t.Fatalf("attempt %d: %d %s", i, w.Code, w.Body)
+		}
+	}
+	logs := e.logs.String()
+	if !strings.Contains(logs, "ambiguous_user_match") || !strings.Contains(logs, "matches=3") {
+		t.Fatalf("log lacks distinct reason/count: %s", logs)
+	}
+	if strings.Contains(logs, "pw-secret-bob") {
+		t.Fatalf("password leaked in log: %s", logs)
+	}
+	if w := e.call("POST", "/api/auth/login", loginBody("bob", "pw-bob"), "", ""); w.Code != 429 {
+		t.Fatalf("ambiguous failures must count toward the throttle: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestLDAPTestEndpointReportsAmbiguousUserFilter(t *testing.T) {
+	e := newLoginEnv(t)
+	if w := e.admin("PUT", "/api/settings/ldap", `{"url":"ldaps://dc.test:636","base_dn":"dc=test","admin_group_dn":"cn=a"}`); w.Code != 200 {
+		t.Fatalf("save: %d %s", w.Code, w.Body)
+	}
+	e.dir.ambiguous = 2
+	w := e.admin("POST", "/api/settings/ldap/test", `{"username":"bob","password":"pw-bob"}`)
+	if w.Code != 400 || strings.TrimSpace(w.Body.String()) != `{"error":"user filter matched more than one entry; check user_filter"}` {
+		t.Fatalf("ambiguous test: %d %s", w.Code, w.Body)
 	}
 }

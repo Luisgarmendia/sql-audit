@@ -230,6 +230,10 @@ func TestSearchErrorMapping(t *testing.T) {
 	if err := searchError(size); !errors.Is(err, ErrInvalidCredentials) {
 		t.Fatalf("size limit = %v, want ErrInvalidCredentials", err)
 	}
+	var amb *AmbiguousUserError
+	if err := searchError(size); !errors.Is(err, ErrAmbiguousUser) || !errors.As(err, &amb) {
+		t.Fatalf("size limit = %v, want ErrAmbiguousUser", err)
+	}
 	wrapped := fmt.Errorf("x: %w", size)
 	if err := searchError(wrapped); !errors.Is(err, ErrInvalidCredentials) {
 		t.Fatalf("wrapped size limit = %v", err)

@@ -128,12 +128,13 @@ func watchContext(ctx context.Context, cl io.Closer) (stop func()) {
 }
 
 // searchError maps a user-search failure: a size-limit overflow means the
-// filter matched several entries (ambiguous), which is treated like an unknown
-// user so the throttle counts it; anything else is an infrastructure error.
+// filter matched several entries: an *AmbiguousUserError that also matches
+// ErrInvalidCredentials (so the throttle counts it) while callers can still
+// tell it apart; anything else is an infrastructure error.
 func searchError(err error) error {
 	var le *ldap.Error
 	if errors.As(err, &le) && le.ResultCode == ldap.LDAPResultSizeLimitExceeded {
-		return ErrInvalidCredentials
+		return &AmbiguousUserError{}
 	}
 	return fmt.Errorf("search user: %w", err)
 }
@@ -166,7 +167,10 @@ func (LDAP) authenticate(ctx context.Context, cfg Config, username, password str
 	if err != nil {
 		return User{}, searchError(err)
 	}
-	if len(res.Entries) != 1 {
+	if len(res.Entries) > 1 {
+		return User{}, &AmbiguousUserError{Matches: len(res.Entries)}
+	}
+	if len(res.Entries) == 0 {
 		return User{}, ErrInvalidCredentials
 	}
 	entry := res.Entries[0]

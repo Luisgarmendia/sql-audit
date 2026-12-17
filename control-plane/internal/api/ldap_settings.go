@@ -236,6 +236,8 @@ func (s *server) handleLDAPTest(w http.ResponseWriter, r *http.Request) {
 	}
 	user, err := s.dir.Authenticate(r.Context(), toAuthConfig(cur), req.Username, req.Password)
 	switch {
+	case errors.Is(err, auth.ErrAmbiguousUser):
+		writeError(w, http.StatusBadRequest, "user filter matched more than one entry; check user_filter")
 	case errors.Is(err, auth.ErrInvalidCredentials):
 		writeError(w, http.StatusUnauthorized, errLoginInvalid)
 	case errors.Is(err, auth.ErrNotInGroup):

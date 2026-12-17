@@ -142,6 +142,16 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	user, err := s.dir.Authenticate(r.Context(), toAuthConfig(cfg), req.Username, req.Password)
 	switch {
+	case errors.Is(err, auth.ErrAmbiguousUser):
+		// Same 401 for the client; the log names the real cause.
+		var amb *auth.AmbiguousUserError
+		matches := 0
+		if errors.As(err, &amb) {
+			matches = amb.Matches
+		}
+		s.log.Error("user filter matched more than one entry; check user_filter", "event", "login_misconfig", "username", name, "client_ip", ip, "matches", matches)
+		fail("ambiguous_user_match")
+		return
 	case errors.Is(err, auth.ErrInvalidCredentials):
 		fail("invalid_credentials")
 		return
