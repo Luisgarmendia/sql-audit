@@ -145,6 +145,35 @@ func TestWindowBoundsAndFilter(t *testing.T) {
 	}
 }
 
+func TestNewFilterKeysEvaluate(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	var filter store.AlarmFilter
+	if err := json.Unmarshal([]byte(`{"principal":{"contains":"ali"}}`), &filter); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.CreateRule(ctx, store.AlarmRule{
+		Name: "new filter", Filter: filter, GroupBy: []string{"principal"}, Threshold: 5,
+		WindowSeconds: 600, NotifyChannel: "log", Enabled: true,
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+	f.failures("alice", "i1", 5, now.Add(-time.Second))
+	f.failures("bob", "i1", 5, now.Add(-time.Second))
+	rec := &recorder{}
+	if err := engine(f, rec).Evaluate(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	inc, _ := f.s.ListIncidents(ctx, "")
+	if len(inc) != 1 || rec.count() != 1 {
+		t.Fatalf("incidents = %+v notifications = %d, want only alice", inc, rec.count())
+	}
+	var key map[string]string
+	if err := json.Unmarshal([]byte(inc[0].GroupKey), &key); err != nil || key["principal"] != "alice" {
+		t.Fatalf("group key = %s (%v)", inc[0].GroupKey, err)
+	}
+}
+
 func TestGroupsDoNotMerge(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
