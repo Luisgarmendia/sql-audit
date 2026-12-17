@@ -1,0 +1,80 @@
+package store
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func openTest(t *testing.T) *Store {
+	t.Helper()
+	st, err := Open(filepath.Join(t.TempDir(), "audit.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	return st
+}
+
+func TestSessionsLifecycle(t *testing.T) {
+	st, ctx := openTest(t), context.Background()
+	now := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+	mk := func(hash string, exp time.Time) Session {
+		return Session{TokenHash: hash, Username: "alice", DisplayName: "Alice A", Role: "viewer", CreatedAt: now, ExpiresAt: exp, LastSeenAt: now}
+	}
+	if err := st.CreateSession(ctx, mk("live", now.Add(time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSession(ctx, mk("dead", now.Add(-time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.SessionByHash(ctx, "live")
+	if err != nil || got.Username != "alice" || got.Role != "viewer" || !got.ExpiresAt.Equal(now.Add(time.Hour)) {
+		t.Fatalf("session = %+v, %v", got, err)
+	}
+	if err := st.TouchSession(ctx, "live", now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = st.SessionByHash(ctx, "live"); !got.LastSeenAt.Equal(now.Add(time.Minute)) {
+		t.Fatalf("last_seen = %v", got.LastSeenAt)
+	}
+	if n, err := st.PurgeExpiredSessions(ctx, now); err != nil || n != 1 {
+		t.Fatalf("purge = %d, %v; want 1", n, err)
+	}
+	if _, err := st.SessionByHash(ctx, "dead"); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("dead session err = %v", err)
+	}
+	if err := st.DeleteSession(ctx, "live"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SessionByHash(ctx, "live"); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("revoked session err = %v", err)
+	}
+}
+
+func TestLDAPSettingsSealBindPassword(t *testing.T) {
+	st, ctx := openTest(t), context.Background()
+	key := bytes.Repeat([]byte{3}, 32)
+	if _, ok, err := st.LoadLDAP(ctx, key); ok || err != nil {
+		t.Fatalf("empty load = %v, %v", ok, err)
+	}
+	in := LDAPSettings{Enabled: true, URL: "ldaps://dc:636", StartTLS: true, InsecureSkipVerify: true, CAPEM: "pem", BindDN: "cn=svc",
+		BindPassword: "s3cret", BaseDN: "dc=x", UserFilter: "(u={username})", AdminGroupDN: "cn=a", ViewerGroupDN: "cn=v", SessionHours: 4}
+	if err := st.SaveLDAP(ctx, key, in); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := st.LoadLDAP(ctx, key)
+	if err != nil || !ok || got != in {
+		t.Fatalf("load = %+v, %v, %v", got, ok, err)
+	}
+	var raw string
+	if err := st.db.QueryRow(`SELECT value FROM settings WHERE key = ?`, ldapPasswordKey).Scan(&raw); err != nil || raw == "" || raw == "s3cret" {
+		t.Fatalf("stored password must be sealed, got %q (%v)", raw, err)
+	}
+	if _, _, err := st.LoadLDAP(ctx, bytes.Repeat([]byte{4}, 32)); !errors.Is(err, ErrOpenSecret) {
+		t.Fatalf("wrong key err = %v, want ErrOpenSecret", err)
+	}
+}

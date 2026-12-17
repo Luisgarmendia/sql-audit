@@ -282,6 +282,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		defer close(retentionDone)
 		runRetentionLoop(retentionCtx, st, cfg.RetentionInterval, log)
 	}()
+	sessionsCtx, stopSessions := context.WithCancel(ctx)
+	sessionsDone := make(chan struct{})
+	defer func() { stopSessions(); <-sessionsDone }()
+	go func() {
+		defer close(sessionsDone)
+		runSessionPurgeLoop(sessionsCtx, st, sessionPurgeInterval, log)
+	}()
 	// haltEngine stops the loop and waits for it so the store outlives it.
 	haltEngine := func() { stopEngine(); <-engineDone }
 	go func() {

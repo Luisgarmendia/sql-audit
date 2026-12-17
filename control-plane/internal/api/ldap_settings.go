@@ -1,0 +1,249 @@
+package api
+
+import (
+	"context"
+	"crypto/x509"
+	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/sqlaudit/control-plane/internal/auth"
+	"github.com/sqlaudit/control-plane/internal/store"
+)
+
+const (
+	defaultLDAPURL      = "ldaps://dc.example.com:636"
+	maxSessionHours     = 24 * 30
+	errLDAPStoreMissing = "directory settings storage is not available"
+)
+
+// LDAPStore is the directory settings persistence the API needs.
+type LDAPStore interface {
+	LoadLDAP(ctx context.Context, masterKey []byte) (store.LDAPSettings, bool, error)
+	SaveLDAP(ctx context.Context, masterKey []byte, cfg store.LDAPSettings) error
+}
+
+type ldapResponse struct {
+	Enabled            bool   `json:"enabled"`
+	URL                string `json:"url"`
+	StartTLS           bool   `json:"start_tls"`
+	InsecureSkipVerify bool   `json:"insecure_skip_verify"`
+	CAPEM              string `json:"ca_pem"`
+	BindDN             string `json:"bind_dn"`
+	BindPasswordSet    bool   `json:"bind_password_set"`
+	BaseDN             string `json:"base_dn"`
+	UserFilter         string `json:"user_filter"`
+	AdminGroupDN       string `json:"admin_group_dn"`
+	ViewerGroupDN      string `json:"viewer_group_dn"`
+	SessionHours       int    `json:"session_hours"`
+}
+
+type ldapPutRequest struct {
+	Enabled            *bool   `json:"enabled"`
+	URL                *string `json:"url"`
+	StartTLS           *bool   `json:"start_tls"`
+	InsecureSkipVerify *bool   `json:"insecure_skip_verify"`
+	CAPEM              *string `json:"ca_pem"`
+	BindDN             *string `json:"bind_dn"`
+	BindPassword       *string `json:"bind_password"`
+	BaseDN             *string `json:"base_dn"`
+	UserFilter         *string `json:"user_filter"`
+	AdminGroupDN       *string `json:"admin_group_dn"`
+	ViewerGroupDN      *string `json:"viewer_group_dn"`
+	SessionHours       *int    `json:"session_hours"`
+}
+
+type ldapTestRequest struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+func ldapDefaults() store.LDAPSettings {
+	return store.LDAPSettings{URL: defaultLDAPURL, UserFilter: auth.DefaultUserFilter, SessionHours: defaultSessionHours}
+}
+
+// ldapView never carries the bind password, only whether one is set.
+func ldapView(c store.LDAPSettings) ldapResponse {
+	return ldapResponse{
+		Enabled: c.Enabled, URL: c.URL, StartTLS: c.StartTLS, InsecureSkipVerify: c.InsecureSkipVerify,
+		CAPEM: c.CAPEM, BindDN: c.BindDN, BindPasswordSet: c.BindPassword != "", BaseDN: c.BaseDN,
+		UserFilter: c.UserFilter, AdminGroupDN: c.AdminGroupDN, ViewerGroupDN: c.ViewerGroupDN,
+		SessionHours: c.SessionHours,
+	}
+}
+
+func (s *server) currentLDAP(ctx context.Context) (store.LDAPSettings, bool, error) {
+	cur, ok, err := s.store.LoadLDAP(ctx, s.smtpKey)
+	if err != nil {
+		return store.LDAPSettings{}, false, err
+	}
+	if !ok {
+		return ldapDefaults(), false, nil
+	}
+	return cur, true, nil
+}
+
+func (s *server) handleLDAPSettings(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		cur, _, err := s.currentLDAP(r.Context())
+		if err != nil {
+			s.internalError(w, "load directory settings failed", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, ldapView(cur))
+	case http.MethodPut:
+		s.putLDAP(w, r)
+	default:
+		methodNotAllowed(w, "GET, PUT")
+	}
+}
+
+func (s *server) putLDAP(w http.ResponseWriter, r *http.Request) {
+	var req ldapPutRequest
+	if !decodeStrict(w, r, &req, false) {
+		return
+	}
+	s.ldapMu.Lock()
+	defer s.ldapMu.Unlock()
+	cur, _, err := s.currentLDAP(r.Context())
+	if err != nil {
+		s.internalError(w, "load directory settings failed", err)
+		return
+	}
+	if req == (ldapPutRequest{}) {
+		writeJSON(w, http.StatusOK, ldapView(cur))
+		return
+	}
+	next := cur
+	if req.Enabled != nil {
+		next.Enabled = *req.Enabled
+	}
+	if req.URL != nil {
+		next.URL = strings.TrimSpace(*req.URL)
+	}
+	if req.StartTLS != nil {
+		next.StartTLS = *req.StartTLS
+	}
+	if req.InsecureSkipVerify != nil {
+		next.InsecureSkipVerify = *req.InsecureSkipVerify
+	}
+	if req.CAPEM != nil {
+		next.CAPEM = strings.TrimSpace(*req.CAPEM)
+	}
+	if req.BindDN != nil {
+		next.BindDN = strings.TrimSpace(*req.BindDN)
+	}
+	if req.BaseDN != nil {
+		next.BaseDN = strings.TrimSpace(*req.BaseDN)
+	}
+	if req.UserFilter != nil {
+		next.UserFilter = strings.TrimSpace(*req.UserFilter)
+		if next.UserFilter == "" {
+			next.UserFilter = auth.DefaultUserFilter
+		}
+	}
+	if req.AdminGroupDN != nil {
+		next.AdminGroupDN = strings.TrimSpace(*req.AdminGroupDN)
+	}
+	if req.ViewerGroupDN != nil {
+		next.ViewerGroupDN = strings.TrimSpace(*req.ViewerGroupDN)
+	}
+	if req.SessionHours != nil {
+		next.SessionHours = *req.SessionHours
+	}
+	if req.BindPassword != nil && *req.BindPassword != "" {
+		next.BindPassword = *req.BindPassword
+	}
+	if msg := validateLDAP(next); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+	// Same rule as SMTP: a stored secret must not be re-sent to a new endpoint
+	// or identity without the operator providing it again.
+	if cur.BindPassword != "" && (req.BindPassword == nil || *req.BindPassword == "") &&
+		(next.URL != cur.URL || next.BindDN != cur.BindDN) {
+		writeError(w, http.StatusBadRequest, "bind_password required when url or bind_dn changes")
+		return
+	}
+	if len(s.smtpKey) == 0 {
+		writeError(w, http.StatusServiceUnavailable, errLDAPStoreMissing)
+		return
+	}
+	if err := s.store.SaveLDAP(r.Context(), s.smtpKey, next); err != nil {
+		s.internalError(w, "save directory settings failed", err)
+		return
+	}
+	s.log.Info("directory settings updated", "enabled", next.Enabled, "url", next.URL, "start_tls", next.StartTLS, "insecure_skip_verify", next.InsecureSkipVerify)
+	writeJSON(w, http.StatusOK, ldapView(next))
+}
+
+// validateLDAP returns a client-facing message for the first invalid field.
+func validateLDAP(c store.LDAPSettings) string {
+	if c.URL != "" || c.Enabled {
+		if err := auth.ValidateURL(c.URL, c.StartTLS); err != nil {
+			return err.Error()
+		}
+	}
+	if !strings.Contains(c.UserFilter, "{username}") {
+		return "user_filter must contain {username}"
+	}
+	if c.CAPEM != "" && !x509.NewCertPool().AppendCertsFromPEM([]byte(c.CAPEM)) {
+		return "ca_pem must contain a PEM certificate"
+	}
+	if c.SessionHours < 1 || c.SessionHours > maxSessionHours {
+		return "session_hours must be between 1 and 720"
+	}
+	if c.Enabled {
+		if c.BaseDN == "" {
+			return "base_dn is required when enabled"
+		}
+		if c.AdminGroupDN == "" && c.ViewerGroupDN == "" {
+			return "admin_group_dn or viewer_group_dn is required when enabled"
+		}
+	}
+	return ""
+}
+
+type ldapTestResponse struct {
+	OK   bool      `json:"ok"`
+	User auth.User `json:"user"`
+}
+
+// handleLDAPTest checks a directory account against the saved settings, even
+// while login is disabled, so an admin can verify them before enabling.
+func (s *server) handleLDAPTest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		methodNotAllowed(w, http.MethodPost)
+		return
+	}
+	var req ldapTestRequest
+	if !decodeStrict(w, r, &req, false) {
+		return
+	}
+	cur, found, err := s.currentLDAP(r.Context())
+	if err != nil {
+		s.internalError(w, "load directory settings failed", err)
+		return
+	}
+	if !found || cur.URL == "" || cur.BaseDN == "" {
+		writeError(w, http.StatusBadRequest, "directory is not configured")
+		return
+	}
+	if req.Password == "" || strings.TrimSpace(req.Username) == "" {
+		writeError(w, http.StatusBadRequest, "username and password are required")
+		return
+	}
+	user, err := s.dir.Authenticate(r.Context(), toAuthConfig(cur), req.Username, req.Password)
+	switch {
+	case errors.Is(err, auth.ErrInvalidCredentials):
+		writeError(w, http.StatusUnauthorized, errLoginInvalid)
+	case errors.Is(err, auth.ErrNotInGroup):
+		writeError(w, http.StatusForbidden, "user is not in an allowed group")
+	case err != nil:
+		s.log.Warn("directory test failed", "error", err)
+		writeError(w, http.StatusBadGateway, "directory test failed: "+err.Error())
+	default:
+		writeJSON(w, http.StatusOK, ldapTestResponse{OK: true, User: user})
+	}
+}

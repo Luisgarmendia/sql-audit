@@ -13,7 +13,7 @@ Per-user login for web and desktop consoles; admin token kept for emergency/boot
 - S9 Clients: web and desktop login screen with Usuario + Contraseña (default when directory login is enabled) and a secondary "Usar token de administrador" option; user menu with name, role and Cerrar sesión; viewer role hides/disables mutating actions; Ajustes → Directorio (LDAP) section (admin only) with Probar.
 
 ## Tasks
-- T1 S4-S8 controld: LDAP settings, login/me/logout, sessions, role enforcement, throttling — route: Go writer, then independent verify (Risk item 2) — pending
+- T1 S4-S8 controld: LDAP settings, login/me/logout, sessions, role enforcement, throttling — route: Go writer, then independent verify (Risk item 2) — implemented (Go writer: S4-S8 done, checks green); independent verify pending
 - T2 S9 web: login screen, user menu, viewer gating, Ajustes → Directorio — route: web writer — pending
 - T3 S9 desktop: login screen, user menu, viewer gating, Ajustes → Directorio — route: desktop writer — pending
 - T4 S5 live test against the real CONTOSO domain (user supplies a test account) — pending

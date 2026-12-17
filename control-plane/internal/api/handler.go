@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sqlaudit/control-plane/internal/auth"
 	"github.com/sqlaudit/control-plane/internal/rules"
 	"github.com/sqlaudit/control-plane/internal/store"
 	"github.com/sqlaudit/control-plane/internal/version"
@@ -35,6 +36,8 @@ type Store interface {
 	ExclusionStore
 	StorageStore
 	SMTPStore
+	SessionStore
+	LDAPStore
 }
 
 type server struct {
@@ -46,6 +49,12 @@ type server struct {
 	smtp    *rules.SMTPSettings
 	smtpKey []byte
 	smtpMu  sync.Mutex // serialises smtp settings writes
+
+	dir        auth.Directory
+	now        func() time.Time
+	throttle   *auth.Throttle
+	loginDelay time.Duration
+	ldapMu     sync.Mutex // serialises directory settings writes
 }
 
 var validCategories = map[string]bool{
@@ -66,6 +75,29 @@ type handlerOptions struct {
 	dataDir      string
 	smtp         *rules.SMTPSettings
 	smtpKey      []byte
+	dir          auth.Directory
+	now          func() time.Time
+	loginDelay   time.Duration
+	delaySet     bool
+}
+
+// defaultLoginFailureDelay is the minimum duration of a failed login.
+const defaultLoginFailureDelay = 300 * time.Millisecond
+
+// WithDirectory replaces the LDAP client used for directory login.
+func WithDirectory(d auth.Directory) Option {
+	return func(o *handlerOptions) { o.dir = d }
+}
+
+// WithClock replaces the clock used for sessions and login throttling.
+func WithClock(now func() time.Time) Option {
+	return func(o *handlerOptions) { o.now = now }
+}
+
+// WithLoginFailureDelay sets the minimum duration of a failed login (timing
+// floor); zero disables it.
+func WithLoginFailureDelay(d time.Duration) Option {
+	return func(o *handlerOptions) { o.loginDelay, o.delaySet = d, true }
 }
 
 // WithAllowedHTTPHosts adds Host header names/IPs to the loopback allowlist.
@@ -124,31 +156,70 @@ func newHandler(st Store, log *slog.Logger, deps *FactoryDeps, adminToken string
 	if len(o.smtpKey) == 0 && deps != nil {
 		o.smtpKey = deps.MasterKey
 	}
-	s := &server{store: st, log: log, factory: deps, version: version.Current(), dataDir: o.dataDir, smtp: o.smtp, smtpKey: o.smtpKey}
+	if o.dir == nil {
+		o.dir = auth.NewLDAP()
+	}
+	if o.now == nil {
+		o.now = func() time.Time { return time.Now().UTC() }
+	}
+	if !o.delaySet {
+		o.loginDelay = defaultLoginFailureDelay
+	}
+	s := &server{store: st, log: log, factory: deps, version: version.Current(), dataDir: o.dataDir, smtp: o.smtp, smtpKey: o.smtpKey,
+		dir: o.dir, now: o.now, throttle: auth.NewThrottle(), loginDelay: o.loginDelay}
+	mux, policies := s.newMux()
+	return withHSTS(requireAllowedHosts(o.allowedHosts, s.authenticate(adminToken, mux, policies)))
+}
+
+// route is one registered pattern with its mandatory access policy.
+type route struct {
+	pattern string
+	handler http.HandlerFunc
+	access  access
+}
+
+// routes is the single registration point of the API: the mux and the policy
+// table are both built from it, so no route exists without a policy.
+func (s *server) routes() []route {
+	return []route{
+		{"/api/auth/login", s.handleLogin, accessPublic},
+		{"/api/auth/me", s.handleMe, accessAnyRole},
+		{"/api/auth/logout", s.handleLogout, accessAnyRole},
+		{"/api/session", s.handleSession, accessReadOnly},
+		{"/api/events", s.handleEvents, accessReadOnly},
+		{"/api/events/", s.handleEventByID, accessReadOnly},
+		{"/api/instances", s.handleInstances, accessReadOnly},
+		{"/api/instances/", s.handleInstanceSub, accessInstances},
+		{"/api/databases", s.handleDatabases, accessReadOnly},
+		{"/api/agents", s.handleAgents, accessReadOnly},
+		{"/api/overview", s.handleOverview, accessReadOnly},
+		{"/api/dashboard", s.handleDashboard, accessReadOnly},
+		{"/api/alarm-rules", s.handleAlarmRules, accessReadOnly},
+		{"/api/alarm-rules/", s.handleAlarmRuleByID, accessReadOnly},
+		{"/api/incidents", s.handleIncidents, accessReadOnly},
+		{"/api/incidents/", s.handleIncidentSub, accessReadOnly},
+		{"/api/exclusions", s.handleExclusions, accessReadOnly},
+		{"/api/exclusions/", s.handleExclusionSub, accessReadOnly},
+		{"/api/storage", s.handleStorage, accessReadOnly},
+		{"/api/backup", s.handleBackup, accessAdmin},
+		{"/api/settings/smtp", s.handleSMTPSettings, accessAdmin},
+		{"/api/settings/smtp/test", s.handleSMTPTest, accessAdmin},
+		{"/api/settings/ldap", s.handleLDAPSettings, accessAdmin},
+		{"/api/settings/ldap/test", s.handleLDAPTest, accessAdmin},
+		{"/api/", s.handleNotFound, accessAnyRole},
+		{"/api", s.handleNotFound, accessAnyRole},
+	}
+}
+
+func (s *server) newMux() (*http.ServeMux, map[string]access) {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/session", s.handleSession)
-	mux.HandleFunc("/api/events", s.handleEvents)
-	mux.HandleFunc("/api/events/", s.handleEventByID)
-	mux.HandleFunc("/api/instances", s.handleInstances)
-	mux.HandleFunc("/api/instances/", s.handleInstanceSub)
-	mux.HandleFunc("/api/databases", s.handleDatabases)
-	mux.HandleFunc("/api/agents", s.handleAgents)
-	mux.HandleFunc("/api/overview", s.handleOverview)
-	mux.HandleFunc("/api/dashboard", s.handleDashboard)
-	mux.HandleFunc("/api/alarm-rules", s.handleAlarmRules)
-	mux.HandleFunc("/api/alarm-rules/", s.handleAlarmRuleByID)
-	mux.HandleFunc("/api/incidents", s.handleIncidents)
-	mux.HandleFunc("/api/incidents/", s.handleIncidentSub)
-	mux.HandleFunc("/api/exclusions", s.handleExclusions)
-	mux.HandleFunc("/api/exclusions/", s.handleExclusionSub)
-	mux.HandleFunc("/api/storage", s.handleStorage)
-	mux.HandleFunc("/api/backup", s.handleBackup)
-	mux.HandleFunc("/api/settings/smtp", s.handleSMTPSettings)
-	mux.HandleFunc("/api/settings/smtp/test", s.handleSMTPTest)
-	mux.HandleFunc("/api/", s.handleNotFound)
-	mux.HandleFunc("/api", s.handleNotFound)
+	policies := map[string]access{}
+	for _, rt := range s.routes() {
+		mux.HandleFunc(rt.pattern, rt.handler)
+		policies[rt.pattern] = rt.access
+	}
 	mux.Handle("/", newStaticHandler())
-	return withHSTS(requireAllowedHosts(o.allowedHosts, requireAdminToken(adminToken, mux)))
+	return mux, policies
 }
 
 // withHSTS adds Strict-Transport-Security to responses served over TLS.
