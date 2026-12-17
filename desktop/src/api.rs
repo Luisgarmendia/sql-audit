@@ -1429,6 +1429,19 @@ pub fn send_request(
     body: Option<&Value>,
     timeout: Duration,
 ) -> Result<Vec<u8>, String> {
+    send_request_full(base, token, tls, method, path, body, timeout).map(|(bytes, _)| bytes)
+}
+
+/// Like [`send_request`], also returning the `Content-Disposition` header.
+fn send_request_full(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+    timeout: Duration,
+) -> Result<(Vec<u8>, Option<String>), String> {
     let agent = tls.agent(timeout);
     let request = agent
         .request(method, &format!("{base}{path}"))
@@ -1439,13 +1452,14 @@ pub fn send_request(
     };
     match result {
         Ok(response) => {
+            let disposition = response.header("Content-Disposition").map(str::to_string);
             let mut bytes = Vec::new();
             response
                 .into_reader()
                 .take(512 * 1024 * 1024)
                 .read_to_end(&mut bytes)
                 .map_err(|err| format!("Error al leer la respuesta de {path}: {err}"))?;
-            Ok(bytes)
+            Ok((bytes, disposition))
         }
         Err(ureq::Error::Status(401, _)) => Err(UNAUTHORIZED_MESSAGE.to_string()),
         Err(ureq::Error::Status(code, response)) => Err(http_error_message(
@@ -2089,21 +2103,40 @@ pub fn update_storage_retention(
     Ok(parsed.retention_days)
 }
 
-/// ZIP backup filename in the control plane's attachment format.
+/// Encrypted backup filename in the control plane's attachment format.
 pub fn backup_filename(now: DateTime<Utc>) -> String {
-    format!("sqlaudit-backup-{}.zip", now.format("%Y%m%d-%H%M%S"))
+    format!("sqlaudit-backup-{}.sqlbackup", now.format("%Y%m%d-%H%M%S"))
 }
 
-pub fn fetch_backup(base: &str, token: &str, tls: &TlsConfig) -> Result<Vec<u8>, String> {
-    send_request(
+/// Backup bytes plus the filename the control plane suggested, if any.
+pub struct BackupDownload {
+    pub bytes: Vec<u8>,
+    pub filename: Option<String>,
+}
+
+pub fn fetch_backup(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    passphrase: &str,
+) -> Result<BackupDownload, String> {
+    let body = crate::backup::request_body(passphrase);
+    let (bytes, disposition) = send_request_full(
         base,
         token,
         tls,
-        "GET",
+        "POST",
         backup_path(),
-        None,
+        Some(&body),
         Duration::from_secs(120),
     )
+    .map_err(|message| crate::backup::map_error(&message))?;
+    Ok(BackupDownload {
+        bytes,
+        filename: disposition
+            .as_deref()
+            .and_then(crate::backup::filename_from_disposition),
+    })
 }
 
 #[cfg(test)]
@@ -3241,7 +3274,10 @@ mod tests {
         let now = DateTime::parse_from_rfc3339("2026-03-05T14:30:10Z")
             .unwrap()
             .with_timezone(&Utc);
-        assert_eq!(backup_filename(now), "sqlaudit-backup-20260305-143010.zip");
+        assert_eq!(
+            backup_filename(now),
+            "sqlaudit-backup-20260305-143010.sqlbackup"
+        );
         assert_eq!(backup_path(), "/api/backup");
         assert_eq!(storage_path(), "/api/storage");
     }

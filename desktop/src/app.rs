@@ -14,6 +14,7 @@ use crate::api::{
     self, Agent, AlarmPreview, AlarmPreviewGroup, AlarmRule, DashRange, Dashboard, DashboardTarget,
     Event, Filters, Incident, IncidentStatus, Instance, PreviewRange, RangePreset, Snapshot,
 };
+use crate::backup;
 use crate::dropdown;
 use crate::format;
 use crate::save_dialog::{self, QuickFolder, SavePrompt};
@@ -812,6 +813,7 @@ pub struct ControlPlane {
     retention_draft: String,
     retention_focused: bool,
     smtp: smtp::SmtpForm,
+    backup_form: Option<backup::BackupForm>,
 }
 
 impl ControlPlane {
@@ -882,6 +884,7 @@ impl ControlPlane {
             retention_draft: String::new(),
             retention_focused: false,
             smtp: smtp::SmtpForm::default(),
+            backup_form: None,
         };
         app.spawn_timers(cx);
         app.refresh(cx);
@@ -1542,6 +1545,7 @@ impl ControlPlane {
             self.notice = None;
             self.scripts = None;
             self.retention_focused = false;
+            self.backup_form = None;
             self.smtp.close();
             self.noise.reset_transient();
             if view == View::Dashboard {
@@ -2084,6 +2088,10 @@ impl ControlPlane {
             cx.quit();
             return;
         }
+        if self.view == View::Settings && self.backup_form.is_some() {
+            self.backup_key(event, cx);
+            return;
+        }
         if self.form.is_some() {
             self.on_form_key(event, cx);
             return;
@@ -2187,7 +2195,7 @@ impl ControlPlane {
             }
             "c" if self.view == View::Settings => self.focus_smtp(cx),
             "s" if self.view == View::Settings => self.submit_retention(cx),
-            "b" if self.view == View::Settings => self.open_backup_save_chooser(cx),
+            "b" if self.view == View::Settings => self.open_backup_form(cx),
             "u" if self.view == View::Agents => self.update_selected_agent(cx),
             "j" | "down" => self.move_selection(1, cx),
             "k" | "up" => self.move_selection(-1, cx),
@@ -2876,6 +2884,9 @@ impl ControlPlane {
 
     fn cancel_save_chooser(&mut self, cx: &mut Context<Self>) {
         self.save_prompt.cancel();
+        if matches!(self.pending_save, Some(PendingSave::Backup)) {
+            self.backup_form = None;
+        }
         self.pending_save = None;
         cx.notify();
     }
@@ -2932,7 +2943,7 @@ impl ControlPlane {
                         self.pending_save = Some(PendingSave::Backup);
                         cx.notify();
                     }
-                    None => {}
+                    None => self.backup_form = None,
                 }
             }
         }
@@ -3064,13 +3075,62 @@ impl ControlPlane {
         );
     }
 
-    fn open_backup_save_chooser(&mut self, cx: &mut Context<Self>) {
-        let filename = api::backup_filename(Utc::now());
-        self.open_save_chooser(filename, PendingSave::Backup, cx);
+    fn open_backup_form(&mut self, cx: &mut Context<Self>) {
+        self.retention_focused = false;
+        self.smtp.blur();
+        self.search_focused = false;
+        self.dropdown.close();
+        self.notice = None;
+        self.backup_form = Some(backup::BackupForm::new());
+        cx.notify();
+    }
+
+    fn backup_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let Keystroke {
+            modifiers,
+            key,
+            key_char,
+            ..
+        } = &event.keystroke;
+        if event.is_held && matches!(key.as_str(), "enter" | "escape") {
+            return;
+        }
+        let (primary, alt) = key_modifiers(&event.keystroke);
+        let Some(form) = self.backup_form.as_mut() else {
+            return;
+        };
+        let action = form.handle_key(
+            key,
+            key_char.as_deref(),
+            modifiers.shift,
+            primary,
+            alt,
+            || cx.read_from_clipboard().and_then(|item| item.text()),
+        );
+        match action {
+            backup::KeyAction::Ignored => {}
+            backup::KeyAction::Changed => cx.notify(),
+            backup::KeyAction::Cancel => {
+                self.backup_form = None;
+                cx.notify();
+            }
+            backup::KeyAction::Ready => {
+                let filename = api::backup_filename(Utc::now());
+                self.open_save_chooser(filename, PendingSave::Backup, cx);
+            }
+        }
     }
 
     fn start_backup_download(&mut self, request: save_dialog::SaveRequest, cx: &mut Context<Self>) {
+        let Some(mut passphrase) = self
+            .backup_form
+            .take()
+            .map(|mut form| form.take_passphrase())
+        else {
+            return;
+        };
         let Some(token) = self.token.clone() else {
+            backup::wipe(&mut passphrase);
             self.set_notice(api::UNAUTHORIZED_MESSAGE, theme().danger, cx);
             return;
         };
@@ -3083,8 +3143,20 @@ impl ControlPlane {
             let executor = cx.background_executor().clone();
             let result = executor
                 .spawn(async move {
-                    let bytes = api::fetch_backup(&api_base, &token, &tls)?;
-                    api::save_to_path(&path, &bytes)
+                    let result = api::fetch_backup(&api_base, &token, &tls, &passphrase);
+                    backup::wipe(&mut passphrase);
+                    let download = result?;
+                    let mut path = path;
+                    if path.extension().is_none() {
+                        if let Some(ext) = download
+                            .filename
+                            .as_deref()
+                            .and_then(|name| std::path::Path::new(name).extension())
+                        {
+                            path.set_extension(ext);
+                        }
+                    }
+                    api::save_to_path(&path, &download.bytes)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| match result {
@@ -3100,6 +3172,91 @@ impl ControlPlane {
             });
         })
         .detach();
+    }
+
+    fn render_backup_form(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let state = self.backup_form.as_ref().filter(|state| !state.locked)?;
+        let field = |index: usize| {
+            let active = state.form.active == index;
+            let cursor = if active { "▏" } else { "" };
+            let masked = "•".repeat(state.form.value(index).chars().count());
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .w(px(90.0))
+                        .text_size(px(11.0))
+                        .text_color(rgb(theme().muted))
+                        .child(state.form.fields[index].label.clone()),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("backup-field-{index}")))
+                        .flex()
+                        .items_center()
+                        .h(px(30.0))
+                        .w(px(320.0))
+                        .px(px(8.0))
+                        .border_1()
+                        .border_color(rgb(if active {
+                            theme().sel_bar
+                        } else {
+                            theme().line2
+                        }))
+                        .rounded_sm()
+                        .bg(rgb(if active {
+                            theme().selection
+                        } else {
+                            theme().bg2
+                        }))
+                        .cursor_pointer()
+                        .text_size(px(12.0))
+                        .text_color(rgb(theme().text))
+                        .child(format!("{masked}{cursor}"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            window.focus(&this.focus_handle, cx);
+                            if let Some(form) = this.backup_form.as_mut() {
+                                form.form.set_active(index);
+                            }
+                            cx.notify();
+                        })),
+                )
+        };
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .pt(px(8.0))
+            .child(field(backup::PASSPHRASE))
+            .child(field(backup::CONFIRM))
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme().warn))
+                    .whitespace_normal()
+                    .child(backup::WARNING),
+            );
+        if let Some(error) = &state.error {
+            panel = panel.child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme().danger))
+                    .whitespace_normal()
+                    .child(error.clone()),
+            );
+        }
+        Some(
+            panel.child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme().faint))
+                    .child(
+                    "Enter continuar · Esc cancelar · Tab cambiar de campo · mínimo 12 caracteres",
+                ),
+            ),
+        )
     }
 
     fn on_form_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
@@ -5274,16 +5431,20 @@ impl ControlPlane {
             "copia de seguridad del plano de control".to_string(),
         )
         .child(
-            action_button("settings-backup", "Descargar backup (.zip)", theme().accent)
-                .on_click(cx.listener(|this, _, _, cx| this.open_backup_save_chooser(cx))),
+            action_button("settings-backup", "Descargar backup cifrado", theme().accent)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                    this.open_backup_form(cx);
+                })),
         )
+        .children(self.render_backup_form(cx))
         .child(
             div()
                 .pt(px(6.0))
                 .text_size(px(10.5))
                 .text_color(rgb(theme().warn))
                 .whitespace_normal()
-                .child("El backup incluye la clave CA y la clave maestra; guárdalo en un lugar seguro."),
+                .child("La copia va cifrada con la contraseña que elijas e incluye la clave CA y la clave maestra; guárdala en un lugar seguro. Se restaura con `controld restore-backup <archivo>`."),
         );
         root.child(
             body.child(theme_section)
