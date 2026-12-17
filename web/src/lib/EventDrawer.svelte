@@ -3,6 +3,7 @@
   import { categoryLabel } from "./constants.js";
   import { fmtRelative, fmtUtc, prettyJSON } from "./format.js";
   import { t } from "./i18n.svelte.js";
+  import { statementInfo } from "./statement.js";
 
   let { event, loading, error, now, onRetry } = $props();
 
@@ -11,6 +12,7 @@
 
   let prettyRaw = $derived.by(() => prettyJSON(event?.raw));
   let outcomeOk = $derived(Boolean(event?.success));
+  let statement = $derived(statementInfo(event?.statement));
 
   onDestroy(() => {
     if (copyTimer) clearTimeout(copyTimer);
@@ -162,6 +164,23 @@
               : ""}
         </span>
       </div>
+
+      {#if statement}
+        <section class="statement-block" aria-labelledby={"statement-title-" + event.id}>
+          <div class="raw-head">
+            <h3 id={"statement-title-" + event.id}>{t("event.statement")}</h3>
+            {#if statement.truncated}
+              <span class="statement-badge">{t("event.statementTruncated")}</span>
+            {/if}
+          </div>
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+          <pre
+            class="statement"
+            tabindex="0"
+            aria-label={t("event.statementAria", { action: event.action || t("event.eventFallback") })}>{statement.text}</pre
+          >
+        </section>
+      {/if}
     </div>
   </td>
 </tr>

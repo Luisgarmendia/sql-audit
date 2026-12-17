@@ -11,6 +11,7 @@ export const FILTER_TEXT_KEYS = [
   "database",
   "instance",
   "client_host",
+  "statement",
 ];
 
 export const FILTER_OPERATORS = ["eq", "contains", "prefix", "ne", "in"];

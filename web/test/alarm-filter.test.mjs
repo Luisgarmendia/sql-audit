@@ -173,3 +173,43 @@ test("summary parts describe strings, operators, in lists and odd values without
   assert.ok(parts.some((part) => part.startsWith("broken=")));
   assert.deepEqual(filterSummaryParts(null), []);
 });
+
+test("statement is an available filter key with the text operator set", () => {
+  assert.ok(FILTER_KEYS.includes("statement"));
+  assert.deepEqual(FILTER_KEYS.slice(-1), ["success"]);
+  for (const op of ["eq", "contains", "prefix", "ne"]) {
+    const row = { ...makeFilterRow("statement", " DROP TABLE dbo.Clientes ", "id"), op };
+    assert.equal(validateFilterRow(row), "");
+    assert.deepEqual(composeAlarmFilter([row]), {
+      statement: op === "eq" ? "DROP TABLE dbo.Clientes" : { [op]: "DROP TABLE dbo.Clientes" },
+    });
+  }
+  const inRow = { ...makeFilterRow("statement", "DROP, ALTER", "id"), op: "in" };
+  assert.equal(validateFilterRow(inRow), "");
+  assert.deepEqual(composeAlarmFilter([inRow]), { statement: { in: ["DROP", "ALTER"] } });
+  assert.equal(
+    validateFilterRow({ ...makeFilterRow("statement", " ", "id"), op: "contains" }),
+    "ruleForm.filterValueRequired"
+  );
+});
+
+test("statement filters roundtrip through rows and preservation", () => {
+  const next = ids();
+  const filter = {
+    statement: { contains: "DROP TABLE" },
+    principal: { prefix: "sa" },
+    success: true,
+  };
+  const { rows, preserved } = rowsFromFilter(filter, next);
+  assert.deepEqual(preserved, {});
+  assert.deepEqual(
+    rows.map(({ key, op, value }) => ({ key, op, value })),
+    [
+      { key: "statement", op: "contains", value: "DROP TABLE" },
+      { key: "principal", op: "prefix", value: "sa" },
+      { key: "success", op: "eq", value: "success" },
+    ]
+  );
+  assert.deepEqual(composeAlarmFilter(rows, preserved), filter);
+  assert.deepEqual(filterSummaryParts({ statement: { contains: "DROP" } }), ["statement~DROP"]);
+});
