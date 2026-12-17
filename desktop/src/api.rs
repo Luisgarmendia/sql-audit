@@ -10,7 +10,7 @@ use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use rustls::pki_types::CertificateDer;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use ureq::rustls;
 
 pub const DEFAULT_API_BASE: &str = "http://127.0.0.1:8080";
@@ -572,33 +572,55 @@ pub fn update_badge(agent: &Agent) -> Option<String> {
     }
 }
 
+/// Event filter of an alarm rule: a JSON object. It keeps every key it was
+/// loaded with, including keys this console does not know yet, so editing a
+/// rule never silently drops part of its filter.
 #[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
-pub struct RuleFilter {
-    #[serde(default)]
-    pub category: Option<String>,
-    #[serde(default)]
-    pub action: Option<String>,
-    #[serde(default)]
-    pub success: Option<bool>,
-    #[serde(default)]
-    pub instance: Option<String>,
-    #[serde(default)]
-    pub database: Option<String>,
-}
+#[serde(transparent)]
+pub struct RuleFilter(pub Map<String, Value>);
+
+const SUMMARY_KEYS: [&str; 5] = ["category", "action", "instance", "database", "success"];
 
 impl RuleFilter {
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        self.0.get(key)
+    }
+
+    /// Plain text of a key: a string, or the string of an `eq` operator.
+    pub fn plain_text(&self, key: &str) -> Option<String> {
+        match self.get(key)? {
+            Value::String(value) => Some(value.clone()),
+            Value::Object(map) => match map.get("eq") {
+                Some(Value::String(value)) => Some(value.clone()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub fn success(&self) -> Option<bool> {
+        self.get("success").and_then(Value::as_bool)
+    }
+
     /// Compact one-line description, e.g. `login · LOGIN_FAILED · failed`.
     pub fn summary(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
-        let non_blank = |v: &Option<String>| v.clone().filter(|v| !v.is_empty());
-        parts.extend(non_blank(&self.category));
-        parts.extend(non_blank(&self.action));
-        parts.extend(non_blank(&self.instance).map(|v| format!("instancia={v}")));
-        parts.extend(non_blank(&self.database).map(|v| format!("bd={v}")));
-        match self.success {
-            Some(true) => parts.push("éxito".to_string()),
-            Some(false) => parts.push("fallido".to_string()),
-            None => {}
+        for key in SUMMARY_KEYS {
+            if let Some(part) = self
+                .0
+                .get(key)
+                .and_then(|value| filter_summary_part(key, value))
+            {
+                parts.push(part);
+            }
+        }
+        for (key, value) in &self.0 {
+            if SUMMARY_KEYS.contains(&key.as_str()) {
+                continue;
+            }
+            if let Some(part) = filter_summary_part(key, value) {
+                parts.push(part);
+            }
         }
         if parts.is_empty() {
             "cualquier evento".to_string()
@@ -606,6 +628,275 @@ impl RuleFilter {
             parts.join(" · ")
         }
     }
+}
+
+fn filter_summary_part(key: &str, value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => {
+            let text = text.trim();
+            if text.is_empty() {
+                return None;
+            }
+            Some(match key {
+                "instance" => format!("instancia={text}"),
+                "database" => format!("bd={text}"),
+                _ => text.to_string(),
+            })
+        }
+        Value::Bool(success) => Some(if *success { "éxito" } else { "fallido" }.to_string()),
+        Value::Object(map) if map.len() == 1 => {
+            let (operator, operand) = map.iter().next()?;
+            let shown = match operand {
+                Value::String(text) => text.clone(),
+                Value::Array(items) => items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                _ => return None,
+            };
+            if shown.is_empty() {
+                return None;
+            }
+            Some(format!("{key} {operator} {shown}"))
+        }
+        _ => None,
+    }
+}
+
+/// Text keys of an alarm rule filter, in form order, with their Spanish label.
+pub const RULE_FILTER_KEYS: [(&str, &str); 8] = [
+    ("object", "objeto"),
+    ("application", "aplicación"),
+    ("principal", "principal"),
+    ("action", "acción"),
+    ("category", "categoría"),
+    ("database", "base de datos"),
+    ("instance", "instancia"),
+    ("client_host", "host cliente"),
+];
+
+/// Maximum number of values accepted by the `in` operator.
+pub const FILTER_IN_LIMIT: usize = 20;
+
+/// Operator of one text filter key. `None` means the key is not constrained.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FilterOperator {
+    #[default]
+    None,
+    Eq,
+    Contains,
+    Prefix,
+    Ne,
+    In,
+}
+
+impl FilterOperator {
+    pub const ALL: [FilterOperator; 6] = [
+        FilterOperator::None,
+        FilterOperator::Eq,
+        FilterOperator::Contains,
+        FilterOperator::Prefix,
+        FilterOperator::Ne,
+        FilterOperator::In,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            FilterOperator::None => "sin filtro",
+            FilterOperator::Eq => "igual",
+            FilterOperator::Contains => "contiene",
+            FilterOperator::Prefix => "empieza con",
+            FilterOperator::Ne => "distinto",
+            FilterOperator::In => "en lista",
+        }
+    }
+
+    pub fn from_label(label: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|operator| operator.label() == label)
+    }
+
+    /// JSON key of the operator object; `None` for the no-constraint state.
+    pub fn key(self) -> Option<&'static str> {
+        match self {
+            FilterOperator::None => None,
+            FilterOperator::Eq => Some("eq"),
+            FilterOperator::Contains => Some("contains"),
+            FilterOperator::Prefix => Some("prefix"),
+            FilterOperator::Ne => Some("ne"),
+            FilterOperator::In => Some("in"),
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|operator| operator.key() == Some(key))
+    }
+
+    pub fn needs_value(self) -> bool {
+        self != FilterOperator::None
+    }
+}
+
+/// Editable state of one text filter key.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FilterKeyState {
+    pub operator: FilterOperator,
+    pub value: String,
+}
+
+/// Form state of an alarm rule filter. Keys the form does not edit (unknown
+/// keys, or values it cannot represent) are kept in `preserved` and emitted
+/// back unchanged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleFilterForm {
+    keys: [FilterKeyState; RULE_FILTER_KEYS.len()],
+    success: Option<bool>,
+    preserved: Map<String, Value>,
+}
+
+impl Default for RuleFilterForm {
+    fn default() -> Self {
+        Self {
+            keys: std::array::from_fn(|_| FilterKeyState::default()),
+            success: None,
+            preserved: Map::new(),
+        }
+    }
+}
+
+impl RuleFilterForm {
+    /// Loads an existing filter into editable state, preserving every key the
+    /// form cannot represent.
+    pub fn from_filter(filter: &RuleFilter) -> Self {
+        let mut form = Self::default();
+        for (key, value) in &filter.0 {
+            if let Some(index) = RULE_FILTER_KEYS.iter().position(|(name, _)| name == key) {
+                if let Some((operator, text)) = parse_text_match(value) {
+                    form.keys[index] = FilterKeyState {
+                        operator,
+                        value: text,
+                    };
+                    continue;
+                }
+            }
+            if key == "success" {
+                if let Some(success) = value.as_bool() {
+                    form.success = Some(success);
+                    continue;
+                }
+            }
+            form.preserved.insert(key.clone(), value.clone());
+        }
+        form
+    }
+
+    pub fn key(&self, index: usize) -> &FilterKeyState {
+        &self.keys[index]
+    }
+
+    pub fn key_mut(&mut self, index: usize) -> &mut FilterKeyState {
+        &mut self.keys[index]
+    }
+
+    pub fn success(&self) -> Option<bool> {
+        self.success
+    }
+
+    pub fn set_success(&mut self, success: Option<bool>) {
+        self.success = success;
+    }
+
+    /// Validates the editable keys and builds the filter JSON object, merging
+    /// the preserved keys back in.
+    pub fn to_filter(&self) -> Result<Value, String> {
+        let mut map = self.preserved.clone();
+        for (index, (name, label)) in RULE_FILTER_KEYS.iter().enumerate() {
+            let state = &self.keys[index];
+            let value = match state.operator {
+                FilterOperator::None => continue,
+                FilterOperator::Eq => json!(required_filter_value(state, label)?),
+                FilterOperator::In => json!({"in": in_filter_values(state, label)?}),
+                operator => {
+                    let text = required_filter_value(state, label)?;
+                    let mut object = Map::new();
+                    object.insert(operator.key().unwrap_or_default().to_string(), json!(text));
+                    Value::Object(object)
+                }
+            };
+            map.insert((*name).to_string(), value);
+        }
+        if let Some(success) = self.success {
+            map.insert("success".to_string(), json!(success));
+        }
+        Ok(Value::Object(map))
+    }
+}
+
+/// One stored text filter value: a plain string or an operator object with
+/// exactly one of eq, contains, prefix, ne or in.
+fn parse_text_match(value: &Value) -> Option<(FilterOperator, String)> {
+    match value {
+        Value::String(text) => Some((
+            if text.trim().is_empty() {
+                FilterOperator::None
+            } else {
+                FilterOperator::Eq
+            },
+            text.clone(),
+        )),
+        Value::Object(map) if map.len() == 1 => {
+            let (operator, operand) = map.iter().next()?;
+            let operator = FilterOperator::from_key(operator)?;
+            match operand {
+                Value::String(text) if operator != FilterOperator::In => {
+                    Some((operator, text.clone()))
+                }
+                Value::Array(items) if operator == FilterOperator::In => {
+                    let values: Vec<&str> = items
+                        .iter()
+                        .map(Value::as_str)
+                        .collect::<Option<Vec<_>>>()?;
+                    Some((operator, values.join(", ")))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn required_filter_value(state: &FilterKeyState, label: &str) -> Result<String, String> {
+    let value = state.value.trim();
+    if value.is_empty() {
+        Err(format!("El filtro «{label}» necesita un valor"))
+    } else {
+        Ok(value.to_string())
+    }
+}
+
+fn in_filter_values(state: &FilterKeyState, label: &str) -> Result<Vec<String>, String> {
+    let values: Vec<String> = state
+        .value
+        .split(',')
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .collect();
+    if values.is_empty() {
+        return Err(format!(
+            "El filtro «{label}» necesita al menos un valor en la lista"
+        ));
+    }
+    if values.len() > FILTER_IN_LIMIT {
+        return Err(format!(
+            "El filtro «{label}» admite como máximo {FILTER_IN_LIMIT} valores"
+        ));
+    }
+    Ok(values)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1021,18 +1312,16 @@ fn event_window(occurred_at: &str) -> Option<(String, String)> {
 /// Audit log filters for an alarm rule's event filter.
 pub fn filters_for_rule_filter(filter: &RuleFilter) -> Filters {
     let mut out = Filters::cleared();
-    let non_blank = |value: &Option<String>| {
+    let non_blank = |value: Option<String>| {
         value
-            .as_deref()
-            .map(str::trim)
+            .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
-            .map(str::to_string)
     };
-    out.category = non_blank(&filter.category);
-    out.q = non_blank(&filter.action).unwrap_or_default();
-    out.success = filter.success;
-    out.instance = non_blank(&filter.instance);
-    out.database = non_blank(&filter.database);
+    out.category = non_blank(filter.plain_text("category"));
+    out.q = non_blank(filter.plain_text("action")).unwrap_or_default();
+    out.success = filter.success();
+    out.instance = non_blank(filter.plain_text("instance"));
+    out.database = non_blank(filter.plain_text("database"));
     out
 }
 
@@ -2235,11 +2524,7 @@ pub fn instance_update_body(fields: &[String; FORM_FIELD_COUNT]) -> Result<Value
 #[derive(Debug, Clone, Default)]
 pub struct RuleDraft {
     pub name: String,
-    pub category: String,
-    pub action: String,
-    pub outcome: String,
-    pub instance: String,
-    pub database: String,
+    pub filter: RuleFilterForm,
     pub group_by: Vec<String>,
     pub threshold: String,
     pub window_minutes: String,
@@ -2258,17 +2543,7 @@ struct RuleShape {
 /// Validates the previewable part of a rule (filter, group_by, threshold and
 /// window) and builds its JSON filter.
 fn rule_shape(draft: &RuleDraft) -> Result<RuleShape, String> {
-    let category = draft.category.trim();
-    if !matches!(
-        category,
-        "" | "any" | "login" | "ddl" | "dml" | "permission" | "admin"
-    ) {
-        return Err("La categoría debe ser any, login, ddl, dml, permission o admin".to_string());
-    }
-    let outcome = draft.outcome.trim();
-    if !matches!(outcome, "" | "any" | "success" | "failed") {
-        return Err("El resultado debe ser any, success o failed".to_string());
-    }
+    let filter = draft.filter.to_filter()?;
     if draft.group_by.is_empty() {
         return Err("Agrupar por necesita al menos un campo".to_string());
     }
@@ -2297,33 +2572,8 @@ fn rule_shape(draft: &RuleDraft) -> Result<RuleShape, String> {
         .checked_mul(60)
         .filter(|v| *v >= 1)
         .ok_or_else(|| "La ventana (minutos) es demasiado grande".to_string())?;
-    let mut filter = serde_json::Map::new();
-    if !matches!(category, "" | "any") {
-        filter.insert("category".into(), json!(category));
-    }
-    let action = draft.action.trim();
-    if !action.is_empty() {
-        filter.insert("action".into(), json!(action));
-    }
-    match outcome {
-        "success" => {
-            filter.insert("success".into(), json!(true));
-        }
-        "failed" => {
-            filter.insert("success".into(), json!(false));
-        }
-        _ => {}
-    }
-    let instance = draft.instance.trim();
-    if !matches!(instance, "" | "any") {
-        filter.insert("instance".into(), json!(instance));
-    }
-    let database = draft.database.trim();
-    if !database.is_empty() {
-        filter.insert("database".into(), json!(database));
-    }
     Ok(RuleShape {
-        filter: Value::Object(filter),
+        filter,
         group_by: draft.group_by.clone(),
         threshold,
         window_seconds,
@@ -3191,13 +3441,14 @@ mod tests {
 
     #[test]
     fn rule_filter_maps_to_audit_filters() {
-        let filter = RuleFilter {
-            category: Some(" login ".into()),
-            action: Some(" LOGIN_FAILED ".into()),
-            success: Some(false),
-            instance: Some("sql-01".into()),
-            database: Some("Sales".into()),
-        };
+        let filter: RuleFilter = serde_json::from_value(json!({
+            "category": " login ",
+            "action": " LOGIN_FAILED ",
+            "success": false,
+            "instance": "sql-01",
+            "database": "Sales"
+        }))
+        .unwrap();
         let filters = filters_for_rule_filter(&filter);
         assert_eq!(filters.category.as_deref(), Some("login"));
         assert_eq!(filters.q, "LOGIN_FAILED");
@@ -3208,13 +3459,13 @@ mod tests {
         assert_eq!(filters.window, None);
         assert!(!filters.is_empty());
 
-        let blank = RuleFilter {
-            category: Some("  ".into()),
-            action: Some("".into()),
-            success: None,
-            instance: Some(" ".into()),
-            database: Some("".into()),
-        };
+        let blank: RuleFilter = serde_json::from_value(json!({
+            "category": "  ",
+            "action": "",
+            "instance": " ",
+            "database": ""
+        }))
+        .unwrap();
         assert_eq!(filters_for_rule_filter(&blank), Filters::cleared());
     }
 
@@ -3461,14 +3712,37 @@ mod tests {
         assert_eq!(instance.agent_last_seen_at, None);
     }
 
+    fn filter_form(
+        entries: &[(&str, FilterOperator, &str)],
+        success: Option<bool>,
+    ) -> RuleFilterForm {
+        let mut form = RuleFilterForm::default();
+        for (key, operator, value) in entries {
+            let index = RULE_FILTER_KEYS
+                .iter()
+                .position(|(name, _)| name == key)
+                .unwrap();
+            *form.key_mut(index) = FilterKeyState {
+                operator: *operator,
+                value: (*value).to_string(),
+            };
+        }
+        form.set_success(success);
+        form
+    }
+
     fn rule_draft() -> RuleDraft {
         RuleDraft {
             name: "Burst".into(),
-            category: "login".into(),
-            action: "LOGIN_FAILED".into(),
-            outcome: "failed".into(),
-            instance: "sql-prod-01".into(),
-            database: "Billing".into(),
+            filter: filter_form(
+                &[
+                    ("category", FilterOperator::Eq, "login"),
+                    ("action", FilterOperator::Eq, "LOGIN_FAILED"),
+                    ("instance", FilterOperator::Eq, "sql-prod-01"),
+                    ("database", FilterOperator::Eq, "Billing"),
+                ],
+                Some(false),
+            ),
             group_by: vec!["principal".into(), "instance_id".into()],
             threshold: "5".into(),
             window_minutes: "10".into(),
@@ -3498,11 +3772,7 @@ mod tests {
         );
         let minimal = RuleDraft {
             name: " Only ".into(),
-            category: "any".into(),
-            action: "  ".into(),
-            outcome: "any".into(),
-            instance: "any".into(),
-            database: "".into(),
+            filter: RuleFilterForm::default(),
             group_by: vec!["principal".into()],
             threshold: "1".into(),
             window_minutes: "1".into(),
@@ -3530,20 +3800,6 @@ mod tests {
         let mut d = rule_draft();
         d.name = " ".into();
         assert_eq!(rule_body(&d).unwrap_err(), "El nombre es obligatorio");
-
-        let mut d = rule_draft();
-        d.category = "bogus".into();
-        assert_eq!(
-            rule_body(&d).unwrap_err(),
-            "La categoría debe ser any, login, ddl, dml, permission o admin"
-        );
-
-        let mut d = rule_draft();
-        d.outcome = "maybe".into();
-        assert_eq!(
-            rule_body(&d).unwrap_err(),
-            "El resultado debe ser any, success o failed"
-        );
 
         let mut d = rule_draft();
         d.group_by.clear();
@@ -3606,6 +3862,120 @@ mod tests {
             rule_body(&d).unwrap_err(),
             "La URL del webhook debe empezar por http:// o https://"
         );
+    }
+
+    #[test]
+    fn filter_form_builds_plain_and_operator_json() {
+        let form = filter_form(
+            &[
+                ("object", FilterOperator::Contains, "Clientes"),
+                ("application", FilterOperator::Prefix, "ERP"),
+                ("principal", FilterOperator::Ne, "sa"),
+                (
+                    "client_host",
+                    FilterOperator::In,
+                    " 10.0.0.1 , 10.0.0.2 ,, ",
+                ),
+                ("action", FilterOperator::Eq, " LOGIN_FAILED "),
+            ],
+            Some(true),
+        );
+        assert_eq!(
+            form.to_filter().unwrap(),
+            json!({
+                "object":{"contains":"Clientes"},
+                "application":{"prefix":"ERP"},
+                "principal":{"ne":"sa"},
+                "client_host":{"in":["10.0.0.1","10.0.0.2"]},
+                "action":"LOGIN_FAILED",
+                "success":true
+            })
+        );
+        assert_eq!(RuleFilterForm::default().to_filter().unwrap(), json!({}));
+    }
+
+    #[test]
+    fn filter_form_parses_existing_filter_and_preserves_legacy_keys() {
+        let filter: RuleFilter = serde_json::from_value(json!({
+            "category":"login",
+            "object":{"contains":"Clientes"},
+            "client_host":{"in":["a","b"]},
+            "statement":{"contains":"DROP"},
+            "success":false
+        }))
+        .unwrap();
+        let mut form = RuleFilterForm::from_filter(&filter);
+        assert_eq!(
+            form.key(4),
+            &FilterKeyState {
+                operator: FilterOperator::Eq,
+                value: "login".into()
+            }
+        );
+        assert_eq!(form.key(0).operator, FilterOperator::Contains);
+        assert_eq!(form.key(0).value, "Clientes");
+        assert_eq!(form.key(7).operator, FilterOperator::In);
+        assert_eq!(form.key(7).value, "a, b");
+        assert_eq!(form.success(), Some(false));
+        // Round-trip keeps the keys the form cannot edit.
+        assert_eq!(
+            form.to_filter().unwrap(),
+            json!({
+                "category":"login",
+                "object":{"contains":"Clientes"},
+                "client_host":{"in":["a","b"]},
+                "statement":{"contains":"DROP"},
+                "success":false
+            })
+        );
+        // Clearing one key drops only that key.
+        form.key_mut(4).operator = FilterOperator::None;
+        form.key_mut(4).value.clear();
+        let built = form.to_filter().unwrap();
+        assert_eq!(built.get("category"), None);
+        assert_eq!(built["statement"], json!({"contains":"DROP"}));
+
+        // A value the form cannot represent is preserved instead of lost.
+        let odd: RuleFilter = serde_json::from_value(json!({"category":{"regex":"x"}})).unwrap();
+        let odd_form = RuleFilterForm::from_filter(&odd);
+        assert_eq!(odd_form.key(4).operator, FilterOperator::None);
+        assert_eq!(
+            odd_form.to_filter().unwrap(),
+            json!({"category":{"regex":"x"}})
+        );
+    }
+
+    #[test]
+    fn filter_form_validates_operator_values_and_in_limit() {
+        let empty = filter_form(&[("object", FilterOperator::Contains, "  ")], None);
+        assert_eq!(
+            empty.to_filter().unwrap_err(),
+            "El filtro «objeto» necesita un valor"
+        );
+
+        let empty_in = filter_form(&[("principal", FilterOperator::In, " , ,")], None);
+        assert_eq!(
+            empty_in.to_filter().unwrap_err(),
+            "El filtro «principal» necesita al menos un valor en la lista"
+        );
+
+        let too_many = (1..=21)
+            .map(|value| value.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let over = filter_form(&[("action", FilterOperator::In, too_many.as_str())], None);
+        assert_eq!(
+            over.to_filter().unwrap_err(),
+            "El filtro «acción» admite como máximo 20 valores"
+        );
+
+        let exactly = (1..=20)
+            .map(|value| value.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let at_limit = filter_form(&[("action", FilterOperator::In, exactly.as_str())], None);
+        let built = at_limit.to_filter().unwrap();
+        assert_eq!(built["action"]["in"].as_array().unwrap().len(), 20);
     }
 
     #[test]
