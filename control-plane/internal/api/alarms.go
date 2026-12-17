@@ -119,11 +119,16 @@ type incidentResponse struct {
 	ClosedAt    *string `json:"closed_at"`
 }
 
-func toIncidentResponse(i store.Incident, ruleName string) incidentResponse {
-	status := i.Status
+// incidentStatusName maps a stored incident status to the API status.
+func incidentStatusName(status string) string {
 	if status == store.IncidentAcknowledged {
-		status = incidentStatusAck
+		return incidentStatusAck
 	}
+	return status
+}
+
+func toIncidentResponse(i store.Incident, ruleName string) incidentResponse {
+	status := incidentStatusName(i.Status)
 	var closed *string
 	if i.ClosedAt != nil {
 		closed = formatTimePtr(*i.ClosedAt)

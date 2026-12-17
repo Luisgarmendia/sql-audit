@@ -74,19 +74,72 @@ type dashboardIncidents struct {
 	Latest []incidentResponse `json:"latest"`
 }
 
-type dashboardResponse struct {
-	Range               dashboardRange       `json:"range"`
-	Totals              dashboardTotals      `json:"totals"`
-	ByCategory          dashboardByCategory  `json:"by_category"`
-	Series              []dashboardPoint     `json:"series"`
-	TopFailedPrincipals []dashboardPrincipal `json:"top_failed_principals"`
-	TopFailedHosts      []dashboardHost      `json:"top_failed_hosts"`
-	RecentChanges       []eventResponse      `json:"recent_changes"`
-	Fleet               dashboardFleet       `json:"fleet"`
-	Incidents           dashboardIncidents   `json:"incidents"`
+type dashboardPrevious struct {
+	Events            int64 `json:"events"`
+	Failed            int64 `json:"failed"`
+	FailedLogins      int64 `json:"failed_logins"`
+	DDL               int64 `json:"ddl"`
+	PermissionChanges int64 `json:"permission_changes"`
 }
 
-// handleDashboard serves GET /api/dashboard?range=24h|7d|30d|all&instance=<id>.
+type dashboardDatabase struct {
+	InstanceID   string `json:"instance_id"`
+	DatabaseName string `json:"database_name"`
+	Count        int64  `json:"count"`
+}
+
+type dashboardObject struct {
+	ObjectName string `json:"object_name"`
+	Count      int64  `json:"count"`
+}
+
+type dashboardApplication struct {
+	ApplicationName string `json:"application_name"`
+	Count           int64  `json:"count"`
+}
+
+type dashboardAgentVersion struct {
+	Version string `json:"version"`
+	Count   int64  `json:"count"`
+}
+
+type dashboardInstanceRef struct {
+	InstanceID string `json:"instance_id"`
+	Name       string `json:"name"`
+}
+
+type dashboardRecentIncident struct {
+	ID          string `json:"id"`
+	RuleID      string `json:"rule_id"`
+	RuleName    string `json:"rule_name"`
+	Status      string `json:"status"`
+	GroupKey    string `json:"group_key"`
+	EventCount  int    `json:"event_count"`
+	OpenedAt    string `json:"opened_at"`
+	LastEventAt string `json:"last_event_at"`
+}
+
+type dashboardResponse struct {
+	Range                     dashboardRange            `json:"range"`
+	Totals                    dashboardTotals           `json:"totals"`
+	Previous                  *dashboardPrevious        `json:"previous"`
+	ByCategory                dashboardByCategory       `json:"by_category"`
+	Series                    []dashboardPoint          `json:"series"`
+	TopFailedPrincipals       []dashboardPrincipal      `json:"top_failed_principals"`
+	TopFailedHosts            []dashboardHost           `json:"top_failed_hosts"`
+	RecentChanges             []eventResponse           `json:"recent_changes"`
+	Fleet                     dashboardFleet            `json:"fleet"`
+	Incidents                 dashboardIncidents        `json:"incidents"`
+	ByDatabase                []dashboardDatabase       `json:"by_database"`
+	TopObjects                []dashboardObject         `json:"top_objects"`
+	TopApplications           []dashboardApplication    `json:"top_applications"`
+	RecentIncidents           []dashboardRecentIncident `json:"recent_incidents"`
+	AgentsByVersion           []dashboardAgentVersion   `json:"agents_by_version"`
+	CertsExpiring30d          int64                     `json:"certs_expiring_30d"`
+	InstancesWithoutInventory []dashboardInstanceRef    `json:"instances_without_inventory"`
+}
+
+// handleDashboard serves GET /api/dashboard?range=1h|24h|7d|30d|all&instance=<id>&database=<name>.
 func (s *server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	if !requireGET(w, r) {
 		return
@@ -97,11 +150,12 @@ func (s *server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		rng = store.DashboardRange24h
 	}
 	if !store.ValidDashboardRange(rng) {
-		writeError(w, http.StatusBadRequest, "range must be 24h, 7d, 30d or all")
+		writeError(w, http.StatusBadRequest, "range must be 1h, 24h, 7d, 30d or all")
 		return
 	}
 	d, err := s.store.Dashboard(r.Context(), store.DashboardParams{
-		Range: rng, InstanceID: q.Get("instance"), Now: time.Now(), OnlineWindow: agentOnlineWindow,
+		Range: rng, InstanceID: q.Get("instance"), DatabaseName: q.Get("database"),
+		Now: time.Now(), OnlineWindow: agentOnlineWindow,
 	})
 	if err != nil {
 		s.internalError(w, "dashboard failed", err)
@@ -133,10 +187,17 @@ func toDashboardResponse(d store.Dashboard, ruleNames map[string]string) dashboa
 			Login: d.ByCategory["login"], DDL: d.ByCategory["ddl"], DML: d.ByCategory["dml"],
 			Permission: d.ByCategory["permission"], Admin: d.ByCategory["admin"],
 		},
-		Series:              make([]dashboardPoint, 0, len(d.Series)),
-		TopFailedPrincipals: make([]dashboardPrincipal, 0, len(d.TopFailedPrincipals)),
-		TopFailedHosts:      make([]dashboardHost, 0, len(d.TopFailedHosts)),
-		RecentChanges:       make([]eventResponse, 0, len(d.RecentChanges)),
+		Series:                    make([]dashboardPoint, 0, len(d.Series)),
+		TopFailedPrincipals:       make([]dashboardPrincipal, 0, len(d.TopFailedPrincipals)),
+		TopFailedHosts:            make([]dashboardHost, 0, len(d.TopFailedHosts)),
+		RecentChanges:             make([]eventResponse, 0, len(d.RecentChanges)),
+		ByDatabase:                make([]dashboardDatabase, 0, len(d.ByDatabase)),
+		TopObjects:                make([]dashboardObject, 0, len(d.TopObjects)),
+		TopApplications:           make([]dashboardApplication, 0, len(d.TopApplications)),
+		RecentIncidents:           make([]dashboardRecentIncident, 0, len(d.RecentIncidents)),
+		AgentsByVersion:           make([]dashboardAgentVersion, 0, len(d.AgentsByVersion)),
+		CertsExpiring30d:          d.CertsExpiring30d,
+		InstancesWithoutInventory: make([]dashboardInstanceRef, 0, len(d.InstancesWithoutInventory)),
 		Fleet: dashboardFleet{
 			Instances: d.Fleet.Instances, AgentsOnline: d.Fleet.AgentsOnline,
 			AgentsOffline: d.Fleet.AgentsOffline, InstancesWithoutAgent: d.Fleet.InstancesWithoutAgent,
@@ -146,6 +207,12 @@ func toDashboardResponse(d store.Dashboard, ruleNames map[string]string) dashboa
 			Open: d.Incidents.Open, Ack: d.Incidents.Ack,
 			Latest: make([]incidentResponse, 0, len(d.Incidents.Latest)),
 		},
+	}
+	if d.Previous != nil {
+		out.Previous = &dashboardPrevious{
+			Events: d.Previous.Events, Failed: d.Previous.Failed, FailedLogins: d.Previous.FailedLogins,
+			DDL: d.Previous.DDL, PermissionChanges: d.Previous.Permission,
+		}
 	}
 	for _, p := range d.Series {
 		out.Series = append(out.Series, dashboardPoint{
@@ -172,6 +239,32 @@ func toDashboardResponse(d store.Dashboard, ruleNames map[string]string) dashboa
 	}
 	for _, i := range d.Incidents.Latest {
 		out.Incidents.Latest = append(out.Incidents.Latest, toIncidentResponse(i, ruleNames[i.RuleID]))
+	}
+	for _, row := range d.ByDatabase {
+		out.ByDatabase = append(out.ByDatabase, dashboardDatabase{
+			InstanceID: row.InstanceID, DatabaseName: row.DatabaseName, Count: row.Count,
+		})
+	}
+	for _, row := range d.TopObjects {
+		out.TopObjects = append(out.TopObjects, dashboardObject{ObjectName: row.Name, Count: row.Count})
+	}
+	for _, row := range d.TopApplications {
+		out.TopApplications = append(out.TopApplications, dashboardApplication{ApplicationName: row.Name, Count: row.Count})
+	}
+	for _, i := range d.RecentIncidents {
+		out.RecentIncidents = append(out.RecentIncidents, dashboardRecentIncident{
+			ID: i.ID, RuleID: i.RuleID, RuleName: ruleNames[i.RuleID], Status: incidentStatusName(i.Status),
+			GroupKey: i.GroupKey, EventCount: i.EventCount,
+			OpenedAt: formatTime(i.OpenedAt), LastEventAt: formatTime(i.LastEventAt),
+		})
+	}
+	for _, row := range d.AgentsByVersion {
+		out.AgentsByVersion = append(out.AgentsByVersion, dashboardAgentVersion{Version: row.Version, Count: row.Count})
+	}
+	for _, ref := range d.InstancesWithoutInventory {
+		out.InstancesWithoutInventory = append(out.InstancesWithoutInventory, dashboardInstanceRef{
+			InstanceID: ref.ID, Name: ref.Name,
+		})
 	}
 	return out
 }
