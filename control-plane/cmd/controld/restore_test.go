@@ -564,6 +564,23 @@ func TestRestoreEntriesIsAtomicAndMovesExistingAside(t *testing.T) {
 		}
 	})
 
+	t.Run("master key failure before swap leaves original untouched", func(t *testing.T) {
+		old := installRestoredMasterKey
+		installRestoredMasterKey = func(string, string, []byte) error { return errors.New("protect failed") }
+		defer func() { installRestoredMasterKey = old }()
+		files := map[string][]byte{"controld.db": []byte("NEW-DB"), "master.key": []byte(testMasterKeyB64)}
+		moved, err := restoreEntries(files, target, true)
+		if err == nil || moved != "" || !strings.Contains(err.Error(), "master key") {
+			t.Fatalf("moved = %q, err = %v; want no move and master key error", moved, err)
+		}
+		if got, err := os.ReadFile(filepath.Join(target, "controld.db")); err != nil || string(got) != "OLD-DB" {
+			t.Fatalf("target db = %q, %v; want untouched OLD-DB", got, err)
+		}
+		if left, _ := os.ReadDir(parent); len(left) != 1 || left[0].Name() != "data" {
+			t.Fatalf("parent dir = %v, want only data", left)
+		}
+	})
+
 	t.Run("success moves the old directory aside", func(t *testing.T) {
 		moved, err := restoreEntries(entries, target, true)
 		if err != nil {

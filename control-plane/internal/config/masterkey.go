@@ -85,6 +85,7 @@ func masterKey(dataDir string, getenv func(string) string, log *slog.Logger, pro
 			if len(plain) != masterKeyLen {
 				return nil, fmt.Errorf("key file %s: must hold %d bytes, got %d", dpapiPath, masterKeyLen, len(plain))
 			}
+			removeLegacyPlainKey(path, log)
 			return append([]byte(nil), plain...), nil
 		}
 		if !errors.Is(err, os.ErrNotExist) {
@@ -99,7 +100,7 @@ func masterKey(dataDir string, getenv func(string) string, log *slog.Logger, pro
 			return nil, fmt.Errorf("key file %s: %w", path, err)
 		}
 		if prot != nil {
-			if err := writeProtected(dataDir, k, prot); err != nil {
+			if err := writeProtected(dataDir, dataDir, k, prot); err != nil {
 				return nil, fmt.Errorf("migrate master key to %s: %w", masterKeyDPAPIFile, err)
 			}
 			if err := os.Remove(path); err != nil {
@@ -124,7 +125,7 @@ func masterKey(dataDir string, getenv func(string) string, log *slog.Logger, pro
 	stored := path
 	if prot != nil {
 		stored = dpapiPath
-		err = writeProtected(dataDir, k, prot)
+		err = writeProtected(dataDir, dataDir, k, prot)
 	} else {
 		err = writePlain(path, k)
 	}
@@ -144,6 +145,9 @@ func writePlain(path string, k []byte) error {
 		return fmt.Errorf("create key file: %w", err)
 	}
 	_, werr := f.WriteString(base64.StdEncoding.EncodeToString(k) + "\n")
+	if werr == nil {
+		werr = f.Sync()
+	}
 	if cerr := f.Close(); werr == nil {
 		werr = cerr
 	}
@@ -156,13 +160,13 @@ func writePlain(path string, k []byte) error {
 
 // writeProtected atomically writes the protected key file and verifies that
 // it unprotects back to k before returning.
-func writeProtected(dataDir string, k []byte, prot protector) error {
-	entropy := entropyFor(dataDir)
+func writeProtected(dir, finalDataDir string, k []byte, prot protector) error {
+	entropy := entropyFor(finalDataDir)
 	blob, err := prot.Protect(k, entropy)
 	if err != nil {
 		return fmt.Errorf("protect key: %w", err)
 	}
-	final := filepath.Join(dataDir, masterKeyDPAPIFile)
+	final := filepath.Join(dir, masterKeyDPAPIFile)
 	tmp := final + ".tmp"
 	_ = os.Remove(tmp)
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
@@ -212,6 +216,9 @@ func readMasterKeyFile(dataDir string, prot protector) ([]byte, error) {
 		if err == nil {
 			plain, err := prot.Unprotect(blob, entropyFor(dataDir))
 			if err != nil {
+				if ValidateMasterKeyContent([]byte(os.Getenv(masterKeyEnv))) == nil {
+					return os.ReadFile(filepath.Join(dataDir, masterKeyFile))
+				}
 				return nil, fmt.Errorf("%w: %v", ErrMasterKeyBound, err)
 			}
 			defer clear(plain)
@@ -239,29 +246,43 @@ func ValidateMasterKeyContent(content []byte) error {
 // platform supports it, else a 0600 master.key. A stale file of the other form
 // is removed.
 func InstallMasterKey(dataDir string, content []byte) error {
-	return installMasterKey(dataDir, content, platformProtector())
+	return installMasterKeyAt(dataDir, dataDir, content, platformProtector())
+}
+
+// InstallMasterKeyAt installs into dir, binding DPAPI entropy to finalDataDir.
+func InstallMasterKeyAt(dir, finalDataDir string, content []byte) error {
+	return installMasterKeyAt(dir, finalDataDir, content, platformProtector())
 }
 
 func installMasterKey(dataDir string, content []byte, prot protector) error {
+	return installMasterKeyAt(dataDir, dataDir, content, prot)
+}
+
+func installMasterKeyAt(dir, finalDataDir string, content []byte, prot protector) error {
 	k, err := decodeKey(strings.TrimSpace(string(content)))
 	if err != nil {
 		return fmt.Errorf("backup master key: %w", err)
 	}
 	defer clear(k)
-	path := filepath.Join(dataDir, masterKeyFile)
+	path := filepath.Join(dir, masterKeyFile)
 	if prot == nil {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("remove stale key file: %w", err)
 		}
 		return writePlain(path, k)
 	}
-	if err := writeProtected(dataDir, k, prot); err != nil {
+	if err := writeProtected(dir, finalDataDir, k, prot); err != nil {
 		return err
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove stale plain key file: %w", err)
-	}
+	removeLegacyPlainKey(path, slog.Default())
 	return nil
+}
+
+// removeLegacyPlainKey deletes a stale plain master.key left next to a protected key.
+func removeLegacyPlainKey(path string, log *slog.Logger) {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Warn("could not remove stale plain master key file", "key_file", path, "error", err)
+	}
 }
 
 func decodeKey(s string) ([]byte, error) {

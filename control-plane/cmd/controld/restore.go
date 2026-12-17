@@ -30,6 +30,9 @@ const (
 	backupManifestEntry  = "manifest.json"
 )
 
+// installRestoredMasterKey is replaced in tests to simulate a protector failure.
+var installRestoredMasterKey = config.InstallMasterKeyAt
+
 var backupAllowedEntries = map[string]struct{}{
 	backupDBEntry:        {},
 	backupCAEntry:        {},
@@ -258,6 +261,11 @@ func restoreEntries(entries map[string][]byte, dataDir string, force bool) (move
 			return "", fmt.Errorf("write %s: %w", name, err)
 		}
 	}
+	if hasMasterKey {
+		if err := installRestoredMasterKey(stage, cleanDir, masterKey); err != nil {
+			return "", fmt.Errorf("install restored master key: %w", err)
+		}
+	}
 	syncDir(stage)
 
 	if _, err := os.Stat(cleanDir); err == nil {
@@ -276,11 +284,6 @@ func restoreEntries(entries map[string][]byte, dataDir string, force bool) (move
 	}
 	staged = true
 	syncDir(parent)
-	if hasMasterKey {
-		if err := config.InstallMasterKey(cleanDir, masterKey); err != nil {
-			return movedAside, fmt.Errorf("install restored master key (data was restored to %s; set CONTROLD_MASTER_KEY from the backup or restore again): %w", cleanDir, err)
-		}
-	}
 	return movedAside, nil
 }
 

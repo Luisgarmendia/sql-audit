@@ -54,6 +54,13 @@ func TestProtectedGenerateWritesOnlyProtectedFile(t *testing.T) {
 	if err != nil || !bytes.Equal(k, k2) {
 		t.Fatalf("reload differs: %v", err)
 	}
+	plain := filepath.Join(dir, "master.key")
+	if err := os.WriteFile(plain, []byte("stale"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := masterKey(dir, envOf(nil), quiet, fakeProtector{}); err != nil || exists(t, plain) {
+		t.Fatalf("stale plain key not removed on protected load: %v", err)
+	}
 }
 
 func TestProtectedMigratesPlainAfterVerification(t *testing.T) {
@@ -155,6 +162,17 @@ func TestReadMasterKeyFileReturnsRawKeyNotProtectedBlob(t *testing.T) {
 	}
 	if _, err := readMasterKeyFile(t.TempDir(), fakeProtector{}); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("want ErrNotExist, got %v", err)
+	}
+	foreign := t.TempDir()
+	if err := os.WriteFile(filepath.Join(foreign, "master.key.dpapi"), []byte("junk"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readMasterKeyFile(foreign, fakeProtector{}); !errors.Is(err, ErrMasterKeyBound) {
+		t.Fatalf("without env want ErrMasterKeyBound, got %v", err)
+	}
+	t.Setenv("CONTROLD_MASTER_KEY", base64.StdEncoding.EncodeToString(k))
+	if _, err := readMasterKeyFile(foreign, fakeProtector{}); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("with valid env want ErrNotExist, got %v", err)
 	}
 }
 
