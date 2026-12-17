@@ -13,7 +13,7 @@
   import Dashboard from "./lib/Dashboard.svelte";
   import ServerPanel from "./lib/ServerPanel.svelte";
   import CommandPalette from "./lib/CommandPalette.svelte";
-  import DatabasesTable from "./lib/DatabasesTable.svelte";
+  import DatabasesView from "./lib/DatabasesView.svelte";
   import EventsTable from "./lib/EventsTable.svelte";
   import Filters from "./lib/Filters.svelte";
   import CertPanel from "./lib/CertPanel.svelte";
@@ -40,6 +40,7 @@
   let pendingExpandId = null;
   let instances = $state(null);
   let databases = $state(null);
+  let databasesCount = $state(null);
   let optionsLoading = $state(true);
   let events = $state(null);
   let eventsLoading = $state(initial.view === "audit");
@@ -161,6 +162,7 @@
     if (filters.q.trim()) parts.push('query="' + filters.q.trim() + '"');
     if (filters.instance) parts.push("instance=" + filters.instance);
     if (filters.database) parts.push("database=" + filters.database);
+    if (filters.object) parts.push("object=" + filters.object);
     if (filters.outcome !== "any") parts.push("outcome=" + filters.outcome);
     return parts.length ? parts.join(", ") : t("common.none");
   });
@@ -170,6 +172,7 @@
       filters.range !== "all" ||
       Boolean(filters.instance) ||
       Boolean(filters.database) ||
+      Boolean(filters.object) ||
       Boolean(filters.category) ||
       filters.outcome !== "any"
   );
@@ -181,7 +184,8 @@
       return t("listTitle.instances", { count: instances ? fmtNumber(instances.length) : "…" });
     }
     if (view === "databases") {
-      return t("listTitle.databases", { count: databases ? fmtNumber(databases.length) : "…" });
+      const count = databasesCount ?? (databases ? databases.length : null);
+      return t("listTitle.databases", { count: count === null ? "…" : fmtNumber(count) });
     }
     if (view === "agents") {
       return t("listTitle.agents", { count: agentRows ? fmtNumber(agentRows.length) : "…" });
@@ -533,6 +537,7 @@
     const params = new URLSearchParams();
     if (filters.instance) params.set("instance", filters.instance);
     if (filters.database) params.set("database", filters.database);
+    if (filters.object) params.set("object", filters.object);
     if (filters.category) params.set("category", filters.category);
     if (filters.outcome === "success") params.set("success", "true");
     else if (filters.outcome === "failed") params.set("success", "false");
@@ -784,7 +789,11 @@
     pendingExpandId = null;
     const base = reset ? { ...DEFAULT_FILTERS } : { ...filters };
     filters = { ...base, ...next };
-    if (filters.database && databases !== null) {
+    const databaseScopeChanged =
+      reset ||
+      Object.prototype.hasOwnProperty.call(next, "instance") ||
+      Object.prototype.hasOwnProperty.call(next, "database");
+    if (databaseScopeChanged && filters.database && databases !== null) {
       const available = databases
         .filter((db) => (filters.instance ? db.instance_id === filters.instance : true))
         .map((db) => db.database_name);
@@ -894,10 +903,15 @@
     if (nextView === "audit") loadEvents({ clear: true });
   }
 
-  function drillTo(instanceId, databaseName = "") {
+  function drillTo(instanceId, databaseName = "", object = "") {
     cancelSearchTimer();
     view = "audit";
-    filters = { ...DEFAULT_FILTERS, instance: instanceId || "", database: databaseName || "" };
+    filters = {
+      ...DEFAULT_FILTERS,
+      instance: instanceId || "",
+      database: databaseName || "",
+      object: object || "",
+    };
     page = 1;
     collapseDetail();
     clearError();
@@ -1447,7 +1461,14 @@
       />
     {:else if view === "databases"}
       <section class="content" aria-busy={optionsLoading}>
-        <DatabasesTable rows={databases} loading={optionsLoading} now={nowMs} onDrill={drillTo} />
+        <DatabasesView
+          {databases}
+          eventsLoading={optionsLoading}
+          now={nowMs}
+          refreshToken={alarmsTick}
+          onDrill={drillTo}
+          onCount={(n) => (databasesCount = n)}
+        />
       </section>
     {:else if view === "agents"}
       <section class="content" aria-busy={agentsLoading}>
@@ -1497,7 +1518,7 @@
         {t("status.view")} <b>{t("status.view.instances")}</b> · <b>{instances ? instances.length : "—"}</b> {t("status.registered")} · {t("status.agents")}
         <b>{agentOnlineCount}</b> {t("status.online")}
       {:else if view === "databases"}
-        {t("status.view")} <b>{t("status.view.databases")}</b> · <b>{databases ? databases.length : "—"}</b> {t("status.rows")} · {t("status.agents")}
+        {t("status.view")} <b>{t("status.view.databases")}</b> · <b>{databasesCount ?? (databases ? databases.length : "—")}</b> {t("status.rows")} · {t("status.agents")}
         <b>{agentOnlineCount}</b> {t("status.online")}
       {:else if view === "agents"}
         {t("status.view")} <b>{t("status.view.agents")}</b> · <b>{agentRows ? agentRows.length : "—"}</b> {t("status.registered")} · <b
