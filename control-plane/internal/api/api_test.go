@@ -318,6 +318,63 @@ func TestEventsEndpointNewFilters(t *testing.T) {
 	}
 }
 
+func TestEventsEndpointObjectFilter(t *testing.T) {
+	h, st := newTestHandler(t)
+	seedStore(t, st)
+	ctx := context.Background()
+	base := time.Date(2026, 2, 1, 12, 0, 0, 0, time.UTC)
+	add := func(id, instance, database string, object *string, seq uint64) {
+		t.Helper()
+		e := store.Event{
+			ID: id, OccurredAt: base.Add(time.Duration(seq) * time.Second), ReceivedAt: base,
+			InstanceID: instance, DatabaseName: strPtr(database), Engine: "sql_server",
+			Category: "dml", Action: "SELECT", Principal: "p", ObjectName: object,
+			Success: true, Severity: "info", SessionID: "s", SequenceNo: seq, Raw: `{}`,
+		}
+		if err := st.Insert(ctx, e); err != nil {
+			t.Fatalf("insert %s: %v", id, err)
+		}
+	}
+	add("obj1", "i1", "db1", strPtr("dbo.Clientes"), 10)
+	add("obj2", "i2", "db1", strPtr("DBO.CLIENTES"), 20)
+	add("obj3", "i1", "db2", strPtr("dbo.Clientes"), 30)
+	add("obj4", "i1", "db1", strPtr("dbo.ClientesHist"), 40)
+	add("obj5", "i1", "db1", nil, 50)
+	tests := []struct {
+		name  string
+		query url.Values
+		want  []string
+	}{
+		{"case-insensitive exact", url.Values{"object": {"dbo.clientes"}}, []string{"obj3", "obj2", "obj1"}},
+		{"uppercase query", url.Values{"object": {"DBO.CLIENTES"}}, []string{"obj3", "obj2", "obj1"}},
+		{"instance combined", url.Values{"object": {"dbo.clientes"}, "instance": {"i1"}}, []string{"obj3", "obj1"}},
+		{"database combined", url.Values{"object": {"dbo.clientes"}, "database": {"db1"}}, []string{"obj2", "obj1"}},
+		{"instance database combined", url.Values{"object": {"dbo.clientes"}, "instance": {"i1"}, "database": {"db1"}}, []string{"obj1"}},
+		{"category action combined", url.Values{"object": {"dbo.clientes"}, "category": {"dml"}, "action": {"SELECT"}}, []string{"obj3", "obj2", "obj1"}},
+		{"partial does not match", url.Values{"object": {"dbo.cliente"}}, []string{}},
+		{"longer exact match", url.Values{"object": {"dbo.clienteshist"}}, []string{"obj4"}},
+		{"unknown instance", url.Values{"object": {"dbo.clientes"}, "instance": {"nope"}}, []string{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := get(t, h, "/api/events?"+tt.query.Encode())
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+			}
+			page := decodePage(t, rec.Body.Bytes())
+			if got := eventIDs(page.Items); !sameStrings(got, tt.want) {
+				t.Fatalf("got ids %v, want %v", got, tt.want)
+			}
+			if page.Total != len(tt.want) {
+				t.Fatalf("total = %d, want %d", page.Total, len(tt.want))
+			}
+			if len(tt.want) == 0 && !strings.Contains(rec.Body.String(), `"items":[]`) {
+				t.Fatalf("empty items must be [], got %s", rec.Body.String())
+			}
+		})
+	}
+}
+
 func TestEventsEndpointQueryWildcardEscaping(t *testing.T) {
 	h, st := newTestHandler(t)
 	ctx := context.Background()

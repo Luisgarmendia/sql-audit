@@ -83,6 +83,60 @@ func (s *Store) ReplaceInventory(ctx context.Context, instanceID, databaseName s
 	return nil
 }
 
+// InventoryDatabase summarizes the stored inventory of one database of an
+// instance.
+type InventoryDatabase struct {
+	InstanceID   string
+	DatabaseName string
+	Tables       int
+	Columns      int
+	UpdatedAt    time.Time
+}
+
+// ListInventoryDatabases returns every database with a stored inventory
+// snapshot and its table/column counts, ordered by instance and database.
+func (s *Store) ListInventoryDatabases(ctx context.Context) ([]InventoryDatabase, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT t.instance_id, t.database_name, COUNT(*),
+		(SELECT COUNT(*) FROM inventory_columns c
+		 WHERE c.instance_id = t.instance_id AND c.database_name = t.database_name),
+		MAX(t.updated_at)
+		FROM inventory_tables t
+		GROUP BY t.instance_id, t.database_name
+		ORDER BY t.instance_id, t.database_name`)
+	if err != nil {
+		return nil, fmt.Errorf("list inventory databases: %w", err)
+	}
+	defer rows.Close()
+	var out []InventoryDatabase
+	for rows.Next() {
+		var d InventoryDatabase
+		var updated string
+		if err := rows.Scan(&d.InstanceID, &d.DatabaseName, &d.Tables, &d.Columns, &updated); err != nil {
+			return nil, fmt.Errorf("scan inventory database: %w", err)
+		}
+		if d.UpdatedAt, err = time.Parse(timeLayout, updated); err != nil {
+			return nil, fmt.Errorf("parse inventory updated_at of %s/%s: %w", d.InstanceID, d.DatabaseName, err)
+		}
+		out = append(out, d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate inventory databases: %w", err)
+	}
+	return out, nil
+}
+
+// InventoryTableExists reports whether the inventory snapshot of one database
+// contains the table.
+func (s *Store) InventoryTableExists(ctx context.Context, instanceID, databaseName, schemaName, tableName string) (bool, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM inventory_tables
+		WHERE instance_id = ? AND database_name = ? AND schema_name = ? AND table_name = ?`,
+		instanceID, databaseName, schemaName, tableName).Scan(&n); err != nil {
+		return false, fmt.Errorf("check inventory table %s/%s/%s.%s: %w", instanceID, databaseName, schemaName, tableName, err)
+	}
+	return n > 0, nil
+}
+
 // InventoryCounts returns the number of stored tables and columns for one
 // database of an instance.
 func (s *Store) InventoryCounts(ctx context.Context, instanceID, databaseName string) (tables, columns int, err error) {

@@ -20,13 +20,15 @@ const (
 var ErrEventNotFound = errors.New("event not found")
 
 // EventFilter selects audit events for the read views. Empty string fields and
-// zero times apply no filter. Limit <= 0 uses DefaultEventLimit; values above
-// MaxEventLimit are clamped. Offset must be >= 0.
+// zero times apply no filter. Object is an exact case-insensitive match on
+// object_name. Limit <= 0 uses DefaultEventLimit; values above MaxEventLimit
+// are clamped. Offset must be >= 0.
 type EventFilter struct {
 	InstanceID   string
 	DatabaseName string
 	Category     string
 	Action       string
+	Object       string
 	From         time.Time
 	To           time.Time
 	Success      *bool
@@ -90,6 +92,10 @@ func eventConditions(f EventFilter, scopeOnly bool) (string, []any) {
 	if !scopeOnly {
 		addEq("category", f.Category)
 		addEq("action", f.Action)
+		if f.Object != "" {
+			conds = append(conds, "LOWER(object_name) = ?")
+			args = append(args, strings.ToLower(f.Object))
+		}
 		if f.Success != nil {
 			success := 0
 			if *f.Success {

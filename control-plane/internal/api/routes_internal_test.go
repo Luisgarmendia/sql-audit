@@ -10,32 +10,36 @@ import (
 // public, and whether a viewer may GET / POST it. Adding a route to
 // (*server).routes without adding it here fails TestEveryRouteHasReviewedPolicy.
 var routePolicy = map[string]struct{ public, viewerGET, viewerPOST bool }{
-	"/api/auth/login":         {public: true},
-	"/api/auth/me":            {viewerGET: true, viewerPOST: true},
-	"/api/auth/logout":        {viewerGET: true, viewerPOST: true},
-	"/api/session":            {viewerGET: true},
-	"/api/events":             {viewerGET: true},
-	"/api/events/":            {viewerGET: true},
-	"/api/instances":          {viewerGET: true},
-	"/api/instances/":         {viewerGET: true}, // plain /api/instances/{id}; downloads are covered by TestInstanceSubpathPolicy
-	"/api/databases":          {viewerGET: true},
-	"/api/agents":             {viewerGET: true},
-	"/api/overview":           {viewerGET: true},
-	"/api/dashboard":          {viewerGET: true},
-	"/api/alarm-rules":        {viewerGET: true},
-	"/api/alarm-rules/":       {viewerGET: true},
-	"/api/incidents":          {viewerGET: true},
-	"/api/incidents/":         {viewerGET: true},
-	"/api/exclusions":         {viewerGET: true},
-	"/api/exclusions/":        {viewerGET: true},
-	"/api/storage":            {viewerGET: true},
-	"/api/backup":             {},
-	"/api/settings/smtp":      {},
-	"/api/settings/smtp/test": {},
-	"/api/settings/ldap":      {},
-	"/api/settings/ldap/test": {},
-	"/api/":                   {viewerGET: true, viewerPOST: true},
-	"/api":                    {viewerGET: true, viewerPOST: true},
+	"/api/auth/login":             {public: true},
+	"/api/auth/me":                {viewerGET: true, viewerPOST: true},
+	"/api/auth/logout":            {viewerGET: true, viewerPOST: true},
+	"/api/session":                {viewerGET: true},
+	"/api/events":                 {viewerGET: true},
+	"/api/events/":                {viewerGET: true},
+	"/api/instances":              {viewerGET: true},
+	"/api/instances/":             {viewerGET: true}, // plain /api/instances/{id}; downloads are covered by TestInstanceSubpathPolicy
+	"/api/databases":              {viewerGET: true},
+	"/api/inventories/databases":  {viewerGET: true},
+	"/api/inventories/tables":     {viewerGET: true},
+	"/api/followed-tables":        {viewerGET: true},
+	"/api/followed-tables/script": {},
+	"/api/agents":                 {viewerGET: true},
+	"/api/overview":               {viewerGET: true},
+	"/api/dashboard":              {viewerGET: true},
+	"/api/alarm-rules":            {viewerGET: true},
+	"/api/alarm-rules/":           {viewerGET: true},
+	"/api/incidents":              {viewerGET: true},
+	"/api/incidents/":             {viewerGET: true},
+	"/api/exclusions":             {viewerGET: true},
+	"/api/exclusions/":            {viewerGET: true},
+	"/api/storage":                {viewerGET: true},
+	"/api/backup":                 {},
+	"/api/settings/smtp":          {},
+	"/api/settings/smtp/test":     {},
+	"/api/settings/ldap":          {},
+	"/api/settings/ldap/test":     {},
+	"/api/":                       {viewerGET: true, viewerPOST: true},
+	"/api":                        {viewerGET: true, viewerPOST: true},
 }
 
 func TestEveryRouteHasReviewedPolicy(t *testing.T) {
@@ -68,6 +72,28 @@ func TestEveryRouteHasReviewedPolicy(t *testing.T) {
 		if !seen[p] {
 			t.Errorf("routePolicy entry %s is not a registered route", p)
 		}
+	}
+}
+
+func TestFollowedTablesScriptRouteIsAdminOnly(t *testing.T) {
+	s := &server{}
+	found := false
+	for _, rt := range s.routes() {
+		if rt.pattern != "/api/followed-tables/script" {
+			continue
+		}
+		found = true
+		if rt.access.public {
+			t.Fatal("script route must not be public")
+		}
+		for _, m := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+			if rt.access.viewer != nil && rt.access.viewer(httptest.NewRequest(m, "/api/followed-tables/script", nil)) {
+				t.Errorf("viewer %s on script route must be denied", m)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("route /api/followed-tables/script is not registered")
 	}
 }
 

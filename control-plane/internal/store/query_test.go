@@ -272,6 +272,61 @@ func TestQueryEventsQuerySubstringAndEscaping(t *testing.T) {
 	}
 }
 
+func TestQueryEventsObjectExactCaseInsensitiveWithScope(t *testing.T) {
+	s, _ := openTemp(t)
+	ctx := context.Background()
+	base := time.Date(2026, 2, 1, 12, 0, 0, 0, time.UTC)
+	makeEvent := func(id, instance, database, object string, seq uint64) store.Event {
+		e := filterEvent(id, instance, strPtr(database), "dml", "SELECT", seq)
+		e.OccurredAt = base.Add(time.Duration(seq) * time.Second)
+		e.ObjectName = strPtr(object)
+		return e
+	}
+	events := []store.Event{
+		makeEvent("ev1", "i1", "db1", "dbo.Clientes", 1),
+		makeEvent("ev2", "i1", "db1", "DBO.CLIENTES", 2),
+		makeEvent("ev3", "i1", "db2", "dbo.Clientes", 3),
+		makeEvent("ev4", "i2", "db1", "dbo.Clientes", 4),
+		makeEvent("ev5", "i1", "db1", "dbo.ClientesHist", 5),
+	}
+	nilObject := makeEvent("ev6", "i1", "db1", "dbo.Clientes", 6)
+	nilObject.ObjectName = nil
+	events = append(events, nilObject)
+	for _, e := range events {
+		if err := s.Insert(ctx, e); err != nil {
+			t.Fatalf("insert %s: %v", e.ID, err)
+		}
+	}
+	tests := []struct {
+		name   string
+		filter store.EventFilter
+		want   []string
+	}{
+		{"exact case-insensitive", store.EventFilter{Object: "dbo.clientes"}, []string{"ev4", "ev3", "ev2", "ev1"}},
+		{"uppercase query", store.EventFilter{Object: "DBO.CLIENTES"}, []string{"ev4", "ev3", "ev2", "ev1"}},
+		{"instance combined", store.EventFilter{Object: "dbo.clientes", InstanceID: "i1"}, []string{"ev3", "ev2", "ev1"}},
+		{"database combined", store.EventFilter{Object: "dbo.clientes", DatabaseName: "db1"}, []string{"ev4", "ev2", "ev1"}},
+		{"instance and database combined", store.EventFilter{Object: "dbo.clientes", InstanceID: "i1", DatabaseName: "db1"}, []string{"ev2", "ev1"}},
+		{"partial does not match", store.EventFilter{Object: "dbo.cliente"}, nil},
+		{"longer exact match", store.EventFilter{Object: "DBO.CLIENTESHIST"}, []string{"ev5"}},
+		{"unknown instance", store.EventFilter{Object: "dbo.clientes", InstanceID: "nope"}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			evs, total, err := s.QueryEvents(ctx, tt.filter)
+			if err != nil {
+				t.Fatalf("query: %v", err)
+			}
+			if total != len(tt.want) {
+				t.Fatalf("total = %d, want %d", total, len(tt.want))
+			}
+			if got := idsOf(evs); !equalStrings(got, tt.want) {
+				t.Fatalf("got ids %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestQueryEventsLimitDefaultAndMax(t *testing.T) {
 	s, _ := openTemp(t)
 	ctx := context.Background()
