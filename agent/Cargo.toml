@@ -5,7 +5,7 @@ members = ["crates/agent-core", "crates/agent-bin"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-license = "UNLICENSED"
+license = "MIT"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

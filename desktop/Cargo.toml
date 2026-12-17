@@ -3,6 +3,7 @@ name = "sql-audit-desktop"
 version = "0.1.0"
 edition = "2021"
 description = "Native GPUI desktop console for the SQL Audit control plane"
+license = "MIT"
 publish = false
 build = "build.rs"
 

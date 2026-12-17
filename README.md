@@ -108,3 +108,18 @@ SQLAUDIT_SETUP_NO_ELEVATE=1 ./dist/sqlaudit-platform-setup-0.1.0.exe /extract=<d
 
 See [docs/engineering-standards.md](docs/engineering-standards.md) and
 [docs/architecture.md](docs/architecture.md).
+
+## Contributing
+
+Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for build,
+test, lint and commit conventions, and follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## Security
+
+Report security issues privately rather than in public issues; see
+[SECURITY.md](SECURITY.md) for supported versions and how to report a
+vulnerability.
+
+## License
+
+SQL Audit Platform is licensed under the [MIT License](LICENSE).
