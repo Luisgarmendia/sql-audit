@@ -896,7 +896,7 @@ mod tests {
             (next > at).then_some(next)
         })
         .collect();
-        assert_eq!(stops, [0, 3, 4, 9, 10, mail.len() - 4, mail.len() - 3, 22]);
+        assert_eq!(stops, [0, 3, 4, 9, 10, mail.len() - 4, mail.len() - 3, mail.len()]);
     }
 
     #[test]
