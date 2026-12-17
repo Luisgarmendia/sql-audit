@@ -6,6 +6,7 @@ mod buffer;
 mod client;
 mod exclusions;
 mod mock;
+mod renewal;
 mod source;
 mod sqlserver;
 mod sqlserver_cursor;
@@ -20,6 +21,11 @@ pub use exclusions::{
     build_predicates, clamp_refresh, glob_to_like, Predicates, SharedExclusions, SELF_APPLICATION,
 };
 pub use mock::MockSource;
+pub use renewal::{
+    generate_csr, install_renewal, parse_client_certificate, renewal_check_delay, renewal_needed,
+    validate_renewal_response, ClientCertificate, NewKey, RenewalError, ValidatedRenewal,
+    RENEWAL_CHECK_INTERVAL, RENEWAL_CHECK_JITTER, RENEWAL_TIMEOUT, RENEWAL_WINDOW,
+};
 pub use source::{Source, SourceError};
 pub use sqlserver::{
     check_sql_server, AuditFiles, Peek, Secret, SqlAuth, SqlCheck, SqlConnection, SqlServerConfig,
