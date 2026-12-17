@@ -1,10 +1,16 @@
 <script>
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { apiJSON } from "./api.js";
   import { auth, setToken } from "./auth.svelte.js";
   import { locale, setLocale, t } from "./i18n.svelte.js";
   import ThemeToggle from "./ThemeToggle.svelte";
 
+  // "directory" = Usuario + Contraseña; "token" = admin token. Directory is the
+  // default; a 503 "directory login is not configured" switches to the token form.
+  let mode = $state("directory");
+  let notConfigured = $state(false);
+  let username = $state("");
+  let password = $state("");
   let value = $state("");
   let busy = $state(false);
   let rejected = $state("");
@@ -12,10 +18,62 @@
 
   onMount(() => inputEl?.focus());
 
+  async function switchMode(next) {
+    mode = next;
+    rejected = "";
+    await tick();
+    inputEl?.focus();
+  }
+
+  async function submitDirectory() {
+    const user = username.trim();
+    if (!user || !password || busy) return;
+    busy = true;
+    rejected = "";
+    try {
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ username: user, password }),
+      });
+      let body = null;
+      try {
+        body = await res.json();
+      } catch {
+        body = null;
+      }
+      if (res.ok && body?.token) {
+        password = "";
+        setToken(body.token);
+        return;
+      }
+      if (res.status === 503) {
+        notConfigured = true;
+        await switchMode("token");
+        return;
+      }
+      password = "";
+      rejected =
+        res.status === 401
+          ? t("login.invalidCredentials")
+          : res.status === 403
+            ? t("login.notInGroup")
+            : res.status === 429
+              ? t("login.tooManyAttempts")
+              : t("login.signInFailed") + ": " + (body?.error || res.status);
+      inputEl?.focus();
+    } catch (err) {
+      rejected = t("login.signInFailed") + ": " + (err instanceof Error ? err.message : String(err));
+    } finally {
+      busy = false;
+    }
+  }
+
   let message = $derived(rejected || auth.notice);
 
   async function submit(event) {
     event.preventDefault();
+    if (mode === "directory") return submitDirectory();
     const candidate = value.trim();
     if (!candidate || busy) return;
     busy = true;
@@ -45,24 +103,59 @@
       </div>
       <ThemeToggle />
     </div>
-    <label class="login-label" for="admin-token">{t("login.tokenLabel")}</label>
-    <input
-      id="admin-token"
-      type="password"
-      bind:this={inputEl}
-      bind:value
-      autocomplete="off"
-      spellcheck="false"
-      aria-describedby="login-hint login-msg"
-      aria-invalid={rejected ? "true" : undefined}
-    />
+    {#if mode === "directory"}
+      <label class="login-label" for="login-user">{t("login.userLabel")}</label>
+      <input
+        id="login-user"
+        bind:this={inputEl}
+        bind:value={username}
+        autocomplete="username"
+        spellcheck="false"
+        placeholder="DOMINIO\usuario"
+        aria-describedby="login-hint login-msg"
+        aria-invalid={rejected ? "true" : undefined}
+      />
+      <label class="login-label" for="login-pass">{t("login.passwordLabel")}</label>
+      <input
+        id="login-pass"
+        type="password"
+        bind:value={password}
+        autocomplete="current-password"
+        aria-describedby="login-hint login-msg"
+        aria-invalid={rejected ? "true" : undefined}
+      />
+    {:else}
+      <label class="login-label" for="admin-token">{t("login.tokenLabel")}</label>
+      <input
+        id="admin-token"
+        type="password"
+        bind:this={inputEl}
+        bind:value
+        autocomplete="off"
+        spellcheck="false"
+        aria-describedby="login-hint login-msg"
+        aria-invalid={rejected ? "true" : undefined}
+      />
+    {/if}
     <div id="login-msg" class="login-msg" role="alert">{message}</div>
-    <button type="submit" class="mini-btn login-submit" disabled={busy || !value.trim()}>
-      {busy ? t("login.checking") : t("login.unlock")}
+    <button
+      type="submit"
+      class="mini-btn login-submit"
+      disabled={busy || (mode === "directory" ? !username.trim() || !password : !value.trim())}
+    >
+      {busy ? t("login.checking") : mode === "directory" ? t("login.signIn") : t("login.unlock")}
     </button>
-    <p id="login-hint" class="login-hint">
-      {t("login.hint")}
-    </p>
+    {#if mode === "directory"}
+      <button type="button" class="login-link" onclick={() => switchMode("token")}>{t("login.useToken")}</button>
+      <p id="login-hint" class="login-hint">{t("login.directoryHint")}</p>
+    {:else}
+      {#if !notConfigured}
+        <button type="button" class="login-link" onclick={() => switchMode("directory")}>{t("login.useDirectory")}</button>
+      {/if}
+      <p id="login-hint" class="login-hint">
+        {notConfigured ? t("login.notConfigured") + " " : ""}{t("login.hint")}
+      </p>
+    {/if}
     <div class="login-lang" role="group" aria-label={t("common.switchLang")}>
       <button
         type="button"

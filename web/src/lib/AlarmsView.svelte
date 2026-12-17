@@ -4,6 +4,9 @@
   import { ALARM_STATUSES, GROUP_BY_FIELDS } from "./constants.js";
   import { fmtExact, fmtNumber, fmtRelative } from "./format.js";
   import { t } from "./i18n.svelte.js";
+  import { auth } from "./auth.svelte.js";
+
+  let ro = $derived(auth.role === "viewer");
   import AlarmPreview from "./AlarmPreview.svelte";
   import RuleForm from "./RuleForm.svelte";
 
@@ -306,7 +309,7 @@
     } else if (event.key === "x") {
       event.preventDefault();
       incidentAction(selected, "resolve");
-    } else if (event.key === "n" && !ruleFormOpen) {
+    } else if (event.key === "n" && !ruleFormOpen && !ro) {
       event.preventDefault();
       ruleFormOpen = true;
     }
@@ -418,8 +421,8 @@
               <td><span class={"inc-status st-" + inc.status}>{t("alarmStatus." + inc.status)}</span></td>
               <td class="col-actions">
                 <span class="row-actions">
-                  <button type="button" class="copy-btn" disabled={inc.status !== "open" || busyId === inc.id} onclick={() => incidentAction(inc, "ack")}>{t("alarms.ackButton")}</button>
-                  <button type="button" class="copy-btn" disabled={inc.status === "resolved" || busyId === inc.id} onclick={() => incidentAction(inc, "resolve")}>{t("alarms.resolveButton")}</button>
+                  <button type="button" class="copy-btn" disabled={ro || inc.status !== "open" || busyId === inc.id} title={ro ? t("auth.needsAdmin") : undefined} onclick={() => incidentAction(inc, "ack")}>{t("alarms.ackButton")}</button>
+                  <button type="button" class="copy-btn" disabled={ro || inc.status === "resolved" || busyId === inc.id} title={ro ? t("auth.needsAdmin") : undefined} onclick={() => incidentAction(inc, "resolve")}>{t("alarms.resolveButton")}</button>
                 </span>
               </td>
             </tr>
@@ -432,7 +435,7 @@
   <div class="section-head">
     <h2 class="section-title">{t("alarms.rules", { count: rules ? fmtNumber(rules.length) : "…" })}</h2>
     <span class="section-tools">
-      <button type="button" class="copy-btn primary" bind:this={newRuleBtn} onclick={() => (ruleFormOpen = true)} aria-expanded={ruleFormOpen}>
+      <button type="button" class="copy-btn primary" bind:this={newRuleBtn} disabled={ro} title={ro ? t("auth.needsAdmin") : undefined} onclick={() => (ruleFormOpen = true)} aria-expanded={ruleFormOpen}>
         {t("alarms.newRule")} <kbd>n</kbd>
       </button>
     </span>
@@ -523,6 +526,8 @@
                   role="switch"
                   aria-checked={rule.enabled}
                   aria-label={t("alarms.toggleAria", { name: rule.name })}
+                  disabled={ro}
+                  title={ro ? t("auth.needsAdmin") : undefined}
                   onclick={() => toggleRule(rule)}
                 >{rule.enabled ? t("common.on") : t("common.off")}</button>
               </td>
@@ -541,7 +546,7 @@
                       aria-expanded={previewRuleId === rule.id}
                       onclick={(event) => openSavedPreview(rule, event.currentTarget)}
                     >{t("alarms.previewAction")}</button>
-                    <button type="button" class="copy-btn" onclick={() => (confirmId = rule.id)}>{t("common.delete")}</button>
+                    <button type="button" class="copy-btn" disabled={ro} title={ro ? t("auth.needsAdmin") : undefined} onclick={() => (confirmId = rule.id)}>{t("common.delete")}</button>
                   {/if}
                 </span>
               </td>

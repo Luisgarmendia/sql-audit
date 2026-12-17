@@ -1,7 +1,7 @@
 <script>
   import { onMount, tick } from "svelte";
-  import { apiJSON } from "./lib/api.js";
-  import { clearToken } from "./lib/auth.svelte.js";
+  import { apiJSON, signOut } from "./lib/api.js";
+  import { isViewer } from "./lib/auth.svelte.js";
   import { AUTO_REFRESH_MS, NAV_ITEMS, PAGE_SIZE, RANGES } from "./lib/constants.js";
   import { clearError, errorState, reportError } from "./lib/errors.svelte.js";
   import { fmtNumber, fmtRelative, rangeBounds } from "./lib/format.js";
@@ -23,6 +23,7 @@
   import SettingsView from "./lib/SettingsView.svelte";
   import Overview from "./lib/Overview.svelte";
   import ThemeToggle from "./lib/ThemeToggle.svelte";
+  import UserMenu from "./lib/UserMenu.svelte";
 
   const initial = parseUrlState(typeof window !== "undefined" ? window.location.search : "");
 
@@ -383,7 +384,7 @@
       label: t("palette.lock"),
       desc: t("palette.lockDesc"),
       shortcut: "lock",
-      run: () => clearToken(),
+      run: () => signOut(),
     });
     if (view === "audit") {
       cmds.push(
@@ -414,12 +415,14 @@
   });
 
   async function openAddServer() {
+    if (isViewer()) return;
     if (view !== "instances") navigate("instances");
     instanceNotice = "";
     serverPanel = { mode: "add" };
   }
 
   function openAgentUpdate(agent) {
+    if (isViewer()) return;
     if (!agent?.instance_id) return;
     const row =
       (instances || []).find((inst) => inst.id === agent.instance_id) || {
@@ -434,6 +437,7 @@
   }
 
   async function openEditServer(instance = selectedInstance) {
+    if (isViewer()) return;
     if (!instance) return;
     if (view !== "instances") navigate("instances");
     instanceNotice = "";
@@ -455,6 +459,7 @@
   }
 
   async function openNewRule() {
+    if (isViewer()) return;
     if (view !== "alarms") navigate("alarms");
     ruleFormOpen = true;
   }
@@ -1184,9 +1189,7 @@
           onclick={() => setLocale("en")}
         >EN</button>
       </span>
-      <button type="button" class="mini-btn" onclick={() => clearToken()} title={t("topbar.lockTitle")}>
-        ⏻ {t("topbar.lock")}
-      </button>
+      <UserMenu />
     </div>
   </header>
 
@@ -1342,6 +1345,8 @@
               type="button"
               class="copy-btn primary"
               aria-expanded={serverPanel?.mode === "add"}
+              disabled={isViewer()}
+              title={isViewer() ? t("auth.needsAdmin") : undefined}
               onclick={openAddServer}
             >
               {t("instances.addServer")} <kbd>n</kbd>
@@ -1423,7 +1428,13 @@
         />
       </section>
     {:else if view === "settings"}
-      <SettingsView refreshToken={alarmsTick} />
+      {#if isViewer()}
+        <section class="content settings">
+          <p class="form-hint" role="status">{t("auth.needsAdmin")}</p>
+        </section>
+      {:else}
+        <SettingsView refreshToken={alarmsTick} />
+      {/if}
     {/if}
   </main>
 

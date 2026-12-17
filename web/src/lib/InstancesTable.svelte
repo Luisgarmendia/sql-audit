@@ -2,6 +2,9 @@
   import { categoryLabel } from "./constants.js";
   import { fmtExact, fmtNumber, fmtRelative, isOnline } from "./format.js";
   import { t } from "./i18n.svelte.js";
+  import { auth } from "./auth.svelte.js";
+
+  let ro = $derived(auth.role === "viewer");
 
   let {
     rows,
@@ -160,7 +163,8 @@
                 <button
                   type="button"
                   class="copy-btn"
-                  title={t("instances.editTitle", { id: row.id })}
+                  disabled={ro}
+                  title={ro ? t("auth.needsAdmin") : t("instances.editTitle", { id: row.id })}
                   onclick={(event) => {
                     event.stopPropagation();
                     onSelect?.(row.id);
@@ -172,7 +176,8 @@
                 <button
                   type="button"
                   class="copy-btn"
-                  title={t("instances.prepareTitle", { id: row.id })}
+                  disabled={ro}
+                  title={ro ? t("auth.needsAdmin") : t("instances.prepareTitle", { id: row.id })}
                   onclick={(event) => {
                     event.stopPropagation();
                     onPrepare?.(row);

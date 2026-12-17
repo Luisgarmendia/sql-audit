@@ -1,6 +1,9 @@
 <script>
   import { fmtExact, fmtRelative } from "./format.js";
   import { t } from "./i18n.svelte.js";
+  import { auth } from "./auth.svelte.js";
+
+  let ro = $derived(auth.role === "viewer");
 
   let { rows, loading, now, onUpdate } = $props();
 
@@ -81,7 +84,8 @@
                   <button
                     type="button"
                     class="copy-btn"
-                    title={t("agents.updateTitle", { id: agent.instance_id || agent.id })}
+                    disabled={ro}
+                    title={ro ? t("auth.needsAdmin") : t("agents.updateTitle", { id: agent.instance_id || agent.id })}
                     onclick={() => onUpdate?.(agent)}
                   >
                     {t("agents.update")}

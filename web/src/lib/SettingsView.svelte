@@ -4,6 +4,7 @@
   import { fmtBytes, fmtExact, fmtNumber, fmtRelative, fmtUtc } from "./format.js";
   import { t } from "./i18n.svelte.js";
   import SmtpSettings from "./SmtpSettings.svelte";
+  import LdapSettings from "./LdapSettings.svelte";
 
   let { refreshToken = 0 } = $props();
 
@@ -326,6 +327,8 @@
   {/if}
 
   <SmtpSettings />
+
+  <LdapSettings />
 </section>
 
 <style>

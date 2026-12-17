@@ -2,6 +2,9 @@
   import { onDestroy, onMount, tick } from "svelte";
   import { apiDownload, apiJSON, downloadBlob } from "./api.js";
   import { t } from "./i18n.svelte.js";
+  import { auth } from "./auth.svelte.js";
+
+  let ro = $derived(auth.role === "viewer");
 
   let { instance, onClose } = $props();
 
@@ -234,7 +237,7 @@
               <button type="button" class="copy-btn" onclick={copy} disabled={!generated}>
                 {copied === "copied" ? t("common.copied") : copied === "failed" ? t("common.copyFailed") : t("common.copy")}
               </button>
-              <button type="button" class="copy-btn" onclick={download}>{t("scripts.downloadSql")}</button>
+              <button type="button" class="copy-btn" disabled={ro} title={ro ? t("auth.needsAdmin") : undefined} onclick={download}>{t("scripts.downloadSql")}</button>
             </div>
           </form>
 

@@ -4,6 +4,9 @@
   import { NOISE_RANGES } from "./constants.js";
   import { fmtNumber } from "./format.js";
   import { t } from "./i18n.svelte.js";
+  import { auth } from "./auth.svelte.js";
+
+  let ro = $derived(auth.role === "viewer");
 
   let { instances = [], instance = "", range = "24h", refreshToken = 0, onChange } = $props();
 
@@ -464,7 +467,8 @@
                     <button
                       type="button"
                       class="copy-btn"
-                      disabled={item.value === ""}
+                      disabled={ro || item.value === ""}
+                      title={ro ? t("auth.needsAdmin") : undefined}
                       aria-label={t("noise.excludeAria", { label: fieldLabel(key), value: item.value })}
                       onclick={() => startExclude(key, item)}
                     >{t("noise.excludeButton")}</button>
@@ -481,7 +485,7 @@
   <div class="section-head">
     <h2 class="section-title">{t("noise.rulesTitle", { count: rules ? fmtNumber(rules.length) : "…" })}</h2>
     <span class="section-tools">
-      <button type="button" class="copy-btn primary" bind:this={newBtn} aria-expanded={formOpen} onclick={openForm}>
+      <button type="button" class="copy-btn primary" bind:this={newBtn} aria-expanded={formOpen} disabled={ro} title={ro ? t("auth.needsAdmin") : undefined} onclick={openForm}>
         {t("noise.newRule")}
       </button>
     </span>
@@ -627,7 +631,8 @@
                   role="switch"
                   aria-checked={rule.enabled}
                   aria-label={t("noise.toggleAria", { field: fieldLabel(rule.field), pattern: rule.pattern })}
-                  disabled={busyId === rule.id}
+                  disabled={ro || busyId === rule.id}
+                  title={ro ? t("auth.needsAdmin") : undefined}
                   onclick={() => toggleRule(rule)}
                 >{rule.enabled ? t("common.on") : t("common.off")}</button>
               </td>
@@ -641,8 +646,8 @@
                     <button type="button" class="copy-btn danger" onclick={() => deleteRule(rule)}>{t("common.confirm")}</button>
                     <button type="button" class="copy-btn" onclick={() => (confirmDeleteId = null)}>{t("common.cancel")}</button>
                   {:else}
-                    <button type="button" class="copy-btn" onclick={() => startEdit(rule)}>{t("common.edit")}</button>
-                    <button type="button" class="copy-btn" onclick={() => (confirmDeleteId = rule.id)}>{t("common.delete")}</button>
+                    <button type="button" class="copy-btn" disabled={ro} title={ro ? t("auth.needsAdmin") : undefined} onclick={() => startEdit(rule)}>{t("common.edit")}</button>
+                    <button type="button" class="copy-btn" disabled={ro} title={ro ? t("auth.needsAdmin") : undefined} onclick={() => (confirmDeleteId = rule.id)}>{t("common.delete")}</button>
                   {/if}
                 </span>
               </td>

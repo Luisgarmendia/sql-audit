@@ -1,7 +1,20 @@
-import { clearToken, getToken } from "./auth.svelte.js";
+import { auth, clearToken, getToken } from "./auth.svelte.js";
 import { t } from "./i18n.svelte.js";
 
 export const EXPIRED_MESSAGE = "Session expired or token rejected";
+
+// Revoke a directory session on the server (best effort), then forget the token.
+// The admin token is not a session, so it is only cleared locally.
+export async function signOut() {
+  if (auth.method === "ldap") {
+    try {
+      await apiJSON("/api/auth/logout", { method: "POST" });
+    } catch {
+      /* the token is dropped locally either way */
+    }
+  }
+  clearToken();
+}
 
 export class ApiError extends Error {
   constructor(message, status) {
@@ -24,7 +37,8 @@ async function failFrom(res, token) {
     body = null;
   }
   if (res.status === 401 && token === undefined) clearToken(t("login.sessionExpired"));
-  const msg = body && body.error ? body.error : t("errors.requestFailedStatus", { status: res.status });
+  let msg = body && body.error ? body.error : t("errors.requestFailedStatus", { status: res.status });
+  if (res.status === 403 && token === undefined && (!body || body.error === "forbidden")) msg = t("auth.needsAdmin");
   return new ApiError(msg, res.status);
 }
 
