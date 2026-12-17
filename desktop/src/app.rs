@@ -824,6 +824,7 @@ pub struct ControlPlane {
     scripts: Option<scripts_view::ScriptsState>,
     revoke_form: Option<certificates::RevokeForm>,
     certificate_panel: Option<certificates_view::CertificatesPanel>,
+    certificate_request: u64,
     save_dialog_open: bool,
     last_save_folder: Option<std::path::PathBuf>,
     storage: Option<api::StorageInfo>,
@@ -905,6 +906,7 @@ impl ControlPlane {
             scripts: None,
             revoke_form: None,
             certificate_panel: None,
+            certificate_request: 0,
             save_dialog_open: false,
             last_save_folder: None,
             storage: None,
@@ -3590,9 +3592,10 @@ impl ControlPlane {
             FormMode::AddServer | FormMode::EditServer => self.view == View::Instances,
             FormMode::NewRule => self.view == View::Alarms,
         });
+        let admin = self.active_admin();
         if let Some(form) = self.revoke_form.as_ref() {
             container = container.child(self.render_revoke_form(form, cx));
-        } else if let Some(panel) = self.certificate_panel.as_ref() {
+        } else if let Some(panel) = self.certificate_panel.as_ref().filter(|_| admin) {
             container = container.child(self.render_certificates_panel(panel, now, cx));
         } else if let Some(form) = form_for_view {
             container = container.child(self.render_form(form, &self.form_preview, now, cx));

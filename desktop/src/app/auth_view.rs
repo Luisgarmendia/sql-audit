@@ -22,6 +22,10 @@ impl ControlPlane {
             .as_ref()
             .is_some_and(|session| session.user.role == auth::Role::Admin)
     }
+    pub(super) fn active_admin(&self) -> bool {
+        let admin = self.session_is_admin();
+        certificates::show_panel(admin, self.unauthorized, self.token.is_some())
+    }
 
     /// False for a known viewer: mutating buttons then look disabled.
     pub(super) fn can_mutate(&self) -> bool {

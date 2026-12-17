@@ -102,8 +102,10 @@ impl ControlPlane {
         };
         panel.loading = true;
         panel.error = None;
-        panel.seq = panel.seq.wrapping_add(1);
+        self.certificate_request = self.certificate_request.wrapping_add(1);
+        panel.seq = self.certificate_request;
         let seq = panel.seq;
+        let epoch = self.me_generation;
         let instance_id = panel.instance_id.clone();
         let api_base = self.api_base.clone();
         let tls = self.tls.clone();
@@ -115,6 +117,12 @@ impl ControlPlane {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                let open = this.certificate_panel.as_ref().map(|p| p.seq);
+                let cur = (this.me_generation, this.active_admin());
+                let ok = certificates::allowed((epoch, seq), cur, open);
+                if !ok {
+                    return;
+                }
                 if result
                     .as_ref()
                     .err()
@@ -124,11 +132,7 @@ impl ControlPlane {
                     cx.notify();
                     return;
                 }
-                let Some(panel) = this
-                    .certificate_panel
-                    .as_mut()
-                    .filter(|panel| panel.seq == seq)
-                else {
+                let Some(panel) = this.certificate_panel.as_mut().filter(|_| ok) else {
                     return;
                 };
                 panel.loading = false;
@@ -201,6 +205,7 @@ impl ControlPlane {
         form.busy = true;
         form.error = None;
         let instance_id = form.instance_id.clone();
+        let epoch = self.me_generation;
         let api_base = self.api_base.clone();
         let tls = self.tls.clone();
         cx.notify();
@@ -212,6 +217,7 @@ impl ControlPlane {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| match result {
+                Ok(_) if this.me_generation != epoch || !this.active_admin() => {}
                 Ok(response) => {
                     let panel_id = if response.instance_id.trim().is_empty() {
                         this.revoke_form

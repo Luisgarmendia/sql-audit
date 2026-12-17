@@ -50,6 +50,12 @@ pub struct CertificatesResponse {
     pub certificates: Vec<CertificateEntry>,
 }
 
+pub fn show_panel(admin: bool, unauthorized: bool, token: bool) -> bool {
+    admin && !unauthorized && token
+}
+pub fn allowed(req: (u64, u64), cur: (u64, bool), open: Option<u64>) -> bool {
+    cur.1 && req.0 == cur.0 && open == Some(req.1)
+}
 /// What the view must do after a key press on the revocation form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormAction {
@@ -615,6 +621,13 @@ mod tests {
         assert_eq!(parsed.certificates[1].revoked_at, None);
     }
 
+    #[test]
+    fn certificate_gate_enforces_session_visibility_and_panel_request() {
+        assert!(!allowed((0, 1), (1, true), Some(1)));
+        assert!(!show_panel(false, false, true) && !show_panel(true, true, true));
+        assert!(!allowed((0, 1), (0, true), Some(2)) && !allowed((0, 1), (0, true), None));
+        assert!(allowed((0, 1), (0, true), Some(1)) && show_panel(true, false, true));
+    }
     #[test]
     fn row_action_keys_are_gated_to_both_views_without_modifiers() {
         for view in [ActionView::Instances, ActionView::Agents] {
