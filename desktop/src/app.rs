@@ -276,12 +276,31 @@ fn incident_status_picker_options() -> Vec<PickerOption> {
         .collect()
 }
 
-const RULE_GROUP_BY_START: usize = 6;
-const RULE_THRESHOLD_FIELD: usize = 11;
-const RULE_WINDOW_FIELD: usize = 12;
-const RULE_CHANNEL_FIELD: usize = 13;
-const RULE_TARGET_FIELD: usize = 14;
-const RULE_SILENCE_FIELD: usize = 15;
+const RULE_FILTER_OP_START: usize = 1;
+const RULE_FILTER_VALUE_START: usize = RULE_FILTER_OP_START + api::RULE_FILTER_KEYS.len();
+const RULE_SUCCESS_FIELD: usize = RULE_FILTER_VALUE_START + api::RULE_FILTER_KEYS.len();
+const RULE_GROUP_BY_START: usize = RULE_SUCCESS_FIELD + 1;
+const RULE_THRESHOLD_FIELD: usize = RULE_GROUP_BY_START + api::GROUP_BY_FIELDS.len();
+const RULE_WINDOW_FIELD: usize = RULE_THRESHOLD_FIELD + 1;
+const RULE_CHANNEL_FIELD: usize = RULE_WINDOW_FIELD + 1;
+const RULE_TARGET_FIELD: usize = RULE_CHANNEL_FIELD + 1;
+const RULE_SILENCE_FIELD: usize = RULE_TARGET_FIELD + 1;
+
+fn success_label(success: Option<bool>) -> &'static str {
+    match success {
+        Some(true) => "correcto",
+        Some(false) => "fallido",
+        None => "cualquiera",
+    }
+}
+
+fn success_from_label(label: &str) -> Option<bool> {
+    match label {
+        "correcto" => Some(true),
+        "fallido" => Some(false),
+        _ => None,
+    }
+}
 
 #[derive(Clone)]
 enum FieldKind {
@@ -306,7 +325,7 @@ enum FieldType {
 
 #[derive(Clone)]
 struct FormField {
-    label: &'static str,
+    label: String,
     value: String,
     kind: FieldKind,
     edit: EditState,
@@ -323,9 +342,9 @@ impl FormField {
     }
 }
 
-fn text_field(label: &'static str, value: impl Into<String>) -> FormField {
+fn text_field(label: impl Into<String>, value: impl Into<String>) -> FormField {
     FormField {
-        label,
+        label: label.into(),
         value: value.into(),
         kind: FieldKind::Text {
             secret: false,
@@ -335,9 +354,9 @@ fn text_field(label: &'static str, value: impl Into<String>) -> FormField {
     }
 }
 
-fn secret_field(label: &'static str, placeholder: Option<&'static str>) -> FormField {
+fn secret_field(label: impl Into<String>, placeholder: Option<&'static str>) -> FormField {
     FormField {
-        label,
+        label: label.into(),
         value: String::new(),
         kind: FieldKind::Text {
             secret: true,
@@ -347,9 +366,9 @@ fn secret_field(label: &'static str, placeholder: Option<&'static str>) -> FormF
     }
 }
 
-fn choice_field(label: &'static str, value: &str, options: &[&str]) -> FormField {
+fn choice_field(label: impl Into<String>, value: &str, options: &[&str]) -> FormField {
     FormField {
-        label,
+        label: label.into(),
         value: value.to_string(),
         kind: FieldKind::Choice {
             options: options.iter().map(|option| option.to_string()).collect(),
@@ -358,18 +377,18 @@ fn choice_field(label: &'static str, value: &str, options: &[&str]) -> FormField
     }
 }
 
-fn toggle_field(label: &'static str, on: bool) -> FormField {
+fn toggle_field(label: impl Into<String>, on: bool) -> FormField {
     FormField {
-        label,
+        label: label.into(),
         value: if on { "1" } else { "" }.to_string(),
         kind: FieldKind::Toggle,
         edit: EditState::default(),
     }
 }
 
-fn static_field(label: &'static str, value: impl Into<String>) -> FormField {
+fn static_field(label: impl Into<String>, value: impl Into<String>) -> FormField {
     FormField {
-        label,
+        label: label.into(),
         value: value.into(),
         kind: FieldKind::Static,
         edit: EditState::default(),
@@ -390,6 +409,9 @@ struct TextForm {
     error: Option<String>,
     submitting: bool,
     editing_id: Option<String>,
+    /// Filter keys loaded from an existing rule that the form does not edit;
+    /// they are merged back when the draft is built.
+    filter_base: api::RuleFilterForm,
 }
 
 impl TextForm {
@@ -416,6 +438,7 @@ impl TextForm {
             error: None,
             submitting: false,
             editing_id: None,
+            filter_base: api::RuleFilterForm::default(),
         }
     }
 
@@ -457,30 +480,42 @@ impl TextForm {
             error: None,
             submitting: false,
             editing_id: Some(instance.id.clone()),
+            filter_base: api::RuleFilterForm::default(),
         }
     }
 
-    fn new_rule(instances: &[Instance]) -> Self {
-        let mut instance_options = vec!["any".to_string()];
-        instance_options.extend(instances.iter().map(|instance| instance.id.clone()));
-        let mut fields = vec![
-            text_field("Nombre *", ""),
-            choice_field(
-                "Categoría",
-                "any",
-                &["any", "login", "ddl", "dml", "permission", "admin"],
-            ),
-            text_field("Acción (opcional)", ""),
-            choice_field("Resultado", "any", &["any", "success", "failed"]),
-            FormField {
-                label: "Instancia",
-                value: "any".to_string(),
-                kind: FieldKind::Choice {
-                    options: instance_options,
-                },
-                edit: EditState::default(),
-            },
-            text_field("Base de datos (opcional)", ""),
+    fn new_rule() -> Self {
+        Self::new_rule_with_filter(&api::RuleFilter::default())
+    }
+
+    /// Rule form prefilled from an existing filter. Text keys the filter uses
+    /// load into their operator/value fields; any other key is preserved.
+    fn new_rule_with_filter(filter: &api::RuleFilter) -> Self {
+        let filter_base = api::RuleFilterForm::from_filter(filter);
+        let operator_labels: Vec<&str> = api::FilterOperator::ALL
+            .iter()
+            .map(|operator| operator.label())
+            .collect();
+        let mut fields = vec![text_field("Nombre *", "")];
+        for (index, (_, label)) in api::RULE_FILTER_KEYS.iter().enumerate() {
+            fields.push(choice_field(
+                format!("Filtro {label}"),
+                filter_base.key(index).operator.label(),
+                &operator_labels,
+            ));
+        }
+        for (index, (_, label)) in api::RULE_FILTER_KEYS.iter().enumerate() {
+            fields.push(text_field(
+                format!("  valor {label}"),
+                filter_base.key(index).value.clone(),
+            ));
+        }
+        fields.push(choice_field(
+            "Resultado",
+            success_label(filter_base.success()),
+            &["cualquiera", "correcto", "fallido"],
+        ));
+        fields.extend([
             toggle_field("Agrupar por: principal", false),
             toggle_field("Agrupar por: ID de instancia", false),
             toggle_field("Agrupar por: base de datos", false),
@@ -491,7 +526,7 @@ impl TextForm {
             choice_field("Canal", "log", &["log", "webhook", "email", "slack"]),
             text_field("Destino", ""),
             text_field("Silencio (minutos)", "0"),
-        ];
+        ]);
         fields[RULE_TARGET_FIELD].kind = FieldKind::Text {
             secret: false,
             placeholder: Some("https://..."),
@@ -503,17 +538,41 @@ impl TextForm {
             error: None,
             submitting: false,
             editing_id: None,
+            filter_base,
         }
     }
 
     fn is_visible(&self, index: usize) -> bool {
         match self.mode {
+            FormMode::NewRule
+                if (RULE_FILTER_VALUE_START
+                    ..RULE_FILTER_VALUE_START + api::RULE_FILTER_KEYS.len())
+                    .contains(&index) =>
+            {
+                self.filter_value_operator(index)
+                    .is_some_and(api::FilterOperator::needs_value)
+            }
             FormMode::NewRule if index == RULE_TARGET_FIELD => matches!(
                 self.fields[RULE_CHANNEL_FIELD].value.as_str(),
                 "webhook" | "email" | "slack"
             ),
             _ => true,
         }
+    }
+
+    /// Operator of the filter value field at `index`, when `index` is one.
+    fn filter_value_operator(&self, index: usize) -> Option<api::FilterOperator> {
+        let offset = index.checked_sub(RULE_FILTER_VALUE_START)?;
+        if offset >= api::RULE_FILTER_KEYS.len() {
+            return None;
+        }
+        let label = &self.fields[RULE_FILTER_OP_START + offset].value;
+        Some(api::FilterOperator::from_label(label).unwrap_or_default())
+    }
+
+    /// Child index of a field inside the scrollable form rows.
+    fn visible_position(&self, index: usize) -> usize {
+        (0..index).filter(|index| self.is_visible(*index)).count()
     }
 
     fn target_placeholder(&self) -> &'static str {
@@ -525,8 +584,16 @@ impl TextForm {
     }
 
     fn text_placeholder(&self, index: usize) -> Option<&'static str> {
-        if self.mode == FormMode::NewRule && index == RULE_TARGET_FIELD {
-            return Some(self.target_placeholder());
+        if self.mode == FormMode::NewRule {
+            if let Some(operator) = self.filter_value_operator(index) {
+                return Some(match operator {
+                    api::FilterOperator::In => "a, b, c (máx. 20)",
+                    _ => "valor…",
+                });
+            }
+            if index == RULE_TARGET_FIELD {
+                return Some(self.target_placeholder());
+            }
         }
         match &self.fields[index].kind {
             FieldKind::Text { placeholder, .. } => *placeholder,
@@ -814,6 +881,7 @@ pub struct ControlPlane {
     pending_prepare: Option<String>,
     confirm_delete: Option<String>,
     form: Option<TextForm>,
+    form_scroll: ScrollHandle,
     form_preview: PreviewState,
     saved_preview: Option<SavedPreviewState>,
     saved_preview_serial: u64,
@@ -900,6 +968,7 @@ impl ControlPlane {
             pending_prepare: None,
             confirm_delete: None,
             form: None,
+            form_scroll: ScrollHandle::new(),
             form_preview: PreviewState::default(),
             saved_preview: None,
             saved_preview_serial: 0,
@@ -2306,6 +2375,7 @@ impl ControlPlane {
             return;
         }
         self.form = Some(TextForm::add_server());
+        self.form_scroll = ScrollHandle::new();
         self.notice = None;
         self.dropdown.close();
         cx.notify();
@@ -2489,6 +2559,14 @@ impl ControlPlane {
             generation,
             ..PreviewState::default()
         };
+    }
+
+    /// Keeps the active form field inside the scrollable rows.
+    fn scroll_form_to_active(&mut self) {
+        if let Some(form) = &self.form {
+            let position = form.visible_position(form.active);
+            self.form_scroll.scroll_to_item(position);
+        }
     }
 
     fn form_preview_definition(&self) -> Option<Value> {
@@ -2837,12 +2915,8 @@ impl ControlPlane {
         if self.deny_viewer(cx) {
             return;
         }
-        let instances = self
-            .snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.instances.clone())
-            .unwrap_or_default();
-        self.form = Some(TextForm::new_rule(&instances));
+        self.form = Some(TextForm::new_rule());
+        self.form_scroll = ScrollHandle::new();
         self.reset_form_preview();
         self.notice = None;
         self.dropdown.close();
@@ -3380,6 +3454,9 @@ impl ControlPlane {
                 }
                 _ => return,
             },
+        }
+        if matches!(pressed, "tab" | "up" | "down") {
+            self.scroll_form_to_active();
         }
         self.schedule_rule_form_preview(cx);
         cx.notify();
@@ -8143,13 +8220,18 @@ fn rule_draft_from_form(form: &TextForm) -> api::RuleDraft {
             group_by.push((*field).to_string());
         }
     }
+    let mut filter = form.filter_base.clone();
+    for (index, _) in api::RULE_FILTER_KEYS.iter().enumerate() {
+        let operator =
+            api::FilterOperator::from_label(&form.fields[RULE_FILTER_OP_START + index].value)
+                .unwrap_or_default();
+        let value = form.fields[RULE_FILTER_VALUE_START + index].value.clone();
+        *filter.key_mut(index) = api::FilterKeyState { operator, value };
+    }
+    filter.set_success(success_from_label(&form.fields[RULE_SUCCESS_FIELD].value));
     api::RuleDraft {
         name: form.fields[0].value.clone(),
-        category: form.fields[1].value.clone(),
-        action: form.fields[2].value.clone(),
-        outcome: form.fields[3].value.clone(),
-        instance: form.fields[4].value.clone(),
-        database: form.fields[5].value.clone(),
+        filter,
         group_by,
         threshold: form.fields[RULE_THRESHOLD_FIELD].value.clone(),
         window_minutes: form.fields[RULE_WINDOW_FIELD].value.clone(),
@@ -8387,10 +8469,11 @@ impl ControlPlane {
                     _ => "",
                 };
                 let silence_help = "Silencio (minutos): no volver a notificar la misma regla+grupo en esta ventana; 0 = notificar siempre";
+                let filter_help = "Filtros: sin filtro = sin restricción; «en lista» = valores separados por coma (máx. 20)";
                 if target_help.is_empty() {
-                    silence_help.to_string()
+                    format!("{filter_help} · {silence_help}")
                 } else {
-                    format!("{target_help} · {silence_help}")
+                    format!("{target_help} · {filter_help} · {silence_help}")
                 }
             }
             _ => String::new(),
@@ -8427,7 +8510,17 @@ impl ControlPlane {
                 subtitle,
                 "Haz clic en un campo u opción · Espacio/←/→ cambia · ↑↓ + Enter elige · Enter/clic Guardar · Esc/clic Cancelar",
             ))
-            .child(div().flex().flex_col().children(rows));
+            .child(
+                div()
+                    .id("form-fields")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.form_scroll)
+                    .children(rows),
+            );
         if !help.is_empty() {
             form_view = form_view.child(
                 div()
@@ -8968,15 +9061,22 @@ mod tests {
 
     #[test]
     fn new_rule_form_reveals_target_for_webhook_and_collects_payload() {
-        let mut form = TextForm::new_rule(&[sample_instance()]);
+        let mut form = TextForm::new_rule();
         assert!(!form.is_visible(RULE_TARGET_FIELD));
-        assert_eq!(form.fields[4].value, "any");
-        form.fields[4].value = "sql-01".to_string();
+        assert!(!form.is_visible(RULE_FILTER_VALUE_START));
         form.fields[0].value = "Burst".to_string();
-        form.fields[1].value = "login".to_string();
-        form.fields[2].value = "LOGIN_FAILED".to_string();
-        form.fields[3].value = "failed".to_string();
-        form.fields[5].value = "Billing".to_string();
+        form.fields[RULE_FILTER_OP_START].value = "contiene".to_string();
+        assert!(form.is_visible(RULE_FILTER_VALUE_START));
+        form.fields[RULE_FILTER_VALUE_START].value = "Clientes".to_string();
+        form.fields[RULE_FILTER_OP_START + 3].value = "igual".to_string();
+        form.fields[RULE_FILTER_VALUE_START + 3].value = "LOGIN_FAILED".to_string();
+        form.fields[RULE_FILTER_OP_START + 4].value = "igual".to_string();
+        form.fields[RULE_FILTER_VALUE_START + 4].value = "login".to_string();
+        form.fields[RULE_FILTER_OP_START + 5].value = "igual".to_string();
+        form.fields[RULE_FILTER_VALUE_START + 5].value = "Billing".to_string();
+        form.fields[RULE_FILTER_OP_START + 6].value = "igual".to_string();
+        form.fields[RULE_FILTER_VALUE_START + 6].value = "sql-01".to_string();
+        form.fields[RULE_SUCCESS_FIELD].value = "fallido".to_string();
         form.toggle(RULE_GROUP_BY_START);
         form.toggle(RULE_GROUP_BY_START + 1);
         form.fields[RULE_CHANNEL_FIELD].value = "webhook".to_string();
@@ -8984,11 +9084,15 @@ mod tests {
         form.fields[RULE_TARGET_FIELD].value = "https://hook.example/x".to_string();
         let body = api::rule_body(&rule_draft_from_form(&form)).unwrap();
         assert_eq!(body["name"], "Burst");
-        assert_eq!(body["filter"]["category"], "login");
+        assert_eq!(
+            body["filter"]["object"],
+            serde_json::json!({"contains":"Clientes"})
+        );
         assert_eq!(body["filter"]["action"], "LOGIN_FAILED");
         assert_eq!(body["filter"]["success"], false);
         assert_eq!(body["filter"]["instance"], "sql-01");
         assert_eq!(body["filter"]["database"], "Billing");
+        assert_eq!(body["filter"]["category"], "login");
         assert_eq!(
             body["group_by"],
             serde_json::json!(["principal", "instance_id"])
@@ -8997,6 +9101,26 @@ mod tests {
         assert_eq!(body["notify_channel"], "webhook");
         assert_eq!(body["notify_target"], "https://hook.example/x");
         assert_eq!(body["silence_minutes"], 0);
+    }
+
+    #[test]
+    fn new_rule_form_from_existing_filter_keeps_unedited_keys() {
+        let filter: api::RuleFilter = serde_json::from_value(serde_json::json!({
+            "category":"login",
+            "statement":{"contains":"DROP"}
+        }))
+        .unwrap();
+        let mut form = TextForm::new_rule_with_filter(&filter);
+        assert_eq!(form.fields[RULE_FILTER_OP_START + 4].value, "igual");
+        assert_eq!(form.fields[RULE_FILTER_VALUE_START + 4].value, "login");
+        form.fields[0].value = "Editada".to_string();
+        form.toggle(RULE_GROUP_BY_START);
+        let body = api::rule_body(&rule_draft_from_form(&form)).unwrap();
+        assert_eq!(body["filter"]["category"], "login");
+        assert_eq!(
+            body["filter"]["statement"],
+            serde_json::json!({"contains":"DROP"})
+        );
     }
 
     fn keystroke(key: &str, key_char: Option<&str>, control: bool, alt: bool) -> Keystroke {
@@ -9013,7 +9137,7 @@ mod tests {
 
     #[test]
     fn altgr_at_sign_is_typed_into_the_rule_form_target() {
-        let mut form = TextForm::new_rule(&[sample_instance()]);
+        let mut form = TextForm::new_rule();
         form.fields[RULE_CHANNEL_FIELD].value = "email".to_string();
         form.active = RULE_TARGET_FIELD;
         // AltGr+2 on a Spanish layout: Ctrl+Alt with key_char "@".
@@ -9035,6 +9159,26 @@ mod tests {
                 .insert("\u{7f}")
         );
         assert_eq!(field.value, "ops@empresa.com");
+    }
+
+    #[test]
+    fn altgr_at_sign_is_typed_into_a_filter_value() {
+        let mut form = TextForm::new_rule();
+        form.fields[RULE_FILTER_OP_START].value = "contiene".to_string();
+        assert!(form.is_visible(RULE_FILTER_VALUE_START));
+        form.active = RULE_FILTER_VALUE_START;
+        assert_eq!(form.field_type(form.active), FieldType::Text);
+        // AltGr+2 on a Spanish layout: Ctrl+Alt with key_char "@".
+        assert_eq!(
+            key_modifiers(&keystroke("2", Some("@"), true, true)),
+            (false, false)
+        );
+        let field = &mut form.fields[RULE_FILTER_VALUE_START];
+        let opts = crate::text_edit::EditOpts::default();
+        assert!(
+            crate::text_edit::Editor::new(&mut field.value, &mut field.edit, opts).insert("a@b")
+        );
+        assert_eq!(field.value, "a@b");
     }
 
     #[test]
@@ -9061,7 +9205,7 @@ mod tests {
 
     #[test]
     fn new_rule_form_supports_email_slack_and_silence() {
-        let mut form = TextForm::new_rule(&[sample_instance()]);
+        let mut form = TextForm::new_rule();
         assert_eq!(form.fields[RULE_SILENCE_FIELD].value, "0");
         form.fields[RULE_CHANNEL_FIELD].value = "email".to_string();
         assert!(form.is_visible(RULE_TARGET_FIELD));
@@ -9098,7 +9242,7 @@ mod tests {
 
     #[test]
     fn form_navigation_skips_static_and_hidden_fields() {
-        let mut form = TextForm::new_rule(&[sample_instance()]);
+        let mut form = TextForm::new_rule();
         form.active = RULE_CHANNEL_FIELD;
         form.move_active(1);
         assert_eq!(
@@ -9110,6 +9254,21 @@ mod tests {
         form.fields[RULE_CHANNEL_FIELD].value = "webhook".to_string();
         form.move_active(1);
         assert_eq!(form.active, RULE_TARGET_FIELD);
+
+        form.active = RULE_FILTER_OP_START + api::RULE_FILTER_KEYS.len() - 1;
+        form.move_active(1);
+        assert_eq!(
+            form.active, RULE_SUCCESS_FIELD,
+            "hidden filter values are skipped while their operators are sin filtro"
+        );
+        form.fields[RULE_FILTER_OP_START + api::RULE_FILTER_KEYS.len() - 1].value =
+            "contiene".to_string();
+        form.active = RULE_FILTER_OP_START + api::RULE_FILTER_KEYS.len() - 1;
+        form.move_active(1);
+        assert_eq!(
+            form.active,
+            RULE_FILTER_VALUE_START + api::RULE_FILTER_KEYS.len() - 1
+        );
 
         let mut edit = TextForm::edit_server(&sample_instance());
         edit.active = 0;
