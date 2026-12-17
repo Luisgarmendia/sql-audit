@@ -703,6 +703,27 @@
     pendingExpandId = item.id;
   }
 
+  function dashboardFilterAudit(patch) {
+    cancelInputTimers();
+    view = "audit";
+    filters = { ...filters, ...patch };
+    page = 1;
+    collapseDetail();
+    clearError();
+    writeUrl();
+    loadEvents({ clear: true });
+    loadOverview();
+    if (instances === null || databases === null) loadOptions();
+  }
+
+  function dashboardOpenAlarms(ruleId = "") {
+    if (view !== "alarms") navigate("alarms");
+    if (ruleId && filters.rule !== ruleId) {
+      filters = { ...filters, rule: ruleId };
+      writeUrl();
+    }
+  }
+
   async function loadOverview() {
     const seq = ++overviewSeq;
     overviewAbort?.abort();
@@ -1344,6 +1365,8 @@
             loadDashboard();
           }}
           onAudit={dashboardAudit}
+          onFilterAudit={dashboardFilterAudit}
+          onOpenAlarms={dashboardOpenAlarms}
           onOpenEvent={dashboardOpenEvent}
           onNavigate={navigate}
         />
