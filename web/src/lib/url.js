@@ -7,6 +7,8 @@ export const DEFAULT_FILTERS = {
   to: "",
   instance: "",
   database: "",
+  object: "",
+  label: "",
   category: "",
   outcome: "any",
   status: "active",
@@ -47,6 +49,8 @@ export function parseUrlState(search) {
       to,
       instance: params.get("instance") || "",
       database: params.get("database") || "",
+      object: params.get("object") || "",
+      label: params.get("label") || "",
       category: CATEGORY_VALUES.includes(category) ? category : "",
       outcome: OUTCOME_VALUES.includes(outcome) ? outcome : DEFAULT_FILTERS.outcome,
       status: ALARM_STATUS_VALUES.includes(status) ? status : DEFAULT_FILTERS.status,
@@ -69,6 +73,8 @@ export function buildQuery({ view, filters, page }) {
   }
   if (filters.instance) params.set("instance", filters.instance);
   if (filters.database) params.set("database", filters.database);
+  if (filters.object) params.set("object", filters.object);
+  if (filters.label) params.set("label", filters.label);
   if (filters.category) params.set("category", filters.category);
   if (filters.outcome && filters.outcome !== "any") params.set("outcome", filters.outcome);
   if (view === "alarms" && filters.status && filters.status !== DEFAULT_FILTERS.status) {

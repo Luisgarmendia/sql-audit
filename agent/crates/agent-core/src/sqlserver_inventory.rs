@@ -4,6 +4,7 @@
 
 use crate::pb::{InventoryBatch, InventoryColumn, InventoryTable};
 use crate::sqlserver::{open, run_query, text, SqlConnection};
+use prost::Message;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -15,6 +16,8 @@ use tokio_util::compat::Compat;
 pub const INVENTORY_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// Upper bound of tables in one `InventoryBatch` message.
 pub const INVENTORY_BATCH_TABLES: usize = 500;
+// Matches controld's gRPC receive limit for one protobuf message.
+const INVENTORY_BATCH_BYTES: usize = 4 * 1024 * 1024;
 /// Bound for the inventory SQL connection and inventory RPC calls.
 pub const INVENTORY_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -98,36 +101,62 @@ pub fn map_inventory(
         .collect()
 }
 
-/// Splits one database snapshot into messages of at most `max_tables` tables;
-/// only the final message has `complete = true`. An empty database still sends
-/// one complete, empty batch so the stored snapshot is replaced.
+/// The envelope or an individual table cannot fit in a gRPC inventory message.
+#[derive(Debug, thiserror::Error)]
+#[error("inventory batch of {encoded_len} bytes exceeds the 4 MiB gRPC limit")]
+pub struct InventoryBatchTooLarge {
+    pub encoded_len: usize,
+}
+
+/// Prepares a whole database snapshot before opening the RPC. Each message fits
+/// both the table cap and the 4 MiB receive limit; tables are never split. Only
+/// the last batch is complete, including the single batch for an empty database.
 pub fn batch_inventory(
     instance_id: &str,
     database_name: &str,
     tables: &[InventoryTable],
     max_tables: usize,
-) -> Vec<InventoryBatch> {
-    let max_tables = max_tables.max(1);
-    if tables.is_empty() {
-        return vec![InventoryBatch {
-            instance_id: instance_id.to_string(),
-            database_name: database_name.to_string(),
-            tables: Vec::new(),
-            complete: true,
-        }];
+) -> Result<Vec<InventoryBatch>, InventoryBatchTooLarge> {
+    let max_tables = max_tables.clamp(1, INVENTORY_BATCH_TABLES);
+    let new_batch = || InventoryBatch {
+        instance_id: instance_id.to_owned(),
+        database_name: database_name.to_owned(),
+        tables: Vec::new(),
+        complete: tables.is_empty(),
+    };
+    let mut batch = new_batch();
+    let envelope_len = batch.encoded_len();
+    if envelope_len > INVENTORY_BATCH_BYTES {
+        return Err(InventoryBatchTooLarge {
+            encoded_len: envelope_len,
+        });
     }
-    let chunks: Vec<&[InventoryTable]> = tables.chunks(max_tables).collect();
-    let last = chunks.len().saturating_sub(1);
-    chunks
-        .into_iter()
-        .enumerate()
-        .map(|(i, chunk)| InventoryBatch {
-            instance_id: instance_id.to_string(),
-            database_name: database_name.to_string(),
-            tables: chunk.to_vec(),
-            complete: i == last,
-        })
-        .collect()
+
+    let mut batches = Vec::new();
+    let mut batch_len = envelope_len;
+    let mut addition = InventoryBatch::default();
+    for (i, table) in tables.iter().enumerate() {
+        // Protobuf fields are additive. Measure the framed table and, only for
+        // the last table, the complete flag, without rescanning earlier tables.
+        addition.tables.push(table.clone());
+        addition.complete = i + 1 == tables.len();
+        let added = addition.encoded_len();
+        if envelope_len + added > INVENTORY_BATCH_BYTES {
+            return Err(InventoryBatchTooLarge {
+                encoded_len: envelope_len + added,
+            });
+        }
+        if batch.tables.len() == max_tables || batch_len + added > INVENTORY_BATCH_BYTES {
+            batches.push(batch);
+            batch = new_batch();
+            batch_len = envelope_len;
+        }
+        batch.tables.append(&mut addition.tables);
+        batch.complete = addition.complete;
+        batch_len += added;
+    }
+    batches.push(batch);
+    Ok(batches)
 }
 
 fn quote_identifier(name: &str) -> String {

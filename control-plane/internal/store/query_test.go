@@ -288,6 +288,14 @@ func TestQueryEventsObjectExactCaseInsensitiveWithScope(t *testing.T) {
 		makeEvent("ev3", "i1", "db2", "dbo.Clientes", 3),
 		makeEvent("ev4", "i2", "db1", "dbo.Clientes", 4),
 		makeEvent("ev5", "i1", "db1", "dbo.ClientesHist", 5),
+		makeEvent("area1", "i1", "db1", "dbo.Áreas", 7),
+		makeEvent("area2", "i1", "db1", "DBO.ÁREAS", 8),
+		makeEvent("area3", "i1", "db1", "dbo.áreas", 9),
+		makeEvent("other-db", "i1", "db2", "dbo.Áreas", 10),
+		makeEvent("other-instance", "i2", "db1", "dbo.áreas", 11),
+		makeEvent("other-schema", "i1", "db1", "sales.Áreas", 12),
+		makeEvent("longer", "i1", "db1", "dbo.ÁreasHist", 13),
+		makeEvent("unaccented", "i1", "db1", "dbo.Areas", 14),
 	}
 	nilObject := makeEvent("ev6", "i1", "db1", "dbo.Clientes", 6)
 	nilObject.ObjectName = nil
@@ -310,6 +318,10 @@ func TestQueryEventsObjectExactCaseInsensitiveWithScope(t *testing.T) {
 		{"partial does not match", store.EventFilter{Object: "dbo.cliente"}, nil},
 		{"longer exact match", store.EventFilter{Object: "DBO.CLIENTESHIST"}, []string{"ev5"}},
 		{"unknown instance", store.EventFilter{Object: "dbo.clientes", InstanceID: "nope"}, nil},
+		{"Unicode exact", store.EventFilter{Object: "dbo.Áreas", InstanceID: "i1", DatabaseName: "db1"}, []string{"area3", "area2", "area1"}},
+		{"Unicode uppercase", store.EventFilter{Object: "DBO.ÁREAS", InstanceID: "i1", DatabaseName: "db1"}, []string{"area3", "area2", "area1"}},
+		{"Unicode lowercase", store.EventFilter{Object: "dbo.áreas", InstanceID: "i1", DatabaseName: "db1"}, []string{"area3", "area2", "area1"}},
+		{"substring query remains distinct", store.EventFilter{Query: "REAS", InstanceID: "i1", DatabaseName: "db1"}, []string{"unaccented", "longer", "other-schema", "area3", "area2", "area1"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -325,6 +337,193 @@ func TestQueryEventsObjectExactCaseInsensitiveWithScope(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestQueryEventsLabelFilter(t *testing.T) {
+	s, _ := openTemp(t)
+	ctx := context.Background()
+	base := time.Date(2026, 2, 1, 12, 0, 0, 0, time.UTC)
+	col := func(name string, ordinal int, label string) store.InventoryColumn {
+		return store.InventoryColumn{Name: name, Ordinal: ordinal, DataType: "nvarchar", SensitivityLabel: label}
+	}
+	invAt := base.Add(-time.Hour)
+	tables := []store.InventoryTable{
+		{SchemaName: "dbo", TableName: "Clientes", Columns: []store.InventoryColumn{
+			col("id", 1, ""), col("email", 2, "Confidential"), col("phone", 3, "Confidential"),
+		}},
+		{SchemaName: "dbo", TableName: "Pedidos", Columns: []store.InventoryColumn{
+			col("total", 1, "Secreto"), col("nota", 2, "secreto"),
+		}},
+		{SchemaName: "dbo", TableName: "Áreas", Columns: []store.InventoryColumn{
+			col("nombre", 1, "Confidencial Área"),
+		}},
+		{SchemaName: "ventas", TableName: "Órdenes", Columns: []store.InventoryColumn{
+			col("monto", 1, "Dato Sensible"),
+		}},
+		{SchemaName: "dbo", TableName: "SoloSeguida", Columns: []store.InventoryColumn{col("id", 1, "")}},
+		{SchemaName: "dbo", TableName: "Cambiante", Columns: []store.InventoryColumn{col("id", 1, "")}},
+	}
+	if err := s.ReplaceInventory(ctx, "inst1", "orders", tables, invAt); err != nil {
+		t.Fatalf("replace inventory: %v", err)
+	}
+	follows := []store.FollowedTable{
+		{InstanceID: "inst1", DatabaseName: "orders", SchemaName: "dbo", TableName: "Clientes",
+			Actions: []string{"SELECT"}, Label: "PII Cliente", CreatedAt: invAt, UpdatedAt: invAt},
+		{InstanceID: "inst1", DatabaseName: "orders", SchemaName: "dbo", TableName: "Áreas",
+			Actions: []string{"SELECT"}, Label: "Dato Ágil", CreatedAt: invAt, UpdatedAt: invAt},
+		{InstanceID: "inst1", DatabaseName: "orders", SchemaName: "ventas", TableName: "Órdenes",
+			Actions: []string{"SELECT"}, Label: "Finanzas", CreatedAt: invAt, UpdatedAt: invAt},
+		{InstanceID: "inst1", DatabaseName: "orders", SchemaName: "dbo", TableName: "SoloSeguida",
+			Actions: []string{"SELECT"}, Label: "Solo Bare", CreatedAt: invAt, UpdatedAt: invAt},
+		{InstanceID: "inst1", DatabaseName: "orders", SchemaName: "dbo", TableName: "Cambiante",
+			Actions: []string{"SELECT"}, Label: "Antes", CreatedAt: invAt, UpdatedAt: invAt},
+	}
+	for _, ft := range follows {
+		if _, err := s.UpsertFollowedTable(ctx, ft); err != nil {
+			t.Fatalf("upsert followed %+v: %v", ft, err)
+		}
+	}
+	obj := func(s string) *string { return &s }
+	insert := func(id, instance, database string, object *string, action string, offset time.Duration, seq uint64) {
+		t.Helper()
+		e := filterEvent(id, instance, strPtr(database), "dml", action, seq)
+		e.OccurredAt = base.Add(offset)
+		e.ObjectName = object
+		if err := s.Insert(ctx, e); err != nil {
+			t.Fatalf("insert %s: %v", id, err)
+		}
+	}
+	insert("c1", "inst1", "orders", obj("dbo.Clientes"), "SELECT", time.Second, 1)
+	insert("c2", "inst1", "orders", obj("DBO.CLIENTES"), "UPDATE", 2*time.Second, 2)
+	insert("p1", "inst1", "orders", obj("dbo.Pedidos"), "SELECT", 3*time.Second, 3)
+	insert("ar1", "inst1", "orders", obj("DBO.ÁREAS"), "SELECT", 4*time.Second, 4)
+	insert("ar2", "inst1", "orders", obj("dbo.áreas"), "UPDATE", 5*time.Second, 5)
+	insert("ord1", "inst1", "orders", obj("ventas.órdenes"), "SELECT", 6*time.Second, 6)
+	insert("bare1", "inst1", "orders", obj("Clientes"), "SELECT", 7*time.Second, 7)
+	insert("bareSolo", "inst1", "orders", obj("SoloSeguida"), "SELECT", 8*time.Second, 8)
+	insert("otherSchema", "inst1", "orders", obj("sales.Clientes"), "SELECT", 9*time.Second, 9)
+	insert("otherDB", "inst1", "db2", obj("dbo.Clientes"), "SELECT", 10*time.Second, 10)
+	insert("otherInst", "inst2", "orders", obj("dbo.Clientes"), "SELECT", 11*time.Second, 11)
+	insert("similar", "inst1", "orders", obj("dbo.ClientesHist"), "SELECT", 12*time.Second, 12)
+	insert("noObj", "inst1", "orders", nil, "SELECT", 13*time.Second, 13)
+	insert("camb1", "inst1", "orders", obj("dbo.Cambiante"), "SELECT", 14*time.Second, 14)
+	insert("unlabeled", "inst1", "orders", obj("dbo.Otros"), "SELECT", 15*time.Second, 15)
+
+	allIDs := []string{"unlabeled", "camb1", "noObj", "similar", "otherInst", "otherDB",
+		"otherSchema", "bareSolo", "bare1", "ord1", "ar2", "ar1", "p1", "c2", "c1"}
+	tests := []struct {
+		name   string
+		filter store.EventFilter
+		want   []string
+	}{
+		{"followed label exact case-insensitive", store.EventFilter{Label: "PII Cliente"}, []string{"c2", "c1"}},
+		{"followed label lowercase", store.EventFilter{Label: "pii cliente"}, []string{"c2", "c1"}},
+		{"native label shared by columns once", store.EventFilter{Label: "CONFIDENTIAL"}, []string{"c2", "c1"}},
+		{"native label multiple columns once", store.EventFilter{Label: "SECRETO"}, []string{"p1"}},
+		{"Unicode native label and object", store.EventFilter{Label: "confidencial área"}, []string{"ar2", "ar1"}},
+		{"Unicode followed label", store.EventFilter{Label: "dato ágil"}, []string{"ar2", "ar1"}},
+		{"Unicode schema and table resolution", store.EventFilter{Label: "finanzas"}, []string{"ord1"}},
+		{"bare object with matching followed label excluded", store.EventFilter{Label: "Solo Bare"}, nil},
+		{"empty label no filter", store.EventFilter{Label: ""}, allIDs},
+		{"whitespace label no filter", store.EventFilter{Label: "   "}, allIDs},
+		{"trimmed label", store.EventFilter{Label: "  pii cliente  "}, []string{"c2", "c1"}},
+		{"combined object instance database range", store.EventFilter{
+			Label: "pii cliente", Object: "dbo.clientes", InstanceID: "inst1", DatabaseName: "orders",
+			From: base.Add(2 * time.Second), To: base.Add(3 * time.Second),
+		}, []string{"c2"}},
+		{"combined action", store.EventFilter{Label: "PII Cliente", Action: "SELECT"}, []string{"c1"}},
+		{"unknown label", store.EventFilter{Label: "nope"}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			evs, total, err := s.QueryEvents(ctx, tt.filter)
+			if err != nil {
+				t.Fatalf("query: %v", err)
+			}
+			if total != len(tt.want) {
+				t.Fatalf("total = %d, want %d", total, len(tt.want))
+			}
+			if got := idsOf(evs); !equalStrings(got, tt.want) {
+				t.Fatalf("got ids %v, want %v", got, tt.want)
+			}
+		})
+	}
+
+	t.Run("pagination keeps total", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			offset int
+			want   []string
+		}{
+			{"first page", 0, []string{"c2"}},
+			{"second page", 1, []string{"c1"}},
+			{"past end", 2, nil},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				evs, total, err := s.QueryEvents(ctx, store.EventFilter{Label: "PII Cliente", Limit: 1, Offset: tc.offset})
+				if err != nil {
+					t.Fatalf("query: %v", err)
+				}
+				if total != 2 {
+					t.Fatalf("total = %d, want 2", total)
+				}
+				if got := idsOf(evs); !equalStrings(got, tc.want) {
+					t.Fatalf("got ids %v, want %v", got, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("current followed label update", func(t *testing.T) {
+		if _, err := s.UpsertFollowedTable(ctx, store.FollowedTable{
+			InstanceID: "inst1", DatabaseName: "orders", SchemaName: "dbo", TableName: "Cambiante",
+			Actions: []string{"SELECT"}, Label: "Después", CreatedAt: invAt, UpdatedAt: base,
+		}); err != nil {
+			t.Fatalf("update followed: %v", err)
+		}
+		for _, tc := range []struct {
+			label string
+			want  []string
+		}{
+			{"Antes", nil},
+			{"Después", []string{"camb1"}},
+			{"después", []string{"camb1"}},
+		} {
+			evs, total, err := s.QueryEvents(ctx, store.EventFilter{Label: tc.label})
+			if err != nil {
+				t.Fatalf("query %q: %v", tc.label, err)
+			}
+			if total != len(tc.want) || !equalStrings(idsOf(evs), tc.want) {
+				t.Fatalf("label %q = ids %v total %d, want %v", tc.label, idsOf(evs), total, tc.want)
+			}
+		}
+	})
+
+	t.Run("current native label update", func(t *testing.T) {
+		updated := []store.InventoryTable{
+			{SchemaName: "dbo", TableName: "Pedidos", Columns: []store.InventoryColumn{
+				col("total", 1, "Reservado"),
+			}},
+		}
+		if err := s.ReplaceInventory(ctx, "inst1", "orders", updated, base); err != nil {
+			t.Fatalf("replace inventory: %v", err)
+		}
+		for _, tc := range []struct {
+			label string
+			want  []string
+		}{
+			{"Secreto", nil},
+			{"reservado", []string{"p1"}},
+		} {
+			evs, total, err := s.QueryEvents(ctx, store.EventFilter{Label: tc.label})
+			if err != nil {
+				t.Fatalf("query %q: %v", tc.label, err)
+			}
+			if total != len(tc.want) || !equalStrings(idsOf(evs), tc.want) {
+				t.Fatalf("label %q = ids %v total %d, want %v", tc.label, idsOf(evs), total, tc.want)
+			}
+		}
+	})
 }
 
 func TestQueryEventsLimitDefaultAndMax(t *testing.T) {
@@ -459,6 +658,8 @@ func TestEventByID(t *testing.T) {
 }
 
 func TestOverviewScoped(t *testing.T) {
+	// Regression: Overview ignores EventFilter.Label like Object because it
+	// only scopes by instance, database and time range.
 	s := seedFilterEvents(t)
 	ctx := context.Background()
 	base := time.Date(2026, 2, 1, 10, 0, 0, 0, time.UTC)
@@ -472,6 +673,8 @@ func TestOverviewScoped(t *testing.T) {
 	}{
 		{"all", store.EventFilter{}, 5, map[string]int64{"login": 3, "ddl": 1, "admin": 1}, base.Add(5 * time.Second), true},
 		{"instance i1", store.EventFilter{InstanceID: "i1"}, 3, map[string]int64{"login": 2, "ddl": 1}, base.Add(3 * time.Second), true},
+		{"object does not narrow overview", store.EventFilter{InstanceID: "i1", Object: "dbo.Áreas"}, 3, map[string]int64{"login": 2, "ddl": 1}, base.Add(3 * time.Second), true},
+		{"label does not narrow overview", store.EventFilter{InstanceID: "i1", Label: "pii"}, 3, map[string]int64{"login": 2, "ddl": 1}, base.Add(3 * time.Second), true},
 		{"database db1", store.EventFilter{DatabaseName: "db1"}, 3, map[string]int64{"login": 2, "admin": 1}, base.Add(5 * time.Second), true},
 		{"instance i1 database db1", store.EventFilter{InstanceID: "i1", DatabaseName: "db1"}, 1, map[string]int64{"login": 1}, base.Add(time.Second), true},
 		{"from inclusive", store.EventFilter{From: base.Add(3 * time.Second)}, 3, map[string]int64{"login": 2, "admin": 1}, base.Add(5 * time.Second), true},

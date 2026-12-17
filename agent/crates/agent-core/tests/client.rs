@@ -3,7 +3,8 @@ mod common;
 use agent_core::pb::audit_service_server::{AuditService, AuditServiceServer};
 use agent_core::pb::{
     AuditConfig, AuditEvent, FetchConfigRequest, HeartbeatRequest, HeartbeatResponse,
-    InventoryBatch, ReportInventorySummary, ReportSummary,
+    InventoryBatch, RenewCertificateRequest, RenewCertificateResponse, ReportInventorySummary,
+    ReportSummary,
 };
 use agent_core::{AsyncBuffer, ClientConfig, DiskBuffer, MockSource, Reporter, Source, TlsConfig};
 use common::Pki;
@@ -75,6 +76,13 @@ impl AuditService for Mock {
         Ok(Response::new(HeartbeatResponse {
             config_changed: false,
         }))
+    }
+
+    async fn renew_certificate(
+        &self,
+        _: Request<RenewCertificateRequest>,
+    ) -> Result<Response<RenewCertificateResponse>, Status> {
+        Err(Status::unimplemented("not used"))
     }
 }
 

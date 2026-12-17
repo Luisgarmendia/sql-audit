@@ -13,7 +13,7 @@
   import Dashboard from "./lib/Dashboard.svelte";
   import ServerPanel from "./lib/ServerPanel.svelte";
   import CommandPalette from "./lib/CommandPalette.svelte";
-  import DatabasesTable from "./lib/DatabasesTable.svelte";
+  import DatabasesView from "./lib/DatabasesView.svelte";
   import EventsTable from "./lib/EventsTable.svelte";
   import Filters from "./lib/Filters.svelte";
   import CertPanel from "./lib/CertPanel.svelte";
@@ -40,6 +40,7 @@
   let pendingExpandId = null;
   let instances = $state(null);
   let databases = $state(null);
+  let databasesCount = $state(null);
   let optionsLoading = $state(true);
   let events = $state(null);
   let eventsLoading = $state(initial.view === "audit");
@@ -71,6 +72,7 @@
   let paletteButtonEl = $state();
 
   let searchTimer = null;
+  let labelTimer = null;
 
   let eventsSeq = 0;
   let eventsAbort = null;
@@ -161,6 +163,8 @@
     if (filters.q.trim()) parts.push('query="' + filters.q.trim() + '"');
     if (filters.instance) parts.push("instance=" + filters.instance);
     if (filters.database) parts.push("database=" + filters.database);
+    if (filters.object) parts.push("object=" + filters.object);
+    if (filters.label.trim()) parts.push("label=" + filters.label.trim());
     if (filters.outcome !== "any") parts.push("outcome=" + filters.outcome);
     return parts.length ? parts.join(", ") : t("common.none");
   });
@@ -170,6 +174,8 @@
       filters.range !== "all" ||
       Boolean(filters.instance) ||
       Boolean(filters.database) ||
+      Boolean(filters.object) ||
+      Boolean(filters.label.trim()) ||
       Boolean(filters.category) ||
       filters.outcome !== "any"
   );
@@ -181,7 +187,8 @@
       return t("listTitle.instances", { count: instances ? fmtNumber(instances.length) : "…" });
     }
     if (view === "databases") {
-      return t("listTitle.databases", { count: databases ? fmtNumber(databases.length) : "…" });
+      const count = databasesCount ?? (databases ? databases.length : null);
+      return t("listTitle.databases", { count: count === null ? "…" : fmtNumber(count) });
     }
     if (view === "agents") {
       return t("listTitle.agents", { count: agentRows ? fmtNumber(agentRows.length) : "…" });
@@ -512,10 +519,14 @@
     commitFilters(next, { reset: true });
   }
 
-  function cancelSearchTimer() {
+  function cancelInputTimers() {
     if (searchTimer) {
       clearTimeout(searchTimer);
       searchTimer = null;
+    }
+    if (labelTimer) {
+      clearTimeout(labelTimer);
+      labelTimer = null;
     }
   }
 
@@ -533,6 +544,9 @@
     const params = new URLSearchParams();
     if (filters.instance) params.set("instance", filters.instance);
     if (filters.database) params.set("database", filters.database);
+    if (filters.object) params.set("object", filters.object);
+    const label = filters.label.trim();
+    if (label) params.set("label", label);
     if (filters.category) params.set("category", filters.category);
     if (filters.outcome === "success") params.set("success", "true");
     else if (filters.outcome === "failed") params.set("success", "false");
@@ -779,12 +793,16 @@
   }
 
   function commitFilters(next, { reset = false, overview: refreshOverview = true } = {}) {
-    cancelSearchTimer();
+    cancelInputTimers();
     view = "audit";
     pendingExpandId = null;
     const base = reset ? { ...DEFAULT_FILTERS } : { ...filters };
     filters = { ...base, ...next };
-    if (filters.database && databases !== null) {
+    const databaseScopeChanged =
+      reset ||
+      Object.prototype.hasOwnProperty.call(next, "instance") ||
+      Object.prototype.hasOwnProperty.call(next, "database");
+    if (databaseScopeChanged && filters.database && databases !== null) {
       const available = databases
         .filter((db) => (filters.instance ? db.instance_id === filters.instance : true))
         .map((db) => db.database_name);
@@ -818,7 +836,7 @@
   function onSearchInput(value) {
     filters.q = value;
     page = 1;
-    cancelSearchTimer();
+    cancelInputTimers();
     searchTimer = setTimeout(() => {
       searchTimer = null;
       clearError();
@@ -828,7 +846,27 @@
   }
 
   function onSearchSubmit() {
-    cancelSearchTimer();
+    cancelInputTimers();
+    page = 1;
+    clearError();
+    writeUrl();
+    loadEvents({ clear: true });
+  }
+
+  function onLabelInput(value) {
+    filters.label = value;
+    page = 1;
+    cancelInputTimers();
+    labelTimer = setTimeout(() => {
+      labelTimer = null;
+      clearError();
+      writeUrl();
+      loadEvents({ clear: true });
+    }, 280);
+  }
+
+  function onLabelSubmit() {
+    cancelInputTimers();
     page = 1;
     clearError();
     writeUrl();
@@ -836,7 +874,7 @@
   }
 
   function clearAllFilters({ focusSearch = false } = {}) {
-    cancelSearchTimer();
+    cancelInputTimers();
     view = "audit";
     filters = { ...DEFAULT_FILTERS };
     page = 1;
@@ -861,7 +899,7 @@
   function setPage(nextPage) {
     if (nextPage < 1 || nextPage === page) return;
     if (events && nextPage > totalPages) return;
-    cancelSearchTimer();
+    cancelInputTimers();
     page = nextPage;
     collapseDetail();
     clearError();
@@ -871,7 +909,7 @@
 
   function navigate(nextView) {
     if (view === nextView) return;
-    cancelSearchTimer();
+    cancelInputTimers();
     view = nextView;
     filters = {
       ...DEFAULT_FILTERS,
@@ -894,10 +932,15 @@
     if (nextView === "audit") loadEvents({ clear: true });
   }
 
-  function drillTo(instanceId, databaseName = "") {
-    cancelSearchTimer();
+  function drillTo(instanceId, databaseName = "", object = "") {
+    cancelInputTimers();
     view = "audit";
-    filters = { ...DEFAULT_FILTERS, instance: instanceId || "", database: databaseName || "" };
+    filters = {
+      ...DEFAULT_FILTERS,
+      instance: instanceId || "",
+      database: databaseName || "",
+      object: object || "",
+    };
     page = 1;
     collapseDetail();
     clearError();
@@ -909,7 +952,7 @@
 
   function handlePopState() {
     const next = parseUrlState(window.location.search);
-    cancelSearchTimer();
+    cancelInputTimers();
     view = next.view;
     filters = { ...next.filters };
     page = next.page;
@@ -1128,7 +1171,7 @@
     return () => {
       clearInterval(ticker);
       clearInterval(autoTimer);
-      cancelSearchTimer();
+      cancelInputTimers();
       window.removeEventListener("popstate", handlePopState);
       window.removeEventListener("keydown", handleGlobalKeydown);
       eventsAbort?.abort();
@@ -1220,6 +1263,8 @@
       onToggleCategory={onToggleCategory}
       onSearchInput={onSearchInput}
       onSearchSubmit={onSearchSubmit}
+      onLabelInput={onLabelInput}
+      onLabelSubmit={onLabelSubmit}
       onFilterChange={onFilterChange}
       onClearAll={clearAllFilters}
     />
@@ -1447,7 +1492,14 @@
       />
     {:else if view === "databases"}
       <section class="content" aria-busy={optionsLoading}>
-        <DatabasesTable rows={databases} loading={optionsLoading} now={nowMs} onDrill={drillTo} />
+        <DatabasesView
+          {databases}
+          eventsLoading={optionsLoading}
+          now={nowMs}
+          refreshToken={alarmsTick}
+          onDrill={drillTo}
+          onCount={(n) => (databasesCount = n)}
+        />
       </section>
     {:else if view === "agents"}
       <section class="content" aria-busy={agentsLoading}>
@@ -1497,7 +1549,7 @@
         {t("status.view")} <b>{t("status.view.instances")}</b> · <b>{instances ? instances.length : "—"}</b> {t("status.registered")} · {t("status.agents")}
         <b>{agentOnlineCount}</b> {t("status.online")}
       {:else if view === "databases"}
-        {t("status.view")} <b>{t("status.view.databases")}</b> · <b>{databases ? databases.length : "—"}</b> {t("status.rows")} · {t("status.agents")}
+        {t("status.view")} <b>{t("status.view.databases")}</b> · <b>{databasesCount ?? (databases ? databases.length : "—")}</b> {t("status.rows")} · {t("status.agents")}
         <b>{agentOnlineCount}</b> {t("status.online")}
       {:else if view === "agents"}
         {t("status.view")} <b>{t("status.view.agents")}</b> · <b>{agentRows ? agentRows.length : "—"}</b> {t("status.registered")} · <b

@@ -6,7 +6,11 @@
 use crate::buffer::{AsyncBuffer, BufferError};
 use crate::exclusions::{clamp_refresh, SharedExclusions, DEFAULT_REFRESH};
 use crate::pb::audit_service_client::AuditServiceClient;
-use crate::pb::{AuditConfig, FetchConfigRequest, HeartbeatRequest};
+use crate::pb::{AuditConfig, FetchConfigRequest, HeartbeatRequest, RenewCertificateRequest};
+use crate::renewal::{
+    generate_csr, install_renewal, parse_client_certificate, renewal_check_delay, renewal_needed,
+    validate_renewal_response, RenewalError, RENEWAL_TIMEOUT,
+};
 use crate::sqlserver::SqlConnection;
 use crate::sqlserver_inventory::{
     batch_inventory, read_all_inventories, INVENTORY_BATCH_TABLES, INVENTORY_INTERVAL,
@@ -17,8 +21,8 @@ use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime};
 use tokio::net::TcpStream;
 use tokio::sync::watch;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint, Identity, Uri};
@@ -297,6 +301,40 @@ struct InventoryReporter {
     state: Arc<InventoryState>,
 }
 
+#[derive(Debug, Default)]
+struct RenewalState {
+    unimplemented_logged: AtomicBool,
+    next_check: Mutex<Option<tokio::time::Instant>>,
+}
+
+impl RenewalState {
+    fn due(&self, now: tokio::time::Instant) -> bool {
+        let next = self
+            .next_check
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match *next {
+            None => true,
+            Some(at) => now >= at,
+        }
+    }
+
+    fn schedule_next(&self, now: tokio::time::Instant) {
+        let mut next = self
+            .next_check
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *next = Some(now + renewal_check_delay(jitter_seed()));
+    }
+}
+
+fn jitter_seed() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish()
+}
+
 /// Streams the buffer to controld.
 #[derive(Debug, Clone)]
 pub struct Reporter {
@@ -304,6 +342,7 @@ pub struct Reporter {
     buffer: AsyncBuffer,
     exclusions: SharedExclusions,
     inventory: Option<InventoryReporter>,
+    renewal: Arc<RenewalState>,
 }
 
 impl Reporter {
@@ -313,6 +352,7 @@ impl Reporter {
             buffer,
             exclusions: SharedExclusions::default(),
             inventory: None,
+            renewal: Arc::new(RenewalState::default()),
         }
     }
 
@@ -419,12 +459,23 @@ impl Reporter {
                     continue;
                 }
             };
-            let batches = batch_inventory(
+            let batches = match batch_inventory(
                 &self.cfg.instance_id,
                 &snapshot.database_name,
                 &tables,
                 INVENTORY_BATCH_TABLES,
-            );
+            ) {
+                Ok(batches) => batches,
+                Err(error) => {
+                    tracing::warn!(
+                        instance_id = %self.cfg.instance_id,
+                        database = %snapshot.database_name,
+                        error = %error,
+                        "inventory snapshot not sent; will retry next cycle"
+                    );
+                    continue;
+                }
+            };
             let response = tokio::time::timeout(
                 INVENTORY_TIMEOUT,
                 client.report_inventory(tokio_stream::iter(batches)),
@@ -469,6 +520,153 @@ impl Reporter {
                         "inventory report timed out; will retry next cycle"
                     );
                 }
+            }
+        }
+    }
+
+    /// Checks the local client certificate and renews it when within the renewal
+    /// window. Returns true when the key and certificate files were replaced.
+    /// Failures are logged by category and status only, and keep the old pair.
+    pub async fn renew_certificate_if_needed(
+        &self,
+        client: &mut AuditServiceClient<Channel>,
+    ) -> bool {
+        let local_pem = match tokio::fs::read(&self.cfg.tls.client_cert).await {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                tracing::warn!(
+                    instance_id = %self.cfg.instance_id,
+                    category = "renewal_local_cert",
+                    status = "read_failed",
+                    "client certificate renewal skipped"
+                );
+                return false;
+            }
+        };
+        let local = match parse_client_certificate(&local_pem) {
+            Ok(local) => local,
+            Err(error) => {
+                log_renewal_error(&self.cfg.instance_id, "renewal_local_cert", &error);
+                return false;
+            }
+        };
+        if !renewal_needed(SystemTime::now(), local.not_after) {
+            return false;
+        }
+        let (new_key, csr_pem) = match generate_csr(&local.identity) {
+            Ok(material) => material,
+            Err(error) => {
+                log_renewal_error(&self.cfg.instance_id, "renewal_csr", &error);
+                return false;
+            }
+        };
+        let response = match tokio::time::timeout(
+            RENEWAL_TIMEOUT,
+            client.renew_certificate(RenewCertificateRequest { csr_pem }),
+        )
+        .await
+        {
+            Ok(Ok(response)) => response.into_inner(),
+            Ok(Err(status)) => {
+                self.log_renewal_status(status);
+                return false;
+            }
+            Err(_) => {
+                tracing::warn!(
+                    instance_id = %self.cfg.instance_id,
+                    category = "renewal_timeout",
+                    status = "deadline_exceeded",
+                    "client certificate renewal timed out; keeping the current certificate"
+                );
+                return false;
+            }
+        };
+        let validated = match validate_renewal_response(&local.identity, &new_key, &response) {
+            Ok(validated) => validated,
+            Err(error) => {
+                log_renewal_error(&self.cfg.instance_id, "renewal_response", &error);
+                return false;
+            }
+        };
+        match install_renewal(
+            &self.cfg.tls.client_cert,
+            &self.cfg.tls.client_key,
+            &self.cfg.tls.ca_cert,
+            &new_key,
+            &validated,
+        )
+        .await
+        {
+            Ok(()) => {
+                tracing::info!(
+                    instance_id = %self.cfg.instance_id,
+                    category = "renewed",
+                    status = "ok",
+                    "client certificate renewed"
+                );
+                true
+            }
+            Err(error) => {
+                log_renewal_error(&self.cfg.instance_id, "renewal_install", &error);
+                false
+            }
+        }
+    }
+
+    async fn check_renewal(&self, client: &mut AuditServiceClient<Channel>) {
+        if self.renewal.due(tokio::time::Instant::now()) {
+            self.renew_certificate_if_needed(client).await;
+            self.renewal.schedule_next(tokio::time::Instant::now());
+        }
+    }
+
+    fn log_renewal_status(&self, status: tonic::Status) {
+        match status.code() {
+            tonic::Code::Unimplemented => {
+                if !self
+                    .renewal
+                    .unimplemented_logged
+                    .swap(true, Ordering::SeqCst)
+                {
+                    tracing::info!(
+                        instance_id = %self.cfg.instance_id,
+                        category = "renewal_unimplemented",
+                        status = "unimplemented",
+                        "controld does not support certificate renewal; will retry next cycle"
+                    );
+                }
+            }
+            tonic::Code::ResourceExhausted => {
+                tracing::warn!(
+                    instance_id = %self.cfg.instance_id,
+                    category = "renewal_rate_limited",
+                    status = "resource_exhausted",
+                    "client certificate renewal rate limited; will retry next cycle"
+                );
+            }
+            tonic::Code::PermissionDenied => {
+                tracing::warn!(
+                    instance_id = %self.cfg.instance_id,
+                    category = "renewal_denied",
+                    status = "permission_denied",
+                    "client certificate renewal denied"
+                );
+            }
+            tonic::Code::InvalidArgument => {
+                tracing::warn!(
+                    instance_id = %self.cfg.instance_id,
+                    category = "renewal_rejected",
+                    status = "invalid_argument",
+                    "client certificate renewal rejected"
+                );
+            }
+            code => {
+                tracing::warn!(
+                    instance_id = %self.cfg.instance_id,
+                    category = "renewal_rpc_failed",
+                    status = ?code,
+                    "client certificate renewal failed; keeping the current certificate"
+                );
             }
         }
     }
@@ -582,10 +780,12 @@ impl Reporter {
         last_inventory: &mut Option<tokio::time::Instant>,
     ) -> Result<(), ClientError> {
         let mut client = self.connect().await?;
+        self.check_renewal(&mut client).await;
         let mut last_heartbeat = tokio::time::Instant::now();
         let mut refresh_every = self.refresh_config(&mut client).await;
         let mut last_refresh = tokio::time::Instant::now();
         loop {
+            self.check_renewal(&mut client).await;
             let mut config_changed = false;
             if last_heartbeat.elapsed() >= self.cfg.heartbeat_interval {
                 config_changed = self.heartbeat(&mut client).await?;
@@ -616,6 +816,15 @@ impl Reporter {
             }
         }
     }
+}
+
+fn log_renewal_error(instance_id: &str, category: &'static str, error: &RenewalError) {
+    tracing::warn!(
+        instance_id = %instance_id,
+        category,
+        status = error.code(),
+        "client certificate renewal failed; keeping the current certificate"
+    );
 }
 
 /// Sleeps for `delay`; returns true if shutdown was requested meanwhile.
