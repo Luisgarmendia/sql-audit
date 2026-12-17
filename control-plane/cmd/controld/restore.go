@@ -198,43 +198,99 @@ func restoreBackup(zipPath, dataDir string, force bool) error {
 	if err != nil {
 		return err
 	}
-	return restoreEntries(entries, dataDir, force)
+	_, err = restoreEntries(entries, dataDir, force)
+	return err
 }
 
-func restoreEntries(entries map[string][]byte, dataDir string, force bool) error {
+// restoreEntries writes entries into a staging directory next to dataDir,
+// fsyncs them, then renames it into place. An existing dataDir is first moved
+// aside to <dataDir>.pre-restore-<ts>; that path is returned (empty when
+// nothing was moved). On failure the staging directory is removed and the
+// original data directory is left untouched.
+func restoreEntries(entries map[string][]byte, dataDir string, force bool) (movedAside string, err error) {
 	dbPath := filepath.Join(dataDir, backupDBEntry)
 	if _, err := os.Stat(dbPath); err == nil {
 		if !force {
-			return fmt.Errorf("data directory %s already contains %s; use --force to overwrite", dataDir, backupDBEntry)
+			return "", fmt.Errorf("data directory %s already contains %s; use --force to overwrite", dataDir, backupDBEntry)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("check %s: %w", dbPath, err)
-	}
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return fmt.Errorf("create data directory: %w", err)
+		return "", fmt.Errorf("check %s: %w", dbPath, err)
 	}
 	names := make([]string, 0, len(entries))
 	for name := range entries {
+		if err := validateBackupEntryName(name); err != nil {
+			return "", err
+		}
 		names = append(names, name)
 	}
 	sort.Strings(names)
+
 	cleanDir := filepath.Clean(dataDir)
+	parent := filepath.Dir(cleanDir)
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return "", fmt.Errorf("create data directory parent: %w", err)
+	}
+	stage, err := os.MkdirTemp(parent, "."+filepath.Base(cleanDir)+".restore-")
+	if err != nil {
+		return "", fmt.Errorf("create staging directory: %w", err)
+	}
+	staged := false
+	defer func() {
+		if !staged {
+			_ = os.RemoveAll(stage)
+		}
+	}()
+	if err := os.Chmod(stage, 0o700); err != nil {
+		return "", fmt.Errorf("set permissions on staging directory: %w", err)
+	}
 	for _, name := range names {
-		if err := validateBackupEntryName(name); err != nil {
-			return err
-		}
-		dest := filepath.Join(dataDir, name)
-		if filepath.Dir(dest) != cleanDir {
-			return fmt.Errorf("backup entry %q escapes data directory", name)
-		}
-		if err := os.WriteFile(dest, entries[name], 0o600); err != nil {
-			return fmt.Errorf("write %s: %w", name, err)
-		}
-		if err := os.Chmod(dest, 0o600); err != nil {
-			return fmt.Errorf("set permissions on %s: %w", name, err)
+		if err := writeFileSync(filepath.Join(stage, name), entries[name]); err != nil {
+			return "", fmt.Errorf("write %s: %w", name, err)
 		}
 	}
-	return nil
+	syncDir(stage)
+
+	if _, err := os.Stat(cleanDir); err == nil {
+		movedAside = fmt.Sprintf("%s.pre-restore-%s", cleanDir, time.Now().UTC().Format("20060102-150405"))
+		if err := os.Rename(cleanDir, movedAside); err != nil {
+			return "", fmt.Errorf("move existing data directory aside: %w", err)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("check data directory: %w", err)
+	}
+	if err := os.Rename(stage, cleanDir); err != nil {
+		if movedAside != "" {
+			_ = os.Rename(movedAside, cleanDir)
+		}
+		return "", fmt.Errorf("move restored data into place: %w", err)
+	}
+	staged = true
+	syncDir(parent)
+	return movedAside, nil
+}
+
+func writeFileSync(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// syncDir flushes directory metadata; best effort (not supported on Windows).
+func syncDir(path string) {
+	if d, err := os.Open(path); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
 }
 
 func restoreBackupCommand(args []string, out io.Writer) error {
@@ -274,6 +330,9 @@ func restoreBackupCommand(args []string, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("read backup: %w", err)
 	}
+	if !backup.IsEncrypted(raw) && (*passFile != "" || os.Getenv("CONTROLD_BACKUP_PASSPHRASE") != "") {
+		return errors.New("this backup is not encrypted; do not pass a passphrase")
+	}
 	if backup.IsEncrypted(raw) {
 		pass, err := backupPassphrase(*passFile, os.Getenv, os.Stdin, os.Stderr)
 		if err != nil {
@@ -289,8 +348,12 @@ func restoreBackupCommand(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if err := restoreEntries(entries, *dataDir, *force); err != nil {
+	moved, err := restoreEntries(entries, *dataDir, *force)
+	if err != nil {
 		return err
+	}
+	if moved != "" {
+		fmt.Fprintf(out, "previous data directory moved to %s\n", moved)
 	}
 	fmt.Fprintf(out, "backup restored to %s\nnext steps:\n  1. start the controld service, or restart it if it is already running\n", *dataDir)
 	return nil

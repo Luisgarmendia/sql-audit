@@ -70,3 +70,50 @@ func TestEncryptRejectsShortPassphrase(t *testing.T) {
 		t.Fatal("short passphrase accepted")
 	}
 }
+
+func TestProductionKDFParams(t *testing.T) {
+	if writeParams != (kdfParams{time: 3, memKiB: 64 * 1024, threads: 4}) {
+		t.Fatalf("production params = %+v, want t=3 m=64MiB p=4", writeParams)
+	}
+	restore := UseCheapKDFForTests()
+	if writeParams.memKiB >= 64*1024 {
+		t.Fatal("cheap KDF not applied")
+	}
+	restore()
+	if writeParams != (kdfParams{time: 3, memKiB: 64 * 1024, threads: 4}) {
+		t.Fatalf("params not restored: %+v", writeParams)
+	}
+}
+
+func TestDecryptKDFParamAllowList(t *testing.T) {
+	cases := []struct {
+		name string
+		t, m uint32
+		p    uint8
+		ok   bool
+	}{
+		{"current", 3, 64 * 1024, 4, true},
+		{"future max", 4, 256 * 1024, 8, true},
+		{"memory too high", 3, 256*1024 + 1, 4, false},
+		{"old max memory", 3, 1 << 20, 4, false},
+		{"time too high", 5, 64 * 1024, 4, false},
+		{"threads too high", 3, 64 * 1024, 9, false},
+		{"below current", 1, 8, 1, false},
+		{"zero", 0, 0, 0, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := kdfAllowed(tc.t, tc.m, tc.p); got != tc.ok {
+				t.Fatalf("kdfAllowed(%d,%d,%d) = %v, want %v", tc.t, tc.m, tc.p, got, tc.ok)
+			}
+		})
+	}
+	// A hostile header is rejected before the KDF runs (fast, no 1 GiB alloc).
+	enc, _ := Encrypt([]byte("x"), testPass)
+	pos := len(magic) + 3 + int(enc[len(magic)+2])
+	bad := append([]byte(nil), enc...)
+	bad[pos+4], bad[pos+5], bad[pos+6], bad[pos+7] = 0x40, 0, 0, 0 // 1 GiB
+	if _, err := Decrypt(bad, testPass); err == nil || errors.Is(err, ErrWrongPassphrase) {
+		t.Fatalf("hostile params err = %v, want invalid kdf parameters", err)
+	}
+}

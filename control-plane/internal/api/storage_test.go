@@ -483,3 +483,90 @@ func TestBackupEndpointWrongPassphraseAndNoLeak(t *testing.T) {
 		t.Fatalf("logs leak passphrase: %s", logs.String())
 	}
 }
+
+func TestMain(m *testing.M) {
+	// Cheap argon2 so backup tests do not derive a 64 MiB key every call.
+	restore := backup.UseCheapKDFForTests()
+	code := m.Run()
+	restore()
+	os.Exit(code)
+}
+
+func stagingDirs(t *testing.T, dataDir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "backup-staging-") {
+			out = append(out, e.Name())
+		}
+	}
+	return out
+}
+
+func TestBackupRejectsTrailingJSON(t *testing.T) {
+	h, _ := newStorageEnv(t, writeBackupFixtureDir(t, true))
+	w := storageReq(h, "POST", "/api/backup", backupBody+` {"passphrase":"another passphrase"}`)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid JSON body") {
+		t.Fatalf("trailing data = %d %s, want 400 invalid JSON body", w.Code, w.Body)
+	}
+}
+
+func TestBackupStagingCleanup(t *testing.T) {
+	dataDir := writeBackupFixtureDir(t, true)
+	h, _ := newStorageEnv(t, dataDir)
+
+	stale := filepath.Join(dataDir, "backup-staging-stale")
+	fresh := filepath.Join(dataDir, "backup-staging-fresh")
+	for _, d := range []string{stale, fresh} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(stale, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if w := storageReq(h, "POST", "/api/backup", backupBody); w.Code != http.StatusOK {
+		t.Fatalf("backup = %d %s", w.Code, w.Body)
+	}
+	if got := stagingDirs(t, dataDir); len(got) != 1 || got[0] != "backup-staging-fresh" {
+		t.Fatalf("staging dirs after backup = %v, want only the fresh one", got)
+	}
+
+	// Failure path (missing CA files) also leaves no staging dir behind.
+	emptyDir := t.TempDir()
+	h2, _ := newStorageEnv(t, emptyDir)
+	if w := storageReq(h2, "POST", "/api/backup", backupBody); w.Code != http.StatusInternalServerError {
+		t.Fatalf("backup = %d", w.Code)
+	}
+	if got := stagingDirs(t, emptyDir); len(got) != 0 {
+		t.Fatalf("staging dirs after failed backup = %v", got)
+	}
+}
+
+func TestBackupTooLarge(t *testing.T) {
+	dataDir := writeBackupFixtureDir(t, true)
+	h, st := newStorageEnv(t, dataDir)
+	seedStore(t, st)
+	t.Cleanup(api.SetMaxBackupDBBytesForTests(1))
+
+	w := storageReq(h, "POST", "/api/backup", backupBody)
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("backup = %d %s, want 413", w.Code, w.Body)
+	}
+	var body map[string]string
+	want := "database too large for an in-memory backup; stop the service and copy the data directory"
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body["error"] != want {
+		t.Fatalf("body = %s (%v), want error %q", w.Body, err, want)
+	}
+	if w.Header().Get("Content-Disposition") != "" {
+		t.Fatal("413 response set Content-Disposition")
+	}
+	if got := stagingDirs(t, dataDir); len(got) != 0 {
+		t.Fatalf("staging dirs = %v, want none (no snapshot taken)", got)
+	}
+}

@@ -46,12 +46,43 @@ const (
 	defaultMemKiB  = 64 * 1024
 	defaultThreads = 4
 
-	// Upper bounds accepted on decrypt so a hostile header cannot demand
-	// unbounded CPU or memory.
-	maxTime    = 16
-	maxMemKiB  = 1 << 20 // 1 GiB
-	maxThreads = 32
+	// Upper bounds accepted on decrypt for files written by a future version.
+	// Decrypt only runs the KDF for the exact parameters this version writes
+	// or for values in [default, max], so a hostile header cannot demand
+	// unbounded CPU or memory before the GCM tag is checked.
+	maxTime    = 4
+	maxMemKiB  = 256 * 1024 // 256 MiB
+	maxThreads = 8
 )
+
+// kdfParams are the argon2id cost parameters written by Encrypt.
+type kdfParams struct {
+	time    uint32
+	memKiB  uint32
+	threads uint8
+}
+
+var writeParams = kdfParams{time: defaultTime, memKiB: defaultMemKiB, threads: defaultThreads}
+
+// UseCheapKDFForTests lowers the argon2id cost so tests do not pay for a
+// 64 MiB derivation on every call. It affects Encrypt and what Decrypt
+// accepts, and returns a function that restores the production parameters.
+// Never call it from non-test code.
+func UseCheapKDFForTests() (restore func()) {
+	prev := writeParams
+	writeParams = kdfParams{time: 1, memKiB: 8, threads: 1}
+	return func() { writeParams = prev }
+}
+
+// kdfAllowed reports whether Decrypt may run the KDF with the header values.
+func kdfAllowed(t, m uint32, p uint8) bool {
+	if (kdfParams{t, m, p}) == writeParams {
+		return true
+	}
+	return t >= defaultTime && t <= maxTime &&
+		m >= defaultMemKiB && m <= maxMemKiB &&
+		p >= defaultThreads && p <= maxThreads
+}
 
 // ErrWrongPassphrase is returned when authentication fails: the passphrase is
 // wrong or the file was modified.
@@ -83,12 +114,13 @@ func Encrypt(plain []byte, pass string) ([]byte, error) {
 	header = append(header, magic...)
 	header = append(header, formatVersion, kdfArgon2id, byte(len(salt)))
 	header = append(header, salt...)
-	header = binary.BigEndian.AppendUint32(header, defaultTime)
-	header = binary.BigEndian.AppendUint32(header, defaultMemKiB)
-	header = append(header, defaultThreads)
+	kp := writeParams
+	header = binary.BigEndian.AppendUint32(header, kp.time)
+	header = binary.BigEndian.AppendUint32(header, kp.memKiB)
+	header = append(header, kp.threads)
 	header = append(header, nonce...)
 
-	gcm, err := newGCM(deriveKey(pass, salt, defaultTime, defaultMemKiB, defaultThreads))
+	gcm, err := newGCM(deriveKey(pass, salt, kp.time, kp.memKiB, kp.threads))
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +164,7 @@ func Decrypt(data []byte, pass string) ([]byte, error) {
 	m := binary.BigEndian.Uint32(data[pos+4:])
 	p := data[pos+8]
 	pos += 9
-	if t < 1 || t > maxTime || m < 8 || m > maxMemKiB || p < 1 || p > maxThreads {
+	if !kdfAllowed(t, m, p) {
 		return nil, errors.New("invalid backup kdf parameters")
 	}
 	nonce := data[pos : pos+nonceSize]

@@ -474,3 +474,108 @@ func TestRestoreBackupCommandLegacyZipWarns(t *testing.T) {
 		t.Fatalf("missing unencrypted warning: %q", out.String())
 	}
 }
+
+func TestRestoreBackupCommandLegacyZipRejectsPassphrase(t *testing.T) {
+	files := map[string][]byte{"controld.db": []byte("DB"), "ca.crt": []byte("CA"), "ca.key.enc": []byte("KEY")}
+	zipPath := writeTestZip(t, files, testManifestFor(files))
+	passFile := filepath.Join(t.TempDir(), "pass.txt")
+	if err := os.WriteFile(passFile, []byte("a long enough passphrase"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		args func(target string) []string
+		env  string
+	}{
+		{"passphrase file", func(target string) []string {
+			return []string{zipPath, "--data-dir", target, "--passphrase-file", passFile}
+		}, ""},
+		{"env", func(target string) []string { return []string{zipPath, "--data-dir", target} }, "a long enough passphrase"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CONTROLD_BACKUP_PASSPHRASE", tc.env)
+			target := filepath.Join(t.TempDir(), "r")
+			err := restoreBackupCommand(tc.args(target), io.Discard)
+			if err == nil || !strings.Contains(err.Error(), "this backup is not encrypted; do not pass a passphrase") {
+				t.Fatalf("err = %v, want not-encrypted error", err)
+			}
+			if _, statErr := os.Stat(target); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("data dir created on failure: %v", statErr)
+			}
+		})
+	}
+}
+
+func TestRestoreEntriesIsAtomicAndMovesExistingAside(t *testing.T) {
+	entries := map[string][]byte{"controld.db": []byte("NEW-DB"), "ca.crt": []byte("NEW-CA")}
+	parent := t.TempDir()
+	target := filepath.Join(parent, "data")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "controld.db"), []byte("OLD-DB"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "extra.txt"), []byte("EXTRA"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("failure leaves original untouched and no staging", func(t *testing.T) {
+		bad := map[string][]byte{"controld.db": []byte("NEW-DB"), "evil.txt": []byte("x")}
+		if _, err := restoreEntries(bad, target, true); err == nil {
+			t.Fatal("restore with a non-allow-listed entry succeeded")
+		}
+		if got, err := os.ReadFile(filepath.Join(target, "controld.db")); err != nil || string(got) != "OLD-DB" {
+			t.Fatalf("original db = %q, %v", got, err)
+		}
+		left, _ := os.ReadDir(parent)
+		if len(left) != 1 || left[0].Name() != "data" {
+			t.Fatalf("parent dir = %v, want only data", left)
+		}
+	})
+
+	t.Run("success moves the old directory aside", func(t *testing.T) {
+		moved, err := restoreEntries(entries, target, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(filepath.Base(moved), "data.pre-restore-") || filepath.Dir(moved) != parent {
+			t.Fatalf("moved = %q", moved)
+		}
+		if got, _ := os.ReadFile(filepath.Join(moved, "controld.db")); string(got) != "OLD-DB" {
+			t.Fatalf("moved db = %q", got)
+		}
+		if got, _ := os.ReadFile(filepath.Join(moved, "extra.txt")); string(got) != "EXTRA" {
+			t.Fatalf("moved extra = %q", got)
+		}
+		if got, _ := os.ReadFile(filepath.Join(target, "controld.db")); string(got) != "NEW-DB" {
+			t.Fatalf("restored db = %q", got)
+		}
+		if _, err := os.Stat(filepath.Join(target, "extra.txt")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("old file leaked into restored dir: %v", err)
+		}
+		left, _ := os.ReadDir(parent)
+		if len(left) != 2 {
+			t.Fatalf("parent dir = %v, want data and the moved-aside dir only", left)
+		}
+	})
+
+	t.Run("fresh destination moves nothing", func(t *testing.T) {
+		fresh := filepath.Join(parent, "fresh")
+		moved, err := restoreEntries(entries, fresh, false)
+		if err != nil || moved != "" {
+			t.Fatalf("moved = %q, err = %v", moved, err)
+		}
+		if got, _ := os.ReadFile(filepath.Join(fresh, "ca.crt")); string(got) != "NEW-CA" {
+			t.Fatalf("restored ca.crt = %q", got)
+		}
+	})
+}
+
+func TestMain(m *testing.M) {
+	// Cheap argon2 so tests do not derive a 64 MiB key every call.
+	restore := backup.UseCheapKDFForTests()
+	code := m.Run()
+	restore()
+	os.Exit(code)
+}
