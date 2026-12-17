@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/sqlaudit/control-plane/internal/api"
 	"github.com/sqlaudit/control-plane/internal/backup"
+	"github.com/sqlaudit/control-plane/internal/config"
 	"github.com/sqlaudit/control-plane/internal/store"
 	"github.com/sqlaudit/control-plane/internal/version"
 )
@@ -262,6 +264,47 @@ func writeBackupFixtureDir(t *testing.T, withMaster bool) string {
 		}
 	}
 	return dir
+}
+
+// The backup carries the raw key (restorable on another machine) however it
+// is stored on disk, and never the machine-bound protected file.
+func TestBackupContainsRawKeyNotProtectedFile(t *testing.T) {
+	dataDir := writeBackupFixtureDir(t, false)
+	key, err := config.MasterKey(dataDir, func(string) string { return "" }, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, st := newStorageEnv(t, dataDir)
+	seedStore(t, st)
+	w := storageReq(h, "POST", "/api/backup", backupBody)
+	if w.Code != http.StatusOK {
+		t.Fatalf("backup = %d %s", w.Code, w.Body)
+	}
+	zipData, err := backup.Decrypt(w.Body.Bytes(), backupPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(zipData), int64(len(zipData)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []byte
+	for _, f := range zr.File {
+		if f.Name == "master.key.dpapi" {
+			t.Fatal("machine-bound protected key file included in backup")
+		}
+		if f.Name == "master.key" {
+			rc, err := f.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, _ = io.ReadAll(rc)
+			_ = rc.Close()
+		}
+	}
+	if want := base64.StdEncoding.EncodeToString(key) + "\n"; string(got) != want {
+		t.Fatal("backup key entry is not the raw key")
+	}
 }
 
 func TestBackupEndpointZipAndManifest(t *testing.T) {

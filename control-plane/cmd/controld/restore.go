@@ -19,6 +19,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/sqlaudit/control-plane/internal/backup"
+	"github.com/sqlaudit/control-plane/internal/config"
 )
 
 const (
@@ -224,6 +225,12 @@ func restoreEntries(entries map[string][]byte, dataDir string, force bool) (move
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	masterKey, hasMasterKey := entries[backupMasterKeyEntry]
+	if hasMasterKey {
+		if err := config.ValidateMasterKeyContent(masterKey); err != nil {
+			return "", err
+		}
+	}
 
 	cleanDir := filepath.Clean(dataDir)
 	parent := filepath.Dir(cleanDir)
@@ -244,6 +251,9 @@ func restoreEntries(entries map[string][]byte, dataDir string, force bool) (move
 		return "", fmt.Errorf("set permissions on staging directory: %w", err)
 	}
 	for _, name := range names {
+		if name == backupMasterKeyEntry {
+			continue // installed below, protected for this machine where supported
+		}
 		if err := writeFileSync(filepath.Join(stage, name), entries[name]); err != nil {
 			return "", fmt.Errorf("write %s: %w", name, err)
 		}
@@ -266,6 +276,11 @@ func restoreEntries(entries map[string][]byte, dataDir string, force bool) (move
 	}
 	staged = true
 	syncDir(parent)
+	if hasMasterKey {
+		if err := config.InstallMasterKey(cleanDir, masterKey); err != nil {
+			return movedAside, fmt.Errorf("install restored master key (data was restored to %s; set CONTROLD_MASTER_KEY from the backup or restore again): %w", cleanDir, err)
+		}
+	}
 	return movedAside, nil
 }
 

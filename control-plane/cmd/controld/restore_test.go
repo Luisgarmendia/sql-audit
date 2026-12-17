@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/sqlaudit/control-plane/internal/backup"
+	"github.com/sqlaudit/control-plane/internal/config"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
 
@@ -92,6 +93,21 @@ func TestBackupAllowListAndZipSlip(t *testing.T) {
 		if err := validateBackupEntryName(name); err == nil {
 			t.Errorf("validateBackupEntryName(%q) = nil, want error", name)
 		}
+	}
+}
+
+// testMasterKeyB64 is a well-formed key file (32 bytes of 0x07 + newline).
+const testMasterKeyB64 = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=\n"
+
+func TestRestoreRejectsMalformedMasterKeyWithoutTouchingTarget(t *testing.T) {
+	files := map[string][]byte{"controld.db": []byte("db"), "master.key": []byte("garbage")}
+	target := filepath.Join(t.TempDir(), "restored")
+	_, err := restoreEntries(files, target, false)
+	if err == nil || !strings.Contains(err.Error(), "master key") {
+		t.Fatalf("want master key error, got %v", err)
+	}
+	if _, err := os.Stat(target); err == nil {
+		t.Fatal("target created despite invalid key")
 	}
 }
 
@@ -224,7 +240,7 @@ func TestRestoreBackupRoundTripAndForce(t *testing.T) {
 		"controld.db": dbBytes,
 		"ca.crt":      []byte("CA-CERT"),
 		"ca.key.enc":  []byte("CA-KEY-ENC"),
-		"master.key":  []byte("MASTER-KEY"),
+		"master.key":  []byte(testMasterKeyB64),
 	}
 	zipPath := writeTestZip(t, files, testManifestFor(files))
 
@@ -233,6 +249,20 @@ func TestRestoreBackupRoundTripAndForce(t *testing.T) {
 		t.Fatalf("restore into empty dir: %v", err)
 	}
 	for name, want := range files {
+		if name == "master.key" && runtime.GOOS == "windows" {
+			// Restored protected for this machine; never as a plain file.
+			if _, err := os.Stat(filepath.Join(target, name)); err == nil {
+				t.Fatal("plain master.key restored on Windows")
+			}
+			if _, err := os.Stat(filepath.Join(target, "master.key.dpapi")); err != nil {
+				t.Fatalf("master.key.dpapi not written: %v", err)
+			}
+			got, err := config.ReadMasterKeyFile(target)
+			if err != nil || !bytes.Equal(got, want) {
+				t.Fatalf("restored protected key differs: %v", err)
+			}
+			continue
+		}
 		got, err := os.ReadFile(filepath.Join(target, name))
 		if err != nil {
 			t.Fatalf("read restored %s: %v", name, err)

@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sqlaudit/control-plane/internal/backup"
+	"github.com/sqlaudit/control-plane/internal/config"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
 
@@ -292,7 +293,16 @@ func (s *server) buildBackup(ctx context.Context) ([]byte, error) {
 			return nil, fmt.Errorf("add %s to backup: %w", name, err)
 		}
 	}
-	if err := addPath("master.key", filepath.Join(s.dataDir, "master.key")); err != nil && !errors.Is(err, os.ErrNotExist) {
+	// The raw key goes inside the (passphrase-encrypted) backup so a restore
+	// on another machine works. It is read through config because on Windows
+	// it is stored DPAPI-protected; the machine-bound .dpapi file is never
+	// included.
+	switch key, err := config.ReadMasterKeyFile(s.dataDir); {
+	case err == nil:
+		if err := addFile("master.key", bytes.NewReader(key), true); err != nil {
+			return nil, fmt.Errorf("add master.key to backup: %w", err)
+		}
+	case !errors.Is(err, os.ErrNotExist):
 		return nil, fmt.Errorf("add master.key to backup: %w", err)
 	}
 	manifestData, err := json.Marshal(manifest)
