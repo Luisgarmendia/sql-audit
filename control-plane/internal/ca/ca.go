@@ -17,7 +17,6 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -183,20 +182,11 @@ func (c *CA) IssueServerCert(ctx context.Context, rec Recorder, hosts []string) 
 		KeyUsage:    x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
-	for _, h := range hosts {
-		h = strings.TrimSpace(h)
-		if h == "" {
-			return nil, nil, errors.New("server host must not be empty")
-		}
-		if ip := net.ParseIP(h); ip != nil {
-			tmpl.IPAddresses = append(tmpl.IPAddresses, ip)
-		} else {
-			tmpl.DNSNames = append(tmpl.DNSNames, h)
-		}
+	dns, ips, err := parseHosts(hosts)
+	if err != nil {
+		return nil, nil, err
 	}
-	if len(hosts) == 0 {
-		return nil, nil, errors.New("at least one server host is required")
-	}
+	tmpl.DNSNames, tmpl.IPAddresses = dns, ips
 	return c.issue(ctx, rec, tmpl, store.CertKindServer, strings.Join(hosts, ","))
 }
 
@@ -291,31 +281,6 @@ func (c *CA) issue(ctx context.Context, rec Recorder, tmpl *x509.Certificate, ki
 	certPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	keyPEM = pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
 	return certPEM, keyPEM, nil
-}
-
-// EnsureServerCert writes server.crt and server.key (mode 0600) into dir when
-// they do not exist yet, issuing them for hosts. Existing files are kept.
-func (c *CA) EnsureServerCert(ctx context.Context, rec Recorder, dir string, hosts []string) error {
-	certPath, keyPath := filepath.Join(dir, serverCert), filepath.Join(dir, serverKey)
-	_, certErr := os.Stat(certPath)
-	_, keyErr := os.Stat(keyPath)
-	if certErr == nil && keyErr == nil {
-		return nil
-	}
-	if certErr == nil || keyErr == nil {
-		return fmt.Errorf("incomplete server certificate state in %s", dir)
-	}
-	certPEM, keyPEM, err := c.IssueServerCert(ctx, rec, hosts)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create dir: %w", err)
-	}
-	if err := writeFile(keyPath, keyPEM, 0o600); err != nil {
-		return err
-	}
-	return writeFile(certPath, certPEM, 0o644)
 }
 
 // WriteAgentFiles issues a client certificate for identity and writes

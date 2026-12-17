@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 
 	"github.com/sqlaudit/control-plane/internal/api"
 	"github.com/sqlaudit/control-plane/internal/ca"
@@ -217,8 +218,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		return fmt.Errorf("open store: %w", err)
 	}
 	defer func() { _ = st.Close() }()
-	if err := authority.EnsureServerCert(ctx, st, cfg.DataDir, serverHosts(cfg.GRPCAddr)); err != nil {
+	serverCerts, err := authority.NewServerCerts(ctx, st, cfg.DataDir, serverHosts(cfg.GRPCAddr), log)
+	if err != nil {
 		return fmt.Errorf("ensure server certificate: %w", err)
+	}
+	hotReload := serverCertsServed(cfg.DataDir, cfg.TLSCert, cfg.TLSKey)
+	if !cfg.Insecure && !hotReload {
+		log.Warn("custom server certificate paths: automatic renewal does not apply to them; replace the files and restart controld", "tls_cert", cfg.TLSCert)
 	}
 	if err := st.SeedRetentionDays(ctx, cfg.RetentionDays); err != nil {
 		return fmt.Errorf("seed retention days: %w", err)
@@ -245,7 +251,12 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		log.Warn("INSECURE MODE: plaintext gRPC, no mTLS and no agent authentication; development only")
 		ingestOpt = append(ingestOpt, ingest.AllowInsecure())
 	} else {
-		creds, err := ingest.ServerTLS(cfg.TLSCert, cfg.TLSKey, cfg.TLSCA)
+		var creds credentials.TransportCredentials
+		if hotReload {
+			creds, err = reloadingServerTLS(serverCerts, cfg.TLSCA)
+		} else {
+			creds, err = ingest.ServerTLS(cfg.TLSCert, cfg.TLSKey, cfg.TLSCA)
+		}
 		if err != nil {
 			_ = lis.Close()
 			_ = httpLis.Close()
@@ -299,6 +310,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	go func() {
 		defer close(sessionsDone)
 		runSessionPurgeLoop(sessionsCtx, st, sessionPurgeInterval, log)
+	}()
+	certsCtx, stopCerts := context.WithCancel(ctx)
+	certsDone := make(chan struct{})
+	defer func() { stopCerts(); <-certsDone }()
+	go func() {
+		defer close(certsDone)
+		serverCerts.Run(certsCtx, serverCertCheckInterval)
 	}()
 	// haltEngine stops the loop and waits for it so the store outlives it.
 	haltEngine := func() { stopEngine(); <-engineDone }

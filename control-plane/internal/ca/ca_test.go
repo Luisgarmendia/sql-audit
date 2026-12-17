@@ -269,7 +269,7 @@ func TestEnsureServerCert(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.EnsureServerCert(context.Background(), &memRec{}, dir, []string{"localhost"}); err != nil {
+	if err := c.EnsureServerCert(context.Background(), &memRec{}, dir, []string{"127.0.0.1", "LOCALHOST"}); err != nil {
 		t.Fatal(err)
 	}
 	second, _ := os.ReadFile(filepath.Join(dir, "server.crt"))
