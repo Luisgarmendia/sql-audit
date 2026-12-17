@@ -137,6 +137,7 @@ func toStore(e *pb.AuditEvent, receivedAt time.Time) (store.Event, bool) {
 		Action: e.GetAction(), Principal: e.GetPrincipal(), ClientHost: e.ClientHost, ObjectName: e.ObjectName,
 		Success: e.GetSuccess(), Severity: e.GetSeverity(), SessionID: e.GetSessionId(),
 		SequenceNo: e.GetSequenceNo(), Raw: e.GetRaw(), ApplicationName: e.ApplicationName,
+		Statement: e.Statement,
 	}, true
 }
 

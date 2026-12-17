@@ -49,18 +49,19 @@ const (
 var ErrEventNotFound = errors.New("event not found")
 
 // EventFilter selects audit events for the read views. Empty string fields and
-// zero times apply no filter. Object is an exact case-insensitive match on
-// object_name. Label, trimmed, is an exact case-insensitive match on either a
-// followed table label or an inventory column's native sensitivity_label of
-// the event's schema-qualified table in the same instance and database. Limit
-// <= 0 uses DefaultEventLimit; values above MaxEventLimit are clamped. Offset
-// must be >= 0.
+// zero times apply no filter. Object and Statement are exact case-insensitive
+// matches on object_name and statement. Label, trimmed, is an exact
+// case-insensitive match on either a followed table label or an inventory
+// column's native sensitivity_label of the event's schema-qualified table in
+// the same instance and database. Limit <= 0 uses DefaultEventLimit; values
+// above MaxEventLimit are clamped. Offset must be >= 0.
 type EventFilter struct {
 	InstanceID   string
 	DatabaseName string
 	Category     string
 	Action       string
 	Object       string
+	Statement    string
 	Label        string
 	From         time.Time
 	To           time.Time
@@ -72,7 +73,7 @@ type EventFilter struct {
 
 const eventColumns = `id, occurred_at, received_at, instance_id, database_name,
 	engine, category, action, principal, client_host, object_name, success, severity, session_id,
-	sequence_no, raw, application_name`
+	sequence_no, raw, application_name, statement`
 
 type eventScanner interface {
 	Scan(dest ...any) error
@@ -84,7 +85,7 @@ func scanEvent(sc eventScanner) (Event, error) {
 	var seq int64
 	if err := sc.Scan(&e.ID, &occ, &rec, &e.InstanceID, &e.DatabaseName, &e.Engine, &e.Category,
 		&e.Action, &e.Principal, &e.ClientHost, &e.ObjectName, &e.Success, &e.Severity, &e.SessionID,
-		&seq, &e.Raw, &e.ApplicationName); err != nil {
+		&seq, &e.Raw, &e.ApplicationName, &e.Statement); err != nil {
 		return Event{}, err
 	}
 	var err error
@@ -128,6 +129,10 @@ func eventConditions(f EventFilter, scopeOnly bool) (string, []any) {
 		if f.Object != "" {
 			conds = append(conds, unicodeFoldExpr("object_name")+" = "+unicodeFoldExpr("?"))
 			args = append(args, f.Object)
+		}
+		if f.Statement != "" {
+			conds = append(conds, unicodeFoldExpr("statement")+" = "+unicodeFoldExpr("?"))
+			args = append(args, f.Statement)
 		}
 		if label := strings.TrimSpace(f.Label); label != "" {
 			conds = append(conds, `(EXISTS (

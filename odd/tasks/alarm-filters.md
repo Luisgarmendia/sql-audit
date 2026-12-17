@@ -11,7 +11,7 @@ Make alarm rules filterable by object, application, principal, database, host, o
 - T1 S3 Go: filter schema validation, matcher for the new keys and operators, preview/evaluation reuse, tests - route: Go writer - pending
 - T2 S3 web: rule form fields for the new filter keys and operators with validation and preview - route: web writer - pending
 - T3 S3 desktop: same in the GPUI rule form - route: desktop writer - pending
-- T4 S4 Go + agent: statement in proto, agent mapping with truncation, migration, detail and filter - route: proto + agent + Go writer - pending
+- T4 S4 Go + agent: statement in proto, agent mapping with truncation, migration, detail and filter - route: proto + agent + Go writer - writer done (proto field 18, agent mapping with truncation and encoded-size batch split, migration 0013, ingest/store/detail and `statement` alarm filter key; tests green), independent verify pending
 - T5 S4 web + desktop: statement field in the rule form and event detail - route: web + desktop writers - pending
 - T6 independent verification of T1-T5 - route: verifier - pending
 
@@ -19,3 +19,4 @@ Make alarm rules filterable by object, application, principal, database, host, o
 - L1 S1 request received.
 - L2 S2 decision: both improvements, quick one first.
 - L3 S3 contract written by the parent from the available event fields (object, application, principal, action, category, database, instance, client_host, success). Statement does not exist yet in the contract or storage (S4).
+- L4 S4 T4 decisions: the 4096-byte cap applies to the statement content and the 12-byte ` [truncated]` marker is appended after it, so a cut statement is at most 4108 bytes; the agent keeps the longest encoded event prefix under the 4 MiB gRPC limit (always at least one event) before each ReportEvents call.

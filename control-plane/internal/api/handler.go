@@ -319,6 +319,7 @@ type eventResponse struct {
 	Raw          string  `json:"raw"`
 
 	ApplicationName *string `json:"application_name"`
+	Statement       *string `json:"statement"`
 }
 
 func toEventResponse(e store.Event) eventResponse {
@@ -341,6 +342,7 @@ func toEventResponse(e store.Event) eventResponse {
 		Raw:          e.Raw,
 
 		ApplicationName: e.ApplicationName,
+		Statement:       e.Statement,
 	}
 }
 
@@ -353,7 +355,8 @@ type eventsResponse struct {
 
 // handleEvents serves GET /api/events. Filters: instance (instance_id),
 // database (database_name), category, action, q (substring search), object
-// (exact case-insensitive match on object_name, e.g. dbo.Clientes), label
+// (exact case-insensitive match on object_name, e.g. dbo.Clientes), statement
+// (exact case-insensitive match on the truncated statement text), label
 // (trimmed exact case-insensitive match on a followed table label or an
 // inventory column's native sensitivity_label; empty disables it), success,
 // from, to, limit and offset.
@@ -368,6 +371,7 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		Category:     q.Get("category"),
 		Action:       q.Get("action"),
 		Object:       q.Get("object"),
+		Statement:    q.Get("statement"),
 		Label:        strings.TrimSpace(q.Get("label")),
 		Query:        q.Get("q"),
 	}

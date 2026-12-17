@@ -6,6 +6,7 @@
 use crate::buffer::{AsyncBuffer, BufferError};
 use crate::exclusions::{clamp_refresh, SharedExclusions, DEFAULT_REFRESH};
 use crate::pb::audit_service_client::AuditServiceClient;
+use crate::pb::AuditEvent;
 use crate::pb::{AuditConfig, FetchConfigRequest, HeartbeatRequest, RenewCertificateRequest};
 use crate::renewal::{
     generate_csr, install_renewal, parse_client_certificate, renewal_check_delay, renewal_needed,
@@ -17,6 +18,7 @@ use crate::sqlserver_inventory::{
     INVENTORY_TIMEOUT,
 };
 use hyper_util::rt::TokioIo;
+use prost::Message;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -34,6 +36,24 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Default wait between heartbeats on a live connection (controld treats an agent as
 /// online for 2 minutes after its last one).
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Matches controld's gRPC receive limit, used as the byte budget of one
+/// `ReportEvents` call.
+const MAX_REPORT_BYTES: usize = 4 * 1024 * 1024;
+
+/// Number of leading events whose encoded size fits in `max_bytes`. The first
+/// event is always included, so one oversized event cannot block the queue.
+fn fit_batch(events: &[AuditEvent], max_bytes: usize) -> usize {
+    let mut total = 0usize;
+    for (i, event) in events.iter().enumerate() {
+        let len = event.encoded_len();
+        if i > 0 && total.saturating_add(len) > max_bytes {
+            return i;
+        }
+        total = total.saturating_add(len);
+    }
+    events.len()
+}
 
 /// Joins an error and every `source()` cause as `outer: inner: root`.
 fn format_error_chain(error: &(dyn std::error::Error + 'static)) -> String {
@@ -712,10 +732,12 @@ impl Reporter {
         &self,
         client: &mut AuditServiceClient<Channel>,
     ) -> Result<usize, ClientError> {
-        let batch = self.buffer.peek(self.cfg.batch_size.max(1)).await?;
+        let mut batch = self.buffer.peek(self.cfg.batch_size.max(1)).await?;
         if batch.is_empty() {
             return Ok(0);
         }
+        // One encoded message per event: keep the stream under the gRPC budget.
+        batch.truncate(fit_batch(&batch, MAX_REPORT_BYTES));
         let sent = batch.len();
         let summary = client
             .report_events(tokio_stream::iter(batch))
@@ -838,11 +860,65 @@ async fn sleep_or_stop(delay: Duration, shutdown: &mut watch::Receiver<bool>) ->
 #[cfg(test)]
 mod tests {
     use super::{
-        format_error_chain, order_addresses, Backoff, ConnectorError, ADDRESS_CONNECT_TIMEOUT,
+        fit_batch, format_error_chain, order_addresses, Backoff, ConnectorError,
+        ADDRESS_CONNECT_TIMEOUT, MAX_REPORT_BYTES,
     };
+    use crate::pb::AuditEvent;
+    use crate::sqlserver_map::{normalize, AuditRow};
+    use prost::Message;
     use std::fmt;
     use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
     use std::time::Duration;
+
+    fn encoded_len(events: &[AuditEvent]) -> usize {
+        events.iter().map(Message::encoded_len).sum()
+    }
+
+    #[test]
+    fn worst_case_statement_batch_is_split_under_the_grpc_limit() {
+        // The longest statement the agent can emit: 4096 content bytes plus marker.
+        let statement = "x".repeat(5000);
+        let events: Vec<AuditEvent> = (0..500)
+            .map(|i| {
+                let row = AuditRow {
+                    statement: Some(statement.clone()),
+                    ..Default::default()
+                };
+                normalize(&row, "inst", i)
+            })
+            .collect();
+        assert!(events[0]
+            .statement
+            .as_deref()
+            .is_some_and(|s| s.ends_with(" [truncated]")));
+        let whole = encoded_len(&events);
+        assert!(
+            whole > MAX_REPORT_BYTES,
+            "whole batch is only {whole} bytes"
+        );
+
+        let fitted = fit_batch(&events, MAX_REPORT_BYTES);
+        assert!(fitted > 0 && fitted < events.len(), "fitted {fitted}");
+        assert!(encoded_len(&events[..fitted]) <= MAX_REPORT_BYTES);
+        // It is the longest prefix that fits, not an arbitrarily short one.
+        assert!(encoded_len(&events[..=fitted]) > MAX_REPORT_BYTES);
+    }
+
+    #[test]
+    fn one_event_larger_than_the_budget_is_still_sent_alone() {
+        let events = vec![
+            AuditEvent {
+                id: "first".into(),
+                ..Default::default()
+            },
+            AuditEvent {
+                id: "second".into(),
+                ..Default::default()
+            },
+        ];
+        assert_eq!(fit_batch(&events, 0), 1);
+        assert_eq!(fit_batch(&[], MAX_REPORT_BYTES), 0);
+    }
 
     #[test]
     fn backoff_doubles_up_to_max_and_resets() {

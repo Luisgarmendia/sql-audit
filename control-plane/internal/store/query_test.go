@@ -921,3 +921,37 @@ func TestEventStats(t *testing.T) {
 		}
 	}
 }
+
+func TestQueryEventsStatementExactCaseInsensitive(t *testing.T) {
+	s, _ := openTemp(t)
+	ctx := context.Background()
+	base := time.Date(2026, 2, 1, 12, 0, 0, 0, time.UTC)
+	makeEvent := func(id, statement string, seq uint64) store.Event {
+		e := filterEvent(id, "i1", nil, "ddl", "DROP_TABLE", seq)
+		e.OccurredAt = base.Add(time.Duration(seq) * time.Second)
+		if statement != "" {
+			e.Statement = strPtr(statement)
+		}
+		return e
+	}
+	for _, e := range []store.Event{
+		makeEvent("ev1", "DROP TABLE dbo.Clientes", 1),
+		makeEvent("ev2", "drop table DBO.clientes", 2),
+		makeEvent("ev3", "SELECT 1", 3),
+		makeEvent("ev4", "", 4),
+	} {
+		if err := s.Insert(ctx, e); err != nil {
+			t.Fatalf("insert %s: %v", e.ID, err)
+		}
+	}
+	evs, total, err := s.QueryEvents(ctx, store.EventFilter{Statement: "Drop Table dbo.CLIENTES"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 2 || !equalStrings(idsOf(evs), []string{"ev2", "ev1"}) {
+		t.Fatalf("got %v total %d", idsOf(evs), total)
+	}
+	if evs, total, err := s.QueryEvents(ctx, store.EventFilter{Statement: "drop"}); err != nil || total != 0 || len(evs) != 0 {
+		t.Fatalf("partial statement matched: %v %d %v", idsOf(evs), total, err)
+	}
+}

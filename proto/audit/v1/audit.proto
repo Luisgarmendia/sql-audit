@@ -52,6 +52,10 @@ message AuditEvent {
   string raw = 16;
   // Client application name (e.g. from fn_get_audit_file application_name).
   optional string application_name = 17;
+  // Statement text captured by the engine, truncated to at most 4096 UTF-8
+  // bytes on a character boundary, with a " [truncated]" marker appended only
+  // when it was cut. Absent when the engine reported no statement.
+  optional string statement = 18;
 }
 
 // ReportSummary acknowledges a ReportEvents stream.

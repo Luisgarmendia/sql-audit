@@ -531,6 +531,37 @@ func TestEventsEndpointApplicationName(t *testing.T) {
 	}
 }
 
+func TestEventsEndpointStatement(t *testing.T) {
+	h, st := newTestHandler(t)
+	seedStore(t, st)
+	base := time.Date(2026, 2, 1, 12, 0, 0, 0, time.UTC)
+	if err := st.Insert(context.Background(), store.Event{
+		ID: "stmt", OccurredAt: base, ReceivedAt: base, InstanceID: "i1", Engine: "sql_server",
+		Category: "ddl", Action: "DROP_TABLE", Principal: "p", Statement: strPtr("DROP TABLE dbo.Clientes"),
+		Success: true, Severity: "info", SessionID: "s", SequenceNo: 100, Raw: "{}",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec := get(t, h, "/api/events/stmt")
+	var one map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &one); err != nil || one["statement"] != "DROP TABLE dbo.Clientes" {
+		t.Fatalf("by id: %v %s", err, rec.Body.String())
+	}
+	rec = get(t, h, "/api/events?statement="+url.QueryEscape("drop table DBO.clientes"))
+	page := decodePage(t, rec.Body.Bytes())
+	if got := eventIDs(page.Items); !sameStrings(got, []string{"stmt"}) {
+		t.Fatalf("statement filter ids = %v", got)
+	}
+	rec = get(t, h, "/api/events/e1")
+	one = nil
+	if err := json.Unmarshal(rec.Body.Bytes(), &one); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := one["statement"]; !ok || v != nil {
+		t.Fatalf("statement = %v (present %v), want null", v, ok)
+	}
+}
+
 func TestEventByIDEndpoint(t *testing.T) {
 	h, st := newTestHandler(t)
 	seedStore(t, st)

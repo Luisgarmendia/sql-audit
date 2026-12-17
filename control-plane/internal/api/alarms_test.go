@@ -341,7 +341,7 @@ func TestAlarmRuleFilterNewKeysAtAPI(t *testing.T) {
 	}
 	t.Run("valid new keys round trip", func(t *testing.T) {
 		h, _ := newTestHandler(t)
-		filter := `{"object":{"contains":"Clientes"},"application":"App","principal":{"in":["a","b"]},"client_host":{"prefix":"h"},"action":{"ne":"x"},"success":true}`
+		filter := `{"object":{"contains":"Clientes"},"application":"App","principal":{"in":["a","b"]},"client_host":{"prefix":"h"},"statement":{"contains":"DROP"},"action":{"ne":"x"},"success":true}`
 		w := alarmReq(h, "POST", "/api/alarm-rules", ruleBody(filter))
 		if w.Code != http.StatusCreated {
 			t.Fatalf("create = %d %s", w.Code, w.Body)
@@ -349,7 +349,7 @@ func TestAlarmRuleFilterNewKeysAtAPI(t *testing.T) {
 		got := decode[struct {
 			Filter map[string]json.RawMessage `json:"filter"`
 		}](t, w)
-		for _, k := range []string{"object", "application", "principal", "client_host", "action", "success"} {
+		for _, k := range []string{"object", "application", "principal", "client_host", "statement", "action", "success"} {
 			if _, ok := got.Filter[k]; !ok {
 				t.Errorf("response filter missing %q: %s", k, w.Body)
 			}
@@ -360,6 +360,7 @@ func TestAlarmRuleFilterNewKeysAtAPI(t *testing.T) {
 	}{
 		{"unknown key", `{"bogus":"x"}`, "bogus"},
 		{"unknown operator", `{"object":{"matches":"x"}}`, "object"},
+		{"statement unknown operator", `{"statement":{"matches":"x"}}`, "statement"},
 		{"wrong type", `{"object":1}`, "object"},
 		{"empty in", `{"object":{"in":[]}}`, "object"},
 		{"too many in values", `{"object":{"in":["a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q","r","s","t","u"]}}`, "object"},
