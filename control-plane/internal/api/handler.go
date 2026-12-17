@@ -76,7 +76,7 @@ func WithAllowedHTTPHosts(hosts ...string) Option {
 	}
 }
 
-// WithDataDir sets the control-plane data directory used by GET /api/backup.
+// WithDataDir sets the control-plane data directory used by POST /api/backup.
 func WithDataDir(dir string) Option {
 	return func(o *handlerOptions) {
 		o.dataDir = dir

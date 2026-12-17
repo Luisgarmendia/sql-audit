@@ -42,3 +42,10 @@ See `odd/tasks/sql-audit-platform.md` for the complete specs, ADRs and tasks.
 - Clearing the settings in the UI sticks across restarts: flags/env are not re-applied.
 - The SMTP password is stored encrypted with the master key and is never returned by the API.
 - If the stored settings cannot be read at startup (for example a transient database error or a wrong master key), email delivery stays disabled, `GET` reports `"load_error": true`, and `PUT`/`test` answer 503 until `controld` is restarted after fixing the cause; an explicit clear is still allowed.
+
+## Backup (encrypted)
+
+- `POST /api/backup` with `{"passphrase":"..."}` (12–1024 characters) returns `sqlaudit-backup-<UTC yyyyMMdd-HHmmss>.sqlbackup`. The former unencrypted `GET` download no longer exists (405), because the archive holds the CA key and `master.key`.
+- The `.sqlbackup` file is the backup ZIP sealed with AES-256-GCM. The key comes from the passphrase through argon2id (t=3, m=64 MiB, p=4). The header (magic `SQLAUDIT-BACKUP\x00`, version 1, KDF id, random salt, KDF cost parameters, nonce) is authenticated as GCM additional data, so the cost can be raised later without breaking old files. The archive is built and encrypted in memory, so the backup size is bounded by available RAM.
+- `controld restore-backup <file> [--data-dir D] [--force]` reads the passphrase from `--passphrase-file`, then `CONTROLD_BACKUP_PASSPHRASE`, then a no-echo prompt on a terminal. A wrong passphrase or modified file fails before anything is written. Legacy plain `.zip` backups still restore, with a warning that they contain unencrypted keys.
+- The passphrase is never logged or stored; losing it makes the backup unrecoverable.

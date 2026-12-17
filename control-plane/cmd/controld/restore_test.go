@@ -7,12 +7,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/sqlaudit/control-plane/internal/backup"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
 
@@ -384,5 +387,90 @@ func TestRestoreBackupCommandPrintsNextSteps(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(target, "controld.db")); err != nil {
 		t.Fatalf("restored db missing: %v", err)
+	}
+}
+
+func TestRestoreBackupCommandEncrypted(t *testing.T) {
+	files := map[string][]byte{
+		"controld.db": []byte("DB"),
+		"ca.crt":      []byte("CA"),
+		"ca.key.enc":  []byte("KEY"),
+	}
+	zipPath := writeTestZip(t, files, testManifestFor(files))
+	zipBytes, err := os.ReadFile(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pass = "a long enough passphrase"
+	enc, err := backup.Encrypt(zipBytes, pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	encPath := filepath.Join(dir, "b.sqlbackup")
+	if err := os.WriteFile(encPath, enc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	goodFile := filepath.Join(dir, "pass.txt")
+	badFile := filepath.Join(dir, "bad.txt")
+	if err := os.WriteFile(goodFile, []byte(pass+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(badFile, []byte("wrong wrong wrong wrong"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("passphrase file restores without warning", func(t *testing.T) {
+		target := filepath.Join(t.TempDir(), "restored")
+		var out bytes.Buffer
+		if err := restoreBackupCommand([]string{encPath, "--data-dir", target, "--passphrase-file", goodFile}, &out); err != nil {
+			t.Fatalf("restore: %v", err)
+		}
+		got, err := os.ReadFile(filepath.Join(target, "ca.key.enc"))
+		if err != nil || string(got) != "KEY" {
+			t.Fatalf("restored ca.key.enc = %q, %v", got, err)
+		}
+		if strings.Contains(out.String(), "warning") || strings.Contains(out.String(), pass) {
+			t.Fatalf("unexpected output %q", out.String())
+		}
+	})
+	t.Run("env passphrase", func(t *testing.T) {
+		t.Setenv("CONTROLD_BACKUP_PASSPHRASE", pass)
+		target := filepath.Join(t.TempDir(), "restored")
+		if err := restoreBackupCommand([]string{encPath, "--data-dir", target}, io.Discard); err != nil {
+			t.Fatalf("restore: %v", err)
+		}
+	})
+	t.Run("wrong passphrase writes nothing", func(t *testing.T) {
+		target := filepath.Join(t.TempDir(), "restored")
+		err := restoreBackupCommand([]string{encPath, "--data-dir", target, "--passphrase-file", badFile}, io.Discard)
+		if !errors.Is(err, backup.ErrWrongPassphrase) {
+			t.Fatalf("err = %v, want ErrWrongPassphrase", err)
+		}
+		if strings.Contains(err.Error(), "wrong wrong") {
+			t.Fatal("error leaks passphrase")
+		}
+		if _, statErr := os.Stat(target); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("data dir created on failure: %v", statErr)
+		}
+	})
+	t.Run("no passphrase source", func(t *testing.T) {
+		t.Setenv("CONTROLD_BACKUP_PASSPHRASE", "")
+		target := filepath.Join(t.TempDir(), "restored")
+		if err := restoreBackupCommand([]string{encPath, "--data-dir", target}, io.Discard); err == nil {
+			t.Fatal("expected error without a passphrase source")
+		}
+	})
+}
+
+func TestRestoreBackupCommandLegacyZipWarns(t *testing.T) {
+	files := map[string][]byte{"controld.db": []byte("DB"), "ca.crt": []byte("CA"), "ca.key.enc": []byte("KEY")}
+	zipPath := writeTestZip(t, files, testManifestFor(files))
+	var out bytes.Buffer
+	if err := restoreBackupCommand([]string{zipPath, "--data-dir", filepath.Join(t.TempDir(), "r")}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "warning") || !strings.Contains(out.String(), "unencrypted") {
+		t.Fatalf("missing unencrypted warning: %q", out.String())
 	}
 }

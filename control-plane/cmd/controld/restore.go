@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/zip"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -14,6 +15,10 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"golang.org/x/term"
+
+	"github.com/sqlaudit/control-plane/internal/backup"
 )
 
 const (
@@ -127,11 +132,18 @@ func verifyBackupManifest(m backupManifest, files map[string][]byte) error {
 }
 
 func readBackupZip(zipPath string) (map[string][]byte, error) {
-	zr, err := zip.OpenReader(zipPath)
+	data, err := os.ReadFile(zipPath)
+	if err != nil {
+		return nil, fmt.Errorf("read backup: %w", err)
+	}
+	return readBackupZipBytes(data)
+}
+
+func readBackupZipBytes(data []byte) (map[string][]byte, error) {
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		return nil, fmt.Errorf("open backup zip: %w", err)
 	}
-	defer zr.Close()
 	entries := make(map[string][]byte)
 	seen := make(map[string]bool)
 	var manifestData []byte
@@ -186,6 +198,10 @@ func restoreBackup(zipPath, dataDir string, force bool) error {
 	if err != nil {
 		return err
 	}
+	return restoreEntries(entries, dataDir, force)
+}
+
+func restoreEntries(entries map[string][]byte, dataDir string, force bool) error {
 	dbPath := filepath.Join(dataDir, backupDBEntry)
 	if _, err := os.Stat(dbPath); err == nil {
 		if !force {
@@ -230,6 +246,7 @@ func restoreBackupCommand(args []string, out io.Writer) error {
 	}
 	dataDir := fs.String("data-dir", defaultDataDir, "target data directory (env CONTROLD_DATA_DIR)")
 	force := fs.Bool("force", false, "overwrite an existing database in the data directory")
+	passFile := fs.String("passphrase-file", "", "file holding the passphrase of an encrypted .sqlbackup (env CONTROLD_BACKUP_PASSPHRASE; prompts on a terminal)")
 	var zipPath string
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		zipPath = args[0]
@@ -253,9 +270,53 @@ func restoreBackupCommand(args []string, out io.Writer) error {
 	if strings.TrimSpace(*dataDir) == "" {
 		return errors.New("data directory is required")
 	}
-	if err := restoreBackup(zipPath, *dataDir, *force); err != nil {
+	raw, err := os.ReadFile(zipPath)
+	if err != nil {
+		return fmt.Errorf("read backup: %w", err)
+	}
+	if backup.IsEncrypted(raw) {
+		pass, err := backupPassphrase(*passFile, os.Getenv, os.Stdin, os.Stderr)
+		if err != nil {
+			return err
+		}
+		if raw, err = backup.Decrypt(raw, pass); err != nil {
+			return err
+		}
+	} else {
+		fmt.Fprintln(out, "warning: this backup is an unencrypted ZIP that contains the CA key and master.key; create new backups as encrypted .sqlbackup files")
+	}
+	entries, err := readBackupZipBytes(raw)
+	if err != nil {
+		return err
+	}
+	if err := restoreEntries(entries, *dataDir, *force); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "backup restored to %s\nnext steps:\n  1. start the controld service, or restart it if it is already running\n", *dataDir)
 	return nil
+}
+
+// backupPassphrase resolves the passphrase from --passphrase-file, the
+// CONTROLD_BACKUP_PASSPHRASE env var, or a no-echo prompt on a terminal.
+func backupPassphrase(file string, getenv func(string) string, stdin *os.File, prompt io.Writer) (string, error) {
+	if file != "" {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return "", fmt.Errorf("read passphrase file: %w", err)
+		}
+		return strings.TrimRight(string(data), "\r\n"), nil
+	}
+	if v := getenv("CONTROLD_BACKUP_PASSPHRASE"); v != "" {
+		return v, nil
+	}
+	if stdin != nil && term.IsTerminal(int(stdin.Fd())) {
+		fmt.Fprint(prompt, "backup passphrase: ")
+		b, err := term.ReadPassword(int(stdin.Fd()))
+		fmt.Fprintln(prompt)
+		if err != nil {
+			return "", fmt.Errorf("read passphrase: %w", err)
+		}
+		return string(b), nil
+	}
+	return "", errors.New("backup is encrypted: provide --passphrase-file, CONTROLD_BACKUP_PASSPHRASE, or run interactively")
 }

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/sqlaudit/control-plane/internal/api"
+	"github.com/sqlaudit/control-plane/internal/backup"
 	"github.com/sqlaudit/control-plane/internal/store"
 	"github.com/sqlaudit/control-plane/internal/version"
 )
@@ -75,7 +76,7 @@ func TestStorageRoutesRequireAuthAndHost(t *testing.T) {
 	routes := [][3]string{
 		{"GET", "/api/storage", ""},
 		{"PATCH", "/api/storage", `{"retention_days":5}`},
-		{"GET", "/api/backup", ""},
+		{"POST", "/api/backup", `{"passphrase":"correct horse battery"}`},
 	}
 	for _, rt := range routes {
 		for _, authz := range []string{"", "Bearer wrong-token"} {
@@ -278,22 +279,26 @@ func TestBackupEndpointZipAndManifest(t *testing.T) {
 			h, st := newStorageEnv(t, dataDir)
 			seedStore(t, st)
 
-			w := storageReq(h, "GET", "/api/backup", "")
+			w := storageReq(h, "POST", "/api/backup", backupBody)
 			if w.Code != http.StatusOK {
 				t.Fatalf("backup = %d %s", w.Code, w.Body)
 			}
-			if ct := w.Header().Get("Content-Type"); ct != "application/zip" {
+			if ct := w.Header().Get("Content-Type"); ct != "application/octet-stream" {
 				t.Fatalf("Content-Type = %q", ct)
 			}
 			if cc := w.Header().Get("Cache-Control"); cc != "no-store" {
 				t.Fatalf("Cache-Control = %q", cc)
 			}
 			cd := w.Header().Get("Content-Disposition")
-			if !regexp.MustCompile(`^attachment; filename="sqlaudit-backup-\d{8}-\d{6}\.zip"$`).MatchString(cd) {
+			if !regexp.MustCompile(`^attachment; filename="sqlaudit-backup-\d{8}-\d{6}\.sqlbackup"$`).MatchString(cd) {
 				t.Fatalf("Content-Disposition = %q", cd)
 			}
 
-			zr, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
+			zipData, err := backup.Decrypt(w.Body.Bytes(), backupPass)
+			if err != nil {
+				t.Fatalf("decrypt: %v", err)
+			}
+			zr, err := zip.NewReader(bytes.NewReader(zipData), int64(len(zipData)))
 			if err != nil {
 				t.Fatalf("open zip: %v", err)
 			}
@@ -390,7 +395,7 @@ func TestBackupEndpointZipAndManifest(t *testing.T) {
 
 func TestBackupEndpointErrorIsJSONAndNoPartialFile(t *testing.T) {
 	h, _ := newStorageEnv(t, t.TempDir())
-	w := storageReq(h, "GET", "/api/backup", "")
+	w := storageReq(h, "POST", "/api/backup", backupBody)
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("backup with missing CA files = %d %s, want 500", w.Code, w.Body)
 	}
@@ -404,7 +409,77 @@ func TestBackupEndpointErrorIsJSONAndNoPartialFile(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body["error"] == "" {
 		t.Fatalf("error body = %s (%v)", w.Body, err)
 	}
-	if w := storageReq(h, "POST", "/api/backup", ""); w.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("POST backup = %d", w.Code)
+}
+
+const backupPass = "correct horse battery"
+
+var backupBody = `{"passphrase":"` + backupPass + `"}`
+
+func TestBackupEndpointValidationAndMethods(t *testing.T) {
+	dataDir := writeBackupFixtureDir(t, true)
+	h, st := newStorageEnv(t, dataDir)
+	seedStore(t, st)
+
+	for _, tc := range []struct {
+		name, body string
+		code       int
+		msg        string
+	}{
+		{"short passphrase", `{"passphrase":"short"}`, 400, "passphrase must be at least 12 characters"},
+		{"missing passphrase", `{}`, 400, "passphrase must be at least 12 characters"},
+		{"too long", `{"passphrase":"` + strings.Repeat("a", 1025) + `"}`, 400, "passphrase must be at most 1024 characters"},
+		{"unknown field", `{"passphrase":"` + backupPass + `","extra":1}`, 400, "invalid JSON body"},
+		{"not json", `nope`, 400, "invalid JSON body"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := storageReq(h, "POST", "/api/backup", tc.body)
+			if w.Code != tc.code {
+				t.Fatalf("code = %d %s", w.Code, w.Body)
+			}
+			var body map[string]string
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body["error"] != tc.msg {
+				t.Fatalf("body = %s (%v), want error %q", w.Body, err, tc.msg)
+			}
+			if w.Header().Get("Content-Disposition") != "" {
+				t.Fatal("error response set Content-Disposition")
+			}
+		})
+	}
+	for _, m := range []string{"GET", "PUT", "DELETE"} {
+		if w := storageReq(h, m, "/api/backup", ""); w.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("%s backup = %d, want 405", m, w.Code)
+		}
+	}
+}
+
+func TestBackupEndpointWrongPassphraseAndNoLeak(t *testing.T) {
+	dataDir := writeBackupFixtureDir(t, true)
+	var logs bytes.Buffer
+	st, err := store.Open(filepath.Join(t.TempDir(), "controld.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	h := withToken(api.NewHandler(st, slog.New(slog.NewTextHandler(&logs, nil)), testAdminToken, api.WithDataDir(dataDir)))
+
+	w := storageReq(h, "POST", "/api/backup", backupBody)
+	if w.Code != http.StatusOK {
+		t.Fatalf("backup = %d %s", w.Code, w.Body)
+	}
+	if _, err := backup.Decrypt(w.Body.Bytes(), "not the right passphrase"); err == nil {
+		t.Fatal("wrong passphrase decrypted the backup")
+	}
+	if bytes.Contains(w.Body.Bytes(), []byte("MASTER-KEY-BASE64")) {
+		t.Fatal("response contains plaintext master key")
+	}
+	// Failure path (missing CA files) must not log the passphrase either.
+	h2 := withToken(api.NewHandler(st, slog.New(slog.NewTextHandler(&logs, nil)), testAdminToken, api.WithDataDir(t.TempDir())))
+	if w := storageReq(h2, "POST", "/api/backup", backupBody); w.Code != http.StatusInternalServerError {
+		t.Fatalf("backup = %d", w.Code)
+	} else if strings.Contains(w.Body.String(), backupPass) {
+		t.Fatal("error body leaks passphrase")
+	}
+	if strings.Contains(logs.String(), backupPass) {
+		t.Fatalf("logs leak passphrase: %s", logs.String())
 	}
 }

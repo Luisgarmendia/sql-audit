@@ -16,7 +16,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/sqlaudit/control-plane/internal/backup"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
 
@@ -134,18 +136,50 @@ func decodeRetentionPatch(w http.ResponseWriter, r *http.Request) (int, bool) {
 	return days, true
 }
 
+type backupRequest struct {
+	Passphrase string `json:"passphrase"`
+}
+
 func (s *server) handleBackup(w http.ResponseWriter, r *http.Request) {
-	if !requireGET(w, r) {
+	if r.Method != http.MethodPost {
+		methodNotAllowed(w, http.MethodPost)
 		return
 	}
-	data, err := s.buildBackup(r.Context())
+	r.Body = http.MaxBytesReader(w, r.Body, maxCreateBodyBytes)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	var req backupRequest
+	if err := dec.Decode(&req); err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
+			return
+		}
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	switch n := utf8.RuneCountInString(req.Passphrase); {
+	case n < backup.MinPassphraseLen:
+		writeError(w, http.StatusBadRequest, "passphrase must be at least 12 characters")
+		return
+	case n > backup.MaxPassphraseLen:
+		writeError(w, http.StatusBadRequest, "passphrase must be at most 1024 characters")
+		return
+	}
+	zipData, err := s.buildBackup(r.Context())
 	if err != nil {
 		s.log.Error("build backup failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "failed to create backup")
 		return
 	}
-	filename := "sqlaudit-backup-" + time.Now().UTC().Format("20060102-150405") + ".zip"
-	w.Header().Set("Content-Type", "application/zip")
+	data, err := backup.Encrypt(zipData, req.Passphrase)
+	if err != nil {
+		s.log.Error("encrypt backup failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to create backup")
+		return
+	}
+	filename := "sqlaudit-backup-" + time.Now().UTC().Format("20060102-150405") + ".sqlbackup"
+	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
