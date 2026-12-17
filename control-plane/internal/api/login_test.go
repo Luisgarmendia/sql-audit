@@ -398,6 +398,8 @@ func TestViewerRoleEnforcement(t *testing.T) {
 	forbidden := `{"error":"forbidden"}`
 	for _, tc := range []struct{ method, path string }{
 		{"POST", "/api/instances"}, {"PATCH", "/api/instances/x"}, {"POST", "/api/instances/x"}, {"DELETE", "/api/events/x"},
+		{"POST", "/api/followed-tables"}, {"DELETE", "/api/followed-tables?instance_id=i&database_name=d&schema_name=s&table_name=t"},
+		{"GET", "/api/followed-tables/script?instance_id=i&database_name=d"},
 		{"POST", "/api/alarm-rules"}, {"PUT", "/api/alarm-rules/x"}, {"DELETE", "/api/alarm-rules/x"},
 		{"POST", "/api/incidents/x/ack"}, {"POST", "/api/exclusions"}, {"DELETE", "/api/exclusions/x"},
 		{"POST", "/api/backup"}, {"GET", "/api/backup"},
@@ -413,7 +415,8 @@ func TestViewerRoleEnforcement(t *testing.T) {
 		}
 	}
 	for _, path := range []string{"/api/events", "/api/instances", "/api/instances/sql-01", "/api/agents", "/api/overview", "/api/dashboard",
-		"/api/alarm-rules", "/api/incidents", "/api/exclusions", "/api/storage", "/api/databases", "/api/session", "/api/instances/x/scripts"} {
+		"/api/alarm-rules", "/api/incidents", "/api/exclusions", "/api/storage", "/api/databases", "/api/session", "/api/instances/x/scripts",
+		"/api/inventories/databases", "/api/inventories/tables?instance_id=i&database_name=d", "/api/followed-tables"} {
 		if w := e.call("GET", path, "", tok, ""); w.Code == 403 || w.Code == 401 {
 			t.Errorf("viewer GET %s = %d, want allowed", path, w.Code)
 		}

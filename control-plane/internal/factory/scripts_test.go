@@ -307,6 +307,73 @@ func TestHeaderSanitizesInstanceName(t *testing.T) {
 	}
 }
 
+func TestTableAuditScript(t *testing.T) {
+	targets := []TableAuditTarget{
+		{SchemaName: "sales", TableName: "Pedidos", Actions: []string{"delete", "INSERT", "select"}},
+		{SchemaName: "dbo", TableName: "Clientes", Actions: []string{"UPDATE", "SELECT", "select"}},
+	}
+	out, err := GenerateTableAuditScript(scriptInst(), "AppDb", targets, scriptNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"sql-01", "SQL 01", "2025-03-04T05:06:07Z", "SET NOCOUNT ON;",
+		"USE [AppDb];",
+		"IF NOT EXISTS (SELECT 1 FROM sys.database_audit_specifications WHERE name = N'sqlaudit_tables')",
+		"CREATE DATABASE AUDIT SPECIFICATION [sqlaudit_tables]",
+		"FOR SERVER AUDIT [SqlAuditPlatform]",
+		"ADD (SELECT, UPDATE ON [dbo].[Clientes] BY public)",
+		"ADD (DELETE, INSERT, SELECT ON [sales].[Pedidos] BY public)",
+		"ALTER DATABASE AUDIT SPECIFICATION [sqlaudit_tables]",
+		"WITH (STATE = ON)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q\n%s", want, out)
+		}
+	}
+	if strings.Index(out, "[dbo].[Clientes]") > strings.Index(out, "[sales].[Pedidos]") {
+		t.Errorf("tables are not sorted deterministically:\n%s", out)
+	}
+	reversed := []TableAuditTarget{targets[1], targets[0]}
+	same, err := GenerateTableAuditScript(scriptInst(), "AppDb", reversed, scriptNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if same != out {
+		t.Errorf("script depends on input order:\n%s\n---\n%s", out, same)
+	}
+	quoted, err := GenerateTableAuditScript(scriptInst(), "AppDb", []TableAuditTarget{
+		{SchemaName: "dbo", TableName: "O'Brien", Actions: []string{"SELECT"}},
+	}, scriptNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(quoted, "N'O''Brien'") || !strings.Contains(quoted, "[dbo].[O'Brien]") {
+		t.Errorf("identifier literal not escaped:\n%s", quoted)
+	}
+
+	bad := []struct {
+		name, db string
+		tables   []TableAuditTarget
+	}{
+		{"no tables", "AppDb", nil},
+		{"empty database", "", targets},
+		{"bad database", "x]y", targets},
+		{"bad schema", "AppDb", []TableAuditTarget{{SchemaName: "d]bo", TableName: "t", Actions: []string{"SELECT"}}}},
+		{"bad table", "AppDb", []TableAuditTarget{{SchemaName: "dbo", TableName: "a\nb", Actions: []string{"SELECT"}}}},
+		{"bad action", "AppDb", []TableAuditTarget{{SchemaName: "dbo", TableName: "t", Actions: []string{"TRUNCATE"}}}},
+		{"no actions", "AppDb", []TableAuditTarget{{SchemaName: "dbo", TableName: "t"}}},
+	}
+	for _, c := range bad {
+		t.Run(c.name, func(t *testing.T) {
+			out, err := GenerateTableAuditScript(scriptInst(), c.db, c.tables, scriptNow)
+			if !isValidation(err) || out != "" {
+				t.Errorf("out=%q err=%v, want validation error", out, err)
+			}
+		})
+	}
+}
+
 func TestSetupSQLAuditEqualsServerAuditPlusSpec(t *testing.T) {
 	inst := scriptInst()
 	want := gen(t, inst, "server-audit", nil) + "\n" + gen(t, inst, "server-spec", nil)

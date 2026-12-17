@@ -38,6 +38,7 @@ type Store interface {
 	SMTPStore
 	SessionStore
 	LDAPStore
+	InventoryStore
 }
 
 type server struct {
@@ -194,6 +195,10 @@ func (s *server) routes() []route {
 		{"/api/instances", s.handleInstances, accessReadOnly},
 		{"/api/instances/", s.handleInstanceSub, accessInstances},
 		{"/api/databases", s.handleDatabases, accessReadOnly},
+		{"/api/inventories/databases", s.handleInventoryDatabases, accessReadOnly},
+		{"/api/inventories/tables", s.handleInventoryTables, accessReadOnly},
+		{"/api/followed-tables", s.handleFollowedTables, accessReadOnly},
+		{"/api/followed-tables/script", s.handleFollowedTablesScript, accessAdmin},
 		{"/api/agents", s.handleAgents, accessReadOnly},
 		{"/api/overview", s.handleOverview, accessReadOnly},
 		{"/api/dashboard", s.handleDashboard, accessReadOnly},
@@ -345,6 +350,10 @@ type eventsResponse struct {
 	Offset int             `json:"offset"`
 }
 
+// handleEvents serves GET /api/events. Filters: instance (instance_id),
+// database (database_name), category, action, q (substring search), object
+// (exact case-insensitive match on object_name, e.g. dbo.Clientes), success,
+// from, to, limit and offset.
 func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if !requireGET(w, r) {
 		return
@@ -355,6 +364,7 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		DatabaseName: q.Get("database"),
 		Category:     q.Get("category"),
 		Action:       q.Get("action"),
+		Object:       q.Get("object"),
 		Query:        q.Get("q"),
 	}
 	if f.Category != "" && !validCategories[f.Category] {

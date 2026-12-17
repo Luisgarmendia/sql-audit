@@ -168,6 +168,72 @@ func TestReplaceInventorySnapshotCountsAndReplacement(t *testing.T) {
 		}
 	})
 
+	t.Run("lists database summaries and checks table existence", func(t *testing.T) {
+		summaryStore := openInventoryTestStore(t)
+		at1 := time.Date(2026, 7, 8, 10, 0, 0, 0, time.UTC)
+		at2 := at1.Add(time.Hour)
+		empty, err := summaryStore.ListInventoryDatabases(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(empty) != 0 {
+			t.Fatalf("empty summaries = %+v, want none", empty)
+		}
+		seeds := []struct {
+			instance, database string
+			at                 time.Time
+			tables             []InventoryTable
+		}{
+			{"inst2", "db1", at2, []InventoryTable{inventoryTable("dbo", "t",
+				InventoryColumn{Name: "id", Ordinal: 1, DataType: "int"})}},
+			{"inst1", "orders", at1, []InventoryTable{
+				inventoryTable("dbo", "orders",
+					InventoryColumn{Name: "id", Ordinal: 1, DataType: "int"},
+					InventoryColumn{Name: "total", Ordinal: 2, DataType: "money"}),
+				inventoryTable("sales", "items",
+					InventoryColumn{Name: "sku", Ordinal: 1, DataType: "nvarchar"}),
+			}},
+			{"inst1", "sales", at2, []InventoryTable{inventoryTable("dbo", "invoices",
+				InventoryColumn{Name: "id", Ordinal: 1, DataType: "int"})}},
+		}
+		for _, seed := range seeds {
+			if err := summaryStore.ReplaceInventory(ctx, seed.instance, seed.database, seed.tables, seed.at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := summaryStore.ListInventoryDatabases(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []InventoryDatabase{
+			{InstanceID: "inst1", DatabaseName: "orders", Tables: 2, Columns: 3, UpdatedAt: at1},
+			{InstanceID: "inst1", DatabaseName: "sales", Tables: 1, Columns: 1, UpdatedAt: at2},
+			{InstanceID: "inst2", DatabaseName: "db1", Tables: 1, Columns: 1, UpdatedAt: at2},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("summaries = %+v, want %+v", got, want)
+		}
+		existsCases := []struct {
+			instance, database, schema, table string
+			want                              bool
+		}{
+			{"inst1", "orders", "dbo", "orders", true},
+			{"inst1", "orders", "sales", "items", true},
+			{"inst1", "orders", "dbo", "items", false},
+			{"inst2", "orders", "dbo", "orders", false},
+			{"inst1", "missing", "dbo", "orders", false},
+		}
+		for _, tc := range existsCases {
+			got, err := summaryStore.InventoryTableExists(ctx, tc.instance, tc.database, tc.schema, tc.table)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Errorf("exists %s/%s/%s.%s = %v, want %v", tc.instance, tc.database, tc.schema, tc.table, got, tc.want)
+			}
+		}
+	})
+
 	t.Run("failed replacement leaves previous snapshot intact", func(t *testing.T) {
 		previous := []InventoryTable{inventoryTable("dbo", "keep",
 			InventoryColumn{Name: "id", Ordinal: 1, DataType: "int"})}
