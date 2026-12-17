@@ -50,14 +50,18 @@ var ErrEventNotFound = errors.New("event not found")
 
 // EventFilter selects audit events for the read views. Empty string fields and
 // zero times apply no filter. Object is an exact case-insensitive match on
-// object_name. Limit <= 0 uses DefaultEventLimit; values above MaxEventLimit
-// are clamped. Offset must be >= 0.
+// object_name. Label, trimmed, is an exact case-insensitive match on either a
+// followed table label or an inventory column's native sensitivity_label of
+// the event's schema-qualified table in the same instance and database. Limit
+// <= 0 uses DefaultEventLimit; values above MaxEventLimit are clamped. Offset
+// must be >= 0.
 type EventFilter struct {
 	InstanceID   string
 	DatabaseName string
 	Category     string
 	Action       string
 	Object       string
+	Label        string
 	From         time.Time
 	To           time.Time
 	Success      *bool
@@ -124,6 +128,22 @@ func eventConditions(f EventFilter, scopeOnly bool) (string, []any) {
 		if f.Object != "" {
 			conds = append(conds, unicodeFoldExpr("object_name")+" = "+unicodeFoldExpr("?"))
 			args = append(args, f.Object)
+		}
+		if label := strings.TrimSpace(f.Label); label != "" {
+			conds = append(conds, `(EXISTS (
+				SELECT 1 FROM followed_tables ft
+				WHERE ft.instance_id = audit_events.instance_id
+					AND ft.database_name = audit_events.database_name
+					AND `+unicodeFoldExpr("audit_events.object_name")+` = `+unicodeFoldExpr("ft.schema_name || '.' || ft.table_name")+`
+					AND `+unicodeFoldExpr("ft.label")+` = `+unicodeFoldExpr("?")+`
+			) OR EXISTS (
+				SELECT 1 FROM inventory_columns ic
+				WHERE ic.instance_id = audit_events.instance_id
+					AND ic.database_name = audit_events.database_name
+					AND `+unicodeFoldExpr("audit_events.object_name")+` = `+unicodeFoldExpr("ic.schema_name || '.' || ic.table_name")+`
+					AND `+unicodeFoldExpr("ic.sensitivity_label")+` = `+unicodeFoldExpr("?")+`
+			))`)
+			args = append(args, label, label)
 		}
 		if f.Success != nil {
 			success := 0

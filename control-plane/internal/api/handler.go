@@ -353,7 +353,9 @@ type eventsResponse struct {
 
 // handleEvents serves GET /api/events. Filters: instance (instance_id),
 // database (database_name), category, action, q (substring search), object
-// (exact case-insensitive match on object_name, e.g. dbo.Clientes), success,
+// (exact case-insensitive match on object_name, e.g. dbo.Clientes), label
+// (trimmed exact case-insensitive match on a followed table label or an
+// inventory column's native sensitivity_label; empty disables it), success,
 // from, to, limit and offset.
 func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if !requireGET(w, r) {
@@ -366,6 +368,7 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		Category:     q.Get("category"),
 		Action:       q.Get("action"),
 		Object:       q.Get("object"),
+		Label:        strings.TrimSpace(q.Get("label")),
 		Query:        q.Get("q"),
 	}
 	if f.Category != "" && !validCategories[f.Category] {
