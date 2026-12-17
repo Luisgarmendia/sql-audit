@@ -167,7 +167,11 @@
     editingKey ? tableRows.find((table) => table.key === editingKey) || null : null
   );
 
-  let labelCount = $derived([...String(formLabel ?? "")].length);
+  // HTML maxlength counts UTF-16 units; the API counts code points after trimming.
+  let trimmedLabel = $derived(String(formLabel ?? "").trim());
+  let labelCount = $derived([...trimmedLabel].length);
+  let labelTooLong = $derived(labelCount > 64);
+  let labelError = $derived(labelTooLong ? t("tables.labelTooLong") : formErrors.label);
 
   function followedStatus(table) {
     return table?.followed?.status === "covered" ? "covered" : "pending";
@@ -373,13 +377,11 @@
     event.preventDefault();
     if (ro || !selectedDb || !editingTable || saving) return;
     const actions = FOLLOWED_ACTIONS.filter((action) => formActions.includes(action));
-    const label = String(formLabel ?? "").trim();
     const errors = {};
     if (actions.length === 0) errors.actions = t("tables.actionsRequired");
-    if ([...label].length > 64) errors.label = t("tables.labelTooLong");
     formErrors = errors;
     formError = "";
-    if (Object.keys(errors).length > 0) return;
+    if (labelTooLong || Object.keys(errors).length > 0) return;
     saving = true;
     try {
       await apiJSON("/api/followed-tables", {
@@ -390,7 +392,7 @@
           schema_name: editingTable.schema_name,
           table_name: editingTable.table_name,
           actions,
-          label,
+          label: trimmedLabel,
         },
       });
       editingKey = null;
@@ -826,17 +828,17 @@
                         <input
                           type="text"
                           value={formLabel}
-                          maxlength="64"
                           placeholder={t("tables.labelPlaceholder")}
-                          aria-invalid={formErrors.label ? "true" : undefined}
+                          aria-invalid={labelError ? "true" : undefined}
+                          aria-describedby={labelError ? "follow-label-error" : undefined}
                           oninput={(event) => {
                             formLabel = event.currentTarget.value;
                             clearFormError("label");
                           }}
                         />
                         <small>{t("tables.labelCounter", { count: labelCount })}</small>
-                        {#if formErrors.label}
-                          <em class="fld-err">{formErrors.label}</em>
+                        {#if labelError}
+                          <em id="follow-label-error" class="fld-err" role="alert">{labelError}</em>
                         {/if}
                       </label>
                       {#if formError}
