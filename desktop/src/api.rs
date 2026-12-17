@@ -147,6 +147,8 @@ pub struct Filters {
     pub database: Option<String>,
     /// Exact case-insensitive `object_name` match on `GET /api/events`.
     pub object: Option<String>,
+    /// Case-insensitive table label/native classification match on `GET /api/events`.
+    pub label: Option<String>,
     pub category: Option<String>,
     pub q: String,
     pub success: Option<bool>,
@@ -165,6 +167,10 @@ impl Filters {
         self.instance.is_none()
             && self.database.is_none()
             && self.object.is_none()
+            && self
+                .label
+                .as_deref()
+                .is_none_or(|label| label.trim().is_empty())
             && self.category.is_none()
             && self.q.trim().is_empty()
             && self.success.is_none()
@@ -1406,6 +1412,12 @@ pub fn events_path_for_bounds(
     push_param(&mut query, "instance", filters.instance.as_deref());
     push_param(&mut query, "database", filters.database.as_deref());
     push_param(&mut query, "object", filters.object.as_deref());
+    let label = filters
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|label| !label.is_empty());
+    push_param(&mut query, "label", label);
     push_param(&mut query, "category", filters.category.as_deref());
     let q = filters.q.trim();
     if !q.is_empty() {
@@ -4347,6 +4359,12 @@ mod dashboard_tests {
 mod table_tracking_api_tests {
     use super::*;
 
+    fn fixed_now() -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339("2024-03-04T05:06:07Z")
+            .unwrap()
+            .with_timezone(&Utc)
+    }
+
     #[test]
     fn inventory_and_followed_paths_encode_parameters() {
         assert_eq!(inventory_databases_path(), "/api/inventories/databases");
@@ -4607,6 +4625,59 @@ mod table_tracking_api_tests {
         assert_eq!(
             path,
             "/api/events?instance=sql-01&database=Sales&object=dbo.Clientes&category=dml&limit=200&offset=200"
+        );
+    }
+
+    #[test]
+    fn events_path_carries_the_label_filter_trimmed_and_encoded_only_when_filled() {
+        let mut filters = Filters::cleared();
+        filters.label = Some("  Datos Personales/ñ  ".to_string());
+        assert!(!filters.is_empty());
+        assert_eq!(
+            events_path(&filters, fixed_now(), 0),
+            "/api/events?label=Datos%20Personales%2F%C3%B1&limit=200&offset=0"
+        );
+
+        filters.label = Some("   ".to_string());
+        assert!(filters.is_empty(), "a blank label is not an active filter");
+        assert_eq!(
+            events_path(&filters, fixed_now(), 0),
+            "/api/events?limit=200&offset=0"
+        );
+
+        filters.label = None;
+        assert_eq!(
+            events_path(&filters, fixed_now(), 0),
+            "/api/events?limit=200&offset=0"
+        );
+        assert_eq!(Filters::cleared().label, None);
+    }
+
+    #[test]
+    fn events_path_combines_label_with_instance_database_object_and_range() {
+        let mut filters = Filters::cleared();
+        filters.instance = Some("sql-01".to_string());
+        filters.database = Some("Sales".to_string());
+        filters.object = Some("dbo.Clientes".to_string());
+        filters.label = Some("  PII & confidencial  ".to_string());
+        filters.range = RangePreset::Last1h;
+        let now = fixed_now();
+        assert_eq!(
+            events_path(&filters, now, 0),
+            "/api/events?instance=sql-01&database=Sales&object=dbo.Clientes&label=PII%20%26%20confidencial&from=2024-03-04T04%3A06%3A07Z&limit=200&offset=0"
+        );
+        assert_eq!(
+            events_path_for_bounds(
+                &filters,
+                Some("2024-01-02T03:04:05Z"),
+                Some("2024-01-02T04:05:06Z"),
+                200
+            ),
+            "/api/events?instance=sql-01&database=Sales&object=dbo.Clientes&label=PII%20%26%20confidencial&from=2024-01-02T03%3A04%3A05Z&to=2024-01-02T04%3A05%3A06Z&limit=200&offset=200"
+        );
+        assert_eq!(
+            overview_path(&filters, now),
+            "/api/overview?instance=sql-01&database=Sales&from=2024-03-04T04%3A06%3A07Z"
         );
     }
 }

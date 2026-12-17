@@ -100,8 +100,23 @@ macro_rules! field_slot {
                 };
                 (&$($m)? form.label, &$($m)? form.label_edit, opts)
             }),
+            FieldId::AuditLabel => Some((
+                &$($m)? $this.label_draft,
+                &$($m)? $this.label_edit,
+                EditOpts::default(),
+            )),
         }
     };
+}
+
+fn audit_focus_field(search_focused: bool, label_focused: bool) -> Option<FieldId> {
+    if label_focused {
+        Some(FieldId::AuditLabel)
+    } else if search_focused {
+        Some(FieldId::Search)
+    } else {
+        None
+    }
 }
 
 /// Offset in the rendered text (bullets for a secret) of a value offset.
@@ -172,8 +187,8 @@ impl ControlPlane {
                 return Some(FieldId::DatabaseSearch);
             }
         }
-        if self.search_focused {
-            return Some(FieldId::Search);
+        if self.search_focused || self.label_focused {
+            return audit_focus_field(self.search_focused, self.label_focused);
         }
         if self.view == View::Noise {
             if let Some(rule) = &self.noise.form {
@@ -367,7 +382,7 @@ impl ControlPlane {
     /// What each owner does when one of its fields changed.
     fn after_edit(&mut self, id: FieldId, cx: &mut Context<Self>) {
         match id {
-            FieldId::Search | FieldId::Retention => {}
+            FieldId::Search | FieldId::Retention | FieldId::AuditLabel => {}
             FieldId::Login(_) => self.login.edited(),
             FieldId::Backup(_) => {
                 if let Some(backup) = self.backup_form.as_mut() {
@@ -411,6 +426,12 @@ impl ControlPlane {
     pub(super) fn set_search_draft(&mut self, text: impl Into<String>) {
         self.search_draft = text.into();
         self.search_edit.reset();
+    }
+
+    /// Replaces the audit label text (loading filters, clearing).
+    pub(super) fn set_label_draft(&mut self, text: impl Into<String>) {
+        self.label_draft = text.into();
+        self.label_edit.reset();
     }
 
     pub(super) fn set_retention_draft(&mut self, text: impl Into<String>) {
@@ -594,5 +615,13 @@ mod tests {
         assert_eq!(value_offset(text, true, 3), 1);
         assert_eq!(value_offset(text, true, 99), text.len());
         assert_eq!(value_offset(text, false, 2), 2);
+    }
+
+    #[test]
+    fn audit_label_focus_owns_the_keyboard_over_search() {
+        assert_eq!(audit_focus_field(false, false), None);
+        assert_eq!(audit_focus_field(true, false), Some(FieldId::Search));
+        assert_eq!(audit_focus_field(false, true), Some(FieldId::AuditLabel));
+        assert_eq!(audit_focus_field(true, true), Some(FieldId::AuditLabel));
     }
 }

@@ -82,6 +82,7 @@ impl ControlPlane {
         self.notice = None;
         self.retention_focused = false;
         self.search_focused = false;
+        self.label_focused = false;
         self.dropdown.close();
         self.smtp = smtp::SmtpForm::default();
         self.ldap.reset();
