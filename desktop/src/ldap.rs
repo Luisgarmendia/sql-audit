@@ -24,6 +24,8 @@ pub const SETTINGS_PATH: &str = "/api/settings/ldap";
 pub const TEST_PATH: &str = "/api/settings/ldap/test";
 pub const DEFAULT_FILTER: &str = "(&(objectClass=user)(sAMAccountName={username}))";
 pub const DEFAULT_SESSION_HOURS: i64 = 8;
+/// The server rejects longer sessions (30 days).
+pub const MAX_SESSION_HOURS: i64 = 720;
 pub const YES: &str = "sí";
 pub const NO: &str = "no";
 
@@ -48,9 +50,10 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 const TEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 const URL_REQUIRED: &str = "La URL del servidor es obligatoria para habilitar el directorio";
-const PLAIN_LDAP: &str =
+pub(crate) const PLAIN_LDAP: &str =
     "ldap:// sin StartTLS se rechaza (las contraseñas viajarían en claro): usa ldaps:// o activa StartTLS";
-const HOURS_INVALID: &str = "Las horas de sesión deben ser un número entero mayor que 0";
+pub(crate) const HOURS_INVALID: &str =
+    "Las horas de sesión deben ser un número entero entre 1 y 720";
 const UNSAVED_TEST: &str = "Guarda los cambios antes de probar el inicio de sesión";
 const UNCONFIGURED_TEST: &str = "Configura y guarda la URL del servidor antes de probar";
 
@@ -195,7 +198,7 @@ pub fn parse_hours(raw: &str) -> Result<i64, String> {
     raw.trim()
         .parse::<i64>()
         .ok()
-        .filter(|hours| *hours > 0)
+        .filter(|hours| (1..=MAX_SESSION_HOURS).contains(hours))
         .ok_or_else(|| HOURS_INVALID.to_string())
 }
 
@@ -810,7 +813,7 @@ mod tests {
         assert_eq!(validate(&d), Err(URL_REQUIRED.to_string()));
         d.enabled = false;
         assert_eq!(validate(&d), Ok(()));
-        for bad in ["", "0", "-1", "x", "1.5"] {
+        for bad in ["", "0", "-1", "x", "1.5", "721"] {
             let mut d = draft();
             d.session_hours = bad.to_string();
             assert_eq!(validate(&d), Err(HOURS_INVALID.to_string()), "{bad:?}");

@@ -1295,8 +1295,9 @@ pub fn unreachable_message(base: &str) -> String {
     )
 }
 
-fn http_error_message(code: u16, path: &str, body: &str) -> String {
-    let detail = serde_json::from_str::<Value>(body)
+/// The `error` text of a JSON error body, else the trimmed body.
+fn error_detail(body: &str) -> String {
+    serde_json::from_str::<Value>(body)
         .ok()
         .and_then(|value| {
             value
@@ -1304,7 +1305,18 @@ fn http_error_message(code: u16, path: &str, body: &str) -> String {
                 .and_then(|error| error.as_str())
                 .map(str::to_string)
         })
-        .unwrap_or_else(|| body.trim().to_string());
+        .unwrap_or_else(|| body.trim().to_string())
+}
+
+/// `retry_after` is the `Retry-After` header (seconds) of a 429; it is kept
+/// at the end of the message as `Retry-After: N` for `auth::map_error`.
+fn http_error_message(code: u16, path: &str, body: &str, retry_after: Option<&str>) -> String {
+    let mut detail = error_detail(body);
+    if let (429, Some(seconds)) = (code, retry_after.map(str::trim)) {
+        if !seconds.is_empty() {
+            detail = format!("{detail}; Retry-After: {seconds}");
+        }
+    }
     if code == 403 && detail == "forbidden" {
         // The viewer role hit a mutating or secret-revealing endpoint.
         return crate::auth::VIEWER_HINT.to_string();
@@ -1333,11 +1345,15 @@ fn get_json<T: DeserializeOwned>(
             ))
         }),
         Err(ureq::Error::Status(401, _)) => Err(FetchError::Unauthorized),
-        Err(ureq::Error::Status(code, response)) => Err(FetchError::Other(http_error_message(
-            code,
-            path,
-            &response.into_string().unwrap_or_default(),
-        ))),
+        Err(ureq::Error::Status(code, response)) => {
+            let retry_after = response.header("Retry-After").map(str::to_string);
+            Err(FetchError::Other(http_error_message(
+                code,
+                path,
+                &response.into_string().unwrap_or_default(),
+                retry_after.as_deref(),
+            )))
+        }
         Err(_) => Err(FetchError::Other(unreachable_message(base))),
     }
 }
@@ -1467,12 +1483,21 @@ fn send_request_full(
                 .map_err(|err| format!("Error al leer la respuesta de {path}: {err}"))?;
             Ok((bytes, disposition))
         }
-        Err(ureq::Error::Status(401, _)) => Err(UNAUTHORIZED_MESSAGE.to_string()),
-        Err(ureq::Error::Status(code, response)) => Err(http_error_message(
-            code,
-            path,
-            &response.into_string().unwrap_or_default(),
-        )),
+        Err(ureq::Error::Status(code, response)) => {
+            let retry_after = response.header("Retry-After").map(str::to_string);
+            let body = response.into_string().unwrap_or_default();
+            // A 401 is a rejected token, except the directory's "bad
+            // credentials" answer (login and the settings test).
+            if code == 401 && error_detail(&body) != crate::auth::SERVER_INVALID_CREDENTIALS {
+                return Err(UNAUTHORIZED_MESSAGE.to_string());
+            }
+            Err(http_error_message(
+                code,
+                path,
+                &body,
+                retry_after.as_deref(),
+            ))
+        }
         Err(_) => Err(unreachable_message(base)),
     }
 }

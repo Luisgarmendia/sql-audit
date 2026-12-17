@@ -257,23 +257,117 @@ pub fn wipe_passwords(body: &mut Value) {
     }
 }
 
+/// Exact `error` text of the server's bad-credentials answer (401).
+pub const SERVER_INVALID_CREDENTIALS: &str = "invalid username or password";
+
+/// Server error strings (login, directory settings and test) and their
+/// Spanish text; checked in order against the raw message.
+const KNOWN_ERRORS: &[(&str, &str)] = &[
+    ("directory login is not configured", NOT_CONFIGURED),
+    (SERVER_INVALID_CREDENTIALS, INVALID_CREDENTIALS),
+    ("user is not in an allowed group", NOT_IN_GROUP),
+    (
+        "directory unavailable",
+        "El directorio no está disponible: revisa la conexión con el servidor de directorio",
+    ),
+    (
+        "directory is not configured",
+        "El directorio no está configurado: guarda la URL y el DN base antes de probar",
+    ),
+    (
+        "username and password are required",
+        "Escribe el usuario y la contraseña",
+    ),
+    (
+        "directory settings storage is not available",
+        "El servidor no puede guardar la configuración del directorio (almacenamiento no disponible)",
+    ),
+    (
+        "bind_password required when url or bind_dn changes",
+        BIND_PASSWORD_REQUIRED,
+    ),
+    (
+        "url must be ldaps://",
+        "La URL debe ser ldaps://host[:puerto], o ldap://host[:puerto] con StartTLS",
+    ),
+    ("plain ldap:// requires start_tls", crate::ldap::PLAIN_LDAP),
+    (
+        "user_filter must contain {username}",
+        "El filtro de usuario debe contener {username}",
+    ),
+    (
+        "ca_pem must contain a PEM certificate",
+        "La CA debe contener un certificado en formato PEM",
+    ),
+    (
+        "session_hours must be between 1 and 720",
+        crate::ldap::HOURS_INVALID,
+    ),
+    (
+        "base_dn is required when enabled",
+        "El DN base es obligatorio para habilitar el directorio",
+    ),
+    (
+        "admin_group_dn or viewer_group_dn is required when enabled",
+        "Indica al menos un grupo (administradores o lectores) para habilitar el directorio",
+    ),
+    (
+        "invalid JSON body",
+        "Petición no válida: JSON incorrecto o campo desconocido",
+    ),
+    (
+        "request body too large",
+        "La petición es demasiado grande",
+    ),
+];
+
+/// Seconds of the `Retry-After: N` the API layer appends to a 429 message.
+fn retry_after_seconds(raw: &str) -> Option<u64> {
+    let (_, rest) = raw.split_once("Retry-After:")?;
+    let digits: String = rest
+        .trim_start()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().ok()
+}
+
+/// "45 s", "5 min", "1 min 30 s".
+pub fn wait_text(seconds: u64) -> String {
+    let (minutes, rest) = (seconds / 60, seconds % 60);
+    match (minutes, rest) {
+        (0, rest) => format!("{rest} s"),
+        (minutes, 0) => format!("{minutes} min"),
+        (minutes, rest) => format!("{minutes} min {rest} s"),
+    }
+}
+
+/// Lockout text, with the wait when the server said how long.
+pub fn locked_out_message(retry_after: Option<u64>) -> String {
+    match retry_after {
+        Some(seconds) => format!(
+            "Demasiados intentos fallidos: espera {} antes de volver a intentarlo",
+            wait_text(seconds)
+        ),
+        None => LOCKED_OUT.to_string(),
+    }
+}
+
 /// Spanish text for the API errors the login and directory screens know;
 /// anything else stays raw.
 pub fn map_error(raw: &str) -> String {
-    if raw.contains("directory login is not configured") {
-        NOT_CONFIGURED.to_string()
-    } else if raw.contains("invalid username or password") {
-        INVALID_CREDENTIALS.to_string()
-    } else if raw.contains("user is not in an allowed group") {
-        NOT_IN_GROUP.to_string()
-    } else if raw.contains("HTTP 429") || raw.contains("too many") {
-        LOCKED_OUT.to_string()
-    } else if raw.contains("HTTP 403") && raw.contains("forbidden") {
-        VIEWER_HINT.to_string()
-    } else if raw.contains("HTTP 400") && raw.contains("bind password") {
-        BIND_PASSWORD_REQUIRED.to_string()
-    } else {
-        raw.to_string()
+    if raw.contains("HTTP 429") || raw.contains("too many failed login attempts") {
+        return locked_out_message(retry_after_seconds(raw));
+    }
+    if raw.contains("HTTP 403") && raw.contains("forbidden") {
+        return VIEWER_HINT.to_string();
+    }
+    if let Some((_, detail)) = raw.split_once("directory test failed: ") {
+        return format!("Falló la prueba del directorio: {detail}");
+    }
+    match KNOWN_ERRORS.iter().find(|(needle, _)| raw.contains(needle)) {
+        Some((_, text)) => (*text).to_string(),
+        None => raw.to_string(),
     }
 }
 
@@ -617,11 +711,93 @@ mod tests {
         assert_eq!(map_error(&wrap(403, "forbidden")), VIEWER_HINT);
         assert_eq!(map_error(&wrap(429, "locked")), LOCKED_OUT);
         assert_eq!(
-            map_error(&wrap(400, "bind password required")),
+            map_error(&wrap(
+                400,
+                "bind_password required when url or bind_dn changes"
+            )),
             BIND_PASSWORD_REQUIRED
         );
         let other = wrap(500, "boom");
         assert_eq!(map_error(&other), other);
+    }
+
+    #[test]
+    fn every_directory_settings_error_of_the_server_is_spanish() {
+        let wrap = |code: u16, body: &str| {
+            format!("El plano de control devolvió HTTP {code} para /api/settings/ldap: {body}")
+        };
+        for server in [
+            "url must be ldaps://host[:port] or ldap://host[:port] with start_tls",
+            "plain ldap:// requires start_tls; credentials would travel in clear",
+            "user_filter must contain {username}",
+            "ca_pem must contain a PEM certificate",
+            "session_hours must be between 1 and 720",
+            "base_dn is required when enabled",
+            "admin_group_dn or viewer_group_dn is required when enabled",
+            "bind_password required when url or bind_dn changes",
+            "directory settings storage is not available",
+            "invalid JSON body",
+            "request body too large",
+            "directory is not configured",
+            "username and password are required",
+            "directory unavailable",
+        ] {
+            let mapped = map_error(&wrap(400, server));
+            assert_ne!(mapped, wrap(400, server), "{server}");
+            assert!(!mapped.contains("HTTP"), "{server}: {mapped}");
+        }
+        assert_eq!(
+            map_error(&wrap(400, "session_hours must be between 1 and 720")),
+            crate::ldap::HOURS_INVALID
+        );
+        assert_eq!(
+            map_error(&wrap(400, "plain ldap:// requires start_tls; x")),
+            crate::ldap::PLAIN_LDAP
+        );
+        assert_eq!(
+            map_error(&wrap(502, "directory test failed: dial tcp: i/o timeout")),
+            "Falló la prueba del directorio: dial tcp: i/o timeout"
+        );
+        let unknown = wrap(400, "something new");
+        assert_eq!(map_error(&unknown), unknown);
+    }
+
+    #[test]
+    fn lockout_shows_the_wait_from_retry_after() {
+        let raw = |detail: &str| {
+            format!("El plano de control devolvió HTTP 429 para /api/auth/login: {detail}")
+        };
+        assert_eq!(
+            map_error(&raw(
+                "too many failed login attempts; try again later; Retry-After: 300"
+            )),
+            "Demasiados intentos fallidos: espera 5 min antes de volver a intentarlo"
+        );
+        assert_eq!(
+            map_error(&raw("too many failed login attempts; Retry-After: 90")),
+            "Demasiados intentos fallidos: espera 1 min 30 s antes de volver a intentarlo"
+        );
+        assert_eq!(
+            map_error(&raw("too many failed login attempts; Retry-After: 45")),
+            "Demasiados intentos fallidos: espera 45 s antes de volver a intentarlo"
+        );
+        assert_eq!(
+            map_error(&raw("too many failed login attempts")),
+            LOCKED_OUT
+        );
+    }
+
+    #[test]
+    fn the_admin_token_me_answer_has_a_null_expiry_and_never_expires() {
+        let me = parse_me(
+            br#"{"user":{"username":"admin","display_name":"Administrator","role":"admin"},"expires_at":null,"method":"admin_token"}"#,
+        )
+        .unwrap();
+        assert_eq!(me.expires_at, None);
+        assert_eq!(me.method, Method::AdminToken);
+        assert_eq!(me.user.role, Role::Admin);
+        assert_eq!(me.user.shown_name(), "Administrator");
+        assert!(!me.is_expired(at("2099-01-01T00:00:00Z")));
     }
 
     #[test]
@@ -729,6 +905,14 @@ mod tests {
         status: &'static str,
         body: &'static str,
     ) -> (String, std::thread::JoinHandle<String>) {
+        serve_once_with(status, "", body)
+    }
+
+    fn serve_once_with(
+        status: &'static str,
+        extra_headers: &'static str,
+        body: &'static str,
+    ) -> (String, std::thread::JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         let handle = std::thread::spawn(move || {
@@ -760,7 +944,7 @@ mod tests {
                 }
             }
             let response = format!(
-                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
             stream.write_all(response.as_bytes()).unwrap();
@@ -817,8 +1001,13 @@ mod tests {
             ),
             (
                 "429 Too Many Requests",
-                r#"{"error":"too many attempts"}"#,
+                r#"{"error":"too many failed login attempts; try again later"}"#,
                 LOCKED_OUT,
+            ),
+            (
+                "502 Bad Gateway",
+                r#"{"error":"directory unavailable"}"#,
+                "El directorio no está disponible: revisa la conexión con el servidor de directorio",
             ),
         ] {
             let (base, server) = serve_once(status, body);
@@ -826,6 +1015,42 @@ mod tests {
             server.join().unwrap();
             assert_eq!(err, expected, "{status}");
         }
+    }
+
+    #[test]
+    fn login_429_reads_the_retry_after_header() {
+        let (base, server) = serve_once_with(
+            "429 Too Many Requests",
+            "Retry-After: 300\r\n",
+            r#"{"error":"too many failed login attempts; try again later"}"#,
+        );
+        let err = login(&base, &TlsConfig::default(), "lf", "pw".to_string()).unwrap_err();
+        server.join().unwrap();
+        assert_eq!(
+            err,
+            "Demasiados intentos fallidos: espera 5 min antes de volver a intentarlo"
+        );
+    }
+
+    #[test]
+    fn a_401_with_bad_credentials_is_not_a_rejected_token() {
+        // Directory test with wrong credentials, sent with a valid token.
+        let (base, server) = serve_once(
+            "401 Unauthorized",
+            r#"{"error":"invalid username or password"}"#,
+        );
+        let err = api::send_request(
+            &base,
+            "tok",
+            &TlsConfig::default(),
+            "POST",
+            "/api/settings/ldap/test",
+            Some(&json!({})),
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+        server.join().unwrap();
+        assert_eq!(map_error(&err), INVALID_CREDENTIALS);
     }
 
     #[test]

@@ -4506,16 +4506,31 @@ impl ControlPlane {
             .gap(px(6.0))
             .pb(px(6.0))
             .child(
-                action_button("instances-add", "+ Añadir servidor (n)", theme().text)
-                    .on_click(cx.listener(|this, _, _, cx| this.open_add_server_form(cx))),
+                gated_button(
+                    self.can_mutate(),
+                    "instances-add",
+                    "+ Añadir servidor (n)",
+                    theme().text,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.open_add_server_form(cx))),
             )
             .child(
-                action_button("instances-edit", "Editar seleccionada (e)", theme().text)
-                    .on_click(cx.listener(|this, _, _, cx| this.edit_selected_instance(cx))),
+                gated_button(
+                    self.can_mutate(),
+                    "instances-edit",
+                    "Editar seleccionada (e)",
+                    theme().text,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.edit_selected_instance(cx))),
             )
             .child(
-                action_button("instances-prepare", "Preparar agente (p)", theme().text)
-                    .on_click(cx.listener(|this, _, _, cx| this.ask_prepare_os(cx))),
+                gated_button(
+                    self.can_mutate(),
+                    "instances-prepare",
+                    "Preparar agente (p)",
+                    theme().text,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.ask_prepare_os(cx))),
             )
             .child(
                 action_button("instances-scripts", "Scripts SQL (s)", theme().text)
@@ -4758,7 +4773,14 @@ impl ControlPlane {
         } else {
             for (index, agent) in agents.iter().enumerate() {
                 let is_selected = index == selected;
-                rows.push(agent_row(agent, index, is_selected, now, cx));
+                rows.push(agent_row(
+                    agent,
+                    index,
+                    is_selected,
+                    now,
+                    self.can_mutate(),
+                    cx,
+                ));
             }
         }
         let scroll = div()
@@ -4834,12 +4856,22 @@ impl ControlPlane {
                     .items_center()
                     .gap(px(6.0))
                     .child(
-                        action_button("alarms-new-rule", "+ Nueva regla (n)", theme().text)
-                            .on_click(cx.listener(|this, _, _, cx| this.open_rule_form(cx))),
+                        gated_button(
+                            self.can_mutate(),
+                            "alarms-new-rule",
+                            "+ Nueva regla (n)",
+                            theme().text,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.open_rule_form(cx))),
                     )
                     .child(
-                        action_button("alarms-template", "Plantilla (t)", theme().text)
-                            .on_click(cx.listener(|this, _, _, cx| this.create_template_rule(cx))),
+                        gated_button(
+                            self.can_mutate(),
+                            "alarms-template",
+                            "Plantilla (t)",
+                            theme().text,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.create_template_rule(cx))),
                     ),
             );
         let incident_filters = in_incidents.then(|| {
@@ -4965,7 +4997,8 @@ impl ControlPlane {
                             .px(px(6.0))
                             .w(px(actions_width(&INCIDENT_ACTION_LABELS)))
                             .child(
-                                action_button(
+                                gated_button(
+                                    self.can_mutate(),
                                     SharedString::from(format!("incident-ack-{}", incident.id)),
                                     "reconocer (a)",
                                     theme().success,
@@ -4978,7 +5011,8 @@ impl ControlPlane {
                                 )),
                             )
                             .child(
-                                action_button(
+                                gated_button(
+                                    self.can_mutate(),
                                     SharedString::from(format!("incident-resolve-{}", incident.id)),
                                     "resolver (x)",
                                     theme().accent,
@@ -5067,7 +5101,8 @@ impl ControlPlane {
                             .px(px(6.0))
                             .w(px(actions_width(&RULE_ACTION_LABELS)))
                             .child(
-                                action_button(
+                                gated_button(
+                                    self.can_mutate(),
                                     SharedString::from(format!("rule-toggle-{}", rule.id)),
                                     if rule.enabled {
                                         "deshabilitar (e)"
@@ -5084,7 +5119,8 @@ impl ControlPlane {
                                 )),
                             )
                             .child(
-                                action_button(
+                                gated_button(
+                                    self.can_mutate(),
                                     SharedString::from(format!("rule-delete-{}", rule.id)),
                                     if pending_delete {
                                         "confirmar eliminar"
@@ -5482,8 +5518,13 @@ impl ControlPlane {
                 )
                 .child(retention_field)
                 .child(
-                    action_button("settings-save-retention", "Guardar", theme().success)
-                        .on_click(cx.listener(|this, _, _, cx| this.submit_retention(cx))),
+                    gated_button(
+                        self.can_mutate(),
+                        "settings-save-retention",
+                        "Guardar",
+                        theme().success,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.submit_retention(cx))),
                 ),
         )
         .child(
@@ -6529,6 +6570,36 @@ fn action_button(
                 .bg(rgb(theme().accent_soft))
                 .border_color(rgb(theme().sel_bar))
         })
+}
+
+/// Button of a mutating action. A viewer sees it muted, without hover; the
+/// caller's click handler still runs and answers with the viewer hint.
+fn gated_button(
+    allowed: bool,
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    color: u32,
+) -> Stateful<Div> {
+    if allowed {
+        return action_button(id, label, color);
+    }
+    div()
+        .id(id.into())
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .h(px(22.0))
+        .px(px(8.0))
+        .rounded_sm()
+        .whitespace_nowrap()
+        .border_1()
+        .border_color(rgb(theme().line))
+        .bg(rgb(theme().bg2))
+        .cursor_default()
+        .text_size(px(10.5))
+        .text_color(rgb(theme().faint))
+        .child(label.into())
 }
 
 fn pager_button(id: &'static str, label: &'static str, enabled: bool) -> Stateful<Div> {
@@ -7878,6 +7949,7 @@ fn agent_row(
     index: usize,
     is_selected: bool,
     now: DateTime<Utc>,
+    can_mutate: bool,
     cx: &mut Context<ControlPlane>,
 ) -> AnyElement {
     let update_cell = match api::update_badge(agent) {
@@ -7900,7 +7972,8 @@ fn agent_row(
                         .child(badge),
                 )
                 .child(
-                    action_button(
+                    gated_button(
+                        can_mutate,
                         SharedString::from(format!("agent-update-{}", agent.id)),
                         "Actualizar (u)",
                         theme().text,

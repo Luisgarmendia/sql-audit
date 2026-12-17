@@ -800,8 +800,13 @@ impl ControlPlane {
                     .items_center()
                     .gap(px(6.0))
                     .child(
-                        action_button("noise-new-rule", "+ nueva regla (n)", theme().text)
-                            .on_click(cx.listener(|this, _, _, cx| this.open_noise_form(cx))),
+                        gated_button(
+                            self.can_mutate(),
+                            "noise-new-rule",
+                            "+ nueva regla (n)",
+                            theme().text,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.open_noise_form(cx))),
                     )
                     .child(
                         action_button(
@@ -1021,7 +1026,8 @@ impl ControlPlane {
                 .child("✓ excluido")
                 .into_any_element()
         } else {
-            action_button(
+            gated_button(
+                self.can_mutate(),
                 SharedString::from(format!("noise-exclude-{field}-{index}")),
                 "Excluir",
                 theme().warn,
@@ -1191,7 +1197,8 @@ impl ControlPlane {
                 fixed_cell(div(), actions_width(&["○ deshabilitada"]))
                     .px(px(4.0))
                     .child(
-                        action_button(
+                        gated_button(
+                            self.can_mutate(),
                             SharedString::from(format!("noise-toggle-{index}")),
                             state_label,
                             state_color,
@@ -1206,7 +1213,8 @@ impl ControlPlane {
                 fixed_cell(div(), actions_width(&["Eliminar (d)"]))
                     .px(px(4.0))
                     .child(
-                        action_button(
+                        gated_button(
+                            self.can_mutate(),
                             SharedString::from(format!("noise-delete-{index}")),
                             if confirming {
                                 "¿Confirmar?"

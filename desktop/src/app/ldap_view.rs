@@ -16,7 +16,7 @@ impl ControlPlane {
     /// Loads the saved directory settings (Settings view open / refresh).
     /// Viewers cannot read them (403), so they never ask.
     pub(super) fn refresh_ldap(&mut self, cx: &mut Context<Self>) {
-        if self.startup_error.is_some() || !auth::can_mutate(self.session.as_ref()) {
+        if self.startup_error.is_some() || !self.session_is_admin() {
             return;
         }
         let Some(token) = self.token.clone() else {

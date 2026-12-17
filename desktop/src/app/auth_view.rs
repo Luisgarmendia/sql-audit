@@ -15,6 +15,19 @@ impl ControlPlane {
         self.startup_error.is_none() && (self.token.is_none() || self.unauthorized)
     }
 
+    /// Settings under `/api/settings/*` answer 403 to viewers (GET too): they
+    /// are only requested once `/api/auth/me` has confirmed an admin.
+    pub(super) fn session_is_admin(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|session| session.user.role == auth::Role::Admin)
+    }
+
+    /// False for a known viewer: mutating buttons then look disabled.
+    pub(super) fn can_mutate(&self) -> bool {
+        auth::can_mutate(self.session.as_ref())
+    }
+
     /// Viewers cannot change anything: shows the hint and returns true so the
     /// caller stops. Also guards the shortcuts, not only the buttons.
     pub(super) fn deny_viewer(&mut self, cx: &mut Context<Self>) -> bool {
@@ -85,6 +98,15 @@ impl ControlPlane {
         }
     }
 
+    /// Adopts the session and loads what only an admin may read.
+    fn set_session(&mut self, session: auth::Session, cx: &mut Context<Self>) {
+        self.session = Some(session);
+        if self.view == View::Settings {
+            self.refresh_smtp(cx);
+            self.refresh_ldap(cx);
+        }
+    }
+
     /// `GET /api/auth/me`: who the token belongs to. A server without the
     /// endpoint (404) means a plain admin token.
     pub(super) fn refresh_me(&mut self, cx: &mut Context<Self>) {
@@ -108,11 +130,11 @@ impl ControlPlane {
                     return;
                 }
                 match result {
-                    Ok(session) => this.session = Some(session),
+                    Ok(session) => this.set_session(session, cx),
                     Err(api::FetchError::Unauthorized) => this.on_unauthorized(),
                     Err(api::FetchError::Other(message)) => {
                         if message.contains("HTTP 404") && this.session.is_none() {
-                            this.session = Some(auth::Session::admin_token());
+                            this.set_session(auth::Session::admin_token(), cx);
                         }
                     }
                 }

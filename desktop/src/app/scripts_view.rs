@@ -91,9 +91,6 @@ impl ControlPlane {
     }
 
     pub(super) fn open_scripts(&mut self, cx: &mut Context<Self>) {
-        if self.deny_viewer(cx) {
-            return;
-        }
         let Some(instance_id) = self.snapshot.as_ref().and_then(|snapshot| {
             snapshot
                 .instances
@@ -189,6 +186,10 @@ impl ControlPlane {
     }
 
     fn generate_script(&mut self, cx: &mut Context<Self>) {
+        // The catalogue is readable, but `scripts/{name}` is admin only.
+        if self.deny_viewer(cx) {
+            return;
+        }
         let Some(token) = self.token.clone() else {
             self.set_notice(api::UNAUTHORIZED_MESSAGE, theme().danger, cx);
             return;
