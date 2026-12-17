@@ -7098,6 +7098,31 @@ fn event_field_display(event: &Event, field: &str, now: DateTime<Utc>) -> String
     }
 }
 
+/// Marker the agent appends when it cuts the statement at the byte cap.
+const STATEMENT_TRUNCATION_MARKER: &str = " [truncated]";
+
+/// Whether the agent cut the statement at the byte cap.
+fn statement_is_truncated(statement: &str) -> bool {
+    statement.ends_with(STATEMENT_TRUNCATION_MARKER)
+}
+
+/// Statement text without the truncation marker.
+fn statement_body(statement: &str) -> &str {
+    statement
+        .strip_suffix(STATEMENT_TRUNCATION_MARKER)
+        .unwrap_or(statement)
+}
+
+/// Statement of the detail view with its truncation flag; `None` when the
+/// event carries no statement text.
+fn statement_lines(event: &Event) -> Option<(&str, bool)> {
+    let statement = event
+        .statement
+        .as_deref()
+        .filter(|text| !text.trim().is_empty())?;
+    Some((statement_body(statement), statement_is_truncated(statement)))
+}
+
 /// Pretty-printed raw payload (`{}` when the event carries none).
 fn raw_json_text(event: &Event) -> String {
     let raw = format::pretty_raw_json(&event.raw);
@@ -7125,6 +7150,7 @@ fn event_json_text(event: &Event) -> String {
         "client_host": event.client_host,
         "application_name": event.application_name,
         "object_name": event.object_name,
+        "statement": event.statement,
         "success": event.success,
         "severity": event.severity,
         "session_id": event.session_id,
@@ -7191,6 +7217,45 @@ fn fact_item(
                     this.copy_text(event_field_label(field), copy.clone(), cx);
                 })),
         )
+}
+
+/// Dedicated "Sentencia" section of the event detail, shown only when the
+/// event carries statement text. The statement is plain text (never markup)
+/// in the monospace font, wrapped to the available width.
+fn statement_section(event: &Event) -> Option<Div> {
+    let (body, truncated) = statement_lines(event)?;
+    let mut header = div().flex().items_center().gap(px(6.0)).child(
+        div()
+            .text_size(px(9.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(theme().faint))
+            .child("Sentencia"),
+    );
+    if truncated {
+        header = header.child(
+            div()
+                .text_size(px(9.5))
+                .text_color(rgb(theme().muted))
+                .child("(truncada)"),
+        );
+    }
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .w_full()
+            .child(header)
+            .child(
+                div()
+                    .id(SharedString::from(format!("statement-{}", event.id)))
+                    .font_family(MONO)
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme().detail_text))
+                    .whitespace_normal()
+                    .child(body.to_string()),
+            ),
+    )
 }
 
 fn render_event_detail(
@@ -7304,7 +7369,8 @@ fn render_event_detail(
                         .flex_1()
                         .min_w_0()
                         .gap(px(8.0))
-                        .children(fact_rows),
+                        .children(fact_rows)
+                        .children(statement_section(event)),
                 )
                 .child(raw_block),
         )
@@ -9433,6 +9499,7 @@ mod tests {
             client_host: None,
             application_name: Some("SSMS".to_string()),
             object_name: Some("dbo.t".to_string()),
+            statement: None,
             success: false,
             severity: "info".to_string(),
             session_id: "s1".to_string(),
@@ -9497,6 +9564,41 @@ mod tests {
             "—"
         );
         assert!(EVENT_FIELDS.contains(&"application_name"));
+    }
+
+    #[test]
+    fn statement_truncation_marker_is_detected_and_stripped() {
+        let cut = format!("DROP TABLE dbo.Clientes{STATEMENT_TRUNCATION_MARKER}");
+        assert!(statement_is_truncated(&cut));
+        assert_eq!(statement_body(&cut), "DROP TABLE dbo.Clientes");
+        assert!(!statement_is_truncated("DROP TABLE dbo.Clientes"));
+        assert_eq!(
+            statement_body("DROP TABLE dbo.Clientes"),
+            "DROP TABLE dbo.Clientes"
+        );
+        assert_eq!(statement_body(""), "");
+    }
+
+    #[test]
+    fn event_statement_lines_skip_absent_and_blank_text() {
+        let mut event = sample_event();
+        assert_eq!(statement_lines(&event), None);
+        event.statement = Some("   ".to_string());
+        assert_eq!(statement_lines(&event), None);
+        event.statement = Some("SELECT 1".to_string());
+        assert_eq!(statement_lines(&event), Some(("SELECT 1", false)));
+        event.statement = Some(format!("SELECT 1{STATEMENT_TRUNCATION_MARKER}"));
+        assert_eq!(statement_lines(&event), Some(("SELECT 1", true)));
+    }
+
+    #[test]
+    fn event_json_includes_the_statement_when_present() {
+        let mut event = sample_event();
+        let full: serde_json::Value = serde_json::from_str(&event_json_text(&event)).unwrap();
+        assert!(full["statement"].is_null());
+        event.statement = Some("SELECT 1".to_string());
+        let full: serde_json::Value = serde_json::from_str(&event_json_text(&event)).unwrap();
+        assert_eq!(full["statement"], "SELECT 1");
     }
 
     #[test]
