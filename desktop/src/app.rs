@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
 use gpui::{
-    anchored, deferred, div, point, prelude::*, px, rgb, rgba, AnchoredPositionMode, AnyElement,
+    anchored, deferred, div, point, prelude::*, px, rgb, AnchoredPositionMode, AnyElement,
     ClipboardItem, Context, Div, FocusHandle, FontWeight, KeyDownEvent, Keystroke, MouseButton,
     Render, ScrollHandle, SharedString, Stateful, Window,
 };
@@ -19,7 +19,7 @@ use crate::backup;
 use crate::dropdown;
 use crate::format;
 use crate::ldap;
-use crate::save_dialog::{self, QuickFolder, SavePrompt};
+use crate::save_dialog;
 use crate::smtp;
 use crate::theme::{self, theme};
 use crate::titlebar;
@@ -807,9 +807,8 @@ pub struct ControlPlane {
     instance_detail_generation: u64,
     noise: noise_view::NoiseState,
     scripts: Option<scripts_view::ScriptsState>,
-    save_prompt: SavePrompt,
-    pending_save: Option<PendingSave>,
-    last_save_folder: Option<String>,
+    save_dialog_open: bool,
+    last_save_folder: Option<std::path::PathBuf>,
     storage: Option<api::StorageInfo>,
     storage_loading: bool,
     storage_error: Option<String>,
@@ -883,8 +882,7 @@ impl ControlPlane {
             instance_detail_generation: 0,
             noise: noise_view::NoiseState::new(),
             scripts: None,
-            save_prompt: SavePrompt::default(),
-            pending_save: None,
+            save_dialog_open: false,
             last_save_folder: None,
             storage: None,
             storage_loading: false,
@@ -2039,60 +2037,6 @@ impl ControlPlane {
         }
     }
 
-    fn on_save_chooser_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let Keystroke { key, key_char, .. } = &event.keystroke;
-        let pressed = key.as_str();
-        let (primary, alt) = key_modifiers(&event.keystroke);
-        match pressed {
-            "escape" => {
-                self.cancel_save_chooser(cx);
-                return;
-            }
-            "enter" if !event.is_held => {
-                self.confirm_save_chooser(cx);
-                return;
-            }
-            "v" if primary => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    let line = text.lines().next().unwrap_or("").trim_end().to_string();
-                    if let Some(chooser) = self.save_prompt.chooser_mut() {
-                        chooser.push_text(&line);
-                        cx.notify();
-                    }
-                }
-                return;
-            }
-            "backspace" => {
-                if let Some(chooser) = self.save_prompt.chooser_mut() {
-                    chooser.backspace();
-                    cx.notify();
-                }
-                return;
-            }
-            "space" if !primary && !alt => {
-                if let Some(chooser) = self.save_prompt.chooser_mut() {
-                    chooser.push_char(' ');
-                    cx.notify();
-                }
-                return;
-            }
-            _ => {}
-        }
-        if primary || alt {
-            return;
-        }
-        if let Some(text) = key_char.as_deref() {
-            if !text.chars().any(char::is_control) {
-                if let Some(chooser) = self.save_prompt.chooser_mut() {
-                    for ch in text.chars() {
-                        chooser.push_char(ch);
-                    }
-                    cx.notify();
-                }
-            }
-        }
-    }
-
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let Keystroke { key, .. } = &event.keystroke;
         let (primary, alt) = key_modifiers(&event.keystroke);
@@ -2103,10 +2047,6 @@ impl ControlPlane {
         }
         if pressed == "f2" && !event.is_held {
             self.toggle_theme(cx);
-            return;
-        }
-        if self.save_prompt.is_open() {
-            self.on_save_chooser_key(event, cx);
             return;
         }
         if primary && pressed.eq_ignore_ascii_case("q") {
@@ -2920,89 +2860,78 @@ impl ControlPlane {
         self.open_save_chooser(filename, PendingSave::Installer { instance_id, os }, cx);
     }
 
+    /// Opens the native Save-As dialog (folder + file name) and, once the user
+    /// picks a path, runs the pending save. Cancel writes nothing.
     fn open_save_chooser(
         &mut self,
         filename: String,
         pending: PendingSave,
         cx: &mut Context<Self>,
     ) {
-        let default_folder = save_dialog::current_default_save_folder();
-        self.save_prompt
-            .open(filename, self.last_save_folder.as_deref(), &default_folder);
-        self.pending_save = Some(pending);
+        if self.save_dialog_open {
+            return;
+        }
+        self.save_dialog_open = true;
         self.pending_prepare = None;
         self.search_focused = false;
         self.retention_focused = false;
         self.smtp.blur();
         self.dropdown.close();
         self.notice = None;
-        cx.notify();
-    }
-
-    fn cancel_save_chooser(&mut self, cx: &mut Context<Self>) {
-        self.save_prompt.cancel();
-        if matches!(self.pending_save, Some(PendingSave::Backup)) {
-            self.backup_form = None;
-        }
-        self.pending_save = None;
-        cx.notify();
-    }
-
-    fn confirm_save_chooser(&mut self, cx: &mut Context<Self>) {
-        let Some(pending) = self.pending_save.take() else {
-            self.save_prompt.cancel();
-            cx.notify();
-            return;
-        };
-        match pending {
-            PendingSave::Script { text } => {
-                let outcome = self
-                    .save_prompt
-                    .confirm(|_folder, path| api::save_to_path(path, text.as_bytes()).map(|_| ()));
-                match outcome {
-                    Some(Ok(request)) => {
-                        self.last_save_folder = Some(request.folder.display().to_string());
-                        self.set_notice(
-                            format!("Script guardado: {}", request.path.display()),
-                            theme().success,
+        let folder = save_dialog::current_initial_folder(self.last_save_folder.as_deref());
+        let receiver = cx.prompt_for_new_path(&folder, Some(&filename));
+        let expected = save_dialog::expected_extension(&filename).map(str::to_string);
+        cx.spawn(async move |this, cx| {
+            let picked = receiver.await;
+            let _ = this.update(cx, |this, cx| {
+                this.save_dialog_open = false;
+                match picked {
+                    Ok(Ok(Some(path))) => {
+                        let path = save_dialog::ensure_extension(path, expected.as_deref());
+                        this.last_save_folder = save_dialog::folder_of(&path);
+                        this.finish_save(pending, path, cx);
+                    }
+                    Ok(Ok(None)) | Err(_) => {
+                        if matches!(pending, PendingSave::Backup) {
+                            this.backup_form = None;
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        if matches!(pending, PendingSave::Backup) {
+                            this.backup_form = None;
+                        }
+                        this.set_notice(
+                            format!("No se pudo abrir el diálogo de guardado: {err}"),
+                            theme().danger,
                             cx,
                         );
                     }
-                    Some(Err(_)) => {
-                        self.pending_save = Some(PendingSave::Script { text });
-                        cx.notify();
-                    }
-                    None => {}
                 }
-            }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn finish_save(
+        &mut self,
+        pending: PendingSave,
+        path: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        match pending {
+            PendingSave::Script { text } => match api::save_to_path(&path, text.as_bytes()) {
+                Ok(path) => self.set_notice(
+                    format!("Script guardado: {}", path.display()),
+                    theme().success,
+                    cx,
+                ),
+                Err(message) => self.set_notice(message, theme().danger, cx),
+            },
             PendingSave::Installer { instance_id, os } => {
-                let outcome = self
-                    .save_prompt
-                    .confirm(|folder, _path| api::ensure_folder(folder));
-                match outcome {
-                    Some(Ok(request)) => {
-                        self.start_installer_download(instance_id, os, request, cx);
-                    }
-                    Some(Err(_)) => {
-                        self.pending_save = Some(PendingSave::Installer { instance_id, os });
-                        cx.notify();
-                    }
-                    None => {}
-                }
+                self.start_installer_download(instance_id, os, path, cx);
             }
-            PendingSave::Backup => {
-                let outcome = self
-                    .save_prompt
-                    .confirm(|folder, _path| api::ensure_folder(folder));
-                match outcome {
-                    Some(Ok(request)) => self.start_backup_download(request, cx),
-                    Some(Err(_)) => {
-                        self.pending_save = Some(PendingSave::Backup);
-                        cx.notify();
-                    }
-                    None => self.backup_form = None,
-                }
-            }
+            PendingSave::Backup => self.start_backup_download(path, cx),
         }
     }
 
@@ -3010,7 +2939,7 @@ impl ControlPlane {
         &mut self,
         instance_id: String,
         os: &'static str,
-        request: save_dialog::SaveRequest,
+        path: std::path::PathBuf,
         cx: &mut Context<Self>,
     ) {
         let Some(token) = self.token.clone() else {
@@ -3024,8 +2953,6 @@ impl ControlPlane {
         );
         let api_base = self.api_base.clone();
         let tls = self.tls.clone();
-        let folder_text = request.folder.display().to_string();
-        let path = request.path;
         cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
             let result = executor
@@ -3038,7 +2965,6 @@ impl ControlPlane {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(path) => {
-                        this.last_save_folder = Some(folder_text);
                         this.set_notice(
                             format!("Instalador guardado: {}", path.display()),
                             theme().success,
@@ -3184,7 +3110,7 @@ impl ControlPlane {
         }
     }
 
-    fn start_backup_download(&mut self, request: save_dialog::SaveRequest, cx: &mut Context<Self>) {
+    fn start_backup_download(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
         let Some(mut passphrase) = self
             .backup_form
             .take()
@@ -3200,8 +3126,6 @@ impl ControlPlane {
         self.set_notice("Descargando backup…", theme().accent, cx);
         let api_base = self.api_base.clone();
         let tls = self.tls.clone();
-        let folder_text = request.folder.display().to_string();
-        let path = request.path;
         cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
             let result = executor
@@ -3209,22 +3133,11 @@ impl ControlPlane {
                     let result = api::fetch_backup(&api_base, &token, &tls, &passphrase);
                     backup::wipe(&mut passphrase);
                     let download = result?;
-                    let mut path = path;
-                    if path.extension().is_none() {
-                        if let Some(ext) = download
-                            .filename
-                            .as_deref()
-                            .and_then(|name| std::path::Path::new(name).extension())
-                        {
-                            path.set_extension(ext);
-                        }
-                    }
                     api::save_to_path(&path, &download.bytes)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| match result {
                 Ok(path) => {
-                    this.last_save_folder = Some(folder_text);
                     this.set_notice(
                         format!("Backup guardado: {}", path.display()),
                         theme().success,
@@ -5641,9 +5554,6 @@ impl ControlPlane {
     }
 
     fn key_hints(&self) -> &'static str {
-        if self.save_prompt.is_open() {
-            return "escribe/haz clic en la ruta · carpetas rápidas · Enter/clic Guardar · Esc/clic Cancelar · F2 tema";
-        }
         if self.form.is_some() {
             return "escribe/espacio/clic editar · Tab/↑↓ campo · Enter/clic Guardar · Esc/clic Cancelar · F2 tema";
         }
@@ -5684,188 +5594,6 @@ impl ControlPlane {
             View::Settings => {
                 "e retención · c correo · l directorio · s guardar retención · b backup · F2 tema · r actualizar · 1-8 vistas · q salir"
             }
-        }
-    }
-
-    fn render_save_modal(
-        &self,
-        chooser: &save_dialog::SaveChooser,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let home = save_dialog::current_home();
-        let target = match &self.pending_save {
-            Some(PendingSave::Installer { instance_id, os }) => {
-                format!("guardar instalador {os} para {instance_id}")
-            }
-            Some(PendingSave::Script { .. }) | None => {
-                format!("guardar {}", chooser.filename())
-            }
-            Some(PendingSave::Backup) => format!("guardar backup {}", chooser.filename()),
-        };
-        let error = chooser
-            .error()
-            .map(str::to_string)
-            .or_else(|| save_dialog::current_folder_issue(chooser.folder()));
-        let mut quick_buttons = div().flex().items_center().gap(px(6.0));
-        for quick in QuickFolder::ALL {
-            let home_for_click = home.clone();
-            quick_buttons = quick_buttons.child(
-                action_button(
-                    SharedString::from(format!("save-quick-{}", quick.key())),
-                    quick.label(),
-                    theme().text,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(chooser) = this.save_prompt.chooser_mut() {
-                        chooser.select_quick(home_for_click.as_deref(), quick);
-                        cx.notify();
-                    }
-                })),
-            );
-        }
-        let field_text = format!("{}▏", chooser.folder());
-        div()
-            .id("save-modal")
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .w(px(640.0))
-            .p(px(16.0))
-            .bg(rgb(theme().bg2))
-            .border_1()
-            .border_color(rgb(theme().sel_bar))
-            .rounded_sm()
-            .child(
-                div()
-                    .flex()
-                    .items_baseline()
-                    .justify_between()
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(theme().text))
-                            .child("Guardar en…"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgb(theme().muted))
-                            .truncate()
-                            .child(target),
-                    ),
-            )
-            .child(
-                div()
-                    .text_size(px(10.0))
-                    .text_color(rgb(theme().faint))
-                    .child("CARPETA DE DESTINO"),
-            )
-            .child(
-                div()
-                    .id("save-folder-field")
-                    .flex()
-                    .items_center()
-                    .h(px(30.0))
-                    .px(px(8.0))
-                    .border_1()
-                    .border_color(rgb(theme().sel_bar))
-                    .rounded_sm()
-                    .bg(rgb(theme().selection))
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        window.focus(&this.focus_handle, cx);
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(12.0))
-                            .text_color(rgb(theme().text))
-                            .child(field_text),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .text_size(px(10.0))
-                            .text_color(rgb(theme().faint))
-                            .child("RÁPIDAS"),
-                    )
-                    .child(quick_buttons),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .child(
-                        div()
-                            .text_size(px(10.0))
-                            .text_color(rgb(theme().faint))
-                            .child("VISTA PREVIA DEL ARCHIVO"),
-                    )
-                    .child(
-                        div()
-                            .id("save-preview")
-                            .text_size(px(11.5))
-                            .text_color(rgb(theme().text))
-                            .whitespace_normal()
-                            .child(chooser.preview()),
-                    ),
-            )
-            .children(error.map(|message| {
-                div()
-                    .text_size(px(11.0))
-                    .text_color(rgb(theme().danger))
-                    .whitespace_normal()
-                    .child(message)
-            }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .pt(px(4.0))
-                    .child(
-                        action_button("save-cancel", "Cancelar (Esc)", theme().muted)
-                            .on_click(cx.listener(|this, _, _, cx| this.cancel_save_chooser(cx))),
-                    )
-                    .child(
-                        action_button("save-confirm", "Guardar (Enter)", theme().success)
-                            .on_click(cx.listener(|this, _, _, cx| this.confirm_save_chooser(cx))),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .text_color(rgb(theme().faint))
-                            .child("Crea la carpeta si todavía no existe."),
-                    ),
-            )
-    }
-
-    fn render_save_overlay(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let overlay = div()
-            .id("save-overlay")
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgba(theme().overlay));
-        match self.save_prompt.chooser() {
-            Some(chooser) => overlay.child(self.render_save_modal(chooser, cx)),
-            None => overlay,
         }
     }
 
@@ -5948,9 +5676,6 @@ impl Render for ControlPlane {
                     .children(self.render_notice(cx))
                     .child(self.render_status_bar()),
             );
-        if self.save_prompt.is_open() {
-            content = content.child(self.render_save_overlay(cx));
-        }
         if self.needs_login() {
             content = self.render_login_screen(cx);
         }

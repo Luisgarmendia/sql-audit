@@ -2040,7 +2040,8 @@ pub fn ensure_folder(folder: &Path) -> Result<(), String> {
         .map_err(|err| format!("No se pudo crear la carpeta {}: {err}", folder.display()))
 }
 
-/// Writes `bytes` to `path`, creating its parent folder when missing.
+/// Writes `bytes` to `path` (creating its parent folder when missing) through a
+/// temp file in the same folder + rename, so no half-written file is left.
 pub fn save_to_path(path: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
     if let Some(parent) = path
         .parent()
@@ -2048,8 +2049,16 @@ pub fn save_to_path(path: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
     {
         ensure_folder(parent)?;
     }
-    std::fs::write(path, bytes)
-        .map_err(|err| format!("No se pudo guardar {}: {err}", path.display()))?;
+    let mut tmp_name = path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
+    tmp_name.push(".part");
+    let tmp = path.with_file_name(tmp_name);
+    if let Err(err) = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("No se pudo guardar {}: {err}", path.display()));
+    }
     Ok(path.to_path_buf())
 }
 
@@ -2142,6 +2151,7 @@ pub fn backup_filename(now: DateTime<Utc>) -> String {
 /// Backup bytes plus the filename the control plane suggested, if any.
 pub struct BackupDownload {
     pub bytes: Vec<u8>,
+    #[allow(dead_code)] // the save dialog suggests its own name
     pub filename: Option<String>,
 }
 
@@ -3349,6 +3359,9 @@ mod tests {
         let written = save_to_path(&path, b"SELECT 1;\n").unwrap();
         assert_eq!(written, path);
         assert_eq!(std::fs::read(&path).unwrap(), b"SELECT 1;\n");
+        save_to_path(&path, b"SELECT 2;\n").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"SELECT 2;\n");
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(&root);
     }
 
