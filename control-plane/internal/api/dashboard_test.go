@@ -38,6 +38,45 @@ type dashBody struct {
 		Ack    int              `json:"ack"`
 		Latest []map[string]any `json:"latest"`
 	} `json:"incidents"`
+	Previous *struct {
+		Events            int64 `json:"events"`
+		Failed            int64 `json:"failed"`
+		FailedLogins      int64 `json:"failed_logins"`
+		DDL               int64 `json:"ddl"`
+		PermissionChanges int64 `json:"permission_changes"`
+	} `json:"previous"`
+	ByDatabase []struct {
+		InstanceID   string `json:"instance_id"`
+		DatabaseName string `json:"database_name"`
+		Count        int64  `json:"count"`
+	} `json:"by_database"`
+	TopObjects []struct {
+		ObjectName string `json:"object_name"`
+		Count      int64  `json:"count"`
+	} `json:"top_objects"`
+	TopApplications []struct {
+		ApplicationName string `json:"application_name"`
+		Count           int64  `json:"count"`
+	} `json:"top_applications"`
+	RecentIncidents []struct {
+		ID          string `json:"id"`
+		RuleID      string `json:"rule_id"`
+		RuleName    string `json:"rule_name"`
+		Status      string `json:"status"`
+		GroupKey    string `json:"group_key"`
+		EventCount  int    `json:"event_count"`
+		OpenedAt    string `json:"opened_at"`
+		LastEventAt string `json:"last_event_at"`
+	} `json:"recent_incidents"`
+	AgentsByVersion []struct {
+		Version string `json:"version"`
+		Count   int64  `json:"count"`
+	} `json:"agents_by_version"`
+	CertsExpiring30d          int64 `json:"certs_expiring_30d"`
+	InstancesWithoutInventory []struct {
+		InstanceID string `json:"instance_id"`
+		Name       string `json:"name"`
+	} `json:"instances_without_inventory"`
 }
 
 func TestDashboardEmptyStoreKeepsArraysNonNull(t *testing.T) {
@@ -107,7 +146,7 @@ func TestDashboardBadRangeAndMethod(t *testing.T) {
 	if w.Code != http.StatusBadRequest || w.Header().Get("Content-Type") != "application/json" {
 		t.Fatalf("bad range = %d %q", w.Code, w.Header().Get("Content-Type"))
 	}
-	if got := decode[map[string]string](t, w)["error"]; got != "range must be 24h, 7d, 30d or all" {
+	if got := decode[map[string]string](t, w)["error"]; got != "range must be 1h, 24h, 7d, 30d or all" {
 		t.Errorf("error = %q", got)
 	}
 	if w := alarmReq(h, "POST", "/api/dashboard", ""); w.Code != http.StatusMethodNotAllowed {
@@ -259,5 +298,219 @@ func TestDashboardShape(t *testing.T) {
 	}](t, w)
 	if got.Totals["events"] != 0 || len(got.Fleet.Items) != 1 || got.Recent == nil || len(got.Recent) != 0 {
 		t.Errorf("scoped = %+v", got)
+	}
+}
+
+func TestDashboard1hRange(t *testing.T) {
+	h, _ := newTestHandler(t)
+	w := alarmReq(h, "GET", "/api/dashboard?range=1h", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", w.Code, w.Body)
+	}
+	body := decode[dashBody](t, w)
+	if body.Range.BucketSeconds != 300 || len(body.Series) != 12 {
+		t.Errorf("bucket = %d series = %d, want 300 and 12", body.Range.BucketSeconds, len(body.Series))
+	}
+	from, err := time.Parse(time.RFC3339, body.Range.From)
+	if err != nil {
+		t.Fatalf("range.from: %v", err)
+	}
+	to, err := time.Parse(time.RFC3339, body.Range.To)
+	if err != nil {
+		t.Fatalf("range.to: %v", err)
+	}
+	if to.Sub(from) != time.Hour {
+		t.Errorf("range = %v..%v, want one hour", from, to)
+	}
+	if body.Previous == nil {
+		t.Error("previous = null for 1h, want the preceding window")
+	}
+}
+
+func TestDashboardInsightsEmptyStoreKeepsArraysNonNull(t *testing.T) {
+	h, _ := newTestHandler(t)
+	for _, target := range []string{"/api/dashboard", "/api/dashboard?range=all"} {
+		w := alarmReq(h, "GET", target, "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s = %d body=%s", target, w.Code, w.Body)
+		}
+		body := decode[dashBody](t, w)
+		if body.ByDatabase == nil || body.TopObjects == nil || body.TopApplications == nil ||
+			body.RecentIncidents == nil || body.AgentsByVersion == nil || body.InstancesWithoutInventory == nil {
+			t.Errorf("%s has a null insight array", target)
+		}
+		if body.CertsExpiring30d != 0 {
+			t.Errorf("%s certs_expiring_30d = %d, want 0", target, body.CertsExpiring30d)
+		}
+		if target == "/api/dashboard?range=all" {
+			if body.Previous != nil {
+				t.Errorf("previous for all = %+v, want null", *body.Previous)
+			}
+		} else if body.Previous == nil || *body.Previous != (struct {
+			Events            int64 `json:"events"`
+			Failed            int64 `json:"failed"`
+			FailedLogins      int64 `json:"failed_logins"`
+			DDL               int64 `json:"ddl"`
+			PermissionChanges int64 `json:"permission_changes"`
+		}{}) {
+			t.Errorf("previous = %+v, want a zero window", body.Previous)
+		}
+	}
+}
+
+func TestDashboardInsightsAndDatabaseScope(t *testing.T) {
+	h, st := newTestHandler(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	host := "10.0.0.1"
+	ev := func(id, instance, database, object, app, category string, ok bool, at time.Time, seq uint64) store.Event {
+		e := store.Event{ID: id, OccurredAt: at, ReceivedAt: at, InstanceID: instance, Engine: "sql_server",
+			Category: category, Action: "A", Principal: "sa", ClientHost: &host, Success: ok, Severity: "info",
+			SessionID: "s", SequenceNo: seq, Raw: "{}"}
+		if database != "" {
+			e.DatabaseName = strPtr(database)
+		}
+		if object != "" {
+			e.ObjectName = strPtr(object)
+		}
+		if app != "" {
+			e.ApplicationName = strPtr(app)
+		}
+		return e
+	}
+	for _, e := range []store.Event{
+		ev("d1", "i1", "db1", "dbo.a", "SSMS", "dml", true, now.Add(-time.Minute), 1),
+		ev("d2", "i1", "db1", "dbo.a", "SSMS", "dml", true, now.Add(-2*time.Minute), 2),
+		ev("d3", "i1", "db2", "dbo.b", "sqlcmd", "ddl", true, now.Add(-3*time.Minute), 3),
+		ev("d4", "i2", "db1", "dbo.c", "SSMS", "login", false, now.Add(-4*time.Minute), 4),
+		ev("d5", "i1", "db1", "dbo.d", "SSMS", "permission", true, now.Add(-25*time.Hour), 5),
+	} {
+		if err := st.Insert(ctx, e); err != nil {
+			t.Fatalf("insert %s: %v", e.ID, err)
+		}
+	}
+
+	w := alarmReq(h, "GET", "/api/dashboard?range=24h&instance=i1&database=db1", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", w.Code, w.Body)
+	}
+	body := decode[dashBody](t, w)
+	if body.Totals["events"] != 2 {
+		t.Errorf("totals = %v, want 2 scoped events", body.Totals)
+	}
+	if len(body.ByDatabase) != 1 || body.ByDatabase[0].InstanceID != "i1" ||
+		body.ByDatabase[0].DatabaseName != "db1" || body.ByDatabase[0].Count != 2 {
+		t.Errorf("by_database = %+v", body.ByDatabase)
+	}
+	if len(body.TopObjects) != 1 || body.TopObjects[0].ObjectName != "dbo.a" || body.TopObjects[0].Count != 2 {
+		t.Errorf("top_objects = %+v", body.TopObjects)
+	}
+	if len(body.TopApplications) != 1 || body.TopApplications[0].ApplicationName != "SSMS" || body.TopApplications[0].Count != 2 {
+		t.Errorf("top_applications = %+v", body.TopApplications)
+	}
+	if body.Previous == nil || body.Previous.Events != 1 || body.Previous.PermissionChanges != 1 {
+		t.Errorf("previous = %+v, want the one permission event of the preceding window", body.Previous)
+	}
+
+	// Dropping the database scope widens the event aggregates to the instance.
+	w = alarmReq(h, "GET", "/api/dashboard?range=24h&instance=i1", "")
+	body = decode[dashBody](t, w)
+	if body.Totals["events"] != 3 || len(body.ByDatabase) != 2 || body.ByDatabase[1].DatabaseName != "db2" {
+		t.Errorf("instance-scoped totals = %v by_database = %+v", body.Totals, body.ByDatabase)
+	}
+}
+
+func TestDashboardFleetHealth(t *testing.T) {
+	h, st := newTestHandler(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	for _, a := range []struct{ id, instance, version string }{
+		{"a1", "i1", "1.0"}, {"a2", "i2", "2.0"}, {"a3", "i3", "2.0"},
+	} {
+		if err := st.UpsertAgent(ctx, a.id, a.instance, a.version, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.ReplaceInventory(ctx, "i1", "db", []store.InventoryTable{{SchemaName: "dbo", TableName: "t"}}, now); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		serial   string
+		notAfter time.Time
+	}{
+		{"soon", now.Add(10 * 24 * time.Hour)},
+		{"later", now.Add(40 * 24 * time.Hour)},
+	} {
+		if err := st.RecordCertificate(ctx, store.IssuedCert{Serial: c.serial, Kind: store.CertKindClient,
+			Identity: "i1", NotBefore: now, NotAfter: c.notAfter, IssuedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	w := alarmReq(h, "GET", "/api/dashboard", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", w.Code, w.Body)
+	}
+	body := decode[dashBody](t, w)
+	if len(body.AgentsByVersion) != 2 || body.AgentsByVersion[0].Version != "2.0" ||
+		body.AgentsByVersion[0].Count != 2 || body.AgentsByVersion[1].Version != "1.0" {
+		t.Errorf("agents_by_version = %+v", body.AgentsByVersion)
+	}
+	if body.CertsExpiring30d != 1 {
+		t.Errorf("certs_expiring_30d = %d, want 1", body.CertsExpiring30d)
+	}
+	if len(body.InstancesWithoutInventory) != 2 || body.InstancesWithoutInventory[0].InstanceID != "i2" ||
+		body.InstancesWithoutInventory[1].InstanceID != "i3" {
+		t.Errorf("instances_without_inventory = %+v", body.InstancesWithoutInventory)
+	}
+}
+
+func TestDashboardRecentIncidentsJSON(t *testing.T) {
+	h, st := newTestHandler(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	rule, err := st.CreateRule(ctx, store.AlarmRule{Name: "rule-a", GroupBy: []string{"principal"}, Threshold: 1,
+		WindowSeconds: 60, NotifyChannel: "log", Enabled: true}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ackInc, err := st.OpenIncident(ctx, rule.ID, "k1", 3, now.Add(-2*time.Minute), now.Add(-time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	openInc, err := st.OpenIncident(ctx, rule.ID, "k2", 1, now.Add(-3*time.Minute), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolvedInc, err := st.OpenIncident(ctx, rule.ID, "k3", 1, now.Add(-4*time.Minute), now.Add(-4*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AckIncident(ctx, ackInc.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ResolveIncident(ctx, resolvedInc.ID, now); err != nil {
+		t.Fatal(err)
+	}
+
+	w := alarmReq(h, "GET", "/api/dashboard", "")
+	body := decode[dashBody](t, w)
+	if len(body.RecentIncidents) != 2 {
+		t.Fatalf("recent_incidents = %+v, want 2", body.RecentIncidents)
+	}
+	first := body.RecentIncidents[0]
+	if first.ID != openInc.ID || first.RuleID != rule.ID || first.RuleName != "rule-a" ||
+		first.Status != "open" || first.GroupKey != "k2" || first.EventCount != 1 ||
+		first.OpenedAt == "" || first.LastEventAt == "" {
+		t.Errorf("recent_incidents[0] = %+v", first)
+	}
+	second := body.RecentIncidents[1]
+	if second.ID != ackInc.ID || second.Status != "ack" || second.EventCount != 3 {
+		t.Errorf("recent_incidents[1] = %+v", second)
+	}
+	for _, inc := range body.RecentIncidents {
+		if inc.ID == resolvedInc.ID {
+			t.Error("resolved incident appears in recent_incidents")
+		}
 	}
 }
