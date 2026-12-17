@@ -250,7 +250,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}
 	var (
 		srvOpts   = grpcServerOptions()
-		ingestOpt []ingest.Option
+		ingestOpt = []ingest.Option{ingest.WithRenewalSigner(authority.IssueClientCertFromCSR)}
 	)
 	if cfg.Insecure {
 		log.Warn("INSECURE MODE: plaintext gRPC, no mTLS and no agent authentication; development only")

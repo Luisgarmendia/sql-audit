@@ -127,6 +127,19 @@ message HeartbeatResponse {
   bool config_changed = 1;
 }
 
+// RenewCertificateRequest carries a CSR signed by a locally generated agent key.
+message RenewCertificateRequest {
+  bytes csr_pem = 1;
+}
+
+// RenewCertificateResponse carries the renewed client certificate chain.
+message RenewCertificateResponse {
+  bytes certificate_pem = 1;
+  bytes chain_pem = 2;
+  // NotAfter of the issued certificate in UTC Unix seconds.
+  int64 not_after_unix = 3;
+}
+
 service AuditService {
   // buf:lint:ignore RPC_REQUEST_STANDARD_NAME
   // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
@@ -137,4 +150,5 @@ service AuditService {
   // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
   rpc FetchConfig(FetchConfigRequest) returns (AuditConfig);
   rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+  rpc RenewCertificate(RenewCertificateRequest) returns (RenewCertificateResponse);
 }

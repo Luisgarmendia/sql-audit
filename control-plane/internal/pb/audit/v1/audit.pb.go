@@ -932,6 +932,113 @@ func (x *HeartbeatResponse) GetConfigChanged() bool {
 	return false
 }
 
+// RenewCertificateRequest carries a CSR signed by a locally generated agent key.
+type RenewCertificateRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	CsrPem        []byte                 `protobuf:"bytes,1,opt,name=csr_pem,json=csrPem,proto3" json:"csr_pem,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RenewCertificateRequest) Reset() {
+	*x = RenewCertificateRequest{}
+	mi := &file_audit_v1_audit_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RenewCertificateRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RenewCertificateRequest) ProtoMessage() {}
+
+func (x *RenewCertificateRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_audit_v1_audit_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RenewCertificateRequest.ProtoReflect.Descriptor instead.
+func (*RenewCertificateRequest) Descriptor() ([]byte, []int) {
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *RenewCertificateRequest) GetCsrPem() []byte {
+	if x != nil {
+		return x.CsrPem
+	}
+	return nil
+}
+
+// RenewCertificateResponse carries the renewed client certificate chain.
+type RenewCertificateResponse struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	CertificatePem []byte                 `protobuf:"bytes,1,opt,name=certificate_pem,json=certificatePem,proto3" json:"certificate_pem,omitempty"`
+	ChainPem       []byte                 `protobuf:"bytes,2,opt,name=chain_pem,json=chainPem,proto3" json:"chain_pem,omitempty"`
+	// NotAfter of the issued certificate in UTC Unix seconds.
+	NotAfterUnix  int64 `protobuf:"varint,3,opt,name=not_after_unix,json=notAfterUnix,proto3" json:"not_after_unix,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RenewCertificateResponse) Reset() {
+	*x = RenewCertificateResponse{}
+	mi := &file_audit_v1_audit_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RenewCertificateResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RenewCertificateResponse) ProtoMessage() {}
+
+func (x *RenewCertificateResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_audit_v1_audit_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RenewCertificateResponse.ProtoReflect.Descriptor instead.
+func (*RenewCertificateResponse) Descriptor() ([]byte, []int) {
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *RenewCertificateResponse) GetCertificatePem() []byte {
+	if x != nil {
+		return x.CertificatePem
+	}
+	return nil
+}
+
+func (x *RenewCertificateResponse) GetChainPem() []byte {
+	if x != nil {
+		return x.ChainPem
+	}
+	return nil
+}
+
+func (x *RenewCertificateResponse) GetNotAfterUnix() int64 {
+	if x != nil {
+		return x.NotAfterUnix
+	}
+	return 0
+}
+
 var File_audit_v1_audit_proto protoreflect.FileDescriptor
 
 const file_audit_v1_audit_proto_rawDesc = "" +
@@ -1018,7 +1125,13 @@ const file_audit_v1_audit_proto_rawDesc = "" +
 	"instanceId\x12#\n" +
 	"\ragent_version\x18\x02 \x01(\tR\fagentVersion\":\n" +
 	"\x11HeartbeatResponse\x12%\n" +
-	"\x0econfig_changed\x18\x01 \x01(\bR\rconfigChanged*q\n" +
+	"\x0econfig_changed\x18\x01 \x01(\bR\rconfigChanged\"2\n" +
+	"\x17RenewCertificateRequest\x12\x17\n" +
+	"\acsr_pem\x18\x01 \x01(\fR\x06csrPem\"\x86\x01\n" +
+	"\x18RenewCertificateResponse\x12'\n" +
+	"\x0fcertificate_pem\x18\x01 \x01(\fR\x0ecertificatePem\x12\x1b\n" +
+	"\tchain_pem\x18\x02 \x01(\fR\bchainPem\x12$\n" +
+	"\x0enot_after_unix\x18\x03 \x01(\x03R\fnotAfterUnix*q\n" +
 	"\x06Engine\x12\x16\n" +
 	"\x12ENGINE_UNSPECIFIED\x10\x00\x12\x15\n" +
 	"\x11ENGINE_SQL_SERVER\x10\x01\x12\x13\n" +
@@ -1031,12 +1144,13 @@ const file_audit_v1_audit_proto_rawDesc = "" +
 	"\fCATEGORY_DDL\x10\x02\x12\x10\n" +
 	"\fCATEGORY_DML\x10\x03\x12\x17\n" +
 	"\x13CATEGORY_PERMISSION\x10\x04\x12\x12\n" +
-	"\x0eCATEGORY_ADMIN\x10\x052\xaa\x02\n" +
+	"\x0eCATEGORY_ADMIN\x10\x052\x85\x03\n" +
 	"\fAuditService\x12?\n" +
 	"\fReportEvents\x12\x14.audit.v1.AuditEvent\x1a\x17.audit.v1.ReportSummary(\x01\x12O\n" +
 	"\x0fReportInventory\x12\x18.audit.v1.InventoryBatch\x1a .audit.v1.ReportInventorySummary(\x01\x12B\n" +
 	"\vFetchConfig\x12\x1c.audit.v1.FetchConfigRequest\x1a\x15.audit.v1.AuditConfig\x12D\n" +
-	"\tHeartbeat\x12\x1a.audit.v1.HeartbeatRequest\x1a\x1b.audit.v1.HeartbeatResponseB@Z>github.com/sqlaudit/control-plane/internal/pb/audit/v1;auditv1b\x06proto3"
+	"\tHeartbeat\x12\x1a.audit.v1.HeartbeatRequest\x1a\x1b.audit.v1.HeartbeatResponse\x12Y\n" +
+	"\x10RenewCertificate\x12!.audit.v1.RenewCertificateRequest\x1a\".audit.v1.RenewCertificateResponseB@Z>github.com/sqlaudit/control-plane/internal/pb/audit/v1;auditv1b\x06proto3"
 
 var (
 	file_audit_v1_audit_proto_rawDescOnce sync.Once
@@ -1051,26 +1165,28 @@ func file_audit_v1_audit_proto_rawDescGZIP() []byte {
 }
 
 var file_audit_v1_audit_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_audit_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_audit_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
 var file_audit_v1_audit_proto_goTypes = []any{
-	(Engine)(0),                    // 0: audit.v1.Engine
-	(Category)(0),                  // 1: audit.v1.Category
-	(*AuditEvent)(nil),             // 2: audit.v1.AuditEvent
-	(*ReportSummary)(nil),          // 3: audit.v1.ReportSummary
-	(*InventoryBatch)(nil),         // 4: audit.v1.InventoryBatch
-	(*InventoryTable)(nil),         // 5: audit.v1.InventoryTable
-	(*InventoryColumn)(nil),        // 6: audit.v1.InventoryColumn
-	(*ReportInventorySummary)(nil), // 7: audit.v1.ReportInventorySummary
-	(*AuditConfig)(nil),            // 8: audit.v1.AuditConfig
-	(*ExclusionRule)(nil),          // 9: audit.v1.ExclusionRule
-	(*FetchConfigRequest)(nil),     // 10: audit.v1.FetchConfigRequest
-	(*HeartbeatRequest)(nil),       // 11: audit.v1.HeartbeatRequest
-	(*HeartbeatResponse)(nil),      // 12: audit.v1.HeartbeatResponse
-	(*timestamppb.Timestamp)(nil),  // 13: google.protobuf.Timestamp
+	(Engine)(0),                      // 0: audit.v1.Engine
+	(Category)(0),                    // 1: audit.v1.Category
+	(*AuditEvent)(nil),               // 2: audit.v1.AuditEvent
+	(*ReportSummary)(nil),            // 3: audit.v1.ReportSummary
+	(*InventoryBatch)(nil),           // 4: audit.v1.InventoryBatch
+	(*InventoryTable)(nil),           // 5: audit.v1.InventoryTable
+	(*InventoryColumn)(nil),          // 6: audit.v1.InventoryColumn
+	(*ReportInventorySummary)(nil),   // 7: audit.v1.ReportInventorySummary
+	(*AuditConfig)(nil),              // 8: audit.v1.AuditConfig
+	(*ExclusionRule)(nil),            // 9: audit.v1.ExclusionRule
+	(*FetchConfigRequest)(nil),       // 10: audit.v1.FetchConfigRequest
+	(*HeartbeatRequest)(nil),         // 11: audit.v1.HeartbeatRequest
+	(*HeartbeatResponse)(nil),        // 12: audit.v1.HeartbeatResponse
+	(*RenewCertificateRequest)(nil),  // 13: audit.v1.RenewCertificateRequest
+	(*RenewCertificateResponse)(nil), // 14: audit.v1.RenewCertificateResponse
+	(*timestamppb.Timestamp)(nil),    // 15: google.protobuf.Timestamp
 }
 var file_audit_v1_audit_proto_depIdxs = []int32{
-	13, // 0: audit.v1.AuditEvent.occurred_at:type_name -> google.protobuf.Timestamp
-	13, // 1: audit.v1.AuditEvent.received_at:type_name -> google.protobuf.Timestamp
+	15, // 0: audit.v1.AuditEvent.occurred_at:type_name -> google.protobuf.Timestamp
+	15, // 1: audit.v1.AuditEvent.received_at:type_name -> google.protobuf.Timestamp
 	0,  // 2: audit.v1.AuditEvent.engine:type_name -> audit.v1.Engine
 	1,  // 3: audit.v1.AuditEvent.category:type_name -> audit.v1.Category
 	5,  // 4: audit.v1.InventoryBatch.tables:type_name -> audit.v1.InventoryTable
@@ -1081,12 +1197,14 @@ var file_audit_v1_audit_proto_depIdxs = []int32{
 	4,  // 9: audit.v1.AuditService.ReportInventory:input_type -> audit.v1.InventoryBatch
 	10, // 10: audit.v1.AuditService.FetchConfig:input_type -> audit.v1.FetchConfigRequest
 	11, // 11: audit.v1.AuditService.Heartbeat:input_type -> audit.v1.HeartbeatRequest
-	3,  // 12: audit.v1.AuditService.ReportEvents:output_type -> audit.v1.ReportSummary
-	7,  // 13: audit.v1.AuditService.ReportInventory:output_type -> audit.v1.ReportInventorySummary
-	8,  // 14: audit.v1.AuditService.FetchConfig:output_type -> audit.v1.AuditConfig
-	12, // 15: audit.v1.AuditService.Heartbeat:output_type -> audit.v1.HeartbeatResponse
-	12, // [12:16] is the sub-list for method output_type
-	8,  // [8:12] is the sub-list for method input_type
+	13, // 12: audit.v1.AuditService.RenewCertificate:input_type -> audit.v1.RenewCertificateRequest
+	3,  // 13: audit.v1.AuditService.ReportEvents:output_type -> audit.v1.ReportSummary
+	7,  // 14: audit.v1.AuditService.ReportInventory:output_type -> audit.v1.ReportInventorySummary
+	8,  // 15: audit.v1.AuditService.FetchConfig:output_type -> audit.v1.AuditConfig
+	12, // 16: audit.v1.AuditService.Heartbeat:output_type -> audit.v1.HeartbeatResponse
+	14, // 17: audit.v1.AuditService.RenewCertificate:output_type -> audit.v1.RenewCertificateResponse
+	13, // [13:18] is the sub-list for method output_type
+	8,  // [8:13] is the sub-list for method input_type
 	8,  // [8:8] is the sub-list for extension type_name
 	8,  // [8:8] is the sub-list for extension extendee
 	0,  // [0:8] is the sub-list for field type_name
@@ -1104,7 +1222,7 @@ func file_audit_v1_audit_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_audit_v1_audit_proto_rawDesc), len(file_audit_v1_audit_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   11,
+			NumMessages:   13,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
