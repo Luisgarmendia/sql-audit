@@ -86,6 +86,7 @@ impl ControlPlane {
         self.smtp = smtp::SmtpForm::default();
         self.ldap.reset();
         self.noise = noise_view::NoiseState::new();
+        self.tables.reset_view();
         self.login.clear_password();
         match message {
             Some(text) => self.login.set_info(text),
