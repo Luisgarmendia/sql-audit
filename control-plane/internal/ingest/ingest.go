@@ -25,6 +25,7 @@ type Store interface {
 	TouchAgent(ctx context.Context, agentID, instanceID string, now time.Time) error
 	EffectiveExclusions(ctx context.Context, instanceID string) ([]store.ExclusionRule, error)
 	CertificateStatus(ctx context.Context, serial, identity string) (store.CertStatus, error)
+	RecordRenewedClientCert(ctx context.Context, c store.IssuedCert) error
 	ReplaceInventory(ctx context.Context, instanceID, databaseName string, tables []store.InventoryTable, updatedAt time.Time) error
 }
 
@@ -51,6 +52,7 @@ type Server struct {
 	now   func() time.Time
 
 	allowInsecure bool
+	renewSigner   RenewalSigner
 
 	inventoryMaxTables  int
 	inventoryMaxColumns int

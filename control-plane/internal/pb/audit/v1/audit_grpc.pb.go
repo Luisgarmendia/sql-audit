@@ -21,10 +21,11 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	AuditService_ReportEvents_FullMethodName    = "/audit.v1.AuditService/ReportEvents"
-	AuditService_ReportInventory_FullMethodName = "/audit.v1.AuditService/ReportInventory"
-	AuditService_FetchConfig_FullMethodName     = "/audit.v1.AuditService/FetchConfig"
-	AuditService_Heartbeat_FullMethodName       = "/audit.v1.AuditService/Heartbeat"
+	AuditService_ReportEvents_FullMethodName     = "/audit.v1.AuditService/ReportEvents"
+	AuditService_ReportInventory_FullMethodName  = "/audit.v1.AuditService/ReportInventory"
+	AuditService_FetchConfig_FullMethodName      = "/audit.v1.AuditService/FetchConfig"
+	AuditService_Heartbeat_FullMethodName        = "/audit.v1.AuditService/Heartbeat"
+	AuditService_RenewCertificate_FullMethodName = "/audit.v1.AuditService/RenewCertificate"
 )
 
 // AuditServiceClient is the client API for AuditService service.
@@ -40,6 +41,7 @@ type AuditServiceClient interface {
 	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
 	FetchConfig(ctx context.Context, in *FetchConfigRequest, opts ...grpc.CallOption) (*AuditConfig, error)
 	Heartbeat(ctx context.Context, in *HeartbeatRequest, opts ...grpc.CallOption) (*HeartbeatResponse, error)
+	RenewCertificate(ctx context.Context, in *RenewCertificateRequest, opts ...grpc.CallOption) (*RenewCertificateResponse, error)
 }
 
 type auditServiceClient struct {
@@ -96,6 +98,16 @@ func (c *auditServiceClient) Heartbeat(ctx context.Context, in *HeartbeatRequest
 	return out, nil
 }
 
+func (c *auditServiceClient) RenewCertificate(ctx context.Context, in *RenewCertificateRequest, opts ...grpc.CallOption) (*RenewCertificateResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RenewCertificateResponse)
+	err := c.cc.Invoke(ctx, AuditService_RenewCertificate_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // AuditServiceServer is the server API for AuditService service.
 // All implementations must embed UnimplementedAuditServiceServer
 // for forward compatibility.
@@ -109,6 +121,7 @@ type AuditServiceServer interface {
 	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
 	FetchConfig(context.Context, *FetchConfigRequest) (*AuditConfig, error)
 	Heartbeat(context.Context, *HeartbeatRequest) (*HeartbeatResponse, error)
+	RenewCertificate(context.Context, *RenewCertificateRequest) (*RenewCertificateResponse, error)
 	mustEmbedUnimplementedAuditServiceServer()
 }
 
@@ -130,6 +143,9 @@ func (UnimplementedAuditServiceServer) FetchConfig(context.Context, *FetchConfig
 }
 func (UnimplementedAuditServiceServer) Heartbeat(context.Context, *HeartbeatRequest) (*HeartbeatResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Heartbeat not implemented")
+}
+func (UnimplementedAuditServiceServer) RenewCertificate(context.Context, *RenewCertificateRequest) (*RenewCertificateResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RenewCertificate not implemented")
 }
 func (UnimplementedAuditServiceServer) mustEmbedUnimplementedAuditServiceServer() {}
 func (UnimplementedAuditServiceServer) testEmbeddedByValue()                      {}
@@ -202,6 +218,24 @@ func _AuditService_Heartbeat_Handler(srv interface{}, ctx context.Context, dec f
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AuditService_RenewCertificate_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RenewCertificateRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuditServiceServer).RenewCertificate(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuditService_RenewCertificate_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuditServiceServer).RenewCertificate(ctx, req.(*RenewCertificateRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // AuditService_ServiceDesc is the grpc.ServiceDesc for AuditService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -216,6 +250,10 @@ var AuditService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Heartbeat",
 			Handler:    _AuditService_Heartbeat_Handler,
+		},
+		{
+			MethodName: "RenewCertificate",
+			Handler:    _AuditService_RenewCertificate_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{
