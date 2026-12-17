@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/sqlaudit/control-plane/internal/factory"
@@ -25,6 +26,7 @@ type InventoryStore interface {
 	DeleteFollowedTable(ctx context.Context, instanceID, databaseName, schemaName, tableName string) error
 	ListFollowedTables(ctx context.Context) ([]store.FollowedTable, error)
 	ListFollowedTablesForDatabase(ctx context.Context, instanceID, databaseName string) ([]store.FollowedTable, error)
+	TableSummary(ctx context.Context, instanceID, databaseName, schemaName, tableName, rng string, now time.Time) (store.TableEventSummary, error)
 	GetInstance(ctx context.Context, id string) (store.InstanceRecord, error)
 }
 
@@ -52,9 +54,12 @@ type inventoryColumnResponse struct {
 }
 
 type followedSummaryResponse struct {
-	Actions   []string `json:"actions"`
-	Label     string   `json:"label"`
-	UpdatedAt string   `json:"updated_at"`
+	Actions             []string `json:"actions"`
+	Label               string   `json:"label"`
+	UpdatedAt           string   `json:"updated_at"`
+	Status              string   `json:"status"`
+	LastEventAt         *string  `json:"last_event_at"`
+	EventsSinceFollowed int64    `json:"events_since_followed"`
 }
 
 type inventoryTableResponse struct {
@@ -70,14 +75,35 @@ type inventoryTablesResponse struct {
 }
 
 type followedTableResponse struct {
-	InstanceID   string   `json:"instance_id"`
-	DatabaseName string   `json:"database_name"`
-	SchemaName   string   `json:"schema_name"`
-	TableName    string   `json:"table_name"`
-	Actions      []string `json:"actions"`
-	Label        string   `json:"label"`
-	CreatedAt    string   `json:"created_at"`
-	UpdatedAt    string   `json:"updated_at"`
+	InstanceID          string   `json:"instance_id"`
+	DatabaseName        string   `json:"database_name"`
+	SchemaName          string   `json:"schema_name"`
+	TableName           string   `json:"table_name"`
+	Actions             []string `json:"actions"`
+	Label               string   `json:"label"`
+	CreatedAt           string   `json:"created_at"`
+	UpdatedAt           string   `json:"updated_at"`
+	Status              string   `json:"status"`
+	LastEventAt         *string  `json:"last_event_at"`
+	EventsSinceFollowed int64    `json:"events_since_followed"`
+}
+
+type followedTableSummaryResponse struct {
+	Range       string                             `json:"range"`
+	Events      int64                              `json:"events"`
+	LastEventAt *string                            `json:"last_event_at"`
+	ByAction    []followedSummaryActionResponse    `json:"by_action"`
+	ByPrincipal []followedSummaryPrincipalResponse `json:"by_principal"`
+}
+
+type followedSummaryActionResponse struct {
+	Action string `json:"action"`
+	Count  int64  `json:"count"`
+}
+
+type followedSummaryPrincipalResponse struct {
+	Principal string `json:"principal"`
+	Count     int64  `json:"count"`
 }
 
 type followedTablesResponse struct {
@@ -101,6 +127,8 @@ func toFollowedTableResponse(ft store.FollowedTable) followedTableResponse {
 		SchemaName: ft.SchemaName, TableName: ft.TableName,
 		Actions: actions, Label: ft.Label,
 		CreatedAt: formatTime(ft.CreatedAt), UpdatedAt: formatTime(ft.UpdatedAt),
+		Status: ft.Status, LastEventAt: formatTimePtr(ft.LastEventAt),
+		EventsSinceFollowed: ft.EventsSinceFollowed,
 	}
 }
 
@@ -165,6 +193,8 @@ func (s *server) handleInventoryTables(w http.ResponseWriter, r *http.Request) {
 			copy(actions, ft.Actions)
 			item.Followed = &followedSummaryResponse{
 				Actions: actions, Label: ft.Label, UpdatedAt: formatTime(ft.UpdatedAt),
+				Status: ft.Status, LastEventAt: formatTimePtr(ft.LastEventAt),
+				EventsSinceFollowed: ft.EventsSinceFollowed,
 			}
 		}
 		out = append(out, item)
@@ -264,6 +294,46 @@ func (s *server) handleDeleteFollowedTable(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+}
+
+func (s *server) handleFollowedTablesSummary(w http.ResponseWriter, r *http.Request) {
+	if !requireGET(w, r) {
+		return
+	}
+	q := r.URL.Query()
+	instanceID, databaseName := q.Get("instance_id"), q.Get("database_name")
+	schemaName, tableName := q.Get("schema_name"), q.Get("table_name")
+	if instanceID == "" || databaseName == "" || schemaName == "" || tableName == "" {
+		writeError(w, http.StatusBadRequest, "instance_id, database_name, schema_name and table_name are required")
+		return
+	}
+	rng := q.Get("range")
+	if rng == "" {
+		rng = store.TableSummaryRange24h
+	}
+	if !store.ValidTableSummaryRange(rng) {
+		writeError(w, http.StatusBadRequest, "range must be 1h, 24h, 7d, 30d or all")
+		return
+	}
+	summary, err := s.store.TableSummary(r.Context(), instanceID, databaseName, schemaName, tableName, rng, s.now())
+	if err != nil {
+		s.internalError(w, "summarize table failed", err,
+			"instance_id", instanceID, "database_name", databaseName, "range", rng)
+		return
+	}
+	byAction := make([]followedSummaryActionResponse, 0, len(summary.ByAction))
+	for _, a := range summary.ByAction {
+		byAction = append(byAction, followedSummaryActionResponse{Action: a.Action, Count: a.Count})
+	}
+	byPrincipal := make([]followedSummaryPrincipalResponse, 0, len(summary.ByPrincipal))
+	for _, p := range summary.ByPrincipal {
+		byPrincipal = append(byPrincipal, followedSummaryPrincipalResponse{Principal: p.Principal, Count: p.Count})
+	}
+	writeJSON(w, http.StatusOK, followedTableSummaryResponse{
+		Range: summary.Range, Events: summary.Events,
+		LastEventAt: formatTimePtr(summary.LastEventAt),
+		ByAction:    byAction, ByPrincipal: byPrincipal,
+	})
 }
 
 func (s *server) handleFollowedTablesScript(w http.ResponseWriter, r *http.Request) {
