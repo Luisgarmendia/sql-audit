@@ -5,6 +5,7 @@
 package ca
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdsa"
@@ -23,6 +24,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/sqlaudit/control-plane/internal/store"
 )
 
 const (
@@ -37,6 +40,16 @@ const (
 
 // ErrWrongMasterKey is returned when the CA key cannot be decrypted.
 var ErrWrongMasterKey = errors.New("cannot decrypt CA key: wrong master key or corrupted key file")
+
+// Recorder persists every certificate the CA issues (the registry, S2).
+// *store.Store satisfies it. Every issue function takes one, so no certificate
+// can be minted without being recorded.
+type Recorder interface {
+	RecordCertificate(ctx context.Context, c store.IssuedCert) error
+}
+
+// SerialHex is the registry form of a certificate serial: lowercase hex.
+func SerialHex(cert *x509.Certificate) string { return cert.SerialNumber.Text(16) }
 
 // CA is the internal certificate authority.
 type CA struct {
@@ -164,7 +177,7 @@ func (c *CA) CertPEM() []byte { return append([]byte(nil), c.certPEM...) }
 
 // IssueServerCert mints a server-auth certificate valid for the given DNS
 // names and IP addresses.
-func (c *CA) IssueServerCert(hosts []string) (certPEM, keyPEM []byte, err error) {
+func (c *CA) IssueServerCert(ctx context.Context, rec Recorder, hosts []string) (certPEM, keyPEM []byte, err error) {
 	tmpl := &x509.Certificate{
 		Subject:     pkix.Name{CommonName: "controld"},
 		KeyUsage:    x509.KeyUsageDigitalSignature,
@@ -184,13 +197,13 @@ func (c *CA) IssueServerCert(hosts []string) (certPEM, keyPEM []byte, err error)
 	if len(hosts) == 0 {
 		return nil, nil, errors.New("at least one server host is required")
 	}
-	return c.issue(tmpl)
+	return c.issue(ctx, rec, tmpl, store.CertKindServer, strings.Join(hosts, ","))
 }
 
 // IssueClientCert mints a client-auth certificate whose subject CN and a URI
 // SAN carry identity (the agent/instance id). Use ClientIdentity to read it
 // back.
-func (c *CA) IssueClientCert(identity string) (certPEM, keyPEM []byte, err error) {
+func (c *CA) IssueClientCert(ctx context.Context, rec Recorder, identity string) (certPEM, keyPEM []byte, err error) {
 	if err := validateIdentity(identity); err != nil {
 		return nil, nil, err
 	}
@@ -200,7 +213,7 @@ func (c *CA) IssueClientCert(identity string) (certPEM, keyPEM []byte, err error
 		KeyUsage:    x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}
-	return c.issue(tmpl)
+	return c.issue(ctx, rec, tmpl, store.CertKindClient, identity)
 }
 
 // ClientIdentity returns the agent identity of a client certificate. It fails
@@ -238,7 +251,12 @@ func validateIdentity(id string) error {
 	return nil
 }
 
-func (c *CA) issue(tmpl *x509.Certificate) (certPEM, keyPEM []byte, err error) {
+// issue mints and signs a certificate and records it in the registry before
+// returning it: when recording fails nothing is returned.
+func (c *CA) issue(ctx context.Context, rec Recorder, tmpl *x509.Certificate, kind, identity string) (certPEM, keyPEM []byte, err error) {
+	if rec == nil {
+		return nil, nil, errors.New("certificate recorder is required")
+	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, nil, fmt.Errorf("generate key: %w", err)
@@ -259,6 +277,17 @@ func (c *CA) issue(tmpl *x509.Certificate) (certPEM, keyPEM []byte, err error) {
 		return nil, nil, fmt.Errorf("marshal key: %w", err)
 	}
 	defer clear(keyDER)
+	// Record the validity as encoded in the certificate (whole seconds).
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, nil, fmt.Errorf("parse issued certificate: %w", err)
+	}
+	if err := rec.RecordCertificate(ctx, store.IssuedCert{
+		Serial: SerialHex(leaf), Kind: kind, Identity: identity,
+		NotBefore: leaf.NotBefore, NotAfter: leaf.NotAfter, IssuedAt: now,
+	}); err != nil {
+		return nil, nil, fmt.Errorf("record certificate: %w", err)
+	}
 	certPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	keyPEM = pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
 	return certPEM, keyPEM, nil
@@ -266,7 +295,7 @@ func (c *CA) issue(tmpl *x509.Certificate) (certPEM, keyPEM []byte, err error) {
 
 // EnsureServerCert writes server.crt and server.key (mode 0600) into dir when
 // they do not exist yet, issuing them for hosts. Existing files are kept.
-func (c *CA) EnsureServerCert(dir string, hosts []string) error {
+func (c *CA) EnsureServerCert(ctx context.Context, rec Recorder, dir string, hosts []string) error {
 	certPath, keyPath := filepath.Join(dir, serverCert), filepath.Join(dir, serverKey)
 	_, certErr := os.Stat(certPath)
 	_, keyErr := os.Stat(keyPath)
@@ -276,7 +305,7 @@ func (c *CA) EnsureServerCert(dir string, hosts []string) error {
 	if certErr == nil || keyErr == nil {
 		return fmt.Errorf("incomplete server certificate state in %s", dir)
 	}
-	certPEM, keyPEM, err := c.IssueServerCert(hosts)
+	certPEM, keyPEM, err := c.IssueServerCert(ctx, rec, hosts)
 	if err != nil {
 		return err
 	}
@@ -292,13 +321,13 @@ func (c *CA) EnsureServerCert(dir string, hosts []string) error {
 // WriteAgentFiles issues a client certificate for identity and writes
 // client.crt, client.key (mode 0600) and ca.crt into outDir, the files a
 // prepared agent needs. It refuses to overwrite existing files.
-func (c *CA) WriteAgentFiles(identity, outDir string) error {
+func (c *CA) WriteAgentFiles(ctx context.Context, rec Recorder, identity, outDir string) error {
 	for _, n := range []string{"client.crt", "client.key", "ca.crt"} {
 		if _, err := os.Stat(filepath.Join(outDir, n)); err == nil {
 			return fmt.Errorf("%s already exists in %s", n, outDir)
 		}
 	}
-	certPEM, keyPEM, err := c.IssueClientCert(identity)
+	certPEM, keyPEM, err := c.IssueClientCert(ctx, rec, identity)
 	if err != nil {
 		return err
 	}

@@ -614,8 +614,8 @@ func TestInstancesEndpoint(t *testing.T) {
 	if !ok || len(cats) != 0 {
 		t.Fatalf("i1 categories = %#v, want []", first["categories"])
 	}
-	if len(first) != 11 {
-		t.Fatalf("i1 row has %d keys, want 11: %#v", len(first), first)
+	if len(first) != 13 || first["revoked"] != false || first["revoked_at"] != nil {
+		t.Fatalf("i1 row has %d keys, want 13 (incl. revoked, revoked_at): %#v", len(first), first)
 	}
 	second := rows[1]
 	if second["id"] != "i2" || second["event_count"] != float64(1) ||
@@ -773,8 +773,8 @@ func TestAgentsEndpoint(t *testing.T) {
 		second["latest_version"] != "dev" || second["update_available"] != false {
 		t.Fatalf("unexpected ag2 row: %#v", second)
 	}
-	if len(first) != 8 {
-		t.Fatalf("agent row has %d keys, want 8: %#v", len(first), first)
+	if len(first) != 10 || first["revoked"] != false || first["revoked_at"] != nil {
+		t.Fatalf("agent row has %d keys, want 10 (incl. revoked, revoked_at): %#v", len(first), first)
 	}
 }
 

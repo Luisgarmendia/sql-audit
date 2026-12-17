@@ -221,13 +221,14 @@ type Instance struct {
 	LastEventAt     time.Time
 	AgentStatus     string
 	AgentLastSeenAt time.Time
+	RevokedAt       time.Time
 }
 
 // ListInstances returns every registered instance with its provisioning
 // metadata, event count, last event time and latest agent status, ordered by id.
 func (s *Store) ListInstances(ctx context.Context) ([]Instance, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT i.id, i.name, i.engine, i.host, i.port, i.environment,
-		i.categories, COALESCE(ev.n, 0), ev.last_at, ag.status, ag.last_seen_at
+		i.categories, COALESCE(ev.n, 0), ev.last_at, ag.status, ag.last_seen_at, i.revoked_at
 		FROM instances i
 		LEFT JOIN (
 			SELECT instance_id, COUNT(*) AS n, MAX(occurred_at) AS last_at
@@ -245,10 +246,15 @@ func (s *Store) ListInstances(ctx context.Context) ([]Instance, error) {
 	var out []Instance
 	for rows.Next() {
 		var i Instance
-		var lastEvent, status, lastSeen sql.NullString
+		var lastEvent, status, lastSeen, revoked sql.NullString
 		if err := rows.Scan(&i.ID, &i.Name, &i.Engine, &i.Host, &i.Port, &i.Environment,
-			&i.Categories, &i.EventCount, &lastEvent, &status, &lastSeen); err != nil {
+			&i.Categories, &i.EventCount, &lastEvent, &status, &lastSeen, &revoked); err != nil {
 			return nil, fmt.Errorf("scan instance: %w", err)
+		}
+		if revoked.Valid {
+			if i.RevokedAt, err = time.Parse(timeLayout, revoked.String); err != nil {
+				return nil, fmt.Errorf("parse revoked_at of instance %s: %w", i.ID, err)
+			}
 		}
 		if lastEvent.Valid {
 			if i.LastEventAt, err = time.Parse(timeLayout, lastEvent.String); err != nil {
@@ -317,8 +323,8 @@ func (s *Store) ListDatabases(ctx context.Context, instanceID string) ([]Databas
 
 // ListAgents returns every registered agent, ordered by id.
 func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, instance_id, version, status, last_seen_at
-		FROM agents ORDER BY id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT a.id, a.instance_id, a.version, a.status, a.last_seen_at, i.revoked_at
+		FROM agents a LEFT JOIN instances i ON i.id = a.instance_id ORDER BY a.id`)
 	if err != nil {
 		return nil, fmt.Errorf("list agents: %w", err)
 	}
@@ -326,9 +332,14 @@ func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
 	var out []Agent
 	for rows.Next() {
 		var a Agent
-		var seen sql.NullString
-		if err := rows.Scan(&a.ID, &a.InstanceID, &a.Version, &a.Status, &seen); err != nil {
+		var seen, revoked sql.NullString
+		if err := rows.Scan(&a.ID, &a.InstanceID, &a.Version, &a.Status, &seen, &revoked); err != nil {
 			return nil, fmt.Errorf("scan agent: %w", err)
+		}
+		if revoked.Valid {
+			if a.RevokedAt, err = time.Parse(timeLayout, revoked.String); err != nil {
+				return nil, fmt.Errorf("parse revoked_at of agent %s: %w", a.ID, err)
+			}
 		}
 		if seen.Valid {
 			if a.LastSeenAt, err = time.Parse(timeLayout, seen.String); err != nil {

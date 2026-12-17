@@ -169,6 +169,12 @@ func issueAgent(args []string, getenv func(string) string, log *slog.Logger) err
 		}
 		return "controld-data"
 	}(), "CA data directory (env CONTROLD_DATA_DIR)")
+	dbPath := fs.String("db-path", func() string {
+		if v := getenv("CONTROLD_DB_PATH"); v != "" {
+			return v
+		}
+		return "controld.db"
+	}(), "database holding the certificate registry; use the daemon's database (env CONTROLD_DB_PATH)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -180,7 +186,12 @@ func issueAgent(args []string, getenv func(string) string, log *slog.Logger) err
 		return err
 	}
 	clear(mk)
-	if err := authority.WriteAgentFiles(*id, *out); err != nil {
+	st, err := store.Open(*dbPath)
+	if err != nil {
+		return fmt.Errorf("open store: %w", err)
+	}
+	defer func() { _ = st.Close() }()
+	if err := authority.WriteAgentFiles(context.Background(), st, *id, *out); err != nil {
 		return fmt.Errorf("issue agent files: %w", err)
 	}
 	log.Info("agent certificate issued", "instance_id", *id, "out", *out)
@@ -201,14 +212,14 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		return err
 	}
 	defer clear(masterKey)
-	if err := authority.EnsureServerCert(cfg.DataDir, serverHosts(cfg.GRPCAddr)); err != nil {
-		return fmt.Errorf("ensure server certificate: %w", err)
-	}
 	st, err := store.Open(cfg.DBPath)
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
 	}
 	defer func() { _ = st.Close() }()
+	if err := authority.EnsureServerCert(ctx, st, cfg.DataDir, serverHosts(cfg.GRPCAddr)); err != nil {
+		return fmt.Errorf("ensure server certificate: %w", err)
+	}
 	if err := st.SeedRetentionDays(ctx, cfg.RetentionDays); err != nil {
 		return fmt.Errorf("seed retention days: %w", err)
 	}

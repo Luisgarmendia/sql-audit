@@ -1,14 +1,15 @@
 package ingest_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"io"
 	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -38,32 +39,52 @@ type mtlsEnv struct {
 	addr string
 	ca   *ca.CA
 	st   *store.Store
+	logs *lockedBuf
+}
+
+// lockedBuf is a goroutine-safe log sink.
+type lockedBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuf) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }
 
 // startMTLS runs a real localhost TLS listener on :0 secured by ServerTLS.
 func startMTLS(t *testing.T) mtlsEnv {
 	t.Helper()
 	authority, dir := newCA(t)
-	if err := authority.EnsureServerCert(dir, []string{"localhost", "127.0.0.1"}); err != nil {
+	st, err := store.Open(filepath.Join(t.TempDir(), "m.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := authority.EnsureServerCert(context.Background(), st, dir, []string{"localhost", "127.0.0.1"}); err != nil {
 		t.Fatal(err)
 	}
 	creds, err := ingest.ServerTLS(filepath.Join(dir, "server.crt"), filepath.Join(dir, "server.key"), filepath.Join(dir, "ca.crt"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(filepath.Join(t.TempDir(), "m.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	logs := &lockedBuf{}
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv := grpc.NewServer(grpc.Creds(creds))
-	pb.RegisterAuditServiceServer(srv, ingest.NewServer(st, slog.New(slog.NewTextHandler(io.Discard, nil)), func() time.Time { return now }))
+	pb.RegisterAuditServiceServer(srv, ingest.NewServer(st, slog.New(slog.NewTextHandler(logs, nil)), func() time.Time { return now }))
 	go func() { _ = srv.Serve(lis) }()
 	t.Cleanup(func() { srv.Stop(); _ = st.Close() })
-	return mtlsEnv{addr: lis.Addr().String(), ca: authority, st: st}
+	return mtlsEnv{addr: lis.Addr().String(), ca: authority, st: st, logs: logs}
 }
 
 // dial connects with the given client certificate (nil = none) trusting rootPEM.
@@ -93,7 +114,7 @@ func TestMTLSValidClientSucceedsWithCertIdentity(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	env := startMTLS(t)
-	certPEM, keyPEM, err := env.ca.IssueClientCert("inst1")
+	certPEM, keyPEM, err := env.ca.IssueClientCert(context.Background(), env.st, "inst1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +138,7 @@ func TestMTLSValidClientSucceedsWithCertIdentity(t *testing.T) {
 func TestMTLSRejectsClientsAtHandshake(t *testing.T) {
 	env := startMTLS(t)
 	other, _ := newCA(t)
-	otherCert, otherKey, err := other.IssueClientCert("inst1")
+	otherCert, otherKey, err := other.IssueClientCert(context.Background(), env.st, "inst1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +171,7 @@ func TestMTLSRejectsClientsAtHandshake(t *testing.T) {
 func TestMTLSRejectsServerNotSignedByTrustedCA(t *testing.T) {
 	env := startMTLS(t)
 	other, _ := newCA(t)
-	certPEM, keyPEM, err := env.ca.IssueClientCert("inst1")
+	certPEM, keyPEM, err := env.ca.IssueClientCert(context.Background(), env.st, "inst1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +187,7 @@ func TestMTLSIdentityMismatchIsRejectedAndStoresNothing(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	env := startMTLS(t)
-	certPEM, keyPEM, err := env.ca.IssueClientCert("inst1")
+	certPEM, keyPEM, err := env.ca.IssueClientCert(context.Background(), env.st, "inst1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +229,7 @@ func TestMTLSAcceptsOwnEvents(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	env := startMTLS(t)
-	certPEM, keyPEM, err := env.ca.IssueClientCert("inst1")
+	certPEM, keyPEM, err := env.ca.IssueClientCert(context.Background(), env.st, "inst1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +257,12 @@ func TestPlaintextRejectedUnlessExplicitlyAllowed(t *testing.T) {
 
 func TestServerTLSErrors(t *testing.T) {
 	authority, dir := newCA(t)
-	if err := authority.EnsureServerCert(dir, []string{"localhost"}); err != nil {
+	st, err := store.Open(filepath.Join(t.TempDir(), "e.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	if err := authority.EnsureServerCert(context.Background(), st, dir, []string{"localhost"}); err != nil {
 		t.Fatal(err)
 	}
 	crt, key, caf := filepath.Join(dir, "server.crt"), filepath.Join(dir, "server.key"), filepath.Join(dir, "ca.crt")
@@ -262,7 +288,7 @@ func TestMTLSBadEventsAreRejectedIndividually(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	env := startMTLS(t)
-	certPEM, keyPEM, err := env.ca.IssueClientCert("inst1")
+	certPEM, keyPEM, err := env.ca.IssueClientCert(context.Background(), env.st, "inst1")
 	if err != nil {
 		t.Fatal(err)
 	}

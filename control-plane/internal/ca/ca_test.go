@@ -2,6 +2,7 @@ package ca
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
@@ -67,7 +68,7 @@ func TestLoadOrCreateIdempotentAndEncrypted(t *testing.T) {
 		t.Fatal("CA certificate changed across runs")
 	}
 	// A cert issued after reload must chain to the original CA.
-	certPEM, _, err := c2.IssueClientCert("a1")
+	certPEM, _, err := c2.IssueClientCert(context.Background(), &memRec{}, "a1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +145,7 @@ func TestEncryptedKeyFilePermissions(t *testing.T) {
 
 func TestIssueServerCert(t *testing.T) {
 	c := newCA(t)
-	certPEM, keyPEM, err := c.IssueServerCert([]string{"controld.local", "127.0.0.1"})
+	certPEM, keyPEM, err := c.IssueServerCert(context.Background(), &memRec{}, []string{"controld.local", "127.0.0.1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,14 +170,14 @@ func TestIssueServerCert(t *testing.T) {
 	if cert.IsCA {
 		t.Fatal("leaf must not be a CA")
 	}
-	if _, _, err := c.IssueServerCert(nil); err == nil {
+	if _, _, err := c.IssueServerCert(context.Background(), &memRec{}, nil); err == nil {
 		t.Fatal("no hosts must be rejected")
 	}
 }
 
 func TestIssueClientCert(t *testing.T) {
 	c := newCA(t)
-	certPEM, keyPEM, err := c.IssueClientCert("agent-01")
+	certPEM, keyPEM, err := c.IssueClientCert(context.Background(), &memRec{}, "agent-01")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +200,7 @@ func TestIssueClientCert(t *testing.T) {
 	}
 
 	// A cert from a different CA does not verify against this one.
-	oPEM, _, err := newCA(t).IssueClientCert("agent-01")
+	oPEM, _, err := newCA(t).IssueClientCert(context.Background(), &memRec{}, "agent-01")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +212,7 @@ func TestIssueClientCert(t *testing.T) {
 func TestIssueClientCertRejectsBadIdentity(t *testing.T) {
 	c := newCA(t)
 	for _, id := range []string{"", "  ", "a\nb", strings.Repeat("x", 65)} {
-		if _, _, err := c.IssueClientCert(id); err == nil {
+		if _, _, err := c.IssueClientCert(context.Background(), &memRec{}, id); err == nil {
 			t.Fatalf("identity %q accepted", id)
 		}
 	}
@@ -220,7 +221,7 @@ func TestIssueClientCertRejectsBadIdentity(t *testing.T) {
 func TestWriteAgentFiles(t *testing.T) {
 	c := newCA(t)
 	out := filepath.Join(t.TempDir(), "agent")
-	if err := c.WriteAgentFiles("demo", out); err != nil {
+	if err := c.WriteAgentFiles(context.Background(), &memRec{}, "demo", out); err != nil {
 		t.Fatal(err)
 	}
 	crt, err := os.ReadFile(filepath.Join(out, "client.crt"))
@@ -243,14 +244,14 @@ func TestWriteAgentFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := crt
-	if err := c.WriteAgentFiles("demo", out); err == nil {
+	if err := c.WriteAgentFiles(context.Background(), &memRec{}, "demo", out); err == nil {
 		t.Fatal("overwrite must be refused")
 	}
 	after, _ := os.ReadFile(filepath.Join(out, "client.crt"))
 	if !bytes.Equal(before, after) {
 		t.Fatal("refused write changed existing files")
 	}
-	if err := c.WriteAgentFiles("bad id\n", filepath.Join(t.TempDir(), "x")); err == nil {
+	if err := c.WriteAgentFiles(context.Background(), &memRec{}, "bad id\n", filepath.Join(t.TempDir(), "x")); err == nil {
 		t.Fatal("bad identity accepted")
 	}
 }
@@ -261,14 +262,14 @@ func TestEnsureServerCert(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.EnsureServerCert(dir, []string{"localhost", "127.0.0.1"}); err != nil {
+	if err := c.EnsureServerCert(context.Background(), &memRec{}, dir, []string{"localhost", "127.0.0.1"}); err != nil {
 		t.Fatal(err)
 	}
 	first, err := os.ReadFile(filepath.Join(dir, "server.crt"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.EnsureServerCert(dir, []string{"localhost"}); err != nil {
+	if err := c.EnsureServerCert(context.Background(), &memRec{}, dir, []string{"localhost"}); err != nil {
 		t.Fatal(err)
 	}
 	second, _ := os.ReadFile(filepath.Join(dir, "server.crt"))

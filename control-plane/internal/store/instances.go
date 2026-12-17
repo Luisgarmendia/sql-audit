@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"time"
@@ -34,6 +35,10 @@ type InstanceRecord struct {
 	SQLAuth   string
 	CreatedAt time.Time
 	UpdatedAt time.Time
+	// RevokedAt/RevokedReason are set while the instance's agent certificates
+	// are revoked (see RevokeInstance); read-only here, SaveInstance ignores them.
+	RevokedAt     time.Time
+	RevokedReason string
 }
 
 func sqlAuthOrDefault(v string) string {
@@ -134,14 +139,24 @@ func (s *Store) GetInstance(ctx context.Context, id string) (InstanceRecord, err
 		created string
 		updated string
 		enc     []byte
+		revoked sql.NullString
+		reason  sql.NullString
 	)
 	err := s.db.QueryRowContext(ctx, `SELECT id, name, engine, host, port, environment,
-		sql_username, sql_password_enc, categories, audit_path, sql_auth, created_at, updated_at
+		sql_username, sql_password_enc, categories, audit_path, sql_auth, created_at, updated_at,
+		revoked_at, revoked_reason
 		FROM instances WHERE id = ?`, id).Scan(
 		&inst.ID, &inst.Name, &inst.Engine, &inst.Host, &inst.Port, &inst.Environment,
-		&inst.SQLUsername, &enc, &inst.Categories, &inst.AuditPath, &inst.SQLAuth, &created, &updated)
+		&inst.SQLUsername, &enc, &inst.Categories, &inst.AuditPath, &inst.SQLAuth, &created, &updated,
+		&revoked, &reason)
 	if err != nil {
 		return InstanceRecord{}, fmt.Errorf("get instance %s: %w", id, err)
+	}
+	if revoked.Valid {
+		if inst.RevokedAt, err = time.Parse(timeLayout, revoked.String); err != nil {
+			return InstanceRecord{}, fmt.Errorf("parse revoked_at of instance %s: %w", id, err)
+		}
+		inst.RevokedReason = reason.String
 	}
 	inst.SQLPasswordEnc = enc
 	if inst.CreatedAt, err = time.Parse(timeLayout, created); err != nil {

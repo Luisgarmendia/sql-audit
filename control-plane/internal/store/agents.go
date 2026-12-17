@@ -17,6 +17,9 @@ type Agent struct {
 	Version    string
 	Status     string
 	LastSeenAt time.Time
+	// RevokedAt is the revocation time of the agent's instance (ListAgents
+	// only); zero when not revoked.
+	RevokedAt time.Time
 }
 
 // UpsertAgent records that an agent was seen at now: it bootstraps the

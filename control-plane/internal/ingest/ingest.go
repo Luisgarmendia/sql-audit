@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -22,6 +23,7 @@ type Store interface {
 	UpsertAgent(ctx context.Context, agentID, instanceID, version string, now time.Time) error
 	TouchAgent(ctx context.Context, agentID, instanceID string, now time.Time) error
 	EffectiveExclusions(ctx context.Context, instanceID string) ([]store.ExclusionRule, error)
+	CertificateStatus(ctx context.Context, serial, identity string) (store.CertStatus, error)
 }
 
 // eventBatchSize is how many streamed events are buffered before one store transaction.
@@ -41,7 +43,15 @@ type Server struct {
 	now   func() time.Time
 
 	allowInsecure bool
+
+	logMu       sync.Mutex
+	loggedDeny  map[string]struct{} // revoked certificate, per connection
+	loggedUnreg map[string]struct{} // unregistered certificate, per serial
 }
+
+// maxLoggedKeys bounds the once-only log sets; at the cap a set is emptied, so
+// at worst a line repeats.
+const maxLoggedKeys = 4096
 
 // Option configures a Server.
 type Option func(*Server)
@@ -55,7 +65,7 @@ func AllowInsecure() Option { return func(s *Server) { s.allowInsecure = true } 
 // production). Without AllowInsecure every RPC must carry a verified client
 // certificate, whose identity must match the instance id the agent claims.
 func NewServer(st Store, log *slog.Logger, now func() time.Time, opts ...Option) *Server {
-	s := &Server{store: st, log: log, now: now}
+	s := &Server{store: st, log: log, now: now, loggedDeny: map[string]struct{}{}, loggedUnreg: map[string]struct{}{}}
 	for _, o := range opts {
 		o(s)
 	}

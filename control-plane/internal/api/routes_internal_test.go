@@ -78,6 +78,8 @@ func TestInstanceSubpathPolicy(t *testing.T) {
 		"/api/instances/x/scripts/a":       false,
 		"/api/instances/x/agent-bundle":    false,
 		"/api/instances/x/agent-installer": false,
+		"/api/instances/x/revoke":          false,
+		"/api/instances/x/certificates":    false,
 		"/api/instances/x/anything-new":    false,
 		"/api/instances/x/scripts/a/b":     false,
 	} {

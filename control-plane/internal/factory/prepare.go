@@ -98,21 +98,26 @@ func prepareMaterial(ctx context.Context, st *store.Store, authority *ca.CA, opt
 	if err != nil {
 		return material{}, fmt.Errorf("prepare agent for instance %q: %w", instanceID, err)
 	}
-	// The CA validates the certificate identity (empty ids, control
-	// characters and path separators are refused); surface its error.
-	certPEM, keyPEM, err := authority.IssueClientCert(inst.ID)
+	// Render the conf first: a failure there must not leave a freshly recorded
+	// certificate behind (recording a client certificate clears the
+	// instance's revoked state).
+	conf, err := agentConf(cfg, inst, opts.MasterKey)
 	if err != nil {
+		return material{}, fmt.Errorf("prepare agent for instance %q: %w", inst.ID, err)
+	}
+	// The CA validates the certificate identity (empty ids, control
+	// characters and path separators are refused) and records the
+	// certificate in the registry; surface its error.
+	certPEM, keyPEM, err := authority.IssueClientCert(ctx, st, inst.ID)
+	if err != nil {
+		clear(conf)
 		return material{}, fmt.Errorf("issue client certificate for instance %q: %w", inst.ID, err)
 	}
 	// Some identities the CA accepts are still unsafe inside installer
 	// scripts or file names; refuse those too before emitting anything.
 	if err := validateID(inst.ID); err != nil {
 		clear(keyPEM)
-		return material{}, fmt.Errorf("prepare agent for instance %q: %w", inst.ID, err)
-	}
-	conf, err := agentConf(cfg, inst, opts.MasterKey)
-	if err != nil {
-		clear(keyPEM)
+		clear(conf)
 		return material{}, fmt.Errorf("prepare agent for instance %q: %w", inst.ID, err)
 	}
 	return material{cfg: cfg, inst: inst, certPEM: certPEM, keyPEM: keyPEM, conf: conf, caPEM: authority.CertPEM()}, nil

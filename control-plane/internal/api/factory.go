@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sqlaudit/control-plane/internal/ca"
 	"github.com/sqlaudit/control-plane/internal/factory"
@@ -234,6 +235,10 @@ func (s *server) handleInstanceSub(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if id != "" && (sub == "revoke" || sub == "certificates") {
+		s.handleCertificates(w, r, id, sub == "revoke")
+		return
+	}
 	if id != "" && (sub == "scripts" || strings.HasPrefix(sub, "scripts/")) {
 		name := strings.TrimPrefix(sub, "scripts/")
 		if sub != "scripts" && (name == "" || strings.Contains(name, "/")) {
@@ -302,6 +307,102 @@ func (s *server) handleInstanceSub(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Length", strconv.Itoa(buf.Len()))
 	_, _ = w.Write(buf.Bytes())
+}
+
+// maxRevokeReasonRunes bounds the revocation reason.
+const maxRevokeReasonRunes = 200
+
+type revokeRequest struct {
+	Reason string `json:"reason"`
+}
+
+type certificateResponse struct {
+	Serial        string  `json:"serial"`
+	Kind          string  `json:"kind"`
+	Identity      string  `json:"identity"`
+	NotBefore     string  `json:"not_before"`
+	NotAfter      string  `json:"not_after"`
+	IssuedAt      string  `json:"issued_at"`
+	RevokedAt     *string `json:"revoked_at"`
+	RevokedReason *string `json:"revoked_reason"`
+}
+
+type certificatesResponse struct {
+	InstanceID    string                `json:"instance_id"`
+	Revoked       bool                  `json:"revoked"`
+	RevokedAt     *string               `json:"revoked_at"`
+	RevokedReason *string               `json:"revoked_reason"`
+	Certificates  []certificateResponse `json:"certificates"`
+}
+
+// handleCertificates serves POST /api/instances/{id}/revoke (revoke) and
+// GET /api/instances/{id}/certificates; both are admin only (accessInstances
+// denies viewers every sub-path but scripts).
+func (s *server) handleCertificates(w http.ResponseWriter, r *http.Request, id string, revoke bool) {
+	if revoke {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+	} else if !requireGET(w, r) {
+		return
+	}
+	if s.factoryUnavailable(w) {
+		return
+	}
+	if revoke {
+		var req revokeRequest
+		if !decodeInstanceRequest(w, r, &req) {
+			return
+		}
+		reason := strings.TrimSpace(req.Reason)
+		if reason == "" {
+			writeError(w, http.StatusBadRequest, "reason is required")
+			return
+		}
+		if utf8.RuneCountInString(reason) > maxRevokeReasonRunes {
+			writeError(w, http.StatusBadRequest, "reason must be at most 200 characters")
+			return
+		}
+		err := s.factory.Store.RevokeInstance(r.Context(), id, reason, s.now())
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "instance not found")
+			return
+		}
+		if err != nil {
+			s.log.Error("revoke instance failed", "instance_id", id, "error", err)
+			writeError(w, http.StatusInternalServerError, "internal server error")
+			return
+		}
+		s.log.Info("instance certificates revoked", "instance_id", id)
+	}
+	inst, err := s.factory.Store.GetInstance(r.Context(), id)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "instance not found")
+		return
+	}
+	var certs []store.IssuedCert
+	if err == nil {
+		certs, err = s.factory.Store.ListCertificates(r.Context(), id)
+	}
+	if err != nil {
+		s.log.Error("list certificates failed", "instance_id", id, "error", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	out := certificatesResponse{
+		InstanceID: id, Revoked: !inst.RevokedAt.IsZero(), RevokedAt: formatTimePtr(inst.RevokedAt),
+		RevokedReason: stringPtrOrNil(inst.RevokedReason), Certificates: make([]certificateResponse, 0, len(certs)),
+	}
+	for _, c := range certs {
+		out.Certificates = append(out.Certificates, certificateResponse{
+			Serial: c.Serial, Kind: c.Kind, Identity: c.Identity,
+			NotBefore: formatTime(c.NotBefore), NotAfter: formatTime(c.NotAfter), IssuedAt: formatTime(c.IssuedAt),
+			RevokedAt: formatTimePtr(c.RevokedAt), RevokedReason: stringPtrOrNil(c.RevokedReason),
+		})
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 const setupStubName = "sqlaudit-agent-setup.exe"

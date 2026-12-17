@@ -694,3 +694,36 @@ func TestQuoteConfValue(t *testing.T) {
 		t.Fatalf("confLine = %q, %v", line, err)
 	}
 }
+
+func TestPrepareRecordsClientCertificateInRegistry(t *testing.T) {
+	st := newFactoryStore(t)
+	authority := newTestCA(t)
+	ctx := context.Background()
+	registerTestInstance(t, st, "reg-1")
+	opts := prepOpts("https://controld.example:9443")
+
+	var bundle bytes.Buffer
+	if _, err := PrepareAgent(ctx, st, authority, opts, "reg-1", &bundle); err != nil {
+		t.Fatal(err)
+	}
+	bundleCert := parseClientCert(t, readZip(t, bundle.Bytes())["client.crt"])
+	var installer bytes.Buffer
+	if _, err := PrepareInstaller(ctx, st, authority, opts, "reg-1", OSLinux, &installer); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := st.ListCertificates(ctx, "reg-1")
+	if err != nil || len(got) != 2 {
+		t.Fatalf("registry = %+v err %v, want 2 entries (bundle + installer)", got, err)
+	}
+	found := false
+	for _, c := range got {
+		if c.Kind != store.CertKindClient || !c.RevokedAt.IsZero() {
+			t.Errorf("unexpected entry %+v", c)
+		}
+		found = found || c.Serial == ca.SerialHex(bundleCert)
+	}
+	if !found {
+		t.Fatalf("bundle certificate serial %s not in registry %+v", ca.SerialHex(bundleCert), got)
+	}
+}

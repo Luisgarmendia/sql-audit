@@ -490,6 +490,8 @@ type instanceResponse struct {
 	LastEventAt     *string  `json:"last_event_at"`
 	AgentStatus     *string  `json:"agent_status"`
 	AgentLastSeenAt *string  `json:"agent_last_seen_at"`
+	Revoked         bool     `json:"revoked"`
+	RevokedAt       *string  `json:"revoked_at"`
 }
 
 func (s *server) handleInstances(w http.ResponseWriter, r *http.Request) {
@@ -516,6 +518,7 @@ func (s *server) handleInstances(w http.ResponseWriter, r *http.Request) {
 			Environment: i.Environment, Categories: splitCategories(i.Categories),
 			EventCount: i.EventCount, LastEventAt: formatTimePtr(i.LastEventAt),
 			AgentStatus: stringPtrOrNil(i.AgentStatus), AgentLastSeenAt: formatTimePtr(i.AgentLastSeenAt),
+			Revoked: !i.RevokedAt.IsZero(), RevokedAt: formatTimePtr(i.RevokedAt),
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -557,6 +560,8 @@ type agentResponse struct {
 	LastSeenAt      *string `json:"last_seen_at"`
 	LatestVersion   string  `json:"latest_version"`
 	UpdateAvailable bool    `json:"update_available"`
+	Revoked         bool    `json:"revoked"`
+	RevokedAt       *string `json:"revoked_at"`
 }
 
 func isAgentOnline(lastSeen, now time.Time) bool {
@@ -583,6 +588,7 @@ func (s *server) handleAgents(w http.ResponseWriter, r *http.Request) {
 			ID: a.ID, InstanceID: a.InstanceID, Version: a.Version, Status: a.Status,
 			Online: isAgentOnline(a.LastSeenAt, now), LastSeenAt: formatTimePtr(a.LastSeenAt),
 			LatestVersion: s.version, UpdateAvailable: version.UpdateAvailable(a.Version, s.version),
+			Revoked: !a.RevokedAt.IsZero(), RevokedAt: formatTimePtr(a.RevokedAt),
 		})
 	}
 	writeJSON(w, http.StatusOK, out)

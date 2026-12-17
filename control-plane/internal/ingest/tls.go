@@ -58,12 +58,56 @@ func (s *Server) identify(ctx context.Context) (string, error) {
 	if len(info.State.VerifiedChains) == 0 || len(info.State.VerifiedChains[0]) == 0 {
 		return "", status.Error(codes.Unauthenticated, "client certificate required")
 	}
-	id, err := ca.ClientIdentity(info.State.VerifiedChains[0][0])
+	leaf := info.State.VerifiedChains[0][0]
+	id, err := ca.ClientIdentity(leaf)
 	if err != nil {
 		s.log.Warn("invalid client certificate identity", "error", err)
 		return "", status.Error(codes.Unauthenticated, "invalid client certificate identity")
 	}
+	// Revocation is checked before any handler writes. Each call costs at
+	// most two primary-key lookups (see store.CertificateStatus), so there is
+	// no cache to invalidate and a revocation applies to the next RPC.
+	serial := ca.SerialHex(leaf)
+	cs, err := s.store.CertificateStatus(ctx, serial, id)
+	if err != nil {
+		s.log.Error("certificate status lookup failed", "agent_id", id, "serial", serial, "error", err)
+		return "", status.Error(codes.Internal, "certificate status check failed")
+	}
+	switch {
+	case cs.Revoked || (!cs.Known && cs.IdentityRevoked):
+		s.logOnce(s.loggedDeny, serial+"@"+remoteAddr(p), func() {
+			s.log.Warn("revoked client certificate rejected", "agent_id", id, "serial", serial)
+		})
+		return "", status.Error(codes.PermissionDenied, "client certificate revoked")
+	case !cs.Known:
+		s.logOnce(s.loggedUnreg, serial, func() {
+			s.log.Warn("unregistered certificate", "agent_id", id, "serial", serial)
+		})
+	}
 	return id, nil
+}
+
+func remoteAddr(p *peer.Peer) string {
+	if p.Addr == nil {
+		return ""
+	}
+	return p.Addr.String()
+}
+
+// logOnce runs emit the first time key is seen in set.
+func (s *Server) logOnce(set map[string]struct{}, key string, emit func()) {
+	s.logMu.Lock()
+	_, seen := set[key]
+	if !seen {
+		if len(set) >= maxLoggedKeys {
+			clear(set)
+		}
+		set[key] = struct{}{}
+	}
+	s.logMu.Unlock()
+	if !seen {
+		emit()
+	}
 }
 
 // checkClaim rejects a request whose claimed instance id differs from the
