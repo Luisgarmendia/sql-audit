@@ -1,6 +1,7 @@
 <script>
   import { onMount, tick, untrack } from "svelte";
   import { apiJSON } from "./api.js";
+  import { filterSummaryParts } from "./alarmFilter.js";
   import { ALARM_STATUSES, GROUP_BY_FIELDS } from "./constants.js";
   import { fmtExact, fmtNumber, fmtRelative } from "./format.js";
   import { t } from "./i18n.svelte.js";
@@ -269,11 +270,7 @@
   }
 
   function filterSummary(filter) {
-    const parts = [];
-    for (const key of ["category", "action", "instance", "database"]) {
-      if (filter && filter[key]) parts.push(key + "=" + filter[key]);
-    }
-    if (filter && typeof filter.success === "boolean") parts.push(filter.success ? "outcome=success" : "outcome=failed");
+    const parts = filterSummaryParts(filter);
     return parts.length ? parts.join(" ") : t("alarms.allEvents");
   }
 

@@ -1,17 +1,38 @@
 <script>
   import { onDestroy, onMount, untrack } from "svelte";
   import { apiJSON } from "./api.js";
+  import {
+    FILTER_KEYS,
+    FILTER_OPERATORS,
+    MAX_IN_VALUES,
+    composeAlarmFilter,
+    defaultFilterRows,
+    makeFilterRow,
+    rowsFromFilter,
+    validateFilterRow,
+  } from "./alarmFilter.js";
   import { CATEGORIES, GROUP_BY_FIELDS, categoryLabel } from "./constants.js";
   import { t } from "./i18n.svelte.js";
   import AlarmPreview from "./AlarmPreview.svelte";
 
-  let { instances = [], now = Date.now(), onClose, onCreated, onOpenSettings } = $props();
+  let { instances = [], now = Date.now(), onClose, onCreated, onOpenSettings, rule = null } = $props();
+
+  let rowSeq = 0;
+  function nextRowId() {
+    rowSeq += 1;
+    return "filter-row-" + rowSeq;
+  }
+
+  const initialFilter = untrack(() =>
+    rule && rule.filter
+      ? rowsFromFilter(rule.filter, nextRowId)
+      : { rows: defaultFilterRows(nextRowId), preserved: {} }
+  );
 
   let name = $state("");
-  let category = $state("");
-  let action = $state("");
-  let outcome = $state("any");
-  let instance = $state("");
+  let rows = $state(initialFilter.rows);
+  let preservedFilter = $state(initialFilter.preserved);
+  let rowErrors = $state({});
   let groupBy = $state([]);
   let threshold = $state("5");
   let windowMin = $state("10");
@@ -49,16 +70,69 @@
 
   function applyTemplate() {
     name = t("ruleForm.templateName");
-    category = "login";
-    action = "LOGIN_FAILED";
-    outcome = "any";
-    instance = "";
+    rows = [
+      makeFilterRow("category", "login", nextRowId()),
+      makeFilterRow("action", "LOGIN_FAILED", nextRowId()),
+      makeFilterRow("success", "any", nextRowId()),
+      makeFilterRow("instance", "", nextRowId()),
+    ];
+    preservedFilter = {};
+    rowErrors = {};
     groupBy = ["principal", "instance_id"];
     threshold = "5";
     windowMin = "10";
     silence = 0;
     errors = {};
     formError = "";
+  }
+
+  let usedKeys = $derived(new Set(rows.map((row) => row.key)));
+
+  function filterKeyLabel(key) {
+    return t("ruleForm.filterKey." + key);
+  }
+
+  function updateRow(id, patch) {
+    rows = rows.map((row) => (row.id === id ? { ...row, ...patch } : row));
+    if (rowErrors[id]) {
+      const next = { ...rowErrors };
+      delete next[id];
+      rowErrors = next;
+    }
+  }
+
+  function changeKey(id, key) {
+    const current = rows.find((row) => row.id === id);
+    if (!current || current.key === key) return;
+    updateRow(id, { key, op: "eq", value: key === "success" ? "any" : "" });
+  }
+
+  function changeOperator(id, op) {
+    updateRow(id, { op });
+  }
+
+  function addRow() {
+    const key = FILTER_KEYS.find((candidate) => !usedKeys.has(candidate));
+    if (!key) return;
+    rows = [...rows, makeFilterRow(key, key === "success" ? "any" : "", nextRowId())];
+  }
+
+  function removeRow(id) {
+    rows = rows.filter((row) => row.id !== id);
+    if (rowErrors[id]) {
+      const next = { ...rowErrors };
+      delete next[id];
+      rowErrors = next;
+    }
+  }
+
+  function validateRows() {
+    const next = {};
+    for (const row of rows) {
+      const code = validateFilterRow(row);
+      if (code) next[row.id] = t(code, { max: MAX_IN_VALUES });
+    }
+    return next;
   }
 
   function validate() {
@@ -103,6 +177,13 @@
       smtpError = true;
       return;
     }
+    if (lower.includes("filter")) {
+      const row = rows.find((candidate) => lower.includes(candidate.key.toLowerCase()));
+      if (row) {
+        rowErrors = { ...rowErrors, [row.id]: message };
+        return;
+      }
+    }
     const map = {
       name: "name",
       threshold: "threshold",
@@ -124,13 +205,10 @@
   }
 
   function buildFilter() {
-    const filter = {};
-    if (category) filter.category = category;
-    if (action.trim()) filter.action = action.trim();
-    if (outcome !== "any") filter.success = outcome === "success";
-    if (instance) filter.instance = instance;
-    return filter;
+    return composeAlarmFilter(rows, preservedFilter);
   }
+
+  let rowsValid = $derived(rows.every((row) => !validateFilterRow(row)));
 
   let previewDefinition = $derived.by(() => {
     const thresholdValue = Number(threshold);
@@ -138,6 +216,7 @@
     const w = Number(windowMin);
     if (!Number.isFinite(w) || w <= 0) return null;
     if (groupBy.length === 0) return null;
+    if (!rowsValid) return null;
     return {
       filter: buildFilter(),
       group_by: [...groupBy],
@@ -214,7 +293,8 @@
     formError = "";
     smtpError = false;
     errors = validate();
-    if (Object.keys(errors).length > 0) return;
+    rowErrors = validateRows();
+    if (Object.keys(errors).length > 0 || Object.keys(rowErrors).length > 0) return;
     const filter = buildFilter();
     const body = {
       name: name.trim(),
@@ -279,34 +359,107 @@
       <input bind:this={firstEl} bind:value={name} aria-invalid={errors.name ? "true" : undefined} required />
       {#if errors.name}<em class="fld-err">{errors.name}</em>{/if}
     </label>
-    <label class="fld">
-      <span>{t("ruleForm.category")}</span>
-      <select bind:value={category}>
-        <option value="">{t("outcome.any")}</option>
-        {#each CATEGORIES as cat (cat.value)}<option value={cat.value}>{categoryLabel(cat.value)}</option>{/each}
-      </select>
-    </label>
-    <label class="fld">
-      <span>{t("ruleForm.action")}</span>
-      <input bind:value={action} placeholder="LOGIN_FAILED" />
-    </label>
-    <label class="fld">
-      <span>{t("ruleForm.outcome")}</span>
-      <select bind:value={outcome}>
-        <option value="any">{t("outcome.any")}</option>
-        <option value="success">{t("outcome.success")}</option>
-        <option value="failed">{t("outcome.failed")}</option>
-      </select>
-    </label>
-    <label class="fld">
-      <span>{t("ruleForm.instance")}</span>
-      <select bind:value={instance}>
-        <option value="">{t("outcome.any")}</option>
-        {#each instances as inst (inst.id)}
-          <option value={inst.id}>{inst.name && inst.name !== inst.id ? inst.name + " (" + inst.id + ")" : inst.id}</option>
-        {/each}
-      </select>
-    </label>
+    <fieldset class="fld-group filter-editor wide">
+      <legend>{t("ruleForm.filtersLegend")}</legend>
+      {#if rows.length === 0}
+        <p class="c-faint filter-empty">{t("ruleForm.noFilters")}</p>
+      {/if}
+      {#each rows as row, index (row.id)}
+        <div class="filter-row" role="group" aria-label={t("ruleForm.filterRowAria", { n: index + 1 })}>
+          <label class="fld filter-key">
+            <span>{t("ruleForm.filterKey")}</span>
+            <select value={row.key} onchange={(event) => changeKey(row.id, event.currentTarget.value)}>
+              {#each FILTER_KEYS as key (key)}
+                <option value={key} disabled={key !== row.key && usedKeys.has(key)}>{filterKeyLabel(key)}</option>
+              {/each}
+            </select>
+          </label>
+          {#if row.key === "success"}
+            <label class="fld filter-op">
+              <span>{t("ruleForm.filterValue")}</span>
+              <select
+                value={row.value}
+                aria-label={t("ruleForm.filterValueAria", { key: filterKeyLabel(row.key) })}
+                onchange={(event) => updateRow(row.id, { value: event.currentTarget.value })}
+              >
+                <option value="any">{t("outcome.any")}</option>
+                <option value="success">{t("outcome.success")}</option>
+                <option value="failed">{t("outcome.failed")}</option>
+              </select>
+            </label>
+          {:else}
+            <label class="fld filter-op">
+              <span>{t("ruleForm.filterOperator")}</span>
+              <select value={row.op} onchange={(event) => changeOperator(row.id, event.currentTarget.value)}>
+                {#each FILTER_OPERATORS as op (op)}
+                  <option value={op}>{t("ruleForm.operator." + op)}</option>
+                {/each}
+              </select>
+            </label>
+            <label class="fld filter-value">
+              <span>{row.op === "in" ? t("ruleForm.filterValues") : t("ruleForm.filterValue")}</span>
+              {#if row.op === "in"}
+                <input
+                  value={row.value}
+                  placeholder={t("ruleForm.inPlaceholder")}
+                  aria-label={t("ruleForm.filterValuesAria", { key: filterKeyLabel(row.key) })}
+                  aria-invalid={rowErrors[row.id] ? "true" : undefined}
+                  aria-describedby={"filter-in-help-" + row.id}
+                  oninput={(event) => updateRow(row.id, { value: event.currentTarget.value })}
+                />
+                <small id={"filter-in-help-" + row.id}>{t("ruleForm.inHelp", { max: MAX_IN_VALUES })}</small>
+              {:else if row.key === "category" && (row.op === "eq" || row.op === "ne")}
+                <select
+                  value={row.value}
+                  aria-label={t("ruleForm.filterValueAria", { key: filterKeyLabel(row.key) })}
+                  aria-invalid={rowErrors[row.id] ? "true" : undefined}
+                  onchange={(event) => updateRow(row.id, { value: event.currentTarget.value })}
+                >
+                  <option value="">{t("outcome.any")}</option>
+                  {#each CATEGORIES as cat (cat.value)}
+                    <option value={cat.value}>{categoryLabel(cat.value)}</option>
+                  {/each}
+                </select>
+              {:else if row.key === "instance" && (row.op === "eq" || row.op === "ne")}
+                <select
+                  value={row.value}
+                  aria-label={t("ruleForm.filterValueAria", { key: filterKeyLabel(row.key) })}
+                  aria-invalid={rowErrors[row.id] ? "true" : undefined}
+                  onchange={(event) => updateRow(row.id, { value: event.currentTarget.value })}
+                >
+                  <option value="">{t("outcome.any")}</option>
+                  {#each instances as inst (inst.id)}
+                    <option value={inst.id}>{inst.name && inst.name !== inst.id ? inst.name + " (" + inst.id + ")" : inst.id}</option>
+                  {/each}
+                </select>
+              {:else}
+                <input
+                  value={row.value}
+                  placeholder={t("ruleForm.filterValuePlaceholder")}
+                  aria-label={t("ruleForm.filterValueAria", { key: filterKeyLabel(row.key) })}
+                  aria-invalid={rowErrors[row.id] ? "true" : undefined}
+                  oninput={(event) => updateRow(row.id, { value: event.currentTarget.value })}
+                />
+              {/if}
+              {#if rowErrors[row.id]}<em class="fld-err" role="alert">{rowErrors[row.id]}</em>{/if}
+            </label>
+          {/if}
+          <button
+            type="button"
+            class="copy-btn filter-remove"
+            aria-label={t("ruleForm.removeFilter", { key: filterKeyLabel(row.key) })}
+            title={t("ruleForm.removeFilter", { key: filterKeyLabel(row.key) })}
+            onclick={() => removeRow(row.id)}
+          >×</button>
+        </div>
+      {/each}
+      <div class="filter-actions">
+        <button type="button" class="copy-btn" onclick={addRow} disabled={rows.length >= FILTER_KEYS.length}>
+          {t("ruleForm.addFilter")}
+        </button>
+        <small>{t("ruleForm.filtersHelp")}</small>
+      </div>
+    </fieldset>
     <label class="fld">
       <span>{t("ruleForm.threshold")}</span>
       <input bind:value={threshold} inputmode="numeric" aria-invalid={errors.threshold ? "true" : undefined} />
