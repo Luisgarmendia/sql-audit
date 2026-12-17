@@ -5,6 +5,7 @@ mod api;
 mod app;
 mod auth;
 mod backup;
+mod certificates;
 mod dropdown;
 mod format;
 mod inputs;

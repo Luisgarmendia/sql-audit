@@ -30,6 +30,7 @@ pub enum FieldId {
     Login(usize),
     Backup(usize),
     Form(usize),
+    Revoke(usize),
     Noise(usize),
     Script(usize),
     Smtp(usize),

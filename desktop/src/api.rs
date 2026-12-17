@@ -248,6 +248,10 @@ pub struct Instance {
     #[allow(dead_code)]
     pub agent_status: Option<String>,
     pub agent_last_seen_at: Option<String>,
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub revoked: bool,
+    #[serde(default)]
+    pub revoked_at: Option<String>,
 }
 
 /// `GET /api/instances/{id}` detail response. It carries the full editable
@@ -301,6 +305,8 @@ impl From<InstanceDetail> for Instance {
             last_event_at: detail.last_event_at,
             agent_status: detail.agent_status,
             agent_last_seen_at: detail.agent_last_seen_at,
+            revoked: false,
+            revoked_at: None,
         }
     }
 }
@@ -326,6 +332,10 @@ pub struct Agent {
     pub status: String,
     pub online: bool,
     pub last_seen_at: Option<String>,
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub revoked: bool,
+    #[serde(default)]
+    pub revoked_at: Option<String>,
 }
 
 /// Formats a version as `v<version>` (without doubling an existing `v`).
@@ -3633,7 +3643,7 @@ mod tests {
         assert!(!events.items[0].success);
 
         let instances: Vec<Instance> = serde_json::from_str(
-            r#"[{"id":"sql-prod-01","name":"sql-prod-01","engine":"sqlserver","host":"10.0.1.5","port":1433,"environment":"prod","sql_username":"sa","audit_path":"D:\\SqlAudit","sql_auth":"sql","categories":["login"],"event_count":8,"last_event_at":null,"agent_status":"online","agent_last_seen_at":null}]"#,
+            r#"[{"id":"sql-prod-01","name":"sql-prod-01","engine":"sqlserver","host":"10.0.1.5","port":1433,"environment":"prod","sql_username":"sa","audit_path":"D:\\SqlAudit","sql_auth":"sql","categories":["login"],"event_count":8,"last_event_at":null,"agent_status":"online","agent_last_seen_at":null,"revoked":true,"revoked_at":"2026-12-17T10:00:00Z"}]"#,
         )
         .unwrap();
         assert_eq!(instances[0].port, 1433);
@@ -3641,6 +3651,11 @@ mod tests {
         assert_eq!(instances[0].sql_username, "sa");
         assert_eq!(instances[0].audit_path, "D:\\SqlAudit");
         assert_eq!(instances[0].sql_auth, "sql");
+        assert!(instances[0].revoked);
+        assert_eq!(
+            instances[0].revoked_at.as_deref(),
+            Some("2026-12-17T10:00:00Z")
+        );
 
         let legacy: Vec<Instance> = serde_json::from_str(
             r#"[{"id":"sql-prod-01","name":"sql-prod-01","engine":"sqlserver","host":"10.0.1.5","port":1433,"environment":"prod","categories":["login"],"event_count":8,"last_event_at":null,"agent_status":null,"agent_last_seen_at":null}]"#,
@@ -3649,6 +3664,8 @@ mod tests {
         assert_eq!(legacy[0].sql_username, "");
         assert_eq!(legacy[0].audit_path, "");
         assert_eq!(legacy[0].sql_auth, "");
+        assert!(!legacy[0].revoked);
+        assert_eq!(legacy[0].revoked_at, None);
 
         let dbs: Vec<Database> = serde_json::from_str(
             r#"[{"instance_id":"sql-prod-01","database_name":"Billing","event_count":3,"last_event_at":null}]"#,
@@ -3657,13 +3674,18 @@ mod tests {
         assert_eq!(dbs[0].database_name, "Billing");
 
         let agents: Vec<Agent> = serde_json::from_str(
-            r#"[{"id":"sql-prod-01","instance_id":"sql-prod-01","version":"0.1.0","status":"online","online":true,"last_seen_at":null}]"#,
+            r#"[{"id":"sql-prod-01","instance_id":"sql-prod-01","version":"0.1.0","status":"online","online":true,"last_seen_at":null,"revoked":true,"revoked_at":"2026-12-17T10:00:00Z"}]"#,
         )
         .unwrap();
         assert!(agents[0].online);
         assert_eq!(agents[0].version, "0.1.0");
         assert_eq!(agents[0].latest_version, None);
         assert!(!agents[0].update_available);
+        assert!(agents[0].revoked);
+        assert_eq!(
+            agents[0].revoked_at.as_deref(),
+            Some("2026-12-17T10:00:00Z")
+        );
     }
 
     #[test]

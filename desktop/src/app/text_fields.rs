@@ -68,6 +68,10 @@ macro_rules! field_slot {
                     let opts = form_field_opts(field);
                     (&$($m)? field.value, &$($m)? field.edit, opts)
                 }),
+            FieldId::Revoke(i) => $this
+                .revoke_form
+                .$as()
+                .and_then(|form| $mini(&$($m)? form.form, i)),
             FieldId::Noise(i) => $this
                 .noise
                 .form
@@ -128,6 +132,12 @@ impl ControlPlane {
                     .flatten()
                     .map(FieldId::Backup);
             }
+        }
+        if let Some(form) = &self.revoke_form {
+            return (!form.busy)
+                .then(|| editable(&form.form))
+                .flatten()
+                .map(FieldId::Revoke);
         }
         if let Some(form) = &self.form {
             return (!form.submitting && form.field_type(form.active) == FieldType::Text)
@@ -340,6 +350,11 @@ impl ControlPlane {
                     form.error = None;
                 }
                 self.schedule_rule_form_preview(cx);
+            }
+            FieldId::Revoke(_) => {
+                if let Some(form) = self.revoke_form.as_mut() {
+                    form.edited();
+                }
             }
             FieldId::Noise(_) => self.after_noise_form_input(KeyOutcome::Edited, cx),
             FieldId::Script(_) => {

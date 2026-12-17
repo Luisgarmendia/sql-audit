@@ -17,6 +17,7 @@ use crate::api::{
 };
 use crate::auth;
 use crate::backup;
+use crate::certificates;
 use crate::dropdown;
 use crate::format;
 use crate::ldap;
@@ -28,6 +29,7 @@ use crate::theme::{self, theme};
 use crate::titlebar;
 
 mod auth_view;
+mod certificates_view;
 mod ldap_view;
 mod noise_view;
 mod scripts_view;
@@ -56,6 +58,7 @@ const W_CAT: f32 = 84.0;
 const W_ACTION: f32 = 120.0;
 const W_OUTCOME: f32 = 76.0;
 const W_HOST: f32 = 92.0;
+const W_REVOKED: f32 = 168.0;
 const CHART_H: f32 = 150.0;
 const NOTICE_SECONDS: u64 = 3;
 
@@ -819,6 +822,8 @@ pub struct ControlPlane {
     instance_detail_generation: u64,
     noise: noise_view::NoiseState,
     scripts: Option<scripts_view::ScriptsState>,
+    revoke_form: Option<certificates::RevokeForm>,
+    certificate_panel: Option<certificates_view::CertificatesPanel>,
     save_dialog_open: bool,
     last_save_folder: Option<std::path::PathBuf>,
     storage: Option<api::StorageInfo>,
@@ -898,6 +903,8 @@ impl ControlPlane {
             instance_detail_generation: 0,
             noise: noise_view::NoiseState::new(),
             scripts: None,
+            revoke_form: None,
+            certificate_panel: None,
             save_dialog_open: false,
             last_save_folder: None,
             storage: None,
@@ -1582,6 +1589,8 @@ impl ControlPlane {
             self.confirm_delete = None;
             self.notice = None;
             self.scripts = None;
+            self.revoke_form = None;
+            self.certificate_panel = None;
             self.retention_focused = false;
             self.backup_form = None;
             self.smtp.close();
@@ -2053,6 +2062,14 @@ impl ControlPlane {
             self.backup_key(event, cx);
             return;
         }
+        if self.revoke_form.is_some() {
+            self.revoke_key(event, cx);
+            return;
+        }
+        if self.certificate_panel.is_some() {
+            self.certificates_key(event, cx);
+            return;
+        }
         if self.form.is_some() {
             self.on_form_key(event, cx);
             return;
@@ -2110,6 +2127,24 @@ impl ControlPlane {
                 self.notice = None;
                 cx.notify();
             }
+        }
+        let action_view = match self.view {
+            View::Instances => certificates::ActionView::Instances,
+            View::Agents => certificates::ActionView::Agents,
+            _ => certificates::ActionView::Other,
+        };
+        if let Some(action) = certificates::row_action_key(
+            action_view,
+            pressed,
+            event.keystroke.modifiers.shift,
+            primary,
+            alt,
+        ) {
+            match action {
+                certificates::RowAction::Certificates => self.open_certificates(cx),
+                certificates::RowAction::Revoke => self.open_revoke_form(cx),
+            }
+            return;
         }
         if self.view == View::Noise && self.noise_key(pressed, cx) {
             return;
@@ -3555,7 +3590,11 @@ impl ControlPlane {
             FormMode::AddServer | FormMode::EditServer => self.view == View::Instances,
             FormMode::NewRule => self.view == View::Alarms,
         });
-        if let Some(form) = form_for_view {
+        if let Some(form) = self.revoke_form.as_ref() {
+            container = container.child(self.render_revoke_form(form, cx));
+        } else if let Some(panel) = self.certificate_panel.as_ref() {
+            container = container.child(self.render_certificates_panel(panel, now, cx));
+        } else if let Some(form) = form_for_view {
             container = container.child(self.render_form(form, &self.form_preview, now, cx));
         } else if self.unauthorized {
             container = container.child(render_unauthorized_state(self.token.is_none()));
@@ -4315,7 +4354,7 @@ impl ControlPlane {
         let header = view_header(
             "INSTANCIAS",
             subtitle,
-            "Clic en fila/Enter auditoría · botones o n añadir · e editar · p preparar · s scripts",
+            "Clic en fila/Enter auditoría · botones o n añadir · e editar · p preparar · s scripts · c certificados · v revocar",
         );
         let actions = div()
             .flex()
@@ -4352,6 +4391,24 @@ impl ControlPlane {
             .child(
                 action_button("instances-scripts", "Scripts SQL (s)", theme().text)
                     .on_click(cx.listener(|this, _, _, cx| this.open_scripts(cx))),
+            )
+            .child(
+                gated_button(
+                    self.can_mutate(),
+                    "instances-certificates",
+                    "Certificados (c)",
+                    theme().text,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.open_certificates(cx))),
+            )
+            .child(
+                gated_button(
+                    self.can_mutate(),
+                    "instances-revoke",
+                    "Revocar (v)",
+                    theme().danger,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.open_revoke_form(cx))),
             );
         let table_head = table_head(&[
             ("INSTANCIA", None),
@@ -4361,6 +4418,7 @@ impl ControlPlane {
             ("EVENTOS", Some(64.0)),
             ("ÚLTIMO EVENTO", Some(98.0)),
             ("AGENTE", Some(132.0)),
+            ("REVOCADO", Some(W_REVOKED)),
         ]);
         let selected = self.selected_index();
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -4424,6 +4482,12 @@ impl ControlPlane {
                             agent_version,
                             now,
                             Some(132.0),
+                        ))
+                        .child(revoked_cell(
+                            instance.revoked,
+                            instance.revoked_at.as_deref(),
+                            now,
+                            Some(W_REVOKED),
                         ))
                         .into_any_element(),
                 );
@@ -4565,8 +4629,31 @@ impl ControlPlane {
         let header = view_header(
             "AGENTES",
             subtitle,
-            "u actualiza el agente seleccionado · clic en Actualizar · Esc limpia el filtro",
+            "u actualiza el agente seleccionado · clic en Actualizar · c certificados · v revocar · Esc limpia el filtro",
         );
+        let actions = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .pb(px(6.0))
+            .child(
+                gated_button(
+                    self.can_mutate(),
+                    "agents-certificates",
+                    "Certificados (c)",
+                    theme().text,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.open_certificates(cx))),
+            )
+            .child(
+                gated_button(
+                    self.can_mutate(),
+                    "agents-revoke",
+                    "Revocar (v)",
+                    theme().danger,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.open_revoke_form(cx))),
+            );
         let table_head = table_head_actions(
             &[
                 ("AGENTE", None),
@@ -4574,6 +4661,7 @@ impl ControlPlane {
                 ("ESTADO", Some(88.0)),
                 ("ÚLTIMA SEÑAL", Some(96.0)),
                 ("VERSIÓN", Some(78.0)),
+                ("REVOCADO", Some(W_REVOKED)),
             ],
             &[("ACTUALIZACIÓN", 250.0)],
         );
@@ -4615,6 +4703,7 @@ impl ControlPlane {
             .flex_1()
             .min_h_0()
             .child(header)
+            .child(actions)
             .child(table_head)
             .child(scroll)
     }
@@ -5457,6 +5546,12 @@ impl ControlPlane {
     }
 
     fn key_hints(&self) -> &'static str {
+        if self.revoke_form.is_some() {
+            return "escribe el motivo · Enter confirmar revocación · Esc cancelar · F2 tema";
+        }
+        if self.certificate_panel.is_some() {
+            return "Esc cerrar · F2 tema";
+        }
         if self.form.is_some() {
             return "escribe/espacio/clic editar · Tab/↑↓ campo · Enter/clic Guardar · Esc/clic Cancelar · F2 tema";
         }
@@ -5483,10 +5578,10 @@ impl ControlPlane {
                 "clic o j/k seleccionar · Enter detalles · / buscar · F2 tema · 1-8 vistas · r actualizar · q salir"
             }
             View::Agents => {
-                "clic o j/k seleccionar · u actualizar agente seleccionado · F2 tema · 1-8 vistas · r actualizar · q salir"
+                "clic o j/k seleccionar · u actualizar agente seleccionado · c certificados · v revocar · F2 tema · 1-8 vistas · r actualizar · q salir"
             }
             View::Instances => {
-                "clic o j/k seleccionar · Enter auditoría · botones o n añadir · e editar · p preparar · s scripts · F2 tema · 1-8 · q salir"
+                "clic o j/k seleccionar · Enter auditoría · botones o n añadir · e editar · p preparar · s scripts · c certificados · v revocar · F2 tema · 1-8 · q salir"
             }
             View::Noise => {
                 "clic o j/k seleccionar · Tab panel · x/Enter excluir · e alternar · d eliminar · n nueva regla · i ámbito · t rango · F2 tema · 1-8 · q salir"
@@ -6397,6 +6492,44 @@ fn outcome_cell(success: bool, width: Option<f32>) -> Div {
         .text_color(rgb(color))
         .child(glyph.to_string())
         .child(label.to_string());
+    sized_cell(cell, width)
+}
+
+fn revoked_cell(
+    revoked: bool,
+    revoked_at: Option<&str>,
+    now: DateTime<Utc>,
+    width: Option<f32>,
+) -> Div {
+    let cell = div()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .px(px(6.0))
+        .overflow_hidden();
+    let cell = match certificates::revoked_badge(revoked, revoked_at, now) {
+        Some(text) => cell.child(
+            div()
+                .min_w_0()
+                .truncate()
+                .px(px(5.0))
+                .py(px(1.0))
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(theme().danger))
+                .text_size(px(9.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(theme().danger))
+                .child(text),
+        ),
+        None => cell.child(
+            div()
+                .px(px(5.0))
+                .text_size(px(10.5))
+                .text_color(rgb(theme().faint))
+                .child("—"),
+        ),
+    };
     sized_cell(cell, width)
 }
 
@@ -7664,6 +7797,12 @@ fn agent_row(
             false,
             11.0,
         ))
+        .child(revoked_cell(
+            agent.revoked,
+            agent.revoked_at.as_deref(),
+            now,
+            Some(W_REVOKED),
+        ))
         .child(update_cell)
         .into_any_element()
 }
@@ -8642,6 +8781,8 @@ mod tests {
             last_event_at: None,
             agent_status: None,
             agent_last_seen_at: None,
+            revoked: false,
+            revoked_at: None,
         }
     }
 
@@ -8655,6 +8796,8 @@ mod tests {
             status: "online".to_string(),
             online: true,
             last_seen_at: None,
+            revoked: false,
+            revoked_at: None,
         }
     }
 

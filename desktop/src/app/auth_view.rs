@@ -69,6 +69,8 @@ impl ControlPlane {
         self.loading = false;
         self.last_updated = None;
         self.form = None;
+        self.revoke_form = None;
+        self.certificate_panel = None;
         self.scripts = None;
         self.backup_form = None;
         self.pending_prepare = None;
