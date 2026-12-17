@@ -20,7 +20,7 @@ Make the panel more informative: trends, breakdowns, recent alarms and fleet hea
 
 ## Tasks
 - T1 S3 Go: dashboard aggregates, previous window, breakdowns, incidents, fleet health, tests - route: Go writer - pending
-- T2 S4 web: panel with deltas, breakdowns, incidents, fleet health - route: web writer - pending
+- T2 S4 web: panel with deltas, breakdowns, incidents, fleet health - route: web writer - writer-done
 - T3 S5 desktop: same in GPUI - route: desktop writer - pending
 - T4 S6 independent verification - route: verifier - pending
 

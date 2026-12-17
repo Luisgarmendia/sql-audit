@@ -1,5 +1,6 @@
 <script>
   import { DASHBOARD_RANGES, RANGES, categoryLabel } from "./constants.js";
+  import { deltaInfo, safeList } from "./dashboard.js";
   import { fmtExact, fmtNumber, fmtRelative, timeOf } from "./format.js";
   import { t } from "./i18n.svelte.js";
   import ActivityChart from "./ActivityChart.svelte";
@@ -20,6 +21,8 @@
     onAudit,
     onOpenEvent,
     onNavigate,
+    onFilterAudit,
+    onOpenAlarms,
   } = $props();
 
   const skeletons = Array.from({ length: 4 });
@@ -43,12 +46,23 @@
   }
 
   const summaryItems = [
-    { key: "events", patch: {} },
-    { key: "failed", patch: { outcome: "failed" }, bad: true },
-    { key: "failed_logins", patch: { category: "login", outcome: "failed" }, bad: true },
-    { key: "ddl", patch: { category: "ddl" } },
-    { key: "permission", patch: { category: "permission" } },
+    { key: "events", prevKey: "events", patch: {} },
+    { key: "failed", prevKey: "failed", patch: { outcome: "failed" }, bad: true },
+    { key: "failed_logins", prevKey: "failed_logins", patch: { category: "login", outcome: "failed" }, bad: true },
+    { key: "ddl", prevKey: "ddl", patch: { category: "ddl" } },
+    { key: "permission", prevKey: "permission_changes", patch: { category: "permission" } },
   ];
+
+  let previous = $derived(data?.previous || null);
+  let byDatabase = $derived(safeList(data?.by_database));
+  let topObjects = $derived(safeList(data?.top_objects));
+  let topApplications = $derived(safeList(data?.top_applications));
+  let recentIncidents = $derived.by(() => {
+    if (Array.isArray(data?.recent_incidents)) return safeList(data.recent_incidents);
+    return safeList(data?.incidents?.latest);
+  });
+  let agentsByVersion = $derived(safeList(data?.agents_by_version));
+  let instancesWithoutInventory = $derived(safeList(data?.instances_without_inventory));
 
   function recentWindow(item) {
     const t = new Date(item.occurred_at).getTime();
@@ -70,6 +84,61 @@
       event.preventDefault();
       fn();
     }
+  }
+
+  function previousFor(item) {
+    const value = previous ? previous[item.prevKey] : null;
+    return Number.isFinite(value) ? value : null;
+  }
+
+  function deltaLabel(delta) {
+    if (delta.state === "up") return t("dashboard.deltaUp", { pct: delta.pct });
+    if (delta.state === "down") return t("dashboard.deltaDown", { pct: delta.pct });
+    if (delta.state === "flat") return t("dashboard.deltaFlat");
+    return t("dashboard.deltaNeutral");
+  }
+
+  function deltaArrow(delta) {
+    if (delta.state === "up") return "▲";
+    if (delta.state === "down") return "▼";
+    if (delta.state === "flat") return "→";
+    return "–";
+  }
+
+  function deltaText(delta) {
+    if (delta.state === "up") return "+" + delta.pct + "%";
+    if (delta.state === "down") return "−" + delta.pct + "%";
+    if (delta.state === "flat") return "0%";
+    return "";
+  }
+
+  function openDatabase(row) {
+    const patch = {};
+    if (row.instance_id) patch.instance = row.instance_id;
+    if (row.database_name) patch.database = row.database_name;
+    onFilterAudit(patch);
+  }
+
+  function openObject(row) {
+    if (!row.object_name) return;
+    onFilterAudit({ object: row.object_name });
+  }
+
+  function incidentTime(inc) {
+    return inc.last_event_at || inc.opened_at || "";
+  }
+
+  function incidentRule(inc) {
+    return inc.rule_name || inc.rule_id || t("dashboard.unknownRule");
+  }
+
+  function alarmStatusLabel(value) {
+    if (!value) return "—";
+    return ["open", "ack", "resolved"].includes(value) ? t("alarmStatus." + value) : value;
+  }
+
+  function openRule(inc) {
+    onOpenAlarms(inc.rule_id || "");
   }
 </script>
 
@@ -138,16 +207,22 @@
 
     <ul class="summary" aria-label={t("dashboard.summaryAria")}>
       {#each summaryItems as item (item.key)}
+        {@const current = data.totals?.[item.key] || 0}
+        {@const delta = deltaInfo(current, previousFor(item))}
         <li>
           <button
             type="button"
             class="summary-item"
-            class:bad={item.bad && (data.totals?.[item.key] || 0) > 0}
+            class:bad={item.bad && current > 0}
             onclick={() => onAudit(windowPatch(item.patch))}
             title={t("dashboard.openAuditFor", { label: t("dashboard.summary." + item.key) })}
           >
-            <b>{fmtNumber(data.totals?.[item.key] || 0)}</b>
+            <b>{fmtNumber(current)}</b>
             <span>{t("dashboard.summary." + item.key)}</span>
+            <span class={"delta " + delta.state}>
+              <span class="sr-only">{deltaLabel(delta)}</span>
+              <span aria-hidden="true">{deltaArrow(delta)}{deltaText(delta) ? " " + deltaText(delta) : ""}</span>
+            </span>
           </button>
         </li>
       {/each}
@@ -171,6 +246,72 @@
           onBucket={(bucket) => onAudit(bucketWindow(bucket))}
         />
       {/if}
+    </div>
+
+    <div class="dash-panel">
+      <h2 class="dash-title">{t("dashboard.breakdowns")} <span>{t("dashboard.breakdownsSub")}</span></h2>
+      <div class="rank-cols breakdown-cols">
+        <div>
+          <h3 class="dash-sub">{t("dashboard.byDatabase")}</h3>
+          {#if byDatabase.length === 0}
+            <p class="dash-none">{t("dashboard.noByDatabase")}</p>
+          {:else}
+            <ol class="rank">
+              {#each byDatabase as row, i (i)}
+                <li>
+                  <button
+                    type="button"
+                    class="rank-row"
+                    onclick={() => openDatabase(row)}
+                    title={t("dashboard.openDatabaseAudit", { name: row.database_name || "—" })}
+                  >
+                    <span class="rank-name">{row.database_name || "—"}</span>
+                    <span class="rank-scope">{row.instance_id || "—"}</span>
+                    <b class="rank-count">{fmtNumber(row.count || 0)}</b>
+                  </button>
+                </li>
+              {/each}
+            </ol>
+          {/if}
+        </div>
+        <div>
+          <h3 class="dash-sub">{t("dashboard.topObjects")}</h3>
+          {#if topObjects.length === 0}
+            <p class="dash-none">{t("dashboard.noTopObjects")}</p>
+          {:else}
+            <ol class="rank">
+              {#each topObjects as row, i (i)}
+                <li>
+                  <button
+                    type="button"
+                    class="rank-row two"
+                    onclick={() => openObject(row)}
+                    title={t("dashboard.openObjectAudit", { name: row.object_name || "—" })}
+                  >
+                    <span class="rank-name">{row.object_name || "—"}</span>
+                    <b class="rank-count">{fmtNumber(row.count || 0)}</b>
+                  </button>
+                </li>
+              {/each}
+            </ol>
+          {/if}
+        </div>
+        <div>
+          <h3 class="dash-sub">{t("dashboard.topApplications")}</h3>
+          {#if topApplications.length === 0}
+            <p class="dash-none">{t("dashboard.noTopApplications")}</p>
+          {:else}
+            <ol class="rank">
+              {#each topApplications as row, i (i)}
+                <li class="rank-row two static">
+                  <span class="rank-name">{row.application_name || "—"}</span>
+                  <b class="rank-count">{fmtNumber(row.count || 0)}</b>
+                </li>
+              {/each}
+            </ol>
+          {/if}
+        </div>
+      </div>
     </div>
 
     <div class="dash-grid">
@@ -218,32 +359,31 @@
             <b>{fmtNumber(data.incidents?.ack || 0)}</b><span>{t("dashboard.ack")}</span>
           </button>
         </p>
-        {#if (data.incidents?.latest || []).length === 0}
+        {#if recentIncidents.length === 0}
           <p class="dash-none">{t("dashboard.noIncidents")}</p>
         {:else}
-          <table class="deck mini">
-            <caption class="sr-only">{t("dashboard.latestIncidentsCaption")}</caption>
-            <thead>
-              <tr><th scope="col">{t("dashboard.thRule")}</th><th scope="col">{t("dashboard.thGroup")}</th><th scope="col" class="num">{t("dashboard.thEvents")}</th><th scope="col">{t("dashboard.thOpened")}</th></tr>
-            </thead>
-            <tbody>
-              {#each data.incidents.latest as inc (inc.id)}
-                <tr
-                  class="event-row"
-                  tabindex="0"
-                  onclick={() => onNavigate("alarms")}
-                  onkeydown={(event) => activate(event, () => onNavigate("alarms"))}
+          <ul class="incident-list" aria-label={t("dashboard.recentIncidentsAria")}>
+            {#each recentIncidents as inc, i (i)}
+              {@const when = incidentTime(inc)}
+              <li>
+                <button
+                  type="button"
+                  class="incident-row"
+                  onclick={() => openRule(inc)}
+                  title={t("dashboard.openRuleAlarms", { rule: incidentRule(inc) })}
                 >
-                  <td class="c-action">
-                    <span class={"inc-status st-" + inc.status}>{inc.status === "open" ? "● " : "◐ "}</span>{inc.rule_name || inc.rule_id}
-                  </td>
-                  <td class="c-dim">{inc.group_key || "—"}</td>
-                  <td class="num">{fmtNumber(inc.event_count || 0)}</td>
-                  <td><time datetime={inc.opened_at} title={fmtExact(inc.opened_at)}>{fmtRelative(inc.opened_at, now)}</time></td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
+                  <span class={"inc-status st-" + (inc.status || "")}>{alarmStatusLabel(inc.status)}</span>
+                  <span class="incident-rule">{incidentRule(inc)}</span>
+                  <b class="incident-count">{fmtNumber(inc.event_count || 0)}</b>
+                  {#if when}
+                    <time class="incident-time" datetime={when} title={fmtExact(when)}>{fmtRelative(when, now)}</time>
+                  {:else}
+                    <span class="incident-time">—</span>
+                  {/if}
+                </button>
+              </li>
+            {/each}
+          </ul>
         {/if}
       </div>
     </div>
@@ -339,6 +479,46 @@
             {/each}
           </ul>
         {/if}
+        <h3 class="dash-sub health-head">{t("dashboard.fleetHealth")}</h3>
+        <div class="health-grid">
+          <div class="health-block">
+            <h4 class="health-title">{t("dashboard.agentsByVersion")}</h4>
+            {#if agentsByVersion.length === 0}
+              <p class="dash-none">{t("dashboard.noVersions")}</p>
+            {:else}
+              <ul class="health-list">
+                {#each agentsByVersion as row, i (i)}
+                  <li>
+                    <span class="health-name">{row.version ? row.version : t("dashboard.unknownVersion")}</span>
+                    <b>{fmtNumber(row.count || 0)}</b>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+          </div>
+          <div class="health-block">
+            <h4 class="health-title">{t("dashboard.certsExpiring")}</h4>
+            {#if typeof data.certs_expiring_30d === "number" && Number.isFinite(data.certs_expiring_30d)}
+              <p class="health-number" class:bad={data.certs_expiring_30d > 0}>{fmtNumber(data.certs_expiring_30d)}</p>
+            {:else}
+              <p class="dash-none">{t("dashboard.noData")}</p>
+            {/if}
+          </div>
+          <div class="health-block">
+            <h4 class="health-title">{t("dashboard.noInventory")}</h4>
+            {#if instancesWithoutInventory.length === 0}
+              <p class="dash-none">{t("dashboard.noMissingInventory")}</p>
+            {:else}
+              <ul class="health-list">
+                {#each instancesWithoutInventory as row, i (i)}
+                  <li>
+                    <span class="health-name" title={row.instance_id || ""}>{row.name || row.instance_id || "—"}</span>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+          </div>
+        </div>
       </div>
     </div>
   {/if}
@@ -438,6 +618,10 @@
   @media (max-width: 960px) {
     .dash-grid,
     .dash-grid.wide-left {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .breakdown-cols,
+    .health-grid {
       grid-template-columns: minmax(0, 1fr);
     }
     .dash-fresh {
@@ -694,5 +878,111 @@
     background-size: 200% 100%;
     animation: shimmer 1.4s linear infinite;
     opacity: 0.5;
+  }
+  .delta {
+    color: var(--faint);
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .delta.up,
+  .delta.down {
+    color: var(--muted);
+  }
+  .breakdown-cols {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .rank-scope {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--faint);
+    font-size: 10.5px;
+  }
+  .rank-row.two {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .rank-row.static {
+    cursor: default;
+  }
+  .incident-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .incident-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    gap: 8px;
+    align-items: baseline;
+    width: 100%;
+    padding: 4px;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    background: transparent;
+    text-align: left;
+    font-size: 11.5px;
+  }
+  .incident-row:hover {
+    background: var(--hover-bg);
+  }
+  .incident-rule {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .incident-count {
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+  .incident-time {
+    color: var(--faint);
+    font-size: 10.5px;
+    white-space: nowrap;
+  }
+  .health-head {
+    margin-top: 10px;
+  }
+  .health-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .health-block {
+    min-width: 0;
+  }
+  .health-title {
+    margin: 0 0 4px;
+    font-size: 10px;
+    font-weight: 400;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--faint);
+  }
+  .health-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: 11.5px;
+  }
+  .health-list li {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 2px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .health-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .health-number {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .health-number.bad {
+    color: var(--warn);
   }
 </style>
