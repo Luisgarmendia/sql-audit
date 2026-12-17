@@ -198,6 +198,7 @@ func (s *server) routes() []route {
 		{"/api/inventories/databases", s.handleInventoryDatabases, accessReadOnly},
 		{"/api/inventories/tables", s.handleInventoryTables, accessReadOnly},
 		{"/api/followed-tables", s.handleFollowedTables, accessReadOnly},
+		{"/api/followed-tables/summary", s.handleFollowedTablesSummary, accessReadOnly},
 		{"/api/followed-tables/script", s.handleFollowedTablesScript, accessAdmin},
 		{"/api/agents", s.handleAgents, accessReadOnly},
 		{"/api/overview", s.handleOverview, accessReadOnly},

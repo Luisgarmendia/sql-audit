@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"sort"
@@ -24,16 +25,64 @@ var followedActions = map[string]bool{
 	"DELETE": true,
 }
 
-// FollowedTable is one table followed for audit in a database.
+// Followed table coverage statuses.
+const (
+	FollowedStatusPending = "pending"
+	FollowedStatusCovered = "covered"
+)
+
+// TableSummaryRange24h is the default range of GET /api/followed-tables/summary.
+const TableSummaryRange24h = "24h"
+
+// ErrInvalidTableSummaryRange is returned for a table summary range other than
+// 1h, 24h, 7d, 30d or all.
+var ErrInvalidTableSummaryRange = errors.New("invalid table summary range")
+
+// ValidTableSummaryRange reports whether rng is accepted by TableSummary.
+func ValidTableSummaryRange(rng string) bool {
+	if rng == "all" {
+		return true
+	}
+	_, ok := alarmPreviewRanges[rng]
+	return ok
+}
+
+// TableActionCount is the number of matching events for one action.
+type TableActionCount struct {
+	Action string
+	Count  int64
+}
+
+// TablePrincipalCount is the number of matching events for one principal.
+type TablePrincipalCount struct {
+	Principal string
+	Count     int64
+}
+
+// TableEventSummary aggregates one table's events over a time range.
+type TableEventSummary struct {
+	Range       string
+	Events      int64
+	LastEventAt time.Time
+	ByAction    []TableActionCount
+	ByPrincipal []TablePrincipalCount
+}
+
+// FollowedTable is one table followed for audit in a database. Status,
+// LastEventAt and EventsSinceFollowed describe coverage: matching events at or
+// after CreatedAt (the followed_at time).
 type FollowedTable struct {
-	InstanceID   string
-	DatabaseName string
-	SchemaName   string
-	TableName    string
-	Actions      []string
-	Label        string
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
+	InstanceID          string
+	DatabaseName        string
+	SchemaName          string
+	TableName           string
+	Actions             []string
+	Label               string
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+	Status              string
+	LastEventAt         time.Time
+	EventsSinceFollowed int64
 }
 
 // NormalizeFollowedActions deduplicates, uppercases and sorts actions. It
@@ -100,10 +149,10 @@ func (s *Store) UpsertFollowedTable(ctx context.Context, ft FollowedTable) (Foll
 		return FollowedTable{}, fmt.Errorf("upsert followed table %s/%s/%s.%s: %w",
 			ft.InstanceID, ft.DatabaseName, ft.SchemaName, ft.TableName, err)
 	}
-	var storedCreated string
-	if err := tx.QueryRowContext(ctx, `SELECT created_at FROM followed_tables
-		WHERE instance_id = ? AND database_name = ? AND schema_name = ? AND table_name = ?`,
-		ft.InstanceID, ft.DatabaseName, ft.SchemaName, ft.TableName).Scan(&storedCreated); err != nil {
+	stored, err := scanFollowedTableCoverage(tx.QueryRowContext(ctx, followedTableCoverageSelect+`
+		WHERE ft.instance_id = ? AND ft.database_name = ? AND ft.schema_name = ? AND ft.table_name = ?`+
+		followedTableCoverageGroup, ft.InstanceID, ft.DatabaseName, ft.SchemaName, ft.TableName))
+	if err != nil {
 		return FollowedTable{}, fmt.Errorf("read followed table %s/%s/%s.%s: %w",
 			ft.InstanceID, ft.DatabaseName, ft.SchemaName, ft.TableName, err)
 	}
@@ -111,16 +160,7 @@ func (s *Store) UpsertFollowedTable(ctx context.Context, ft FollowedTable) (Foll
 		return FollowedTable{}, fmt.Errorf("upsert followed table %s/%s/%s.%s: %w",
 			ft.InstanceID, ft.DatabaseName, ft.SchemaName, ft.TableName, err)
 	}
-	createdAt, err := time.Parse(timeLayout, storedCreated)
-	if err != nil {
-		return FollowedTable{}, fmt.Errorf("parse created_at of followed table %s/%s/%s.%s: %w",
-			ft.InstanceID, ft.DatabaseName, ft.SchemaName, ft.TableName, err)
-	}
-	return FollowedTable{
-		InstanceID: ft.InstanceID, DatabaseName: ft.DatabaseName,
-		SchemaName: ft.SchemaName, TableName: ft.TableName,
-		Actions: actions, Label: ft.Label, CreatedAt: createdAt, UpdatedAt: updated.UTC(),
-	}, nil
+	return stored, nil
 }
 
 // DeleteFollowedTable removes a followed table by its four-name key. It
@@ -142,13 +182,30 @@ func (s *Store) DeleteFollowedTable(ctx context.Context, instanceID, databaseNam
 	return nil
 }
 
-const followedTableColumns = `instance_id, database_name, schema_name, table_name, actions, label, created_at, updated_at`
+// followedTableCoverageSelect joins each followed table with its matching
+// audit events for coverage. The agent promotes schema_name and object_name
+// into object_name as schema.table (agent/crates/agent-core/src/sqlserver_map.rs),
+// so coverage matches case-insensitively on schema_name || '.' || table_name
+// and counts events with occurred_at >= followed_at (the row's created_at).
+// Aggregating in one grouped query avoids an N+1 query per followed table.
+const followedTableCoverageSelect = `SELECT ft.instance_id, ft.database_name, ft.schema_name, ft.table_name,
+	ft.actions, ft.label, ft.created_at, ft.updated_at,
+	COUNT(ev.id), MAX(ev.occurred_at)
+	FROM followed_tables ft
+	LEFT JOIN audit_events ev ON ev.instance_id = ft.instance_id
+		AND ev.database_name = ft.database_name
+		AND ev.occurred_at >= ft.created_at
+		AND LOWER(ev.object_name) = LOWER(ft.schema_name || '.' || ft.table_name)`
 
-func scanFollowedTable(sc eventScanner) (FollowedTable, error) {
+const followedTableCoverageGroup = ` GROUP BY ft.instance_id, ft.database_name, ft.schema_name, ft.table_name,
+	ft.actions, ft.label, ft.created_at, ft.updated_at`
+
+func scanFollowedTableCoverage(sc eventScanner) (FollowedTable, error) {
 	var ft FollowedTable
 	var actions, created, updated string
+	var last sql.NullString
 	if err := sc.Scan(&ft.InstanceID, &ft.DatabaseName, &ft.SchemaName, &ft.TableName,
-		&actions, &ft.Label, &created, &updated); err != nil {
+		&actions, &ft.Label, &created, &updated, &ft.EventsSinceFollowed, &last); err != nil {
 		return FollowedTable{}, err
 	}
 	ft.Actions = make([]string, 0)
@@ -166,21 +223,31 @@ func scanFollowedTable(sc eventScanner) (FollowedTable, error) {
 		return FollowedTable{}, fmt.Errorf("parse updated_at of followed table %s/%s/%s.%s: %w",
 			ft.InstanceID, ft.DatabaseName, ft.SchemaName, ft.TableName, err)
 	}
+	ft.Status = FollowedStatusPending
+	if last.Valid && last.String != "" {
+		t, err := time.Parse(timeLayout, last.String)
+		if err != nil {
+			return FollowedTable{}, fmt.Errorf("parse last_event_at of followed table %s/%s/%s.%s: %w",
+				ft.InstanceID, ft.DatabaseName, ft.SchemaName, ft.TableName, err)
+		}
+		ft.Status = FollowedStatusCovered
+		ft.LastEventAt = t.UTC()
+	}
 	return ft, nil
 }
 
 // ListFollowedTables returns every followed table ordered by instance,
-// database, schema and table.
+// database, schema and table, with its coverage since followed_at.
 func (s *Store) ListFollowedTables(ctx context.Context) ([]FollowedTable, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+followedTableColumns+` FROM followed_tables
-		ORDER BY instance_id, database_name, schema_name, table_name`)
+	rows, err := s.db.QueryContext(ctx, followedTableCoverageSelect+followedTableCoverageGroup+`
+		ORDER BY ft.instance_id, ft.database_name, ft.schema_name, ft.table_name`)
 	if err != nil {
 		return nil, fmt.Errorf("list followed tables: %w", err)
 	}
 	defer rows.Close()
 	var out []FollowedTable
 	for rows.Next() {
-		ft, err := scanFollowedTable(rows)
+		ft, err := scanFollowedTableCoverage(rows)
 		if err != nil {
 			return nil, fmt.Errorf("scan followed table: %w", err)
 		}
@@ -193,18 +260,19 @@ func (s *Store) ListFollowedTables(ctx context.Context) ([]FollowedTable, error)
 }
 
 // ListFollowedTablesForDatabase returns the followed tables of one database of
-// an instance ordered by schema and table.
+// an instance ordered by schema and table, with their coverage since
+// followed_at.
 func (s *Store) ListFollowedTablesForDatabase(ctx context.Context, instanceID, databaseName string) ([]FollowedTable, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+followedTableColumns+` FROM followed_tables
-		WHERE instance_id = ? AND database_name = ?
-		ORDER BY schema_name, table_name`, instanceID, databaseName)
+	rows, err := s.db.QueryContext(ctx, followedTableCoverageSelect+`
+		WHERE ft.instance_id = ? AND ft.database_name = ?`+followedTableCoverageGroup+`
+		ORDER BY ft.schema_name, ft.table_name`, instanceID, databaseName)
 	if err != nil {
 		return nil, fmt.Errorf("list followed tables %s/%s: %w", instanceID, databaseName, err)
 	}
 	defer rows.Close()
 	var out []FollowedTable
 	for rows.Next() {
-		ft, err := scanFollowedTable(rows)
+		ft, err := scanFollowedTableCoverage(rows)
 		if err != nil {
 			return nil, fmt.Errorf("scan followed table: %w", err)
 		}
@@ -212,6 +280,92 @@ func (s *Store) ListFollowedTablesForDatabase(ctx context.Context, instanceID, d
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate followed tables %s/%s: %w", instanceID, databaseName, err)
+	}
+	return out, nil
+}
+
+// TableSummary returns event totals, the latest occurred_at, per-action counts
+// and the top 10 principal counts for one table within a range. An empty range
+// defaults to 24h; fixed ranges cover occurred_at in [now-span, now] and all
+// has no time bounds. Matching uses the same exact case-insensitive
+// schema.table object_name rule as followed-table coverage.
+func (s *Store) TableSummary(ctx context.Context, instanceID, databaseName, schemaName, tableName, rng string, now time.Time) (TableEventSummary, error) {
+	if instanceID == "" || databaseName == "" || schemaName == "" || tableName == "" {
+		return TableEventSummary{}, fmt.Errorf("table summary: instance, database, schema and table are required")
+	}
+	if rng == "" {
+		rng = TableSummaryRange24h
+	}
+	if !ValidTableSummaryRange(rng) {
+		return TableEventSummary{}, fmt.Errorf("table summary range %q: %w", rng, ErrInvalidTableSummaryRange)
+	}
+	filter := EventFilter{
+		InstanceID: instanceID, DatabaseName: databaseName,
+		Object: schemaName + "." + tableName,
+	}
+	if rng != "all" {
+		span, _ := alarmPreviewRanges[rng]
+		filter.From = now.UTC().Add(-span)
+		// To is exclusive; one nanosecond past now includes an event at now.
+		filter.To = now.UTC().Add(time.Nanosecond)
+	}
+	where, args := eventConditions(filter, false)
+	out := TableEventSummary{
+		Range:       rng,
+		ByAction:    make([]TableActionCount, 0),
+		ByPrincipal: make([]TablePrincipalCount, 0),
+	}
+	var last sql.NullString
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*), MAX(occurred_at) FROM audit_events `+where, args...).
+		Scan(&out.Events, &last); err != nil {
+		return TableEventSummary{}, fmt.Errorf("summarize table %s/%s/%s.%s: %w",
+			instanceID, databaseName, schemaName, tableName, err)
+	}
+	if last.Valid && last.String != "" {
+		t, err := time.Parse(timeLayout, last.String)
+		if err != nil {
+			return TableEventSummary{}, fmt.Errorf("parse table summary last_event_at %s/%s/%s.%s: %w",
+				instanceID, databaseName, schemaName, tableName, err)
+		}
+		out.LastEventAt = t.UTC()
+	}
+	actionRows, err := s.db.QueryContext(ctx, `SELECT action, COUNT(*) FROM audit_events `+where+
+		` GROUP BY action ORDER BY COUNT(*) DESC, action ASC`, args...)
+	if err != nil {
+		return TableEventSummary{}, fmt.Errorf("summarize table actions %s/%s/%s.%s: %w",
+			instanceID, databaseName, schemaName, tableName, err)
+	}
+	defer actionRows.Close()
+	for actionRows.Next() {
+		var a TableActionCount
+		if err := actionRows.Scan(&a.Action, &a.Count); err != nil {
+			return TableEventSummary{}, fmt.Errorf("scan table summary action: %w", err)
+		}
+		out.ByAction = append(out.ByAction, a)
+	}
+	if err := actionRows.Err(); err != nil {
+		return TableEventSummary{}, fmt.Errorf("iterate table summary actions: %w", err)
+	}
+	if err := actionRows.Close(); err != nil {
+		return TableEventSummary{}, fmt.Errorf("close table summary actions: %w", err)
+	}
+	principalArgs := append(append([]any{}, args...), 10)
+	principalRows, err := s.db.QueryContext(ctx, `SELECT principal, COUNT(*) FROM audit_events `+where+
+		` GROUP BY principal ORDER BY COUNT(*) DESC, principal ASC LIMIT ?`, principalArgs...)
+	if err != nil {
+		return TableEventSummary{}, fmt.Errorf("summarize table principals %s/%s/%s.%s: %w",
+			instanceID, databaseName, schemaName, tableName, err)
+	}
+	defer principalRows.Close()
+	for principalRows.Next() {
+		var p TablePrincipalCount
+		if err := principalRows.Scan(&p.Principal, &p.Count); err != nil {
+			return TableEventSummary{}, fmt.Errorf("scan table summary principal: %w", err)
+		}
+		out.ByPrincipal = append(out.ByPrincipal, p)
+	}
+	if err := principalRows.Err(); err != nil {
+		return TableEventSummary{}, fmt.Errorf("iterate table summary principals: %w", err)
 	}
 	return out, nil
 }
