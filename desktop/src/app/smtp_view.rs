@@ -94,24 +94,16 @@ impl ControlPlane {
     /// Key press while the SMTP form owns the keyboard, so the global
     /// shortcuts (`q`, `r`, digits…) never fire while typing.
     pub(super) fn smtp_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let Keystroke {
-            modifiers,
-            key,
-            key_char,
-            ..
-        } = &event.keystroke;
+        let Keystroke { modifiers, key, .. } = &event.keystroke;
         if event.is_held && matches!(key.as_str(), "enter" | "escape") {
             return;
         }
         let (primary, alt) = super::key_modifiers(&event.keystroke);
-        let action = self.smtp.handle_key(
-            key,
-            key_char.as_deref(),
-            modifiers.shift,
-            primary,
-            alt,
-            || cx.read_from_clipboard().and_then(|item| item.text()),
-        );
+        let action = self
+            .smtp
+            .handle_key(key, modifiers.shift, primary, alt, || {
+                cx.read_from_clipboard().and_then(|item| item.text())
+            });
         match action {
             KeyAction::Ignored => {}
             KeyAction::Changed => cx.notify(),
@@ -359,21 +351,6 @@ impl ControlPlane {
     fn smtp_input(&self, index: usize, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let state = &self.smtp;
         let active = state.focused && state.form.active == index;
-        let cursor = if active { "▏" } else { "" };
-        let raw = state.form.value(index);
-        let (text, color) = if raw.is_empty() {
-            match smtp::placeholder(index) {
-                Some(hint) => (format!("{cursor}{hint}"), theme().faint),
-                None => (cursor.to_string(), theme().text),
-            }
-        } else if index == smtp::PASSWORD {
-            (
-                format!("{}{cursor}", "•".repeat(raw.chars().count())),
-                theme().text,
-            )
-        } else {
-            (format!("{raw}{cursor}"), theme().text)
-        };
         div()
             .id(SharedString::from(format!("smtp-field-{index}")))
             .flex()
@@ -396,8 +373,15 @@ impl ControlPlane {
             }))
             .cursor_pointer()
             .text_size(px(12.0))
-            .text_color(rgb(color))
-            .child(div().flex_1().min_w_0().truncate().child(text))
+            .text_color(rgb(theme().text))
+            .child(
+                self.text_field(
+                    FieldId::Smtp(index),
+                    smtp::placeholder(index).unwrap_or_default(),
+                    cx,
+                )
+                .text_size(px(12.0)),
+            )
             .on_click(cx.listener(move |this, _, window, cx| {
                 window.focus(&this.focus_handle, cx);
                 this.smtp_click_field(index, cx);

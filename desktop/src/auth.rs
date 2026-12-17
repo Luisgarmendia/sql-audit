@@ -437,7 +437,7 @@ impl Default for LoginForm {
         Self {
             form: MiniForm::new(vec![
                 MiniField::text("Usuario", ""),
-                MiniField::text("Contraseña", ""),
+                MiniField::text("Contraseña", "").secret(),
             ]),
             busy: false,
             message: None,
@@ -446,6 +446,11 @@ impl Default for LoginForm {
 }
 
 impl LoginForm {
+    /// Typing in a text field drops the last error.
+    pub fn edited(&mut self) {
+        self.message = None;
+    }
+
     pub fn set_error(&mut self, text: impl Into<String>) {
         self.message = Some(LoginMessage {
             text: text.into(),
@@ -466,7 +471,6 @@ impl LoginForm {
     pub fn handle_key(
         &mut self,
         key: &str,
-        key_char: Option<&str>,
         shift: bool,
         primary: bool,
         alt: bool,
@@ -478,10 +482,7 @@ impl LoginForm {
         if primary && key.eq_ignore_ascii_case("t") {
             return LoginAction::UseToken;
         }
-        match self
-            .form
-            .handle_key(key, key_char, shift, primary, alt, paste)
-        {
+        match self.form.handle_key(key, shift, primary, alt, paste) {
             KeyOutcome::Ignored | KeyOutcome::Cancel => LoginAction::Ignored,
             KeyOutcome::Moved => LoginAction::Changed,
             KeyOutcome::Edited => {
@@ -538,12 +539,15 @@ impl LoginForm {
     }
 
     pub fn clear_password(&mut self) {
-        wipe(&mut self.form.fields[PASSWORD].value);
+        let field = &mut self.form.fields[PASSWORD];
+        wipe(&mut field.value);
+        field.edit.reset();
     }
 
     pub fn clear(&mut self) {
         for field in &mut self.form.fields {
             wipe(&mut field.value);
+            field.edit.reset();
         }
         self.form.set_active(USER);
     }
@@ -574,14 +578,14 @@ mod tests {
     }
 
     fn type_text(form: &mut LoginForm, text: &str) {
-        for ch in text.chars() {
-            let s = ch.to_string();
-            form.handle_key(&s, Some(&s), false, false, false, || None);
+        let active = form.form.active;
+        if form.form.fields[active].editor().insert(text) {
+            form.edited();
         }
     }
 
     fn press(form: &mut LoginForm, key: &str) -> LoginAction {
-        form.handle_key(key, None, false, false, false, || None)
+        form.handle_key(key, false, false, false, || None)
     }
 
     #[test]
@@ -823,7 +827,7 @@ mod tests {
         type_text(&mut form, "secreto");
         assert_eq!(press(&mut form, "enter"), LoginAction::Submit);
         assert_eq!(
-            form.handle_key("t", Some("t"), false, true, false, || None),
+            form.handle_key("t", false, true, false, || None),
             LoginAction::UseToken
         );
     }
@@ -832,10 +836,12 @@ mod tests {
     fn altgr_characters_are_typed_in_both_fields() {
         let mut form = LoginForm::default();
         let (primary, alt) = crate::inputs::typing_modifiers("2", Some("@"), true, false, true);
-        form.handle_key("2", Some("@"), false, primary, alt, || None);
+        assert_eq!((primary, alt), (false, false));
+        type_text(&mut form, "@");
         form.form.set_active(PASSWORD);
         let (primary, alt) = crate::inputs::typing_modifiers("º", Some("\\"), true, false, true);
-        form.handle_key("º", Some("\\"), false, primary, alt, || None);
+        assert_eq!((primary, alt), (false, false));
+        type_text(&mut form, "\\");
         assert_eq!(form.form.value(USER), "@");
         assert_eq!(form.form.value(PASSWORD), "\\");
     }
@@ -853,7 +859,7 @@ mod tests {
         // No input while the request runs.
         assert_eq!(press(&mut form, "enter"), LoginAction::Ignored);
         assert_eq!(
-            form.handle_key("x", Some("x"), false, false, false, || None),
+            form.handle_key("x", false, false, false, || None),
             LoginAction::Ignored
         );
         wipe(&mut password);

@@ -145,24 +145,16 @@ impl ControlPlane {
     }
 
     pub(super) fn login_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let Keystroke {
-            modifiers,
-            key,
-            key_char,
-            ..
-        } = &event.keystroke;
+        let Keystroke { modifiers, key, .. } = &event.keystroke;
         if event.is_held && key.as_str() == "enter" {
             return;
         }
         let (primary, alt) = super::key_modifiers(&event.keystroke);
-        let action = self.login.handle_key(
-            key,
-            key_char.as_deref(),
-            modifiers.shift,
-            primary,
-            alt,
-            || cx.read_from_clipboard().and_then(|item| item.text()),
-        );
+        let action = self
+            .login
+            .handle_key(key, modifiers.shift, primary, alt, || {
+                cx.read_from_clipboard().and_then(|item| item.text())
+            });
         match action {
             LoginAction::Ignored => {}
             LoginAction::Changed => cx.notify(),
@@ -279,17 +271,6 @@ impl ControlPlane {
 
     fn login_input(&self, index: usize, cx: &mut Context<Self>) -> Stateful<Div> {
         let active = self.login.form.active == index;
-        let raw = self.login.form.value(index);
-        let cursor = if active && !self.login.busy {
-            "▏"
-        } else {
-            ""
-        };
-        let text = if index == auth::PASSWORD {
-            format!("{}{cursor}", "•".repeat(raw.chars().count()))
-        } else {
-            format!("{raw}{cursor}")
-        };
         div()
             .id(SharedString::from(format!("login-field-{index}")))
             .flex()
@@ -312,7 +293,7 @@ impl ControlPlane {
             .cursor_pointer()
             .text_size(px(12.5))
             .text_color(rgb(theme().text))
-            .child(div().flex_1().min_w_0().truncate().child(text))
+            .child(self.text_field(FieldId::Login(index), "", cx))
             .on_click(cx.listener(move |this, _, window, cx| {
                 window.focus(&this.focus_handle, cx);
                 this.login_click_field(index, cx);

@@ -305,10 +305,6 @@ pub fn placeholder(index: usize) -> Option<&'static str> {
     }
 }
 
-pub fn is_secret(index: usize) -> bool {
-    matches!(index, BIND_PASSWORD | TEST_PASSWORD)
-}
-
 pub fn fetch(base: &str, token: &str, tls: &TlsConfig) -> Result<LdapSettings, String> {
     parse_settings(&send(
         base,
@@ -402,16 +398,16 @@ impl Default for LdapForm {
                 MiniField::text("URL del servidor", ""),
                 toggle("StartTLS"),
                 toggle("Omitir verificación TLS"),
-                MiniField::text("CA (PEM)", ""),
+                MiniField::text("CA (PEM)", "").multiline(),
                 MiniField::text("DN de enlace", ""),
-                MiniField::text("Contraseña de enlace", ""),
+                MiniField::text("Contraseña de enlace", "").secret(),
                 MiniField::text("DN base", ""),
                 MiniField::text("Filtro de usuario", DEFAULT_FILTER),
                 MiniField::text("Grupo administradores", ""),
                 MiniField::text("Grupo lectores", ""),
-                MiniField::text("Horas de sesión", DEFAULT_SESSION_HOURS.to_string()),
+                MiniField::text("Horas de sesión", DEFAULT_SESSION_HOURS.to_string()).digits(4),
                 MiniField::text("Usuario de prueba", ""),
-                MiniField::text("Contraseña de prueba", ""),
+                MiniField::text("Contraseña de prueba", "").secret(),
             ]),
             focused: false,
             settings: None,
@@ -505,17 +501,18 @@ impl LdapForm {
         let saved = Draft::from_settings(&settings);
         let fields = &mut self.form.fields;
         fields[ENABLED].value = yes_no(saved.enabled).to_string();
-        fields[URL].value = saved.url;
+        fields[URL].set_value(saved.url);
         fields[START_TLS].value = yes_no(saved.start_tls).to_string();
         fields[SKIP_VERIFY].value = yes_no(saved.skip_verify).to_string();
-        fields[CA_PEM].value = saved.ca_pem;
-        fields[BIND_DN].value = saved.bind_dn;
+        fields[CA_PEM].set_value(saved.ca_pem);
+        fields[BIND_DN].set_value(saved.bind_dn);
         wipe(&mut fields[BIND_PASSWORD].value);
-        fields[BASE_DN].value = saved.base_dn;
-        fields[USER_FILTER].value = saved.user_filter;
-        fields[ADMIN_GROUP].value = saved.admin_group;
-        fields[VIEWER_GROUP].value = saved.viewer_group;
-        fields[SESSION_HOURS].value = saved.session_hours;
+        fields[BIND_PASSWORD].edit.reset();
+        fields[BASE_DN].set_value(saved.base_dn);
+        fields[USER_FILTER].set_value(saved.user_filter);
+        fields[ADMIN_GROUP].set_value(saved.admin_group);
+        fields[VIEWER_GROUP].set_value(saved.viewer_group);
+        fields[SESSION_HOURS].set_value(saved.session_hours);
     }
 
     /// Validates the form and marks the save as running.
@@ -613,6 +610,7 @@ impl LdapForm {
         self.focused = false;
         self.message = None;
         wipe(&mut self.form.fields[TEST_PASSWORD].value);
+        self.form.fields[TEST_PASSWORD].edit.reset();
         self.load_into_form();
     }
 
@@ -626,6 +624,7 @@ impl LdapForm {
     pub fn reset(&mut self) {
         for field in &mut self.form.fields {
             wipe(&mut field.value);
+            field.edit.reset();
         }
         *self = Self::default();
     }
@@ -648,13 +647,17 @@ impl LdapForm {
         }
     }
 
+    /// A text field changed (typed, pasted, deleted): the last result is stale.
+    pub fn edited(&mut self) {
+        self.message = None;
+    }
+
     /// Handles one key press while the form has the keyboard. Enter saves
-    /// (tests in the test fields, adds a line in «CA»); Ctrl+Enter always
-    /// saves; Esc discards the edits.
+    /// (tests in the test fields; in «CA» the text input takes it as a line
+    /// break); Ctrl+Enter always saves; Esc discards the edits.
     pub fn handle_key(
         &mut self,
         key: &str,
-        key_char: Option<&str>,
         shift: bool,
         primary: bool,
         alt: bool,
@@ -666,28 +669,8 @@ impl LdapForm {
         if primary && key == "enter" {
             return KeyAction::Save;
         }
-        if self.form.active == CA_PEM {
-            if key == "enter" && !alt {
-                self.form.fields[CA_PEM].value.push('\n');
-                self.message = None;
-                return KeyAction::Changed;
-            }
-            if primary && key.eq_ignore_ascii_case("v") {
-                let Some(text) = paste() else {
-                    return KeyAction::Ignored;
-                };
-                self.form.fields[CA_PEM]
-                    .value
-                    .push_str(&normalize_pem(&text));
-                self.message = None;
-                return KeyAction::Changed;
-            }
-        }
         let active = self.form.active;
-        match self
-            .form
-            .handle_key(key, key_char, shift, primary, alt, paste)
-        {
+        match self.form.handle_key(key, shift, primary, alt, paste) {
             KeyOutcome::Ignored => KeyAction::Ignored,
             KeyOutcome::Moved => KeyAction::Changed,
             KeyOutcome::Cancel => {
@@ -698,11 +681,6 @@ impl LdapForm {
             KeyOutcome::Submit => KeyAction::Save,
             KeyOutcome::Edited => {
                 self.message = None;
-                if active == SESSION_HOURS {
-                    let hours = &mut self.form.fields[SESSION_HOURS].value;
-                    hours.retain(|ch| ch.is_ascii_digit());
-                    hours.truncate(4);
-                }
                 KeyAction::Changed
             }
         }
@@ -720,6 +698,7 @@ impl Drop for LdapForm {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text_edit::Cmd;
 
     fn saved() -> LdapSettings {
         LdapSettings {
@@ -740,15 +719,31 @@ mod tests {
         form
     }
 
+    /// Backspace goes through the shared text input, like in the app; every
+    /// other key through the form.
+    fn press(form: &mut LdapForm, key: &str) -> KeyAction {
+        if key == "backspace" {
+            edit(form, Cmd::Backspace, None);
+            return KeyAction::Changed;
+        }
+        form.handle_key(key, false, false, false, || None)
+    }
+
     fn type_text(form: &mut LdapForm, text: &str) {
-        for ch in text.chars() {
-            let s = ch.to_string();
-            form.handle_key(&s, Some(&s), false, false, false, || None);
+        let active = form.form.active;
+        if form.form.fields[active].editor().insert(text) {
+            form.edited();
         }
     }
 
-    fn press(form: &mut LdapForm, key: &str) -> KeyAction {
-        form.handle_key(key, None, false, false, false, || None)
+    fn edit(form: &mut LdapForm, cmd: Cmd, paste: Option<&str>) {
+        let active = form.form.active;
+        let out = form.form.fields[active]
+            .editor()
+            .run(cmd, || paste.map(str::to_string));
+        if out.changed {
+            form.edited();
+        }
     }
 
     fn draft() -> Draft {
@@ -936,10 +931,11 @@ mod tests {
         form.focus(TEST_PASSWORD);
         assert_eq!(press(&mut form, "enter"), KeyAction::Test);
         form.focus(CA_PEM);
-        assert_eq!(press(&mut form, "enter"), KeyAction::Changed);
+        // The text input owns plain Enter there: it is a line break.
+        type_text(&mut form, "\n");
         assert_eq!(form.form.value(CA_PEM), "\n");
         assert_eq!(
-            form.handle_key("enter", None, false, true, false, || None),
+            form.handle_key("enter", false, true, false, || None),
             KeyAction::Save
         );
     }
@@ -948,10 +944,11 @@ mod tests {
     fn ca_paste_keeps_every_line() {
         let mut form = loaded();
         form.focus(CA_PEM);
-        let action = form.handle_key("v", None, false, true, false, || {
-            Some("-----BEGIN-----\r\nAAA\r\n-----END-----\r\n".to_string())
-        });
-        assert_eq!(action, KeyAction::Changed);
+        edit(
+            &mut form,
+            Cmd::Paste,
+            Some("-----BEGIN-----\r\nAAA\r\n-----END-----\r\n"),
+        );
         assert_eq!(
             form.form.value(CA_PEM),
             "-----BEGIN-----\nAAA\n-----END-----\n"
@@ -964,9 +961,10 @@ mod tests {
         form.focus(TEST_USER);
         let (primary, alt) = crate::inputs::typing_modifiers("2", Some("@"), true, false, true);
         assert_eq!(
-            form.handle_key("2", Some("@"), false, primary, alt, || None),
-            KeyAction::Changed
+            form.handle_key("2", false, primary, alt, || None),
+            KeyAction::Ignored
         );
+        type_text(&mut form, "@");
         assert_eq!(form.form.value(TEST_USER), "@");
     }
 

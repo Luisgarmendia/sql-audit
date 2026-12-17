@@ -1,5 +1,6 @@
 //! GPUI view for the SQL Audit control plane desktop console.
 
+use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
@@ -21,6 +22,8 @@ use crate::format;
 use crate::ldap;
 use crate::save_dialog;
 use crate::smtp;
+use crate::text_edit::EditState;
+use crate::text_input::{FieldId, FieldLayout};
 use crate::theme::{self, theme};
 use crate::titlebar;
 
@@ -29,6 +32,7 @@ mod ldap_view;
 mod noise_view;
 mod scripts_view;
 mod smtp_view;
+mod text_fields;
 
 #[cfg(target_os = "windows")]
 const MONO: &str = "Consolas";
@@ -301,6 +305,7 @@ struct FormField {
     label: &'static str,
     value: String,
     kind: FieldKind,
+    edit: EditState,
 }
 
 impl FormField {
@@ -322,6 +327,7 @@ fn text_field(label: &'static str, value: impl Into<String>) -> FormField {
             secret: false,
             placeholder: None,
         },
+        edit: EditState::default(),
     }
 }
 
@@ -333,6 +339,7 @@ fn secret_field(label: &'static str, placeholder: Option<&'static str>) -> FormF
             secret: true,
             placeholder,
         },
+        edit: EditState::default(),
     }
 }
 
@@ -343,6 +350,7 @@ fn choice_field(label: &'static str, value: &str, options: &[&str]) -> FormField
         kind: FieldKind::Choice {
             options: options.iter().map(|option| option.to_string()).collect(),
         },
+        edit: EditState::default(),
     }
 }
 
@@ -351,6 +359,7 @@ fn toggle_field(label: &'static str, on: bool) -> FormField {
         label,
         value: if on { "1" } else { "" }.to_string(),
         kind: FieldKind::Toggle,
+        edit: EditState::default(),
     }
 }
 
@@ -359,6 +368,7 @@ fn static_field(label: &'static str, value: impl Into<String>) -> FormField {
         label,
         value: value.into(),
         kind: FieldKind::Static,
+        edit: EditState::default(),
     }
 }
 
@@ -464,6 +474,7 @@ impl TextForm {
                 kind: FieldKind::Choice {
                     options: instance_options,
                 },
+                edit: EditState::default(),
             },
             text_field("Base de datos (opcional)", ""),
             toggle_field("Agrupar por: principal", false),
@@ -531,8 +542,9 @@ impl TextForm {
         self.fields[index].field_type()
     }
 
-    /// Types printable `text` into the active field. Returns whether the
-    /// form changed (control characters are never inserted).
+    /// Types printable `text` into the active choice or toggle (type to select,
+    /// Space). Returns whether the form changed. Text fields are edited by the
+    /// shared text input instead.
     fn type_text(&mut self, text: &str) -> bool {
         if text.chars().any(char::is_control) {
             return false;
@@ -541,10 +553,6 @@ impl TextForm {
         let mut changed = false;
         for ch in text.chars() {
             match self.field_type(index) {
-                FieldType::Text => {
-                    self.fields[index].value.push(ch);
-                    changed = true;
-                }
                 FieldType::Choice if ch == ' ' => {
                     self.cycle_choice(index, 1);
                     changed = true;
@@ -559,7 +567,7 @@ impl TextForm {
                         changed = true;
                     }
                 }
-                FieldType::Static => {}
+                FieldType::Text | FieldType::Static => {}
             }
         }
         if changed {
@@ -778,6 +786,10 @@ pub struct ControlPlane {
     detail_scroll: ScrollHandle,
     search_focused: bool,
     search_draft: String,
+    search_edit: EditState,
+    /// Layout of the focused text field, and the field a mouse drag selects in.
+    field_layout: Option<(FieldId, Rc<FieldLayout>)>,
+    field_drag: Option<FieldId>,
     dropdown: dropdown::Dropdown<Picker>,
     focus_handle: FocusHandle,
     scroll: [ScrollHandle; 9],
@@ -814,6 +826,7 @@ pub struct ControlPlane {
     storage_error: Option<String>,
     storage_generation: u64,
     retention_draft: String,
+    retention_edit: EditState,
     retention_focused: bool,
     smtp: smtp::SmtpForm,
     ldap: ldap::LdapForm,
@@ -853,6 +866,9 @@ impl ControlPlane {
             detail_scroll: ScrollHandle::new(),
             search_focused: false,
             search_draft: String::new(),
+            search_edit: EditState::default(),
+            field_layout: None,
+            field_drag: None,
             dropdown: dropdown::Dropdown::new(),
             focus_handle,
             scroll: std::array::from_fn(|_| ScrollHandle::new()),
@@ -889,6 +905,7 @@ impl ControlPlane {
             storage_error: None,
             storage_generation: 0,
             retention_draft: String::new(),
+            retention_edit: EditState::default(),
             retention_focused: false,
             smtp: smtp::SmtpForm::default(),
             ldap: ldap::LdapForm::default(),
@@ -1009,7 +1026,7 @@ impl ControlPlane {
                 match result {
                     Ok(storage) => {
                         if !this.retention_focused {
-                            this.retention_draft = storage.retention_days.to_string();
+                            this.set_retention_draft(storage.retention_days.to_string());
                         }
                         this.storage = Some(storage);
                         this.storage_error = None;
@@ -1449,7 +1466,7 @@ impl ControlPlane {
     /// one event once the refreshed list contains it.
     fn open_audit(&mut self, filters: Filters, expand: Option<String>, cx: &mut Context<Self>) {
         self.retention_focused = false;
-        self.search_draft = filters.q.clone();
+        self.set_search_draft(filters.q.clone());
         self.filters = filters;
         self.search_focused = false;
         self.dropdown.close();
@@ -1502,7 +1519,7 @@ impl ControlPlane {
     /// Applies one of the event's values as an Audit log filter and refreshes.
     fn filter_by(&mut self, kind: EventFilter, value: String, cx: &mut Context<Self>) {
         apply_event_filter(&mut self.filters, kind, &value);
-        self.search_draft = self.filters.q.clone();
+        self.set_search_draft(self.filters.q.clone());
         self.dropdown.close();
         self.filters_changed(cx);
         self.transient_notice(
@@ -1543,7 +1560,7 @@ impl ControlPlane {
         }
         if !self.filters.is_empty() {
             self.filters = Filters::cleared();
-            self.search_draft.clear();
+            self.set_search_draft(String::new());
             self.dropdown.close();
             self.selected = [0; 9];
             self.filters_changed(cx);
@@ -1960,7 +1977,7 @@ impl ControlPlane {
 
     fn clear_filters(&mut self, cx: &mut Context<Self>) {
         self.filters = Filters::cleared();
-        self.search_draft.clear();
+        self.set_search_draft(String::new());
         self.search_focused = false;
         self.dropdown.close();
         self.confirm_delete = None;
@@ -1999,41 +2016,13 @@ impl ControlPlane {
     }
 
     fn on_search_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let Keystroke { key, key_char, .. } = &event.keystroke;
-        let pressed = key.as_str();
-        let (primary, alt) = key_modifiers(&event.keystroke);
-        match pressed {
+        match event.keystroke.key.as_str() {
             "escape" => {
                 self.search_focused = false;
                 cx.notify();
-                return;
             }
-            "enter" if !event.is_held => {
-                self.submit_search(cx);
-                return;
-            }
-            "backspace" => {
-                self.search_draft.pop();
-                cx.notify();
-                return;
-            }
-            "space" if !primary && !alt => {
-                self.search_draft.push(' ');
-                cx.notify();
-                return;
-            }
+            "enter" if !event.is_held => self.submit_search(cx),
             _ => {}
-        }
-        if primary || alt {
-            return;
-        }
-        if let Some(text) = key_char.as_deref() {
-            if !text.chars().any(char::is_control) {
-                for ch in text.chars() {
-                    self.search_draft.push(ch);
-                }
-                cx.notify();
-            }
         }
     }
 
@@ -2051,6 +2040,9 @@ impl ControlPlane {
         }
         if primary && pressed.eq_ignore_ascii_case("q") {
             cx.quit();
+            return;
+        }
+        if self.text_field_key(event, cx) {
             return;
         }
         if self.needs_login() {
@@ -2980,56 +2972,16 @@ impl ControlPlane {
     }
 
     fn on_retention_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let Keystroke { key, key_char, .. } = &event.keystroke;
-        let pressed = key.as_str();
-        let (primary, alt) = key_modifiers(&event.keystroke);
-        match pressed {
+        match event.keystroke.key.as_str() {
             "escape" => {
                 self.retention_focused = false;
                 if let Some(storage) = &self.storage {
-                    self.retention_draft = storage.retention_days.to_string();
+                    self.set_retention_draft(storage.retention_days.to_string());
                 }
                 cx.notify();
-                return;
             }
-            "enter" if !event.is_held => {
-                self.submit_retention(cx);
-                return;
-            }
-            "backspace" => {
-                self.retention_draft.pop();
-                cx.notify();
-                return;
-            }
-            "v" if primary => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    let line = text.lines().next().unwrap_or("");
-                    let digits: String = line.chars().filter(|ch| ch.is_ascii_digit()).collect();
-                    if !digits.is_empty() {
-                        self.retention_draft.push_str(&digits);
-                        cx.notify();
-                    }
-                }
-                return;
-            }
+            "enter" if !event.is_held => self.submit_retention(cx),
             _ => {}
-        }
-        if primary || alt {
-            return;
-        }
-        if let Some(text) = key_char.as_deref() {
-            if !text.chars().any(char::is_control) {
-                let mut changed = false;
-                for ch in text.chars() {
-                    if ch.is_ascii_digit() {
-                        self.retention_draft.push(ch);
-                        changed = true;
-                    }
-                }
-                if changed {
-                    cx.notify();
-                }
-            }
         }
     }
 
@@ -3045,7 +2997,7 @@ impl ControlPlane {
             }
         };
         self.retention_focused = false;
-        self.retention_draft = days.to_string();
+        self.set_retention_draft(days.to_string());
         self.run_action(
             "Guardando retención…".to_string(),
             move |base, token, tls| {
@@ -3075,12 +3027,7 @@ impl ControlPlane {
     }
 
     fn backup_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let Keystroke {
-            modifiers,
-            key,
-            key_char,
-            ..
-        } = &event.keystroke;
+        let Keystroke { modifiers, key, .. } = &event.keystroke;
         if event.is_held && matches!(key.as_str(), "enter" | "escape") {
             return;
         }
@@ -3088,14 +3035,9 @@ impl ControlPlane {
         let Some(form) = self.backup_form.as_mut() else {
             return;
         };
-        let action = form.handle_key(
-            key,
-            key_char.as_deref(),
-            modifiers.shift,
-            primary,
-            alt,
-            || cx.read_from_clipboard().and_then(|item| item.text()),
-        );
+        let action = form.handle_key(key, modifiers.shift, primary, alt, || {
+            cx.read_from_clipboard().and_then(|item| item.text())
+        });
         match action {
             backup::KeyAction::Ignored => {}
             backup::KeyAction::Changed => cx.notify(),
@@ -3152,10 +3094,8 @@ impl ControlPlane {
 
     fn render_backup_form(&self, cx: &mut Context<Self>) -> Option<Div> {
         let state = self.backup_form.as_ref().filter(|state| !state.locked)?;
-        let field = |index: usize| {
+        let mut field = |index: usize| {
             let active = state.form.active == index;
-            let cursor = if active { "▏" } else { "" };
-            let masked = "•".repeat(state.form.value(index).chars().count());
             div()
                 .flex()
                 .items_center()
@@ -3190,7 +3130,7 @@ impl ControlPlane {
                         .cursor_pointer()
                         .text_size(px(12.0))
                         .text_color(rgb(theme().text))
-                        .child(format!("{masked}{cursor}"))
+                        .child(self.text_field(FieldId::Backup(index), "", cx))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             window.focus(&this.focus_handle, cx);
                             if let Some(form) = this.backup_form.as_mut() {
@@ -3288,18 +3228,11 @@ impl ControlPlane {
             let mut pasted = false;
             if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                 let line = text.lines().next().unwrap_or("").trim_end().to_string();
-                match form.field_type(index) {
-                    FieldType::Text => {
-                        form.fields[index].value.push_str(&line);
-                        form.error = None;
-                        pasted = true;
-                    }
-                    FieldType::Choice => {
-                        form.select_pasted_choice(index, line.trim());
-                        form.error = None;
-                        pasted = true;
-                    }
-                    _ => {}
+                // Text fields paste through the shared text input.
+                if form.field_type(index) == FieldType::Choice {
+                    form.select_pasted_choice(index, line.trim());
+                    form.error = None;
+                    pasted = true;
                 }
             }
             if pasted {
@@ -3315,26 +3248,17 @@ impl ControlPlane {
             "tab" if modifiers.shift => form.move_active(-1),
             "tab" | "down" => form.move_active(1),
             "up" => form.move_active(-1),
-            "backspace" => {
-                if form.field_type(index) != FieldType::Text {
-                    return;
-                }
-                form.fields[index].value.pop();
-                form.error = None;
-            }
             "right" => form.cycle_choice(index, 1),
             "left" => form.cycle_choice(index, -1),
+            // Text fields get their characters from the shared text input.
             "space" => match form.field_type(index) {
-                FieldType::Text => {
-                    form.fields[index].value.push(' ');
-                    form.error = None;
-                }
                 FieldType::Choice => form.cycle_choice(index, 1),
                 FieldType::Toggle => form.toggle(index),
-                FieldType::Static => return,
+                FieldType::Text | FieldType::Static => return,
             },
             _ => match key_char.as_deref() {
-                Some(text) if form.type_text(text) => {}
+                Some(text) if form.field_type(index) != FieldType::Text && form.type_text(text) => {
+                }
                 _ => return,
             },
         }
@@ -3725,22 +3649,6 @@ impl ControlPlane {
 
     fn render_search_box(&self, cx: &mut Context<Self>) -> AnyElement {
         let focused = self.search_focused;
-        let text = if self.search_draft.is_empty() {
-            if focused {
-                "▏".to_string()
-            } else {
-                "buscar acción, principal, host…".to_string()
-            }
-        } else if focused {
-            format!("{}▏", self.search_draft)
-        } else {
-            self.search_draft.clone()
-        };
-        let color = if self.search_draft.is_empty() && !focused {
-            theme().faint
-        } else {
-            theme().text
-        };
         let box_div = div()
             .id("audit-search")
             .flex()
@@ -3780,13 +3688,9 @@ impl ControlPlane {
                     .child("/"),
             )
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
+                self.text_field(FieldId::Search, "buscar acción, principal, host…", cx)
                     .text_size(px(11.0))
-                    .text_color(rgb(color))
-                    .child(text),
+                    .text_color(rgb(theme().text)),
             )
             .hover(|style| {
                 style
@@ -5375,7 +5279,6 @@ impl ControlPlane {
                 event_time_label(storage.newest_event_at.as_deref(), now),
             ));
         let focused = self.retention_focused;
-        let cursor = if focused { "▏" } else { "" };
         let retention_field = div()
             .id("settings-retention-field")
             .flex()
@@ -5398,7 +5301,7 @@ impl ControlPlane {
             .cursor_pointer()
             .text_size(px(12.0))
             .text_color(rgb(theme().text))
-            .child(format!("{}{cursor}", self.retention_draft))
+            .child(self.text_field(FieldId::Retention, "", cx))
             .on_click(cx.listener(|this, _, window, cx| {
                 window.focus(&this.focus_handle, cx);
                 if this.deny_viewer(cx) {
@@ -8106,47 +8009,46 @@ impl ControlPlane {
                 }
                 row = row.child(value_cell);
             } else {
-                let (value, value_color) = match &field.kind {
-                    FieldKind::Text { secret, .. } => {
-                        let raw = if *secret {
-                            "•".repeat(field.value.chars().count())
-                        } else {
-                            field.value.clone()
-                        };
-                        if raw.is_empty() {
-                            match form.text_placeholder(index) {
-                                Some(text) => (format!("{text}{cursor}"), theme().faint),
-                                None => (cursor.to_string(), theme().text),
-                            }
-                        } else {
-                            (format!("{raw}{cursor}"), theme().text)
-                        }
+                let static_value = match &field.kind {
+                    FieldKind::Text { .. } => {
+                        row = row.child(
+                            self.text_field(
+                                FieldId::Form(index),
+                                form.text_placeholder(index).unwrap_or_default(),
+                                cx,
+                            )
+                            .text_size(px(12.0))
+                            .text_color(rgb(theme().text)),
+                        );
+                        None
                     }
                     FieldKind::Choice { .. } => {
-                        (format!("‹ {} ›{cursor}", field.value), theme().text)
+                        Some((format!("‹ {} ›{cursor}", field.value), theme().text))
                     }
                     FieldKind::Toggle => {
                         let on = field.value == "1";
-                        (
+                        Some((
                             format!(
                                 "{} {}{cursor}",
                                 if on { "[x]" } else { "[ ]" },
                                 if on { "sí" } else { "no" }
                             ),
                             if on { theme().success } else { theme().muted },
-                        )
+                        ))
                     }
-                    FieldKind::Static => (field.value.clone(), theme().muted),
+                    FieldKind::Static => Some((field.value.clone(), theme().muted)),
                 };
-                row = row.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(12.0))
-                        .text_color(rgb(value_color))
-                        .child(value),
-                );
+                if let Some((value, value_color)) = static_value {
+                    row = row.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.0))
+                            .text_color(rgb(value_color))
+                            .child(value),
+                    );
+                }
             }
             if navigable {
                 row = row
@@ -8845,20 +8747,25 @@ mod tests {
         let mut form = TextForm::new_rule(&[sample_instance()]);
         form.fields[RULE_CHANNEL_FIELD].value = "email".to_string();
         form.active = RULE_TARGET_FIELD;
-        form.error = Some("old".to_string());
         // AltGr+2 on a Spanish layout: Ctrl+Alt with key_char "@".
         assert_eq!(
             key_modifiers(&keystroke("2", Some("@"), true, true)),
             (false, false)
         );
+        let field = &mut form.fields[RULE_TARGET_FIELD];
+        let opts = crate::text_edit::EditOpts::default();
         for text in ["ops", "@", "empresa.com"] {
-            assert!(form.type_text(text));
+            assert!(
+                crate::text_edit::Editor::new(&mut field.value, &mut field.edit, opts).insert(text)
+            );
         }
-        assert_eq!(form.fields[RULE_TARGET_FIELD].value, "ops@empresa.com");
-        assert_eq!(form.error, None);
+        assert_eq!(field.value, "ops@empresa.com");
         // Control characters are rejected and leave the field untouched.
-        assert!(!form.type_text("\u{7f}"));
-        assert_eq!(form.fields[RULE_TARGET_FIELD].value, "ops@empresa.com");
+        assert!(
+            !crate::text_edit::Editor::new(&mut field.value, &mut field.edit, opts)
+                .insert("\u{7f}")
+        );
+        assert_eq!(field.value, "ops@empresa.com");
     }
 
     #[test]

@@ -1,0 +1,544 @@
+//! Glue between the console and the shared text input: which field owns the
+//! keyboard, where each field's text lives, the key layer for caret movement,
+//! selection and the clipboard, and the platform text path (`EntityInputHandler`)
+//! that delivers typed characters, dead keys, AltGr and IME composition.
+
+use std::ops::Range;
+use std::rc::Rc;
+
+use gpui::{Bounds, ClipboardItem, EntityInputHandler, Pixels, Point, UTF16Selection};
+
+use super::*;
+use crate::inputs::{KeyOutcome, MiniForm};
+use crate::text_edit::{self, command_for_key, EditOpts, EditState, Editor};
+use crate::text_input::{FieldId, FieldLayout, FieldView, TextField};
+
+/// `(value, caret state, options)` of one text field.
+type Slot<'a> = (&'a String, &'a EditState, EditOpts);
+type SlotMut<'a> = (&'a mut String, &'a mut EditState, EditOpts);
+
+fn mini_slot(form: &MiniForm, index: usize) -> Option<Slot<'_>> {
+    let field = form.fields.get(index).filter(|field| !field.is_choice())?;
+    Some((&field.value, &field.edit, field.opts))
+}
+
+fn mini_slot_mut(form: &mut MiniForm, index: usize) -> Option<SlotMut<'_>> {
+    let field = form
+        .fields
+        .get_mut(index)
+        .filter(|field| !field.is_choice())?;
+    Some((&mut field.value, &mut field.edit, field.opts))
+}
+
+fn form_field_opts(field: &FormField) -> EditOpts {
+    EditOpts {
+        secret: matches!(field.kind, FieldKind::Text { secret: true, .. }),
+        ..EditOpts::default()
+    }
+}
+
+/// One `match` for the shared and the mutable lookup.
+macro_rules! field_slot {
+    ($this:ident, $id:expr, $as:ident, $get:ident, $mini:ident $(, $m:tt)?) => {
+        match $id {
+            FieldId::Search => Some((
+                &$($m)? $this.search_draft,
+                &$($m)? $this.search_edit,
+                EditOpts::default(),
+            )),
+            FieldId::Retention => Some((
+                &$($m)? $this.retention_draft,
+                &$($m)? $this.retention_edit,
+                EditOpts {
+                    digits_only: true,
+                    ..EditOpts::default()
+                },
+            )),
+            FieldId::Login(i) => $mini(&$($m)? $this.login.form, i),
+            FieldId::Backup(i) => $this
+                .backup_form
+                .$as()
+                .and_then(|backup| $mini(&$($m)? backup.form, i)),
+            FieldId::Form(i) => $this
+                .form
+                .$as()
+                .and_then(|form| form.fields.$get(i))
+                .filter(|field| field.field_type() == FieldType::Text)
+                .map(|field| {
+                    let opts = form_field_opts(field);
+                    (&$($m)? field.value, &$($m)? field.edit, opts)
+                }),
+            FieldId::Noise(i) => $this
+                .noise
+                .form
+                .$as()
+                .and_then(|rule| $mini(&$($m)? rule.form, i)),
+            FieldId::Script(i) => $this
+                .scripts
+                .$as()
+                .and_then(|state| $mini(&$($m)? state.form, i)),
+            FieldId::Smtp(i) => $mini(&$($m)? $this.smtp.form, i),
+            FieldId::Ldap(i) => $mini(&$($m)? $this.ldap.form, i),
+        }
+    };
+}
+
+/// Offset in the rendered text (bullets for a secret) of a value offset.
+fn shown_offset(text: &str, secret: bool, offset: usize) -> usize {
+    if secret {
+        text_edit::mask_offset(text, offset)
+    } else {
+        offset
+    }
+}
+
+fn value_offset(text: &str, secret: bool, shown: usize) -> usize {
+    if secret {
+        text_edit::unmask_offset(text, shown)
+    } else {
+        shown
+    }
+}
+
+impl ControlPlane {
+    /// The text field that owns the keyboard right now, mirroring the order in
+    /// which [`Self::on_key_down`] hands keys to each part of the console.
+    /// `None` when that part has no text field active (choices, busy forms,
+    /// an open dropdown...).
+    pub(super) fn focused_field(&self) -> Option<FieldId> {
+        if self.dropdown.is_open() {
+            return None;
+        }
+        let editable = |form: &MiniForm| {
+            form.fields
+                .get(form.active)
+                .is_some_and(|field| !field.is_choice())
+                .then_some(form.active)
+        };
+        if self.needs_login() {
+            return (!self.login.busy)
+                .then(|| editable(&self.login.form))
+                .flatten()
+                .map(FieldId::Login);
+        }
+        if self.view == View::Settings {
+            if let Some(backup) = &self.backup_form {
+                return (!backup.locked)
+                    .then(|| editable(&backup.form))
+                    .flatten()
+                    .map(FieldId::Backup);
+            }
+        }
+        if let Some(form) = &self.form {
+            return (!form.submitting && form.field_type(form.active) == FieldType::Text)
+                .then_some(FieldId::Form(form.active));
+        }
+        if self.search_focused {
+            return Some(FieldId::Search);
+        }
+        if self.view == View::Noise {
+            if let Some(rule) = &self.noise.form {
+                return (!rule.submitting)
+                    .then(|| editable(&rule.form))
+                    .flatten()
+                    .map(FieldId::Noise);
+            }
+        }
+        if self.view == View::Instances && self.scripts_open() {
+            let state = self.scripts.as_ref()?;
+            return state
+                .in_options
+                .then(|| editable(&state.form))
+                .flatten()
+                .map(FieldId::Script);
+        }
+        if self.view == View::Settings && self.smtp.focused && !self.unauthorized {
+            return (!self.smtp.saving)
+                .then(|| editable(&self.smtp.form))
+                .flatten()
+                .map(FieldId::Smtp);
+        }
+        if self.view == View::Settings && self.ldap.focused && !self.unauthorized {
+            return (!self.ldap.saving)
+                .then(|| editable(&self.ldap.form))
+                .flatten()
+                .map(FieldId::Ldap);
+        }
+        if self.view == View::Settings && self.retention_focused {
+            return Some(FieldId::Retention);
+        }
+        None
+    }
+
+    fn field_slot(&self, id: FieldId) -> Option<Slot<'_>> {
+        field_slot!(self, id, as_ref, get, mini_slot)
+    }
+
+    fn field_slot_mut(&mut self, id: FieldId) -> Option<SlotMut<'_>> {
+        field_slot!(self, id, as_mut, get_mut, mini_slot_mut, mut)
+    }
+
+    /// The text field element for `id`, to put where the field's value goes.
+    pub(super) fn text_field(
+        &self,
+        id: FieldId,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        self.text_field_lines(id, placeholder, 1, cx)
+    }
+
+    /// Same, showing at most `max_lines` lines of a multi-line value.
+    pub(super) fn text_field_lines(
+        &self,
+        id: FieldId,
+        placeholder: impl Into<SharedString>,
+        max_lines: usize,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let active = self.focused_field() == Some(id);
+        div().flex_1().min_w_0().child(
+            TextField::new(id, cx.entity(), self.focus_handle.clone(), active)
+                .placeholder(placeholder)
+                .max_lines(max_lines),
+        )
+    }
+
+    // ---- what the element reads and reports --------------------------------
+
+    pub(crate) fn field_view(&mut self, id: FieldId) -> Option<FieldView> {
+        let (text, state, opts) = self.field_slot(id)?;
+        let secret = opts.secret;
+        let shown = if secret {
+            text_edit::masked(text)
+        } else {
+            text.clone()
+        };
+        Some(FieldView {
+            cursor: shown_offset(text, secret, state.cursor(text)),
+            anchor: shown_offset(text, secret, state.anchor(text)),
+            marked: state.marked.as_ref().map(|mark| {
+                shown_offset(text, secret, mark.start)..shown_offset(text, secret, mark.end)
+            }),
+            multiline: opts.multiline,
+            scroll_x: state.scroll_x,
+            scroll_line: state.scroll_line,
+            shown,
+        })
+    }
+
+    /// Layout of the focused field (for IME and mouse) and its new scroll.
+    pub(crate) fn store_field_layout(
+        &mut self,
+        id: FieldId,
+        layout: Rc<FieldLayout>,
+        scroll_x: i32,
+        scroll_line: i32,
+    ) {
+        if let Some((_, state, _)) = self.field_slot_mut(id) {
+            state.scroll_x = scroll_x;
+            state.scroll_line = scroll_line;
+        }
+        self.field_layout = Some((id, layout));
+    }
+
+    pub(crate) fn field_mouse_down(
+        &mut self,
+        id: FieldId,
+        shown: usize,
+        clicks: usize,
+        extend: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((text, state, opts)) = self.field_slot_mut(id) else {
+            return;
+        };
+        let offset = value_offset(text, opts.secret, shown);
+        Editor::new(text, state, opts).click(offset, clicks, extend);
+        self.field_drag = Some(id);
+        cx.notify();
+    }
+
+    pub(crate) fn field_dragging(&self, id: FieldId) -> bool {
+        self.field_drag == Some(id)
+    }
+
+    pub(crate) fn field_drag(&mut self, id: FieldId, shown: usize, cx: &mut Context<Self>) {
+        let Some((text, state, opts)) = self.field_slot_mut(id) else {
+            return;
+        };
+        let offset = value_offset(text, opts.secret, shown);
+        Editor::new(text, state, opts).drag_to(offset);
+        cx.notify();
+    }
+
+    pub(crate) fn field_drag_end(&mut self) {
+        self.field_drag = None;
+    }
+
+    // ---- keys --------------------------------------------------------------
+
+    /// Caret movement, selection, deletion, clipboard and undo keys of the
+    /// focused text field. `true` when the key was one of them (Enter in a
+    /// multi-line field included); anything else (Enter, Esc, Tab, Ctrl+Enter,
+    /// the arrows of a single-line field's form...) still goes to the form.
+    pub(super) fn text_field_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.focused_field() else {
+            return false;
+        };
+        let (primary, alt) = key_modifiers(&event.keystroke);
+        if alt {
+            return false;
+        }
+        let key = event.keystroke.key.as_str();
+        let shift = event.keystroke.modifiers.shift;
+        let Some((text, state, opts)) = self.field_slot_mut(id) else {
+            return false;
+        };
+        let mut editor = Editor::new(text, state, opts);
+        let outcome = if opts.multiline && key == "enter" && !primary && !event.is_held {
+            let changed = editor.insert("\n");
+            text_edit::Outcome {
+                handled: true,
+                changed,
+                clipboard: None,
+            }
+        } else {
+            let Some(cmd) = command_for_key(key, shift, primary, opts.multiline) else {
+                return false;
+            };
+            editor.run(cmd, || {
+                cx.read_from_clipboard().and_then(|item| item.text())
+            })
+        };
+        if !outcome.handled {
+            return false;
+        }
+        if let Some(text) = outcome.clipboard {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+        if outcome.changed {
+            self.after_edit(id, cx);
+        }
+        cx.stop_propagation();
+        cx.notify();
+        true
+    }
+
+    /// What each owner does when one of its fields changed.
+    fn after_edit(&mut self, id: FieldId, cx: &mut Context<Self>) {
+        match id {
+            FieldId::Search | FieldId::Retention => {}
+            FieldId::Login(_) => self.login.edited(),
+            FieldId::Backup(_) => {
+                if let Some(backup) = self.backup_form.as_mut() {
+                    backup.edited();
+                }
+            }
+            FieldId::Form(_) => {
+                if let Some(form) = self.form.as_mut() {
+                    form.error = None;
+                }
+                self.schedule_rule_form_preview(cx);
+            }
+            FieldId::Noise(_) => self.after_noise_form_input(KeyOutcome::Edited, cx),
+            FieldId::Script(_) => {
+                if let Some(state) = self.scripts.as_mut() {
+                    state.output = None;
+                }
+            }
+            FieldId::Smtp(_) => self.smtp.edited(),
+            FieldId::Ldap(_) => self.ldap.edited(),
+        }
+        cx.notify();
+    }
+
+    /// Replaces the audit search text (loading filters, clearing).
+    pub(super) fn set_search_draft(&mut self, text: impl Into<String>) {
+        self.search_draft = text.into();
+        self.search_edit.reset();
+    }
+
+    pub(super) fn set_retention_draft(&mut self, text: impl Into<String>) {
+        self.retention_draft = text.into();
+        self.retention_edit.reset();
+    }
+}
+
+impl EntityInputHandler for ControlPlane {
+    fn text_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        actual_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let (text, _, opts) = self.field_slot(self.focused_field()?)?;
+        if opts.secret {
+            return None;
+        }
+        let range = text_edit::range_from_utf16(text, &range_utf16);
+        actual_range.replace(text_edit::range_to_utf16(text, &range));
+        Some(text[range].to_string())
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let (text, state, _) = self.field_slot(self.focused_field()?)?;
+        Some(UTF16Selection {
+            range: text_edit::range_to_utf16(text, &state.range(text)),
+            reversed: state.cursor(text) < state.anchor(text),
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        let (text, state, _) = self.field_slot(self.focused_field()?)?;
+        state
+            .marked
+            .as_ref()
+            .map(|mark| text_edit::range_to_utf16(text, mark))
+    }
+
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.focused_field() else {
+            return;
+        };
+        if let Some((_, state, _)) = self.field_slot_mut(id) {
+            state.marked = None;
+        }
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.focused_field() else {
+            return;
+        };
+        let Some((text, state, opts)) = self.field_slot_mut(id) else {
+            return;
+        };
+        let range = range_utf16.map(|range| text_edit::range_from_utf16(text, &range));
+        let changed = Editor::new(text, state, opts).replace(range, new_text);
+        if changed {
+            self.after_edit(id, cx);
+        }
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        new_selected_range_utf16: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.focused_field() else {
+            return;
+        };
+        let Some((text, state, opts)) = self.field_slot_mut(id) else {
+            return;
+        };
+        let range = range_utf16.map(|range| text_edit::range_from_utf16(text, &range));
+        let selected = new_selected_range_utf16
+            .map(|selected| text_edit::range_from_utf16(new_text, &selected));
+        let changed = Editor::new(text, state, opts).replace_and_mark(range, new_text, selected);
+        if changed {
+            self.after_edit(id, cx);
+        }
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        _element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let id = self.focused_field()?;
+        let (layout_id, layout) = self.field_layout.clone()?;
+        if layout_id != id {
+            return None;
+        }
+        let (text, _, opts) = self.field_slot(id)?;
+        let range = text_edit::range_from_utf16(text, &range_utf16);
+        Some(layout.bounds_for_range(
+            shown_offset(text, opts.secret, range.start)
+                ..shown_offset(text, opts.secret, range.end),
+        ))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let id = self.focused_field()?;
+        let (layout_id, layout) = self.field_layout.clone()?;
+        if layout_id != id {
+            return None;
+        }
+        let (text, _, opts) = self.field_slot(id)?;
+        let offset = value_offset(text, opts.secret, layout.offset_for_point(point));
+        Some(text_edit::utf16_from_utf8(text, offset))
+    }
+
+    fn set_selected_text_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.focused_field() else {
+            return;
+        };
+        if let Some((text, state, _)) = self.field_slot_mut(id) {
+            let range = text_edit::range_from_utf16(text, &range_utf16);
+            state.set(text, range.start, range.end);
+        }
+        window.notify_text_selection_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn text_length_utf16(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let (text, _, _) = self.field_slot(self.focused_field()?)?;
+        Some(text.encode_utf16().count())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secret_offsets_map_between_the_value_and_its_bullets() {
+        let text = "añ";
+        assert_eq!(shown_offset(text, true, 1), text_edit::MASK.len_utf8());
+        assert_eq!(shown_offset(text, false, 1), 1);
+        assert_eq!(value_offset(text, true, 3), 1);
+        assert_eq!(value_offset(text, true, 99), text.len());
+        assert_eq!(value_offset(text, false, 2), 2);
+    }
+}

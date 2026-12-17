@@ -72,24 +72,16 @@ impl ControlPlane {
     /// Key press while the directory form owns the keyboard, so the global
     /// shortcuts never fire while typing.
     pub(super) fn ldap_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let Keystroke {
-            modifiers,
-            key,
-            key_char,
-            ..
-        } = &event.keystroke;
+        let Keystroke { modifiers, key, .. } = &event.keystroke;
         if event.is_held && matches!(key.as_str(), "enter" | "escape") {
             return;
         }
         let (primary, alt) = super::key_modifiers(&event.keystroke);
-        let action = self.ldap.handle_key(
-            key,
-            key_char.as_deref(),
-            modifiers.shift,
-            primary,
-            alt,
-            || cx.read_from_clipboard().and_then(|item| item.text()),
-        );
+        let action = self
+            .ldap
+            .handle_key(key, modifiers.shift, primary, alt, || {
+                cx.read_from_clipboard().and_then(|item| item.text())
+            });
         match action {
             KeyAction::Ignored => {}
             KeyAction::Changed => cx.notify(),
@@ -368,61 +360,8 @@ impl ControlPlane {
     fn ldap_input(&self, index: usize, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let state = &self.ldap;
         let active = state.focused && state.form.active == index;
-        let cursor = if active { "▏" } else { "" };
         let field = &state.form.fields[index];
-        let raw = state.form.value(index);
-        let mut lines: Vec<(String, u32)> = Vec::new();
-        if raw.is_empty() {
-            match ldap::placeholder(index) {
-                Some(hint) => lines.push((format!("{cursor}{hint}"), theme().faint)),
-                None => lines.push((cursor.to_string(), theme().text)),
-            }
-        } else if ldap::is_secret(index) {
-            lines.push((
-                format!("{}{cursor}", "•".repeat(raw.chars().count())),
-                theme().text,
-            ));
-        } else if index == ldap::CA_PEM {
-            let all: Vec<&str> = raw.split('\n').collect();
-            let shown = all.len().min(CA_MAX_LINES);
-            for (position, line) in all.iter().take(shown).enumerate() {
-                let tail = if position + 1 == all.len() {
-                    cursor
-                } else {
-                    ""
-                };
-                lines.push((format!("{line}{tail}"), theme().text));
-            }
-            if all.len() > shown {
-                lines.push((
-                    format!("… (+{} líneas){cursor}", all.len() - shown),
-                    theme().muted,
-                ));
-            }
-        } else if field.is_choice() {
-            let color = if index == ldap::SKIP_VERIFY && raw == ldap::YES {
-                theme().danger
-            } else {
-                theme().text
-            };
-            lines.push((format!("{raw}{cursor}"), color));
-        } else {
-            lines.push((format!("{raw}{cursor}"), theme().text));
-        }
-        let mut text = div().flex().flex_col().flex_1().min_w_0();
-        for (line, color) in lines {
-            text = text.child(
-                div()
-                    .truncate()
-                    .text_color(rgb(color))
-                    .child(if line.is_empty() {
-                        " ".to_string()
-                    } else {
-                        line
-                    }),
-            );
-        }
-        div()
+        let mut box_div = div()
             .id(SharedString::from(format!("ldap-field-{index}")))
             .flex()
             .flex_none()
@@ -445,7 +384,6 @@ impl ControlPlane {
             }))
             .cursor_pointer()
             .text_size(px(12.0))
-            .child(text)
             .on_click(cx.listener(move |this, _, window, cx| {
                 window.focus(&this.focus_handle, cx);
                 this.ldap_click_field(index, cx);
@@ -454,6 +392,35 @@ impl ControlPlane {
                 style
                     .border_color(rgb(theme().sel_bar))
                     .bg(rgb(theme().bg3))
-            })
+            });
+        if field.is_choice() {
+            let color = if index == ldap::SKIP_VERIFY && field.value == ldap::YES {
+                theme().danger
+            } else {
+                theme().text
+            };
+            box_div = box_div.child(
+                div()
+                    .truncate()
+                    .text_color(rgb(color))
+                    .child(field.value.clone()),
+            );
+        } else {
+            box_div = box_div.child(
+                self.text_field_lines(
+                    FieldId::Ldap(index),
+                    ldap::placeholder(index).unwrap_or_default(),
+                    if index == ldap::CA_PEM {
+                        CA_MAX_LINES
+                    } else {
+                        1
+                    },
+                    cx,
+                )
+                .text_size(px(12.0))
+                .text_color(rgb(theme().text)),
+            );
+        }
+        box_div
     }
 }

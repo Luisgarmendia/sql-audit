@@ -86,8 +86,8 @@ impl BackupForm {
     pub fn new() -> Self {
         Self {
             form: MiniForm::new(vec![
-                MiniField::text("Contraseña", ""),
-                MiniField::text("Confirmar", ""),
+                MiniField::text("Contraseña", "").secret(),
+                MiniField::text("Confirmar", "").secret(),
             ]),
             error: None,
             locked: false,
@@ -97,16 +97,12 @@ impl BackupForm {
     pub fn handle_key(
         &mut self,
         key: &str,
-        key_char: Option<&str>,
         shift: bool,
         primary: bool,
         alt: bool,
         paste: impl FnOnce() -> Option<String>,
     ) -> KeyAction {
-        match self
-            .form
-            .handle_key(key, key_char, shift, primary, alt, paste)
-        {
+        match self.form.handle_key(key, shift, primary, alt, paste) {
             KeyOutcome::Ignored => KeyAction::Ignored,
             KeyOutcome::Cancel => KeyAction::Cancel,
             KeyOutcome::Edited | KeyOutcome::Moved => {
@@ -129,6 +125,11 @@ impl BackupForm {
         }
     }
 
+    /// Typing in a text field drops the last error.
+    pub fn edited(&mut self) {
+        self.error = None;
+    }
+
     /// Moves the passphrase out and zeroes everything left in the form.
     pub fn take_passphrase(&mut self) -> String {
         let passphrase = std::mem::take(&mut self.form.fields[PASSPHRASE].value);
@@ -139,6 +140,7 @@ impl BackupForm {
     pub fn clear(&mut self) {
         for field in &mut self.form.fields {
             wipe(&mut field.value);
+            field.edit.reset();
         }
     }
 }
@@ -154,14 +156,14 @@ mod tests {
     use super::*;
 
     fn type_text(form: &mut BackupForm, text: &str) {
-        for ch in text.chars() {
-            let s = ch.to_string();
-            form.handle_key(&s, Some(&s), false, false, false, || None);
+        let active = form.form.active;
+        if form.form.fields[active].editor().insert(text) {
+            form.edited();
         }
     }
 
     fn press(form: &mut BackupForm, key: &str) -> KeyAction {
-        form.handle_key(key, None, false, false, false, || None)
+        form.handle_key(key, false, false, false, || None)
     }
 
     #[test]
@@ -232,7 +234,10 @@ mod tests {
         type_text(&mut form, "twelve-charz");
         press(&mut form, "enter");
         assert_eq!(form.error.as_deref(), Some(MISMATCH_MESSAGE));
-        press(&mut form, "backspace");
+        let active = form.form.active;
+        form.form.fields[active]
+            .editor()
+            .run(crate::text_edit::Cmd::Backspace, || None);
         type_text(&mut form, "s");
         assert_eq!(press(&mut form, "enter"), KeyAction::Ready);
         assert!(form.locked);
@@ -242,12 +247,14 @@ mod tests {
     #[test]
     fn altgr_characters_are_typed() {
         let mut form = BackupForm::new();
-        // AltGr arrives as Ctrl+Alt; the app maps it to (false, false).
+        // AltGr arrives as Ctrl+Alt; the app maps it to (false, false) and the
+        // character itself comes through the platform text path.
         let (primary, alt) = crate::inputs::typing_modifiers("2", Some("@"), true, false, true);
         assert_eq!(
-            form.handle_key("2", Some("@"), false, primary, alt, || None),
-            KeyAction::Changed
+            form.handle_key("2", false, primary, alt, || None),
+            KeyAction::Ignored
         );
+        type_text(&mut form, "@");
         assert_eq!(form.form.value(PASSPHRASE), "@");
     }
 

@@ -595,12 +595,7 @@ impl ControlPlane {
     }
 
     pub(super) fn noise_form_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let Keystroke {
-            modifiers,
-            key,
-            key_char,
-            ..
-        } = &event.keystroke;
+        let Keystroke { modifiers, key, .. } = &event.keystroke;
         let Some(rule_form) = self.noise.form.as_mut().filter(|f| !f.submitting) else {
             return;
         };
@@ -608,14 +603,11 @@ impl ControlPlane {
             return;
         }
         let (primary, alt) = super::key_modifiers(&event.keystroke);
-        let outcome = rule_form.form.handle_key(
-            key,
-            key_char.as_deref(),
-            modifiers.shift,
-            primary,
-            alt,
-            || cx.read_from_clipboard().and_then(|item| item.text()),
-        );
+        let outcome = rule_form
+            .form
+            .handle_key(key, modifiers.shift, primary, alt, || {
+                cx.read_from_clipboard().and_then(|item| item.text())
+            });
         self.after_noise_form_input(outcome, cx);
     }
 
@@ -1505,23 +1497,14 @@ impl ControlPlane {
                 }
                 row = row.child(value_cell);
             } else {
-                let (value, value_color) = if field.value.is_empty() {
-                    if field.hint.is_empty() {
-                        (cursor.to_string(), theme().text)
-                    } else {
-                        (format!("{cursor}{}", field.hint), theme().faint)
-                    }
-                } else {
-                    (format!("{}{cursor}", field.value), theme().text)
+                let id = match target {
+                    FormTarget::Noise => FieldId::Noise(index),
+                    FormTarget::Script => FieldId::Script(index),
                 };
                 row = row.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
+                    self.text_field(id, field.hint.clone(), cx)
                         .text_size(px(12.0))
-                        .text_color(rgb(value_color))
-                        .child(value),
+                        .text_color(rgb(theme().text)),
                 );
             }
             row = row.on_click(cx.listener(move |this, _, window, cx| {

@@ -295,12 +295,7 @@ impl ControlPlane {
 
     /// Keys while the scripts center is open; every key is consumed.
     pub(super) fn scripts_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let Keystroke {
-            modifiers,
-            key,
-            key_char,
-            ..
-        } = &event.keystroke;
+        let Keystroke { modifiers, key, .. } = &event.keystroke;
         let pressed = key.as_str();
         let (primary, alt) = super::key_modifiers(&event.keystroke);
         if primary {
@@ -321,14 +316,11 @@ impl ControlPlane {
             if event.is_held && matches!(pressed, "enter" | "escape") {
                 return;
             }
-            let outcome = state.form.handle_key(
-                pressed,
-                key_char.as_deref(),
-                modifiers.shift,
-                primary,
-                alt,
-                || cx.read_from_clipboard().and_then(|item| item.text()),
-            );
+            let outcome = state
+                .form
+                .handle_key(pressed, modifiers.shift, primary, alt, || {
+                    cx.read_from_clipboard().and_then(|item| item.text())
+                });
             match outcome {
                 KeyOutcome::Cancel => {
                     state.in_options = false;

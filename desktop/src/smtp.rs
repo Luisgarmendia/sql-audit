@@ -317,9 +317,9 @@ impl Default for SmtpForm {
         Self {
             form: MiniForm::new(vec![
                 MiniField::text("Servidor", ""),
-                MiniField::text("Puerto", DEFAULT_PORT.to_string()),
+                MiniField::text("Puerto", DEFAULT_PORT.to_string()).digits(5),
                 MiniField::text("Usuario", ""),
-                MiniField::text("Contraseña", ""),
+                MiniField::text("Contraseña", "").secret(),
                 MiniField::text("Remitente", ""),
                 MiniField::choice(
                     "Seguridad (TLS)",
@@ -430,14 +430,14 @@ impl SmtpForm {
             return;
         };
         let saved = Draft::from_settings(&settings);
-        self.form.fields[HOST].value = saved.host;
-        self.form.fields[PORT].value = saved.port;
-        self.form.fields[USER].value = saved.user;
-        self.form.fields[PASSWORD].value.clear();
-        self.form.fields[FROM].value = saved.from;
+        self.form.fields[HOST].set_value(saved.host);
+        self.form.fields[PORT].set_value(saved.port);
+        self.form.fields[USER].set_value(saved.user);
+        self.form.fields[PASSWORD].set_value("");
+        self.form.fields[FROM].set_value(saved.from);
         self.form.fields[TLS].value = saved.tls;
         if replace_recipient {
-            self.form.fields[TO].value = settings.default_recipient().to_string();
+            self.form.fields[TO].set_value(settings.default_recipient());
         }
     }
 
@@ -565,13 +565,17 @@ impl SmtpForm {
         true
     }
 
+    /// A text field changed (typed, pasted, deleted): the last result is stale.
+    pub fn edited(&mut self) {
+        self.message = None;
+    }
+
     /// Handles one key press while the form has the keyboard. Enter saves,
     /// except in the test recipient field where it sends the test mail; Esc
     /// discards the edits.
     pub fn handle_key(
         &mut self,
         key: &str,
-        key_char: Option<&str>,
         shift: bool,
         primary: bool,
         alt: bool,
@@ -580,10 +584,7 @@ impl SmtpForm {
         if self.saving {
             return KeyAction::Ignored;
         }
-        match self
-            .form
-            .handle_key(key, key_char, shift, primary, alt, paste)
-        {
+        match self.form.handle_key(key, shift, primary, alt, paste) {
             KeyOutcome::Ignored => KeyAction::Ignored,
             KeyOutcome::Moved => KeyAction::Changed,
             KeyOutcome::Cancel => {
@@ -594,12 +595,6 @@ impl SmtpForm {
             KeyOutcome::Submit => KeyAction::Save,
             KeyOutcome::Edited => {
                 self.message = None;
-                if self.form.active == PORT {
-                    // Typed or pasted: digits only, at most 5 (65535).
-                    let port = &mut self.form.fields[PORT].value;
-                    port.retain(|ch| ch.is_ascii_digit());
-                    port.truncate(5);
-                }
                 KeyAction::Changed
             }
         }
@@ -612,6 +607,7 @@ mod tests {
     use std::net::TcpListener;
 
     use super::*;
+    use crate::text_edit::Cmd;
 
     fn saved(host: &str, from: &str, user: &str, password_set: bool) -> SmtpSettings {
         SmtpSettings {
@@ -647,14 +643,30 @@ mod tests {
         state
     }
 
+    /// Backspace goes through the shared text input, like in the app; every
+    /// other key through the form.
     fn press(state: &mut SmtpForm, key: &str) -> KeyAction {
-        state.handle_key(key, None, false, false, false, || None)
+        if key == "backspace" {
+            edit(state, Cmd::Backspace, None);
+            return KeyAction::Changed;
+        }
+        state.handle_key(key, false, false, false, || None)
     }
 
     fn type_text(state: &mut SmtpForm, text: &str) {
-        for ch in text.chars() {
-            let key = ch.to_string();
-            state.handle_key(&key, Some(&key), false, false, false, || None);
+        let active = state.form.active;
+        if state.form.fields[active].editor().insert(text) {
+            state.edited();
+        }
+    }
+
+    fn edit(state: &mut SmtpForm, cmd: Cmd, paste: Option<&str>) {
+        let active = state.form.active;
+        let out = state.form.fields[active]
+            .editor()
+            .run(cmd, || paste.map(str::to_string));
+        if out.changed {
+            state.edited();
         }
     }
 
@@ -1312,7 +1324,7 @@ mod tests {
         assert_eq!(press(&mut state, "tab"), KeyAction::Changed);
         assert_eq!(state.form.active, PORT);
         assert_eq!(
-            state.handle_key("tab", None, true, false, false, || None),
+            state.handle_key("tab", true, false, false, || None),
             KeyAction::Changed
         );
         assert_eq!(state.form.active, HOST);
@@ -1331,15 +1343,16 @@ mod tests {
         state.focus(FROM);
         // Spanish layout: "@" is AltGr+2, which Windows reports as Ctrl+Alt.
         assert_eq!(
-            state.handle_key("2", Some("@"), false, true, true, || None),
+            state.handle_key("2", false, true, true, || None),
             KeyAction::Ignored,
             "a real Ctrl+Alt shortcut must not type"
         );
         let (primary, alt) = crate::inputs::typing_modifiers("2", Some("@"), true, false, true);
         assert_eq!(
-            state.handle_key("2", Some("@"), false, primary, alt, || None),
-            KeyAction::Changed
+            state.handle_key("2", false, primary, alt, || None),
+            KeyAction::Ignored
         );
+        type_text(&mut state, "@");
         assert_eq!(state.form.value(FROM), "audit@example.com@");
     }
 
@@ -1354,13 +1367,12 @@ mod tests {
         assert_eq!(state.form.value(PORT), "2525");
         type_text(&mut state, "123456");
         assert_eq!(state.form.value(PORT), "25251");
-        let pasted = state.handle_key("v", None, false, true, false, || Some("x9 9y".to_string()));
-        assert_eq!(pasted, KeyAction::Changed);
+        edit(&mut state, Cmd::Paste, Some("x9 9y"));
         assert_eq!(state.form.value(PORT), "25251");
         for _ in 0..5 {
             press(&mut state, "backspace");
         }
-        state.handle_key("v", None, false, true, false, || Some("4 6 5".to_string()));
+        edit(&mut state, Cmd::Paste, Some("4 6 5"));
         assert_eq!(state.form.value(PORT), "465");
     }
 
@@ -1381,7 +1393,7 @@ mod tests {
         assert_eq!(state.tls(), "starttls");
         // Free text never lands in the choice.
         assert_eq!(
-            state.handle_key("x", Some("x"), false, false, false, || None),
+            state.handle_key("x", false, false, false, || None),
             KeyAction::Ignored
         );
         assert_eq!(state.tls(), "starttls");
@@ -1442,7 +1454,7 @@ mod tests {
         state.focus(HOST);
         assert!(state.begin_save().is_some());
         assert_eq!(
-            state.handle_key("x", Some("x"), false, false, false, || None),
+            state.handle_key("x", false, false, false, || None),
             KeyAction::Ignored
         );
         assert_eq!(press(&mut state, "enter"), KeyAction::Ignored);

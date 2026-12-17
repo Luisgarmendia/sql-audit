@@ -13,6 +13,8 @@ mod noise;
 mod save_dialog;
 mod scripts;
 mod smtp;
+mod text_edit;
+mod text_input;
 mod titlebar;
 pub use titlebar::theme;
 
