@@ -59,14 +59,31 @@
           : res.status === 403
             ? t("login.notInGroup")
             : res.status === 429
-              ? t("login.tooManyAttempts")
-              : t("login.signInFailed") + ": " + (body?.error || res.status);
+              ? tooMany(res)
+              : res.status === 502
+                ? t("login.directoryUnavailable")
+                : t("login.signInFailed") + ": " + (body?.error || res.status);
       inputEl?.focus();
     } catch (err) {
       rejected = t("login.signInFailed") + ": " + (err instanceof Error ? err.message : String(err));
     } finally {
       busy = false;
     }
+  }
+
+  // Retry-After (seconds) -> "5 min 30 s"; empty when absent or not a number.
+  function waitText(header) {
+    const secs = Math.ceil(Number(header));
+    if (!header || !Number.isFinite(secs) || secs < 1) return "";
+    const min = Math.floor(secs / 60);
+    const sec = secs % 60;
+    if (min === 0) return t("login.waitSec", { sec });
+    return sec === 0 ? t("login.waitMin", { min }) : t("login.waitMinSec", { min, sec });
+  }
+
+  function tooMany(res) {
+    const wait = waitText(res.headers.get("Retry-After"));
+    return wait ? t("login.tooManyAttemptsWait", { wait }) : t("login.tooManyAttempts");
   }
 
   let message = $derived(rejected || auth.notice);

@@ -41,6 +41,17 @@
     "user is not in an allowed group": "ldap.err.notInGroup",
     "directory login is not configured": "ldap.err.notConfigured",
     "forbidden": "auth.needsAdmin",
+    "directory unavailable": "ldap.err.directoryUnavailable",
+    "url must be ldaps://host[:port] or ldap://host[:port] with start_tls": "ldap.err.urlInvalid",
+    "user_filter must contain {username}": "ldap.err.filterPlaceholder",
+    "ca_pem must contain a PEM certificate": "ldap.err.caPemInvalid",
+    "session_hours must be between 1 and 720": "ldap.err.hoursRange",
+    "base_dn is required when enabled": "ldap.err.baseDnRequired",
+    "admin_group_dn or viewer_group_dn is required when enabled": "ldap.err.groupRequired",
+    "bind_password required when url or bind_dn changes": "ldap.err.passwordRequired",
+    "directory settings storage is not available": "ldap.err.storageUnavailable",
+    "directory is not configured": "ldap.err.notConfiguredTest",
+    "username and password are required": "ldap.err.testCredsRequired",
     "request body too large": "smtp.err.bodyTooLarge",
     "invalid JSON body": "smtp.err.invalidBody",
   };
@@ -50,7 +61,9 @@
     const raw = errMsg(err).trim();
     const key = API_ERRORS[raw];
     if (key) return t(key);
-    if (/^password required/i.test(raw)) return t("ldap.err.passwordRequired");
+    if (/^plain ldap:\/\/ requires start_tls/.test(raw)) return t("ldap.err.insecureUrl");
+    const testPrefix = "directory test failed: ";
+    if (raw.startsWith(testPrefix)) return t("ldap.err.testFailed") + ": " + raw.slice(testPrefix.length);
     return errMsg(err);
   }
 
@@ -102,7 +115,7 @@
         return;
       }
     }
-    if (!Number.isInteger(hours) || hours < 1) {
+    if (!Number.isInteger(hours) || hours < 1 || hours > 720) {
       saveError = t("ldap.hoursInvalid");
       return;
     }
@@ -130,7 +143,7 @@
       saveNotice = t("ldap.saved");
     } catch (err) {
       saveError = apiErrMsg(err);
-      if (/^password required/i.test(errMsg(err).trim())) passwordEl?.focus();
+      if (/^bind_password required/.test(errMsg(err).trim())) passwordEl?.focus();
     } finally {
       busy = false;
     }
@@ -195,7 +208,7 @@
       </label>
       <label class="fld">
         <span>{t("ldap.sessionHours")}</span>
-        <input type="number" min="1" step="1" inputmode="numeric" bind:value={sessionHours} />
+        <input type="number" min="1" max="720" step="1" inputmode="numeric" bind:value={sessionHours} />
       </label>
       <label class="check">
         <input type="checkbox" bind:checked={startTls} /> {t("ldap.startTls")}
