@@ -72,6 +72,7 @@
   let paletteButtonEl = $state();
 
   let searchTimer = null;
+  let labelTimer = null;
 
   let eventsSeq = 0;
   let eventsAbort = null;
@@ -163,6 +164,7 @@
     if (filters.instance) parts.push("instance=" + filters.instance);
     if (filters.database) parts.push("database=" + filters.database);
     if (filters.object) parts.push("object=" + filters.object);
+    if (filters.label.trim()) parts.push("label=" + filters.label.trim());
     if (filters.outcome !== "any") parts.push("outcome=" + filters.outcome);
     return parts.length ? parts.join(", ") : t("common.none");
   });
@@ -173,6 +175,7 @@
       Boolean(filters.instance) ||
       Boolean(filters.database) ||
       Boolean(filters.object) ||
+      Boolean(filters.label.trim()) ||
       Boolean(filters.category) ||
       filters.outcome !== "any"
   );
@@ -516,10 +519,14 @@
     commitFilters(next, { reset: true });
   }
 
-  function cancelSearchTimer() {
+  function cancelInputTimers() {
     if (searchTimer) {
       clearTimeout(searchTimer);
       searchTimer = null;
+    }
+    if (labelTimer) {
+      clearTimeout(labelTimer);
+      labelTimer = null;
     }
   }
 
@@ -538,6 +545,8 @@
     if (filters.instance) params.set("instance", filters.instance);
     if (filters.database) params.set("database", filters.database);
     if (filters.object) params.set("object", filters.object);
+    const label = filters.label.trim();
+    if (label) params.set("label", label);
     if (filters.category) params.set("category", filters.category);
     if (filters.outcome === "success") params.set("success", "true");
     else if (filters.outcome === "failed") params.set("success", "false");
@@ -784,7 +793,7 @@
   }
 
   function commitFilters(next, { reset = false, overview: refreshOverview = true } = {}) {
-    cancelSearchTimer();
+    cancelInputTimers();
     view = "audit";
     pendingExpandId = null;
     const base = reset ? { ...DEFAULT_FILTERS } : { ...filters };
@@ -827,7 +836,7 @@
   function onSearchInput(value) {
     filters.q = value;
     page = 1;
-    cancelSearchTimer();
+    cancelInputTimers();
     searchTimer = setTimeout(() => {
       searchTimer = null;
       clearError();
@@ -837,7 +846,27 @@
   }
 
   function onSearchSubmit() {
-    cancelSearchTimer();
+    cancelInputTimers();
+    page = 1;
+    clearError();
+    writeUrl();
+    loadEvents({ clear: true });
+  }
+
+  function onLabelInput(value) {
+    filters.label = value;
+    page = 1;
+    cancelInputTimers();
+    labelTimer = setTimeout(() => {
+      labelTimer = null;
+      clearError();
+      writeUrl();
+      loadEvents({ clear: true });
+    }, 280);
+  }
+
+  function onLabelSubmit() {
+    cancelInputTimers();
     page = 1;
     clearError();
     writeUrl();
@@ -845,7 +874,7 @@
   }
 
   function clearAllFilters({ focusSearch = false } = {}) {
-    cancelSearchTimer();
+    cancelInputTimers();
     view = "audit";
     filters = { ...DEFAULT_FILTERS };
     page = 1;
@@ -870,7 +899,7 @@
   function setPage(nextPage) {
     if (nextPage < 1 || nextPage === page) return;
     if (events && nextPage > totalPages) return;
-    cancelSearchTimer();
+    cancelInputTimers();
     page = nextPage;
     collapseDetail();
     clearError();
@@ -880,7 +909,7 @@
 
   function navigate(nextView) {
     if (view === nextView) return;
-    cancelSearchTimer();
+    cancelInputTimers();
     view = nextView;
     filters = {
       ...DEFAULT_FILTERS,
@@ -904,7 +933,7 @@
   }
 
   function drillTo(instanceId, databaseName = "", object = "") {
-    cancelSearchTimer();
+    cancelInputTimers();
     view = "audit";
     filters = {
       ...DEFAULT_FILTERS,
@@ -923,7 +952,7 @@
 
   function handlePopState() {
     const next = parseUrlState(window.location.search);
-    cancelSearchTimer();
+    cancelInputTimers();
     view = next.view;
     filters = { ...next.filters };
     page = next.page;
@@ -1142,7 +1171,7 @@
     return () => {
       clearInterval(ticker);
       clearInterval(autoTimer);
-      cancelSearchTimer();
+      cancelInputTimers();
       window.removeEventListener("popstate", handlePopState);
       window.removeEventListener("keydown", handleGlobalKeydown);
       eventsAbort?.abort();
@@ -1234,6 +1263,8 @@
       onToggleCategory={onToggleCategory}
       onSearchInput={onSearchInput}
       onSearchSubmit={onSearchSubmit}
+      onLabelInput={onLabelInput}
+      onLabelSubmit={onLabelSubmit}
       onFilterChange={onFilterChange}
       onClearAll={clearAllFilters}
     />
