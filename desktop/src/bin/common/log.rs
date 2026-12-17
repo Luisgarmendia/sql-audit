@@ -45,7 +45,9 @@ fn is_secret_override_key(key: &str) -> bool {
         .trim()
         .trim_start_matches(['/', '-'])
         .to_ascii_uppercase();
-    matches!(norm.as_str(), "SQL_PASSWORD" | "PASSWORD")
+    ["PASSWORD", "PASSWD", "SECRET", "TOKEN"]
+        .iter()
+        .any(|needle| norm.contains(needle))
 }
 
 /// Replaces the value of a secret override argument (`SQL_PASSWORD=...`, `PASSWORD=...`).
@@ -389,6 +391,17 @@ mod tests {
         for secret in ["top-secret", "lower-secret", "another"] {
             assert!(!joined.contains(secret), "{joined}");
         }
+    }
+
+    #[test]
+    fn redacts_any_secret_looking_key() {
+        for key in ["DB_PASSWORD", "/sql_passwd", "API_TOKEN", "CLIENT_SECRET"] {
+            assert_eq!(
+                redact_arg(&format!("{key}=p\"w")),
+                format!("{key}=<redacted>")
+            );
+        }
+        assert_eq!(redact_arg("DATA_DIR=C:\\token"), "DATA_DIR=C:\\token");
     }
 
     #[test]

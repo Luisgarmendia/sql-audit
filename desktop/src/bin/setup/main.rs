@@ -6,6 +6,8 @@ mod args;
 mod conf;
 mod core;
 mod elevate;
+#[path = "../common/handoff.rs"]
+mod handoff;
 #[path = "../common/log.rs"]
 mod log;
 mod payload;
@@ -15,8 +17,19 @@ mod titlebar;
 mod ui;
 
 fn main() {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let raw_argv: Vec<String> = std::env::args().skip(1).collect();
     log::init("sqlaudit-agent-setup.log", "SQL Audit Platform Agent Setup");
+    let argv = match handoff::resolve(raw_argv.clone()) {
+        Ok(a) => a,
+        Err(e) => {
+            log::fail(format!("elevation handoff failed: {e}"));
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+    };
+    if argv != raw_argv {
+        log::info(format!("args: {}", log::redact_args(&argv).join(" ")));
+    }
     let args = match args::parse(&argv) {
         Ok(a) => a,
         Err(e) => {

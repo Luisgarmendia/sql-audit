@@ -47,11 +47,29 @@ pub fn relaunch_if_needed(args: &[String]) -> Option<i32> {
             }
         }
         let exe = std::env::current_exe().ok()?;
-        let params = args
-            .iter()
-            .map(|a| format!("\"{}\"", a.replace('"', "\\\"")))
-            .collect::<Vec<_>>()
-            .join(" ");
+        // Values (possibly passwords) never travel on the command line: they go
+        // through a private temp file that the elevated copy reads and deletes.
+        let mut handoff_file = None;
+        let params = if args.is_empty() {
+            String::new()
+        } else {
+            match crate::handoff::write(&std::env::temp_dir(), args) {
+                Ok(path) => {
+                    let param = crate::handoff::quote_arg(&format!(
+                        "{}{}",
+                        crate::handoff::FLAG,
+                        path.display()
+                    ));
+                    handoff_file = Some(path);
+                    param
+                }
+                Err(e) => {
+                    // Never fall back to the command line: it would expose the values.
+                    crate::log::fail(format!("cannot create elevation handoff file: {e}"));
+                    return None;
+                }
+            }
+        };
         let verb = wide("runas");
         let file = wide(&exe.display().to_string());
         let params = wide(&params);
@@ -65,12 +83,19 @@ pub fn relaunch_if_needed(args: &[String]) -> Option<i32> {
         if ShellExecuteExW(&mut info) == 0 || info.hProcess.is_null() {
             // UAC declined or unavailable: continue unelevated; the setup
             // reports the missing privilege itself.
+            if let Some(path) = &handoff_file {
+                let _ = std::fs::remove_file(path);
+            }
             return None;
         }
         WaitForSingleObject(info.hProcess, INFINITE);
         let mut code = 1u32;
         GetExitCodeProcess(info.hProcess, &mut code);
         CloseHandle(info.hProcess);
+        if let Some(path) = &handoff_file {
+            // Normally already deleted by the child; covers a child that died early.
+            let _ = std::fs::remove_file(path);
+        }
         Some(code as i32)
     }
 }
