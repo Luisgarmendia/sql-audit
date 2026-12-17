@@ -1248,7 +1248,7 @@ mod tests {
             sql.contains(") AND (action_id IN ('LGIS', 'LGIF', 'LGO')) AND NOT ("),
             "{sql}"
         );
-        assert!(sql.contains("LIKE @P7 ESCAPE '\\'"), "{sql}");
+        assert!(sql.contains("= @P7)"), "{sql}");
         assert!(sql.ends_with(ORDER));
         // Without a cursor the parameters start right after path and limit.
         let preds = build_predicates(&[], first_exclusion_param(false));

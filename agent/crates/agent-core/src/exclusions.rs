@@ -11,6 +11,13 @@
 //!   mapping table of `sqlserver_map` gives that name, so `CREATE_TABLE` never hides
 //!   `CREATE_VIEW`.
 //!
+//! Patterns are case-insensitive globs: `*` matches any run, `?` exactly one character.
+//! Literal wildcards use brackets: `[*]` is a literal `*`, `[?]` a literal `?` and `[[]` a
+//! literal `[`; only these three tokens are special, any other `[` is literal. Backslash is
+//! never special, so `DOMAIN\*` is the prefix `DOMAIN\` and `DOMAIN\user` an exact match.
+//! Without wildcards the rule compares with `=`; otherwise `LIKE ... ESCAPE '\'`, with
+//! literal `%`, `_`, `[` and `\` escaped. Patterns are always bound parameters.
+//!
 //! Unknown fields, empty or oversized patterns and rules beyond [`MAX_RULES`] are ignored.
 //! The agent's own polling application is always excluded, whatever the rules say.
 
@@ -63,35 +70,92 @@ impl SharedExclusions {
     }
 }
 
-/// Translates a case-insensitive glob (`*` any run, `?` one character) to a `LIKE` pattern
-/// for `ESCAPE '\'`: `*` -> `%`, `?` -> `_`; literal `%`, `_`, `[` and `\` are escaped.
+/// One element of a parsed glob.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tok {
+    Lit(char),
+    /// `*`: any run of characters.
+    Star,
+    /// `?`: exactly one character.
+    Any,
+}
+
+/// Parses a glob. `*` and `?` are wildcards. A literal `*`, `?` or `[` is written `[*]`,
+/// `[?]` or `[[]`; these are the only special bracket tokens, any other `[` is literal.
+/// Backslash is never special (`DOMAIN\*` is the prefix `DOMAIN\`).
+fn parse_glob(glob: &str) -> Vec<Tok> {
+    let chars: Vec<char> = glob.chars().collect();
+    let mut out = Vec::with_capacity(chars.len());
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '*' => out.push(Tok::Star),
+            '?' => out.push(Tok::Any),
+            '[' => {
+                if let (Some(&lit @ ('*' | '?' | '[')), Some(']')) =
+                    (chars.get(i + 1), chars.get(i + 2))
+                {
+                    out.push(Tok::Lit(lit));
+                    i += 2;
+                } else {
+                    out.push(Tok::Lit('['));
+                }
+            }
+            c => out.push(Tok::Lit(c)),
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Translates a glob (see [`parse_glob`] for the `[*]` / `[?]` / `[[]` literals) to a `LIKE` pattern
+/// for `ESCAPE '\'`: `*` -> `%`, `?` -> `_`; literal `%`, `_`, `[` and `\` are escaped
+/// (`]` is literal outside `[`, so it needs no escape).
 pub fn glob_to_like(glob: &str) -> String {
     let mut out = String::with_capacity(glob.len());
-    for c in glob.chars() {
-        match c {
-            '*' => out.push('%'),
-            '?' => out.push('_'),
-            '%' | '_' | '[' | '\\' => {
+    for t in parse_glob(glob) {
+        match t {
+            Tok::Star => out.push('%'),
+            Tok::Any => out.push('_'),
+            Tok::Lit(c @ ('%' | '_' | '[' | '\\')) => {
                 out.push('\\');
                 out.push(c);
             }
-            _ => out.push(c),
+            Tok::Lit(c) => out.push(c),
         }
     }
     out
 }
 
+/// The SQL operand for a glob: `(pattern, true)` is a `LIKE` pattern; `(text, false)` has
+/// no wildcard and is the exact text to compare with `=`.
+pub fn glob_operand(glob: &str) -> (String, bool) {
+    let toks = parse_glob(glob);
+    if toks.iter().all(|t| matches!(t, Tok::Lit(_))) {
+        let text = toks
+            .iter()
+            .filter_map(|t| match t {
+                Tok::Lit(c) => Some(*c),
+                _ => None,
+            })
+            .collect();
+        (text, false)
+    } else {
+        (glob_to_like(glob), true)
+    }
+}
+
 /// Case-insensitive glob match (same syntax as [`glob_to_like`]).
 pub fn glob_matches(glob: &str, text: &str) -> bool {
-    let g: Vec<char> = glob.to_lowercase().chars().collect();
+    let g = parse_glob(&glob.to_lowercase());
     let t: Vec<char> = text.to_lowercase().chars().collect();
     let (mut gi, mut ti) = (0, 0);
     let mut star: Option<(usize, usize)> = None;
     while ti < t.len() {
-        if gi < g.len() && g[gi] == '*' {
+        if gi < g.len() && g[gi] == Tok::Star {
             star = Some((gi, ti));
             gi += 1;
-        } else if gi < g.len() && (g[gi] == '?' || g[gi] == t[ti]) {
+        } else if gi < g.len() && (g[gi] == Tok::Any || g[gi] == Tok::Lit(t[ti])) {
             gi += 1;
             ti += 1;
         } else if let Some((sg, st)) = star {
@@ -102,7 +166,7 @@ pub fn glob_matches(glob: &str, text: &str) -> bool {
             return false;
         }
     }
-    g[gi..].iter().all(|c| *c == '*')
+    g[gi..].iter().all(|c| *c == Tok::Star)
 }
 
 /// SQL predicates (each one `NOT (...)`, ANDed by the caller) and their parameters.
@@ -124,8 +188,13 @@ fn object_expr() -> String {
     format!("(CASE WHEN {s} = '' THEN {o} WHEN {o} = '' THEN {s} ELSE {s} + '.' + {o} END)")
 }
 
-fn like(expr: &str, n: usize) -> String {
-    format!("{expr} {CI} LIKE @P{n} ESCAPE '\\'")
+/// `LIKE` for a wildcard pattern, plain `=` for an exact value.
+fn test(expr: &str, n: usize, is_like: bool) -> String {
+    if is_like {
+        format!("{expr} {CI} LIKE @P{n} ESCAPE '\\'")
+    } else {
+        format!("{expr} {CI} = @P{n}")
+    }
 }
 
 /// Extra terms of an `action` rule: the ids (and class types) of every canonical name the
@@ -176,6 +245,8 @@ pub fn build_predicates(rules: &[ExclusionRule], first_param: usize) -> Predicat
             continue;
         }
         let n = first_param + out.params.len();
+        let (operand, is_like) = glob_operand(pattern);
+        let like = |e: &str, n: usize| test(e, n, is_like);
         let tests: Vec<String> = match rule.field.trim().to_ascii_lowercase().as_str() {
             "principal" => vec![like(&trimmed("server_principal_name"), n)],
             "database" => vec![like(&trimmed("database_name"), n)],
@@ -193,7 +264,7 @@ pub fn build_predicates(rules: &[ExclusionRule], first_param: usize) -> Predicat
             }
         };
         out.sql.push(format!("NOT ({})", tests.join(" OR ")));
-        out.params.push(glob_to_like(pattern));
+        out.params.push(operand);
     }
     out
 }
@@ -217,6 +288,175 @@ mod tests {
         assert_eq!(glob_to_like("100%_[x]"), "100\\%\\_\\[x]");
         assert_eq!(glob_to_like("plain"), "plain");
         assert_eq!(glob_to_like(""), "");
+    }
+
+    #[test]
+    fn operand_is_exact_text_without_wildcards_and_like_pattern_with() {
+        let cases = [
+            ("svc_app", "svc_app", false),
+            ("svc_*", "svc\\_%", true),
+            ("a[b]%", "a[b]%", false),
+            ("a[b]*", "a\\[b]%", true),
+            ("100%", "100%", false),
+            ("a[*]b", "a*b", false),
+            ("what[?]", "what?", false),
+            ("what[?]*", "what?%", true),
+            ("[[]x", "[x", false),
+            ("[[]x_*", "\\[x\\_%", true),
+            ("[x", "[x", false),
+            ("[*", "\\[%", true),
+            ("x\\\\y", "x\\\\y", false),
+            ("x\\*", "x\\\\%", true),
+            ("CONTOSO\\*", "CONTOSO\\\\%", true),
+            ("CONTOSO\\jdoe", "CONTOSO\\jdoe", false),
+            ("it's", "it's", false),
+            ("ñandú_*", "ñandú\\_%", true),
+            ("日本語", "日本語", false),
+        ];
+        for (glob, operand, like) in cases {
+            assert_eq!(glob_operand(glob), (operand.to_string(), like), "{glob}");
+        }
+    }
+
+    #[test]
+    fn exact_rule_uses_equality_and_wildcard_rule_uses_like() {
+        let p = build_predicates(
+            &[rule("principal", "svc_app"), rule("principal", "svc_*")],
+            3,
+        );
+        assert_eq!(p.params[1..], ["svc_app", "svc\\_%"]);
+        assert!(
+            p.sql[1].ends_with("= @P4)") && !p.sql[1].contains("LIKE"),
+            "{}",
+            p.sql[1]
+        );
+        assert!(p.sql[2].contains("LIKE @P5 ESCAPE '\\'"), "{}", p.sql[2]);
+        // Hostile text stays a parameter, quotes included.
+        let q = build_predicates(&[rule("principal", "it's")], 3);
+        assert_eq!(q.params[1], "it's");
+        assert!(!q.sql[1].contains("it's"));
+    }
+
+    #[test]
+    fn glob_match_honours_bracket_literals_and_plain_backslashes() {
+        assert!(glob_matches("a[*]b", "A*B"));
+        assert!(!glob_matches("a[*]b", "axb"));
+        assert!(glob_matches("what[?]*", "what?abc"));
+        assert!(!glob_matches("what[?]", "whatz"));
+        assert!(glob_matches("[[]x", "[X"));
+        assert!(!glob_matches("[[]x", "x"));
+        assert!(glob_matches("CONTOSO\\*", "CONTOSO\\jdoe"));
+        assert!(!glob_matches("CONTOSO\\*", "CONTOSOX"));
+        assert!(glob_matches("x\\\\y", "x\\\\y"));
+        assert!(!glob_matches("x\\\\y", "x\\y"));
+    }
+
+    /// The pre-bracket-form semantics, kept as the reference for patterns that never used
+    /// `[*]`, `[?]` or `[[]` (backslash was always literal).
+    fn legacy_like(glob: &str) -> String {
+        let mut out = String::new();
+        for c in glob.chars() {
+            match c {
+                '*' => out.push('%'),
+                '?' => out.push('_'),
+                '%' | '_' | '[' | '\\' => {
+                    out.push('\\');
+                    out.push(c);
+                }
+                _ => out.push(c),
+            }
+        }
+        out
+    }
+
+    fn legacy_matches(glob: &str, text: &str) -> bool {
+        fn go(g: &[char], t: &[char]) -> bool {
+            match g.split_first() {
+                None => t.is_empty(),
+                Some(('*', rest)) => (0..=t.len()).any(|i| go(rest, &t[i..])),
+                Some((c, rest)) => !t.is_empty() && (*c == '?' || *c == t[0]) && go(rest, &t[1..]),
+            }
+        }
+        let g: Vec<char> = glob.to_lowercase().chars().collect();
+        let t: Vec<char> = text.to_lowercase().chars().collect();
+        go(&g, &t)
+    }
+
+    #[test]
+    fn pre_existing_pattern_shapes_keep_their_semantics() {
+        let patterns = [
+            "plain",
+            "svc_app",
+            "svc_*",
+            "a?c*",
+            "*",
+            "100%",
+            "100%_[x]",
+            "a[b]%",
+            "a[b]*",
+            "it's",
+            "NT SERVICE\\*",
+            "CONTOSO\\*",
+            "CONTOSO\\jdoe",
+            "x\\\\y",
+            "x\\*y",
+            "x\\?",
+            "C:\\dir\\*\\f?.txt",
+            "ñandú_*",
+            "日本*",
+        ];
+        let texts = [
+            "plain",
+            "svc_app",
+            "svcXapp",
+            "svc_",
+            "abc",
+            "abcd",
+            "",
+            "100%",
+            "100%_[x]",
+            "100x",
+            "a[b]%",
+            "a[b]zz",
+            "ab",
+            "it's",
+            "NT SERVICE\\SQLSERVERAGENT",
+            "CONTOSO\\jdoe",
+            "CONTOSOX",
+            "x\\y",
+            "x\\\\y",
+            "x\\*y",
+            "x*y",
+            "x\\?",
+            "x\\z",
+            "C:\\dir\\a\\f1.txt",
+            "ñandú_x",
+            "ÑANDÚ_X",
+            "日本語",
+        ];
+        for p in patterns {
+            for t in texts {
+                assert_eq!(glob_matches(p, t), legacy_matches(p, t), "{p:?} vs {t:?}");
+            }
+            let (operand, like) = glob_operand(p);
+            if like {
+                assert_eq!(operand, legacy_like(p), "{p:?}");
+            } else {
+                // Equality on the verbatim text matches the same rows as the old LIKE.
+                assert_eq!(operand, p, "{p:?}");
+                assert!(!p.contains(['*', '?']), "{p:?}");
+            }
+            assert_eq!(glob_to_like(p), legacy_like(p), "{p:?}");
+        }
+    }
+
+    #[test]
+    fn domain_prefix_exact_and_svc_cases_match_as_users_expect() {
+        assert!(glob_matches("CONTOSO\\*", "CONTOSO\\jdoe"));
+        assert!(!glob_matches("CONTOSO\\*", "CONTOSOX"));
+        assert!(glob_matches("CONTOSO\\jdoe", "contoso\\JDoe"));
+        assert!(!glob_matches("svc_app", "svcXapp"));
+        assert_eq!(glob_operand("CONTOSO\\*"), ("CONTOSO\\\\%".into(), true));
     }
 
     #[test]
@@ -247,7 +487,7 @@ mod tests {
             p.sql,
             vec![
                 "NOT (LTRIM(RTRIM(ISNULL(application_name,''))) COLLATE Latin1_General_CI_AS \
-                 LIKE @P3 ESCAPE '\\')"
+                 = @P3)"
                     .to_string()
             ]
         );
@@ -295,7 +535,7 @@ mod tests {
     fn action_rule_matches_raw_id_and_expands_names_to_ids() {
         let p = build_predicates(&[rule("action", "CREATE_TABLE")], 3);
         let sql = &p.sql[1];
-        assert!(sql.contains("LIKE @P4 ESCAPE"), "{sql}");
+        assert!(sql.contains("= @P4") && !sql.contains("LIKE"), "{sql}");
         assert!(
             sql.contains(
                 "(LTRIM(RTRIM(ISNULL(action_id,''))) = 'CR' AND \
