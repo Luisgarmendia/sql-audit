@@ -13,6 +13,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -36,6 +37,27 @@ const (
 	maxIdentity = 64
 	identityURI = "sqlaudit"
 )
+
+var (
+	oidKeyUsage         = asn1.ObjectIdentifier{2, 5, 29, 15}
+	oidSubjectAltName   = asn1.ObjectIdentifier{2, 5, 29, 17}
+	oidBasicConstraints = asn1.ObjectIdentifier{2, 5, 29, 19}
+	oidExtKeyUsage      = asn1.ObjectIdentifier{2, 5, 29, 37}
+	oidClientAuthEKU    = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 3, 2}
+)
+
+// leafLifetime computes a leaf certificate's NotAfter from its issuance time.
+// Each issuance path passes one explicitly so a client lifetime change cannot
+// silently shorten server certificates.
+type leafLifetime func(now time.Time) time.Time
+
+func clientLeafLifetime(now time.Time) time.Time {
+	return now.Add(90 * 24 * time.Hour)
+}
+
+func serverLeafLifetime(now time.Time) time.Time {
+	return now.AddDate(1, 0, 0)
+}
 
 // ErrWrongMasterKey is returned when the CA key cannot be decrypted.
 var ErrWrongMasterKey = errors.New("cannot decrypt CA key: wrong master key or corrupted key file")
@@ -187,7 +209,7 @@ func (c *CA) IssueServerCert(ctx context.Context, rec Recorder, hosts []string) 
 		return nil, nil, err
 	}
 	tmpl.DNSNames, tmpl.IPAddresses = dns, ips
-	return c.issue(ctx, rec, tmpl, store.CertKindServer, strings.Join(hosts, ","))
+	return c.issue(ctx, rec, tmpl, store.CertKindServer, strings.Join(hosts, ","), serverLeafLifetime)
 }
 
 // IssueClientCert mints a client-auth certificate whose subject CN and a URI
@@ -197,13 +219,131 @@ func (c *CA) IssueClientCert(ctx context.Context, rec Recorder, identity string)
 	if err := validateIdentity(identity); err != nil {
 		return nil, nil, err
 	}
-	tmpl := &x509.Certificate{
+	return c.issue(ctx, rec, clientCertTemplate(identity), store.CertKindClient, identity, clientLeafLifetime)
+}
+
+// IssueClientCertFromCSR mints a client-auth certificate for the public key in
+// csrPEM for identity. It validates the CSR signature and extensions, requires
+// an ECDSA P-256 key, and requires the CSR subject identity to equal identity.
+// The certificate subject is always built from identity, never copied from the
+// CSR. Only the certificate and the CA chain are returned; no private key is
+// generated or returned.
+func (c *CA) IssueClientCertFromCSR(ctx context.Context, rec Recorder, identity string, csrPEM []byte) (certPEM, chainPEM []byte, err error) {
+	if rec == nil {
+		return nil, nil, errors.New("certificate recorder is required")
+	}
+	if err := validateIdentity(identity); err != nil {
+		return nil, nil, err
+	}
+	csr, err := parseClientCSR(csrPEM, identity)
+	if err != nil {
+		return nil, nil, err
+	}
+	certPEM, err = c.signAndRecord(ctx, rec, clientCertTemplate(identity), csr.PublicKey, store.CertKindClient, identity, clientLeafLifetime)
+	if err != nil {
+		return nil, nil, err
+	}
+	return certPEM, c.CertPEM(), nil
+}
+
+func clientCertTemplate(identity string) *x509.Certificate {
+	return &x509.Certificate{
 		Subject:     pkix.Name{CommonName: identity},
 		URIs:        []*url.URL{identityURL(identity)},
 		KeyUsage:    x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}
-	return c.issue(ctx, rec, tmpl, store.CertKindClient, identity)
+}
+
+func parseClientCSR(data []byte, identity string) (*x509.CertificateRequest, error) {
+	der := data
+	if block, _ := pem.Decode(data); block != nil {
+		if block.Type != "CERTIFICATE REQUEST" && block.Type != "NEW CERTIFICATE REQUEST" {
+			return nil, fmt.Errorf("CSR PEM block is %q, want CERTIFICATE REQUEST", block.Type)
+		}
+		der = block.Bytes
+	}
+	csr, err := x509.ParseCertificateRequest(der)
+	if err != nil {
+		return nil, fmt.Errorf("parse certificate request: %w", err)
+	}
+	if err := csr.CheckSignature(); err != nil {
+		return nil, fmt.Errorf("verify certificate request signature: %w", err)
+	}
+	pub, ok := csr.PublicKey.(*ecdsa.PublicKey)
+	if !ok {
+		return nil, errors.New("certificate request public key must be ECDSA P-256")
+	}
+	if pub.Curve != elliptic.P256() {
+		return nil, errors.New("certificate request public key must use P-256")
+	}
+	if csr.Subject.CommonName != identity {
+		return nil, errors.New("certificate request subject identity does not match authenticated identity")
+	}
+	if err := validateCSRExtensions(csr, identity); err != nil {
+		return nil, err
+	}
+	return csr, nil
+}
+
+func validateCSRExtensions(csr *x509.CertificateRequest, identity string) error {
+	for _, ext := range csr.Extensions {
+		switch {
+		case ext.Id.Equal(oidBasicConstraints):
+			return errors.New("certificate request must not request basic constraints")
+		case ext.Id.Equal(oidSubjectAltName):
+			if err := validateCSRSAN(csr, identity); err != nil {
+				return err
+			}
+		case ext.Id.Equal(oidKeyUsage):
+			if err := validateCSRKeyUsage(ext.Value); err != nil {
+				return err
+			}
+		case ext.Id.Equal(oidExtKeyUsage):
+			if err := validateCSRExtKeyUsage(ext.Value); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("certificate request contains unexpected extension %s", ext.Id)
+		}
+	}
+	return nil
+}
+
+func validateCSRSAN(csr *x509.CertificateRequest, identity string) error {
+	if len(csr.DNSNames) > 0 || len(csr.EmailAddresses) > 0 || len(csr.IPAddresses) > 0 {
+		return errors.New("certificate request subject alternative name must contain only the identity URI")
+	}
+	if len(csr.URIs) != 1 || csr.URIs[0].String() != identityURL(identity).String() {
+		return errors.New("certificate request subject alternative name does not match authenticated identity")
+	}
+	return nil
+}
+
+func validateCSRKeyUsage(der []byte) error {
+	var bits asn1.BitString
+	rest, err := asn1.Unmarshal(der, &bits)
+	if err != nil || len(rest) != 0 {
+		return errors.New("certificate request has malformed key usage extension")
+	}
+	if bits.BitLength == 0 || bits.At(0) == 0 {
+		return errors.New("certificate request key usage must be digitalSignature")
+	}
+	for i := 1; i < bits.BitLength; i++ {
+		if bits.At(i) != 0 {
+			return errors.New("certificate request key usage requests unsupported usage")
+		}
+	}
+	return nil
+}
+
+func validateCSRExtKeyUsage(der []byte) error {
+	var oids []asn1.ObjectIdentifier
+	rest, err := asn1.Unmarshal(der, &oids)
+	if err != nil || len(rest) != 0 || len(oids) != 1 || !oids[0].Equal(oidClientAuthEKU) {
+		return errors.New("certificate request extended key usage must be clientAuth only")
+	}
+	return nil
 }
 
 // ClientIdentity returns the agent identity of a client certificate. It fails
@@ -243,7 +383,7 @@ func validateIdentity(id string) error {
 
 // issue mints and signs a certificate and records it in the registry before
 // returning it: when recording fails nothing is returned.
-func (c *CA) issue(ctx context.Context, rec Recorder, tmpl *x509.Certificate, kind, identity string) (certPEM, keyPEM []byte, err error) {
+func (c *CA) issue(ctx context.Context, rec Recorder, tmpl *x509.Certificate, kind, identity string, lifetime leafLifetime) (certPEM, keyPEM []byte, err error) {
 	if rec == nil {
 		return nil, nil, errors.New("certificate recorder is required")
 	}
@@ -251,36 +391,48 @@ func (c *CA) issue(ctx context.Context, rec Recorder, tmpl *x509.Certificate, ki
 	if err != nil {
 		return nil, nil, fmt.Errorf("generate key: %w", err)
 	}
-	if tmpl.SerialNumber, err = newSerial(); err != nil {
-		return nil, nil, err
-	}
-	now := c.now()
-	tmpl.NotBefore = now.Add(-5 * time.Minute)
-	tmpl.NotAfter = now.AddDate(1, 0, 0)
-	tmpl.BasicConstraintsValid = true
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, c.cert, &key.PublicKey, c.key)
-	if err != nil {
-		return nil, nil, fmt.Errorf("sign certificate: %w", err)
-	}
 	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
 		return nil, nil, fmt.Errorf("marshal key: %w", err)
 	}
 	defer clear(keyDER)
+	certPEM, err = c.signAndRecord(ctx, rec, tmpl, &key.PublicKey, kind, identity, lifetime)
+	if err != nil {
+		return nil, nil, err
+	}
+	keyPEM = pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
+	return certPEM, keyPEM, nil
+}
+
+// signAndRecord mints and signs a certificate for pub, then records it in the
+// registry before returning its PEM: when recording fails nothing is returned.
+func (c *CA) signAndRecord(ctx context.Context, rec Recorder, tmpl *x509.Certificate, pub any, kind, identity string, lifetime leafLifetime) (certPEM []byte, err error) {
+	if rec == nil {
+		return nil, errors.New("certificate recorder is required")
+	}
+	if tmpl.SerialNumber, err = newSerial(); err != nil {
+		return nil, err
+	}
+	now := c.now()
+	tmpl.NotBefore = now.Add(-5 * time.Minute)
+	tmpl.NotAfter = lifetime(now)
+	tmpl.BasicConstraintsValid = true
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, c.cert, pub, c.key)
+	if err != nil {
+		return nil, fmt.Errorf("sign certificate: %w", err)
+	}
 	// Record the validity as encoded in the certificate (whole seconds).
 	leaf, err := x509.ParseCertificate(der)
 	if err != nil {
-		return nil, nil, fmt.Errorf("parse issued certificate: %w", err)
+		return nil, fmt.Errorf("parse issued certificate: %w", err)
 	}
 	if err := rec.RecordCertificate(ctx, store.IssuedCert{
 		Serial: SerialHex(leaf), Kind: kind, Identity: identity,
 		NotBefore: leaf.NotBefore, NotAfter: leaf.NotAfter, IssuedAt: now,
 	}); err != nil {
-		return nil, nil, fmt.Errorf("record certificate: %w", err)
+		return nil, fmt.Errorf("record certificate: %w", err)
 	}
-	certPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-	keyPEM = pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
-	return certPEM, keyPEM, nil
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), nil
 }
 
 // renameFile and removeFile are filesystem seams so tests can inject failures.
