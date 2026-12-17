@@ -120,3 +120,69 @@ func TestWriteAgentFilesRecordsOnlyWhenFilesAreWritten(t *testing.T) {
 		t.Fatalf("files left after a recording failure: %v", left)
 	}
 }
+
+// failRenameAt makes the n-th (1-based) rename fail and returns a restore func.
+func failRenameAt(t *testing.T, n int) {
+	t.Helper()
+	orig, calls := renameFile, 0
+	renameFile = func(from, to string) error {
+		calls++
+		if calls == n {
+			return errors.New("injected rename failure")
+		}
+		return orig(from, to)
+	}
+	t.Cleanup(func() { renameFile = orig })
+}
+
+func TestWriteAgentFilesIsAllOrNothingOnRenameFailure(t *testing.T) {
+	for _, n := range []int{1, 2, 3} {
+		t.Run(string(rune('0'+n)), func(t *testing.T) {
+			c := newCA(t)
+			ctx := context.Background()
+			out := filepath.Join(t.TempDir(), "o")
+			rec := &memRec{}
+			failRenameAt(t, n)
+			if err := c.WriteAgentFiles(ctx, rec, "demo", out); err == nil {
+				t.Fatal("WriteAgentFiles succeeded although a rename failed")
+			}
+			if len(rec.certs) != 0 {
+				t.Fatalf("recorded %+v although files were not installed", rec.certs)
+			}
+			if left, _ := os.ReadDir(out); len(left) != 0 {
+				t.Fatalf("files left after rename failure: %v", left)
+			}
+			// Retry (rename restored) is not blocked by the pre-check.
+			renameFile = os.Rename
+			if err := c.WriteAgentFiles(ctx, rec, "demo", out); err != nil {
+				t.Fatalf("retry after rolled-back failure: %v", err)
+			}
+			if len(rec.certs) != 1 {
+				t.Fatalf("recorded %d certificates after retry, want 1", len(rec.certs))
+			}
+		})
+	}
+}
+
+func TestWriteAgentFilesRollsBackWhenRecordingFailsAfterInstall(t *testing.T) {
+	c := newCA(t)
+	out := filepath.Join(t.TempDir(), "o")
+	var sawFiles bool
+	rec := recorderFunc(func(context.Context, store.IssuedCert) error {
+		left, _ := os.ReadDir(out)
+		sawFiles = len(left) == 3
+		return errors.New("disk full")
+	})
+	if err := c.WriteAgentFiles(context.Background(), rec, "demo", out); err == nil {
+		t.Fatal("WriteAgentFiles succeeded although recording failed")
+	}
+	if !sawFiles {
+		t.Fatal("recording ran before the files were installed")
+	}
+	if left, _ := os.ReadDir(out); len(left) != 0 {
+		t.Fatalf("files left after recording failure: %v", left)
+	}
+	if err := c.WriteAgentFiles(context.Background(), &memRec{}, "demo", out); err != nil {
+		t.Fatalf("retry after rollback: %v", err)
+	}
+}

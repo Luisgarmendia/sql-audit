@@ -283,14 +283,24 @@ func (c *CA) issue(ctx context.Context, rec Recorder, tmpl *x509.Certificate, ki
 	return certPEM, keyPEM, nil
 }
 
+// renameFile and removeFile are filesystem seams so tests can inject failures.
+var (
+	renameFile = os.Rename
+	removeFile = os.Remove
+)
+
 // WriteAgentFiles issues a client certificate for identity and writes
 // client.crt, client.key (mode 0600) and ca.crt into outDir, the files a
 // prepared agent needs. It refuses to overwrite existing files.
 //
-// The files are staged under temporary names first; the certificate is
-// recorded (which clears the instance's revoked state) only once all of them
-// are written, and the final names appear only after recording, so a failure
-// never leaves a registered certificate whose key was not delivered.
+// The install is all-or-nothing: every file is staged under a temporary name
+// and synced, then renamed into place; if a rename fails the ones already
+// renamed are removed. Only when all three are in place is the certificate
+// recorded (which clears the instance's revoked state); if recording fails the
+// installed files are removed again. A registered certificate therefore always
+// has its delivered key, and a failure leaves nothing behind, so a retry is not
+// blocked by the "already exists" check. If a rollback itself fails, the
+// returned error names the paths left behind.
 func (c *CA) WriteAgentFiles(ctx context.Context, rec Recorder, identity, outDir string) (err error) {
 	names := []string{"client.crt", "client.key", "ca.crt"}
 	for _, n := range names {
@@ -298,7 +308,7 @@ func (c *CA) WriteAgentFiles(ctx context.Context, rec Recorder, identity, outDir
 			return fmt.Errorf("%s already exists in %s", n, outDir)
 		}
 	}
-	// Mint without recording; the real recorder runs after staging.
+	// Mint without recording; the real recorder runs after installing.
 	var issued store.IssuedCert
 	certPEM, keyPEM, err := c.IssueClientCert(ctx, recorderFunc(func(_ context.Context, ic store.IssuedCert) error {
 		issued = ic
@@ -326,7 +336,7 @@ func (c *CA) WriteAgentFiles(ctx context.Context, rec Recorder, identity, outDir
 	staged := make([]string, 0, len(files))
 	defer func() {
 		for _, tmp := range staged {
-			_ = os.Remove(tmp) // no-op for those already renamed
+			_ = removeFile(tmp) // no-op for those already renamed
 		}
 	}()
 	for _, f := range files {
@@ -336,15 +346,33 @@ func (c *CA) WriteAgentFiles(ctx context.Context, rec Recorder, identity, outDir
 		}
 		staged = append(staged, tmp)
 	}
-	if err := rec.RecordCertificate(ctx, issued); err != nil {
-		return fmt.Errorf("record certificate: %w", err)
-	}
+	installed := make([]string, 0, len(files))
 	for i, f := range files {
-		if err := os.Rename(staged[i], filepath.Join(outDir, f.name)); err != nil {
-			return fmt.Errorf("install %s: %w", f.name, err)
+		dst := filepath.Join(outDir, f.name)
+		if err := renameFile(staged[i], dst); err != nil {
+			return rollback(installed, fmt.Errorf("install %s: %w", f.name, err))
 		}
+		installed = append(installed, dst)
+	}
+	if err := rec.RecordCertificate(ctx, issued); err != nil {
+		return rollback(installed, fmt.Errorf("record certificate: %w", err))
 	}
 	return nil
+}
+
+// rollback removes the installed files and returns cause; when a file cannot
+// be removed the error also names the leftover paths.
+func rollback(installed []string, cause error) error {
+	var left []string
+	for _, p := range installed {
+		if err := removeFile(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			left = append(left, p)
+		}
+	}
+	if len(left) > 0 {
+		return fmt.Errorf("%w (rollback failed, remove manually: %s)", cause, strings.Join(left, ", "))
+	}
+	return cause
 }
 
 // recorderFunc adapts a function to Recorder.
