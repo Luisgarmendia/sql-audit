@@ -185,9 +185,10 @@ func (s *Store) DeleteFollowedTable(ctx context.Context, instanceID, databaseNam
 // followedTableCoverageSelect joins each followed table with its matching
 // audit events for coverage. The agent promotes schema_name and object_name
 // into object_name as schema.table (agent/crates/agent-core/src/sqlserver_map.rs),
-// so coverage matches case-insensitively on schema_name || '.' || table_name
-// and counts events with occurred_at >= followed_at (the row's created_at).
-// Aggregating in one grouped query avoids an N+1 query per followed table.
+// so coverage matches Unicode case-insensitively on schema_name || '.' ||
+// table_name and counts events with occurred_at >= followed_at (the row's
+// created_at). Aggregating in one grouped query avoids an N+1 query per
+// followed table.
 const followedTableCoverageSelect = `SELECT ft.instance_id, ft.database_name, ft.schema_name, ft.table_name,
 	ft.actions, ft.label, ft.created_at, ft.updated_at,
 	COUNT(ev.id), MAX(ev.occurred_at)
@@ -195,7 +196,7 @@ const followedTableCoverageSelect = `SELECT ft.instance_id, ft.database_name, ft
 	LEFT JOIN audit_events ev ON ev.instance_id = ft.instance_id
 		AND ev.database_name = ft.database_name
 		AND ev.occurred_at >= ft.created_at
-		AND LOWER(ev.object_name) = LOWER(ft.schema_name || '.' || ft.table_name)`
+		AND ` + unicodeFoldFunc + `(ev.object_name) = ` + unicodeFoldFunc + `(ft.schema_name || '.' || ft.table_name)`
 
 const followedTableCoverageGroup = ` GROUP BY ft.instance_id, ft.database_name, ft.schema_name, ft.table_name,
 	ft.actions, ft.label, ft.created_at, ft.updated_at`

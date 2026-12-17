@@ -288,6 +288,14 @@ func TestQueryEventsObjectExactCaseInsensitiveWithScope(t *testing.T) {
 		makeEvent("ev3", "i1", "db2", "dbo.Clientes", 3),
 		makeEvent("ev4", "i2", "db1", "dbo.Clientes", 4),
 		makeEvent("ev5", "i1", "db1", "dbo.ClientesHist", 5),
+		makeEvent("area1", "i1", "db1", "dbo.Áreas", 7),
+		makeEvent("area2", "i1", "db1", "DBO.ÁREAS", 8),
+		makeEvent("area3", "i1", "db1", "dbo.áreas", 9),
+		makeEvent("other-db", "i1", "db2", "dbo.Áreas", 10),
+		makeEvent("other-instance", "i2", "db1", "dbo.áreas", 11),
+		makeEvent("other-schema", "i1", "db1", "sales.Áreas", 12),
+		makeEvent("longer", "i1", "db1", "dbo.ÁreasHist", 13),
+		makeEvent("unaccented", "i1", "db1", "dbo.Areas", 14),
 	}
 	nilObject := makeEvent("ev6", "i1", "db1", "dbo.Clientes", 6)
 	nilObject.ObjectName = nil
@@ -310,6 +318,10 @@ func TestQueryEventsObjectExactCaseInsensitiveWithScope(t *testing.T) {
 		{"partial does not match", store.EventFilter{Object: "dbo.cliente"}, nil},
 		{"longer exact match", store.EventFilter{Object: "DBO.CLIENTESHIST"}, []string{"ev5"}},
 		{"unknown instance", store.EventFilter{Object: "dbo.clientes", InstanceID: "nope"}, nil},
+		{"Unicode exact", store.EventFilter{Object: "dbo.Áreas", InstanceID: "i1", DatabaseName: "db1"}, []string{"area3", "area2", "area1"}},
+		{"Unicode uppercase", store.EventFilter{Object: "DBO.ÁREAS", InstanceID: "i1", DatabaseName: "db1"}, []string{"area3", "area2", "area1"}},
+		{"Unicode lowercase", store.EventFilter{Object: "dbo.áreas", InstanceID: "i1", DatabaseName: "db1"}, []string{"area3", "area2", "area1"}},
+		{"substring query remains distinct", store.EventFilter{Query: "REAS", InstanceID: "i1", DatabaseName: "db1"}, []string{"unaccented", "longer", "other-schema", "area3", "area2", "area1"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -472,6 +484,7 @@ func TestOverviewScoped(t *testing.T) {
 	}{
 		{"all", store.EventFilter{}, 5, map[string]int64{"login": 3, "ddl": 1, "admin": 1}, base.Add(5 * time.Second), true},
 		{"instance i1", store.EventFilter{InstanceID: "i1"}, 3, map[string]int64{"login": 2, "ddl": 1}, base.Add(3 * time.Second), true},
+		{"object does not narrow overview", store.EventFilter{InstanceID: "i1", Object: "dbo.Áreas"}, 3, map[string]int64{"login": 2, "ddl": 1}, base.Add(3 * time.Second), true},
 		{"database db1", store.EventFilter{DatabaseName: "db1"}, 3, map[string]int64{"login": 2, "admin": 1}, base.Add(5 * time.Second), true},
 		{"instance i1 database db1", store.EventFilter{InstanceID: "i1", DatabaseName: "db1"}, 1, map[string]int64{"login": 1}, base.Add(time.Second), true},
 		{"from inclusive", store.EventFilter{From: base.Add(3 * time.Second)}, 3, map[string]int64{"login": 2, "admin": 1}, base.Add(5 * time.Second), true},
