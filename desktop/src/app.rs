@@ -12,8 +12,9 @@ use gpui::{
 use serde_json::Value;
 
 use crate::api::{
-    self, Agent, AlarmPreview, AlarmPreviewGroup, AlarmRule, DashRange, Dashboard, DashboardTarget,
-    Event, Filters, Incident, IncidentStatus, Instance, PreviewRange, RangePreset, Snapshot,
+    self, Agent, AlarmPreview, AlarmPreviewGroup, AlarmRule, DashRange, Dashboard, DashboardDelta,
+    DashboardRecentIncident, DashboardTarget, DeltaTrend, Event, Filters, Incident, IncidentStatus,
+    Instance, PreviewRange, RangePreset, Snapshot,
 };
 use crate::auth;
 use crate::backup;
@@ -83,6 +84,81 @@ pub enum View {
 enum AlarmPane {
     Incidents,
     Rules,
+}
+
+/// Keyboard-focusable lists of the Panel. Each keeps its own selected row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum DashboardPane {
+    #[default]
+    Databases,
+    Objects,
+    Applications,
+    Incidents,
+}
+
+impl DashboardPane {
+    const ALL: [DashboardPane; 4] = [
+        DashboardPane::Databases,
+        DashboardPane::Objects,
+        DashboardPane::Applications,
+        DashboardPane::Incidents,
+    ];
+
+    fn index(self) -> usize {
+        match self {
+            DashboardPane::Databases => 0,
+            DashboardPane::Objects => 1,
+            DashboardPane::Applications => 2,
+            DashboardPane::Incidents => 3,
+        }
+    }
+
+    fn next(self) -> DashboardPane {
+        match self {
+            DashboardPane::Databases => DashboardPane::Objects,
+            DashboardPane::Objects => DashboardPane::Applications,
+            DashboardPane::Applications => DashboardPane::Incidents,
+            DashboardPane::Incidents => DashboardPane::Databases,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            DashboardPane::Databases => "por base",
+            DashboardPane::Objects => "top objetos",
+            DashboardPane::Applications => "top aplicaciones",
+            DashboardPane::Incidents => "incidencias",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DashboardKey {
+    Next,
+    Previous,
+    NextPane,
+    Activate,
+}
+
+/// Keys the Panel consumes for list navigation. Everything else keeps its
+/// global meaning (`t` range, `r` refresh, `1`-`8` views, ...).
+fn dashboard_key_action(key: &str) -> Option<DashboardKey> {
+    match key {
+        "j" | "down" => Some(DashboardKey::Next),
+        "k" | "up" => Some(DashboardKey::Previous),
+        "tab" => Some(DashboardKey::NextPane),
+        "enter" => Some(DashboardKey::Activate),
+        _ => None,
+    }
+}
+
+/// What Enter (or a click) does on a Panel row. Applications have no exact
+/// audit-log filter, so their rows stay navigable but inert.
+#[derive(Clone)]
+enum DashboardRowAction {
+    Drill(DashboardTarget),
+    Incident { rule_id: String, rule_name: String },
+    None,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -875,6 +951,8 @@ pub struct ControlPlane {
     dashboard_error: Option<String>,
     dashboard_generation: u64,
     hover_bucket: Option<usize>,
+    dashboard_pane: DashboardPane,
+    dashboard_selected: [usize; 4],
     alarm_pane: AlarmPane,
     notice: Option<Notice>,
     notice_generation: u64,
@@ -962,6 +1040,8 @@ impl ControlPlane {
             dashboard_error: None,
             dashboard_generation: 0,
             hover_bucket: None,
+            dashboard_pane: DashboardPane::default(),
+            dashboard_selected: [0; 4],
             alarm_pane: AlarmPane::Incidents,
             notice: None,
             notice_generation: 0,
@@ -1076,6 +1156,7 @@ impl ControlPlane {
                         this.dashboard = Some(dashboard);
                         this.dashboard_error = None;
                         this.hover_bucket = None;
+                        this.dashboard_clamp();
                     }
                     Err(api::FetchError::Unauthorized) => this.on_unauthorized(),
                     Err(api::FetchError::Other(message)) => this.dashboard_error = Some(message),
@@ -1591,6 +1672,121 @@ impl ControlPlane {
             _ => None,
         };
         self.open_audit(filters, expand, cx);
+    }
+
+    fn dashboard_row_count(&self, pane: DashboardPane) -> usize {
+        let Some(dashboard) = &self.dashboard else {
+            return 0;
+        };
+        match pane {
+            DashboardPane::Databases => dashboard.by_database.len(),
+            DashboardPane::Objects => dashboard.top_objects.len(),
+            DashboardPane::Applications => dashboard.top_applications.len(),
+            DashboardPane::Incidents => dashboard_incident_rows(dashboard).len(),
+        }
+    }
+
+    fn dashboard_clamp(&mut self) {
+        for pane in DashboardPane::ALL {
+            let len = self.dashboard_row_count(pane);
+            let slot = &mut self.dashboard_selected[pane.index()];
+            *slot = (*slot).min(len.saturating_sub(1));
+        }
+    }
+
+    fn dashboard_move(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let len = self.dashboard_row_count(self.dashboard_pane);
+        if len == 0 {
+            return;
+        }
+        let slot = self.dashboard_pane.index();
+        let current = self.dashboard_selected[slot].min(len - 1);
+        let next = if delta < 0 {
+            current.saturating_sub(1)
+        } else {
+            (current + 1).min(len - 1)
+        };
+        if next != current {
+            self.dashboard_selected[slot] = next;
+            cx.notify();
+        }
+    }
+
+    fn dashboard_next_pane(&mut self, cx: &mut Context<Self>) {
+        self.dashboard_pane = self.dashboard_pane.next();
+        cx.notify();
+    }
+
+    fn dashboard_key(&mut self, action: DashboardKey, cx: &mut Context<Self>) {
+        match action {
+            DashboardKey::Next => self.dashboard_move(1, cx),
+            DashboardKey::Previous => self.dashboard_move(-1, cx),
+            DashboardKey::NextPane => self.dashboard_next_pane(cx),
+            DashboardKey::Activate => self.dashboard_activate(cx),
+        }
+    }
+
+    fn dashboard_activate(&mut self, cx: &mut Context<Self>) {
+        let action = {
+            let Some(dashboard) = &self.dashboard else {
+                return;
+            };
+            let index = self.dashboard_selected[self.dashboard_pane.index()];
+            match self.dashboard_pane {
+                DashboardPane::Databases => dashboard.by_database.get(index).map(|row| {
+                    DashboardRowAction::Drill(DashboardTarget::Database {
+                        instance_id: row.instance_id.clone(),
+                        database_name: row.database_name.clone(),
+                    })
+                }),
+                DashboardPane::Objects => dashboard.top_objects.get(index).map(|row| {
+                    DashboardRowAction::Drill(DashboardTarget::Object(row.object_name.clone()))
+                }),
+                DashboardPane::Applications => None,
+                DashboardPane::Incidents => {
+                    let rows = dashboard_incident_rows(dashboard);
+                    rows.get(index)
+                        .map(|incident| DashboardRowAction::Incident {
+                            rule_id: incident.rule_id.clone(),
+                            rule_name: incident.rule_name.clone(),
+                        })
+                }
+            }
+        };
+        if let Some(action) = action {
+            self.dashboard_row_action(action, cx);
+        }
+    }
+
+    fn dashboard_row_action(&mut self, action: DashboardRowAction, cx: &mut Context<Self>) {
+        match action {
+            DashboardRowAction::Drill(target) => self.dashboard_click(target, cx),
+            DashboardRowAction::Incident { rule_id, rule_name } => {
+                self.open_alarm_for_rule(rule_id, rule_name, cx)
+            }
+            DashboardRowAction::None => {}
+        }
+    }
+
+    /// Opens Alarmas focused on one rule: selects its row and filters its
+    /// incidents, reusing the existing incident-filter navigation.
+    fn open_alarm_for_rule(&mut self, rule_id: String, rule_name: String, cx: &mut Context<Self>) {
+        self.set_view(View::Alarms, cx);
+        if rule_id.trim().is_empty() {
+            return;
+        }
+        if let Some(index) = self.snapshot.as_ref().and_then(|snapshot| {
+            snapshot
+                .alarms
+                .rules
+                .iter()
+                .position(|rule| rule.id == rule_id)
+        }) {
+            self.selected[6] = index;
+            self.scroll[6].scroll_to_item(index);
+        }
+        self.alarm_pane = AlarmPane::Incidents;
+        self.set_incident_rule_filter(Some((rule_id, rule_name)), cx);
     }
 
     fn copy_text(&mut self, label: &str, text: String, cx: &mut Context<Self>) {
@@ -2309,6 +2505,12 @@ impl ControlPlane {
             }
             if matches!(pressed, "pagedown" | "page_down" | ">") || key_char == Some(">") {
                 self.navigate_event_page(1, cx);
+                return;
+            }
+        }
+        if self.view == View::Dashboard {
+            if let Some(action) = dashboard_key_action(pressed) {
+                self.dashboard_key(action, cx);
                 return;
             }
         }
@@ -5688,7 +5890,7 @@ impl ControlPlane {
         }
         match self.view {
             View::Dashboard => {
-                "clic en barras/números/filas para profundizar · t rango · r actualizar · F2 tema · 1-8 vistas · q salir"
+                "j/k fila · Tab lista · Enter abrir · clic en barras/números/filas · t rango · r actualizar · F2 tema · 1-8 vistas · q salir"
             }
             View::Audit => {
                 "clic o j/k seleccionar · Enter detalles · c copiar JSON · / buscar · F2 tema · 1-8 vistas · r actualizar · q salir"
@@ -5727,7 +5929,8 @@ impl ControlPlane {
             self.noise.status_line()
         } else if self.view == View::Dashboard {
             format!(
-                "vista: panel · rango: {} · instancia: {}",
+                "vista: panel · lista: {} · rango: {} · instancia: {}",
+                self.dashboard_pane.label(),
                 self.dashboard_range.key(),
                 self.dashboard_instance.as_deref().unwrap_or("todas")
             )
@@ -7107,6 +7310,76 @@ fn render_event_detail(
         )
 }
 
+/// A ranked row of a Panel breakdown list and what activating it does.
+struct BreakdownRow {
+    value: String,
+    detail: String,
+    count: i64,
+    action: DashboardRowAction,
+}
+
+/// Recent incidents with their rich fields, falling back to the legacy
+/// `incidents.latest` rows until the API sends `recent_incidents`.
+fn dashboard_incident_rows(dashboard: &Dashboard) -> Vec<DashboardRecentIncident> {
+    if !dashboard.recent_incidents.is_empty() {
+        return dashboard.recent_incidents.clone();
+    }
+    dashboard
+        .incidents
+        .latest
+        .iter()
+        .map(DashboardRecentIncident::from_incident)
+        .collect()
+}
+
+fn dash_section_focus(title: &str, hint: String, focused: bool) -> Div {
+    let section = dash_section(title, hint);
+    if focused {
+        section.border_color(rgb(theme().sel_bar))
+    } else {
+        section
+    }
+}
+
+fn dash_empty(message: &str) -> Div {
+    div()
+        .py(px(8.0))
+        .text_size(px(11.0))
+        .text_color(rgb(theme().faint))
+        .child(message.to_string())
+}
+
+fn health_label(text: &str) -> Div {
+    div()
+        .flex_none()
+        .w(px(220.0))
+        .text_size(px(10.5))
+        .text_color(rgb(theme().muted))
+        .child(text.to_string())
+}
+
+fn dashboard_list_row(id: String, selected: bool, clickable: bool) -> Stateful<Div> {
+    let row = div()
+        .id(SharedString::from(id))
+        .flex()
+        .items_center()
+        .h(px(26.0))
+        .border_b_1()
+        .border_color(rgb(theme().line));
+    let row = if selected {
+        row.bg(rgb(theme().selection))
+    } else if clickable {
+        row.hover(|style| style.bg(rgb(theme().hover)))
+    } else {
+        row
+    };
+    if clickable {
+        row.cursor_pointer()
+    } else {
+        row
+    }
+}
+
 fn dash_section(title: &str, hint: String) -> Div {
     div()
         .flex()
@@ -7145,9 +7418,11 @@ fn summary_chip(
     label: &'static str,
     value: i64,
     color: u32,
+    previous: Option<i64>,
     target: DashboardTarget,
     cx: &mut Context<ControlPlane>,
 ) -> AnyElement {
+    let delta = api::dashboard_delta(value, previous);
     div()
         .id(id)
         .flex()
@@ -7173,6 +7448,12 @@ fn summary_chip(
                 .text_color(rgb(color))
                 .child(format::format_count(value)),
         )
+        .child(
+            div()
+                .text_size(px(9.5))
+                .text_color(rgb(delta_color(delta)))
+                .child(delta.label()),
+        )
         .on_click(cx.listener(move |this, _, _, cx| {
             this.dashboard_click(target.clone(), cx);
         }))
@@ -7182,6 +7463,15 @@ fn summary_chip(
                 .border_color(rgb(theme().sel_bar))
         })
         .into_any_element()
+}
+
+fn delta_color(delta: DashboardDelta) -> u32 {
+    match delta.trend {
+        DeltaTrend::Up => theme().warn,
+        DeltaTrend::Down => theme().success,
+        DeltaTrend::Flat => theme().muted,
+        DeltaTrend::NoPrevious | DeltaTrend::NoBase => theme().faint,
+    }
 }
 
 /// One entry of a ranked list: value, count, last seen, click target.
@@ -7401,6 +7691,7 @@ impl ControlPlane {
         body = body.child(self.render_activity(d, cx));
 
         let totals = &d.totals;
+        let previous = d.previous.as_ref();
         body = body.child(
             div()
                 .flex()
@@ -7412,6 +7703,7 @@ impl ControlPlane {
                     "EVENTOS",
                     totals.events,
                     theme().text,
+                    previous.map(|p| p.events),
                     DashboardTarget::Events,
                     cx,
                 ))
@@ -7420,6 +7712,7 @@ impl ControlPlane {
                     "FALLIDOS",
                     totals.failed,
                     theme().danger,
+                    previous.map(|p| p.failed),
                     DashboardTarget::Failed,
                     cx,
                 ))
@@ -7428,6 +7721,7 @@ impl ControlPlane {
                     "ACCESOS FALLIDOS",
                     totals.failed_logins,
                     theme().danger,
+                    previous.map(|p| p.failed_logins),
                     DashboardTarget::FailedLogins,
                     cx,
                 ))
@@ -7436,6 +7730,7 @@ impl ControlPlane {
                     "DDL",
                     totals.ddl,
                     theme().ddl,
+                    previous.map(|p| p.ddl),
                     DashboardTarget::Ddl,
                     cx,
                 ))
@@ -7444,10 +7739,13 @@ impl ControlPlane {
                     "PERMISOS",
                     totals.permission,
                     theme().permission,
+                    previous.map(|p| p.permission_changes),
                     DashboardTarget::Permission,
                     cx,
                 )),
         );
+
+        body = body.child(self.render_breakdowns(d, cx));
 
         let principals = d
             .top_failed_principals
@@ -7494,6 +7792,7 @@ impl ControlPlane {
 
         body = body.child(self.render_recent_changes(d, now, cx));
         body = body.child(self.render_fleet(d, now, cx));
+        body = body.child(self.render_fleet_health(d));
         body.child(self.render_dashboard_alarms(d, now, cx))
     }
 
@@ -7653,6 +7952,124 @@ impl ControlPlane {
                     .children(columns),
             )
             .child(div().flex().gap(px(1.0)).h(px(16.0)).children(axis));
+        section
+    }
+
+    fn render_breakdowns(&self, d: &Dashboard, cx: &mut Context<Self>) -> Div {
+        let databases: Vec<BreakdownRow> = d
+            .by_database
+            .iter()
+            .map(|row| BreakdownRow {
+                value: row.database_name.clone(),
+                detail: row.instance_id.clone(),
+                count: row.count,
+                action: DashboardRowAction::Drill(DashboardTarget::Database {
+                    instance_id: row.instance_id.clone(),
+                    database_name: row.database_name.clone(),
+                }),
+            })
+            .collect();
+        let objects: Vec<BreakdownRow> = d
+            .top_objects
+            .iter()
+            .map(|row| BreakdownRow {
+                value: row.object_name.clone(),
+                detail: String::new(),
+                count: row.count,
+                action: DashboardRowAction::Drill(DashboardTarget::Object(row.object_name.clone())),
+            })
+            .collect();
+        let applications: Vec<BreakdownRow> = d
+            .top_applications
+            .iter()
+            .map(|row| BreakdownRow {
+                value: row.application_name.clone(),
+                detail: String::new(),
+                count: row.count,
+                // No exact application filter exists in the audit log.
+                action: DashboardRowAction::None,
+            })
+            .collect();
+        div()
+            .flex()
+            .items_start()
+            .gap(px(10.0))
+            .child(self.render_breakdown(
+                "dash-by-database",
+                "POR BASE DE DATOS",
+                "Sin eventos por base de datos en este rango",
+                databases,
+                DashboardPane::Databases,
+                cx,
+            ))
+            .child(self.render_breakdown(
+                "dash-top-object",
+                "TOP OBJETOS",
+                "Sin objetos en este rango",
+                objects,
+                DashboardPane::Objects,
+                cx,
+            ))
+            .child(self.render_breakdown(
+                "dash-top-application",
+                "TOP APLICACIONES",
+                "Sin aplicaciones en este rango",
+                applications,
+                DashboardPane::Applications,
+                cx,
+            ))
+    }
+
+    fn render_breakdown(
+        &self,
+        id: &'static str,
+        title: &str,
+        empty: &str,
+        rows: Vec<BreakdownRow>,
+        pane: DashboardPane,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let focused = self.dashboard_pane == pane;
+        let selected = self.dashboard_selected[pane.index()];
+        let has_action = rows
+            .iter()
+            .any(|row| !matches!(&row.action, DashboardRowAction::None));
+        let hint = if !has_action {
+            "solo lectura · Tab cambia de lista".to_string()
+        } else if focused {
+            "j/k fila · Enter abre · Tab cambia de lista".to_string()
+        } else {
+            "Tab para navegar".to_string()
+        };
+        let mut section = dash_section_focus(title, hint, focused).flex_1().min_w_0();
+        if rows.is_empty() {
+            return section.child(dash_empty(empty));
+        }
+        for (index, row) in rows.into_iter().enumerate() {
+            let is_selected = focused && index == selected;
+            let clickable = !matches!(&row.action, DashboardRowAction::None);
+            let action = row.action.clone();
+            let mut element = dashboard_list_row(format!("{id}-{index}"), is_selected, clickable);
+            if clickable {
+                element = element.on_click(cx.listener(move |this, _, _, cx| {
+                    this.dashboard_row_action(action.clone(), cx);
+                }));
+            }
+            section = section.child(
+                element
+                    .child(row_bar(is_selected))
+                    .child(row_gutter(is_selected))
+                    .child(cell_text(&row.value, theme().text, None, true, 11.0))
+                    .child(cell_text(&row.detail, theme().muted, None, false, 10.5))
+                    .child(cell_text(
+                        &format::format_count(row.count),
+                        theme().faint,
+                        Some(54.0),
+                        false,
+                        11.0,
+                    )),
+            );
+        }
         section
     }
 
@@ -7818,6 +8235,97 @@ impl ControlPlane {
         section
     }
 
+    fn render_fleet_health(&self, d: &Dashboard) -> Div {
+        let mut section = dash_section(
+            "SALUD DE LA FLOTA",
+            "versiones desplegadas, certificados por vencer e inventario".to_string(),
+        );
+        let mut versions = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(12.0))
+            .gap_y(px(4.0));
+        if d.agents_by_version.is_empty() {
+            versions = versions.child(dash_empty("Sin datos de versiones de agente"));
+        } else {
+            for item in &d.agents_by_version {
+                let label = if item.version.trim().is_empty() {
+                    "desconocida".to_string()
+                } else {
+                    api::version_label(&item.version)
+                };
+                versions = versions.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .text_size(px(11.0))
+                        .child(div().text_color(rgb(theme().text)).child(label))
+                        .child(
+                            div()
+                                .text_color(rgb(theme().faint))
+                                .child(format!("× {}", format::format_count(item.count))),
+                        ),
+                );
+            }
+        }
+        section = section.child(
+            div()
+                .flex()
+                .items_start()
+                .gap(px(8.0))
+                .child(health_label("Versiones de agente"))
+                .child(versions.flex_1().min_w_0()),
+        );
+
+        let certs = d.certs_expiring_30d;
+        section = section.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(health_label("Certificados por vencer (30 d)"))
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(if certs > 0 {
+                            theme().warn
+                        } else {
+                            theme().muted
+                        }))
+                        .child(format::format_count(certs)),
+                ),
+        );
+
+        let mut inventory = div().flex().flex_col().gap(px(2.0));
+        if d.instances_without_inventory.is_empty() {
+            inventory = inventory.child(dash_empty("Todas las instancias tienen inventario"));
+        } else {
+            for item in &d.instances_without_inventory {
+                inventory = inventory.child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(theme().text))
+                        .child(instance_title(&item.instance_id, &item.name)),
+                );
+            }
+        }
+        section = section.child(
+            div()
+                .flex()
+                .items_start()
+                .gap(px(8.0))
+                .child(health_label(&format!(
+                    "Instancias sin inventario ({})",
+                    d.instances_without_inventory.len()
+                )))
+                .child(inventory.flex_1().min_w_0()),
+        );
+        section
+    }
+
     fn render_dashboard_alarms(
         &self,
         d: &Dashboard,
@@ -7825,7 +8333,14 @@ impl ControlPlane {
         cx: &mut Context<Self>,
     ) -> Div {
         let incidents = &d.incidents;
-        let mut section = dash_section("ALARMAS", "clic abre Alarmas".to_string()).child(
+        let focused = self.dashboard_pane == DashboardPane::Incidents;
+        let selected = self.dashboard_selected[DashboardPane::Incidents.index()];
+        let mut section = dash_section_focus(
+            "ALARMAS",
+            "Tab lista · j/k fila · Enter abre Alarmas con la regla".to_string(),
+            focused,
+        )
+        .child(
             div()
                 .flex()
                 .gap_x(px(12.0))
@@ -7849,26 +8364,26 @@ impl ControlPlane {
                         .child(format!("{} reconocidas", incidents.ack)),
                 ),
         );
-        if incidents.latest.is_empty() {
-            return section.child(
-                div()
-                    .py(px(8.0))
-                    .text_size(px(11.0))
-                    .text_color(rgb(theme().faint))
-                    .child("Sin incidencias abiertas"),
-            );
+        let rows = dashboard_incident_rows(d);
+        if rows.is_empty() {
+            return section.child(dash_empty("Sin incidencias abiertas"));
         }
-        for incident in &incidents.latest {
+        for (index, incident) in rows.iter().enumerate() {
             let status_color = match incident.status.as_str() {
                 "open" => theme().danger,
                 "ack" => theme().warn,
                 _ => theme().success,
             };
+            let is_selected = focused && index == selected;
+            let rule_id = incident.rule_id.clone();
+            let rule_name = incident.rule_name.clone();
             section = section.child(
-                selectable_row(format!("dash-incident-{}", incident.id), false)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.set_view(View::Alarms, cx);
+                dashboard_list_row(format!("dash-incident-{}", incident.id), is_selected, true)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_alarm_for_rule(rule_id.clone(), rule_name.clone(), cx);
                     }))
+                    .child(row_bar(is_selected))
+                    .child(row_gutter(is_selected))
                     .child(cell_text(
                         &incident.rule_name,
                         theme().text,
@@ -7892,6 +8407,13 @@ impl ControlPlane {
                     ))
                     .child(cell_text(
                         &relative_or_dash(incident.opened_at.as_deref(), now),
+                        theme().muted,
+                        Some(98.0),
+                        false,
+                        11.0,
+                    ))
+                    .child(cell_text(
+                        &relative_or_dash(incident.last_event_at.as_deref(), now),
                         theme().muted,
                         Some(98.0),
                         false,
@@ -9201,6 +9723,33 @@ mod tests {
             key_modifiers(&keystroke("q", Some("@"), true, true)),
             (false, false)
         );
+    }
+
+    #[test]
+    fn dashboard_keys_are_gated_to_its_lists() {
+        assert_eq!(dashboard_key_action("j"), Some(DashboardKey::Next));
+        assert_eq!(dashboard_key_action("down"), Some(DashboardKey::Next));
+        assert_eq!(dashboard_key_action("k"), Some(DashboardKey::Previous));
+        assert_eq!(dashboard_key_action("up"), Some(DashboardKey::Previous));
+        assert_eq!(dashboard_key_action("tab"), Some(DashboardKey::NextPane));
+        assert_eq!(dashboard_key_action("enter"), Some(DashboardKey::Activate));
+        for key in ["r", "t", "1", "a", "escape", "/", "q"] {
+            assert_eq!(
+                dashboard_key_action(key),
+                None,
+                "{key} keeps its global meaning"
+            );
+        }
+        assert_eq!(
+            DashboardPane::ALL.map(DashboardPane::next),
+            [
+                DashboardPane::Objects,
+                DashboardPane::Applications,
+                DashboardPane::Incidents,
+                DashboardPane::Databases,
+            ]
+        );
+        assert_eq!(DashboardPane::ALL.map(DashboardPane::index), [0, 1, 2, 3]);
     }
 
     #[test]
