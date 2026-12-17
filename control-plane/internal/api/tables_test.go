@@ -505,13 +505,15 @@ func TestFollowedTableScript(t *testing.T) {
 	for _, want := range []string{
 		"inst1", "SQL 01", "2026-08-01T09:00:00Z", "SET NOCOUNT ON;",
 		"USE [orders];",
-		"IF NOT EXISTS (SELECT 1 FROM sys.database_audit_specifications WHERE name = N'sqlaudit_tables')",
+		"SELECT audit_guid FROM sys.server_audits WHERE name = N'SqlAuditPlatform'",
+		"FROM sys.database_audit_specifications WHERE audit_guid = @audit_guid",
+		"IF @spec_id IS NULL",
 		"CREATE DATABASE AUDIT SPECIFICATION [sqlaudit_tables]",
 		"FOR SERVER AUDIT [SqlAuditPlatform]",
 		"ADD (SELECT, UPDATE ON [dbo].[Clientes] BY public)",
 		"ADD (INSERT ON [dbo].[Cuentas] BY public)",
 		"ADD (DELETE, INSERT, SELECT ON [sales].[Pedidos] BY public)",
-		"ALTER DATABASE AUDIT SPECIFICATION [sqlaudit_tables]",
+		"N'ALTER DATABASE AUDIT SPECIFICATION ' + QUOTENAME(@spec_name)",
 		"WITH (STATE = ON)",
 	} {
 		if !strings.Contains(body, want) {

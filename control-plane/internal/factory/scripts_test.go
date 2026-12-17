@@ -3,6 +3,7 @@ package factory
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -319,12 +320,14 @@ func TestTableAuditScript(t *testing.T) {
 	for _, want := range []string{
 		"sql-01", "SQL 01", "2025-03-04T05:06:07Z", "SET NOCOUNT ON;",
 		"USE [AppDb];",
-		"IF NOT EXISTS (SELECT 1 FROM sys.database_audit_specifications WHERE name = N'sqlaudit_tables')",
+		"SELECT audit_guid FROM sys.server_audits WHERE name = N'SqlAuditPlatform'",
+		"FROM sys.database_audit_specifications WHERE audit_guid = @audit_guid",
+		"IF @spec_id IS NULL",
 		"CREATE DATABASE AUDIT SPECIFICATION [sqlaudit_tables]",
 		"FOR SERVER AUDIT [SqlAuditPlatform]",
 		"ADD (SELECT, UPDATE ON [dbo].[Clientes] BY public)",
 		"ADD (DELETE, INSERT, SELECT ON [sales].[Pedidos] BY public)",
-		"ALTER DATABASE AUDIT SPECIFICATION [sqlaudit_tables]",
+		"N'ALTER DATABASE AUDIT SPECIFICATION ' + QUOTENAME(@spec_name)",
 		"WITH (STATE = ON)",
 	} {
 		if !strings.Contains(out, want) {
@@ -371,6 +374,88 @@ func TestTableAuditScript(t *testing.T) {
 				t.Errorf("out=%q err=%v, want validation error", out, err)
 			}
 		})
+	}
+}
+
+func TestTableAuditScriptProtectsTargetAndReusesBoundSpec(t *testing.T) {
+	out, err := GenerateTableAuditScript(scriptInst(), "O'Neil db", []TableAuditTarget{
+		{SchemaName: "sales ops", TableName: "O'Brien", Actions: []string{"SELECT"}},
+	}, scriptNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// GO ends the batch even if USE failed. All guards must protect all DDL.
+	_, batch, ok := strings.Cut(stripComments(out), "USE [O'Neil db];")
+	if !ok {
+		t.Fatal("missing quoted database selection")
+	}
+	batch = strings.TrimSuffix(strings.TrimSpace(batch), "GO")
+	if regexp.MustCompile(`(?im)^\s*GO\s*$`).MatchString(batch) {
+		t.Error("batch separator between database selection, guards and audit DDL")
+	}
+	// Check execution order, not just the presence of a guard somewhere.
+	rest := batch
+	for _, step := range []string{
+		"IF DB_ID(N'O''Neil db') IS NULL OR DB_ID() <> DB_ID(N'O''Neil db')",
+		"THROW", "IF @audit_guid IS NULL", "THROW",
+		"name = N'sqlaudit_tables' AND (audit_guid IS NULL OR audit_guid <> @audit_guid)", "THROW",
+		"@spec_id = database_specification_id", "@spec_name = name", "WHERE audit_guid = @audit_guid",
+		"OBJECT_ID(QUOTENAME(schema_name) + N'.' + QUOTENAME(table_name), N'U')",
+		"WHERE object_id IS NULL", "THROW",
+		"IF @spec_id IS NULL", "CREATE DATABASE AUDIT SPECIFICATION [sqlaudit_tables]",
+		"ADD (SELECT ON [sales ops].[O'Brien] BY public)", "ELSE",
+		"N'ALTER DATABASE AUDIT SPECIFICATION ' + QUOTENAME(@spec_name)",
+		"WHERE NOT EXISTS", "sys.database_audit_specification_details", "d.database_specification_id = @spec_id",
+		"d.class_desc = N'TABLE'", "d.major_id = w.object_id", "d.minor_id = 0",
+		"d.audited_principal_id = DATABASE_PRINCIPAL_ID(N'public')", "d.audit_action_name = w.action_name",
+		"IF LEN(@changes) > 0", "IF @was_enabled = 1", "WITH (STATE = OFF)", "EXEC (@alter + @changes",
+		"BEGIN CATCH", "WITH (STATE = ON)", "THROW;", "END CATCH",
+		"IF LEN(@changes) > 0 OR @was_enabled = 0", "WITH (STATE = ON)",
+	} {
+		_, after, found := strings.Cut(rest, step)
+		if !found {
+			t.Fatalf("missing or out of order: %q\n%s", step, out)
+		}
+		rest = after
+	}
+	for _, want := range []string{
+		"Additive only", "N'sales ops', N'O''Brien', N'SELECT'",
+		"QUOTENAME(w.schema_name) + N'.' + QUOTENAME(w.table_name) + N' BY public)'",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	for _, unsafe := range []string{"DROP ", "ALTER DATABASE AUDIT SPECIFICATION [sqlaudit_tables]", "class_desc = N'OBJECT'"} {
+		if strings.Contains(batch, unsafe) {
+			t.Errorf("unsafe audit update: %q", unsafe)
+		}
+	}
+}
+
+func TestTableAuditScriptBatchesMoreThanThousandActions(t *testing.T) {
+	targets := make([]TableAuditTarget, 251)
+	for i := range targets {
+		targets[i] = TableAuditTarget{
+			SchemaName: "dbo", TableName: fmt.Sprintf("T%03d", i),
+			Actions: []string{"SELECT", "INSERT", "UPDATE", "DELETE"},
+		}
+	}
+	out, err := GenerateTableAuditScript(scriptInst(), "AppDb", targets, scriptNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := 0
+	for _, insert := range strings.Split(out, "INSERT INTO @wanted")[1:] {
+		values, _, terminated := strings.Cut(insert, ";")
+		n := strings.Count(values, "(N'dbo', N'T")
+		if !terminated || n == 0 || n > 1000 {
+			t.Fatalf("INSERT VALUES has %d rows (terminated: %v), want 1..1000", n, terminated)
+		}
+		total += n
+	}
+	if total != 1004 || strings.Count(out, "ADD (DELETE, INSERT, SELECT, UPDATE ON [dbo].[T") != len(targets) {
+		t.Fatalf("expected 251 CREATE targets and 1004 requested actions, got %d actions", total)
 	}
 }
 

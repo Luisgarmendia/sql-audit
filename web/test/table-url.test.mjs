@@ -1,0 +1,79 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+// i18n.svelte.js is imported by constants.js and initializes reactive state.
+globalThis.$state = (value) => value;
+const { buildQuery, DEFAULT_FILTERS, parseUrlState } = await import(
+  new URL("../src/lib/url.js", import.meta.url)
+);
+
+test("default filter state includes an empty optional label that is omitted from URLs", () => {
+  assert.equal(DEFAULT_FILTERS.label, "");
+  assert.equal(buildQuery({ view: "audit", filters: DEFAULT_FILTERS, page: 1 }), "?view=audit");
+  assert.equal(parseUrlState("?view=audit&label=").filters.label, "");
+});
+
+test("label roundtrips mixed Unicode, plus and ampersand through URL helpers", () => {
+  const label = "Sensível & Pagos + 日本 🚀";
+  const filters = { ...DEFAULT_FILTERS, label };
+  const query = buildQuery({ view: "audit", filters, page: 1 });
+  assert.match(query, /[?&]label=/);
+  assert.match(query, /%26/);
+  assert.match(query, /%2B/);
+  assert.equal(parseUrlState(query).filters.label, label);
+
+  const encoded =
+    "?view=audit&label=" +
+    encodeURIComponent("PII & Pagos + Ñandú 日本語");
+  assert.equal(parseUrlState(encoded).filters.label, "PII & Pagos + Ñandú 日本語");
+});
+
+test("label roundtrips with page and existing object and filter values", () => {
+  const filters = {
+    ...DEFAULT_FILTERS,
+    q: "SELECT",
+    range: "7d",
+    instance: "inst-1",
+    database: "orders",
+    object: "dbo.Clientes",
+    category: "dml",
+    outcome: "failed",
+    label: "PII & Pagos + 日本",
+  };
+  const query = buildQuery({ view: "audit", filters, page: 3 });
+  const parsed = parseUrlState(query);
+  assert.equal(parsed.view, "audit");
+  assert.equal(parsed.page, 3);
+  assert.deepEqual(parsed.filters, filters);
+  assert.equal(buildQuery({ view: parsed.view, filters: parsed.filters, page: parsed.page }), query);
+});
+
+test("clearing label omits it while preserving other filters and pagination", () => {
+  const filters = {
+    ...DEFAULT_FILTERS,
+    instance: "inst-1",
+    database: "orders",
+    object: "dbo.Clientes",
+    label: "",
+  };
+  const query = buildQuery({ view: "audit", filters, page: 2 });
+  assert.doesNotMatch(query, /(?:^|[?&])label=/);
+  assert.equal(query, "?view=audit&instance=inst-1&database=orders&object=dbo.Clientes&page=2");
+  const parsed = parseUrlState(query);
+  assert.equal(parsed.filters.label, "");
+  assert.equal(parsed.filters.object, "dbo.Clientes");
+  assert.equal(parsed.page, 2);
+});
+
+test("legacy object and filter URLs roundtrip and default label to empty", () => {
+  const legacy =
+    "?view=audit&q=DELETE&range=7d&instance=inst-1&database=orders&object=dbo.Clientes&category=dml&outcome=failed&page=2";
+  const parsed = parseUrlState(legacy);
+  assert.equal(parsed.filters.label, "");
+  assert.equal(parsed.filters.object, "dbo.Clientes");
+  assert.equal(parsed.filters.q, "DELETE");
+  assert.equal(parsed.filters.category, "dml");
+  assert.equal(parsed.filters.outcome, "failed");
+  assert.equal(parsed.page, 2);
+  assert.equal(buildQuery({ view: parsed.view, filters: parsed.filters, page: parsed.page }), legacy);
+});

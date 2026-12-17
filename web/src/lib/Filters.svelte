@@ -12,6 +12,8 @@
     onToggleCategory,
     onSearchInput,
     onSearchSubmit,
+    onLabelInput,
+    onLabelSubmit,
     onFilterChange,
     onClearAll,
     searchEl = $bindable(),
@@ -35,6 +37,22 @@
         onSearchSubmit();
       } else {
         searchEl?.blur();
+      }
+    }
+  }
+
+  function onLabelKeydown(event) {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      onLabelSubmit();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (filters.label) {
+        onLabelInput("");
+        onLabelSubmit();
+      } else {
+        event.currentTarget.blur();
       }
     }
   }
@@ -144,6 +162,35 @@
         {/each}
       </select>
     </label>
+
+    {#if filters.object}
+      <span class="f">
+        <span class="f-label">{t("filters.object")}</span>
+        <span class="filter-value mono" title={filters.object}>{filters.object}</span>
+        <button
+          type="button"
+          class="clear-btn"
+          aria-label={t("filters.clearObject", { object: filters.object })}
+          onclick={() => onFilterChange("object", "")}
+        >×</button>
+      </span>
+    {/if}
+
+    <label class="f">
+      <span class="f-label">{t("filters.label")}</span>
+      <input
+        type="text"
+        value={filters.label}
+        aria-label={t("filters.labelAria")}
+        aria-describedby="event-label-note"
+        placeholder={t("filters.labelPlaceholder")}
+        autocomplete="off"
+        spellcheck="false"
+        oninput={(event) => onLabelInput(event.currentTarget.value)}
+        onkeydown={onLabelKeydown}
+      />
+    </label>
+    <span id="event-label-note" class="filter-note" role="note">{t("filters.labelNote")}</span>
 
     <label class="f">
       <span class="f-label">{t("filters.outcome")}</span>

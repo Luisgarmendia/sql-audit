@@ -2,13 +2,18 @@ package ingest_test
 
 import (
 	"context"
+	"log/slog"
+	"net"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/sqlaudit/control-plane/internal/ingest"
 	pb "github.com/sqlaudit/control-plane/internal/pb/audit/v1"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
@@ -23,6 +28,34 @@ func inventoryTable(schema, table string, cols ...*pb.InventoryColumn) *pb.Inven
 
 func inventoryBatch(instance, database string, complete bool, tables ...*pb.InventoryTable) *pb.InventoryBatch {
 	return &pb.InventoryBatch{InstanceId: instance, DatabaseName: database, Tables: tables, Complete: complete}
+}
+
+// startMTLSWithLimits runs the localhost mTLS test server with small inventory
+// snapshot caps so boundary tests stay lightweight.
+func startMTLSWithLimits(t *testing.T, maxTables, maxColumns int) mtlsEnv {
+	t.Helper()
+	authority, dir := newCA(t)
+	st, err := store.Open(filepath.Join(t.TempDir(), "m.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := authority.EnsureServerCert(context.Background(), st, dir, []string{"localhost", "127.0.0.1"}); err != nil {
+		t.Fatal(err)
+	}
+	creds, err := ingest.ServerTLS(filepath.Join(dir, "server.crt"), filepath.Join(dir, "server.key"), filepath.Join(dir, "ca.crt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := &lockedBuf{}
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := grpc.NewServer(grpc.Creds(creds))
+	pb.RegisterAuditServiceServer(srv, ingest.NewServer(st, slog.New(slog.NewTextHandler(logs, nil)), func() time.Time { return now }, ingest.WithInventoryLimits(maxTables, maxColumns)))
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(func() { srv.Stop(); _ = st.Close() })
+	return mtlsEnv{addr: lis.Addr().String(), ca: authority, st: st, logs: logs}
 }
 
 func inventoryMTLSClient(t *testing.T, env mtlsEnv, id string) pb.AuditServiceClient {
@@ -143,6 +176,83 @@ func TestMTLSReportInventoryReplacesSnapshots(t *testing.T) {
 	}
 	if got := inventoryTables(t, env.st, "inst1", "sales"); !reflect.DeepEqual(got, salesBefore) {
 		t.Fatalf("other database snapshot changed: %+v, want %+v", got, salesBefore)
+	}
+}
+
+func TestMTLSReportInventoryCapsEnforceLimitsAndPreserveSnapshot(t *testing.T) {
+	const maxTables, maxColumns = 3, 4
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	tests := []struct {
+		name        string
+		atCap       []*pb.InventoryBatch
+		overCap     []*pb.InventoryBatch
+		wantTables  uint64
+		wantColumns uint64
+	}{
+		{
+			name: "tables",
+			atCap: []*pb.InventoryBatch{
+				inventoryBatch("inst1", "orders", false,
+					inventoryTable("dbo", "t1", inventoryCol("id", 1))),
+				inventoryBatch("inst1", "orders", true,
+					inventoryTable("dbo", "t2", inventoryCol("id", 1)),
+					inventoryTable("dbo", "t3", inventoryCol("id", 1))),
+			},
+			overCap: []*pb.InventoryBatch{
+				inventoryBatch("inst1", "orders", false,
+					inventoryTable("dbo", "t1", inventoryCol("id", 1)),
+					inventoryTable("dbo", "t2", inventoryCol("id", 1))),
+				inventoryBatch("inst1", "orders", true,
+					inventoryTable("dbo", "t3", inventoryCol("id", 1)),
+					inventoryTable("dbo", "t4", inventoryCol("id", 1))),
+			},
+			wantTables: 3, wantColumns: 3,
+		},
+		{
+			name: "columns",
+			atCap: []*pb.InventoryBatch{
+				inventoryBatch("inst1", "orders", false,
+					inventoryTable("dbo", "t1", inventoryCol("c1", 1), inventoryCol("c2", 2))),
+				inventoryBatch("inst1", "orders", true,
+					inventoryTable("dbo", "t2", inventoryCol("c1", 1), inventoryCol("c2", 2))),
+			},
+			overCap: []*pb.InventoryBatch{
+				inventoryBatch("inst1", "orders", true,
+					inventoryTable("dbo", "t1",
+						inventoryCol("c1", 1), inventoryCol("c2", 2),
+						inventoryCol("c3", 3), inventoryCol("c4", 4), inventoryCol("c5", 5))),
+			},
+			wantTables: 2, wantColumns: 4,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := startMTLSWithLimits(t, maxTables, maxColumns)
+			seedInstance(t, env, "inst1")
+			c := inventoryMTLSClient(t, env, "inst1")
+
+			sum, err := reportInventory(ctx, c, tt.atCap...)
+			if err != nil {
+				t.Fatalf("snapshot at cap rejected: %v", err)
+			}
+			if sum.Tables != tt.wantTables || sum.Columns != tt.wantColumns {
+				t.Fatalf("at-cap summary = %d/%d, want %d/%d", sum.Tables, sum.Columns, tt.wantTables, tt.wantColumns)
+			}
+			tables, columns, err := env.st.InventoryCounts(ctx, "inst1", "orders")
+			if err != nil || tables != int(tt.wantTables) || columns != int(tt.wantColumns) {
+				t.Fatalf("at-cap stored counts = %d/%d err %v, want %d/%d", tables, columns, err, tt.wantTables, tt.wantColumns)
+			}
+			stored := inventoryTables(t, env.st, "inst1", "orders")
+
+			if _, err := reportInventory(ctx, c, tt.overCap...); status.Code(err) != codes.ResourceExhausted {
+				t.Fatalf("snapshot over cap error = %v, want ResourceExhausted", err)
+			}
+			if got := inventoryTables(t, env.st, "inst1", "orders"); !reflect.DeepEqual(got, stored) {
+				t.Fatalf("rejected overflow changed snapshot: %+v, want %+v", got, stored)
+			}
+		})
 	}
 }
 

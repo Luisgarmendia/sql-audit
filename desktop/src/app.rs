@@ -34,6 +34,7 @@ mod ldap_view;
 mod noise_view;
 mod scripts_view;
 mod smtp_view;
+mod tables_view;
 mod text_fields;
 
 #[cfg(target_os = "windows")]
@@ -790,6 +791,9 @@ pub struct ControlPlane {
     search_focused: bool,
     search_draft: String,
     search_edit: EditState,
+    label_focused: bool,
+    label_draft: String,
+    label_edit: EditState,
     /// Layout of the focused text field, and the field a mouse drag selects in.
     field_layout: Option<(FieldId, Rc<FieldLayout>)>,
     field_drag: Option<FieldId>,
@@ -821,6 +825,7 @@ pub struct ControlPlane {
     incident_status: IncidentStatus,
     instance_detail_generation: u64,
     noise: noise_view::NoiseState,
+    tables: tables_view::TablesState,
     scripts: Option<scripts_view::ScriptsState>,
     revoke_form: Option<certificates::RevokeForm>,
     certificate_panel: Option<certificates_view::CertificatesPanel>,
@@ -873,6 +878,9 @@ impl ControlPlane {
             search_focused: false,
             search_draft: String::new(),
             search_edit: EditState::default(),
+            label_focused: false,
+            label_draft: String::new(),
+            label_edit: EditState::default(),
             field_layout: None,
             field_drag: None,
             dropdown: dropdown::Dropdown::new(),
@@ -903,6 +911,7 @@ impl ControlPlane {
             incident_status: IncidentStatus::default(),
             instance_detail_generation: 0,
             noise: noise_view::NoiseState::new(),
+            tables: tables_view::TablesState::new(),
             scripts: None,
             revoke_form: None,
             certificate_panel: None,
@@ -1060,6 +1069,9 @@ impl ControlPlane {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.view == View::Dashboard {
             self.refresh_dashboard(cx);
+        }
+        if self.view == View::Databases {
+            self.refresh_databases_view(cx);
         }
         if self.view == View::Alarms {
             self.refresh_alarm_incidents(cx);
@@ -1301,7 +1313,7 @@ impl ControlPlane {
             View::Dashboard | View::Noise | View::Settings => 0,
             View::Audit => snapshot.events.items.len(),
             View::Instances => snapshot.instances.len(),
-            View::Databases => snapshot.databases.len(),
+            View::Databases => self.tables.visible_row_count(&snapshot.databases),
             View::Agents => snapshot.agents.len(),
             View::Alarms => match self.alarm_pane {
                 AlarmPane::Incidents => self.incident_count(),
@@ -1320,6 +1332,14 @@ impl ControlPlane {
     }
 
     fn selected_index(&self) -> usize {
+        if self.view == View::Databases {
+            let event_databases = self
+                .snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.databases.as_slice())
+                .unwrap_or(&[]);
+            return self.tables.selected_visible_index(event_databases);
+        }
         let len = self.current_len();
         if len == 0 {
             0
@@ -1475,9 +1495,12 @@ impl ControlPlane {
     /// one event once the refreshed list contains it.
     fn open_audit(&mut self, filters: Filters, expand: Option<String>, cx: &mut Context<Self>) {
         self.retention_focused = false;
+        self.tables.blur_search();
         self.set_search_draft(filters.q.clone());
+        self.set_label_draft(filters.label.clone().unwrap_or_default());
         self.filters = filters;
         self.search_focused = false;
+        self.label_focused = false;
         self.dropdown.close();
         self.set_expanded_event(None);
         self.view = View::Audit;
@@ -1570,6 +1593,8 @@ impl ControlPlane {
         if !self.filters.is_empty() {
             self.filters = Filters::cleared();
             self.set_search_draft(String::new());
+            self.set_label_draft(String::new());
+            self.label_focused = false;
             self.dropdown.close();
             self.selected = [0; 9];
             self.filters_changed(cx);
@@ -1578,6 +1603,7 @@ impl ControlPlane {
 
     fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
         if self.view != view {
+            let previous = self.view;
             self.view = view;
             self.set_expanded_event(None);
             self.reset_detail_scroll();
@@ -1585,6 +1611,7 @@ impl ControlPlane {
             self.reset_form_preview();
             self.close_saved_preview_state();
             self.search_focused = false;
+            self.label_focused = false;
             self.dropdown.close();
             self.instance_detail_generation = self.instance_detail_generation.wrapping_add(1);
             self.pending_prepare = None;
@@ -1598,6 +1625,9 @@ impl ControlPlane {
             self.smtp.close();
             self.ldap.close();
             self.noise.reset_transient();
+            if previous == View::Databases || view == View::Databases {
+                self.tables.reset_view();
+            }
             if view == View::Dashboard {
                 self.refresh_dashboard(cx);
             }
@@ -1611,6 +1641,9 @@ impl ControlPlane {
                 self.refresh_storage(cx);
                 self.refresh_smtp(cx);
                 self.refresh_ldap(cx);
+            }
+            if view == View::Databases {
+                self.refresh_databases_view(cx);
             }
             cx.notify();
         }
@@ -1805,6 +1838,7 @@ impl ControlPlane {
         let current = dropdown::current_index(&values, &current);
         self.dropdown.toggle(picker, current);
         self.search_focused = false;
+        self.label_focused = false;
         cx.notify();
     }
 
@@ -1989,7 +2023,9 @@ impl ControlPlane {
     fn clear_filters(&mut self, cx: &mut Context<Self>) {
         self.filters = Filters::cleared();
         self.set_search_draft(String::new());
+        self.set_label_draft(String::new());
         self.search_focused = false;
+        self.label_focused = false;
         self.dropdown.close();
         self.confirm_delete = None;
         self.filters_changed(cx);
@@ -2012,6 +2048,7 @@ impl ControlPlane {
             self.noise.reset_transient();
         }
         self.search_focused = true;
+        self.label_focused = false;
         self.dropdown.close();
         cx.notify();
     }
@@ -2034,6 +2071,33 @@ impl ControlPlane {
             }
             "enter" if !event.is_held => self.submit_search(cx),
             _ => {}
+        }
+    }
+
+    fn submit_label(&mut self, cx: &mut Context<Self>) {
+        let label = label_filter_value(&self.label_draft);
+        if self.filters.label == label {
+            cx.notify();
+            return;
+        }
+        self.filters.label = label;
+        self.filters_changed(cx);
+    }
+
+    fn on_label_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let filled = !self.label_draft.trim().is_empty();
+        match label_key_action(event.keystroke.key.as_str(), event.is_held, filled) {
+            LabelKeyAction::Submit => self.submit_label(cx),
+            LabelKeyAction::ClearAndReload => {
+                self.set_label_draft(String::new());
+                self.filters.label = None;
+                self.filters_changed(cx);
+            }
+            LabelKeyAction::LeaveField => {
+                self.label_focused = false;
+                cx.notify();
+            }
+            LabelKeyAction::Ignored => {}
         }
     }
 
@@ -2074,6 +2138,20 @@ impl ControlPlane {
         }
         if self.form.is_some() {
             self.on_form_key(event, cx);
+            return;
+        }
+        if self.view == View::Databases {
+            if self.tables.follow_form.is_some() {
+                self.follow_form_key(event, cx);
+                return;
+            }
+            if self.tables.search_is_focused() {
+                self.tables_search_key(event, cx);
+                return;
+            }
+        }
+        if self.label_focused {
+            self.on_label_key(event, cx);
             return;
         }
         if self.search_focused {
@@ -2149,6 +2227,9 @@ impl ControlPlane {
             return;
         }
         if self.view == View::Noise && self.noise_key(pressed, cx) {
+            return;
+        }
+        if self.view == View::Databases && self.tables_key(pressed, cx) {
             return;
         }
         if self.view == View::Audit {
@@ -2903,6 +2984,7 @@ impl ControlPlane {
         self.save_dialog_open = true;
         self.pending_prepare = None;
         self.search_focused = false;
+        self.tables.blur_search();
         self.retention_focused = false;
         self.smtp.blur();
         self.dropdown.close();
@@ -3391,35 +3473,7 @@ impl ControlPlane {
     }
 
     fn filters_summary(&self) -> String {
-        let mut parts = Vec::new();
-        if let Some(category) = &self.filters.category {
-            parts.push(format!("categoría={category}"));
-        }
-        let q = self.filters.q.trim();
-        if !q.is_empty() {
-            parts.push(format!("búsqueda=\"{q}\""));
-        }
-        if let Some((from, to)) = &self.filters.window {
-            parts.push(format!("ventana={from}→{to}"));
-        } else if self.filters.range != RangePreset::All {
-            parts.push(format!("ventana={}", self.filters.range.key()));
-        }
-        if let Some(instance) = &self.filters.instance {
-            parts.push(format!("instancia={instance}"));
-        }
-        if let Some(database) = &self.filters.database {
-            parts.push(format!("base de datos={database}"));
-        }
-        match self.filters.success {
-            Some(true) => parts.push("resultado=éxito".to_string()),
-            Some(false) => parts.push("resultado=fallido".to_string()),
-            None => {}
-        }
-        if parts.is_empty() {
-            "ninguno".to_string()
-        } else {
-            parts.join(" · ")
-        }
+        filters_summary_text(&self.filters)
     }
 
     fn scope_summary(&self) -> String {
@@ -3715,6 +3769,7 @@ impl ControlPlane {
             .on_click(cx.listener(|this, _, window, cx| {
                 window.focus(&this.focus_handle, cx);
                 this.search_focused = true;
+                this.label_focused = false;
                 this.dropdown.close();
                 cx.notify();
             }))
@@ -3731,6 +3786,60 @@ impl ControlPlane {
             )
             .child(
                 self.text_field(FieldId::Search, "buscar acción, principal, host…", cx)
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme().text)),
+            )
+            .hover(|style| {
+                style
+                    .border_color(rgb(theme().sel_bar))
+                    .bg(rgb(theme().bg3))
+            });
+        box_div.into_any_element()
+    }
+
+    fn render_label_box(&self, cx: &mut Context<Self>) -> AnyElement {
+        let focused = self.label_focused;
+        let box_div = div()
+            .id("audit-label")
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .h(px(26.0))
+            .w(px(230.0))
+            .px(px(8.0))
+            .border_1()
+            .border_color(rgb(if focused {
+                theme().sel_bar
+            } else {
+                theme().line2
+            }))
+            .rounded_sm()
+            .bg(rgb(if focused {
+                theme().selection
+            } else {
+                theme().bg2
+            }))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, window, cx| {
+                window.focus(&this.focus_handle, cx);
+                this.search_focused = false;
+                this.label_focused = true;
+                this.dropdown.close();
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(10.0))
+                    .text_color(rgb(if focused {
+                        theme().accent
+                    } else {
+                        theme().faint
+                    }))
+                    .child("Etiqueta"),
+            )
+            .child(
+                self.text_field(FieldId::AuditLabel, "etiqueta de tabla…", cx)
                     .text_size(px(11.0))
                     .text_color(rgb(theme().text)),
             )
@@ -4143,6 +4252,7 @@ impl ControlPlane {
                 self.filters.database.is_some(),
                 cx,
             ))
+            .child(self.render_label_box(cx))
             .child(self.render_filter_control(
                 "filter-outcome",
                 "resultado",
@@ -4164,6 +4274,11 @@ impl ControlPlane {
                 .unwrap_or(0);
             tabs.push(self.render_tab(category_key, label, count, active, Some(category_key), cx));
         }
+        let label_note = div()
+            .pb(px(4.0))
+            .text_size(px(10.0))
+            .text_color(rgb(theme().faint))
+            .child("Las etiquetas describen las tablas actuales, no el acceso a columnas.");
         let clear_button = action_button("clear-filters", "Limpiar filtros", theme().text)
             .on_click(cx.listener(|this, _, _, cx| this.clear_filters(cx)));
         let tabs_row = div()
@@ -4320,6 +4435,7 @@ impl ControlPlane {
             .child(header)
             .child(overview_row)
             .child(filter_row)
+            .child(label_note)
             .child(tabs_row)
             .child(list_head)
             .child(table_head)
@@ -4522,93 +4638,7 @@ impl ControlPlane {
         now: DateTime<Utc>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let databases = &snapshot.databases;
-        let header = view_header(
-            "BASES DE DATOS",
-            format!("{} rastreadas", databases.len()),
-            "Enter profundiza en el registro de auditoría · Esc limpia el filtro",
-        );
-        let table_head = table_head(&[
-            ("INSTANCIA", None),
-            ("BASE DE DATOS", None),
-            ("EVENTOS", Some(90.0)),
-            ("ÚLTIMO EVENTO", Some(120.0)),
-        ]);
-        let selected = self.selected_index();
-        let mut rows: Vec<AnyElement> = Vec::new();
-        if databases.is_empty() {
-            rows.push(
-                empty_state(
-                    "Aún no hay bases de datos",
-                    "Las bases de datos aparecen cuando los agentes informan eventos de auditoría.",
-                )
-                .into_any_element(),
-            );
-        } else {
-            for (index, database) in databases.iter().enumerate() {
-                let is_selected = index == selected;
-                rows.push(
-                    selectable_row(
-                        format!(
-                            "database-row-{}-{}",
-                            database.instance_id, database.database_name
-                        ),
-                        is_selected,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.click_row(View::Databases, index, cx);
-                    }))
-                    .child(row_bar(is_selected))
-                    .child(row_gutter(is_selected))
-                    .child(cell_text(
-                        &database.instance_id,
-                        theme().text,
-                        None,
-                        true,
-                        11.0,
-                    ))
-                    .child(cell_text(
-                        &database.database_name,
-                        theme().text,
-                        None,
-                        false,
-                        11.0,
-                    ))
-                    .child(cell_text(
-                        &format::format_count(database.event_count),
-                        theme().faint,
-                        Some(90.0),
-                        false,
-                        11.0,
-                    ))
-                    .child(cell_text(
-                        &relative_or_dash(database.last_event_at.as_deref(), now),
-                        theme().muted,
-                        Some(120.0),
-                        false,
-                        11.0,
-                    ))
-                    .into_any_element(),
-                );
-            }
-        }
-        let scroll = div()
-            .id("databases-scroll")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll[View::Databases.index()])
-            .children(rows);
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .child(header)
-            .child(table_head)
-            .child(scroll)
+        self.render_table_tracking(snapshot, now, cx)
     }
 
     fn render_agents(
@@ -5570,6 +5600,15 @@ impl ControlPlane {
         if self.view == View::Settings && self.ldap.focused {
             return "escribe/clic editar · Tab/↑↓ campo · ←/→/Espacio alternar · Enter guardar (en «Usuario/Contraseña de prueba»: probar) · en «CA» Enter inserta línea, Ctrl+Enter guarda · Esc descartar · F2 tema";
         }
+        if self.view == View::Databases {
+            if self.tables.follow_form.is_some() {
+                return "Espacio/clic alterna acciones · Tab/↑↓ campo · escribe etiqueta (máx. 64) · Enter guardar · Esc cancelar · F2 tema";
+            }
+            if self.tables.open_database.is_some() {
+                return "j/k seleccionar · Enter columnas · f seguir/editar · d dejar de seguir · t rango · v eventos · s script · / buscar · Esc volver · F2 tema";
+            }
+            return "j/k seleccionar · Enter abrir tablas · / buscar · r actualizar · F2 tema · 1-8 vistas · q salir";
+        }
         match self.view {
             View::Dashboard => {
                 "clic en barras/números/filas para profundizar · t rango · r actualizar · F2 tema · 1-8 vistas · q salir"
@@ -5617,6 +5656,16 @@ impl ControlPlane {
             )
         } else if self.view == View::Settings {
             "vista: ajustes · almacenamiento".to_string()
+        } else if self.view == View::Databases {
+            format!(
+                "{} · {row}",
+                self.tables.status_line(
+                    self.snapshot
+                        .as_ref()
+                        .map(|snapshot| snapshot.databases.as_slice())
+                        .unwrap_or(&[])
+                )
+            )
         } else {
             format!("vista: {view} · filtros: {filters} · {row}")
         };
@@ -5693,6 +5742,14 @@ impl Render for ControlPlane {
                         this.search_focused = false;
                         cx.notify();
                     }
+                    if this.label_focused {
+                        this.label_focused = false;
+                        cx.notify();
+                    }
+                    if this.tables.search_is_focused() {
+                        this.tables.blur_search();
+                        cx.notify();
+                    }
                     if this.smtp.focused || this.ldap.focused {
                         this.smtp.blur();
                         this.ldap.blur();
@@ -5730,6 +5787,72 @@ impl Render for ControlPlane {
             );
         }
         titlebar::frame(window, body)
+    }
+}
+
+fn label_filter_value(draft: &str) -> Option<String> {
+    let trimmed = draft.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LabelKeyAction {
+    Ignored,
+    Submit,
+    ClearAndReload,
+    LeaveField,
+}
+
+fn label_key_action(key: &str, held: bool, filled: bool) -> LabelKeyAction {
+    if held {
+        return LabelKeyAction::Ignored;
+    }
+    match key {
+        "enter" => LabelKeyAction::Submit,
+        "escape" if filled => LabelKeyAction::ClearAndReload,
+        "escape" => LabelKeyAction::LeaveField,
+        _ => LabelKeyAction::Ignored,
+    }
+}
+
+fn filters_summary_text(filters: &Filters) -> String {
+    let mut parts = Vec::new();
+    if let Some(category) = &filters.category {
+        parts.push(format!("categoría={category}"));
+    }
+    let q = filters.q.trim();
+    if !q.is_empty() {
+        parts.push(format!("búsqueda=\"{q}\""));
+    }
+    if let Some((from, to)) = &filters.window {
+        parts.push(format!("ventana={from}→{to}"));
+    } else if filters.range != RangePreset::All {
+        parts.push(format!("ventana={}", filters.range.key()));
+    }
+    if let Some(instance) = &filters.instance {
+        parts.push(format!("instancia={instance}"));
+    }
+    if let Some(database) = &filters.database {
+        parts.push(format!("base de datos={database}"));
+    }
+    if let Some(object) = &filters.object {
+        parts.push(format!("objeto={object}"));
+    }
+    if let Some(label) = &filters.label {
+        let label = label.trim();
+        if !label.is_empty() {
+            parts.push(format!("etiqueta={label}"));
+        }
+    }
+    match filters.success {
+        Some(true) => parts.push("resultado=éxito".to_string()),
+        Some(false) => parts.push("resultado=fallido".to_string()),
+        None => {}
+    }
+    if parts.is_empty() {
+        "ninguno".to_string()
+    } else {
+        parts.join(" · ")
     }
 }
 
@@ -9072,5 +9195,57 @@ mod tests {
             unauthorized_lines(false, &searched),
             vec!["Pulsa r para reintentar."]
         );
+    }
+
+    #[test]
+    fn label_filter_trims_and_omits_empty_values() {
+        assert_eq!(label_filter_value("  PII  ").as_deref(), Some("PII"));
+        assert_eq!(label_filter_value("   "), None);
+        assert_eq!(label_filter_value(""), None);
+    }
+
+    #[test]
+    fn label_keys_apply_clear_or_leave_and_ignore_shortcuts_and_held_keys() {
+        assert_eq!(
+            label_key_action("enter", false, false),
+            LabelKeyAction::Submit
+        );
+        assert_eq!(
+            label_key_action("escape", false, true),
+            LabelKeyAction::ClearAndReload
+        );
+        assert_eq!(
+            label_key_action("escape", false, false),
+            LabelKeyAction::LeaveField
+        );
+        for key in ["j", "k", "r", "1", "f", "tab", "space"] {
+            assert_eq!(
+                label_key_action(key, false, true),
+                LabelKeyAction::Ignored,
+                "{key}"
+            );
+        }
+        assert_eq!(
+            label_key_action("enter", true, true),
+            LabelKeyAction::Ignored
+        );
+        assert_eq!(
+            label_key_action("escape", true, true),
+            LabelKeyAction::Ignored
+        );
+    }
+
+    #[test]
+    fn filters_summary_text_includes_the_trimmed_label() {
+        let mut filters = Filters::cleared();
+        filters.object = Some("dbo.Clientes".to_string());
+        filters.label = Some("  PII  ".to_string());
+        assert_eq!(
+            filters_summary_text(&filters),
+            "objeto=dbo.Clientes · etiqueta=PII"
+        );
+        filters.label = Some("   ".to_string());
+        assert_eq!(filters_summary_text(&filters), "objeto=dbo.Clientes");
+        assert_eq!(filters_summary_text(&Filters::cleared()), "ninguno");
     }
 }

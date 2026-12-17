@@ -63,6 +63,13 @@ func (l *lockedBuf) String() string {
 // startMTLS runs a real localhost TLS listener on :0 secured by ServerTLS.
 func startMTLS(t *testing.T) mtlsEnv {
 	t.Helper()
+	return startMTLSWith(t, nil)
+}
+
+// startMTLSWith is startMTLS with configure building the ingest server
+// options once the CA and store exist.
+func startMTLSWith(t *testing.T, configure func(*ca.CA, *store.Store) []ingest.Option) mtlsEnv {
+	t.Helper()
 	authority, dir := newCA(t)
 	st, err := store.Open(filepath.Join(t.TempDir(), "m.db"))
 	if err != nil {
@@ -80,8 +87,12 @@ func startMTLS(t *testing.T) mtlsEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var opts []ingest.Option
+	if configure != nil {
+		opts = configure(authority, st)
+	}
 	srv := grpc.NewServer(grpc.Creds(creds))
-	pb.RegisterAuditServiceServer(srv, ingest.NewServer(st, slog.New(slog.NewTextHandler(logs, nil)), func() time.Time { return now }))
+	pb.RegisterAuditServiceServer(srv, ingest.NewServer(st, slog.New(slog.NewTextHandler(logs, nil)), func() time.Time { return now }, opts...))
 	go func() { _ = srv.Serve(lis) }()
 	t.Cleanup(func() { srv.Stop(); _ = st.Close() })
 	return mtlsEnv{addr: lis.Addr().String(), ca: authority, st: st, logs: logs}
