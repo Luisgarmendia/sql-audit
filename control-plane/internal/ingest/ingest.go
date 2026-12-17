@@ -102,6 +102,15 @@ func toStore(e *pb.AuditEvent, receivedAt time.Time) (store.Event, bool) {
 
 // ReportEvents stores each streamed event. Re-delivered events (S8) count as
 // accepted; only invalid events count as rejected.
+//
+// An event whose instance_id is empty or differs from the authenticated agent
+// identity is rejected individually (R3-001): it is skipped, counted in
+// ReportSummary.Rejected and logged once per stream, and the rest of the
+// stream is stored. Acknowledging past it is deliberate: the summary is
+// returned normally, so the agent advances its cursor. Such an event can never
+// become valid by being resent, so failing the stream would only make the
+// agent retry the same poisoned batch forever. Stream-level identity failures
+// (no or invalid client certificate) still fail the whole stream.
 func (s *Server) ReportEvents(stream pb.AuditService_ReportEventsServer) error {
 	ctx := stream.Context()
 	identity, err := s.identify(ctx)
@@ -109,6 +118,7 @@ func (s *Server) ReportEvents(stream pb.AuditService_ReportEventsServer) error {
 		return err
 	}
 	var accepted, rejected, duplicates uint64
+	var emptyInstance, mismatchedInstance uint64
 	var instanceID string
 	var lastTouch time.Time
 	batch := make([]store.Event, 0, eventBatchSize)
@@ -146,8 +156,15 @@ func (s *Server) ReportEvents(stream pb.AuditService_ReportEventsServer) error {
 		if err != nil {
 			return err
 		}
+		if e.GetInstanceId() == "" {
+			emptyInstance++
+			rejected++
+			continue
+		}
 		if checkClaim(identity, e.GetInstanceId()) != nil {
-			return s.denyClaim(identity, e.GetInstanceId())
+			mismatchedInstance++
+			rejected++
+			continue
 		}
 		instanceID = e.GetInstanceId()
 		se, ok := toStore(e, s.now().UTC())
@@ -164,6 +181,11 @@ func (s *Server) ReportEvents(stream pb.AuditService_ReportEventsServer) error {
 	}
 	if err := flush(); err != nil {
 		return err
+	}
+	if emptyInstance+mismatchedInstance > 0 {
+		// Counts only: claimed ids and payloads are agent-controlled and not logged.
+		s.log.Warn("events rejected: instance id empty or not matching client identity", "instance_id", instanceID,
+			"agent_id", agentID(identity, instanceID), "empty_instance_id", emptyInstance, "mismatched_instance_id", mismatchedInstance)
 	}
 	s.log.Info("events reported", "instance_id", instanceID, "agent_id", agentID(identity, instanceID), "accepted", accepted,
 		"duplicates", duplicates, "rejected", rejected)

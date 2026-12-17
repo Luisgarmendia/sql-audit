@@ -191,8 +191,9 @@ func TestMTLSIdentityMismatchIsRejectedAndStoresNothing(t *testing.T) {
 	spoofed := ev("spoof", 1)
 	spoofed.InstanceId = "victim"
 	_ = stream.Send(spoofed)
-	if _, err := stream.CloseAndRecv(); status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("event claim mismatch: code %v, want PermissionDenied", status.Code(err))
+	sum, err := stream.CloseAndRecv()
+	if err != nil || sum.Accepted != 0 || sum.Rejected != 1 {
+		t.Fatalf("event claim mismatch: summary %v err %v, want 0 accepted / 1 rejected", sum, err)
 	}
 	got, err := env.st.QueryByInstance(ctx, "victim", 10)
 	if err != nil {
@@ -254,5 +255,72 @@ func TestServerTLSErrors(t *testing.T) {
 				t.Fatal("expected an error")
 			}
 		})
+	}
+}
+
+func TestMTLSBadEventsAreRejectedIndividually(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	env := startMTLS(t)
+	certPEM, keyPEM, err := env.ca.IssueClientCert("inst1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := env.dial(t, env.ca.CertPEM(), certPEM, keyPEM)
+	empty := ev("empty", 2)
+	empty.InstanceId = ""
+	other := ev("other", 3)
+	other.InstanceId = "victim"
+	stream, err := c.ReportEvents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []*pb.AuditEvent{ev("good1", 1), empty, other, ev("good2", 4)} {
+		if err := stream.Send(e); err != nil {
+			t.Fatalf("stream aborted by a bad event: %v", err)
+		}
+	}
+	sum, err := stream.CloseAndRecv()
+	if err != nil || sum.Accepted != 2 || sum.Rejected != 2 {
+		t.Fatalf("summary %v err %v, want 2 accepted / 2 rejected", sum, err)
+	}
+	if got, _ := env.st.QueryByInstance(ctx, "inst1", 10); len(got) != 2 {
+		t.Fatalf("stored %d events for inst1, want 2", len(got))
+	}
+	if got, _ := env.st.QueryByInstance(ctx, "victim", 10); len(got) != 0 {
+		t.Fatalf("spoofed event stored: %+v", got)
+	}
+	if got, _ := env.st.QueryByInstance(ctx, "", 10); len(got) != 0 {
+		t.Fatalf("empty-instance event stored: %+v", got)
+	}
+
+	// The same connection keeps working: a later stream is accepted, and an
+	// all-bad stream is acknowledged with nothing stored.
+	next, err := c.ReportEvents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := next.Send(ev("good3", 5)); err != nil {
+		t.Fatal(err)
+	}
+	if sum, err := next.CloseAndRecv(); err != nil || sum.Accepted != 1 || sum.Rejected != 0 {
+		t.Fatalf("subsequent summary %v err %v, want 1/0", sum, err)
+	}
+	allBad, err := c.ReportEvents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e1, e2 := ev("bad1", 6), ev("bad2", 7)
+	e1.InstanceId, e2.InstanceId = "", "victim"
+	for _, e := range []*pb.AuditEvent{e1, e2} {
+		if err := allBad.Send(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if sum, err := allBad.CloseAndRecv(); err != nil || sum.Accepted != 0 || sum.Rejected != 2 {
+		t.Fatalf("all-bad summary %v err %v, want 0/2", sum, err)
+	}
+	if got, _ := env.st.QueryByInstance(ctx, "inst1", 10); len(got) != 3 {
+		t.Fatalf("stored %d events for inst1, want 3", len(got))
 	}
 }
