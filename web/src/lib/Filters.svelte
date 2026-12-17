@@ -145,6 +145,19 @@
       </select>
     </label>
 
+    {#if filters.object}
+      <span class="f">
+        <span class="f-label">{t("filters.object")}</span>
+        <span class="filter-value mono" title={filters.object}>{filters.object}</span>
+        <button
+          type="button"
+          class="clear-btn"
+          aria-label={t("filters.clearObject", { object: filters.object })}
+          onclick={() => onFilterChange("object", "")}
+        >×</button>
+      </span>
+    {/if}
+
     <label class="f">
       <span class="f-label">{t("filters.outcome")}</span>
       <select
