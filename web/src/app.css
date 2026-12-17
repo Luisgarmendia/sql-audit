@@ -449,6 +449,13 @@ button:disabled {
   white-space: nowrap;
 }
 
+.filter-note {
+  max-width: 270px;
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--faint);
+}
+
 .f input,
 .f select {
   height: 24px;
