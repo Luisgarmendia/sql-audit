@@ -2,7 +2,8 @@ mod common;
 
 use agent_core::pb::audit_service_server::{AuditService, AuditServiceServer};
 use agent_core::pb::{
-    AuditConfig, AuditEvent, FetchConfigRequest, HeartbeatRequest, HeartbeatResponse, ReportSummary,
+    AuditConfig, AuditEvent, FetchConfigRequest, HeartbeatRequest, HeartbeatResponse,
+    InventoryBatch, ReportInventorySummary, ReportSummary,
 };
 use agent_core::{AsyncBuffer, ClientConfig, DiskBuffer, MockSource, Reporter, Source, TlsConfig};
 use common::Pki;
@@ -44,6 +45,13 @@ impl AuditService for Mock {
         self.0.received.lock().unwrap().extend(got);
         let (accepted, rejected) = self.0.summary_override.lock().unwrap().unwrap_or((n, 0));
         Ok(Response::new(ReportSummary { accepted, rejected }))
+    }
+
+    async fn report_inventory(
+        &self,
+        _: Request<Streaming<InventoryBatch>>,
+    ) -> Result<Response<ReportInventorySummary>, Status> {
+        Err(Status::unimplemented("not used"))
     }
 
     async fn fetch_config(

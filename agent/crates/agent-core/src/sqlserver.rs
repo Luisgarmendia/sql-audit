@@ -248,7 +248,7 @@ pub enum SqlConnection {
 
 impl SqlConnection {
     /// Removes secrets (password, whole connection string) from error text.
-    fn redact(&self, msg: &str) -> String {
+    pub(crate) fn redact(&self, msg: &str) -> String {
         match self {
             Self::ConnectionString(conn) => {
                 let conn = conn.expose();
@@ -273,7 +273,7 @@ impl SqlConnection {
     }
 
     /// Builds the tiberius configuration.
-    fn tds(&self) -> Result<Config, SourceError> {
+    pub(crate) fn tds(&self) -> Result<Config, SourceError> {
         match self {
             Self::ConnectionString(conn) => {
                 let mut tds = Config::from_ado_string(conn.expose())
@@ -361,7 +361,7 @@ pub struct SqlServerSource {
     applied: Vec<ExclusionRule>,
 }
 
-async fn open(tds: &Config) -> Result<Client<Compat<TcpStream>>, String> {
+pub(crate) async fn open(tds: &Config) -> Result<Client<Compat<TcpStream>>, String> {
     let tcp = TcpStream::connect(tds.get_addr())
         .await
         .map_err(|e| format!("tcp connect: {e}"))?;
@@ -371,7 +371,7 @@ async fn open(tds: &Config) -> Result<Client<Compat<TcpStream>>, String> {
         .map_err(|e| format!("sql login: {e}"))
 }
 
-async fn run_query(
+pub(crate) async fn run_query(
     client: &mut Client<Compat<TcpStream>>,
     query: Query<'_>,
 ) -> Result<Vec<Row>, String> {
@@ -909,7 +909,7 @@ fn build_batch(
     (next, events)
 }
 
-fn text(row: &Row, col: &str) -> Result<Option<String>, String> {
+pub(crate) fn text(row: &Row, col: &str) -> Result<Option<String>, String> {
     row.try_get::<&str, _>(col)
         .map(|v| v.map(str::to_string))
         .map_err(|e| format!("column {col}: {e}"))

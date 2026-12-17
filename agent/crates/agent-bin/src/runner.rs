@@ -74,6 +74,14 @@ pub async fn run(cfg: Config, shutdown: impl Future<Output = Result<()>>) -> Res
         buffer.clone(),
     )
     .with_exclusions(exclusions.clone());
+    let reporter = if cfg.source == SourceKind::SqlServer {
+        match cfg.sql.clone() {
+            Some(connection) => reporter.with_inventory(connection),
+            None => anyhow::bail!("sqlserver source needs SQL connection settings"),
+        }
+    } else {
+        reporter
+    };
     let report_task = tokio::spawn({
         let stop = stop_rx.clone();
         async move { reporter.run(stop).await }

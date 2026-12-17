@@ -60,6 +60,40 @@ message ReportSummary {
   uint64 rejected = 2;
 }
 
+// InventoryBatch is one chunk of a database table-inventory snapshot.
+message InventoryBatch {
+  string instance_id = 1;
+  string database_name = 2;
+  repeated InventoryTable tables = 3;
+  bool complete = 4;
+}
+
+// InventoryTable is one table in an inventory snapshot.
+message InventoryTable {
+  string schema_name = 1;
+  string table_name = 2;
+  repeated InventoryColumn columns = 3;
+}
+
+// InventoryColumn is one column of an inventory table, with its native SQL
+// Server classification when present (empty fields otherwise).
+message InventoryColumn {
+  string name = 1;
+  int32 ordinal = 2;
+  string data_type = 3;
+  bool nullable = 4;
+  bool is_computed = 5;
+  string sensitivity_label = 6;
+  string sensitivity_information_type = 7;
+  string sensitivity_rank = 8;
+}
+
+// ReportInventorySummary acknowledges one database inventory snapshot.
+message ReportInventorySummary {
+  uint64 tables = 1;
+  uint64 columns = 2;
+}
+
 // AuditConfig tells an agent what to audit.
 message AuditConfig {
   string instance_id = 1;
@@ -97,6 +131,9 @@ service AuditService {
   // buf:lint:ignore RPC_REQUEST_STANDARD_NAME
   // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
   rpc ReportEvents(stream AuditEvent) returns (ReportSummary);
+  // buf:lint:ignore RPC_REQUEST_STANDARD_NAME
+  // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
+  rpc ReportInventory(stream InventoryBatch) returns (ReportInventorySummary);
   // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
   rpc FetchConfig(FetchConfigRequest) returns (AuditConfig);
   rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);

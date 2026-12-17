@@ -25,10 +25,17 @@ type Store interface {
 	TouchAgent(ctx context.Context, agentID, instanceID string, now time.Time) error
 	EffectiveExclusions(ctx context.Context, instanceID string) ([]store.ExclusionRule, error)
 	CertificateStatus(ctx context.Context, serial, identity string) (store.CertStatus, error)
+	ReplaceInventory(ctx context.Context, instanceID, databaseName string, tables []store.InventoryTable, updatedAt time.Time) error
 }
 
 // eventBatchSize is how many streamed events are buffered before one store transaction.
 const eventBatchSize = 500
+
+// Inventory snapshot caps bound the memory a single stream can accumulate.
+const (
+	maxInventoryTables  = 50_000
+	maxInventoryColumns = 2_000_000
+)
 
 // configRefreshSeconds is how often agents are told to refetch their config.
 const configRefreshSeconds = 60
@@ -212,6 +219,118 @@ func (s *Server) ReportEvents(stream pb.AuditService_ReportEventsServer) error {
 	s.log.Info("events reported", "instance_id", instanceID, "agent_id", agentID(identity, instanceID), "accepted", accepted,
 		"duplicates", duplicates, "rejected", rejected)
 	return stream.SendAndClose(&pb.ReportSummary{Accepted: accepted, Rejected: rejected})
+}
+
+// ReportInventory accumulates one database table-inventory snapshot streamed
+// by an authenticated agent and replaces the stored rows for that instance and
+// database in one transaction when the final batch completes cleanly. Any
+// error or incomplete stream leaves the previous snapshot untouched.
+func (s *Server) ReportInventory(stream pb.AuditService_ReportInventoryServer) error {
+	ctx := stream.Context()
+	identity, serial, err := s.identifyCert(ctx)
+	if err != nil {
+		return err
+	}
+	remote := ""
+	if p, ok := peer.FromContext(ctx); ok {
+		remote = remoteAddr(p)
+	}
+	var (
+		instanceID   string
+		databaseName string
+		tables       []store.InventoryTable
+		tableCount   int
+		columnCount  int
+		complete     bool
+	)
+	for {
+		batch, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		id := batch.GetInstanceId()
+		if id == "" {
+			return status.Error(codes.InvalidArgument, "instance_id is required")
+		}
+		if checkClaim(identity, id) != nil {
+			return s.denyClaim(identity, id)
+		}
+		if instanceID == "" {
+			instanceID = id
+		} else if id != instanceID {
+			return status.Error(codes.PermissionDenied, "instance id must not change within an inventory stream")
+		}
+		db := batch.GetDatabaseName()
+		if db == "" {
+			return status.Error(codes.InvalidArgument, "database_name is required")
+		}
+		if databaseName == "" {
+			databaseName = db
+		} else if db != databaseName {
+			return status.Error(codes.InvalidArgument, "database_name must not change within an inventory stream")
+		}
+		if complete {
+			return status.Error(codes.InvalidArgument, "inventory batch after complete")
+		}
+		incoming := batch.GetTables()
+		if len(incoming) > maxInventoryTables-tableCount {
+			return status.Error(codes.ResourceExhausted, "inventory snapshot has too many tables")
+		}
+		incomingColumns := 0
+		for _, t := range incoming {
+			n := len(t.GetColumns())
+			if n > maxInventoryColumns-columnCount-incomingColumns {
+				return status.Error(codes.ResourceExhausted, "inventory snapshot has too many columns")
+			}
+			incomingColumns += n
+		}
+		for _, t := range incoming {
+			columns := make([]store.InventoryColumn, 0, len(t.GetColumns()))
+			for _, c := range t.GetColumns() {
+				columns = append(columns, store.InventoryColumn{
+					Name:                       c.GetName(),
+					Ordinal:                    int(c.GetOrdinal()),
+					DataType:                   c.GetDataType(),
+					Nullable:                   c.GetNullable(),
+					IsComputed:                 c.GetIsComputed(),
+					SensitivityLabel:           c.GetSensitivityLabel(),
+					SensitivityInformationType: c.GetSensitivityInformationType(),
+					SensitivityRank:            c.GetSensitivityRank(),
+				})
+			}
+			tables = append(tables, store.InventoryTable{
+				SchemaName: t.GetSchemaName(),
+				TableName:  t.GetTableName(),
+				Columns:    columns,
+			})
+		}
+		tableCount += len(incoming)
+		columnCount += incomingColumns
+		if batch.GetComplete() {
+			complete = true
+		}
+	}
+	if databaseName == "" {
+		return status.Error(codes.InvalidArgument, "inventory stream has no batches")
+	}
+	if !complete {
+		return status.Error(codes.InvalidArgument, "inventory stream ended before the final batch")
+	}
+	if serial != "" {
+		if err := s.checkCert(ctx, identity, serial, remote); err != nil {
+			return err
+		}
+	}
+	if err := s.store.ReplaceInventory(ctx, instanceID, databaseName, tables, s.now().UTC()); err != nil {
+		s.log.Error("replace inventory failed", "instance_id", instanceID, "agent_id", agentID(identity, instanceID), "error", err)
+		return status.Error(codes.Internal, "store inventory failed")
+	}
+	s.log.Info("inventory reported", "instance_id", instanceID, "agent_id", agentID(identity, instanceID),
+		"database", databaseName, "tables", tableCount, "columns", columnCount)
+	return stream.SendAndClose(&pb.ReportInventorySummary{Tables: uint64(tableCount), Columns: uint64(columnCount)})
 }
 
 // FetchConfig returns the audit config for the instance: the v1 prioritized

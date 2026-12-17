@@ -7,10 +7,17 @@ use crate::buffer::{AsyncBuffer, BufferError};
 use crate::exclusions::{clamp_refresh, SharedExclusions, DEFAULT_REFRESH};
 use crate::pb::audit_service_client::AuditServiceClient;
 use crate::pb::{AuditConfig, FetchConfigRequest, HeartbeatRequest};
+use crate::sqlserver::SqlConnection;
+use crate::sqlserver_inventory::{
+    batch_inventory, read_all_inventories, INVENTORY_BATCH_TABLES, INVENTORY_INTERVAL,
+    INVENTORY_TIMEOUT,
+};
 use hyper_util::rt::TokioIo;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::sync::watch;
@@ -278,12 +285,25 @@ impl Backoff {
     }
 }
 
+#[derive(Debug, Default)]
+struct InventoryState {
+    classification_warned: AtomicBool,
+    unimplemented_logged: AtomicBool,
+}
+
+#[derive(Debug, Clone)]
+struct InventoryReporter {
+    connection: SqlConnection,
+    state: Arc<InventoryState>,
+}
+
 /// Streams the buffer to controld.
 #[derive(Debug, Clone)]
 pub struct Reporter {
     cfg: ClientConfig,
     buffer: AsyncBuffer,
     exclusions: SharedExclusions,
+    inventory: Option<InventoryReporter>,
 }
 
 impl Reporter {
@@ -292,6 +312,7 @@ impl Reporter {
             cfg,
             buffer,
             exclusions: SharedExclusions::default(),
+            inventory: None,
         }
     }
 
@@ -299,6 +320,17 @@ impl Reporter {
     #[must_use]
     pub fn with_exclusions(mut self, exclusions: SharedExclusions) -> Self {
         self.exclusions = exclusions;
+        self
+    }
+
+    /// Sends read-only SQL Server table-inventory snapshots over this reporter's
+    /// mTLS connection after the first config/heartbeat cycle and every 6 hours.
+    #[must_use]
+    pub fn with_inventory(mut self, connection: SqlConnection) -> Self {
+        self.inventory = Some(InventoryReporter {
+            connection,
+            state: Arc::new(InventoryState::default()),
+        });
         self
     }
 
@@ -346,6 +378,97 @@ impl Reporter {
                     "fetching config failed; keeping the current exclusions"
                 );
                 DEFAULT_REFRESH
+            }
+        }
+    }
+
+    /// Reads and sends the inventory snapshot of every online user database. A
+    /// failure is logged without payloads and retried on the next cycle; an
+    /// `Unimplemented` control plane is logged once at info and skipped.
+    async fn report_inventory(&self, client: &mut AuditServiceClient<Channel>) {
+        let Some(inventory) = self.inventory.as_ref() else {
+            return;
+        };
+        let snapshots = match read_all_inventories(
+            &inventory.connection,
+            &self.cfg.instance_id,
+            &inventory.state.classification_warned,
+        )
+        .await
+        {
+            Ok(snapshots) => snapshots,
+            Err(error) => {
+                tracing::warn!(
+                    instance_id = %self.cfg.instance_id,
+                    error = %error,
+                    "inventory read failed; will retry next cycle"
+                );
+                return;
+            }
+        };
+        for snapshot in snapshots {
+            let tables = match snapshot.tables {
+                Ok(tables) => tables,
+                Err(error) => {
+                    tracing::warn!(
+                        instance_id = %self.cfg.instance_id,
+                        database = %snapshot.database_name,
+                        error = %error,
+                        "inventory read failed for database; will retry next cycle"
+                    );
+                    continue;
+                }
+            };
+            let batches = batch_inventory(
+                &self.cfg.instance_id,
+                &snapshot.database_name,
+                &tables,
+                INVENTORY_BATCH_TABLES,
+            );
+            let response = tokio::time::timeout(
+                INVENTORY_TIMEOUT,
+                client.report_inventory(tokio_stream::iter(batches)),
+            )
+            .await;
+            match response {
+                Ok(Ok(summary)) => {
+                    let summary = summary.into_inner();
+                    tracing::debug!(
+                        instance_id = %self.cfg.instance_id,
+                        database = %snapshot.database_name,
+                        tables = summary.tables,
+                        columns = summary.columns,
+                        "inventory reported"
+                    );
+                }
+                Ok(Err(status)) => {
+                    if status.code() == tonic::Code::Unimplemented {
+                        if !inventory
+                            .state
+                            .unimplemented_logged
+                            .swap(true, Ordering::SeqCst)
+                        {
+                            tracing::info!(
+                                instance_id = %self.cfg.instance_id,
+                                "controld does not support inventory reporting; will retry next cycle"
+                            );
+                        }
+                        return;
+                    }
+                    tracing::warn!(
+                        instance_id = %self.cfg.instance_id,
+                        database = %snapshot.database_name,
+                        error = %status.message(),
+                        "inventory report failed; will retry next cycle"
+                    );
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        instance_id = %self.cfg.instance_id,
+                        database = %snapshot.database_name,
+                        "inventory report timed out; will retry next cycle"
+                    );
+                }
             }
         }
     }
@@ -426,11 +549,15 @@ impl Reporter {
     /// the buffer, and reconnects with bounded exponential backoff after any failure.
     pub async fn run(&self, mut shutdown: watch::Receiver<bool>) {
         let mut backoff = Backoff::new(self.cfg.backoff_initial, self.cfg.backoff_max);
+        let mut last_inventory = None;
         loop {
             if *shutdown.borrow() {
                 return;
             }
-            let err = match self.session(&mut shutdown, &mut backoff).await {
+            let err = match self
+                .session(&mut shutdown, &mut backoff, &mut last_inventory)
+                .await
+            {
                 Ok(()) => return,
                 Err(e) => e,
             };
@@ -452,6 +579,7 @@ impl Reporter {
         &self,
         shutdown: &mut watch::Receiver<bool>,
         backoff: &mut Backoff,
+        last_inventory: &mut Option<tokio::time::Instant>,
     ) -> Result<(), ClientError> {
         let mut client = self.connect().await?;
         let mut last_heartbeat = tokio::time::Instant::now();
@@ -466,6 +594,16 @@ impl Reporter {
             if config_changed || last_refresh.elapsed() >= refresh_every {
                 refresh_every = self.refresh_config(&mut client).await;
                 last_refresh = tokio::time::Instant::now();
+            }
+            if self.inventory.is_some() {
+                let due = match last_inventory.as_ref() {
+                    None => true,
+                    Some(at) => at.elapsed() >= INVENTORY_INTERVAL,
+                };
+                if due {
+                    *last_inventory = Some(tokio::time::Instant::now());
+                    self.report_inventory(&mut client).await;
+                }
             }
             let sent = self.flush_once(&mut client).await?;
             if sent > 0 {

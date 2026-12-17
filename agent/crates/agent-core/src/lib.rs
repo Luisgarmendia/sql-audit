@@ -9,6 +9,7 @@ mod mock;
 mod source;
 mod sqlserver;
 mod sqlserver_cursor;
+mod sqlserver_inventory;
 mod sqlserver_map;
 
 pub use buffer::{AsyncBuffer, BufferError, DiskBuffer};
@@ -25,6 +26,10 @@ pub use sqlserver::{
     SqlServerSource,
 };
 pub use sqlserver_cursor::{initial_cursor, Cursor, Position, StartFrom};
+pub use sqlserver_inventory::{
+    batch_inventory, map_inventory, ClassificationRow, InventoryColumnRow, INVENTORY_BATCH_TABLES,
+    INVENTORY_INTERVAL, INVENTORY_TIMEOUT,
+};
 pub use sqlserver_map::{category_selected, classify, normalize, AuditRow};
 
 /// Generated gRPC/protobuf types for the `audit.v1` contract.

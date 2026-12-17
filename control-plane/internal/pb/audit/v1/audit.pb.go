@@ -372,6 +372,291 @@ func (x *ReportSummary) GetRejected() uint64 {
 	return 0
 }
 
+// InventoryBatch is one chunk of a database table-inventory snapshot.
+type InventoryBatch struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	InstanceId    string                 `protobuf:"bytes,1,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
+	DatabaseName  string                 `protobuf:"bytes,2,opt,name=database_name,json=databaseName,proto3" json:"database_name,omitempty"`
+	Tables        []*InventoryTable      `protobuf:"bytes,3,rep,name=tables,proto3" json:"tables,omitempty"`
+	Complete      bool                   `protobuf:"varint,4,opt,name=complete,proto3" json:"complete,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *InventoryBatch) Reset() {
+	*x = InventoryBatch{}
+	mi := &file_audit_v1_audit_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InventoryBatch) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InventoryBatch) ProtoMessage() {}
+
+func (x *InventoryBatch) ProtoReflect() protoreflect.Message {
+	mi := &file_audit_v1_audit_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InventoryBatch.ProtoReflect.Descriptor instead.
+func (*InventoryBatch) Descriptor() ([]byte, []int) {
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *InventoryBatch) GetInstanceId() string {
+	if x != nil {
+		return x.InstanceId
+	}
+	return ""
+}
+
+func (x *InventoryBatch) GetDatabaseName() string {
+	if x != nil {
+		return x.DatabaseName
+	}
+	return ""
+}
+
+func (x *InventoryBatch) GetTables() []*InventoryTable {
+	if x != nil {
+		return x.Tables
+	}
+	return nil
+}
+
+func (x *InventoryBatch) GetComplete() bool {
+	if x != nil {
+		return x.Complete
+	}
+	return false
+}
+
+// InventoryTable is one table in an inventory snapshot.
+type InventoryTable struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SchemaName    string                 `protobuf:"bytes,1,opt,name=schema_name,json=schemaName,proto3" json:"schema_name,omitempty"`
+	TableName     string                 `protobuf:"bytes,2,opt,name=table_name,json=tableName,proto3" json:"table_name,omitempty"`
+	Columns       []*InventoryColumn     `protobuf:"bytes,3,rep,name=columns,proto3" json:"columns,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *InventoryTable) Reset() {
+	*x = InventoryTable{}
+	mi := &file_audit_v1_audit_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InventoryTable) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InventoryTable) ProtoMessage() {}
+
+func (x *InventoryTable) ProtoReflect() protoreflect.Message {
+	mi := &file_audit_v1_audit_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InventoryTable.ProtoReflect.Descriptor instead.
+func (*InventoryTable) Descriptor() ([]byte, []int) {
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *InventoryTable) GetSchemaName() string {
+	if x != nil {
+		return x.SchemaName
+	}
+	return ""
+}
+
+func (x *InventoryTable) GetTableName() string {
+	if x != nil {
+		return x.TableName
+	}
+	return ""
+}
+
+func (x *InventoryTable) GetColumns() []*InventoryColumn {
+	if x != nil {
+		return x.Columns
+	}
+	return nil
+}
+
+// InventoryColumn is one column of an inventory table, with its native SQL
+// Server classification when present (empty fields otherwise).
+type InventoryColumn struct {
+	state                      protoimpl.MessageState `protogen:"open.v1"`
+	Name                       string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Ordinal                    int32                  `protobuf:"varint,2,opt,name=ordinal,proto3" json:"ordinal,omitempty"`
+	DataType                   string                 `protobuf:"bytes,3,opt,name=data_type,json=dataType,proto3" json:"data_type,omitempty"`
+	Nullable                   bool                   `protobuf:"varint,4,opt,name=nullable,proto3" json:"nullable,omitempty"`
+	IsComputed                 bool                   `protobuf:"varint,5,opt,name=is_computed,json=isComputed,proto3" json:"is_computed,omitempty"`
+	SensitivityLabel           string                 `protobuf:"bytes,6,opt,name=sensitivity_label,json=sensitivityLabel,proto3" json:"sensitivity_label,omitempty"`
+	SensitivityInformationType string                 `protobuf:"bytes,7,opt,name=sensitivity_information_type,json=sensitivityInformationType,proto3" json:"sensitivity_information_type,omitempty"`
+	SensitivityRank            string                 `protobuf:"bytes,8,opt,name=sensitivity_rank,json=sensitivityRank,proto3" json:"sensitivity_rank,omitempty"`
+	unknownFields              protoimpl.UnknownFields
+	sizeCache                  protoimpl.SizeCache
+}
+
+func (x *InventoryColumn) Reset() {
+	*x = InventoryColumn{}
+	mi := &file_audit_v1_audit_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InventoryColumn) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InventoryColumn) ProtoMessage() {}
+
+func (x *InventoryColumn) ProtoReflect() protoreflect.Message {
+	mi := &file_audit_v1_audit_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InventoryColumn.ProtoReflect.Descriptor instead.
+func (*InventoryColumn) Descriptor() ([]byte, []int) {
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *InventoryColumn) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *InventoryColumn) GetOrdinal() int32 {
+	if x != nil {
+		return x.Ordinal
+	}
+	return 0
+}
+
+func (x *InventoryColumn) GetDataType() string {
+	if x != nil {
+		return x.DataType
+	}
+	return ""
+}
+
+func (x *InventoryColumn) GetNullable() bool {
+	if x != nil {
+		return x.Nullable
+	}
+	return false
+}
+
+func (x *InventoryColumn) GetIsComputed() bool {
+	if x != nil {
+		return x.IsComputed
+	}
+	return false
+}
+
+func (x *InventoryColumn) GetSensitivityLabel() string {
+	if x != nil {
+		return x.SensitivityLabel
+	}
+	return ""
+}
+
+func (x *InventoryColumn) GetSensitivityInformationType() string {
+	if x != nil {
+		return x.SensitivityInformationType
+	}
+	return ""
+}
+
+func (x *InventoryColumn) GetSensitivityRank() string {
+	if x != nil {
+		return x.SensitivityRank
+	}
+	return ""
+}
+
+// ReportInventorySummary acknowledges one database inventory snapshot.
+type ReportInventorySummary struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Tables        uint64                 `protobuf:"varint,1,opt,name=tables,proto3" json:"tables,omitempty"`
+	Columns       uint64                 `protobuf:"varint,2,opt,name=columns,proto3" json:"columns,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReportInventorySummary) Reset() {
+	*x = ReportInventorySummary{}
+	mi := &file_audit_v1_audit_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReportInventorySummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReportInventorySummary) ProtoMessage() {}
+
+func (x *ReportInventorySummary) ProtoReflect() protoreflect.Message {
+	mi := &file_audit_v1_audit_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReportInventorySummary.ProtoReflect.Descriptor instead.
+func (*ReportInventorySummary) Descriptor() ([]byte, []int) {
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *ReportInventorySummary) GetTables() uint64 {
+	if x != nil {
+		return x.Tables
+	}
+	return 0
+}
+
+func (x *ReportInventorySummary) GetColumns() uint64 {
+	if x != nil {
+		return x.Columns
+	}
+	return 0
+}
+
 // AuditConfig tells an agent what to audit.
 type AuditConfig struct {
 	state      protoimpl.MessageState `protogen:"open.v1"`
@@ -387,7 +672,7 @@ type AuditConfig struct {
 
 func (x *AuditConfig) Reset() {
 	*x = AuditConfig{}
-	mi := &file_audit_v1_audit_proto_msgTypes[2]
+	mi := &file_audit_v1_audit_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -399,7 +684,7 @@ func (x *AuditConfig) String() string {
 func (*AuditConfig) ProtoMessage() {}
 
 func (x *AuditConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_audit_v1_audit_proto_msgTypes[2]
+	mi := &file_audit_v1_audit_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -412,7 +697,7 @@ func (x *AuditConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuditConfig.ProtoReflect.Descriptor instead.
 func (*AuditConfig) Descriptor() ([]byte, []int) {
-	return file_audit_v1_audit_proto_rawDescGZIP(), []int{2}
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *AuditConfig) GetInstanceId() string {
@@ -457,7 +742,7 @@ type ExclusionRule struct {
 
 func (x *ExclusionRule) Reset() {
 	*x = ExclusionRule{}
-	mi := &file_audit_v1_audit_proto_msgTypes[3]
+	mi := &file_audit_v1_audit_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -469,7 +754,7 @@ func (x *ExclusionRule) String() string {
 func (*ExclusionRule) ProtoMessage() {}
 
 func (x *ExclusionRule) ProtoReflect() protoreflect.Message {
-	mi := &file_audit_v1_audit_proto_msgTypes[3]
+	mi := &file_audit_v1_audit_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -482,7 +767,7 @@ func (x *ExclusionRule) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExclusionRule.ProtoReflect.Descriptor instead.
 func (*ExclusionRule) Descriptor() ([]byte, []int) {
-	return file_audit_v1_audit_proto_rawDescGZIP(), []int{3}
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *ExclusionRule) GetId() string {
@@ -515,7 +800,7 @@ type FetchConfigRequest struct {
 
 func (x *FetchConfigRequest) Reset() {
 	*x = FetchConfigRequest{}
-	mi := &file_audit_v1_audit_proto_msgTypes[4]
+	mi := &file_audit_v1_audit_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -527,7 +812,7 @@ func (x *FetchConfigRequest) String() string {
 func (*FetchConfigRequest) ProtoMessage() {}
 
 func (x *FetchConfigRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_audit_v1_audit_proto_msgTypes[4]
+	mi := &file_audit_v1_audit_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -540,7 +825,7 @@ func (x *FetchConfigRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FetchConfigRequest.ProtoReflect.Descriptor instead.
 func (*FetchConfigRequest) Descriptor() ([]byte, []int) {
-	return file_audit_v1_audit_proto_rawDescGZIP(), []int{4}
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *FetchConfigRequest) GetInstanceId() string {
@@ -560,7 +845,7 @@ type HeartbeatRequest struct {
 
 func (x *HeartbeatRequest) Reset() {
 	*x = HeartbeatRequest{}
-	mi := &file_audit_v1_audit_proto_msgTypes[5]
+	mi := &file_audit_v1_audit_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -572,7 +857,7 @@ func (x *HeartbeatRequest) String() string {
 func (*HeartbeatRequest) ProtoMessage() {}
 
 func (x *HeartbeatRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_audit_v1_audit_proto_msgTypes[5]
+	mi := &file_audit_v1_audit_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -585,7 +870,7 @@ func (x *HeartbeatRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HeartbeatRequest.ProtoReflect.Descriptor instead.
 func (*HeartbeatRequest) Descriptor() ([]byte, []int) {
-	return file_audit_v1_audit_proto_rawDescGZIP(), []int{5}
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *HeartbeatRequest) GetInstanceId() string {
@@ -612,7 +897,7 @@ type HeartbeatResponse struct {
 
 func (x *HeartbeatResponse) Reset() {
 	*x = HeartbeatResponse{}
-	mi := &file_audit_v1_audit_proto_msgTypes[6]
+	mi := &file_audit_v1_audit_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -624,7 +909,7 @@ func (x *HeartbeatResponse) String() string {
 func (*HeartbeatResponse) ProtoMessage() {}
 
 func (x *HeartbeatResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_audit_v1_audit_proto_msgTypes[6]
+	mi := &file_audit_v1_audit_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -637,7 +922,7 @@ func (x *HeartbeatResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HeartbeatResponse.ProtoReflect.Descriptor instead.
 func (*HeartbeatResponse) Descriptor() ([]byte, []int) {
-	return file_audit_v1_audit_proto_rawDescGZIP(), []int{6}
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *HeartbeatResponse) GetConfigChanged() bool {
@@ -685,7 +970,32 @@ const file_audit_v1_audit_proto_rawDesc = "" +
 	"\x11_application_name\"G\n" +
 	"\rReportSummary\x12\x1a\n" +
 	"\baccepted\x18\x01 \x01(\x04R\baccepted\x12\x1a\n" +
-	"\brejected\x18\x02 \x01(\x04R\brejected\"\xd1\x01\n" +
+	"\brejected\x18\x02 \x01(\x04R\brejected\"\xa4\x01\n" +
+	"\x0eInventoryBatch\x12\x1f\n" +
+	"\vinstance_id\x18\x01 \x01(\tR\n" +
+	"instanceId\x12#\n" +
+	"\rdatabase_name\x18\x02 \x01(\tR\fdatabaseName\x120\n" +
+	"\x06tables\x18\x03 \x03(\v2\x18.audit.v1.InventoryTableR\x06tables\x12\x1a\n" +
+	"\bcomplete\x18\x04 \x01(\bR\bcomplete\"\x85\x01\n" +
+	"\x0eInventoryTable\x12\x1f\n" +
+	"\vschema_name\x18\x01 \x01(\tR\n" +
+	"schemaName\x12\x1d\n" +
+	"\n" +
+	"table_name\x18\x02 \x01(\tR\ttableName\x123\n" +
+	"\acolumns\x18\x03 \x03(\v2\x19.audit.v1.InventoryColumnR\acolumns\"\xb3\x02\n" +
+	"\x0fInventoryColumn\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
+	"\aordinal\x18\x02 \x01(\x05R\aordinal\x12\x1b\n" +
+	"\tdata_type\x18\x03 \x01(\tR\bdataType\x12\x1a\n" +
+	"\bnullable\x18\x04 \x01(\bR\bnullable\x12\x1f\n" +
+	"\vis_computed\x18\x05 \x01(\bR\n" +
+	"isComputed\x12+\n" +
+	"\x11sensitivity_label\x18\x06 \x01(\tR\x10sensitivityLabel\x12@\n" +
+	"\x1csensitivity_information_type\x18\a \x01(\tR\x1asensitivityInformationType\x12)\n" +
+	"\x10sensitivity_rank\x18\b \x01(\tR\x0fsensitivityRank\"J\n" +
+	"\x16ReportInventorySummary\x12\x16\n" +
+	"\x06tables\x18\x01 \x01(\x04R\x06tables\x12\x18\n" +
+	"\acolumns\x18\x02 \x01(\x04R\acolumns\"\xd1\x01\n" +
 	"\vAuditConfig\x12\x1f\n" +
 	"\vinstance_id\x18\x01 \x01(\tR\n" +
 	"instanceId\x122\n" +
@@ -721,9 +1031,10 @@ const file_audit_v1_audit_proto_rawDesc = "" +
 	"\fCATEGORY_DDL\x10\x02\x12\x10\n" +
 	"\fCATEGORY_DML\x10\x03\x12\x17\n" +
 	"\x13CATEGORY_PERMISSION\x10\x04\x12\x12\n" +
-	"\x0eCATEGORY_ADMIN\x10\x052\xd9\x01\n" +
+	"\x0eCATEGORY_ADMIN\x10\x052\xaa\x02\n" +
 	"\fAuditService\x12?\n" +
-	"\fReportEvents\x12\x14.audit.v1.AuditEvent\x1a\x17.audit.v1.ReportSummary(\x01\x12B\n" +
+	"\fReportEvents\x12\x14.audit.v1.AuditEvent\x1a\x17.audit.v1.ReportSummary(\x01\x12O\n" +
+	"\x0fReportInventory\x12\x18.audit.v1.InventoryBatch\x1a .audit.v1.ReportInventorySummary(\x01\x12B\n" +
 	"\vFetchConfig\x12\x1c.audit.v1.FetchConfigRequest\x1a\x15.audit.v1.AuditConfig\x12D\n" +
 	"\tHeartbeat\x12\x1a.audit.v1.HeartbeatRequest\x1a\x1b.audit.v1.HeartbeatResponseB@Z>github.com/sqlaudit/control-plane/internal/pb/audit/v1;auditv1b\x06proto3"
 
@@ -740,37 +1051,45 @@ func file_audit_v1_audit_proto_rawDescGZIP() []byte {
 }
 
 var file_audit_v1_audit_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_audit_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
+var file_audit_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_audit_v1_audit_proto_goTypes = []any{
-	(Engine)(0),                   // 0: audit.v1.Engine
-	(Category)(0),                 // 1: audit.v1.Category
-	(*AuditEvent)(nil),            // 2: audit.v1.AuditEvent
-	(*ReportSummary)(nil),         // 3: audit.v1.ReportSummary
-	(*AuditConfig)(nil),           // 4: audit.v1.AuditConfig
-	(*ExclusionRule)(nil),         // 5: audit.v1.ExclusionRule
-	(*FetchConfigRequest)(nil),    // 6: audit.v1.FetchConfigRequest
-	(*HeartbeatRequest)(nil),      // 7: audit.v1.HeartbeatRequest
-	(*HeartbeatResponse)(nil),     // 8: audit.v1.HeartbeatResponse
-	(*timestamppb.Timestamp)(nil), // 9: google.protobuf.Timestamp
+	(Engine)(0),                    // 0: audit.v1.Engine
+	(Category)(0),                  // 1: audit.v1.Category
+	(*AuditEvent)(nil),             // 2: audit.v1.AuditEvent
+	(*ReportSummary)(nil),          // 3: audit.v1.ReportSummary
+	(*InventoryBatch)(nil),         // 4: audit.v1.InventoryBatch
+	(*InventoryTable)(nil),         // 5: audit.v1.InventoryTable
+	(*InventoryColumn)(nil),        // 6: audit.v1.InventoryColumn
+	(*ReportInventorySummary)(nil), // 7: audit.v1.ReportInventorySummary
+	(*AuditConfig)(nil),            // 8: audit.v1.AuditConfig
+	(*ExclusionRule)(nil),          // 9: audit.v1.ExclusionRule
+	(*FetchConfigRequest)(nil),     // 10: audit.v1.FetchConfigRequest
+	(*HeartbeatRequest)(nil),       // 11: audit.v1.HeartbeatRequest
+	(*HeartbeatResponse)(nil),      // 12: audit.v1.HeartbeatResponse
+	(*timestamppb.Timestamp)(nil),  // 13: google.protobuf.Timestamp
 }
 var file_audit_v1_audit_proto_depIdxs = []int32{
-	9, // 0: audit.v1.AuditEvent.occurred_at:type_name -> google.protobuf.Timestamp
-	9, // 1: audit.v1.AuditEvent.received_at:type_name -> google.protobuf.Timestamp
-	0, // 2: audit.v1.AuditEvent.engine:type_name -> audit.v1.Engine
-	1, // 3: audit.v1.AuditEvent.category:type_name -> audit.v1.Category
-	1, // 4: audit.v1.AuditConfig.categories:type_name -> audit.v1.Category
-	5, // 5: audit.v1.AuditConfig.exclusions:type_name -> audit.v1.ExclusionRule
-	2, // 6: audit.v1.AuditService.ReportEvents:input_type -> audit.v1.AuditEvent
-	6, // 7: audit.v1.AuditService.FetchConfig:input_type -> audit.v1.FetchConfigRequest
-	7, // 8: audit.v1.AuditService.Heartbeat:input_type -> audit.v1.HeartbeatRequest
-	3, // 9: audit.v1.AuditService.ReportEvents:output_type -> audit.v1.ReportSummary
-	4, // 10: audit.v1.AuditService.FetchConfig:output_type -> audit.v1.AuditConfig
-	8, // 11: audit.v1.AuditService.Heartbeat:output_type -> audit.v1.HeartbeatResponse
-	9, // [9:12] is the sub-list for method output_type
-	6, // [6:9] is the sub-list for method input_type
-	6, // [6:6] is the sub-list for extension type_name
-	6, // [6:6] is the sub-list for extension extendee
-	0, // [0:6] is the sub-list for field type_name
+	13, // 0: audit.v1.AuditEvent.occurred_at:type_name -> google.protobuf.Timestamp
+	13, // 1: audit.v1.AuditEvent.received_at:type_name -> google.protobuf.Timestamp
+	0,  // 2: audit.v1.AuditEvent.engine:type_name -> audit.v1.Engine
+	1,  // 3: audit.v1.AuditEvent.category:type_name -> audit.v1.Category
+	5,  // 4: audit.v1.InventoryBatch.tables:type_name -> audit.v1.InventoryTable
+	6,  // 5: audit.v1.InventoryTable.columns:type_name -> audit.v1.InventoryColumn
+	1,  // 6: audit.v1.AuditConfig.categories:type_name -> audit.v1.Category
+	9,  // 7: audit.v1.AuditConfig.exclusions:type_name -> audit.v1.ExclusionRule
+	2,  // 8: audit.v1.AuditService.ReportEvents:input_type -> audit.v1.AuditEvent
+	4,  // 9: audit.v1.AuditService.ReportInventory:input_type -> audit.v1.InventoryBatch
+	10, // 10: audit.v1.AuditService.FetchConfig:input_type -> audit.v1.FetchConfigRequest
+	11, // 11: audit.v1.AuditService.Heartbeat:input_type -> audit.v1.HeartbeatRequest
+	3,  // 12: audit.v1.AuditService.ReportEvents:output_type -> audit.v1.ReportSummary
+	7,  // 13: audit.v1.AuditService.ReportInventory:output_type -> audit.v1.ReportInventorySummary
+	8,  // 14: audit.v1.AuditService.FetchConfig:output_type -> audit.v1.AuditConfig
+	12, // 15: audit.v1.AuditService.Heartbeat:output_type -> audit.v1.HeartbeatResponse
+	12, // [12:16] is the sub-list for method output_type
+	8,  // [8:12] is the sub-list for method input_type
+	8,  // [8:8] is the sub-list for extension type_name
+	8,  // [8:8] is the sub-list for extension extendee
+	0,  // [0:8] is the sub-list for field type_name
 }
 
 func init() { file_audit_v1_audit_proto_init() }
@@ -785,7 +1104,7 @@ func file_audit_v1_audit_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_audit_v1_audit_proto_rawDesc), len(file_audit_v1_audit_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   7,
+			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
