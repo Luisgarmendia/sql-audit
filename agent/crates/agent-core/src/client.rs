@@ -419,12 +419,23 @@ impl Reporter {
                     continue;
                 }
             };
-            let batches = batch_inventory(
+            let batches = match batch_inventory(
                 &self.cfg.instance_id,
                 &snapshot.database_name,
                 &tables,
                 INVENTORY_BATCH_TABLES,
-            );
+            ) {
+                Ok(batches) => batches,
+                Err(error) => {
+                    tracing::warn!(
+                        instance_id = %self.cfg.instance_id,
+                        database = %snapshot.database_name,
+                        error = %error,
+                        "inventory snapshot not sent; will retry next cycle"
+                    );
+                    continue;
+                }
+            };
             let response = tokio::time::timeout(
                 INVENTORY_TIMEOUT,
                 client.report_inventory(tokio_stream::iter(batches)),

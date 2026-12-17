@@ -27,8 +27,8 @@ pub use sqlserver::{
 };
 pub use sqlserver_cursor::{initial_cursor, Cursor, Position, StartFrom};
 pub use sqlserver_inventory::{
-    batch_inventory, map_inventory, ClassificationRow, InventoryColumnRow, INVENTORY_BATCH_TABLES,
-    INVENTORY_INTERVAL, INVENTORY_TIMEOUT,
+    batch_inventory, map_inventory, ClassificationRow, InventoryBatchTooLarge, InventoryColumnRow,
+    INVENTORY_BATCH_TABLES, INVENTORY_INTERVAL, INVENTORY_TIMEOUT,
 };
 pub use sqlserver_map::{category_selected, classify, normalize, AuditRow};
 
