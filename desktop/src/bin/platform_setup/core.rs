@@ -13,6 +13,7 @@ use crate::plan::{
     DESKTOP_EXE_NAME, INSTALLER_EXE_NAME,
 };
 use crate::sys;
+use crate::upgrade::{self, Item, Ops, RealOps};
 
 #[derive(Debug, Clone)]
 pub struct Session {
@@ -292,9 +293,11 @@ fn wait_for_service_stopped(on_line: &mut dyn FnMut(String)) -> Result<(), Strin
 /// Returns whether an existing installation is being upgraded.
 fn prepare_existing_install(
     cfg: &InstallConfig,
+    ops: &mut dyn Ops,
     on_line: &mut dyn FnMut(String),
-) -> Result<bool, String> {
+) -> Result<Prepared, String> {
     let mut upgraded = false;
+    let mut service_was_running = false;
     let service = sys::query_service_status()?;
     match plan::service_decision(service.as_ref(), &cfg.install_dir) {
         plan::ServiceDecision::Absent => {
@@ -329,6 +332,7 @@ fn prepare_existing_install(
         }
         plan::ServiceDecision::WaitStop => {
             upgraded = true;
+            service_was_running = true;
             on_line(format!(
                 "[INFO] service decision: owned service {} stop pending (binPath: {})",
                 plan::SERVICE_NAME,
@@ -346,6 +350,7 @@ fn prepare_existing_install(
         }
         plan::ServiceDecision::Stop => {
             upgraded = true;
+            service_was_running = true;
             on_line(format!(
                 "[INFO] service decision: owned service {} running (binPath: {}); stopping",
                 plan::SERVICE_NAME,
@@ -375,10 +380,19 @@ fn prepare_existing_install(
     }
     if sys::terminate_desktop()? {
         on_line("[OK] terminated running sql-audit-desktop.exe".to_string());
+        upgrade::wait_for_desktop_exit(ops, on_line)?;
     } else {
         on_line("[INFO] no running sql-audit-desktop.exe process".to_string());
     }
-    Ok(upgraded)
+    Ok(Prepared {
+        upgraded,
+        service_was_running,
+    })
+}
+
+struct Prepared {
+    upgraded: bool,
+    service_was_running: bool,
 }
 
 struct CopyStats {
@@ -525,7 +539,9 @@ pub fn install(
         "[INFO] Installing SQL Audit Platform to {}",
         cfg.install_dir.display()
     ));
-    let mut upgraded = prepare_existing_install(cfg, on_line)?;
+    let mut ops = RealOps;
+    let prepared = prepare_existing_install(cfg, &mut ops, on_line)?;
+    let mut upgraded = prepared.upgraded;
     if migrate_legacy_data(&cfg.data_dir, on_line) {
         upgraded = true;
     }
@@ -537,37 +553,37 @@ pub fn install(
     }
     std::fs::create_dir_all(&cfg.install_dir)
         .map_err(|e| format!("cannot create {}: {e}", cfg.install_dir.display()))?;
-    copy_file(
-        &session.dir.join(CONTROLD_EXE_NAME),
-        &cfg.install_dir.join(CONTROLD_EXE_NAME),
-    )?;
-    copy_file(
-        &session.dir.join(DESKTOP_EXE_NAME),
-        &cfg.install_dir.join(DESKTOP_EXE_NAME),
-    )?;
+    let agent_bin_dir = cfg.agent_bin_dir();
+    std::fs::create_dir_all(&agent_bin_dir)
+        .map_err(|e| format!("cannot create {}: {e}", agent_bin_dir.display()))?;
+    let mut items = vec![
+        Item {
+            src: session.dir.join(CONTROLD_EXE_NAME),
+            dst: cfg.install_dir.join(CONTROLD_EXE_NAME),
+        },
+        Item {
+            src: session.dir.join(DESKTOP_EXE_NAME),
+            dst: cfg.install_dir.join(DESKTOP_EXE_NAME),
+        },
+    ];
+    let payload_agent_dir = session.dir.join(AGENT_BIN_DIR);
+    let mut agent_bins = 0;
+    for name in ["agent-bin.exe", "sqlaudit-agent-setup.exe", "agent-bin"] {
+        let src = payload_agent_dir.join(name);
+        if src.is_file() {
+            items.push(Item {
+                src,
+                dst: agent_bin_dir.join(name),
+            });
+            agent_bins += 1;
+        }
+    }
+    upgrade::replace_all(&mut ops, &items, prepared.service_was_running, on_line)?;
     on_line(format!(
         "[OK] copied controld.exe and sql-audit-desktop.exe to {}",
         cfg.install_dir.display()
     ));
-
-    let payload_agent_dir = session.dir.join(AGENT_BIN_DIR);
-    let agent_bin_dir = cfg.agent_bin_dir();
-    std::fs::create_dir_all(&agent_bin_dir)
-        .map_err(|e| format!("cannot create {}: {e}", agent_bin_dir.display()))?;
-    let mut copied_agent_bins = 0;
-    for name in ["agent-bin.exe", "sqlaudit-agent-setup.exe"] {
-        let src = payload_agent_dir.join(name);
-        if src.is_file() {
-            copy_file(&src, &agent_bin_dir.join(name))?;
-            copied_agent_bins += 1;
-        }
-    }
-    let linux_agent = payload_agent_dir.join("agent-bin");
-    if linux_agent.is_file() {
-        copy_file(&linux_agent, &agent_bin_dir.join("agent-bin"))?;
-        copied_agent_bins += 1;
-    }
-    if copied_agent_bins == 0 {
+    if agent_bins == 0 {
         on_line(format!(
             "[WARN] payload has no agent factory binaries for {}",
             agent_bin_dir.display()
