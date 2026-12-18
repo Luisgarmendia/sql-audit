@@ -861,8 +861,8 @@ func TestAgentsEndpoint(t *testing.T) {
 		second["latest_version"] != "dev" || second["update_available"] != false {
 		t.Fatalf("unexpected ag2 row: %#v", second)
 	}
-	if len(first) != 10 || first["revoked"] != false || first["revoked_at"] != nil {
-		t.Fatalf("agent row has %d keys, want 10 (incl. revoked, revoked_at): %#v", len(first), first)
+	if len(first) != 11 || first["revoked"] != false || first["revoked_at"] != nil {
+		t.Fatalf("agent row has %d keys, want 11 (incl. revoked, revoked_at, update_target): %#v", len(first), first)
 	}
 }
 

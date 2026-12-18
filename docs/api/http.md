@@ -270,6 +270,7 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
 | GET | `/api/instances/{id}/agent-bundle` | instances (admin only) | `factory.go:251` → `factory.go:220` `handleInstanceSub` |
 | GET | `/api/instances/{id}/agent-installer` | instances (admin only) | `factory.go:251` → `factory.go:412` `serveInstaller` |
 | GET | `/api/agents` | read-only | `handler.go:203` → `handler.go:592` `handleAgents` |
+| POST, DELETE | `/api/agents/{id}/update` | admin | `handler.go` → `agent_update.go` `handleAgentSub` |
 | GET | `/api/update` | read-only | `handler.go:215` → `update.go:22` `handleUpdate` |
 | GET | `/api/databases` | read-only | `handler.go:197` → `handler.go:552` `handleDatabases` |
 
@@ -280,8 +281,21 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   agent factory (`factory.go:121` `handleCreateInstance`).
 - **Agents.** Array of `agentResponse`: `id`, `instance_id`, `version`,
   `status`, `online`, `last_seen_at`, `latest_version`, `update_available`,
-  `revoked`, `revoked_at` (`handler.go:572`). `online` means the agent was seen
-  within `agentOnlineWindow` (2 minutes, `handler.go:70`).
+  `revoked`, `revoked_at`, `update_target` (`handler.go` `agentResponse`).
+  `online` means the agent was seen within `agentOnlineWindow` (2 minutes,
+  `handler.go:70`). `update_target` is the version the operator asked the
+  agent to update to, empty when none; the other fields are unchanged.
+- **Agent update target.** `POST /api/agents/{id}/update` (admin; `{id}` is the
+  agent `id` of `GET /api/agents`) sets the agent's update target to the control
+  plane's own version and returns `202`
+  `{"agent_id":"<id>","target_version":"<version>"}`. An unknown agent is `404`
+  `{"error":"agent not found"}`; an agent whose reported version is not strictly
+  older than the control plane's is `409` `{"error":"agent is up to date"}` and
+  nothing is stored. `DELETE /api/agents/{id}/update` (admin) clears the target
+  and returns `204` with no body. The target is stored in `agents.update_target`
+  (migration `0014`, additive) and survives a restart; the agent receives it as
+  `HeartbeatResponse.apply_update_version` on its next heartbeat (see
+  `grpc-audit.md`).
 - **Update status.** `updateResponse` (`update.go:13`): `current_version`,
   `latest_version`, `update_available`, `checked_at`, `error`. `latest_version`
   is the signature-verified descriptor version or empty, `checked_at` is

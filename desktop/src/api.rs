@@ -536,6 +536,17 @@ pub struct Agent {
     pub revoked: bool,
     #[serde(default)]
     pub revoked_at: Option<String>,
+    /// Version the operator asked this agent to update to; empty when none.
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub update_target: String,
+}
+
+impl Agent {
+    /// Pending update target, or `None` when no update was requested.
+    pub fn pending_target(&self) -> Option<&str> {
+        let target = self.update_target.trim();
+        (!target.is_empty()).then_some(target)
+    }
 }
 
 /// Formats a version as `v<version>` (without doubling an existing `v`).
@@ -663,6 +674,39 @@ pub fn apply_update(base: &str, token: &str, tls: &TlsConfig) -> Result<UpdateAp
         UPDATE_APPLY_PATH,
         None,
         UPDATE_APPLY_TIMEOUT,
+    )?;
+    serde_json::from_slice(&body)
+        .map_err(|err| format!("Respuesta no válida del plano de control en {base}: {err}"))
+}
+
+/// `POST /api/agents/{id}/update`: the control plane recorded the target the
+/// agent receives on its next heartbeat.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct AgentUpdate {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub agent_id: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub target_version: String,
+}
+
+pub fn agent_update_path(agent_id: &str) -> String {
+    format!("/api/agents/{}/update", encode_query_value(agent_id))
+}
+
+pub fn update_agent(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    agent_id: &str,
+) -> Result<AgentUpdate, String> {
+    let body = send_request(
+        base,
+        token,
+        tls,
+        "POST",
+        &agent_update_path(agent_id),
+        None,
+        ACTION_TIMEOUT,
     )?;
     serde_json::from_slice(&body)
         .map_err(|err| format!("Respuesta no válida del plano de control en {base}: {err}"))
@@ -5352,6 +5396,33 @@ mod tests {
         assert_eq!(unknown.failure(), None);
         assert_eq!(unknown.offered_latest(), None);
         assert_eq!(unknown.checked_label(now), "sin comprobar todavía");
+    }
+
+    #[test]
+    fn agent_update_target_deserializes_and_defaults_to_none() {
+        let agents: Vec<Agent> = serde_json::from_str(
+            r#"[{"id":"a1","instance_id":"i","version":"0.1.0","status":"online","online":true,"last_seen_at":null,"update_available":true,"update_target":"0.2.0"},
+                {"id":"a2","instance_id":"i","version":"0.1.0","status":"online","online":true,"last_seen_at":null,"update_target":""},
+                {"id":"a3","instance_id":"i","version":"0.1.0","status":"online","online":true,"last_seen_at":null,"update_target":null},
+                {"id":"a4","instance_id":"i","version":"0.1.0","status":"online","online":true,"last_seen_at":null}]"#,
+        )
+        .unwrap();
+        assert_eq!(agents[0].pending_target(), Some("0.2.0"));
+        assert_eq!(agents[1].pending_target(), None);
+        assert_eq!(agents[2].pending_target(), None);
+        assert_eq!(agents[3].pending_target(), None);
+    }
+
+    #[test]
+    fn agent_update_response_and_path() {
+        let accepted: AgentUpdate =
+            serde_json::from_str(r#"{"agent_id":"a 1","target_version":"0.2.0"}"#).unwrap();
+        assert_eq!(accepted.agent_id, "a 1");
+        assert_eq!(accepted.target_version, "0.2.0");
+        let nulled: AgentUpdate =
+            serde_json::from_str(r#"{"agent_id":null,"target_version":null}"#).unwrap();
+        assert_eq!(nulled, AgentUpdate::default());
+        assert_eq!(agent_update_path("a 1"), "/api/agents/a%201/update");
     }
 
     #[test]

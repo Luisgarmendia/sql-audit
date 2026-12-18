@@ -164,7 +164,7 @@ rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);   // audit.proto:15
 **Behaviour**
 
 - The server upserts the agent with `instance_id`, `agent_version` and the current time (control-plane/internal/ingest/ingest.go:412-413). The agent sends `crate::VERSION` as `agent_version` (agent/crates/agent-core/src/client.rs:711-720).
-- The response is an empty `HeartbeatResponse`, so `config_changed` is always `false` today (control-plane/internal/ingest/ingest.go:418). The agent refreshes its config when the flag is true (agent/crates/agent-core/src/client.rs:811-817), and heartbeats every 30 s by default (agent/crates/agent-core/src/client.rs:36-38).
+- `config_changed` is always `false` today (control-plane/internal/ingest/ingest.go `Heartbeat`). `apply_update_version` is the agent's operator-set update target (`POST /api/agents/{id}/update`) when the reported `agent_version` is strictly older than it (`version.StrictlyNewer`), and empty otherwise; a heartbeat reporting a version equal to or newer than the target clears the target (control-plane/internal/store/agents.go `ResolveAgentUpdateTarget`). The agent refreshes its config when the flag is true (agent/crates/agent-core/src/client.rs:811-817), and heartbeats every 30 s by default (agent/crates/agent-core/src/client.rs:36-38).
 
 **Method-specific errors**
 
@@ -172,7 +172,7 @@ rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);   // audit.proto:15
 |---|---|---|---|
 | `InvalidArgument` | `instance_id is required` | The request has an empty instance id. | control-plane/internal/ingest/ingest.go:402-404 |
 | `PermissionDenied` | `instance id does not match client certificate identity` | The claimed instance id differs from the certificate identity. | control-plane/internal/ingest/ingest.go:409-411; control-plane/internal/ingest/ingest.go:106-109 |
-| `Internal` | `record heartbeat failed` | Upserting the agent failed. | control-plane/internal/ingest/ingest.go:413-416 |
+| `Internal` | `record heartbeat failed` | Upserting the agent or resolving its update target failed. | control-plane/internal/ingest/ingest.go:413-416 |
 
 ### `RenewCertificate`
 
@@ -346,7 +346,7 @@ The agent treats a summary as valid only when `accepted + rejected` equals the n
 
 `HeartbeatRequest` (audit.proto:124-127): `instance_id` (1, `string`), required (control-plane/internal/ingest/ingest.go:402-404); `agent_version` (2, `string`), stored with the agent (control-plane/internal/ingest/ingest.go:412-413).
 
-`HeartbeatResponse` (audit.proto:129-132): `config_changed` (1, `bool`), true when the agent should call `FetchConfig` again (audit.proto:130-131). The server returns an empty message, so it is false today (control-plane/internal/ingest/ingest.go:418).
+`HeartbeatResponse` (audit.proto:129-132): `config_changed` (1, `bool`), true when the agent should call `FetchConfig` again (audit.proto:130-131). The server leaves it false today. `apply_update_version` (2, `string`): the version the agent should apply from its staged update, empty when none; set only when the reported `agent_version` is strictly older than the agent's update target (control-plane/internal/ingest/ingest.go `Heartbeat`).
 
 `RenewCertificateRequest` (audit.proto:134-137): `csr_pem` (1, `bytes`), a CSR signed by a locally generated agent key (audit.proto:134-136).
 
