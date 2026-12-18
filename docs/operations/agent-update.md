@@ -15,7 +15,7 @@ of the disk buffer), next to the binary the agent runs:
 | --- | --- |
 | `agent-bin.exe.staged` + `staged.json` | Verified download and its version, size and sha256. |
 | `pending.json` | `{"from":"<old>","to":"<new>","attempts":N}` while the new binary is unconfirmed. |
-| `rejected.json` | `{"versions":[...]}` rolled back versions; never staged or applied again, a newer version is. |
+| `rejected.json` | `{"versions":[...]}` rolled back or version-mismatched versions; never staged or applied again, a newer version is. |
 
 Next to `agent-bin.exe` the agent keeps `agent-bin.exe.previous` (the binary
 before the last update) and, after a rollback, `agent-bin.exe.failed`.
@@ -51,6 +51,24 @@ leave a partial, non-runnable file. In that case the agent logs the exact state 
 `agent-bin.exe` (see Manual rollback). The service is never removed or
 re-registered; leftover `.replaced` and `*.tmp` files are removed at the next
 start.
+
+## Version check of the binary (S42)
+
+The announced version is only a claim; the binary itself is asked. Before a
+download is staged and again before it is applied, the agent runs the file with
+`--version` (10 second limit) and proceeds only when the printed version equals
+the announced one. A mismatch, a timeout or a failed start stages and applies
+nothing, removes the downloaded file (and `staged.json`), records the announced
+version in `rejected.json` and logs both versions, for example
+`update binary reports version 0.1.0, announced 0.2.0`. A newer version that is
+not rejected is still staged and applied normally.
+
+## Startup that finds the old version (S43)
+
+When `pending.json` has `from` equal to the running version and `to` different
+from it, the swap put back a binary of the old version. The agent records `to` in
+`rejected.json`, removes `pending.json`, logs it and keeps running; it never
+tries that version again. This is not a rollback and does not exit.
 
 ## Restart through service recovery
 
