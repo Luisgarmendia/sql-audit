@@ -15,6 +15,8 @@ const FIRST_DELAY: Duration = Duration::from_millis(100);
 const MAX_DELAY: Duration = Duration::from_secs(2);
 /// Windows ERROR_SHARING_VIOLATION.
 const SHARING_VIOLATION: i32 = 32;
+/// Windows ERROR_ACCESS_DENIED: what replacing an executable that is still exiting returns.
+const ACCESS_DENIED: i32 = 5;
 
 pub trait Ops {
     fn copy(&mut self, from: &Path, to: &Path) -> io::Result<u64>;
@@ -63,7 +65,7 @@ fn name(path: &Path) -> String {
 }
 
 fn is_locked(e: &io::Error) -> bool {
-    e.raw_os_error() == Some(SHARING_VIOLATION)
+    matches!(e.raw_os_error(), Some(SHARING_VIOLATION | ACCESS_DENIED))
 }
 
 /// Waits until the terminated desktop process has exited (at most [`WAIT_LIMIT`]).
@@ -90,7 +92,7 @@ pub fn wait_for_desktop_exit(
     Ok(())
 }
 
-/// Runs `f`, retrying a sharing violation with backoff for at most [`WAIT_LIMIT`].
+/// Runs `f`, retrying a sharing violation or access denied with backoff for at most [`WAIT_LIMIT`].
 fn retry<T>(ops: &mut dyn Ops, mut f: impl FnMut(&mut dyn Ops) -> io::Result<T>) -> io::Result<T> {
     let mut waited = Duration::ZERO;
     let mut delay = FIRST_DELAY;
@@ -124,7 +126,17 @@ fn place(
                 dst.display(),
                 aside.display()
             ));
-            retry(ops, |o| o.rename(from, dst))
+            if let Err(e) = retry(ops, |o| o.rename(from, dst)) {
+                // Never leave the destination name empty: put the original back.
+                return Err(match retry(ops, |o| o.rename(&aside, dst)) {
+                    Ok(()) => e,
+                    Err(r) => io::Error::other(format!(
+                        "{e}; the original is left at {} ({r})",
+                        aside.display()
+                    )),
+                });
+            }
+            Ok(())
         }
         other => other,
     }
@@ -216,8 +228,11 @@ fn replace_inner(
                 for it in items {
                     remove_quiet(&with_suffix(&it.dst, ".new"));
                 }
-                rollback(ops, done, on_line);
-                return Err(msg);
+                let failures = rollback(ops, done, on_line);
+                return Err(std::iter::once(msg)
+                    .chain(failures)
+                    .collect::<Vec<_>>()
+                    .join("; "));
             }
         }
     }
@@ -251,17 +266,47 @@ fn replace_one(
     Ok(backup)
 }
 
-fn rollback(ops: &mut dyn Ops, done: Vec<Replaced>, on_line: &mut dyn FnMut(String)) {
+/// Restores every replaced file from its backup (rename back, then copy). Returns one
+/// message per file that could not be restored; its `.bak` is kept in that case.
+fn rollback(
+    ops: &mut dyn Ops,
+    done: Vec<Replaced>,
+    on_line: &mut dyn FnMut(String),
+) -> Vec<String> {
+    let mut failures = Vec::new();
     for r in done.into_iter().rev() {
+        let aside = with_suffix(&r.dst, ".old");
         let restored = match &r.backup {
-            Some(b) => place(ops, b, &r.dst, on_line),
+            Some(b) => place(ops, b, &r.dst, on_line).or_else(|first| {
+                retry(ops, |o| o.copy(b, &r.dst))
+                    .map(|_| remove_quiet(b))
+                    .map_err(|e| format!("{first}; copy: {e}"))
+                    .map_err(io::Error::other)
+            }),
             None => std::fs::remove_file(&r.dst),
         };
         match restored {
-            Ok(()) => on_line(format!("[OK] restored {}", r.dst.display())),
-            Err(e) => on_line(format!("[WARN] cannot restore {}: {e}", r.dst.display())),
+            Ok(()) => {
+                remove_quiet(&aside);
+                on_line(format!("[OK] restored {}", r.dst.display()));
+            }
+            Err(e) => {
+                let kept = match &r.backup {
+                    Some(b) if aside.exists() => format!(
+                        "; kept {} (the original is also at {})",
+                        b.display(),
+                        aside.display()
+                    ),
+                    Some(b) => format!("; kept {} as the only remaining copy", b.display()),
+                    None => String::new(),
+                };
+                let msg = format!("could not restore {}: {e}{kept}", r.dst.display());
+                on_line(format!("[FAIL] {msg}"));
+                failures.push(msg);
+            }
         }
     }
+    failures
 }
 
 fn sha256_file(path: &Path) -> io::Result<String> {
@@ -314,11 +359,31 @@ mod tests {
         fail_rename: Vec<(String, i32)>,
         corrupt_staged: bool,
         started: usize,
+        /// OS error of the lock simulation (0 = sharing violation).
+        lock_code: i32,
+        /// final placement (<name>.new -> <name>) fails while the destination is missing.
+        fail_place_when_missing: Vec<String>,
+        /// restoring a backup (rename or copy from *.bak) fails.
+        fail_restore_rename: bool,
+        fail_restore_copy: bool,
+    }
+
+    impl Fake {
+        fn lock_err(&self) -> io::Error {
+            io::Error::from_raw_os_error(if self.lock_code == 0 {
+                SHARING_VIOLATION
+            } else {
+                self.lock_code
+            })
+        }
     }
 
     impl Ops for Fake {
         fn copy(&mut self, from: &Path, to: &Path) -> io::Result<u64> {
             self.calls.push(format!("copy {}", name(to)));
+            if self.fail_restore_copy && name(from).ends_with(".bak") {
+                return Err(io::Error::from_raw_os_error(21));
+            }
             let n = std::fs::copy(from, to)?;
             if self.corrupt_staged && name(to).ends_with(".new") {
                 std::fs::write(to, b"corrupt")?;
@@ -332,11 +397,20 @@ mod tests {
             for (f, left) in &mut self.locked_renames {
                 if *f == n && *left > 0 {
                     *left -= 1;
-                    return Err(io::Error::from_raw_os_error(SHARING_VIOLATION));
+                    return Err(self.lock_err());
                 }
             }
             if to.exists() && self.locked_while_exists.contains(&n) {
-                return Err(io::Error::from_raw_os_error(SHARING_VIOLATION));
+                return Err(self.lock_err());
+            }
+            if self.fail_restore_rename && name(from).ends_with(".bak") {
+                return Err(io::Error::from_raw_os_error(21));
+            }
+            if !to.exists()
+                && name(from).ends_with(".new")
+                && self.fail_place_when_missing.contains(&n)
+            {
+                return Err(io::Error::from_raw_os_error(21));
             }
             for (f, code) in &self.fail_rename {
                 if *f == n {
@@ -474,7 +548,7 @@ mod tests {
             ],
         );
         let mut ops = Fake {
-            fail_rename: vec![("c.exe".into(), 5)],
+            fail_rename: vec![("c.exe".into(), 21)],
             ..Default::default()
         };
         let mut lines = Vec::new();
@@ -482,7 +556,15 @@ mod tests {
         let state: Vec<_> = items.iter().map(|i| read(&i.dst)).collect();
         let stray = std::fs::read_dir(root.join("dst")).unwrap().count();
         let _ = std::fs::remove_dir_all(&root);
-        assert!(err.contains("c.exe") && err.contains("os error 5"), "{err}");
+        assert!(
+            err.contains("c.exe") && err.contains("os error 21"),
+            "{err}"
+        );
+        assert_eq!(
+            ops.slept,
+            Duration::ZERO,
+            "a non-transient error is not retried"
+        );
         assert_eq!(
             state,
             [Some("old-a".to_string()), Some("old-b".to_string()), None]
@@ -493,6 +575,146 @@ mod tests {
             lines.iter().any(|l| l.contains("started again")),
             "{lines:?}"
         );
+    }
+
+    #[test]
+    fn access_denied_is_retried_like_a_sharing_violation() {
+        let (root, items) = setup("denied", &[("a.exe", "new", Some("old"))]);
+        let mut ops = Fake {
+            lock_code: 5,
+            locked_renames: vec![("a.exe".into(), 2)],
+            ..Default::default()
+        };
+        let r = replace_all(&mut ops, &items, false, &mut |_| {});
+        let got = read(&items[0].dst);
+        let _ = std::fs::remove_dir_all(&root);
+        r.unwrap();
+        assert_eq!(got.as_deref(), Some("new"));
+        assert_eq!(ops.calls.iter().filter(|c| *c == "sleep").count(), 2);
+    }
+
+    #[test]
+    fn access_denied_destination_is_renamed_aside() {
+        let (root, items) = setup("denied-aside", &[("a.exe", "new", Some("old"))]);
+        let mut ops = Fake {
+            lock_code: 5,
+            locked_while_exists: vec!["a.exe".into()],
+            ..Default::default()
+        };
+        let r = replace_all(&mut ops, &items, false, &mut |_| {});
+        let (got, old) = (
+            read(&items[0].dst),
+            read(&items[0].dst.with_extension("exe.old")),
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        r.unwrap();
+        assert_eq!(got.as_deref(), Some("new"));
+        assert_eq!(old.as_deref(), Some("old"));
+    }
+
+    #[test]
+    fn failed_placement_after_aside_puts_the_original_back() {
+        let (root, items) = setup("strand", &[("a.exe", "new", Some("old"))]);
+        let mut ops = Fake {
+            locked_while_exists: vec!["a.exe".into()],
+            fail_place_when_missing: vec!["a.exe".into()],
+            ..Default::default()
+        };
+        let err = replace_all(&mut ops, &items, false, &mut |_| {}).unwrap_err();
+        let names = dir_names(&root);
+        let got = read(&items[0].dst);
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(err.contains("a.exe"), "{err}");
+        assert_eq!(got.as_deref(), Some("old"));
+        assert_eq!(names, ["a.exe"]);
+    }
+
+    fn dir_names(root: &Path) -> Vec<String> {
+        let mut v: Vec<_> = std::fs::read_dir(root.join("dst"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn rollback_leaves_no_old_new_or_bak_after_a_rename_aside() {
+        let (root, items) = setup(
+            "rollback-aside",
+            &[
+                ("a.exe", "new-a", Some("old-a")),
+                ("b.exe", "new-b", Some("old-b")),
+            ],
+        );
+        let mut ops = Fake {
+            locked_while_exists: vec!["a.exe".into()],
+            fail_rename: vec![("b.exe".into(), 21)],
+            ..Default::default()
+        };
+        let err = replace_all(&mut ops, &items, false, &mut |_| {}).unwrap_err();
+        let names = dir_names(&root);
+        let state: Vec<_> = items.iter().map(|i| read(&i.dst)).collect();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(err.contains("b.exe"), "{err}");
+        assert_eq!(names, ["a.exe", "b.exe"]);
+        assert_eq!(
+            state,
+            [Some("old-a".to_string()), Some("old-b".to_string())]
+        );
+    }
+
+    fn two_files_second_fails(tag: &str, mut ops: Fake) -> (PathBuf, Vec<Item>, String) {
+        let (root, items) = setup(
+            tag,
+            &[
+                ("a.exe", "new-a", Some("old-a")),
+                ("b.exe", "new-b", Some("old-b")),
+            ],
+        );
+        ops.fail_rename.push(("b.exe".into(), 21));
+        let err = replace_all(&mut ops, &items, false, &mut |_| {}).unwrap_err();
+        (root, items, err)
+    }
+
+    #[test]
+    fn restore_falls_back_to_copying_the_backup() {
+        let (root, items, err) = two_files_second_fails(
+            "restore-copy",
+            Fake {
+                fail_restore_rename: true,
+                ..Default::default()
+            },
+        );
+        let names = dir_names(&root);
+        let got = read(&items[0].dst);
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(err.contains("b.exe"), "{err}");
+        assert_eq!(got.as_deref(), Some("old-a"));
+        assert_eq!(names, ["a.exe", "b.exe"]);
+    }
+
+    #[test]
+    fn failed_restore_is_reported_and_keeps_the_only_copy() {
+        let (root, items, err) = two_files_second_fails(
+            "restore-fail",
+            Fake {
+                fail_restore_rename: true,
+                fail_restore_copy: true,
+                ..Default::default()
+            },
+        );
+        let names = dir_names(&root);
+        let bak = read(&items[0].dst.with_extension("exe.bak"));
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(err.contains("b.exe"), "{err}");
+        assert!(
+            err.contains("could not restore") && err.contains("a.exe"),
+            "{err}"
+        );
+        assert!(err.contains("only remaining copy"), "{err}");
+        assert_eq!(bak.as_deref(), Some("old-a"));
+        assert!(names.contains(&"a.exe.bak".to_string()), "{names:?}");
     }
 
     #[test]
