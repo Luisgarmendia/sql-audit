@@ -1,0 +1,252 @@
+---
+title: Local setup
+owner: TBD
+sources:
+  - Makefile
+  - README.md
+  - CONTRIBUTING.md
+  - control-plane/go.mod
+  - control-plane/cmd/controld/main.go
+  - control-plane/internal/config/config.go
+  - control-plane/internal/svc/plan.go
+  - web/package.json
+  - web/vite.config.js
+  - desktop/Cargo.toml
+  - desktop/src/api.rs
+  - agent/Cargo.toml
+  - agent/crates/agent-bin/src/config.rs
+verified: 60577a0
+status: current
+---
+
+# Local setup
+
+From a fresh clone to a running control plane, web UI, desktop console and agent on one
+machine. Every command below is a Makefile target, a README instruction or a command of a
+package that ships in this repository. The configuration each program reads is documented
+in [config.md](config.md); deployment on a real host is in
+[deploy-and-rollback.md](deploy-and-rollback.md).
+
+```mermaid
+flowchart LR
+    subgraph machine["Developer machine"]
+        vite["Vite dev server<br/>web (npm run dev)"]
+        desktop["sql-audit-desktop"]
+        agent["agent-bin<br/>agent.conf"]
+        controld["controld<br/>HTTP :8080 · gRPC :9443"]
+        db[("controld.db<br/>SQLite")]
+    end
+    vite -->|"/api proxy"| controld
+    desktop -->|"HTTP /api<br/>bearer token"| controld
+    agent -->|"gRPC + mTLS"| controld
+    controld --> db
+```
+
+## Prerequisites
+
+The Makefile calls these tools directly (`CONTRIBUTING.md`, "Prerequisites"):
+
+| Tool | Version in the repository | Used for |
+|---|---|---|
+| Go | `go 1.26.0` (`control-plane/go.mod`) | `controld`, `packhost` |
+| Rust + Cargo | no toolchain file; edition 2021 (`agent/Cargo.toml` `[workspace.package]`, `desktop/Cargo.toml`) | agent and desktop console |
+| Node.js + npm | no version pinned: `web/package.json` declares no `engines` | web UI |
+| buf | no version pinned (`CONTRIBUTING.md`) | `make lint`, `make fmt` |
+
+The repository has no `rust-toolchain.toml` or `.nvmrc`, so the Rust and Node versions are
+whatever the developer installed; only the Go version is pinned, by `go.mod`.
+
+## Make targets
+
+Run them from the repository root (`Makefile`):
+
+| Target | What it runs |
+|---|---|
+| `make web-install` | `cd web && npm install` |
+| `make web-build` | `cd web && npm run build` |
+| `make build` | `web-build`, then `go build` in `control-plane/` with the version ldflags, then `cargo build` in `agent/` with `SQLAUDIT_VERSION=$(VERSION)` |
+| `make lint` | `buf lint` in `proto/`, `go vet ./...` in `control-plane/`, `cargo clippy --workspace -- -D warnings` in `agent/` |
+| `make fmt` | `gofmt -w .` in `control-plane/`, `cargo fmt` in `agent/`, `buf format -w` in `proto/` |
+| `make test` | `go test ./...` in `control-plane/`, `cargo test --workspace` in `agent/` |
+| `make desktop-build` | `cd desktop && cargo build` |
+| `make desktop-run` | `cd desktop && cargo run` |
+| `make host-installer` | builds the Windows host installer into `dist/` (see [deploy-and-rollback.md](deploy-and-rollback.md)) |
+
+`make build` depends on `web-build` (`Makefile` `build: web-build`), so the embedded web
+bundle is regenerated first. It does not build the desktop crate; that is
+`make desktop-build`.
+
+## First build
+
+```sh
+make web-install
+make build
+make test
+```
+
+`make build` builds the Go module (`control-plane/`) and the agent workspace (`agent/`);
+`make test` runs the Go tests and the agent workspace tests. `make lint` and `make fmt`
+additionally need `buf`.
+
+## Web UI
+
+The Svelte 5 + Vite SPA lives in `web/` (`web/package.json`: `dev` is `vite`, `build` is
+`vite build`).
+
+```sh
+cd web
+npm run dev
+```
+
+The dev server proxies `/api` to `http://127.0.0.1:8080`
+(`web/vite.config.js` `server.proxy["/api"]`, `changeOrigin: true`), so `controld` must be
+listening on its default HTTP address while you use it.
+
+The production bundle is written to `control-plane/internal/api/static`
+(`web/vite.config.js` `build.outDir`) and embedded into the Go binary with `go:embed`
+(`README.md`, "Web UI"). Rebuild it after any change under `web/`:
+
+```sh
+make web-build
+```
+
+## Running controld in the foreground
+
+The daemon is the `main` package at `control-plane/cmd/controld/main.go`. Run it from the
+Go module:
+
+```sh
+cd control-plane
+go run ./cmd/controld \
+  --data-dir ../controld-data \
+  --db-path ../controld-data/controld.db \
+  --http-addr 127.0.0.1:8080 \
+  --grpc-addr 127.0.0.1:9443
+```
+
+Flags and defaults come from `control-plane/internal/config/config.go:Load` (flags win
+over `CONTROLD_*` environment variables). The ones that matter locally:
+
+| Flag | Default in a foreground run | Notes |
+|---|---|---|
+| `--data-dir` | `controld-data` | CA, server certificate/key, master key and `admin.token`; env `CONTROLD_DATA_DIR` |
+| `--db-path` | `controld.db` (relative to the working directory) | env `CONTROLD_DB_PATH`; `controld service` instead defaults it to `<data-dir>/controld.db` |
+| `--http-addr` | `127.0.0.1:8080` | web UI and JSON API; env `CONTROLD_HTTP_ADDR` |
+| `--grpc-addr` | `127.0.0.1:9443` | agent-facing gRPC; env `CONTROLD_GRPC_ADDR` |
+| `--admin-token-file` | `<data-dir>/admin.token` | env `CONTROLD_ADMIN_TOKEN_FILE`; `CONTROLD_ADMIN_TOKEN` overrides it |
+| `--insecure` | off | development only: plaintext gRPC without mTLS or agent authentication |
+
+Every other flag (`--http-tls-cert`, `--http-tls-key`, `--http-hosts`, `--tls-cert`,
+`--tls-key`, `--tls-ca`, `--agent-binary-dir`, `--advertise-addr`, `--rules-interval`,
+`--retention-days`, `--retention-interval`, the `--smtp-*` family) is listed with its
+environment variable in [config.md](config.md).
+
+On first start the daemon creates the CA and the gRPC server certificate in the data
+directory (`control-plane/cmd/controld/main.go:run`, `openCA`) and generates or loads the
+admin bearer token (`config.AdminToken`). The web UI is served on `--http-addr`; the token
+file is what the desktop console and API clients authenticate with.
+
+`--insecure` only relaxes the server: the agent always requires an `https://` control-plane
+address and never speaks plaintext
+(`agent/crates/agent-bin/src/config.rs:Config::build`,
+`agent/crates/agent-core/src/client.rs`), so an agent still needs mTLS.
+
+The data directory holds the database, CA private key, master key and admin token. It is
+not in `.gitignore`; keep it out of commits or point `--data-dir` outside the repository.
+
+## Desktop console
+
+```sh
+make desktop-build
+make desktop-run
+```
+
+or directly (`README.md`, "Desktop app"):
+
+```sh
+cd desktop
+cargo build
+cargo run
+cargo run -- --api http://127.0.0.1:9000
+```
+
+The crate declares three binaries (`desktop/Cargo.toml`): `sql-audit-desktop`,
+`sqlaudit-agent-setup` and `sqlaudit-platform-setup`; `sql-audit-desktop` is the console.
+
+Settings (`desktop/src/api.rs`):
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `--api <url>` / `--api=<url>` | `http://127.0.0.1:8080` (`DEFAULT_API_BASE`) | API base URL, trailing `/` trimmed (`resolve_api_base`) |
+| `SQLAUDIT_API` | unset | same setting when no `--api` is given |
+| `--token`, `SQLAUDIT_TOKEN`, `--token-file`, `SQLAUDIT_TOKEN_FILE` | `controld-data/admin.token`, then platform install paths | admin bearer token (`resolve_token`) |
+| `--ca-cert`, `SQLAUDIT_CA_CERT` | unset | extra CA bundle for an HTTPS API whose certificate is not system-trusted (`resolve_ca_cert`) |
+
+## Agent configuration for local use
+
+The agent reads `agent.conf`, a `KEY=VALUE` file
+(`agent/crates/agent-bin/src/config.rs:parse_conf`). Precedence is flags >
+`SQLAUDIT_<KEY>` environment > `agent.conf` > defaults (`config.rs`, module documentation).
+
+A minimal local file:
+
+```ini
+# Local control plane (gRPC listener of a foreground controld).
+CONTROLD_ADDR=https://127.0.0.1:9443
+INSTANCE_ID=mock-instance
+
+TLS_CERT=client.crt
+TLS_KEY=client.key
+TLS_CA=ca.crt
+
+BUFFER_PATH=audit-buffer.dat
+BUFFER_MAX_MB=64
+SOURCE=mock
+POLL_SECONDS=5
+START_FROM=now
+```
+
+- `CONTROLD_ADDR` must start with `https://` (`Config::build`); the agent's own default is
+  `https://127.0.0.1:50051` (`DEFAULT_CONTROLD_ADDR`), which does not match the daemon's
+  default gRPC port `9443`, so set it explicitly.
+- Relative paths from the config file resolve against the file's directory
+  (`Layers::path`); flag and environment paths are used as given.
+- `client.crt`, `client.key` and `ca.crt` are issued by the control plane: the agent bundle
+  or installer embeds them, or `controld issue-agent --instance-id <id> --out <dir>` writes
+  them for an instance that already exists in the daemon database
+  (`control-plane/cmd/controld/main.go:issueAgent`; see
+  [deployment.md](../architecture/deployment.md), "Agent deployment").
+
+For a SQL Server source add `SOURCE=sqlserver`, `AUDIT_PATH`, and the `SQL_*` settings
+(`SQL_HOST`, `SQL_PORT`, `SQL_AUTH`, `SQL_USER`, `SQL_PASSWORD`, `SQL_TRUST_CERT`);
+`SQL_AUTH=windows` works only on Windows. The full key list is in
+[config.md](config.md).
+
+Check and run the agent in the foreground (`agent/crates/agent-bin/src/main.rs`, `HELP`):
+
+```sh
+agent-bin --config agent.conf --check
+agent-bin --config agent.conf
+```
+
+`--check` diagnoses SQL Server, the audit path and the control-plane endpoint and exits;
+`--peek <n>` prints the next `n` mapped events read-only.
+
+## Common problems
+
+| Symptom | Cause and fix |
+|---|---|
+| `/api` requests from `npm run dev` fail to connect | `controld` is not listening on `127.0.0.1:8080`; the Vite proxy target is fixed in `web/vite.config.js` |
+| Web changes do not appear in the served UI | the Go binary embeds the last built bundle; run `make web-build` |
+| `refusing to serve the admin API in plaintext on a non-loopback address; configure --http-tls-cert/--http-tls-key or bind to loopback` | `config.ValidateHTTPConfig` rejects a non-loopback `--http-addr` without TLS; bind to loopback or pass both TLS files |
+| `controld address must start with https:// (mTLS is mandatory)` | `CONTROLD_ADDR` is not an `https://` URL (`agent/crates/agent-bin/src/config.rs:Config::build`) |
+| `SQL_AUTH=windows is only supported on Windows; use SQL_AUTH=sql with SQL_USER and SQL_PASSWORD` | Windows authentication was selected on a non-Windows host (`config.rs:build_sql`) |
+| Desktop shows `No autorizado — define SQLAUDIT_TOKEN o apunta --token-file a controld-data/admin.token` | no token was found (`desktop/src/api.rs:UNAUTHORIZED_MESSAGE`); pass `--token`/`--token-file` or place `admin.token` where `resolve_token` looks |
+
+## Open questions
+
+- Document owner: TBD (owner: SQL Audit Platform maintainers).
+- No Rust or Node.js version is pinned in the repository; the supported versions are
+  TBD (owner: SQL Audit Platform maintainers).
+- The local agent bootstrap (which instance record and certificate a developer should use
+  on a single machine) is not documented; TBD (owner: agent maintainers).
