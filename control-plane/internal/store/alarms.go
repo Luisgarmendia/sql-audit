@@ -177,6 +177,31 @@ func (s *Store) CreateRule(ctx context.Context, r AlarmRule, now time.Time) (Ala
 	return r, nil
 }
 
+// UpdateRule validates and replaces the editable fields of r, keeping the
+// rule's id and created_at. It returns the stored rule.
+func (s *Store) UpdateRule(ctx context.Context, r AlarmRule) (AlarmRule, error) {
+	if err := validateRule(r); err != nil {
+		return AlarmRule{}, fmt.Errorf("update alarm rule: %w", err)
+	}
+	filter, err := json.Marshal(r.Filter)
+	if err != nil {
+		return AlarmRule{}, fmt.Errorf("encode filter: %w", err)
+	}
+	groupBy, err := json.Marshal(r.GroupBy)
+	if err != nil {
+		return AlarmRule{}, fmt.Errorf("encode group_by: %w", err)
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE alarm_rules SET name = ?, filter = ?, group_by = ?, threshold = ?,
+		window_seconds = ?, silence_minutes = ?, notify_channel = ?, notify_target = ?, enabled = ?
+		WHERE id = ?`,
+		r.Name, string(filter), string(groupBy), r.Threshold, r.WindowSeconds, r.SilenceMinutes,
+		r.NotifyChannel, r.NotifyTarget, r.Enabled, r.ID)
+	if err := requireOne(res, err, "update alarm rule "+r.ID); err != nil {
+		return AlarmRule{}, err
+	}
+	return s.GetRule(ctx, r.ID)
+}
+
 // ListRules returns all rules, oldest first.
 func (s *Store) ListRules(ctx context.Context) ([]AlarmRule, error) {
 	return s.queryRules(ctx, "")
