@@ -536,6 +536,17 @@ pub struct Agent {
     pub revoked: bool,
     #[serde(default)]
     pub revoked_at: Option<String>,
+    /// Version the operator asked this agent to update to; empty when none.
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub update_target: String,
+}
+
+impl Agent {
+    /// Pending update target, or `None` when no update was requested.
+    pub fn pending_target(&self) -> Option<&str> {
+        let target = self.update_target.trim();
+        (!target.is_empty()).then_some(target)
+    }
 }
 
 /// Formats a version as `v<version>` (without doubling an existing `v`).
@@ -574,6 +585,131 @@ pub fn update_badge(agent: &Agent) -> Option<String> {
         Some(latest) => Some(format!("actualización disponible → {latest}")),
         None => Some("actualización disponible".to_string()),
     }
+}
+
+/// `GET /api/update`: the control plane's cached update check plus its running
+/// version. The host has already verified the release signature, so the
+/// console only renders this answer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct UpdateStatus {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub current_version: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub latest_version: String,
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub update_available: bool,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub checked_at: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub error: String,
+}
+
+pub const UPDATE_PATH: &str = "/api/update";
+
+impl UpdateStatus {
+    /// Short reason of a failed check, or `None` when it succeeded.
+    pub fn failure(&self) -> Option<&str> {
+        let error = self.error.trim();
+        (!error.is_empty()).then_some(error)
+    }
+
+    /// Latest version the console may offer. A failed check never offers an
+    /// update, even if the host also set `update_available`.
+    pub fn offered_latest(&self) -> Option<&str> {
+        if self.failure().is_some() || !self.update_available {
+            return None;
+        }
+        let latest = self.latest_version.trim();
+        (!latest.is_empty()).then_some(latest)
+    }
+
+    /// `checked_at` line: an explicit never-checked state, else the age and
+    /// exact time of the last check.
+    pub fn checked_label(&self, now: DateTime<Utc>) -> String {
+        let checked = self.checked_at.trim();
+        if checked.is_empty() {
+            return "sin comprobar todavía".to_string();
+        }
+        if crate::format::parse_time(checked).is_none() {
+            return format!("comprobado {checked}");
+        }
+        format!(
+            "comprobado {} · {}",
+            crate::format::format_relative(checked, now),
+            crate::format::format_exact(checked)
+        )
+    }
+}
+
+pub fn fetch_update_status(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+) -> Result<UpdateStatus, FetchError> {
+    let agent = tls.agent(Duration::from_secs(8));
+    get_json(&agent, base, token, UPDATE_PATH)
+}
+
+pub const UPDATE_APPLY_PATH: &str = "/api/update/apply";
+
+/// `POST /api/update/apply`: the host accepted the update and is applying it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct UpdateApply {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub target_version: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub status: String,
+}
+
+/// The host downloads and verifies the installer before answering, so this
+/// call gets a longer timeout than the ordinary actions.
+const UPDATE_APPLY_TIMEOUT: Duration = Duration::from_secs(300);
+
+pub fn apply_update(base: &str, token: &str, tls: &TlsConfig) -> Result<UpdateApply, String> {
+    let body = send_request(
+        base,
+        token,
+        tls,
+        "POST",
+        UPDATE_APPLY_PATH,
+        None,
+        UPDATE_APPLY_TIMEOUT,
+    )?;
+    serde_json::from_slice(&body)
+        .map_err(|err| format!("Respuesta no válida del plano de control en {base}: {err}"))
+}
+
+/// `POST /api/agents/{id}/update`: the control plane recorded the target the
+/// agent receives on its next heartbeat.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct AgentUpdate {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub agent_id: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub target_version: String,
+}
+
+pub fn agent_update_path(agent_id: &str) -> String {
+    format!("/api/agents/{}/update", encode_query_value(agent_id))
+}
+
+pub fn update_agent(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    agent_id: &str,
+) -> Result<AgentUpdate, String> {
+    let body = send_request(
+        base,
+        token,
+        tls,
+        "POST",
+        &agent_update_path(agent_id),
+        None,
+        ACTION_TIMEOUT,
+    )?;
+    serde_json::from_slice(&body)
+        .map_err(|err| format!("Respuesta no válida del plano de control en {base}: {err}"))
 }
 
 /// Event filter of an alarm rule: a JSON object. It keeps every key it was
@@ -5194,6 +5330,114 @@ mod tests {
             update_badge(&agents[4]),
             Some("actualización disponible".to_string())
         );
+    }
+
+    #[test]
+    fn update_status_deserializes_the_five_fields_and_tolerates_missing() {
+        let status: UpdateStatus = serde_json::from_str(
+            r#"{"current_version":"0.1.6","latest_version":"0.1.7","update_available":true,"checked_at":"2026-02-01T09:00:00Z","error":""}"#,
+        )
+        .unwrap();
+        assert_eq!(status.current_version, "0.1.6");
+        assert_eq!(status.latest_version, "0.1.7");
+        assert!(status.update_available);
+        assert_eq!(status.checked_at, "2026-02-01T09:00:00Z");
+        assert_eq!(status.error, "");
+        assert_eq!(UPDATE_PATH, "/api/update");
+
+        let unknown: UpdateStatus = serde_json::from_str("{}").unwrap();
+        assert_eq!(unknown, UpdateStatus::default());
+
+        let nulled: UpdateStatus = serde_json::from_str(
+            r#"{"current_version":null,"latest_version":null,"update_available":null,"checked_at":null,"error":null}"#,
+        )
+        .unwrap();
+        assert_eq!(nulled, UpdateStatus::default());
+    }
+
+    #[test]
+    fn update_status_never_offers_an_update_on_error() {
+        let now = DateTime::parse_from_rfc3339("2026-02-01T09:05:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        // Newer signed release: offered with its checked_at.
+        let available: UpdateStatus = serde_json::from_str(
+            r#"{"current_version":"0.1.6","latest_version":"0.1.7","update_available":true,"checked_at":"2026-02-01T09:00:00Z","error":""}"#,
+        )
+        .unwrap();
+        assert_eq!(available.failure(), None);
+        assert_eq!(available.offered_latest(), Some("0.1.7"));
+        assert_eq!(
+            available.checked_label(now),
+            "comprobado hace 5 min · 2026-02-01 09:00:00 UTC"
+        );
+
+        // Same (or older) release: nothing to offer.
+        let current: UpdateStatus = serde_json::from_str(
+            r#"{"current_version":"0.1.6","latest_version":"0.1.6","update_available":false,"checked_at":"2026-02-01T09:00:00Z","error":""}"#,
+        )
+        .unwrap();
+        assert_eq!(current.offered_latest(), None);
+
+        // A failed check is never an available update, even if the host also
+        // set update_available.
+        let failed: UpdateStatus = serde_json::from_str(
+            r#"{"current_version":"0.1.6","latest_version":"0.1.7","update_available":true,"checked_at":"2026-02-01T09:00:00Z","error":"firma no válida"}"#,
+        )
+        .unwrap();
+        assert_eq!(failed.failure(), Some("firma no válida"));
+        assert_eq!(failed.offered_latest(), None);
+
+        // Never checked: explicit unknown state, no error and no offer.
+        let unknown = UpdateStatus {
+            current_version: "0.1.6".to_string(),
+            ..UpdateStatus::default()
+        };
+        assert_eq!(unknown.failure(), None);
+        assert_eq!(unknown.offered_latest(), None);
+        assert_eq!(unknown.checked_label(now), "sin comprobar todavía");
+    }
+
+    #[test]
+    fn agent_update_target_deserializes_and_defaults_to_none() {
+        let agents: Vec<Agent> = serde_json::from_str(
+            r#"[{"id":"a1","instance_id":"i","version":"0.1.0","status":"online","online":true,"last_seen_at":null,"update_available":true,"update_target":"0.2.0"},
+                {"id":"a2","instance_id":"i","version":"0.1.0","status":"online","online":true,"last_seen_at":null,"update_target":""},
+                {"id":"a3","instance_id":"i","version":"0.1.0","status":"online","online":true,"last_seen_at":null,"update_target":null},
+                {"id":"a4","instance_id":"i","version":"0.1.0","status":"online","online":true,"last_seen_at":null}]"#,
+        )
+        .unwrap();
+        assert_eq!(agents[0].pending_target(), Some("0.2.0"));
+        assert_eq!(agents[1].pending_target(), None);
+        assert_eq!(agents[2].pending_target(), None);
+        assert_eq!(agents[3].pending_target(), None);
+    }
+
+    #[test]
+    fn agent_update_response_and_path() {
+        let accepted: AgentUpdate =
+            serde_json::from_str(r#"{"agent_id":"a 1","target_version":"0.2.0"}"#).unwrap();
+        assert_eq!(accepted.agent_id, "a 1");
+        assert_eq!(accepted.target_version, "0.2.0");
+        let nulled: AgentUpdate =
+            serde_json::from_str(r#"{"agent_id":null,"target_version":null}"#).unwrap();
+        assert_eq!(nulled, AgentUpdate::default());
+        assert_eq!(agent_update_path("a 1"), "/api/agents/a%201/update");
+    }
+
+    #[test]
+    fn update_apply_deserializes_the_accepted_target() {
+        let accepted: UpdateApply =
+            serde_json::from_str(r#"{"target_version":"0.1.7","status":"applying"}"#).unwrap();
+        assert_eq!(accepted.target_version, "0.1.7");
+        assert_eq!(accepted.status, "applying");
+        assert_eq!(UPDATE_APPLY_PATH, "/api/update/apply");
+
+        let unknown: UpdateApply = serde_json::from_str("{}").unwrap();
+        assert_eq!(unknown, UpdateApply::default());
+        let nulled: UpdateApply =
+            serde_json::from_str(r#"{"target_version":null,"status":null}"#).unwrap();
+        assert_eq!(nulled, UpdateApply::default());
     }
 }
 

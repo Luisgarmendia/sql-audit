@@ -1,0 +1,105 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Publish ${{ github.ref_name }}
+    runs-on: windows-latest
+    environment: release
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: control-plane/go.mod
+          cache-dependency-path: control-plane/go.sum
+
+      - name: Install web dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Ensure GNU make
+        shell: pwsh
+        run: |
+          if (-not (Get-Command make -ErrorAction SilentlyContinue)) {
+            choco install make -y
+          }
+
+      - name: Build release artifacts
+        shell: bash
+        run: make release VERSION="${GITHUB_REF_NAME#v}"
+
+      - name: Sign and verify update descriptor
+        shell: bash
+        env:
+          SQLAUDIT_UPDATE_SIGNING_KEY: ${{ secrets.SQLAUDIT_UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "${SQLAUDIT_UPDATE_SIGNING_KEY:-}" ]; then
+            echo "SQLAUDIT_UPDATE_SIGNING_KEY is not set; refusing to publish an unsigned update descriptor" >&2
+            exit 1
+          fi
+          cd control-plane
+          go run ./cmd/releasesign -latest ../dist/latest.json
+          go run ./cmd/releasesign -latest ../dist/latest.json -verify
+
+      - name: Verify release artifacts
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          $latestPath = 'dist/latest.json'
+          if (-not (Test-Path $latestPath)) { throw "missing $latestPath" }
+          $latest = Get-Content $latestPath -Raw | ConvertFrom-Json
+          if ($latest.version -ne $version) {
+            throw "latest.json version '$($latest.version)' does not match tag version '$version'"
+          }
+          $installerName = "sqlaudit-platform-setup-$version.exe"
+          $manifestName = "sqlaudit-platform-setup-$version.manifest.json"
+          if ($latest.installer -ne $installerName) {
+            throw "latest.json installer '$($latest.installer)' does not match '$installerName'"
+          }
+          if ($latest.manifest -ne $manifestName) {
+            throw "latest.json manifest '$($latest.manifest)' does not match '$manifestName'"
+          }
+          $installer = Join-Path 'dist' $installerName
+          if (-not (Test-Path $installer)) { throw "missing $installer" }
+          $sha = (Get-FileHash -Algorithm SHA256 $installer).Hash.ToLowerInvariant()
+          if ($sha -ne $latest.sha256) {
+            throw "installer sha256 '$sha' does not match latest.json sha256 '$($latest.sha256)'"
+          }
+          foreach ($asset in @($installerName, "$installerName.sha256", $manifestName, 'latest.json', 'latest.json.sig')) {
+            if (-not (Test-Path (Join-Path 'dist' $asset))) { throw "missing release asset $asset" }
+          }
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          assets=(
+            "dist/sqlaudit-platform-setup-$version.exe"
+            "dist/sqlaudit-platform-setup-$version.exe.sha256"
+            "dist/sqlaudit-platform-setup-$version.manifest.json"
+            "dist/latest.json"
+            "dist/latest.json.sig"
+          )
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "${assets[@]}" \
+              --title "$GITHUB_REF_NAME" \
+              --generate-notes
+          fi

@@ -35,6 +35,7 @@ Application logo sources and generated icons (SVG, PNGs, ICO) live in `brand/`; 
 | `make fmt`         | `gofmt`, `cargo fmt`, `buf format`                           |
 | `make test`        | `go test` + `cargo test`                                     |
 | `make host-installer` | build the Windows host installer into `dist/`              |
+| `make release`     | host installer + `latest.json` (requires `VERSION=X.Y.Z`)    |
 
 ## Web UI
 

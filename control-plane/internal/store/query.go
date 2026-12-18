@@ -383,7 +383,7 @@ func (s *Store) ListDatabases(ctx context.Context, instanceID string) ([]Databas
 
 // ListAgents returns every registered agent, ordered by id.
 func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT a.id, a.instance_id, a.version, a.status, a.last_seen_at, i.revoked_at
+	rows, err := s.db.QueryContext(ctx, `SELECT a.id, a.instance_id, a.version, a.status, a.last_seen_at, i.revoked_at, a.update_target
 		FROM agents a LEFT JOIN instances i ON i.id = a.instance_id ORDER BY a.id`)
 	if err != nil {
 		return nil, fmt.Errorf("list agents: %w", err)
@@ -393,7 +393,7 @@ func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
 	for rows.Next() {
 		var a Agent
 		var seen, revoked sql.NullString
-		if err := rows.Scan(&a.ID, &a.InstanceID, &a.Version, &a.Status, &seen, &revoked); err != nil {
+		if err := rows.Scan(&a.ID, &a.InstanceID, &a.Version, &a.Status, &seen, &revoked, &a.UpdateTarget); err != nil {
 			return nil, fmt.Errorf("scan agent: %w", err)
 		}
 		if revoked.Valid {

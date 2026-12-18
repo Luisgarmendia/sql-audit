@@ -902,8 +902,10 @@ type HeartbeatResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// True when the agent should call FetchConfig again.
 	ConfigChanged bool `protobuf:"varint,1,opt,name=config_changed,json=configChanged,proto3" json:"config_changed,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// Version the agent should apply from its staged update; empty when none.
+	ApplyUpdateVersion string `protobuf:"bytes,2,opt,name=apply_update_version,json=applyUpdateVersion,proto3" json:"apply_update_version,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *HeartbeatResponse) Reset() {
@@ -941,6 +943,13 @@ func (x *HeartbeatResponse) GetConfigChanged() bool {
 		return x.ConfigChanged
 	}
 	return false
+}
+
+func (x *HeartbeatResponse) GetApplyUpdateVersion() string {
+	if x != nil {
+		return x.ApplyUpdateVersion
+	}
+	return ""
 }
 
 // RenewCertificateRequest carries a CSR signed by a locally generated agent key.
@@ -1050,6 +1059,199 @@ func (x *RenewCertificateResponse) GetNotAfterUnix() int64 {
 	return 0
 }
 
+// GetAgentUpdateInfoRequest asks for the agent update the control plane serves.
+type GetAgentUpdateInfoRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetAgentUpdateInfoRequest) Reset() {
+	*x = GetAgentUpdateInfoRequest{}
+	mi := &file_audit_v1_audit_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetAgentUpdateInfoRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetAgentUpdateInfoRequest) ProtoMessage() {}
+
+func (x *GetAgentUpdateInfoRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_audit_v1_audit_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetAgentUpdateInfoRequest.ProtoReflect.Descriptor instead.
+func (*GetAgentUpdateInfoRequest) Descriptor() ([]byte, []int) {
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{13}
+}
+
+// GetAgentUpdateInfoResponse describes the agent binary DownloadAgentUpdate
+// streams. version is the control-plane product version the binary was built
+// with, sha256 is the lowercase hex digest of the exact served bytes and size
+// is their length in bytes.
+type GetAgentUpdateInfoResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Available     bool                   `protobuf:"varint,1,opt,name=available,proto3" json:"available,omitempty"`
+	Version       string                 `protobuf:"bytes,2,opt,name=version,proto3" json:"version,omitempty"`
+	Sha256        string                 `protobuf:"bytes,3,opt,name=sha256,proto3" json:"sha256,omitempty"`
+	Size          uint64                 `protobuf:"varint,4,opt,name=size,proto3" json:"size,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetAgentUpdateInfoResponse) Reset() {
+	*x = GetAgentUpdateInfoResponse{}
+	mi := &file_audit_v1_audit_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetAgentUpdateInfoResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetAgentUpdateInfoResponse) ProtoMessage() {}
+
+func (x *GetAgentUpdateInfoResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_audit_v1_audit_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetAgentUpdateInfoResponse.ProtoReflect.Descriptor instead.
+func (*GetAgentUpdateInfoResponse) Descriptor() ([]byte, []int) {
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *GetAgentUpdateInfoResponse) GetAvailable() bool {
+	if x != nil {
+		return x.Available
+	}
+	return false
+}
+
+func (x *GetAgentUpdateInfoResponse) GetVersion() string {
+	if x != nil {
+		return x.Version
+	}
+	return ""
+}
+
+func (x *GetAgentUpdateInfoResponse) GetSha256() string {
+	if x != nil {
+		return x.Sha256
+	}
+	return ""
+}
+
+func (x *GetAgentUpdateInfoResponse) GetSize() uint64 {
+	if x != nil {
+		return x.Size
+	}
+	return 0
+}
+
+// DownloadAgentUpdateRequest asks for the agent binary.
+type DownloadAgentUpdateRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DownloadAgentUpdateRequest) Reset() {
+	*x = DownloadAgentUpdateRequest{}
+	mi := &file_audit_v1_audit_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DownloadAgentUpdateRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DownloadAgentUpdateRequest) ProtoMessage() {}
+
+func (x *DownloadAgentUpdateRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_audit_v1_audit_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DownloadAgentUpdateRequest.ProtoReflect.Descriptor instead.
+func (*DownloadAgentUpdateRequest) Descriptor() ([]byte, []int) {
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{15}
+}
+
+// DownloadAgentUpdateResponse is one chunk of the agent binary. Concatenating
+// every chunk of one stream yields the exact file described by
+// GetAgentUpdateInfo; no chunk exceeds 1 MiB.
+type DownloadAgentUpdateResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Data          []byte                 `protobuf:"bytes,1,opt,name=data,proto3" json:"data,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DownloadAgentUpdateResponse) Reset() {
+	*x = DownloadAgentUpdateResponse{}
+	mi := &file_audit_v1_audit_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DownloadAgentUpdateResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DownloadAgentUpdateResponse) ProtoMessage() {}
+
+func (x *DownloadAgentUpdateResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_audit_v1_audit_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DownloadAgentUpdateResponse.ProtoReflect.Descriptor instead.
+func (*DownloadAgentUpdateResponse) Descriptor() ([]byte, []int) {
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *DownloadAgentUpdateResponse) GetData() []byte {
+	if x != nil {
+		return x.Data
+	}
+	return nil
+}
+
 var File_audit_v1_audit_proto protoreflect.FileDescriptor
 
 const file_audit_v1_audit_proto_rawDesc = "" +
@@ -1137,15 +1339,25 @@ const file_audit_v1_audit_proto_rawDesc = "" +
 	"\x10HeartbeatRequest\x12\x1f\n" +
 	"\vinstance_id\x18\x01 \x01(\tR\n" +
 	"instanceId\x12#\n" +
-	"\ragent_version\x18\x02 \x01(\tR\fagentVersion\":\n" +
+	"\ragent_version\x18\x02 \x01(\tR\fagentVersion\"l\n" +
 	"\x11HeartbeatResponse\x12%\n" +
-	"\x0econfig_changed\x18\x01 \x01(\bR\rconfigChanged\"2\n" +
+	"\x0econfig_changed\x18\x01 \x01(\bR\rconfigChanged\x120\n" +
+	"\x14apply_update_version\x18\x02 \x01(\tR\x12applyUpdateVersion\"2\n" +
 	"\x17RenewCertificateRequest\x12\x17\n" +
 	"\acsr_pem\x18\x01 \x01(\fR\x06csrPem\"\x86\x01\n" +
 	"\x18RenewCertificateResponse\x12'\n" +
 	"\x0fcertificate_pem\x18\x01 \x01(\fR\x0ecertificatePem\x12\x1b\n" +
 	"\tchain_pem\x18\x02 \x01(\fR\bchainPem\x12$\n" +
-	"\x0enot_after_unix\x18\x03 \x01(\x03R\fnotAfterUnix*q\n" +
+	"\x0enot_after_unix\x18\x03 \x01(\x03R\fnotAfterUnix\"\x1b\n" +
+	"\x19GetAgentUpdateInfoRequest\"\x80\x01\n" +
+	"\x1aGetAgentUpdateInfoResponse\x12\x1c\n" +
+	"\tavailable\x18\x01 \x01(\bR\tavailable\x12\x18\n" +
+	"\aversion\x18\x02 \x01(\tR\aversion\x12\x16\n" +
+	"\x06sha256\x18\x03 \x01(\tR\x06sha256\x12\x12\n" +
+	"\x04size\x18\x04 \x01(\x04R\x04size\"\x1c\n" +
+	"\x1aDownloadAgentUpdateRequest\"1\n" +
+	"\x1bDownloadAgentUpdateResponse\x12\x12\n" +
+	"\x04data\x18\x01 \x01(\fR\x04data*q\n" +
 	"\x06Engine\x12\x16\n" +
 	"\x12ENGINE_UNSPECIFIED\x10\x00\x12\x15\n" +
 	"\x11ENGINE_SQL_SERVER\x10\x01\x12\x13\n" +
@@ -1158,13 +1370,15 @@ const file_audit_v1_audit_proto_rawDesc = "" +
 	"\fCATEGORY_DDL\x10\x02\x12\x10\n" +
 	"\fCATEGORY_DML\x10\x03\x12\x17\n" +
 	"\x13CATEGORY_PERMISSION\x10\x04\x12\x12\n" +
-	"\x0eCATEGORY_ADMIN\x10\x052\x85\x03\n" +
+	"\x0eCATEGORY_ADMIN\x10\x052\xcc\x04\n" +
 	"\fAuditService\x12?\n" +
 	"\fReportEvents\x12\x14.audit.v1.AuditEvent\x1a\x17.audit.v1.ReportSummary(\x01\x12O\n" +
 	"\x0fReportInventory\x12\x18.audit.v1.InventoryBatch\x1a .audit.v1.ReportInventorySummary(\x01\x12B\n" +
 	"\vFetchConfig\x12\x1c.audit.v1.FetchConfigRequest\x1a\x15.audit.v1.AuditConfig\x12D\n" +
 	"\tHeartbeat\x12\x1a.audit.v1.HeartbeatRequest\x1a\x1b.audit.v1.HeartbeatResponse\x12Y\n" +
-	"\x10RenewCertificate\x12!.audit.v1.RenewCertificateRequest\x1a\".audit.v1.RenewCertificateResponseB@Z>github.com/sqlaudit/control-plane/internal/pb/audit/v1;auditv1b\x06proto3"
+	"\x10RenewCertificate\x12!.audit.v1.RenewCertificateRequest\x1a\".audit.v1.RenewCertificateResponse\x12_\n" +
+	"\x12GetAgentUpdateInfo\x12#.audit.v1.GetAgentUpdateInfoRequest\x1a$.audit.v1.GetAgentUpdateInfoResponse\x12d\n" +
+	"\x13DownloadAgentUpdate\x12$.audit.v1.DownloadAgentUpdateRequest\x1a%.audit.v1.DownloadAgentUpdateResponse0\x01B@Z>github.com/sqlaudit/control-plane/internal/pb/audit/v1;auditv1b\x06proto3"
 
 var (
 	file_audit_v1_audit_proto_rawDescOnce sync.Once
@@ -1179,28 +1393,32 @@ func file_audit_v1_audit_proto_rawDescGZIP() []byte {
 }
 
 var file_audit_v1_audit_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_audit_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_audit_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
 var file_audit_v1_audit_proto_goTypes = []any{
-	(Engine)(0),                      // 0: audit.v1.Engine
-	(Category)(0),                    // 1: audit.v1.Category
-	(*AuditEvent)(nil),               // 2: audit.v1.AuditEvent
-	(*ReportSummary)(nil),            // 3: audit.v1.ReportSummary
-	(*InventoryBatch)(nil),           // 4: audit.v1.InventoryBatch
-	(*InventoryTable)(nil),           // 5: audit.v1.InventoryTable
-	(*InventoryColumn)(nil),          // 6: audit.v1.InventoryColumn
-	(*ReportInventorySummary)(nil),   // 7: audit.v1.ReportInventorySummary
-	(*AuditConfig)(nil),              // 8: audit.v1.AuditConfig
-	(*ExclusionRule)(nil),            // 9: audit.v1.ExclusionRule
-	(*FetchConfigRequest)(nil),       // 10: audit.v1.FetchConfigRequest
-	(*HeartbeatRequest)(nil),         // 11: audit.v1.HeartbeatRequest
-	(*HeartbeatResponse)(nil),        // 12: audit.v1.HeartbeatResponse
-	(*RenewCertificateRequest)(nil),  // 13: audit.v1.RenewCertificateRequest
-	(*RenewCertificateResponse)(nil), // 14: audit.v1.RenewCertificateResponse
-	(*timestamppb.Timestamp)(nil),    // 15: google.protobuf.Timestamp
+	(Engine)(0),                         // 0: audit.v1.Engine
+	(Category)(0),                       // 1: audit.v1.Category
+	(*AuditEvent)(nil),                  // 2: audit.v1.AuditEvent
+	(*ReportSummary)(nil),               // 3: audit.v1.ReportSummary
+	(*InventoryBatch)(nil),              // 4: audit.v1.InventoryBatch
+	(*InventoryTable)(nil),              // 5: audit.v1.InventoryTable
+	(*InventoryColumn)(nil),             // 6: audit.v1.InventoryColumn
+	(*ReportInventorySummary)(nil),      // 7: audit.v1.ReportInventorySummary
+	(*AuditConfig)(nil),                 // 8: audit.v1.AuditConfig
+	(*ExclusionRule)(nil),               // 9: audit.v1.ExclusionRule
+	(*FetchConfigRequest)(nil),          // 10: audit.v1.FetchConfigRequest
+	(*HeartbeatRequest)(nil),            // 11: audit.v1.HeartbeatRequest
+	(*HeartbeatResponse)(nil),           // 12: audit.v1.HeartbeatResponse
+	(*RenewCertificateRequest)(nil),     // 13: audit.v1.RenewCertificateRequest
+	(*RenewCertificateResponse)(nil),    // 14: audit.v1.RenewCertificateResponse
+	(*GetAgentUpdateInfoRequest)(nil),   // 15: audit.v1.GetAgentUpdateInfoRequest
+	(*GetAgentUpdateInfoResponse)(nil),  // 16: audit.v1.GetAgentUpdateInfoResponse
+	(*DownloadAgentUpdateRequest)(nil),  // 17: audit.v1.DownloadAgentUpdateRequest
+	(*DownloadAgentUpdateResponse)(nil), // 18: audit.v1.DownloadAgentUpdateResponse
+	(*timestamppb.Timestamp)(nil),       // 19: google.protobuf.Timestamp
 }
 var file_audit_v1_audit_proto_depIdxs = []int32{
-	15, // 0: audit.v1.AuditEvent.occurred_at:type_name -> google.protobuf.Timestamp
-	15, // 1: audit.v1.AuditEvent.received_at:type_name -> google.protobuf.Timestamp
+	19, // 0: audit.v1.AuditEvent.occurred_at:type_name -> google.protobuf.Timestamp
+	19, // 1: audit.v1.AuditEvent.received_at:type_name -> google.protobuf.Timestamp
 	0,  // 2: audit.v1.AuditEvent.engine:type_name -> audit.v1.Engine
 	1,  // 3: audit.v1.AuditEvent.category:type_name -> audit.v1.Category
 	5,  // 4: audit.v1.InventoryBatch.tables:type_name -> audit.v1.InventoryTable
@@ -1212,13 +1430,17 @@ var file_audit_v1_audit_proto_depIdxs = []int32{
 	10, // 10: audit.v1.AuditService.FetchConfig:input_type -> audit.v1.FetchConfigRequest
 	11, // 11: audit.v1.AuditService.Heartbeat:input_type -> audit.v1.HeartbeatRequest
 	13, // 12: audit.v1.AuditService.RenewCertificate:input_type -> audit.v1.RenewCertificateRequest
-	3,  // 13: audit.v1.AuditService.ReportEvents:output_type -> audit.v1.ReportSummary
-	7,  // 14: audit.v1.AuditService.ReportInventory:output_type -> audit.v1.ReportInventorySummary
-	8,  // 15: audit.v1.AuditService.FetchConfig:output_type -> audit.v1.AuditConfig
-	12, // 16: audit.v1.AuditService.Heartbeat:output_type -> audit.v1.HeartbeatResponse
-	14, // 17: audit.v1.AuditService.RenewCertificate:output_type -> audit.v1.RenewCertificateResponse
-	13, // [13:18] is the sub-list for method output_type
-	8,  // [8:13] is the sub-list for method input_type
+	15, // 13: audit.v1.AuditService.GetAgentUpdateInfo:input_type -> audit.v1.GetAgentUpdateInfoRequest
+	17, // 14: audit.v1.AuditService.DownloadAgentUpdate:input_type -> audit.v1.DownloadAgentUpdateRequest
+	3,  // 15: audit.v1.AuditService.ReportEvents:output_type -> audit.v1.ReportSummary
+	7,  // 16: audit.v1.AuditService.ReportInventory:output_type -> audit.v1.ReportInventorySummary
+	8,  // 17: audit.v1.AuditService.FetchConfig:output_type -> audit.v1.AuditConfig
+	12, // 18: audit.v1.AuditService.Heartbeat:output_type -> audit.v1.HeartbeatResponse
+	14, // 19: audit.v1.AuditService.RenewCertificate:output_type -> audit.v1.RenewCertificateResponse
+	16, // 20: audit.v1.AuditService.GetAgentUpdateInfo:output_type -> audit.v1.GetAgentUpdateInfoResponse
+	18, // 21: audit.v1.AuditService.DownloadAgentUpdate:output_type -> audit.v1.DownloadAgentUpdateResponse
+	15, // [15:22] is the sub-list for method output_type
+	8,  // [8:15] is the sub-list for method input_type
 	8,  // [8:8] is the sub-list for extension type_name
 	8,  // [8:8] is the sub-list for extension extendee
 	0,  // [0:8] is the sub-list for field type_name
@@ -1236,7 +1458,7 @@ func file_audit_v1_audit_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_audit_v1_audit_proto_rawDesc), len(file_audit_v1_audit_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   13,
+			NumMessages:   17,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

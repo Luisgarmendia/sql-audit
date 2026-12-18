@@ -23,6 +23,7 @@ type Store interface {
 	InsertBatch(ctx context.Context, events []store.Event) (accepted, duplicates, rejected int, err error)
 	UpsertAgent(ctx context.Context, agentID, instanceID, version string, now time.Time) error
 	TouchAgent(ctx context.Context, agentID, instanceID string, now time.Time) error
+	ResolveAgentUpdateTarget(ctx context.Context, agentID, reportedVersion string) (string, error)
 	EffectiveExclusions(ctx context.Context, instanceID string) ([]store.ExclusionRule, error)
 	CertificateStatus(ctx context.Context, serial, identity string) (store.CertStatus, error)
 	RecordRenewedClientCert(ctx context.Context, c store.IssuedCert) error
@@ -53,6 +54,7 @@ type Server struct {
 
 	allowInsecure bool
 	renewSigner   RenewalSigner
+	agentBinary   string
 
 	inventoryMaxTables  int
 	inventoryMaxColumns int
@@ -395,7 +397,9 @@ func agentID(identity, instanceID string) string {
 	return instanceID
 }
 
-// Heartbeat marks the agent online. The agent id is the identity of the
+// Heartbeat marks the agent online and answers with the operator's update
+// target when the reported version is strictly older than it. The agent id is
+// the identity of the
 // verified client certificate (the instance id only in insecure mode).
 func (s *Server) Heartbeat(ctx context.Context, req *pb.HeartbeatRequest) (*pb.HeartbeatResponse, error) {
 	id := req.GetInstanceId()
@@ -414,6 +418,11 @@ func (s *Server) Heartbeat(ctx context.Context, req *pb.HeartbeatRequest) (*pb.H
 		s.log.Error("upsert agent failed", "instance_id", id, "agent_id", agent, "error", err)
 		return nil, status.Error(codes.Internal, "record heartbeat failed")
 	}
-	s.log.Info("heartbeat", "instance_id", id, "agent_id", agent, "agent_version", req.GetAgentVersion())
-	return &pb.HeartbeatResponse{}, nil
+	target, err := s.store.ResolveAgentUpdateTarget(ctx, agent, req.GetAgentVersion())
+	if err != nil {
+		s.log.Error("resolve agent update target failed", "instance_id", id, "agent_id", agent, "error", err)
+		return nil, status.Error(codes.Internal, "record heartbeat failed")
+	}
+	s.log.Info("heartbeat", "instance_id", id, "agent_id", agent, "agent_version", req.GetAgentVersion(), "apply_update_version", target)
+	return &pb.HeartbeatResponse{ApplyUpdateVersion: target}, nil
 }
