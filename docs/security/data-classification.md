@@ -1,0 +1,85 @@
+---
+title: Data classification
+owner: TBD
+sources:
+  - control-plane/internal/store/**
+  - control-plane/internal/config/**
+  - control-plane/internal/backup/**
+  - control-plane/internal/ca/**
+  - control-plane/internal/api/storage.go
+  - control-plane/internal/api/ldap_settings.go
+  - control-plane/internal/api/settings.go
+  - control-plane/internal/factory/**
+  - control-plane/cmd/controld/**
+  - agent/crates/agent-core/src/client.rs
+  - agent/crates/agent-core/src/buffer.rs
+  - agent/crates/agent-core/src/sqlserver.rs
+  - agent/crates/agent-bin/src/config.rs
+  - web/src/lib/auth.svelte.js
+  - desktop/src/auth.rs
+  - desktop/src/api.rs
+  - proto/audit/v1/audit.proto
+verified: 60577a0
+status: current
+---
+
+# Data classification
+
+Classes used below (from the document template): **public** · **internal** · **personal (PII)** · **restricted** (credentials, keys, or data whose disclosure grants access).
+
+The platform handles audit data copied from SQL Server, the credentials used to read it, the keys that protect the control plane, and operator identity data. The control plane's embedded SQLite database is not encrypted as a whole (`store.Open` sets WAL, `synchronous=NORMAL`, `busy_timeout` and foreign keys, no encryption layer); individual secrets are sealed with the master key. Protection therefore rests on file-system permissions plus the API's token and role checks.
+
+## Where statement text travels
+
+```mermaid
+flowchart LR
+    S["SQL Server audit file, statement text"] --> B[("agent audit-buffer.dat")]
+    B -->|"ReportEvents over mTLS"| E[("audit_events.statement and .raw")]
+    E -->|"GET /api/events"| U["Browser or desktop session"]
+    E -->|"POST /api/backup snapshot"| K[(".sqlbackup archive")]
+```
+
+The agent reads the engine's statement text, truncates it to at most 4096 UTF-8 bytes (`proto/audit/v1/audit.proto:AuditEvent.statement`) and the control plane stores it verbatim in `audit_events.statement` and untruncated in `.raw` (`control-plane/internal/store/store.go:Event`). No field-level redaction or masking exists on this path.
+
+> Inferred: statement text can contain literal values from the audited SQL (for example a password or a personal identifier embedded in a statement), so its effective sensitivity can be higher than the event's own metadata.
+
+## Inventory
+
+| Data | Class | Where it lives | Who can read it | Protection in code | Retention |
+|---|---|---|---|---|---|
+| Audit events: `statement`, `raw`, `principal`, `client_host`, `object_name`, `database_name`, `application_name` | personal (PII); may embed restricted literals | `audit_events` in `controld.db`, API responses, backups | any authenticated role via `GET /api/events` (`accessReadOnly`); the OS account running `controld`; anyone who can read the database file | Bearer token + role policy; stored as received, no redaction; SQLite file unencrypted | default 90 days (`retention_days`, `DefaultRetentionDays`); `0` keeps forever; deleted in batches by `runRetentionOnce` |
+| Events buffered by the agent | personal (PII) | `audit-buffer.dat` on the agent host (`BUFFER_PATH`) | the agent service account and local administrators | plaintext protobuf records (`agent/crates/agent-core/src/buffer.rs`); bounded at 64 MiB by default (`BUFFER_MAX_BYTES`) | until acknowledged by `controld` |
+| SQL Server login password for an agent | restricted | `instances.sql_password_enc`; rendered in plaintext into the agent bundle's `agent.conf`; agent memory | control-plane admins (bundle download); SYSTEM and Administrators on the agent host; the agent process | sealed AES-256-GCM with the master key, AAD `sqlaudit-sql-password-v1` (`control-plane/internal/factory/secret.go`); never returned by the API (`createdInstanceResponse` has no password field); `Secret` values are redacted in agent logs | until the operator rotates it |
+| Agent TLS private key (`client.key`) | restricted | agent bundle and install directory | the agent service account; SYSTEM/Administrators (Windows) or the service user (Linux) | archive entry mode `0600` (`control-plane/internal/factory/prepare.go`); Windows installer runs `icacls` restricting it to `S-1-5-18` and `S-1-5-32-544`; systemd installer uses `install -m 0600` | 90-day client certificate; replaced on renewal |
+| Control-plane TLS private key (`server.key`) | restricted | `<data-dir>/server.key` | the `controld` service account and local administrators | written `0600` (`ca.ensureServerCert`); renewed within 30 days of expiry | replaced on server-certificate renewal |
+| Internal CA private key | restricted | `<data-dir>/ca.key.enc` | anyone holding the master key and the data directory | AES-256-GCM under the master key, AAD `sqlaudit-ca-key-v1`, file `0600`; never written in plaintext (`control-plane/internal/ca/ca.go`) | CA certificate valid 10 years |
+| Certificates `ca.crt`, `server.crt`, `client.crt` | internal | data directory, agent install directory | anyone who can read the files | public-key material only, written `0644` | client leaf 90 days, server leaf 1 year, CA 10 years |
+| Master key | restricted | `CONTROLD_MASTER_KEY`, or `master.key.dpapi` (Windows) / `master.key` (`0600`) | the service account and local administrators | DPAPI machine scope plus data-directory entropy on Windows (`masterkey_windows.go`); `0600` elsewhere; never logged | lifetime of the deployment; copied into backups |
+| Backup passphrase | restricted | not stored | whoever the operator tells | `CONTROLD_BACKUP_PASSPHRASE`, `--passphrase-file`, or a no-echo prompt (`control-plane/cmd/controld/restore.go`) | never persisted |
+| Backup archive (`.sqlbackup`) | restricted | wherever the operator saves the download | anyone with the passphrase and the file | AES-256-GCM with an argon2id key (t=3, m=64 MiB, p=4); contains `controld.db`, `ca.crt`, `ca.key.enc`, `master.key` (when stored in the data directory) and a manifest; `Cache-Control: no-store` on the response | TBD (owner: operator) |
+| LDAP bind password | restricted | `settings.ldap.bind_password_enc` | the `controld` process; admins see only `bind_password_set` | sealed with the master key, AAD `sqlaudit-ldap-bind-password-v1` (`control-plane/internal/store/ldap.go`); never returned by `GET /api/settings/ldap` | until changed in the UI |
+| SMTP password | restricted | `settings.smtp.password_enc` | the `controld` process | sealed with the master key, AAD `sqlaudit-smtp-password-v1` (`control-plane/internal/store/settings.go`); never returned by the API | until changed in the UI |
+| Admin bearer token | restricted | `CONTROLD_ADMIN_TOKEN`, or `admin.token` (`0600`) | the service account; the desktop console reads the token file | not stored in the database; compared as SHA-256 in constant time (`api.resolvePrincipal`); file created `0600` exclusively | until the operator rotates it |
+| Directory session tokens | restricted | client: `sessionStorage` key `sqlaudit.token` (web) or memory (desktop); server: `auth_sessions.token_hash` | the browser page's scripts / the desktop process; the `controld` process holds only hashes | only the hex SHA-256 is stored (`auth.HashToken`); `401` clears it in the client; `POST /api/auth/logout` deletes it | `session_hours` (default 8, at most 720 through the settings API); expired rows purged every 10 minutes |
+| Directory identity (username, display name, role) | personal (PII) | `auth_sessions`; `controld` logs | the `controld` process and its log readers | role policy on `/api/auth/me`; login logs include username and client IP | with the session |
+| Certificate registry (serial, identity, kind, validity, revocation) | internal | `issued_certificates` | admins via `GET /api/instances/{id}/certificates` | no secrets; revocation state is authoritative for ingest | no deletion path in the store, kept indefinitely |
+| Instance, inventory, followed-table, alarm and exclusion metadata (host, port, schema/table/column names, sensitivity labels, labels, rules) | internal | SQLite tables (`instances`, `inventory_*`, `followed_tables`, `alarm_rules`, `exclusions`) | viewers can read the instance list, inventory, followed tables, alarm rules and incidents; admins can write | token + role policy; not encrypted | until deleted by the operator |
+| Alarm recipient address (`notify_target`) | personal (PII) | `alarm_rules.notify_target`, incident notifications | any authenticated role can read alarm rules | role policy; sent over SMTP | until the rule is deleted |
+| The embedded database file `controld.db` (plus `-wal`/`-shm`) | restricted (aggregates every row above) | `--db-path`, default `controld.db` (service: `<data-dir>/controld.db`) | the `controld` service account and local administrators | data directory `0700` on Unix (`control-plane/internal/svc/platform_unix.go`); file ACL on Windows is `TBD (owner: deployment)`; no database encryption | until the file is removed |
+| Logs | internal | service log output (`slog`) | operators with log access | secrets are documented as never logged; login lines carry username and client IP | TBD (owner: operator) |
+| Web UI assets | public | embedded in `controld` (`control-plane/internal/api/static`) | anyone who can reach the HTTP port | served without authentication by design | as shipped |
+| Agent executables and setup stubs | internal | `--agent-binary-dir` (default `<data-dir>/agent-bin`) | the service account; admins through the installer download | bundle and installer downloads are admin-only | as shipped |
+
+## Handling notes
+
+- The master key is the root of trust for the CA key, the SQL password of every instance, and the LDAP and SMTP passwords. When the master key is stored in the data directory, the backup contains it together with the encrypted CA key, so the backup passphrase is the only thing separating an archive from those secrets (`buildBackup` in `control-plane/internal/api/storage.go`).
+- The agent bundle and installer are credential-bearing artifacts: they carry `client.key` and an `agent.conf` with the SQL password. Their download is admin-only, but the protection of a downloaded ZIP is the operator's.
+- The reviewed code paths do not log a token, password or key: the admin token, master key, backup passphrase and bind passwords carry explicit "never logged" contracts (`config.AdminToken`, `config.MasterKey`, `store.SealSecret`), and login lines log only username, client IP and reason.
+
+## Open questions
+
+- Who owns this document? `TBD (owner: project maintainer)`.
+- Which compliance regime applies (for example GDPR retention limits) and what the official retention policy for events, logs and backups is? `TBD (owner: organization)`.
+- How long should downloaded agent bundles and backup archives be kept, and where? `TBD (owner: operator)`.
+- Is storing the agent `SQL_PASSWORD` in `agent.conf` acceptable, given it is protected only by file permissions? `TBD (owner: security maintainer)`.
+- What is the effective Windows ACL of the data directory when `controld` runs as a service? `TBD (owner: deployment)`.
