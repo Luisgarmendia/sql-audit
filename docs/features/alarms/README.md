@@ -8,7 +8,7 @@ sources:
   - control-plane/internal/api/alarms.go
   - control-plane/internal/store/migrations/0001_init.sql
   - control-plane/internal/store/migrations/0006_alarm_notifications.sql
-verified: 60577a0
+verified: 1769dc3
 status: current
 ---
 
@@ -28,7 +28,7 @@ is `control-plane/internal/api/alarms.go` (routes registered at
 - Every `--rules-interval` (default `30s`) the engine counts matching events per
   group in `[now-window, now)` and opens an incident when a group reaches the
   threshold (`(*Engine).Run`, `control-plane/internal/rules/engine.go:123`;
-  `CountGroups`, `control-plane/internal/store/alarms.go:288`).
+  `CountGroups`, `control-plane/internal/store/alarms.go:313`).
 - An active incident is refreshed while its group keeps breaching and
   resolved after a quiet window; the full lifecycle is in [States](states.md)
   (`(*Engine).evaluateRule`, `engine.go:50`).
@@ -36,7 +36,7 @@ is `control-plane/internal/api/alarms.go` (routes registered at
   (`log`, `webhook`, `email` or `slack`) unless the rule's silence window
   suppresses it (`(*Engine).notify`, `engine.go:108`).
 - Operators can preview a rule against stored events before saving it
-  (`PreviewAlarmRule`, `control-plane/internal/store/alarms.go:415`).
+  (`PreviewAlarmRule`, `control-plane/internal/store/alarms.go:440`).
 
 Use cases:
 

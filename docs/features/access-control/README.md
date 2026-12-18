@@ -18,7 +18,7 @@ sources:
   - desktop/src/auth.rs
   - desktop/src/api.rs
   - desktop/src/ldap.rs
-verified: 60577a0
+verified: 1769dc3
 status: current
 ---
 

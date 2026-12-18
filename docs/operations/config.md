@@ -9,7 +9,7 @@ sources:
   - agent/crates/agent-bin/src/config.rs
   - desktop/src/api.rs
   - web/vite.config.js
-verified: 60577a0
+verified: 1769dc3
 status: current
 ---
 

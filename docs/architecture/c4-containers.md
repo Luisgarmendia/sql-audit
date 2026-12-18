@@ -14,7 +14,7 @@ sources:
   - desktop/src/**/*.rs
   - web/package.json
   - web/src/**
-verified: 60577a0
+verified: 1769dc3
 status: current
 ---
 

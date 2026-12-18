@@ -21,7 +21,7 @@ sources:
   - desktop/src/bin/setup/quiet.rs
   - agent/crates/agent-bin/src/install.rs
   - agent/crates/agent-bin/src/plan.rs
-verified: 60577a0
+verified: 1769dc3
 status: current
 ---
 
@@ -48,7 +48,7 @@ stateDiagram-v2
 make host-installer
 ```
 
-`VERSION` defaults to `0.1.17` (`Makefile` `VERSION ?= 0.1.17`) and is stamped into the Go binary
+`VERSION` defaults to `0.1.18` (`Makefile` `VERSION ?= 0.1.18`) and is stamped into the Go binary
 (`GO_VERSION_LDFLAGS`) and into every output name. The target builds `controld.exe`, the
 desktop console, the platform and agent setup stubs and the release agent binary, then runs
 `packhost` (`Makefile`). Outputs in `dist/` (`README.md`; `control-plane/cmd/packhost/main.go`):

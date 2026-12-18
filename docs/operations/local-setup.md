@@ -15,7 +15,7 @@ sources:
   - desktop/src/api.rs
   - agent/Cargo.toml
   - agent/crates/agent-bin/src/config.rs
-verified: 60577a0
+verified: 1769dc3
 status: current
 ---
 

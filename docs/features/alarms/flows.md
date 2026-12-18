@@ -7,7 +7,7 @@ sources:
   - control-plane/internal/store/alarms.go
   - control-plane/internal/store/alarm_filter.go
   - control-plane/internal/api/alarms.go
-verified: 60577a0
+verified: 1769dc3
 status: current
 ---
 
@@ -123,7 +123,7 @@ sequenceDiagram
 - Opening is guarded twice: the engine skips a group that already has an
   active incident in its map, and the `INSERT ... WHERE NOT EXISTS` in
   `OpenIncident` rejects a second active incident for the same rule and group
-  with `ErrIncidentActive` (`alarms.go:529-542`). The engine treats that error
+  with `ErrIncidentActive` (`alarms.go:554-567`). The engine treats that error
   as a rule evaluation error and logs it.
 - A suppressed or failed notification leaves `notified_at` NULL. Notification
   is only attempted when an incident is opened, so an active incident whose

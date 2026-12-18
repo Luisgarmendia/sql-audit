@@ -8,7 +8,7 @@ sources:
   - control-plane/cmd/controld/*.go
   - control-plane/internal/svc/*.go
   - agent/crates/agent-bin/src/*.rs
-verified: 60577a0
+verified: 1769dc3
 status: current
 ---
 
@@ -120,7 +120,7 @@ Non-`/api` paths skip authentication and go straight to the static file handler
 | HTTP | Message | Cause | Raised in |
 |---|---|---|---|
 | 400 | `<message>` | `notify_channel`/`notify_target` rejected: `notify_target must be an http or https URL for webhook`, `notify_target must be an http or https URL for slack`, `notify_target must list at least one email address for email`, `notify_target must be a comma-separated list of valid email addresses for email`, `notify_channel must be log, webhook, email or slack` | `control-plane/internal/api/alarms.go:validNotify` |
-| 400 | `email notifications require SMTP configuration (Settings > SMTP)` | email rule without an SMTP host | `control-plane/internal/api/alarms.go:handleCreateAlarmRule` |
+| 400 | `email notifications require SMTP configuration (Settings > SMTP)` | email rule without an SMTP host | `control-plane/internal/api/alarms.go:handleCreateAlarmRule`, `control-plane/internal/api/alarms.go:handleUpdateAlarmRule` |
 | 400 | `silence_minutes must be non-negative` | negative silence on create or update | `control-plane/internal/api/alarms.go` |
 | 400 | `enabled or silence_minutes is required` | PATCH without any editable field | `control-plane/internal/api/alarms.go:handleAlarmRuleByID` |
 | 400 | `invalid alarm rule: <detail>` | rule rejected by the store validator | `control-plane/internal/api/alarms.go` (see [Forwarded validation messages](#forwarded-validation-messages)) |

@@ -10,7 +10,7 @@ sources:
   - control-plane/internal/ingest/**
   - control-plane/internal/store/**
   - control-plane/internal/factory/scripts.go
-verified: 60577a0
+verified: 1769dc3
 status: current
 ---
 

@@ -18,7 +18,7 @@ sources:
   - agent/crates/agent-core/src/sqlserver.rs
   - agent/crates/agent-bin/src/config.rs
   - proto/audit/v1/audit.proto
-verified: 60577a0
+verified: 1769dc3
 status: current
 ---
 

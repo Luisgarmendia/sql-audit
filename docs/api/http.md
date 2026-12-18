@@ -3,7 +3,7 @@ title: Control-plane HTTP API
 owner: TBD
 sources:
   - control-plane/internal/api/**
-verified: 60577a0
+verified: 1769dc3
 status: current
 ---
 
@@ -121,7 +121,7 @@ in the row.
 
 All four handlers enforce their own method and answer 405 with an `Allow`
 header when it is wrong (`requireGET`, `handler.go:294`; `methodNotAllowed`,
-`alarms.go:171`).
+`alarms.go:184`).
 
 ### Events
 
@@ -192,18 +192,19 @@ Timestamps are UTC RFC3339Nano (`handler.go:469`).
 
 | Method | Path | Access | Handler |
 |---|---|---|---|
-| GET, POST | `/api/alarm-rules` | read-only | `handler.go:206` → `alarms.go:176` `handleAlarmRules` |
-| GET, POST, PATCH, DELETE | `/api/alarm-rules/preview`, `/api/alarm-rules/{id}`, `/api/alarm-rules/{id}/preview` | read-only | `handler.go:207` → `alarms.go:347` `handleAlarmRuleByID` |
-| GET | `/api/incidents` | read-only | `handler.go:208` → `alarms.go:418` `handleIncidents` |
-| POST | `/api/incidents/{id}/ack`, `/api/incidents/{id}/resolve` | read-only | `handler.go:209` → `alarms.go:460` `handleIncidentSub` |
+| GET, POST | `/api/alarm-rules` | read-only | `handler.go:206` → `alarms.go:189` `handleAlarmRules` |
+| GET, POST, PUT, PATCH, DELETE | `/api/alarm-rules/preview`, `/api/alarm-rules/{id}`, `/api/alarm-rules/{id}/preview` | read-only | `handler.go:207` → `alarms.go:360` `handleAlarmRuleByID` |
+| GET | `/api/incidents` | read-only | `handler.go:208` → `alarms.go:484` `handleIncidents` |
+| POST | `/api/incidents/{id}/ack`, `/api/incidents/{id}/resolve` | read-only | `handler.go:209` → `alarms.go:526` `handleIncidentSub` |
 
 Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
 
 | Method | Path | Dispatch |
 |---|---|---|
-| POST | `/api/alarm-rules/preview` | `alarms.go:361` → `alarms.go:300` `handleAlarmPreview` |
-| PATCH, DELETE | `/api/alarm-rules/{id}` | `alarms.go:handleAlarmRuleByID` (PATCH at `alarms.go:367`); patches `enabled` / `silence_minutes` or deletes |
-| GET | `/api/alarm-rules/{id}/preview` | `alarms.go:354` → `alarms.go:321` `handleSavedAlarmPreview` |
+| POST | `/api/alarm-rules/preview` | `alarms.go:375` → `alarms.go:313` `handleAlarmPreview` |
+| PUT | `/api/alarm-rules/{id}` | `alarms.go:380` → `alarms.go:424` `handleUpdateAlarmRule` |
+| PATCH, DELETE | `/api/alarm-rules/{id}` | `alarms.go:handleAlarmRuleByID` (PATCH at `alarms.go:382`, DELETE at `alarms.go:413`); patches `enabled` / `silence_minutes`, or deletes |
+| GET | `/api/alarm-rules/{id}/preview` | `alarms.go:371` → `alarms.go:334` `handleSavedAlarmPreview` |
 
 - **Rule shape.** `alarmRuleResponse`: `id`, `name`, `filter`, `group_by`,
   `threshold`, `window_seconds`, `silence_minutes`, `notify_channel`,
@@ -211,15 +212,26 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   `name`, `filter`, `group_by`, `threshold`, `window_seconds`,
   `silence_minutes`, `notify_channel`, `notify_target`
   (`createAlarmRuleRequest`) and answers 201 with the rule
-  (`alarms.go:233`).
-- **Notification validation** (`validNotify`, `alarms.go:196`): 400
+  (`alarms.go:277`).
+- **Notification validation** (`validNotify`, `alarms.go:209`): 400
   `notify_channel must be log, webhook, email or slack`; for webhook and slack
   `notify_target must be an http or https URL for <channel>`; for email
   `notify_target must list at least one email address for email` or
   `notify_target must be a comma-separated list of valid email addresses for email`.
   Email also requires SMTP configuration: 400
   `email notifications require SMTP configuration (Settings > SMTP)`
-  (`alarms.go:243`).
+  (`alarms.go:256`).
+- **Rule update.** `PUT /api/alarm-rules/{id}` takes the create fields
+  (`name`, `filter`, `group_by`, `threshold`, `window_seconds`,
+  `notify_channel`, `notify_target`) plus optional `enabled` and
+  `silence_minutes` (`updateAlarmRuleRequest`, `alarms.go:79`); omitted
+  `enabled` / `silence_minutes` keep their stored values, and `id` /
+  `created_at` are preserved (`store.UpdateRule`,
+  `control-plane/internal/store/alarms.go:182`). It repeats the create checks
+  (notification target, SMTP for email, non-negative `silence_minutes`) and
+  answers 400 with the store's validation message, 404
+  `{"error":"alarm rule not found"}`, or 200 with the updated rule
+  (`alarms.go:424` `handleUpdateAlarmRule`).
 - **Rule patch.** Body `{"enabled": bool, "silence_minutes": int}`; 400
   `enabled or silence_minutes is required` or
   `silence_minutes must be non-negative`; 200 with the updated rule; 404
@@ -231,14 +243,14 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   (`from`, `to`), `matched`, `total`, `threshold`, `window_seconds`,
   `group_by`, `groups` (`key`, `count`, `last_at`, `breaching`),
   `breaching_groups`, `sample` (events). An invalid range is 400
-  `{"error":"range must be 1h, 24h, 7d, 30d or all"}` (`alarms.go:289`, message at `alarms.go:294`).
+  `{"error":"range must be 1h, 24h, 7d, 30d or all"}` (`alarms.go:302`, message at `alarms.go:307`).
 - **Incidents list.** Query: `status` (`open`, `ack`, `resolved`, `all`;
   default is open plus acknowledged) and `rule_id`; a bad status is 400
-  `{"error":"status must be open, ack, resolved or all"}` (`alarms.go:435`).
+  `{"error":"status must be open, ack, resolved or all"}` (`alarms.go:501`).
   Response items: `id`, `rule_id`, `rule_name`, `group_key`, `status`,
   `event_count`, `opened_at`, `last_event_at`, `closed_at`
   (`incidentResponse`). The stored status `acknowledged` is exposed as `ack`
-  (`alarms.go:123`).
+  (`alarms.go:136`).
 - **Incident actions.** Non-POST is 405 with `Allow: POST`; a malformed path is
   404; an unknown incident is 404 `{"error":"incident not found"}`; a resolved
   incident is 409 `{"error":"incident already resolved"}`; a race between read
@@ -471,11 +483,11 @@ is the file server's 404.
   `handler.go:712`), with `Content-Type: application/json` (`writeJSON`,
   `handler.go:706`).
 - **Method errors.** 405 carries an `Allow` header (`requireGET`,
-  `handler.go:294`; `methodNotAllowed`, `alarms.go:171`).
+  `handler.go:294`; `methodNotAllowed`, `alarms.go:184`).
 - **Body limits and decoding.** Mutating endpoints cap the body at 64 KiB
   (`maxCreateBodyBytes`, `factory.go:23`) and reject unknown JSON fields.
   `decodeInstanceRequest` (`factory.go:87`), `decodeJSONBody`
-  (`alarms.go:150`) and `decodeRetentionPatch` (`storage.go:106`) also require
+  (`alarms.go:163`) and `decodeRetentionPatch` (`storage.go:106`) also require
   `Content-Type: application/json` (415
   `content type must be application/json`); `decodeStrict`
   (`settings.go:70`) does not check the content type. Oversized bodies are 413
