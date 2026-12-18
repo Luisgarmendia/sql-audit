@@ -28,15 +28,28 @@ agent re-verifies the staged file's size and sha256, then:
 1. stops collection and reporting through the normal shutdown path (an
    in-flight flush completes, an in-flight download is cancelled; the disk
    buffer is kept);
-2. renames `agent-bin.exe` to `agent-bin.exe.previous` and moves the staged
+2. copies the running `agent-bin.exe` to a temp name, verifies the copy and
+   renames it to `agent-bin.exe.previous`, so a valid `.previous` exists
+   before and after the swap;
+3. writes `pending.json` with `attempts` 0, before touching the executable,
+   so a new binary is never untracked;
+4. renames `agent-bin.exe` to `agent-bin.exe.replaced` and moves the staged
    file to `agent-bin.exe`;
-3. writes `pending.json` with `attempts` 0;
-4. exits with a non-zero code.
+5. exits with a non-zero code.
 
 Any other named version, a rejected version or a failed re-verification
-applies nothing and is logged. If a step of the swap fails, the original
-`agent-bin.exe` is restored, `pending.json` is removed and the agent keeps
-running the current version. The service is never removed or re-registered.
+applies nothing and is logged. If a step fails, the agent tries to restore the
+original `agent-bin.exe` (rename `.replaced` back, then copy `.replaced`,
+then copy `.previous`; every fallback is tried even if an earlier one fails),
+removes `pending.json` only once the original is back, and keeps running the
+current version. The only moment without an `agent-bin.exe` is between steps
+4's two renames; a crash there, or a restore where every fallback fails, can
+leave no `agent-bin.exe`. In that case the agent logs the exact state of
+`agent-bin.exe`, `.replaced`, `.previous` and the staged file, and
+`pending.json` stays. Recover by copying `agent-bin.exe.previous` to
+`agent-bin.exe` (see Manual rollback). The service is never removed or
+re-registered; leftover `.replaced` and `*.tmp` files are removed at the next
+start.
 
 ## Restart through service recovery
 
@@ -54,11 +67,18 @@ increments `attempts` before connecting. The first successful heartbeat
 confirms the update: `pending.json` is removed and `agent-bin.exe.previous` is
 kept.
 
+Confirmation is final for the running process: if removing `pending.json`
+fails, it is retried on later heartbeats and the 10-minute timeout does not
+apply any more.
+
 The agent rolls back when `attempts` exceeds 3, or when 10 minutes pass after
-start without a successful heartbeat while unconfirmed. It renames the running
-binary to `agent-bin.exe.failed`, restores `agent-bin.exe.previous` to
-`agent-bin.exe`, records the version in `rejected.json`, removes `pending.json`
-and exits non-zero so service recovery restarts the previous binary.
+start without a successful heartbeat while unconfirmed. It records the
+version in `rejected.json`, copies `agent-bin.exe.previous` to a temp name,
+renames the running binary to `agent-bin.exe.failed` and the copy to
+`agent-bin.exe` (if that rename fails it falls back to copying `.previous`,
+then to putting the failed binary back so an executable remains), removes
+`pending.json` and exits non-zero so service recovery restarts the previous
+binary. `agent-bin.exe.previous` is kept.
 
 ## Manual rollback
 
