@@ -361,7 +361,8 @@ const RULE_WINDOW_FIELD: usize = RULE_THRESHOLD_FIELD + 1;
 const RULE_CHANNEL_FIELD: usize = RULE_WINDOW_FIELD + 1;
 const RULE_TARGET_FIELD: usize = RULE_CHANNEL_FIELD + 1;
 const RULE_SILENCE_FIELD: usize = RULE_TARGET_FIELD + 1;
-const RULE_FILTER_EXTRA_START: usize = RULE_SILENCE_FIELD + 1;
+const RULE_ENABLED_FIELD: usize = RULE_SILENCE_FIELD + 1;
+const RULE_FILTER_EXTRA_START: usize = RULE_ENABLED_FIELD + 1;
 
 fn success_label(success: Option<bool>) -> &'static str {
     match success {
@@ -491,6 +492,9 @@ struct TextForm {
     filter_base: api::RuleFilterForm,
     /// Filter key of every extra condition field pair, in field order.
     filter_extra_keys: Vec<usize>,
+    /// Exact window in seconds of the edited rule and the minutes shown when
+    /// it was loaded; the exact value is kept while the field is unchanged.
+    rule_window: Option<(String, i64)>,
 }
 
 impl TextForm {
@@ -519,6 +523,7 @@ impl TextForm {
             editing_id: None,
             filter_base: api::RuleFilterForm::default(),
             filter_extra_keys: Vec::new(),
+            rule_window: None,
         }
     }
 
@@ -562,6 +567,7 @@ impl TextForm {
             editing_id: Some(instance.id.clone()),
             filter_base: api::RuleFilterForm::default(),
             filter_extra_keys: Vec::new(),
+            rule_window: None,
         }
     }
 
@@ -607,6 +613,7 @@ impl TextForm {
             choice_field("Canal", "log", &["log", "webhook", "email", "slack"]),
             text_field("Destino", ""),
             text_field("Silencio (minutos)", "0"),
+            toggle_field("Habilitada", true),
         ]);
         fields[RULE_TARGET_FIELD].kind = FieldKind::Text {
             secret: false,
@@ -638,7 +645,50 @@ impl TextForm {
             editing_id: None,
             filter_base,
             filter_extra_keys,
+            rule_window: None,
         }
+    }
+
+    /// Rule form prefilled from an existing rule for editing (the same form as
+    /// create, with its id set and the enabled toggle shown).
+    fn edit_rule(rule: &api::AlarmRule) -> Self {
+        let mut form = Self::new_rule_with_filter(&rule.filter);
+        form.editing_id = Some(rule.id.clone());
+        form.fields[0].value = rule.name.clone();
+        for (offset, field) in api::GROUP_BY_FIELDS.iter().enumerate() {
+            form.fields[RULE_GROUP_BY_START + offset].value =
+                if rule.group_by.iter().any(|group| group == field) {
+                    "1"
+                } else {
+                    ""
+                }
+                .to_string();
+        }
+        form.fields[RULE_THRESHOLD_FIELD].value = rule.threshold.to_string();
+        let minutes = (rule.window_seconds / 60).max(1).to_string();
+        form.fields[RULE_WINDOW_FIELD].value = minutes.clone();
+        form.rule_window = Some((minutes, rule.window_seconds));
+        form.fields[RULE_CHANNEL_FIELD].value = rule.notify_channel.clone();
+        form.fields[RULE_TARGET_FIELD].value = rule.notify_target.clone().unwrap_or_default();
+        form.fields[RULE_SILENCE_FIELD].value = rule.silence_minutes.to_string();
+        form.fields[RULE_ENABLED_FIELD].value = if rule.enabled { "1" } else { "" }.to_string();
+        form
+    }
+
+    fn rule_enabled(&self) -> bool {
+        self.fields[RULE_ENABLED_FIELD].value == "1"
+    }
+
+    /// PUT body of the edited rule. The exact window seconds loaded from the
+    /// rule are kept while its minutes field was not touched.
+    fn rule_update_body(&self) -> Result<Value, String> {
+        let mut body = api::rule_update_body(&rule_draft_from_form(self), self.rule_enabled())?;
+        if let Some((shown, seconds)) = &self.rule_window {
+            if *shown == self.fields[RULE_WINDOW_FIELD].value {
+                body["window_seconds"] = Value::from(*seconds);
+            }
+        }
+        Ok(body)
     }
 
     fn is_visible(&self, index: usize) -> bool {
@@ -646,6 +696,7 @@ impl TextForm {
             FormMode::NewRule if self.is_filter_value_field(index) => self
                 .field_filter_operator(index)
                 .is_some_and(api::FilterOperator::needs_value),
+            FormMode::NewRule if index == RULE_ENABLED_FIELD => self.editing_id.is_some(),
             FormMode::NewRule if index == RULE_TARGET_FIELD => matches!(
                 self.fields[RULE_CHANNEL_FIELD].value.as_str(),
                 "webhook" | "email" | "slack"
@@ -2719,6 +2770,7 @@ impl ControlPlane {
             "a" if alarms => self.incident_action("ack", cx),
             "x" if alarms => self.incident_action("resolve", cx),
             "e" if alarms => self.toggle_rule(cx),
+            "m" if alarms && self.alarm_pane == AlarmPane::Rules => self.edit_rule(cx),
             "d" if alarms => self.delete_rule(cx),
             "n" if alarms => self.open_rule_form(cx),
             "t" if alarms => self.create_template_rule(cx),
@@ -3317,6 +3369,21 @@ impl ControlPlane {
         cx.notify();
     }
 
+    fn edit_rule(&mut self, cx: &mut Context<Self>) {
+        if self.alarm_pane != AlarmPane::Rules || self.deny_viewer(cx) {
+            return;
+        }
+        let Some(rule) = self.selected_rule().cloned() else {
+            return;
+        };
+        self.form = Some(TextForm::edit_rule(&rule));
+        self.form_scroll = ScrollHandle::new();
+        self.reset_form_preview();
+        self.notice = None;
+        self.dropdown.close();
+        cx.notify();
+    }
+
     fn edit_selected_instance(&mut self, cx: &mut Context<Self>) {
         if self.deny_viewer(cx) {
             return;
@@ -3901,8 +3968,12 @@ impl ControlPlane {
                 }
             }
             FormMode::NewRule => {
-                let draft = rule_draft_from_form(form);
-                match api::rule_body(&draft) {
+                let result = if form.editing_id.is_some() {
+                    form.rule_update_body()
+                } else {
+                    api::rule_body(&rule_draft_from_form(form))
+                };
+                match result {
                     Ok(body) => body,
                     Err(message) => {
                         form.error = Some(message);
@@ -3936,24 +4007,23 @@ impl ControlPlane {
                             api::update_instance(&api_base, &token, &tls, &id, &body)
                                 .map(|_| format!("Servidor {name} actualizado"))
                         }
-                        FormMode::NewRule => api::create_rule(&api_base, &token, &tls, &body)
-                            .map(|_| format!("Regla {name} creada")),
+                        FormMode::NewRule => match editing_id {
+                            Some(id) => api::update_rule(&api_base, &token, &tls, &id, &body)
+                                .map(|_| format!("Regla {name} actualizada")),
+                            None => api::create_rule(&api_base, &token, &tls, &body)
+                                .map(|_| format!("Regla {name} creada")),
+                        },
                     }
                 })
                 .await;
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(message) => {
-                    this.form = None;
-                    this.reset_form_preview();
-                    this.set_notice(message, theme().success, cx);
-                    this.refresh(cx);
-                }
-                Err(message) => {
-                    if let Some(form) = this.form.as_mut() {
-                        form.submitting = false;
-                        form.error = Some(message);
+            let _ = this.update(cx, |this, cx| {
+                match apply_rule_save_result(&mut this.form, result) {
+                    Some(message) => {
+                        this.reset_form_preview();
+                        this.set_notice(message, theme().success, cx);
+                        this.refresh(cx);
                     }
-                    cx.notify();
+                    None => cx.notify(),
                 }
             });
         })
@@ -5530,6 +5600,20 @@ impl ControlPlane {
                             .child(
                                 gated_button(
                                     self.can_mutate(),
+                                    SharedString::from(format!("rule-edit-{}", rule.id)),
+                                    "editar (m)",
+                                    theme().text,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.select_alarm_row(AlarmPane::Rules, index, cx);
+                                        this.edit_rule(cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                gated_button(
+                                    self.can_mutate(),
                                     SharedString::from(format!("rule-toggle-{}", rule.id)),
                                     if rule.enabled {
                                         "deshabilitar (e)"
@@ -5657,7 +5741,7 @@ impl ControlPlane {
             .child(section_label(
                 "REGLAS",
                 !in_incidents,
-                "clic o e alternar · d eliminar (dos veces) · n nueva regla · t plantilla · v eventos · i incidentes · p vista previa",
+                "clic o e alternar · m editar · d eliminar (dos veces) · n nueva regla · t plantilla · v eventos · i incidentes · p vista previa",
             ));
         let selected_rule_label = alarms
             .rules
@@ -6879,7 +6963,7 @@ fn actions_width(labels: &[&str]) -> f32 {
 }
 
 const INCIDENT_ACTION_LABELS: [&str; 2] = ["reconocer (a)", "resolver (x)"];
-const RULE_ACTION_LABELS: [&str; 2] = ["deshabilitar (e)", "confirmar eliminar"];
+const RULE_ACTION_LABELS: [&str; 3] = ["editar (m)", "deshabilitar (e)", "confirmar eliminar"];
 
 fn action_button(
     id: impl Into<SharedString>,
@@ -9010,6 +9094,27 @@ fn section_label(title: &str, active: bool, hint: &str) -> Div {
         )
 }
 
+/// Applies a form save result: success closes the form and returns the notice
+/// to show; an error keeps the form open with its message.
+fn apply_rule_save_result(
+    form: &mut Option<TextForm>,
+    result: Result<String, String>,
+) -> Option<String> {
+    match result {
+        Ok(notice) => {
+            *form = None;
+            Some(notice)
+        }
+        Err(error) => {
+            if let Some(form) = form.as_mut() {
+                form.submitting = false;
+                form.error = Some(error);
+            }
+            None
+        }
+    }
+}
+
 fn rule_draft_from_form(form: &TextForm) -> api::RuleDraft {
     let mut group_by = Vec::new();
     for (offset, field) in api::GROUP_BY_FIELDS.iter().enumerate() {
@@ -9309,10 +9414,12 @@ impl ControlPlane {
             }
             rows.push(row.into_any_element());
         }
+        let editing_rule = form.mode == FormMode::NewRule && form.editing_id.is_some();
         let status = if form.submitting {
             let text = match form.mode {
                 FormMode::AddServer => "Añadiendo servidor…",
                 FormMode::EditServer => "Guardando cambios…",
+                FormMode::NewRule if editing_rule => "Guardando regla…",
                 FormMode::NewRule => "Creando regla…",
             };
             Some((text.to_string(), theme().accent))
@@ -9330,6 +9437,14 @@ impl ControlPlane {
                 format!("actualizar {}", form.editing_id.as_deref().unwrap_or_default()),
                 "Dejar la contraseña vacía mantiene la actual.",
             ),
+            FormMode::NewRule if editing_rule => (
+                "EDITAR REGLA DE ALARMA",
+                format!(
+                    "actualizar {}",
+                    form.editing_id.as_deref().unwrap_or_default()
+                ),
+                "Haz clic en una opción para abrir su lista o usa Espacio/←/→ para cambiarla; ↑↓ + Enter elige, Esc cierra. Un filtro vacío coincide con todos los eventos.",
+            ),
             FormMode::NewRule => (
                 "NUEVA REGLA DE ALARMA",
                 "crear una regla de alarma de recurrencia".to_string(),
@@ -9345,12 +9460,17 @@ impl ControlPlane {
                     _ => "",
                 };
                 let silence_help = "Silencio (minutos): no volver a notificar la misma regla+grupo en esta ventana; 0 = notificar siempre";
+                let enabled_help = if editing_rule {
+                    "Habilitada: solo evalúa y notifica mientras esté activada · "
+                } else {
+                    ""
+                };
                 let filter_help = "Filtros: sin filtro = sin restricción; «en lista»/«no en lista» = valores separados por coma (máx. 20); + condición (Ctrl+Enter) añade otra condición al mismo campo";
                 let negation_help = api::FILTER_NEGATION_HELP;
                 if target_help.is_empty() {
-                    format!("{filter_help} · {negation_help} · {silence_help}")
+                    format!("{enabled_help}{filter_help} · {negation_help} · {silence_help}")
                 } else {
-                    format!("{target_help} · {filter_help} · {negation_help} · {silence_help}")
+                    format!("{enabled_help}{target_help} · {filter_help} · {negation_help} · {silence_help}")
                 }
             }
             _ => String::new(),
@@ -9358,6 +9478,7 @@ impl ControlPlane {
         let save_label = match form.mode {
             FormMode::AddServer => "Guardar servidor",
             FormMode::EditServer => "Guardar cambios",
+            FormMode::NewRule if editing_rule => "Guardar cambios",
             FormMode::NewRule => "Crear regla",
         };
         let save_button = action_button("form-save", save_label, theme().success)
@@ -10260,6 +10381,117 @@ mod tests {
             ]
         );
         assert_eq!(DashboardPane::ALL.map(DashboardPane::index), [0, 1, 2, 3]);
+    }
+
+    fn sample_alarm_rule() -> api::AlarmRule {
+        serde_json::from_value(serde_json::json!({
+            "id":"r 1",
+            "name":"Burst",
+            "filter":{
+                "category":"login",
+                "statement":[{"contains":"DELETE"},{"not_contains":"WHERE"}],
+                "unknown":{"x":1},
+                "success":false
+            },
+            "group_by":["principal","instance_id"],
+            "threshold":7,
+            "window_seconds":600,
+            "notify_channel":"slack",
+            "notify_target":"https://hooks.example/x",
+            "silence_minutes":15,
+            "enabled":false
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn edit_rule_form_prefills_rule_and_builds_put_body() {
+        let rule = sample_alarm_rule();
+        let mut form = TextForm::edit_rule(&rule);
+        assert_eq!(form.mode, FormMode::NewRule);
+        assert_eq!(form.editing_id.as_deref(), Some("r 1"));
+        assert_eq!(form.fields[0].value, "Burst");
+        let category = rule_filter_key("category");
+        assert_eq!(form.fields[RULE_FILTER_OP_START + category].value, "igual");
+        assert_eq!(
+            form.fields[RULE_FILTER_VALUE_START + category].value,
+            "login"
+        );
+        let statement = rule_filter_key("statement");
+        assert_eq!(
+            form.fields[RULE_FILTER_OP_START + statement].value,
+            "contiene"
+        );
+        assert_eq!(
+            form.fields[RULE_FILTER_VALUE_START + statement].value,
+            "DELETE"
+        );
+        assert_eq!(form.filter_extra_keys, vec![statement]);
+        assert_eq!(form.fields[extra_filter_field(0)].value, "no contiene");
+        assert_eq!(form.fields[extra_filter_field(0) + 1].value, "WHERE");
+        assert_eq!(form.fields[RULE_SUCCESS_FIELD].value, "fallido");
+        assert_eq!(form.fields[RULE_GROUP_BY_START].value, "1");
+        assert_eq!(form.fields[RULE_GROUP_BY_START + 1].value, "1");
+        assert_eq!(form.fields[RULE_GROUP_BY_START + 2].value, "");
+        assert_eq!(form.fields[RULE_THRESHOLD_FIELD].value, "7");
+        assert_eq!(form.fields[RULE_WINDOW_FIELD].value, "10");
+        assert_eq!(form.fields[RULE_CHANNEL_FIELD].value, "slack");
+        assert_eq!(
+            form.fields[RULE_TARGET_FIELD].value,
+            "https://hooks.example/x"
+        );
+        assert_eq!(form.fields[RULE_SILENCE_FIELD].value, "15");
+        assert!(!form.rule_enabled());
+        assert!(form.is_visible(RULE_ENABLED_FIELD));
+        assert!(!TextForm::new_rule().is_visible(RULE_ENABLED_FIELD));
+
+        let body = form.rule_update_body().unwrap();
+        assert_eq!(body["enabled"], false);
+        assert_eq!(body["name"], "Burst");
+        assert_eq!(body["threshold"], 7);
+        assert_eq!(body["window_seconds"], 600);
+        assert_eq!(
+            body["filter"]["statement"],
+            serde_json::json!([{"contains":"DELETE"},{"not_contains":"WHERE"}])
+        );
+        assert_eq!(body["filter"]["unknown"], serde_json::json!({"x":1}));
+        assert_eq!(
+            body["group_by"],
+            serde_json::json!(["principal", "instance_id"])
+        );
+
+        form.toggle(RULE_ENABLED_FIELD);
+        assert!(form.rule_enabled());
+        assert_eq!(form.rule_update_body().unwrap()["enabled"], true);
+    }
+
+    #[test]
+    fn edit_rule_form_keeps_exact_window_seconds_until_the_field_changes() {
+        let mut rule = sample_alarm_rule();
+        rule.window_seconds = 90;
+        let mut form = TextForm::edit_rule(&rule);
+        assert_eq!(form.fields[RULE_WINDOW_FIELD].value, "1");
+        assert_eq!(form.rule_update_body().unwrap()["window_seconds"], 90);
+        form.fields[RULE_WINDOW_FIELD].value = "2".to_string();
+        assert_eq!(form.rule_update_body().unwrap()["window_seconds"], 120);
+    }
+
+    #[test]
+    fn rule_save_error_keeps_form_and_success_returns_notice() {
+        let mut form = Some(TextForm::new_rule());
+        form.as_mut().unwrap().submitting = true;
+        assert_eq!(
+            apply_rule_save_result(&mut form, Err("sin conexión".to_string())),
+            None
+        );
+        let kept = form.as_ref().expect("an error keeps the form open");
+        assert!(!kept.submitting);
+        assert_eq!(kept.error.as_deref(), Some("sin conexión"));
+        assert_eq!(
+            apply_rule_save_result(&mut form, Ok("Regla Burst actualizada".to_string())),
+            Some("Regla Burst actualizada".to_string())
+        );
+        assert!(form.is_none(), "success closes the form");
     }
 
     #[test]
