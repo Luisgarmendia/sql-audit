@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"path"
 	"strings"
 	"time"
 )
@@ -30,12 +32,17 @@ type Descriptor struct {
 	Manifest  string `json:"manifest"`
 }
 
-// Status is the outcome of one update check. LatestVersion is set only when
-// the descriptor was verified and parsed; Err is a short reason otherwise.
+// Status is the outcome of one update check. LatestVersion and the installer
+// fields are set only when the descriptor was verified and parsed; Err is a
+// short reason otherwise. Only LatestVersion is served by the API: the
+// installer name, hash and URL stay internal to the apply path.
 type Status struct {
-	LatestVersion string
-	CheckedAt     time.Time
-	Err           string
+	LatestVersion   string
+	Installer       string
+	InstallerSHA256 string
+	InstallerURL    string
+	CheckedAt       time.Time
+	Err             string
 }
 
 // Checker fetches latest.json and latest.json.sig, verifies the signature
@@ -100,7 +107,35 @@ func (c Checker) Check(ctx context.Context) Status {
 	if d.Version == "" {
 		return fail(errors.New("latest.json: version is empty"))
 	}
-	return Status{LatestVersion: d.Version, CheckedAt: now}
+	return Status{
+		LatestVersion:   d.Version,
+		Installer:       strings.TrimSpace(d.Installer),
+		InstallerSHA256: strings.ToLower(strings.TrimSpace(d.SHA256)),
+		InstallerURL:    installerURL(url, d.Installer),
+		CheckedAt:       now,
+	}
+}
+
+// installerURL resolves the installer asset next to the descriptor URL. It
+// returns "" for anything that is not a plain file name, so an apply can never
+// be pointed outside the release directory by a descriptor field.
+func installerURL(descriptorURL, installer string) string {
+	name := strings.TrimSpace(installer)
+	if name == "" || name == "." || name == ".." || path.Base(name) != name || strings.ContainsAny(name, `/\`) {
+		return ""
+	}
+	u, err := url.Parse(descriptorURL)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	dir := strings.TrimSuffix(path.Dir(u.Path), "/")
+	if dir == "." {
+		dir = ""
+	}
+	u.Path = dir + "/" + name
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
 }
 
 func (c Checker) now() time.Time {

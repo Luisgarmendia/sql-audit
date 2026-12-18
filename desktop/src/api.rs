@@ -639,6 +639,35 @@ pub fn fetch_update_status(
     get_json(&agent, base, token, UPDATE_PATH)
 }
 
+pub const UPDATE_APPLY_PATH: &str = "/api/update/apply";
+
+/// `POST /api/update/apply`: the host accepted the update and is applying it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct UpdateApply {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub target_version: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub status: String,
+}
+
+/// The host downloads and verifies the installer before answering, so this
+/// call gets a longer timeout than the ordinary actions.
+const UPDATE_APPLY_TIMEOUT: Duration = Duration::from_secs(300);
+
+pub fn apply_update(base: &str, token: &str, tls: &TlsConfig) -> Result<UpdateApply, String> {
+    let body = send_request(
+        base,
+        token,
+        tls,
+        "POST",
+        UPDATE_APPLY_PATH,
+        None,
+        UPDATE_APPLY_TIMEOUT,
+    )?;
+    serde_json::from_slice(&body)
+        .map_err(|err| format!("Respuesta no válida del plano de control en {base}: {err}"))
+}
+
 /// Event filter of an alarm rule: a JSON object. It keeps every key it was
 /// loaded with, including keys this console does not know yet, so editing a
 /// rule never silently drops part of its filter.
@@ -5323,6 +5352,21 @@ mod tests {
         assert_eq!(unknown.failure(), None);
         assert_eq!(unknown.offered_latest(), None);
         assert_eq!(unknown.checked_label(now), "sin comprobar todavía");
+    }
+
+    #[test]
+    fn update_apply_deserializes_the_accepted_target() {
+        let accepted: UpdateApply =
+            serde_json::from_str(r#"{"target_version":"0.1.7","status":"applying"}"#).unwrap();
+        assert_eq!(accepted.target_version, "0.1.7");
+        assert_eq!(accepted.status, "applying");
+        assert_eq!(UPDATE_APPLY_PATH, "/api/update/apply");
+
+        let unknown: UpdateApply = serde_json::from_str("{}").unwrap();
+        assert_eq!(unknown, UpdateApply::default());
+        let nulled: UpdateApply =
+            serde_json::from_str(r#"{"target_version":null,"status":null}"#).unwrap();
+        assert_eq!(nulled, UpdateApply::default());
     }
 }
 

@@ -1,12 +1,15 @@
 package api_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -145,5 +148,167 @@ func TestUpdateEndpointMethodNotAllowed(t *testing.T) {
 	}
 	if got := rec.Header().Get("Allow"); got != http.MethodGet {
 		t.Fatalf("Allow = %q, want GET", got)
+	}
+}
+
+func newUpdateApplyHandler(t *testing.T, current string, applier *update.Applier) http.Handler {
+	t.Helper()
+	prev := version.Version
+	version.Version = current
+	t.Cleanup(func() { version.Version = prev })
+	st, err := store.Open(filepath.Join(t.TempDir(), "audit.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	return withToken(api.NewHandler(st, log, testAdminToken, api.WithUpdateApplier(applier)))
+}
+
+func postUpdateApply(h http.Handler) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/api/update/apply", nil)
+	req.Host = "127.0.0.1:8080"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestUpdateApplyAcceptedInvokesLauncherOnceAfterResponse(t *testing.T) {
+	body := []byte("installer bytes")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+	sum := sha256.Sum256(body)
+	launches := 0
+	var rec *httptest.ResponseRecorder
+	applier := &update.Applier{
+		Status: func() update.Status {
+			return update.Status{
+				LatestVersion:   "0.1.7",
+				Installer:       "setup.exe",
+				InstallerSHA256: hex.EncodeToString(sum[:]),
+				InstallerURL:    srv.URL + "/setup.exe",
+				CheckedAt:       t0,
+			}
+		},
+		DataDir: t.TempDir(),
+		Client:  srv.Client(),
+		Launch: func(string) error {
+			launches++
+			// The installer stops controld, so the 202 must already be written.
+			if rec.Code != http.StatusAccepted {
+				t.Errorf("launcher ran with response code %d, want 202", rec.Code)
+			}
+			return nil
+		},
+	}
+	h := newUpdateApplyHandler(t, "0.1.6", applier)
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/update/apply", nil)
+	req.Host = "127.0.0.1:8080"
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want 202; body %s", rec.Code, rec.Body.String())
+	}
+	var got map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode %s: %v", rec.Body.String(), err)
+	}
+	if len(got) != 2 || got["target_version"] != "0.1.7" || got["status"] != "applying" {
+		t.Fatalf("body = %s, want exactly target_version 0.1.7 and status applying", rec.Body.String())
+	}
+	if launches != 1 {
+		t.Fatalf("launcher calls = %d, want exactly 1", launches)
+	}
+}
+
+func TestUpdateApplyWithoutOfferedUpdateConflicts(t *testing.T) {
+	for name, applier := range map[string]*update.Applier{
+		"not configured": nil,
+		"nothing offered": {
+			Status: func() update.Status {
+				return update.Status{LatestVersion: "0.1.6", CheckedAt: t0}
+			},
+			DataDir: t.TempDir(),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newUpdateApplyHandler(t, "0.1.6", applier)
+			rec := postUpdateApply(h)
+			if rec.Code != http.StatusConflict {
+				t.Fatalf("status = %d, want 409; body %s", rec.Code, rec.Body.String())
+			}
+			if got := strings.TrimSpace(rec.Body.String()); got != `{"error":"no update available"}` {
+				t.Fatalf("body = %s", got)
+			}
+		})
+	}
+}
+
+func TestUpdateApplyConcurrentRequestConflicts(t *testing.T) {
+	body := []byte("installer bytes")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+	sum := sha256.Sum256(body)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	launches := 0
+	applier := &update.Applier{
+		Status: func() update.Status {
+			return update.Status{
+				LatestVersion:   "0.1.7",
+				Installer:       "setup.exe",
+				InstallerSHA256: hex.EncodeToString(sum[:]),
+				InstallerURL:    srv.URL + "/setup.exe",
+				CheckedAt:       t0,
+			}
+		},
+		DataDir: t.TempDir(),
+		Client:  srv.Client(),
+		Launch: func(string) error {
+			launches++
+			close(started)
+			<-release
+			return nil
+		},
+	}
+	h := newUpdateApplyHandler(t, "0.1.6", applier)
+	first := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		req := httptest.NewRequest(http.MethodPost, "/api/update/apply", nil)
+		req.Host = "127.0.0.1:8080"
+		h.ServeHTTP(first, req)
+	}()
+	<-started
+	second := postUpdateApply(h)
+	if second.Code != http.StatusConflict {
+		t.Fatalf("concurrent status = %d, want 409; body %s", second.Code, second.Body.String())
+	}
+	close(release)
+	<-done
+	if first.Code != http.StatusAccepted {
+		t.Fatalf("first status = %d, want 202; body %s", first.Code, first.Body.String())
+	}
+	if launches != 1 {
+		t.Fatalf("launcher calls = %d, want exactly 1", launches)
+	}
+}
+
+func TestUpdateApplyMethodNotAllowed(t *testing.T) {
+	h := newUpdateApplyHandler(t, "0.1.6", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/update/apply", nil)
+	req.Host = "127.0.0.1:8080"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("status = %d, want 405; body %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Allow"); got != http.MethodPost {
+		t.Fatalf("Allow = %q, want POST", got)
 	}
 }

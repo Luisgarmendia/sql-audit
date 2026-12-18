@@ -150,3 +150,16 @@ func TestParseEnvelopeAcceptsValid(t *testing.T) {
 		t.Errorf("key_id = %q, want %q", env.KeyID, "k")
 	}
 }
+
+func TestInstallerURLStaysInDescriptorDirectory(t *testing.T) {
+	base := "https://example.test/releases/latest/download/latest.json?token=x#frag"
+	want := "https://example.test/releases/latest/download/setup.exe"
+	if got := installerURL(base, "setup.exe"); got != want {
+		t.Fatalf("installerURL = %q, want %q", got, want)
+	}
+	for _, bad := range []string{"", ".", "..", "../evil.exe", `dir\evil.exe`, "a/b.exe"} {
+		if got := installerURL(base, bad); got != "" {
+			t.Errorf("installerURL(%q) = %q, want empty", bad, got)
+		}
+	}
+}
