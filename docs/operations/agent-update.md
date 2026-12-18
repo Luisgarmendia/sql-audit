@@ -42,9 +42,10 @@ applies nothing and is logged. If a step fails, the agent tries to restore the
 original `agent-bin.exe` (rename `.replaced` back, then copy `.replaced`,
 then copy `.previous`; every fallback is tried even if an earlier one fails),
 removes `pending.json` only once the original is back, and keeps running the
-current version. The only moment without an `agent-bin.exe` is between steps
-4's two renames; a crash there, or a restore where every fallback fails, can
-leave no `agent-bin.exe`. In that case the agent logs the exact state of
+current version. The only moment without an `agent-bin.exe` is between step 4's two
+renames; a crash there, or a restore where every fallback fails, can leave no
+`agent-bin.exe`, and a crash or failure in the middle of a copy fallback can
+leave a partial, non-runnable file. In that case the agent logs the exact state of
 `agent-bin.exe`, `.replaced`, `.previous` and the staged file, and
 `pending.json` stays. Recover by copying `agent-bin.exe.previous` to
 `agent-bin.exe` (see Manual rollback). The service is never removed or
@@ -76,9 +77,27 @@ start without a successful heartbeat while unconfirmed. It records the
 version in `rejected.json`, copies `agent-bin.exe.previous` to a temp name,
 renames the running binary to `agent-bin.exe.failed` and the copy to
 `agent-bin.exe` (if that rename fails it falls back to copying `.previous`,
-then to putting the failed binary back so an executable remains), removes
+then to putting the failed binary back), removes
 `pending.json` and exits non-zero so service recovery restarts the previous
-binary. `agent-bin.exe.previous` is kept.
+binary.
+
+Failure behavior of the rollback:
+
+- `pending.json` is removed only when the rollback succeeded.
+- When the copy of `.previous` cannot be made, `agent-bin.exe.previous`
+  itself is moved into place, so it is no longer kept afterwards.
+- A crash between `agent-bin.exe` → `.failed` and the restored copy →
+  `agent-bin.exe` leaves no `agent-bin.exe`, like the apply crash window.
+  Recover by copying `agent-bin.exe.previous` to `agent-bin.exe` (see
+  Manual rollback).
+- If every rollback fallback fails, `agent-bin.exe` is absent, `.failed` and
+  `.previous` remain, `pending.json` is kept and the file state is logged.
+  Recover the same way.
+- A crash or failure in the middle of a copy can leave a partial,
+  non-runnable file at the copy's destination, including `agent-bin.exe`
+  during a copy fallback. Re-copy from `.previous` (or `.failed`).
+- A rollback or a failed restore ends in a non-zero service exit (service
+  specific code 1), and recovery restarts the service after about 60 s.
 
 ## Manual rollback
 

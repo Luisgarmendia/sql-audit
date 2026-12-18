@@ -419,15 +419,44 @@ fn rollback_that_cannot_restore_previous_puts_the_failed_binary_back() {
 }
 
 #[test]
-fn rollback_stops_before_touching_the_exe_when_staging_the_restore_fails() {
+fn rollback_copy_of_previous_failure_moves_previous_into_place() {
     let env = Env::new();
     env.swapped("0.1.0", "0.2.0", MAX_ATTEMPTS);
     env.fs.fail_copies(&[1]);
     let applier = env.applier("0.2.0");
     applier.on_start();
-    // The copy fails, so previous itself is renamed into place instead.
     applier.rollback().unwrap();
+
     assert_eq!(env.exe_bytes(), OLD);
+    assert!(!env.sibling(".previous").exists(), ".previous was moved");
+    assert_eq!(std::fs::read(env.sibling(".failed")).unwrap(), NEW);
+    assert!(env.pending().is_none());
+}
+
+#[test]
+fn rollback_all_restores_fail_reports_absent_exe() {
+    let env = Env::new();
+    env.swapped("0.1.0", "0.2.0", MAX_ATTEMPTS);
+    // Renames: 1 exe -> failed, 2 restore.tmp -> exe, 3 failed -> exe.
+    // Copies: 1 previous -> restore.tmp, 2 previous -> exe, 3 failed -> exe.
+    env.fs.fail_renames(&[2, 3]);
+    env.fs.fail_copies(&[2, 3]);
+    let applier = env.applier("0.2.0");
+    applier.on_start();
+    let err = applier.rollback().unwrap_err();
+
+    let message = err.to_string();
+    assert!(matches!(err, ApplyError::Swap(_)), "{message}");
+    assert!(message.contains("could not be restored"), "{message}");
+    assert!(message.contains("file state"), "{message}");
+    assert!(
+        message.contains("exe") && message.contains("missing"),
+        "{message}"
+    );
+    assert!(!env.exe.exists());
+    assert_eq!(std::fs::read(env.sibling(".failed")).unwrap(), NEW);
+    assert_eq!(std::fs::read(env.sibling(".previous")).unwrap(), OLD);
+    assert!(env.pending().is_some(), "pending.json is kept on failure");
 }
 
 #[test]
