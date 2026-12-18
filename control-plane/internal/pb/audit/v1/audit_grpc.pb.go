@@ -21,11 +21,13 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	AuditService_ReportEvents_FullMethodName     = "/audit.v1.AuditService/ReportEvents"
-	AuditService_ReportInventory_FullMethodName  = "/audit.v1.AuditService/ReportInventory"
-	AuditService_FetchConfig_FullMethodName      = "/audit.v1.AuditService/FetchConfig"
-	AuditService_Heartbeat_FullMethodName        = "/audit.v1.AuditService/Heartbeat"
-	AuditService_RenewCertificate_FullMethodName = "/audit.v1.AuditService/RenewCertificate"
+	AuditService_ReportEvents_FullMethodName        = "/audit.v1.AuditService/ReportEvents"
+	AuditService_ReportInventory_FullMethodName     = "/audit.v1.AuditService/ReportInventory"
+	AuditService_FetchConfig_FullMethodName         = "/audit.v1.AuditService/FetchConfig"
+	AuditService_Heartbeat_FullMethodName           = "/audit.v1.AuditService/Heartbeat"
+	AuditService_RenewCertificate_FullMethodName    = "/audit.v1.AuditService/RenewCertificate"
+	AuditService_GetAgentUpdateInfo_FullMethodName  = "/audit.v1.AuditService/GetAgentUpdateInfo"
+	AuditService_DownloadAgentUpdate_FullMethodName = "/audit.v1.AuditService/DownloadAgentUpdate"
 )
 
 // AuditServiceClient is the client API for AuditService service.
@@ -42,6 +44,10 @@ type AuditServiceClient interface {
 	FetchConfig(ctx context.Context, in *FetchConfigRequest, opts ...grpc.CallOption) (*AuditConfig, error)
 	Heartbeat(ctx context.Context, in *HeartbeatRequest, opts ...grpc.CallOption) (*HeartbeatResponse, error)
 	RenewCertificate(ctx context.Context, in *RenewCertificateRequest, opts ...grpc.CallOption) (*RenewCertificateResponse, error)
+	// Agent self-update: describe and stream the agent binary this control plane
+	// serves. Both use the same agent mTLS authentication as every other RPC.
+	GetAgentUpdateInfo(ctx context.Context, in *GetAgentUpdateInfoRequest, opts ...grpc.CallOption) (*GetAgentUpdateInfoResponse, error)
+	DownloadAgentUpdate(ctx context.Context, in *DownloadAgentUpdateRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[DownloadAgentUpdateResponse], error)
 }
 
 type auditServiceClient struct {
@@ -108,6 +114,35 @@ func (c *auditServiceClient) RenewCertificate(ctx context.Context, in *RenewCert
 	return out, nil
 }
 
+func (c *auditServiceClient) GetAgentUpdateInfo(ctx context.Context, in *GetAgentUpdateInfoRequest, opts ...grpc.CallOption) (*GetAgentUpdateInfoResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetAgentUpdateInfoResponse)
+	err := c.cc.Invoke(ctx, AuditService_GetAgentUpdateInfo_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *auditServiceClient) DownloadAgentUpdate(ctx context.Context, in *DownloadAgentUpdateRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[DownloadAgentUpdateResponse], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &AuditService_ServiceDesc.Streams[2], AuditService_DownloadAgentUpdate_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[DownloadAgentUpdateRequest, DownloadAgentUpdateResponse]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type AuditService_DownloadAgentUpdateClient = grpc.ServerStreamingClient[DownloadAgentUpdateResponse]
+
 // AuditServiceServer is the server API for AuditService service.
 // All implementations must embed UnimplementedAuditServiceServer
 // for forward compatibility.
@@ -122,6 +157,10 @@ type AuditServiceServer interface {
 	FetchConfig(context.Context, *FetchConfigRequest) (*AuditConfig, error)
 	Heartbeat(context.Context, *HeartbeatRequest) (*HeartbeatResponse, error)
 	RenewCertificate(context.Context, *RenewCertificateRequest) (*RenewCertificateResponse, error)
+	// Agent self-update: describe and stream the agent binary this control plane
+	// serves. Both use the same agent mTLS authentication as every other RPC.
+	GetAgentUpdateInfo(context.Context, *GetAgentUpdateInfoRequest) (*GetAgentUpdateInfoResponse, error)
+	DownloadAgentUpdate(*DownloadAgentUpdateRequest, grpc.ServerStreamingServer[DownloadAgentUpdateResponse]) error
 	mustEmbedUnimplementedAuditServiceServer()
 }
 
@@ -146,6 +185,12 @@ func (UnimplementedAuditServiceServer) Heartbeat(context.Context, *HeartbeatRequ
 }
 func (UnimplementedAuditServiceServer) RenewCertificate(context.Context, *RenewCertificateRequest) (*RenewCertificateResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method RenewCertificate not implemented")
+}
+func (UnimplementedAuditServiceServer) GetAgentUpdateInfo(context.Context, *GetAgentUpdateInfoRequest) (*GetAgentUpdateInfoResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetAgentUpdateInfo not implemented")
+}
+func (UnimplementedAuditServiceServer) DownloadAgentUpdate(*DownloadAgentUpdateRequest, grpc.ServerStreamingServer[DownloadAgentUpdateResponse]) error {
+	return status.Error(codes.Unimplemented, "method DownloadAgentUpdate not implemented")
 }
 func (UnimplementedAuditServiceServer) mustEmbedUnimplementedAuditServiceServer() {}
 func (UnimplementedAuditServiceServer) testEmbeddedByValue()                      {}
@@ -236,6 +281,35 @@ func _AuditService_RenewCertificate_Handler(srv interface{}, ctx context.Context
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AuditService_GetAgentUpdateInfo_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetAgentUpdateInfoRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuditServiceServer).GetAgentUpdateInfo(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuditService_GetAgentUpdateInfo_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuditServiceServer).GetAgentUpdateInfo(ctx, req.(*GetAgentUpdateInfoRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuditService_DownloadAgentUpdate_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(DownloadAgentUpdateRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(AuditServiceServer).DownloadAgentUpdate(m, &grpc.GenericServerStream[DownloadAgentUpdateRequest, DownloadAgentUpdateResponse]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type AuditService_DownloadAgentUpdateServer = grpc.ServerStreamingServer[DownloadAgentUpdateResponse]
+
 // AuditService_ServiceDesc is the grpc.ServiceDesc for AuditService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -255,6 +329,10 @@ var AuditService_ServiceDesc = grpc.ServiceDesc{
 			MethodName: "RenewCertificate",
 			Handler:    _AuditService_RenewCertificate_Handler,
 		},
+		{
+			MethodName: "GetAgentUpdateInfo",
+			Handler:    _AuditService_GetAgentUpdateInfo_Handler,
+		},
 	},
 	Streams: []grpc.StreamDesc{
 		{
@@ -266,6 +344,11 @@ var AuditService_ServiceDesc = grpc.ServiceDesc{
 			StreamName:    "ReportInventory",
 			Handler:       _AuditService_ReportInventory_Handler,
 			ClientStreams: true,
+		},
+		{
+			StreamName:    "DownloadAgentUpdate",
+			Handler:       _AuditService_DownloadAgentUpdate_Handler,
+			ServerStreams: true,
 		},
 	},
 	Metadata: "audit/v1/audit.proto",

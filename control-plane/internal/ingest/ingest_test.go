@@ -31,12 +31,13 @@ func setup(t *testing.T) (pb.AuditServiceClient, *store.Store) {
 }
 
 // setupWith serves over bufconn without TLS; allowInsecure sets the server's plaintext opt-in.
-func setupWith(t *testing.T, allowInsecure bool) (pb.AuditServiceClient, *store.Store) {
+func setupWith(t *testing.T, allowInsecure bool, extra ...ingest.Option) (pb.AuditServiceClient, *store.Store) {
 	t.Helper()
 	var opts []ingest.Option
 	if allowInsecure {
 		opts = append(opts, ingest.AllowInsecure())
 	}
+	opts = append(opts, extra...)
 	st, err := store.Open(filepath.Join(t.TempDir(), "i.db"))
 	if err != nil {
 		t.Fatal(err)

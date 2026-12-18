@@ -249,9 +249,16 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		_ = lis.Close()
 		return fmt.Errorf("listen http %s: %w", cfg.HTTPAddr, err)
 	}
+	agentExe, exeErr := os.Executable()
+	if exeErr != nil {
+		log.Warn("cannot resolve the controld executable path; agent updates use the configured agent binary directory", "error", exeErr)
+	}
 	var (
 		srvOpts   = grpcServerOptions()
-		ingestOpt = []ingest.Option{ingest.WithRenewalSigner(authority.IssueClientCertFromCSR)}
+		ingestOpt = []ingest.Option{
+			ingest.WithRenewalSigner(authority.IssueClientCertFromCSR),
+			ingest.WithAgentBinary(resolveAgentBinary(cfg.AgentBinaryDir, agentExe)),
+		}
 	)
 	if cfg.Insecure {
 		log.Warn("INSECURE MODE: plaintext gRPC, no mTLS and no agent authentication; development only")

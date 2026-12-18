@@ -53,6 +53,7 @@ type Server struct {
 
 	allowInsecure bool
 	renewSigner   RenewalSigner
+	agentBinary   string
 
 	inventoryMaxTables  int
 	inventoryMaxColumns int
