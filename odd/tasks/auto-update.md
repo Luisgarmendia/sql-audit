@@ -126,7 +126,7 @@ buffer; failures are logged with their cause and retried at the next interval.
 - T4 (S12) writer, desktop update status, commit: f6aba3b
 - T5 (S13-S16) writer, apply the host update from the API and the desktop, commit: b6a876e
 - T6 (S17-S21) writer, serve the agent update over gRPC, commit: 1927c90
-- T7 (S22-S24) writer, agent fetches and stages its update, commit: pending
+- T7 (S22-S24) writer, agent fetches and stages its update, commit: 7fd6031
 
 ## Log
 
@@ -181,3 +181,12 @@ tracked (unlike internal/gen) and were regenerated as part of the change; S18 wa
 reworded to the real installer layout. Risk: none (additive contract, existing
 mTLS auth, exact-reassembly tests), no independent verifier. Slice: T6 = 1927c90,
 829 authored lines.
+L14 (T7 accepted): the first T7 pass hand-rolled SHA-256 because Cargo.lock was
+outside the handoff surfaces; its padding bug hung the test run. Replaced with
+`ring::digest` (already locked via rustls; lock gains one dependency edge, no new
+package) before commit. Verifier: S22-S24 met; Rust `strictly_newer` matches Go
+`StrictlyNewer` on 51/51 cases; staged names are constants (no traversal); writes are
+bounded by the announced size. Advisories: the I/O-error and stream-idle paths are
+verified by reading only; shutdown waits for an in-flight check (bounded by the
+connect/request timeouts and a 60 s idle per chunk); the expected sha256 must be
+lowercase. Slice: T7 = 7fd6031, 1002 authored lines.
