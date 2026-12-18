@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func sha256Of(b []byte) string {
@@ -225,5 +226,72 @@ func TestApplierLaunchFailureCanRetry(t *testing.T) {
 	fail = false
 	if _, err := a.Stage(context.Background(), "1.2.3"); err != nil {
 		t.Fatalf("Stage after a failed launch: %v", err)
+	}
+}
+
+// stallServer sends a first chunk, then stops sending until released.
+func stallServer(t *testing.T, trickle bool) *httptest.Server {
+	t.Helper()
+	done := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("part"))
+		w.(http.Flusher).Flush()
+		for {
+			select {
+			case <-done:
+				return
+			case <-r.Context().Done():
+				return
+			case <-time.After(20 * time.Millisecond):
+				if trickle {
+					_, _ = w.Write([]byte("x"))
+					w.(http.Flusher).Flush()
+				}
+			}
+		}
+	}))
+	t.Cleanup(func() { close(done); srv.Close() })
+	return srv
+}
+
+func TestApplierBoundsInstallerDownload(t *testing.T) {
+	cases := []struct {
+		name    string
+		trickle bool
+		stall   time.Duration
+		total   time.Duration
+		want    string
+	}{
+		{"no progress", false, 150 * time.Millisecond, time.Minute, "no download progress for 150ms"},
+		{"total limit", true, time.Minute, 300 * time.Millisecond, "download exceeded the 300ms total limit"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := stallServer(t, tc.trickle)
+			dataDir := t.TempDir()
+			a := &Applier{
+				Status:       func() Status { return offeredStatus(srv, sha256Of([]byte("x"))) },
+				DataDir:      dataDir,
+				Client:       srv.Client(),
+				StallTimeout: tc.stall,
+				TotalTimeout: tc.total,
+			}
+			start := time.Now()
+			_, err := a.Stage(context.Background(), "1.2.3")
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Stage error = %v, want it to contain %q", err, tc.want)
+			}
+			if time.Since(start) > 5*time.Second {
+				t.Fatalf("Stage took %s", time.Since(start))
+			}
+			if entries, _ := os.ReadDir(dataDir); len(entries) != 0 {
+				t.Fatalf("staging directory was not removed: %v", entries)
+			}
+			// The lock is released: the next Stage proceeds (fails on the bound again,
+			// not with errApplyInProgress).
+			if _, err := a.Stage(context.Background(), "1.2.3"); errors.Is(err, errApplyInProgress) || err == nil {
+				t.Fatalf("second Stage = %v, want a download failure", err)
+			}
+		})
 	}
 }
