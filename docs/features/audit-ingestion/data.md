@@ -1,0 +1,255 @@
+---
+title: Audit ingestion — data model
+owner: TBD
+sources:
+  - proto/audit/v1/audit.proto
+  - agent/crates/agent-core/src/sqlserver_map.rs
+  - agent/crates/agent-core/src/sqlserver_inventory.rs
+  - agent/crates/agent-core/src/sqlserver_cursor.rs
+  - agent/crates/agent-core/src/buffer.rs
+  - agent/crates/agent-core/src/exclusions.rs
+  - control-plane/internal/ingest/**
+  - control-plane/internal/store/store.go
+  - control-plane/internal/store/inventory.go
+  - control-plane/internal/store/agents.go
+  - control-plane/internal/store/certificates.go
+  - control-plane/internal/store/migrations/**
+verified: 60577a0
+status: current
+---
+
+# Data model
+
+Audit ingestion carries the wire entities `AuditEvent`, `InventoryBatch` (with
+`InventoryTable` and `InventoryColumn`), `AuditConfig` and `ExclusionRule`,
+plus two on-disk records. The wire contract is `proto/audit/v1/audit.proto`;
+its full message reference (field numbers, optional presence, enum numbers) is
+[the gRPC audit API](../../api/grpc-audit.md). This document records the fields
+as the agent produces them and the rules that fill them.
+
+```mermaid
+erDiagram
+    AUDIT_CONFIG ||--o{ EXCLUSION_RULE : contains
+    INVENTORY_BATCH ||--o{ INVENTORY_TABLE : carries
+    INVENTORY_TABLE ||--o{ INVENTORY_COLUMN : has
+    AUDIT_EVENT {
+        string id PK
+        timestamp occurred_at
+        timestamp received_at
+        string instance_id
+        string database_name
+        string engine
+        string category
+        string action
+        string principal
+        bool success
+        uint64 sequence_no
+        string raw
+        string statement
+    }
+    AUDIT_CONFIG {
+        string instance_id
+        int32 config_refresh_seconds
+    }
+    EXCLUSION_RULE {
+        string id
+        string field
+        string pattern
+    }
+    INVENTORY_BATCH {
+        string instance_id
+        string database_name
+        bool complete
+    }
+    INVENTORY_TABLE {
+        string schema_name
+        string table_name
+    }
+    INVENTORY_COLUMN {
+        string name
+        int32 ordinal
+        string data_type
+        bool nullable
+        bool is_computed
+        string sensitivity_label
+        string sensitivity_information_type
+        string sensitivity_rank
+    }
+```
+
+## `AuditEvent`
+
+One canonical, engine-independent event (`audit.proto:AuditEvent`). The SQL
+Server source fills it in `agent/crates/agent-core/src/sqlserver_map.rs:normalize`;
+the control plane re-stamps `received_at` in
+`control-plane/internal/ingest/ingest.go:toStore`.
+
+| Field | Type | Meaning | Values / units | Written by |
+|---|---|---|---|---|
+| `id` | `string` | Event identity and primary key | `<instance_id>-<sequence_no>` | `normalize` |
+| `occurred_at` | `Timestamp` | Source time, UTC | From SQL Server `event_time` (`datetime2(7)`, 100 ns source precision); `Timestamp` seconds + nanos | `normalize` |
+| `received_at` | `Timestamp` | Ingest time, UTC | Control-plane clock; the agent leaves it unset | `ingest.toStore` (server) |
+| `instance_id` | `string` | Instance that produced the event | Must equal the client-certificate identity; checked per event | Agent config (`INSTANCE_ID`) |
+| `database_name` | `optional string` | Database of the audited action | Absent means server level; blank is turned into absent | `normalize` (`clean`) |
+| `engine` | `Engine` | Source engine | `ENGINE_SQL_SERVER` from this agent | `normalize` |
+| `category` | `Category` | Normalized category | See the mapping below | `sqlserver_map.classify` |
+| `action` | `string` | Normalized action name | See the mapping below | `sqlserver_map.classify` |
+| `principal` | `string` | Login principal | `""` when SQL Server reports none | `normalize` |
+| `client_host` | `optional string` | Client host (`client_ip`) | Absent when blank | `normalize` |
+| `object_name` | `optional string` | Object acted on | `schema.object`, or the only part present | `normalize` |
+| `success` | `bool` | Whether the action succeeded | `succeeded` | `normalize` |
+| `severity` | `string` | Severity label | Always `info` from the agent | `normalize` |
+| `session_id` | `string` | SQL Server session id | Decimal text, `""` when absent | `normalize` |
+| `sequence_no` | `uint64` | Ordering and dedup key within an instance | Starts at the cursor's sequence; incremented only for emitted events | `sqlserver.rs:build_batch` |
+| `raw` | `string` | Original row as JSON | Object with `event_time` (`%Y-%m-%dT%H:%M:%S%.9f`), `action_id`, `class_type`, `succeeded`, `session_id`, `server_principal_name`, `database_name`, `schema_name`, `object_name`, `client_ip`, `statement` (untruncated), `additional_information`, `file_name`, `audit_file_offset` | `normalize` |
+| `application_name` | `optional string` | Client application | Absent when blank | `normalize` |
+| `statement` | `optional string` | Statement text | At most 4096 UTF-8 bytes, cut on a character boundary; ` [truncated]` appended only when cut; absent when the engine gave none | `normalize` (`truncate_statement`) |
+
+Storage adds the same event to `audit_events` (`store.Event`,
+`control-plane/internal/store/store.go`). Deduplication uses the primary key
+`id` and the unique index on `(instance_id, sequence_no)`
+(`control-plane/internal/store/migrations/0001_init.sql`); re-delivered events
+therefore count as accepted duplicates rather than errors
+(`Store.InsertBatch`).
+
+### Category and action mapping
+
+`sqlserver_map.KNOWN` is the single mapping table; anything not listed is
+`CATEGORY_ADMIN` and keeps its raw `action_id` as the action name (or
+`UNKNOWN` when the id is empty) (`sqlserver_map.classify`).
+
+| `action_id` | Category | Action name |
+|---|---|---|
+| `LGIS` | `CATEGORY_LOGIN` | `LOGIN_SUCCEEDED` |
+| `LGIF` | `CATEGORY_LOGIN` | `LOGIN_FAILED` |
+| `LGO` | `CATEGORY_LOGIN` | `LOGOUT` |
+| `CR` | `CATEGORY_DDL` | `CREATE_<kind>` |
+| `AL` | `CATEGORY_DDL` | `ALTER_<kind>` |
+| `DR` | `CATEGORY_DDL` | `DROP_<kind>` |
+| `G`, `GWG` | `CATEGORY_PERMISSION` | `GRANT` |
+| `R`, `RWG` | `CATEGORY_PERMISSION` | `REVOKE` |
+| `D`, `DWG` | `CATEGORY_PERMISSION` | `DENY` |
+| `SL` | `CATEGORY_DML` | `SELECT` |
+| `IN` | `CATEGORY_DML` | `INSERT` |
+| `UP` | `CATEGORY_DML` | `UPDATE` |
+| `DL` | `CATEGORY_DML` | `DELETE` |
+| anything else, or no id | `CATEGORY_ADMIN` | raw `action_id` uppercased, or `UNKNOWN` |
+
+`<kind>` comes from `class_type` (`sqlserver_map.OBJECT_KINDS`):
+
+| `class_type` | Kind |
+|---|---|
+| `U` | `TABLE` |
+| `V` | `VIEW` |
+| `P`, `PC` | `PROCEDURE` |
+| `FN`, `IF`, `TF` | `FUNCTION` |
+| `TR` | `TRIGGER` |
+| `SC` | `SCHEMA` |
+| `DB` | `DATABASE` |
+| `LX` | `LOGIN` |
+| `US` | `USER` |
+| `RL` | `ROLE` |
+| `SO` | `SEQUENCE` |
+| anything else | `OBJECT` |
+
+### Normalization rules
+
+- `clean()` trims text, and a blank value becomes absent for optional fields;
+  `principal` and `session_id` become the empty string instead
+  (`sqlserver_map.clean`).
+- SQL Server `event_time` has no zone; the agent treats it as UTC
+  (`row.event_time.and_utc()`, `sqlserver_map.normalize`).
+- Only emitted events consume a `sequence_no`; rows filtered out by category
+  still advance the cursor position (`sqlserver.rs:build_batch`).
+- `statement` is capped in UTF-8 **bytes**, not characters, and the cut moves
+  back to the previous character boundary; the marker is appended after the cap,
+  so a truncated statement is at most 4108 bytes (`truncate_statement`). `raw`
+  keeps the full statement.
+- Exclusion rules are applied in SQL Server before rows leave it, so an
+  excluded row never becomes an `AuditEvent`
+  (`agent/crates/agent-core/src/exclusions.rs:build_predicates`).
+
+## Inventory messages
+
+`InventoryBatch` is one chunk of a database table-inventory snapshot
+(`audit.proto:InventoryBatch`). The agent builds it in
+`agent/crates/agent-core/src/sqlserver_inventory.rs`; the server accumulates it
+in `ingest.Server.ReportInventory` and replaces the stored snapshot through
+`store.ReplaceInventory`.
+
+| Entity.field | Type | Meaning | Values / units | Written by |
+|---|---|---|---|---|
+| `InventoryBatch.instance_id` | `string` | Instance of the snapshot | Required; constant within a stream | `batch_inventory` |
+| `InventoryBatch.database_name` | `string` | Database of the snapshot | Required; constant within a stream | `batch_inventory` |
+| `InventoryBatch.tables` | repeated `InventoryTable` | Tables in this chunk | At most 500 per message; a table is never split | `batch_inventory` |
+| `InventoryBatch.complete` | `bool` | Marks the final chunk | True only on the last batch, including the single batch of an empty database | `batch_inventory` |
+| `InventoryTable.schema_name` | `string` | Schema | From `sys.schemas` | `map_inventory` |
+| `InventoryTable.table_name` | `string` | Table | From `sys.tables` | `map_inventory` |
+| `InventoryTable.columns` | repeated `InventoryColumn` | Columns, ordered by ordinal then name | — | `map_inventory` |
+| `InventoryColumn.name` | `string` | Column name | From `sys.columns` | `map_inventory` |
+| `InventoryColumn.ordinal` | `int32` | Position in the table | SQL Server `column_id` (1-based) | `map_inventory` |
+| `InventoryColumn.data_type` | `string` | SQL data type | From `sys.types` | `map_inventory` |
+| `InventoryColumn.nullable` | `bool` | Nullable | `sys.columns.is_nullable` | `map_inventory` |
+| `InventoryColumn.is_computed` | `bool` | Computed column | `sys.columns.is_computed` | `map_inventory` |
+| `InventoryColumn.sensitivity_label` | `string` | Native classification label | Empty when none | `map_inventory` |
+| `InventoryColumn.sensitivity_information_type` | `string` | Native information type | Empty when none | `map_inventory` |
+| `InventoryColumn.sensitivity_rank` | `string` | Native sensitivity rank | Empty when none; SQL Server reports it as text | `map_inventory` |
+
+Rules:
+
+- Only online user databases are read: `database_id > 4 AND state = 0`
+  (`USER_DATABASES_SQL`).
+- Classifications come from `<db>.sys.sensitivity_classifications WHERE class = 1`
+  and are joined to columns by `(object_id, column_id)`
+  (`classifications_sql`, `map_inventory`). A failed classification query logs
+  once and sends empty classification fields; it does not fail the snapshot
+  (`warn_classification_once`).
+- Each `InventoryBatch` must fit both 500 tables and 4 MiB
+  (`INVENTORY_BATCH_TABLES`, `INVENTORY_BATCH_BYTES`). A single table, or an
+  envelope, that exceeds 4 MiB fails the whole database snapshot with
+  `InventoryBatchTooLarge`, and nothing for that database is sent.
+- The server caps one snapshot at 50,000 tables and 2,000,000 columns
+  (`control-plane/internal/ingest/ingest.go:maxInventoryTables`,
+  `maxInventoryColumns`); exceeding either is `ResourceExhausted` and the
+  previous snapshot stays.
+
+## `AuditConfig` and `ExclusionRule`
+
+`FetchConfig` returns what the agent should apply (`audit.proto:AuditConfig`;
+`ingest.Server.FetchConfig`).
+
+| Entity.field | Type | Meaning | Values / units | Written by |
+|---|---|---|---|---|
+| `AuditConfig.instance_id` | `string` | Echo of the request | The authenticated instance | `FetchConfig` |
+| `AuditConfig.categories` | repeated `Category` | Categories to audit | Today fixed to `CATEGORY_LOGIN`, `CATEGORY_PERMISSION`, `CATEGORY_DDL` in that order | `FetchConfig` |
+| `AuditConfig.exclusions` | repeated `ExclusionRule` | Effective rules (enabled global plus instance) | At most 500 rules, plus the always-on self-exclusion | `store.EffectiveExclusions` |
+| `AuditConfig.config_refresh_seconds` | `int32` | Refresh interval | `60` from the server; the agent clamps to at least 10 s | `FetchConfig`, `clamp_refresh` |
+| `ExclusionRule.id` | `string` | Rule identifier | Store id | `FetchConfig` |
+| `ExclusionRule.field` | `string` | Column family to test | `principal`, `database`, `action`, `object`, `client_host`, `application` | `FetchConfig` |
+| `ExclusionRule.pattern` | `string` | Case-insensitive glob | `*` any run, `?` one character; `[*]`, `[?]`, `[[]` are literals; backslash is literal; max 512 characters | Operator setting, stored by the control plane |
+
+The agent translates rules to SQL predicates (`build_predicates`): an
+`action` rule also expands canonical names to their `(action_id, class_type)`
+pairs, and the agent's own connection (`application_name = "SQL Audit Agent"`,
+`SELF_APPLICATION`) is always excluded.
+
+## On-disk records
+
+| Record | Format | Written by |
+|---|---|---|
+| Buffer | Sequence of `u32` little-endian length + protobuf `AuditEvent`; appends fsynced; ack copies the remainder to `.tmp` and renames it over the file | `DiskBuffer::append`, `DiskBuffer::ack` |
+| Cursor | JSON `{event_time, file_name, offset, row_seq, sequence}`; missing file is a fresh cursor, corrupt file is an error; saved with temp file + rename | `Cursor::save`, `Cursor::load` |
+
+A torn record at the tail of the buffer (crash mid-write) is truncated when the
+buffer opens, with a warning (`DiskBuffer::open`).
+
+## Retention
+
+- Buffer records are removed as soon as the server summary accounts for them
+  (`DiskBuffer::ack`); the cursor and TLS material stay until an operator
+  changes them.
+- `audit_events` retention, pruning and backup are owned by
+  `docs/features/storage-and-retention/`.
+- Inventory rows are replaced per database on every accepted snapshot and are
+  not versioned (`ReplaceInventory`); issued-certificate rows are kept by the
+  CA registry (`control-plane/internal/store/certificates.go`).

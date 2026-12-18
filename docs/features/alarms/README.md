@@ -1,0 +1,151 @@
+---
+title: Alarms
+owner: TBD
+sources:
+  - control-plane/internal/rules/**
+  - control-plane/internal/store/alarms.go
+  - control-plane/internal/store/alarm_filter.go
+  - control-plane/internal/api/alarms.go
+  - control-plane/internal/store/migrations/0001_init.sql
+  - control-plane/internal/store/migrations/0006_alarm_notifications.sql
+verified: 60577a0
+status: current
+---
+
+# Alarms
+
+The alarms feature evaluates operator-defined rules over stored audit events,
+turns threshold breaches into incidents per rule and group, and notifies the
+configured channel. The engine is `control-plane/internal/rules/engine.go`,
+persistence is `control-plane/internal/store/alarms.go`, and the HTTP surface
+is `control-plane/internal/api/alarms.go` (routes registered at
+`control-plane/internal/api/handler.go:206-209`).
+
+## What it does
+
+- A rule is a filter plus `group_by`, threshold, sliding window and
+  notification action (`AlarmRule`, `control-plane/internal/store/alarms.go:49`).
+- Every `--rules-interval` (default `30s`) the engine counts matching events per
+  group in `[now-window, now)` and opens an incident when a group reaches the
+  threshold (`(*Engine).Run`, `control-plane/internal/rules/engine.go:123`;
+  `CountGroups`, `control-plane/internal/store/alarms.go:288`).
+- An active incident is refreshed while its group keeps breaching and
+  resolved after a quiet window; the full lifecycle is in [States](states.md)
+  (`(*Engine).evaluateRule`, `engine.go:50`).
+- On opening an incident the engine notifies the rule's `notify_channel`
+  (`log`, `webhook`, `email` or `slack`) unless the rule's silence window
+  suppresses it (`(*Engine).notify`, `engine.go:108`).
+- Operators can preview a rule against stored events before saving it
+  (`PreviewAlarmRule`, `control-plane/internal/store/alarms.go:415`).
+
+Use cases:
+
+- A security admin creates a rule such as "more than 5 failed logins per
+  principal in 10 minutes" and receives an email or Slack message.
+- An admin acknowledges an incident from the list and resolves it once the
+  cause is gone; viewers can read the same list.
+- An admin previews a filter and group-by over the last 24 hours to tune the
+  threshold before enabling the rule.
+
+Who uses it:
+
+| Person | What they can do | Access |
+|---|---|---|
+| Security / compliance admin | create, change, enable/disable and delete rules; acknowledge and resolve incidents; configure SMTP | Admin role for every write |
+| Viewer | read rules and incidents | `GET` only |
+
+The policy comes from `accessReadOnly` (`control-plane/internal/api/auth.go:49`):
+a viewer may only issue `GET` on the alarm routes, the admin role may do
+everything. SMTP settings are admin-only (`accessAdmin`,
+`handler.go:214-215`).
+
+## Components (C4 level 3)
+
+```mermaid
+flowchart TB
+    subgraph web["Web SPA (web/src/lib)"]
+        av["AlarmsView.svelte"]
+        rf["RuleForm.svelte"]
+        af["alarmFilter.js"]
+    end
+    subgraph api["controld HTTP API (internal/api)"]
+        ar["alarms.go: rule and preview handlers"]
+        ai["alarms.go: incident handlers"]
+        smtpapi["settings.go: SMTP handlers"]
+    end
+    subgraph eng["Rules engine (internal/rules)"]
+        run["Engine.Run"]
+        ev["Engine.Evaluate"]
+        nt["Engine.notify"]
+        nf["Notifiers: log, webhook, email, slack"]
+    end
+    subgraph st["Store (internal/store, SQLite)"]
+        sr["alarms.go"]
+        sf["alarm_filter.go"]
+        ss["settings.go"]
+        db[("alarm_rules, alarm_incidents, settings")]
+    end
+    smtp["SMTP server (external)"]
+    hook["Webhook / Slack endpoint (external)"]
+    logs["slog output"]
+
+    av --> ar
+    av --> ai
+    rf --> af
+    rf --> ar
+    av --> smtpapi
+    ar --> sr
+    ai --> sr
+    smtpapi --> ss
+    sr --> db
+    ss --> db
+    run --> ev
+    ev --> sr
+    ev --> sf
+    ev --> nt
+    nt --> nf
+    nf -->|"email"| smtp
+    nf -->|"webhook, slack"| hook
+    nf -->|"log"| logs
+    smtpapi -.->|"live SMTP settings"| nf
+```
+
+The dotted edge is the shared `*rules.SMTPSettings` holder: the API writes it
+(`control-plane/internal/api/settings.go:putSMTP`) and the email notifier reads
+it on every send (`NewLiveEmailNotifier`, `control-plane/internal/rules/notify.go`).
+
+| Component | Responsibility | Code |
+|---|---|---|
+| Rules engine | evaluator loop, per-rule counting, incident open/update/resolve, notification dispatch | `control-plane/internal/rules/engine.go` |
+| Notifiers | deliver to log, webhook, email and Slack; SMTP client and failure categories | `control-plane/internal/rules/notify.go` |
+| Alarm store | rule and incident persistence, group counting, preview | `control-plane/internal/store/alarms.go` |
+| Alarm filter | decode, validate and compile a filter to SQL conditions | `control-plane/internal/store/alarm_filter.go` |
+| SMTP settings store | persist and load SMTP settings, password encrypted with the master key | `control-plane/internal/store/settings.go` |
+| HTTP handlers | rule, preview, incident and SMTP endpoints | `control-plane/internal/api/alarms.go`, `control-plane/internal/api/settings.go` |
+| Web UI | alarm list, rule editor, filter rows | `web/src/lib/AlarmsView.svelte`, `web/src/lib/RuleForm.svelte`, `web/src/lib/alarmFilter.js` |
+
+## Depends on / used by
+
+- Uses: the SQLite store (`audit_events`, `alarm_rules`, `alarm_incidents`,
+  `settings`); the notifier set from `DefaultNotifiers`
+  (`control-plane/internal/rules/notify.go`).
+- Uses externally: an SMTP server for the `email` channel; an HTTP endpoint for
+  `webhook` and `slack`. The SMTP server is listed as an external system in
+  [C4 context](../../architecture/c4-context.md).
+- Used by: the dashboard's incident counters and recent incidents
+  (`control-plane/internal/store/dashboard.go:486`,
+  `control-plane/internal/store/dashboard.go:517`), the web UI, and the HTTP
+  API.
+- Without SMTP configuration the API rejects an `email` rule with
+  `email notifications require SMTP configuration (Settings > SMTP)`
+  (`handleCreateAlarmRule`, `control-plane/internal/api/alarms.go`).
+
+## See also
+
+[Data](data.md) · [States](states.md) · [Flows](flows.md) · [HTTP API](../../api/http.md) ·
+[Configuration](../../operations/config.md) · [Errors](../../operations/errors.md) ·
+[Data classification](../../security/data-classification.md)
+
+The audit-log side of the query (`audit_events` and its filters) is documented
+in [the audit log feature](../audit-log/README.md); event retention in
+`docs/features/storage-and-retention/`.
