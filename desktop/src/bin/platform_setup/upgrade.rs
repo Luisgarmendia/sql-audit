@@ -84,12 +84,18 @@ pub fn wait_for_desktop_exit(
             ));
             return Ok(());
         }
-        ops.sleep(delay);
-        waited += delay;
+        let d = step(waited, delay);
+        ops.sleep(d);
+        waited += d;
         delay = (delay * 2).min(MAX_DELAY);
     }
     on_line("[OK] sql-audit-desktop.exe has exited".to_string());
     Ok(())
+}
+
+/// Next backoff step, clipped so the total sleep never exceeds [`WAIT_LIMIT`].
+fn step(waited: Duration, delay: Duration) -> Duration {
+    delay.min(WAIT_LIMIT.saturating_sub(waited))
 }
 
 /// Runs `f`, retrying a sharing violation or access denied with backoff for at most [`WAIT_LIMIT`].
@@ -99,8 +105,9 @@ fn retry<T>(ops: &mut dyn Ops, mut f: impl FnMut(&mut dyn Ops) -> io::Result<T>)
     loop {
         match f(ops) {
             Err(e) if is_locked(&e) && waited < WAIT_LIMIT => {
-                ops.sleep(delay);
-                waited += delay;
+                let d = step(waited, delay);
+                ops.sleep(d);
+                waited += d;
                 delay = (delay * 2).min(MAX_DELAY);
             }
             other => return other,
@@ -109,11 +116,13 @@ fn retry<T>(ops: &mut dyn Ops, mut f: impl FnMut(&mut dyn Ops) -> io::Result<T>)
 }
 
 /// Moves `from` onto `dst`. A destination that stays locked is renamed aside to
-/// `<name>.old` first.
+/// `<name>.old` first; `held` says what the destination holds before this call (`"original"`
+/// when installing, `"new version"` when rolling back) so messages never mislabel it.
 fn place(
     ops: &mut dyn Ops,
     from: &Path,
     dst: &Path,
+    held: &str,
     on_line: &mut dyn FnMut(String),
 ) -> io::Result<()> {
     match retry(ops, |o| o.rename(from, dst)) {
@@ -127,11 +136,11 @@ fn place(
                 aside.display()
             ));
             if let Err(e) = retry(ops, |o| o.rename(from, dst)) {
-                // Never leave the destination name empty: put the original back.
+                // Never leave the destination name empty: put the previous content back.
                 return Err(match retry(ops, |o| o.rename(&aside, dst)) {
                     Ok(()) => e,
                     Err(r) => io::Error::other(format!(
-                        "{e}; the original is left at {} ({r})",
+                        "{e}; the {held} is left at {} ({r})",
                         aside.display()
                     )),
                 });
@@ -257,7 +266,7 @@ fn replace_one(
     } else {
         None
     };
-    if let Err(e) = place(ops, tmp, dst, on_line) {
+    if let Err(e) = place(ops, tmp, dst, "original", on_line) {
         if let Some(b) = &backup {
             remove_quiet(b);
         }
@@ -277,7 +286,7 @@ fn rollback(
     for r in done.into_iter().rev() {
         let aside = with_suffix(&r.dst, ".old");
         let restored = match &r.backup {
-            Some(b) => place(ops, b, &r.dst, on_line).or_else(|first| {
+            Some(b) => place(ops, b, &r.dst, "new version", on_line).or_else(|first| {
                 retry(ops, |o| o.copy(b, &r.dst))
                     .map(|_| remove_quiet(b))
                     .map_err(|e| format!("{first}; copy: {e}"))
@@ -291,14 +300,30 @@ fn rollback(
                 on_line(format!("[OK] restored {}", r.dst.display()));
             }
             Err(e) => {
-                let kept = match &r.backup {
-                    Some(b) if aside.exists() => format!(
-                        "; kept {} (the original is also at {})",
-                        b.display(),
+                // The destination must never stay missing: as a last resort the new
+                // payload (moved aside, or still in place) is put back so a runnable binary exists.
+                if !r.dst.exists() && aside.exists() {
+                    let back = retry(ops, |o| o.rename(&aside, &r.dst))
+                        .or_else(|_| retry(ops, |o| o.copy(&aside, &r.dst)).map(|_| ()));
+                    if back.is_ok() {
+                        remove_quiet(&aside);
+                    }
+                }
+                let state = match (r.dst.exists(), aside.exists()) {
+                    (true, _) => format!("the NEW version is in place at {}", r.dst.display()),
+                    (false, true) => format!(
+                        "{} is MISSING; the NEW version is at {}",
+                        r.dst.display(),
                         aside.display()
                     ),
-                    Some(b) => format!("; kept {} as the only remaining copy", b.display()),
-                    None => String::new(),
+                    (false, false) => format!("{} is MISSING", r.dst.display()),
+                };
+                let kept = match &r.backup {
+                    Some(b) => format!(
+                        "; {state}; the original is kept at {} (the only remaining copy)",
+                        b.display()
+                    ),
+                    None => format!("; {state}"),
                 };
                 let msg = format!("could not restore {}: {e}{kept}", r.dst.display());
                 on_line(format!("[FAIL] {msg}"));
@@ -366,6 +391,10 @@ mod tests {
         /// restoring a backup (rename or copy from *.bak) fails.
         fail_restore_rename: bool,
         fail_restore_copy: bool,
+        /// remaining renames from *.old that fail with a non-transient error.
+        fail_old_renames: usize,
+        /// the locked_while_exists simulation only applies to renames from *.bak.
+        lock_only_for_bak: bool,
     }
 
     impl Fake {
@@ -400,8 +429,15 @@ mod tests {
                     return Err(self.lock_err());
                 }
             }
-            if to.exists() && self.locked_while_exists.contains(&n) {
+            if to.exists()
+                && self.locked_while_exists.contains(&n)
+                && (!self.lock_only_for_bak || name(from).ends_with(".bak"))
+            {
                 return Err(self.lock_err());
+            }
+            if self.fail_old_renames > 0 && name(from).ends_with(".old") {
+                self.fail_old_renames -= 1;
+                return Err(io::Error::from_raw_os_error(21));
             }
             if self.fail_restore_rename && name(from).ends_with(".bak") {
                 return Err(io::Error::from_raw_os_error(21));
@@ -483,7 +519,7 @@ mod tests {
         };
         let mut lines = Vec::new();
         wait_for_desktop_exit(&mut ops, &mut |l| lines.push(l)).unwrap();
-        assert!(ops.slept >= WAIT_LIMIT && ops.slept < WAIT_LIMIT + MAX_DELAY);
+        assert_eq!(ops.slept, WAIT_LIMIT);
         assert!(lines.iter().any(|l| l.starts_with("[WARN]")), "{lines:?}");
     }
 
@@ -715,6 +751,60 @@ mod tests {
         assert!(err.contains("only remaining copy"), "{err}");
         assert_eq!(bak.as_deref(), Some("old-a"));
         assert!(names.contains(&"a.exe.bak".to_string()), "{names:?}");
+    }
+
+    #[test]
+    fn retry_sleeps_at_most_the_limit_in_total() {
+        let mut ops = Fake {
+            locked_renames: vec![("x".into(), usize::MAX)],
+            ..Default::default()
+        };
+        let r = retry(&mut ops, |o| o.rename(Path::new("y"), Path::new("x")));
+        assert!(r.is_err());
+        assert_eq!(ops.slept, WAIT_LIMIT);
+    }
+
+    #[test]
+    fn double_fault_never_leaves_the_destination_missing_or_mislabels_content() {
+        let (root, items) = setup(
+            "double-fault",
+            &[
+                ("a.exe", "new-a", Some("old-a")),
+                ("b.exe", "new-b", Some("old-b")),
+            ],
+        );
+        // Forward: a replaces normally. b fails. Rollback of a: its destination is locked, the
+        // moved-aside new payload cannot be renamed back once, and the backup restore and
+        // copy both fail.
+        let mut ops = Fake {
+            fail_rename: vec![("b.exe".into(), 21)],
+            fail_restore_rename: true,
+            fail_restore_copy: true,
+            fail_old_renames: 1,
+            ..Default::default()
+        };
+        ops.locked_while_exists = vec!["a.exe".into()];
+        // Let the forward replacement of a.exe succeed: only lock once the backup restore runs.
+        ops.lock_only_for_bak = true;
+        let mut lines = Vec::new();
+        let err = replace_all(&mut ops, &items, false, &mut |l| lines.push(l)).unwrap_err();
+        let (dst, bak, old) = (
+            read(&items[0].dst),
+            read(&items[0].dst.with_extension("exe.bak")),
+            items[0].dst.with_extension("exe.old").exists(),
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(dst.as_deref(), Some("new-a"), "{err}");
+        assert_eq!(bak.as_deref(), Some("old-a"));
+        assert!(!old);
+        assert!(
+            err.contains("could not restore") && err.contains("a.exe"),
+            "{err}"
+        );
+        assert!(err.contains("new version"), "{err}");
+        assert!(err.contains("only remaining copy"), "{err}");
+        assert!(!err.contains("original is also at"), "{err}");
+        assert!(!err.contains("original is left at"), "{err}");
     }
 
     #[test]
