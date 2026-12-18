@@ -61,11 +61,18 @@ S11. `update_available` is true only when `latest_version` is strictly newer tha
 never update-available, and `dev` on either side never is. The existing
 `UpdateAvailable` behavior used by the agents API stays unchanged.
 
+S12. The desktop console shows the update status from `GET /api/update` where it
+already shows host information: always `current_version`; when `update_available`
+is true, the `latest_version` with a note that the update is applied manually for
+now; when `error` is non-empty, that short reason and never an available update.
+It shows the `checked_at` of the last check and a "Check now" action re-fetches.
+
 ## Tasks
 
 - T1 (S1-S5) writer, release workflow + `release` target + update descriptor, commit: b3e3331
 - T2 (S1, S6-S8) writer, ed25519 signing in CI + Go verifier, commit: b073c0a
-- T3 (S9-S11) writer, host update check + `/api/update`, commit: pending
+- T3 (S9-S11) writer, host update check + `/api/update`, commit: 5574b10
+- T4 (S12) writer, desktop update status, commit: pending
 
 ## Log
 
@@ -95,3 +102,7 @@ L8 (user, verbatim): "si dale con la actualizacion" -> T3 authorized. Decision: 
 mode is notify by default and auto configurable; this slice is check + status only.
 Applying the installer (backup, `/quiet`, rollback), the desktop surface and agent
 pull-update follow.
+L9 (verifier, T3 accepted): S9-S11 met; advisories: the `Run` goroutine is cancelled
+but not joined, and `ParseEnvelope` leniency stays as in L7. Race detector
+unavailable (no cgo/gcc): race safety rests on the mutex review and concurrent
+probes. Slice: T3 = 5574b10, 966 authored lines; split at publish time.
