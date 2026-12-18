@@ -145,8 +145,9 @@ The binary replacement is all or nothing (`desktop/src/bin/platform_setup/upgrad
    previous service is started again and the install ends with `result: failed`. If the
    final placement fails after a destination was renamed aside, the original is put back
    under its own name, and no `.new`, `.old` or `.bak` file remains. A file that cannot be
-   restored is named in the result line with the reason, and its `.bak` is kept (the line says
-   when it is the only remaining copy); the
+   restored is named in the result line with the reason and which version is at the destination
+   (as a last resort the new binary is put back so the destination is never missing); its `.bak`
+   keeps the original and the line says it is the only remaining copy; the
    preceding `[FAIL] cannot replace <file>: <reason>` line in
    `<DATA_DIR>\logs\platform-setup.log` names the file and the reason.
 
