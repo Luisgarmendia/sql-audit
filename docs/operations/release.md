@@ -85,6 +85,30 @@ checks it against the embedded release public key; it never needs the private
 key. Errors name the cause (missing variable, bad base64, bad PEM or PKCS8,
 wrong key type, unknown key id, bad signature) and never echo the key value.
 
+## Host update check
+
+`controld` checks for host updates at startup and then at most once per hour
+(`update.RefreshInterval`). It fetches `latest.json` and `latest.json.sig` from
+`https://github.com/Luisgarmendia/sql-audit/releases/latest/download/latest.json`,
+verifies the envelope against the embedded release public key and only then
+parses the descriptor. A fetch, signature or parse error records a short reason
+and never offers an update.
+
+The cached result is served by `GET /api/update` with the same bearer-token
+auth as the other read endpoints:
+
+```json
+{"current_version":"0.1.6","latest_version":"0.1.7","update_available":true,"checked_at":"2026-02-01T09:00:00Z","error":""}
+```
+
+`latest_version`, `checked_at` and `error` are empty until the first check
+completes. `update_available` is true only when `latest_version` is strictly
+newer than `current_version` as a semantic version (a leading `v` is accepted;
+`dev`, equal, older and unparsable versions never count). This slice only
+reports: it neither downloads nor applies the installer. The check has no
+configuration surface yet; the descriptor URL is the package constant
+`update.DefaultDescriptorURL`.
+
 ## Fail-closed checks
 
 The workflow publishes nothing when a build fails, when `latest.json`

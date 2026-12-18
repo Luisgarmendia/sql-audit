@@ -27,6 +27,7 @@ import (
 	"github.com/sqlaudit/control-plane/internal/rules"
 	"github.com/sqlaudit/control-plane/internal/store"
 	"github.com/sqlaudit/control-plane/internal/svc"
+	"github.com/sqlaudit/control-plane/internal/update"
 	"github.com/sqlaudit/control-plane/internal/version"
 )
 
@@ -278,6 +279,20 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	srv := grpc.NewServer(srvOpts...)
 	pb.RegisterAuditServiceServer(srv, ingest.NewServer(st, log, time.Now, ingestOpt...))
 
+	// The update status is refreshed once at startup and hourly; the API only
+	// reads the cached result, so a slow or unreachable release host never
+	// blocks requests.
+	updateCache := update.NewCache(func(ctx context.Context) update.Status {
+		status := update.Checker{}.Check(ctx)
+		if status.Err != "" {
+			log.Warn("update check failed", "error", status.Err)
+		}
+		return status
+	})
+	updateCtx, stopUpdate := context.WithCancel(ctx)
+	defer stopUpdate()
+	go updateCache.Run(updateCtx, update.RefreshInterval)
+
 	// /api requires the admin bearer token; Host is checked against loopback
 	// plus the configured allowlist, and non-loopback binds require HTTPS.
 	httpSrv := newHTTPServer(
@@ -287,7 +302,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 			CA:             authority,
 			AgentBinaryDir: cfg.AgentBinaryDir,
 			AdvertiseAddr:  cfg.AdvertiseAddr,
-		}, adminToken, api.WithAllowedHTTPHosts(cfg.HTTPHostList()...), api.WithDataDir(cfg.DataDir), api.WithSMTPSettings(smtpLive, masterKey)),
+		}, adminToken, api.WithAllowedHTTPHosts(cfg.HTTPHostList()...), api.WithDataDir(cfg.DataDir), api.WithSMTPSettings(smtpLive, masterKey), api.WithUpdateStatus(updateCache.Status)),
 		httpTLSConfig, defaultHTTPTimeouts)
 	errC := make(chan error, 3)
 	notifiers := rules.DefaultNotifiers()

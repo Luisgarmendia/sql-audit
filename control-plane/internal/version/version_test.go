@@ -38,6 +38,50 @@ func TestCurrentUsesInjectedVersion(t *testing.T) {
 	}
 }
 
+func TestStrictlyNewer(t *testing.T) {
+	tests := []struct {
+		name    string
+		latest  string
+		current string
+		want    bool
+	}{
+		{"equal", "0.1.6", "0.1.6", false},
+		{"older patch", "0.1.5", "0.1.6", false},
+		{"newer patch", "0.1.7", "0.1.6", true},
+		{"newer minor", "0.2.0", "0.1.9", true},
+		{"newer major", "1.0.0", "0.99.99", true},
+		{"leading v latest", "v0.1.7", "0.1.6", true},
+		{"leading v current", "0.1.7", "v0.1.6", true},
+		{"leading v both", "v0.1.7", "v0.1.6", true},
+		{"uppercase V is not a semver prefix", "V0.1.7", "0.1.6", false},
+		{"surrounding whitespace", " v0.1.7 ", " 0.1.6 ", true},
+		{"numeric not lexical", "0.10.0", "0.9.0", true},
+		{"prerelease is older than release", "1.0.0-rc.1", "1.0.0", false},
+		{"release is newer than prerelease", "1.0.0", "1.0.0-rc.1", true},
+		{"prerelease numeric order", "1.0.0-rc.2", "1.0.0-rc.10", false},
+		{"prerelease numeric is below alpha", "1.0.0-1", "1.0.0-alpha", false},
+		{"build metadata is ignored", "1.0.0+build.2", "1.0.0+build.1", false},
+		{"dev latest", "dev", "0.1.6", false},
+		{"dev current", "0.1.6", "dev", false},
+		{"both dev", "dev", "dev", false},
+		{"empty latest", "", "0.1.6", false},
+		{"empty current", "0.1.6", "", false},
+		{"unparsable latest", "latest", "0.1.6", false},
+		{"unparsable current", "0.1.6", "next", false},
+		{"two components", "1.2", "1.0.0", false},
+		{"four components", "1.2.3.4", "1.0.0", false},
+		{"leading zero", "01.2.3", "1.0.0", false},
+		{"empty prerelease", "1.0.0-", "1.0.0", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := version.StrictlyNewer(tt.latest, tt.current); got != tt.want {
+				t.Fatalf("StrictlyNewer(%q, %q) = %v, want %v", tt.latest, tt.current, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestUpdateAvailable(t *testing.T) {
 	tests := []struct {
 		name          string

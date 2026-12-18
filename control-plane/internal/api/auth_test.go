@@ -78,6 +78,7 @@ func TestAPIRoutesRequireAdminToken(t *testing.T) {
 		{"GET", "/api/instances/sql-01/agent-bundle?os=linux", "", 503},
 		{"GET", "/api/databases", "", 200},
 		{"GET", "/api/agents", "", 200},
+		{"GET", "/api/update", "", 200},
 		{"GET", "/api/overview", "", 200},
 		{"GET", "/api/session", "", 200},
 		{"GET", "/api/unknown", "", 404},

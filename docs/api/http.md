@@ -270,6 +270,7 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
 | GET | `/api/instances/{id}/agent-bundle` | instances (admin only) | `factory.go:251` → `factory.go:220` `handleInstanceSub` |
 | GET | `/api/instances/{id}/agent-installer` | instances (admin only) | `factory.go:251` → `factory.go:412` `serveInstaller` |
 | GET | `/api/agents` | read-only | `handler.go:203` → `handler.go:592` `handleAgents` |
+| GET | `/api/update` | read-only | `handler.go:215` → `update.go:22` `handleUpdate` |
 | GET | `/api/databases` | read-only | `handler.go:197` → `handler.go:552` `handleDatabases` |
 
 - **Instance list.** `GET` returns an array of `instanceResponse`: `id`,
@@ -281,6 +282,15 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   `status`, `online`, `last_seen_at`, `latest_version`, `update_available`,
   `revoked`, `revoked_at` (`handler.go:572`). `online` means the agent was seen
   within `agentOnlineWindow` (2 minutes, `handler.go:70`).
+- **Update status.** `updateResponse` (`update.go:13`): `current_version`,
+  `latest_version`, `update_available`, `checked_at`, `error`. `latest_version`
+  is the signature-verified descriptor version or empty, `checked_at` is
+  RFC3339 UTC or empty, and `error` is a short reason or empty. `update_available`
+  is true only when `latest_version` is strictly newer than `current_version`
+  (`version.StrictlyNewer`, `version.go:23`); equal, older, unparsable and
+  `dev` versions never count. `controld` refreshes the cached status at startup
+  and hourly (`update.Cache.Run`, `cache.go:52`); the response never includes
+  key material, the signature or descriptor bytes.
 - **Databases.** `?instance=<id>` filters; response items are `instance_id`,
   `database_name`, `event_count`, `last_event_at` (`handler.go:545`).
 - **Instance detail.** `GET /api/instances/{id}` answers
