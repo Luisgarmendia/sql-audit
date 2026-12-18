@@ -1736,6 +1736,17 @@ tr.detail-row td {
   min-width: 26px;
 }
 
+.filter-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-end;
+}
+
+.filter-negation-help {
+  color: var(--faint);
+}
+
 .filter-actions {
   display: flex;
   align-items: center;

@@ -270,7 +270,11 @@
   }
 
   function filterSummary(filter) {
-    const parts = filterSummaryParts(filter);
+    const parts = filterSummaryParts(
+      filter,
+      (op) => t("ruleForm.operator." + op),
+      t("ruleForm.filterAnd")
+    );
     return parts.length ? parts.join(" ") : t("alarms.allEvents");
   }
 
