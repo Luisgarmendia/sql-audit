@@ -576,6 +576,69 @@ pub fn update_badge(agent: &Agent) -> Option<String> {
     }
 }
 
+/// `GET /api/update`: the control plane's cached update check plus its running
+/// version. The host has already verified the release signature, so the
+/// console only renders this answer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct UpdateStatus {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub current_version: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub latest_version: String,
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub update_available: bool,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub checked_at: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub error: String,
+}
+
+pub const UPDATE_PATH: &str = "/api/update";
+
+impl UpdateStatus {
+    /// Short reason of a failed check, or `None` when it succeeded.
+    pub fn failure(&self) -> Option<&str> {
+        let error = self.error.trim();
+        (!error.is_empty()).then_some(error)
+    }
+
+    /// Latest version the console may offer. A failed check never offers an
+    /// update, even if the host also set `update_available`.
+    pub fn offered_latest(&self) -> Option<&str> {
+        if self.failure().is_some() || !self.update_available {
+            return None;
+        }
+        let latest = self.latest_version.trim();
+        (!latest.is_empty()).then_some(latest)
+    }
+
+    /// `checked_at` line: an explicit never-checked state, else the age and
+    /// exact time of the last check.
+    pub fn checked_label(&self, now: DateTime<Utc>) -> String {
+        let checked = self.checked_at.trim();
+        if checked.is_empty() {
+            return "sin comprobar todavía".to_string();
+        }
+        if crate::format::parse_time(checked).is_none() {
+            return format!("comprobado {checked}");
+        }
+        format!(
+            "comprobado {} · {}",
+            crate::format::format_relative(checked, now),
+            crate::format::format_exact(checked)
+        )
+    }
+}
+
+pub fn fetch_update_status(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+) -> Result<UpdateStatus, FetchError> {
+    let agent = tls.agent(Duration::from_secs(8));
+    get_json(&agent, base, token, UPDATE_PATH)
+}
+
 /// Event filter of an alarm rule: a JSON object. It keeps every key it was
 /// loaded with, including keys this console does not know yet, so editing a
 /// rule never silently drops part of its filter.
@@ -5194,6 +5257,72 @@ mod tests {
             update_badge(&agents[4]),
             Some("actualización disponible".to_string())
         );
+    }
+
+    #[test]
+    fn update_status_deserializes_the_five_fields_and_tolerates_missing() {
+        let status: UpdateStatus = serde_json::from_str(
+            r#"{"current_version":"0.1.6","latest_version":"0.1.7","update_available":true,"checked_at":"2026-02-01T09:00:00Z","error":""}"#,
+        )
+        .unwrap();
+        assert_eq!(status.current_version, "0.1.6");
+        assert_eq!(status.latest_version, "0.1.7");
+        assert!(status.update_available);
+        assert_eq!(status.checked_at, "2026-02-01T09:00:00Z");
+        assert_eq!(status.error, "");
+        assert_eq!(UPDATE_PATH, "/api/update");
+
+        let unknown: UpdateStatus = serde_json::from_str("{}").unwrap();
+        assert_eq!(unknown, UpdateStatus::default());
+
+        let nulled: UpdateStatus = serde_json::from_str(
+            r#"{"current_version":null,"latest_version":null,"update_available":null,"checked_at":null,"error":null}"#,
+        )
+        .unwrap();
+        assert_eq!(nulled, UpdateStatus::default());
+    }
+
+    #[test]
+    fn update_status_never_offers_an_update_on_error() {
+        let now = DateTime::parse_from_rfc3339("2026-02-01T09:05:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        // Newer signed release: offered with its checked_at.
+        let available: UpdateStatus = serde_json::from_str(
+            r#"{"current_version":"0.1.6","latest_version":"0.1.7","update_available":true,"checked_at":"2026-02-01T09:00:00Z","error":""}"#,
+        )
+        .unwrap();
+        assert_eq!(available.failure(), None);
+        assert_eq!(available.offered_latest(), Some("0.1.7"));
+        assert_eq!(
+            available.checked_label(now),
+            "comprobado hace 5 min · 2026-02-01 09:00:00 UTC"
+        );
+
+        // Same (or older) release: nothing to offer.
+        let current: UpdateStatus = serde_json::from_str(
+            r#"{"current_version":"0.1.6","latest_version":"0.1.6","update_available":false,"checked_at":"2026-02-01T09:00:00Z","error":""}"#,
+        )
+        .unwrap();
+        assert_eq!(current.offered_latest(), None);
+
+        // A failed check is never an available update, even if the host also
+        // set update_available.
+        let failed: UpdateStatus = serde_json::from_str(
+            r#"{"current_version":"0.1.6","latest_version":"0.1.7","update_available":true,"checked_at":"2026-02-01T09:00:00Z","error":"firma no válida"}"#,
+        )
+        .unwrap();
+        assert_eq!(failed.failure(), Some("firma no válida"));
+        assert_eq!(failed.offered_latest(), None);
+
+        // Never checked: explicit unknown state, no error and no offer.
+        let unknown = UpdateStatus {
+            current_version: "0.1.6".to_string(),
+            ..UpdateStatus::default()
+        };
+        assert_eq!(unknown.failure(), None);
+        assert_eq!(unknown.offered_latest(), None);
+        assert_eq!(unknown.checked_label(now), "sin comprobar todavía");
     }
 }
 

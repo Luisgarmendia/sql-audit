@@ -66,9 +66,13 @@ impl ControlPlane {
         self.fetch_generation = self.fetch_generation.wrapping_add(1);
         self.dashboard_generation = self.dashboard_generation.wrapping_add(1);
         self.storage_generation = self.storage_generation.wrapping_add(1);
+        self.update_generation = self.update_generation.wrapping_add(1);
         self.snapshot = None;
         self.dashboard = None;
         self.storage = None;
+        self.update_status = None;
+        self.update_loading = false;
+        self.update_error = None;
         self.alarm_incidents = None;
         self.loading = false;
         self.last_updated = None;
