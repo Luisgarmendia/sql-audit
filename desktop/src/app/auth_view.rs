@@ -67,6 +67,7 @@ impl ControlPlane {
         self.dashboard_generation = self.dashboard_generation.wrapping_add(1);
         self.storage_generation = self.storage_generation.wrapping_add(1);
         self.update_generation = self.update_generation.wrapping_add(1);
+        self.update_apply = UpdateApplyState::default();
         self.snapshot = None;
         self.dashboard = None;
         self.storage = None;

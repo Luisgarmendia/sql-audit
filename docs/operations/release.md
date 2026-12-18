@@ -104,10 +104,36 @@ auth as the other read endpoints:
 `latest_version`, `checked_at` and `error` are empty until the first check
 completes. `update_available` is true only when `latest_version` is strictly
 newer than `current_version` as a semantic version (a leading `v` is accepted;
-`dev`, equal, older and unparsable versions never count). This slice only
-reports: it neither downloads nor applies the installer. The check has no
+`dev`, equal, older and unparsable versions never count). The check has no
 configuration surface yet; the descriptor URL is the package constant
 `update.DefaultDescriptorURL`.
+
+## Apply a host update
+
+When the cached check offers a newer release, `POST /api/update/apply` (admin
+bearer token or admin session, like the other mutating endpoints) downloads the
+installer named by the verified `latest.json` from the descriptor's directory
+into an `update-staging-*` directory under the data directory, verifies its
+sha256 against the signed descriptor and then starts it detached with
+`/quiet`. It answers 202:
+
+```json
+{"target_version":"X.Y.Z","status":"applying"}
+```
+
+or `409 {"error":"no update available"}` when nothing newer is offered, the
+installer cannot be downloaded or verified, or a second apply arrives while
+one is running. The response is written before the installer runs: the
+installer stops the `controld` service and restarts the host installation, so
+the console loses its connection. `/quiet` keeps the data directory (database,
+CA, keys, admin token and stored settings) in place; like any unattended
+install it uses the installer defaults for the service arguments unless they
+are passed on the command line.
+
+The verified installer stays in the staging directory for a manual rollback:
+run the previous version's installer from the GitHub releases page, with the
+same `/installdir`/`/datadir` and `KEY=VALUE` overrides as the original
+installation ([install or upgrade the host](deploy-and-rollback.md#install-or-upgrade-the-host)).
 
 ## Fail-closed checks
 

@@ -1,0 +1,185 @@
+package update
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+
+	"github.com/sqlaudit/control-plane/internal/version"
+)
+
+var (
+	// errNoUpdate means the cached status does not offer a strictly newer
+	// release with a complete, verified installer description.
+	errNoUpdate = errors.New("no update available")
+	// errApplyInProgress means another apply already owns the host update.
+	errApplyInProgress = errors.New("an update apply is already in progress")
+)
+
+// stagingDirPrefix names the staging directories under the host data
+// directory. A successfully staged installer is kept there for a manual
+// rollback.
+const stagingDirPrefix = "update-staging-"
+
+// Applier stages and launches the host update offered by the cached status.
+// The zero value is usable once Status and DataDir are set.
+type Applier struct {
+	// Status returns the cached update status (update.Cache.Status).
+	Status func() Status
+	// DataDir is the host data directory; staging happens under it.
+	DataDir string
+	// Client fetches the installer; nil uses http.DefaultClient.
+	Client *http.Client
+	// Launch starts the staged installer detached; nil uses the platform
+	// launcher (on Windows: the installer with /quiet).
+	Launch func(installerPath string) error
+
+	applying atomic.Bool
+}
+
+// Staged is a downloaded installer whose sha256 matched the verified
+// descriptor. Launch it only after the HTTP response was written: the
+// installer stops controld.
+type Staged struct {
+	TargetVersion string
+	InstallerPath string
+
+	owner  *Applier
+	launch func(string) error
+}
+
+// Stage downloads and verifies the installer for current. It fails with
+// errNoUpdate when the cached status does not offer a strictly newer release
+// with a valid installer, and with errApplyInProgress while another apply owns
+// the host. After a successful stage the apply stays owned: the host is about
+// to restart.
+func (a *Applier) Stage(ctx context.Context, current string) (*Staged, error) {
+	if !a.applying.CompareAndSwap(false, true) {
+		return nil, errApplyInProgress
+	}
+	release := true
+	defer func() {
+		if release {
+			a.applying.Store(false)
+		}
+	}()
+
+	st, ok := a.offered(current)
+	if !ok {
+		return nil, errNoUpdate
+	}
+	installerPath, err := a.download(ctx, st)
+	if err != nil {
+		return nil, err
+	}
+	launch := a.Launch
+	if launch == nil {
+		launch = launchInstaller
+	}
+	release = false
+	return &Staged{TargetVersion: st.LatestVersion, InstallerPath: installerPath, owner: a, launch: launch}, nil
+}
+
+// Launch starts the staged installer. A launch error releases the apply so it
+// can be retried; otherwise the apply stays owned because the host restarts.
+func (s *Staged) Launch() error {
+	if err := s.launch(s.InstallerPath); err != nil {
+		s.owner.applying.Store(false)
+		return err
+	}
+	return nil
+}
+
+// offered is the cached status when it describes an update that may be
+// applied: no check error, strictly newer, and a plain installer name, URL and
+// sha256.
+func (a *Applier) offered(current string) (Status, bool) {
+	if a.Status == nil {
+		return Status{}, false
+	}
+	st := a.Status()
+	if st.Err != "" || !version.StrictlyNewer(st.LatestVersion, current) {
+		return Status{}, false
+	}
+	name := strings.TrimSpace(st.Installer)
+	if name == "" || name == "." || name == ".." || path.Base(name) != name || strings.ContainsAny(name, `/\`) {
+		return Status{}, false
+	}
+	if strings.TrimSpace(st.InstallerURL) == "" {
+		return Status{}, false
+	}
+	sum, err := hex.DecodeString(strings.TrimSpace(st.InstallerSHA256))
+	if err != nil || len(sum) != sha256.Size {
+		return Status{}, false
+	}
+	return st, true
+}
+
+// download fetches the installer into a fresh private staging directory and
+// verifies its sha256 against the signed descriptor. The directory is removed
+// on failure and kept on success.
+func (a *Applier) download(ctx context.Context, st Status) (string, error) {
+	dataDir := strings.TrimSpace(a.DataDir)
+	if dataDir == "" {
+		return "", errors.New("update apply: data directory is not configured")
+	}
+	stage, err := os.MkdirTemp(dataDir, stagingDirPrefix)
+	if err != nil {
+		return "", fmt.Errorf("update apply: create staging directory: %w", err)
+	}
+	if err := os.Chmod(stage, 0o700); err != nil {
+		_ = os.RemoveAll(stage)
+		return "", fmt.Errorf("update apply: secure staging directory: %w", err)
+	}
+	dest := filepath.Join(stage, st.Installer)
+	if err := fetchInstaller(ctx, a.Client, st.InstallerURL, dest, st.InstallerSHA256); err != nil {
+		_ = os.RemoveAll(stage)
+		return "", err
+	}
+	return dest, nil
+}
+
+func fetchInstaller(ctx context.Context, client *http.Client, source, dest, wantSHA256 string) error {
+	if client == nil {
+		client = http.DefaultClient
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
+	if err != nil {
+		return fmt.Errorf("update apply: fetch installer: %w", err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("update apply: fetch installer: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("update apply: fetch installer: unexpected HTTP status %d", resp.StatusCode)
+	}
+	f, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("update apply: create %s: %w", filepath.Base(dest), err)
+	}
+	h := sha256.New()
+	_, copyErr := io.Copy(io.MultiWriter(f, h), resp.Body)
+	closeErr := f.Close()
+	if copyErr != nil {
+		return fmt.Errorf("update apply: download installer: %w", copyErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("update apply: write installer: %w", closeErr)
+	}
+	got := hex.EncodeToString(h.Sum(nil))
+	if !strings.EqualFold(got, strings.TrimSpace(wantSHA256)) {
+		return fmt.Errorf("update apply: installer sha256 %s does not match the signed descriptor", got)
+	}
+	return nil
+}

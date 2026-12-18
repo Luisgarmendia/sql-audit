@@ -292,6 +292,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	updateCtx, stopUpdate := context.WithCancel(ctx)
 	defer stopUpdate()
 	go updateCache.Run(updateCtx, update.RefreshInterval)
+	updateApplier := &update.Applier{Status: updateCache.Status, DataDir: cfg.DataDir}
 
 	// /api requires the admin bearer token; Host is checked against loopback
 	// plus the configured allowlist, and non-loopback binds require HTTPS.
@@ -302,7 +303,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 			CA:             authority,
 			AgentBinaryDir: cfg.AgentBinaryDir,
 			AdvertiseAddr:  cfg.AdvertiseAddr,
-		}, adminToken, api.WithAllowedHTTPHosts(cfg.HTTPHostList()...), api.WithDataDir(cfg.DataDir), api.WithSMTPSettings(smtpLive, masterKey), api.WithUpdateStatus(updateCache.Status)),
+		}, adminToken, api.WithAllowedHTTPHosts(cfg.HTTPHostList()...), api.WithDataDir(cfg.DataDir), api.WithSMTPSettings(smtpLive, masterKey), api.WithUpdateStatus(updateCache.Status), api.WithUpdateApplier(updateApplier)),
 		httpTLSConfig, defaultHTTPTimeouts)
 	errC := make(chan error, 3)
 	notifiers := rules.DefaultNotifiers()

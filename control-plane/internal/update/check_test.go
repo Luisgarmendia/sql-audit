@@ -88,6 +88,15 @@ func TestCheckerValidSignedDescriptor(t *testing.T) {
 	if st.LatestVersion != "1.2.3" {
 		t.Fatalf("LatestVersion = %q, want 1.2.3", st.LatestVersion)
 	}
+	if st.Installer != "setup.exe" {
+		t.Fatalf("Installer = %q, want setup.exe", st.Installer)
+	}
+	if st.InstallerSHA256 != "abc" {
+		t.Fatalf("InstallerSHA256 = %q, want abc", st.InstallerSHA256)
+	}
+	if want := srv.URL + "/setup.exe"; st.InstallerURL != want {
+		t.Fatalf("InstallerURL = %q, want %q", st.InstallerURL, want)
+	}
 	if !st.CheckedAt.Equal(checkNow) {
 		t.Fatalf("CheckedAt = %v, want %v", st.CheckedAt, checkNow)
 	}
