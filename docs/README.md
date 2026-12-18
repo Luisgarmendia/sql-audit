@@ -2,8 +2,13 @@
 title: Documentation map
 owner: TBD
 sources:
-  - docs/**
-verified: 1769dc3
+  - docs/architecture/**
+  - docs/adr/**
+  - docs/security/**
+  - docs/operations/**
+  - docs/api/**
+  - docs/features/**
+verified: 36208cc
 status: current
 ---
 
