@@ -67,3 +67,6 @@ private key lives only in the `release` environment secret
 `SQLAUDIT_UPDATE_SIGNING_KEY`. S1 is extended to a fifth asset and the signature is
 detached in `latest.json.sig` over the exact `latest.json` bytes, so verification
 needs no JSON canonicalization.
+L6 (slice): T2 shipped as the single work unit b073c0a, 704 authored lines
+(update package + signer + workflow + docs, tests alongside). Kept as one commit
+because it is one trust contract; split at publish time if the review prefers.
