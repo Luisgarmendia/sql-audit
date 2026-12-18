@@ -306,7 +306,11 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   (`version.StrictlyNewer`, `version.go:23`); equal, older, unparsable and
   `dev` versions never count. `controld` refreshes the cached status at startup
   and hourly (`update.Cache.Run`, `cache.go:52`); the response never includes
-  key material, the signature or descriptor bytes.
+  key material, the signature or descriptor bytes. When the host installer has
+  recorded a result in `<data dir>\logs\platform-setup.log`, the response adds
+  `last_apply` (`update.ReadLastApply`): `{"result":"ok"|"failed","at":"<RFC3339 UTC>","error":"<short reason>"}`
+  (`error` only when failed); it is omitted when the log is missing, unreadable
+  or has no result line. The five fields above are unchanged.
 - **Databases.** `?instance=<id>` filters; response items are `instance_id`,
   `database_name`, `event_count`, `last_event_at` (`handler.go:545`).
 - **Instance detail.** `GET /api/instances/{id}` answers

@@ -16,6 +16,9 @@ type updateResponse struct {
 	UpdateAvailable bool   `json:"update_available"`
 	CheckedAt       string `json:"checked_at"`
 	Error           string `json:"error"`
+	// LastApply is the host installer's last recorded result; omitted when
+	// there is none.
+	LastApply *update.LastApply `json:"last_apply,omitempty"`
 }
 
 // handleUpdate serves GET /api/update.
@@ -37,6 +40,7 @@ func (s *server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		UpdateAvailable: st.Err == "" && version.StrictlyNewer(st.LatestVersion, s.version),
 		CheckedAt:       checkedAt,
 		Error:           st.Err,
+		LastApply:       update.ReadLastApply(s.dataDir, nil),
 	})
 }
 

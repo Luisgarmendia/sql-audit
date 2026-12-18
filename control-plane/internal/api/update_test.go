@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -311,4 +312,69 @@ func TestUpdateApplyMethodNotAllowed(t *testing.T) {
 	if got := rec.Header().Get("Allow"); got != http.MethodPost {
 		t.Fatalf("Allow = %q, want POST", got)
 	}
+}
+
+func TestUpdateEndpointLastApply(t *testing.T) {
+	setup := func(t *testing.T, log string) http.Handler {
+		t.Helper()
+		dir := t.TempDir()
+		if log != "" {
+			if err := os.MkdirAll(filepath.Join(dir, "logs"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "logs", update.SetupLogName), []byte(log), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		st, err := store.Open(filepath.Join(t.TempDir(), "audit.db"))
+		if err != nil {
+			t.Fatalf("open store: %v", err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+		log2 := slog.New(slog.NewTextHandler(io.Discard, nil))
+		return withToken(api.NewHandler(st, log2, testAdminToken, api.WithDataDir(dir), api.WithUpdateStatus(func() update.Status {
+			return update.Status{LatestVersion: "0.1.7"}
+		})))
+	}
+	decode := func(t *testing.T, h http.Handler) map[string]any {
+		t.Helper()
+		rec := get(t, h, "/api/update")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+		}
+		var body map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+
+	t.Run("failed apply is reported with its reason", func(t *testing.T) {
+		body := decode(t, setup(t, "2026-12-18 11:55:56 [FAIL] cannot copy a to b: os error 32\n2026-12-18 11:55:57 [FAIL] result: failed\n"))
+		if len(body) != 6 {
+			t.Fatalf("want five fields plus last_apply: %v", body)
+		}
+		last, ok := body["last_apply"].(map[string]any)
+		if !ok || last["result"] != "failed" || last["error"] != "cannot copy a to b: os error 32" || last["at"] == "" {
+			t.Fatalf("last_apply = %#v", body["last_apply"])
+		}
+	})
+	t.Run("ok apply has no error key", func(t *testing.T) {
+		body := decode(t, setup(t, "2026-12-18 11:55:57 [OK] result: success\n"))
+		last, ok := body["last_apply"].(map[string]any)
+		if !ok || last["result"] != "ok" {
+			t.Fatalf("last_apply = %#v", body["last_apply"])
+		}
+		if _, has := last["error"]; has {
+			t.Fatalf("ok result must omit error: %v", last)
+		}
+	})
+	t.Run("unknown result omits last_apply", func(t *testing.T) {
+		for _, log := range []string{"", "2026-12-18 11:55:57 [INFO] older installer\n"} {
+			body := decode(t, setup(t, log))
+			if len(body) != 5 {
+				t.Fatalf("want exactly five fields: %v", body)
+			}
+		}
+	})
 }
