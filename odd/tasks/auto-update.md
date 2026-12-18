@@ -231,6 +231,26 @@ than the agent's, it answers 409 `{"error":"agent is up to date"}`. A heartbeat
 never sends `apply_update_version` for a version other than the currently served
 one.
 
+S46. When upgrading, after terminating a running process the host installer waits
+until it has exited (at most 30 s) before copying, and a copy that fails with a
+sharing violation (os error 32) is retried with backoff for at most 30 s.
+
+S47. If a destination is still locked after the retries, the installer renames it
+aside to `<name>.old` and copies the new file into place; leftover `*.old` files
+are removed at the next install.
+
+S48. The upgrade is all or nothing: every payload file (controld, desktop,
+agent-bin) is first copied to a temporary name next to its destination and its
+sha256 checked against the payload, before any destination is replaced. If any
+replacement fails, the files already replaced are restored, the previous service
+is started again, and the result line names the file that failed and why.
+
+S49. `GET /api/update` gains an additive `last_apply` object
+`{"result":"ok"|"failed","at":"<RFC3339 UTC>","error":"<short reason>"}` taken
+from the last result recorded by the host installer, omitted when there is none.
+S10's five fields are unchanged. The desktop shows a failed last apply in the
+error color with its reason, next to the update block.
+
 ## Tasks
 
 - T1 (S1-S5) writer, release workflow + `release` target + update descriptor, commit: b3e3331
@@ -243,8 +263,10 @@ one.
 - T8 (S25-S32) writer, agent applies the staged update with confirmation and rollback, commit: 6a3f863 + fix 3a7298b + docs 5320d0a
 - T9 (S33-S38) writer, operator target per agent in the control plane and desktop, commit: eeb656b
 - T10 (S39-S41) writer, 0.1.20 follow-ups: bounded installer download, Node 24 actions, neutral 404, commit: eec6865 (released 0.1.20, PR #2)
-- T11a (S42-S43) writer, agent verifies the binary version and never loops, commit: pending
-- T11b (S44-S45) writer, control plane announces the served file's real version, commit: pending
+- T11a (S42-S43) writer, agent verifies the binary version and never loops, commit: d01dfc4
+- T11b (S44-S45) writer, control plane announces the served file's real version, commit: 5d9acc0
+- T11c (S46-S48) writer, host installer upgrade waits, retries and is all or nothing, commit: pending
+- T11d (S49) writer, last apply result in /api/update and the desktop, commit: pending
 
 ## Log
 
@@ -368,3 +390,11 @@ checked the staged binary's version, and a mismatched pending.json was ignored.
 Mitigation given to the user: rejected.json with 0.1.20 and removal of pending.json.
 The source of the served file and the partial host upgrade await the host's
 controld and platform-setup logs.
+L24 (field evidence, platform-setup.log): the served file was
+`C:\ProgramData\SQL Audit Platform\platform\agent-bin\agent-bin.exe` (8,310,784 bytes,
+11:27:45, left by the 0.1.19 install). The 0.1.20 upgrade ran
+`taskkill /IM sql-audit-desktop.exe /F` (SUCCESS) and in the same second copied
+controld, then failed copying sql-audit-desktop.exe with os error 32 (file still in
+use by the exiting process) and stopped: agent-bin was never replaced and
+`result: failed` was visible only in that log. Fixes: T11c (wait, retry, rename
+aside, all or nothing) and T11d (surface the last apply result).
