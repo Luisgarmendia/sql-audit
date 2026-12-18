@@ -1,0 +1,185 @@
+---
+title: Configuration
+owner: TBD
+sources:
+  - control-plane/internal/config/config.go
+  - control-plane/internal/config/admintoken.go
+  - control-plane/internal/config/masterkey.go
+  - control-plane/internal/svc/plan.go
+  - agent/crates/agent-bin/src/config.rs
+  - desktop/src/api.rs
+  - web/vite.config.js
+verified: 60577a0
+status: current
+---
+
+# Configuration
+
+Every configuration input of the platform, grouped by the program that reads it. Each row
+names the code that reads the setting (`path:symbol`) and the default that code applies.
+Names are reproduced exactly as the code declares them.
+
+Precedence differs per program:
+
+- `controld`: command-line flags win over the environment
+  (`control-plane/internal/config/config.go:Load`, which parses "args ... over the
+  environment (flags win)").
+- `agent-bin`: flags > `SQLAUDIT_*` environment > `agent.conf` > defaults
+  (`agent/crates/agent-bin/src/config.rs`, module documentation).
+- desktop console: `--api` flag > `SQLAUDIT_API` environment > built-in default
+  (`desktop/src/api.rs:resolve_api_base`).
+
+## controld
+
+The daemon flags are defined in `control-plane/internal/config/config.go:load`. Every flag
+except `--insecure` has an environment counterpart `CONTROLD_<NAME>`; a non-empty environment
+value becomes the flag's default, so an explicit flag always wins.
+
+| Setting | Default | Meaning | Read at |
+|---|---|---|---|
+| `--grpc-addr` / `CONTROLD_GRPC_ADDR` | `127.0.0.1:9443` | gRPC listen address for agent traffic | `control-plane/internal/config/config.go:load` |
+| `--http-addr` / `CONTROLD_HTTP_ADDR` | `127.0.0.1:8080` | read API and web UI listen address; a non-loopback address requires `--http-tls-cert`/`--http-tls-key` | `control-plane/internal/config/config.go:load` |
+| `--http-tls-cert` / `CONTROLD_HTTP_TLS_CERT` | unset | PEM certificate for HTTPS on the HTTP API; requires `--http-tls-key` | `control-plane/internal/config/config.go:load` |
+| `--http-tls-key` / `CONTROLD_HTTP_TLS_KEY` | unset | PEM private key for HTTPS on the HTTP API; requires `--http-tls-cert` | `control-plane/internal/config/config.go:load` |
+| `--http-hosts` / `CONTROLD_HTTP_HOSTS` | unset | comma-separated additional `Host` header names/IPs allowed for the HTTP API; loopback hosts are always allowed | `control-plane/internal/config/config.go:load` |
+| `--db-path` / `CONTROLD_DB_PATH` | `controld.db`; for `controld service`: `<data-dir>/controld.db` when unset | embedded database file | `control-plane/internal/config/config.go:load` |
+| `--data-dir` / `CONTROLD_DATA_DIR` | `controld-data`; for `controld service`: the platform service data directory | directory for the CA, certificates and key file | `control-plane/internal/config/config.go:load` |
+| `--tls-cert` / `CONTROLD_TLS_CERT` | `<data-dir>/server.crt` | server certificate for agent-facing mTLS | `control-plane/internal/config/config.go:load` |
+| `--tls-key` / `CONTROLD_TLS_KEY` | `<data-dir>/server.key` | server private key | `control-plane/internal/config/config.go:load` |
+| `--tls-ca` / `CONTROLD_TLS_CA` | `<data-dir>/ca.crt` | CA bundle agent certificates must chain to | `control-plane/internal/config/config.go:load` |
+| `--agent-binary-dir` / `CONTROLD_AGENT_BINARY_DIR` | `<data-dir>/agent-bin` | prebuilt agent binaries (`agent-bin.exe`, `agent-bin`) and the Windows setup stub `sqlaudit-agent-setup.exe` | `control-plane/internal/config/config.go:load` |
+| `--advertise-addr` / `CONTROLD_ADVERTISE_ADDR` | derived from `--grpc-addr` | `https://host:port` endpoint agents dial; the host part becomes the machine hostname when the listener binds all interfaces | `control-plane/internal/config/config.go:load`, `control-plane/internal/config/config.go:DeriveAdvertiseAddr` |
+| `--admin-token-file` / `CONTROLD_ADMIN_TOKEN_FILE` | `<data-dir>/admin.token` | file holding the HTTP API admin bearer token | `control-plane/internal/config/config.go:load` |
+| `--rules-interval` / `CONTROLD_RULES_INTERVAL` | `30s` | how often the alarm engine evaluates rules | `control-plane/internal/config/config.go:load` |
+| `--retention-days` / `CONTROLD_RETENTION_DAYS` | `90` | delete audit events older than this many days; `0` keeps them forever | `control-plane/internal/config/config.go:load` |
+| `--retention-interval` / `CONTROLD_RETENTION_INTERVAL` | `1h` | how often retention deletes old events | `control-plane/internal/config/config.go:load` |
+| `--smtp-host` / `CONTROLD_SMTP_HOST` | unset | SMTP host used to seed the stored SMTP settings on first run; afterwards they are edited in the UI | `control-plane/internal/config/config.go:load` |
+| `--smtp-port` / `CONTROLD_SMTP_PORT` | `0`, becomes `587` when any SMTP setting is provided | SMTP server port | `control-plane/internal/config/config.go:load` |
+| `--smtp-user` / `CONTROLD_SMTP_USER` | unset | SMTP username | `control-plane/internal/config/config.go:load` |
+| `--smtp-password` / `CONTROLD_SMTP_PASSWORD` | unset | SMTP password; never logged | `control-plane/internal/config/config.go:load` |
+| `--smtp-from` / `CONTROLD_SMTP_FROM` | `--smtp-user` when SMTP is configured | SMTP from address | `control-plane/internal/config/config.go:load` |
+| `--smtp-tls` / `CONTROLD_SMTP_TLS` | `starttls` when SMTP is configured | SMTP TLS mode: `starttls`, `tls` or `none` | `control-plane/internal/config/config.go:load` |
+| `--insecure` | `false` | DEVELOPMENT ONLY: plaintext gRPC without mTLS or agent authentication; there is no environment counterpart | `control-plane/internal/config/config.go:load` |
+
+Settings read outside the flag set:
+
+| Setting | Default | Meaning | Read at |
+|---|---|---|---|
+| `CONTROLD_MASTER_KEY` | unset; a key is generated into the data directory | base64 32-byte master key that protects the CA private key and stored secrets; on Windows the generated key is stored DPAPI-protected as `master.key.dpapi`, elsewhere as `master.key` | `control-plane/internal/config/masterkey.go:MasterKey` |
+| `CONTROLD_ADMIN_TOKEN` | unset; the token file is read, or a new 32-byte token is generated and written | admin bearer token for the HTTP API, at least 32 characters; overrides `--admin-token-file` | `control-plane/internal/config/admintoken.go:AdminToken` |
+
+Data directory defaults, used by `controld service` and the service commands
+(`control-plane/internal/svc/plan.go:DefaultDataDir`):
+
+| Platform | Data directory |
+|---|---|
+| Windows | `C:\ProgramData\SQL Audit Platform\platform` (`control-plane/internal/svc/plan.go:WindowsDefaultDataDir`) |
+| Linux | `/var/lib/sql-audit-platform/platform` (`control-plane/internal/svc/plan.go:UnixDefaultDataDir`) |
+
+`controld install-service` has its own flag set (`--install-dir`, `--data-dir`,
+`--http-addr`, `--http-tls-cert`, `--http-tls-key`, `--http-hosts`, `--grpc-addr`,
+`--agent-binary-dir`, `--advertise-addr`) whose defaults are `127.0.0.1:8080` for HTTP and
+`0.0.0.0:9443` for gRPC (`control-plane/internal/svc/plan.go:resolveInstallOptions`,
+`control-plane/internal/svc/plan.go:DefaultHTTPAddr`,
+`control-plane/internal/svc/plan.go:DefaultGRPCAddr`).
+
+### Validation
+
+`control-plane/internal/config/config.go:load` rejects a configuration instead of starting
+with it:
+
+- empty `--grpc-addr` or `--http-addr`;
+- only one of `--http-tls-cert`/`--http-tls-key`, or a plaintext HTTP API on a non-loopback
+  address (`control-plane/internal/config/config.go:ValidateHTTPConfig`);
+- an unparsable `--http-hosts` entry; entries are trimmed, lowercased, stripped of an
+  optional port and deduplicated (`control-plane/internal/config/config.go:ParseHTTPHosts`);
+- non-positive rules or retention intervals, negative retention days;
+- an SMTP port outside 1-65535 or a TLS mode other than `starttls`, `tls`, `none`;
+- an `--advertise-addr` that is not an `https://host:port` URL
+  (`control-plane/internal/config/config.go:ValidateAdvertiseAddr`).
+
+## agent-bin
+
+The agent reads `agent.conf`, a `KEY=VALUE` file parsed by
+`agent/crates/agent-bin/src/config.rs:parse_conf` (`#` comments, blank lines ignored,
+optional surrounding double quotes). Every key can be overridden by
+`SQLAUDIT_<KEY>` or by its flag; the flag and key lists are
+`agent/crates/agent-bin/src/config.rs:FLAGS` and
+`agent/crates/agent-bin/src/config.rs:FILE_KEYS`.
+
+Config file location (`agent/crates/agent-bin/src/config.rs:load`): `--config`, else
+`SQLAUDIT_CONFIG`, else `agent.conf` next to the executable when that file exists.
+
+| Setting (agent.conf key) | Default | Meaning | Read at |
+|---|---|---|---|
+| `CONTROLD_ADDR` | `https://127.0.0.1:50051` | controld gRPC address; must start with `https://` (mTLS is mandatory) | `agent/crates/agent-bin/src/config.rs:Config::build` |
+| `INSTANCE_ID` | `mock-instance` | instance identity reported to controld; must not be blank | `agent/crates/agent-bin/src/config.rs:Config::build` |
+| `TLS_CERT` | `client.crt` | client certificate issued by controld | `agent/crates/agent-bin/src/config.rs:Config::build` |
+| `TLS_KEY` | `client.key` | client private key | `agent/crates/agent-bin/src/config.rs:Config::build` |
+| `TLS_CA` | `ca.crt` | CA certificate that the server certificate chains to | `agent/crates/agent-bin/src/config.rs:Config::build` |
+| `TLS_DOMAIN` | unset | name checked against the server certificate SAN; the controld host when unset | `agent/crates/agent-bin/src/config.rs:Config::build` |
+| `BUFFER_PATH` | `audit-buffer.dat` | on-disk buffer of unreported events | `agent/crates/agent-bin/src/config.rs:Config::build` |
+| `BUFFER_MAX_MB` | `64` MiB (`BUFFER_MAX_BYTES` default `64 * 1024 * 1024`) | buffer size cap in MiB; the flag/env-only `BUFFER_MAX_BYTES` sets it in bytes and wins | `agent/crates/agent-bin/src/config.rs:Config::build` |
+| `SOURCE` | `mock` | audit source: `mock` or `sqlserver` | `agent/crates/agent-bin/src/config.rs:Config::build` |
+| `SQL_HOST` | `localhost` | SQL Server host | `agent/crates/agent-bin/src/config.rs:build_sql` |
+| `SQL_PORT` | `1433` | SQL Server port; must not be 0 | `agent/crates/agent-bin/src/config.rs:build_sql` |
+| `SQL_AUTH` | `windows` | SQL authentication: `windows` (Windows only) or `sql` | `agent/crates/agent-bin/src/config.rs:build_sql` |
+| `SQL_USER` | unset | SQL login; required with `SQL_AUTH=sql` | `agent/crates/agent-bin/src/config.rs:build_sql` |
+| `SQL_PASSWORD` | unset | SQL password; required with `SQL_AUTH=sql` | `agent/crates/agent-bin/src/config.rs:build_sql` |
+| `SQL_TRUST_CERT` | `false` | trust the SQL Server certificate without verifying it (`true`/`false`) | `agent/crates/agent-bin/src/config.rs:build_sql` |
+| `AUDIT_PATH` | unset | `sys.fn_get_audit_file` file pattern, e.g. `C:\SQLAudit\*.sqlaudit`; required for `SOURCE=sqlserver` | `agent/crates/agent-bin/src/config.rs:Config::build` |
+| `POLL_SECONDS` | `5` | seconds between source polls; must be greater than zero | `agent/crates/agent-bin/src/config.rs:Config::build` |
+| `START_FROM` | `now` | where to start reading: `now` or `beginning` | `agent/crates/agent-bin/src/config.rs:Config::build` |
+| `CATEGORIES` | empty (all categories) | comma-separated `login`, `ddl`, `dml`, `permission`, `admin`; an explicit empty flag value clears a file value | `agent/crates/agent-bin/src/config.rs:parse_categories` |
+
+Keys that exist only as flag/environment overrides, never in the file
+(`agent/crates/agent-bin/src/config.rs:EXTRA_KEYS`):
+
+| Setting | Default | Meaning | Read at |
+|---|---|---|---|
+| `--config` / `SQLAUDIT_CONFIG` | `agent.conf` next to the executable when present | config file path | `agent/crates/agent-bin/src/config.rs:load` |
+| `--sql-conn` / `SQLAUDIT_SQL_CONN` | unset | full SQL Server connection string; wins over the `SQL_*` direct settings | `agent/crates/agent-bin/src/config.rs:build_sql` |
+| `--buffer-max-bytes` / `SQLAUDIT_BUFFER_MAX_BYTES` | `67108864` | buffer size cap in bytes; wins over `BUFFER_MAX_MB` | `agent/crates/agent-bin/src/config.rs:Config::build` |
+
+Path-valued settings (`BUFFER_PATH`, `TLS_CERT`, `TLS_KEY`, `TLS_CA`) from the config file
+or from a default resolve against the config file's directory; flag and environment values
+are used as given (`agent/crates/agent-bin/src/config.rs:Layers::path`). An empty
+environment or file value counts as unset and falls through to the next layer
+(`agent/crates/agent-bin/src/config.rs:Layers::get`).
+
+Invocation-only flags, not configuration: `--check` (diagnose and exit), `--peek <n>`
+(print the next `n` mapped events read-only), `--version`, `-h`/`--help`, and the
+subcommands `service`, `install`, `uninstall`, `status`
+(`agent/crates/agent-bin/src/main.rs:main`).
+
+## Desktop console
+
+| Setting | Default | Meaning | Read at |
+|---|---|---|---|
+| `--api <url>` / `--api=<url>` | `http://127.0.0.1:8080` (`desktop/src/api.rs:DEFAULT_API_BASE`) | control-plane API base URL; trailing `/` characters are trimmed | `desktop/src/api.rs:resolve_api_base` |
+| `SQLAUDIT_API` | unset | same setting when no `--api` flag is given; blank values are ignored | `desktop/src/api.rs:resolve_api_base` |
+
+## Web UI
+
+The Svelte SPA in `web/` is served as static files by controld; during development the Vite
+dev server proxies its `/api` requests to controld. Only the Vite configuration has
+settings:
+
+| Setting | Default | Meaning | Read at |
+|---|---|---|---|
+| `server.proxy["/api"]` | `target: http://127.0.0.1:8080`, `changeOrigin: true` | forwards `/api` requests from the dev server to controld | `web/vite.config.js` |
+| `build.outDir` | `../control-plane/internal/api/static` | where the production bundle is written, so `go:embed` picks it up | `web/vite.config.js` |
+
+The web sources read no build-time environment variables (`VITE_*` or
+`import.meta.env` do not appear under `web/src/`).
+
+## Open questions
+
+- Document owner: TBD (owner: SQL Audit Platform maintainers).
+- Whether the web UI is ever served in production through the Vite dev server, and
+  therefore through its `/api` proxy, instead of the embedded static bundle:
+  TBD (owner: web UI maintainers).
+- The `controld` gRPC default differs by entrypoint: `127.0.0.1:9443` for the daemon
+  (`control-plane/internal/config/config.go:load`) and `0.0.0.0:9443` for
+  `install-service` (`control-plane/internal/svc/plan.go:DefaultGRPCAddr`). Which one is
+  the supported deployment default: TBD (owner: platform maintainers).
