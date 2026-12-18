@@ -1,0 +1,169 @@
+package update
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"path"
+	"strings"
+	"time"
+)
+
+// DefaultDescriptorURL is where the release workflow publishes the signed
+// update descriptor; latest.json.sig is fetched from the same URL plus ".sig".
+const DefaultDescriptorURL = "https://github.com/Luisgarmendia/sql-audit/releases/latest/download/latest.json"
+
+const (
+	defaultHTTPTimeout = 15 * time.Second
+	maxDescriptorBytes = 1 << 20
+)
+
+// Descriptor is latest.json. Its signature covers the exact bytes it was
+// parsed from.
+type Descriptor struct {
+	Version   string `json:"version"`
+	Installer string `json:"installer"`
+	SHA256    string `json:"sha256"`
+	Manifest  string `json:"manifest"`
+}
+
+// Status is the outcome of one update check. LatestVersion and the installer
+// fields are set only when the descriptor was verified and parsed; Err is a
+// short reason otherwise. Only LatestVersion is served by the API: the
+// installer name, hash and URL stay internal to the apply path.
+type Status struct {
+	LatestVersion   string
+	Installer       string
+	InstallerSHA256 string
+	InstallerURL    string
+	CheckedAt       time.Time
+	Err             string
+}
+
+// Checker fetches latest.json and latest.json.sig, verifies the signature
+// against PublicKey and only then parses the descriptor. The zero value uses
+// the published descriptor URL, the embedded release key and a default client.
+type Checker struct {
+	URL       string
+	Client    *http.Client
+	PublicKey ed25519.PublicKey
+	KeyID     string
+	Now       func() time.Time
+}
+
+// Check runs one update check. Any fetch, signature or parse error returns a
+// Status with an empty LatestVersion, so it can never offer an update.
+func (c Checker) Check(ctx context.Context) Status {
+	now := c.now()
+	fail := func(err error) Status { return Status{CheckedAt: now, Err: err.Error()} }
+
+	url := c.URL
+	if url == "" {
+		url = DefaultDescriptorURL
+	}
+	client := c.Client
+	if client == nil {
+		client = &http.Client{Timeout: defaultHTTPTimeout}
+	}
+	pub := c.PublicKey
+	if pub == nil {
+		var err error
+		pub, err = ReleasePublicKey()
+		if err != nil {
+			return fail(fmt.Errorf("release key: %w", err))
+		}
+	}
+	keyID := c.KeyID
+	if keyID == "" {
+		keyID = ReleaseKeyID
+	}
+
+	payload, err := fetch(ctx, client, url)
+	if err != nil {
+		return fail(fmt.Errorf("fetch latest.json: %w", err))
+	}
+	sig, err := fetch(ctx, client, url+".sig")
+	if err != nil {
+		return fail(fmt.Errorf("fetch latest.json.sig: %w", err))
+	}
+	env, err := ParseEnvelope(sig)
+	if err != nil {
+		return fail(fmt.Errorf("parse latest.json.sig: %w", err))
+	}
+	// Verify before parsing: nothing in the descriptor is trusted earlier.
+	if err := Verify(pub, keyID, payload, env); err != nil {
+		return fail(err)
+	}
+	var d Descriptor
+	if err := json.Unmarshal(payload, &d); err != nil {
+		return fail(fmt.Errorf("parse latest.json: %w", err))
+	}
+	d.Version = strings.TrimSpace(d.Version)
+	if d.Version == "" {
+		return fail(errors.New("latest.json: version is empty"))
+	}
+	return Status{
+		LatestVersion:   d.Version,
+		Installer:       strings.TrimSpace(d.Installer),
+		InstallerSHA256: strings.ToLower(strings.TrimSpace(d.SHA256)),
+		InstallerURL:    installerURL(url, d.Installer),
+		CheckedAt:       now,
+	}
+}
+
+// installerURL resolves the installer asset next to the descriptor URL. It
+// returns "" for anything that is not a plain file name, so an apply can never
+// be pointed outside the release directory by a descriptor field.
+func installerURL(descriptorURL, installer string) string {
+	name := strings.TrimSpace(installer)
+	if name == "" || name == "." || name == ".." || path.Base(name) != name || strings.ContainsAny(name, `/\`) {
+		return ""
+	}
+	u, err := url.Parse(descriptorURL)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	dir := strings.TrimSuffix(path.Dir(u.Path), "/")
+	if dir == "." {
+		dir = ""
+	}
+	u.Path = dir + "/" + name
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
+}
+
+func (c Checker) now() time.Time {
+	if c.Now != nil {
+		return c.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func fetch(ctx context.Context, client *http.Client, url string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("unexpected HTTP status %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxDescriptorBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > maxDescriptorBytes {
+		return nil, errors.New("response is too large")
+	}
+	return body, nil
+}

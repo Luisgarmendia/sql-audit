@@ -25,6 +25,7 @@ dependencies = [
  "prost-types",
  "protoc-bin-vendored",
  "rcgen",
+ "ring",
  "serde",
  "serde_json",
  "tempfile",

@@ -1,5 +1,6 @@
 //! GPUI view for the SQL Audit control plane desktop console.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
@@ -1158,6 +1159,195 @@ impl View {
     }
 }
 
+/// State of the "Actualizar" action in the update block. The button exists
+/// exactly while the host offers an update; confirming restarts the host.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum UpdateApplyState {
+    #[default]
+    Idle,
+    Confirming {
+        target: String,
+    },
+    Applying {
+        target: String,
+    },
+    Applied {
+        target: String,
+    },
+    Failed {
+        target: String,
+        message: String,
+    },
+}
+
+impl UpdateApplyState {
+    /// Button label for the current offer, or None when there is nothing to
+    /// click (no offer, or an apply already in flight or accepted).
+    fn button_label(&self, offered: Option<&str>) -> Option<&'static str> {
+        offered?;
+        match self {
+            UpdateApplyState::Idle | UpdateApplyState::Failed { .. } => Some("Actualizar"),
+            UpdateApplyState::Confirming { .. } => Some("Confirmar actualización"),
+            UpdateApplyState::Applying { .. } | UpdateApplyState::Applied { .. } => None,
+        }
+    }
+
+    /// One click: asks for confirmation first, then reports that the apply
+    /// must be sent.
+    fn click(&mut self, offered: Option<&str>) -> bool {
+        let Some(target) = offered else {
+            return false;
+        };
+        match self {
+            UpdateApplyState::Idle | UpdateApplyState::Failed { .. } => {
+                *self = UpdateApplyState::Confirming {
+                    target: target.to_string(),
+                };
+                false
+            }
+            UpdateApplyState::Confirming { .. } => {
+                *self = UpdateApplyState::Applying {
+                    target: target.to_string(),
+                };
+                true
+            }
+            UpdateApplyState::Applying { .. } | UpdateApplyState::Applied { .. } => false,
+        }
+    }
+
+    fn cancel(&mut self) {
+        if matches!(self, UpdateApplyState::Confirming { .. }) {
+            *self = UpdateApplyState::Idle;
+        }
+    }
+
+    fn accepted(&mut self, target: &str) {
+        let UpdateApplyState::Applying { target: pending } = self else {
+            return;
+        };
+        let target = if target.trim().is_empty() {
+            pending.clone()
+        } else {
+            target.trim().to_string()
+        };
+        *self = UpdateApplyState::Applied { target };
+    }
+
+    fn failed(&mut self, message: String) {
+        let target = match self {
+            UpdateApplyState::Applying { target } => target.clone(),
+            _ => return,
+        };
+        *self = UpdateApplyState::Failed { target, message };
+    }
+
+    /// Line under the version: the confirmation warning, the target while
+    /// applying, or the short error. The bool marks an error line.
+    fn status_line(&self) -> Option<(String, bool)> {
+        match self {
+            UpdateApplyState::Idle => None,
+            UpdateApplyState::Confirming { target } => Some((
+                format!(
+                    "Se reiniciará el host. ¿Actualizar a {}?",
+                    api::version_label(target)
+                ),
+                false,
+            )),
+            UpdateApplyState::Applying { target } => {
+                Some((format!("aplicando {}…", api::version_label(target)), false))
+            }
+            UpdateApplyState::Applied { target } => Some((
+                format!(
+                    "actualización {} iniciada; el host se reiniciará",
+                    api::version_label(target)
+                ),
+                false,
+            )),
+            UpdateApplyState::Failed { target, message } => Some((
+                format!("actualización a {}: {message}", api::version_label(target)),
+                true,
+            )),
+        }
+    }
+}
+
+/// State of the "Actualizar agente" action of one agent row. The button exists
+/// exactly for an agent with an update available and no target set; confirming
+/// restarts the agent. The pending target itself comes from the agents API
+/// (`update_target`), so it survives a refresh and a console restart.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum AgentUpdateState {
+    #[default]
+    Idle,
+    Confirming,
+    Sending,
+    Failed {
+        message: String,
+    },
+}
+
+impl AgentUpdateState {
+    fn button_label(&self, agent: &api::Agent) -> Option<&'static str> {
+        if !agent.update_available || agent.pending_target().is_some() {
+            return None;
+        }
+        match self {
+            AgentUpdateState::Idle | AgentUpdateState::Failed { .. } => Some("Actualizar agente"),
+            AgentUpdateState::Confirming => Some("Confirmar actualización"),
+            AgentUpdateState::Sending => None,
+        }
+    }
+
+    /// One click: asks for confirmation first, then reports that the request
+    /// must be sent.
+    fn click(&mut self, agent: &api::Agent) -> bool {
+        if self.button_label(agent).is_none() {
+            return false;
+        }
+        match self {
+            AgentUpdateState::Idle | AgentUpdateState::Failed { .. } => {
+                *self = AgentUpdateState::Confirming;
+                false
+            }
+            AgentUpdateState::Confirming => {
+                *self = AgentUpdateState::Sending;
+                true
+            }
+            AgentUpdateState::Sending => false,
+        }
+    }
+
+    fn cancel(&mut self) {
+        if matches!(self, AgentUpdateState::Confirming) {
+            *self = AgentUpdateState::Idle;
+        }
+    }
+
+    fn failed(&mut self, message: String) {
+        if matches!(self, AgentUpdateState::Sending) {
+            *self = AgentUpdateState::Failed { message };
+        }
+    }
+
+    /// Text of the agent's update cell: the confirmation warning, the short
+    /// error, or the pending target while one is set. The bool marks an error.
+    fn status_line(&self, agent: &api::Agent) -> Option<(String, bool)> {
+        match self {
+            AgentUpdateState::Confirming => {
+                Some(("Se reiniciará el agente. ¿Actualizar?".to_string(), false))
+            }
+            AgentUpdateState::Sending => Some(("enviando…".to_string(), false)),
+            AgentUpdateState::Failed { message } => Some((message.clone(), true)),
+            AgentUpdateState::Idle => agent.pending_target().map(|target| {
+                (
+                    format!("actualización pendiente → {}", api::version_label(target)),
+                    false,
+                )
+            }),
+        }
+    }
+}
+
 pub struct ControlPlane {
     api_base: String,
     token: Option<String>,
@@ -1171,6 +1361,13 @@ pub struct ControlPlane {
     loading: bool,
     error: Option<String>,
     last_updated: Option<SystemTime>,
+    /// Last `GET /api/update` answer, its in-flight state and fetch error.
+    update_status: Option<api::UpdateStatus>,
+    update_loading: bool,
+    update_error: Option<String>,
+    update_generation: u64,
+    update_apply: UpdateApplyState,
+    agent_updates: HashMap<String, AgentUpdateState>,
     selected: [usize; 9],
     expanded_event: Option<String>,
     detail_scroll: ScrollHandle,
@@ -1261,6 +1458,12 @@ impl ControlPlane {
             loading: false,
             error: startup_error,
             last_updated: None,
+            update_status: None,
+            update_loading: false,
+            update_error: None,
+            update_generation: 0,
+            update_apply: UpdateApplyState::default(),
+            agent_updates: HashMap::new(),
             selected: [0; 9],
             expanded_event: None,
             detail_scroll: ScrollHandle::new(),
@@ -1451,6 +1654,167 @@ impl ControlPlane {
         .detach();
     }
 
+    /// Fetches `GET /api/update`. The host refreshes its own check hourly, so
+    /// this only reads the cached status; it also re-runs on "Check now" and
+    /// on every periodic/manual refresh.
+    fn refresh_update(&mut self, cx: &mut Context<Self>) {
+        self.update_generation = self.update_generation.wrapping_add(1);
+        let generation = self.update_generation;
+        if self.startup_error.is_some() {
+            return;
+        }
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        self.update_loading = true;
+        cx.notify();
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move { api::fetch_update_status(&api_base, &token, &tls) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.update_generation != generation {
+                    return;
+                }
+                this.update_loading = false;
+                match result {
+                    Ok(status) => {
+                        this.update_status = Some(status);
+                        this.update_error = None;
+                    }
+                    Err(api::FetchError::Unauthorized) => this.on_unauthorized(),
+                    Err(api::FetchError::Other(message)) => this.update_error = Some(message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// One click on "Actualizar": the first asks for confirmation (the host
+    /// restarts), the second sends `POST /api/update/apply`.
+    fn update_apply_click(&mut self, cx: &mut Context<Self>) {
+        if self.deny_viewer(cx) {
+            return;
+        }
+        let offered = self
+            .update_status
+            .as_ref()
+            .and_then(api::UpdateStatus::offered_latest)
+            .map(str::to_string);
+        if self.update_apply.click(offered.as_deref()) {
+            if let Some(target) = offered {
+                self.send_update_apply(target, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn send_update_apply(&mut self, target: String, cx: &mut Context<Self>) {
+        let Some(token) = self.token.clone() else {
+            self.update_apply
+                .failed(api::UNAUTHORIZED_MESSAGE.to_string());
+            cx.notify();
+            return;
+        };
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move { api::apply_update(&api_base, &token, &tls) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(accepted) => {
+                        let accepted = if accepted.target_version.trim().is_empty() {
+                            target.as_str()
+                        } else {
+                            accepted.target_version.as_str()
+                        };
+                        this.update_apply.accepted(accepted);
+                    }
+                    Err(message) if message == api::UNAUTHORIZED_MESSAGE => {
+                        this.update_apply = UpdateApplyState::Idle;
+                        this.on_unauthorized();
+                    }
+                    Err(message) => this.update_apply.failed(message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// One click on "Actualizar agente": the first asks for confirmation (the
+    /// agent restarts), the second sends `POST /api/agents/{id}/update`.
+    fn agent_update_click(&mut self, agent_id: String, cx: &mut Context<Self>) {
+        if self.deny_viewer(cx) {
+            return;
+        }
+        let Some(agent) = self
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.agents.iter().find(|agent| agent.id == agent_id))
+            .cloned()
+        else {
+            return;
+        };
+        let state = self.agent_updates.entry(agent_id.clone()).or_default();
+        if state.click(&agent) {
+            self.send_agent_update(agent_id, cx);
+        }
+        cx.notify();
+    }
+
+    fn agent_update_cancel(&mut self, agent_id: &str, cx: &mut Context<Self>) {
+        if let Some(state) = self.agent_updates.get_mut(agent_id) {
+            state.cancel();
+        }
+        cx.notify();
+    }
+
+    fn send_agent_update(&mut self, agent_id: String, cx: &mut Context<Self>) {
+        let Some(token) = self.token.clone() else {
+            if let Some(state) = self.agent_updates.get_mut(&agent_id) {
+                state.failed(api::UNAUTHORIZED_MESSAGE.to_string());
+            }
+            cx.notify();
+            return;
+        };
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let id = agent_id.clone();
+            let result = executor
+                .spawn(async move { api::update_agent(&api_base, &token, &tls, &id) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(_) => {
+                        this.agent_updates.remove(&agent_id);
+                        this.refresh(cx);
+                    }
+                    Err(message) if message == api::UNAUTHORIZED_MESSAGE => {
+                        this.agent_updates.remove(&agent_id);
+                        this.on_unauthorized();
+                    }
+                    Err(message) => {
+                        if let Some(state) = this.agent_updates.get_mut(&agent_id) {
+                            state.failed(message);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn reset_detail_scroll(&self) {
         self.detail_scroll.set_offset(point(px(0.0), px(0.0)));
     }
@@ -1460,6 +1824,7 @@ impl ControlPlane {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.refresh_update(cx);
         if self.view == View::Dashboard {
             self.refresh_dashboard(cx);
         }
@@ -4113,6 +4478,87 @@ impl ControlPlane {
             .child(self.render_sidebar_footer(now, cx))
     }
 
+    /// Update block of the sidebar footer: the control plane version always,
+    /// the offered release (never on error), the checked_at of the last check
+    /// and a "Check now" action. The host verifies the release signature; the
+    /// console only renders what `GET /api/update` reports.
+    fn render_update_status(&self, now: SystemTime, cx: &mut Context<Self>) -> Div {
+        let now = DateTime::<Utc>::from(now);
+        let status = self.update_status.as_ref();
+        let current = status
+            .map(|status| status.current_version.as_str())
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| {
+                self.snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.overview.version.as_deref())
+            });
+        let mut block = div().flex().flex_col().gap(px(2.0)).child(footer_line(
+            api::control_plane_version_line(current),
+            theme().muted,
+        ));
+        let failure = self
+            .update_error
+            .as_deref()
+            .or_else(|| status.and_then(api::UpdateStatus::failure));
+        if let Some(error) = failure {
+            block = block.child(footer_line(
+                format!("actualización: {error}"),
+                theme().danger,
+            ));
+        } else if let Some(latest) = status.and_then(api::UpdateStatus::offered_latest) {
+            block = block.child(footer_line(
+                format!("actualización disponible → {}", api::version_label(latest)),
+                theme().warn,
+            ));
+            if let Some((line, is_error)) = self.update_apply.status_line() {
+                block = block.child(footer_line(
+                    line,
+                    if is_error {
+                        theme().danger
+                    } else {
+                        theme().accent
+                    },
+                ));
+            }
+            let mut actions = div().flex().items_center().gap(px(4.0));
+            if let Some(label) = self.update_apply.button_label(Some(latest)) {
+                actions = actions.child(
+                    gated_button(self.can_mutate(), "update-apply", label, theme().text)
+                        .on_click(cx.listener(|this, _, _, cx| this.update_apply_click(cx))),
+                );
+            }
+            if matches!(self.update_apply, UpdateApplyState::Confirming { .. }) {
+                actions = actions.child(
+                    action_button("update-apply-cancel", "Cancelar", theme().muted).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.update_apply.cancel();
+                            cx.notify();
+                        }),
+                    ),
+                );
+            }
+            block = block.child(actions);
+        }
+        let checked = match status {
+            Some(status) => status.checked_label(now),
+            None if self.update_loading => "comprobando…".to_string(),
+            None => "sin comprobar todavía".to_string(),
+        };
+        block.child(footer_line(checked, theme().faint)).child(
+            action_button(
+                "update-check",
+                if self.update_loading {
+                    "↻ Comprobando…"
+                } else {
+                    "↻ Buscar actualización"
+                },
+                theme().text,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.refresh_update(cx))),
+        )
+    }
+
     fn render_sidebar_footer(&self, now: SystemTime, cx: &mut Context<Self>) -> Div {
         let (dot_color, status) = if self.unauthorized {
             (theme().danger, "no autorizado".to_string())
@@ -4156,16 +4602,7 @@ impl ControlPlane {
                             .child(status),
                     ),
             )
-            .child(
-                div()
-                    .text_size(px(10.5))
-                    .text_color(rgb(theme().muted))
-                    .child(api::control_plane_version_line(
-                        self.snapshot
-                            .as_ref()
-                            .and_then(|snapshot| snapshot.overview.version.as_deref()),
-                    )),
-            )
+            .child(self.render_update_status(now, cx))
             .child(
                 div()
                     .text_size(px(10.5))
@@ -5254,7 +5691,7 @@ impl ControlPlane {
                 ("VERSIÓN", Some(78.0)),
                 ("REVOCADO", Some(W_REVOKED)),
             ],
-            &[("ACTUALIZACIÓN", 250.0)],
+            &[("ACTUALIZACIÓN", AGENT_UPDATE_WIDTH)],
         );
         let selected = self.selected_index();
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -5269,8 +5706,14 @@ impl ControlPlane {
         } else {
             for (index, agent) in agents.iter().enumerate() {
                 let is_selected = index == selected;
+                let update_state = self
+                    .agent_updates
+                    .get(&agent.id)
+                    .cloned()
+                    .unwrap_or_default();
                 rows.push(agent_row(
                     agent,
+                    &update_state,
                     index,
                     is_selected,
                     now,
@@ -8789,8 +9232,12 @@ impl ControlPlane {
     }
 }
 
+/// Width of the agents table's update column.
+const AGENT_UPDATE_WIDTH: f32 = 470.0;
+
 fn agent_row(
     agent: &Agent,
+    update_state: &AgentUpdateState,
     index: usize,
     is_selected: bool,
     now: DateTime<Utc>,
@@ -8800,6 +9247,17 @@ fn agent_row(
     let update_cell = match api::update_badge(agent) {
         Some(badge) => {
             let instance_id = agent.instance_id.clone();
+            let (badge, badge_color) = match update_state.status_line(agent) {
+                Some((line, is_error)) => (
+                    line,
+                    if is_error {
+                        theme().danger
+                    } else {
+                        theme().accent
+                    },
+                ),
+                None => (badge, theme().warn),
+            };
             let cell = div()
                 .flex()
                 .items_center()
@@ -8813,7 +9271,7 @@ fn agent_row(
                         .truncate()
                         .text_size(px(10.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(theme().warn))
+                        .text_color(rgb(badge_color))
                         .child(badge),
                 )
                 .child(
@@ -8828,7 +9286,40 @@ fn agent_row(
                         this.ask_prepare_os_for(instance_id.clone(), cx);
                     })),
                 );
-            fixed_cell(cell, 250.0)
+            let cell = match update_state.button_label(agent) {
+                Some(label) => {
+                    let agent_id = agent.id.clone();
+                    cell.child(
+                        gated_button(
+                            can_mutate,
+                            SharedString::from(format!("agent-update-remote-{}", agent.id)),
+                            label,
+                            theme().text,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.select_row(View::Agents, index, cx);
+                            this.agent_update_click(agent_id.clone(), cx);
+                        })),
+                    )
+                }
+                None => cell,
+            };
+            let cell = if matches!(update_state, AgentUpdateState::Confirming) {
+                let agent_id = agent.id.clone();
+                cell.child(
+                    action_button(
+                        SharedString::from(format!("agent-update-cancel-{}", agent.id)),
+                        "Cancelar",
+                        theme().muted,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.agent_update_cancel(&agent_id, cx);
+                    })),
+                )
+            } else {
+                cell
+            };
+            fixed_cell(cell, AGENT_UPDATE_WIDTH)
         }
         None => fixed_cell(
             div().flex().items_center().px(px(6.0)).child(
@@ -8837,7 +9328,7 @@ fn agent_row(
                     .text_color(rgb(theme().faint))
                     .child("al día"),
             ),
-            250.0,
+            AGENT_UPDATE_WIDTH,
         ),
     };
     selectable_row(format!("agent-row-{}", agent.id), is_selected)
@@ -8994,6 +9485,14 @@ fn event_time_label(value: Option<&str>, now: DateTime<Utc>) -> String {
         ),
         None => "Sin eventos almacenados".to_string(),
     }
+}
+
+fn footer_line(text: impl Into<String>, color: u32) -> Div {
+    div()
+        .text_size(px(10.5))
+        .text_color(rgb(color))
+        .whitespace_normal()
+        .child(text.into())
 }
 
 fn settings_row(label: &str, value: String) -> Div {
@@ -9691,6 +10190,186 @@ mod tests {
     use super::*;
 
     #[test]
+    fn update_apply_offers_the_button_only_with_an_update_and_asks_first() {
+        let mut state = UpdateApplyState::default();
+        assert_eq!(state.button_label(None), None);
+        assert!(!state.click(None));
+        assert_eq!(state, UpdateApplyState::Idle);
+
+        assert_eq!(state.button_label(Some("0.1.7")), Some("Actualizar"));
+        assert!(!state.click(Some("0.1.7")));
+        assert_eq!(
+            state,
+            UpdateApplyState::Confirming {
+                target: "0.1.7".into()
+            }
+        );
+        assert_eq!(
+            state.button_label(Some("0.1.7")),
+            Some("Confirmar actualización")
+        );
+        assert_eq!(
+            state.status_line(),
+            Some((
+                "Se reiniciará el host. ¿Actualizar a v0.1.7?".to_string(),
+                false
+            ))
+        );
+
+        assert!(state.click(Some("0.1.7")));
+        assert_eq!(
+            state,
+            UpdateApplyState::Applying {
+                target: "0.1.7".into()
+            }
+        );
+        assert_eq!(state.button_label(Some("0.1.7")), None);
+        assert_eq!(
+            state.status_line(),
+            Some(("aplicando v0.1.7…".to_string(), false))
+        );
+        // A third click never sends a second apply.
+        assert!(!state.click(Some("0.1.7")));
+    }
+
+    #[test]
+    fn update_apply_cancel_returns_to_idle() {
+        let mut state = UpdateApplyState::Confirming {
+            target: "0.1.7".into(),
+        };
+        state.cancel();
+        assert_eq!(state, UpdateApplyState::Idle);
+        assert_eq!(state.button_label(Some("0.1.7")), Some("Actualizar"));
+        // Cancel only undoes a pending confirmation, never an in-flight apply.
+        let mut applying = UpdateApplyState::Applying {
+            target: "0.1.7".into(),
+        };
+        applying.cancel();
+        assert_eq!(
+            applying,
+            UpdateApplyState::Applying {
+                target: "0.1.7".into()
+            }
+        );
+    }
+
+    #[test]
+    fn update_apply_reports_the_accepted_target_and_a_retryable_failure() {
+        let mut state = UpdateApplyState::Applying {
+            target: "0.1.7".into(),
+        };
+        state.accepted("0.1.8");
+        assert_eq!(
+            state,
+            UpdateApplyState::Applied {
+                target: "0.1.8".into()
+            }
+        );
+        assert_eq!(state.button_label(Some("0.1.7")), None);
+        assert_eq!(
+            state.status_line(),
+            Some((
+                "actualización v0.1.8 iniciada; el host se reiniciará".to_string(),
+                false
+            ))
+        );
+
+        let mut state = UpdateApplyState::Applying {
+            target: "0.1.7".into(),
+        };
+        state.failed("HTTP 409: no update available".into());
+        assert_eq!(
+            state,
+            UpdateApplyState::Failed {
+                target: "0.1.7".into(),
+                message: "HTTP 409: no update available".into()
+            }
+        );
+        // The failure is shown and the button retries (the offer still stands).
+        assert_eq!(state.button_label(Some("0.1.7")), Some("Actualizar"));
+        assert_eq!(
+            state.status_line(),
+            Some((
+                "actualización a v0.1.7: HTTP 409: no update available".to_string(),
+                true
+            ))
+        );
+    }
+
+    fn updatable_agent() -> Agent {
+        Agent {
+            update_available: true,
+            latest_version: Some("0.2.0".into()),
+            ..sample_agent("sql-01", "0.1.0")
+        }
+    }
+
+    #[test]
+    fn agent_update_offers_the_button_only_with_an_update_and_asks_first() {
+        let mut state = AgentUpdateState::default();
+        let uptodate = sample_agent("sql-01", "0.2.0");
+        assert_eq!(state.button_label(&uptodate), None);
+        assert!(!state.click(&uptodate));
+        assert_eq!(state, AgentUpdateState::Idle);
+
+        let agent = updatable_agent();
+        assert_eq!(state.button_label(&agent), Some("Actualizar agente"));
+        assert_eq!(state.status_line(&agent), None);
+        // The first click only asks (the agent restarts); nothing is sent.
+        assert!(!state.click(&agent));
+        assert_eq!(state, AgentUpdateState::Confirming);
+        assert_eq!(state.button_label(&agent), Some("Confirmar actualización"));
+        assert_eq!(
+            state.status_line(&agent),
+            Some(("Se reiniciará el agente. ¿Actualizar?".to_string(), false))
+        );
+        // Cancel returns to idle without sending.
+        state.cancel();
+        assert_eq!(state, AgentUpdateState::Idle);
+        // The second click sends.
+        assert!(!state.click(&agent));
+        assert!(state.click(&agent));
+        assert_eq!(state, AgentUpdateState::Sending);
+        assert_eq!(state.button_label(&agent), None);
+        assert!(!state.click(&agent));
+        state.cancel();
+        assert_eq!(state, AgentUpdateState::Sending);
+    }
+
+    #[test]
+    fn agent_update_shows_the_pending_target_and_hides_the_button() {
+        let state = AgentUpdateState::default();
+        let mut agent = updatable_agent();
+        agent.update_target = "0.2.0".into();
+        assert_eq!(state.button_label(&agent), None);
+        assert_eq!(
+            state.status_line(&agent),
+            Some(("actualización pendiente → v0.2.0".to_string(), false))
+        );
+        let mut confirming = AgentUpdateState::Confirming;
+        assert!(!confirming.click(&agent));
+        assert_eq!(confirming, AgentUpdateState::Confirming);
+    }
+
+    #[test]
+    fn agent_update_failure_is_shown_and_retryable() {
+        let agent = updatable_agent();
+        let mut idle = AgentUpdateState::Idle;
+        idle.failed("ignored".into());
+        assert_eq!(idle, AgentUpdateState::Idle);
+
+        let mut state = AgentUpdateState::Sending;
+        state.failed("HTTP 409: agent is up to date".into());
+        assert_eq!(
+            state.status_line(&agent),
+            Some(("HTTP 409: agent is up to date".to_string(), true))
+        );
+        assert_eq!(state.button_label(&agent), Some("Actualizar agente"));
+        assert!(!state.click(&agent));
+        assert_eq!(state, AgentUpdateState::Confirming);
+    }
+
+    #[test]
     fn actions_width_is_zero_chrome_for_no_buttons_and_grows_with_labels() {
         assert_eq!(actions_width(&[]), 12.0);
         let one = actions_width(&["abc"]);
@@ -10051,6 +10730,7 @@ mod tests {
             last_seen_at: None,
             revoked: false,
             revoked_at: None,
+            update_target: String::new(),
         }
     }
 

@@ -17,6 +17,7 @@ import (
 	"github.com/sqlaudit/control-plane/internal/auth"
 	"github.com/sqlaudit/control-plane/internal/rules"
 	"github.com/sqlaudit/control-plane/internal/store"
+	"github.com/sqlaudit/control-plane/internal/update"
 	"github.com/sqlaudit/control-plane/internal/version"
 )
 
@@ -31,6 +32,9 @@ type Store interface {
 	ListInstances(ctx context.Context) ([]store.Instance, error)
 	ListDatabases(ctx context.Context, instanceID string) ([]store.Database, error)
 	ListAgents(ctx context.Context) ([]store.Agent, error)
+	GetAgent(ctx context.Context, agentID string) (store.Agent, error)
+	SetAgentUpdateTarget(ctx context.Context, agentID, target string) error
+	ClearAgentUpdateTarget(ctx context.Context, agentID string) error
 	Dashboard(ctx context.Context, p store.DashboardParams) (store.Dashboard, error)
 	AlarmStore
 	ExclusionStore
@@ -50,6 +54,9 @@ type server struct {
 	smtp    *rules.SMTPSettings
 	smtpKey []byte
 	smtpMu  sync.Mutex // serialises smtp settings writes
+
+	updateStatus  func() update.Status
+	updateApplier *update.Applier
 
 	dir        auth.Directory
 	now        func() time.Time
@@ -73,14 +80,16 @@ const agentOnlineWindow = 2 * time.Minute
 type Option func(*handlerOptions)
 
 type handlerOptions struct {
-	allowedHosts []string
-	dataDir      string
-	smtp         *rules.SMTPSettings
-	smtpKey      []byte
-	dir          auth.Directory
-	now          func() time.Time
-	loginDelay   time.Duration
-	delaySet     bool
+	allowedHosts  []string
+	dataDir       string
+	smtp          *rules.SMTPSettings
+	smtpKey       []byte
+	dir           auth.Directory
+	now           func() time.Time
+	loginDelay    time.Duration
+	delaySet      bool
+	updateStatus  func() update.Status
+	updateApplier *update.Applier
 }
 
 // defaultLoginFailureDelay is the minimum duration of a failed login. It is
@@ -117,6 +126,17 @@ func WithDataDir(dir string) Option {
 	return func(o *handlerOptions) {
 		o.dataDir = dir
 	}
+}
+
+// WithUpdateStatus sets the source of the cached update-check status served by
+// GET /api/update.
+func WithUpdateStatus(status func() update.Status) Option {
+	return func(o *handlerOptions) { o.updateStatus = status }
+}
+
+// WithUpdateApplier sets the applier behind POST /api/update/apply.
+func WithUpdateApplier(a *update.Applier) Option {
+	return func(o *handlerOptions) { o.updateApplier = a }
 }
 
 // WithSMTPSettings shares the live SMTP settings holder with the API and sets
@@ -170,6 +190,7 @@ func newHandler(st Store, log *slog.Logger, deps *FactoryDeps, adminToken string
 		o.loginDelay = defaultLoginFailureDelay
 	}
 	s := &server{store: st, log: log, factory: deps, version: version.Current(), dataDir: o.dataDir, smtp: o.smtp, smtpKey: o.smtpKey,
+		updateStatus: o.updateStatus, updateApplier: o.updateApplier,
 		dir: o.dir, now: o.now, throttle: auth.NewThrottle(), ipThrottle: auth.NewThrottleWithLimit(auth.ThrottleIPMaxFailures), loginDelay: o.loginDelay}
 	mux, policies := s.newMux()
 	return withHSTS(requireAllowedHosts(o.allowedHosts, s.authenticate(adminToken, mux, policies)))
@@ -201,6 +222,9 @@ func (s *server) routes() []route {
 		{"/api/followed-tables/summary", s.handleFollowedTablesSummary, accessReadOnly},
 		{"/api/followed-tables/script", s.handleFollowedTablesScript, accessAdmin},
 		{"/api/agents", s.handleAgents, accessReadOnly},
+		{"/api/agents/", s.handleAgentSub, accessAdmin},
+		{"/api/update", s.handleUpdate, accessReadOnly},
+		{"/api/update/apply", s.handleUpdateApply, accessAdmin},
 		{"/api/overview", s.handleOverview, accessReadOnly},
 		{"/api/dashboard", s.handleDashboard, accessReadOnly},
 		{"/api/alarm-rules", s.handleAlarmRules, accessReadOnly},
@@ -580,6 +604,7 @@ type agentResponse struct {
 	UpdateAvailable bool    `json:"update_available"`
 	Revoked         bool    `json:"revoked"`
 	RevokedAt       *string `json:"revoked_at"`
+	UpdateTarget    string  `json:"update_target"`
 }
 
 func isAgentOnline(lastSeen, now time.Time) bool {
@@ -607,6 +632,7 @@ func (s *server) handleAgents(w http.ResponseWriter, r *http.Request) {
 			Online: isAgentOnline(a.LastSeenAt, now), LastSeenAt: formatTimePtr(a.LastSeenAt),
 			LatestVersion: s.version, UpdateAvailable: version.UpdateAvailable(a.Version, s.version),
 			Revoked: !a.RevokedAt.IsZero(), RevokedAt: formatTimePtr(a.RevokedAt),
+			UpdateTarget: a.UpdateTarget,
 		})
 	}
 	writeJSON(w, http.StatusOK, out)

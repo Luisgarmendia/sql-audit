@@ -51,6 +51,8 @@ The server accepts messages up to 4 MiB (control-plane/cmd/controld/server.go:66
 | `FetchConfig` | `FetchConfigRequest` | `AuditConfig` | unary | control-plane/internal/ingest/ingest.go:361 |
 | `Heartbeat` | `HeartbeatRequest` | `HeartbeatResponse` | unary | control-plane/internal/ingest/ingest.go:400 |
 | `RenewCertificate` | `RenewCertificateRequest` | `RenewCertificateResponse` | unary | control-plane/internal/ingest/renewal.go:42 |
+| `GetAgentUpdateInfo` | `GetAgentUpdateInfoRequest` | `GetAgentUpdateInfoResponse` | unary | control-plane/internal/ingest/update.go:48 |
+| `DownloadAgentUpdate` | `DownloadAgentUpdateRequest` | `stream DownloadAgentUpdateResponse` | server-streaming | control-plane/internal/ingest/update.go:72 |
 
 ### `ReportEvents`
 
@@ -162,7 +164,7 @@ rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);   // audit.proto:15
 **Behaviour**
 
 - The server upserts the agent with `instance_id`, `agent_version` and the current time (control-plane/internal/ingest/ingest.go:412-413). The agent sends `crate::VERSION` as `agent_version` (agent/crates/agent-core/src/client.rs:711-720).
-- The response is an empty `HeartbeatResponse`, so `config_changed` is always `false` today (control-plane/internal/ingest/ingest.go:418). The agent refreshes its config when the flag is true (agent/crates/agent-core/src/client.rs:811-817), and heartbeats every 30 s by default (agent/crates/agent-core/src/client.rs:36-38).
+- `config_changed` is always `false` today (control-plane/internal/ingest/ingest.go `Heartbeat`). `apply_update_version` is the agent's operator-set update target (`POST /api/agents/{id}/update`) when the reported `agent_version` is strictly older than it (`version.StrictlyNewer`), and empty otherwise; a heartbeat reporting a version equal to or newer than the target clears the target (control-plane/internal/store/agents.go `ResolveAgentUpdateTarget`). The agent refreshes its config when the flag is true (agent/crates/agent-core/src/client.rs:811-817), and heartbeats every 30 s by default (agent/crates/agent-core/src/client.rs:36-38).
 
 **Method-specific errors**
 
@@ -170,7 +172,7 @@ rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);   // audit.proto:15
 |---|---|---|---|
 | `InvalidArgument` | `instance_id is required` | The request has an empty instance id. | control-plane/internal/ingest/ingest.go:402-404 |
 | `PermissionDenied` | `instance id does not match client certificate identity` | The claimed instance id differs from the certificate identity. | control-plane/internal/ingest/ingest.go:409-411; control-plane/internal/ingest/ingest.go:106-109 |
-| `Internal` | `record heartbeat failed` | Upserting the agent failed. | control-plane/internal/ingest/ingest.go:413-416 |
+| `Internal` | `record heartbeat failed` | Upserting the agent or resolving its update target failed. | control-plane/internal/ingest/ingest.go:413-416 |
 
 ### `RenewCertificate`
 
@@ -200,6 +202,54 @@ rpc RenewCertificate(RenewCertificateRequest) returns (RenewCertificateResponse)
 | `Internal` | `certificate renewal failed` | Signing, recording or parsing the issued certificate failed. | control-plane/internal/ingest/renewal.go:67-76 |
 
 The agent logs these statuses by category and keeps its current certificate (agent/crates/agent-core/src/client.rs:643-692).
+
+### `GetAgentUpdateInfo`
+
+```proto
+rpc GetAgentUpdateInfo(GetAgentUpdateInfoRequest) returns (GetAgentUpdateInfoResponse);   // audit.proto:184
+```
+
+**Direction:** unary request/response (audit.proto:184).
+
+**Purpose:** describe the agent binary this control plane serves for agent self-update (audit.proto:147-159). Implemented at control-plane/internal/ingest/update.go:48.
+
+**Behaviour**
+
+- Uses the same agent authentication as every other RPC, over the existing mTLS channel: no new port or credential (`identify`, control-plane/internal/ingest/update.go:49-51).
+- The served file is the agent binary path set with `ingest.WithAgentBinary`; `cmd/controld` resolves it from the host installation (control-plane/cmd/controld/agent_update.go `resolveAgentBinary`).
+- On success `available` is true, `version` is `version.Current()`, and `sha256`/`size` are the lowercase hex digest and length of the exact bytes read, not of a directory entry (control-plane/internal/ingest/update.go:57-68).
+- A missing or unreadable file fails with `Unavailable` naming the path; it never returns an empty success (control-plane/internal/ingest/update.go:39-42, 59-62).
+
+**Method-specific errors**
+
+| Code | Message | Cause | Evidence |
+|---|---|---|---|
+| `Unavailable` | `agent binary unavailable: <path>: <cause>` | The agent binary is missing or unreadable. | control-plane/internal/ingest/update.go:39-42, 59-62 |
+| `Unavailable` | `agent binary is not configured` | No agent binary path was set on the server. | control-plane/internal/ingest/update.go:36-38 |
+
+### `DownloadAgentUpdate`
+
+```proto
+rpc DownloadAgentUpdate(DownloadAgentUpdateRequest) returns (stream DownloadAgentUpdateResponse);   // audit.proto:185
+```
+
+**Direction:** server-streaming (audit.proto:185).
+
+**Purpose:** stream the agent binary described by `GetAgentUpdateInfo` (audit.proto:161-169). Implemented at control-plane/internal/ingest/update.go:72.
+
+**Behaviour**
+
+- Uses the same agent authentication as every other RPC (`identify`, control-plane/internal/ingest/update.go:73-75).
+- Every chunk is at most 1 MiB (`agentUpdateChunkSize`, control-plane/internal/ingest/update.go:19, 81-90).
+- Concatenating every chunk of one stream yields the exact file: no header, trailer or padding is added (control-plane/internal/ingest/update.go:83-99), so the agent can compare length and sha256 against the info response.
+- A file that becomes unreadable mid-stream ends the stream with `Unavailable` naming the path; chunks already sent are not retracted (control-plane/internal/ingest/update.go:94-97).
+
+**Method-specific errors**
+
+| Code | Message | Cause | Evidence |
+|---|---|---|---|
+| `Unavailable` | `agent binary unavailable: <path>: <cause>` | The agent binary is missing or unreadable. | control-plane/internal/ingest/update.go:39-42, 94-97 |
+| `Unavailable` | `agent binary is not configured` | No agent binary path was set on the server. | control-plane/internal/ingest/update.go:36-38 |
 
 ## Messages
 
@@ -296,7 +346,7 @@ The agent treats a summary as valid only when `accepted + rejected` equals the n
 
 `HeartbeatRequest` (audit.proto:124-127): `instance_id` (1, `string`), required (control-plane/internal/ingest/ingest.go:402-404); `agent_version` (2, `string`), stored with the agent (control-plane/internal/ingest/ingest.go:412-413).
 
-`HeartbeatResponse` (audit.proto:129-132): `config_changed` (1, `bool`), true when the agent should call `FetchConfig` again (audit.proto:130-131). The server returns an empty message, so it is false today (control-plane/internal/ingest/ingest.go:418).
+`HeartbeatResponse` (audit.proto:129-132): `config_changed` (1, `bool`), true when the agent should call `FetchConfig` again (audit.proto:130-131). The server leaves it false today. `apply_update_version` (2, `string`): the version the agent should apply from its staged update, empty when none; set only when the reported `agent_version` is strictly older than the agent's update target (control-plane/internal/ingest/ingest.go `Heartbeat`).
 
 `RenewCertificateRequest` (audit.proto:134-137): `csr_pem` (1, `bytes`), a CSR signed by a locally generated agent key (audit.proto:134-136).
 
@@ -307,6 +357,21 @@ The agent treats a summary as valid only when `accepted + rejected` equals the n
 | 1 | `certificate_pem` | `bytes` | singular | The renewed client certificate, PEM. | audit.proto:141; control-plane/internal/ingest/renewal.go:78-80 |
 | 2 | `chain_pem` | `bytes` | singular | The certificate chain, PEM. | audit.proto:142; control-plane/internal/ingest/renewal.go:78-81 |
 | 3 | `not_after_unix` | `int64` | singular | `NotAfter` of the issued certificate in UTC Unix seconds. | audit.proto:143-144; control-plane/internal/ingest/renewal.go:72-82, 107-119 |
+
+### Agent update messages
+
+`GetAgentUpdateInfoRequest` and `DownloadAgentUpdateRequest` are empty messages (audit.proto:148, 162): the agent is identified by its certificate.
+
+`GetAgentUpdateInfoResponse` (audit.proto:150-159):
+
+| # | Field | Type | Cardinality | Carries | Evidence |
+|---|---|---|---|---|---|
+| 1 | `available` | `bool` | singular | True when the control plane can serve an agent binary. | audit.proto:155; control-plane/internal/ingest/update.go:64 |
+| 2 | `version` | `string` | singular | Product version of the served binary, `version.Current()`. | audit.proto:156; control-plane/internal/ingest/update.go:65 |
+| 3 | `sha256` | `string` | singular | Lowercase hex SHA-256 of the exact served bytes. | audit.proto:157; control-plane/internal/ingest/update.go:66 |
+| 4 | `size` | `uint64` | singular | Length of the served bytes. | audit.proto:158; control-plane/internal/ingest/update.go:67 |
+
+`DownloadAgentUpdateResponse` (audit.proto:164-169): `data` (1, `bytes`) is one chunk of the binary, at most 1 MiB; concatenating every chunk of a stream yields the exact file (audit.proto:164-168; control-plane/internal/ingest/update.go:19, 72-100).
 
 ## Enums
 

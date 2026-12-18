@@ -3,13 +3,35 @@
 
 use crate::config::{Config, SourceKind};
 use agent_core::{
-    AsyncBuffer, BufferError, ClientConfig, DiskBuffer, MockSource, Reporter, SharedExclusions,
-    Source, SqlServerConfig, SqlServerSource, TlsConfig, HEARTBEAT_INTERVAL,
+    staging_dir, AgentUpdater, Applier, AsyncBuffer, BufferError, ClientConfig, DiskBuffer,
+    HeartbeatObserver, MockSource, RealFs, Reporter, SharedExclusions, Source, SqlServerConfig,
+    SqlServerSource, StartupAction, SystemClock, TlsConfig, HEARTBEAT_INTERVAL,
 };
 use anyhow::{Context, Result};
 use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
+
+type SelfApplier = Applier<RealFs, SystemClock>;
+
+/// How often the unconfirmed-update timeout is checked.
+const CONFIRMATION_POLL: Duration = Duration::from_secs(5);
+
+/// Why the pipeline stopped before a shutdown request.
+enum Trigger {
+    /// The operator named the staged version (heartbeat `apply_update_version`).
+    Apply(String),
+    /// The new binary ran 10 minutes without a successful heartbeat.
+    Rollback,
+}
+
+/// How one pipeline run ended.
+enum Ended {
+    Shutdown,
+    Trigger(Trigger),
+}
 
 /// Events per gRPC report.
 const BATCH_SIZE: usize = 100;
@@ -37,7 +59,83 @@ pub fn sql_source_config(cfg: &Config) -> Result<SqlServerConfig> {
 
 /// Runs the pipeline until `shutdown` resolves, then stops the collector and the
 /// reporter gracefully (buffered events stay on disk).
+///
+/// An update apply or rollback also stops the pipeline through the same path and
+/// then ends with an error, so the process exits non-zero and the service
+/// recovery restarts the swapped binary. The service is never touched here.
 pub async fn run(cfg: Config, shutdown: impl Future<Output = Result<()>>) -> Result<()> {
+    let data_dir = data_dir(&cfg);
+    let applier = match std::env::current_exe() {
+        Ok(exe) => Some(Arc::new(Applier::new(
+            exe,
+            staging_dir(&data_dir),
+            agent_core::VERSION,
+            RealFs,
+            SystemClock::new(),
+        ))),
+        Err(error) => {
+            tracing::warn!(%error, "cannot locate the executable; agent self-update disabled");
+            None
+        }
+    };
+    if let Some(applier) = &applier {
+        if let StartupAction::Rollback { attempts } = applier.on_start() {
+            tracing::error!(attempts, "agent update did not start cleanly; rolling back");
+            return finish_rollback(applier);
+        }
+    }
+    let (trigger_tx, mut trigger_rx) = mpsc::unbounded_channel();
+    let mut shutdown = std::pin::pin!(shutdown);
+    loop {
+        let ended = run_pipeline(
+            &cfg,
+            shutdown.as_mut(),
+            applier.clone(),
+            &trigger_tx,
+            &mut trigger_rx,
+        )
+        .await?;
+        let (Some(applier), Ended::Trigger(trigger)) = (&applier, ended) else {
+            return Ok(());
+        };
+        match trigger {
+            Trigger::Apply(version) => match applier.apply(&version) {
+                Ok(()) => anyhow::bail!(
+                    "agent updated to {version}; exiting so service recovery restarts it"
+                ),
+                Err(error) => {
+                    tracing::error!(%error, "agent update not applied; keeping the current version");
+                }
+            },
+            Trigger::Rollback => return finish_rollback(applier),
+        }
+    }
+}
+
+fn finish_rollback(applier: &SelfApplier) -> Result<()> {
+    match applier.rollback() {
+        Ok(()) => anyhow::bail!(
+            "agent update rolled back to the previous binary; exiting so service recovery restarts it"
+        ),
+        Err(error) => anyhow::bail!("agent update rollback failed: {error}"),
+    }
+}
+
+/// The agent data directory: where the buffer lives.
+fn data_dir(cfg: &Config) -> PathBuf {
+    cfg.buffer_path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+}
+
+async fn run_pipeline(
+    cfg: &Config,
+    shutdown: std::pin::Pin<&mut impl Future<Output = Result<()>>>,
+    applier: Option<Arc<SelfApplier>>,
+    trigger_tx: &mpsc::UnboundedSender<Trigger>,
+    trigger_rx: &mut mpsc::UnboundedReceiver<Trigger>,
+) -> Result<Ended> {
     tracing::info!(
         instance_id = %cfg.instance_id,
         controld_addr = %cfg.controld_addr,
@@ -55,15 +153,25 @@ pub async fn run(cfg: Config, shutdown: impl Future<Output = Result<()>>) -> Res
 
     let exclusions = SharedExclusions::default();
     let (stop_tx, stop_rx) = watch::channel(false);
+    let tls = TlsConfig {
+        client_cert: cfg.tls_cert.clone(),
+        client_key: cfg.tls_key.clone(),
+        ca_cert: cfg.tls_ca.clone(),
+        domain: cfg.tls_domain.clone(),
+    };
+    // The buffer lives in the agent data directory; staged updates sit beside it
+    // and never replace the running binary, the configuration or the buffer.
+    let data_dir = data_dir(cfg);
+    let updater = AgentUpdater::new(
+        cfg.controld_addr.clone(),
+        tls.clone(),
+        agent_core::VERSION,
+        staging_dir(&data_dir),
+    );
     let reporter = Reporter::new(
         ClientConfig {
             endpoint: cfg.controld_addr.clone(),
-            tls: TlsConfig {
-                client_cert: cfg.tls_cert.clone(),
-                client_key: cfg.tls_key.clone(),
-                ca_cert: cfg.tls_ca.clone(),
-                domain: cfg.tls_domain.clone(),
-            },
+            tls,
             instance_id: cfg.instance_id.clone(),
             batch_size: BATCH_SIZE,
             idle_poll: Duration::from_secs(1),
@@ -74,6 +182,27 @@ pub async fn run(cfg: Config, shutdown: impl Future<Output = Result<()>>) -> Res
         buffer.clone(),
     )
     .with_exclusions(exclusions.clone());
+    let reporter = match &applier {
+        Some(applier) => {
+            let applier = applier.clone();
+            let trigger_tx = trigger_tx.clone();
+            reporter.with_heartbeat_observer(HeartbeatObserver::new(move |named| {
+                applier.confirm();
+                if named.is_empty() {
+                    return;
+                }
+                match applier.check_apply(named) {
+                    Ok(()) => {
+                        let _ = trigger_tx.send(Trigger::Apply(named.to_string()));
+                    }
+                    Err(error) => {
+                        tracing::warn!(version = %named, %error, "ignoring update request")
+                    }
+                }
+            }))
+        }
+        None => reporter,
+    };
     let reporter = if cfg.source == SourceKind::SqlServer {
         match cfg.sql.clone() {
             Some(connection) => reporter.with_inventory(connection),
@@ -86,6 +215,30 @@ pub async fn run(cfg: Config, shutdown: impl Future<Output = Result<()>>) -> Res
         let stop = stop_rx.clone();
         async move { reporter.run(stop).await }
     });
+    let update_task = tokio::spawn({
+        let stop = stop_rx.clone();
+        async move { updater.run(stop).await }
+    });
+
+    let timeout_task = applier
+        .filter(|applier| applier.is_unconfirmed())
+        .map(|applier| {
+            let trigger_tx = trigger_tx.clone();
+            let mut stop = stop_rx.clone();
+            tokio::spawn(async move {
+                loop {
+                    if applier.timed_out() {
+                        tracing::error!("agent update unconfirmed after 10 minutes");
+                        let _ = trigger_tx.send(Trigger::Rollback);
+                        return;
+                    }
+                    tokio::select! {
+                        () = tokio::time::sleep(CONFIRMATION_POLL) => {}
+                        _ = stop.changed() => return,
+                    }
+                }
+            })
+        });
 
     let collect_task = match cfg.source {
         SourceKind::Mock => {
@@ -94,19 +247,32 @@ pub async fn run(cfg: Config, shutdown: impl Future<Output = Result<()>>) -> Res
             tokio::spawn(collect(source, buffer, stop_rx))
         }
         SourceKind::SqlServer => {
-            let source = SqlServerSource::new(sql_source_config(&cfg)?)
+            let source = SqlServerSource::new(sql_source_config(cfg)?)
                 .context("opening SQL Server source")?
                 .with_exclusions(exclusions);
             tokio::spawn(collect(source, buffer, stop_rx))
         }
     };
 
-    shutdown.await?;
-    tracing::info!("shutdown requested");
+    let ended = tokio::select! {
+        result = shutdown => {
+            result?;
+            tracing::info!("shutdown requested");
+            Ended::Shutdown
+        }
+        Some(trigger) = trigger_rx.recv() => {
+            tracing::info!("stopping the pipeline for an agent update step");
+            Ended::Trigger(trigger)
+        }
+    };
     stop_tx.send(true).context("signalling shutdown")?;
     report_task.await.context("report task")?;
+    update_task.await.context("update task")?;
+    if let Some(task) = timeout_task {
+        task.await.context("update confirmation task")?;
+    }
     collect_task.await.context("collect task")??;
-    Ok(())
+    Ok(ended)
 }
 
 /// Moves batches from the source into the buffer. A full buffer stops pulling from
