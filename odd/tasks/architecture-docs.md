@@ -82,3 +82,4 @@ T18 Fix the docs-check findings.  S13  gentle-ai-worker  commit: pending
 L1 (user): invoked the architecture-docs skill with `init`.
 L2 (user): plan answers, verbatim: "Build the full tree as proposed"; "Seed from odd/tasks decisions"; "Leave it, link as legacy".
 L3 (parent): repository mapped (containers, features, data layer, API surface, config, existing docs); plan proposed and confirmed by L2.
+L4 (parent): work-unit commits made on branch docs/architecture-docs; delivery shape not chosen (nothing published).

@@ -13,7 +13,7 @@ sources:
   - docs/architecture/deployment.md
   - proto/audit/v1/audit.proto
   - agent/crates/agent-core/src/sqlserver_map.rs
-verified: da83a80
+verified: 36208cc
 status: current
 ---
 
