@@ -7,14 +7,20 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/sqlaudit/control-plane/internal/ca"
 	"github.com/sqlaudit/control-plane/internal/ingest"
@@ -41,29 +47,6 @@ func sha256Hex(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func TestGetAgentUpdateInfoReportsServedBinary(t *testing.T) {
-	content := []byte("agent update binary contents")
-	path := writeAgentBinary(t, content)
-	c, _ := setupWith(t, true, ingest.WithAgentBinary(path))
-
-	info, err := c.GetAgentUpdateInfo(context.Background(), &pb.GetAgentUpdateInfoRequest{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !info.GetAvailable() {
-		t.Error("available = false, want true")
-	}
-	if info.GetVersion() != version.Current() {
-		t.Errorf("version = %q, want %q", info.GetVersion(), version.Current())
-	}
-	if info.GetSha256() != sha256Hex(content) {
-		t.Errorf("sha256 = %q, want %q", info.GetSha256(), sha256Hex(content))
-	}
-	if info.GetSize() != uint64(len(content)) {
-		t.Errorf("size = %d, want %d", info.GetSize(), len(content))
-	}
-}
-
 func TestDownloadAgentUpdateReassemblesExactFile(t *testing.T) {
 	// More than one chunk, with bytes that vary across the whole file.
 	content := make([]byte, agentUpdateChunkLimit+12345)
@@ -71,7 +54,7 @@ func TestDownloadAgentUpdateReassemblesExactFile(t *testing.T) {
 		content[i] = byte(i*7 + i/251)
 	}
 	path := writeAgentBinary(t, content)
-	c, _ := setupWith(t, true, ingest.WithAgentBinary(path))
+	c, _ := setupWith(t, true, ingest.WithAgentBinary(path), ingest.WithAgentVersionRunner(fixedVersion))
 	ctx := context.Background()
 
 	info, err := c.GetAgentUpdateInfo(ctx, &pb.GetAgentUpdateInfoRequest{})
@@ -114,7 +97,7 @@ func TestDownloadAgentUpdateReassemblesExactFile(t *testing.T) {
 
 func TestAgentUpdateMissingBinaryIsUnavailable(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "agent-bin.exe")
-	c, _ := setupWith(t, true, ingest.WithAgentBinary(path))
+	c, _ := setupWith(t, true, ingest.WithAgentBinary(path), ingest.WithAgentVersionRunner(fixedVersion))
 	ctx := context.Background()
 
 	_, err := c.GetAgentUpdateInfo(ctx, &pb.GetAgentUpdateInfoRequest{})
@@ -160,7 +143,7 @@ func TestAgentUpdateOverMTLS(t *testing.T) {
 	content := []byte("mtls served agent binary")
 	path := writeAgentBinary(t, content)
 	env := startMTLSWith(t, func(*ca.CA, *store.Store) []ingest.Option {
-		return []ingest.Option{ingest.WithAgentBinary(path)}
+		return []ingest.Option{ingest.WithAgentBinary(path), ingest.WithAgentVersionRunner(fixedVersion)}
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -201,4 +184,149 @@ func TestAgentUpdateOverMTLS(t *testing.T) {
 	if _, err := anon.GetAgentUpdateInfo(ctx, &pb.GetAgentUpdateInfoRequest{}); err == nil {
 		t.Fatal("unauthenticated client must not get update info")
 	}
+}
+
+// fixedVersion is a version runner for tests that do not exercise probing.
+func fixedVersion(context.Context, string) (string, error) { return "1.0.0", nil }
+
+// fakeRunner records every probe and answers with a settable version.
+type fakeRunner struct {
+	mu    sync.Mutex
+	calls int
+	out   string
+	err   error
+}
+
+func (f *fakeRunner) run(context.Context, string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	return f.out, f.err
+}
+
+func (f *fakeRunner) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+func TestGetAgentUpdateInfoReportsProbedVersion(t *testing.T) {
+	content := []byte("probed binary")
+	path := writeAgentBinary(t, content)
+	fr := &fakeRunner{out: "9.8.7\n"}
+	c, _ := setupWith(t, true, ingest.WithAgentBinary(path), ingest.WithAgentVersionRunner(fr.run))
+
+	info, err := c.GetAgentUpdateInfo(context.Background(), &pb.GetAgentUpdateInfoRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.GetAvailable() || info.GetVersion() != "9.8.7" || info.GetVersion() == version.Current() {
+		t.Errorf("info = %+v, want available with probed version 9.8.7", info)
+	}
+	if info.GetSha256() != sha256Hex(content) || info.GetSize() != uint64(len(content)) {
+		t.Errorf("sha/size = %q/%d", info.GetSha256(), info.GetSize())
+	}
+}
+
+func TestGetAgentUpdateInfoUnknownVersionIsUnavailableAndLogged(t *testing.T) {
+	path := writeAgentBinary(t, []byte("broken binary"))
+	fr := &fakeRunner{err: errors.New("exec format error")}
+	var logs bytes.Buffer
+	c := setupLogged(t, &logs, ingest.WithAgentBinary(path), ingest.WithAgentVersionRunner(fr.run))
+
+	info, err := c.GetAgentUpdateInfo(context.Background(), &pb.GetAgentUpdateInfoRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.GetAvailable() || info.GetVersion() != "" {
+		t.Errorf("info = %+v, want available=false and no version", info)
+	}
+	if !strings.Contains(logs.String(), "exec format error") || !strings.Contains(logs.String(), path) {
+		t.Errorf("log does not name the reason and path: %q", logs.String())
+	}
+}
+
+func TestGetAgentUpdateInfoCachesByFile(t *testing.T) {
+	path := writeAgentBinary(t, []byte("first contents"))
+	fr := &fakeRunner{out: "1.0.0"}
+	c, _ := setupWith(t, true, ingest.WithAgentBinary(path), ingest.WithAgentVersionRunner(fr.run))
+	ctx := context.Background()
+	get := func() *pb.GetAgentUpdateInfoResponse {
+		info, err := c.GetAgentUpdateInfo(ctx, &pb.GetAgentUpdateInfoRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	get()
+	get()
+	if fr.count() != 1 {
+		t.Fatalf("probes after two identical calls = %d, want 1", fr.count())
+	}
+	fr.mu.Lock()
+	fr.out = "2.0.0"
+	fr.mu.Unlock()
+	if err := os.WriteFile(path, []byte("second contents!"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info := get()
+	if fr.count() != 2 || info.GetVersion() != "2.0.0" {
+		t.Fatalf("after change: probes = %d, version = %q; want 2 and 2.0.0", fr.count(), info.GetVersion())
+	}
+}
+
+func TestHeartbeatNeverSendsStaleTarget(t *testing.T) {
+	ctx := context.Background()
+	path := writeAgentBinary(t, []byte("served"))
+	fr := &fakeRunner{out: "1.2.0"}
+	c, st := setupWith(t, true, ingest.WithAgentBinary(path), ingest.WithAgentVersionRunner(fr.run))
+	if _, err := c.Heartbeat(ctx, &pb.HeartbeatRequest{InstanceId: "inst1", AgentVersion: "1.0.0"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetAgentUpdateTarget(ctx, "inst1", "1.1.0"); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c.Heartbeat(ctx, &pb.HeartbeatRequest{InstanceId: "inst1", AgentVersion: "1.0.0"})
+	if err != nil || resp.GetApplyUpdateVersion() != "" {
+		t.Fatalf("stale target: resp %+v err %v, want empty apply_update_version", resp, err)
+	}
+	if err := st.SetAgentUpdateTarget(ctx, "inst1", "1.2.0"); err != nil {
+		t.Fatal(err)
+	}
+	resp, err = c.Heartbeat(ctx, &pb.HeartbeatRequest{InstanceId: "inst1", AgentVersion: "1.0.0"})
+	if err != nil || resp.GetApplyUpdateVersion() != "1.2.0" {
+		t.Fatalf("served target: resp %+v err %v, want 1.2.0", resp, err)
+	}
+	fr.mu.Lock()
+	fr.err = errors.New("boom")
+	fr.mu.Unlock()
+	if err := os.WriteFile(path, []byte("served, replaced"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resp, err = c.Heartbeat(ctx, &pb.HeartbeatRequest{InstanceId: "inst1", AgentVersion: "1.0.0"})
+	if err != nil || resp.GetApplyUpdateVersion() != "" {
+		t.Fatalf("unknown served version: resp %+v err %v, want empty", resp, err)
+	}
+}
+
+// setupLogged is setupWith (insecure) with the server log written to w.
+func setupLogged(t *testing.T, w io.Writer, extra ...ingest.Option) pb.AuditServiceClient {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "i.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lis := bufconn.Listen(1 << 20)
+	srv := grpc.NewServer()
+	opts := append([]ingest.Option{ingest.AllowInsecure()}, extra...)
+	pb.RegisterAuditServiceServer(srv, ingest.NewServer(st, slog.New(slog.NewTextHandler(w, nil)), func() time.Time { return now }, opts...))
+	go func() { _ = srv.Serve(lis) }()
+	conn, err := grpc.NewClient("passthrough:///bufnet",
+		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return lis.Dial() }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(); srv.Stop(); _ = st.Close() })
+	return pb.NewAuditServiceClient(conn)
 }

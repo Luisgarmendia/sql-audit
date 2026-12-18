@@ -26,6 +26,19 @@ func agentBinaryName() string {
 // installer updates. When neither exists it is returned so the RPC error names
 // the installed location.
 func resolveAgentBinary(configuredDir, exePath string) string {
+	return absPath(resolveAgentBinaryPath(configuredDir, exePath))
+}
+
+// absPath makes path absolute so the served file does not depend on the working
+// directory; a path that cannot be made absolute is returned unchanged.
+func absPath(path string) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		return abs
+	}
+	return path
+}
+
+func resolveAgentBinaryPath(configuredDir, exePath string) string {
 	name := agentBinaryName()
 	configured := filepath.Join(configuredDir, name)
 	if fileExists(configured) {

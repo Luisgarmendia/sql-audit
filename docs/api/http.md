@@ -286,11 +286,13 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   `handler.go:70`). `update_target` is the version the operator asked the
   agent to update to, empty when none; the other fields are unchanged.
 - **Agent update target.** `POST /api/agents/{id}/update` (admin; `{id}` is the
-  agent `id` of `GET /api/agents`) sets the agent's update target to the control
-  plane's own version and returns `202`
+  agent `id` of `GET /api/agents`) sets the agent's update target to the version of the
+  agent binary the control plane currently serves (the version that binary
+  reports with `--version`, the same as `GetAgentUpdateInfo`, not the control
+  plane's own version) and returns `202`
   `{"agent_id":"<id>","target_version":"<version>"}`. An unknown agent is `404`
   `{"error":"agent not found"}`; an agent whose reported version is not strictly
-  older than the control plane's is `409` `{"error":"agent is up to date"}` and
+  older than the served version, or a served version that is unknown, is `409` `{"error":"agent is up to date"}` and
   nothing is stored. `DELETE /api/agents/{id}/update` (admin) clears the target
   and returns `204` with no body. The target is stored in `agents.update_target`
   (migration `0014`, additive) and survives a restart; the agent receives it as
