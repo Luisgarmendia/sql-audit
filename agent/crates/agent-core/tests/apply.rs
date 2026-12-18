@@ -4,7 +4,7 @@
 
 use agent_core::{
     is_rejected, record_staged, staged_file_path, Applier, ApplyError, Clock, FileOps, RealFs,
-    StagedUpdate, StartupAction, CONFIRMATION_TIMEOUT, MAX_ATTEMPTS,
+    StagedUpdate, StartupAction, VersionProbe, CONFIRMATION_TIMEOUT, MAX_ATTEMPTS,
 };
 use std::io;
 use std::path::{Path, PathBuf};
@@ -75,6 +75,32 @@ impl FileOps for FlakyFs {
     }
 }
 
+/// Reports a settable version for any binary, never executing one.
+struct FakeProbe {
+    answer: Mutex<Result<String, io::ErrorKind>>,
+    calls: AtomicUsize,
+}
+
+impl FakeProbe {
+    fn reporting(version: &str) -> Arc<Self> {
+        Arc::new(Self {
+            answer: Mutex::new(Ok(version.into())),
+            calls: AtomicUsize::new(0),
+        })
+    }
+}
+
+impl VersionProbe for FakeProbe {
+    fn version(&self, _path: &Path) -> io::Result<String> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.answer
+            .lock()
+            .unwrap()
+            .clone()
+            .map_err(|kind| io::Error::new(kind, "injected probe failure"))
+    }
+}
+
 #[derive(Clone, Default)]
 struct FakeClock(Arc<AtomicU64>);
 
@@ -96,6 +122,7 @@ struct Env {
     dir: PathBuf,
     fs: Arc<FlakyFs>,
     clock: FakeClock,
+    probe: Arc<FakeProbe>,
 }
 
 impl Env {
@@ -111,6 +138,7 @@ impl Env {
             dir,
             fs: Arc::new(FlakyFs::default()),
             clock: FakeClock::default(),
+            probe: FakeProbe::reporting("0.2.0"),
         }
     }
 
@@ -122,6 +150,7 @@ impl Env {
             self.fs.clone(),
             self.clock.clone(),
         )
+        .with_version_probe(self.probe.clone())
     }
 
     fn stage(&self, version: &str, bytes: &[u8]) {
@@ -359,9 +388,102 @@ fn startup_without_pending_or_for_another_version_does_nothing() {
     let env = Env::new();
     assert_eq!(env.applier("0.2.0").on_start(), StartupAction::None);
 
-    env.write_pending("0.1.0", "0.2.0", 0);
+    env.write_pending("0.2.0", "0.3.0", 0);
     assert_eq!(env.applier("0.1.0").on_start(), StartupAction::None);
     assert_eq!(env.pending().unwrap()["attempts"], 0);
+    assert!(!is_rejected(&RealFs, &env.dir, "0.3.0"));
+}
+
+#[test]
+fn startup_that_runs_the_old_version_rejects_the_pending_target() {
+    // S43: the swap put back a binary of the old version.
+    let env = Env::new();
+    env.write_pending("0.1.0", "0.2.0", 0);
+    let applier = env.applier("0.1.0");
+
+    assert_eq!(applier.on_start(), StartupAction::None);
+
+    assert!(env.pending().is_none());
+    assert!(is_rejected(&RealFs, &env.dir, "0.2.0"));
+    assert!(!applier.is_unconfirmed());
+    // It never loops: a second start finds nothing, and the version stays rejected.
+    assert_eq!(env.applier("0.1.0").on_start(), StartupAction::None);
+    assert!(is_rejected(&RealFs, &env.dir, "0.2.0"));
+}
+
+#[test]
+fn a_newer_version_still_applies_after_another_was_rejected() {
+    let env = Env::new();
+    env.write_pending("0.1.0", "0.2.0", 0);
+    env.applier("0.1.0").on_start();
+    env.probe
+        .answer
+        .lock()
+        .unwrap()
+        .clone_from(&Ok("0.3.0".into()));
+    env.stage("0.3.0", NEW);
+
+    env.applier("0.1.0").apply("0.3.0").unwrap();
+
+    assert_eq!(env.exe_bytes(), NEW);
+    assert_eq!(env.pending().unwrap()["to"], "0.3.0");
+    assert!(is_rejected(&RealFs, &env.dir, "0.2.0"));
+    assert!(!is_rejected(&RealFs, &env.dir, "0.3.0"));
+}
+
+#[test]
+fn a_staged_binary_of_another_version_is_rejected_and_removed_at_apply() {
+    let env = Env::new();
+    env.stage("0.2.0", NEW);
+    *env.probe.answer.lock().unwrap() = Ok("0.1.0".into());
+
+    let error = env.applier("0.1.0").apply("0.2.0").unwrap_err();
+
+    let ApplyError::NotApplicable(reason) = &error else {
+        panic!("unexpected error: {error}");
+    };
+    assert!(
+        reason.contains("0.1.0") && reason.contains("0.2.0"),
+        "{reason}"
+    );
+    assert_eq!(env.exe_bytes(), OLD);
+    assert!(!staged_file_path(&env.dir).exists());
+    assert!(!env.dir.join("staged.json").exists());
+    assert!(env.pending().is_none());
+    assert!(!env.sibling(".previous").exists());
+    assert!(is_rejected(&RealFs, &env.dir, "0.2.0"));
+}
+
+#[test]
+fn a_failing_or_timed_out_probe_at_apply_applies_nothing_and_rejects() {
+    for kind in [io::ErrorKind::TimedOut, io::ErrorKind::NotFound] {
+        let env = Env::new();
+        env.stage("0.2.0", NEW);
+        *env.probe.answer.lock().unwrap() = Err(kind);
+
+        let error = env.applier("0.1.0").check_apply("0.2.0").unwrap_err();
+
+        let ApplyError::NotApplicable(reason) = &error else {
+            panic!("unexpected error: {error}");
+        };
+        assert!(
+            reason.contains("0.2.0") && reason.contains("injected probe failure"),
+            "{reason}"
+        );
+        assert_eq!(env.exe_bytes(), OLD);
+        assert!(!staged_file_path(&env.dir).exists());
+        assert!(is_rejected(&RealFs, &env.dir, "0.2.0"));
+    }
+}
+
+#[test]
+fn a_matching_version_proceeds_to_apply() {
+    let env = Env::new();
+    env.stage("0.2.0", NEW);
+    env.applier("0.1.0").check_apply("0.2.0").unwrap();
+    assert!(staged_file_path(&env.dir).exists());
+    assert!(!is_rejected(&RealFs, &env.dir, "0.2.0"));
+    assert_eq!(env.probe.calls.load(Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -519,6 +641,7 @@ fn a_rejected_version_is_not_applied_but_a_newer_one_is() {
     ));
     assert_eq!(env.exe_bytes(), OLD);
 
+    *env.probe.answer.lock().unwrap() = Ok("0.3.0".into());
     env.stage("0.3.0", b"newer binary");
     restarted.apply("0.3.0").unwrap();
     assert_eq!(env.exe_bytes(), b"newer binary");
