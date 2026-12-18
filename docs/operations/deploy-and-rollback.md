@@ -1,0 +1,315 @@
+---
+title: Deploy and rollback
+owner: TBD
+sources:
+  - Makefile
+  - README.md
+  - control-plane/cmd/controld/main.go
+  - control-plane/cmd/controld/restore.go
+  - control-plane/cmd/packhost/main.go
+  - control-plane/internal/api/storage.go
+  - control-plane/internal/store/store.go
+  - control-plane/internal/svc/commands.go
+  - control-plane/internal/svc/plan.go
+  - control-plane/internal/svc/platform_unix.go
+  - control-plane/internal/svc/platform_windows.go
+  - desktop/src/bin/platform_setup/args.rs
+  - desktop/src/bin/platform_setup/core.rs
+  - desktop/src/bin/platform_setup/plan.rs
+  - desktop/src/bin/setup/args.rs
+  - desktop/src/bin/setup/core.rs
+  - desktop/src/bin/setup/quiet.rs
+  - agent/crates/agent-bin/src/install.rs
+  - agent/crates/agent-bin/src/plan.rs
+verified: 60577a0
+status: current
+---
+
+# Deploy and rollback
+
+Where each component runs, its ports, service names and data directory are documented in
+[deployment.md](../architecture/deployment.md). This document is the procedure: build the
+installer, install or upgrade the host, provision agents, and roll back a binary or the
+data. Configuration flags are listed in [config.md](config.md).
+
+```mermaid
+stateDiagram-v2
+    [*] --> NotInstalled
+    NotInstalled --> Stopped: controld install-service
+    Stopped --> Running: service start
+    Running --> Stopped: service stop
+    Stopped --> NotInstalled: controld uninstall-service
+    Running --> NotInstalled: controld uninstall-service (stops it first)
+```
+
+## Build the host installer
+
+```sh
+make host-installer
+```
+
+`VERSION` defaults to `0.1.17` (`Makefile` `VERSION ?= 0.1.17`) and is stamped into the Go binary
+(`GO_VERSION_LDFLAGS`) and into every output name. The target builds `controld.exe`, the
+desktop console, the platform and agent setup stubs and the release agent binary, then runs
+`packhost` (`Makefile`). Outputs in `dist/` (`README.md`; `control-plane/cmd/packhost/main.go`):
+
+- `sqlaudit-platform-setup-<version>.exe` — the installer
+- `sqlaudit-platform-setup-<version>.exe.sha256` — `sha256sum`-compatible checksum
+- `sqlaudit-platform-setup-<version>.manifest.json` — name, version, payload entry hashes and
+  installer SHA-256
+
+The payload contains `controld.exe`, `sql-audit-desktop.exe`, `agent-bin/agent-bin.exe` and
+`agent-bin/sqlaudit-agent-setup.exe` (`README.md`; `control-plane/internal/packhost`).
+`packhost` can also be run directly (`README.md`):
+
+```sh
+cd control-plane
+go run ./cmd/packhost -setup <stub.exe> -out <out.exe> [-version <v>] \
+  [-controld <exe>] [-desktop <exe>] [-agent <exe>] [-agent-setup <exe>] [-manifest <file>]
+```
+
+Its flags default to `control-plane/dist/controld.exe`,
+`desktop/target/release/sql-audit-desktop.exe`,
+`agent/target/release/agent-bin.exe` and
+`desktop/target/release/sqlaudit-agent-setup.exe` (`control-plane/cmd/packhost/main.go:run`).
+
+Verify a built installer without installing anything (`README.md`):
+
+```sh
+SQLAUDIT_SETUP_NO_ELEVATE=1 ./dist/sqlaudit-platform-setup-<version>.exe /extract=<dir>
+```
+
+## Install or upgrade the host
+
+Double-click the installer for the wizard, or run it unattended:
+
+```text
+sqlaudit-platform-setup-<version>.exe /quiet [/installdir=<dir>] [/datadir=<dir>] [KEY=VALUE ...]
+```
+
+Options are parsed by `desktop/src/bin/platform_setup/args.rs` (`/x`, `--x` and `-x` are
+equivalent spellings):
+
+| Option | Meaning |
+|---|---|
+| `/quiet` (`/q`, `/silent`) | unattended; never opens a window |
+| `/installdir=<dir>` | install directory (default `C:\Program Files\SQL Audit Platform\platform`) |
+| `/datadir=<dir>` | data directory (default `C:\ProgramData\SQL Audit Platform\platform`) |
+| `/extract=<dir>` | extract the payload and exit |
+| `/uninstall` | uninstall |
+| `/keepdata` | with `/uninstall`: keep the data directory |
+| `KEY=VALUE` | overrides: `HTTP_ADDR`, `GRPC_ADDR`, `INSTALL_DIR`, `DATA_DIR`, `ADVERTISE_ADDR`, `LAUNCH` (`0` or `1`) |
+
+Defaults come from `desktop/src/bin/platform_setup/plan.rs:InstallConfig::default`
+(`HTTP_ADDR=127.0.0.1:8080`, `GRPC_ADDR=0.0.0.0:9443`); `/installdir` and `/datadir` win over
+the `INSTALL_DIR`/`DATA_DIR` overrides (`InstallConfig::from_args`).
+
+What an install does (`desktop/src/bin/platform_setup/core.rs:install`):
+
+1. Stops an existing `SqlAuditPlatformControl` service only when its binary is under the
+   install directory (or the legacy one); a service owned by another product fails the
+   install (`plan.rs:service_decision`, `plan.rs:bin_path_under_install_dir`).
+2. Copies `controld.exe` and `sql-audit-desktop.exe` into the install directory and the
+   agent factory binaries (`agent-bin.exe`, `sqlaudit-agent-setup.exe`) into
+   `<data-dir>\agent-bin`.
+3. Runs `controld.exe install-service --install-dir ... --data-dir ... --http-addr ...
+   --grpc-addr ... --agent-binary-dir ... [--advertise-addr ...]`
+   (`plan.rs:install_service_args`).
+4. Copies the admin token to `%APPDATA%\SQL Audit Platform\admin.token`, creates the Start
+   Menu shortcut, copies the setup executable into the install directory for uninstall, and
+   registers `HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\SqlAuditPlatform`
+   (`plan.rs:REG_SUBKEY`).
+
+The run log is `%TEMP%\sqlaudit-platform-setup.log`, then copied to
+`<DATA_DIR>\logs\platform-setup.log` (`desktop/src/bin/platform_setup/quiet.rs`,
+`core.rs:persist_platform_log`).
+
+**Upgrade** means running the new installer over the installation: it detects the existing
+owned service, stops it, replaces the binaries and recreates and starts the service, leaving
+the data directory in place (`core.rs:prepare_existing_install`, `core.rs:install`). The
+embedded SQLite schema is migrated when `controld` next opens the database
+(`control-plane/internal/store/store.go:Open` runs `migrate`).
+
+## Service install, status and uninstall
+
+The service commands are subcommands of `controld` (`control-plane/cmd/controld/main.go`):
+
+```text
+controld install-service [--install-dir <dir>] [--data-dir <dir>] [--http-addr <addr>]
+                         [--grpc-addr <addr>] [--agent-binary-dir <dir>]
+                         [--advertise-addr <https://host:port>]
+                         [--http-tls-cert <file> --http-tls-key <file>]
+                         [--http-hosts <list>]
+controld status [--data-dir <dir>] [--http-addr <addr>]
+controld uninstall-service [--data-dir <dir>] [--keep-data]
+controld service --data-dir <dir> ...
+```
+
+- `install-service` must run elevated: administrator on Windows, root on Linux
+  (`control-plane/internal/svc/platform_windows.go:requirePrivileges`,
+  `platform_unix.go:requirePrivileges`). It copies the running executable to the install
+  directory (`commands.go:copySelfTo`), creates and starts the service or systemd unit,
+  tries to add the Windows firewall rule for the gRPC port (a failure only warns), then
+  waits up to 20 seconds for
+  `GET /api/session` to answer `401`
+  (`commands.go:InstallService`, `commands.go:waitForServiceHTTP`,
+  `platform_windows.go:installPlatform`, `platform_unix.go:installPlatform`). On success it
+  prints the service name, install directory, data directory, API URL and admin token file.
+- `controld service ...` is the entry point the service manager runs. On Windows it cannot
+  be started from a console: `this is the service entry point for the Windows Service
+  Control Manager and cannot run from a console; run controld in the foreground or use
+  controld install-service` (`platform_windows.go:RunService`). On Linux it runs in the
+  foreground under systemd (`platform_unix.go:RunService`).
+- `status` prints the service state, probes `GET /api/session` on the HTTP address and
+  prints the admin token file path, never the token
+  (`control-plane/internal/svc/commands.go:Status`). It exits non-zero when neither the
+  service is running nor the HTTP API answers.
+- `uninstall-service` stops and deletes the service or unit, removes the Windows firewall
+  rule, and then removes the data directory unless `--keep-data` is passed
+  (`commands.go:UninstallService`, `platform_windows.go:uninstallPlatform`,
+  `platform_unix.go:uninstallPlatform`). It refuses to touch a service or unit whose
+  command line is not this installation (`svc.OwnsWindowsCommand`, `svc.OwnsUnixCommand`).
+
+The platform setup's `/uninstall` goes further: it calls `controld uninstall-service`,
+removes the Start Menu shortcut, `%APPDATA%\SQL Audit Platform\admin.token`, the
+Add/Remove Programs entry and the install directory, and removes the data directory unless
+`/keepdata` is passed (`desktop/src/bin/platform_setup/core.rs:uninstall`).
+
+## Install an agent on a database server
+
+Agents are provisioned from an instance record in the running control plane
+(`POST /api/instances`); the self-contained installer is
+`GET /api/instances/{id}/agent-installer?os=windows|linux` and the manual ZIP bundle is
+`GET /api/instances/{id}/agent-bundle?os=...` (`control-plane/internal/api/factory.go`;
+payload contents in [deployment.md](../architecture/deployment.md), "Agent deployment").
+
+Run the generated agent installer:
+
+```text
+sqlaudit-agent-setup.exe /quiet [/installdir=<dir>] [KEY=VALUE ...]
+```
+
+Its options are the same `/x`, `--x`, `-x` spellings as the platform installer
+(`desktop/src/bin/setup/args.rs`): `/quiet` (`/q`, `/silent`), `/installdir=<dir>`,
+`/extract=<dir>` and `KEY=VALUE` overrides. In quiet mode every `KEY=VALUE` is written into
+the extracted `agent.conf` before the install (`desktop/src/bin/setup/quiet.rs:pipeline`),
+then it runs:
+
+```text
+agent-bin --config <agent.conf> --check
+agent-bin install --config <agent.conf> [--install-dir <dir>]
+```
+
+(`desktop/src/bin/setup/core.rs:check_args`, `core.rs:install_args`). The log is
+`%TEMP%\sqlaudit-agent-setup.log`, copied to `<INSTALL_DIR>\logs\agent-setup.log`
+(`quiet.rs:run`, `core.rs:persist_agent_log`).
+
+Manual equivalent on the database server:
+
+```text
+agent-bin install --config <agent.conf> [--install-dir <dir>] [--skip-check]
+agent-bin status
+agent-bin uninstall [--quiet] [--keep-data]
+```
+
+- `install` requires privileges, checks that the TLS files named by `agent.conf` exist,
+  stages the files under `<dir>.staging`, runs the configuration check against the staged
+  copy unless `--skip-check`, stops an owned service, moves the files into place, and
+  registers and starts the service (`agent/crates/agent-bin/src/install.rs:install`). A
+  failed check leaves the existing installation untouched.
+- Default install directories are `C:\Program Files\SQL Audit Platform\agent` on Windows
+  and `/opt/sql-audit-platform/agent` on Linux; the service is `SqlAuditPlatformAgent` or
+  `sqlaudit-platform-agent.service` (`agent/crates/agent-bin/src/plan.rs`).
+- `status` prints the service state and the last heartbeat line from the log.
+- `uninstall --keep-data` keeps only the buffer, its `.tmp` and the cursor files; without it
+  the install directory (binary, `agent.conf`, certificates, logs) is removed
+  (`install.rs:uninstall`, `plan.rs:is_data_file`).
+
+**Agent upgrade.** Generate a fresh installer from the control plane (it embeds the current
+agent binary) and run it again, or re-run `agent-bin install` against an owned installation;
+`install` replaces the service only when it belongs to this agent (`install.rs:ensure_owned`).
+
+## Rollback
+
+### 1. Keep a backup before upgrading
+
+The console's backup action calls `POST /api/backup` with a JSON body
+`{"passphrase": "..."}` (admin token required; 12 to 1024 characters)
+(`control-plane/internal/api/storage.go:handleBackup`). It returns an encrypted
+`sqlaudit-backup-<UTC yyyyMMdd-HHmmss>.sqlbackup` containing `controld.db`, `ca.crt`,
+`ca.key.enc`, `master.key` and `manifest.json` (`storage.go:buildBackup`,
+`control-plane/cmd/controld/restore.go`). The database plus WAL is capped at 1 GiB for an
+in-memory backup; a larger database answers `database too large for an in-memory backup;
+stop the service and copy the data directory` (`storage.go:defaultMaxBackupDBBytes`).
+
+### 2. Binary rollback
+
+Keep the data, reinstall the previous version:
+
+```text
+sqlaudit-platform-setup-<previous>.exe /uninstall /keepdata
+sqlaudit-platform-setup-<previous>.exe
+```
+
+`/uninstall /keepdata` calls `controld uninstall-service --data-dir <dir> --keep-data`
+(`desktop/src/bin/platform_setup/plan.rs:uninstall_service_args`), and the second command
+installs the older binaries against the same data directory.
+
+> Inferred: this two-step sequence is the binary rollback; the setup stub has no rollback
+> command of its own, it only uninstalls and installs.
+
+If the newer binary already migrated the database and the older one cannot read it, restore
+a data backup taken before the upgrade instead (next section).
+
+### 3. Data restore
+
+```text
+controld restore-backup <file> --data-dir <dir> --force
+```
+
+- The passphrase comes from `--passphrase-file`, then `CONTROLD_BACKUP_PASSPHRASE`, then a
+  no-echo prompt on a terminal (`restore.go:backupPassphrase`).
+- `--force` is required when `<data-dir>/controld.db` already exists
+  (`restore.go:restoreEntries`).
+- The backup's manifest and SHA-256 hashes are verified before anything is written; a wrong
+  passphrase or a modified file fails and leaves the data directory untouched. Entries are
+  staged, fsynced, and the existing directory is moved to
+  `<data-dir>.pre-restore-<UTC yyyyMMdd-HHmmss>` (printed) before the restored copy is
+  renamed into place (`restore.go:restoreEntries`, `restore.go:restoreBackupCommand`).
+- Plain legacy `.zip` backups still restore with a warning that they contain unencrypted
+  keys; passing a passphrase for one is an error (`restoreBackupCommand`).
+- Afterwards start the service, or restart it if it is running: the command prints these
+  next steps.
+
+> Inferred: stop the control-plane service before restoring, because the restore renames
+> the whole data directory while the daemon holds the database open.
+
+### What uninstall removes
+
+| Command | Removes | `--keep-data` / `/keepdata` keeps |
+|---|---|---|
+| `controld uninstall-service` | service or unit, Windows firewall rule, data directory | data directory (database, CA key, master key, admin token) |
+| platform setup `/uninstall` | the above plus install directory, Start Menu shortcut, `%APPDATA%\SQL Audit Platform\admin.token`, Add/Remove Programs entry | data directory |
+| `agent-bin uninstall` | agent service, install directory (binary, `agent.conf`, certificates, logs) | buffer, cursor and `.tmp` files |
+
+## Verify after a deploy
+
+- `controld status` shows the service state and `HTTP http://127.0.0.1:8080/api/session: up
+  (HTTP 401)` (or `200`); `install-service` itself waits for that `401` before reporting
+  success (`control-plane/internal/svc/commands.go`).
+- `agent-bin status` shows the agent service state and its last heartbeat
+  (`agent/crates/agent-bin/src/install.rs:status`).
+- Installer logs: `%TEMP%\sqlaudit-platform-setup.log` and
+  `<DATA_DIR>\logs\platform-setup.log` for the host; `%TEMP%\sqlaudit-agent-setup.log` and
+  `<INSTALL_DIR>\logs\agent-setup.log` for an agent.
+
+## Open questions
+
+- Document owner: TBD (owner: SQL Audit Platform maintainers).
+- Whether `/keepdata` should become the default for uninstall is not decided; today the
+  data directory (database, keys and token) is removed unless it is passed
+  (owner: operations).
+- Upgrading an agent while its control plane is unreachable is not documented; the
+  supported offline path is TBD (owner: operations).
+- Linux host packaging beyond `controld install-service` is undecided; see the Open
+  questions in [deployment.md](../architecture/deployment.md).
