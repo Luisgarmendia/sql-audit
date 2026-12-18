@@ -4493,20 +4493,19 @@ impl ControlPlane {
                     .as_ref()
                     .and_then(|snapshot| snapshot.overview.version.as_deref())
             });
-        let mut block = div()
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .child(footer_line(
-                api::control_plane_version_line(current),
-                theme().muted,
-            ));
+        let mut block = div().flex().flex_col().gap(px(2.0)).child(footer_line(
+            api::control_plane_version_line(current),
+            theme().muted,
+        ));
         let failure = self
             .update_error
             .as_deref()
             .or_else(|| status.and_then(api::UpdateStatus::failure));
         if let Some(error) = failure {
-            block = block.child(footer_line(format!("actualización: {error}"), theme().danger));
+            block = block.child(footer_line(
+                format!("actualización: {error}"),
+                theme().danger,
+            ));
         } else if let Some(latest) = status.and_then(api::UpdateStatus::offered_latest) {
             block = block.child(footer_line(
                 format!("actualización disponible → {}", api::version_label(latest)),
