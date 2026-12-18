@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/sqlaudit/control-plane/internal/version"
 )
@@ -23,6 +24,13 @@ var (
 	errNoUpdate = errors.New("no update available")
 	// errApplyInProgress means another apply already owns the host update.
 	errApplyInProgress = errors.New("an update apply is already in progress")
+)
+
+// Installer download bounds: no progress for defaultStallTimeout, or more than
+// defaultTotalTimeout in total, fails the apply.
+const (
+	defaultStallTimeout = 60 * time.Second
+	defaultTotalTimeout = 10 * time.Minute
 )
 
 // stagingDirPrefix names the staging directories under the host data
@@ -42,6 +50,10 @@ type Applier struct {
 	// Launch starts the staged installer detached; nil uses the platform
 	// launcher (on Windows: the installer with /quiet).
 	Launch func(installerPath string) error
+	// StallTimeout and TotalTimeout bound the installer download; zero uses
+	// 60 seconds without progress and 10 minutes in total.
+	StallTimeout time.Duration
+	TotalTimeout time.Duration
 
 	applying atomic.Bool
 }
@@ -141,14 +153,48 @@ func (a *Applier) download(ctx context.Context, st Status) (string, error) {
 		return "", fmt.Errorf("update apply: secure staging directory: %w", err)
 	}
 	dest := filepath.Join(stage, st.Installer)
-	if err := fetchInstaller(ctx, a.Client, st.InstallerURL, dest, st.InstallerSHA256); err != nil {
+	if err := a.fetchBounded(ctx, st.InstallerURL, dest, st.InstallerSHA256); err != nil {
 		_ = os.RemoveAll(stage)
 		return "", err
 	}
 	return dest, nil
 }
 
-func fetchInstaller(ctx context.Context, client *http.Client, source, dest, wantSHA256 string) error {
+// fetchBounded runs fetchInstaller under the total and no-progress bounds and
+// reports the bound that was hit as the cause.
+func (a *Applier) fetchBounded(ctx context.Context, source, dest, wantSHA256 string) error {
+	stall, total := a.StallTimeout, a.TotalTimeout
+	if stall <= 0 {
+		stall = defaultStallTimeout
+	}
+	if total <= 0 {
+		total = defaultTotalTimeout
+	}
+	ctx, cancel := context.WithTimeoutCause(ctx, total,
+		fmt.Errorf("download exceeded the %s total limit", total))
+	defer cancel()
+	ctx, cancelCause := context.WithCancelCause(ctx)
+	defer cancelCause(nil)
+	timer := time.AfterFunc(stall, func() {
+		cancelCause(fmt.Errorf("no download progress for %s", stall))
+	})
+	defer timer.Stop()
+	err := fetchInstaller(ctx, a.Client, source, dest, wantSHA256, func() { timer.Reset(stall) })
+	if err != nil && ctx.Err() != nil {
+		return fmt.Errorf("update apply: download installer: %w", context.Cause(ctx))
+	}
+	return err
+}
+
+// progressWriter calls progress after every write.
+type progressWriter struct{ progress func() }
+
+func (p progressWriter) Write(b []byte) (int, error) {
+	p.progress()
+	return len(b), nil
+}
+
+func fetchInstaller(ctx context.Context, client *http.Client, source, dest, wantSHA256 string, progress func()) error {
 	if client == nil {
 		client = http.DefaultClient
 	}
@@ -169,7 +215,7 @@ func fetchInstaller(ctx context.Context, client *http.Client, source, dest, want
 		return fmt.Errorf("update apply: create %s: %w", filepath.Base(dest), err)
 	}
 	h := sha256.New()
-	_, copyErr := io.Copy(io.MultiWriter(f, h), resp.Body)
+	_, copyErr := io.Copy(io.MultiWriter(f, h, progressWriter{progress}), resp.Body)
 	closeErr := f.Close()
 	if copyErr != nil {
 		return fmt.Errorf("update apply: download installer: %w", copyErr)
