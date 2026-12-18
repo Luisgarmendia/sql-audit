@@ -87,6 +87,37 @@ and shows the target version while applying or the short error reason on failure
 S16. `docs/operations/release.md` documents the apply, the host restart and the
 rollback: run the previous version's installer from the GitHub releases page.
 
+S17. `proto/audit/v1` gains additive RPCs on the agent-facing service:
+`GetAgentUpdateInfo` (unary) returning `available`, `version`, `sha256`, `size`, and
+`DownloadAgentUpdate` (server-streaming) returning the binary in chunks. Existing
+messages and field numbers are unchanged and `buf lint` passes.
+
+S18. `controld` serves the agent binary placed by the host installer
+(`<data-dir>/agent-bin/agent-bin.exe`, with an executable-adjacent `agent-bin/`
+fallback for portable layouts), reporting `version.Current()` as its version and the
+sha256 of the served bytes. A missing or unreadable file is a clear gRPC
+`Unavailable` error naming the path, never an empty success.
+
+S19. No chunk exceeds 1 MiB; the concatenated chunks equal the file exactly (a
+test compares length and sha256 against the info response).
+
+S20. The new RPCs use the existing agent mTLS authentication, add no inbound port
+or credential, and are documented in `docs/api/`.
+
+S21. The agent side is out of scope: `agent/` does not change in this task.
+
+S22. The agent asks `GetAgentUpdateInfo` on startup and at most once per hour, and
+calls `DownloadAgentUpdate` only when the served version is strictly newer than
+its own (the `StrictlyNewer` rules; `dev` never updates).
+
+S23. The agent writes the streamed binary to a staging file under its data
+directory, verifies the exact size and sha256 from the info response, and only then
+renames it to a staged name. A truncated stream, a size or sha mismatch, or an I/O
+error removes the partial file and leaves the running installation untouched.
+
+S24. This task never replaces the running binary, the configuration or the disk
+buffer; failures are logged with their cause and retried at the next interval.
+
 ## Tasks
 
 - T1 (S1-S5) writer, release workflow + `release` target + update descriptor, commit: b3e3331
@@ -94,6 +125,8 @@ rollback: run the previous version's installer from the GitHub releases page.
 - T3 (S9-S11) writer, host update check + `/api/update`, commit: 5574b10
 - T4 (S12) writer, desktop update status, commit: f6aba3b
 - T5 (S13-S16) writer, apply the host update from the API and the desktop, commit: b6a876e
+- T6 (S17-S21) writer, serve the agent update over gRPC, commit: 1927c90
+- T7 (S22-S24) writer, agent fetches and stages its update, commit: pending
 
 ## Log
 
@@ -138,3 +171,13 @@ can offer while apply 409s if a release names an invalid installer. `/quiet`
 keeps data and configuration but re-registers the service with default
 parameters for non-default installs. Follow-ups before agent updates: applier
 client timeout and installer-parameter preservation.
+L12 (user choice), verbatim: "Agentes ahora". Decision: agents get their update
+from the control plane they report to (not GitHub), so isolated DB servers work and
+the existing mTLS trust is reused. Split: T6 serves it (proto + Go), T7 fetches and
+verifies it in the agent, T8 applies it with the operator trigger and rollout
+safety (drain before restart).
+L13 (T6 accepted): the generated pb files under control-plane/internal/pb are
+tracked (unlike internal/gen) and were regenerated as part of the change; S18 was
+reworded to the real installer layout. Risk: none (additive contract, existing
+mTLS auth, exact-reassembly tests), no independent verifier. Slice: T6 = 1927c90,
+829 authored lines.
