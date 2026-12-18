@@ -57,6 +57,7 @@ type server struct {
 
 	updateStatus  func() update.Status
 	updateApplier *update.Applier
+	servedVersion func(context.Context) string
 
 	dir        auth.Directory
 	now        func() time.Time
@@ -90,6 +91,7 @@ type handlerOptions struct {
 	delaySet      bool
 	updateStatus  func() update.Status
 	updateApplier *update.Applier
+	servedVersion func(context.Context) string
 }
 
 // defaultLoginFailureDelay is the minimum duration of a failed login. It is
@@ -132,6 +134,12 @@ func WithDataDir(dir string) Option {
 // GET /api/update.
 func WithUpdateStatus(status func() update.Status) Option {
 	return func(o *handlerOptions) { o.updateStatus = status }
+}
+
+// WithServedVersion sets the source of the version of the served agent binary,
+// the target of POST /api/agents/{id}/update. It returns "" when unknown.
+func WithServedVersion(f func(context.Context) string) Option {
+	return func(o *handlerOptions) { o.servedVersion = f }
 }
 
 // WithUpdateApplier sets the applier behind POST /api/update/apply.
@@ -190,7 +198,7 @@ func newHandler(st Store, log *slog.Logger, deps *FactoryDeps, adminToken string
 		o.loginDelay = defaultLoginFailureDelay
 	}
 	s := &server{store: st, log: log, factory: deps, version: version.Current(), dataDir: o.dataDir, smtp: o.smtp, smtpKey: o.smtpKey,
-		updateStatus: o.updateStatus, updateApplier: o.updateApplier,
+		updateStatus: o.updateStatus, servedVersion: o.servedVersion, updateApplier: o.updateApplier,
 		dir: o.dir, now: o.now, throttle: auth.NewThrottle(), ipThrottle: auth.NewThrottleWithLimit(auth.ThrottleIPMaxFailures), loginDelay: o.loginDelay}
 	mux, policies := s.newMux()
 	return withHSTS(requireAllowedHosts(o.allowedHosts, s.authenticate(adminToken, mux, policies)))

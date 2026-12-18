@@ -42,3 +42,13 @@ func TestResolveAgentBinary(t *testing.T) {
 		t.Fatalf("installed: got %q, want configured %q", got, configured)
 	}
 }
+
+func TestResolveAgentBinaryIsAbsolute(t *testing.T) {
+	got := resolveAgentBinary(filepath.Join("rel", "agent-bin"), "")
+	if !filepath.IsAbs(got) {
+		t.Fatalf("got %q, want an absolute path", got)
+	}
+	if filepath.Base(got) != agentBinaryName() {
+		t.Fatalf("got %q, want the agent binary name", got)
+	}
+}

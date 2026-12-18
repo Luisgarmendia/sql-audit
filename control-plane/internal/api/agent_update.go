@@ -35,11 +35,15 @@ func (s *server) handleAgentSub(w http.ResponseWriter, r *http.Request) {
 			s.internalError(w, "get agent failed", err, "agent_id", id)
 			return
 		}
-		if !version.StrictlyNewer(s.version, a.Version) {
+		served := ""
+		if s.servedVersion != nil {
+			served = s.servedVersion(ctx)
+		}
+		if !version.StrictlyNewer(served, a.Version) {
 			writeError(w, http.StatusConflict, "agent is up to date")
 			return
 		}
-		if err := s.store.SetAgentUpdateTarget(ctx, id, s.version); err != nil {
+		if err := s.store.SetAgentUpdateTarget(ctx, id, served); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				writeError(w, http.StatusNotFound, "agent not found")
 				return
@@ -47,7 +51,7 @@ func (s *server) handleAgentSub(w http.ResponseWriter, r *http.Request) {
 			s.internalError(w, "set agent update target failed", err, "agent_id", id)
 			return
 		}
-		writeJSON(w, http.StatusAccepted, agentUpdateResponse{AgentID: id, TargetVersion: s.version})
+		writeJSON(w, http.StatusAccepted, agentUpdateResponse{AgentID: id, TargetVersion: served})
 	case http.MethodDelete:
 		if err := s.store.ClearAgentUpdateTarget(ctx, id); err != nil {
 			s.internalError(w, "clear agent update target failed", err, "agent_id", id)
