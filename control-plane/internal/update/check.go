@@ -18,6 +18,12 @@ import (
 // update descriptor; latest.json.sig is fetched from the same URL plus ".sig".
 const DefaultDescriptorURL = "https://github.com/Luisgarmendia/sql-audit/releases/latest/download/latest.json"
 
+// ErrNoDescriptor is the status error when the latest release publishes no
+// latest.json (the descriptor URL answers 404).
+const ErrNoDescriptor = "no update descriptor published"
+
+var errNotFound = errors.New("unexpected HTTP status 404")
+
 const (
 	defaultHTTPTimeout = 15 * time.Second
 	maxDescriptorBytes = 1 << 20
@@ -84,6 +90,9 @@ func (c Checker) Check(ctx context.Context) Status {
 	}
 
 	payload, err := fetch(ctx, client, url)
+	if errors.Is(err, errNotFound) {
+		return Status{CheckedAt: now, Err: ErrNoDescriptor}
+	}
 	if err != nil {
 		return fail(fmt.Errorf("fetch latest.json: %w", err))
 	}
@@ -155,6 +164,9 @@ func fetch(ctx context.Context, client *http.Client, url string) ([]byte, error)
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, errNotFound
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("unexpected HTTP status %d", resp.StatusCode)
 	}
