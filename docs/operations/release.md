@@ -6,7 +6,7 @@ Windows host installer and publishes a GitHub Release.
 
 ## Artifacts
 
-For version `X.Y.Z` a release contains exactly four assets:
+For version `X.Y.Z` a release contains exactly five assets:
 
 - `sqlaudit-platform-setup-X.Y.Z.exe` - the host installer
 - `sqlaudit-platform-setup-X.Y.Z.exe.sha256` - `sha256sum`-compatible checksum
@@ -17,7 +17,17 @@ For version `X.Y.Z` a release contains exactly four assets:
   {"version":"X.Y.Z","installer":"sqlaudit-platform-setup-X.Y.Z.exe","sha256":"<installer sha256>","manifest":"sqlaudit-platform-setup-X.Y.Z.manifest.json"}
   ```
 
-`latest.json` is unsigned for now; signing lands with the host updater.
+- `latest.json.sig` - the detached ed25519 signature over the exact UTF-8
+  bytes of `latest.json`:
+
+  ```json
+  {"key_id":"sqlaudit-update-23ef580e","signature":"<base64 of the 64-byte signature>"}
+  ```
+
+Clients verify `latest.json.sig` against the release public key embedded in
+`control-plane/internal/update` **before** parsing `latest.json`. The release
+public key is not secret; the private key exists only as the `release`
+environment secret `SQLAUDIT_UPDATE_SIGNING_KEY`.
 
 ## Cut a release
 
@@ -31,7 +41,9 @@ For version `X.Y.Z` a release contains exactly four assets:
 
    This runs the web build, builds `controld`, the desktop binaries and the
    agent binary, then runs `packhost` to write the installer, its `.sha256`
-   and manifest, and `latest.json` into `dist/`.
+   and manifest, and `latest.json` into `dist/`. It does not sign:
+   `latest.json.sig` is produced only by the release workflow, which owns the
+   signing key.
 3. Tag and push:
 
    ```sh
@@ -39,11 +51,11 @@ For version `X.Y.Z` a release contains exactly four assets:
    git push origin vX.Y.Z
    ```
 4. Watch the `Release` workflow. It runs only for `v*` tags, on
-   `windows-latest`, with `contents: write` and a per-tag concurrency group.
-   It uses `actions/checkout`, `actions/setup-go` (Go version from
-   `control-plane/go.mod`) and the runner's preinstalled Rust, Node and `gh`.
-   If GNU make is missing it is installed with Chocolatey, and re-running the
-   workflow for an existing tag re-uploads the four assets with
+   `windows-latest`, with `contents: write`, a per-tag concurrency group and the
+   `release` environment. It uses `actions/checkout`, `actions/setup-go` (Go
+   version from `control-plane/go.mod`) and the runner's preinstalled Rust,
+   Node and `gh`. If GNU make is missing it is installed with Chocolatey, and
+   re-running the workflow for an existing tag re-uploads the five assets with
    `gh release upload --clobber`.
 5. Confirm the published release:
 
@@ -51,13 +63,38 @@ For version `X.Y.Z` a release contains exactly four assets:
    gh release view vX.Y.Z
    ```
 
+The `release` environment must exist in the repository settings and hold the
+`SQLAUDIT_UPDATE_SIGNING_KEY` secret (base64 of a PKCS8 PEM ed25519 private
+key). The workflow fails closed when it is missing, empty or invalid.
+
+## Signing
+
+After the build the workflow signs the descriptor and immediately verifies it:
+
+```sh
+cd control-plane
+go run ./cmd/releasesign -latest ../dist/latest.json
+go run ./cmd/releasesign -latest ../dist/latest.json -verify
+```
+
+`releasesign` reads the signing key from the environment variable named by
+`-key-env` (default `SQLAUDIT_UPDATE_SIGNING_KEY`), signs the exact bytes of
+`-latest`, and writes the envelope to `-sig` (default `<latest>.sig`). The
+`-key-id` flag defaults to the release key id. `-verify` reads the envelope and
+checks it against the embedded release public key; it never needs the private
+key. Errors name the cause (missing variable, bad base64, bad PEM or PKCS8,
+wrong key type, unknown key id, bad signature) and never echo the key value.
+
 ## Fail-closed checks
 
 The workflow publishes nothing when a build fails, when `latest.json`
 `version` differs from the tag without its `v` prefix, when the descriptor's
-`installer`/`manifest` names are not the expected assets, or when the
-installer's SHA-256 differs from `latest.json` `sha256`. The tag job never runs
-for pull requests or branches.
+`installer`/`manifest` names are not the expected assets, when the installer's
+SHA-256 differs from `latest.json` `sha256`, when the signing secret is
+missing or invalid, or when the produced `latest.json.sig` does not verify
+against the embedded release key. Signature verification happens before
+`latest.json` is parsed or published. The tag job never runs for pull requests
+or branches.
 
 ## Manual verification
 
@@ -70,3 +107,10 @@ sha256sum -c dist/sqlaudit-platform-setup-X.Y.Z.exe.sha256
 On Windows without `sha256sum`, compare
 `(Get-FileHash dist/sqlaudit-platform-setup-X.Y.Z.exe -Algorithm SHA256).Hash`
 with `sha256` in `dist/latest.json`.
+
+To check a signature without the private key:
+
+```sh
+cd control-plane
+go run ./cmd/releasesign -latest ../dist/latest.json -verify
+```
