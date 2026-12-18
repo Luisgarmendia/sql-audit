@@ -243,7 +243,7 @@ async fn read_file(path: &Path) -> Result<Vec<u8>, ClientError> {
         })
 }
 
-async fn open_channel(endpoint: &str, tls: &TlsConfig) -> Result<Channel, ClientError> {
+pub(crate) async fn open_channel(endpoint: &str, tls: &TlsConfig) -> Result<Channel, ClientError> {
     let tls = tls.load().await?;
     Ok(Endpoint::from_shared(endpoint.to_string())?
         .tls_config(tls)?
@@ -850,7 +850,7 @@ fn log_renewal_error(instance_id: &str, category: &'static str, error: &RenewalE
 }
 
 /// Sleeps for `delay`; returns true if shutdown was requested meanwhile.
-async fn sleep_or_stop(delay: Duration, shutdown: &mut watch::Receiver<bool>) -> bool {
+pub(crate) async fn sleep_or_stop(delay: Duration, shutdown: &mut watch::Receiver<bool>) -> bool {
     tokio::select! {
         () = tokio::time::sleep(delay) => *shutdown.borrow(),
         changed = shutdown.changed() => changed.is_err() || *shutdown.borrow(),

@@ -1,0 +1,423 @@
+//! Agent update client against an in-process mTLS control plane (S22-S24).
+
+mod common;
+
+use agent_core::pb::audit_service_server::{AuditService, AuditServiceServer};
+use agent_core::pb::{
+    AuditConfig, AuditEvent, DownloadAgentUpdateRequest, DownloadAgentUpdateResponse,
+    FetchConfigRequest, GetAgentUpdateInfoRequest, GetAgentUpdateInfoResponse, HeartbeatRequest,
+    HeartbeatResponse, InventoryBatch, RenewCertificateRequest, RenewCertificateResponse,
+    ReportInventorySummary, ReportSummary,
+};
+use agent_core::{AgentUpdater, TlsConfig, UpdateError};
+use common::Pki;
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::watch;
+use tonic::{Request, Response, Status, Streaming};
+
+/// The binary the test control plane serves: 0..=255 four times.
+const BINARY_LEN: usize = 1024;
+const BINARY_SHA256: &str = "785b0751fc2c53dc14a4ce3d800e69ef9ce1009eb327ccf458afe09c242c26c9";
+
+fn binary() -> Vec<u8> {
+    (0u8..=255).cycle().take(BINARY_LEN).collect()
+}
+
+#[derive(Clone)]
+struct Served {
+    info: GetAgentUpdateInfoResponse,
+    binary: Vec<u8>,
+    /// Bytes per streamed chunk.
+    chunk: usize,
+    /// Serve only this many bytes, ending the stream early.
+    truncate: Option<usize>,
+    info_error: Option<tonic::Code>,
+}
+
+impl Served {
+    fn new(version: &str) -> Self {
+        Self {
+            info: GetAgentUpdateInfoResponse {
+                available: true,
+                version: version.into(),
+                sha256: BINARY_SHA256.into(),
+                size: BINARY_LEN as u64,
+            },
+            binary: binary(),
+            chunk: 100,
+            truncate: None,
+            info_error: None,
+        }
+    }
+}
+
+struct State {
+    served: Mutex<Served>,
+    info_calls: AtomicUsize,
+    download_calls: AtomicUsize,
+}
+
+#[derive(Clone)]
+struct Mock(Arc<State>);
+
+#[tonic::async_trait]
+impl AuditService for Mock {
+    async fn report_events(
+        &self,
+        _: Request<Streaming<AuditEvent>>,
+    ) -> Result<Response<ReportSummary>, Status> {
+        Err(Status::unimplemented("not used"))
+    }
+
+    async fn report_inventory(
+        &self,
+        _: Request<Streaming<InventoryBatch>>,
+    ) -> Result<Response<ReportInventorySummary>, Status> {
+        Err(Status::unimplemented("not used"))
+    }
+
+    async fn fetch_config(
+        &self,
+        _: Request<FetchConfigRequest>,
+    ) -> Result<Response<AuditConfig>, Status> {
+        Err(Status::unimplemented("not used"))
+    }
+
+    async fn heartbeat(
+        &self,
+        _: Request<HeartbeatRequest>,
+    ) -> Result<Response<HeartbeatResponse>, Status> {
+        Err(Status::unimplemented("not used"))
+    }
+
+    async fn renew_certificate(
+        &self,
+        _: Request<RenewCertificateRequest>,
+    ) -> Result<Response<RenewCertificateResponse>, Status> {
+        Err(Status::unimplemented("not used"))
+    }
+
+    async fn get_agent_update_info(
+        &self,
+        _: Request<GetAgentUpdateInfoRequest>,
+    ) -> Result<Response<GetAgentUpdateInfoResponse>, Status> {
+        self.0.info_calls.fetch_add(1, Ordering::SeqCst);
+        let served = self.0.served.lock().unwrap();
+        if let Some(code) = served.info_error {
+            return Err(Status::new(code, "served info failed"));
+        }
+        Ok(Response::new(served.info.clone()))
+    }
+
+    type DownloadAgentUpdateStream =
+        tokio_stream::Iter<std::vec::IntoIter<Result<DownloadAgentUpdateResponse, Status>>>;
+
+    async fn download_agent_update(
+        &self,
+        _: Request<DownloadAgentUpdateRequest>,
+    ) -> Result<Response<Self::DownloadAgentUpdateStream>, Status> {
+        self.0.download_calls.fetch_add(1, Ordering::SeqCst);
+        let served = self.0.served.lock().unwrap();
+        let limit = served
+            .truncate
+            .unwrap_or(served.binary.len())
+            .min(served.binary.len());
+        let chunks: Vec<_> = served.binary[..limit]
+            .chunks(served.chunk)
+            .map(|chunk| {
+                Ok(DownloadAgentUpdateResponse {
+                    data: chunk.to_vec(),
+                })
+            })
+            .collect();
+        Ok(Response::new(tokio_stream::iter(chunks)))
+    }
+}
+
+async fn start_server(served: Served) -> (SocketAddr, Arc<State>, TlsConfig, tempfile::TempDir) {
+    let pki = Pki::new();
+    let dir = tempfile::tempdir().unwrap();
+    let tls = Pki::client_files(dir.path(), &pki, &pki);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let state = Arc::new(State {
+        served: Mutex::new(served),
+        info_calls: AtomicUsize::new(0),
+        download_calls: AtomicUsize::new(0),
+    });
+    let svc = AuditServiceServer::new(Mock(state.clone()));
+    let server_tls = pki.server_tls();
+    tokio::spawn(async move {
+        tonic::transport::Server::builder()
+            .tls_config(server_tls)
+            .unwrap()
+            .add_service(svc)
+            .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
+            .await
+            .unwrap();
+    });
+    (addr, state, tls, dir)
+}
+
+fn make_updater(addr: SocketAddr, tls: TlsConfig, current: &str, staging: &Path) -> AgentUpdater {
+    AgentUpdater::new(
+        format!("https://{addr}"),
+        tls,
+        current,
+        staging.to_path_buf(),
+    )
+}
+
+fn entries(dir: &Path) -> Vec<String> {
+    if !dir.exists() {
+        return Vec::new();
+    }
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+async fn bounded<F: std::future::Future>(future: F) -> F::Output {
+    tokio::time::timeout(Duration::from_secs(20), future)
+        .await
+        .expect("test timed out")
+}
+
+async fn wait_until(mut condition: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !condition() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "condition not reached in time"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test]
+async fn stages_newer_binary_and_verifies_bytes_size_and_sha() {
+    bounded(async {
+        let (addr, state, tls, _keep) = start_server(Served::new("0.2.0")).await;
+        let staging = tempfile::tempdir().unwrap();
+        let updater = make_updater(addr, tls, "0.1.0", staging.path());
+
+        let staged = updater
+            .check_and_stage()
+            .await
+            .unwrap()
+            .expect("a newer update is served");
+
+        assert_eq!(staged.version, "0.2.0");
+        assert_eq!(staged.size, BINARY_LEN as u64);
+        assert_eq!(staged.sha256, BINARY_SHA256);
+        assert_eq!(std::fs::read(&staged.path).unwrap(), binary());
+        assert_eq!(state.download_calls.load(Ordering::SeqCst), 1);
+        // Only the staged file remains: the partial download was renamed.
+        assert_eq!(
+            entries(staging.path()),
+            vec![staged
+                .path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()]
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn sha_mismatch_removes_the_partial_and_stages_nothing() {
+    bounded(async {
+        let mut served = Served::new("0.2.0");
+        served.info.sha256 = "00".repeat(32);
+        let (addr, state, tls, _keep) = start_server(served).await;
+        let staging_dir = tempfile::tempdir().unwrap();
+        let staging = staging_dir.path().join("update");
+        let updater = make_updater(addr, tls, "0.1.0", &staging);
+
+        let error = updater.check_and_stage().await.unwrap_err();
+
+        assert!(
+            matches!(error, UpdateError::ShaMismatch { ref expected, .. } if *expected == "00".repeat(32)),
+            "unexpected error: {error}"
+        );
+        assert!(entries(&staging).is_empty(), "{:?}", entries(&staging));
+        assert_eq!(state.download_calls.load(Ordering::SeqCst), 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn truncated_stream_removes_the_partial_and_stages_nothing() {
+    bounded(async {
+        let mut served = Served::new("0.2.0");
+        served.truncate = Some(500);
+        let (addr, _state, tls, _keep) = start_server(served).await;
+        let staging_dir = tempfile::tempdir().unwrap();
+        let staging = staging_dir.path().join("update");
+        let updater = make_updater(addr, tls, "0.1.0", &staging);
+
+        let error = updater.check_and_stage().await.unwrap_err();
+
+        assert!(
+            matches!(
+                error,
+                UpdateError::Truncated {
+                    expected: 1024,
+                    actual: 500
+                }
+            ),
+            "unexpected error: {error}"
+        );
+        assert!(entries(&staging).is_empty(), "{:?}", entries(&staging));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn oversized_stream_removes_the_partial_and_stages_nothing() {
+    bounded(async {
+        let mut served = Served::new("0.2.0");
+        served.info.size = (BINARY_LEN - 10) as u64;
+        let (addr, _state, tls, _keep) = start_server(served).await;
+        let staging_dir = tempfile::tempdir().unwrap();
+        let staging = staging_dir.path().join("update");
+        let updater = make_updater(addr, tls, "0.1.0", &staging);
+
+        let error = updater.check_and_stage().await.unwrap_err();
+
+        assert!(
+            matches!(
+                error,
+                UpdateError::SizeMismatch {
+                    expected: 1014,
+                    actual: 1024
+                }
+            ),
+            "unexpected error: {error}"
+        );
+        assert!(entries(&staging).is_empty(), "{:?}", entries(&staging));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn equal_older_dev_or_unavailable_versions_are_not_downloaded() {
+    bounded(async {
+        let (addr, state, tls, _keep) = start_server(Served::new("0.1.0")).await;
+        let staging_dir = tempfile::tempdir().unwrap();
+        let staging = staging_dir.path().join("update");
+        let cases = [
+            ("0.1.0", "0.1.0"),
+            ("0.0.9", "0.1.0"),
+            ("dev", "0.1.0"),
+            ("0.2.0", "dev"),
+        ];
+        for (served, current) in cases {
+            state.served.lock().unwrap().info.version = served.into();
+            state.served.lock().unwrap().info.available = true;
+            let updater = make_updater(addr, tls.clone(), current, &staging);
+            assert_eq!(
+                updater.check_and_stage().await.unwrap(),
+                None,
+                "served {served}, current {current}"
+            );
+        }
+        // A newer version with no binary available is not downloaded either.
+        {
+            let mut served = state.served.lock().unwrap();
+            served.info.version = "9.9.9".into();
+            served.info.available = false;
+        }
+        assert_eq!(
+            make_updater(addr, tls, "0.1.0", &staging)
+                .check_and_stage()
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(state.download_calls.load(Ordering::SeqCst), 0);
+        assert!(!staging.exists(), "nothing should have been written");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn unreachable_server_is_logged_without_stopping_the_agent() {
+    bounded(async {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let dir = tempfile::tempdir().unwrap();
+        let pki = Pki::new();
+        let tls = Pki::client_files(dir.path(), &pki, &pki);
+        let updater = AgentUpdater::new(
+            format!("https://{addr}"),
+            tls,
+            "0.1.0",
+            dir.path().join("update"),
+        )
+        .with_check_interval(Duration::from_millis(10));
+        let (tx, rx) = watch::channel(false);
+        let task = tokio::spawn(async move { updater.run(rx).await });
+
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            !task.is_finished(),
+            "the updater stopped after an unreachable server"
+        );
+        tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("updater did not stop")
+            .unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn checks_on_startup_then_waits_the_interval_and_retries_after_failures() {
+    bounded(async {
+        // A healthy server: one check on startup, then the long interval holds it.
+        let (addr, state, tls, _keep) = start_server(Served::new("0.1.0")).await;
+        let staging = tempfile::tempdir().unwrap();
+        let updater = make_updater(addr, tls.clone(), "0.1.0", staging.path())
+            .with_check_interval(Duration::from_secs(30));
+        let (tx, rx) = watch::channel(false);
+        let task = tokio::spawn(async move { updater.run(rx).await });
+        wait_until(|| state.info_calls.load(Ordering::SeqCst) >= 1).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(state.info_calls.load(Ordering::SeqCst), 1);
+        tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("updater did not stop")
+            .unwrap();
+
+        // A failing server: the error does not stop the loop; it retries next interval.
+        let (addr, state, tls, _keep) = start_server(Served {
+            info_error: Some(tonic::Code::Unavailable),
+            ..Served::new("0.2.0")
+        })
+        .await;
+        let updater = make_updater(addr, tls, "0.1.0", staging.path())
+            .with_check_interval(Duration::from_millis(10));
+        let (tx, rx) = watch::channel(false);
+        let task = tokio::spawn(async move { updater.run(rx).await });
+        wait_until(|| state.info_calls.load(Ordering::SeqCst) >= 3).await;
+        tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("updater did not stop")
+            .unwrap();
+    })
+    .await;
+}

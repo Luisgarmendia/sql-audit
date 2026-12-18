@@ -3,11 +3,13 @@
 
 use crate::config::{Config, SourceKind};
 use agent_core::{
-    AsyncBuffer, BufferError, ClientConfig, DiskBuffer, MockSource, Reporter, SharedExclusions,
-    Source, SqlServerConfig, SqlServerSource, TlsConfig, HEARTBEAT_INTERVAL,
+    staging_dir, AgentUpdater, AsyncBuffer, BufferError, ClientConfig, DiskBuffer, MockSource,
+    Reporter, SharedExclusions, Source, SqlServerConfig, SqlServerSource, TlsConfig,
+    HEARTBEAT_INTERVAL,
 };
 use anyhow::{Context, Result};
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::sync::watch;
 
@@ -55,15 +57,29 @@ pub async fn run(cfg: Config, shutdown: impl Future<Output = Result<()>>) -> Res
 
     let exclusions = SharedExclusions::default();
     let (stop_tx, stop_rx) = watch::channel(false);
+    let tls = TlsConfig {
+        client_cert: cfg.tls_cert.clone(),
+        client_key: cfg.tls_key.clone(),
+        ca_cert: cfg.tls_ca.clone(),
+        domain: cfg.tls_domain.clone(),
+    };
+    // The buffer lives in the agent data directory; staged updates sit beside it
+    // and never replace the running binary, the configuration or the buffer.
+    let data_dir = cfg
+        .buffer_path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    let updater = AgentUpdater::new(
+        cfg.controld_addr.clone(),
+        tls.clone(),
+        agent_core::VERSION,
+        staging_dir(&data_dir),
+    );
     let reporter = Reporter::new(
         ClientConfig {
             endpoint: cfg.controld_addr.clone(),
-            tls: TlsConfig {
-                client_cert: cfg.tls_cert.clone(),
-                client_key: cfg.tls_key.clone(),
-                ca_cert: cfg.tls_ca.clone(),
-                domain: cfg.tls_domain.clone(),
-            },
+            tls,
             instance_id: cfg.instance_id.clone(),
             batch_size: BATCH_SIZE,
             idle_poll: Duration::from_secs(1),
@@ -86,6 +102,10 @@ pub async fn run(cfg: Config, shutdown: impl Future<Output = Result<()>>) -> Res
         let stop = stop_rx.clone();
         async move { reporter.run(stop).await }
     });
+    let update_task = tokio::spawn({
+        let stop = stop_rx.clone();
+        async move { updater.run(stop).await }
+    });
 
     let collect_task = match cfg.source {
         SourceKind::Mock => {
@@ -105,6 +125,7 @@ pub async fn run(cfg: Config, shutdown: impl Future<Output = Result<()>>) -> Res
     tracing::info!("shutdown requested");
     stop_tx.send(true).context("signalling shutdown")?;
     report_task.await.context("report task")?;
+    update_task.await.context("update task")?;
     collect_task.await.context("collect task")??;
     Ok(())
 }

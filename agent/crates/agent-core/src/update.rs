@@ -1,0 +1,480 @@
+//! Agent self-update client (S22-S24): ask controld what it serves and stage a
+//! verified copy of a strictly newer binary.
+//!
+//! Staging is download-and-verify only. The streamed bytes go to a partial file
+//! under the agent data directory, must match the exact size and sha256 of the
+//! info response, and are renamed to a staged name only after both match. The
+//! digest is computed with `ring` and checked against what controld reports over
+//! the same mTLS channel: an integrity check, not a publisher signature. The
+//! running executable, the configuration and the disk buffer are never touched;
+//! applying a staged binary is a separate, operator-driven step.
+
+use crate::client::{open_channel, sleep_or_stop, TlsConfig};
+use crate::pb::audit_service_client::AuditServiceClient;
+use crate::pb::{
+    DownloadAgentUpdateRequest, DownloadAgentUpdateResponse, GetAgentUpdateInfoRequest,
+    GetAgentUpdateInfoResponse,
+};
+use ring::digest::{Context, SHA256};
+use std::fmt::Write as _;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio::io::AsyncWriteExt;
+use tokio::sync::watch;
+use tonic::Streaming;
+
+/// Cadence of the update check: once on startup, then at most once per hour.
+pub const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
+
+/// Longest wait for the next streamed chunk before the download is abandoned.
+const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Directory of staged agent updates under the agent data directory.
+pub fn staging_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("agent-update")
+}
+
+/// Name of the verified binary once staging succeeds.
+fn staged_file_name() -> &'static str {
+    if cfg!(windows) {
+        "agent-bin.exe.staged"
+    } else {
+        "agent-bin.staged"
+    }
+}
+
+/// Name of the in-progress download; removed on every failure.
+fn partial_file_name() -> &'static str {
+    if cfg!(windows) {
+        "agent-bin.exe.download"
+    } else {
+        "agent-bin.download"
+    }
+}
+
+/// A verified agent binary ready to be applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StagedUpdate {
+    /// Full path of the staged file.
+    pub path: PathBuf,
+    /// Version the control plane reported for these bytes.
+    pub version: String,
+    /// Lowercase hex sha256 of the staged bytes.
+    pub sha256: String,
+    /// Length of the staged bytes.
+    pub size: u64,
+}
+
+/// Update check and staging failures. Every one leaves the running installation
+/// and the disk buffer untouched.
+#[derive(Debug, thiserror::Error)]
+pub enum UpdateError {
+    /// Could not reach controld or load the TLS material.
+    #[error(transparent)]
+    Client(#[from] crate::ClientError),
+    /// controld answered with an error status.
+    #[error("update rpc failed: {0}")]
+    Rpc(Box<tonic::Status>),
+    /// Writing or renaming the staged file failed.
+    #[error("staging {path}: {source}")]
+    Io {
+        path: String,
+        #[source]
+        source: io::Error,
+    },
+    /// The stream ended before the announced size.
+    #[error("update stream ended after {actual} of {expected} bytes")]
+    Truncated { expected: u64, actual: u64 },
+    /// The stream sent more bytes than the announced size.
+    #[error("update size mismatch: info says {expected}, downloaded {actual}")]
+    SizeMismatch { expected: u64, actual: u64 },
+    /// No chunk arrived for too long; the stream is treated as failed.
+    #[error("update stream stalled for {0:?} without data")]
+    StreamTimeout(Duration),
+    /// The streamed bytes do not hash to the announced digest.
+    #[error("update sha256 mismatch: info says {expected}, downloaded {actual}")]
+    ShaMismatch { expected: String, actual: String },
+}
+
+impl From<tonic::Status> for UpdateError {
+    fn from(status: tonic::Status) -> Self {
+        Self::Rpc(Box::new(status))
+    }
+}
+
+/// Checks controld for an agent update and stages it when it is strictly newer.
+///
+/// One call is one check: it connects over the existing mTLS settings, asks
+/// `GetAgentUpdateInfo` and only calls `DownloadAgentUpdate` when the served
+/// version is strictly newer than [`Self::current_version`]. The returned update
+/// is a complete file whose size and sha256 matched the info response.
+#[derive(Debug, Clone)]
+pub struct AgentUpdater {
+    endpoint: String,
+    tls: TlsConfig,
+    current_version: String,
+    staging_dir: PathBuf,
+    interval: Duration,
+}
+
+impl AgentUpdater {
+    /// Builds an updater checking every [`UPDATE_CHECK_INTERVAL`].
+    pub fn new(
+        endpoint: impl Into<String>,
+        tls: TlsConfig,
+        current_version: impl Into<String>,
+        staging_dir: PathBuf,
+    ) -> Self {
+        Self {
+            endpoint: endpoint.into(),
+            tls,
+            current_version: current_version.into(),
+            staging_dir,
+            interval: UPDATE_CHECK_INTERVAL,
+        }
+    }
+
+    /// Overrides the check cadence (short-lived probes and tests).
+    #[must_use]
+    pub fn with_check_interval(mut self, interval: Duration) -> Self {
+        self.interval = interval;
+        self
+    }
+
+    /// Runs until `shutdown` turns true (or its sender is dropped): checks now,
+    /// then waits one interval after every attempt, successful or not.
+    pub async fn run(&self, mut shutdown: watch::Receiver<bool>) {
+        loop {
+            if *shutdown.borrow() {
+                return;
+            }
+            match self.check_and_stage().await {
+                Ok(Some(staged)) => tracing::info!(
+                    version = %staged.version,
+                    size = staged.size,
+                    path = %staged.path.display(),
+                    "agent update staged; it will be applied by the operator trigger"
+                ),
+                Ok(None) => {}
+                Err(error) => tracing::warn!(
+                    error = %error,
+                    "agent update check failed; will retry next interval"
+                ),
+            }
+            if sleep_or_stop(self.interval, &mut shutdown).await {
+                return;
+            }
+        }
+    }
+
+    /// One check. Returns the staged update when a download happened, `None`
+    /// when nothing newer is served.
+    pub async fn check_and_stage(&self) -> Result<Option<StagedUpdate>, UpdateError> {
+        let channel = open_channel(&self.endpoint, &self.tls).await?;
+        let mut client = AuditServiceClient::new(channel);
+        let info = client
+            .get_agent_update_info(GetAgentUpdateInfoRequest {})
+            .await?
+            .into_inner();
+        if !info.available || !strictly_newer(&info.version, &self.current_version) {
+            tracing::debug!(
+                served = %info.version,
+                current = %self.current_version,
+                available = info.available,
+                "agent update check: nothing to stage"
+            );
+            return Ok(None);
+        }
+        let stream = client
+            .download_agent_update(DownloadAgentUpdateRequest {})
+            .await?
+            .into_inner();
+        self.stage(&info, stream).await.map(Some)
+    }
+
+    async fn stage(
+        &self,
+        info: &GetAgentUpdateInfoResponse,
+        mut stream: Streaming<DownloadAgentUpdateResponse>,
+    ) -> Result<StagedUpdate, UpdateError> {
+        tokio::fs::create_dir_all(&self.staging_dir)
+            .await
+            .map_err(|source| UpdateError::Io {
+                path: self.staging_dir.display().to_string(),
+                source,
+            })?;
+        let partial = self.staging_dir.join(partial_file_name());
+        let staged = self.staging_dir.join(staged_file_name());
+        let result = self
+            .write_verified(info, &mut stream, &partial, &staged)
+            .await;
+        if result.is_err() {
+            remove_partial(&partial).await;
+        }
+        result
+    }
+
+    async fn write_verified(
+        &self,
+        info: &GetAgentUpdateInfoResponse,
+        stream: &mut Streaming<DownloadAgentUpdateResponse>,
+        partial: &Path,
+        staged: &Path,
+    ) -> Result<StagedUpdate, UpdateError> {
+        let io_error = |path: &Path, source: io::Error| UpdateError::Io {
+            path: path.display().to_string(),
+            source,
+        };
+        let mut file = tokio::fs::File::create(partial)
+            .await
+            .map_err(|source| io_error(partial, source))?;
+        let mut hasher = Context::new(&SHA256);
+        let mut written: u64 = 0;
+        loop {
+            let next = tokio::time::timeout(STREAM_IDLE_TIMEOUT, stream.message()).await;
+            let chunk = match next {
+                Ok(Ok(Some(chunk))) => chunk,
+                Ok(Ok(None)) => break,
+                Ok(Err(status)) => return Err(UpdateError::Rpc(Box::new(status))),
+                Err(_) => return Err(UpdateError::StreamTimeout(STREAM_IDLE_TIMEOUT)),
+            };
+            let data = chunk.data;
+            written = written
+                .checked_add(data.len() as u64)
+                .ok_or(UpdateError::SizeMismatch {
+                    expected: info.size,
+                    actual: u64::MAX,
+                })?;
+            if written > info.size {
+                return Err(UpdateError::SizeMismatch {
+                    expected: info.size,
+                    actual: written,
+                });
+            }
+            hasher.update(&data);
+            file.write_all(&data)
+                .await
+                .map_err(|source| io_error(partial, source))?;
+        }
+        file.sync_all()
+            .await
+            .map_err(|source| io_error(partial, source))?;
+        drop(file);
+        if written != info.size {
+            return Err(UpdateError::Truncated {
+                expected: info.size,
+                actual: written,
+            });
+        }
+        let actual = to_hex(hasher.finish().as_ref());
+        if actual != info.sha256 {
+            return Err(UpdateError::ShaMismatch {
+                expected: info.sha256.clone(),
+                actual,
+            });
+        }
+        tokio::fs::rename(partial, staged)
+            .await
+            .map_err(|source| io_error(staged, source))?;
+        Ok(StagedUpdate {
+            path: staged.to_path_buf(),
+            version: info.version.clone(),
+            sha256: actual,
+            size: written,
+        })
+    }
+}
+
+async fn remove_partial(path: &Path) {
+    match tokio::fs::remove_file(path).await {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => tracing::warn!(
+            path = %path.display(),
+            %error,
+            "could not remove partial agent update"
+        ),
+    }
+}
+
+/// Reports whether `latest` is strictly newer than `current` under the same
+/// semantic-version rules as the control plane's `version.StrictlyNewer`:
+/// a leading `v` is accepted, build metadata is ignored, prereleases sort below
+/// their release, and `dev`, empty or unparsable versions are never newer.
+pub fn strictly_newer(latest: &str, current: &str) -> bool {
+    let (Some(latest), Some(current)) = (parse_semver(latest), parse_semver(current)) else {
+        return false;
+    };
+    latest.compare(&current) == std::cmp::Ordering::Greater
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Semver {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    prerelease: Vec<String>,
+}
+
+impl Semver {
+    fn compare(&self, other: &Self) -> std::cmp::Ordering {
+        self.major
+            .cmp(&other.major)
+            .then_with(|| self.minor.cmp(&other.minor))
+            .then_with(|| self.patch.cmp(&other.patch))
+            .then_with(|| compare_prerelease(&self.prerelease, &other.prerelease))
+    }
+}
+
+fn parse_semver(version: &str) -> Option<Semver> {
+    let mut version = version.trim();
+    if version.len() > 1 && version.starts_with('v') {
+        version = &version[1..];
+    }
+    if version.is_empty() {
+        return None;
+    }
+    if let Some(i) = version.find('+') {
+        if !valid_identifiers(&version[i + 1..], false) {
+            return None;
+        }
+        version = &version[..i];
+    }
+    let mut prerelease = Vec::new();
+    if let Some(i) = version.find('-') {
+        let pre = &version[i + 1..];
+        if !valid_identifiers(pre, true) {
+            return None;
+        }
+        prerelease = pre.split('.').map(str::to_string).collect();
+        version = &version[..i];
+    }
+    let mut parts = version.split('.');
+    let major = parse_number(parts.next()?)?;
+    let minor = parse_number(parts.next()?)?;
+    let patch = parse_number(parts.next()?)?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(Semver {
+        major,
+        minor,
+        patch,
+        prerelease,
+    })
+}
+
+fn parse_number(text: &str) -> Option<u64> {
+    if text.is_empty() || (text.len() > 1 && text.starts_with('0')) {
+        return None;
+    }
+    if !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// Validates a dot-separated prerelease or build string. Prerelease numeric
+/// identifiers must not have leading zeroes.
+fn valid_identifiers(text: &str, reject_leading_zeroes: bool) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    text.split('.').all(|identifier| {
+        !identifier.is_empty()
+            && identifier
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && !(reject_leading_zeroes
+                && identifier.len() > 1
+                && identifier.starts_with('0')
+                && identifier.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+fn compare_prerelease(a: &[String], b: &[String]) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (a.is_empty(), b.is_empty()) {
+        (true, true) => return Ordering::Equal,
+        (true, false) => return Ordering::Greater,
+        (false, true) => return Ordering::Less,
+        (false, false) => {}
+    }
+    for (ai, bi) in a.iter().zip(b) {
+        let a_num = is_numeric(ai);
+        let b_num = is_numeric(bi);
+        let order = match (a_num, b_num) {
+            (true, true) => compare_numeric(ai, bi),
+            (true, false) => Ordering::Less,
+            (false, true) => Ordering::Greater,
+            (false, false) => ai.cmp(bi),
+        };
+        if order != Ordering::Equal {
+            return order;
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+fn is_numeric(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn compare_numeric(a: &str, b: &str) -> std::cmp::Ordering {
+    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+}
+
+/// Lowercase hex encoding of `bytes`, the form `GetAgentUpdateInfo` reports `sha256` in.
+fn to_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strictly_newer;
+
+    #[test]
+    fn strictly_newer_matches_the_control_plane_rules() {
+        let cases = [
+            ("0.1.6", "0.1.6", false),
+            ("0.1.5", "0.1.6", false),
+            ("0.1.7", "0.1.6", true),
+            ("0.2.0", "0.1.9", true),
+            ("1.0.0", "0.99.99", true),
+            ("v0.1.7", "0.1.6", true),
+            ("0.1.7", "v0.1.6", true),
+            ("v0.1.7", "v0.1.6", true),
+            ("V0.1.7", "0.1.6", false),
+            (" v0.1.7 ", " 0.1.6 ", true),
+            ("0.10.0", "0.9.0", true),
+            ("1.0.0-rc.1", "1.0.0", false),
+            ("1.0.0", "1.0.0-rc.1", true),
+            ("1.0.0-rc.2", "1.0.0-rc.10", false),
+            ("1.0.0-1", "1.0.0-alpha", false),
+            ("1.0.0+build.2", "1.0.0+build.1", false),
+            ("dev", "0.1.6", false),
+            ("0.1.6", "dev", false),
+            ("dev", "dev", false),
+            ("", "0.1.6", false),
+            ("0.1.6", "", false),
+            ("latest", "0.1.6", false),
+            ("0.1.6", "next", false),
+            ("1.2", "1.0.0", false),
+            ("1.2.3.4", "1.0.0", false),
+            ("01.2.3", "1.0.0", false),
+            ("1.0.0-", "1.0.0", false),
+        ];
+        for (latest, current, want) in cases {
+            assert_eq!(
+                strictly_newer(latest, current),
+                want,
+                "strictly_newer({latest:?}, {current:?})"
+            );
+        }
+    }
+}
