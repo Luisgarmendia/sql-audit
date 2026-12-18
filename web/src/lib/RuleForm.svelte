@@ -4,12 +4,17 @@
   import {
     FILTER_KEYS,
     FILTER_OPERATORS,
+    MAX_CONDITIONS,
     MAX_IN_VALUES,
+    addCondition,
     composeAlarmFilter,
     defaultFilterRows,
+    isListOperator,
+    isNegatedOperator,
     makeFilterRow,
+    removeCondition,
     rowsFromFilter,
-    validateFilterRow,
+    validateFilterRows,
   } from "./alarmFilter.js";
   import { CATEGORIES, GROUP_BY_FIELDS, categoryLabel } from "./constants.js";
   import { t } from "./i18n.svelte.js";
@@ -93,7 +98,12 @@
   }
 
   function updateRow(id, patch) {
-    rows = rows.map((row) => (row.id === id ? { ...row, ...patch } : row));
+    rows = rows.map((row) => {
+      if (row.id !== id) return row;
+      const next = { ...row, ...patch };
+      if ("value" in patch || "op" in patch) next.empty = false;
+      return next;
+    });
     if (rowErrors[id]) {
       const next = { ...rowErrors };
       delete next[id];
@@ -104,11 +114,19 @@
   function changeKey(id, key) {
     const current = rows.find((row) => row.id === id);
     if (!current || current.key === key) return;
-    updateRow(id, { key, op: "eq", value: key === "success" ? "any" : "" });
+    updateRow(id, { key, op: "eq", value: key === "success" ? "any" : "", array: false });
   }
 
   function changeOperator(id, op) {
     updateRow(id, { op });
+  }
+
+  function conditionCount(key) {
+    return rows.filter((row) => row.key === key).length;
+  }
+
+  function addConditionRow(id) {
+    rows = addCondition(rows, id, nextRowId);
   }
 
   function addRow() {
@@ -118,7 +136,7 @@
   }
 
   function removeRow(id) {
-    rows = rows.filter((row) => row.id !== id);
+    rows = removeCondition(rows, id);
     if (rowErrors[id]) {
       const next = { ...rowErrors };
       delete next[id];
@@ -127,10 +145,12 @@
   }
 
   function validateRows() {
+    const codes = validateFilterRows(rows);
     const next = {};
-    for (const row of rows) {
-      const code = validateFilterRow(row);
-      if (code) next[row.id] = t(code, { max: MAX_IN_VALUES });
+    for (const [id, code] of Object.entries(codes)) {
+      next[id] = t(code, {
+        max: code === "ruleForm.filterTooManyConditions" ? MAX_CONDITIONS : MAX_IN_VALUES,
+      });
     }
     return next;
   }
@@ -178,9 +198,11 @@
       return;
     }
     if (lower.includes("filter")) {
-      const row = rows.find((candidate) => lower.includes(candidate.key.toLowerCase()));
-      if (row) {
-        rowErrors = { ...rowErrors, [row.id]: message };
+      const matching = rows.filter((candidate) => lower.includes(candidate.key.toLowerCase()));
+      if (matching.length > 0) {
+        const next = { ...rowErrors };
+        for (const row of matching) next[row.id] = message;
+        rowErrors = next;
         return;
       }
     }
@@ -208,7 +230,7 @@
     return composeAlarmFilter(rows, preservedFilter);
   }
 
-  let rowsValid = $derived(rows.every((row) => !validateFilterRow(row)));
+  let rowsValid = $derived.by(() => Object.keys(validateFilterRows(rows)).length === 0);
 
   let previewDefinition = $derived.by(() => {
     const thresholdValue = Number(threshold);
@@ -397,8 +419,8 @@
               </select>
             </label>
             <label class="fld filter-value">
-              <span>{row.op === "in" ? t("ruleForm.filterValues") : t("ruleForm.filterValue")}</span>
-              {#if row.op === "in"}
+              <span>{isListOperator(row.op) ? t("ruleForm.filterValues") : t("ruleForm.filterValue")}</span>
+              {#if isListOperator(row.op)}
                 <input
                   value={row.value}
                   placeholder={t("ruleForm.inPlaceholder")}
@@ -442,19 +464,34 @@
                 />
               {/if}
               {#if rowErrors[row.id]}<em class="fld-err" role="alert">{rowErrors[row.id]}</em>{/if}
+              {#if isNegatedOperator(row.op)}
+                <small class="filter-negation-help">{t("ruleForm.negationHelp")}</small>
+              {/if}
             </label>
           {/if}
-          <button
-            type="button"
-            class="copy-btn filter-remove"
-            aria-label={t("ruleForm.removeFilter", { key: filterKeyLabel(row.key) })}
-            title={t("ruleForm.removeFilter", { key: filterKeyLabel(row.key) })}
-            onclick={() => removeRow(row.id)}
-          >×</button>
+          <span class="filter-row-actions">
+            {#if row.key !== "success"}
+              <button
+                type="button"
+                class="copy-btn"
+                title={t("ruleForm.addConditionHelp", { max: MAX_CONDITIONS })}
+                disabled={conditionCount(row.key) >= MAX_CONDITIONS}
+                onclick={() => addConditionRow(row.id)}
+              >{t("ruleForm.addCondition")}</button>
+            {/if}
+            <button
+              type="button"
+              class="copy-btn filter-remove"
+              aria-label={t("ruleForm.removeCondition", { key: filterKeyLabel(row.key), n: index + 1 })}
+              title={t("ruleForm.removeCondition", { key: filterKeyLabel(row.key), n: index + 1 })}
+              disabled={rows.length <= 1}
+              onclick={() => removeRow(row.id)}
+            >×</button>
+          </span>
         </div>
       {/each}
       <div class="filter-actions">
-        <button type="button" class="copy-btn" onclick={addRow} disabled={rows.length >= FILTER_KEYS.length}>
+        <button type="button" class="copy-btn" onclick={addRow} disabled={usedKeys.size >= FILTER_KEYS.length}>
           {t("ruleForm.addFilter")}
         </button>
         <small>{t("ruleForm.filtersHelp")}</small>

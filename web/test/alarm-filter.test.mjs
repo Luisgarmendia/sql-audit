@@ -3,14 +3,18 @@ import assert from "node:assert/strict";
 
 const {
   FILTER_KEYS,
+  MAX_CONDITIONS,
   MAX_IN_VALUES,
+  addCondition,
   composeAlarmFilter,
   defaultFilterRows,
   filterSummaryParts,
   makeFilterRow,
+  removeCondition,
   rowsFromFilter,
   splitInList,
   validateFilterRow,
+  validateFilterRows,
 } = await import(new URL("../src/lib/alarmFilter.js", import.meta.url));
 
 function ids() {
@@ -212,4 +216,188 @@ test("statement filters roundtrip through rows and preservation", () => {
   );
   assert.deepEqual(composeAlarmFilter(rows, preserved), filter);
   assert.deepEqual(filterSummaryParts({ statement: { contains: "DROP" } }), ["statement~DROP"]);
+});
+
+test("the new operators compose to operator objects", () => {
+  for (const op of ["suffix", "not_contains", "not_prefix", "not_suffix"]) {
+    const row = { ...makeFilterRow("statement", " DROP ", "id"), op };
+    assert.equal(validateFilterRow(row), "");
+    assert.deepEqual(composeAlarmFilter([row]), { statement: { [op]: "DROP" } });
+  }
+  const notIn = { ...makeFilterRow("database", " orders, sales ", "id"), op: "not_in" };
+  assert.equal(validateFilterRow(notIn), "");
+  assert.deepEqual(composeAlarmFilter([notIn]), { database: { not_in: ["orders", "sales"] } });
+});
+
+test("not_in validation mirrors in: empty and too many values", () => {
+  assert.equal(
+    validateFilterRow({ ...makeFilterRow("object", " , ", "a"), op: "not_in" }),
+    "ruleForm.filterInEmpty"
+  );
+  const tooMany = {
+    ...makeFilterRow(
+      "object",
+      Array.from({ length: MAX_IN_VALUES + 1 }, (_, i) => "v" + i).join(","),
+      "b"
+    ),
+    op: "not_in",
+  };
+  assert.equal(validateFilterRow(tooMany), "ruleForm.filterInTooMany");
+});
+
+test("arrays of conditions roundtrip and keep unknown keys", () => {
+  const filter = {
+    statement: [{ contains: "DELETE" }, { not_contains: "WHERE" }],
+    category: "login",
+    legacy: { any: "thing" },
+  };
+  const { rows, preserved } = rowsFromFilter(filter, ids());
+  assert.deepEqual(preserved, { legacy: { any: "thing" } });
+  assert.deepEqual(
+    rows.map(({ key, op, value }) => ({ key, op, value })),
+    [
+      { key: "statement", op: "contains", value: "DELETE" },
+      { key: "statement", op: "not_contains", value: "WHERE" },
+      { key: "category", op: "eq", value: "login" },
+    ]
+  );
+  assert.deepEqual(composeAlarmFilter(rows, preserved), filter);
+});
+
+test("a one-condition array keeps its array form on roundtrip", () => {
+  const { rows, preserved } = rowsFromFilter({ statement: [{ suffix: "x" }] }, ids());
+  assert.deepEqual(preserved, {});
+  assert.equal(rows.length, 1);
+  assert.deepEqual(composeAlarmFilter(rows, preserved), { statement: [{ suffix: "x" }] });
+});
+
+test("malformed condition arrays are preserved verbatim", () => {
+  const malformed = [
+    ["sa"],
+    [{}],
+    [{ unknown: "x" }],
+    [{ contains: 1 }],
+    [{ eq: "a", ne: "b" }],
+    [{ contains: "ok" }, null],
+  ];
+  for (const value of malformed) {
+    const { rows, preserved } = rowsFromFilter({ statement: value }, ids());
+    assert.deepEqual(rows, []);
+    assert.deepEqual(preserved, { statement: value });
+  }
+});
+
+test("an empty condition array loads as an editable placeholder", () => {
+  const { rows, preserved } = rowsFromFilter({ statement: [] }, ids());
+  assert.deepEqual(preserved, {});
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].empty, true);
+  assert.equal(validateFilterRows(rows)[rows[0].id], "ruleForm.filterEmptyArray");
+  assert.deepEqual(composeAlarmFilter(rows, preserved), { statement: [] });
+  const repaired = addCondition(rows, rows[0].id, () => "new");
+  assert.equal(repaired.length, 1);
+  assert.equal(repaired[0].empty, false);
+});
+
+test("conditions can be added for the same key and removed down to the last row", () => {
+  let rows = [makeFilterRow("statement", "DROP", "a")];
+  rows = addCondition(rows, "a", () => "b");
+  rows = addCondition(rows, "b", () => "c");
+  assert.deepEqual(
+    rows.map((row) => [row.key, row.id]),
+    [
+      ["statement", "a"],
+      ["statement", "b"],
+      ["statement", "c"],
+    ]
+  );
+  assert.deepEqual(
+    rows.map((row) => row.op),
+    ["eq", "eq", "eq"]
+  );
+  rows = removeCondition(rows, "b");
+  assert.deepEqual(
+    rows.map((row) => row.id),
+    ["a", "c"]
+  );
+  rows = removeCondition(rows, "a");
+  rows = removeCondition(rows, "c");
+  assert.deepEqual(
+    rows.map((row) => row.id),
+    ["c"]
+  );
+  const single = [makeFilterRow("statement", "x", "only")];
+  assert.deepEqual(removeCondition(single, "only"), single);
+});
+
+test("a key accepts at most eight conditions and success takes none", () => {
+  let rows = [makeFilterRow("statement", "", "a")];
+  for (let i = 0; i < MAX_CONDITIONS + 3; i++) {
+    rows = addCondition(rows, rows[rows.length - 1].id, () => "n" + i);
+  }
+  assert.equal(rows.filter((row) => row.key === "statement").length, MAX_CONDITIONS);
+  const success = [makeFilterRow("success", "any", "s")];
+  assert.deepEqual(addCondition(success, "s", () => "x"), success);
+});
+
+test("condition groups validate the array limits, repeats and empty values", () => {
+  const tooMany = Array.from({ length: MAX_CONDITIONS + 1 }, (_, i) => ({
+    ...makeFilterRow("statement", "v" + i, "many-" + i),
+    op: "eq",
+  }));
+  const manyErrors = validateFilterRows(tooMany);
+  assert.equal(manyErrors["many-0"], undefined);
+  assert.equal(manyErrors["many-" + MAX_CONDITIONS], "ruleForm.filterTooManyConditions");
+
+  const repeated = [
+    { ...makeFilterRow("statement", "a", "r1"), op: "contains" },
+    { ...makeFilterRow("statement", "b", "r2"), op: "contains" },
+    { ...makeFilterRow("statement", "c", "r3"), op: "prefix" },
+  ];
+  assert.deepEqual(validateFilterRows(repeated), { r2: "ruleForm.filterDuplicateOperator" });
+
+  const emptyEquality = [
+    { ...makeFilterRow("statement", "", "e1"), op: "eq" },
+    { ...makeFilterRow("statement", "x", "e2"), op: "contains" },
+  ];
+  assert.equal(validateFilterRows(emptyEquality).e1, "ruleForm.filterValueRequired");
+
+  assert.deepEqual(validateFilterRows([makeFilterRow("statement", "", "single")]), {});
+  assert.deepEqual(validateFilterRows([{ ...makeFilterRow("statement", " ", "m"), op: "not_contains" }]), {
+    m: "ruleForm.filterValueRequired",
+  });
+});
+
+test("summary renders condition arrays readably", () => {
+  assert.deepEqual(
+    filterSummaryParts({ statement: [{ contains: "DELETE" }, { not_contains: "WHERE" }] }),
+    ["statement contains DELETE and does not contain WHERE"]
+  );
+  const esLabels = {
+    eq: "igual",
+    contains: "contiene",
+    prefix: "empieza con",
+    suffix: "termina con",
+    ne: "distinto",
+    not_contains: "no contiene",
+    not_prefix: "no empieza con",
+    not_suffix: "no termina con",
+    in: "en lista",
+    not_in: "no está en la lista",
+  };
+  assert.deepEqual(
+    filterSummaryParts(
+      { statement: [{ contains: "DELETE" }, { not_contains: "WHERE" }] },
+      (op) => esLabels[op],
+      "y"
+    ),
+    ["statement contiene DELETE y no contiene WHERE"]
+  );
+  assert.deepEqual(
+    filterSummaryParts({ database: [{ in: ["orders", "sales"] }, { not_in: ["tmp"] }] }),
+    ["database in (orders, sales) and not in (tmp)"]
+  );
+  assert.deepEqual(filterSummaryParts({ statement: [{ unknown: "x" }] }), [
+    'statement=[{"unknown":"x"}]',
+  ]);
 });
