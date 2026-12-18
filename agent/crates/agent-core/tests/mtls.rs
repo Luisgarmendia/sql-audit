@@ -47,6 +47,7 @@ impl AuditService for Mock {
         self.0.fetch_add(1, Ordering::SeqCst);
         Ok(Response::new(HeartbeatResponse {
             config_changed: false,
+            ..Default::default()
         }))
     }
 

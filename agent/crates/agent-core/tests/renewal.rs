@@ -124,6 +124,7 @@ impl AuditService for Mock {
         let _ = request.into_inner();
         Ok(Response::new(HeartbeatResponse {
             config_changed: false,
+            ..Default::default()
         }))
     }
 

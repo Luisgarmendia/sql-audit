@@ -363,6 +363,24 @@ pub struct Reporter {
     exclusions: SharedExclusions,
     inventory: Option<InventoryReporter>,
     renewal: Arc<RenewalState>,
+    heartbeat_observer: Option<HeartbeatObserver>,
+}
+
+/// Callback run after every successful heartbeat with the `apply_update_version`
+/// of the response (empty when the operator named none).
+#[derive(Clone)]
+pub struct HeartbeatObserver(Arc<dyn Fn(&str) + Send + Sync>);
+
+impl HeartbeatObserver {
+    pub fn new(callback: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        Self(Arc::new(callback))
+    }
+}
+
+impl std::fmt::Debug for HeartbeatObserver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HeartbeatObserver")
+    }
 }
 
 impl Reporter {
@@ -373,7 +391,15 @@ impl Reporter {
             exclusions: SharedExclusions::default(),
             inventory: None,
             renewal: Arc::new(RenewalState::default()),
+            heartbeat_observer: None,
         }
+    }
+
+    /// Calls `observer` after every successful heartbeat.
+    #[must_use]
+    pub fn with_heartbeat_observer(mut self, observer: HeartbeatObserver) -> Self {
+        self.heartbeat_observer = Some(observer);
+        self
     }
 
     /// Publishes the exclusion rules fetched from controld into `exclusions`.
@@ -719,6 +745,9 @@ impl Reporter {
             })
             .await?
             .into_inner();
+        if let Some(observer) = &self.heartbeat_observer {
+            (observer.0)(&resp.apply_update_version);
+        }
         Ok(resp.config_changed)
     }
 

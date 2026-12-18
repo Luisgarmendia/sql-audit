@@ -7,8 +7,9 @@
 //! digest is computed with `ring` and checked against what controld reports over
 //! the same mTLS channel: an integrity check, not a publisher signature. The
 //! running executable, the configuration and the disk buffer are never touched;
-//! applying a staged binary is a separate, operator-driven step.
+//! applying a staged binary is a separate step (see the `apply` module).
 
+use crate::apply::{is_rejected, record_staged, RealFs};
 use crate::client::{open_channel, sleep_or_stop, TlsConfig};
 use crate::pb::audit_service_client::AuditServiceClient;
 use crate::pb::{
@@ -36,7 +37,7 @@ pub fn staging_dir(data_dir: &Path) -> PathBuf {
 }
 
 /// Name of the verified binary once staging succeeds.
-fn staged_file_name() -> &'static str {
+pub(crate) fn staged_file_name() -> &'static str {
     if cfg!(windows) {
         "agent-bin.exe.staged"
     } else {
@@ -186,6 +187,13 @@ impl AgentUpdater {
             );
             return Ok(None);
         }
+        if is_rejected(&self.staging_dir, &info.version) {
+            tracing::info!(
+                version = %info.version,
+                "agent update check: served version was rolled back earlier; not staging it"
+            );
+            return Ok(None);
+        }
         let stream = client
             .download_agent_update(DownloadAgentUpdateRequest {})
             .await?
@@ -277,12 +285,19 @@ impl AgentUpdater {
         tokio::fs::rename(partial, staged)
             .await
             .map_err(|source| io_error(staged, source))?;
-        Ok(StagedUpdate {
+        let update = StagedUpdate {
             path: staged.to_path_buf(),
             version: info.version.clone(),
             sha256: actual,
             size: written,
-        })
+        };
+        // The metadata lets the apply step re-verify the file; without it the
+        // staged file is useless, so a failure removes it too.
+        if let Err(source) = record_staged(&RealFs, &self.staging_dir, &update) {
+            let _ = tokio::fs::remove_file(staged).await;
+            return Err(io_error(&self.staging_dir, source));
+        }
+        Ok(update)
     }
 }
 

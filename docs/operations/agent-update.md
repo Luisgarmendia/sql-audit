@@ -1,0 +1,73 @@
+# Agent self-update
+
+How a SQL Audit agent applies a staged update of its own binary, confirms it
+and rolls it back. Staging (download and verification) is described by the
+agent update RPCs; this page covers what happens once a binary is staged.
+The apply is dormant until the control plane names a version in the heartbeat
+response: `HeartbeatResponse.apply_update_version` is empty today.
+
+## Files
+
+All state sits in `agent-update/` under the agent data directory (the parent
+of the disk buffer), next to the binary the agent runs:
+
+| File | Meaning |
+| --- | --- |
+| `agent-bin.exe.staged` + `staged.json` | Verified download and its version, size and sha256. |
+| `pending.json` | `{"from":"<old>","to":"<new>","attempts":N}` while the new binary is unconfirmed. |
+| `rejected.json` | `{"versions":[...]}` rolled back versions; never staged or applied again, a newer version is. |
+
+Next to `agent-bin.exe` the agent keeps `agent-bin.exe.previous` (the binary
+before the last update) and, after a rollback, `agent-bin.exe.failed`.
+
+## Apply
+
+When a heartbeat response names a version equal to the staged version, the
+agent re-verifies the staged file's size and sha256, then:
+
+1. stops collection and reporting through the normal shutdown path (an
+   in-flight flush completes, an in-flight download is cancelled; the disk
+   buffer is kept);
+2. renames `agent-bin.exe` to `agent-bin.exe.previous` and moves the staged
+   file to `agent-bin.exe`;
+3. writes `pending.json` with `attempts` 0;
+4. exits with a non-zero code.
+
+Any other named version, a rejected version or a failed re-verification
+applies nothing and is logged. If a step of the swap fails, the original
+`agent-bin.exe` is restored, `pending.json` is removed and the agent keeps
+running the current version. The service is never removed or re-registered.
+
+## Restart through service recovery
+
+The agent exits as a service failure, so the Windows service
+`SqlAuditPlatformAgent` is restarted by its configured recovery action, after
+about 60 seconds. The Service Control Manager logs this as a service
+failure exit (service-specific code 1) in the System event log, and the agent
+log records `agent updated to <version>; exiting so service recovery restarts it`.
+This is expected, not a crash.
+
+## Confirmation and automatic rollback
+
+On start, when `pending.json` targets the running version, the agent
+increments `attempts` before connecting. The first successful heartbeat
+confirms the update: `pending.json` is removed and `agent-bin.exe.previous` is
+kept.
+
+The agent rolls back when `attempts` exceeds 3, or when 10 minutes pass after
+start without a successful heartbeat while unconfirmed. It renames the running
+binary to `agent-bin.exe.failed`, restores `agent-bin.exe.previous` to
+`agent-bin.exe`, records the version in `rejected.json`, removes `pending.json`
+and exits non-zero so service recovery restarts the previous binary.
+
+## Manual rollback
+
+To go back to the previous version by hand, on the database server:
+
+1. Stop the service: `sc stop SqlAuditPlatformAgent`.
+2. Rename the running `agent-bin.exe` to `agent-bin.exe.failed` and
+   `agent-bin.exe.previous` to `agent-bin.exe`.
+3. Delete `agent-update\pending.json` if it exists, and add the bad version to
+   `agent-update\rejected.json` (`{"versions":["X.Y.Z"]}`) so it is not
+   applied again.
+4. Start the service: `sc start SqlAuditPlatformAgent`.

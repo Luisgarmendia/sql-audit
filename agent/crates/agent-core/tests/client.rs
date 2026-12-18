@@ -7,7 +7,10 @@ use agent_core::pb::{
     HeartbeatResponse, InventoryBatch, RenewCertificateRequest, RenewCertificateResponse,
     ReportInventorySummary, ReportSummary,
 };
-use agent_core::{AsyncBuffer, ClientConfig, DiskBuffer, MockSource, Reporter, Source, TlsConfig};
+use agent_core::{
+    AsyncBuffer, ClientConfig, DiskBuffer, HeartbeatObserver, MockSource, Reporter, Source,
+    TlsConfig,
+};
 use common::Pki;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -23,6 +26,7 @@ struct State {
     fail_first: AtomicUsize,
     fail_heartbeats_after: AtomicUsize,
     summary_override: Mutex<Option<(u64, u64)>>,
+    apply_version: Mutex<String>,
 }
 
 struct Mock(Arc<State>);
@@ -76,6 +80,7 @@ impl AuditService for Mock {
         drop(hb);
         Ok(Response::new(HeartbeatResponse {
             config_changed: false,
+            apply_update_version: self.0.apply_version.lock().unwrap().clone(),
         }))
     }
 
@@ -167,6 +172,27 @@ async fn flush_sends_events_heartbeats_and_acks() {
     }
     // Nothing left: a further flush is a no-op.
     assert_eq!(reporter.flush_once(&mut client).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn heartbeat_observer_sees_the_named_apply_version() {
+    let (addr, state, tls, _keep) = start_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (buffer, _) = filled_buffer(&dir, 1).await;
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = seen.clone();
+    let reporter = Reporter::new(cfg(addr, tls), buffer).with_heartbeat_observer(
+        HeartbeatObserver::new(move |named| sink.lock().unwrap().push(named.to_string())),
+    );
+
+    let mut client = reporter.connect().await.unwrap();
+    *state.apply_version.lock().unwrap() = "0.2.0".into();
+    reporter.heartbeat(&mut client).await.unwrap();
+
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![String::new(), "0.2.0".to_string()]
+    );
 }
 
 #[tokio::test]

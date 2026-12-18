@@ -902,8 +902,10 @@ type HeartbeatResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// True when the agent should call FetchConfig again.
 	ConfigChanged bool `protobuf:"varint,1,opt,name=config_changed,json=configChanged,proto3" json:"config_changed,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// Version the agent should apply from its staged update; empty when none.
+	ApplyUpdateVersion string `protobuf:"bytes,2,opt,name=apply_update_version,json=applyUpdateVersion,proto3" json:"apply_update_version,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *HeartbeatResponse) Reset() {
@@ -941,6 +943,13 @@ func (x *HeartbeatResponse) GetConfigChanged() bool {
 		return x.ConfigChanged
 	}
 	return false
+}
+
+func (x *HeartbeatResponse) GetApplyUpdateVersion() string {
+	if x != nil {
+		return x.ApplyUpdateVersion
+	}
+	return ""
 }
 
 // RenewCertificateRequest carries a CSR signed by a locally generated agent key.
@@ -1330,9 +1339,10 @@ const file_audit_v1_audit_proto_rawDesc = "" +
 	"\x10HeartbeatRequest\x12\x1f\n" +
 	"\vinstance_id\x18\x01 \x01(\tR\n" +
 	"instanceId\x12#\n" +
-	"\ragent_version\x18\x02 \x01(\tR\fagentVersion\":\n" +
+	"\ragent_version\x18\x02 \x01(\tR\fagentVersion\"l\n" +
 	"\x11HeartbeatResponse\x12%\n" +
-	"\x0econfig_changed\x18\x01 \x01(\bR\rconfigChanged\"2\n" +
+	"\x0econfig_changed\x18\x01 \x01(\bR\rconfigChanged\x120\n" +
+	"\x14apply_update_version\x18\x02 \x01(\tR\x12applyUpdateVersion\"2\n" +
 	"\x17RenewCertificateRequest\x12\x17\n" +
 	"\acsr_pem\x18\x01 \x01(\fR\x06csrPem\"\x86\x01\n" +
 	"\x18RenewCertificateResponse\x12'\n" +
