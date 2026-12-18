@@ -187,7 +187,7 @@ impl AgentUpdater {
             );
             return Ok(None);
         }
-        if is_rejected(&self.staging_dir, &info.version) {
+        if is_rejected(&RealFs, &self.staging_dir, &info.version) {
             tracing::info!(
                 version = %info.version,
                 "agent update check: served version was rolled back earlier; not staging it"

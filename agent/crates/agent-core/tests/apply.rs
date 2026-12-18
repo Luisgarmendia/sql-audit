@@ -8,32 +8,55 @@ use agent_core::{
 };
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const OLD: &[u8] = b"old binary";
 const NEW: &[u8] = b"new binary";
 
-/// Real file operations that fail the n-th rename (1-based) when asked.
+/// Real file operations that fail chosen calls: the n-th rename or copy
+/// (1-based), every write, or the removal of `pending.json`.
 #[derive(Default)]
 struct FlakyFs {
     inner: RealFs,
     renames: AtomicUsize,
-    fail_rename: AtomicUsize,
-    fail_write: std::sync::atomic::AtomicBool,
+    copies: AtomicUsize,
+    fail_renames: Mutex<Vec<usize>>,
+    fail_copies: Mutex<Vec<usize>>,
+    fail_write: AtomicBool,
+    fail_remove_pending: AtomicBool,
+}
+
+impl FlakyFs {
+    fn fail_renames(&self, calls: &[usize]) {
+        *self.fail_renames.lock().unwrap() = calls.to_vec();
+    }
+    fn fail_copies(&self, calls: &[usize]) {
+        *self.fail_copies.lock().unwrap() = calls.to_vec();
+    }
 }
 
 impl FileOps for FlakyFs {
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         let n = self.renames.fetch_add(1, Ordering::SeqCst) + 1;
-        if n == self.fail_rename.load(Ordering::SeqCst) {
+        if self.fail_renames.lock().unwrap().contains(&n) {
             return Err(io::Error::other("injected rename failure"));
         }
         self.inner.rename(from, to)
     }
     fn remove_file(&self, path: &Path) -> io::Result<()> {
+        if self.fail_remove_pending.load(Ordering::SeqCst) && path.ends_with("pending.json") {
+            return Err(io::Error::other("injected remove failure"));
+        }
         self.inner.remove_file(path)
+    }
+    fn copy(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let n = self.copies.fetch_add(1, Ordering::SeqCst) + 1;
+        if self.fail_copies.lock().unwrap().contains(&n) {
+            return Err(io::Error::other("injected copy failure"));
+        }
+        self.inner.copy(from, to)
     }
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         self.inner.read(path)
@@ -204,25 +227,31 @@ fn failed_reverification_applies_nothing() {
     assert!(!env.sibling(".previous").exists());
 }
 
+// Rename order of an apply: 1 previous.tmp -> previous, 2 exe -> replaced,
+// 3 staged -> exe, 4.. restore. Copy order: 1 exe -> previous.tmp, 2.. restore.
+
 #[test]
 fn failed_move_of_the_staged_file_restores_the_original() {
     let env = Env::new();
     env.stage("0.2.0", NEW);
-    // rename 1: exe -> previous, rename 2: staged -> exe (fails).
-    env.fs.fail_rename.store(2, Ordering::SeqCst);
+    env.fs.fail_renames(&[3]);
     let err = env.applier("0.1.0").apply("0.2.0").unwrap_err();
 
     assert!(matches!(err, ApplyError::Swap(_)), "{err}");
     assert_eq!(env.exe_bytes(), OLD);
     assert!(env.pending().is_none());
-    assert!(staged_file_path(&env.dir).exists());
+    assert_eq!(std::fs::read(staged_file_path(&env.dir)).unwrap(), NEW);
+    assert_eq!(std::fs::read(env.sibling(".previous")).unwrap(), OLD);
 }
 
 #[test]
-fn failed_pending_write_restores_the_original() {
+fn failed_pending_write_touches_nothing_even_if_renames_would_fail() {
+    // P1: tracking is written before the swap, so a failed write leaves the old
+    // binary in place and never runs the new one untracked.
     let env = Env::new();
     env.stage("0.2.0", NEW);
     env.fs.fail_write.store(true, Ordering::SeqCst);
+    env.fs.fail_renames(&[3, 4]);
     let err = env.applier("0.1.0").apply("0.2.0").unwrap_err();
 
     assert!(matches!(err, ApplyError::Swap(_)), "{err}");
@@ -232,10 +261,74 @@ fn failed_pending_write_restores_the_original() {
 }
 
 #[test]
+fn failed_move_and_failed_rename_back_restore_by_copy() {
+    // P2: staged -> exe and replaced -> exe both fail; the copy fallback restores.
+    let env = Env::new();
+    env.stage("0.2.0", NEW);
+    env.fs.fail_renames(&[3, 4]);
+    let err = env.applier("0.1.0").apply("0.2.0").unwrap_err();
+
+    assert!(matches!(err, ApplyError::Swap(_)), "{err}");
+    assert_eq!(env.exe_bytes(), OLD);
+    assert!(env.pending().is_none());
+}
+
+#[test]
+fn restore_falls_back_to_previous_when_the_replaced_copy_fails_too() {
+    // P3: rename back and copy from the replaced file fail; .previous restores.
+    let env = Env::new();
+    env.stage("0.2.0", NEW);
+    env.fs.fail_renames(&[3, 4]);
+    env.fs.fail_copies(&[2]);
+    let err = env.applier("0.1.0").apply("0.2.0").unwrap_err();
+
+    assert!(matches!(err, ApplyError::Swap(_)), "{err}");
+    assert_eq!(env.exe_bytes(), OLD);
+    assert!(env.pending().is_none());
+}
+
+#[test]
+fn when_every_restore_fails_the_error_names_the_file_state_and_tracking_stays() {
+    let env = Env::new();
+    env.stage("0.2.0", NEW);
+    env.fs.fail_renames(&[3, 4]);
+    env.fs.fail_copies(&[2, 3]);
+    let err = env.applier("0.1.0").apply("0.2.0").unwrap_err();
+
+    let message = err.to_string();
+    assert!(matches!(err, ApplyError::Swap(_)), "{message}");
+    assert!(message.contains("could not be restored"), "{message}");
+    assert!(message.contains(".previous"), "{message}");
+    assert!(env.pending().is_some(), "tracking must stay");
+}
+
+#[test]
+fn a_failed_swap_never_loses_the_previous_rollback_target() {
+    // P4: an older .previous exists and the swap fails before and after it is
+    // replaced; a valid .previous remains each time.
+    let env = Env::new();
+    env.stage("0.2.0", NEW);
+    std::fs::write(env.sibling(".previous"), b"ancient").unwrap();
+
+    env.fs.fail_copies(&[1]);
+    assert!(env.applier("0.1.0").apply("0.2.0").is_err());
+    assert_eq!(std::fs::read(env.sibling(".previous")).unwrap(), b"ancient");
+    assert_eq!(env.exe_bytes(), OLD);
+
+    let env2 = Env::new();
+    env2.stage("0.2.0", NEW);
+    std::fs::write(env2.sibling(".previous"), b"ancient").unwrap();
+    env2.fs.fail_renames(&[2]);
+    assert!(env2.applier("0.1.0").apply("0.2.0").is_err());
+    assert_eq!(std::fs::read(env2.sibling(".previous")).unwrap(), OLD);
+    assert_eq!(env2.exe_bytes(), OLD);
+}
+
+#[test]
 fn a_swap_that_failed_is_not_retried_in_the_same_process() {
     let env = Env::new();
     env.stage("0.2.0", NEW);
-    env.fs.fail_rename.store(2, Ordering::SeqCst);
+    env.fs.fail_renames(&[3]);
     let applier = env.applier("0.1.0");
     assert!(matches!(applier.apply("0.2.0"), Err(ApplyError::Swap(_))));
     assert!(matches!(
@@ -287,9 +380,54 @@ fn attempts_beyond_the_limit_roll_back() {
 
     assert_eq!(env.exe_bytes(), OLD);
     assert_eq!(std::fs::read(env.sibling(".failed")).unwrap(), NEW);
-    assert!(!env.sibling(".previous").exists());
+    assert_eq!(std::fs::read(env.sibling(".previous")).unwrap(), OLD);
     assert!(env.pending().is_none());
-    assert!(is_rejected(&env.dir, "0.2.0"));
+    assert!(is_rejected(&RealFs, &env.dir, "0.2.0"));
+}
+
+// Rollback rename order: 1 exe -> failed, 2 restore.tmp -> exe, 3.. fallbacks.
+// Copy order: 1 previous -> restore.tmp, 2.. fallbacks.
+
+#[test]
+fn rollback_falls_back_to_a_copy_when_the_final_rename_fails() {
+    // B2: the restored binary could not be renamed into place.
+    let env = Env::new();
+    env.swapped("0.1.0", "0.2.0", MAX_ATTEMPTS);
+    env.fs.fail_renames(&[2]);
+    let applier = env.applier("0.2.0");
+    applier.on_start();
+    applier.rollback().unwrap();
+
+    assert_eq!(env.exe_bytes(), OLD);
+    assert!(env.pending().is_none());
+}
+
+#[test]
+fn rollback_that_cannot_restore_previous_puts_the_failed_binary_back() {
+    let env = Env::new();
+    env.swapped("0.1.0", "0.2.0", MAX_ATTEMPTS);
+    env.fs.fail_renames(&[2]);
+    env.fs.fail_copies(&[2]);
+    let applier = env.applier("0.2.0");
+    applier.on_start();
+    let err = applier.rollback().unwrap_err();
+
+    assert!(matches!(err, ApplyError::Swap(_)), "{err}");
+    // A runnable agent-bin.exe remains: the version that was running.
+    assert_eq!(env.exe_bytes(), NEW);
+    assert!(env.pending().is_some());
+}
+
+#[test]
+fn rollback_stops_before_touching_the_exe_when_staging_the_restore_fails() {
+    let env = Env::new();
+    env.swapped("0.1.0", "0.2.0", MAX_ATTEMPTS);
+    env.fs.fail_copies(&[1]);
+    let applier = env.applier("0.2.0");
+    applier.on_start();
+    // The copy fails, so previous itself is renamed into place instead.
+    applier.rollback().unwrap();
+    assert_eq!(env.exe_bytes(), OLD);
 }
 
 #[test]
@@ -320,7 +458,7 @@ fn an_unconfirmed_update_times_out_after_ten_minutes() {
 
     applier.rollback().unwrap();
     assert_eq!(env.exe_bytes(), OLD);
-    assert!(is_rejected(&env.dir, "0.2.0"));
+    assert!(is_rejected(&RealFs, &env.dir, "0.2.0"));
     assert!(env.pending().is_none());
 }
 
@@ -356,6 +494,62 @@ fn a_rejected_version_is_not_applied_but_a_newer_one_is() {
     restarted.apply("0.3.0").unwrap();
     assert_eq!(env.exe_bytes(), b"newer binary");
     // The earlier rejection is kept.
-    assert!(is_rejected(&env.dir, "0.2.0"));
-    assert!(!is_rejected(&env.dir, "0.3.0"));
+    assert!(is_rejected(&RealFs, &env.dir, "0.2.0"));
+    assert!(!is_rejected(&RealFs, &env.dir, "0.3.0"));
+}
+
+#[test]
+fn a_failed_pending_removal_does_not_arm_the_timeout_and_is_retried() {
+    let env = Env::new();
+    env.swapped("0.1.0", "0.2.0", 0);
+    let applier = env.applier("0.2.0");
+    applier.on_start();
+
+    env.fs.fail_remove_pending.store(true, Ordering::SeqCst);
+    applier.confirm();
+    env.clock.advance(CONFIRMATION_TIMEOUT * 2);
+    assert!(
+        !applier.timed_out(),
+        "a confirmed update must not roll back"
+    );
+    assert!(env.pending().is_some());
+
+    env.fs.fail_remove_pending.store(false, Ordering::SeqCst);
+    applier.confirm();
+    assert!(env.pending().is_none());
+}
+
+/// Serves canned bytes for every read and nothing else.
+struct ReadOnlyFs(Vec<u8>);
+
+impl FileOps for ReadOnlyFs {
+    fn rename(&self, _: &Path, _: &Path) -> io::Result<()> {
+        unimplemented!()
+    }
+    fn remove_file(&self, _: &Path) -> io::Result<()> {
+        unimplemented!()
+    }
+    fn copy(&self, _: &Path, _: &Path) -> io::Result<()> {
+        unimplemented!()
+    }
+    fn read(&self, _: &Path) -> io::Result<Vec<u8>> {
+        Ok(self.0.clone())
+    }
+    fn write(&self, _: &Path, _: &[u8]) -> io::Result<()> {
+        unimplemented!()
+    }
+    fn exists(&self, _: &Path) -> bool {
+        unimplemented!()
+    }
+    fn digest(&self, _: &Path) -> io::Result<(u64, String)> {
+        unimplemented!()
+    }
+}
+
+#[test]
+fn is_rejected_reads_through_the_injected_file_ops() {
+    let fs = ReadOnlyFs(br#"{"versions":["0.2.0"]}"#.to_vec());
+    let dir = Path::new("/does/not/exist");
+    assert!(is_rejected(&fs, dir, "0.2.0"));
+    assert!(!is_rejected(&fs, dir, "0.3.0"));
 }

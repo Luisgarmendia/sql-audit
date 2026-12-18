@@ -39,6 +39,8 @@ const REJECTED: &str = "rejected.json";
 pub trait FileOps: Send + Sync {
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
     fn remove_file(&self, path: &Path) -> io::Result<()>;
+    /// Copies `from` to `to`, replacing `to`, durably.
+    fn copy(&self, from: &Path, to: &Path) -> io::Result<()>;
     fn read(&self, path: &Path) -> io::Result<Vec<u8>>;
     /// Replaces `path` with `data`, durably.
     fn write(&self, path: &Path, data: &[u8]) -> io::Result<()>;
@@ -53,6 +55,9 @@ impl<T: FileOps + ?Sized> FileOps for std::sync::Arc<T> {
     }
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         (**self).remove_file(path)
+    }
+    fn copy(&self, from: &Path, to: &Path) -> io::Result<()> {
+        (**self).copy(from, to)
     }
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         (**self).read(path)
@@ -79,6 +84,11 @@ impl FileOps for RealFs {
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         std::fs::remove_file(path)
+    }
+
+    fn copy(&self, from: &Path, to: &Path) -> io::Result<()> {
+        std::fs::copy(from, to)?;
+        std::fs::OpenOptions::new().write(true).open(to)?.sync_all()
     }
 
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
@@ -209,11 +219,8 @@ pub fn record_staged(fs: &dyn FileOps, dir: &Path, staged: &StagedUpdate) -> io:
 }
 
 /// Reports whether `version` was rolled back and must never be staged or applied.
-pub fn is_rejected(dir: &Path, version: &str) -> bool {
-    read_rejected(&RealFs, dir)
-        .versions
-        .iter()
-        .any(|v| v == version)
+pub fn is_rejected(fs: &dyn FileOps, dir: &Path, version: &str) -> bool {
+    read_rejected(fs, dir).versions.iter().any(|v| v == version)
 }
 
 fn read_rejected(fs: &dyn FileOps, dir: &Path) -> Rejected {
@@ -246,6 +253,9 @@ pub struct Applier<F: FileOps, C: Clock> {
     clock: C,
     started: Duration,
     unconfirmed: AtomicBool,
+    /// Set once confirmed; `pending.json` is removed on the next heartbeat that
+    /// can, so a failed removal never re-arms the rollback timeout.
+    pending_to_remove: AtomicBool,
     failed_swaps: Mutex<Vec<String>>,
 }
 
@@ -262,6 +272,7 @@ impl<F: FileOps, C: Clock> Applier<F, C> {
             clock,
             started,
             unconfirmed: AtomicBool::new(false),
+            pending_to_remove: AtomicBool::new(false),
             failed_swaps: Mutex::new(Vec::new()),
         }
     }
@@ -274,6 +285,63 @@ impl<F: FileOps, C: Clock> Applier<F, C> {
         with_suffix(&self.exe, ".failed")
     }
 
+    /// The old executable while an apply is in flight.
+    fn replaced(&self) -> PathBuf {
+        with_suffix(&self.exe, ".replaced")
+    }
+
+    /// Temp names of the copies made before a swap or rollback.
+    fn leftovers(&self) -> [PathBuf; 3] {
+        [
+            self.replaced(),
+            with_suffix(&self.exe, ".previous.tmp"),
+            with_suffix(&self.exe, ".restore.tmp"),
+        ]
+    }
+
+    /// One line per file with its presence, for the log and error messages.
+    fn file_state(&self) -> String {
+        [
+            ("exe", self.exe.clone()),
+            ("replaced", self.replaced()),
+            ("previous", self.previous()),
+            ("failed", self.failed()),
+            ("staged", staged_file_path(&self.dir)),
+        ]
+        .iter()
+        .map(|(name, path)| {
+            let state = if self.fs.exists(path) {
+                "present"
+            } else {
+                "missing"
+            };
+            format!("{name} {} {state}", path.display())
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+    }
+
+    /// Tries each restore step in order, regardless of earlier failures, until
+    /// one puts a runnable binary at `exe`. `Ok` names the step that worked;
+    /// `Err` carries every failure and the remaining file state.
+    fn restore_exe(&self, steps: &[(&str, &dyn Fn() -> io::Result<()>)]) -> Result<String, String> {
+        let mut failures = Vec::new();
+        for (name, step) in steps {
+            match step() {
+                Ok(()) => return Ok((*name).to_string()),
+                Err(error) => failures.push(format!("{name}: {error}")),
+            }
+        }
+        let message = format!(
+            "{} could not be restored ({}); file state: {}",
+            self.exe.display(),
+            failures.join("; "),
+            self.file_state()
+        );
+        tracing::error!("{message}");
+        Err(message)
+    }
+
     fn remove_if_present(&self, path: &Path) -> io::Result<()> {
         match self.fs.remove_file(path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
@@ -284,6 +352,10 @@ impl<F: FileOps, C: Clock> Applier<F, C> {
     /// Startup check (S28): when `pending.json` targets the running version,
     /// increments `attempts` before connecting.
     pub fn on_start(&self) -> StartupAction {
+        // Copies left by an earlier swap are no longer needed.
+        for path in self.leftovers() {
+            let _ = self.remove_if_present(&path);
+        }
         let path = self.dir.join(PENDING);
         let Ok(bytes) = self.fs.read(&path) else {
             return StartupAction::None;
@@ -317,21 +389,25 @@ impl<F: FileOps, C: Clock> Applier<F, C> {
         }
     }
 
-    /// Confirms the running update on a successful heartbeat: removes
-    /// `pending.json` and keeps `.previous`. A no-op when nothing is unconfirmed.
+    /// Confirms the running update on a successful heartbeat (sticky for this
+    /// process) and removes `pending.json`, retrying on later heartbeats if the
+    /// removal fails. `.previous` is kept.
     pub fn confirm(&self) {
-        if !self.unconfirmed.swap(false, Ordering::SeqCst) {
+        if self.unconfirmed.swap(false, Ordering::SeqCst) {
+            self.pending_to_remove.store(true, Ordering::SeqCst);
+        }
+        if !self.pending_to_remove.load(Ordering::SeqCst) {
             return;
         }
         match self.remove_if_present(&self.dir.join(PENDING)) {
-            Ok(()) => tracing::info!(
-                version = %self.running_version,
-                "agent update confirmed by a successful heartbeat"
-            ),
-            Err(error) => {
-                self.unconfirmed.store(true, Ordering::SeqCst);
-                tracing::warn!(%error, "could not remove pending.json; will retry");
+            Ok(()) => {
+                self.pending_to_remove.store(false, Ordering::SeqCst);
+                tracing::info!(
+                    version = %self.running_version,
+                    "agent update confirmed by a successful heartbeat"
+                );
             }
+            Err(error) => tracing::warn!(%error, "could not remove pending.json; will retry"),
         }
     }
 
@@ -357,7 +433,7 @@ impl<F: FileOps, C: Clock> Applier<F, C> {
         {
             return refuse(format!("the swap to {named} failed earlier in this run"));
         }
-        if is_rejected(&self.dir, named) {
+        if is_rejected(&self.fs, &self.dir, named) {
             return refuse(format!("version {named} was rolled back and is rejected"));
         }
         let meta: StagedMeta = match self.fs.read(&self.dir.join(STAGED_META)) {
@@ -386,78 +462,102 @@ impl<F: FileOps, C: Clock> Applier<F, C> {
         Ok(())
     }
 
+    fn swap_failed(&self, named: &str, message: String) -> ApplyError {
+        if let Ok(mut failed) = self.failed_swaps.lock() {
+            failed.push(named.to_string());
+        }
+        ApplyError::Swap(message)
+    }
+
     /// Swaps the staged binary in (S26). On `Ok` the caller must exit non-zero so
-    /// service recovery restarts the new binary. A failed step restores the
-    /// original executable and removes `pending.json` (S27).
+    /// service recovery restarts the new binary.
+    ///
+    /// Order: (1) a verified copy of the running exe becomes `.previous` through
+    /// a temp name, so a valid rollback target exists before and after; (2)
+    /// `pending.json` is written, so a new binary is never untracked; (3) the exe
+    /// is renamed to `.replaced` and the staged file renamed into place, the only
+    /// window without an `agent-bin.exe`. A failed step restores the original
+    /// (rename back, copy from `.replaced`, copy from `.previous`, each tried
+    /// even if the earlier ones failed) and removes `pending.json` only after the
+    /// original is back (S27).
     pub fn apply(&self, named: &str) -> Result<(), ApplyError> {
         self.check_apply(named)?;
         let staged = staged_file_path(&self.dir);
         let previous = self.previous();
+        let [replaced, previous_tmp, _] = self.leftovers();
         let pending_path = self.dir.join(PENDING);
-        let step = |what: &str, result: io::Result<()>| {
-            result.map_err(|e| format!("applying {named}: {what}: {e}"))
+        let fail = |what: &str, error: &dyn std::fmt::Display| {
+            self.swap_failed(named, format!("applying {named}: {what}: {error}"))
         };
 
-        let swap = (|| {
-            step(
-                "clearing the old .previous",
-                self.remove_if_present(&previous),
-            )
-            .map_err(|message| (message, false))?;
-            step(
-                "renaming the executable to .previous",
-                self.fs.rename(&self.exe, &previous),
-            )
-            .map_err(|message| (message, false))?;
-            if let Err(message) = step(
-                "moving the staged file into place",
-                self.fs.rename(&staged, &self.exe),
-            ) {
-                return Err((message, false));
+        let prepared = (|| -> io::Result<()> {
+            self.fs.copy(&self.exe, &previous_tmp)?;
+            if self.fs.digest(&self.exe)? != self.fs.digest(&previous_tmp)? {
+                return Err(io::Error::other("the copy does not match the executable"));
             }
-            let pending = Pending {
-                from: self.running_version.clone(),
-                to: named.to_string(),
-                attempts: 0,
-            };
-            step(
-                "writing pending.json",
-                to_json(&pending).and_then(|json| self.fs.write(&pending_path, &json)),
-            )
-            .map_err(|message| (message, true))
+            self.fs.rename(&previous_tmp, &previous)
         })();
-        // Err((message, staged_moved)): the executable was renamed away; put it back.
-        let (message, staged_moved) = match swap {
-            Ok(()) => {
-                let _ = self.remove_if_present(&self.dir.join(STAGED_META));
-                return Ok(());
-            }
-            Err(failure) => failure,
-        };
-        let _ = (|| -> io::Result<()> {
-            if staged_moved {
-                self.fs.rename(&self.exe, &staged)?;
-            }
-            if !self.fs.exists(&self.exe) && self.fs.exists(&previous) {
-                self.fs.rename(&previous, &self.exe)?;
-            }
-            Ok(())
-        })()
-        .map_err(|error| tracing::error!(%error, "could not restore the original executable"));
-        let _ = self.remove_if_present(&pending_path);
-        if let Ok(mut failed) = self.failed_swaps.lock() {
-            failed.push(named.to_string());
+        if let Err(error) = prepared {
+            let _ = self.remove_if_present(&previous_tmp);
+            return Err(fail("preparing .previous", &error));
         }
-        Err(ApplyError::Swap(message))
+
+        let pending = Pending {
+            from: self.running_version.clone(),
+            to: named.to_string(),
+            attempts: 0,
+        };
+        if let Err(error) = to_json(&pending).and_then(|json| self.fs.write(&pending_path, &json)) {
+            let _ = self.remove_if_present(&pending_path);
+            return Err(fail("writing pending.json", &error));
+        }
+
+        if let Err(error) = self.fs.rename(&self.exe, &replaced) {
+            // The executable was not moved: nothing to restore.
+            let _ = self.remove_if_present(&pending_path);
+            return Err(fail("renaming the executable to .replaced", &error));
+        }
+        if let Err(error) = self.fs.rename(&staged, &self.exe) {
+            let restored = self.restore_exe(&[
+                ("rename .replaced back", &|| {
+                    self.fs.rename(&replaced, &self.exe)
+                }),
+                ("copy .replaced", &|| self.fs.copy(&replaced, &self.exe)),
+                ("copy .previous", &|| self.fs.copy(&previous, &self.exe)),
+            ]);
+            return match restored {
+                Ok(step) => {
+                    tracing::warn!(%step, "swap failed; original executable restored");
+                    let _ = self.remove_if_present(&pending_path);
+                    Err(fail("moving the staged file into place", &error))
+                }
+                // Tracking stays: the file state is unknown.
+                Err(state) => Err(fail(
+                    "moving the staged file into place",
+                    &format!("{error}; {state}"),
+                )),
+            };
+        }
+        let _ = self.remove_if_present(&self.dir.join(STAGED_META));
+        // The old image is locked while it runs on Windows; startup removes it.
+        let _ = self.remove_if_present(&replaced);
+        Ok(())
     }
 
     /// Rolls the running (new) binary back to `.previous` (S29) and records its
     /// version as rejected. The caller must exit non-zero afterwards.
+    ///
+    /// The restored binary is first copied to a temp name, so the window without
+    /// an `agent-bin.exe` is one same-directory rename pair; every fallback is
+    /// tried if the second rename fails, ending with the failed binary itself
+    /// so a runnable exe remains. `.previous` is kept.
     pub fn rollback(&self) -> Result<(), ApplyError> {
-        let swap_error =
-            |what: &str, e: io::Error| ApplyError::Swap(format!("rollback: {what}: {e}"));
+        let swap_error = |what: &str, e: &dyn std::fmt::Display| {
+            ApplyError::Swap(format!("rollback: {what}: {e}"))
+        };
         let previous = self.previous();
         let failed = self.failed();
+        let restore_tmp = with_suffix(&self.exe, ".restore.tmp");
         if !self.fs.exists(&previous) {
             return Err(ApplyError::Swap(format!(
                 "rollback: {} is missing",
@@ -470,16 +570,46 @@ impl<F: FileOps, C: Clock> Applier<F, C> {
         }
         to_json(&rejected)
             .and_then(|json| self.fs.write(&self.dir.join(REJECTED), &json))
-            .map_err(|e| swap_error("recording rejected.json", e))?;
-        self.remove_if_present(&failed)
-            .map_err(|e| swap_error("clearing the old .failed", e))?;
-        self.fs
-            .rename(&self.exe, &failed)
-            .map_err(|e| swap_error("renaming the executable to .failed", e))?;
-        if let Err(e) = self.fs.rename(&previous, &self.exe) {
-            let _ = self.fs.rename(&failed, &self.exe);
-            return Err(swap_error("restoring .previous", e));
+            .map_err(|e| swap_error("recording rejected.json", &e))?;
+
+        // Prefer a copy; if it cannot be made, move `.previous` itself.
+        let source = match self.fs.copy(&previous, &restore_tmp) {
+            Ok(()) => restore_tmp.clone(),
+            Err(error) => {
+                tracing::warn!(%error, "could not stage a copy of .previous; moving it instead");
+                let _ = self.remove_if_present(&restore_tmp);
+                previous.clone()
+            }
+        };
+        if let Err(error) = self.fs.rename(&self.exe, &failed) {
+            let _ = self.remove_if_present(&restore_tmp);
+            return Err(swap_error("renaming the executable to .failed", &error));
         }
+        if let Err(error) = self.fs.rename(&source, &self.exe) {
+            let restored = self.restore_exe(&[
+                ("copy .previous", &|| self.fs.copy(&previous, &self.exe)),
+                ("rename .failed back", &|| {
+                    self.fs.rename(&failed, &self.exe)
+                }),
+                ("copy .failed", &|| self.fs.copy(&failed, &self.exe)),
+            ]);
+            let _ = self.remove_if_present(&restore_tmp);
+            return match restored {
+                Ok(step) if step == "copy .previous" => self.finish_rollback(),
+                Ok(step) => Err(swap_error(
+                    "restoring .previous",
+                    &format!("{error}; kept the failed binary instead ({step})"),
+                )),
+                Err(state) => Err(swap_error(
+                    "restoring .previous",
+                    &format!("{error}; {state}"),
+                )),
+            };
+        }
+        self.finish_rollback()
+    }
+
+    fn finish_rollback(&self) -> Result<(), ApplyError> {
         self.unconfirmed.store(false, Ordering::SeqCst);
         if let Err(error) = self.remove_if_present(&self.dir.join(PENDING)) {
             tracing::warn!(%error, "could not remove pending.json after rollback");
