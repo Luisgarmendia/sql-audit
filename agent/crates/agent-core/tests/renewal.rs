@@ -2,9 +2,10 @@ mod common;
 
 use agent_core::pb::audit_service_server::{AuditService, AuditServiceServer};
 use agent_core::pb::{
-    AuditConfig, AuditEvent, FetchConfigRequest, HeartbeatRequest, HeartbeatResponse,
-    InventoryBatch, RenewCertificateRequest, RenewCertificateResponse, ReportInventorySummary,
-    ReportSummary,
+    AuditConfig, AuditEvent, DownloadAgentUpdateRequest, DownloadAgentUpdateResponse,
+    FetchConfigRequest, GetAgentUpdateInfoRequest, GetAgentUpdateInfoResponse, HeartbeatRequest,
+    HeartbeatResponse, InventoryBatch, RenewCertificateRequest, RenewCertificateResponse,
+    ReportInventorySummary, ReportSummary,
 };
 use agent_core::{
     generate_csr, parse_client_certificate, validate_renewal_response, AsyncBuffer, ClientConfig,
@@ -169,6 +170,23 @@ impl AuditService for Mock {
             }
         };
         Ok(Response::new(response))
+    }
+
+    async fn get_agent_update_info(
+        &self,
+        _: Request<GetAgentUpdateInfoRequest>,
+    ) -> Result<Response<GetAgentUpdateInfoResponse>, Status> {
+        Err(Status::unimplemented("not used"))
+    }
+
+    type DownloadAgentUpdateStream =
+        tokio_stream::Iter<std::vec::IntoIter<Result<DownloadAgentUpdateResponse, Status>>>;
+
+    async fn download_agent_update(
+        &self,
+        _: Request<DownloadAgentUpdateRequest>,
+    ) -> Result<Response<Self::DownloadAgentUpdateStream>, Status> {
+        Err(Status::unimplemented("not used"))
     }
 }
 
