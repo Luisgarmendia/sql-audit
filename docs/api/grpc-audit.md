@@ -1,0 +1,368 @@
+---
+title: gRPC audit API (AuditService)
+owner: TBD
+sources:
+  - proto/audit/v1/**
+verified: 60577a0
+status: current
+---
+
+# gRPC audit API (`audit.v1.AuditService`)
+
+The Rust agent and the Go control plane share one contract: `audit.v1.AuditService`, declared in [`proto/audit/v1/audit.proto`](../../proto/audit/v1/audit.proto) (audit.proto:147). This page documents that contract.
+
+It is written by hand from the proto, not generated: no tool emits it today. It stays true through its front matter: `sources: proto/audit/v1/**` and `verified` make `docs-check` report this document as stale as soon as a file under `proto/audit/v1/` changes after the verified commit. A proto change is therefore fixed by re-reading the proto and updating the affected tables, never by editing generated output.
+
+## Service
+
+| Property | Value |
+|---|---|
+| Proto package | `audit.v1` (audit.proto:4) |
+| Service | `AuditService`, the only service in the file (audit.proto:147) |
+| Go package option | `github.com/sqlaudit/control-plane/internal/pb/audit/v1;auditv1` (audit.proto:8) |
+| Server implementation | `control-plane/internal/ingest.Server` (control-plane/internal/ingest/ingest.go:47) |
+| Server registration | `pb.RegisterAuditServiceServer` in `control-plane/cmd/controld/main.go:279` |
+| Client implementation | `AuditServiceClient` in `agent/crates/agent-core/src/client.rs:8` |
+
+### Transport and identity
+
+Every RPC runs over mutual TLS in production: the server presents its own certificate and requires a verified client certificate (control-plane/internal/ingest/tls.go:22-41), with TLS 1.3 as the minimum version (control-plane/internal/ingest/tls.go:39). The agent channel is mTLS-only and refuses an endpoint that is not `https://` (agent/crates/agent-core/src/client.rs:1-5, 258-263, 696-698). Plaintext exists only behind the explicit development switch `ingest.AllowInsecure()` (control-plane/internal/ingest/ingest.go:72-75, control-plane/cmd/controld/main.go:255-257).
+
+The identity of every request is the client certificate's identity, extracted by `ca.ClientIdentity` (control-plane/internal/ingest/tls.go:68-73). A request that claims an `instance_id` different from that identity is refused with `PermissionDenied` and the message `instance id does not match client certificate identity` (control-plane/internal/ingest/tls.go:131-136, control-plane/internal/ingest/ingest.go:106-109). In insecure mode there is no identity and any claim is accepted (control-plane/internal/ingest/tls.go:59-63, 131-136).
+
+Errors shared by every RPC, before the handler runs:
+
+| Code | Message | Cause | Evidence |
+|---|---|---|---|
+| `Unauthenticated` | `client certificate required` | No TLS, or no verified chain, and insecure mode is off. | control-plane/internal/ingest/tls.go:59-67 |
+| `Unauthenticated` | `invalid client certificate identity` | The verified certificate has no usable identity. | control-plane/internal/ingest/tls.go:68-73 |
+| `PermissionDenied` | `client certificate revoked` | The certificate serial, or the identity, is revoked. | control-plane/internal/ingest/tls.go:92-97 |
+| `Internal` | `certificate status check failed` | The revocation lookup failed. | control-plane/internal/ingest/tls.go:87-91 |
+| `PermissionDenied` | `instance id does not match client certificate identity` | The claimed `instance_id` differs from the certificate identity. | control-plane/internal/ingest/tls.go:131-136; control-plane/internal/ingest/ingest.go:106-109 |
+
+The server accepts messages up to 4 MiB (control-plane/cmd/controld/server.go:66-74), and the agent keeps a whole `ReportEvents` batch under the same 4 MiB budget (agent/crates/agent-core/src/client.rs:40-42, 739-740).
+
+## Methods
+
+| RPC | Request | Response | Direction | Server |
+|---|---|---|---|---|
+| `ReportEvents` | `stream AuditEvent` | `ReportSummary` | client-streaming | control-plane/internal/ingest/ingest.go:155 |
+| `ReportInventory` | `stream InventoryBatch` | `ReportInventorySummary` | client-streaming | control-plane/internal/ingest/ingest.go:251 |
+| `FetchConfig` | `FetchConfigRequest` | `AuditConfig` | unary | control-plane/internal/ingest/ingest.go:361 |
+| `Heartbeat` | `HeartbeatRequest` | `HeartbeatResponse` | unary | control-plane/internal/ingest/ingest.go:400 |
+| `RenewCertificate` | `RenewCertificateRequest` | `RenewCertificateResponse` | unary | control-plane/internal/ingest/renewal.go:42 |
+
+### `ReportEvents`
+
+```proto
+rpc ReportEvents(stream AuditEvent) returns (ReportSummary);   // audit.proto:150
+```
+
+**Direction:** client-streaming. The agent streams `AuditEvent` messages and receives one `ReportSummary` when it half-closes the stream (audit.proto:150; send at control-plane/internal/ingest/ingest.go:244).
+
+**Purpose:** persist the agent's buffered audit events and acknowledge them. The server implements it at control-plane/internal/ingest/ingest.go:155.
+
+```mermaid
+sequenceDiagram
+    participant A as Agent Reporter
+    participant S as ingest.Server
+    A->>S: mTLS channel, ReportEvents stream
+    loop transactions of at most 500 events
+        A->>S: AuditEvent
+    end
+    S-->>A: ReportSummary {accepted, rejected}
+```
+
+**Behaviour**
+
+- Events are stored in transactions of at most 500 events (`eventBatchSize`, control-plane/internal/ingest/ingest.go:33); a batch is flushed when full and once more at end of stream (control-plane/internal/ingest/ingest.go:228-236).
+- `received_at` is stamped by the control plane with its own clock; the value in `AuditEvent.received_at` is not used (control-plane/internal/ingest/ingest.go:128, 134-136).
+- An event is invalid, and counted as rejected, when `id`, `instance_id` or `action` is empty, `occurred_at` is absent, or `engine`/`category` is unspecified or unknown (control-plane/internal/ingest/ingest.go:128-133).
+- An event whose `instance_id` is empty or differs from the certificate identity is rejected individually: it is skipped, counted in `ReportSummary.rejected`, and the rest of the stream is stored (control-plane/internal/ingest/ingest.go:211-220). The summary is still returned normally, so the agent advances its cursor (control-plane/internal/ingest/ingest.go:147-154).
+- Re-delivered events count as accepted, not rejected; the store reports them as duplicates (control-plane/internal/ingest/ingest.go:144-145, 186-188).
+- The server re-checks certificate revocation before each batch is stored, so a stream that outlives its certificate stops at its next flush (control-plane/internal/ingest/ingest.go:174-180; control-plane/internal/ingest/tls.go:81-85).
+- The agent sends one batch per call, capped by `batch_size` and by the 4 MiB budget (`fit_batch`), and requires `accepted + rejected` to equal the number sent; otherwise nothing is acknowledged (agent/crates/agent-core/src/client.rs:731-758). Rejected events are acknowledged and dropped from the buffer too (agent/crates/agent-core/src/client.rs:751-759).
+
+**Method-specific errors**
+
+| Code | Message | Cause | Evidence |
+|---|---|---|---|
+| `Internal` | `store event failed` | The store transaction failed. | control-plane/internal/ingest/ingest.go:181-185 |
+| `Internal` | `record agent liveness failed` | Refreshing the agent's last-seen time failed after accepted events. | control-plane/internal/ingest/ingest.go:190-197 |
+
+### `ReportInventory`
+
+```proto
+rpc ReportInventory(stream InventoryBatch) returns (ReportInventorySummary);   // audit.proto:153
+```
+
+**Direction:** client-streaming. The agent streams inventory chunks and receives one summary (audit.proto:153; send at control-plane/internal/ingest/ingest.go:356).
+
+**Purpose:** accumulate one database's table inventory and replace the stored snapshot for that instance and database in a single transaction, only when the final batch says `complete` (control-plane/internal/ingest/ingest.go:247-250, 350-353).
+
+**Behaviour**
+
+- `instance_id` and `database_name` are required and must not change during the stream (control-plane/internal/ingest/ingest.go:278-296).
+- No batch may follow one with `complete = true` (control-plane/internal/ingest/ingest.go:298-300), and a stream that ends without it is rejected (control-plane/internal/ingest/ingest.go:343).
+- A snapshot is capped at 50,000 tables and 2,000,000 columns (control-plane/internal/ingest/ingest.go:36-39); the per-snapshot limits can be overridden with `WithInventoryLimits` (control-plane/internal/ingest/ingest.go:79-88).
+- Any error or incomplete stream leaves the previous snapshot untouched (control-plane/internal/ingest/ingest.go:247-250).
+- The agent batches at most 500 tables per `InventoryBatch` and keeps each message under 4 MiB (agent/crates/agent-core/src/sqlserver_inventory.rs:17-21), every 6 hours (agent/crates/agent-core/src/sqlserver_inventory.rs:15-16).
+
+**Method-specific errors**
+
+| Code | Message | Cause | Evidence |
+|---|---|---|---|
+| `InvalidArgument` | `instance_id is required` | The first batch has an empty instance id. | control-plane/internal/ingest/ingest.go:278-280 |
+| `PermissionDenied` | `instance id does not match client certificate identity` | The claimed instance id differs from the certificate identity. | control-plane/internal/ingest/ingest.go:281-283; control-plane/internal/ingest/ingest.go:106-109 |
+| `PermissionDenied` | `instance id must not change within an inventory stream` | A later batch changes the instance id. | control-plane/internal/ingest/ingest.go:286-288 |
+| `InvalidArgument` | `database_name is required` | A batch has an empty database name. | control-plane/internal/ingest/ingest.go:290-292 |
+| `InvalidArgument` | `database_name must not change within an inventory stream` | A later batch changes the database name. | control-plane/internal/ingest/ingest.go:295-297 |
+| `InvalidArgument` | `inventory batch after complete` | A batch follows the final one. | control-plane/internal/ingest/ingest.go:298-300 |
+| `ResourceExhausted` | `inventory snapshot has too many tables` | The table cap was exceeded. | control-plane/internal/ingest/ingest.go:303 |
+| `ResourceExhausted` | `inventory snapshot has too many columns` | The column cap was exceeded. | control-plane/internal/ingest/ingest.go:309 |
+| `InvalidArgument` | `inventory stream has no batches` | The stream carried no batch. | control-plane/internal/ingest/ingest.go:340 |
+| `InvalidArgument` | `inventory stream ended before the final batch` | No batch had `complete = true`. | control-plane/internal/ingest/ingest.go:343 |
+| `Internal` | `store inventory failed` | The replace transaction failed. | control-plane/internal/ingest/ingest.go:350-353 |
+
+### `FetchConfig`
+
+```proto
+rpc FetchConfig(FetchConfigRequest) returns (AuditConfig);   // audit.proto:155
+```
+
+**Direction:** unary request/response (audit.proto:155).
+
+**Purpose:** tell an agent what to audit and which exclusions to apply (audit.proto:101). Implemented at control-plane/internal/ingest/ingest.go:361-388.
+
+**Behaviour**
+
+- The response echoes `instance_id` from the request (control-plane/internal/ingest/ingest.go:383).
+- `categories` is the fixed list `CATEGORY_LOGIN`, `CATEGORY_PERMISSION`, `CATEGORY_DDL`, in that order; it is not read from per-instance configuration (control-plane/internal/ingest/ingest.go:384).
+- `exclusions` is the effective set: enabled global rules plus instance rules, read from the store (control-plane/internal/ingest/ingest.go:359-360, 372-379).
+- `config_refresh_seconds` is always 60 (`configRefreshSeconds`, control-plane/internal/ingest/ingest.go:42, 386). The agent clamps it: 60 s when unset or non-positive, never below 10 s (agent/crates/agent-core/src/exclusions.rs:32-47).
+
+**Method-specific errors**
+
+| Code | Message | Cause | Evidence |
+|---|---|---|---|
+| `InvalidArgument` | `instance_id is required` | The request has an empty instance id. | control-plane/internal/ingest/ingest.go:362-364 |
+| `PermissionDenied` | `instance id does not match client certificate identity` | The claimed instance id differs from the certificate identity. | control-plane/internal/ingest/ingest.go:369-371; control-plane/internal/ingest/ingest.go:106-109 |
+| `Internal` | `load exclusions failed` | Reading the effective exclusions failed. | control-plane/internal/ingest/ingest.go:373-376 |
+
+### `Heartbeat`
+
+```proto
+rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);   // audit.proto:156
+```
+
+**Direction:** unary request/response (audit.proto:156).
+
+**Purpose:** mark the agent online and record its version (control-plane/internal/ingest/ingest.go:398-400). The agent id is the certificate identity, or the instance id in insecure mode (control-plane/internal/ingest/ingest.go:390-396, 412).
+
+**Behaviour**
+
+- The server upserts the agent with `instance_id`, `agent_version` and the current time (control-plane/internal/ingest/ingest.go:412-413). The agent sends `crate::VERSION` as `agent_version` (agent/crates/agent-core/src/client.rs:711-720).
+- The response is an empty `HeartbeatResponse`, so `config_changed` is always `false` today (control-plane/internal/ingest/ingest.go:418). The agent refreshes its config when the flag is true (agent/crates/agent-core/src/client.rs:811-817), and heartbeats every 30 s by default (agent/crates/agent-core/src/client.rs:36-38).
+
+**Method-specific errors**
+
+| Code | Message | Cause | Evidence |
+|---|---|---|---|
+| `InvalidArgument` | `instance_id is required` | The request has an empty instance id. | control-plane/internal/ingest/ingest.go:402-404 |
+| `PermissionDenied` | `instance id does not match client certificate identity` | The claimed instance id differs from the certificate identity. | control-plane/internal/ingest/ingest.go:409-411; control-plane/internal/ingest/ingest.go:106-109 |
+| `Internal` | `record heartbeat failed` | Upserting the agent failed. | control-plane/internal/ingest/ingest.go:413-416 |
+
+### `RenewCertificate`
+
+```proto
+rpc RenewCertificate(RenewCertificateRequest) returns (RenewCertificateResponse);   // audit.proto:157
+```
+
+**Direction:** unary request/response (audit.proto:157).
+
+**Purpose:** issue a fresh client certificate for the identity of the certificate that authenticates the call (control-plane/internal/ingest/renewal.go:37-41). The agent generates a new local key and a CSR for it (agent/crates/agent-core/src/client.rs:576, 585), validates the response against that key and its identity (agent/crates/agent-core/src/client.rs:604), and installs the renewed pair (agent/crates/agent-core/src/client.rs:611).
+
+**Behaviour**
+
+- The identity is taken only from the presented certificate, never from the CSR; a CSR naming another identity is rejected (control-plane/internal/ingest/renewal.go:37-55).
+- Renewal requires a verified client certificate even in insecure mode (control-plane/internal/ingest/renewal.go:50-54).
+- The response's `not_after_unix` is computed from the issued certificate, not from request data (control-plane/internal/ingest/renewal.go:72-82, 107-119).
+
+**Method-specific errors**
+
+| Code | Message | Cause | Evidence |
+|---|---|---|---|
+| `Unimplemented` | `certificate renewal is not configured` | The server was built without a renewal signer. | control-plane/internal/ingest/renewal.go:43-45 |
+| `Unauthenticated` | `client certificate required for certificate renewal` | No verified client certificate (for example insecure mode). | control-plane/internal/ingest/renewal.go:50-54 |
+| `PermissionDenied` | `certificate renewal denied: identity revoked` | The identity is revoked. | control-plane/internal/ingest/renewal.go:58-60 |
+| `ResourceExhausted` | `certificate renewal rate limit exceeded; retry later` | The renewal rate limit was hit. | control-plane/internal/ingest/renewal.go:61-63 |
+| `InvalidArgument` | `invalid certificate request` | The CSR failed validation. | control-plane/internal/ingest/renewal.go:64-66 |
+| `Internal` | `certificate renewal failed` | Signing, recording or parsing the issued certificate failed. | control-plane/internal/ingest/renewal.go:67-76 |
+
+The agent logs these statuses by category and keeps its current certificate (agent/crates/agent-core/src/client.rs:643-692).
+
+## Messages
+
+### `AuditEvent`
+
+The canonical, engine-independent audit event (audit.proto:29-30).
+
+| # | Field | Type | Cardinality | Carries | Evidence |
+|---|---|---|---|---|---|
+| 1 | `id` | `string` | singular | Event identifier. Required: empty is invalid. | audit.proto:31; control-plane/internal/ingest/ingest.go:131, 135 |
+| 2 | `occurred_at` | `google.protobuf.Timestamp` | singular (message) | Source time in UTC. Required. | audit.proto:32-33; control-plane/internal/ingest/ingest.go:131 |
+| 3 | `received_at` | `google.protobuf.Timestamp` | singular (message) | Ingest time in UTC, set by the control plane, not the agent. The server overwrites it with its own clock. | audit.proto:34-35; control-plane/internal/ingest/ingest.go:135 |
+| 4 | `instance_id` | `string` | singular | Instance the event came from; must match the certificate identity (non-empty in insecure mode). | audit.proto:36; control-plane/internal/ingest/ingest.go:211-220 |
+| 5 | `database_name` | `optional string` | optional | Database name. Absent means server level. | audit.proto:37-38 |
+| 6 | `engine` | `Engine` | singular | Source engine. `ENGINE_UNSPECIFIED` is rejected. | audit.proto:39; control-plane/internal/ingest/ingest.go:112-116, 131-133 |
+| 7 | `category` | `Category` | singular | Normalized category. `CATEGORY_UNSPECIFIED` is rejected. | audit.proto:40; control-plane/internal/ingest/ingest.go:118-123, 131-133 |
+| 8 | `action` | `string` | singular | Normalized action, e.g. `LOGIN_FAILED`, `CREATE_TABLE`. Required. | audit.proto:41-42; control-plane/internal/ingest/ingest.go:131 |
+| 9 | `principal` | `string` | singular | Login principal, carried to `store.Event.Principal`. | audit.proto:43; control-plane/internal/ingest/ingest.go:137 |
+| 10 | `client_host` | `optional string` | optional | Client host, carried to `store.Event.ClientHost`. | audit.proto:44; control-plane/internal/ingest/ingest.go:137 |
+| 11 | `object_name` | `optional string` | optional | Object name, carried to `store.Event.ObjectName`. | audit.proto:45; control-plane/internal/ingest/ingest.go:137 |
+| 12 | `success` | `bool` | singular | Whether the audited action succeeded. | audit.proto:46; control-plane/internal/ingest/ingest.go:138 |
+| 13 | `severity` | `string` | singular | Free-form severity, carried to `store.Event.Severity`. | audit.proto:47; control-plane/internal/ingest/ingest.go:138 |
+| 14 | `session_id` | `string` | singular | Engine session id, carried to `store.Event.SessionID`. | audit.proto:48; control-plane/internal/ingest/ingest.go:138 |
+| 15 | `sequence_no` | `uint64` | singular | Ordering and deduplication key within an instance. | audit.proto:49-50; control-plane/internal/ingest/ingest.go:139 |
+| 16 | `raw` | `string` | singular | Original engine payload as JSON. | audit.proto:51-52; control-plane/internal/ingest/ingest.go:139 |
+| 17 | `application_name` | `optional string` | optional | Client application name. | audit.proto:53-54; control-plane/internal/ingest/ingest.go:139 |
+| 18 | `statement` | `optional string` | optional | Statement text captured by the engine: at most 4096 UTF-8 bytes, cut on a character boundary, with ` [truncated]` appended only when cut; absent when there was no statement. | audit.proto:55-58; agent/crates/agent-core/src/sqlserver_map.rs:35-55 |
+
+`optional` is proto3 explicit presence: an absent optional field and an empty string are distinguishable on the wire.
+
+### `ReportSummary`
+
+Acknowledges a `ReportEvents` stream (audit.proto:61-62).
+
+| # | Field | Type | Cardinality | Carries | Evidence |
+|---|---|---|---|---|---|
+| 1 | `accepted` | `uint64` | singular | Events stored plus events recognised as duplicates. | audit.proto:63; control-plane/internal/ingest/ingest.go:187, 244 |
+| 2 | `rejected` | `uint64` | singular | Events not stored: invalid, identity-rejected or store-rejected. | audit.proto:64; control-plane/internal/ingest/ingest.go:189, 213, 218, 224, 244 |
+
+The agent treats a summary as valid only when `accepted + rejected` equals the number of events it sent (agent/crates/agent-core/src/client.rs:745-749).
+
+### Inventory messages
+
+`InventoryBatch` is one chunk of a database table-inventory snapshot (audit.proto:67-68).
+
+| # | Field | Type | Cardinality | Carries | Evidence |
+|---|---|---|---|---|---|
+| 1 | `instance_id` | `string` | singular | Instance of the snapshot; required and constant per stream. | audit.proto:69; control-plane/internal/ingest/ingest.go:278-288 |
+| 2 | `database_name` | `string` | singular | Database of the snapshot; required and constant per stream. | audit.proto:70; control-plane/internal/ingest/ingest.go:290-297 |
+| 3 | `tables` | `InventoryTable` | repeated | Tables in this chunk. | audit.proto:71; control-plane/internal/ingest/ingest.go:313-332 |
+| 4 | `complete` | `bool` | singular | Marks the final batch of the snapshot. | audit.proto:72; control-plane/internal/ingest/ingest.go:298-300, 343 |
+
+`InventoryTable` is one table (audit.proto:75-76): `schema_name` (1, `string`), `table_name` (2, `string`) and `columns` (3, `repeated InventoryColumn`) (audit.proto:77-79), copied into `store.InventoryTable` (control-plane/internal/ingest/ingest.go:327-331).
+
+`InventoryColumn` is one column with its native SQL Server classification when present, empty fields otherwise (audit.proto:82-83), copied into `store.InventoryColumn` (control-plane/internal/ingest/ingest.go:317-324):
+
+| # | Field | Type | Cardinality | Carries | Evidence |
+|---|---|---|---|---|---|
+| 1 | `name` | `string` | singular | Column name. | audit.proto:85; control-plane/internal/ingest/ingest.go:317 |
+| 2 | `ordinal` | `int32` | singular | Column position. | audit.proto:86; control-plane/internal/ingest/ingest.go:318 |
+| 3 | `data_type` | `string` | singular | SQL data type. | audit.proto:87; control-plane/internal/ingest/ingest.go:319 |
+| 4 | `nullable` | `bool` | singular | Whether the column is nullable. | audit.proto:88; control-plane/internal/ingest/ingest.go:320 |
+| 5 | `is_computed` | `bool` | singular | Whether the column is computed. | audit.proto:89; control-plane/internal/ingest/ingest.go:321 |
+| 6 | `sensitivity_label` | `string` | singular | Native classification label, empty when none. | audit.proto:90; control-plane/internal/ingest/ingest.go:322 |
+| 7 | `sensitivity_information_type` | `string` | singular | Native information type, empty when none. | audit.proto:91; control-plane/internal/ingest/ingest.go:323 |
+| 8 | `sensitivity_rank` | `string` | singular | Native sensitivity rank, empty when none. | audit.proto:92; control-plane/internal/ingest/ingest.go:324 |
+
+`ReportInventorySummary` acknowledges one database snapshot (audit.proto:95-96): `tables` (1, `uint64`) and `columns` (2, `uint64`) are the totals accepted for the snapshot (audit.proto:97-98; control-plane/internal/ingest/ingest.go:356).
+
+### `AuditConfig` and `ExclusionRule`
+
+`AuditConfig` tells an agent what to audit (audit.proto:101-102).
+
+| # | Field | Type | Cardinality | Carries | Evidence |
+|---|---|---|---|---|---|
+| 1 | `instance_id` | `string` | singular | Echo of the request's instance id. | audit.proto:103; control-plane/internal/ingest/ingest.go:383 |
+| 2 | `categories` | `Category` | repeated | Categories to audit. Today fixed to `CATEGORY_LOGIN`, `CATEGORY_PERMISSION`, `CATEGORY_DDL`. | audit.proto:104; control-plane/internal/ingest/ingest.go:384 |
+| 3 | `exclusions` | `ExclusionRule` | repeated | Effective exclusion rules (enabled global plus instance). | audit.proto:105-106; control-plane/internal/ingest/ingest.go:372-379 |
+| 4 | `config_refresh_seconds` | `int32` | singular | How often to refresh the config, in seconds. The server sends 60. | audit.proto:107-108; control-plane/internal/ingest/ingest.go:42, 386 |
+
+`ExclusionRule` drops matching events at the agent (audit.proto:111-112):
+
+| # | Field | Type | Cardinality | Carries | Evidence |
+|---|---|---|---|---|---|
+| 1 | `id` | `string` | singular | Rule identifier from the store. | audit.proto:113; control-plane/internal/ingest/ingest.go:379 |
+| 2 | `field` | `string` | singular | One of `principal`, `database`, `action`, `object`, `client_host`, `application`. | audit.proto:114-115; agent/crates/agent-core/src/exclusions.rs:250-259 |
+| 3 | `pattern` | `string` | singular | Case-insensitive glob: `*` matches any run of characters, `?` exactly one. | audit.proto:116-117; agent/crates/agent-core/src/exclusions.rs:114 |
+
+> Inferred: the `field` comment is the contract, but the matching semantics (which SQL Server column each field tests, case-insensitivity, NULL as `''`) are implemented only on the agent side, so the two must be kept aligned by review.
+
+### Request and response messages
+
+`FetchConfigRequest` (audit.proto:120-122): `instance_id` (1, `string`), required by the server (control-plane/internal/ingest/ingest.go:362-364).
+
+`HeartbeatRequest` (audit.proto:124-127): `instance_id` (1, `string`), required (control-plane/internal/ingest/ingest.go:402-404); `agent_version` (2, `string`), stored with the agent (control-plane/internal/ingest/ingest.go:412-413).
+
+`HeartbeatResponse` (audit.proto:129-132): `config_changed` (1, `bool`), true when the agent should call `FetchConfig` again (audit.proto:130-131). The server returns an empty message, so it is false today (control-plane/internal/ingest/ingest.go:418).
+
+`RenewCertificateRequest` (audit.proto:134-137): `csr_pem` (1, `bytes`), a CSR signed by a locally generated agent key (audit.proto:134-136).
+
+`RenewCertificateResponse` (audit.proto:139-145):
+
+| # | Field | Type | Cardinality | Carries | Evidence |
+|---|---|---|---|---|---|
+| 1 | `certificate_pem` | `bytes` | singular | The renewed client certificate, PEM. | audit.proto:141; control-plane/internal/ingest/renewal.go:78-80 |
+| 2 | `chain_pem` | `bytes` | singular | The certificate chain, PEM. | audit.proto:142; control-plane/internal/ingest/renewal.go:78-81 |
+| 3 | `not_after_unix` | `int64` | singular | `NotAfter` of the issued certificate in UTC Unix seconds. | audit.proto:143-144; control-plane/internal/ingest/renewal.go:72-82, 107-119 |
+
+## Enums
+
+`Engine` is the database engine an event originated from (audit.proto:10-11):
+
+| Name | Number | Store string | Evidence |
+|---|---|---|---|
+| `ENGINE_UNSPECIFIED` | 0 | — (rejected) | audit.proto:12; control-plane/internal/ingest/ingest.go:112-116, 131-133 |
+| `ENGINE_SQL_SERVER` | 1 | `sql_server` | audit.proto:13; control-plane/internal/ingest/ingest.go:113 |
+| `ENGINE_POSTGRES` | 2 | `postgres` | audit.proto:14; control-plane/internal/ingest/ingest.go:114 |
+| `ENGINE_MYSQL` | 3 | `mysql` | audit.proto:15; control-plane/internal/ingest/ingest.go:115 |
+| `ENGINE_ORACLE` | 4 | `oracle` | audit.proto:16; control-plane/internal/ingest/ingest.go:116 |
+
+`Category` is the normalized audit event category (audit.proto:19-20):
+
+| Name | Number | Store string | Evidence |
+|---|---|---|---|
+| `CATEGORY_UNSPECIFIED` | 0 | — (rejected) | audit.proto:21; control-plane/internal/ingest/ingest.go:118-123, 131-133 |
+| `CATEGORY_LOGIN` | 1 | `login` | audit.proto:22; control-plane/internal/ingest/ingest.go:119 |
+| `CATEGORY_DDL` | 2 | `ddl` | audit.proto:23; control-plane/internal/ingest/ingest.go:120 |
+| `CATEGORY_DML` | 3 | `dml` | audit.proto:24; control-plane/internal/ingest/ingest.go:121 |
+| `CATEGORY_PERMISSION` | 4 | `permission` | audit.proto:25; control-plane/internal/ingest/ingest.go:122 |
+| `CATEGORY_ADMIN` | 5 | `admin` | audit.proto:26; control-plane/internal/ingest/ingest.go:123 |
+
+On the gRPC wire proto3 encodes enums as numbers. At the storage and JSON edges they become strings, as required by the repository rules (control-plane/internal/ingest/ingest.go:112-123; [engineering standards](../engineering-standards.md), §4).
+
+## buf module layout
+
+| File | Content |
+|---|---|
+| `proto/buf.yaml` | `version: v2`; one module with `path: .` (the module root is `proto/`); `lint.use: STANDARD`; `breaking.use: FILE` (proto/buf.yaml:1-9). |
+| `proto/buf.gen.yaml` | `version: v2`; local plugins `protoc-gen-go` and `protoc-gen-go-grpc`, both writing to `../control-plane/internal/pb` with `paths=source_relative` (proto/buf.gen.yaml:1-8). |
+
+The package `audit.v1` lives at `proto/audit/v1/audit.proto` (audit.proto:4), which is the layout `STANDARD` lint expects. The `go_package` option points at the generated Go package (audit.proto:8).
+
+Consumers of the generated stubs:
+
+- **Go (control plane):** `buf generate` writes `audit.pb.go` and `audit_grpc.pb.go` under `control-plane/internal/pb/audit/v1/` (proto/buf.gen.yaml:3-8). `controld` registers the ingest server on them (control-plane/cmd/controld/main.go:278-279), and `ingest.Server` implements the service interface (control-plane/internal/ingest/ingest.go:47).
+- **Rust (agent):** there is no buf plugin for Rust. `build.rs` runs `tonic_build::compile_protos("../../../proto/audit/v1/audit.proto")` with a vendored `protoc` (agent/crates/agent-core/build.rs:3-10), and the generated module is included as `pb` (agent/crates/agent-core/src/lib.rs:42-45). The reporter consumes it as `AuditServiceClient` (agent/crates/agent-core/src/client.rs:8-10).
+
+Generated Go files are never edited by hand ([engineering standards](../engineering-standards.md), §4).
+
+## Compatibility rules
+
+The contract evolves additively and backward-compatibly only (docs/engineering-standards.md §4; `proto/buf.yaml:7-9`):
+
+- Add fields, messages or enum values. Never remove, renumber, retype or reuse a field number; mark retired numbers `reserved`. No field is `reserved` today.
+- A breaking change requires a new package version, `audit/v2`, never an edit to `v1`.
+- `buf lint` (`STANDARD`) and `buf breaking` (`FILE`) must pass before merge.
+- A new engine must not need a contract change beyond additive enum/value support.
+- Enums are serialized as strings at the API/JSON/storage edges, not as numbers.
+- `optional` labels are part of the contract because they carry presence. Keep them: an absent `database_name` means server level, which is not the same as an empty string.
+
+> Inferred: dropping an `optional` label changes presence semantics even though the field number stays the same, so it is not an additive change; the `FILE` breaking check is the gate that catches it.
+
+## Open questions
+
+- Owner of this document: TBD (owner: repository maintainer).
+- `Postgres`, `MySQL` and `Oracle` engine values exist in the contract (audit.proto:14-16) and are mapped by ingest (control-plane/internal/ingest/ingest.go:114-116), but the agent only produces SQL Server events (agent/crates/agent-core/src/sqlserver_map.rs). Whether other engines are planned is TBD (owner: product).

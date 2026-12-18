@@ -1,0 +1,518 @@
+---
+title: Control-plane HTTP API
+owner: TBD
+sources:
+  - control-plane/internal/api/**
+verified: 60577a0
+status: current
+---
+
+# Control-plane HTTP API
+
+The control plane (`controld`) exposes a JSON API under `/api/` and serves the
+embedded web UI at `/`. The HTTP listener is loopback-only by construction:
+the configuration rejects non-loopback listen addresses, and every request is
+Host-checked to defend against DNS rebinding (`control-plane/internal/api/doc.go:1`).
+
+All routes are registered in one place, `(*server).routes`
+(`control-plane/internal/api/handler.go:187`), and the mux and the policy table
+are both built from that list, so no route exists without an access policy
+(`handler.go:223` `newMux`). This document is generated from that registration
+and the handlers behind it; nothing here is a promise the code does not make.
+
+## Access model
+
+### Credentials
+
+Every `/api` request except `/api/auth/login` must carry
+`Authorization: Bearer <token>` (`auth.go:79` `isAPIPath`, `auth.go:162`
+`bearerToken`). The token is one of two kinds:
+
+| Credential | How it is checked | Principal | Expiry |
+|---|---|---|---|
+| Admin token | SHA-256 compared in constant time with the configured token (`auth.go:126`) | username `admin`, display name `Administrator`, role `admin`, method `admin_token` | none |
+| Directory session | SHA-256 hash looked up in the session store (`auth.go:resolvePrincipal` `SessionByHash`) | the session's username, display name and role (`ldap` method) | the session's `expires_at` |
+
+The admin token is break-glass: it is not a session, so it cannot be logged out
+or listed. When no admin token is configured, only sessions can authenticate
+(`auth.go:83-84` comment). Expired sessions are deleted on access and rejected with
+401; a session whose role is neither `admin` nor `viewer` is rejected with 401
+(`auth.go:142-151`). `last_seen_at` is touched at most once per minute
+(`auth.go:152`, `sessionTouchEvery` in `auth.go:23`).
+
+### Route policies
+
+Each route declares one policy (`auth.go:47-61`):
+
+| Policy | Value | Who may call |
+|---|---|---|
+| `accessPublic` | `access{public: true}` (`auth.go:47`) | anyone, no token |
+| `accessAdmin` | `access{}` (`auth.go:48`) | admin only (zero value; viewer predicate nil) |
+| `accessReadOnly` | viewer only when `r.Method == GET` (`auth.go:49`) | viewer for GET, admin always |
+| `accessAnyRole` | viewer always (`auth.go:52`) | any authenticated role |
+| `accessInstances` | viewer only for GET on `/api/instances/{id}` or `/api/instances/{id}/scripts` (`auth.go:55-61`) | viewer for those two reads, admin always |
+
+An `admin` principal is always allowed; a `viewer` is allowed only when the
+policy's viewer predicate accepts the request (`auth.go:110`). Because
+`accessReadOnly` keys on the HTTP method, every POST, PUT, PATCH and DELETE
+under a `read-only` pattern is admin-only even when the handler itself would
+accept the method for any role.
+
+### Middleware and errors
+
+The chain is `withHSTS(requireAllowedHosts(authenticate(...)))` (`handler.go:175`).
+
+| Condition | Response |
+|---|---|
+| Host header is neither loopback nor in the configured allowlist | 403 `{"error":"host not allowed"}` (`handler.go:256`) |
+| Missing, malformed, unknown or expired credential | 401, `WWW-Authenticate: Bearer`, `{"error":"unauthorized"}` (`auth.go:106-107`) |
+| Authenticated but the role/policy denies the request | 403 `{"error":"forbidden"}` (`auth.go:111`) |
+| Session store failure while resolving a token | 500 `{"error":"internal server error"}` (`auth.go:103`) |
+| Request over TLS | adds `Strict-Transport-Security: max-age=31536000` (`handler.go:235` `withHSTS`) |
+
+If `mux.Handler` resolves a request to a pattern with no policy entry, the zero
+`access` value applies, which is admin-only; the code comments name mux
+redirects as such a case (`auth.go:92-94`). The static UI is not under `/api/`
+and therefore skips authentication entirely (`auth.go:88`).
+
+### Login throttling
+
+`POST /api/auth/login` is throttled per normalized username and per client IP
+(`login.go:98` `handleLogin`). A locked key gets 429 with a `Retry-After` header
+and `{"error":"too many failed login attempts; try again later"}`
+(`login.go:123-124`). Failed logins are padded to a timing floor
+(`defaultLoginFailureDelay`, 750 ms in `handler.go:89`). The throttle limits
+and windows live in the `control-plane/internal/auth` package
+(`auth.NewThrottle`, `auth.ThrottleIPMaxFailures`) and are not restated here.
+
+## Routes by area
+
+The **Handler** column gives the registration line in `handler.go` followed by
+the function that serves it. Sub-routes are dispatched inside the handler named
+in the row.
+
+### Auth and session
+
+| Method | Path | Access | Handler |
+|---|---|---|---|
+| POST | `/api/auth/login` | public | `handler.go:189` → `login.go:98` `handleLogin` |
+| GET | `/api/auth/me` | any role | `handler.go:190` → `login.go:195` `handleMe` |
+| POST | `/api/auth/logout` | any role | `handler.go:191` → `login.go:207` `handleLogout` |
+| GET | `/api/session` | read-only | `handler.go:192` → `auth.go:169` `handleSession` |
+
+- **Login.** The directory must be enabled, otherwise 503
+  `{"error":"directory login is not configured"}` (`login.go:105`). The body is
+  `{"username": "...", "password": "..."}` (`loginRequest`, decoded by
+  `decodeStrict`). Other outcomes: 401
+  `{"error":"invalid username or password"}` for bad credentials, 403
+  `{"error":"user is not in an allowed group"}`, 502
+  `{"error":"directory unavailable"}` for directory failures, and 200 with
+  `{"token", "expires_at", "user"}` (`loginResponse`). The session lifetime is
+  the stored directory `session_hours`, defaulting to 8
+  (`defaultSessionHours`, `login.go:17`).
+- **Me.** Returns `{"user", "expires_at", "method"}` (`meResponse`);
+  `expires_at` is `null` for the admin token and `method` is `ldap` or
+  `admin_token`.
+- **Logout.** Deletes the caller's session when the caller is a session and
+  returns `{"ok": true}`; for the admin token it only returns `{"ok": true}`
+  (`login.go:207-225`).
+- **Session probe.** `GET /api/session` returns `{"ok": true}`; it exists so the
+  UI can validate a candidate token (`auth.go:169`).
+
+All four handlers enforce their own method and answer 405 with an `Allow`
+header when it is wrong (`requireGET`, `handler.go:294`; `methodNotAllowed`,
+`alarms.go:171`).
+
+### Events
+
+| Method | Path | Access | Handler |
+|---|---|---|---|
+| GET | `/api/events` | read-only | `handler.go:193` → `handler.go:363` `handleEvents` |
+| GET | `/api/events/{id}` | read-only | `handler.go:194` → `handler.go:447` `handleEventByID` |
+
+`GET /api/events` query parameters (`handleEvents`):
+
+| Parameter | Meaning |
+|---|---|
+| `instance` | instance ID |
+| `database` | database name |
+| `category` | one of `login`, `ddl`, `dml`, `permission`, `admin` (`validCategories`, `handler.go:62`) |
+| `action` | action name |
+| `object` | exact, case-insensitive `object_name` match |
+| `statement` | exact, case-insensitive match on the truncated statement text |
+| `label` | trimmed exact, case-insensitive match on a followed-table label or inventory column sensitivity label |
+| `q` | substring search |
+| `success` | `true` or `false` |
+| `from`, `to` | RFC3339 timestamps |
+| `limit` | positive integer, clamped to `store.MaxEventLimit` |
+| `offset` | non-negative integer |
+
+Validation errors are 400 with these exact messages: `unknown category`,
+`success must be true or false`, `from must be RFC3339`, `to must be RFC3339`,
+`limit must be a positive integer`, `offset must be a non-negative integer`
+(`handler.go:handleEvents`).
+
+The response is `{"items": [...], "total": n, "limit": n, "offset": n}`
+(`eventsResponse`). Each item is an `eventResponse` with `id`, `occurred_at`,
+`received_at`, `instance_id`, `database_name`, `engine`, `category`, `action`,
+`principal`, `client_host`, `object_name`, `success`, `severity`, `session_id`,
+`sequence_no`, `raw`, `application_name` and `statement` (`handler.go:303`).
+Timestamps are UTC RFC3339Nano (`handler.go:469`).
+
+`GET /api/events/{id}` returns one `eventResponse`, 404
+`{"error":"event not found"}` when the ID is unknown (`handler.go:458`), and 404
+`{"error":"not found"}` for an empty or nested ID (`handler.go:451-455`).
+
+### Overview and dashboard
+
+| Method | Path | Access | Handler |
+|---|---|---|---|
+| GET | `/api/overview` | read-only | `handler.go:204` → `handler.go:623` `handleOverview` |
+| GET | `/api/dashboard` | read-only | `handler.go:205` → `dashboard.go:143` `handleDashboard` |
+
+- **Overview.** Query: `instance`, `database`, `from`, `to` (RFC3339; invalid
+  values are 400 `from must be RFC3339` / `to must be RFC3339`). Response:
+  `event_count`, `events_by_category`, `agents_online`, `last_event_at`,
+  `version` (`overviewResponse`). `agents_online` is scoped by `instance`, or
+  by every instance that has the requested `database` (`handler.go:handleOverview`).
+- **Dashboard.** Query: `range` (`1h`, `24h`, `7d`, `30d`, `all`; default
+  `24h`), `instance`, `database`. An invalid range is 400
+  `{"error":"range must be 1h, 24h, 7d, 30d or all"}` (`dashboard.go:153`).
+  The response (`dashboardResponse`) has top-level keys `range`
+  (`from`, `to`, `bucket_seconds`), `totals` (`events`, `failed`,
+  `failed_logins`, `ddl`, `permission`), `previous` (nullable; `events`,
+  `failed`, `failed_logins`, `ddl`, `permission_changes`), `by_category`
+  (`login`, `ddl`, `dml`, `permission`, `admin`), `series` (`t`, `login`,
+  `ddl`, `dml`, `permission`, `admin`, `failed`), `top_failed_principals`,
+  `top_failed_hosts`, `recent_changes`, `fleet`, `incidents`, `by_database`,
+  `top_objects`, `top_applications`, `recent_incidents`, `agents_by_version`,
+  `certs_expiring_30d` and `instances_without_inventory`.
+
+### Alarms and incidents
+
+| Method | Path | Access | Handler |
+|---|---|---|---|
+| GET, POST | `/api/alarm-rules` | read-only | `handler.go:206` → `alarms.go:176` `handleAlarmRules` |
+| GET, POST, PATCH, DELETE | `/api/alarm-rules/preview`, `/api/alarm-rules/{id}`, `/api/alarm-rules/{id}/preview` | read-only | `handler.go:207` → `alarms.go:347` `handleAlarmRuleByID` |
+| GET | `/api/incidents` | read-only | `handler.go:208` → `alarms.go:418` `handleIncidents` |
+| POST | `/api/incidents/{id}/ack`, `/api/incidents/{id}/resolve` | read-only | `handler.go:209` → `alarms.go:460` `handleIncidentSub` |
+
+Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
+
+| Method | Path | Dispatch |
+|---|---|---|
+| POST | `/api/alarm-rules/preview` | `alarms.go:361` → `alarms.go:300` `handleAlarmPreview` |
+| PATCH, DELETE | `/api/alarm-rules/{id}` | `alarms.go:handleAlarmRuleByID` (PATCH at `alarms.go:367`); patches `enabled` / `silence_minutes` or deletes |
+| GET | `/api/alarm-rules/{id}/preview` | `alarms.go:354` → `alarms.go:321` `handleSavedAlarmPreview` |
+
+- **Rule shape.** `alarmRuleResponse`: `id`, `name`, `filter`, `group_by`,
+  `threshold`, `window_seconds`, `silence_minutes`, `notify_channel`,
+  `notify_target`, `enabled`, `created_at`. `POST /api/alarm-rules` accepts
+  `name`, `filter`, `group_by`, `threshold`, `window_seconds`,
+  `silence_minutes`, `notify_channel`, `notify_target`
+  (`createAlarmRuleRequest`) and answers 201 with the rule
+  (`alarms.go:233`).
+- **Notification validation** (`validNotify`, `alarms.go:196`): 400
+  `notify_channel must be log, webhook, email or slack`; for webhook and slack
+  `notify_target must be an http or https URL for <channel>`; for email
+  `notify_target must list at least one email address for email` or
+  `notify_target must be a comma-separated list of valid email addresses for email`.
+  Email also requires SMTP configuration: 400
+  `email notifications require SMTP configuration (Settings > SMTP)`
+  (`alarms.go:243`).
+- **Rule patch.** Body `{"enabled": bool, "silence_minutes": int}`; 400
+  `enabled or silence_minutes is required` or
+  `silence_minutes must be non-negative`; 200 with the updated rule; 404
+  `{"error":"alarm rule not found"}`; DELETE answers 204 with no body
+  (`alarms.go:handleAlarmRuleByID`).
+- **Preview.** `POST /api/alarm-rules/preview` body: `filter`, `group_by`,
+  `threshold`, `window_seconds`, `range` (`previewAlarmRuleRequest`). The saved
+  preview takes `?range=`. Both answer `alarmPreviewResponse`: `range`
+  (`from`, `to`), `matched`, `total`, `threshold`, `window_seconds`,
+  `group_by`, `groups` (`key`, `count`, `last_at`, `breaching`),
+  `breaching_groups`, `sample` (events). An invalid range is 400
+  `{"error":"range must be 1h, 24h, 7d, 30d or all"}` (`alarms.go:289`, message at `alarms.go:294`).
+- **Incidents list.** Query: `status` (`open`, `ack`, `resolved`, `all`;
+  default is open plus acknowledged) and `rule_id`; a bad status is 400
+  `{"error":"status must be open, ack, resolved or all"}` (`alarms.go:435`).
+  Response items: `id`, `rule_id`, `rule_name`, `group_key`, `status`,
+  `event_count`, `opened_at`, `last_event_at`, `closed_at`
+  (`incidentResponse`). The stored status `acknowledged` is exposed as `ack`
+  (`alarms.go:123`).
+- **Incident actions.** Non-POST is 405 with `Allow: POST`; a malformed path is
+  404; an unknown incident is 404 `{"error":"incident not found"}`; a resolved
+  incident is 409 `{"error":"incident already resolved"}`; a race between read
+  and update is 409 `{"error":"incident state changed"}`; success is 200 with
+  the updated incident (`alarms.go:handleIncidentSub`).
+
+### Instances, agents and databases
+
+| Method | Path | Access | Handler |
+|---|---|---|---|
+| GET, POST | `/api/instances` | read-only | `handler.go:195` → `handler.go:515` `handleInstances` |
+| GET, PATCH | `/api/instances/{id}` | instances | `handler.go:196` → `factory.go:220` `handleInstanceSub` |
+| GET | `/api/instances/{id}/certificates` | instances (admin only) | `factory.go:238` → `factory.go:341` `handleCertificates` |
+| POST | `/api/instances/{id}/revoke` | instances (admin only) | `factory.go:238` → `factory.go:341` `handleCertificates` |
+| GET | `/api/instances/{id}/scripts` | instances (viewer allowed) | `factory.go:242` → `factory.go:474` `handleScripts` |
+| GET | `/api/instances/{id}/scripts/{name}` | instances (admin only) | `factory.go:242` → `factory.go:474` `handleScripts` |
+| GET | `/api/instances/{id}/agent-bundle` | instances (admin only) | `factory.go:251` → `factory.go:220` `handleInstanceSub` |
+| GET | `/api/instances/{id}/agent-installer` | instances (admin only) | `factory.go:251` → `factory.go:412` `serveInstaller` |
+| GET | `/api/agents` | read-only | `handler.go:203` → `handler.go:592` `handleAgents` |
+| GET | `/api/databases` | read-only | `handler.go:197` → `handler.go:552` `handleDatabases` |
+
+- **Instance list.** `GET` returns an array of `instanceResponse`: `id`,
+  `name`, `engine`, `host`, `port`, `environment`, `categories`,
+  `event_count`, `last_event_at`, `agent_status`, `agent_last_seen_at`,
+  `revoked`, `revoked_at` (`handler.go:499`). `POST` creates one through the
+  agent factory (`factory.go:121` `handleCreateInstance`).
+- **Agents.** Array of `agentResponse`: `id`, `instance_id`, `version`,
+  `status`, `online`, `last_seen_at`, `latest_version`, `update_available`,
+  `revoked`, `revoked_at` (`handler.go:572`). `online` means the agent was seen
+  within `agentOnlineWindow` (2 minutes, `handler.go:70`).
+- **Databases.** `?instance=<id>` filters; response items are `instance_id`,
+  `database_name`, `event_count`, `last_event_at` (`handler.go:545`).
+- **Instance detail.** `GET /api/instances/{id}` answers
+  `createdInstanceResponse` or 404 `{"error":"instance not found"}`;
+  `PATCH` accepts the pointer fields `name`, `host`, `port`, `environment`,
+  `sql_username`, `sql_password`, `categories`, `audit_path`, `sql_auth`
+  (`updateInstanceRequest`, `factory.go:49`) and answers 200 with the detail
+  or 404. Both require the agent factory to be configured; otherwise 503
+  `{"error":"agent factory is not configured"}` (`factory.go:77`).
+- **Certificates and revoke.** `GET .../certificates` returns
+  `certificatesResponse`: `instance_id`, `revoked`, `revoked_at`,
+  `revoked_reason`, `certificates` (`serial`, `kind`, `identity`,
+  `not_before`, `not_after`, `issued_at`, `revoked_at`, `revoked_reason`).
+  `POST .../revoke` takes `{"reason": "..."}` (trimmed, required, at most 200
+  runes: 400 `reason is required` / `reason must be at most 200 characters`)
+  and then returns the same certificate listing (`factory.go:handleCertificates`).
+- **Scripts.** `GET .../scripts` returns the catalogue as JSON from
+  `factory.Scripts()`. `GET .../scripts/{name}?<options>` returns T-SQL as
+  `text/plain; charset=utf-8`; `download=1` adds a
+  `Content-Disposition: attachment` header. Unknown script names are 404
+  `{"error":"script not found"}`; option validation errors are 400
+  (`factory.go:474-520`). The catalogue payload and the option names are owned
+  by `control-plane/internal/factory`; request/response detail beyond the
+  content types is TBD (owner: factory package).
+- **Agent downloads.** Both require `?os=windows|linux` (400
+  `os must be windows or linux`), a known instance (404
+  `instance not found`), and the binary on disk (503
+  `agent binary not available: expected <path>`;
+  `setup stub not available: expected <path>` for the Windows installer).
+  The bundle is `application/zip` named
+  `sqlaudit-agent-<id>-<os>.zip`; the installer is
+  `application/vnd.microsoft.portable-executable` named
+  `sqlaudit-agent-setup-<id>.exe` on Windows or `application/x-sh` named
+  `sqlaudit-agent-<id>.run` on Linux. Both set `Cache-Control: no-store`
+  (`factory.go:handleInstanceSub`, `factory.go:serveInstaller`).
+
+### Exclusions
+
+| Method | Path | Access | Handler |
+|---|---|---|---|
+| GET, POST | `/api/exclusions` | read-only | `handler.go:210` → `exclusions.go:104` `handleExclusions` |
+| GET, POST, PATCH, DELETE | `/api/exclusions/preview`, `/api/exclusions/suggestions`, `/api/exclusions/{id}` | read-only | `handler.go:211` → `exclusions.go:146` `handleExclusionSub` |
+
+| Method | Path | Dispatch |
+|---|---|---|
+| POST | `/api/exclusions/preview` | `exclusions.go:150` → `exclusions.go:189` `handleExclusionPreview` |
+| GET | `/api/exclusions/suggestions` | `exclusions.go:152` → `exclusions.go:210` `handleExclusionSuggestions` |
+| PATCH, DELETE | `/api/exclusions/{id}` | `exclusions.go:155` → `exclusions.go:159` `handleExclusionByID` |
+
+- **Rule shape.** `exclusionResponse`: `id`, `scope`, `instance_id`, `field`,
+  `pattern`, `enabled`, `note`, `created_at`, `updated_at`. `POST` accepts
+  `scope`, `instance_id`, `field`, `pattern`, `enabled`, `note` and answers 201
+  (`createExclusionRequest`, `exclusions.go:124`). `PATCH` accepts `pattern`,
+  `enabled`, `note`; an empty patch is 400
+  `pattern, enabled or note is required`; `DELETE` answers 204
+  (`exclusions.go:159-185`).
+- **Preview.** Body `field`, `pattern`, `instance_id`, `range`
+  (`previewExclusionRequest`); response `matched`, `total`, `range`, `samples`
+  (`value`, `count`).
+- **Suggestions.** Query `instance`, `range`; response `range`, `total`,
+  `fields` (each field maps to items `value`, `count`, `excluded`).
+- **Errors** (`exclusionErr`, `exclusions.go:89`): 400 with the store's
+  validation message, 400 `range must be 24h, 7d or 30d` for a bad range, 404
+  `instance not found`, 404 `exclusion rule not found`.
+
+### Settings
+
+| Method | Path | Access | Handler |
+|---|---|---|---|
+| GET, PUT | `/api/settings/smtp` | admin | `handler.go:214` → `settings.go:89` `handleSMTPSettings` |
+| POST | `/api/settings/smtp/test` | admin | `handler.go:215` → `settings.go:192` `handleSMTPTest` |
+| GET, PUT | `/api/settings/ldap` | admin | `handler.go:216` → `ldap_settings.go:86` `handleLDAPSettings` |
+| POST | `/api/settings/ldap/test` | admin | `handler.go:217` → `ldap_settings.go:215` `handleLDAPTest` |
+
+- **SMTP.** `GET` returns `host`, `port`, `user`, `password_set`, `from`,
+  `tls` and, only on load failure, `load_error` (`smtpResponse`,
+  `settings.go:27`). `PUT` accepts any of `host`, `port`, `user`, `password`,
+  `from`, `tls` (`smtpPutRequest`). Empty host clears the settings. Port must
+  be 1-65535, TLS one of `starttls`, `tls`, `none` (empty means `starttls`), and
+  changing host, port or user with a stored password requires resending it:
+  400 `password required when host, port or user changes` (`settings.go:putSMTP`).
+  While stored settings are unreadable, only an explicit clear is accepted:
+  503 `smtp settings unavailable; restart controld after fixing the database`
+  (`settings.go:37`). `POST .../test` takes optional `{"to": "..."}`; errors
+  are 400 `SMTP is not configured`,
+  400 `no recipient: provide to, or configure from or user`, 400
+  `to must be a comma-separated list of valid email addresses`, and 502
+  `SMTP test failed: <category>`; success is `{"ok": true}`
+  (`settings.go:handleSMTPTest`).
+- **LDAP.** `GET` returns `enabled`, `url`, `start_tls`,
+  `insecure_skip_verify`, `ca_pem`, `bind_dn`, `bind_password_set`, `base_dn`,
+  `user_filter`, `admin_group_dn`, `viewer_group_dn`, `session_hours`
+  (`ldapResponse`, `ldap_settings.go:26`); the bind password is never
+  returned. `PUT` accepts those fields as pointers except the password, which
+  is write-only (`ldapPutRequest`). Validation messages (`validateLDAP`,
+  `ldap_settings.go:182`) include `user_filter must contain {username}`,
+  `ca_pem must contain a PEM certificate`,
+  `session_hours must be between 1 and 720`, `base_dn is required when enabled`
+  and `admin_group_dn or viewer_group_dn is required when enabled`; changing
+  URL or bind DN requires resending the bind password
+  (`bind_password required when url or bind_dn changes`). `POST .../test`
+  takes `{"username": "...", "password": "..."}` and answers 200
+  `{"ok": true, "user": ...}`, 400 `directory is not configured`, 400
+  `username and password are required`, 401
+  `invalid username or password`, 403
+  `user is not in an allowed group`, or 502 `directory test failed: <err>`
+  (`ldap_settings.go:215-250`).
+
+### Storage and backup
+
+| Method | Path | Access | Handler |
+|---|---|---|---|
+| GET, PATCH | `/api/storage` | read-only | `handler.go:212` → `storage.go:72` `handleStorage` |
+| POST | `/api/backup` | admin | `handler.go:213` → `storage.go:146` `handleBackup` |
+
+- **Storage.** `GET` returns `events`, `db_bytes`, `wal_bytes`,
+  `oldest_event_at`, `newest_event_at`, `retention_days`
+  (`storageResponse`). `PATCH` takes `{"retention_days": n}` (required
+  integer, `0` or positive) and returns `{"retention_days": n}`; errors are 415
+  `content type must be application/json`, 400
+  `retention_days is required`, `retention_days must be an integer` or
+  `retention_days must be 0 or a positive integer` (`storage.go:decodeRetentionPatch`).
+- **Backup.** `POST` takes `{"passphrase": "..."}` and returns an encrypted
+  archive as `application/octet-stream`, attachment
+  `sqlaudit-backup-<YYYYMMDD-HHMMSS>.sqlbackup`, `Cache-Control: no-store`.
+  Passphrase length errors are 400
+  `passphrase must be at least 12 characters` /
+  `passphrase must be at most 1024 characters`; a database larger than the
+  in-memory cap is 413
+  `database too large for an in-memory backup; stop the service and copy the data directory`
+  (`storage.go:170-173`). The archive contents (`controld.db` snapshot,
+  `ca.crt`, `ca.key.enc`, optional `master.key`, `manifest.json`) are built in
+  `storage.go:243` `buildBackup` and described by `backupManifest`.
+
+### Inventory and followed tables
+
+| Method | Path | Access | Handler |
+|---|---|---|---|
+| GET | `/api/inventories/databases` | read-only | `handler.go:198` → `tables.go:135` `handleInventoryDatabases` |
+| GET | `/api/inventories/tables` | read-only | `handler.go:199` → `tables.go:154` `handleInventoryTables` |
+| GET, POST, DELETE | `/api/followed-tables` | read-only | `handler.go:200` → `tables.go:205` `handleFollowedTables` |
+| GET | `/api/followed-tables/summary` | read-only | `handler.go:201` → `tables.go:299` `handleFollowedTablesSummary` |
+| GET | `/api/followed-tables/script` | admin | `handler.go:202` → `tables.go:339` `handleFollowedTablesScript` |
+
+- **Inventories.** `GET /api/inventories/databases` returns
+  `{"items": [{"instance_id", "database_name", "tables", "columns", "updated_at"}]}`
+  (`tables.go:41`). `GET /api/inventories/tables?instance_id=<id>&database_name=<name>`
+  requires both parameters (400
+  `instance_id and database_name are required`) and returns
+  `{"items": [{"schema_name", "table_name", "columns", "followed"}], "total": n}`
+  (`tables.go:handleInventoryTables`); columns carry `name`, `ordinal`, `data_type`,
+  `nullable`, `is_computed`, `sensitivity_label`,
+  `sensitivity_information_type`, `sensitivity_rank`.
+- **Followed tables.** `GET` returns `{"items": [...]}` with items
+  `instance_id`, `database_name`, `schema_name`, `table_name`, `actions`,
+  `label`, `created_at`, `updated_at`, `status`, `last_event_at`,
+  `events_since_followed` (`tables.go:77`). `POST` takes those four key fields
+  plus `actions` and `label`; 400
+  `instance_id, database_name, schema_name and table_name are required`,
+  400 `invalid action`, 400 `label must be at most 64 characters`, 404
+  `table not found in inventory` (`tables.go:handleCreateFollowedTable`). `DELETE` takes the four
+  key fields as query parameters, answers `{"deleted": true}` or 404
+  `followed table not found` (`tables.go:278`).
+- **Summary.** Query `instance_id`, `database_name`, `schema_name`,
+  `table_name` (all required) and `range` (default 24h, validated by
+  `store.ValidTableSummaryRange`; bad values are 400
+  `range must be 1h, 24h, 7d, 30d or all`). Response: `range`, `events`,
+  `last_event_at`, `by_action`, `by_principal` (`tables.go:91`).
+- **Script.** Query `instance_id`, `database_name`; 404
+  `no followed tables` when none are followed, 404 `instance not found`, and
+  the generated T-SQL is served as `text/plain; charset=utf-8` with
+  `Cache-Control: no-store` (`tables.go:handleFollowedTablesScript`).
+
+### Catch-all
+
+| Method | Path | Access | Handler |
+|---|---|---|---|
+| any | `/api/`, `/api` | any role | `handler.go:218-219` → `handler.go:290` `handleNotFound` |
+
+Unmatched `/api` paths answer 404 `{"error":"not found"}`. Because the policy
+is `accessAnyRole`, an authenticated viewer sees the same 404 as an admin; no
+authentication still yields 401 first (`auth.go:106-107`).
+
+## UI mount
+
+The embedded web UI is mounted at `/` on the same mux:
+`mux.Handle("/", newStaticHandler())` (`handler.go:230`). `staticFS` embeds the
+`static` directory (`//go:embed static`, `handler.go:23`) and contains
+`index.html`, `assets/` (the built SPA JS and CSS), `favicon.ico`,
+`favicon.svg` and `apple-touch-icon.png` (`control-plane/internal/api/static/`).
+`newStaticHandler` serves it with `http.FileServer(http.FS(sub))`
+(`handler.go:280`): it is public (no token), still subject to the Host check,
+and there is no SPA fallback in the handler, so a path that is not a real file
+is the file server's 404.
+
+## Common conventions
+
+- **JSON envelope.** Success bodies are the objects and arrays described
+  above. Errors are always `{"error": "<message>"}` (`writeError`,
+  `handler.go:712`), with `Content-Type: application/json` (`writeJSON`,
+  `handler.go:706`).
+- **Method errors.** 405 carries an `Allow` header (`requireGET`,
+  `handler.go:294`; `methodNotAllowed`, `alarms.go:171`).
+- **Body limits and decoding.** Mutating endpoints cap the body at 64 KiB
+  (`maxCreateBodyBytes`, `factory.go:23`) and reject unknown JSON fields.
+  `decodeInstanceRequest` (`factory.go:87`), `decodeJSONBody`
+  (`alarms.go:150`) and `decodeRetentionPatch` (`storage.go:106`) also require
+  `Content-Type: application/json` (415
+  `content type must be application/json`); `decodeStrict`
+  (`settings.go:70`) does not check the content type. Oversized bodies are 413
+  `request body too large`; malformed JSON is 400 `invalid JSON body`.
+- **Timestamps.** Most timestamps are UTC RFC3339Nano (`formatTime`,
+  `handler.go:469`); dashboard range bounds and storage timestamps use
+  RFC3339 (`dashboard.go:179`, `storage.go:64`).
+- **Text and binary endpoints.** Scripts are `text/plain`, the agent bundle is
+  a ZIP, the installer is an executable or shell script, and the backup is an
+  encrypted octet-stream; all set `Cache-Control: no-store`.
+
+## Compatibility notes
+
+- The API is unversioned: no route has a version segment
+  (`handler.go:189-219`), so a client is coupled to the `controld` it talks to.
+- Access is fail-closed: a future route registered without a policy entry is
+  admin-only, and the registration test
+  (`control-plane/internal/api/routes_internal_test.go`) fails when a route is
+  added without a reviewed policy.
+- The viewer role is read-only by HTTP method, not by route: any POST, PUT,
+  PATCH or DELETE under a `read-only` pattern requires the admin role.
+- The admin bearer token is a permanent, sessionless credential; revoking it
+  means changing the configured token.
+- The Host allowlist applies to the UI as well as the API; a reverse proxy must
+  send an allowed Host or configure one (`WithAllowedHTTPHosts`).
+- `verified` in the front matter is the commit this document was checked
+  against; `docs-check` reports the document stale when a file matching
+  `control-plane/internal/api/**` changes after it.
+
+## Open questions
+
+- Owner of the HTTP API contract is TBD (owner: TBD).
+- Public versioning/deprecation policy for the unversioned routes is TBD
+  (owner: TBD).
+- CORS policy is not implemented in `internal/api`; whether one is needed is
+  TBD (owner: TBD).
+- Rate limiting beyond login throttling is not implemented in `internal/api`;
+  whether it is needed is TBD (owner: TBD).
+- The script catalogue payload and script option names are owned by
+  `control-plane/internal/factory`; they are TBD here (owner: factory package).
