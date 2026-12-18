@@ -195,8 +195,8 @@ S38. `docs/api/` documents both endpoints, `update_target`, and
 - T5 (S13-S16) writer, apply the host update from the API and the desktop, commit: b6a876e
 - T6 (S17-S21) writer, serve the agent update over gRPC, commit: 1927c90
 - T7 (S22-S24) writer, agent fetches and stages its update, commit: 7fd6031
-- T8 (S25-S32) writer, agent applies the staged update with confirmation and rollback, commit: pending
-- T9 (S33-S38) writer, operator target per agent in the control plane and desktop, commit: pending
+- T8 (S25-S32) writer, agent applies the staged update with confirmation and rollback, commit: 6a3f863 + fix 3a7298b
+- T9 (S33-S38) writer, operator target per agent in the control plane and desktop, commit: eeb656b
 
 ## Log
 
@@ -275,3 +275,14 @@ L16 (user choice): "Esperar T8 + T9 (recomendado)". 0.1.19 ships only after T8
 and T9, so hosts and agents on 0.1.18 need a single manual install; automatic
 updates start with 0.1.20. Release steps after T9: PR to main, bump VERSION to
 0.1.19, tag v0.1.19 (first real run of the release workflow).
+L17 (T8 verifier on 6a3f863): restore paths could leave no agent-bin.exe (P1-P3,
+P6), a failed swap deleted the old .previous, pending.json was written after the
+swap, and a failed confirm removal re-armed the rollback timeout. Fixed in 3a7298b
+(verified .previous copy and pending.json before the swap, every restore fallback
+tried, rollback staged first, sticky confirmation). Remaining documented window: a
+crash between the two swap renames leaves no agent-bin.exe; recovery is manual.
+L18 (T9 accepted, eeb656b): S33-S38 met. Probes: viewer 403, unauthenticated 401,
+caller-supplied target ignored, migration 0014 leaves existing rows and the other
+schema objects byte-identical, a heartbeat cannot touch another agent's target.
+Notes: a heartbeat reporting `dev` clears a pending target; DELETE of an unknown
+agent is 204; the mTLS identity branch and the GUI were read, not run.
