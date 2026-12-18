@@ -144,6 +144,30 @@ message RenewCertificateResponse {
   int64 not_after_unix = 3;
 }
 
+// GetAgentUpdateInfoRequest asks for the agent update the control plane serves.
+message GetAgentUpdateInfoRequest {}
+
+// GetAgentUpdateInfoResponse describes the agent binary DownloadAgentUpdate
+// streams. version is the control-plane product version the binary was built
+// with, sha256 is the lowercase hex digest of the exact served bytes and size
+// is their length in bytes.
+message GetAgentUpdateInfoResponse {
+  bool available = 1;
+  string version = 2;
+  string sha256 = 3;
+  uint64 size = 4;
+}
+
+// DownloadAgentUpdateRequest asks for the agent binary.
+message DownloadAgentUpdateRequest {}
+
+// DownloadAgentUpdateResponse is one chunk of the agent binary. Concatenating
+// every chunk of one stream yields the exact file described by
+// GetAgentUpdateInfo; no chunk exceeds 1 MiB.
+message DownloadAgentUpdateResponse {
+  bytes data = 1;
+}
+
 service AuditService {
   // buf:lint:ignore RPC_REQUEST_STANDARD_NAME
   // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
@@ -155,4 +179,8 @@ service AuditService {
   rpc FetchConfig(FetchConfigRequest) returns (AuditConfig);
   rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
   rpc RenewCertificate(RenewCertificateRequest) returns (RenewCertificateResponse);
+  // Agent self-update: describe and stream the agent binary this control plane
+  // serves. Both use the same agent mTLS authentication as every other RPC.
+  rpc GetAgentUpdateInfo(GetAgentUpdateInfoRequest) returns (GetAgentUpdateInfoResponse);
+  rpc DownloadAgentUpdate(DownloadAgentUpdateRequest) returns (stream DownloadAgentUpdateResponse);
 }
