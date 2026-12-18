@@ -19,7 +19,7 @@ sources:
   - desktop/src/auth.rs
   - desktop/src/api.rs
   - proto/audit/v1/audit.proto
-verified: 60577a0
+verified: 1769dc3
 status: current
 ---
 

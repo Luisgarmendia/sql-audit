@@ -12,7 +12,7 @@ sources:
   - agent/crates/agent-bin/src/*.rs
   - desktop/src/*.rs
   - web/src/**
-verified: 60577a0
+verified: 1769dc3
 status: current
 ---
 

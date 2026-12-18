@@ -6,7 +6,7 @@ sources:
   - control-plane/internal/rules/engine.go
   - control-plane/internal/api/alarms.go
   - control-plane/internal/store/migrations/0001_init.sql
-verified: 60577a0
+verified: 1769dc3
 status: current
 ---
 
@@ -37,16 +37,16 @@ stateDiagram-v2
 
 | From | To | Trigger | Guard | Code |
 |---|---|---|---|---|
-| none | `open` | engine tick sees a group with `COUNT(*) >= threshold` in the window | no incident with status `open` or `acknowledged` for `(rule_id, group_key)` | `OpenIncident` (`alarms.go:522`) called from `evaluateRule` (`control-plane/internal/rules/engine.go:74`) |
-| `open` | `open` (refresh) | next tick, group still breaching | incident found in the active map by group key | `UpdateIncident` (`alarms.go:548`) from `engine.go:69` |
+| none | `open` | engine tick sees a group with `COUNT(*) >= threshold` in the window | no incident with status `open` or `acknowledged` for `(rule_id, group_key)` | `OpenIncident` (`alarms.go:547`) called from `evaluateRule` (`control-plane/internal/rules/engine.go:74`) |
+| `open` | `open` (refresh) | next tick, group still breaching | incident found in the active map by group key | `UpdateIncident` (`alarms.go:573`) from `engine.go:69` |
 | `acknowledged` | `acknowledged` (refresh) | next tick, group still breaching | same | `UpdateIncident` from `engine.go:69` |
-| `open` | `acknowledged` | `POST /api/incidents/id/ack` | stored status is `open` | `AckIncident` (`alarms.go:556`) via `handleIncidentSub` (`control-plane/internal/api/alarms.go`) |
+| `open` | `acknowledged` | `POST /api/incidents/id/ack` | stored status is `open` | `AckIncident` (`alarms.go:581`) via `handleIncidentSub` (`control-plane/internal/api/alarms.go`) |
 | `acknowledged` | `acknowledged` | `POST /api/incidents/id/ack` | status is already `acknowledged`; the API skips the store update | `handleIncidentSub` (comment: "ack of an acknowledged incident is a no-op") |
-| `open` | `resolved` | `POST /api/incidents/id/resolve` | status is not `resolved` (API pre-check) | `ResolveIncident` (`alarms.go:588`) via `handleIncidentSub` |
+| `open` | `resolved` | `POST /api/incidents/id/resolve` | status is not `resolved` (API pre-check) | `ResolveIncident` (`alarms.go:613`) via `handleIncidentSub` |
 | `acknowledged` | `resolved` | `POST /api/incidents/id/resolve` | status is not `resolved` | `ResolveIncident` via `handleIncidentSub` |
 | `open` | `resolved` | engine tick | group not breaching and `now - last_event_at >= window` | `ResolveIncident` from `evaluateRule` (`engine.go:95-99`) |
 | `acknowledged` | `resolved` | engine tick | same | `ResolveIncident` from `evaluateRule` |
-| `open` (`notified_at` NULL) | `open` (`notified_at` set) | notification delivered | a notifier exists for the channel and `Notify` returns nil | `MarkIncidentNotified` (`alarms.go:563`) from `engine.go:90` |
+| `open` (`notified_at` NULL) | `open` (`notified_at` set) | notification delivered | a notifier exists for the channel and `Notify` returns nil | `MarkIncidentNotified` (`alarms.go:588`) from `engine.go:90` |
 
 Enum values in use:
 
@@ -58,7 +58,7 @@ Enum values in use:
 
 `resolved` is terminal: no code path moves an incident out of it. A later
 breach for the same rule and group opens a new incident because the
-`OpenIncident` guard only looks at `open` and `acknowledged` (`alarms.go:534`).
+`OpenIncident` guard only looks at `open` and `acknowledged` (`alarms.go:559`).
 
 ## Findings
 
@@ -72,7 +72,7 @@ breach for the same rule and group opens a new incident because the
   but the asymmetry is easy to miss for clients.
 - Incident resolution compares the engine clock (`now`) with
   `last_event_at`, which is `MAX(occurred_at)` from `audit_events`
-  (`CountGroups`, `alarms.go:288`), i.e. the agent's event timestamp. Clock
+  (`CountGroups`, `alarms.go:313`), i.e. the agent's event timestamp. Clock
   skew between an agent and `controld` delays or advances resolution.
 - `notified_at` is persisted and used for the silence window but is not part
   of `incidentResponse` (`control-plane/internal/api/alarms.go`), so operators

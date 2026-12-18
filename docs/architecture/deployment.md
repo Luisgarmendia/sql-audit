@@ -11,7 +11,7 @@ sources:
   - control-plane/internal/store/*.go
   - desktop/src/bin/**
   - agent/crates/agent-bin/src/*.rs
-verified: 60577a0
+verified: 1769dc3
 status: current
 ---
 

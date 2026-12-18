@@ -7,7 +7,7 @@ sources:
   - control-plane/internal/store/settings.go
   - control-plane/internal/store/migrations/0001_init.sql
   - control-plane/internal/store/migrations/0006_alarm_notifications.sql
-verified: 60577a0
+verified: 1769dc3
 status: current
 ---
 
@@ -52,7 +52,7 @@ erDiagram
 The foreign key is enforced (`_pragma=foreign_keys(1)`,
 `control-plane/internal/store/store.go:60`) and there is no
 `ON DELETE CASCADE`: `DeleteRule` removes the incidents itself in a
-transaction (`control-plane/internal/store/alarms.go:259`).
+transaction (`control-plane/internal/store/alarms.go:284`).
 
 ## Data dictionary
 
@@ -65,22 +65,26 @@ Nano (`formatTime`, `control-plane/internal/api/handler.go:469`).
 | Field | Type | Meaning | Valid values | Who writes it |
 |---|---|---|---|---|
 | `alarm_rules.id` | TEXT PRIMARY KEY | rule identifier | 32 lowercase hex chars from `crypto/rand` (`newID`) | `CreateRule` (`alarms.go:152`) |
-| `alarm_rules.name` | TEXT NOT NULL | display name, also used in notifications | non-blank after trim (`validateRule`) | `CreateRule` |
-| `alarm_rules.filter` | TEXT NOT NULL | JSON-encoded `AlarmFilter` | see [Alarm filter](#alarm-filter) | `CreateRule` |
-| `alarm_rules.group_by` | TEXT NOT NULL | JSON array of event columns that form a group | at least one of `principal`, `instance_id`, `database_name`, `client_host`, `action` (`groupColumns`, `alarms.go`) | `CreateRule` |
-| `alarm_rules.threshold` | INTEGER NOT NULL, `CHECK (threshold > 0)` | matching events in one group needed to breach | > 0 | `CreateRule` |
-| `alarm_rules.window_seconds` | INTEGER NOT NULL, `CHECK (window_seconds > 0)` | sliding window length | > 0 | `CreateRule` |
-| `alarm_rules.silence_minutes` | INTEGER NOT NULL DEFAULT 0 | per rule/group notification silence | >= 0 | `CreateRule`, `SetRuleSilenceMinutes` |
-| `alarm_rules.notify_channel` | TEXT NOT NULL | delivery channel | `log`, `webhook`, `email`, `slack` (`validNotify`, `control-plane/internal/api/alarms.go`; no DB check) | `CreateRule` |
-| `alarm_rules.notify_target` | TEXT NOT NULL | channel target | webhook/slack: `http://` or `https://` URL; email: comma-separated addresses; `log`: unused | `CreateRule` |
-| `alarm_rules.enabled` | INTEGER NOT NULL DEFAULT 1, `CHECK (enabled IN (0, 1))` | rule is evaluated when 1 | `0`, `1` | `CreateRule` (API always sets 1), `SetRuleEnabled` |
-| `alarm_rules.created_at` | TEXT NOT NULL | creation time | `timeLayout` | `CreateRule` |
+| `alarm_rules.name` | TEXT NOT NULL | display name, also used in notifications | non-blank after trim (`validateRule`) | `CreateRule`, `UpdateRule` |
+| `alarm_rules.filter` | TEXT NOT NULL | JSON-encoded `AlarmFilter` | see [Alarm filter](#alarm-filter) | `CreateRule`, `UpdateRule` |
+| `alarm_rules.group_by` | TEXT NOT NULL | JSON array of event columns that form a group | at least one of `principal`, `instance_id`, `database_name`, `client_host`, `action` (`groupColumns`, `alarms.go`) | `CreateRule`, `UpdateRule` |
+| `alarm_rules.threshold` | INTEGER NOT NULL, `CHECK (threshold > 0)` | matching events in one group needed to breach | > 0 | `CreateRule`, `UpdateRule` |
+| `alarm_rules.window_seconds` | INTEGER NOT NULL, `CHECK (window_seconds > 0)` | sliding window length | > 0 | `CreateRule`, `UpdateRule` |
+| `alarm_rules.silence_minutes` | INTEGER NOT NULL DEFAULT 0 | per rule/group notification silence | >= 0 | `CreateRule`, `SetRuleSilenceMinutes`, `UpdateRule` |
+| `alarm_rules.notify_channel` | TEXT NOT NULL | delivery channel | `log`, `webhook`, `email`, `slack` (`validNotify`, `control-plane/internal/api/alarms.go`; no DB check) | `CreateRule`, `UpdateRule` |
+| `alarm_rules.notify_target` | TEXT NOT NULL | channel target | webhook/slack: `http://` or `https://` URL; email: comma-separated addresses; `log`: unused | `CreateRule`, `UpdateRule` |
+| `alarm_rules.enabled` | INTEGER NOT NULL DEFAULT 1, `CHECK (enabled IN (0, 1))` | rule is evaluated when 1 | `0`, `1` | `CreateRule` (API always sets 1), `SetRuleEnabled`, `UpdateRule` |
+| `alarm_rules.created_at` | TEXT NOT NULL | creation time | `timeLayout` | `CreateRule` (kept by `UpdateRule`) |
+
+`UpdateRule` (`control-plane/internal/store/alarms.go:182`) validates with
+`validateRule` like `CreateRule`, replaces every editable column and keeps
+`id` and `created_at`; a rejected update leaves the stored rule unchanged.
 
 ### `alarm_incidents`
 
 | Field | Type | Meaning | Valid values | Who writes it |
 |---|---|---|---|---|
-| `alarm_incidents.id` | TEXT PRIMARY KEY | incident identifier | 32 lowercase hex chars (`newID`) | `OpenIncident` (`alarms.go:522`) |
+| `alarm_incidents.id` | TEXT PRIMARY KEY | incident identifier | 32 lowercase hex chars (`newID`) | `OpenIncident` (`alarms.go:547`) |
 | `alarm_incidents.rule_id` | TEXT NOT NULL REFERENCES `alarm_rules(id)` | owning rule | an existing rule id | `OpenIncident` |
 | `alarm_incidents.group_key` | TEXT NOT NULL | group identity as a JSON object of `group_by` field to value, in field order | e.g. `{"principal":"sa"}` (`GroupKey`, `alarms.go`) | `OpenIncident` |
 | `alarm_incidents.status` | TEXT NOT NULL | lifecycle state | `open`, `acknowledged`, `resolved` (`IncidentOpen`/`IncidentAcknowledged`/`IncidentResolved`, `alarms.go:17-19`; no DB check) | `OpenIncident` (`open`), `AckIncident`, `ResolveIncident` |
@@ -93,7 +97,7 @@ Nano (`formatTime`, `control-plane/internal/api/handler.go:469`).
 Only `idx_alarm_incidents_rule_id` exists (`0001_init.sql:74`). There is no
 unique index for an active incident; uniqueness of one active incident per
 `(rule_id, group_key)` is enforced by the `INSERT ... WHERE NOT EXISTS` in
-`OpenIncident` (`alarms.go:529-534`) plus the engine's in-memory check
+`OpenIncident` (`alarms.go:554-559`) plus the engine's in-memory check
 (`control-plane/internal/rules/engine.go:evaluateRule`).
 
 ## Alarm filter
