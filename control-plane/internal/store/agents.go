@@ -3,8 +3,11 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
+
+	"github.com/sqlaudit/control-plane/internal/version"
 )
 
 // AgentStatusOnline is the status stored for an agent that just reported in.
@@ -20,6 +23,9 @@ type Agent struct {
 	// RevokedAt is the revocation time of the agent's instance (ListAgents
 	// only); zero when not revoked.
 	RevokedAt time.Time
+	// UpdateTarget is the version the operator asked this agent to update to;
+	// empty when none.
+	UpdateTarget string
 }
 
 // UpsertAgent records that an agent was seen at now: it bootstraps the
@@ -79,8 +85,8 @@ func (s *Store) TouchAgent(ctx context.Context, agentID, instanceID string, now 
 func (s *Store) GetAgent(ctx context.Context, agentID string) (Agent, error) {
 	var a Agent
 	var seen sql.NullString
-	err := s.db.QueryRowContext(ctx, `SELECT id, instance_id, version, status, last_seen_at
-		FROM agents WHERE id = ?`, agentID).Scan(&a.ID, &a.InstanceID, &a.Version, &a.Status, &seen)
+	err := s.db.QueryRowContext(ctx, `SELECT id, instance_id, version, status, last_seen_at, update_target
+		FROM agents WHERE id = ?`, agentID).Scan(&a.ID, &a.InstanceID, &a.Version, &a.Status, &seen, &a.UpdateTarget)
 	if err != nil {
 		return Agent{}, fmt.Errorf("get agent %s: %w", agentID, err)
 	}
@@ -90,4 +96,49 @@ func (s *Store) GetAgent(ctx context.Context, agentID string) (Agent, error) {
 		}
 	}
 	return a, nil
+}
+
+// SetAgentUpdateTarget records the version the agent should update to. It
+// returns an error wrapping sql.ErrNoRows when the agent does not exist.
+func (s *Store) SetAgentUpdateTarget(ctx context.Context, agentID, target string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE agents SET update_target = ? WHERE id = ?`, target, agentID)
+	if err != nil {
+		return fmt.Errorf("set update target of agent %s: %w", agentID, err)
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return fmt.Errorf("set update target of agent %s: %w", agentID, sql.ErrNoRows)
+	}
+	return nil
+}
+
+// ClearAgentUpdateTarget removes the agent's update target; it is a no-op for
+// an agent without one or an unknown agent.
+func (s *Store) ClearAgentUpdateTarget(ctx context.Context, agentID string) error {
+	if _, err := s.db.ExecContext(ctx, `UPDATE agents SET update_target = '' WHERE id = ?`, agentID); err != nil {
+		return fmt.Errorf("clear update target of agent %s: %w", agentID, err)
+	}
+	return nil
+}
+
+// ResolveAgentUpdateTarget returns the agent's update target when the reported
+// version is strictly older than it. Otherwise it returns "" and, when a target
+// was set, clears it (the agent reached or passed it).
+func (s *Store) ResolveAgentUpdateTarget(ctx context.Context, agentID, reportedVersion string) (string, error) {
+	var target string
+	if err := s.db.QueryRowContext(ctx, `SELECT update_target FROM agents WHERE id = ?`, agentID).Scan(&target); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", nil
+		}
+		return "", fmt.Errorf("read update target of agent %s: %w", agentID, err)
+	}
+	if target == "" {
+		return "", nil
+	}
+	if version.StrictlyNewer(target, reportedVersion) {
+		return target, nil
+	}
+	if err := s.ClearAgentUpdateTarget(ctx, agentID); err != nil {
+		return "", err
+	}
+	return "", nil
 }

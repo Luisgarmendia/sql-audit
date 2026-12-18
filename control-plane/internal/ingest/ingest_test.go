@@ -327,3 +327,44 @@ func TestReportEventsOnlyInvalidDoesNotTouchAgent(t *testing.T) {
 		t.Fatal("agent created although no event was accepted")
 	}
 }
+
+func TestHeartbeatApplyUpdateVersion(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name, reported, want string
+		cleared              bool
+	}{
+		{"strictly older gets the target", "1.0.0", "1.2.0", false},
+		{"equal clears", "1.2.0", "", true},
+		{"newer clears", "1.3.0", "", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, st := setup(t)
+			if _, err := c.Heartbeat(ctx, &pb.HeartbeatRequest{InstanceId: "inst1", AgentVersion: "1.0.0"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.SetAgentUpdateTarget(ctx, "inst1", "1.2.0"); err != nil {
+				t.Fatal(err)
+			}
+			resp, err := c.Heartbeat(ctx, &pb.HeartbeatRequest{InstanceId: "inst1", AgentVersion: tc.reported})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.GetApplyUpdateVersion() != tc.want {
+				t.Fatalf("apply_update_version = %q, want %q", resp.GetApplyUpdateVersion(), tc.want)
+			}
+			a, _ := st.GetAgent(ctx, "inst1")
+			if tc.cleared && a.UpdateTarget != "" || !tc.cleared && a.UpdateTarget != "1.2.0" {
+				t.Fatalf("stored target = %q", a.UpdateTarget)
+			}
+		})
+	}
+	t.Run("no target stays empty", func(t *testing.T) {
+		c, _ := setup(t)
+		resp, err := c.Heartbeat(ctx, &pb.HeartbeatRequest{InstanceId: "inst1", AgentVersion: "1.0.0"})
+		if err != nil || resp.GetApplyUpdateVersion() != "" || resp.GetConfigChanged() {
+			t.Fatalf("resp %+v err %v", resp, err)
+		}
+	})
+}

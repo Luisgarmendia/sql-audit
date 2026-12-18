@@ -32,6 +32,9 @@ type Store interface {
 	ListInstances(ctx context.Context) ([]store.Instance, error)
 	ListDatabases(ctx context.Context, instanceID string) ([]store.Database, error)
 	ListAgents(ctx context.Context) ([]store.Agent, error)
+	GetAgent(ctx context.Context, agentID string) (store.Agent, error)
+	SetAgentUpdateTarget(ctx context.Context, agentID, target string) error
+	ClearAgentUpdateTarget(ctx context.Context, agentID string) error
 	Dashboard(ctx context.Context, p store.DashboardParams) (store.Dashboard, error)
 	AlarmStore
 	ExclusionStore
@@ -219,6 +222,7 @@ func (s *server) routes() []route {
 		{"/api/followed-tables/summary", s.handleFollowedTablesSummary, accessReadOnly},
 		{"/api/followed-tables/script", s.handleFollowedTablesScript, accessAdmin},
 		{"/api/agents", s.handleAgents, accessReadOnly},
+		{"/api/agents/", s.handleAgentSub, accessAdmin},
 		{"/api/update", s.handleUpdate, accessReadOnly},
 		{"/api/update/apply", s.handleUpdateApply, accessAdmin},
 		{"/api/overview", s.handleOverview, accessReadOnly},
@@ -600,6 +604,7 @@ type agentResponse struct {
 	UpdateAvailable bool    `json:"update_available"`
 	Revoked         bool    `json:"revoked"`
 	RevokedAt       *string `json:"revoked_at"`
+	UpdateTarget    string  `json:"update_target"`
 }
 
 func isAgentOnline(lastSeen, now time.Time) bool {
@@ -627,6 +632,7 @@ func (s *server) handleAgents(w http.ResponseWriter, r *http.Request) {
 			Online: isAgentOnline(a.LastSeenAt, now), LastSeenAt: formatTimePtr(a.LastSeenAt),
 			LatestVersion: s.version, UpdateAvailable: version.UpdateAvailable(a.Version, s.version),
 			Revoked: !a.RevokedAt.IsZero(), RevokedAt: formatTimePtr(a.RevokedAt),
+			UpdateTarget: a.UpdateTarget,
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
