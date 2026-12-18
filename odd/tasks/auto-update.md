@@ -70,3 +70,7 @@ needs no JSON canonicalization.
 L6 (slice): T2 shipped as the single work unit b073c0a, 704 authored lines
 (update package + signer + workflow + docs, tests alongside). Kept as one commit
 because it is one trust contract; split at publish time if the review prefers.
+L7 (verifier advisories, T2 accepted): ParseEnvelope tolerates unknown fields and
+duplicate keys (Go keeps the last key_id). Nothing bypasses key_id or signature
+checks today, but a Rust client must not disagree on duplicate keys: T3 specs strict
+envelope parsing in both languages.
