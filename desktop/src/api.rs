@@ -2498,6 +2498,19 @@ pub fn create_rule(base: &str, token: &str, tls: &TlsConfig, body: &Value) -> Re
     send_action(base, token, tls, "POST", "/api/alarm-rules", Some(body))
 }
 
+/// `PUT /api/alarm-rules/{id}`: replaces a rule with the same body as create
+/// plus its enabled state. `created_at` is preserved by the control plane.
+pub fn update_rule(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    id: &str,
+    body: &Value,
+) -> Result<(), String> {
+    let path = format!("/api/alarm-rules/{}", encode_query_value(id));
+    send_action(base, token, tls, "PUT", &path, Some(body))
+}
+
 pub const PREVIEW_PATH: &str = "/api/alarm-rules/preview";
 
 pub fn saved_preview_path(id: &str, range: PreviewRange) -> String {
@@ -3034,6 +3047,14 @@ pub fn rule_body(draft: &RuleDraft) -> Result<Value, String> {
         "notify_target": target,
         "silence_minutes": silence_minutes,
     }))
+}
+
+/// Builds the `PUT /api/alarm-rules/{id}` body: the create payload plus the
+/// rule's enabled state (the create endpoint always enables new rules).
+pub fn rule_update_body(draft: &RuleDraft, enabled: bool) -> Result<Value, String> {
+    let mut body = rule_body(draft)?;
+    body["enabled"] = Value::Bool(enabled);
+    Ok(body)
 }
 
 /// Builds the `POST /api/alarm-rules/preview` body from the rule form.
@@ -4242,6 +4263,43 @@ mod tests {
         assert_eq!(
             rule_body(&d).unwrap_err(),
             "La URL del webhook debe empezar por http:// o https://"
+        );
+    }
+
+    #[test]
+    fn rule_update_body_keeps_create_fields_and_adds_enabled() {
+        let filter: RuleFilter = serde_json::from_value(json!({
+            "statement":[{"contains":"DELETE"},{"not_contains":"WHERE"}],
+            "unknown":{"x":1}
+        }))
+        .unwrap();
+        let draft = RuleDraft {
+            name: "Burst".into(),
+            filter: RuleFilterForm::from_filter(&filter),
+            group_by: vec!["principal".into()],
+            threshold: "5".into(),
+            window_minutes: "10".into(),
+            channel: "log".into(),
+            target: String::new(),
+            silence_minutes: "0".into(),
+        };
+        let body = rule_update_body(&draft, false).unwrap();
+        assert_eq!(body["name"], "Burst");
+        assert_eq!(body["enabled"], false);
+        assert_eq!(body["window_seconds"], 600);
+        assert_eq!(body["silence_minutes"], 0);
+        assert_eq!(
+            body["filter"]["statement"],
+            json!([{"contains":"DELETE"},{"not_contains":"WHERE"}])
+        );
+        assert_eq!(body["filter"]["unknown"], json!({"x":1}));
+        assert_eq!(rule_update_body(&draft, true).unwrap()["enabled"], true);
+
+        let mut invalid = draft;
+        invalid.name = " ".into();
+        assert_eq!(
+            rule_update_body(&invalid, true).unwrap_err(),
+            "El nombre es obligatorio"
         );
     }
 
