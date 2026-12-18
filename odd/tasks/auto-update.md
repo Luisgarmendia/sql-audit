@@ -302,3 +302,8 @@ all-fallbacks-failed rollback state, the `.previous` move fallback and that
 `pending.json` stays on failure. Accepted: the failed binary may run up to 3 more
 starts after a failed rollback (bounded by the attempt limit); the service exit code
 is read from code, not observed on a real service.
+L20 (user choice, verbatim): "Un PR, revisión por commits (recomendado)". Full suite
+green before the push (go vet/test, buf lint, agent and desktop test/clippy/fmt; no
+key file ever committed). Opened PR #1
+(https://github.com/Luisgarmendia/sql-audit/pull/1), 26 commits. Remaining after
+review: merge, bump VERSION to 0.1.19, tag v0.1.19.
