@@ -93,7 +93,7 @@ rollback: run the previous version's installer from the GitHub releases page.
 - T2 (S1, S6-S8) writer, ed25519 signing in CI + Go verifier, commit: b073c0a
 - T3 (S9-S11) writer, host update check + `/api/update`, commit: 5574b10
 - T4 (S12) writer, desktop update status, commit: f6aba3b
-- T5 (S13-S16) writer, apply the host update from the API and the desktop, commit: pending
+- T5 (S13-S16) writer, apply the host update from the API and the desktop, commit: b6a876e
 
 ## Log
 
@@ -130,3 +130,11 @@ probes. Slice: T3 = 5574b10, 966 authored lines; split at publish time.
 L10 (T4 accepted): desktop update status committed f6aba3b, 250 authored lines.
 Risk: none (UI only; state logic unit tested, the GPUI layout is not). No
 independent verifier for this slice; `cargo test` (328+42+57) and clippy are green.
+L11 (verifier, T5 accepted): S13-S16 met; advisories: the Windows detached
+launcher is compile-checked only (the real installer is never run here), the
+production Applier.Client is nil so http.DefaultClient has no timeout and a
+stalled download holds the apply lock until the request context ends, and GET
+can offer while apply 409s if a release names an invalid installer. `/quiet`
+keeps data and configuration but re-registers the service with default
+parameters for non-default installs. Follow-ups before agent updates: applier
+client timeout and installer-parameter preservation.
