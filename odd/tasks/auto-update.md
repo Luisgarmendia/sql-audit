@@ -31,7 +31,7 @@ preinstalled toolchains and `gh` over third-party actions.
 
 ## Tasks
 
-- T1 (S1-S5) writer, release workflow + `release` target + update descriptor, commit: pending
+- T1 (S1-S5) writer, release workflow + `release` target + update descriptor, commit: b3e3331
 
 ## Log
 
@@ -40,3 +40,7 @@ L2 (user, verbatim): "ok analicemos lo que tenemos y dale"
 L3 (decision): phased delivery. Phase 1 is T1 (tag-driven release pipeline,
 unsigned `latest.json`). Signing needs a human-owned key and lands with the host
 updater; then the agent pull-update.
+L4 (incident, evidence: reflog): while T1 was in flight the worktree was switched to
+`main` and `main` was fast-forwarded to `docs/architecture-docs` outside this session;
+the T1 commit landed on `main` as b3e3331. Recovered: `feat/auto-update` now holds
+b3e3331 and `main` was restored to `origin/main` (3f8016b).
