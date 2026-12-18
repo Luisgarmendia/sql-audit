@@ -126,15 +126,20 @@ S26. When a heartbeat response names a version equal to the staged binary's
 version, the agent re-verifies the staged file's size and sha256, then applies it:
 it stops collection and reporting through the normal shutdown path (an in-flight
 flush completes, an in-flight download is cancelled, the disk buffer is never
-discarded), renames `agent-bin.exe` to `agent-bin.exe.previous`, moves the staged
-file to `agent-bin.exe`, writes `agent-update/pending.json`
-`{"from":"<old version>","to":"<new version>","attempts":0}` and exits with a
-non-zero service exit code so the configured service recovery restarts it. Any other
-named version, or a failed re-verification, applies nothing and is logged. It never
-calls `remove_existing_service` or re-registers the service.
+discarded), copies the running `agent-bin.exe` to `agent-bin.exe.previous` and
+checks the copy's digest, writes `agent-update/pending.json`
+`{"from":"<old version>","to":"<new version>","attempts":0}`, renames
+`agent-bin.exe` to `agent-bin.exe.replaced`, moves the staged file to
+`agent-bin.exe` and exits with a non-zero service exit code so the configured
+service recovery restarts it. Any other named version, or a failed re-verification,
+applies nothing and is logged. It never calls `remove_existing_service` or
+re-registers the service.
 
-S27. If a step of the swap fails, the agent restores the original
-`agent-bin.exe`, removes `pending.json` and keeps running the current version.
+S27. If a step of the swap fails, the agent tries every restore fallback (rename
+`.replaced` back, copy `.replaced`, copy `.previous`); once the original
+`agent-bin.exe` is back it removes `pending.json` and keeps running the current
+version. If every fallback fails, `pending.json` is kept and the exact file state is
+logged.
 
 S28. On startup with `pending.json` present and the running version equal to its
 `to`, the agent increments `attempts` before connecting. The first successful
@@ -142,10 +147,13 @@ heartbeat confirms the update: `pending.json` is removed and
 `agent-bin.exe.previous` is kept for a manual rollback.
 
 S29. Rollback: when `attempts` exceeds 3, or 10 minutes pass after start without a
-successful heartbeat while unconfirmed, the agent renames the running binary to
-`agent-bin.exe.failed`, restores `agent-bin.exe.previous` to `agent-bin.exe`, records
-the rejected version in `agent-update/rejected.json`, removes `pending.json` and
-exits non-zero so recovery restarts the previous binary.
+successful heartbeat while unconfirmed, the agent records the rejected version in
+`agent-update/rejected.json`, stages a copy of `agent-bin.exe.previous`, renames the
+running binary to `agent-bin.exe.failed`, moves the staged copy to `agent-bin.exe`,
+removes `pending.json` and exits non-zero so recovery restarts the previous binary.
+When the copy cannot be made it moves `.previous` itself (a runnable binary wins
+over keeping the manual rollback copy). If every fallback fails, `pending.json` is
+kept and the exact file state is logged.
 
 S30. A version listed in `rejected.json` is never staged or applied again; a newer
 version is.
@@ -286,3 +294,11 @@ caller-supplied target ignored, migration 0014 leaves existing rows and the othe
 schema objects byte-identical, a heartbeat cannot touch another agent's target.
 Notes: a heartbeat reporting `dev` clears a pending target; DELETE of an unknown
 agent is 204; the mTLS identity branch and the GUI were read, not run.
+L19 (T8 re-verification of 3a7298b): P1-P4, P6, confirm and is_rejected closed by
+fault-injection probes; 192 tests pass. Blockers were documentation only: S26/S27/S29
+still described the pre-fix sequence (updated here to the implemented copy-first
+design), and docs/operations/agent-update.md omitted the rollback crash window, the
+all-fallbacks-failed rollback state, the `.previous` move fallback and that
+`pending.json` stays on failure. Accepted: the failed binary may run up to 3 more
+starts after a failed rollback (bounded by the attempt limit); the service exit code
+is read from code, not observed on a real service.
