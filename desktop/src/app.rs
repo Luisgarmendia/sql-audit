@@ -361,6 +361,7 @@ const RULE_WINDOW_FIELD: usize = RULE_THRESHOLD_FIELD + 1;
 const RULE_CHANNEL_FIELD: usize = RULE_WINDOW_FIELD + 1;
 const RULE_TARGET_FIELD: usize = RULE_CHANNEL_FIELD + 1;
 const RULE_SILENCE_FIELD: usize = RULE_TARGET_FIELD + 1;
+const RULE_FILTER_EXTRA_START: usize = RULE_SILENCE_FIELD + 1;
 
 fn success_label(success: Option<bool>) -> &'static str {
     match success {
@@ -488,6 +489,8 @@ struct TextForm {
     /// Filter keys loaded from an existing rule that the form does not edit;
     /// they are merged back when the draft is built.
     filter_base: api::RuleFilterForm,
+    /// Filter key of every extra condition field pair, in field order.
+    filter_extra_keys: Vec<usize>,
 }
 
 impl TextForm {
@@ -515,6 +518,7 @@ impl TextForm {
             submitting: false,
             editing_id: None,
             filter_base: api::RuleFilterForm::default(),
+            filter_extra_keys: Vec::new(),
         }
     }
 
@@ -557,6 +561,7 @@ impl TextForm {
             submitting: false,
             editing_id: Some(instance.id.clone()),
             filter_base: api::RuleFilterForm::default(),
+            filter_extra_keys: Vec::new(),
         }
     }
 
@@ -607,6 +612,23 @@ impl TextForm {
             secret: false,
             placeholder: Some("https://..."),
         };
+        let mut filter_extra_keys = Vec::new();
+        for key in 0..api::RULE_FILTER_KEYS.len() {
+            for condition in filter_base.extra(key) {
+                let position = filter_extra_keys.len();
+                filter_extra_keys.push(key);
+                let label = api::RULE_FILTER_KEYS[key].1;
+                fields.push(choice_field(
+                    format!("Filtro {label} · condición {}", position + 2),
+                    condition.operator.label(),
+                    &operator_labels,
+                ));
+                fields.push(text_field(
+                    format!("  valor {label} · condición {}", position + 2),
+                    condition.value.clone(),
+                ));
+            }
+        }
         Self {
             mode: FormMode::NewRule,
             fields,
@@ -615,19 +637,15 @@ impl TextForm {
             submitting: false,
             editing_id: None,
             filter_base,
+            filter_extra_keys,
         }
     }
 
     fn is_visible(&self, index: usize) -> bool {
         match self.mode {
-            FormMode::NewRule
-                if (RULE_FILTER_VALUE_START
-                    ..RULE_FILTER_VALUE_START + api::RULE_FILTER_KEYS.len())
-                    .contains(&index) =>
-            {
-                self.filter_value_operator(index)
-                    .is_some_and(api::FilterOperator::needs_value)
-            }
+            FormMode::NewRule if self.is_filter_value_field(index) => self
+                .field_filter_operator(index)
+                .is_some_and(api::FilterOperator::needs_value),
             FormMode::NewRule if index == RULE_TARGET_FIELD => matches!(
                 self.fields[RULE_CHANNEL_FIELD].value.as_str(),
                 "webhook" | "email" | "slack"
@@ -636,19 +654,98 @@ impl TextForm {
         }
     }
 
-    /// Operator of the filter value field at `index`, when `index` is one.
-    fn filter_value_operator(&self, index: usize) -> Option<api::FilterOperator> {
-        let offset = index.checked_sub(RULE_FILTER_VALUE_START)?;
-        if offset >= api::RULE_FILTER_KEYS.len() {
-            return None;
+    fn is_filter_value_field(&self, index: usize) -> bool {
+        if (RULE_FILTER_VALUE_START..RULE_FILTER_VALUE_START + api::RULE_FILTER_KEYS.len())
+            .contains(&index)
+        {
+            return true;
         }
-        let label = &self.fields[RULE_FILTER_OP_START + offset].value;
-        Some(api::FilterOperator::from_label(label).unwrap_or_default())
+        self.extra_offset(index)
+            .is_some_and(|offset| offset % 2 == 1)
+    }
+
+    /// Offset of a field inside the extra-condition block.
+    fn extra_offset(&self, index: usize) -> Option<usize> {
+        index.checked_sub(RULE_FILTER_EXTRA_START)
+    }
+
+    /// Filter key edited by a field, including extra conditions.
+    fn filter_key_of_field(&self, index: usize) -> Option<usize> {
+        if let Some(key) = index.checked_sub(RULE_FILTER_OP_START) {
+            if key < api::RULE_FILTER_KEYS.len() {
+                return Some(key);
+            }
+        }
+        if let Some(key) = index.checked_sub(RULE_FILTER_VALUE_START) {
+            if key < api::RULE_FILTER_KEYS.len() {
+                return Some(key);
+            }
+        }
+        let offset = self.extra_offset(index)?;
+        self.filter_extra_keys.get(offset / 2).copied()
+    }
+
+    /// Extra condition position of a field, when it belongs to one.
+    fn extra_position_of_field(&self, index: usize) -> Option<usize> {
+        let offset = self.extra_offset(index)?;
+        (offset / 2 < self.filter_extra_keys.len()).then_some(offset / 2)
+    }
+
+    /// Operator of the filter value field at `index`, when `index` is one.
+    fn field_filter_operator(&self, index: usize) -> Option<api::FilterOperator> {
+        if let Some(offset) = index.checked_sub(RULE_FILTER_VALUE_START) {
+            if offset < api::RULE_FILTER_KEYS.len() {
+                let label = &self.fields[RULE_FILTER_OP_START + offset].value;
+                return Some(api::FilterOperator::from_label(label).unwrap_or_default());
+            }
+        }
+        let offset = self.extra_offset(index)?;
+        if offset % 2 == 1 {
+            let label = &self.fields[index - 1].value;
+            return Some(api::FilterOperator::from_label(label).unwrap_or_default());
+        }
+        None
+    }
+
+    /// Field indices in display order: extra conditions follow their key.
+    fn field_order(&self) -> Vec<usize> {
+        if self.mode != FormMode::NewRule || self.filter_extra_keys.is_empty() {
+            return (0..self.fields.len()).collect();
+        }
+        let mut order = Vec::with_capacity(self.fields.len());
+        let base_end = RULE_FILTER_VALUE_START + api::RULE_FILTER_KEYS.len();
+        for index in 0..base_end {
+            order.push(index);
+            if index >= RULE_FILTER_VALUE_START {
+                let key = index - RULE_FILTER_VALUE_START;
+                for (position, extra_key) in self.filter_extra_keys.iter().enumerate() {
+                    if *extra_key == key {
+                        order.push(RULE_FILTER_EXTRA_START + position * 2);
+                        order.push(RULE_FILTER_EXTRA_START + position * 2 + 1);
+                    }
+                }
+            }
+        }
+        let extra_end = RULE_FILTER_EXTRA_START + self.filter_extra_keys.len() * 2;
+        for index in base_end..self.fields.len() {
+            if (RULE_FILTER_EXTRA_START..extra_end).contains(&index) {
+                continue;
+            }
+            order.push(index);
+        }
+        order
     }
 
     /// Child index of a field inside the scrollable form rows.
     fn visible_position(&self, index: usize) -> usize {
-        (0..index).filter(|index| self.is_visible(*index)).count()
+        let order = self.field_order();
+        let Some(position) = order.iter().position(|entry| *entry == index) else {
+            return 0;
+        };
+        order[..position]
+            .iter()
+            .filter(|entry| self.is_visible(**entry))
+            .count()
     }
 
     fn target_placeholder(&self) -> &'static str {
@@ -661,9 +758,10 @@ impl TextForm {
 
     fn text_placeholder(&self, index: usize) -> Option<&'static str> {
         if self.mode == FormMode::NewRule {
-            if let Some(operator) = self.filter_value_operator(index) {
+            if let Some(operator) = self.field_filter_operator(index) {
                 return Some(match operator {
-                    api::FilterOperator::In => "a, b, c (máx. 20)",
+                    api::FilterOperator::In | api::FilterOperator::NotIn => "a, b, c (máx. 20)",
+                    operator if operator.is_negated() => "valor (solo si el campo existe)…",
                     _ => "valor…",
                 });
             }
@@ -724,17 +822,22 @@ impl TextForm {
     }
 
     fn move_active(&mut self, delta: isize) {
-        let count = self.fields.len();
+        let order = self.field_order();
+        let count = order.len();
         if count == 0 {
             return;
         }
-        let mut index = self.active.min(count - 1);
-        for _ in 0..count {
-            index = if delta < 0 {
-                (index + count - 1) % count
+        let position = order
+            .iter()
+            .position(|index| *index == self.active)
+            .unwrap_or(0);
+        for step in 1..=count {
+            let next = if delta < 0 {
+                (position + count - step) % count
             } else {
-                (index + 1) % count
+                (position + step) % count
             };
+            let index = order[next];
             if self.is_navigable(index) {
                 self.active = index;
                 return;
@@ -744,10 +847,99 @@ impl TextForm {
 
     fn ensure_active_navigable(&mut self) {
         if !self.is_navigable(self.active) {
-            if let Some(index) = (0..self.fields.len()).find(|&index| self.is_navigable(index)) {
+            if let Some(index) = self
+                .field_order()
+                .into_iter()
+                .find(|index| self.is_navigable(*index))
+            {
                 self.active = index;
             }
         }
+    }
+
+    /// Adds an AND condition to a filter key, up to the contract limit.
+    fn add_filter_condition(&mut self, key: usize) -> bool {
+        if self.mode != FormMode::NewRule || key >= api::RULE_FILTER_KEYS.len() {
+            return false;
+        }
+        let extras = self
+            .filter_extra_keys
+            .iter()
+            .filter(|extra| **extra == key)
+            .count();
+        if extras + 1 >= api::FILTER_CONDITIONS_LIMIT {
+            return false;
+        }
+        let mut used = Vec::new();
+        let first = api::FilterOperator::from_label(&self.fields[RULE_FILTER_OP_START + key].value)
+            .unwrap_or_default();
+        if first == api::FilterOperator::None {
+            self.fields[RULE_FILTER_OP_START + key].value =
+                api::FilterOperator::Contains.label().to_string();
+            used.push(api::FilterOperator::Contains);
+        } else {
+            used.push(first);
+        }
+        for (position, extra_key) in self.filter_extra_keys.iter().enumerate() {
+            if *extra_key == key {
+                if let Some(operator) = api::FilterOperator::from_label(
+                    &self.fields[RULE_FILTER_EXTRA_START + position * 2].value,
+                ) {
+                    used.push(operator);
+                }
+            }
+        }
+        let operator = api::FilterOperator::ALL
+            .iter()
+            .copied()
+            .find(|operator| *operator != api::FilterOperator::None && !used.contains(operator))
+            .unwrap_or(api::FilterOperator::Contains);
+        let position = self.filter_extra_keys.len();
+        self.filter_extra_keys.push(key);
+        let label = api::RULE_FILTER_KEYS[key].1;
+        let labels = api::FilterOperator::ALL.map(api::FilterOperator::label);
+        self.fields.push(choice_field(
+            format!("Filtro {label} · condición {}", position + 2),
+            operator.label(),
+            &labels,
+        ));
+        self.fields.push(text_field(
+            format!("  valor {label} · condición {}", position + 2),
+            "",
+        ));
+        self.active = RULE_FILTER_EXTRA_START + position * 2;
+        self.error = None;
+        true
+    }
+
+    /// Renumbers the extra-condition labels after a removal.
+    fn relabel_filter_conditions(&mut self) {
+        for (position, key) in self.filter_extra_keys.iter().enumerate() {
+            let label = api::RULE_FILTER_KEYS[*key].1;
+            self.fields[RULE_FILTER_EXTRA_START + position * 2].label =
+                format!("Filtro {label} · condición {}", position + 2);
+            self.fields[RULE_FILTER_EXTRA_START + position * 2 + 1].label =
+                format!("  valor {label} · condición {}", position + 2);
+        }
+    }
+
+    /// Removes an extra condition; the first condition of a key always stays.
+    fn remove_filter_condition(&mut self, position: usize) -> bool {
+        if position >= self.filter_extra_keys.len() {
+            return false;
+        }
+        let key = self.filter_extra_keys.remove(position);
+        let start = RULE_FILTER_EXTRA_START + position * 2;
+        self.fields.drain(start..start + 2);
+        if self.active >= start + 2 {
+            self.active -= 2;
+        } else if self.active >= start {
+            self.active = RULE_FILTER_VALUE_START + key;
+        }
+        self.relabel_filter_conditions();
+        self.ensure_active_navigable();
+        self.error = None;
+        true
     }
 
     fn toggle(&mut self, index: usize) {
@@ -3579,6 +3771,23 @@ impl ControlPlane {
         } = &event.keystroke;
         let pressed = key.as_str();
         let (primary, alt) = key_modifiers(&event.keystroke);
+        if pressed == "enter" && primary && !event.is_held {
+            let key = self
+                .form
+                .as_ref()
+                .and_then(|form| form.filter_key_of_field(form.active));
+            if let Some(key) = key {
+                let added = self
+                    .form
+                    .as_mut()
+                    .is_some_and(|form| form.add_filter_condition(key));
+                if added {
+                    self.schedule_rule_form_preview(cx);
+                    cx.notify();
+                }
+                return;
+            }
+        }
         match pressed {
             "escape" => {
                 if self.form.as_ref().is_some_and(|form| !form.submitting) {
@@ -8816,6 +9025,28 @@ fn rule_draft_from_form(form: &TextForm) -> api::RuleDraft {
         let value = form.fields[RULE_FILTER_VALUE_START + index].value.clone();
         *filter.key_mut(index) = api::FilterKeyState { operator, value };
     }
+    for index in 0..api::RULE_FILTER_KEYS.len() {
+        let conditions: Vec<api::FilterCondition> = form
+            .filter_extra_keys
+            .iter()
+            .enumerate()
+            .filter(|(_, key)| **key == index)
+            .map(|(position, _)| {
+                let field = RULE_FILTER_EXTRA_START + position * 2;
+                api::FilterCondition {
+                    operator: api::FilterOperator::from_label(&form.fields[field].value)
+                        .unwrap_or_default(),
+                    value: form.fields[field + 1].value.clone(),
+                }
+            })
+            .collect();
+        let empty =
+            conditions.is_empty() && filter.key(index).operator == api::FilterOperator::None;
+        filter.set_extra(index, conditions);
+        if empty {
+            filter.set_array(index, false);
+        }
+    }
     filter.set_success(success_from_label(&form.fields[RULE_SUCCESS_FIELD].value));
     api::RuleDraft {
         name: form.fields[0].value.clone(),
@@ -8838,7 +9069,8 @@ impl ControlPlane {
         cx: &mut Context<Self>,
     ) -> Div {
         let mut rows: Vec<AnyElement> = Vec::new();
-        for (index, field) in form.fields.iter().enumerate() {
+        for index in form.field_order() {
+            let field = &form.fields[index];
             if !form.is_visible(index) {
                 continue;
             }
@@ -8930,6 +9162,62 @@ impl ControlPlane {
                     .items_center()
                     .pr(px(8.0))
                     .child(control);
+                if form.mode == FormMode::NewRule
+                    && (RULE_FILTER_OP_START..RULE_FILTER_OP_START + api::RULE_FILTER_KEYS.len())
+                        .contains(&index)
+                {
+                    let key = index - RULE_FILTER_OP_START;
+                    value_cell = value_cell.child(
+                        action_button(
+                            format!("form-add-condition-{key}"),
+                            "+ condición",
+                            theme().accent,
+                        )
+                        .ml(px(6.0))
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                window.focus(&this.focus_handle, cx);
+                                let added = this
+                                    .form
+                                    .as_mut()
+                                    .is_some_and(|form| form.add_filter_condition(key));
+                                if added {
+                                    this.scroll_form_to_active();
+                                    this.schedule_rule_form_preview(cx);
+                                    cx.notify();
+                                }
+                            },
+                        )),
+                    );
+                }
+                if let Some(position) = form.extra_position_of_field(index) {
+                    if index == RULE_FILTER_EXTRA_START + position * 2 {
+                        value_cell = value_cell.child(
+                            action_button(
+                                format!("form-remove-condition-{position}"),
+                                "− quitar",
+                                theme().danger,
+                            )
+                            .ml(px(6.0))
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    window.focus(&this.focus_handle, cx);
+                                    let removed = this
+                                        .form
+                                        .as_mut()
+                                        .is_some_and(|form| form.remove_filter_condition(position));
+                                    if removed {
+                                        this.scroll_form_to_active();
+                                        this.schedule_rule_form_preview(cx);
+                                        cx.notify();
+                                    }
+                                },
+                            )),
+                        );
+                    }
+                }
                 if open {
                     let options = self.picker_options(picker);
                     let current = self.picker_current_value(picker);
@@ -9057,11 +9345,12 @@ impl ControlPlane {
                     _ => "",
                 };
                 let silence_help = "Silencio (minutos): no volver a notificar la misma regla+grupo en esta ventana; 0 = notificar siempre";
-                let filter_help = "Filtros: sin filtro = sin restricción; «en lista» = valores separados por coma (máx. 20)";
+                let filter_help = "Filtros: sin filtro = sin restricción; «en lista»/«no en lista» = valores separados por coma (máx. 20); + condición (Ctrl+Enter) añade otra condición al mismo campo";
+                let negation_help = api::FILTER_NEGATION_HELP;
                 if target_help.is_empty() {
-                    format!("{filter_help} · {silence_help}")
+                    format!("{filter_help} · {negation_help} · {silence_help}")
                 } else {
-                    format!("{target_help} · {filter_help} · {silence_help}")
+                    format!("{target_help} · {filter_help} · {negation_help} · {silence_help}")
                 }
             }
             _ => String::new(),
@@ -9745,6 +10034,125 @@ mod tests {
             body["filter"]["statement"],
             serde_json::json!({"contains":"DROP"})
         );
+    }
+
+    fn rule_filter_key(name: &str) -> usize {
+        api::RULE_FILTER_KEYS
+            .iter()
+            .position(|(key, _)| *key == name)
+            .expect("filter key exists")
+    }
+
+    fn extra_filter_field(position: usize) -> usize {
+        RULE_FILTER_EXTRA_START + position * 2
+    }
+
+    #[test]
+    fn rule_form_adds_and_removes_extra_filter_conditions() {
+        let mut form = TextForm::new_rule();
+        let key = rule_filter_key("statement");
+        form.fields[RULE_FILTER_OP_START + key].value = "contiene".to_string();
+        form.fields[RULE_FILTER_VALUE_START + key].value = "DELETE".to_string();
+        assert!(form.add_filter_condition(key));
+        assert_eq!(form.filter_extra_keys, vec![key]);
+        let op = extra_filter_field(0);
+        assert_eq!(form.active, op, "the new condition takes the focus");
+        form.fields[op].value = "no contiene".to_string();
+        form.fields[op + 1].value = "WHERE".to_string();
+        form.fields[0].value = "Rule".to_string();
+        form.toggle(RULE_GROUP_BY_START);
+        let body = api::rule_body(&rule_draft_from_form(&form)).unwrap();
+        assert_eq!(
+            body["filter"]["statement"],
+            serde_json::json!([{"contains":"DELETE"},{"not_contains":"WHERE"}])
+        );
+        assert!(form.remove_filter_condition(0));
+        assert!(form.filter_extra_keys.is_empty());
+        let body = api::rule_body(&rule_draft_from_form(&form)).unwrap();
+        assert_eq!(
+            body["filter"]["statement"],
+            serde_json::json!({"contains":"DELETE"})
+        );
+    }
+
+    #[test]
+    fn rule_form_limits_filter_conditions_to_eight() {
+        let mut form = TextForm::new_rule();
+        let key = rule_filter_key("object");
+        form.fields[RULE_FILTER_OP_START + key].value = "igual".to_string();
+        form.fields[RULE_FILTER_VALUE_START + key].value = "a".to_string();
+        for _ in 0..7 {
+            assert!(form.add_filter_condition(key));
+        }
+        assert_eq!(form.filter_extra_keys.len(), 7);
+        assert!(!form.add_filter_condition(key));
+        assert_eq!(form.filter_extra_keys.len(), 7);
+    }
+
+    #[test]
+    fn new_rule_form_loads_condition_arrays_and_round_trips_them() {
+        let filter: api::RuleFilter = serde_json::from_value(serde_json::json!({
+            "statement":[{"contains":"DELETE"},{"not_contains":"WHERE"}],
+            "unknown":{"x":1}
+        }))
+        .unwrap();
+        let mut form = TextForm::new_rule_with_filter(&filter);
+        let key = rule_filter_key("statement");
+        assert_eq!(form.fields[RULE_FILTER_OP_START + key].value, "contiene");
+        assert_eq!(form.fields[RULE_FILTER_VALUE_START + key].value, "DELETE");
+        assert_eq!(form.filter_extra_keys, vec![key]);
+        assert_eq!(form.fields[extra_filter_field(0)].value, "no contiene");
+        assert_eq!(form.fields[extra_filter_field(0) + 1].value, "WHERE");
+        form.fields[0].value = "Rule".to_string();
+        form.toggle(RULE_GROUP_BY_START);
+        let body = api::rule_body(&rule_draft_from_form(&form)).unwrap();
+        assert_eq!(
+            body["filter"]["statement"],
+            serde_json::json!([{"contains":"DELETE"},{"not_contains":"WHERE"}])
+        );
+        assert_eq!(body["filter"]["unknown"], serde_json::json!({"x":1}));
+    }
+
+    #[test]
+    fn form_navigation_visits_extra_conditions_after_their_key() {
+        let mut form = TextForm::new_rule();
+        let key = rule_filter_key("object");
+        form.fields[RULE_FILTER_OP_START + key].value = "contiene".to_string();
+        assert!(form.add_filter_condition(key));
+        let op = extra_filter_field(0);
+        form.active = RULE_FILTER_VALUE_START + key;
+        form.move_active(1);
+        assert_eq!(form.active, op);
+        form.move_active(1);
+        assert_eq!(form.active, op + 1);
+        form.move_active(-1);
+        assert_eq!(form.active, op);
+        form.move_active(-1);
+        assert_eq!(form.active, RULE_FILTER_VALUE_START + key);
+    }
+
+    #[test]
+    fn altgr_at_sign_is_typed_into_an_extra_filter_value() {
+        let mut form = TextForm::new_rule();
+        let key = rule_filter_key("statement");
+        form.fields[RULE_FILTER_OP_START + key].value = "contiene".to_string();
+        assert!(form.add_filter_condition(key));
+        let op = extra_filter_field(0);
+        form.fields[op].value = "no contiene".to_string();
+        let value = op + 1;
+        assert!(form.is_visible(value));
+        form.active = value;
+        assert_eq!(form.field_type(form.active), FieldType::Text);
+        assert_eq!(
+            key_modifiers(&keystroke("2", Some("@"), true, true)),
+            (false, false)
+        );
+        let field = &mut form.fields[value];
+        let opts = crate::text_edit::EditOpts::default();
+        assert!(
+            crate::text_edit::Editor::new(&mut field.value, &mut field.edit, opts).insert("a@b")
+        );
+        assert_eq!(field.value, "a@b");
     }
 
     fn keystroke(key: &str, key_char: Option<&str>, control: bool, alt: bool) -> Keystroke {

@@ -648,24 +648,56 @@ fn filter_summary_part(key: &str, value: &Value) -> Option<String> {
             })
         }
         Value::Bool(success) => Some(if *success { "éxito" } else { "fallido" }.to_string()),
-        Value::Object(map) if map.len() == 1 => {
-            let (operator, operand) = map.iter().next()?;
-            let shown = match operand {
-                Value::String(text) => text.clone(),
-                Value::Array(items) => items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                _ => return None,
-            };
-            if shown.is_empty() {
-                return None;
+        Value::Object(_) => Some(format!(
+            "{} {}",
+            filter_key_label(key),
+            filter_operator_summary(value)?
+        )),
+        Value::Array(items) => {
+            let parts: Vec<String> = items.iter().filter_map(filter_operator_summary).collect();
+            if parts.is_empty() {
+                None
+            } else {
+                Some(format!("{} {}", filter_key_label(key), parts.join(" y ")))
             }
-            Some(format!("{key} {operator} {shown}"))
         }
         _ => None,
     }
+}
+
+fn filter_key_label(key: &str) -> &str {
+    RULE_FILTER_KEYS
+        .iter()
+        .find(|(name, _)| *name == key)
+        .map_or(key, |(_, label)| label)
+}
+
+/// One operator object of a text filter value, e.g. `contains DROP`.
+fn filter_operator_summary(value: &Value) -> Option<String> {
+    let Value::Object(map) = value else {
+        return None;
+    };
+    if map.len() != 1 {
+        return None;
+    }
+    let (operator, operand) = map.iter().next()?;
+    let shown = match operand {
+        Value::String(text) => text.clone(),
+        Value::Array(items) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", "),
+        _ => return None,
+    };
+    if shown.is_empty() {
+        return None;
+    }
+    let operator = match FilterOperator::from_key(operator) {
+        Some(operator) => operator.label(),
+        None => operator.as_str(),
+    };
+    Some(format!("{operator} {shown}"))
 }
 
 /// Text keys of an alarm rule filter, in form order, with their Spanish label.
@@ -681,10 +713,17 @@ pub const RULE_FILTER_KEYS: [(&str, &str); 9] = [
     ("statement", "sentencia"),
 ];
 
-/// Maximum number of values accepted by the `in` operator.
+/// Maximum number of values accepted by the `in` and `not_in` operators.
 pub const FILTER_IN_LIMIT: usize = 20;
 
-/// Operator of one text filter key. `None` means the key is not constrained.
+/// Maximum number of AND conditions of one text filter key.
+pub const FILTER_CONDITIONS_LIMIT: usize = 8;
+
+/// Help shown next to negated operators.
+pub const FILTER_NEGATION_HELP: &str = "Una negación solo coincide si el campo existe";
+
+/// Operator of one text filter condition. `None` means the condition is not
+/// constrained.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum FilterOperator {
     #[default]
@@ -692,18 +731,28 @@ pub enum FilterOperator {
     Eq,
     Contains,
     Prefix,
+    Suffix,
     Ne,
+    NotContains,
+    NotPrefix,
+    NotSuffix,
     In,
+    NotIn,
 }
 
 impl FilterOperator {
-    pub const ALL: [FilterOperator; 6] = [
+    pub const ALL: [FilterOperator; 11] = [
         FilterOperator::None,
         FilterOperator::Eq,
         FilterOperator::Contains,
         FilterOperator::Prefix,
+        FilterOperator::Suffix,
         FilterOperator::Ne,
+        FilterOperator::NotContains,
+        FilterOperator::NotPrefix,
+        FilterOperator::NotSuffix,
         FilterOperator::In,
+        FilterOperator::NotIn,
     ];
 
     pub fn label(self) -> &'static str {
@@ -712,8 +761,13 @@ impl FilterOperator {
             FilterOperator::Eq => "igual",
             FilterOperator::Contains => "contiene",
             FilterOperator::Prefix => "empieza con",
+            FilterOperator::Suffix => "termina con",
             FilterOperator::Ne => "distinto",
+            FilterOperator::NotContains => "no contiene",
+            FilterOperator::NotPrefix => "no empieza con",
+            FilterOperator::NotSuffix => "no termina con",
             FilterOperator::In => "en lista",
+            FilterOperator::NotIn => "no en lista",
         }
     }
 
@@ -730,8 +784,13 @@ impl FilterOperator {
             FilterOperator::Eq => Some("eq"),
             FilterOperator::Contains => Some("contains"),
             FilterOperator::Prefix => Some("prefix"),
+            FilterOperator::Suffix => Some("suffix"),
             FilterOperator::Ne => Some("ne"),
+            FilterOperator::NotContains => Some("not_contains"),
+            FilterOperator::NotPrefix => Some("not_prefix"),
+            FilterOperator::NotSuffix => Some("not_suffix"),
             FilterOperator::In => Some("in"),
+            FilterOperator::NotIn => Some("not_in"),
         }
     }
 
@@ -744,11 +803,35 @@ impl FilterOperator {
     pub fn needs_value(self) -> bool {
         self != FilterOperator::None
     }
+
+    /// Negated operators match only when the event field exists.
+    pub fn is_negated(self) -> bool {
+        matches!(
+            self,
+            FilterOperator::Ne
+                | FilterOperator::NotContains
+                | FilterOperator::NotPrefix
+                | FilterOperator::NotSuffix
+                | FilterOperator::NotIn
+        )
+    }
+
+    /// Operators whose value is a comma-separated list.
+    pub fn uses_list(self) -> bool {
+        matches!(self, FilterOperator::In | FilterOperator::NotIn)
+    }
 }
 
-/// Editable state of one text filter key.
+/// Editable state of one text filter key (its first condition).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FilterKeyState {
+    pub operator: FilterOperator,
+    pub value: String,
+}
+
+/// One additional AND condition of a text filter key.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FilterCondition {
     pub operator: FilterOperator,
     pub value: String,
 }
@@ -759,6 +842,8 @@ pub struct FilterKeyState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuleFilterForm {
     keys: [FilterKeyState; RULE_FILTER_KEYS.len()],
+    extra: [Vec<FilterCondition>; RULE_FILTER_KEYS.len()],
+    array: [bool; RULE_FILTER_KEYS.len()],
     success: Option<bool>,
     preserved: Map<String, Value>,
 }
@@ -767,6 +852,8 @@ impl Default for RuleFilterForm {
     fn default() -> Self {
         Self {
             keys: std::array::from_fn(|_| FilterKeyState::default()),
+            extra: std::array::from_fn(|_| Vec::new()),
+            array: [false; RULE_FILTER_KEYS.len()],
             success: None,
             preserved: Map::new(),
         }
@@ -780,11 +867,16 @@ impl RuleFilterForm {
         let mut form = Self::default();
         for (key, value) in &filter.0 {
             if let Some(index) = RULE_FILTER_KEYS.iter().position(|(name, _)| name == key) {
-                if let Some((operator, text)) = parse_text_match(value) {
-                    form.keys[index] = FilterKeyState {
-                        operator,
-                        value: text,
-                    };
+                if let Some(mut conditions) = parse_text_matches(value) {
+                    if let Some(first) = conditions.first().cloned() {
+                        form.keys[index] = FilterKeyState {
+                            operator: first.operator,
+                            value: first.value,
+                        };
+                    }
+                    conditions.drain(..conditions.len().min(1));
+                    form.extra[index] = conditions;
+                    form.array[index] = matches!(value, Value::Array(_));
                     continue;
                 }
             }
@@ -807,6 +899,31 @@ impl RuleFilterForm {
         &mut self.keys[index]
     }
 
+    /// Additional AND conditions of a key, after its first one.
+    pub fn extra(&self, index: usize) -> &[FilterCondition] {
+        &self.extra[index]
+    }
+
+    #[cfg(test)]
+    pub fn push_extra(&mut self, index: usize, condition: FilterCondition) {
+        self.extra[index].push(condition);
+    }
+
+    #[cfg(test)]
+    pub fn remove_extra(&mut self, index: usize, position: usize) -> Option<FilterCondition> {
+        self.extra[index].get(position)?;
+        Some(self.extra[index].remove(position))
+    }
+
+    pub fn set_extra(&mut self, index: usize, conditions: Vec<FilterCondition>) {
+        self.extra[index] = conditions;
+    }
+
+    /// Whether the key is emitted as an AND array even with one condition.
+    pub fn set_array(&mut self, index: usize, is_array: bool) {
+        self.array[index] = is_array;
+    }
+
     pub fn success(&self) -> Option<bool> {
         self.success
     }
@@ -815,22 +932,62 @@ impl RuleFilterForm {
         self.success = success;
     }
 
+    fn conditions(&self, index: usize) -> Vec<FilterCondition> {
+        let mut conditions = Vec::new();
+        let first = &self.keys[index];
+        if first.operator != FilterOperator::None {
+            conditions.push(FilterCondition {
+                operator: first.operator,
+                value: first.value.clone(),
+            });
+        }
+        conditions.extend(
+            self.extra[index]
+                .iter()
+                .filter(|condition| condition.operator != FilterOperator::None)
+                .cloned(),
+        );
+        conditions
+    }
+
     /// Validates the editable keys and builds the filter JSON object, merging
     /// the preserved keys back in.
     pub fn to_filter(&self) -> Result<Value, String> {
         let mut map = self.preserved.clone();
         for (index, (name, label)) in RULE_FILTER_KEYS.iter().enumerate() {
-            let state = &self.keys[index];
-            let value = match state.operator {
-                FilterOperator::None => continue,
-                FilterOperator::Eq => json!(required_filter_value(state, label)?),
-                FilterOperator::In => json!({"in": in_filter_values(state, label)?}),
-                operator => {
-                    let text = required_filter_value(state, label)?;
-                    let mut object = Map::new();
-                    object.insert(operator.key().unwrap_or_default().to_string(), json!(text));
-                    Value::Object(object)
+            let conditions = self.conditions(index);
+            if conditions.is_empty() {
+                if self.array[index] {
+                    return Err(format!(
+                        "El filtro «{label}» necesita al menos una condición"
+                    ));
                 }
+                continue;
+            }
+            if conditions.len() > FILTER_CONDITIONS_LIMIT {
+                return Err(format!(
+                    "El filtro «{label}» admite como máximo {FILTER_CONDITIONS_LIMIT} condiciones"
+                ));
+            }
+            let mut seen: Vec<FilterOperator> = Vec::new();
+            let mut objects = Vec::new();
+            for condition in &conditions {
+                if seen.contains(&condition.operator) {
+                    return Err(format!(
+                        "El filtro «{label}» repite el operador «{}»",
+                        condition.operator.label()
+                    ));
+                }
+                seen.push(condition.operator);
+                objects.push(condition_value(condition, label)?);
+            }
+            let single = objects.len() == 1 && !self.array[index];
+            let value = if single && conditions[0].operator == FilterOperator::Eq {
+                json!(conditions[0].value.trim())
+            } else if single {
+                objects.into_iter().next().unwrap_or(Value::Null)
+            } else {
+                Value::Array(objects)
             };
             map.insert((*name).to_string(), value);
         }
@@ -841,41 +998,71 @@ impl RuleFilterForm {
     }
 }
 
-/// One stored text filter value: a plain string or an operator object with
-/// exactly one of eq, contains, prefix, ne or in.
-fn parse_text_match(value: &Value) -> Option<(FilterOperator, String)> {
+/// One stored text filter value: a plain string, an operator object or an AND
+/// array of operator objects.
+fn parse_text_matches(value: &Value) -> Option<Vec<FilterCondition>> {
     match value {
-        Value::String(text) => Some((
-            if text.trim().is_empty() {
+        Value::String(text) => Some(vec![FilterCondition {
+            operator: if text.trim().is_empty() {
                 FilterOperator::None
             } else {
                 FilterOperator::Eq
             },
-            text.clone(),
-        )),
-        Value::Object(map) if map.len() == 1 => {
-            let (operator, operand) = map.iter().next()?;
-            let operator = FilterOperator::from_key(operator)?;
-            match operand {
-                Value::String(text) if operator != FilterOperator::In => {
-                    Some((operator, text.clone()))
-                }
-                Value::Array(items) if operator == FilterOperator::In => {
-                    let values: Vec<&str> = items
-                        .iter()
-                        .map(Value::as_str)
-                        .collect::<Option<Vec<_>>>()?;
-                    Some((operator, values.join(", ")))
-                }
-                _ => None,
-            }
+            value: text.clone(),
+        }]),
+        Value::Object(_) => parse_condition(value).map(|condition| vec![condition]),
+        Value::Array(items) => items.iter().map(parse_condition).collect(),
+        _ => None,
+    }
+}
+
+fn parse_condition(value: &Value) -> Option<FilterCondition> {
+    let Value::Object(map) = value else {
+        return None;
+    };
+    if map.len() != 1 {
+        return None;
+    }
+    let (operator, operand) = map.iter().next()?;
+    let operator = FilterOperator::from_key(operator)?;
+    match operand {
+        Value::String(text) if !operator.uses_list() => Some(FilterCondition {
+            operator,
+            value: text.clone(),
+        }),
+        Value::Array(items) if operator.uses_list() => {
+            let values: Vec<&str> = items
+                .iter()
+                .map(Value::as_str)
+                .collect::<Option<Vec<_>>>()?;
+            Some(FilterCondition {
+                operator,
+                value: values.join(", "),
+            })
         }
         _ => None,
     }
 }
 
-fn required_filter_value(state: &FilterKeyState, label: &str) -> Result<String, String> {
-    let value = state.value.trim();
+fn condition_value(condition: &FilterCondition, label: &str) -> Result<Value, String> {
+    let mut object = Map::new();
+    if condition.operator.uses_list() {
+        object.insert(
+            condition.operator.key().unwrap_or_default().to_string(),
+            json!(list_values(&condition.value, label)?),
+        );
+        return Ok(Value::Object(object));
+    }
+    let text = required_filter_value(&condition.value, label)?;
+    object.insert(
+        condition.operator.key().unwrap_or_default().to_string(),
+        json!(text),
+    );
+    Ok(Value::Object(object))
+}
+
+fn required_filter_value(value: &str, label: &str) -> Result<String, String> {
+    let value = value.trim();
     if value.is_empty() {
         Err(format!("El filtro «{label}» necesita un valor"))
     } else {
@@ -883,9 +1070,8 @@ fn required_filter_value(state: &FilterKeyState, label: &str) -> Result<String, 
     }
 }
 
-fn in_filter_values(state: &FilterKeyState, label: &str) -> Result<Vec<String>, String> {
-    let values: Vec<String> = state
-        .value
+fn list_values(value: &str, label: &str) -> Result<Vec<String>, String> {
+    let values: Vec<String> = value
         .split(',')
         .map(str::trim)
         .filter(|value| !value.is_empty())
@@ -4194,6 +4380,205 @@ mod tests {
         let at_limit = filter_form(&[("action", FilterOperator::In, exactly.as_str())], None);
         let built = at_limit.to_filter().unwrap();
         assert_eq!(built["action"]["in"].as_array().unwrap().len(), 20);
+    }
+
+    fn condition(operator: FilterOperator, value: &str) -> FilterCondition {
+        FilterCondition {
+            operator,
+            value: value.to_string(),
+        }
+    }
+
+    fn statement_index() -> usize {
+        RULE_FILTER_KEYS
+            .iter()
+            .position(|(name, _)| *name == "statement")
+            .expect("statement is an editable filter key")
+    }
+
+    #[test]
+    fn filter_operator_covers_the_s9_operators() {
+        for (operator, key, label) in [
+            (FilterOperator::Suffix, "suffix", "termina con"),
+            (FilterOperator::NotContains, "not_contains", "no contiene"),
+            (FilterOperator::NotPrefix, "not_prefix", "no empieza con"),
+            (FilterOperator::NotSuffix, "not_suffix", "no termina con"),
+            (FilterOperator::NotIn, "not_in", "no en lista"),
+        ] {
+            assert_eq!(operator.key(), Some(key));
+            assert_eq!(FilterOperator::from_key(key), Some(operator));
+            assert_eq!(operator.label(), label);
+            assert_eq!(FilterOperator::from_label(label), Some(operator));
+        }
+        for operator in [
+            FilterOperator::Ne,
+            FilterOperator::NotIn,
+            FilterOperator::NotContains,
+            FilterOperator::NotPrefix,
+            FilterOperator::NotSuffix,
+        ] {
+            assert!(operator.is_negated(), "{operator:?}");
+        }
+        for operator in [
+            FilterOperator::Eq,
+            FilterOperator::Contains,
+            FilterOperator::Prefix,
+            FilterOperator::Suffix,
+            FilterOperator::In,
+        ] {
+            assert!(!operator.is_negated(), "{operator:?}");
+        }
+        assert!(FilterOperator::In.uses_list());
+        assert!(FilterOperator::NotIn.uses_list());
+        assert!(!FilterOperator::Contains.uses_list());
+        assert_eq!(
+            FILTER_NEGATION_HELP,
+            "Una negación solo coincide si el campo existe"
+        );
+    }
+
+    #[test]
+    fn filter_form_parses_and_composes_condition_arrays() {
+        let filter: RuleFilter = serde_json::from_value(json!({
+            "statement":[{"contains":"DELETE"},{"not_contains":"WHERE"}],
+            "object":"Clientes"
+        }))
+        .unwrap();
+        let mut form = RuleFilterForm::from_filter(&filter);
+        let statement = statement_index();
+        assert_eq!(form.key(statement).operator, FilterOperator::Contains);
+        assert_eq!(form.key(statement).value, "DELETE");
+        assert_eq!(form.extra(statement).len(), 1);
+        assert_eq!(
+            form.extra(statement)[0],
+            condition(FilterOperator::NotContains, "WHERE")
+        );
+        assert_eq!(
+            form.to_filter().unwrap(),
+            json!({
+                "statement":[{"contains":"DELETE"},{"not_contains":"WHERE"}],
+                "object":"Clientes"
+            })
+        );
+        form.push_extra(statement, condition(FilterOperator::Suffix, "x"));
+        assert_eq!(
+            form.to_filter().unwrap()["statement"],
+            json!([
+                {"contains":"DELETE"},
+                {"not_contains":"WHERE"},
+                {"suffix":"x"}
+            ])
+        );
+        form.remove_extra(statement, 1);
+        assert_eq!(
+            form.to_filter().unwrap()["statement"],
+            json!([{"contains":"DELETE"},{"not_contains":"WHERE"}])
+        );
+        // A one-element stored array keeps its array shape.
+        let one: RuleFilter =
+            serde_json::from_value(json!({"statement":[{"contains":"DROP"}]})).unwrap();
+        assert_eq!(
+            RuleFilterForm::from_filter(&one).to_filter().unwrap(),
+            json!({"statement":[{"contains":"DROP"}]})
+        );
+    }
+
+    #[test]
+    fn filter_form_round_trips_each_new_operator() {
+        for (operator, value) in [
+            (FilterOperator::Suffix, "tabla"),
+            (FilterOperator::NotContains, "DROP"),
+            (FilterOperator::NotPrefix, "sp_"),
+            (FilterOperator::NotSuffix, "_old"),
+            (FilterOperator::NotIn, "a, b"),
+        ] {
+            let form = filter_form(&[("statement", operator, value)], None);
+            let built = form.to_filter().unwrap();
+            let filter: RuleFilter = serde_json::from_value(built.clone()).unwrap();
+            let loaded = RuleFilterForm::from_filter(&filter);
+            assert_eq!(loaded.key(statement_index()).operator, operator);
+            assert_eq!(loaded.key(statement_index()).value, value);
+            assert_eq!(loaded.to_filter().unwrap(), built);
+        }
+    }
+
+    #[test]
+    fn filter_form_validates_condition_arrays() {
+        let statement = statement_index();
+        let mut repeated = filter_form(&[("statement", FilterOperator::Contains, "DELETE")], None);
+        repeated.push_extra(statement, condition(FilterOperator::Contains, "WHERE"));
+        assert_eq!(
+            repeated.to_filter().unwrap_err(),
+            "El filtro «sentencia» repite el operador «contiene»"
+        );
+
+        let mut too_many = filter_form(&[("statement", FilterOperator::Contains, "a")], None);
+        for (operator, value) in [
+            (FilterOperator::Eq, "a"),
+            (FilterOperator::Prefix, "a"),
+            (FilterOperator::Suffix, "a"),
+            (FilterOperator::Ne, "a"),
+            (FilterOperator::NotContains, "a"),
+            (FilterOperator::NotPrefix, "a"),
+            (FilterOperator::NotSuffix, "a"),
+            (FilterOperator::In, "a"),
+        ] {
+            too_many.push_extra(statement, condition(operator, value));
+        }
+        assert_eq!(
+            too_many.to_filter().unwrap_err(),
+            "El filtro «sentencia» admite como máximo 8 condiciones"
+        );
+
+        let mut missing = filter_form(&[("statement", FilterOperator::Contains, "x")], None);
+        missing.push_extra(statement, condition(FilterOperator::Suffix, "  "));
+        assert_eq!(
+            missing.to_filter().unwrap_err(),
+            "El filtro «sentencia» necesita un valor"
+        );
+
+        let mut empty_list = filter_form(&[("statement", FilterOperator::Contains, "x")], None);
+        empty_list.push_extra(statement, condition(FilterOperator::NotIn, " , "));
+        assert_eq!(
+            empty_list.to_filter().unwrap_err(),
+            "El filtro «sentencia» necesita al menos un valor en la lista"
+        );
+
+        let empty_array: RuleFilter = serde_json::from_value(json!({"statement":[]})).unwrap();
+        assert_eq!(
+            RuleFilterForm::from_filter(&empty_array)
+                .to_filter()
+                .unwrap_err(),
+            "El filtro «sentencia» necesita al menos una condición"
+        );
+    }
+
+    #[test]
+    fn filter_form_preserves_unknown_keys_and_unreadable_arrays() {
+        let filter: RuleFilter = serde_json::from_value(json!({
+            "unknown_key":{"x":1},
+            "statement":[{"contains":"DROP"},{"regex":"x"}]
+        }))
+        .unwrap();
+        assert_eq!(
+            RuleFilterForm::from_filter(&filter).to_filter().unwrap(),
+            json!({
+                "unknown_key":{"x":1},
+                "statement":[{"contains":"DROP"},{"regex":"x"}]
+            })
+        );
+    }
+
+    #[test]
+    fn filter_summary_describes_condition_arrays() {
+        let filter: RuleFilter = serde_json::from_value(json!({
+            "statement":[{"contains":"DELETE"},{"not_contains":"WHERE"}]
+        }))
+        .unwrap();
+        assert_eq!(
+            filter.summary(),
+            "sentencia contiene DELETE y no contiene WHERE"
+        );
     }
 
     #[test]
