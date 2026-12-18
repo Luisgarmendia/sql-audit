@@ -16,6 +16,7 @@ jobs:
   release:
     name: Publish ${{ github.ref_name }}
     runs-on: windows-latest
+    environment: release
     steps:
       - name: Check out
         uses: actions/checkout@v4
@@ -41,6 +42,19 @@ jobs:
         shell: bash
         run: make release VERSION="${GITHUB_REF_NAME#v}"
 
+      - name: Sign and verify update descriptor
+        shell: bash
+        env:
+          SQLAUDIT_UPDATE_SIGNING_KEY: ${{ secrets.SQLAUDIT_UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "${SQLAUDIT_UPDATE_SIGNING_KEY:-}" ]; then
+            echo "SQLAUDIT_UPDATE_SIGNING_KEY is not set; refusing to publish an unsigned update descriptor" >&2
+            exit 1
+          fi
+          cd control-plane
+          go run ./cmd/releasesign -latest ../dist/latest.json
+          go run ./cmd/releasesign -latest ../dist/latest.json -verify
+
       - name: Verify release artifacts
         shell: pwsh
         run: |
@@ -65,7 +79,7 @@ jobs:
           if ($sha -ne $latest.sha256) {
             throw "installer sha256 '$sha' does not match latest.json sha256 '$($latest.sha256)'"
           }
-          foreach ($asset in @($installerName, "$installerName.sha256", $manifestName, 'latest.json')) {
+          foreach ($asset in @($installerName, "$installerName.sha256", $manifestName, 'latest.json', 'latest.json.sig')) {
             if (-not (Test-Path (Join-Path 'dist' $asset))) { throw "missing release asset $asset" }
           }
 
@@ -80,6 +94,7 @@ jobs:
             "dist/sqlaudit-platform-setup-$version.exe.sha256"
             "dist/sqlaudit-platform-setup-$version.manifest.json"
             "dist/latest.json"
+            "dist/latest.json.sig"
           )
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
