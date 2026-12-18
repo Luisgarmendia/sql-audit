@@ -364,6 +364,11 @@ func TestAlarmRuleFilterNewKeysAtAPI(t *testing.T) {
 		{"wrong type", `{"object":1}`, "object"},
 		{"empty in", `{"object":{"in":[]}}`, "object"},
 		{"too many in values", `{"object":{"in":["a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q","r","s","t","u"]}}`, "object"},
+		{"empty conditions", `{"object":[]}`, "object"},
+		{"too many conditions", `{"object":[{"eq":"a"},{"contains":"a"},{"prefix":"a"},{"suffix":"a"},{"ne":"a"},{"in":["a"]},{"not_contains":"a"},{"not_prefix":"a"},{"not_suffix":"a"}]}`, "object"},
+		{"repeated operator", `{"object":[{"contains":"a"},{"contains":"b"}]}`, "object"},
+		{"not_in empty", `{"object":{"not_in":[]}}`, "object"},
+		{"condition wrong type", `{"object":[{"suffix":1}]}`, "object"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _ := newTestHandler(t)
@@ -379,6 +384,24 @@ func TestAlarmRuleFilterNewKeysAtAPI(t *testing.T) {
 			}
 		})
 	}
+	t.Run("conditions array round trip", func(t *testing.T) {
+		h, _ := newTestHandler(t)
+		filter := `{"statement":[{"contains":"DELETE"},{"not_contains":"WHERE"},{"suffix":";"}]}`
+		w := alarmReq(h, "POST", "/api/alarm-rules", ruleBody(filter))
+		if w.Code != http.StatusCreated {
+			t.Fatalf("create = %d %s", w.Code, w.Body)
+		}
+		got := decode[struct {
+			Filter map[string]json.RawMessage `json:"filter"`
+		}](t, w)
+		var conds []map[string]string
+		if err := json.Unmarshal(got.Filter["statement"], &conds); err != nil {
+			t.Fatalf("statement is not an array of objects: %s (%v)", got.Filter["statement"], err)
+		}
+		if len(conds) != 3 || conds[0]["contains"] != "DELETE" || conds[1]["not_contains"] != "WHERE" || conds[2]["suffix"] != ";" {
+			t.Fatalf("statement conditions = %v", conds)
+		}
+	})
 }
 
 func TestAlarmPreviewUsesNewFilterMatcher(t *testing.T) {
@@ -419,6 +442,33 @@ func TestAlarmPreviewUsesNewFilterMatcher(t *testing.T) {
 	var principal string
 	if err := json.Unmarshal(p.Sample[0]["principal"], &principal); err != nil || principal != "alice" {
 		t.Fatalf("sample principal = %q (%v)", principal, err)
+	}
+	more := []struct {
+		name, filter string
+		want         int
+	}{
+		{"conditions array AND", `{"object":[{"contains":"cli"},{"not_contains":"ped"}]}`, 1},
+		{"conditions array no match", `{"object":[{"contains":"cli"},{"prefix":"ped"}]}`, 0},
+		{"negation over absent field", `{"client_host":{"not_contains":"host"}}`, 0},
+		{"ne over absent field", `{"client_host":{"ne":"HostA"}}`, 1},
+		{"not_in over absent field", `{"client_host":{"not_in":["HostA","HostB"]}}`, 0},
+	}
+	for _, tc := range more {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"filter":` + tc.filter + `,"group_by":["principal"],"threshold":1,"window_seconds":600,"range":"24h"}`
+			w := alarmReq(h, "POST", "/api/alarm-rules/preview", body)
+			if w.Code != http.StatusOK {
+				t.Fatalf("preview = %d %s", w.Code, w.Body)
+			}
+			if got := decode[alarmPreviewJSON](t, w); got.Matched != tc.want || got.Total != 3 {
+				t.Fatalf("matched/total = %d/%d, want %d/3", got.Matched, got.Total, tc.want)
+			}
+		})
+	}
+	w = alarmReq(h, "POST", "/api/alarm-rules/preview",
+		`{"filter":{"object":[]},"group_by":["principal"],"threshold":1,"window_seconds":600}`)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "object") {
+		t.Fatalf("empty conditions preview = %d %s, want 400 naming object", w.Code, w.Body)
 	}
 }
 

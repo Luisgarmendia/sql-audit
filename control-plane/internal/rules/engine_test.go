@@ -174,6 +174,54 @@ func TestNewFilterKeysEvaluate(t *testing.T) {
 	}
 }
 
+func TestFilterConditionArrayEvaluate(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name, filter string
+		want         string // principal of the only incident, "" for none
+	}{
+		{"array AND", `{"action":[{"contains":"LOGIN"},{"not_contains":"OK"}]}`, "alice"},
+		{"negation over absent field never matches", `{"client_host":{"not_contains":"host"}}`, ""},
+		{"ne over absent field never matches", `{"client_host":{"ne":"HostA"}}`, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			var filter store.AlarmFilter
+			if err := json.Unmarshal([]byte(tc.filter), &filter); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.s.CreateRule(ctx, store.AlarmRule{
+				Name: "conds", Filter: filter, GroupBy: []string{"principal"}, Threshold: 5,
+				WindowSeconds: 600, NotifyChannel: "log", Enabled: true,
+			}, now); err != nil {
+				t.Fatal(err)
+			}
+			f.failures("alice", "i1", 5, now.Add(-time.Second))
+			for i := 0; i < 5; i++ {
+				f.event("bob", "i1", "LOGIN_OK", now.Add(-time.Duration(i+1)*time.Second))
+			}
+			if err := engine(f, &recorder{}).Evaluate(ctx, now); err != nil {
+				t.Fatal(err)
+			}
+			inc, _ := f.s.ListIncidents(ctx, "")
+			if tc.want == "" {
+				if len(inc) != 0 {
+					t.Fatalf("incidents = %+v, want none", inc)
+				}
+				return
+			}
+			if len(inc) != 1 {
+				t.Fatalf("incidents = %+v, want one", inc)
+			}
+			var key map[string]string
+			if err := json.Unmarshal([]byte(inc[0].GroupKey), &key); err != nil || key["principal"] != tc.want {
+				t.Fatalf("group key = %s (%v), want principal %s", inc[0].GroupKey, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestGroupsDoNotMerge(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
