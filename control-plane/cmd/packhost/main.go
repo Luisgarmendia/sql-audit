@@ -30,6 +30,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	agent := fs.String("agent", "agent/target/release/agent-bin.exe", "agent executable")
 	agentSetup := fs.String("agent-setup", "desktop/target/release/sqlaudit-agent-setup.exe", "agent setup stub executable")
 	manifestPath := fs.String("manifest", "", "manifest JSON path (default <out>.manifest.json)")
+	latestPath := fs.String("latest", "", "latest.json update descriptor path (optional)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -89,6 +90,19 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("write manifest: %w", err)
 	}
 
+	if *latestPath != "" {
+		latestJSON, err := packhost.NewLatest(*version, installer, base, filepath.Base(mPath)).JSON()
+		if err != nil {
+			return fmt.Errorf("encode latest descriptor: %w", err)
+		}
+		if err := os.MkdirAll(filepath.Dir(*latestPath), 0o755); err != nil {
+			return fmt.Errorf("create latest directory: %w", err)
+		}
+		if err := os.WriteFile(*latestPath, latestJSON, 0o644); err != nil {
+			return fmt.Errorf("write latest descriptor: %w", err)
+		}
+	}
+
 	fmt.Fprintf(stdout, "path: %s\n", *out)
 	fmt.Fprintf(stdout, "size: %d\n", len(installer))
 	fmt.Fprintf(stdout, "sha256: %s\n", sum)
@@ -97,6 +111,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 	}
 	fmt.Fprintf(stdout, "manifest: %s\n", mPath)
 	fmt.Fprintf(stdout, "checksum: %s\n", checksumPath)
+	if *latestPath != "" {
+		fmt.Fprintf(stdout, "latest: %s\n", *latestPath)
+	}
 	return nil
 }
 
