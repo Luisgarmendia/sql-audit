@@ -45,10 +45,27 @@ S8. The release workflow signs inside the `release` environment using the
 `SQLAUDIT_UPDATE_SIGNING_KEY` secret and fails closed when it is missing or
 invalid; it verifies the produced signature before publishing.
 
+S9. `controld` refreshes the update status on startup and at most once per hour
+from `https://github.com/Luisgarmendia/sql-audit/releases/latest/download/latest.json`,
+fetching `latest.json` and `latest.json.sig` and verifying the signature with the
+embedded release key before parsing. A fetch, signature or parse error never
+offers an update.
+
+S10. `GET /api/update` (same auth as the other `/api` read endpoints) returns 200
+with exactly these fields:
+`{"current_version":"<version.Current()>","latest_version":"<verified version or empty>","update_available":<bool>,"checked_at":"<RFC3339 UTC or empty>","error":"<short reason or empty>"}`.
+It never includes key material, the signature or descriptor bytes.
+
+S11. `update_available` is true only when `latest_version` is strictly newer than
+`current_version` (semver comparison); equal, older or unparsable versions are
+never update-available, and `dev` on either side never is. The existing
+`UpdateAvailable` behavior used by the agents API stays unchanged.
+
 ## Tasks
 
 - T1 (S1-S5) writer, release workflow + `release` target + update descriptor, commit: b3e3331
-- T2 (S1, S6-S8) writer, ed25519 signing in CI + Go verifier, commit: pending
+- T2 (S1, S6-S8) writer, ed25519 signing in CI + Go verifier, commit: b073c0a
+- T3 (S9-S11) writer, host update check + `/api/update`, commit: pending
 
 ## Log
 
@@ -74,3 +91,7 @@ L7 (verifier advisories, T2 accepted): ParseEnvelope tolerates unknown fields an
 duplicate keys (Go keeps the last key_id). Nothing bypasses key_id or signature
 checks today, but a Rust client must not disagree on duplicate keys: T3 specs strict
 envelope parsing in both languages.
+L8 (user, verbatim): "si dale con la actualizacion" -> T3 authorized. Decision: update
+mode is notify by default and auto configurable; this slice is check + status only.
+Applying the installer (backup, `/quiet`, rollback), the desktop surface and agent
+pull-update follow.
