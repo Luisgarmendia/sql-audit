@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -623,4 +624,83 @@ func TestIncidentNotifiedAt(t *testing.T) {
 	if err := s.MarkIncidentNotified(ctx, "nope", notified); !errors.Is(err, ErrAlarmNotFound) {
 		t.Fatalf("missing incident err = %v", err)
 	}
+}
+
+func TestUpdateRule(t *testing.T) {
+	ctx := context.Background()
+	s := openAlarmStore(t)
+	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	r, err := s.CreateRule(ctx, AlarmRule{
+		Name: "original", Filter: AlarmFilter{Category: "login"},
+		GroupBy: []string{"principal"}, Threshold: 1, WindowSeconds: 60,
+		SilenceMinutes: 15, NotifyChannel: "log", Enabled: true,
+	}, created)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var arrayFilter AlarmFilter
+	if err := json.Unmarshal([]byte(`{"statement":[{"contains":"DELETE"},{"not_contains":"WHERE"}],"object":{"contains":"cli"}}`), &arrayFilter); err != nil {
+		t.Fatal(err)
+	}
+	upd := r
+	upd.Name = "edited"
+	upd.Filter = arrayFilter
+	upd.GroupBy = []string{"principal", "database_name"}
+	upd.Threshold = 9
+	upd.WindowSeconds = 900
+	upd.SilenceMinutes = 0
+	upd.NotifyChannel = "webhook"
+	upd.NotifyTarget = "https://hook.example/x"
+	upd.Enabled = false
+	got, err := s.UpdateRule(ctx, upd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != r.ID || !got.CreatedAt.Equal(created) {
+		t.Fatalf("identity/created_at = %q/%v, want %q/%v", got.ID, got.CreatedAt, r.ID, created)
+	}
+	if got.Name != "edited" || got.Threshold != 9 || got.WindowSeconds != 900 || got.SilenceMinutes != 0 ||
+		got.NotifyChannel != "webhook" || got.NotifyTarget != "https://hook.example/x" || got.Enabled ||
+		len(got.GroupBy) != 2 || got.GroupBy[1] != "database_name" {
+		t.Fatalf("updated rule = %+v", got)
+	}
+	gf, _ := json.Marshal(got.Filter)
+	wf, _ := json.Marshal(arrayFilter)
+	if string(gf) != string(wf) {
+		t.Fatalf("filter = %s, want %s", gf, wf)
+	}
+	stored, err := s.GetRule(ctx, r.ID)
+	if err != nil || !stored.CreatedAt.Equal(created) {
+		t.Fatalf("stored rule = %+v, %v", stored, err)
+	}
+	sf, _ := json.Marshal(stored.Filter)
+	if string(sf) != string(wf) {
+		t.Fatalf("stored filter = %s, want %s", sf, wf)
+	}
+
+	if _, err := s.UpdateRule(ctx, AlarmRule{ID: "nope", Name: "x", GroupBy: []string{"principal"},
+		Threshold: 1, WindowSeconds: 60, NotifyChannel: "log"}); !errors.Is(err, ErrAlarmNotFound) {
+		t.Fatalf("missing rule err = %v, want ErrAlarmNotFound", err)
+	}
+
+	t.Run("rejects invalid updates and keeps the stored rule", func(t *testing.T) {
+		bad := []AlarmRule{
+			func() AlarmRule { b := upd; b.Name = " "; return b }(),
+			func() AlarmRule { b := upd; b.GroupBy = nil; return b }(),
+			func() AlarmRule { b := upd; b.GroupBy = []string{"object_name"}; return b }(),
+			func() AlarmRule { b := upd; b.Threshold = 0; return b }(),
+			func() AlarmRule { b := upd; b.WindowSeconds = 0; return b }(),
+			func() AlarmRule { b := upd; b.SilenceMinutes = -1; return b }(),
+			func() AlarmRule { b := upd; b.Filter.Category = "bogus"; return b }(),
+		}
+		for i, b := range bad {
+			if _, err := s.UpdateRule(ctx, b); !errors.Is(err, ErrInvalidAlarmRule) {
+				t.Fatalf("case %d: err = %v, want ErrInvalidAlarmRule", i, err)
+			}
+		}
+		stored, err := s.GetRule(ctx, r.ID)
+		if err != nil || stored.Name != "edited" || stored.Threshold != 9 {
+			t.Fatalf("rejected update changed the rule: %+v, %v", stored, err)
+		}
+	})
 }

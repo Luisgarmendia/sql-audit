@@ -15,6 +15,7 @@ import (
 // AlarmStore is the alarm rule and incident persistence the API needs.
 type AlarmStore interface {
 	CreateRule(ctx context.Context, r store.AlarmRule, now time.Time) (store.AlarmRule, error)
+	UpdateRule(ctx context.Context, r store.AlarmRule) (store.AlarmRule, error)
 	ListRules(ctx context.Context) ([]store.AlarmRule, error)
 	GetRule(ctx context.Context, id string) (store.AlarmRule, error)
 	SetRuleEnabled(ctx context.Context, id string, enabled bool) error
@@ -73,6 +74,18 @@ type createAlarmRuleRequest struct {
 	SilenceMinutes int             `json:"silence_minutes"`
 	NotifyChannel  string          `json:"notify_channel"`
 	NotifyTarget   string          `json:"notify_target"`
+}
+
+type updateAlarmRuleRequest struct {
+	Name           string          `json:"name"`
+	Filter         alarmFilterJSON `json:"filter"`
+	GroupBy        []string        `json:"group_by"`
+	Threshold      int             `json:"threshold"`
+	WindowSeconds  int             `json:"window_seconds"`
+	SilenceMinutes *int            `json:"silence_minutes"`
+	NotifyChannel  string          `json:"notify_channel"`
+	NotifyTarget   string          `json:"notify_target"`
+	Enabled        *bool           `json:"enabled"`
 }
 
 type previewAlarmRuleRequest struct {
@@ -364,6 +377,8 @@ func (s *server) handleAlarmRuleByID(w http.ResponseWriter, r *http.Request) {
 	}
 	id := rest
 	switch r.Method {
+	case http.MethodPut:
+		s.handleUpdateAlarmRule(w, r, id)
 	case http.MethodPatch:
 		var req struct {
 			Enabled        *bool `json:"enabled"`
@@ -402,8 +417,59 @@ func (s *server) handleAlarmRuleByID(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	default:
-		methodNotAllowed(w, "PATCH, DELETE")
+		methodNotAllowed(w, "PUT, PATCH, DELETE")
 	}
+}
+
+func (s *server) handleUpdateAlarmRule(w http.ResponseWriter, r *http.Request, id string) {
+	var req updateAlarmRuleRequest
+	if !decodeJSONBody(w, r, &req) {
+		return
+	}
+	if msg := validNotify(req.NotifyChannel, req.NotifyTarget); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+	if req.NotifyChannel == "email" && !s.smtpHostConfigured() {
+		writeError(w, http.StatusBadRequest, "email notifications require SMTP configuration (Settings > SMTP)")
+		return
+	}
+	if req.SilenceMinutes != nil && *req.SilenceMinutes < 0 {
+		writeError(w, http.StatusBadRequest, "silence_minutes must be non-negative")
+		return
+	}
+	rule, err := s.store.GetRule(r.Context(), id)
+	if err != nil {
+		s.alarmErr(w, err, "alarm rule not found", "get alarm rule failed", "rule_id", id)
+		return
+	}
+	rule.Name = req.Name
+	rule.Filter = store.AlarmFilter(req.Filter)
+	rule.GroupBy = req.GroupBy
+	rule.Threshold = req.Threshold
+	rule.WindowSeconds = req.WindowSeconds
+	rule.NotifyChannel = req.NotifyChannel
+	rule.NotifyTarget = req.NotifyTarget
+	if req.Enabled != nil {
+		rule.Enabled = *req.Enabled
+	}
+	if req.SilenceMinutes != nil {
+		rule.SilenceMinutes = *req.SilenceMinutes
+	}
+	rule, err = s.store.UpdateRule(r.Context(), rule)
+	switch {
+	case errors.Is(err, store.ErrInvalidAlarmRule):
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	case errors.Is(err, store.ErrAlarmNotFound):
+		writeError(w, http.StatusNotFound, "alarm rule not found")
+		return
+	case err != nil:
+		s.internalError(w, "update alarm rule failed", err, "rule_id", id)
+		return
+	}
+	s.log.Info("alarm rule updated", "rule_id", rule.ID)
+	writeJSON(w, http.StatusOK, toAlarmRuleResponse(rule))
 }
 
 // alarmErr maps ErrAlarmNotFound to 404 and anything else to 500.

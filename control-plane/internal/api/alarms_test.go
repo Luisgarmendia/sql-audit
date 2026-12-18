@@ -1053,3 +1053,115 @@ func TestEmailRuleRequiresSMTPConfig(t *testing.T) {
 		t.Fatalf("rejected input stored a rule: %s", l.Body)
 	}
 }
+
+type alarmRuleJSON struct {
+	ID             string          `json:"id"`
+	Name           string          `json:"name"`
+	Filter         json.RawMessage `json:"filter"`
+	GroupBy        []string        `json:"group_by"`
+	Threshold      int             `json:"threshold"`
+	WindowSeconds  int             `json:"window_seconds"`
+	SilenceMinutes int             `json:"silence_minutes"`
+	NotifyChannel  string          `json:"notify_channel"`
+	NotifyTarget   string          `json:"notify_target"`
+	Enabled        bool            `json:"enabled"`
+	CreatedAt      string          `json:"created_at"`
+}
+
+func TestAlarmRuleUpdate(t *testing.T) {
+	h, _ := newTestHandler(t)
+	w := alarmReq(h, "POST", "/api/alarm-rules", strings.TrimSuffix(s5Rule, "}")+`,"silence_minutes":15}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create = %d %s", w.Code, w.Body)
+	}
+	created := decode[alarmRuleJSON](t, w)
+	if created.ID == "" || created.CreatedAt == "" {
+		t.Fatalf("created rule = %+v", created)
+	}
+
+	putBody := `{"name":"edited rule","filter":{"statement":[{"contains":"DELETE"},{"not_contains":"WHERE"}],"object":{"contains":"cli"},"success":false},` +
+		`"group_by":["principal","database_name"],"threshold":9,"window_seconds":900,` +
+		`"notify_channel":"webhook","notify_target":"https://hook.example/x","enabled":false}`
+	w = alarmReq(h, "PUT", "/api/alarm-rules/"+created.ID, putBody)
+	if w.Code != http.StatusOK {
+		t.Fatalf("update = %d %s", w.Code, w.Body)
+	}
+	got := decode[alarmRuleJSON](t, w)
+	if got.ID != created.ID || got.Name != "edited rule" || got.Threshold != 9 || got.WindowSeconds != 900 ||
+		got.NotifyChannel != "webhook" || got.NotifyTarget != "https://hook.example/x" || got.Enabled ||
+		strings.Join(got.GroupBy, ",") != "principal,database_name" {
+		t.Fatalf("updated rule = %+v", got)
+	}
+	if got.CreatedAt != created.CreatedAt {
+		t.Fatalf("created_at = %q, want preserved %q", got.CreatedAt, created.CreatedAt)
+	}
+	if got.SilenceMinutes != 15 {
+		t.Fatalf("silence_minutes = %d, want preserved 15", got.SilenceMinutes)
+	}
+	var filter map[string]json.RawMessage
+	if err := json.Unmarshal(got.Filter, &filter); err != nil {
+		t.Fatalf("filter = %s: %v", got.Filter, err)
+	}
+	var conds []map[string]string
+	if err := json.Unmarshal(filter["statement"], &conds); err != nil || len(conds) != 2 ||
+		conds[0]["contains"] != "DELETE" || conds[1]["not_contains"] != "WHERE" {
+		t.Fatalf("statement conditions = %s (%v)", filter["statement"], err)
+	}
+	if string(filter["success"]) != "false" {
+		t.Fatalf("success = %s", filter["success"])
+	}
+	list := decode[[]alarmRuleJSON](t, alarmReq(h, "GET", "/api/alarm-rules", ""))
+	if len(list) != 1 || list[0].Name != "edited rule" || list[0].CreatedAt != created.CreatedAt {
+		t.Fatalf("list after update = %+v", list)
+	}
+
+	// enabled is optional in the body: without it the stored value is kept.
+	if w := alarmReq(h, "PATCH", "/api/alarm-rules/"+created.ID, `{"enabled":true}`); w.Code != http.StatusOK {
+		t.Fatalf("patch enabled = %d %s", w.Code, w.Body)
+	}
+	w = alarmReq(h, "PUT", "/api/alarm-rules/"+created.ID,
+		`{"name":"edited rule","filter":{"statement":[{"contains":"DELETE"},{"not_contains":"WHERE"}],"object":{"contains":"cli"},"success":false},`+
+			`"group_by":["principal","database_name"],"threshold":9,"window_seconds":900,`+
+			`"notify_channel":"webhook","notify_target":"https://hook.example/x"}`)
+	if w.Code != http.StatusOK || !decode[alarmRuleJSON](t, w).Enabled {
+		t.Fatalf("update without enabled = %d %s, want enabled kept true", w.Code, w.Body)
+	}
+
+	if w := alarmReq(h, "PUT", "/api/alarm-rules/nope", putBody); w.Code != http.StatusNotFound {
+		t.Fatalf("update unknown id = %d %s, want 404", w.Code, w.Body)
+	}
+
+	invalid := []struct {
+		name, body string
+	}{
+		{"bad filter", `{"name":"x","filter":{"object":[]},"group_by":["principal"],"threshold":1,"window_seconds":60,"notify_channel":"log"}`},
+		{"empty group_by", `{"name":"x","filter":{},"group_by":[],"threshold":1,"window_seconds":60,"notify_channel":"log"}`},
+		{"bad notify", `{"name":"x","filter":{},"group_by":["principal"],"threshold":1,"window_seconds":60,"notify_channel":"sms"}`},
+		{"email without smtp", `{"name":"x","filter":{},"group_by":["principal"],"threshold":1,"window_seconds":60,"notify_channel":"email","notify_target":"ops@example.com"}`},
+		{"empty name", `{"name":" ","filter":{},"group_by":["principal"],"threshold":1,"window_seconds":60,"notify_channel":"log"}`},
+		{"zero threshold", `{"name":"x","filter":{},"group_by":["principal"],"threshold":0,"window_seconds":60,"notify_channel":"log"}`},
+		{"negative silence", `{"name":"x","filter":{},"group_by":["principal"],"threshold":1,"window_seconds":60,"notify_channel":"log","silence_minutes":-1}`},
+		{"unknown field", `{"name":"x","filter":{},"group_by":["principal"],"threshold":1,"window_seconds":60,"notify_channel":"log","bogus":1}`},
+		{"bad json", `{`},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			w := alarmReq(h, "PUT", "/api/alarm-rules/"+created.ID, tc.body)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400: %s", w.Code, w.Body)
+			}
+			list := decode[[]alarmRuleJSON](t, alarmReq(h, "GET", "/api/alarm-rules", ""))
+			if len(list) != 1 || list[0].Name != "edited rule" || list[0].Threshold != 9 {
+				t.Fatalf("rejected update changed the rule: %+v", list)
+			}
+		})
+	}
+
+	if w := alarmReq(h, "PATCH", "/api/alarm-rules/"+created.ID, `{"silence_minutes":5}`); w.Code != http.StatusOK ||
+		decode[alarmRuleJSON](t, w).SilenceMinutes != 5 {
+		t.Fatalf("patch after update = %d %s", w.Code, w.Body)
+	}
+	if w := alarmReq(h, "DELETE", "/api/alarm-rules/"+created.ID, ""); w.Code != http.StatusNoContent {
+		t.Fatalf("delete after update = %d %s", w.Code, w.Body)
+	}
+}
