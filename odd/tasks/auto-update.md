@@ -265,8 +265,8 @@ error color with its reason, next to the update block.
 - T10 (S39-S41) writer, 0.1.20 follow-ups: bounded installer download, Node 24 actions, neutral 404, commit: eec6865 (released 0.1.20, PR #2)
 - T11a (S42-S43) writer, agent verifies the binary version and never loops, commit: d01dfc4
 - T11b (S44-S45) writer, control plane announces the served file's real version, commit: 5d9acc0
-- T11c (S46-S48) writer, host installer upgrade waits, retries and is all or nothing, commit: pending
-- T11d (S49) writer, last apply result in /api/update and the desktop, commit: pending
+- T11c (S46-S48) writer, host installer upgrade waits, retries and is all or nothing, commit: d83f002 + fixes acdb6f0, 6645f48
+- T11d (S49) writer, last apply result in /api/update and the desktop, commit: 4e2e74f
 
 ## Log
 
@@ -398,3 +398,14 @@ controld, then failed copying sql-audit-desktop.exe with os error 32 (file still
 use by the exiting process) and stopped: agent-bin was never replaced and
 `result: failed` was visible only in that log. Fixes: T11c (wait, retry, rename
 aside, all or nothing) and T11d (surface the last apply result).
+L25 (verification): T11a/T11b verified (S42-S45 met; the L23 loop reproduced at the
+baseline and blocked at HEAD). T11c needed two correction rounds: running
+executables return os error 5 (now transient like 32), a failed placement or
+rollback could strand files under .old/.bak, a double-fault rollback left the
+destination missing with wrong wording, and the retry budget slept 31.1 s. All
+fixed with reproducing tests (71 installer tests pass). The first T11c pass
+hand-rolled SHA-256 again (Cargo.toml/lock outside the surfaces); replaced with
+`ring` before commit. Advisories: a failed --version probe is not negatively
+cached; the heartbeat hashes the served binary (~12 ms) while a target is set; a
+half-written restore copy is still described as the new version. Hosts on 0.1.20
+upgrade with the 0.1.20 installer, so close the desktop before applying 0.1.21.
