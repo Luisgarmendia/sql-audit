@@ -118,6 +118,46 @@ error removes the partial file and leaves the running installation untouched.
 S24. This task never replaces the running binary, the configuration or the disk
 buffer; failures are logged with their cause and retried at the next interval.
 
+S25. `HeartbeatResponse` gains an additive string field `apply_update_version`.
+Existing fields and numbers are unchanged, `buf lint` passes, and the control plane
+keeps returning it empty in this task.
+
+S26. When a heartbeat response names a version equal to the staged binary's
+version, the agent re-verifies the staged file's size and sha256, then applies it:
+it stops collection and reporting through the normal shutdown path (an in-flight
+flush completes, an in-flight download is cancelled, the disk buffer is never
+discarded), renames `agent-bin.exe` to `agent-bin.exe.previous`, moves the staged
+file to `agent-bin.exe`, writes `agent-update/pending.json`
+`{"from":"<old version>","to":"<new version>","attempts":0}` and exits with a
+non-zero service exit code so the configured service recovery restarts it. Any other
+named version, or a failed re-verification, applies nothing and is logged. It never
+calls `remove_existing_service` or re-registers the service.
+
+S27. If a step of the swap fails, the agent restores the original
+`agent-bin.exe`, removes `pending.json` and keeps running the current version.
+
+S28. On startup with `pending.json` present and the running version equal to its
+`to`, the agent increments `attempts` before connecting. The first successful
+heartbeat confirms the update: `pending.json` is removed and
+`agent-bin.exe.previous` is kept for a manual rollback.
+
+S29. Rollback: when `attempts` exceeds 3, or 10 minutes pass after start without a
+successful heartbeat while unconfirmed, the agent renames the running binary to
+`agent-bin.exe.failed`, restores `agent-bin.exe.previous` to `agent-bin.exe`, records
+the rejected version in `agent-update/rejected.json`, removes `pending.json` and
+exits non-zero so recovery restarts the previous binary.
+
+S30. A version listed in `rejected.json` is never staged or applied again; a newer
+version is.
+
+S31. Tests drive the apply, failed-swap restore, confirmation and rollback logic
+through injectable file operations and exit in a temp directory; no test stops or
+starts a real service or replaces a real executable.
+
+S32. `docs/operations/` documents the agent apply, the restart through service
+recovery (about 60 s, logged as a service failure exit), confirmation, automatic
+rollback and the manual rollback with `agent-bin.exe.previous`.
+
 ## Tasks
 
 - T1 (S1-S5) writer, release workflow + `release` target + update descriptor, commit: b3e3331
@@ -127,6 +167,8 @@ buffer; failures are logged with their cause and retried at the next interval.
 - T5 (S13-S16) writer, apply the host update from the API and the desktop, commit: b6a876e
 - T6 (S17-S21) writer, serve the agent update over gRPC, commit: 1927c90
 - T7 (S22-S24) writer, agent fetches and stages its update, commit: 7fd6031
+- T8 (S25-S32) writer, agent applies the staged update with confirmation and rollback, commit: pending
+- T9 writer, operator target per agent in the control plane and desktop, commit: pending (specs after T8)
 
 ## Log
 
@@ -190,3 +232,14 @@ bounded by the announced size. Advisories: the I/O-error and stream-idle paths a
 verified by reading only; shutdown waits for an in-flight check (bounded by the
 connect/request timeouts and a 60 s idle per chunk); the expected sha256 must be
 lowercase. Slice: T7 = 7fd6031, 1002 authored lines.
+L15 (explorer evidence + decision): service `SqlAuditPlatformAgent` runs as
+LocalSystem (inferred from `sc create` without `obj=`) with recovery set to restart
+after 60 s, also on non-crash failures (`platform_windows.rs:147-162`); `install`
+deletes and recreates the service, so it is not used for updates. The disk buffer is
+fsynced and survives stop/start, and the control plane dedups by `sequence_no`, so
+no drain beyond the normal shutdown is needed. The agent self-swaps by renaming
+its running executable (allowed on Windows) and exits non-zero so recovery restarts
+the new binary; this avoids a helper process and the 30 s stop wait. Agents only
+pull today, so the operator signal is an additive `HeartbeatResponse` field. T8 is
+the agent side (dormant until T9 sets the field); T9 is the control-plane target,
+API and desktop.
