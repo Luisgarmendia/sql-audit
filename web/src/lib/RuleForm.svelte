@@ -13,14 +13,14 @@
     isNegatedOperator,
     makeFilterRow,
     removeCondition,
-    rowsFromFilter,
     validateFilterRows,
   } from "./alarmFilter.js";
+  import { formStateFromRule, ruleBodyFromForm, ruleUpdateBodyFromForm } from "./alarmRuleForm.js";
   import { CATEGORIES, GROUP_BY_FIELDS, categoryLabel } from "./constants.js";
   import { t } from "./i18n.svelte.js";
   import AlarmPreview from "./AlarmPreview.svelte";
 
-  let { instances = [], now = Date.now(), onClose, onCreated, onOpenSettings, rule = null } = $props();
+  let { instances = [], now = Date.now(), onClose, onCreated, onSaved, onOpenSettings, rule = null } = $props();
 
   let rowSeq = 0;
   function nextRowId() {
@@ -28,22 +28,33 @@
     return "filter-row-" + rowSeq;
   }
 
-  const initialFilter = untrack(() =>
-    rule && rule.filter
-      ? rowsFromFilter(rule.filter, nextRowId)
-      : { rows: defaultFilterRows(nextRowId), preserved: {} }
-  );
+  const initial = untrack(() => {
+    if (rule) return formStateFromRule(rule, nextRowId);
+    return {
+      name: "",
+      rows: defaultFilterRows(nextRowId),
+      preserved: {},
+      groupBy: [],
+      threshold: "5",
+      windowMin: "10",
+      silence: 0,
+      channel: "log",
+      target: "",
+      enabled: true,
+    };
+  });
 
-  let name = $state("");
-  let rows = $state(initialFilter.rows);
-  let preservedFilter = $state(initialFilter.preserved);
+  let name = $state(initial.name);
+  let rows = $state(initial.rows);
+  let preservedFilter = $state(initial.preserved);
   let rowErrors = $state({});
-  let groupBy = $state([]);
-  let threshold = $state("5");
-  let windowMin = $state("10");
-  let silence = $state(0);
-  let channel = $state("log");
-  let target = $state("");
+  let groupBy = $state(initial.groupBy);
+  let threshold = $state(initial.threshold);
+  let windowMin = $state(initial.windowMin);
+  let silence = $state(initial.silence);
+  let channel = $state(initial.channel);
+  let target = $state(initial.target);
+  let enabled = $state(initial.enabled);
   let submitting = $state(false);
   let errors = $state({});
   let formError = $state("");
@@ -317,23 +328,36 @@
     errors = validate();
     rowErrors = validateRows();
     if (Object.keys(errors).length > 0 || Object.keys(rowErrors).length > 0) return;
-    const filter = buildFilter();
-    const body = {
-      name: name.trim(),
-      filter,
-      group_by: [...groupBy],
-      threshold: Number(threshold),
-      window_seconds: Math.round(Number(windowMin) * 60),
-      silence_minutes: Number(silence),
-      notify_channel: channel,
+    const fields = {
+      name,
+      rows,
+      preserved: preservedFilter,
+      groupBy,
+      threshold,
+      windowMin,
+      silence,
+      channel,
+      target,
     };
-    if (channel !== "log") body.notify_target = target.trim();
+    const body = rule
+      ? ruleUpdateBodyFromForm({ ...fields, enabled })
+      : ruleBodyFromForm(fields);
     submitting = true;
     try {
-      await apiJSON("/api/alarm-rules", { method: "POST", body });
-      onCreated?.();
+      if (rule) {
+        const saved = await apiJSON("/api/alarm-rules/" + encodeURIComponent(rule.id), {
+          method: "PUT",
+          body,
+        });
+        onSaved?.(saved);
+      } else {
+        await apiJSON("/api/alarm-rules", { method: "POST", body });
+        onCreated?.();
+      }
     } catch (err) {
-      placeServerError(err instanceof Error ? err.message : String(err));
+      const message = err instanceof Error ? err.message : String(err);
+      placeServerError(message);
+      if (rule) formError = t("ruleForm.saveFailed") + ": " + message;
     } finally {
       submitting = false;
     }
@@ -367,7 +391,7 @@
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <section class="panel" aria-labelledby="rule-panel-title" onkeydown={keydown}>
   <header class="panel-head">
-    <h2 id="rule-panel-title">{t("ruleForm.title")}</h2>
+    <h2 id="rule-panel-title">{rule ? t("ruleForm.editTitle") : t("ruleForm.title")}</h2>
     <span class="panel-actions">
       <button type="button" class="copy-btn" onclick={applyTemplate}>
         {t("ruleForm.templateButton", { name: t("ruleForm.templateName") })}
@@ -542,6 +566,12 @@
         {#if errors.target}<em class="fld-err">{errors.target}</em>{/if}
       </label>
     {/if}
+    {#if rule}
+      <label class="check wide">
+        <input type="checkbox" bind:checked={enabled} />
+        <span>{t("ruleForm.enabled")}</span>
+      </label>
+    {/if}
     <fieldset class="fld-group wide">
       <legend>{t("ruleForm.groupByLegend")}</legend>
       {#each GROUP_BY_FIELDS as field (field.value)}
@@ -581,7 +611,9 @@
     {/if}
     <div class="form-actions wide">
       <button type="submit" class="copy-btn primary" disabled={submitting}>
-        {submitting ? t("ruleForm.creating") : t("ruleForm.create")}
+        {submitting
+          ? t(rule ? "ruleForm.saving" : "ruleForm.creating")
+          : t(rule ? "ruleForm.save" : "ruleForm.create")}
       </button>
       <button type="button" class="copy-btn" onclick={onClose}>{t("common.cancel")}</button>
     </div>

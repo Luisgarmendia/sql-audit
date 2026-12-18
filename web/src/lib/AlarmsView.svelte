@@ -43,6 +43,8 @@
   let incError = $state("");
   let ruleError = $state("");
   let actionError = $state("");
+  let notice = $state("");
+  let editingRule = $state(null);
   let selectedId = $state(null);
   let confirmId = $state(null);
   let busyId = $state(null);
@@ -312,13 +314,33 @@
       incidentAction(selected, "resolve");
     } else if (event.key === "n" && !ruleFormOpen && !ro) {
       event.preventDefault();
-      ruleFormOpen = true;
+      openNewRule();
     }
   }
 
   function closeRuleForm() {
     ruleFormOpen = false;
+    editingRule = null;
     tick().then(() => newRuleBtn?.focus());
+  }
+
+  function openNewRule() {
+    notice = "";
+    editingRule = null;
+    ruleFormOpen = true;
+  }
+
+  function openEditRule(target) {
+    notice = "";
+    editingRule = target;
+    ruleFormOpen = true;
+  }
+
+  function ruleSaved(saved) {
+    const savedName = saved?.name || editingRule?.name || "";
+    closeRuleForm();
+    notice = t("alarms.ruleSaved", { name: savedName });
+    loadRules();
   }
 </script>
 
@@ -329,6 +351,13 @@
     <div class="error-banner" role="alert">
       <span>{actionError}</span>
       <button type="button" class="copy-btn" onclick={() => (actionError = "")}>{t("common.dismiss")}</button>
+    </div>
+  {/if}
+
+  {#if notice}
+    <div class="error-banner notice" role="status">
+      <span>{notice}</span>
+      <button type="button" class="copy-btn" onclick={() => (notice = "")}>{t("common.dismiss")}</button>
     </div>
   {/if}
 
@@ -436,14 +465,16 @@
   <div class="section-head">
     <h2 class="section-title">{t("alarms.rules", { count: rules ? fmtNumber(rules.length) : "…" })}</h2>
     <span class="section-tools">
-      <button type="button" class="copy-btn primary" bind:this={newRuleBtn} disabled={ro} title={ro ? t("auth.needsAdmin") : undefined} onclick={() => (ruleFormOpen = true)} aria-expanded={ruleFormOpen}>
+      <button type="button" class="copy-btn primary" bind:this={newRuleBtn} disabled={ro} title={ro ? t("auth.needsAdmin") : undefined} onclick={openNewRule} aria-expanded={ruleFormOpen}>
         {t("alarms.newRule")} <kbd>n</kbd>
       </button>
     </span>
   </div>
 
   {#if ruleFormOpen}
-    <RuleForm {instances} {now} {onOpenSettings} onClose={closeRuleForm} onCreated={() => { closeRuleForm(); loadRules(); }} />
+    {#key editingRule?.id || "new"}
+      <RuleForm {instances} {now} {onOpenSettings} rule={editingRule} onClose={closeRuleForm} onCreated={() => { closeRuleForm(); loadRules(); }} onSaved={ruleSaved} />
+    {/key}
   {/if}
 
   {#if previewRuleId}
@@ -547,6 +578,7 @@
                       aria-expanded={previewRuleId === rule.id}
                       onclick={(event) => openSavedPreview(rule, event.currentTarget)}
                     >{t("alarms.previewAction")}</button>
+                    <button type="button" class="copy-btn" disabled={ro} title={ro ? t("auth.needsAdmin") : undefined} onclick={() => openEditRule(rule)}>{t("common.edit")}</button>
                     <button type="button" class="copy-btn" disabled={ro} title={ro ? t("auth.needsAdmin") : undefined} onclick={() => (confirmId = rule.id)}>{t("common.delete")}</button>
                   {/if}
                 </span>

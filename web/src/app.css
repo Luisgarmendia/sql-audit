@@ -551,6 +551,12 @@ button:disabled {
   overflow-wrap: anywhere;
 }
 
+.error-banner.notice {
+  border-color: var(--ok);
+  background: transparent;
+  color: var(--ok);
+}
+
 .list-head {
   display: flex;
   align-items: baseline;
