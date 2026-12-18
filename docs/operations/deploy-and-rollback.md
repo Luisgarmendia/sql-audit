@@ -137,12 +137,16 @@ The binary replacement is all or nothing (`desktop/src/bin/platform_setup/upgrad
 2. Every payload file (`controld.exe`, `sql-audit-desktop.exe`, the `agent-bin` factory
    binaries) is first copied to `<name>.new` next to its destination and its SHA-256 is
    checked against the payload; a mismatch replaces nothing.
-3. A copy or replacement that fails with a sharing violation (os error 32) is retried with
+3. A copy or replacement that fails with a sharing violation or access denied (os error 32 or 5) is retried with
    backoff for at most 30 s. A destination that is still locked is renamed aside to
    `<name>.old` and the new file is put in place. `*.old` leftovers are removed at the next
    install.
 4. If a replacement fails, the files already replaced are restored from their backups, the
-   previous service is started again and the install ends with `result: failed`; the
+   previous service is started again and the install ends with `result: failed`. If the
+   final placement fails after a destination was renamed aside, the original is put back
+   under its own name, and no `.new`, `.old` or `.bak` file remains. A file that cannot be
+   restored is named in the result line with the reason, and its `.bak` is kept (the line says
+   when it is the only remaining copy); the
    preceding `[FAIL] cannot replace <file>: <reason>` line in
    `<DATA_DIR>\logs\platform-setup.log` names the file and the reason.
 
