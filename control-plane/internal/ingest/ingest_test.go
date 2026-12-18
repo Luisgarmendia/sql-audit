@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -340,7 +341,11 @@ func TestHeartbeatApplyUpdateVersion(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			c, st := setup(t)
+			bin := filepath.Join(t.TempDir(), "agent-bin")
+			if err := os.WriteFile(bin, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			c, st := setupWith(t, true, ingest.WithAgentBinary(bin), ingest.WithAgentVersionRunner(func(context.Context, string) (string, error) { return "1.2.0", nil }))
 			if _, err := c.Heartbeat(ctx, &pb.HeartbeatRequest{InstanceId: "inst1", AgentVersion: "1.0.0"}); err != nil {
 				t.Fatal(err)
 			}

@@ -2,8 +2,6 @@ package ingest
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"io"
 	"os"
@@ -22,7 +20,34 @@ const agentUpdateChunkSize = 1 << 20
 // DownloadAgentUpdate. cmd/controld resolves the path from the host
 // installation; tests point it at a fixture.
 func WithAgentBinary(path string) Option {
-	return func(s *Server) { s.agentBinary = path }
+	return func(s *Server) { s.agentBinary = path; s.served = nil }
+}
+
+// WithAgentVersionRunner replaces how the served binary is run with --version.
+// Tests inject it so no real executable runs.
+func WithAgentVersionRunner(run version.Runner) Option {
+	return func(s *Server) { s.versionRunner = run; s.served = nil }
+}
+
+// servedBinary returns the probe of the served binary, built on first use.
+func (s *Server) servedBinary() *version.Served {
+	s.servedMu.Lock()
+	defer s.servedMu.Unlock()
+	if s.served == nil {
+		s.served = version.NewServed(s.agentBinary, s.versionRunner)
+	}
+	return s.served
+}
+
+// ServedAgentVersion returns the version of the served agent binary, or "" when
+// it cannot be obtained (the reason is logged).
+func (s *Server) ServedAgentVersion(ctx context.Context) string {
+	v, err := s.servedBinary().Version(ctx)
+	if err != nil {
+		s.log.Warn("served agent version unknown", "path", s.agentBinary, "error", err)
+		return ""
+	}
+	return v
 }
 
 // agentBinaryError is the gRPC error for a missing or unreadable agent binary.
@@ -43,28 +68,30 @@ func (s *Server) openAgentBinary() (*os.File, error) {
 	return f, nil
 }
 
-// GetAgentUpdateInfo describes the agent binary DownloadAgentUpdate serves:
-// the product version, and the sha256 and size of the exact bytes.
+// GetAgentUpdateInfo describes the agent binary DownloadAgentUpdate serves: the
+// version the file itself reports with --version, and the sha256 and size of the
+// exact bytes. When the version cannot be obtained, available is false.
 func (s *Server) GetAgentUpdateInfo(ctx context.Context, _ *pb.GetAgentUpdateInfoRequest) (*pb.GetAgentUpdateInfoResponse, error) {
 	if _, err := s.identify(ctx); err != nil {
 		return nil, err
 	}
-	f, err := s.openAgentBinary()
-	if err != nil {
-		return nil, err
+	if s.agentBinary == "" {
+		return nil, status.Error(codes.Unavailable, "agent binary is not configured")
 	}
-	defer func() { _ = f.Close() }()
-	h := sha256.New()
-	n, err := io.Copy(h, f)
-	if err != nil {
+	info, err := s.servedBinary().Info(ctx)
+	if err != nil && info.Sha256 == "" {
 		s.log.Error("read agent binary failed", "path", s.agentBinary, "error", err)
 		return nil, agentBinaryError(s.agentBinary, err)
 	}
+	if err != nil {
+		s.log.Warn("served agent version unknown", "path", s.agentBinary, "error", err)
+		return &pb.GetAgentUpdateInfoResponse{Available: false}, nil
+	}
 	return &pb.GetAgentUpdateInfoResponse{
 		Available: true,
-		Version:   version.Current(),
-		Sha256:    hex.EncodeToString(h.Sum(nil)),
-		Size:      uint64(n),
+		Version:   info.Version,
+		Sha256:    info.Sha256,
+		Size:      uint64(info.Size),
 	}, nil
 }
 

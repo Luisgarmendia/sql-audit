@@ -130,6 +130,12 @@ CA, keys, admin token and stored settings) in place; like any unattended
 install it uses the installer defaults for the service arguments unless they
 are passed on the command line.
 
+The installer waits for the closed desktop console to exit, retries files that are still in
+use (renaming a locked one aside to `<name>.old`, removed at the next install) and replaces
+the binaries all or nothing: on a failure the replaced files are restored, the previous
+service is started again and `platform-setup.log` names the file and reason (see
+[install or upgrade the host](deploy-and-rollback.md#install-or-upgrade-the-host)).
+
 The verified installer stays in the staging directory for a manual rollback:
 run the previous version's installer from the GitHub releases page, with the
 same `/installdir`/`/datadir` and `KEY=VALUE` overrides as the original

@@ -4540,6 +4540,9 @@ impl ControlPlane {
             }
             block = block.child(actions);
         }
+        if let Some(line) = status.and_then(api::UpdateStatus::failed_apply_line) {
+            block = block.child(footer_line(line, theme().danger));
+        }
         let checked = match status {
             Some(status) => status.checked_label(now),
             None if self.update_loading => "comprobando…".to_string(),

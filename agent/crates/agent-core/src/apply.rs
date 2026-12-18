@@ -20,7 +20,7 @@ use std::fmt::Write as _;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Startups of the new binary allowed before it is rolled back: the update is
@@ -135,6 +135,82 @@ impl FileOps for RealFs {
     }
 }
 
+/// Longest wait for a binary to answer `--version`.
+pub const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Asks a binary which version it is (S42). Injectable so tests never execute a
+/// real executable.
+pub trait VersionProbe: Send + Sync {
+    /// The version `path` reports for `--version`, trimmed. An error covers a
+    /// failed start, a non-zero exit and a timeout.
+    fn version(&self, path: &Path) -> io::Result<String>;
+}
+
+/// Runs the binary with `--version`, bounded by [`VERSION_PROBE_TIMEOUT`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RealVersionProbe;
+
+impl VersionProbe for RealVersionProbe {
+    fn version(&self, path: &Path) -> io::Result<String> {
+        let mut child = std::process::Command::new(path)
+            .arg("--version")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        let stdout = child.stdout.take();
+        let reader = std::thread::spawn(move || {
+            let mut text = String::new();
+            if let Some(stdout) = stdout {
+                let _ = stdout.take(4096).read_to_string(&mut text);
+            }
+            text
+        });
+        let deadline = Instant::now() + VERSION_PROBE_TIMEOUT;
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("--version did not answer within {VERSION_PROBE_TIMEOUT:?}"),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let text = reader.join().unwrap_or_default();
+        if !status.success() {
+            return Err(io::Error::other(format!("--version exited with {status}")));
+        }
+        Ok(text.trim().to_string())
+    }
+}
+
+/// Why a binary is not the announced version.
+pub(crate) enum VersionFault {
+    Mismatch { reported: String },
+    Unavailable { reason: String },
+}
+
+/// Succeeds only when `path` reports exactly `announced`.
+pub(crate) fn check_binary_version(
+    probe: &dyn VersionProbe,
+    path: &Path,
+    announced: &str,
+) -> Result<(), VersionFault> {
+    match probe.version(path) {
+        Ok(reported) if reported == announced => Ok(()),
+        Ok(reported) => Err(VersionFault::Mismatch { reported }),
+        Err(error) => Err(VersionFault::Unavailable {
+            reason: error.to_string(),
+        }),
+    }
+}
+
 /// Monotonic time since an arbitrary origin.
 pub trait Clock: Send + Sync {
     fn now(&self) -> Duration;
@@ -223,6 +299,15 @@ pub fn is_rejected(fs: &dyn FileOps, dir: &Path, version: &str) -> bool {
     read_rejected(fs, dir).versions.iter().any(|v| v == version)
 }
 
+/// Records `version` in `rejected.json` (once).
+pub fn record_rejected(fs: &dyn FileOps, dir: &Path, version: &str) -> io::Result<()> {
+    let mut rejected = read_rejected(fs, dir);
+    if !rejected.versions.iter().any(|v| v == version) {
+        rejected.versions.push(version.to_string());
+    }
+    fs.write(&dir.join(REJECTED), &to_json(&rejected)?)
+}
+
 fn read_rejected(fs: &dyn FileOps, dir: &Path) -> Rejected {
     let path = dir.join(REJECTED);
     match fs.read(&path) {
@@ -251,6 +336,7 @@ pub struct Applier<F: FileOps, C: Clock> {
     running_version: String,
     fs: F,
     clock: C,
+    probe: Arc<dyn VersionProbe>,
     started: Duration,
     unconfirmed: AtomicBool,
     /// Set once confirmed; `pending.json` is removed on the next heartbeat that
@@ -270,11 +356,19 @@ impl<F: FileOps, C: Clock> Applier<F, C> {
             running_version: running_version.to_string(),
             fs,
             clock,
+            probe: Arc::new(RealVersionProbe),
             started,
             unconfirmed: AtomicBool::new(false),
             pending_to_remove: AtomicBool::new(false),
             failed_swaps: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Replaces the probe that runs `--version` (tests).
+    #[must_use]
+    pub fn with_version_probe(mut self, probe: Arc<dyn VersionProbe>) -> Self {
+        self.probe = probe;
+        self
     }
 
     fn previous(&self) -> PathBuf {
@@ -367,6 +461,22 @@ impl<F: FileOps, C: Clock> Applier<F, C> {
                 return StartupAction::None;
             }
         };
+        if pending.from == self.running_version && pending.to != self.running_version {
+            // The swap put back a binary of the old version (S43): never loop on it.
+            tracing::error!(
+                from = %pending.from,
+                to = %pending.to,
+                running = %self.running_version,
+                "pending update targets another version than the running binary; rejecting it"
+            );
+            if let Err(error) = record_rejected(&self.fs, &self.dir, &pending.to) {
+                tracing::warn!(%error, "could not record the rejected version");
+            }
+            if let Err(error) = self.remove_if_present(&path) {
+                tracing::warn!(path = %path.display(), %error, "could not remove pending.json");
+            }
+            return StartupAction::None;
+        }
         if pending.to != self.running_version {
             return StartupAction::None;
         }
@@ -458,6 +568,23 @@ impl<F: FileOps, C: Clock> Applier<F, C> {
             return refuse(format!(
                 "staged file does not match its recorded size/sha256 (size {size}, sha256 {sha256})"
             ));
+        }
+        if let Err(fault) = check_binary_version(&*self.probe, &staged, named) {
+            let detail = match &fault {
+                VersionFault::Mismatch { reported } => {
+                    format!("the staged binary reports version {reported}, announced {named}")
+                }
+                VersionFault::Unavailable { reason } => format!(
+                    "the staged binary's version (announced {named}) could not be read: {reason}"
+                ),
+            };
+            tracing::error!(announced = %named, "{detail}; rejecting it");
+            if let Err(error) = record_rejected(&self.fs, &self.dir, named) {
+                tracing::warn!(%error, "could not record the rejected version");
+            }
+            let _ = self.remove_if_present(&staged);
+            let _ = self.remove_if_present(&self.dir.join(STAGED_META));
+            return refuse(detail);
         }
         Ok(())
     }
@@ -564,12 +691,7 @@ impl<F: FileOps, C: Clock> Applier<F, C> {
                 previous.display()
             )));
         }
-        let mut rejected = read_rejected(&self.fs, &self.dir);
-        if !rejected.versions.contains(&self.running_version) {
-            rejected.versions.push(self.running_version.clone());
-        }
-        to_json(&rejected)
-            .and_then(|json| self.fs.write(&self.dir.join(REJECTED), &json))
+        record_rejected(&self.fs, &self.dir, &self.running_version)
             .map_err(|e| swap_error("recording rejected.json", &e))?;
 
         // Prefer a copy; if it cannot be made, move `.previous` itself.

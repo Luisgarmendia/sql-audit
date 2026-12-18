@@ -16,6 +16,7 @@ mod sys;
 #[path = "../../titlebar.rs"]
 mod titlebar;
 mod ui;
+mod upgrade;
 
 fn main() {
     let raw_argv: Vec<String> = std::env::args().skip(1).collect();

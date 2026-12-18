@@ -16,6 +16,7 @@ import (
 
 	pb "github.com/sqlaudit/control-plane/internal/pb/audit/v1"
 	"github.com/sqlaudit/control-plane/internal/store"
+	"github.com/sqlaudit/control-plane/internal/version"
 )
 
 // Store is the persistence the server needs; *store.Store satisfies it.
@@ -55,6 +56,9 @@ type Server struct {
 	allowInsecure bool
 	renewSigner   RenewalSigner
 	agentBinary   string
+	versionRunner version.Runner
+	servedMu      sync.Mutex
+	served        *version.Served
 
 	inventoryMaxTables  int
 	inventoryMaxColumns int
@@ -422,6 +426,11 @@ func (s *Server) Heartbeat(ctx context.Context, req *pb.HeartbeatRequest) (*pb.H
 	if err != nil {
 		s.log.Error("resolve agent update target failed", "instance_id", id, "agent_id", agent, "error", err)
 		return nil, status.Error(codes.Internal, "record heartbeat failed")
+	}
+	if target != "" && target != s.ServedAgentVersion(ctx) {
+		// A stored target other than the served version (stale, or the served
+		// file changed) is never sent: the agent would reject the mismatch.
+		target = ""
 	}
 	s.log.Info("heartbeat", "instance_id", id, "agent_id", agent, "agent_version", req.GetAgentVersion(), "apply_update_version", target)
 	return &pb.HeartbeatResponse{ApplyUpdateVersion: target}, nil
