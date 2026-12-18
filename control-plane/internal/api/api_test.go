@@ -21,7 +21,7 @@ import (
 
 func strPtr(s string) *string { return &s }
 
-func newTestHandler(t *testing.T) (http.Handler, *store.Store) {
+func newTestHandler(t *testing.T, opts ...api.Option) (http.Handler, *store.Store) {
 	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "audit.db"))
 	if err != nil {
@@ -29,7 +29,7 @@ func newTestHandler(t *testing.T) (http.Handler, *store.Store) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	return withToken(api.NewHandler(st, log, testAdminToken)), st
+	return withToken(api.NewHandler(st, log, testAdminToken, opts...)), st
 }
 
 func newTestHandlerWithVersion(t *testing.T, v string) (http.Handler, *store.Store) {
@@ -37,7 +37,7 @@ func newTestHandlerWithVersion(t *testing.T, v string) (http.Handler, *store.Sto
 	prev := version.Version
 	version.Version = v
 	t.Cleanup(func() { version.Version = prev })
-	return newTestHandler(t)
+	return newTestHandler(t, api.WithServedVersion(func(context.Context) string { return v }))
 }
 
 var (

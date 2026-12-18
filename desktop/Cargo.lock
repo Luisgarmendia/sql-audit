@@ -4777,6 +4777,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "rcgen",
+ "ring",
  "rustls-native-certs",
  "rustls-pemfile",
  "serde",

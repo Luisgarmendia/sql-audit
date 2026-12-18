@@ -16,8 +16,9 @@ mod sqlserver_map;
 mod update;
 
 pub use apply::{
-    is_rejected, record_staged, staged_file_path, Applier, ApplyError, Clock, FileOps, RealFs,
-    StartupAction, SystemClock, CONFIRMATION_TIMEOUT, MAX_ATTEMPTS,
+    is_rejected, record_rejected, record_staged, staged_file_path, Applier, ApplyError, Clock,
+    FileOps, RealFs, RealVersionProbe, StartupAction, SystemClock, VersionProbe,
+    CONFIRMATION_TIMEOUT, MAX_ATTEMPTS, VERSION_PROBE_TIMEOUT,
 };
 pub use buffer::{AsyncBuffer, BufferError, DiskBuffer};
 pub use client::{

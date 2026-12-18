@@ -164,7 +164,7 @@ rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);   // audit.proto:15
 **Behaviour**
 
 - The server upserts the agent with `instance_id`, `agent_version` and the current time (control-plane/internal/ingest/ingest.go:412-413). The agent sends `crate::VERSION` as `agent_version` (agent/crates/agent-core/src/client.rs:711-720).
-- `config_changed` is always `false` today (control-plane/internal/ingest/ingest.go `Heartbeat`). `apply_update_version` is the agent's operator-set update target (`POST /api/agents/{id}/update`) when the reported `agent_version` is strictly older than it (`version.StrictlyNewer`), and empty otherwise; a heartbeat reporting a version equal to or newer than the target clears the target (control-plane/internal/store/agents.go `ResolveAgentUpdateTarget`). The agent refreshes its config when the flag is true (agent/crates/agent-core/src/client.rs:811-817), and heartbeats every 30 s by default (agent/crates/agent-core/src/client.rs:36-38).
+- `config_changed` is always `false` today (control-plane/internal/ingest/ingest.go `Heartbeat`). `apply_update_version` is the agent's operator-set update target (`POST /api/agents/{id}/update`) when the reported `agent_version` is strictly older than it (`version.StrictlyNewer`) and the target equals the version of the currently served binary, and empty otherwise (a stale stored target is never sent); a heartbeat reporting a version equal to or newer than the target clears the target (control-plane/internal/store/agents.go `ResolveAgentUpdateTarget`). The agent refreshes its config when the flag is true (agent/crates/agent-core/src/client.rs:811-817), and heartbeats every 30 s by default (agent/crates/agent-core/src/client.rs:36-38).
 
 **Method-specific errors**
 
@@ -216,8 +216,8 @@ rpc GetAgentUpdateInfo(GetAgentUpdateInfoRequest) returns (GetAgentUpdateInfoRes
 **Behaviour**
 
 - Uses the same agent authentication as every other RPC, over the existing mTLS channel: no new port or credential (`identify`, control-plane/internal/ingest/update.go:49-51).
-- The served file is the agent binary path set with `ingest.WithAgentBinary`; `cmd/controld` resolves it from the host installation (control-plane/cmd/controld/agent_update.go `resolveAgentBinary`).
-- On success `available` is true, `version` is `version.Current()`, and `sha256`/`size` are the lowercase hex digest and length of the exact bytes read, not of a directory entry (control-plane/internal/ingest/update.go:57-68).
+- The served file is the agent binary path set with `ingest.WithAgentBinary`; `cmd/controld` resolves it from the host installation to an absolute path at startup and logs it (control-plane/cmd/controld/agent_update.go `resolveAgentBinary`).
+- On success `available` is true, `version` is the version the served file itself reports when run with `--version` (bounded by a 10 s timeout, cached per file size, modification time and sha256; control-plane/internal/version/served.go), never `version.Current()`, and `sha256`/`size` are the lowercase hex digest and length of the exact bytes read, not of a directory entry (control-plane/internal/ingest/update.go `GetAgentUpdateInfo`). When the version cannot be obtained the response is `available` false with no version, and the reason is logged.
 - A missing or unreadable file fails with `Unavailable` naming the path; it never returns an empty success (control-plane/internal/ingest/update.go:39-42, 59-62).
 
 **Method-specific errors**
@@ -367,7 +367,7 @@ The agent treats a summary as valid only when `accepted + rejected` equals the n
 | # | Field | Type | Cardinality | Carries | Evidence |
 |---|---|---|---|---|---|
 | 1 | `available` | `bool` | singular | True when the control plane can serve an agent binary. | audit.proto:155; control-plane/internal/ingest/update.go:64 |
-| 2 | `version` | `string` | singular | Product version of the served binary, `version.Current()`. | audit.proto:156; control-plane/internal/ingest/update.go:65 |
+| 2 | `version` | `string` | singular | Version reported by the served binary itself (`--version`), not the control plane's `version.Current()`. | audit.proto:156; control-plane/internal/ingest/update.go `GetAgentUpdateInfo` |
 | 3 | `sha256` | `string` | singular | Lowercase hex SHA-256 of the exact served bytes. | audit.proto:157; control-plane/internal/ingest/update.go:66 |
 | 4 | `size` | `uint64` | singular | Length of the served bytes. | audit.proto:158; control-plane/internal/ingest/update.go:67 |
 

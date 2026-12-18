@@ -9,7 +9,10 @@
 //! running executable, the configuration and the disk buffer are never touched;
 //! applying a staged binary is a separate step (see the `apply` module).
 
-use crate::apply::{is_rejected, record_staged, RealFs};
+use crate::apply::{
+    check_binary_version, is_rejected, record_rejected, record_staged, RealFs, RealVersionProbe,
+    VersionFault, VersionProbe,
+};
 use crate::client::{open_channel, sleep_or_stop, TlsConfig};
 use crate::pb::audit_service_client::AuditServiceClient;
 use crate::pb::{
@@ -20,6 +23,7 @@ use ring::digest::{Context, SHA256};
 use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
@@ -96,6 +100,12 @@ pub enum UpdateError {
     /// The streamed bytes do not hash to the announced digest.
     #[error("update sha256 mismatch: info says {expected}, downloaded {actual}")]
     ShaMismatch { expected: String, actual: String },
+    /// The downloaded binary reports another version than the announced one (S42).
+    #[error("update binary reports version {reported}, announced {announced}")]
+    VersionMismatch { announced: String, reported: String },
+    /// The downloaded binary did not answer `--version` (S42).
+    #[error("update binary version (announced {announced}) could not be read: {reason}")]
+    VersionUnavailable { announced: String, reason: String },
 }
 
 impl From<tonic::Status> for UpdateError {
@@ -110,13 +120,14 @@ impl From<tonic::Status> for UpdateError {
 /// `GetAgentUpdateInfo` and only calls `DownloadAgentUpdate` when the served
 /// version is strictly newer than [`Self::current_version`]. The returned update
 /// is a complete file whose size and sha256 matched the info response.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AgentUpdater {
     endpoint: String,
     tls: TlsConfig,
     current_version: String,
     staging_dir: PathBuf,
     interval: Duration,
+    probe: Arc<dyn VersionProbe>,
 }
 
 impl AgentUpdater {
@@ -133,7 +144,15 @@ impl AgentUpdater {
             current_version: current_version.into(),
             staging_dir,
             interval: UPDATE_CHECK_INTERVAL,
+            probe: Arc::new(RealVersionProbe),
         }
+    }
+
+    /// Replaces the probe that runs `--version` on the download (tests).
+    #[must_use]
+    pub fn with_version_probe(mut self, probe: Arc<dyn VersionProbe>) -> Self {
+        self.probe = probe;
+        self
     }
 
     /// Overrides the check cadence (short-lived probes and tests).
@@ -285,6 +304,7 @@ impl AgentUpdater {
         tokio::fs::rename(partial, staged)
             .await
             .map_err(|source| io_error(staged, source))?;
+        self.verify_version(staged, &info.version).await?;
         let update = StagedUpdate {
             path: staged.to_path_buf(),
             version: info.version.clone(),
@@ -298,6 +318,41 @@ impl AgentUpdater {
             return Err(io_error(&self.staging_dir, source));
         }
         Ok(update)
+    }
+
+    /// Runs the downloaded binary with `--version` (S42). A mismatch or probe
+    /// failure removes the file, rejects the announced version and errors.
+    async fn verify_version(&self, staged: &Path, announced: &str) -> Result<(), UpdateError> {
+        let probe = self.probe.clone();
+        let path = staged.to_path_buf();
+        let wanted = announced.to_string();
+        let checked =
+            tokio::task::spawn_blocking(move || check_binary_version(&*probe, &path, &wanted))
+                .await
+                .unwrap_or_else(|error| {
+                    Err(VersionFault::Unavailable {
+                        reason: error.to_string(),
+                    })
+                });
+        let Err(fault) = checked else {
+            return Ok(());
+        };
+        let _ = tokio::fs::remove_file(staged).await;
+        if let Err(error) = record_rejected(&RealFs, &self.staging_dir, announced) {
+            tracing::warn!(%error, "could not record the rejected version");
+        }
+        let error = match fault {
+            VersionFault::Mismatch { reported } => UpdateError::VersionMismatch {
+                announced: announced.to_string(),
+                reported,
+            },
+            VersionFault::Unavailable { reason } => UpdateError::VersionUnavailable {
+                announced: announced.to_string(),
+                reason,
+            },
+        };
+        tracing::error!(%error, "downloaded agent update rejected and removed");
+        Err(error)
     }
 }
 

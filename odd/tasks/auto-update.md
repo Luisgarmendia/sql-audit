@@ -208,6 +208,49 @@ S41. When the descriptor URL answers 404 (the latest release publishes no
 reason in the muted color instead of the error color. Every other error keeps the
 error color.
 
+S42. Before staging a download and again before applying, the agent runs the
+binary with `--version` (bounded by a timeout) and proceeds only when the reported
+version equals the announced version. A mismatch, timeout or failure stages and
+applies nothing, records the announced version in `rejected.json`, removes the
+downloaded file and is logged with both versions.
+
+S43. On startup with `pending.json` whose `from` equals the running version and
+whose `to` differs from it (the swap put back a binary of the old version), the
+agent records `to` in `rejected.json`, removes `pending.json` and keeps running. It
+never loops on that version again.
+
+S44. `GetAgentUpdateInfo` reports the version of the served file itself, obtained
+by running it with `--version` (bounded by a timeout) and cached per file size,
+modification time and sha256, never `version.Current()`. When the version cannot be
+obtained, `available` is false and the reason is logged. The served path is resolved
+to an absolute path at startup and logged. This replaces S18's version source.
+
+S45. `POST /api/agents/{id}/update` targets the served file's version (S44) instead
+of `version.Current()`; when the served version is unknown or not strictly newer
+than the agent's, it answers 409 `{"error":"agent is up to date"}`. A heartbeat
+never sends `apply_update_version` for a version other than the currently served
+one.
+
+S46. When upgrading, after terminating a running process the host installer waits
+until it has exited (at most 30 s) before copying, and a copy that fails with a
+sharing violation (os error 32) is retried with backoff for at most 30 s.
+
+S47. If a destination is still locked after the retries, the installer renames it
+aside to `<name>.old` and copies the new file into place; leftover `*.old` files
+are removed at the next install.
+
+S48. The upgrade is all or nothing: every payload file (controld, desktop,
+agent-bin) is first copied to a temporary name next to its destination and its
+sha256 checked against the payload, before any destination is replaced. If any
+replacement fails, the files already replaced are restored, the previous service
+is started again, and the result line names the file that failed and why.
+
+S49. `GET /api/update` gains an additive `last_apply` object
+`{"result":"ok"|"failed","at":"<RFC3339 UTC>","error":"<short reason>"}` taken
+from the last result recorded by the host installer, omitted when there is none.
+S10's five fields are unchanged. The desktop shows a failed last apply in the
+error color with its reason, next to the update block.
+
 ## Tasks
 
 - T1 (S1-S5) writer, release workflow + `release` target + update descriptor, commit: b3e3331
@@ -219,7 +262,11 @@ error color.
 - T7 (S22-S24) writer, agent fetches and stages its update, commit: 7fd6031
 - T8 (S25-S32) writer, agent applies the staged update with confirmation and rollback, commit: 6a3f863 + fix 3a7298b + docs 5320d0a
 - T9 (S33-S38) writer, operator target per agent in the control plane and desktop, commit: eeb656b
-- T10 (S39-S41) writer, 0.1.20 follow-ups: bounded installer download, Node 24 actions, neutral 404, commit: pending
+- T10 (S39-S41) writer, 0.1.20 follow-ups: bounded installer download, Node 24 actions, neutral 404, commit: eec6865 (released 0.1.20, PR #2)
+- T11a (S42-S43) writer, agent verifies the binary version and never loops, commit: d01dfc4
+- T11b (S44-S45) writer, control plane announces the served file's real version, commit: 5d9acc0
+- T11c (S46-S48) writer, host installer upgrade waits, retries and is all or nothing, commit: d83f002 + fixes acdb6f0, 6645f48
+- T11d (S49) writer, last apply result in /api/update and the desktop, commit: 4e2e74f
 
 ## Log
 
@@ -331,3 +378,34 @@ L22 (user, verbatim): "todo funciona correctamente ahora probemos hacer un cambi
 para poder ver el flujo corecto". Decision: 0.1.20 ships the recorded follow-ups
 (T10) and exercises the full flow: host offered and applied from the desktop, then
 an agent targeted and updated.
+L23 (field evidence, 0.1.20 on the user's host): the host updated itself through
+the desktop (controld.exe sha matches the 0.1.20 manifest) but sql-audit-desktop.exe
+stayed the 0.1.19 file, and `<data-dir>\agent-bin\agent-bin.exe` is missing. The
+agent was targeted and looped every ~90 s: controld announced version.Current()
+(0.1.20) for an 8,310,784-byte binary that is a 0.1.19 build; after the swap the
+agent ran 0.1.19 with pending.json to 0.1.20, so it neither confirmed nor rolled
+back, and the persisted target re-triggered the apply. Root causes: S18 sourced the
+version from controld instead of the served bytes (spec error), the agent never
+checked the staged binary's version, and a mismatched pending.json was ignored.
+Mitigation given to the user: rejected.json with 0.1.20 and removal of pending.json.
+The source of the served file and the partial host upgrade await the host's
+controld and platform-setup logs.
+L24 (field evidence, platform-setup.log): the served file was
+`C:\ProgramData\SQL Audit Platform\platform\agent-bin\agent-bin.exe` (8,310,784 bytes,
+11:27:45, left by the 0.1.19 install). The 0.1.20 upgrade ran
+`taskkill /IM sql-audit-desktop.exe /F` (SUCCESS) and in the same second copied
+controld, then failed copying sql-audit-desktop.exe with os error 32 (file still in
+use by the exiting process) and stopped: agent-bin was never replaced and
+`result: failed` was visible only in that log. Fixes: T11c (wait, retry, rename
+aside, all or nothing) and T11d (surface the last apply result).
+L25 (verification): T11a/T11b verified (S42-S45 met; the L23 loop reproduced at the
+baseline and blocked at HEAD). T11c needed two correction rounds: running
+executables return os error 5 (now transient like 32), a failed placement or
+rollback could strand files under .old/.bak, a double-fault rollback left the
+destination missing with wrong wording, and the retry budget slept 31.1 s. All
+fixed with reproducing tests (71 installer tests pass). The first T11c pass
+hand-rolled SHA-256 again (Cargo.toml/lock outside the surfaces); replaced with
+`ring` before commit. Advisories: a failed --version probe is not negatively
+cached; the heartbeat hashes the served binary (~12 ms) while a target is set; a
+half-written restore copy is still described as the new version. Hosts on 0.1.20
+upgrade with the 0.1.20 installer, so close the desktop before applying 0.1.21.

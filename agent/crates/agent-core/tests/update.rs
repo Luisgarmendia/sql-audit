@@ -9,8 +9,9 @@ use agent_core::pb::{
     HeartbeatResponse, InventoryBatch, RenewCertificateRequest, RenewCertificateResponse,
     ReportInventorySummary, ReportSummary,
 };
-use agent_core::{AgentUpdater, TlsConfig, UpdateError};
+use agent_core::{AgentUpdater, TlsConfig, UpdateError, VersionProbe};
 use common::Pki;
+use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -163,6 +164,36 @@ async fn start_server(served: Served) -> (SocketAddr, Arc<State>, TlsConfig, tem
     (addr, state, tls, dir)
 }
 
+/// Answers `--version` without running anything.
+struct FakeProbe {
+    answer: Result<String, io::ErrorKind>,
+    calls: AtomicUsize,
+}
+
+impl FakeProbe {
+    fn reporting(version: &str) -> Arc<Self> {
+        Arc::new(Self {
+            answer: Ok(version.into()),
+            calls: AtomicUsize::new(0),
+        })
+    }
+    fn failing(kind: io::ErrorKind) -> Arc<Self> {
+        Arc::new(Self {
+            answer: Err(kind),
+            calls: AtomicUsize::new(0),
+        })
+    }
+}
+
+impl VersionProbe for FakeProbe {
+    fn version(&self, _path: &Path) -> io::Result<String> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.answer
+            .clone()
+            .map_err(|kind| io::Error::new(kind, "injected probe failure"))
+    }
+}
+
 fn make_updater(addr: SocketAddr, tls: TlsConfig, current: &str, staging: &Path) -> AgentUpdater {
     AgentUpdater::new(
         format!("https://{addr}"),
@@ -170,6 +201,7 @@ fn make_updater(addr: SocketAddr, tls: TlsConfig, current: &str, staging: &Path)
         current,
         staging.to_path_buf(),
     )
+    .with_version_probe(FakeProbe::reporting("0.2.0"))
 }
 
 fn entries(dir: &Path) -> Vec<String> {
@@ -329,7 +361,8 @@ async fn a_rejected_version_is_not_downloaded_but_a_newer_one_is() {
             r#"{"versions":["0.2.0"]}"#,
         )
         .unwrap();
-        let updater = make_updater(addr, tls, "0.1.0", staging.path());
+        let updater = make_updater(addr, tls, "0.1.0", staging.path())
+            .with_version_probe(FakeProbe::reporting("0.3.0"));
 
         assert_eq!(updater.check_and_stage().await.unwrap(), None);
         assert_eq!(state.download_calls.load(Ordering::SeqCst), 0);
@@ -451,6 +484,73 @@ async fn checks_on_startup_then_waits_the_interval_and_retries_after_failures() 
             .await
             .expect("updater did not stop")
             .unwrap();
+    })
+    .await;
+}
+
+fn rejected(dir: &Path) -> Vec<String> {
+    let bytes = std::fs::read(dir.join("rejected.json")).expect("rejected.json written");
+    let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    value["versions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_binary_of_another_version_is_not_staged_and_is_rejected() {
+    bounded(async {
+        // S42: the served file is announced as 0.2.0 but is the old 0.1.0 build.
+        let (addr, state, tls, _keep) = start_server(Served::new("0.2.0")).await;
+        let staging = tempfile::tempdir().unwrap();
+        let probe = FakeProbe::reporting("0.1.0");
+        let updater =
+            make_updater(addr, tls, "0.1.0", staging.path()).with_version_probe(probe.clone());
+
+        let error = updater.check_and_stage().await.unwrap_err();
+
+        assert!(
+            matches!(error, UpdateError::VersionMismatch { ref announced, ref reported }
+                if announced == "0.2.0" && reported == "0.1.0"),
+            "unexpected error: {error}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "update binary reports version 0.1.0, announced 0.2.0"
+        );
+        assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(entries(staging.path()), vec!["rejected.json".to_string()]);
+        assert_eq!(rejected(staging.path()), vec!["0.2.0".to_string()]);
+
+        // The rejected version is not downloaded again.
+        assert_eq!(updater.check_and_stage().await.unwrap(), None);
+        assert_eq!(state.download_calls.load(Ordering::SeqCst), 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_version_probe_failure_or_timeout_stages_nothing_and_rejects() {
+    bounded(async {
+        for kind in [io::ErrorKind::TimedOut, io::ErrorKind::NotFound] {
+            let (addr, _state, tls, _keep) = start_server(Served::new("0.2.0")).await;
+            let staging = tempfile::tempdir().unwrap();
+            let updater = make_updater(addr, tls, "0.1.0", staging.path())
+                .with_version_probe(FakeProbe::failing(kind));
+
+            let error = updater.check_and_stage().await.unwrap_err();
+
+            assert!(
+                matches!(error, UpdateError::VersionUnavailable { ref announced, .. }
+                    if announced == "0.2.0"),
+                "unexpected error: {error}"
+            );
+            assert!(error.to_string().contains("announced 0.2.0"), "{error}");
+            assert_eq!(entries(staging.path()), vec!["rejected.json".to_string()]);
+            assert_eq!(rejected(staging.path()), vec!["0.2.0".to_string()]);
+        }
     })
     .await;
 }

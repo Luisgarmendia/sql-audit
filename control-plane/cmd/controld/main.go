@@ -253,11 +253,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if exeErr != nil {
 		log.Warn("cannot resolve the controld executable path; agent updates use the configured agent binary directory", "error", exeErr)
 	}
+	agentBinary := resolveAgentBinary(cfg.AgentBinaryDir, agentExe)
+	log.Info("serving agent binary for updates", "path", agentBinary)
 	var (
 		srvOpts   = grpcServerOptions()
 		ingestOpt = []ingest.Option{
 			ingest.WithRenewalSigner(authority.IssueClientCertFromCSR),
-			ingest.WithAgentBinary(resolveAgentBinary(cfg.AgentBinaryDir, agentExe)),
+			ingest.WithAgentBinary(agentBinary),
 		}
 	)
 	if cfg.Insecure {
@@ -284,7 +286,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		return fmt.Errorf("admin token: %w", err)
 	}
 	srv := grpc.NewServer(srvOpts...)
-	pb.RegisterAuditServiceServer(srv, ingest.NewServer(st, log, time.Now, ingestOpt...))
+	ingestSrv := ingest.NewServer(st, log, time.Now, ingestOpt...)
+	pb.RegisterAuditServiceServer(srv, ingestSrv)
 
 	// The update status is refreshed once at startup and hourly; the API only
 	// reads the cached result, so a slow or unreachable release host never
@@ -310,7 +313,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 			CA:             authority,
 			AgentBinaryDir: cfg.AgentBinaryDir,
 			AdvertiseAddr:  cfg.AdvertiseAddr,
-		}, adminToken, api.WithAllowedHTTPHosts(cfg.HTTPHostList()...), api.WithDataDir(cfg.DataDir), api.WithSMTPSettings(smtpLive, masterKey), api.WithUpdateStatus(updateCache.Status), api.WithUpdateApplier(updateApplier)),
+		}, adminToken, api.WithAllowedHTTPHosts(cfg.HTTPHostList()...), api.WithDataDir(cfg.DataDir), api.WithSMTPSettings(smtpLive, masterKey), api.WithUpdateStatus(updateCache.Status), api.WithUpdateApplier(updateApplier), api.WithServedVersion(ingestSrv.ServedAgentVersion)),
 		httpTLSConfig, defaultHTTPTimeouts)
 	errC := make(chan error, 3)
 	notifiers := rules.DefaultNotifiers()

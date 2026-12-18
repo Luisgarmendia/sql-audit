@@ -7,6 +7,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sqlaudit/control-plane/internal/api"
+	"github.com/sqlaudit/control-plane/internal/version"
 )
 
 func agentUpdateReq(h http.Handler, method, target string, auth bool) *httptest.ResponseRecorder {
@@ -89,5 +92,52 @@ func TestAgentUpdateRequiresAdminToken(t *testing.T) {
 	}
 	if a, _ := st.GetAgent(context.Background(), "ag-old"); a.UpdateTarget != "" {
 		t.Fatalf("unauthenticated request set target %q", a.UpdateTarget)
+	}
+}
+
+// TestAgentUpdateTargetsServedVersion: the target is the served file's version,
+// never the control plane's own, and an unknown served version is a 409.
+func TestAgentUpdateTargetsServedVersion(t *testing.T) {
+	prev := version.Version
+	version.Version = "0.9.0"
+	t.Cleanup(func() { version.Version = prev })
+	for _, tc := range []struct {
+		name, served string
+		code         int
+		body         string
+	}{
+		{"served newer than build", "0.3.0", http.StatusAccepted, `{"agent_id":"ag","target_version":"0.3.0"}`},
+		{"served unknown", "", http.StatusConflict, `{"error":"agent is up to date"}`},
+		{"served equal to agent", "0.1.0", http.StatusConflict, `{"error":"agent is up to date"}`},
+		{"served older than agent", "0.0.5", http.StatusConflict, `{"error":"agent is up to date"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, st := newTestHandler(t, api.WithServedVersion(func(context.Context) string { return tc.served }))
+			if err := st.UpsertAgent(context.Background(), "ag", "i1", "0.1.0", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			rec := agentUpdateReq(h, http.MethodPost, "/api/agents/ag/update", true)
+			if rec.Code != tc.code || strings.TrimSpace(rec.Body.String()) != tc.body {
+				t.Fatalf("POST = %d %q", rec.Code, rec.Body.String())
+			}
+			a, _ := st.GetAgent(context.Background(), "ag")
+			want := ""
+			if tc.code == http.StatusAccepted {
+				want = tc.served
+			}
+			if a.UpdateTarget != want {
+				t.Fatalf("stored target = %q, want %q", a.UpdateTarget, want)
+			}
+		})
+	}
+}
+
+func TestAgentUpdateWithoutServedVersionSourceIs409(t *testing.T) {
+	h, st := newTestHandler(t)
+	if err := st.UpsertAgent(context.Background(), "ag", "i1", "0.1.0", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if rec := agentUpdateReq(h, http.MethodPost, "/api/agents/ag/update", true); rec.Code != http.StatusConflict {
+		t.Fatalf("POST = %d", rec.Code)
 	}
 }

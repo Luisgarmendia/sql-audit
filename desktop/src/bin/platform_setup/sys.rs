@@ -466,9 +466,9 @@ pub fn stop_service() -> Result<(), String> {
     Err(msg)
 }
 
-/// Terminates a running sql-audit-desktop.exe; returns true when one was closed.
+/// True while a sql-audit-desktop.exe process is listed.
 #[cfg(windows)]
-pub fn terminate_desktop() -> Result<bool, String> {
+pub fn desktop_running() -> Result<bool, String> {
     let listing_args = vec![
         "/FI".to_string(),
         "IMAGENAME eq sql-audit-desktop.exe".to_string(),
@@ -487,7 +487,32 @@ pub fn terminate_desktop() -> Result<bool, String> {
         return Err(msg);
     }
     let text = String::from_utf8_lossy(&listing.stdout);
-    if !plan::tasklist_has_desktop_process(&text) {
+    Ok(plan::tasklist_has_desktop_process(&text))
+}
+
+/// Starts the control plane service again (used to restore the previous state).
+#[cfg(windows)]
+pub fn start_service() -> Result<(), String> {
+    let args = vec!["start".to_string(), plan::SERVICE_NAME.to_string()];
+    let output = run_capture("sc.exe", &args)?;
+    if output.status.success() || output.status.code() == Some(1056) {
+        log::ok(format!("service {} start accepted", plan::SERVICE_NAME));
+        return Ok(());
+    }
+    let msg = format!(
+        "cannot start service {} (exit code {}): {}",
+        plan::SERVICE_NAME,
+        output.status.code().unwrap_or(-1),
+        output_text(&output)
+    );
+    log::fail(&msg);
+    Err(msg)
+}
+
+/// Terminates a running sql-audit-desktop.exe; returns true when one was closed.
+#[cfg(windows)]
+pub fn terminate_desktop() -> Result<bool, String> {
+    if !desktop_running()? {
         log::info("no running sql-audit-desktop.exe process found");
         return Ok(false);
     }
@@ -511,6 +536,16 @@ pub fn query_service_status() -> Result<Option<plan::ServiceStatus>, String> {
 
 #[cfg(not(windows))]
 pub fn stop_service() -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn desktop_running() -> Result<bool, String> {
+    Ok(false)
+}
+
+#[cfg(not(windows))]
+pub fn start_service() -> Result<(), String> {
     Ok(())
 }
 
