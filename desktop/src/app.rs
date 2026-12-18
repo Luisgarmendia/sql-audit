@@ -1171,6 +1171,11 @@ pub struct ControlPlane {
     loading: bool,
     error: Option<String>,
     last_updated: Option<SystemTime>,
+    /// Last `GET /api/update` answer, its in-flight state and fetch error.
+    update_status: Option<api::UpdateStatus>,
+    update_loading: bool,
+    update_error: Option<String>,
+    update_generation: u64,
     selected: [usize; 9],
     expanded_event: Option<String>,
     detail_scroll: ScrollHandle,
@@ -1261,6 +1266,10 @@ impl ControlPlane {
             loading: false,
             error: startup_error,
             last_updated: None,
+            update_status: None,
+            update_loading: false,
+            update_error: None,
+            update_generation: 0,
             selected: [0; 9],
             expanded_event: None,
             detail_scroll: ScrollHandle::new(),
@@ -1451,6 +1460,46 @@ impl ControlPlane {
         .detach();
     }
 
+    /// Fetches `GET /api/update`. The host refreshes its own check hourly, so
+    /// this only reads the cached status; it also re-runs on "Check now" and
+    /// on every periodic/manual refresh.
+    fn refresh_update(&mut self, cx: &mut Context<Self>) {
+        self.update_generation = self.update_generation.wrapping_add(1);
+        let generation = self.update_generation;
+        if self.startup_error.is_some() {
+            return;
+        }
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        self.update_loading = true;
+        cx.notify();
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move { api::fetch_update_status(&api_base, &token, &tls) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.update_generation != generation {
+                    return;
+                }
+                this.update_loading = false;
+                match result {
+                    Ok(status) => {
+                        this.update_status = Some(status);
+                        this.update_error = None;
+                    }
+                    Err(api::FetchError::Unauthorized) => this.on_unauthorized(),
+                    Err(api::FetchError::Other(message)) => this.update_error = Some(message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn reset_detail_scroll(&self) {
         self.detail_scroll.set_offset(point(px(0.0), px(0.0)));
     }
@@ -1460,6 +1509,7 @@ impl ControlPlane {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.refresh_update(cx);
         if self.view == View::Dashboard {
             self.refresh_dashboard(cx);
         }
@@ -4113,6 +4163,64 @@ impl ControlPlane {
             .child(self.render_sidebar_footer(now, cx))
     }
 
+    /// Update block of the sidebar footer: the control plane version always,
+    /// the offered release (never on error), the checked_at of the last check
+    /// and a "Check now" action. The host verifies the release signature; the
+    /// console only renders what `GET /api/update` reports.
+    fn render_update_status(&self, now: SystemTime, cx: &mut Context<Self>) -> Div {
+        let now = DateTime::<Utc>::from(now);
+        let status = self.update_status.as_ref();
+        let current = status
+            .map(|status| status.current_version.as_str())
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| {
+                self.snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.overview.version.as_deref())
+            });
+        let mut block = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(footer_line(
+                api::control_plane_version_line(current),
+                theme().muted,
+            ));
+        let failure = self
+            .update_error
+            .as_deref()
+            .or_else(|| status.and_then(api::UpdateStatus::failure));
+        if let Some(error) = failure {
+            block = block.child(footer_line(format!("actualización: {error}"), theme().danger));
+        } else if let Some(latest) = status.and_then(api::UpdateStatus::offered_latest) {
+            block = block.child(footer_line(
+                format!("actualización disponible → {}", api::version_label(latest)),
+                theme().warn,
+            ));
+            block = block.child(footer_line(
+                "se aplica manualmente por ahora",
+                theme().faint,
+            ));
+        }
+        let checked = match status {
+            Some(status) => status.checked_label(now),
+            None if self.update_loading => "comprobando…".to_string(),
+            None => "sin comprobar todavía".to_string(),
+        };
+        block.child(footer_line(checked, theme().faint)).child(
+            action_button(
+                "update-check",
+                if self.update_loading {
+                    "↻ Comprobando…"
+                } else {
+                    "↻ Buscar actualización"
+                },
+                theme().text,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.refresh_update(cx))),
+        )
+    }
+
     fn render_sidebar_footer(&self, now: SystemTime, cx: &mut Context<Self>) -> Div {
         let (dot_color, status) = if self.unauthorized {
             (theme().danger, "no autorizado".to_string())
@@ -4156,16 +4264,7 @@ impl ControlPlane {
                             .child(status),
                     ),
             )
-            .child(
-                div()
-                    .text_size(px(10.5))
-                    .text_color(rgb(theme().muted))
-                    .child(api::control_plane_version_line(
-                        self.snapshot
-                            .as_ref()
-                            .and_then(|snapshot| snapshot.overview.version.as_deref()),
-                    )),
-            )
+            .child(self.render_update_status(now, cx))
             .child(
                 div()
                     .text_size(px(10.5))
@@ -8994,6 +9093,14 @@ fn event_time_label(value: Option<&str>, now: DateTime<Utc>) -> String {
         ),
         None => "Sin eventos almacenados".to_string(),
     }
+}
+
+fn footer_line(text: impl Into<String>, color: u32) -> Div {
+    div()
+        .text_size(px(10.5))
+        .text_color(rgb(color))
+        .whitespace_normal()
+        .child(text.into())
 }
 
 fn settings_row(label: &str, value: String) -> Div {
