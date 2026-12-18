@@ -1,0 +1,449 @@
+---
+title: Error surfaces
+owner: TBD
+sources:
+  - control-plane/internal/api/*.go
+  - control-plane/internal/config/*.go
+  - control-plane/internal/store/migrate.go
+  - control-plane/cmd/controld/*.go
+  - control-plane/internal/svc/*.go
+  - agent/crates/agent-bin/src/*.rs
+verified: 60577a0
+status: current
+---
+
+# Error surfaces
+
+Where the platform produces errors, what it emits at each surface, and which code raises
+it. This is not an error taxonomy: the HTTP API has no error codes, and the daemon and
+agent report failures through exit codes, log lines and returned error chains. Messages are
+reproduced exactly as the code declares them.
+
+## HTTP API
+
+### Response envelope
+
+`control-plane/internal/api/handler.go:writeError` is the only JSON error writer:
+
+```go
+writeJSON(w, status, map[string]string{"error": msg})
+```
+
+`control-plane/internal/api/handler.go:writeJSON` sets `Content-Type: application/json`,
+writes the status code and encodes the value with `json.NewEncoder`, so a response body is
+`{"error":"<message>"}` followed by a newline. There is no error code field; clients only
+get the HTTP status and the message.
+
+The embedded web UI is the exception: `control-plane/internal/api/handler.go:newStaticHandler`
+answers with `http.Error(w, "static files unavailable", http.StatusInternalServerError)`
+(plain text) when the embedded files cannot be served.
+
+### Before the route: host and authentication
+
+Every `/api` request passes `requireAllowedHosts` and then `authenticate`
+(`control-plane/internal/api/handler.go:newHandler`).
+
+| HTTP | Message | Extra headers | Raised in | When |
+|---|---|---|---|---|
+| 403 | `host not allowed` | - | `control-plane/internal/api/handler.go:requireAllowedHosts` | `Host` is neither a loopback host nor listed in `--http-hosts` |
+| 401 | `unauthorized` | `WWW-Authenticate: Bearer` | `control-plane/internal/api/auth.go:authenticate` | missing or malformed `Authorization: Bearer`, unknown session, expired session, session role other than admin/viewer, or no admin token configured and no session |
+| 403 | `forbidden` | - | `control-plane/internal/api/auth.go:authenticate` | the authenticated role may not call the route (see the policy table in `control-plane/internal/api/handler.go:routes`) |
+| 500 | `internal server error` | - | `control-plane/internal/api/auth.go:authenticate` (`resolvePrincipal` returned 500) | loading the session from the store fails |
+| 404 | `not found` | - | `control-plane/internal/api/handler.go:handleNotFound` | unknown `/api/...` path, `/api`, or `GET /api/events/` without an id |
+| 405 | `method not allowed` | `Allow` | `control-plane/internal/api/handler.go:requireGET`, `control-plane/internal/api/alarms.go:methodNotAllowed` | wrong HTTP method for the route |
+
+Non-`/api` paths skip authentication and go straight to the static file handler
+(`control-plane/internal/api/auth.go:authenticate`).
+
+### Read endpoints
+
+| HTTP | Message | Cause | Raised in |
+|---|---|---|---|
+| 400 | `unknown category` | `category` query parameter outside `login`, `ddl`, `dml`, `permission`, `admin` | `control-plane/internal/api/handler.go:handleEvents` |
+| 400 | `success must be true or false` | `success` query parameter is neither `true` nor `false` | `control-plane/internal/api/handler.go:handleEvents` |
+| 400 | `from must be RFC3339` | unparsable `from` query parameter | `control-plane/internal/api/handler.go:handleEvents`, `control-plane/internal/api/handler.go:handleOverview` |
+| 400 | `to must be RFC3339` | unparsable `to` query parameter | `control-plane/internal/api/handler.go:handleEvents`, `control-plane/internal/api/handler.go:handleOverview` |
+| 400 | `limit must be a positive integer` | `limit` is not an integer greater than zero | `control-plane/internal/api/handler.go:handleEvents` |
+| 400 | `offset must be a non-negative integer` | `offset` is not an integer greater than or equal to zero | `control-plane/internal/api/handler.go:handleEvents` |
+| 404 | `event not found` | `store.ErrEventNotFound` for `GET /api/events/{id}` | `control-plane/internal/api/handler.go:handleEventByID` |
+| 500 | `internal server error` | any store failure in `/api/events`, `/api/events/{id}`, `/api/instances`, `/api/databases`, `/api/agents`, `/api/overview`; the real cause is logged with `slog`, never returned | `control-plane/internal/api/handler.go` |
+
+### Instances and agent bundles
+
+| HTTP | Message | Cause | Raised in |
+|---|---|---|---|
+| 400 | `invalid JSON body` | body is not JSON or has unknown fields | `control-plane/internal/api/factory.go:decodeInstanceRequest` |
+| 413 | `request body too large` | body over `maxCreateBodyBytes` (64 KiB, `control-plane/internal/api/factory.go:maxCreateBodyBytes`) | `control-plane/internal/api/factory.go:decodeInstanceRequest` |
+| 415 | `content type must be application/json` | missing or different `Content-Type` | `control-plane/internal/api/factory.go:decodeInstanceRequest` |
+| 400 | `<validation message>` | instance input rejected by `factory.ValidationError` | `control-plane/internal/api/factory.go:handleCreateInstance` (see [Forwarded validation messages](#forwarded-validation-messages)) |
+| 409 | `instance already exists` | a register/create hit an existing instance | `control-plane/internal/api/factory.go:handleCreateInstance` |
+| 404 | `instance not found` | unknown instance id in get, update, revoke, bundle, installer or scripts | `control-plane/internal/api/factory.go` |
+| 400 | `os must be windows or linux` | `os` query parameter for a bundle or installer | `control-plane/internal/api/factory.go` |
+| 503 | `agent binary not available: expected <path>` | the OS-specific agent binary is missing from `--agent-binary-dir` | `control-plane/internal/api/factory.go` |
+| 503 | `setup stub not available: expected <path>` | the Windows setup stub `sqlaudit-agent-setup.exe` is missing | `control-plane/internal/api/factory.go:handleInstanceSub` |
+| 503 | `agent factory is not configured` | the handler was built without factory dependencies | `control-plane/internal/api/factory.go` |
+| 500 | `failed to prepare agent bundle` | packaging the bundle failed; the cause is logged | `control-plane/internal/api/factory.go:handleInstanceSub` |
+| 500 | `failed to prepare installer` | building the installer failed; the cause is logged | `control-plane/internal/api/factory.go:handleInstanceSub` |
+| 400 | `reason is required` | revoking without a reason | `control-plane/internal/api/factory.go:handleInstanceSub` |
+| 400 | `reason must be at most 200 characters` | revocation reason too long | `control-plane/internal/api/factory.go:handleInstanceSub` |
+| 404 | `script not found` | unknown script name (`factory.ErrUnknownScript`) | `control-plane/internal/api/factory.go:handleScripts` |
+| 500 | `internal server error` | store, factory, bundle or installer failure | `control-plane/internal/api/factory.go` |
+
+### Settings
+
+| HTTP | Message | Cause | Raised in |
+|---|---|---|---|
+| 400 | `invalid JSON body` | body is not JSON or has unknown fields | `control-plane/internal/api/settings.go:decodeStrict` |
+| 413 | `request body too large` | body over 64 KiB | `control-plane/internal/api/settings.go:decodeStrict` |
+| 503 | `smtp settings unavailable; restart controld after fixing the database` | stored SMTP settings could not be loaded | `control-plane/internal/api/settings.go:handleSMTPSettings`, `control-plane/internal/api/settings.go:handleSMTPTest` |
+| 400 | `host must not be blank` | SMTP host cleared | `control-plane/internal/api/settings.go:handleSMTPSettings` |
+| 400 | `port must be between 1 and 65535` | SMTP port out of range | `control-plane/internal/api/settings.go:handleSMTPSettings` |
+| 400 | `tls must be starttls, tls or none` | unknown SMTP TLS mode | `control-plane/internal/api/settings.go:handleSMTPSettings` |
+| 400 | `password required when host, port or user changes` | SMTP password missing while changing connection fields | `control-plane/internal/api/settings.go:handleSMTPSettings` |
+| 503 | `smtp settings storage is not available` | no SMTP store wired into the handler | `control-plane/internal/api/settings.go:handleSMTPSettings` |
+| 400 | `SMTP is not configured` | test requested without an SMTP host | `control-plane/internal/api/settings.go:handleSMTPTest` |
+| 400 | `no recipient: provide to, or configure from or user` | test mail has no recipient | `control-plane/internal/api/settings.go:handleSMTPTest` |
+| 400 | `to must be a comma-separated list of valid email addresses` | invalid recipient list | `control-plane/internal/api/settings.go:handleSMTPTest` |
+| 502 | `SMTP test failed: <category>` | delivery failed; category is `connection failed`, `TLS handshake failed`, `authentication failed`, `sender or recipient rejected` or the default `send failed` | `control-plane/internal/api/settings.go:handleSMTPTest`, `control-plane/internal/rules/notify.go:SMTPFailure` |
+| 400 | `<validation message>` | directory settings rejected by their validator | `control-plane/internal/api/ldap_settings.go:handleLDAPSettings` |
+| 400 | `bind_password required when url or bind_dn changes` | bind password omitted while changing URL or bind DN | `control-plane/internal/api/ldap_settings.go:handleLDAPSettings` |
+| 503 | `directory settings storage is not available` | no directory store wired into the handler | `control-plane/internal/api/ldap_settings.go:handleLDAPSettings` |
+| 400 | `directory is not configured` | test requested with no stored directory settings | `control-plane/internal/api/ldap_settings.go:handleLDAPTest` |
+| 400 | `username and password are required` | directory test without credentials | `control-plane/internal/api/ldap_settings.go:handleLDAPTest` |
+| 400 | `user filter matched more than one entry; check user_filter` | ambiguous directory search | `control-plane/internal/api/ldap_settings.go:handleLDAPTest` |
+| 401 | `invalid username or password` | directory rejected the credentials | `control-plane/internal/api/ldap_settings.go:handleLDAPTest` |
+| 403 | `user is not in an allowed group` | user matched no admin/viewer group | `control-plane/internal/api/ldap_settings.go:handleLDAPTest` |
+| 502 | `directory test failed: <error>` | directory bind or search failed | `control-plane/internal/api/ldap_settings.go:handleLDAPTest` |
+
+### Alarms, incidents and dashboard
+
+| HTTP | Message | Cause | Raised in |
+|---|---|---|---|
+| 400 | `<message>` | `notify_channel`/`notify_target` rejected: `notify_target must be an http or https URL for webhook`, `notify_target must be an http or https URL for slack`, `notify_target must list at least one email address for email`, `notify_target must be a comma-separated list of valid email addresses for email`, `notify_channel must be log, webhook, email or slack` | `control-plane/internal/api/alarms.go:validNotify` |
+| 400 | `email notifications require SMTP configuration (Settings > SMTP)` | email rule without an SMTP host | `control-plane/internal/api/alarms.go:handleCreateAlarmRule` |
+| 400 | `silence_minutes must be non-negative` | negative silence on create or update | `control-plane/internal/api/alarms.go` |
+| 400 | `enabled or silence_minutes is required` | PATCH without any editable field | `control-plane/internal/api/alarms.go:handleAlarmRuleByID` |
+| 400 | `invalid alarm rule: <detail>` | rule rejected by the store validator | `control-plane/internal/api/alarms.go` (see [Forwarded validation messages](#forwarded-validation-messages)) |
+| 400 | `range must be 1h, 24h, 7d, 30d or all` | unknown preview/dashboard range | `control-plane/internal/api/alarms.go:alarmPreviewErr`, `control-plane/internal/api/dashboard.go:handleDashboard` |
+| 404 | `alarm rule not found` | `store.ErrAlarmNotFound` on get, update or delete | `control-plane/internal/api/alarms.go:alarmErr` |
+| 400 | `status must be open, ack, resolved or all` | unknown incident status filter | `control-plane/internal/api/alarms.go:handleIncidents` |
+| 404 | `incident not found` | `store.ErrAlarmNotFound` on an incident action | `control-plane/internal/api/alarms.go:alarmErr` |
+| 409 | `incident already resolved` | acknowledging or resolving a resolved incident | `control-plane/internal/api/alarms.go:handleIncidentSub` |
+| 409 | `incident state changed` | optimistic-lock failure while updating an incident | `control-plane/internal/api/alarms.go:handleIncidentSub` |
+| 500 | `internal server error` | store failure in any alarm, incident or dashboard handler | `control-plane/internal/api/alarms.go:internalError`, `control-plane/internal/api/dashboard.go` |
+
+### Exclusions, storage, inventory
+
+| HTTP | Message | Cause | Raised in |
+|---|---|---|---|
+| 400 | `invalid exclusion: <detail>` | exclusion rule rejected by the store validator (`store.ErrInvalidExclusion`) | `control-plane/internal/api/exclusions.go:exclusionErr` |
+| 400 | `range must be 24h, 7d or 30d` | unknown noise/preview range (`store.ErrInvalidDashboardRange`) | `control-plane/internal/api/exclusions.go:exclusionErr` |
+| 404 | `instance not found` | preview/suggestion for an unknown instance (`store.ErrExclusionInstanceNotFound`) | `control-plane/internal/api/exclusions.go:exclusionErr` |
+| 404 | `exclusion rule not found` | unknown exclusion rule (`store.ErrExclusionNotFound`) | `control-plane/internal/api/exclusions.go:exclusionErr` |
+| 400 | `pattern, enabled or note is required` | PATCH without any editable field | `control-plane/internal/api/exclusions.go:handleExclusionSub` |
+| 415 | `content type must be application/json` | retention or backup request with another content type | `control-plane/internal/api/storage.go` |
+| 400 | `retention_days is required` | missing field | `control-plane/internal/api/storage.go` |
+| 400 | `retention_days must be an integer` | wrong JSON type | `control-plane/internal/api/storage.go` |
+| 400 | `retention_days must be 0 or a positive integer` | negative value | `control-plane/internal/api/storage.go` |
+| 400 | `passphrase must be at least 12 characters` | backup passphrase too short | `control-plane/internal/api/storage.go` |
+| 400 | `passphrase must be at most 1024 characters` | backup passphrase too long | `control-plane/internal/api/storage.go` |
+| 413 | `database too large for an in-memory backup; stop the service and copy the data directory` | database exceeds the in-memory snapshot limit | `control-plane/internal/api/storage.go` |
+| 500 | `failed to create backup` | snapshot, zip or staging failure; the cause is logged | `control-plane/internal/api/storage.go:handleBackup` |
+| 400 | `instance_id and database_name are required` | inventory request without identifiers | `control-plane/internal/api/tables.go` |
+| 400 | `instance_id, database_name, schema_name and table_name are required` | table/follow request without identifiers | `control-plane/internal/api/tables.go` |
+| 400 | `invalid action` | unknown follow action | `control-plane/internal/api/tables.go` |
+| 400 | `label must be at most 64 characters` | followed-table label too long | `control-plane/internal/api/tables.go` |
+| 404 | `table not found in inventory` | following a table the agent never inventoried | `control-plane/internal/api/tables.go` |
+| 404 | `followed table not found` | unfollowing a table that is not followed | `control-plane/internal/api/tables.go` |
+| 400 | `range must be 1h, 24h, 7d, 30d or all` | unknown summary range | `control-plane/internal/api/tables.go` |
+| 404 | `no followed tables` | script requested with nothing followed | `control-plane/internal/api/tables.go` |
+| 404 | `instance not found` | script requested for an unknown instance | `control-plane/internal/api/tables.go` |
+
+### Login and sessions
+
+| HTTP | Message | Extra headers | Cause | Raised in |
+|---|---|---|---|---|
+| 405 | `method not allowed` | `Allow: POST` | login/logout without POST | `control-plane/internal/api/login.go` |
+| 503 | `directory login is not configured` | - | no enabled directory settings | `control-plane/internal/api/login.go:handleLogin` |
+| 429 | `too many failed login attempts; try again later` | `Retry-After: <seconds>` | per-user or per-IP throttle locked | `control-plane/internal/api/login.go:handleLogin` |
+| 401 | `invalid username or password` | - | empty credentials, bad password, unknown user or ambiguous user match (the log names the real cause) | `control-plane/internal/api/login.go:handleLogin` |
+| 403 | `user is not in an allowed group` | - | user matched no admin/viewer group | `control-plane/internal/api/login.go:handleLogin` |
+| 502 | `directory unavailable` | - | directory bind/search failed or returned an unknown role | `control-plane/internal/api/login.go:handleLogin` |
+| 401 | `unauthorized` | - | `/api/auth/me` or `/api/auth/logout` without a principal | `control-plane/internal/api/login.go` |
+| 500 | `internal server error` | - | session token generation, session creation or deletion failed | `control-plane/internal/api/login.go` |
+
+Failed and locked logins are logged as `login failed`, `login rejected` or `login lockout`
+with `event`, `username`, `client_ip` and `reason` attributes
+(`control-plane/internal/api/login.go:handleLogin`).
+
+### Forwarded validation messages
+
+Some handlers return `err.Error()` from a validator instead of a fixed message. These
+messages have no HTTP-specific prefix of their own:
+
+| Source | Prefix / example | Raised in |
+|---|---|---|
+| Alarm rule validator | `invalid alarm rule: <detail>`, e.g. `invalid alarm rule: name is required`, `invalid alarm rule: threshold must be positive, got 0`, `invalid alarm rule: window_seconds must be positive, got 0`, `invalid alarm rule: group_by needs at least one field`, `invalid alarm rule: group_by field "x" not allowed`, `invalid alarm rule: silence_minutes must be non-negative, got -1`, `invalid alarm rule: filter key "category": ...` | `control-plane/internal/store/alarms.go:validateRule`, `control-plane/internal/store/alarm_filter.go` |
+| Instance validator | no prefix, e.g. `instance id or name is required`, `engine must be sqlserver, got "oracle"`, `host must not be empty`, `port must be between 1 and 65535, got 0`, `sql_auth must be windows or sql, got "x"`, `sql_username is required when sql_auth is sql`, `audit_path must be a file pattern such as F:\SQLAudit\*.sqlaudit (not just the folder)`, `unknown category "x" (allowed: login, permission, ddl, dml, admin)` | `control-plane/internal/factory/register.go:validateInput` |
+
+The complete message sets live in those two validators; only the shape is documented here.
+
+## Control plane startup and migrations
+
+### Exit codes
+
+`control-plane/cmd/controld/main.go:main` decides the exit code:
+
+| Exit | Log line | When |
+|---|---|---|
+| 0 | usage printed to stdout | `-h`/`--help` (`flag.ErrHelp`) |
+| 0 | - | `--version` prints the version |
+| 2 | `invalid configuration` | `config.Load` rejected the flags/environment |
+| 1 | `controld failed` | `run` returned an error |
+| 1 | `<command> failed` (`issue-agent failed`, `restore-backup failed`, `service failed`, `install-service failed`, `uninstall-service failed`, `status failed`) | a subcommand returned an error |
+| 1 | - | `status` found neither a running service nor a reachable HTTP API (`os.Exit(1)` in the `status` branch) |
+
+```mermaid
+flowchart TD
+    A[controld] --> B{first argument}
+    B -->|"--version"| C[print version, exit 0]
+    B -->|"issue-agent, restore-backup, service, install-service, uninstall-service, status"| D["log `<command> failed`, exit 1"]
+    B -->|"flags"| E[config.Load]
+    E -->|"-h or --help"| F[print usage, exit 0]
+    E -->|invalid| G["log `invalid configuration`, exit 2"]
+    E -->|valid| H[run]
+    H -->|error| I["log `controld failed`, exit 1"]
+    H -->|"SIGINT or SIGTERM"| J[graceful shutdown, exit 0]
+```
+
+The branches are in `control-plane/cmd/controld/main.go:main`; `status` exits 1 when the
+control plane is not running.
+
+### Startup sequence
+
+`run` (`control-plane/cmd/controld/main.go:run`) wraps each startup step with context, so
+the `controld failed` line carries a chain such as:
+
+| Wrapped prefix | Underlying cause |
+|---|---|
+| `load http tls certificate/key: ` | unreadable or mismatched `--http-tls-cert`/`--http-tls-key` (`control-plane/internal/api/tls.go:LoadHTTPTLSConfig`) |
+| `master key: ` | master key unreadable, undecodable or bound to another machine |
+| `load CA: ` | CA files under the data directory cannot be loaded or created |
+| `open store: ` | `store.Open` failed: `open sqlite <path>: <err>` or `migrate <path>: <err>` |
+| `ensure server certificate: ` | server certificate could not be minted or renewed |
+| `seed retention days: ` | initial retention setting could not be stored |
+| `seed smtp settings: ` | SMTP settings from flags could not be stored |
+| `listen <addr>: ` | gRPC listener could not bind |
+| `listen http <addr>: ` | HTTP listener could not bind |
+| `configure mTLS: ` | server certificate or CA unreadable (`ingest.ServerTLS`) |
+| `admin token: ` | admin token file could not be read or created (`control-plane/internal/config/admintoken.go:AdminToken`) |
+
+After startup, failures of the background servers come back through `run` and are logged as
+`controld failed`: `rules engine: <err>`, `grpc serve: <err>`, `http serve: <err>`
+(`control-plane/cmd/controld/main.go:run`). A server that stops without an error reports
+`server stopped`.
+
+Startup also logs non-fatal warnings: `INSECURE MODE: plaintext gRPC, no mTLS and no agent authentication; development only` for `--insecure`, and `custom server certificate paths: automatic renewal does not apply to them; replace the files and restart controld` when the TLS paths are not the data-directory defaults.
+
+### Migration failures
+
+Migrations run automatically in `store.Open` before the daemon serves anything
+(`control-plane/internal/store/store.go:Open`). A failure aborts startup; each migration runs
+in its own transaction, so a failed migration is rolled back. Wrapping, outermost first:
+
+| Message | Raised in |
+|---|---|
+| `migrate <path>: <err>` | `control-plane/internal/store/store.go:Open` |
+| `create schema_migrations: <err>` | `control-plane/internal/store/migrate.go:migrate` |
+| `read embedded migrations: <err>` | `control-plane/internal/store/migrate.go:loadMigrations` |
+| `migration <name>: want NNNN_name.sql` | `control-plane/internal/store/migrate.go:loadMigrations` |
+| `migration <name>: bad version: <err>` | `control-plane/internal/store/migrate.go:loadMigrations` |
+| `read migration <name>: <err>` | `control-plane/internal/store/migrate.go:loadMigrations` |
+| `check migration <name>: <err>` | `control-plane/internal/store/migrate.go:migrate` |
+| `begin migration <name>: <err>` | `control-plane/internal/store/migrate.go:applyMigration` |
+| `apply migration <name>: <err>` | `control-plane/internal/store/migrate.go:applyMigration` |
+| `record migration <name>: <err>` | `control-plane/internal/store/migrate.go:applyMigration` |
+| `commit migration <name>: <err>` | `control-plane/internal/store/migrate.go:applyMigration` |
+
+Migrations are forward-only: a failed or partially written migration is fixed by adding a
+new migration, never by editing a released one (`docs/engineering-standards.md`, section 6).
+
+### Master key and admin token
+
+These fail startup with their own messages:
+
+- `CONTROLD_MASTER_KEY: <err>`; `must decode to 32 bytes, got <n>`; `not valid base64`
+  (`control-plane/internal/config/masterkey.go:decodeKey`).
+- `master key file cannot be unprotected: <path> is bound to the machine and data directory
+  that created it (...); restore the data directory from a backup or set CONTROLD_MASTER_KEY
+  to the original key; no new key is generated because that would orphan the CA key and
+  stored secrets` (`control-plane/internal/config/masterkey.go:ErrMasterKeyBound`).
+- `CONTROLD_ADMIN_TOKEN: admin token must be at least 32 characters` and
+  `admin token file <path>: admin token must be at least 32 characters`
+  (`control-plane/internal/config/admintoken.go:AdminToken`).
+
+## Agent runtime and logs
+
+### Where the agent writes
+
+| Mode | Destination | Source |
+|---|---|---|
+| Foreground (`agent-bin`, also `--check` and `--peek`) | stderr, `tracing_subscriber::fmt` text | `agent/crates/agent-bin/src/main.rs:run_foreground` |
+| Windows service (`agent-bin service`) | `<dir>\logs\agent.log`, no ANSI, no console window | `agent/crates/agent-bin/src/service.rs:log_path`, `agent/crates/agent-bin/src/service.rs:windows::serve` |
+
+On non-Windows platforms `agent-bin service` simply runs in the foreground
+(`agent/crates/agent-bin/src/service.rs`, the non-Windows `run`), so it logs to stderr like
+the foreground mode.
+
+`<dir>` is the directory of the file given by `--config`, else the executable's directory
+(`agent/crates/agent-bin/src/service.rs:log_path`). The log file is capped at
+`MAX_LOG_BYTES = 5 * 1024 * 1024`; when the cap is reached it is renamed to `agent.log.1`
+(replacing the previous one) and a fresh file starts
+(`agent/crates/agent-bin/src/logfile.rs:SizeCappedLog`). The level filter comes from the
+environment (`EnvFilter::try_from_default_env`, i.e. `RUST_LOG`) and falls back to `info`
+(`agent/crates/agent-bin/src/main.rs:run_foreground`).
+
+A returned error ends the process with a non-zero exit code and the error chain printed by
+Rust's `Termination` implementation for `Result<ExitCode>`; `--check` exits with
+`ExitCode::FAILURE` when the check reports a problem
+(`agent/crates/agent-bin/src/main.rs:run_foreground`).
+
+### Startup and configuration errors
+
+Configuration rejections surface as `invalid configuration: <cause>` (context added in
+`agent/crates/agent-bin/src/main.rs:run_foreground` and
+`agent/crates/agent-bin/src/service.rs:serve`). The full set of settings is in
+[Configuration](config.md); examples of the causes in
+`agent/crates/agent-bin/src/config.rs`:
+
+| Message | Cause |
+|---|---|
+| `config line <n>: expected KEY=VALUE` | malformed `agent.conf` line |
+| `config line <n>: unknown key <key>` | warning, not fatal: unknown `agent.conf` key |
+| `unknown argument: <flag>` / `missing value for <flag>` | bad command line |
+| `--peek needs a positive number of events` | `--peek 0` or a non-number |
+| `controld address must start with https:// (mTLS is mandatory)` | plaintext controld address |
+| `source must be mock or sqlserver` | unknown `SOURCE` |
+| `AUDIT_PATH (--audit-path) is required for the sqlserver source` | SQL Server source without an audit path |
+| `SQL_AUTH=windows is only supported on Windows; use SQL_AUTH=sql with SQL_USER and SQL_PASSWORD` | Windows auth elsewhere |
+| `SQL_USER and SQL_PASSWORD are required when SQL_AUTH=sql` | incomplete SQL credentials |
+| `SQL_AUTH must be windows or sql` | unknown auth mode |
+| `SQL_PORT must be a port number` | port 0 or not a number |
+| `SQL_TRUST_CERT must be true or false` | non-boolean trust setting |
+| `instance id must not be empty` | blank `INSTANCE_ID` |
+| `buffer max bytes must be greater than zero` / `buffer max size must be a positive integer` / `buffer max size is too large` | bad buffer cap |
+| `poll seconds must be a positive integer` / `poll seconds must be greater than zero` | bad poll interval |
+| `START_FROM must be now or beginning` | unknown start position |
+| `unknown category <name>: use login, ddl, dml, permission, admin` | unknown category |
+| `reading config file <path>` | explicit config file unreadable |
+
+### Pipeline runtime errors
+
+`runner::run` and `runner::collect` wrap their failures
+(`agent/crates/agent-bin/src/runner.rs`):
+
+| Message | Cause |
+|---|---|
+| `sqlserver source needs SQL connection settings and an audit path` | SQL Server source without connection settings or audit path |
+| `sqlserver source needs SQL connection settings` | reporter inventory without a connection |
+| `opening on-disk buffer` | `BUFFER_PATH` cannot be opened for the configured cap |
+| `opening SQL Server source` | SQL Server source construction failed |
+| `reading source` | the audit source failed while reading a batch |
+| `committing source position` | the source cursor could not be advanced after a buffered batch |
+| `appending to buffer` | the disk buffer rejected the batch |
+| `signalling shutdown`, `report task`, `collect task` | shutdown or task-join failure |
+| `buffer full; applying backpressure` (warning) | the buffer is full; the agent holds the batch and retries every 500 ms, dropping nothing |
+
+### Service control errors in the agent
+
+`agent-bin service` on Windows is the SCM entry point
+(`agent/crates/agent-bin/src/service.rs:windows`):
+
+- Outside the SCM: `` `service` is the Windows Service Control Manager entry point and
+  cannot run from a console; run agent-bin without a subcommand to run in the foreground,
+  or use `agent-bin install` ``.
+- `registering the service control handler`, `reporting StartPending`, `locating the
+  executable`, `opening the log file`, `invalid configuration`, `starting the async
+  runtime`, `reporting Running`, `waiting for the Stop request`, `reporting StopPending`:
+  returned error contexts.
+- A failed service body is logged as `agent stopped with an error` with the full error chain
+  and reported to the SCM as `ServiceSpecific(1)`; the process exits 1
+  (`agent/crates/agent-bin/src/service.rs:windows::service_main`).
+
+`agent-bin install`, `uninstall` and `status` add contexts such as `install needs --config
+<path>`, `config file <path> not found`, `creating the service`, `starting the service`,
+`stopping the service`, `deleting the service`, and on Unix `this command requires root
+privileges: re-run it with sudo`
+(`agent/crates/agent-bin/src/install.rs`, `agent/crates/agent-bin/src/platform_windows.rs`,
+`agent/crates/agent-bin/src/platform_unix.rs`).
+
+## Service control (controld)
+
+`controld install-service`, `uninstall-service`, `service` and `status` report errors through
+the `commandError` prefixes listed above and exit 1
+(`control-plane/cmd/controld/main.go:commandError`).
+
+Privilege errors:
+
+| Message | Platform | Raised in |
+|---|---|---|
+| `this command requires administrator privileges: run this command from an elevated prompt (Run as administrator)` | Windows | `control-plane/internal/svc/platform_windows.go:requirePrivileges` |
+| `this command requires root privileges: re-run it with sudo` | Unix | `control-plane/internal/svc/platform_unix.go:requirePrivileges` |
+
+Service manager errors (Windows):
+
+| Message | Raised in |
+|---|---|
+| `connect to service control manager: <err>` | `control-plane/internal/svc/platform_windows.go` |
+| `open service <name>: <err>` | `control-plane/internal/svc/platform_windows.go` |
+| `query service <name>: <err>` | `control-plane/internal/svc/platform_windows.go` |
+| `stop service <name>: <err>` | `control-plane/internal/svc/platform_windows.go` |
+| `delete service <name>: <err>` | `control-plane/internal/svc/platform_windows.go` |
+| `service <name> is still marked for deletion; close tools that hold it open (services.msc) and retry` | `control-plane/internal/svc/platform_windows.go` |
+| `wait for service <name> removal: <err>` | `control-plane/internal/svc/platform_windows.go` |
+| `service <name> did not reach <state> within <timeout>` | `control-plane/internal/svc/platform_windows.go` |
+| `wait for service <name> state: <err>` | `control-plane/internal/svc/platform_windows.go` |
+
+Service manager errors (Unix):
+
+| Message | Raised in |
+|---|---|
+| `systemctl failed: <err>: <output>` / `systemctl failed: <err>` | `control-plane/internal/svc/platform_unix.go` |
+| `unit <path> already exists with a different ExecStart "<cmd>"; refusing to modify it` | `control-plane/internal/svc/platform_unix.go` |
+| `read systemd unit <path>: <err>`, `stat systemd unit <path>: <err>` | `control-plane/internal/svc/platform_unix.go` |
+
+Install option validation (`control-plane/internal/svc/plan.go:validateInstallOptions`):
+
+- `install directory must not be empty`
+- `data directory must not be empty`
+- `agent binary directory must not be empty`
+- `grpc listen address %q must be host:port: %w`
+- `grpc listen address %q must include a port between 1 and 65535`
+
+Install readiness (`control-plane/internal/svc/commands.go:waitForServiceHTTP`): after
+installing, the command probes `GET /api/session` until it answers HTTP 401, and fails with
+`wait for service at <url>: <err>`, `service did not answer HTTP 401 at <url> within
+<timeout>: <err>` or `service answered HTTP <code> at <url>, expected 401 within <timeout>`.
+The install command prints `admin token file: <path>` but never the token
+(`control-plane/internal/svc/commands.go:InstallService`).
+
+`controld status` prints, per line: `Service <name>: unknown (<err>)`, `Service <name>: not
+installed`, `Service <name>: <state>`, `HTTP <url>: up (HTTP <code>)`, `HTTP <url>:
+unreachable (<err>)`, `HTTP <url>: down (HTTP <code>)` and `Admin token: <path>`; it exits 1
+when neither the service is running nor the API is up
+(`control-plane/internal/svc/commands.go:Status`, `control-plane/cmd/controld/main.go:main`).
+
+Uninstall errors: `data directory must not be empty`, `refusing to remove unsafe data
+directory "<path>"`, `remove data directory <path>: <err>`
+(`control-plane/internal/svc/commands.go:UninstallService`).
+
+## Open questions
+
+- Document owner: TBD (owner: SQL Audit Platform maintainers).
+- Whether the HTTP API error envelope will gain a stable machine-readable code: TBD
+  (owner: control-plane API maintainers). Today `writeError` sends only `error`.
+- Whether agent exit codes beyond success/failure are part of the supported contract: TBD
+  (owner: agent maintainers). The code only distinguishes success, `--check` failure and a
+  returned error.
+- Ingest (gRPC) error statuses are not covered here: TBD (owner: control-plane ingest
+  maintainers).
