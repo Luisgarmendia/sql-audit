@@ -208,6 +208,29 @@ S41. When the descriptor URL answers 404 (the latest release publishes no
 reason in the muted color instead of the error color. Every other error keeps the
 error color.
 
+S42. Before staging a download and again before applying, the agent runs the
+binary with `--version` (bounded by a timeout) and proceeds only when the reported
+version equals the announced version. A mismatch, timeout or failure stages and
+applies nothing, records the announced version in `rejected.json`, removes the
+downloaded file and is logged with both versions.
+
+S43. On startup with `pending.json` whose `from` equals the running version and
+whose `to` differs from it (the swap put back a binary of the old version), the
+agent records `to` in `rejected.json`, removes `pending.json` and keeps running. It
+never loops on that version again.
+
+S44. `GetAgentUpdateInfo` reports the version of the served file itself, obtained
+by running it with `--version` (bounded by a timeout) and cached per file size,
+modification time and sha256, never `version.Current()`. When the version cannot be
+obtained, `available` is false and the reason is logged. The served path is resolved
+to an absolute path at startup and logged. This replaces S18's version source.
+
+S45. `POST /api/agents/{id}/update` targets the served file's version (S44) instead
+of `version.Current()`; when the served version is unknown or not strictly newer
+than the agent's, it answers 409 `{"error":"agent is up to date"}`. A heartbeat
+never sends `apply_update_version` for a version other than the currently served
+one.
+
 ## Tasks
 
 - T1 (S1-S5) writer, release workflow + `release` target + update descriptor, commit: b3e3331
@@ -219,7 +242,9 @@ error color.
 - T7 (S22-S24) writer, agent fetches and stages its update, commit: 7fd6031
 - T8 (S25-S32) writer, agent applies the staged update with confirmation and rollback, commit: 6a3f863 + fix 3a7298b + docs 5320d0a
 - T9 (S33-S38) writer, operator target per agent in the control plane and desktop, commit: eeb656b
-- T10 (S39-S41) writer, 0.1.20 follow-ups: bounded installer download, Node 24 actions, neutral 404, commit: pending
+- T10 (S39-S41) writer, 0.1.20 follow-ups: bounded installer download, Node 24 actions, neutral 404, commit: eec6865 (released 0.1.20, PR #2)
+- T11a (S42-S43) writer, agent verifies the binary version and never loops, commit: pending
+- T11b (S44-S45) writer, control plane announces the served file's real version, commit: pending
 
 ## Log
 
@@ -331,3 +356,15 @@ L22 (user, verbatim): "todo funciona correctamente ahora probemos hacer un cambi
 para poder ver el flujo corecto". Decision: 0.1.20 ships the recorded follow-ups
 (T10) and exercises the full flow: host offered and applied from the desktop, then
 an agent targeted and updated.
+L23 (field evidence, 0.1.20 on the user's host): the host updated itself through
+the desktop (controld.exe sha matches the 0.1.20 manifest) but sql-audit-desktop.exe
+stayed the 0.1.19 file, and `<data-dir>\agent-bin\agent-bin.exe` is missing. The
+agent was targeted and looped every ~90 s: controld announced version.Current()
+(0.1.20) for an 8,310,784-byte binary that is a 0.1.19 build; after the swap the
+agent ran 0.1.19 with pending.json to 0.1.20, so it neither confirmed nor rolled
+back, and the persisted target re-triggered the apply. Root causes: S18 sourced the
+version from controld instead of the served bytes (spec error), the agent never
+checked the staged binary's version, and a mismatched pending.json was ignored.
+Mitigation given to the user: rejected.json with 0.1.20 and removal of pending.json.
+The source of the served file and the partial host upgrade await the host's
+controld and platform-setup logs.
