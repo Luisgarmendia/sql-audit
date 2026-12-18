@@ -243,3 +243,7 @@ the new binary; this avoids a helper process and the 30 s stop wait. Agents only
 pull today, so the operator signal is an additive `HeartbeatResponse` field. T8 is
 the agent side (dormant until T9 sets the field); T9 is the control-plane target,
 API and desktop.
+L16 (user choice): "Esperar T8 + T9 (recomendado)". 0.1.19 ships only after T8
+and T9, so hosts and agents on 0.1.18 need a single manual install; automatic
+updates start with 0.1.20. Release steps after T9: PR to main, bump VERSION to
+0.1.19, tag v0.1.19 (first real run of the release workflow).
