@@ -189,6 +189,27 @@ func TestAssembleWritesTrailerAndRejectsExistingPayload(t *testing.T) {
 	}
 }
 
+func TestLatestDescriptorExactJSON(t *testing.T) {
+	installer := []byte("installer-bytes")
+	sum := sha256.Sum256(installer)
+	l := NewLatest(
+		"0.1.18",
+		installer,
+		"sqlaudit-platform-setup-0.1.18.exe",
+		"sqlaudit-platform-setup-0.1.18.manifest.json",
+	)
+	raw, err := l.JSON()
+	if err != nil {
+		t.Fatalf("latest JSON: %v", err)
+	}
+	want := `{"version":"0.1.18","installer":"sqlaudit-platform-setup-0.1.18.exe","sha256":"` +
+		hex.EncodeToString(sum[:]) +
+		`","manifest":"sqlaudit-platform-setup-0.1.18.manifest.json"}`
+	if string(raw) != want {
+		t.Errorf("latest JSON = %s, want %s", raw, want)
+	}
+}
+
 func TestManifestFieldsAndChecksumLine(t *testing.T) {
 	files := sampleFiles()
 	installer := []byte("installer-bytes")

@@ -190,6 +190,30 @@ func (m Manifest) JSON() ([]byte, error) {
 	return append(raw, '\n'), nil
 }
 
+// Latest is the update descriptor published next to the installer. Its
+// installer and manifest names are release assets.
+type Latest struct {
+	Version   string `json:"version"`
+	Installer string `json:"installer"`
+	SHA256    string `json:"sha256"`
+	Manifest  string `json:"manifest"`
+}
+
+// NewLatest builds the update descriptor for an assembled installer.
+func NewLatest(version string, installer []byte, installerName, manifestName string) Latest {
+	return Latest{
+		Version:   version,
+		Installer: installerName,
+		SHA256:    SHA256Hex(installer),
+		Manifest:  manifestName,
+	}
+}
+
+// JSON renders the update descriptor as compact JSON.
+func (l Latest) JSON() ([]byte, error) {
+	return json.Marshal(l)
+}
+
 // SHA256Hex returns the lowercase hex sha256 of data.
 func SHA256Hex(data []byte) string {
 	sum := sha256.Sum256(data)
