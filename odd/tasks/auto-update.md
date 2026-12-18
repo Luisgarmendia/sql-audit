@@ -67,12 +67,33 @@ is true, the `latest_version` with a note that the update is applied manually fo
 now; when `error` is non-empty, that short reason and never an available update.
 It shows the `checked_at` of the last check and a "Check now" action re-fetches.
 
+S13. `POST /api/update/apply` (same auth as the other mutating `/api` endpoints)
+returns 202 with `{"target_version":"X.Y.Z","status":"applying"}` when the cached
+status offers an update and its installer was downloaded and verified; otherwise it
+returns 409 with `{"error":"no update available"}`. It never starts an installer
+that does not match the signed `latest.json` sha256.
+
+S14. The apply downloads the `installer` named by `latest.json` from the descriptor
+URL's directory into a staging directory under the host data directory, verifies
+its sha256 against the verified descriptor, and launches it detached with
+`/quiet`; the HTTP response is written before the installer can stop `controld`,
+and at most one apply runs at a time (a concurrent request is 409). The staged
+installer is kept for a manual rollback.
+
+S15. The desktop update block offers "Actualizar" exactly when an update is
+available; it asks for confirmation (the host restarts), calls the apply endpoint,
+and shows the target version while applying or the short error reason on failure.
+
+S16. `docs/operations/release.md` documents the apply, the host restart and the
+rollback: run the previous version's installer from the GitHub releases page.
+
 ## Tasks
 
 - T1 (S1-S5) writer, release workflow + `release` target + update descriptor, commit: b3e3331
 - T2 (S1, S6-S8) writer, ed25519 signing in CI + Go verifier, commit: b073c0a
 - T3 (S9-S11) writer, host update check + `/api/update`, commit: 5574b10
-- T4 (S12) writer, desktop update status, commit: pending
+- T4 (S12) writer, desktop update status, commit: f6aba3b
+- T5 (S13-S16) writer, apply the host update from the API and the desktop, commit: pending
 
 ## Log
 
@@ -106,3 +127,6 @@ L9 (verifier, T3 accepted): S9-S11 met; advisories: the `Run` goroutine is cance
 but not joined, and `ParseEnvelope` leniency stays as in L7. Race detector
 unavailable (no cgo/gcc): race safety rests on the mutex review and concurrent
 probes. Slice: T3 = 5574b10, 966 authored lines; split at publish time.
+L10 (T4 accepted): desktop update status committed f6aba3b, 250 authored lines.
+Risk: none (UI only; state logic unit tested, the GPUI layout is not). No
+independent verifier for this slice; `cargo test` (328+42+57) and clippy are green.
