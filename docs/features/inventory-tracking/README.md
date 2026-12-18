@@ -1,0 +1,205 @@
+---
+title: Inventory tracking
+owner: TBD
+sources:
+  - proto/audit/v1/audit.proto
+  - agent/crates/agent-core/src/sqlserver_inventory.rs
+  - agent/crates/agent-core/src/client.rs
+  - control-plane/internal/ingest/ingest.go
+  - control-plane/internal/store/inventory.go
+  - control-plane/internal/store/followed.go
+  - control-plane/internal/store/query.go
+  - control-plane/internal/store/dashboard.go
+  - control-plane/internal/store/store.go
+  - control-plane/internal/store/migrations/0011_inventory.sql
+  - control-plane/internal/store/migrations/0012_followed_tables.sql
+  - control-plane/internal/api/tables.go
+  - control-plane/internal/factory/table_script.go
+  - control-plane/internal/factory/scripts.go
+  - web/src/lib/DatabasesView.svelte
+  - web/src/lib/TablePanel.svelte
+verified: 764583b
+status: current
+---
+
+# Inventory tracking
+
+Inventory tracking is the SQL Server catalog picture the platform keeps for
+each agent instance, and the operator workflow built on it: browse databases,
+tables and columns, follow a table for audit, watch its event coverage and
+generate the T-SQL that audits it. The agent is the only reader of SQL Server
+(`agent/crates/agent-core/src/sqlserver_inventory.rs:read_all_inventories`);
+`controld` stores and serves the snapshot
+(`control-plane/internal/store/inventory.go`).
+
+## What it does
+
+- **Reads** the inventory of every online user database: `USER_DATABASES_SQL`
+  selects `database_id > 4 AND state = 0`, then `columns_sql` reads
+  `sys.tables`, `sys.schemas`, `sys.columns` and `sys.types`, and
+  `classifications_sql` reads `sys.sensitivity_classifications WHERE [class] = 1`
+  (`agent/crates/agent-core/src/sqlserver_inventory.rs`). A failed
+  classification query is logged once and the snapshot is sent with empty
+  classification fields (`warn_classification_once`).
+- **Maps and batches**: `map_inventory` groups rows by schema and table, joins
+  classifications by `(object_id, column_id)` and orders columns by ordinal
+  then name; `batch_inventory` caps a message at 500 tables and 4 MiB, never
+  splits a table and marks only the last batch `complete`
+  (`INVENTORY_BATCH_TABLES`, `INVENTORY_BATCH_BYTES`).
+- **Streams and stores** every 6 hours (`INVENTORY_INTERVAL`):
+  `Reporter::report_inventory` calls the gRPC `ReportInventory` stream
+  (`agent/crates/agent-core/src/client.rs:448`), and
+  `ingest.Server.ReportInventory` accumulates one database snapshot and calls
+  `Store.ReplaceInventory` only when the stream ended with a `complete` batch
+  (`control-plane/internal/ingest/ingest.go:251`). Any error leaves the
+  previous snapshot untouched.
+- **Browses**: `GET /api/inventories/databases` returns one row per stored
+  database with table and column counts (`ListInventoryDatabases`), and
+  `GET /api/inventories/tables?instance_id=<id>&database_name=<name>` returns the
+  tables with their columns and followed-table summary (`InventoryTables` plus
+  `ListFollowedTablesForDatabase`). `DatabasesView.svelte` merges the inventory
+  list with databases seen only in audit events, and `TablePanel.svelte` shows a
+  followed table's event summary.
+- **Follows** a table: `POST /api/followed-tables` requires the table to exist
+  in the inventory and upserts `followed_tables`; `DELETE` removes it. Each
+  followed table carries the actions to audit, an optional label and a derived
+  coverage status (`pending` or `covered`), last event time and event count
+  since it was followed (`control-plane/internal/store/followed.go`).
+- **Generates the table audit script**: `GET /api/followed-tables/script`
+  renders `factory.GenerateTableAuditScript`, an additive T-SQL update of the
+  database audit specification bound to the `SqlAuditPlatform` server audit
+  (it creates `sqlaudit_tables` only when none is bound) for the followed
+  tables and actions (`control-plane/internal/factory/table_script.go:59`). It
+  requires the server audit `SqlAuditPlatform` created by the instance's
+  `server-audit` script (`control-plane/internal/factory/scripts.go:auditName`).
+
+Use cases, one line each:
+
+- A DBA checks which databases, tables and classified columns an agent sees.
+- An operator follows the tables that matter and reads their event coverage.
+- An admin downloads the followed-tables script and runs it on the instance.
+- A viewer searches events by a followed label or a native sensitivity label,
+  because both are exposed through the `label` event filter
+  (`control-plane/internal/store/query.go:EventFilter`).
+
+Who uses it:
+
+| Actor | What it does | Where |
+|---|---|---|
+| Agent (`agent-core`) | Reads SQL Server catalogs read-only and streams snapshots | `agent/crates/agent-core/src/sqlserver_inventory.rs`, `agent/crates/agent-core/src/client.rs:report_inventory` |
+| `controld` ingest | Authenticates the agent, caps one snapshot and stores it transactionally | `control-plane/internal/ingest/ingest.go:ReportInventory` |
+| Viewer | Browses inventory, followed tables and a table's event summary | `web/src/lib/DatabasesView.svelte`, `web/src/lib/TablePanel.svelte` |
+| Admin | Follows or unfollows a table and downloads the table audit script | `control-plane/internal/api/tables.go` |
+| DBA | Runs the generated script against SQL Server | `control-plane/internal/factory/table_script.go` |
+
+## Components (C4 level 3)
+
+```mermaid
+flowchart TB
+    subgraph sqlhost["SQL Server host"]
+        sql[["SQL Server<br/>sys.databases, sys.tables, sys.columns,<br/>sys.sensitivity_classifications"]]
+        spec[["Database audit specification<br/>bound to SqlAuditPlatform"]]
+    end
+    subgraph agent["Agent process (agent-core)"]
+        inv["sqlserver_inventory<br/>read_all_inventories · map_inventory · batch_inventory"]
+        rep["Reporter<br/>report_inventory"]
+    end
+    subgraph cp["controld"]
+        ing["ingest.Server<br/>ReportInventory"]
+        st[("Store (SQLite)<br/>inventory_tables · inventory_columns<br/>followed_tables")]
+        api["api/tables.go<br/>inventory and followed handlers"]
+        fac["factory<br/>GenerateTableAuditScript"]
+    end
+    subgraph web["Web SPA"]
+        dbv["DatabasesView.svelte"]
+        panel["TablePanel.svelte"]
+    end
+    sql -->|"read-only queries"| inv
+    inv --> rep
+    rep -->|"gRPC ReportInventory<br/>stream InventoryBatch"| ing
+    ing -->|"ReplaceInventory only on complete"| st
+    dbv -->|"GET inventories<br/>POST/DELETE followed tables"| api
+    dbv -->|"GET followed-tables/script"| api
+    panel -->|"GET followed-tables/summary"| api
+    api --> st
+    api --> fac
+    fac -->|"T-SQL"| spec
+```
+
+| Component | Responsibility | Code |
+|---|---|---|
+| Inventory reader | Enumerate online user databases, read columns and native classifications, return one result per database | `agent/crates/agent-core/src/sqlserver_inventory.rs:read_all_inventories` |
+| Mapper and batcher | Group columns into tables, join classifications, encode batches within 500 tables and 4 MiB | `sqlserver_inventory.rs:map_inventory`, `sqlserver_inventory.rs:batch_inventory` |
+| Inventory scheduler | Send a snapshot on the first session and every 6 hours, with a 30 s connect and RPC timeout | `agent/crates/agent-core/src/client.rs:448`, `client.rs:821` |
+| gRPC handler | Validate identity and stream shape, enforce snapshot caps, replace the stored snapshot | `control-plane/internal/ingest/ingest.go:ReportInventory` |
+| Inventory store | Transactional per-database replacement, counts, table/column listing | `control-plane/internal/store/inventory.go:ReplaceInventory`, `inventory.go:ListInventoryDatabases`, `inventory.go:InventoryTables` |
+| Followed-table store | Action normalization, upsert/delete, coverage join, range summary | `control-plane/internal/store/followed.go:NormalizeFollowedActions`, `followed.go:UpsertFollowedTable`, `followed.go:TableSummary` |
+| HTTP handlers | JSON/query validation, response shaping, script download | `control-plane/internal/api/tables.go:handleInventoryDatabases`, `tables.go:handleFollowedTables`, `tables.go:handleFollowedTablesScript` |
+| Table audit script generator | Validate identifiers and actions, create or additively extend `sqlaudit_tables` | `control-plane/internal/factory/table_script.go:GenerateTableAuditScript` |
+| Instance script catalog | Server audit and database specification scripts the table script depends on | `control-plane/internal/factory/scripts.go:GenerateScript` |
+| `DatabasesView.svelte` | Merge inventory and event databases, list tables, follow/edit/unfollow, download script | `web/src/lib/DatabasesView.svelte` |
+| `TablePanel.svelte` | Coverage badge, range selector, per-action and per-principal summary | `web/src/lib/TablePanel.svelte` |
+
+## Depends on / used by
+
+- **Depends on SQL Server** through the agent: read-only catalog queries over
+  the agent's `SqlConnection`, on SQL Server 2016 or later as the generated
+  scripts state (`control-plane/internal/factory/scripts.go:header`). The
+  agent uses Windows or SQL authentication exactly as the audit-ingestion
+  pipeline does ([audit ingestion](../audit-ingestion/README.md)).
+- **Depends on the mTLS gRPC contract** `ReportInventory`
+  (`proto/audit/v1/audit.proto:153`), documented with its error codes in
+  [the gRPC audit API](../../api/grpc-audit.md).
+- **Depends on the embedded SQLite store** (`modernc.org/sqlite`) for
+  `inventory_tables`, `inventory_columns` and `followed_tables`
+  (`control-plane/internal/store/store.go`, migrations 0011 and 0012).
+- **Used by the audit log** through the `label` filter, which matches a
+  followed table's label or an inventory column's native sensitivity label
+  (`control-plane/internal/store/query.go:EventFilter`), and by the dashboard
+  list `instances_without_inventory`
+  (`control-plane/internal/store/dashboard.go:650`).
+- **Used by storage and retention**: pruning `audit_events` also changes the
+  derived coverage of a followed table (see [states](states.md)). Retention is
+  owned by `docs/features/storage-and-retention/` (planned).
+- **Uses the internal CA only indirectly**: the agent certificate that
+  authenticates `ReportInventory` is issued and checked by the same machinery
+  as every other agent RPC, documented in [auth](../../security/auth.md) and
+  [containers](../../architecture/c4-containers.md).
+
+## Documents
+
+- [Data](data.md): the stored tables, read models and the rules that keep them
+  consistent.
+- [Flows](flows.md): inventory stream and ingest, browsing, following and
+  script generation, with their failure paths.
+- [States](states.md): the derived `pending`/`covered` coverage lifecycle of a
+  followed table. Inventory itself has no stored lifecycle: a database either
+  has one complete snapshot or none, replaced atomically
+  (`control-plane/internal/store/inventory.go:ReplaceInventory`).
+
+## Open questions
+
+- Owner of this document: TBD (owner: repository maintainer).
+- An empty inventory snapshot deletes every row for that database
+  (`ReplaceInventory` with no tables), so the database disappears from
+  `GET /api/inventories/databases` instead of showing zero tables with a fresh
+  `updated_at` (`ListInventoryDatabases` groups existing rows). Is the
+  disappearance intended? TBD (owner: product).
+- A followed table's `events_since_followed` counts every event whose
+  `object_name` matches the table since `created_at`, regardless of the
+  followed `actions` (`followedTableCoverageSelect` has no action predicate).
+  Should coverage respect the selected actions? TBD (owner: product).
+- `followed_tables` has no foreign key to the inventory and
+  `ReplaceInventory` does not touch it, so a table can stay followed after the
+  inventory stops listing it (migrations 0011 and 0012 declare no
+  `REFERENCES`). Should a follow be removed when its table leaves the
+  inventory? TBD (owner: product).
+
+## See also
+
+[Data](data.md) · [Flows](flows.md) · [States](states.md) ·
+[HTTP API](../../api/http.md) · [gRPC audit API](../../api/grpc-audit.md) ·
+[Containers](../../architecture/c4-containers.md) ·
+[Data classification](../../security/data-classification.md) ·
+[Audit log](../audit-log/README.md) · [Audit ingestion](../audit-ingestion/README.md) ·
+[Configuration](../../operations/config.md) · [Errors](../../operations/errors.md)

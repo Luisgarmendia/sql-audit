@@ -1,0 +1,177 @@
+---
+title: Audit ingestion
+owner: TBD
+sources:
+  - proto/audit/v1/audit.proto
+  - agent/crates/agent-core/src/**
+  - agent/crates/agent-bin/src/**
+  - control-plane/internal/ingest/**
+  - control-plane/internal/store/**
+verified: 60577a0
+status: current
+---
+
+# Audit ingestion
+
+Audit ingestion is the path from a SQL Server Audit record to a stored row in
+the control plane: the agent collects, normalizes, buffers and reports; `controld`
+authenticates, validates and stores. The agent pipeline is
+`Source -> DiskBuffer -> Reporter` (`agent/crates/agent-core/src/lib.rs:1-3`).
+The shared wire contract is documented in [the gRPC audit API](../../api/grpc-audit.md).
+
+## What it does
+
+- **Collects** SQL Server Audit rows after a persisted cursor: `SqlServerSource`
+  polls `sys.fn_get_audit_file` in cursor order (`event_time`, `file_name`,
+  `audit_file_offset`, `sequence_number`) and skips rows outside the configured
+  categories without losing their position
+  (`agent/crates/agent-core/src/sqlserver.rs:SqlServerSource::next_batch`).
+  `MockSource` produces synthetic events for development
+  (`agent/crates/agent-core/src/mock.rs`).
+- **Normalizes** each row into the canonical `audit.v1.AuditEvent`:
+  `sqlserver_map::normalize` promotes SQL Server columns, turns blank optional
+  values into absent fields, caps `statement` at 4096 UTF-8 bytes and maps
+  `action_id` / `class_type` to a category and action name
+  (`agent/crates/agent-core/src/sqlserver_map.rs:normalize`). The fields and the
+  mapping table are in [data](data.md).
+- **Buffers** events in a durable FIFO file: each record is a `u32` little-endian
+  length plus the protobuf event, appends are fsynced, and a batch that does not
+  fit is rejected whole (`agent/crates/agent-core/src/buffer.rs:DiskBuffer`).
+- **Reports** up to 100 events per `ReportEvents` call (`BATCH_SIZE`,
+  `agent/crates/agent-bin/src/runner.rs`), splitting the batch to stay within
+  the 4 MiB gRPC budget; a single oversized first event is still sent alone
+  (`fit_batch`, `agent/crates/agent-core/src/client.rs`).
+- **Acknowledges** only when the server summary accounts for the whole batch;
+  the ack removes those events from the buffer (`Reporter::flush_once`,
+  `agent/crates/agent-core/src/client.rs`).
+- **Receives and stores** events in `ingest.Server.ReportEvents`: it verifies
+  the mTLS identity, validates each event, writes batches of 500 in one
+  transaction with duplicate tolerance, and returns `ReportSummary`
+  (`control-plane/internal/ingest/ingest.go:Server.ReportEvents`).
+- **Keeps the session current**: `Heartbeat` every 30 s
+  (`agent/crates/agent-core/src/client.rs:HEARTBEAT_INTERVAL`), `FetchConfig`
+  for exclusion rules every 60 s (`ingest.go:configRefreshSeconds`, clamped by
+  `agent/crates/agent-core/src/exclusions.rs:clamp_refresh`), a 6-hourly
+  inventory snapshot
+  (`agent/crates/agent-core/src/sqlserver_inventory.rs:INVENTORY_INTERVAL`) and
+  certificate renewal when 30 days or less remain
+  (`agent/crates/agent-core/src/renewal.rs:RENEWAL_WINDOW`).
+
+Use cases:
+
+- A DBA runs the agent on a SQL Server host and the audit trail becomes
+  queryable in the [audit log](../audit-log/README.md).
+- A security admin adds an exclusion rule; the agent fetches it and SQL Server
+  stops returning the matching rows
+  (`agent/crates/agent-core/src/exclusions.rs:build_predicates`).
+- An operator sees the database inventory after the agent's next 6-hour cycle
+  (`docs/features/inventory-tracking/`).
+- An agent whose certificate approaches expiry renews it over its existing
+  connection (see [states](states.md) and [flows](flows.md)).
+
+Who uses it:
+
+| Actor | What it does | Where |
+|---|---|---|
+| Agent (`agent-bin`) | Runs on the SQL Server host; the only SQL Server reader | `agent/crates/agent-bin/src/main.rs` |
+| `controld` ingest server | Authenticates and stores agent traffic | `control-plane/internal/ingest/ingest.go` |
+| DBA / operator | Installs the agent, sets `agent.conf`, reads the agent log | [Configuration](../../operations/config.md) |
+| Audit-log consumer | Reads the stored events through the HTTP API and UI | [HTTP API](../../api/http.md) |
+
+## Components (C4 level 3)
+
+```mermaid
+flowchart TB
+    subgraph dbsrv["Database server host"]
+        sql[["SQL Server<br/>audit files and sys catalogs"]]
+        certs[("client.crt<br/>client.key<br/>ca.crt")]
+        subgraph agent["Agent process (agent-bin over agent-core)"]
+            src["SqlServerSource / MockSource"]
+            map["sqlserver_map<br/>classify + normalize"]
+            buf[("DiskBuffer<br/>audit-buffer.dat")]
+            cur[("Cursor file<br/>audit-buffer.dat.cursor")]
+            rep["Reporter"]
+            inv["Inventory reader"]
+            ren["Renewal module"]
+        end
+    end
+    subgraph cphost["Control-plane host"]
+        srv["ingest.Server"]
+        rpc["ReportEvents · ReportInventory<br/>FetchConfig · Heartbeat<br/>RenewCertificate"]
+        st[("Store (SQLite)")]
+        ca["Internal CA"]
+    end
+    sql -->|"fn_get_audit_file, sys.*"| src
+    src --> map --> buf --> rep
+    src --> cur
+    rep -->|"gRPC + mTLS"| srv
+    srv --> rpc
+    rpc --> st
+    rpc -->|"renewal only"| ca
+    ca -->|"issues agent certificate"| certs
+    ren --> certs
+    rep --> ren
+    rep -.->|"every 6 h"| inv
+    inv -->|"read-only"| sql
+```
+
+| Component | Responsibility | Code |
+|---|---|---|
+| `SqlServerSource` | Poll audit files after the cursor, apply category and exclusion filters, emit normalized events, persist the position on commit | `agent/crates/agent-core/src/sqlserver.rs` |
+| `MockSource` | Deterministic synthetic event source for development and tests | `agent/crates/agent-core/src/mock.rs` |
+| Normalizer | `action_id` / `class_type` mapping, field promotion, statement truncation | `agent/crates/agent-core/src/sqlserver_map.rs` |
+| `DiskBuffer` / `AsyncBuffer` | Durable FIFO with fsync, atomic ack, torn-tail recovery and backpressure | `agent/crates/agent-core/src/buffer.rs` |
+| Cursor | Persisted read position and per-instance sequence counter | `agent/crates/agent-core/src/sqlserver_cursor.rs` |
+| `Reporter` | mTLS channel, heartbeat, config refresh, batched `ReportEvents`, ack, inventory and renewal scheduling | `agent/crates/agent-core/src/client.rs` |
+| Renewal module | Parse the local certificate, generate a key and CSR, validate the response, install the new pair atomically | `agent/crates/agent-core/src/renewal.rs` |
+| Inventory reader | Enumerate online user databases, tables, columns and native classifications; batch for gRPC | `agent/crates/agent-core/src/sqlserver_inventory.rs` |
+| Collector | Moves source batches into the buffer and commits the source position only after a durable append | `agent/crates/agent-bin/src/runner.rs:collect` |
+| `ingest.Server` | gRPC `AuditService`: identity and revocation checks, event validation, inventory accumulation, config, heartbeat, renewal | `control-plane/internal/ingest/ingest.go`, `control-plane/internal/ingest/tls.go`, `control-plane/internal/ingest/renewal.go` |
+| Store | Event insertion with dedup, agent liveness, inventory replacement, certificate registry | `control-plane/internal/store` |
+
+## Depends on / used by
+
+- **Uses** SQL Server: only the agent connects (`TcpStream` to
+  `SQL_HOST:SQL_PORT`, default `localhost:1433`, Windows or SQL authentication,
+  `agent/crates/agent-core/src/sqlserver.rs:SqlConnection`).
+- **Uses** `controld`'s mTLS gRPC endpoint (`CONTROLD_ADDR`, default
+  `https://127.0.0.1:50051`,
+  `agent/crates/agent-bin/src/config.rs:DEFAULT_CONTROLD_ADDR`). The agent
+  refuses a non-`https://` endpoint (`ClientError::InsecureEndpoint`); the
+  server requires a verified client certificate unless it was started with the
+  development-only insecure switch (`control-plane/internal/ingest/tls.go:ServerTLS`,
+  `ingest.AllowInsecure`).
+- **Uses** the local filesystem: the buffer (`BUFFER_PATH`, default
+  `audit-buffer.dat`), the cursor next to it (`<buffer>.cursor`,
+  `agent/crates/agent-bin/src/runner.rs:sql_source_config`) and the TLS files
+  (`client.crt`, `client.key`, `ca.crt` by default).
+- **Uses** the internal CA that issues the agent certificate and the server
+  certificate (`control-plane/internal/ca`, wired at
+  `control-plane/cmd/controld/main.go:run`).
+- **Used by** the [audit log](../audit-log/README.md) and its API, the
+  instance and agent views (`docs/features/instances-and-certificates/`), the
+  inventory views (`docs/features/inventory-tracking/`) and the dashboard's
+  agent counters, which derive online state from `last_seen_at`
+  (`control-plane/internal/api/handler.go:isAgentOnline`).
+- `CONTROLD_ADDR` must match the address `controld` advertises; both defaults
+  and their overrides are in [Configuration](../../operations/config.md).
+
+## Open questions
+
+- Owner: TBD (owner: repository maintainer).
+- `FetchConfig` returns `AuditConfig.categories`
+  (`control-plane/internal/ingest/ingest.go:FetchConfig`), but
+  `Reporter::refresh_config` reads only `exclusions` and
+  `config_refresh_seconds` (`agent/crates/agent-core/src/client.rs`); the
+  agent's categories come from the local `CATEGORIES` setting. Whether the
+  server should drive category selection is TBD (owner: product).
+
+## See also
+
+[Data](data.md) · [States](states.md) · [Flows](flows.md) ·
+[gRPC audit API](../../api/grpc-audit.md) · [Containers](../../architecture/c4-containers.md) ·
+[Configuration](../../operations/config.md) · [Errors](../../operations/errors.md) ·
+[Threat model](../../security/threat-model.md)
+
+Related feature documents still planned: `docs/features/inventory-tracking/`
+and `docs/features/storage-and-retention/`.

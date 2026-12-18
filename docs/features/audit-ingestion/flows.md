@@ -1,0 +1,268 @@
+---
+title: Audit ingestion — flows
+owner: TBD
+sources:
+  - agent/crates/agent-core/src/client.rs
+  - agent/crates/agent-core/src/sqlserver.rs
+  - agent/crates/agent-core/src/sqlserver_inventory.rs
+  - agent/crates/agent-core/src/renewal.rs
+  - agent/crates/agent-bin/src/runner.rs
+  - control-plane/internal/ingest/**
+  - control-plane/internal/store/**
+  - control-plane/internal/factory/scripts.go
+verified: 60577a0
+status: current
+---
+
+# Flows
+
+## Normal event report
+
+The steady-state path: one SQL poll page becomes buffered events, and one
+`ReportEvents` call moves the oldest buffered events to the store.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant SQL as SQL Server
+    participant SRC as SqlServerSource
+    participant BUF as DiskBuffer
+    participant REP as Reporter
+    participant CP as ingest.Server
+    participant DB as SQLite store
+
+    SRC->>SQL: poll sys.fn_get_audit_file after cursor
+    SQL-->>SRC: audit rows, bounded page
+    SRC->>SRC: classify, normalize, assign sequence_no
+    SRC->>BUF: append(batch), fsync
+    BUF-->>SRC: ok
+    SRC->>SRC: commit() saves the cursor
+    REP->>BUF: peek(100)
+    BUF-->>REP: oldest events
+    REP->>REP: fit_batch under 4 MiB
+    REP->>CP: ReportEvents(stream) over mTLS
+    CP->>CP: identify certificate, check revocation
+    loop every event
+        CP->>CP: claim check and validation
+    end
+    CP->>DB: InsertBatch, up to 500 events per transaction
+    DB-->>CP: accepted, duplicates, rejected
+    CP->>DB: TouchAgent at most every 30 s
+    CP-->>REP: ReportSummary accepted, rejected
+    REP->>REP: accepted + rejected equals sent?
+    REP->>BUF: ack(sent)
+    REP->>REP: backoff.reset()
+    opt every 30 s (Heartbeat) or 60 s (FetchConfig)
+        REP->>CP: Heartbeat or FetchConfig
+        CP-->>REP: HeartbeatResponse or AuditConfig
+    end
+```
+
+Details and failure handling:
+
+- The SQL page is bounded by `SQL_BATCH_SIZE` (1000 rows,
+  `agent/crates/agent-bin/src/runner.rs`); a full page is followed immediately
+  by another poll, an empty page sleeps `POLL_SECONDS` (default 5 s)
+  (`SqlServerSource::next_batch`).
+- Rows outside the selected categories still advance the cursor; only emitted
+  events consume a `sequence_no` (`sqlserver.rs:build_batch`). Exclusion rules
+  are ANDed into the SQL, so excluded rows never leave SQL Server.
+- `Source::commit` persists the cursor only after the buffer append succeeded
+  (`runner::collect`, `Cursor::save`). A crash between the two replays the batch
+  (see below).
+- `Reporter::flush_once` sends at most `BATCH_SIZE` (100) events, further capped
+  by the 4 MiB encoded budget; the first event is always included
+  (`fit_batch`). A batch whose `accepted + rejected` does not equal the number
+  sent returns `ClientError::SummaryMismatch` and is **not** acked.
+- Rejected events are acked too, so the queue cannot be blocked by an event the
+  server will never accept (`Reporter::flush_once`).
+- A `ReportEvents` error, a mismatched summary or a buffer error ends the
+  session; `Reporter::run` reconnects with backoff and the events stay buffered.
+- A store failure returns `Internal` and fails the stream
+  (`ingest.Server.ReportEvents`); a certificate revoked mid-stream fails the
+  next batch flush with `PermissionDenied` (`ingest.checkCert`).
+
+## Offline buffering and backpressure
+
+While `controld` or the network is down, the agent keeps collecting into the
+bounded buffer. When it is full, collection stops and retries instead of
+dropping events.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant SRC as SqlServerSource
+    participant BUF as DiskBuffer
+    participant REP as Reporter
+    participant CP as controld
+
+    REP->>CP: connect
+    CP-->>REP: transport or RPC error
+    REP->>REP: backoff 1 s, 2 s, ... 60 s
+    SRC->>BUF: append(next batch)
+    BUF-->>SRC: Full, nothing written
+    SRC->>SRC: hold the batch, cursor not committed
+    loop every 500 ms until shutdown
+        SRC->>BUF: retry append
+    end
+    REP->>CP: reconnect succeeds
+    REP->>BUF: peek(100)
+    REP->>CP: ReportEvents
+    CP-->>REP: ReportSummary
+    REP->>BUF: ack(sent), room freed
+    SRC->>BUF: append(held batch)
+    SRC->>SRC: commit() the cursor
+```
+
+- `DiskBuffer::append` rejects the whole batch with
+  `BufferError::Full { needed, available }` and writes nothing; the collector
+  logs `buffer full; applying backpressure` and retries every 500 ms
+  (`runner::collect`).
+- A batch larger than the whole capacity is `BufferError::TooLarge`, which
+  ends the collector task instead of retrying (`runner::collect` returns the
+  error); the process itself keeps running until shutdown is requested (see
+  [states](states.md#findings)).
+- The SQL cursor stays at the last committed position, so SQL Server keeps the
+  rows available, but the audit rolls over (`MAXSIZE` 256 MB,
+  `MAX_ROLLOVER_FILES` 50 by default,
+  `control-plane/internal/factory/scripts.go`) and a long stall can outlive
+  the retained files. The buffer size is `BUFFER_MAX_MB` (64 MiB by default,
+  `agent/crates/agent-bin/src/config.rs`).
+
+## Replay after a crash between append and commit
+
+The buffer is durable before the cursor moves, and event ids are deterministic,
+so a replay is deduplicated instead of duplicated.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant SRC as SqlServerSource
+    participant BUF as DiskBuffer
+    participant CP as ingest.Server
+    participant DB as SQLite store
+
+    SRC->>BUF: append(batch), fsync
+    Note over SRC: crash before commit()
+    SRC->>SRC: restart, load the previous cursor
+    SRC->>BUF: append(same rows, same sequence numbers)
+    SRC->>CP: ReportEvents
+    CP->>DB: INSERT ... ON CONFLICT DO NOTHING
+    DB-->>CP: duplicate by id or instance_id + sequence_no
+    CP-->>SRC: accepted includes duplicates
+```
+
+`normalize` sets `id = <instance_id>-<sequence_no>` and the sequence comes from
+the cursor, so a replayed row keeps its id (`sqlserver_map::normalize`). The
+buffer holds both copies and both are reported; the store's primary key on `id`
+and unique index on `(instance_id, sequence_no)` make the second insert a no-op
+(`Store.InsertBatch`), and the server counts it as accepted
+(`ingest.Server.ReportEvents`). The buffer's `ack` is also atomic (temp file +
+rename), so a crash during ack leaves either the old or the new buffer, never a
+mix (`DiskBuffer::ack`).
+
+## Inventory report
+
+Inventory reuses the event channel: `Reporter::report_inventory` runs on the
+same mTLS connection right after the first config/heartbeat cycle and then every
+6 hours (`INVENTORY_INTERVAL`).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant REP as Reporter
+    participant SQL as SQL Server
+    participant CP as ingest.Server
+    participant DB as SQLite store
+
+    REP->>SQL: connect, 30 s timeout
+    REP->>SQL: online user databases
+    loop each database
+        REP->>SQL: tables, columns and types
+        REP->>SQL: sys.sensitivity_classifications
+        alt classification query fails
+            REP->>REP: warn once, empty classification fields
+        end
+        REP->>REP: map_inventory, batch_inventory
+        REP->>CP: ReportInventory(stream InventoryBatch)
+        CP->>CP: validate ids, caps, complete flag
+        CP->>DB: ReplaceInventory, one transaction
+        DB-->>CP: ok
+        CP-->>REP: ReportInventorySummary
+    end
+```
+
+Failure handling:
+
+- A read failure for one database is logged with the database name and the
+  other databases continue (`read_all_inventories`,
+  `Reporter::report_inventory`).
+- A database whose table or envelope exceeds 4 MiB is not sent at all
+  (`InventoryBatchTooLarge`); the next cycle retries it.
+- An RPC error or the 30 s timeout (`INVENTORY_TIMEOUT`) is logged and retried
+  on the next 6-hour cycle. `Unimplemented` is logged once at info level and
+  skips the rest of the cycle (`InventoryState.unimplemented_logged`).
+- The server replaces the snapshot only after a `complete` final batch
+  (`ingest.Server.ReportInventory`, `store.ReplaceInventory`); any error or an
+  incomplete stream leaves the previous snapshot untouched.
+
+## Certificate renewal
+
+Renewal runs inside an established session, at most once per 24-25 h, when the
+local certificate has 30 days or less left (`RENEWAL_WINDOW`,
+`RENEWAL_CHECK_INTERVAL`, `RENEWAL_CHECK_JITTER`).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant REP as Reporter
+    participant FS as TLS files
+    participant CP as ingest.Server
+    participant CA as internal CA
+    participant DB as certificate registry
+
+    REP->>FS: read client.crt
+    REP->>REP: parse identity and not_after
+    alt more than 30 days remain
+        REP->>REP: schedule next check
+    else 30 days or less
+        REP->>REP: generate ECDSA P-256 key and CSR
+        REP->>CP: RenewCertificate(csr_pem)
+        CP->>CP: identity from the presented certificate
+        CP->>CA: IssueClientCertFromCSR(identity, CSR)
+        CA->>CA: validate CSR and sign
+        CA->>DB: RecordRenewedClientCert
+        alt revoked or rate limited
+            DB-->>CA: error
+            CA-->>CP: error
+            CP-->>REP: PermissionDenied or ResourceExhausted
+            REP->>REP: keep the old pair, retry in 24-25 h
+        else recorded
+            DB-->>CA: ok
+            CA-->>CP: certificate and chain
+            CP-->>REP: certificate_pem, chain_pem, not_after_unix
+            REP->>REP: validate identity, SAN, SPKI, not_after
+            REP->>FS: stage and rename key, certificate, CA chain
+            REP->>REP: schedule next check in 24-25 h
+        end
+    end
+```
+
+- The identity is taken only from the presented certificate, never from the
+  CSR (`ingest.Server.RenewCertificate`). An invalid CSR fails before anything
+  is recorded, with `InvalidArgument` and `invalid certificate request`
+  (`invalidRenewalRequest`).
+- The registry enforces one renewal per identity per 24 hours in a
+  `BEGIN IMMEDIATE` transaction and refuses revoked identities
+  (`RecordRenewedClientCert`). A rate-limited call is logged as
+  `renewal_rate_limited` and retried at the next check.
+- The response is validated against the identity and the newly generated key
+  before anything is installed: CN, URI SAN, public key and `not_after_unix`
+  must match (`validate_renewal_response`).
+- Installation stages key, certificate and (when it differs) the CA chain, then
+  renames them; a failed rename restores the previous files
+  (`install_renewal`, `install_blocking`).
+- A timeout is 30 s (`RENEWAL_TIMEOUT`); any failure keeps the old pair and is
+  logged by category only, never with key material (`log_renewal_error`).
+- Renewal cannot rescue an already expired certificate: the mTLS handshake
+  happens before the renewal check (see [states](states.md#findings)).
