@@ -602,6 +602,20 @@ pub struct UpdateStatus {
     pub checked_at: String,
     #[serde(default, deserialize_with = "null_as_empty_string")]
     pub error: String,
+    /// Last result recorded by the host installer; absent when unknown.
+    #[serde(default)]
+    pub last_apply: Option<LastApply>,
+}
+
+/// `last_apply` of `GET /api/update`: the host installer's last result.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct LastApply {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub result: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub at: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub error: String,
 }
 
 /// `error` of `GET /api/update` when the latest release publishes no
@@ -611,6 +625,18 @@ pub const NO_DESCRIPTOR_ERROR: &str = "no update descriptor published";
 pub const UPDATE_PATH: &str = "/api/update";
 
 impl UpdateStatus {
+    /// Footer line for a failed last apply with its reason; `None` when the
+    /// last apply succeeded or is unknown.
+    pub fn failed_apply_line(&self) -> Option<String> {
+        let last = self.last_apply.as_ref().filter(|l| l.result == "failed")?;
+        let reason = last.error.trim();
+        Some(if reason.is_empty() {
+            "última instalación falló".to_string()
+        } else {
+            format!("última instalación falló: {reason}")
+        })
+    }
+
     /// Short reason of a failed check, or `None` when it succeeded.
     pub fn failure(&self) -> Option<&str> {
         let error = self.error.trim();
@@ -6131,5 +6157,36 @@ mod table_tracking_api_tests {
             overview_path(&filters, now),
             "/api/overview?instance=sql-01&database=Sales&from=2024-03-04T04%3A06%3A07Z"
         );
+    }
+    #[test]
+    fn update_status_parses_last_apply_and_shows_only_a_failed_one() {
+        let failed: UpdateStatus = serde_json::from_str(
+            r#"{"current_version":"0.1.19","latest_version":"0.1.20","update_available":true,"checked_at":"","error":"","last_apply":{"result":"failed","at":"2026-12-18T14:55:57Z","error":"cannot copy a to b: os error 32"}}"#,
+        )
+        .unwrap();
+        let last = failed.last_apply.as_ref().unwrap();
+        assert_eq!(last.result, "failed");
+        assert_eq!(last.at, "2026-12-18T14:55:57Z");
+        assert_eq!(
+            failed.failed_apply_line().as_deref(),
+            Some("última instalación falló: cannot copy a to b: os error 32")
+        );
+
+        let ok: UpdateStatus =
+            serde_json::from_str(r#"{"last_apply":{"result":"ok","at":"2026-12-18T14:55:57Z"}}"#)
+                .unwrap();
+        assert_eq!(ok.last_apply.as_ref().unwrap().result, "ok");
+        assert_eq!(ok.failed_apply_line(), None);
+
+        let reasonless: UpdateStatus =
+            serde_json::from_str(r#"{"last_apply":{"result":"failed","error":null}}"#).unwrap();
+        assert_eq!(
+            reasonless.failed_apply_line().as_deref(),
+            Some("última instalación falló")
+        );
+
+        let none: UpdateStatus = serde_json::from_str("{}").unwrap();
+        assert_eq!(none.last_apply, None);
+        assert_eq!(none.failed_apply_line(), None);
     }
 }
