@@ -158,6 +158,34 @@ S32. `docs/operations/` documents the agent apply, the restart through service
 recovery (about 60 s, logged as a service failure exit), confirmation, automatic
 rollback and the manual rollback with `agent-bin.exe.previous`.
 
+S33. `POST /api/agents/{id}/update` (admin, same auth as other mutating `/api`
+endpoints; `{id}` is the identifier the agents API already uses) sets that agent's
+update target to `version.Current()` and returns 202
+`{"agent_id":"<id>","target_version":"<version>"}`; an unknown agent is 404, and an
+agent whose reported version is not strictly older is 409
+`{"error":"agent is up to date"}`. `DELETE /api/agents/{id}/update` clears the
+target and returns 204.
+
+S34. The target is persisted through an additive schema change only (no existing
+column or row is rewritten) and survives a `controld` restart.
+
+S35. On heartbeat, `HeartbeatResponse.apply_update_version` is the agent's target
+when its reported `agent_version` is strictly older than the target, and empty
+otherwise. A heartbeat reporting a version equal to or newer than the target clears
+the target.
+
+S36. `GET /api/agents` items gain an additive `update_target` string (empty when
+none); existing fields, including `latest_version` and `update_available`, are
+unchanged.
+
+S37. The desktop agents view offers "Actualizar agente" for an agent with
+`update_available`, asks for confirmation (the agent restarts), calls the endpoint,
+shows the pending target while set, and shows the short error reason on failure.
+
+S38. `docs/api/` documents both endpoints, `update_target`, and
+`HeartbeatResponse.apply_update_version` (replacing the statements that
+`HeartbeatResponse` is empty).
+
 ## Tasks
 
 - T1 (S1-S5) writer, release workflow + `release` target + update descriptor, commit: b3e3331
@@ -168,7 +196,7 @@ rollback and the manual rollback with `agent-bin.exe.previous`.
 - T6 (S17-S21) writer, serve the agent update over gRPC, commit: 1927c90
 - T7 (S22-S24) writer, agent fetches and stages its update, commit: 7fd6031
 - T8 (S25-S32) writer, agent applies the staged update with confirmation and rollback, commit: pending
-- T9 writer, operator target per agent in the control plane and desktop, commit: pending (specs after T8)
+- T9 (S33-S38) writer, operator target per agent in the control plane and desktop, commit: pending
 
 ## Log
 
