@@ -203,7 +203,7 @@ S38. `docs/api/` documents both endpoints, `update_target`, and
 - T5 (S13-S16) writer, apply the host update from the API and the desktop, commit: b6a876e
 - T6 (S17-S21) writer, serve the agent update over gRPC, commit: 1927c90
 - T7 (S22-S24) writer, agent fetches and stages its update, commit: 7fd6031
-- T8 (S25-S32) writer, agent applies the staged update with confirmation and rollback, commit: 6a3f863 + fix 3a7298b
+- T8 (S25-S32) writer, agent applies the staged update with confirmation and rollback, commit: 6a3f863 + fix 3a7298b + docs 5320d0a
 - T9 (S33-S38) writer, operator target per agent in the control plane and desktop, commit: eeb656b
 
 ## Log
