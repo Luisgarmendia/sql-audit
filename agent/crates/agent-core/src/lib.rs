@@ -2,6 +2,7 @@
 //!
 //! Pipeline: [`Source`] -> [`DiskBuffer`] (S8) -> [`Reporter`] (gRPC to controld).
 
+mod apply;
 mod buffer;
 mod client;
 mod exclusions;
@@ -14,9 +15,14 @@ mod sqlserver_inventory;
 mod sqlserver_map;
 mod update;
 
+pub use apply::{
+    is_rejected, record_staged, staged_file_path, Applier, ApplyError, Clock, FileOps, RealFs,
+    StartupAction, SystemClock, CONFIRMATION_TIMEOUT, MAX_ATTEMPTS,
+};
 pub use buffer::{AsyncBuffer, BufferError, DiskBuffer};
 pub use client::{
-    probe_endpoint, Backoff, ClientConfig, ClientError, Reporter, TlsConfig, HEARTBEAT_INTERVAL,
+    probe_endpoint, Backoff, ClientConfig, ClientError, HeartbeatObserver, Reporter, TlsConfig,
+    HEARTBEAT_INTERVAL,
 };
 pub use exclusions::{
     build_predicates, clamp_refresh, glob_to_like, Predicates, SharedExclusions, SELF_APPLICATION,

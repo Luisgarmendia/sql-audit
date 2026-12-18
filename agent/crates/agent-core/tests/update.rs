@@ -219,15 +219,25 @@ async fn stages_newer_binary_and_verifies_bytes_size_and_sha() {
         assert_eq!(staged.sha256, BINARY_SHA256);
         assert_eq!(std::fs::read(&staged.path).unwrap(), binary());
         assert_eq!(state.download_calls.load(Ordering::SeqCst), 1);
-        // Only the staged file remains: the partial download was renamed.
-        assert_eq!(
-            entries(staging.path()),
-            vec![staged
+        // Only the staged file and its metadata remain: the partial download was
+        // renamed.
+        let mut expected = vec![
+            staged
                 .path
                 .file_name()
                 .unwrap()
                 .to_string_lossy()
-                .into_owned()]
+                .into_owned(),
+            "staged.json".to_string(),
+        ];
+        expected.sort();
+        assert_eq!(entries(staging.path()), expected);
+        let meta: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(staging.path().join("staged.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            meta,
+            serde_json::json!({"version":"0.2.0","sha256":BINARY_SHA256,"size":BINARY_LEN})
         );
     })
     .await;
@@ -305,6 +315,29 @@ async fn oversized_stream_removes_the_partial_and_stages_nothing() {
             "unexpected error: {error}"
         );
         assert!(entries(&staging).is_empty(), "{:?}", entries(&staging));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_rejected_version_is_not_downloaded_but_a_newer_one_is() {
+    bounded(async {
+        let (addr, state, tls, _keep) = start_server(Served::new("0.2.0")).await;
+        let staging = tempfile::tempdir().unwrap();
+        std::fs::write(
+            staging.path().join("rejected.json"),
+            r#"{"versions":["0.2.0"]}"#,
+        )
+        .unwrap();
+        let updater = make_updater(addr, tls, "0.1.0", staging.path());
+
+        assert_eq!(updater.check_and_stage().await.unwrap(), None);
+        assert_eq!(state.download_calls.load(Ordering::SeqCst), 0);
+
+        state.served.lock().unwrap().info.version = "0.3.0".into();
+        let staged = updater.check_and_stage().await.unwrap().expect("staged");
+        assert_eq!(staged.version, "0.3.0");
+        assert_eq!(state.download_calls.load(Ordering::SeqCst), 1);
     })
     .await;
 }

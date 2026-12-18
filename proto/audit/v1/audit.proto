@@ -129,6 +129,8 @@ message HeartbeatRequest {
 message HeartbeatResponse {
   // True when the agent should call FetchConfig again.
   bool config_changed = 1;
+  // Version the agent should apply from its staged update; empty when none.
+  string apply_update_version = 2;
 }
 
 // RenewCertificateRequest carries a CSR signed by a locally generated agent key.
