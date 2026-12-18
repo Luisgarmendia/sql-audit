@@ -194,6 +194,20 @@ S38. `docs/api/` documents both endpoints, `update_target`, and
 `HeartbeatResponse.apply_update_version` (replacing the statements that
 `HeartbeatResponse` is empty).
 
+S39. The host update installer download is bounded: no progress for 60 seconds,
+or more than 10 minutes in total, fails the apply with that cause, releases the
+single-apply lock and removes the staging directory, so the next apply can start.
+
+S40. `.github/workflows/release.yml` uses the `actions/checkout` and
+`actions/setup-go` major versions that run on Node 24, with no other change to the
+workflow's behavior.
+
+S41. When the descriptor URL answers 404 (the latest release publishes no
+`latest.json`), `GET /api/update` reports `error` as
+`"no update descriptor published"` and offers no update; the desktop shows that
+reason in the muted color instead of the error color. Every other error keeps the
+error color.
+
 ## Tasks
 
 - T1 (S1-S5) writer, release workflow + `release` target + update descriptor, commit: b3e3331
@@ -205,6 +219,7 @@ S38. `docs/api/` documents both endpoints, `update_target`, and
 - T7 (S22-S24) writer, agent fetches and stages its update, commit: 7fd6031
 - T8 (S25-S32) writer, agent applies the staged update with confirmation and rollback, commit: 6a3f863 + fix 3a7298b + docs 5320d0a
 - T9 (S33-S38) writer, operator target per agent in the control plane and desktop, commit: eeb656b
+- T10 (S39-S41) writer, 0.1.20 follow-ups: bounded installer download, Node 24 actions, neutral 404, commit: pending
 
 ## Log
 
@@ -307,3 +322,12 @@ green before the push (go vet/test, buf lint, agent and desktop test/clippy/fmt;
 key file ever committed). Opened PR #1
 (https://github.com/Luisgarmendia/sql-audit/pull/1), 26 commits. Remaining after
 review: merge, bump VERSION to 0.1.19, tag v0.1.19.
+L21 (release): PR #1 merged as 9f7c081 (bump e4ba6e3); tag v0.1.19 ran release.yml
+successfully (run 50345749013) and published v0.1.19 as Latest with the 5 assets;
+the public latest.json.sig verifies against the embedded key and the published
+installer sha256 matches latest.json. The CI build is not byte-identical to a local
+build of the same commit.
+L22 (user, verbatim): "todo funciona correctamente ahora probemos hacer un cambio
+para poder ver el flujo corecto". Decision: 0.1.20 ships the recorded follow-ups
+(T10) and exercises the full flow: host offered and applied from the desktop, then
+an agent targeted and updated.

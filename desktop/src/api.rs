@@ -604,6 +604,10 @@ pub struct UpdateStatus {
     pub error: String,
 }
 
+/// `error` of `GET /api/update` when the latest release publishes no
+/// `latest.json`; it is informational, not a failure of the console.
+pub const NO_DESCRIPTOR_ERROR: &str = "no update descriptor published";
+
 pub const UPDATE_PATH: &str = "/api/update";
 
 impl UpdateStatus {

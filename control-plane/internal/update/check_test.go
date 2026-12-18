@@ -264,3 +264,17 @@ func TestCacheRunRefreshesOnStartupAndInterval(t *testing.T) {
 		t.Fatal("Run did not stop after cancellation")
 	}
 }
+
+func TestCheckerNoDescriptorPublished(t *testing.T) {
+	rel := newSignedRelease(t, validDescriptor)
+	srv := newReleaseServer(t, releaseServer{descriptorStatus: http.StatusNotFound, sig: rel.sig})
+	st := testChecker(srv, rel.pub).Check(context.Background())
+	if st.Err != "no update descriptor published" || st.LatestVersion != "" || st.Installer != "" || st.InstallerURL != "" {
+		t.Fatalf("Check = %+v, want exactly the no-descriptor error and no offer", st)
+	}
+	srv = newReleaseServer(t, releaseServer{descriptorStatus: http.StatusInternalServerError, sig: rel.sig})
+	st = testChecker(srv, rel.pub).Check(context.Background())
+	if st.Err != "fetch latest.json: unexpected HTTP status 500" {
+		t.Fatalf("500 error = %q, want it unchanged", st.Err)
+	}
+}

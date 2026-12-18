@@ -4504,7 +4504,7 @@ impl ControlPlane {
         if let Some(error) = failure {
             block = block.child(footer_line(
                 format!("actualización: {error}"),
-                theme().danger,
+                update_failure_color(error),
             ));
         } else if let Some(latest) = status.and_then(api::UpdateStatus::offered_latest) {
             block = block.child(footer_line(
@@ -9487,6 +9487,16 @@ fn event_time_label(value: Option<&str>, now: DateTime<Utc>) -> String {
     }
 }
 
+/// Color of the update failure line: the release publishing no descriptor is
+/// not an error of the console, so it is muted; every other failure is red.
+fn update_failure_color(error: &str) -> u32 {
+    if error == api::NO_DESCRIPTOR_ERROR {
+        theme().muted
+    } else {
+        theme().danger
+    }
+}
+
 fn footer_line(text: impl Into<String>, color: u32) -> Div {
     div()
         .text_size(px(10.5))
@@ -10188,6 +10198,18 @@ fn render_loading_state(api_base: &str) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_failure_is_muted_only_for_the_missing_descriptor() {
+        assert_eq!(
+            update_failure_color("no update descriptor published"),
+            theme().muted
+        );
+        assert_eq!(
+            update_failure_color("fetch latest.json: unexpected HTTP status 500"),
+            theme().danger
+        );
+    }
 
     #[test]
     fn update_apply_offers_the_button_only_with_an_update_and_asks_first() {
