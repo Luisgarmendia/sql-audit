@@ -14,6 +14,9 @@ use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the first poll waits for a successful config fetch before it falls back to
+/// the persisted rules.
+const RULES_WAIT: Duration = Duration::from_secs(30);
 const BACKOFF_INITIAL: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
 /// Idle polls log a heartbeat at most this often.
@@ -359,6 +362,9 @@ pub struct SqlServerSource {
     exclusions: SharedExclusions,
     /// Rules the last poll used, to report changes.
     applied: Vec<ExclusionRule>,
+    /// The first poll waits for known rules (set by [`Self::with_exclusions`]).
+    gate_first_poll: bool,
+    rules_wait: Duration,
 }
 
 pub(crate) async fn open(tds: &Config) -> Result<Client<Compat<TcpStream>>, String> {
@@ -446,14 +452,41 @@ impl SqlServerSource {
             last_idle_log: Instant::now(),
             exclusions: SharedExclusions::default(),
             applied: Vec::new(),
+            gate_first_poll: false,
+            rules_wait: RULES_WAIT,
         })
     }
 
-    /// Uses `exclusions` (refreshed by the reporter) instead of a private, empty set.
+    /// Uses `exclusions` (refreshed by the reporter) instead of a private, empty set. The
+    /// first poll then waits until the rules are known (fetched, or persisted after the
+    /// wait bound), so no row is read without the rules the agent last knew.
     #[must_use]
     pub fn with_exclusions(mut self, exclusions: SharedExclusions) -> Self {
         self.exclusions = exclusions;
+        self.gate_first_poll = true;
         self
+    }
+
+    /// Overrides the bound of the first wait for a config fetch (30 s by default).
+    #[must_use]
+    pub fn with_rules_wait(mut self, wait: Duration) -> Self {
+        self.rules_wait = wait;
+        self
+    }
+
+    /// Blocks until the rules for the first poll are known; waiting never touches the cursor.
+    async fn await_first_rules(&mut self) {
+        if !self.gate_first_poll {
+            return;
+        }
+        let source = self.exclusions.wait_first(self.rules_wait).await;
+        self.gate_first_poll = false;
+        tracing::info!(
+            instance_id = %self.cfg.instance_id,
+            rule_source = %source,
+            rules = self.exclusions.get().len(),
+            "first SQL poll starts with these exclusion rules"
+        );
     }
 
     fn redact(&self, msg: &str) -> String {
@@ -968,6 +1001,7 @@ impl Source for SqlServerSource {
         loop {
             // A batch not yet committed is re-read from the old cursor.
             self.pending = None;
+            self.await_first_rules().await;
             match self.fetch().await {
                 Ok(page) if page.rows.is_empty() => {
                     self.backoff = BACKOFF_INITIAL;
@@ -1533,5 +1567,22 @@ mod tests {
             format_audit_path_failure("D:\\SqlAudit\\", "connection reset", None),
             "connection reset"
         );
+    }
+
+    #[tokio::test]
+    async fn without_known_rules_the_source_does_not_poll_or_move_the_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut src = source(dir.path(), CONN)
+            .unwrap()
+            .with_exclusions(SharedExclusions::default())
+            .with_rules_wait(Duration::from_millis(10));
+        let polled =
+            tokio::time::timeout(Duration::from_millis(300), Source::next_batch(&mut src)).await;
+        assert!(polled.is_err(), "the source returned without known rules");
+        assert!(
+            !dir.path().join("s.cursor").exists(),
+            "the cursor was written"
+        );
+        assert!(src.client.is_none(), "the source connected to SQL Server");
     }
 }

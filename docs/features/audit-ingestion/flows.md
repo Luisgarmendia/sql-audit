@@ -67,6 +67,20 @@ Details and failure handling:
 - Rows outside the selected categories still advance the cursor; only emitted
   events consume a `sequence_no` (`sqlserver.rs:build_batch`). Exclusion rules
   are ANDed into the SQL, so excluded rows never leave SQL Server.
+- Startup never polls without the rules the agent last knew
+  (`SharedExclusions::wait_first`, `SqlServerSource::await_first_rules`). The
+  first poll waits for the first successful `FetchConfig`, bounded by 30 s. If
+  none succeeded, it uses the rules persisted in `exclusions.json` (next to the
+  buffer, in the agent data directory). With neither a fetch nor a persisted
+  file it does not poll and keeps waiting; waiting never touches the cursor, so
+  no audit row is skipped. The log line `first SQL poll starts with these
+  exclusion rules` carries `rule_source` = `fetched` or `persisted`; `waiting`
+  is logged (warn) while there are no rules at all.
+- `exclusions.json` (`{"rules":[{"id","field","pattern"}]}`) is rewritten
+  atomically (temporary `exclusions.json.tmp`, then rename) every time a
+  received rule set differs from the previous one, and also when the file does
+  not hold the current set yet. A missing or corrupt file counts as no
+  persisted rules and is logged; the next successful fetch replaces it.
 - `Source::commit` persists the cursor only after the buffer append succeeded
   (`runner::collect`, `Cursor::save`). A crash between the two replays the batch
   (see below).
