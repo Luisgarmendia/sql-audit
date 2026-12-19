@@ -36,8 +36,8 @@ preview never claims a value is excluded when the agent would not exclude it.
 
 ## Tasks
 
-- T1 (S1-S4) writer, gate the first poll on known rules and persist them, commit: pending
-- T2 (S5-S6) writer, exact one-click patterns and preview parity with the agent, commit: pending
+- T1 (S1-S4) writer, gate the first poll on known rules and persist them, commit: 53fea1e
+- T2 (S5-S6) writer, exact one-click patterns and preview parity with the agent, commit: 31e7a0b
 
 ## Log
 
