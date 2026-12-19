@@ -128,3 +128,6 @@ To go back to the previous version by hand, on the database server:
    `agent-update\rejected.json` (`{"versions":["X.Y.Z"]}`) so it is not
    applied again.
 4. Start the service: `sc start SqlAuditPlatformAgent`.
+
+If an update misbehaves (agent restart loop, partial host upgrade, stale
+target), see [Update troubleshooting](update-troubleshooting.md).
