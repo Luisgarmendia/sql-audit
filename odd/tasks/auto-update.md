@@ -409,3 +409,15 @@ hand-rolled SHA-256 again (Cargo.toml/lock outside the surfaces); replaced with
 cached; the heartbeat hashes the served binary (~12 ms) while a target is set; a
 half-written restore copy is still described as the new version. Hosts on 0.1.20
 upgrade with the 0.1.20 installer, so close the desktop before applying 0.1.21.
+L26 (field result, 0.1.21): the user's host updated 0.1.20 -> 0.1.21 from the desktop
+in one pass (footer v0.1.21, no failed last_apply). The agent, targeted at 0.1.21
+through POST /api/agents/{id}/update, staged the real 0.1.21 after a restart,
+swapped once, was restarted by service recovery after 60 s and confirmed on the
+first heartbeat (`agent update confirmed by a successful heartbeat
+version=0.1.21`); 753 buffered events were delivered after the restart, none
+rejected. End-to-end flow confirmed on real Windows. Follow-ups found during the
+test (T12): the agent only stages at startup and hourly, so an operator trigger
+waits up to an hour (stage immediately when apply_update_version names a newer
+version); a stale stored target (0.1.20) hides the desktop "Actualizar agente"
+button (show it as stale and allow re-targeting); a failed --version probe is not
+negatively cached.
