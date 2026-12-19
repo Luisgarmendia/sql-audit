@@ -149,6 +149,19 @@ func TestGlobMatch(t *testing.T) {
 		{"a\\c", "a\\c", true},
 		{"exact", "exact", true},
 		{"exact", "exact2", false},
+		// Agent parity (agent-core exclusions.rs tests).
+		{"a[*]b", "A*B", true},
+		{"a[*]b", "axb", false},
+		{"what[?]*", "what?abc", true},
+		{"what[?]", "whatz", false},
+		{"[[]x", "[X", true},
+		{"[[]x", "x", false},
+		{"[x", "[x", true},
+		{"a[b]", "a[b]", true},
+		{`CONTOSO\*`, `CONTOSO\jdoe`, true},
+		{`CONTOSO\*`, "CONTOSOX", false},
+		{`x\\y`, `x\\y`, true},
+		{`x\\y`, `x\y`, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.pattern+"/"+tc.value, func(t *testing.T) {
@@ -166,6 +179,12 @@ func TestGlobToLike(t *testing.T) {
 		{"100%", `100\%`},
 		{`a\b`, `a\\b`},
 		{"*", "%"},
+		{"a[*]b", "a*b"},
+		{"what[?]*", "what?%"},
+		{"[[]x_*", `[x\_%`},
+		{"[x", "[x"},
+		{"a[b]", "a[b]"},
+		{`CONTOSO\*`, `CONTOSO\\%`},
 	}
 	for _, tc := range tests {
 		if got := GlobToLike(tc.in); got != tc.want {
