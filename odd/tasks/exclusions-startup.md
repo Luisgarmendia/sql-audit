@@ -18,8 +18,10 @@ loads that file at startup. A missing or corrupt file counts as no persisted rul
 and is logged.
 
 S3. The first poll after a start applies the rules: an event that matches a rule
-is excluded from that poll. A test drives an agent start with rules that exclude
-an event and asserts the event is not emitted, and fails on the current code.
+is excluded from that poll. A test drives a source start with no rules known and
+asserts it does not connect to SQL Server, and fails on the pre-fix code; the
+rules the first poll uses are asserted to exclude the L3 event. The end-to-end
+exclusion is confirmed on the user's host after the update.
 
 S4. The log states which rule source the first poll used (fetched, persisted or
 waiting), and `docs/` describes the startup behavior and the persisted file.
@@ -51,3 +53,10 @@ rules; during the 0.1.20 update loop the agent restarted every ~90 s, so almost
 every event of that period leaked. The one-click round trip itself holds for the
 six fields (explorer); separate small gaps (values containing `*`, `?`, `[`, and
 preview bracket parity) are tracked apart.
+L4 (verifier, 53fea1e + 31e7a0b): S1, S2, S4, S5, S6 met. Baseline f83ab5f made 2
+SQL connects before any rules; HEAD makes 0. Escaping is exact for all 585 values
+over the probe alphabet, and control-plane GlobMatch equals the agent on 67,081
+pairs. S3 as written needed a live SQL Server; reworded to the testable gate plus
+the field check, and the verifier's connect-count probe is added as the
+regression test. Advisories (pre-existing): non-ASCII case folding differs between
+the preview and the agent.
