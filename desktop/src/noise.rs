@@ -180,23 +180,23 @@ pub fn parse_preview(body: &[u8]) -> Result<Preview, String> {
         .map_err(|err| format!("Respuesta de vista previa no válida: {err}"))
 }
 
-/// Pattern for an exact match of `value`.
+/// Pattern for a rule that matches exactly `value`.
 ///
-/// Patterns are globs (`*` any run, `?` one character) and the control plane
-/// has no escape syntax, so a literal `*` cannot be expressed. Instead of
-/// letting `*` become an unbounded wildcard (which could silence far more
-/// than intended), each `*` becomes `?`: it matches exactly one character, so
-/// the rule keeps the value's length and every other character. It can still
-/// match a sibling that differs only at that position, so [`has_glob_chars`]
-/// lets the UI say the match is approximate. `?` already matches itself and
-/// is kept. The confirm step shows the preview count either way.
+/// The agent's glob treats `*` and `?` as wildcards and writes the literal
+/// characters `*`, `?` and `[` as `[*]`, `[?]` and `[[]`; backslash is never
+/// special. Everything else is kept as is.
 pub fn exact_pattern(value: &str) -> String {
-    value.replace('*', "?")
-}
-
-/// True when `value` contains `*` or `?`, i.e. an exact match is approximate.
-pub fn has_glob_chars(value: &str) -> bool {
-    value.contains(['*', '?'])
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        if matches!(c, '*' | '?' | '[') {
+            out.push('[');
+            out.push(c);
+            out.push(']');
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Validates a pattern the way the control plane does.
@@ -472,15 +472,16 @@ mod tests {
     }
 
     #[test]
-    fn exact_pattern_never_creates_an_unbounded_wildcard() {
+    fn exact_pattern_escapes_glob_characters_and_keeps_plain_values() {
         assert_eq!(exact_pattern("sa"), "sa");
-        assert_eq!(exact_pattern("svc_*"), "svc_?");
-        assert_eq!(exact_pattern("a*b*"), "a?b?");
-        assert_eq!(exact_pattern("who?"), "who?");
-        assert!(!exact_pattern("***").contains('*'));
-        assert!(has_glob_chars("a*b"));
-        assert!(has_glob_chars("a?b"));
-        assert!(!has_glob_chars("plain"));
+        assert_eq!(exact_pattern("CONTOSO\\jdoe"), "CONTOSO\\jdoe");
+        assert_eq!(exact_pattern("100%_x]"), "100%_x]");
+        assert_eq!(exact_pattern(""), "");
+        assert_eq!(exact_pattern("svc_*"), "svc_[*]");
+        assert_eq!(exact_pattern("who?"), "who[?]");
+        assert_eq!(exact_pattern("[x"), "[[]x");
+        assert_eq!(exact_pattern("a[*]b"), "a[[][*]]b");
+        assert_eq!(exact_pattern("*?["), "[*][?][[]");
     }
 
     #[test]

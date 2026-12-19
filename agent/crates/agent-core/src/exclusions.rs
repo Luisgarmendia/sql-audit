@@ -23,6 +23,7 @@
 
 use crate::pb::ExclusionRule;
 use crate::sqlserver_map::{action_names, known_class_types, ClassTypes};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -46,27 +47,214 @@ pub fn clamp_refresh(seconds: i32) -> Duration {
     }
 }
 
+/// Where the persisted rule set lives; injectable so tests need no real disk.
+pub trait RuleStore: Send + Sync + std::fmt::Debug {
+    /// `Ok(None)` when nothing was persisted yet; `Err` when the data is unreadable or corrupt.
+    fn load(&self) -> Result<Option<Vec<ExclusionRule>>, String>;
+    /// Replaces the persisted rules atomically.
+    fn save(&self, rules: &[ExclusionRule]) -> Result<(), String>;
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredRule {
+    id: String,
+    field: String,
+    pattern: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredRules {
+    rules: Vec<StoredRule>,
+}
+
+/// Rules persisted as JSON in one file (temporary file, then rename).
+#[derive(Debug, Clone)]
+pub struct FileRuleStore {
+    path: std::path::PathBuf,
+}
+
+impl FileRuleStore {
+    pub fn new(path: impl Into<std::path::PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+}
+
+impl RuleStore for FileRuleStore {
+    fn load(&self) -> Result<Option<Vec<ExclusionRule>>, String> {
+        let body = match std::fs::read(&self.path) {
+            Ok(body) => body,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("reading {}: {e}", self.path.display())),
+        };
+        let stored: StoredRules = serde_json::from_slice(&body)
+            .map_err(|e| format!("corrupt {}: {e}", self.path.display()))?;
+        Ok(Some(
+            stored
+                .rules
+                .into_iter()
+                .map(|r| ExclusionRule {
+                    id: r.id,
+                    field: r.field,
+                    pattern: r.pattern,
+                })
+                .collect(),
+        ))
+    }
+
+    fn save(&self, rules: &[ExclusionRule]) -> Result<(), String> {
+        let stored = StoredRules {
+            rules: rules
+                .iter()
+                .map(|r| StoredRule {
+                    id: r.id.clone(),
+                    field: r.field.clone(),
+                    pattern: r.pattern.clone(),
+                })
+                .collect(),
+        };
+        let body = serde_json::to_vec(&stored).map_err(|e| format!("encoding rules: {e}"))?;
+        let mut name = self.path.file_name().unwrap_or_default().to_os_string();
+        name.push(".tmp");
+        let tmp = self.path.with_file_name(name);
+        std::fs::write(&tmp, body)
+            .and_then(|()| std::fs::rename(&tmp, &self.path))
+            .map_err(|e| format!("writing {}: {e}", self.path.display()))
+    }
+}
+
+/// Which rules the first SQL poll runs with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleSource {
+    /// A config fetch succeeded.
+    Fetched,
+    /// The fetch did not succeed in time; the rules persisted on disk are used.
+    Persisted,
+}
+
+impl std::fmt::Display for RuleSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Fetched => "fetched",
+            Self::Persisted => "persisted",
+        })
+    }
+}
+
+struct Inner {
+    rules: RwLock<Vec<ExclusionRule>>,
+    /// True once a config fetch succeeded in this run.
+    fetched: tokio::sync::watch::Sender<bool>,
+    store: Option<Arc<dyn RuleStore>>,
+    /// Rules were loaded from the store at startup.
+    seeded: bool,
+    /// The store holds the current rules.
+    on_disk: AtomicBool,
+}
+
+impl Default for Inner {
+    fn default() -> Self {
+        Self {
+            rules: RwLock::default(),
+            fetched: tokio::sync::watch::channel(false).0,
+            store: None,
+            seeded: false,
+            on_disk: AtomicBool::new(false),
+        }
+    }
+}
+
 /// The latest effective rules, written by the reporter and read by the SQL source.
-#[derive(Debug, Clone, Default)]
-pub struct SharedExclusions(Arc<RwLock<Vec<ExclusionRule>>>);
+#[derive(Clone, Default)]
+pub struct SharedExclusions(Arc<Inner>);
+
+impl std::fmt::Debug for SharedExclusions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SharedExclusions")
+            .field("rules", &self.get().len())
+            .finish_non_exhaustive()
+    }
+}
 
 impl SharedExclusions {
+    /// Rules persisted in `store` seed the set (a missing or corrupt file counts as none
+    /// and is logged); every later change is saved back.
+    pub fn with_store(store: Arc<dyn RuleStore>) -> Self {
+        let loaded = match store.load() {
+            Ok(Some(rules)) => {
+                tracing::info!(rules = rules.len(), "loaded persisted exclusion rules");
+                Some(rules)
+            }
+            Ok(None) => {
+                tracing::info!("no persisted exclusion rules");
+                None
+            }
+            Err(error) => {
+                tracing::warn!(%error, "ignoring unreadable persisted exclusion rules");
+                None
+            }
+        };
+        let seeded = loaded.is_some();
+        Self(Arc::new(Inner {
+            rules: RwLock::new(loaded.unwrap_or_default()),
+            fetched: tokio::sync::watch::channel(false).0,
+            store: Some(store),
+            seeded,
+            on_disk: AtomicBool::new(seeded),
+        }))
+    }
+
     pub fn get(&self) -> Vec<ExclusionRule> {
-        match self.0.read() {
+        match self.0.rules.read() {
             Ok(rules) => rules.clone(),
             Err(poisoned) => poisoned.into_inner().clone(),
         }
     }
 
-    /// Replaces the rules; true when they differ from the previous set.
+    /// Records the rules received from the control plane; true when they differ from the
+    /// previous set. A changed set (or one the store does not hold yet) is persisted.
     pub fn set(&self, rules: Vec<ExclusionRule>) -> bool {
-        let mut guard = match self.0.write() {
+        let mut guard = match self.0.rules.write() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
         let changed = *guard != rules;
         *guard = rules;
+        if let Some(store) = &self.0.store {
+            if changed || !self.0.on_disk.load(Ordering::Relaxed) {
+                match store.save(&guard) {
+                    Ok(()) => self.0.on_disk.store(true, Ordering::Relaxed),
+                    Err(error) => {
+                        self.0.on_disk.store(false, Ordering::Relaxed);
+                        tracing::warn!(%error, "persisting exclusion rules failed");
+                    }
+                }
+            }
+        }
+        drop(guard);
+        self.0.fetched.send_replace(true);
         changed
+    }
+
+    /// Waits until the rules of the first SQL poll are known: a successful fetch, or after
+    /// `bound` the persisted rules; with neither it keeps waiting for a fetch.
+    pub async fn wait_first(&self, bound: Duration) -> RuleSource {
+        let mut fetched = self.0.fetched.subscribe();
+        if tokio::time::timeout(bound, fetched.wait_for(|f| *f))
+            .await
+            .is_ok()
+        {
+            return RuleSource::Fetched;
+        }
+        if self.0.seeded {
+            return RuleSource::Persisted;
+        }
+        tracing::warn!(
+            rule_source = "waiting",
+            "no exclusion rules fetched or persisted; the SQL poll waits for the first fetch"
+        );
+        // The sender lives in `self`, so this only returns once a fetch succeeded.
+        let _ = fetched.wait_for(|f| *f).await;
+        RuleSource::Fetched
     }
 }
 
@@ -602,5 +790,148 @@ mod tests {
         assert_eq!(s.get().len(), 1);
         assert!(s.clone().set(vec![]));
         assert!(s.get().is_empty());
+    }
+
+    #[derive(Debug, Default)]
+    struct FakeStore {
+        rules: std::sync::Mutex<Option<Vec<ExclusionRule>>>,
+        saves: std::sync::atomic::AtomicUsize,
+    }
+
+    impl FakeStore {
+        fn holding(rules: Vec<ExclusionRule>) -> Arc<Self> {
+            Arc::new(Self {
+                rules: std::sync::Mutex::new(Some(rules)),
+                ..Self::default()
+            })
+        }
+        fn saves(&self) -> usize {
+            self.saves.load(Ordering::SeqCst)
+        }
+    }
+
+    impl RuleStore for FakeStore {
+        fn load(&self) -> Result<Option<Vec<ExclusionRule>>, String> {
+            Ok(self.rules.lock().unwrap().clone())
+        }
+        fn save(&self, rules: &[ExclusionRule]) -> Result<(), String> {
+            *self.rules.lock().unwrap() = Some(rules.to_vec());
+            self.saves.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    /// True when `rules` exclude an event of `principal` (the SQL does the same in the poll).
+    fn excluded(rules: &[ExclusionRule], principal: &str) -> bool {
+        rules
+            .iter()
+            .any(|r| r.field == "principal" && glob_matches(&r.pattern, principal))
+    }
+
+    const SHORT: Duration = Duration::from_millis(30);
+    const LONG: Duration = Duration::from_secs(5);
+
+    #[tokio::test]
+    async fn first_poll_applies_rules_that_arrive_after_the_start() {
+        let shared = SharedExclusions::with_store(Arc::new(FakeStore::default()));
+        let fetch = shared.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            fetch.set(vec![rule("principal", "ZAMORANO\\pservicios*")]);
+        });
+        let source = shared.wait_first(LONG).await;
+        assert_eq!(source, RuleSource::Fetched);
+        assert!(excluded(&shared.get(), "ZAMORANO\\pserviciosevolution"));
+        assert!(!excluded(&shared.get(), "ZAMORANO\\other"));
+    }
+
+    #[tokio::test]
+    async fn failed_fetch_uses_persisted_rules_after_the_bound() {
+        let persisted = vec![rule("principal", "svc_*")];
+        let shared = SharedExclusions::with_store(FakeStore::holding(persisted.clone()));
+        assert_eq!(shared.wait_first(SHORT).await, RuleSource::Persisted);
+        assert_eq!(shared.get(), persisted);
+    }
+
+    #[tokio::test]
+    async fn no_rules_known_keeps_waiting_until_a_fetch_succeeds() {
+        let shared = SharedExclusions::with_store(Arc::new(FakeStore::default()));
+        let waiting = shared.clone();
+        let wait = tokio::spawn(async move { waiting.wait_first(SHORT).await });
+        tokio::time::sleep(SHORT * 4).await;
+        assert!(!wait.is_finished(), "polled with no known rules");
+        shared.set(vec![]);
+        let source = tokio::time::timeout(LONG, wait).await.unwrap().unwrap();
+        assert_eq!(source, RuleSource::Fetched);
+    }
+
+    #[tokio::test]
+    async fn fetch_within_the_bound_beats_persisted_rules() {
+        let shared = SharedExclusions::with_store(FakeStore::holding(vec![rule("principal", "a")]));
+        shared.set(vec![rule("principal", "b")]);
+        assert_eq!(shared.wait_first(LONG).await, RuleSource::Fetched);
+        assert_eq!(shared.get(), vec![rule("principal", "b")]);
+    }
+
+    #[test]
+    fn changed_rules_are_persisted_and_unchanged_ones_are_not_rewritten() {
+        let store = Arc::new(FakeStore::default());
+        let shared = SharedExclusions::with_store(store.clone());
+        let a = vec![rule("principal", "a")];
+        assert!(shared.set(a.clone()));
+        assert_eq!(store.saves(), 1);
+        assert!(!shared.set(a.clone()));
+        assert_eq!(store.saves(), 1);
+        let b = vec![rule("database", "b")];
+        assert!(shared.set(b.clone()));
+        assert_eq!(store.saves(), 2);
+        assert_eq!(store.load().unwrap(), Some(b));
+    }
+
+    #[test]
+    fn empty_first_fetch_is_persisted_when_nothing_is_on_disk() {
+        let store = Arc::new(FakeStore::default());
+        let shared = SharedExclusions::with_store(store.clone());
+        assert!(!shared.set(vec![]));
+        assert_eq!(store.load().unwrap(), Some(vec![]));
+    }
+
+    #[test]
+    fn file_store_round_trips_atomically_and_replaces_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("exclusions.json");
+        let store = FileRuleStore::new(&path);
+        assert_eq!(store.load().unwrap(), None);
+        store.save(&[rule("principal", "a")]).unwrap();
+        let b = vec![rule("database", "b*"), rule("object", "dbo.[*]x")];
+        store.save(&b).unwrap();
+        assert_eq!(store.load().unwrap(), Some(b));
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("exclusions.json")]);
+    }
+
+    #[tokio::test]
+    async fn corrupt_file_counts_as_no_persisted_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("exclusions.json");
+        std::fs::write(&path, b"{not json").unwrap();
+        let store = FileRuleStore::new(&path);
+        assert!(store.load().unwrap_err().contains("corrupt"));
+        let shared = SharedExclusions::with_store(Arc::new(store));
+        assert!(shared.get().is_empty());
+        let waiting = shared.clone();
+        let wait = tokio::spawn(async move { waiting.wait_first(SHORT).await });
+        tokio::time::sleep(SHORT * 4).await;
+        assert!(!wait.is_finished(), "a corrupt file was used as rules");
+        // The next fetch replaces the corrupt file.
+        shared.set(vec![rule("principal", "a")]);
+        assert_eq!(wait.await.unwrap(), RuleSource::Fetched);
+        assert_eq!(
+            FileRuleStore::new(&path).load().unwrap(),
+            Some(vec![rule("principal", "a")])
+        );
     }
 }

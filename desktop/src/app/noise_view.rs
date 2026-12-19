@@ -1328,11 +1328,6 @@ impl ControlPlane {
             ),
             PreviewState::Ready(preview) => (preview.line(), theme().warn, true),
         };
-        let approx = if noise::has_glob_chars(&pending.value) {
-            " · contiene * o ?, se compara como ? (un carácter)"
-        } else {
-            ""
-        };
         let mut confirm = action_button(
             "noise-confirm-exclude",
             "Confirmar (Enter)",
@@ -1357,7 +1352,7 @@ impl ControlPlane {
                 .border_color(rgb(theme().line))
                 .text_size(px(11.0))
                 .child(div().truncate().text_color(rgb(color)).child(format!(
-                    "Excluir {} «{}» en {}: {impact}{approx}",
+                    "Excluir {} «{}» en {}: {impact}",
                     noise::field_label(pending.field),
                     pending.value,
                     scope_text(pending.instance.as_deref()),

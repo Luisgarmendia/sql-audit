@@ -125,19 +125,56 @@ func foldRunes(s string) []rune {
 	return rs
 }
 
+type globTok struct {
+	lit  rune
+	kind byte // 'l' literal, '*' any run, '?' exactly one
+}
+
+// parseGlob mirrors the agent's parser: '*' and '?' are wildcards, a literal
+// '*', '?' or '[' is written "[*]", "[?]" or "[[]" (the only special bracket
+// tokens; any other '[' is literal) and backslash is never special.
+func parseGlob(pattern string) []globTok {
+	rs := []rune(pattern)
+	out := make([]globTok, 0, len(rs))
+	for i := 0; i < len(rs); i++ {
+		switch r := rs[i]; r {
+		case '*':
+			out = append(out, globTok{kind: '*'})
+		case '?':
+			out = append(out, globTok{kind: '?'})
+		case '[':
+			if i+2 < len(rs) && rs[i+2] == ']' && (rs[i+1] == '*' || rs[i+1] == '?' || rs[i+1] == '[') {
+				out = append(out, globTok{kind: 'l', lit: rs[i+1]})
+				i += 2
+			} else {
+				out = append(out, globTok{kind: 'l', lit: '['})
+			}
+		default:
+			out = append(out, globTok{kind: 'l', lit: r})
+		}
+	}
+	return out
+}
+
 // GlobMatch reports whether value matches the glob pattern: '*' matches any
-// run of characters, '?' exactly one, everything else literally. Matching is
-// case-insensitive for ASCII letters, like SQLite LIKE, so it agrees with the
-// SQL produced by GlobToLike.
+// run of characters, '?' exactly one, "[*]", "[?]" and "[[]" the literal
+// characters, everything else literally (same syntax as the agent). Matching
+// is case-insensitive for ASCII letters, like SQLite LIKE, so it agrees with
+// the SQL produced by GlobToLike.
 func GlobMatch(pattern, value string) bool {
-	p, v := foldRunes(pattern), foldRunes(value)
+	p, v := parseGlob(pattern), foldRunes(value)
+	for i := range p {
+		if p[i].kind == 'l' && p[i].lit >= 'A' && p[i].lit <= 'Z' {
+			p[i].lit += 'a' - 'A'
+		}
+	}
 	pi, vi, star, mark := 0, 0, -1, 0
 	for vi < len(v) {
 		switch {
-		case pi < len(p) && p[pi] == '*':
+		case pi < len(p) && p[pi].kind == '*':
 			star, mark = pi, vi
 			pi++
-		case pi < len(p) && (p[pi] == '?' || p[pi] == v[vi]):
+		case pi < len(p) && (p[pi].kind == '?' || (p[pi].kind == 'l' && p[pi].lit == v[vi])):
 			pi++
 			vi++
 		case star >= 0:
@@ -147,28 +184,28 @@ func GlobMatch(pattern, value string) bool {
 			return false
 		}
 	}
-	for pi < len(p) && p[pi] == '*' {
+	for pi < len(p) && p[pi].kind == '*' {
 		pi++
 	}
 	return pi == len(p)
 }
 
-// GlobToLike translates a glob pattern to a SQL LIKE pattern for use with
-// ESCAPE '\': '*' becomes '%', '?' becomes '_', and literal '%', '_' and '\'
-// are escaped.
+// GlobToLike translates a glob pattern (see GlobMatch) to a SQLite LIKE
+// pattern for use with ESCAPE '\': '*' becomes '%', '?' becomes '_', and
+// literal '%', '_' and '\' are escaped. '[' is a plain character in SQLite.
 func GlobToLike(pattern string) string {
 	var b strings.Builder
-	for _, r := range pattern {
-		switch r {
+	for _, t := range parseGlob(pattern) {
+		switch t.kind {
 		case '*':
 			b.WriteByte('%')
 		case '?':
 			b.WriteByte('_')
-		case '%', '_', '\\':
-			b.WriteByte('\\')
-			b.WriteRune(r)
 		default:
-			b.WriteRune(r)
+			if t.lit == '%' || t.lit == '_' || t.lit == '\\' {
+				b.WriteByte('\\')
+			}
+			b.WriteRune(t.lit)
 		}
 	}
 	return b.String()
