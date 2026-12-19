@@ -1585,4 +1585,31 @@ mod tests {
         );
         assert!(src.client.is_none(), "the source connected to SQL Server");
     }
+
+    #[tokio::test]
+    async fn first_poll_without_rules_must_not_connect() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let h2 = hits.clone();
+        std::thread::spawn(move || {
+            for s in listener.incoming() {
+                if s.is_ok() {
+                    h2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+        });
+        let conn = format!("Server=tcp:127.0.0.1,{port};User Id=sa;Password=x");
+        let dir = tempfile::tempdir().unwrap();
+        let mut src = source(dir.path(), &conn)
+            .unwrap()
+            .with_exclusions(SharedExclusions::default());
+        let _ =
+            tokio::time::timeout(Duration::from_millis(1500), Source::next_batch(&mut src)).await;
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "the first poll connected with no rules known"
+        );
+    }
 }
