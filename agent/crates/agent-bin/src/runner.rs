@@ -4,8 +4,8 @@
 use crate::config::{Config, SourceKind};
 use agent_core::{
     staging_dir, AgentUpdater, Applier, AsyncBuffer, BufferError, ClientConfig, DiskBuffer,
-    HeartbeatObserver, MockSource, RealFs, Reporter, SharedExclusions, Source, SqlServerConfig,
-    SqlServerSource, StartupAction, SystemClock, TlsConfig, HEARTBEAT_INTERVAL,
+    FileRuleStore, HeartbeatObserver, MockSource, RealFs, Reporter, SharedExclusions, Source,
+    SqlServerConfig, SqlServerSource, StartupAction, SystemClock, TlsConfig, HEARTBEAT_INTERVAL,
 };
 use anyhow::{Context, Result};
 use std::future::Future;
@@ -34,6 +34,8 @@ enum Ended {
 }
 
 /// Events per gRPC report.
+/// Persisted exclusion rules, in the agent data directory.
+const EXCLUSIONS_FILE: &str = "exclusions.json";
 const BATCH_SIZE: usize = 100;
 /// Audit rows read per SQL poll (bounded; a full page is followed by an immediate re-poll).
 const SQL_BATCH_SIZE: usize = 1000;
@@ -151,7 +153,10 @@ async fn run_pipeline(
     tracing::info!(recovered_events = disk.len(), "buffer opened");
     let buffer = AsyncBuffer::new(disk);
 
-    let exclusions = SharedExclusions::default();
+    // Rules persist next to the buffer so the first SQL poll after a restart has them.
+    let exclusions = SharedExclusions::with_store(Arc::new(FileRuleStore::new(
+        data_dir(cfg).join(EXCLUSIONS_FILE),
+    )));
     let (stop_tx, stop_rx) = watch::channel(false);
     let tls = TlsConfig {
         client_cert: cfg.tls_cert.clone(),
