@@ -1,6 +1,7 @@
 <script>
   import { onDestroy, tick, untrack } from "svelte";
   import { apiJSON } from "./api.js";
+  import { exactPattern } from "./exclusionPattern.js";
   import { NOISE_RANGES } from "./constants.js";
   import { fmtNumber } from "./format.js";
   import { t } from "./i18n.svelte.js";
@@ -159,9 +160,9 @@
   // ---- one-click exclude ----
   async function startExclude(field, item) {
     const seq = ++pendingSeq;
-    pending = { field, value: item.value, count: item.count, loading: true, matched: null, total: null, error: "" };
+    pending = { field, value: item.value, pattern: exactPattern(item.value), count: item.count, loading: true, matched: null, total: null, error: "" };
     try {
-      const body = { field, pattern: item.value, range };
+      const body = { field, pattern: pending.pattern, range };
       if (instance) body.instance_id = instance;
       const res = await apiJSON("/api/exclusions/preview", { method: "POST", body });
       if (seq !== pendingSeq || !pending) return;
@@ -183,7 +184,7 @@
     if (!pending || pending.loading || creating) return;
     creating = true;
     actionError = "";
-    const body = { scope: instance ? "instance" : "global", field: pending.field, pattern: pending.value };
+    const body = { scope: instance ? "instance" : "global", field: pending.field, pattern: pending.pattern };
     if (instance) body.instance_id = instance;
     try {
       await apiJSON("/api/exclusions", { method: "POST", body });
@@ -426,9 +427,6 @@
           <span class="fld-err">{pending.error}</span>
         {:else}
           {t("noise.matchesPrefix")} <b>{fmtNumber(pending.matched)}</b> {t("noise.matchesMid")} <b>{fmtNumber(pending.total)}</b> {t("noise.matchesSuffix", { range })}
-        {/if}
-        {#if /[*?]/.test(pending.value)}
-          <span class="c-faint">{t("noise.wildcardNote")}</span>
         {/if}
       </span>
       <span class="row-actions">
