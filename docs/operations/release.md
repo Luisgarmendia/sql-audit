@@ -170,3 +170,6 @@ To check a signature without the private key:
 cd control-plane
 go run ./cmd/releasesign -latest ../dist/latest.json -verify
 ```
+
+If a published release does not reach a host or an agent, see
+[Update troubleshooting](update-troubleshooting.md).

@@ -69,6 +69,7 @@ runs and the limits it guarantees.
 - [Deploy and rollback](operations/deploy-and-rollback.md) - the procedure: build the host installer, install or upgrade, service install/status/uninstall, install an agent, roll back and verify.
 - [Configuration](operations/config.md) - every configuration input grouped by the program that reads it (`controld` flags and environment variables, `agent.conf` keys, desktop console and web UI settings), each with its reading code and default.
 - [Error surfaces](operations/errors.md) - where the platform produces errors and what it emits there: HTTP API, control-plane startup and migrations, agent runtime and logs, service control.
+- [Update troubleshooting](operations/update-troubleshooting.md) - manual fixes for host and agent updates: the agent update loop, a partial host upgrade, a stale agent target, an agent that does not stage, and a host that does not see a new release.
 
 ### Runbooks
 
