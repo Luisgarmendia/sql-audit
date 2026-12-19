@@ -24,9 +24,18 @@ an event and asserts the event is not emitted, and fails on the current code.
 S4. The log states which rule source the first poll used (fetched, persisted or
 waiting), and `docs/` describes the startup behavior and the persisted file.
 
+S5. A one-click exclusion (web and desktop) creates a rule that matches exactly
+the clicked value and nothing else: `*`, `?` and `[` in the value are escaped as
+`[*]`, `[?]` and `[[]`, the agent's literal tokens.
+
+S6. The control plane's glob matching (preview counts, the "excluded" badge in
+suggestions) interprets `[*]`, `[?]` and `[[]` exactly as the agent does, so the
+preview never claims a value is excluded when the agent would not exclude it.
+
 ## Tasks
 
 - T1 (S1-S4) writer, gate the first poll on known rules and persist them, commit: pending
+- T2 (S5-S6) writer, exact one-click patterns and preview parity with the agent, commit: pending
 
 ## Log
 
