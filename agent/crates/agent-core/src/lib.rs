@@ -26,7 +26,8 @@ pub use client::{
     HEARTBEAT_INTERVAL,
 };
 pub use exclusions::{
-    build_predicates, clamp_refresh, glob_to_like, Predicates, SharedExclusions, SELF_APPLICATION,
+    build_predicates, clamp_refresh, glob_to_like, FileRuleStore, Predicates, RuleSource,
+    RuleStore, SharedExclusions, SELF_APPLICATION,
 };
 pub use mock::MockSource;
 pub use renewal::{
