@@ -7,6 +7,7 @@
 
 mod check;
 mod config;
+mod discover;
 mod install;
 mod logfile;
 mod peek;
@@ -34,11 +35,15 @@ USAGE:
 
 FLAGS:
     --check        diagnose the setup (SQL Server, audit path, controld) and exit
+    --discover-audits
+                   print the SQL Server audits as JSON (audit_name, path, enabled,
+                   file_audit) for the installer and exit; read-only, needs the SQL
+                   connection settings but no AUDIT_PATH
     --peek <n>     connect to SQL Server, show the current cursor (or what START_FROM
                    would initialise) and print the next <n> mapped events. Read-only:
                    the cursor is neither advanced nor saved and controld is not contacted
     --config <file>, --source <mock|sqlserver>, --sql-host, --sql-port, --sql-auth,
-    --sql-user, --sql-conn, --sql-trust-cert, --audit-path, --poll-seconds,
+    --sql-user, --sql-conn, --sql-trust-cert, --audit-path, --audit-exclude, --poll-seconds,
     --start-from <now|beginning>, --categories, --controld-addr, --instance-id,
     --buffer-path, --buffer-max-bytes, --tls-cert, --tls-key, --tls-ca, --tls-domain
                    settings; precedence: flags > SQLAUDIT_<KEY> env > agent.conf
@@ -82,6 +87,10 @@ pub fn run_foreground(args: Vec<String>) -> Result<ExitCode> {
         .enable_all()
         .build()
         .context("starting the async runtime")?;
+    if invocation.discover_audits {
+        runtime.block_on(discover::run(&invocation.config))?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if invocation.check {
         let ok = runtime.block_on(check::run(
             &invocation.config,

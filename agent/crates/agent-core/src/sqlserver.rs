@@ -462,9 +462,15 @@ impl SqlServerSource {
     /// wait bound), so no row is read without the rules the agent last knew.
     #[must_use]
     pub fn with_exclusions(mut self, exclusions: SharedExclusions) -> Self {
+        self.use_exclusions(exclusions);
+        self
+    }
+
+    /// Applies exclusions to an already built source (used when a multi-path
+    /// source adds a path after startup).
+    pub(crate) fn use_exclusions(&mut self, exclusions: SharedExclusions) {
         self.exclusions = exclusions;
         self.gate_first_poll = true;
-        self
     }
 
     /// Overrides the bound of the first wait for a config fetch (30 s by default).
