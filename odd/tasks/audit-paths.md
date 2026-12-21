@@ -17,9 +17,11 @@ Read every relevant SQL Server audit file path, discovered from the server, with
 ## Tasks
 - T1 S3 Rust agent: discovery, multi-path reading, per-path cursor, AUTO/list/exclude config, `--discover-audits`, tests - route: Rust writer - pending
 - T2 S4 installer: discovery and selection step in the agent setup - route: desktop installer writer - pending
-- T3 S3/S4 independent verification - route: verifier - pending
+- T3 S3/S4 independent verification - route: verifier - verified with one corrected blocker (B1 stdout purity, 724bcf9); independent recheck was inconclusive, covered by parent evidence and source inspection
 
 ## Log
 - L1 S1 request received.
 - L2 S2 decision: install-time discovery with selection plus automatic re-discovery; event-log audits out of scope.
 - L3 S3/S4 contracts written by the parent from the existing agent source design (`AUDIT_PATH` single pattern, file/offset cursor) and SQL Server catalog views.
+- L4 Independent verification of ffd740e: S3 mostly met, S4 met except the JSON parse. Blocker B1: `--discover-audits` mixed tracing lines into stdout, so the installer could not parse it on a real server (reproduced with a fake TDS responder). Corrected in 724bcf9 (discovery logs to stderr, stdout is the JSON document plus newline) with unit tests. Parent recheck at 724bcf9: agent workspace and sqlaudit-agent-setup suites pass (58), stdout-purity test passes, source inspection confirms the routing. The independent recheck session ended without a verdict (inconclusive, not a pass).
+- L5 Non-blocking advisories from verification: deleting or corrupting `<buffer>.cursor.paths` can reassign path namespaces so the control plane dedup may drop old events; a stale `AUDIT_EXCLUDE` stays in explicit mode (ignored by the agent); disabled file audits can be selected in the installer but are never read; one unreachable `needs SQL connection settings` branch. Unix-only 0600/fsync and the live UI remain untested on this Windows host.
