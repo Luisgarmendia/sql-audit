@@ -92,6 +92,12 @@ impl Conf {
         }
     }
 
+    /// Removes every active occurrence of `key` (comments are kept).
+    pub fn remove(&mut self, key: &str) {
+        self.lines
+            .retain(|l| !line_key(l).is_some_and(|(k, _)| k == key));
+    }
+
     pub fn to_text(&self) -> String {
         let mut out = self.lines.join(self.eol);
         out.push_str(self.eol);

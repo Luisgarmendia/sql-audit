@@ -3,9 +3,10 @@
 
 use crate::config::{Config, SourceKind};
 use agent_core::{
-    staging_dir, AgentUpdater, Applier, AsyncBuffer, BufferError, ClientConfig, DiskBuffer,
-    FileRuleStore, HeartbeatObserver, MockSource, RealFs, Reporter, SharedExclusions, Source,
-    SqlServerConfig, SqlServerSource, StartupAction, SystemClock, TlsConfig, HEARTBEAT_INTERVAL,
+    staging_dir, AgentUpdater, Applier, AsyncBuffer, AuditPathSetting, BufferError, ClientConfig,
+    DiskBuffer, FileRuleStore, HeartbeatObserver, MockSource, MultiPathConfig, MultiPathSource,
+    RealFs, Reporter, SharedExclusions, Source, SqlServerConfig, StartupAction, SystemClock,
+    TlsConfig, HEARTBEAT_INTERVAL,
 };
 use anyhow::{Context, Result};
 use std::future::Future;
@@ -42,14 +43,43 @@ const SQL_BATCH_SIZE: usize = 1000;
 
 /// SQL Server source settings derived from `cfg`; the cursor file sits next to the buffer.
 pub fn sql_source_config(cfg: &Config) -> Result<SqlServerConfig> {
-    let (Some(conn), Some(audit_path)) = (cfg.sql.clone(), cfg.audit_path.clone()) else {
+    let (Some(conn), Some(setting)) = (cfg.sql.clone(), cfg.audit_path.clone()) else {
         anyhow::bail!("sqlserver source needs SQL connection settings and an audit path");
+    };
+    let audit_path = match setting {
+        AuditPathSetting::Patterns(paths) if paths.len() == 1 => paths[0].clone(),
+        AuditPathSetting::Patterns(_) => {
+            anyhow::bail!("--peek supports a single AUDIT_PATH pattern")
+        }
+        AuditPathSetting::Auto { .. } => {
+            anyhow::bail!("--peek needs an explicit AUDIT_PATH (AUTO is not supported)")
+        }
     };
     let mut state_path = cfg.buffer_path.clone().into_os_string();
     state_path.push(".cursor");
     Ok(SqlServerConfig {
         connection: conn,
         audit_path,
+        instance_id: cfg.instance_id.clone(),
+        state_path: state_path.into(),
+        poll_interval: Duration::from_secs(cfg.poll_seconds),
+        batch_size: SQL_BATCH_SIZE,
+        start_from: cfg.start_from,
+        categories: cfg.categories.clone(),
+    })
+}
+
+/// Multi-path SQL Server source settings: one source per audit path, cursors beside
+/// the buffer, AUTO discovery for `AUDIT_PATH=AUTO`.
+pub fn multi_path_config(cfg: &Config) -> Result<MultiPathConfig> {
+    let (Some(connection), Some(paths)) = (cfg.sql.clone(), cfg.audit_path.clone()) else {
+        anyhow::bail!("sqlserver source needs SQL connection settings and an audit path");
+    };
+    let mut state_path = cfg.buffer_path.clone().into_os_string();
+    state_path.push(".cursor");
+    Ok(MultiPathConfig {
+        connection,
+        paths,
         instance_id: cfg.instance_id.clone(),
         state_path: state_path.into(),
         poll_interval: Duration::from_secs(cfg.poll_seconds),
@@ -252,7 +282,7 @@ async fn run_pipeline(
             tokio::spawn(collect(source, buffer, stop_rx))
         }
         SourceKind::SqlServer => {
-            let source = SqlServerSource::new(sql_source_config(cfg)?)
+            let source = MultiPathSource::new(multi_path_config(cfg)?)
                 .context("opening SQL Server source")?
                 .with_exclusions(exclusions);
             tokio::spawn(collect(source, buffer, stop_rx))

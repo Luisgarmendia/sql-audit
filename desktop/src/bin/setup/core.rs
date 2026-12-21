@@ -7,6 +7,7 @@ use std::sync::mpsc;
 
 use crate::args::Args;
 use crate::conf::Conf;
+use crate::discovery::AgentOutput;
 use crate::log;
 use crate::payload;
 
@@ -203,6 +204,38 @@ pub fn run_agent(agent: &Path, args: &[String], mut on_line: impl FnMut(String))
             agent.display()
         ));
         false
+    }
+}
+
+/// Runs the agent and captures stdout, stderr and the exit status (used by the
+/// audit discovery step, which needs the JSON on stdout).
+pub fn run_agent_capture(agent: &Path, args: &[String]) -> AgentOutput {
+    let program_text = agent.display().to_string();
+    log::info(format!(
+        "[CMD] {}",
+        log::command_line(&program_text, args, None)
+    ));
+    let mut cmd = Command::new(agent);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    match cmd.output() {
+        Ok(out) => AgentOutput {
+            code: out.status.code(),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        },
+        Err(e) => AgentOutput {
+            code: None,
+            stdout: String::new(),
+            stderr: format!("no se pudo ejecutar {}: {e}", agent.display()),
+        },
     }
 }
 
