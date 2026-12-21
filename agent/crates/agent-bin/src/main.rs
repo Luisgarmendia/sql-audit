@@ -72,17 +72,12 @@ fn main() -> Result<ExitCode> {
 
 /// Runs the agent (or `--check`) in the foreground until ctrl-c.
 pub fn run_foreground(args: Vec<String>) -> Result<ExitCode> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .init();
-
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
     let invocation = config::load(args, |k| std::env::var(k).ok(), exe_dir.as_deref())
         .context("invalid configuration")?;
+    init_tracing(invocation.discover_audits);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -114,4 +109,42 @@ pub fn run_foreground(args: Vec<String>) -> Result<ExitCode> {
         tokio::signal::ctrl_c().await.context("waiting for ctrl-c")
     }))?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Where foreground logs go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LogStream {
+    Stdout,
+    Stderr,
+}
+
+/// Discovery prints a JSON document on stdout for the installer, so its diagnostics
+/// go to stderr; every other foreground command keeps logging to stdout.
+fn log_stream(discover_audits: bool) -> LogStream {
+    if discover_audits {
+        LogStream::Stderr
+    } else {
+        LogStream::Stdout
+    }
+}
+
+/// Initializes foreground logging on the stream chosen by [`log_stream`].
+fn init_tracing(discover_audits: bool) {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let builder = tracing_subscriber::fmt().with_env_filter(filter);
+    match log_stream(discover_audits) {
+        LogStream::Stderr => builder.with_writer(std::io::stderr).init(),
+        LogStream::Stdout => builder.init(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{log_stream, LogStream};
+
+    #[test]
+    fn discovery_logs_go_to_stderr_so_stdout_stays_json() {
+        assert_eq!(log_stream(true), LogStream::Stderr);
+        assert_eq!(log_stream(false), LogStream::Stdout);
+    }
 }
