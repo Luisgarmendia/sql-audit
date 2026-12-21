@@ -54,7 +54,8 @@ const FILES_FROM_CURSOR: &str = " FROM sys.fn_get_audit_file(@P1, @P4, @P5)";
 
 /// SQL predicate selecting the rows of `categories` (empty or all five = no filter).
 /// Built from the mapping table of `sqlserver_map`: known ids by category, and for
-/// `admin` (everything unmapped, including a missing id) `NOT IN` all known ids.
+/// `admin` also every id the table does not map (including a missing id), because
+/// unknown actions classify as admin.
 fn category_filter(categories: &[Category]) -> Option<String> {
     let mut wanted: Vec<Category> = Vec::new();
     for c in categories {
@@ -75,11 +76,14 @@ fn category_filter(categories: &[Category]) -> Option<String> {
         Category::Dml,
     ];
     let admin = wanted.contains(&Category::Admin);
-    let selected: Vec<&str> = non_admin
+    let mut selected: Vec<&str> = non_admin
         .iter()
         .filter(|c| wanted.contains(c))
         .flat_map(|c| action_ids(*c))
         .collect();
+    if admin {
+        selected.extend(action_ids(Category::Admin));
+    }
     if wanted.is_empty() || (admin && selected.len() == known_action_ids().len()) {
         return None;
     }
@@ -1212,18 +1216,49 @@ mod tests {
     #[test]
     fn admin_means_not_in_every_known_id() {
         let known = "'LGIS', 'LGIF', 'LGO', 'CR', 'AL', 'DR', 'G', 'GWG', 'R', 'RWG', 'D', \
-                     'DWG', 'SL', 'IN', 'UP', 'DL'";
+                     'DWG', 'SL', 'IN', 'UP', 'DL', 'ALST'";
         assert_eq!(
             category_filter(&[Category::Admin]).unwrap(),
-            format!("(action_id IS NULL OR action_id NOT IN ({known}))")
+            format!("(action_id IN ('ALST') OR action_id IS NULL OR action_id NOT IN ({known}))")
         );
         assert_eq!(
             category_filter(&[Category::Login, Category::Admin]).unwrap(),
             format!(
-                "(action_id IN ('LGIS', 'LGIF', 'LGO') OR action_id IS NULL OR \
+                "(action_id IN ('LGIS', 'LGIF', 'LGO', 'ALST') OR action_id IS NULL OR \
                  action_id NOT IN ({known}))"
             )
         );
+    }
+
+    #[test]
+    fn alter_settings_is_kept_by_admin_and_excluded_by_other_categories() {
+        // ALST is mapped to admin, so the admin filter must name it as a wanted id:
+        // the NOT IN list alone would drop it. Unknown ids stay in through that list.
+        let filter = category_filter(&[Category::Admin]).unwrap();
+        assert!(filter.starts_with("(action_id IN ('ALST') OR "), "{filter}");
+        assert!(filter.contains("action_id NOT IN ("), "{filter}");
+        // A subset without admin excludes it, like any other admin action.
+        assert_eq!(
+            category_filter(&[Category::Login]).unwrap(),
+            "(action_id IN ('LGIS', 'LGIF', 'LGO'))"
+        );
+        // No filter at all keeps it.
+        assert_eq!(category_filter(&[]), None);
+    }
+
+    #[test]
+    fn alter_settings_is_emitted_only_when_admin_is_selected() {
+        let mut r = row("ALST", 4);
+        r.class_type = Some("SERVER".into());
+        let (next, events) = build_batch(&Cursor::default(), &[r.clone()], "i", &[Category::Admin]);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].action, "ALTER_SETTINGS");
+        assert_eq!(events[0].category, Category::Admin as i32);
+        assert_eq!(next.sequence, 1);
+        let (next, events) = build_batch(&Cursor::default(), &[r], "i", &[Category::Login]);
+        assert!(events.is_empty());
+        assert_eq!(next.sequence, 0);
+        assert_eq!(next.last.unwrap().offset, 4);
     }
 
     #[test]
@@ -1233,13 +1268,11 @@ mod tests {
             Category::Ddl,
             Category::Dml,
             Category::Permission,
+            Category::Admin,
         ] {
             for id in action_ids(c) {
                 assert_eq!(classify(Some(id), None).0, c);
             }
-        }
-        for id in known_action_ids() {
-            assert_ne!(classify(Some(id), None).0, Category::Admin);
         }
     }
 

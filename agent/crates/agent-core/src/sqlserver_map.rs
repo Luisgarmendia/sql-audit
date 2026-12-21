@@ -161,10 +161,11 @@ const KNOWN: &[(&str, Category, Name)] = &[
     ("IN", Category::Dml, Name::Fixed("INSERT")),
     ("UP", Category::Dml, Name::Fixed("UPDATE")),
     ("DL", Category::Dml, Name::Fixed("DELETE")),
+    ("ALST", Category::Admin, Name::Fixed("ALTER_SETTINGS")),
 ];
 
-/// `action_id`s that map to `category` by the table. Empty for `admin`, which is
-/// "everything not in the table".
+/// `action_id`s that map to `category` by the table. `admin` lists the ids the table
+/// maps to it explicitly; every id not in the table is admin too.
 pub fn action_ids(category: Category) -> Vec<&'static str> {
     KNOWN
         .iter()
@@ -173,7 +174,7 @@ pub fn action_ids(category: Category) -> Vec<&'static str> {
         .collect()
 }
 
-/// Every `action_id` the table maps to a non-admin category.
+/// Every `action_id` in the table.
 pub fn known_action_ids() -> Vec<&'static str> {
     KNOWN.iter().map(|(id, _, _)| *id).collect()
 }
@@ -304,6 +305,7 @@ mod tests {
             ("UP", "U ", Category::Dml, "UPDATE"),
             ("DL", "U ", Category::Dml, "DELETE"),
             ("BA", "DB", Category::Admin, "BA"),
+            ("ALST", "SERVER", Category::Admin, "ALTER_SETTINGS"),
         ];
         for (id, class, cat, action) in cases {
             let (c, a) = classify(Some(id), Some(class));
@@ -320,19 +322,20 @@ mod tests {
             ["G", "GWG", "R", "RWG", "D", "DWG"]
         );
         assert_eq!(action_ids(Category::Dml), ["SL", "IN", "UP", "DL"]);
-        assert!(action_ids(Category::Admin).is_empty());
+        assert_eq!(action_ids(Category::Admin), ["ALST"]);
         // Every listed id classifies back to its category.
         for category in [
             Category::Login,
             Category::Ddl,
             Category::Permission,
             Category::Dml,
+            Category::Admin,
         ] {
             for id in action_ids(category) {
                 assert_eq!(classify(Some(id), None).0, category, "{id}");
             }
         }
-        assert_eq!(known_action_ids().len(), 16);
+        assert_eq!(known_action_ids().len(), 17);
     }
 
     #[test]
@@ -356,6 +359,22 @@ mod tests {
             classify(Some("  "), None),
             (Category::Admin, "UNKNOWN".to_string())
         );
+    }
+
+    #[test]
+    fn alter_settings_is_a_known_admin_action() {
+        assert_eq!(
+            classify(Some("ALST"), Some("SERVER")),
+            (Category::Admin, "ALTER_SETTINGS".to_string())
+        );
+        // The id is normalized like every other one.
+        assert_eq!(
+            classify(Some(" alst "), None),
+            (Category::Admin, "ALTER_SETTINGS".to_string())
+        );
+        assert!(action_names()
+            .iter()
+            .any(|a| a.action_id == "ALST" && a.name == "ALTER_SETTINGS"));
     }
 
     #[test]
