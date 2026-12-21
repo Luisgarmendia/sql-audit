@@ -162,6 +162,343 @@ const KNOWN: &[(&str, Category, Name)] = &[
     ("UP", Category::Dml, Name::Fixed("UPDATE")),
     ("DL", Category::Dml, Name::Fixed("DELETE")),
     ("ALST", Category::Admin, Name::Fixed("ALTER_SETTINGS")),
+    // Authentication and session events.
+    ("AUTH", Category::Login, Name::Fixed("AUTHENTICATE")),
+    ("CO", Category::Login, Name::Fixed("CONNECT")),
+    (
+        "DBAF",
+        Category::Login,
+        Name::Fixed("DATABASE_AUTHENTICATION_FAILED"),
+    ),
+    (
+        "DBAS",
+        Category::Login,
+        Name::Fixed("DATABASE_AUTHENTICATION_SUCCEEDED"),
+    ),
+    ("DBL", Category::Login, Name::Fixed("DATABASE_LOGOUT")),
+    ("LGB", Category::Login, Name::Fixed("BROKER_LOGIN")),
+    (
+        "LGG",
+        Category::Login,
+        Name::Fixed("GLOBAL_TRANSACTIONS_LOGIN"),
+    ),
+    (
+        "LGM",
+        Category::Login,
+        Name::Fixed("DATABASE_MIRRORING_LOGIN"),
+    ),
+    ("LGS", Category::Login, Name::Fixed("STORAGE_LOGIN")),
+    // Permission changes, membership, ownership and principal credentials.
+    ("APRL", Category::Permission, Name::Fixed("ADD_MEMBER")),
+    (
+        "CCLG",
+        Category::Permission,
+        Name::Fixed("CHANGE_LOGIN_CREDENTIAL"),
+    ),
+    (
+        "CMLG",
+        Category::Permission,
+        Name::Fixed("CREDENTIAL_MAP_TO_LOGIN"),
+    ),
+    ("DPRL", Category::Permission, Name::Fixed("DROP_MEMBER")),
+    (
+        "DWC",
+        Category::Permission,
+        Name::Fixed("DENY_WITH_CASCADE"),
+    ),
+    ("IMP", Category::Permission, Name::Fixed("IMPERSONATE")),
+    ("LGDA", Category::Permission, Name::Fixed("DISABLE_LOGIN")),
+    (
+        "LGDB",
+        Category::Permission,
+        Name::Fixed("CHANGE_DEFAULT_DATABASE"),
+    ),
+    ("LGEA", Category::Permission, Name::Fixed("ENABLE_LOGIN")),
+    (
+        "LGLG",
+        Category::Permission,
+        Name::Fixed("CHANGE_DEFAULT_LANGUAGE"),
+    ),
+    (
+        "LGNM",
+        Category::Permission,
+        Name::Fixed("LOGIN_NAME_CHANGE"),
+    ),
+    (
+        "NMLG",
+        Category::Permission,
+        Name::Fixed("NO_CREDENTIAL_MAP_TO_LOGIN"),
+    ),
+    ("PWC", Category::Permission, Name::Fixed("CHANGE_PASSWORD")),
+    (
+        "PWCS",
+        Category::Permission,
+        Name::Fixed("CHANGE_OWN_PASSWORD"),
+    ),
+    (
+        "PWEX",
+        Category::Permission,
+        Name::Fixed("PASSWORD_EXPIRATION"),
+    ),
+    (
+        "PWMC",
+        Category::Permission,
+        Name::Fixed("MUST_CHANGE_PASSWORD"),
+    ),
+    ("PWPL", Category::Permission, Name::Fixed("PASSWORD_POLICY")),
+    ("PWR", Category::Permission, Name::Fixed("RESET_PASSWORD")),
+    (
+        "PWRS",
+        Category::Permission,
+        Name::Fixed("RESET_OWN_PASSWORD"),
+    ),
+    ("PWU", Category::Permission, Name::Fixed("UNLOCK_ACCOUNT")),
+    (
+        "RWC",
+        Category::Permission,
+        Name::Fixed("REVOKE_WITH_CASCADE"),
+    ),
+    ("TO", Category::Permission, Name::Fixed("TAKE_OWNERSHIP")),
+    ("TRO", Category::Permission, Name::Fixed("TRANSFER")),
+    (
+        "USAF",
+        Category::Permission,
+        Name::Fixed("CHANGE_USERS_LOGIN_AUTO"),
+    ),
+    (
+        "USLG",
+        Category::Permission,
+        Name::Fixed("CHANGE_USERS_LOGIN"),
+    ),
+    ("USTC", Category::Permission, Name::Fixed("COPY_PASSWORD")),
+    // Definition changes of objects, databases and security objects.
+    (
+        "ADSC",
+        Category::Ddl,
+        Name::Fixed("ADD_SENSITIVITY_CLASSIFICATION"),
+    ),
+    ("ALLR", Category::Ddl, Name::Fixed("ALTER_LEDGER")),
+    (
+        "ALRC",
+        Category::Ddl,
+        Name::Fixed("ALTER_LEDGER_CONFIGURATION"),
+    ),
+    (
+        "DRSC",
+        Category::Ddl,
+        Name::Fixed("DROP_SENSITIVITY_CLASSIFICATION"),
+    ),
+    ("ENLR", Category::Ddl, Name::Fixed("ENABLE_LEDGER")),
+    // Statement execution and object access.
+    ("AS", Category::Dml, Name::Fixed("ACCESS")),
+    ("EX", Category::Dml, Name::Fixed("EXECUTE")),
+    ("RC", Category::Dml, Name::Fixed("RECEIVE")),
+    ("RCM", Category::Dml, Name::Fixed("RPC_COMPLETED")),
+    ("RF", Category::Dml, Name::Fixed("REFERENCES")),
+    ("RST", Category::Dml, Name::Fixed("RPC_STARTED")),
+    ("SN", Category::Dml, Name::Fixed("SEND")),
+    ("SPLN", Category::Dml, Name::Fixed("SHOW_PLAN")),
+    ("SRC", Category::Dml, Name::Fixed("SENSITIVE_RPC_COMPLETED")),
+    ("VW", Category::Dml, Name::Fixed("VIEW")),
+    ("VWCT", Category::Dml, Name::Fixed("VIEW_CHANGETRACKING")),
+    // Server configuration and state, backups, transactions, audit/trace and
+    // maintenance (the catch-all category).
+    ("ADBO", Category::Admin, Name::Fixed("BULK_ADMIN")),
+    ("ALCN", Category::Admin, Name::Fixed("ALTER_CONNECTION")),
+    ("ALRS", Category::Admin, Name::Fixed("ALTER_RESOURCES")),
+    ("ALSS", Category::Admin, Name::Fixed("ALTER_SERVER_STATE")),
+    ("ALTR", Category::Admin, Name::Fixed("ALTER_TRACE")),
+    (
+        "AUSC",
+        Category::Admin,
+        Name::Fixed("AUDIT_SESSION_CHANGED"),
+    ),
+    (
+        "AUSF",
+        Category::Admin,
+        Name::Fixed("AUDIT_SHUTDOWN_ON_FAILURE"),
+    ),
+    ("BA", Category::Admin, Name::Fixed("BACKUP")),
+    ("BAL", Category::Admin, Name::Fixed("BACKUP_LOG")),
+    ("BCM", Category::Admin, Name::Fixed("BATCH_COMPLETED")),
+    ("BST", Category::Admin, Name::Fixed("BATCH_STARTED")),
+    ("C2OF", Category::Admin, Name::Fixed("TRACE_AUDIT_C2OFF")),
+    ("C2ON", Category::Admin, Name::Fixed("TRACE_AUDIT_C2ON")),
+    ("CP", Category::Admin, Name::Fixed("CHECKPOINT")),
+    ("DABO", Category::Admin, Name::Fixed("DATABASE_BULK_ADMIN")),
+    ("DBCC", Category::Admin, Name::Fixed("DBCC")),
+    (
+        "EGDP",
+        Category::Admin,
+        Name::Fixed("EXTERNAL_GOVERNANCE_POLICY_DELTA_PULL"),
+    ),
+    (
+        "EGFP",
+        Category::Admin,
+        Name::Fixed("EXTERNAL_GOVERNANCE_POLICY_FULL_PULL"),
+    ),
+    ("FT", Category::Admin, Name::Fixed("FULLTEXT")),
+    (
+        "GDLR",
+        Category::Admin,
+        Name::Fixed("GENERATE_LEDGER_DIGEST"),
+    ),
+    ("MNDO", Category::Admin, Name::Fixed("FIREWALL_CHANGE")),
+    ("OP", Category::Admin, Name::Fixed("OPEN_MASTER_KEY")),
+    ("RS", Category::Admin, Name::Fixed("RESTORE")),
+    (
+        "SBC",
+        Category::Admin,
+        Name::Fixed("SENSITIVE_BATCH_COMPLETED"),
+    ),
+    (
+        "SUQN",
+        Category::Admin,
+        Name::Fixed("SUBSCRIBE_QUERY_NOTIFICATION"),
+    ),
+    ("SVCN", Category::Admin, Name::Fixed("SERVER_CONTINUE")),
+    ("SVPD", Category::Admin, Name::Fixed("SERVER_PAUSED")),
+    ("SVSD", Category::Admin, Name::Fixed("SERVER_SHUTDOWN")),
+    ("SVSR", Category::Admin, Name::Fixed("SERVER_STARTED")),
+    ("TASA", Category::Admin, Name::Fixed("TRACE_AUDIT_START")),
+    ("TASP", Category::Admin, Name::Fixed("TRACE_AUDIT_STOP")),
+    (
+        "TRBC",
+        Category::Admin,
+        Name::Fixed("TRANSACTION_BEGIN_COMPLETED"),
+    ),
+    (
+        "TRBS",
+        Category::Admin,
+        Name::Fixed("TRANSACTION_BEGIN_STARTING"),
+    ),
+    (
+        "TRCC",
+        Category::Admin,
+        Name::Fixed("TRANSACTION_COMMIT_COMPLETED"),
+    ),
+    (
+        "TRCS",
+        Category::Admin,
+        Name::Fixed("TRANSACTION_COMMIT_STARTING"),
+    ),
+    (
+        "TRGC",
+        Category::Admin,
+        Name::Fixed("TRANSACTION_PROPAGATE_COMPLETED"),
+    ),
+    (
+        "TRGS",
+        Category::Admin,
+        Name::Fixed("TRANSACTION_PROPAGATE_STARTING"),
+    ),
+    (
+        "TRPC",
+        Category::Admin,
+        Name::Fixed("TRANSACTION_PROMOTE_COMPLETED"),
+    ),
+    (
+        "TRPS",
+        Category::Admin,
+        Name::Fixed("TRANSACTION_PROMOTE_STARTING"),
+    ),
+    (
+        "TRRC",
+        Category::Admin,
+        Name::Fixed("TRANSACTION_ROLLBACK_COMPLETED"),
+    ),
+    (
+        "TRRS",
+        Category::Admin,
+        Name::Fixed("TRANSACTION_ROLLBACK_STARTING"),
+    ),
+    (
+        "TRSC",
+        Category::Admin,
+        Name::Fixed("TRANSACTION_SAVEPOINT_COMPLETED"),
+    ),
+    (
+        "TRSS",
+        Category::Admin,
+        Name::Fixed("TRANSACTION_SAVEPOINT_STARTING"),
+    ),
+    ("TXBG", Category::Admin, Name::Fixed("TRANSACTION_BEGIN")),
+    ("TXCM", Category::Admin, Name::Fixed("TRANSACTION_COMMIT")),
+    ("TXRB", Category::Admin, Name::Fixed("TRANSACTION_ROLLBACK")),
+    ("UDAU", Category::Admin, Name::Fixed("USER_DEFINED_AUDIT")),
+    ("UNDO", Category::Admin, Name::Fixed("STATEMENT_ROLLBACK")),
+    ("VDST", Category::Admin, Name::Fixed("VIEW_DATABASE_STATE")),
+    ("VFLR", Category::Admin, Name::Fixed("VERIFY_LEDGER")),
+    ("VSST", Category::Admin, Name::Fixed("VIEW_SERVER_STATE")),
+    (
+        "XA",
+        Category::Admin,
+        Name::Fixed("EXTERNAL_ACCESS_ASSEMBLY"),
+    ),
+    ("XU", Category::Admin, Name::Fixed("UNSAFE_ASSEMBLY")),
+];
+
+/// Audit action groups from `sys.dm_audit_actions` that are never a row
+/// `action_id`: an audit specification names the group, but the audit file
+/// records the member action (for example `LGIS`, not `SUCCESSFUL_LOGIN_GROUP`).
+/// The group only appears as another action's `containing_group_name`. The
+/// second field is the catalog group name, the reason it is not an event.
+/// Every catalog id is either in [`KNOWN`] or here (see the catalog test).
+#[cfg(test)]
+const NOT_ROW_ACTIONS: &[(&str, &str)] = &[
+    ("ACDO", "DATABASE_OBJECT_ACCESS_GROUP"),
+    ("ACO", "SCHEMA_OBJECT_ACCESS_GROUP"),
+    ("ADDP", "DATABASE_ROLE_MEMBER_CHANGE_GROUP"),
+    ("ADSP", "SERVER_ROLE_MEMBER_CHANGE_GROUP"),
+    ("BCMG", "BATCH_COMPLETED_GROUP"),
+    ("BRDB", "BACKUP_RESTORE_GROUP"),
+    ("BSTG", "BATCH_STARTED_GROUP"),
+    ("CNAU", "AUDIT_CHANGE_GROUP"),
+    ("DAGF", "FAILED_DATABASE_AUTHENTICATION_GROUP"),
+    ("DAGL", "DATABASE_LOGOUT_GROUP"),
+    ("DAGS", "SUCCESSFUL_DATABASE_AUTHENTICATION_GROUP"),
+    ("DBCG", "DBCC_GROUP"),
+    ("EGOG", "EXTGOV_OPERATION_GROUP"),
+    ("FTG", "FULLTEXT_GROUP"),
+    ("GRDB", "DATABASE_PERMISSION_CHANGE_GROUP"),
+    ("GRDO", "DATABASE_OBJECT_PERMISSION_CHANGE_GROUP"),
+    ("GRO", "SCHEMA_OBJECT_PERMISSION_CHANGE_GROUP"),
+    ("GRSO", "SERVER_OBJECT_PERMISSION_CHANGE_GROUP"),
+    ("GRSV", "SERVER_PERMISSION_CHANGE_GROUP"),
+    ("IMDP", "DATABASE_PRINCIPAL_IMPERSONATION_GROUP"),
+    ("IMSP", "SERVER_PRINCIPAL_IMPERSONATION_GROUP"),
+    ("LGBG", "BROKER_LOGIN_GROUP"),
+    ("LGFL", "FAILED_LOGIN_GROUP"),
+    ("LGGG", "GLOBAL_TRANSACTIONS_LOGIN_GROUP"),
+    ("LGMG", "DATABASE_MIRRORING_LOGIN_GROUP"),
+    ("LGSD", "SUCCESSFUL_LOGIN_GROUP"),
+    ("LGSG", "STORAGE_LOGIN_GROUP"),
+    ("LO", "LOGOUT_GROUP"),
+    ("MNDB", "DATABASE_CHANGE_GROUP"),
+    ("MNDP", "DATABASE_PRINCIPAL_CHANGE_GROUP"),
+    ("MNO", "SCHEMA_OBJECT_CHANGE_GROUP"),
+    ("MNSO", "SERVER_OBJECT_CHANGE_GROUP"),
+    ("MNSP", "SERVER_PRINCIPAL_CHANGE_GROUP"),
+    ("OPDB", "DATABASE_OPERATION_GROUP"),
+    ("OPLR", "LEDGER_OPERATION_GROUP"),
+    ("OPSV", "SERVER_OPERATION_GROUP"),
+    ("PWAR", "APPLICATION_ROLE_CHANGE_PASSWORD_GROUP"),
+    ("PWCG", "LOGIN_CHANGE_PASSWORD_GROUP"),
+    ("SBCG", "SENSITIVE_BATCH_COMPLETED_GROUP"),
+    ("SCCG", "SENSITIVITY_CLASSIFICATION_CHANGE_GROUP"),
+    ("STSV", "SERVER_STATE_CHANGE_GROUP"),
+    ("TODB", "DATABASE_OWNERSHIP_CHANGE_GROUP"),
+    ("TODO", "DATABASE_OBJECT_OWNERSHIP_CHANGE_GROUP"),
+    ("TOO", "SCHEMA_OBJECT_OWNERSHIP_CHANGE_GROUP"),
+    ("TOSO", "SERVER_OBJECT_OWNERSHIP_CHANGE_GROUP"),
+    ("TRCG", "TRACE_CHANGE_GROUP"),
+    ("TX", "TRANSACTION_GROUP"),
+    ("TXCG", "TRANSACTION_COMMIT_GROUP"),
+    ("TXGG", "TRANSACTION_BEGIN_GROUP"),
+    ("TXRG", "TRANSACTION_ROLLBACK_GROUP"),
+    ("UCGP", "USER_CHANGE_PASSWORD_GROUP"),
+    ("UDAG", "USER_DEFINED_AUDIT_GROUP"),
+    ("UNDG", "STATEMENT_ROLLBACK_GROUP"),
 ];
 
 /// `action_id`s that map to `category` by the table. `admin` lists the ids the table
@@ -284,6 +621,157 @@ mod tests {
         }
     }
 
+    /// Every `action_id` in `sys.dm_audit_actions` on SQL Server 2022
+    /// (Developer Edition, 16.0), sorted. Taken once with
+    /// `SELECT DISTINCT RTRIM(action_id) FROM sys.dm_audit_actions`, so the
+    /// test needs no live server.
+    const CATALOG_ACTION_IDS: &[&str] = &[
+        "ACDO", "ACO", "ADBO", "ADDP", "ADSC", "ADSP", "AL", "ALCN", "ALLR", "ALRC", "ALRS",
+        "ALSS", "ALST", "ALTR", "APRL", "AS", "AUSC", "AUSF", "AUTH", "BA", "BAL", "BCM", "BCMG",
+        "BRDB", "BST", "BSTG", "C2OF", "C2ON", "CCLG", "CMLG", "CNAU", "CO", "CP", "CR", "D",
+        "DABO", "DAGF", "DAGL", "DAGS", "DBAF", "DBAS", "DBCC", "DBCG", "DBL", "DL", "DPRL", "DR",
+        "DRSC", "DWC", "EGDP", "EGFP", "EGOG", "ENLR", "EX", "FT", "FTG", "G", "GDLR", "GRDB",
+        "GRDO", "GRO", "GRSO", "GRSV", "GWG", "IMDP", "IMP", "IMSP", "IN", "LGB", "LGBG", "LGDA",
+        "LGDB", "LGEA", "LGFL", "LGG", "LGGG", "LGIF", "LGIS", "LGLG", "LGM", "LGMG", "LGNM",
+        "LGO", "LGS", "LGSD", "LGSG", "LO", "MNDB", "MNDO", "MNDP", "MNO", "MNSO", "MNSP", "NMLG",
+        "OP", "OPDB", "OPLR", "OPSV", "PWAR", "PWC", "PWCG", "PWCS", "PWEX", "PWMC", "PWPL", "PWR",
+        "PWRS", "PWU", "R", "RC", "RCM", "RF", "RS", "RST", "RWC", "RWG", "SBC", "SBCG", "SCCG",
+        "SL", "SN", "SPLN", "SRC", "STSV", "SUQN", "SVCN", "SVPD", "SVSD", "SVSR", "TASA", "TASP",
+        "TO", "TODB", "TODO", "TOO", "TOSO", "TRBC", "TRBS", "TRCC", "TRCG", "TRCS", "TRGC",
+        "TRGS", "TRO", "TRPC", "TRPS", "TRRC", "TRRS", "TRSC", "TRSS", "TX", "TXBG", "TXCG",
+        "TXCM", "TXGG", "TXRB", "TXRG", "UCGP", "UDAG", "UDAU", "UNDG", "UNDO", "UP", "USAF",
+        "USLG", "USTC", "VDST", "VFLR", "VSST", "VW", "VWCT", "XA", "XU",
+    ];
+
+    #[test]
+    fn every_catalog_action_is_mapped_or_a_documented_group() {
+        assert_eq!(CATALOG_ACTION_IDS.len(), 173);
+        assert!(
+            CATALOG_ACTION_IDS.windows(2).all(|w| w[0] < w[1]),
+            "catalog list must stay sorted and free of duplicates"
+        );
+        let known = known_action_ids();
+        let groups: Vec<&str> = NOT_ROW_ACTIONS.iter().map(|(id, _)| *id).collect();
+        for id in CATALOG_ACTION_IDS {
+            let mapped = known.contains(id);
+            let group = groups.contains(id);
+            assert!(
+                mapped != group,
+                "{id} must be in exactly one of KNOWN and NOT_ROW_ACTIONS \
+                 (known={mapped}, group={group})"
+            );
+        }
+        // No invented ids. DWG predates the catalog and stays for compatibility;
+        // SQL Server 2022 lists its cascade forms as DWC/RWC instead.
+        for id in known.iter().chain(groups.iter()) {
+            assert!(
+                CATALOG_ACTION_IDS.contains(id) || *id == "DWG",
+                "{id} is not in the catalog"
+            );
+        }
+        assert!(
+            NOT_ROW_ACTIONS.iter().all(|(_, reason)| !reason.is_empty()),
+            "every group needs its reason"
+        );
+    }
+
+    #[test]
+    fn catalog_actions_are_classified_by_kind() {
+        // Names are the SQL Server 2022 catalog names; class types are the audit
+        // file's codes. Each case is representative of its catalog family.
+        let cases = [
+            // Authentication and session events.
+            ("AUTH", "DB", Category::Login, "AUTHENTICATE"),
+            ("CO", "DB", Category::Login, "CONNECT"),
+            (
+                "DBAF",
+                "DB",
+                Category::Login,
+                "DATABASE_AUTHENTICATION_FAILED",
+            ),
+            (
+                "DBAS",
+                "DB",
+                Category::Login,
+                "DATABASE_AUTHENTICATION_SUCCEEDED",
+            ),
+            ("DBL", "DB", Category::Login, "DATABASE_LOGOUT"),
+            ("LGB", "SV", Category::Login, "BROKER_LOGIN"),
+            // Grants, memberships, ownership and principal credentials.
+            ("APRL", "RL", Category::Permission, "ADD_MEMBER"),
+            ("DPRL", "RL", Category::Permission, "DROP_MEMBER"),
+            ("TO", "A ", Category::Permission, "TAKE_OWNERSHIP"),
+            ("TRO", "OB", Category::Permission, "TRANSFER"),
+            ("IMP", "LX", Category::Permission, "IMPERSONATE"),
+            (
+                "CMLG",
+                "CR",
+                Category::Permission,
+                "CREDENTIAL_MAP_TO_LOGIN",
+            ),
+            ("DWC", "OB", Category::Permission, "DENY_WITH_CASCADE"),
+            ("RWC", "OB", Category::Permission, "REVOKE_WITH_CASCADE"),
+            ("PWC", "AR", Category::Permission, "CHANGE_PASSWORD"),
+            ("PWEX", "LX", Category::Permission, "PASSWORD_EXPIRATION"),
+            // Definition changes of objects, databases and security objects.
+            (
+                "ADSC",
+                "DB",
+                Category::Ddl,
+                "ADD_SENSITIVITY_CLASSIFICATION",
+            ),
+            (
+                "DRSC",
+                "DB",
+                Category::Ddl,
+                "DROP_SENSITIVITY_CLASSIFICATION",
+            ),
+            ("ALLR", "OB", Category::Ddl, "ALTER_LEDGER"),
+            ("ALRC", "DB", Category::Ddl, "ALTER_LEDGER_CONFIGURATION"),
+            ("ENLR", "OB", Category::Ddl, "ENABLE_LEDGER"),
+            // Statement execution and object access.
+            ("AS", "OB", Category::Dml, "ACCESS"),
+            ("EX", "DB", Category::Dml, "EXECUTE"),
+            ("RC", "DB", Category::Dml, "RECEIVE"),
+            ("SN", "SV", Category::Dml, "SEND"),
+            ("VW", "CEK", Category::Dml, "VIEW"),
+            ("VWCT", "DB", Category::Dml, "VIEW_CHANGETRACKING"),
+            ("RCM", "DB", Category::Dml, "RPC_COMPLETED"),
+            ("SPLN", "DB", Category::Dml, "SHOW_PLAN"),
+            // Server state, backups, transactions, audit/trace and maintenance.
+            ("BA", "DB", Category::Admin, "BACKUP"),
+            ("BAL", "DB", Category::Admin, "BACKUP_LOG"),
+            ("RS", "DB", Category::Admin, "RESTORE"),
+            ("ALSS", "SV", Category::Admin, "ALTER_SERVER_STATE"),
+            ("AUSC", "SA", Category::Admin, "AUDIT_SESSION_CHANGED"),
+            ("SVSD", "SV", Category::Admin, "SERVER_SHUTDOWN"),
+            ("OP", "MK", Category::Admin, "OPEN_MASTER_KEY"),
+            ("CP", "DB", Category::Admin, "CHECKPOINT"),
+            ("DBCC", "DB", Category::Admin, "DBCC"),
+            ("MNDO", "DB", Category::Admin, "FIREWALL_CHANGE"),
+            ("TRBC", "DB", Category::Admin, "TRANSACTION_BEGIN_COMPLETED"),
+            (
+                "SUQN",
+                "DB",
+                Category::Admin,
+                "SUBSCRIBE_QUERY_NOTIFICATION",
+            ),
+        ];
+        for (id, class, cat, action) in cases {
+            let (c, a) = classify(Some(id), Some(class));
+            assert_eq!((c, a.as_str()), (cat, action), "{id}/{class}");
+        }
+        // Group ids are not invented as events: they stay admin through the
+        // catch-all, and keep their raw id as the action name.
+        for id in ["BRDB", "DBCG", "MNDB", "ACDO"] {
+            assert_eq!(
+                classify(Some(id), Some("DB")),
+                (Category::Admin, id.to_string()),
+                "{id}"
+            );
+        }
+    }
+
     #[test]
     fn mapping_table_covers_every_category() {
         let cases = [
@@ -304,7 +792,7 @@ mod tests {
             ("IN", "U ", Category::Dml, "INSERT"),
             ("UP", "U ", Category::Dml, "UPDATE"),
             ("DL", "U ", Category::Dml, "DELETE"),
-            ("BA", "DB", Category::Admin, "BA"),
+            ("BA", "DB", Category::Admin, "BACKUP"),
             ("ALST", "SERVER", Category::Admin, "ALTER_SETTINGS"),
         ];
         for (id, class, cat, action) in cases {
@@ -315,14 +803,21 @@ mod tests {
 
     #[test]
     fn action_id_sets_come_from_the_mapping_table() {
-        assert_eq!(action_ids(Category::Login), ["LGIS", "LGIF", "LGO"]);
-        assert_eq!(action_ids(Category::Ddl), ["CR", "AL", "DR"]);
+        // The original ids keep their position at the front of each category.
+        assert_eq!(&action_ids(Category::Login)[..3], ["LGIS", "LGIF", "LGO"]);
+        assert_eq!(&action_ids(Category::Ddl)[..3], ["CR", "AL", "DR"]);
         assert_eq!(
-            action_ids(Category::Permission),
+            &action_ids(Category::Permission)[..6],
             ["G", "GWG", "R", "RWG", "D", "DWG"]
         );
-        assert_eq!(action_ids(Category::Dml), ["SL", "IN", "UP", "DL"]);
-        assert_eq!(action_ids(Category::Admin), ["ALST"]);
+        assert_eq!(&action_ids(Category::Dml)[..4], ["SL", "IN", "UP", "DL"]);
+        assert_eq!(action_ids(Category::Admin)[0], "ALST");
+        // Catalog actions join the set of their category.
+        assert!(action_ids(Category::Login).contains(&"AUTH"));
+        assert!(action_ids(Category::Permission).contains(&"PWEX"));
+        assert!(action_ids(Category::Ddl).contains(&"ENLR"));
+        assert!(action_ids(Category::Dml).contains(&"VWCT"));
+        assert!(action_ids(Category::Admin).contains(&"TRBC"));
         // Every listed id classifies back to its category.
         for category in [
             Category::Login,
@@ -335,7 +830,7 @@ mod tests {
                 assert_eq!(classify(Some(id), None).0, category, "{id}");
             }
         }
-        assert_eq!(known_action_ids().len(), 17);
+        assert_eq!(known_action_ids().len(), 121);
     }
 
     #[test]

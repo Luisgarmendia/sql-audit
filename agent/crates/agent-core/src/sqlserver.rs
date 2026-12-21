@@ -1198,36 +1198,59 @@ mod tests {
 
     #[test]
     fn category_filter_lists_the_action_ids_of_the_selection() {
-        assert_eq!(
-            category_filter(&[Category::Login]).unwrap(),
-            "(action_id IN ('LGIS', 'LGIF', 'LGO'))"
-        );
-        assert_eq!(
-            category_filter(&[Category::Login, Category::Permission, Category::Ddl]).unwrap(),
-            "(action_id IN ('LGIS', 'LGIF', 'LGO', 'G', 'GWG', 'R', 'RWG', 'D', 'DWG', \
-             'CR', 'AL', 'DR'))"
-        );
+        let login = category_filter(&[Category::Login]).unwrap();
+        for id in action_ids(Category::Login) {
+            assert!(login.contains(&format!("'{id}'")), "{id}: {login}");
+        }
+        let mixed =
+            category_filter(&[Category::Login, Category::Permission, Category::Ddl]).unwrap();
+        for c in [Category::Login, Category::Permission, Category::Ddl] {
+            for id in action_ids(c) {
+                assert!(mixed.contains(&format!("'{id}'")), "{id}: {mixed}");
+            }
+        }
+        for c in [Category::Dml, Category::Admin] {
+            for id in action_ids(c) {
+                assert!(!mixed.contains(&format!("'{id}'")), "{id}: {mixed}");
+            }
+        }
         // Repeats change nothing; dml never leaks in.
-        let f = category_filter(&[Category::Ddl, Category::Ddl]).unwrap();
-        assert_eq!(f, "(action_id IN ('CR', 'AL', 'DR'))");
-        assert!(!f.contains("'SL'"));
+        assert_eq!(
+            category_filter(&[Category::Ddl, Category::Ddl]),
+            category_filter(&[Category::Ddl])
+        );
+        let ddl = category_filter(&[Category::Ddl]).unwrap();
+        assert!(!ddl.contains("'SL'"));
+        assert!(!ddl.contains("'ALST'"));
     }
 
     #[test]
     fn admin_means_not_in_every_known_id() {
-        let known = "'LGIS', 'LGIF', 'LGO', 'CR', 'AL', 'DR', 'G', 'GWG', 'R', 'RWG', 'D', \
-                     'DWG', 'SL', 'IN', 'UP', 'DL', 'ALST'";
-        assert_eq!(
-            category_filter(&[Category::Admin]).unwrap(),
-            format!("(action_id IN ('ALST') OR action_id IS NULL OR action_id NOT IN ({known}))")
-        );
-        assert_eq!(
-            category_filter(&[Category::Login, Category::Admin]).unwrap(),
-            format!(
-                "(action_id IN ('LGIS', 'LGIF', 'LGO', 'ALST') OR action_id IS NULL OR \
-                 action_id NOT IN ({known}))"
-            )
-        );
+        // The IN list is what admin wants explicitly; the NOT IN list is every known id,
+        // so anything else (groups included) stays admin through the catch-all.
+        fn wanted(filter: &str) -> &str {
+            filter.split(" OR action_id IS NULL").next().unwrap()
+        }
+        fn excluded(filter: &str) -> &str {
+            filter.split("action_id NOT IN (").nth(1).unwrap()
+        }
+        let filter = category_filter(&[Category::Admin]).unwrap();
+        for id in action_ids(Category::Admin) {
+            assert!(wanted(&filter).contains(&format!("'{id}'")), "{id}");
+        }
+        for id in action_ids(Category::Login) {
+            assert!(!wanted(&filter).contains(&format!("'{id}'")), "{id}");
+        }
+        for id in known_action_ids() {
+            assert!(excluded(&filter).contains(&format!("'{id}'")), "{id}");
+        }
+        let both = category_filter(&[Category::Login, Category::Admin]).unwrap();
+        for id in action_ids(Category::Login) {
+            assert!(wanted(&both).contains(&format!("'{id}'")), "{id}");
+        }
+        for id in action_ids(Category::Ddl) {
+            assert!(!wanted(&both).contains(&format!("'{id}'")), "{id}");
+        }
     }
 
     #[test]
@@ -1235,13 +1258,12 @@ mod tests {
         // ALST is mapped to admin, so the admin filter must name it as a wanted id:
         // the NOT IN list alone would drop it. Unknown ids stay in through that list.
         let filter = category_filter(&[Category::Admin]).unwrap();
-        assert!(filter.starts_with("(action_id IN ('ALST') OR "), "{filter}");
+        assert!(filter.starts_with("(action_id IN ('ALST',"), "{filter}");
         assert!(filter.contains("action_id NOT IN ("), "{filter}");
         // A subset without admin excludes it, like any other admin action.
-        assert_eq!(
-            category_filter(&[Category::Login]).unwrap(),
-            "(action_id IN ('LGIS', 'LGIF', 'LGO'))"
-        );
+        let login = category_filter(&[Category::Login]).unwrap();
+        assert!(login.contains("'LGIS'"), "{login}");
+        assert!(!login.contains("'ALST'"), "{login}");
         // No filter at all keeps it.
         assert_eq!(category_filter(&[]), None);
     }
@@ -1281,10 +1303,9 @@ mod tests {
         let sql = poll_sql(&[Category::Login], true, false, &[]);
         assert!(sql.contains("FROM sys.fn_get_audit_file(@P1, DEFAULT, DEFAULT)"));
         assert!(sql.contains(" WHERE (event_time > @P3 OR "), "{sql}");
-        assert!(
-            sql.contains(") AND (action_id IN ('LGIS', 'LGIF', 'LGO'))"),
-            "{sql}"
-        );
+        assert!(sql.contains(") AND (action_id IN ("), "{sql}");
+        assert!(sql.contains("'LGIS'") && sql.contains("'AUTH'"), "{sql}");
+        assert!(!sql.contains("'SL'"), "{sql}");
         assert!(sql.ends_with(ORDER));
         // Without a cursor there is only the category filter.
         let first = poll_sql(&[Category::Login], false, false, &[]);
@@ -1318,7 +1339,7 @@ mod tests {
         let preds = build_predicates(&[], first_exclusion_param(true));
         let sql = poll_sql(&[Category::Login], true, true, &preds.sql);
         assert!(
-            sql.contains(") AND (action_id IN ('LGIS', 'LGIF', 'LGO')) AND NOT ("),
+            sql.contains(") AND (action_id IN (") && sql.contains(")) AND NOT ("),
             "{sql}"
         );
         assert!(sql.contains("= @P7)"), "{sql}");
