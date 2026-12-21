@@ -117,6 +117,9 @@ impl AuditService for Mock {
     type DownloadAgentUpdateStream =
         tokio_stream::Iter<std::vec::IntoIter<Result<DownloadAgentUpdateResponse, Status>>>;
 
+    // The mock stream yields tonic's Status as its error type; boxing it would not
+    // match the generated trait signature.
+    #[allow(clippy::result_large_err)]
     async fn download_agent_update(
         &self,
         _: Request<DownloadAgentUpdateRequest>,

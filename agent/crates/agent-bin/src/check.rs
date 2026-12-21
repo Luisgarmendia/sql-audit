@@ -1,7 +1,10 @@
 //! `--check`: read-only diagnostics of the local setup. Never prints secrets.
 
 use crate::config::{Config, SourceKind};
-use agent_core::{check_sql_server, probe_endpoint, AuditFiles, SqlAuth, SqlConnection, TlsConfig};
+use agent_core::{
+    check_sql_server, discover_audits, probe_endpoint, selected_paths, AuditFiles,
+    AuditPathSetting, SqlAuth, SqlConnection, TlsConfig,
+};
 use std::path::Path;
 use std::time::Duration;
 
@@ -38,6 +41,48 @@ fn describe(conn: &SqlConnection) -> String {
     }
 }
 
+/// Checks every audit path of the setting; AUTO discovers them first.
+async fn check_sql(conn: &SqlConnection, setting: &AuditPathSetting) -> bool {
+    let paths = match setting {
+        AuditPathSetting::Patterns(paths) => paths.clone(),
+        AuditPathSetting::Auto { exclude } => match discover_audits(conn).await {
+            Ok(entries) => selected_paths(&entries, exclude),
+            Err(e) => {
+                println!("[FAIL] audit discovery: {e}");
+                return false;
+            }
+        },
+    };
+    if paths.is_empty() {
+        println!("[WARN] no enabled file audits to check");
+        return true;
+    }
+    let mut ok = true;
+    for audit_path in paths {
+        match check_sql_server(conn, &audit_path).await {
+            Err(e) => {
+                ok = false;
+                println!("[FAIL] SQL Server {}: {e}", describe(conn));
+            }
+            Ok(r) => {
+                println!(
+                    "[OK]   SQL Server {}: connected as {}",
+                    describe(conn),
+                    r.login
+                );
+                match r.audit {
+                    Ok(a) => println!("{}", audit_path_line(&audit_path, &a)),
+                    Err(e) => {
+                        ok = false;
+                        println!("[FAIL] audit path {audit_path}: {e}");
+                    }
+                }
+            }
+        }
+    }
+    ok
+}
+
 /// Runs every check, prints a summary and returns whether all passed.
 pub async fn run(cfg: &Config, config_file: Option<&Path>, warnings: &[String]) -> bool {
     let mut ok = true;
@@ -51,30 +96,16 @@ pub async fn run(cfg: &Config, config_file: Option<&Path>, warnings: &[String]) 
     }
     println!("[INFO] instance id: {}", cfg.instance_id);
 
-    match (cfg.source, cfg.sql.as_ref(), cfg.audit_path.as_deref()) {
-        (SourceKind::SqlServer, Some(conn), Some(audit_path)) => {
-            match check_sql_server(conn, audit_path).await {
-                Err(e) => {
-                    ok = false;
-                    println!("[FAIL] SQL Server {}: {e}", describe(conn));
-                }
-                Ok(r) => {
-                    println!(
-                        "[OK]   SQL Server {}: connected as {}",
-                        describe(conn),
-                        r.login
-                    );
-                    match r.audit {
-                        Ok(a) => println!("{}", audit_path_line(audit_path, &a)),
-                        Err(e) => {
-                            ok = false;
-                            println!("[FAIL] audit path {audit_path}: {e}");
-                        }
-                    }
-                }
+    if cfg.source == SourceKind::SqlServer {
+        match (cfg.sql.as_ref(), cfg.audit_path.as_ref()) {
+            (Some(conn), Some(setting)) => ok &= check_sql(conn, setting).await,
+            _ => {
+                ok = false;
+                println!("[FAIL] SQL Server: missing SQL connection settings or AUDIT_PATH");
             }
         }
-        _ => println!("[INFO] SQL Server: skipped (source is mock)"),
+    } else {
+        println!("[INFO] SQL Server: skipped (source is mock)");
     }
 
     let tls = TlsConfig {

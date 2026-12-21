@@ -3,6 +3,7 @@
 //! Pipeline: [`Source`] -> [`DiskBuffer`] (S8) -> [`Reporter`] (gRPC to controld).
 
 mod apply;
+mod audit_paths;
 mod buffer;
 mod client;
 mod exclusions;
@@ -19,6 +20,12 @@ pub use apply::{
     is_rejected, record_rejected, record_staged, staged_file_path, Applier, ApplyError, Clock,
     FileOps, RealFs, RealVersionProbe, StartupAction, SystemClock, VersionProbe,
     CONFIRMATION_TIMEOUT, MAX_ATTEMPTS, VERSION_PROBE_TIMEOUT,
+};
+pub use audit_paths::{
+    audit_entries, audit_pattern, discover_audits, discovery_json, discovery_report,
+    path_state_path, selected_paths, AuditCatalogRow, AuditDiscovery, AuditEntry, AuditPathSetting,
+    MultiPathConfig, MultiPathSource, PathChange, PathSet, SqlServerDiscovery,
+    REDISCOVERY_INTERVAL,
 };
 pub use buffer::{AsyncBuffer, BufferError, DiskBuffer};
 pub use client::{

@@ -202,6 +202,11 @@ pub fn category_selected(allowed: &[Category], category: Category) -> bool {
     allowed.is_empty() || allowed.contains(&category)
 }
 
+/// Canonical event id: `<instance_id>-<sequence_no>`, stable across replays.
+pub(crate) fn event_id(instance_id: &str, sequence_no: u64) -> String {
+    format!("{instance_id}-{sequence_no}")
+}
+
 /// Builds the canonical event for `row`. `sequence_no` is assigned by the caller.
 /// The event id is `<instance_id>-<sequence_no>`, so a replayed row keeps its id.
 pub fn normalize(row: &AuditRow, instance_id: &str, sequence_no: u64) -> AuditEvent {
@@ -230,7 +235,7 @@ pub fn normalize(row: &AuditRow, instance_id: &str, sequence_no: u64) -> AuditEv
     });
     let utc = row.event_time.and_utc();
     AuditEvent {
-        id: format!("{instance_id}-{sequence_no}"),
+        id: event_id(instance_id, sequence_no),
         occurred_at: Some(Timestamp {
             seconds: utc.timestamp(),
             nanos: i32::try_from(utc.timestamp_subsec_nanos()).unwrap_or(0),

@@ -3,7 +3,7 @@
 //! The config file (`agent.conf`) is `KEY=VALUE` lines; see [`parse_conf`].
 
 use agent_core::pb::Category;
-use agent_core::{Secret, SqlAuth, SqlConnection, StartFrom};
+use agent_core::{AuditPathSetting, Secret, SqlAuth, SqlConnection, StartFrom};
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -39,6 +39,7 @@ const FILE_KEYS: &[&str] = &[
     "SQL_PASSWORD",
     "SQL_TRUST_CERT",
     "AUDIT_PATH",
+    "AUDIT_EXCLUDE",
     "POLL_SECONDS",
     "START_FROM",
     "CATEGORIES",
@@ -65,6 +66,7 @@ const FLAGS: &[(&str, &str)] = &[
     ("--sql-user", "SQL_USER"),
     ("--sql-trust-cert", "SQL_TRUST_CERT"),
     ("--audit-path", "AUDIT_PATH"),
+    ("--audit-exclude", "AUDIT_EXCLUDE"),
     ("--poll-seconds", "POLL_SECONDS"),
     ("--start-from", "START_FROM"),
     ("--categories", "CATEGORIES"),
@@ -95,8 +97,9 @@ pub struct Config {
     pub source: SourceKind,
     /// How to reach SQL Server; set when `source` is `SqlServer`. Secrets are redacted in `Debug`.
     pub sql: Option<SqlConnection>,
-    /// `sys.fn_get_audit_file` file pattern, e.g. `C:\SQLAudit\*.sqlaudit`.
-    pub audit_path: Option<String>,
+    /// Audit paths to read: explicit patterns, or AUTO discovery (optionally
+    /// excluding audit names). Required for the sqlserver source.
+    pub audit_path: Option<AuditPathSetting>,
     pub poll_seconds: u64,
     pub start_from: StartFrom,
     /// Categories to collect; empty means all.
@@ -109,6 +112,8 @@ pub struct Invocation {
     pub config: Config,
     /// `--check`: diagnose and exit instead of running.
     pub check: bool,
+    /// `--discover-audits`: print the SQL Server audits as JSON and exit.
+    pub discover_audits: bool,
     /// `--peek <n>`: print the next `n` mapped events without advancing the cursor.
     pub peek: Option<usize>,
     /// The config file that was loaded, if any.
@@ -122,6 +127,7 @@ pub struct Invocation {
 struct Flags {
     values: BTreeMap<&'static str, String>,
     check: bool,
+    discover_audits: bool,
     peek: Option<usize>,
 }
 
@@ -132,6 +138,10 @@ impl Flags {
         while let Some(flag) = args.next() {
             if flag == "--check" {
                 flags.check = true;
+                continue;
+            }
+            if flag == "--discover-audits" {
+                flags.discover_audits = true;
                 continue;
             }
             if flag == "--peek" {
@@ -248,6 +258,13 @@ impl Layers {
         self.get(&[key]).map(|(v, _)| v)
     }
 
+    /// True when a layer sets `key` to an empty value (normally treated as unset).
+    fn has_empty(&self, key: &str) -> bool {
+        [&self.flags, &self.env, &self.file]
+            .iter()
+            .any(|map| map.get(key).is_some_and(|v| v.trim().is_empty()))
+    }
+
     /// Non-blank value, if any.
     fn set(&self, key: &str) -> Option<&str> {
         self.text(key).map(str::trim).filter(|v| !v.is_empty())
@@ -299,6 +316,38 @@ fn parse_categories(value: &str) -> Result<Vec<Category>> {
         }
     }
     Ok(out)
+}
+
+/// Splits a `;`-separated setting, trimming entries and dropping repeats.
+fn split_list(value: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in value
+        .split(';')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+    {
+        if !out.iter().any(|seen| seen == part) {
+            out.push(part.to_string());
+        }
+    }
+    out
+}
+
+/// Parses `AUDIT_PATH`: one pattern, a `;` list, or `AUTO` (with `AUDIT_EXCLUDE`).
+fn parse_audit_path(value: &str, exclude: &str) -> Result<AuditPathSetting> {
+    let parts = split_list(value);
+    if parts.is_empty() {
+        bail!("AUDIT_PATH must not be empty");
+    }
+    if parts.iter().any(|part| part == "AUTO") {
+        if parts.len() > 1 {
+            bail!("AUDIT_PATH=AUTO cannot be combined with explicit patterns");
+        }
+        return Ok(AuditPathSetting::Auto {
+            exclude: split_list(exclude),
+        });
+    }
+    Ok(AuditPathSetting::Patterns(parts))
 }
 
 fn build_sql(l: &Layers) -> Result<SqlConnection> {
@@ -400,9 +449,16 @@ impl Config {
             Some("sqlserver") => SourceKind::SqlServer,
             Some(_) => bail!("source must be mock or sqlserver"),
         };
-        let audit_path = l.set("AUDIT_PATH").map(str::to_string);
-        let sql = if source == SourceKind::SqlServer {
-            if audit_path.is_none() {
+        let audit_path = match l.get(&["AUDIT_PATH"]) {
+            Some((value, _)) => Some(parse_audit_path(
+                value,
+                l.text("AUDIT_EXCLUDE").unwrap_or_default(),
+            )?),
+            None if l.has_empty("AUDIT_PATH") => bail!("AUDIT_PATH must not be empty"),
+            None => None,
+        };
+        let sql = if source == SourceKind::SqlServer || flags.discover_audits {
+            if source == SourceKind::SqlServer && audit_path.is_none() && !flags.discover_audits {
                 bail!("AUDIT_PATH (--audit-path) is required for the sqlserver source");
             }
             Some(build_sql(l)?)
@@ -440,6 +496,7 @@ impl Config {
                 categories,
             },
             check: flags.check,
+            discover_audits: flags.discover_audits,
             peek: flags.peek,
             config_file: None,
             warnings,
@@ -514,6 +571,137 @@ mod tests {
 
     fn from_file(text: &str) -> Result<Config> {
         build(&[], &[], Some(("/cfg", text))).map(|i| i.config)
+    }
+
+    #[test]
+    fn audit_path_parses_single_list_auto_exclude_and_trimming() {
+        assert_eq!(
+            parse_audit_path(" C:\\a\\*.sqlaudit ", "").unwrap(),
+            AuditPathSetting::Patterns(vec!["C:\\a\\*.sqlaudit".into()])
+        );
+        assert_eq!(
+            parse_audit_path(
+                "C:\\a\\*.sqlaudit; D:\\b\\*.sqlaudit ;C:\\a\\*.sqlaudit;",
+                ""
+            )
+            .unwrap(),
+            AuditPathSetting::Patterns(vec![
+                "C:\\a\\*.sqlaudit".into(),
+                "D:\\b\\*.sqlaudit".into()
+            ])
+        );
+        assert_eq!(
+            parse_audit_path("AUTO", "").unwrap(),
+            AuditPathSetting::Auto { exclude: vec![] }
+        );
+        assert_eq!(
+            parse_audit_path("AUTO", " A ; B;A ").unwrap(),
+            AuditPathSetting::Auto {
+                exclude: vec!["A".into(), "B".into()]
+            }
+        );
+        assert!(parse_audit_path("", "").is_err());
+        assert!(parse_audit_path("   ", "").is_err());
+        assert!(parse_audit_path("AUTO;C:\\a\\*.sqlaudit", "").is_err());
+    }
+
+    #[test]
+    fn audit_path_configures_single_list_auto_and_exclude() {
+        let base = ["--source", "sqlserver", "--sql-conn", "Server=h"];
+        let with = |extra: &[&str]| {
+            let mut args = base.to_vec();
+            args.extend_from_slice(extra);
+            parse(&args, &[]).unwrap().audit_path.unwrap()
+        };
+        assert_eq!(
+            with(&["--audit-path", "C:\\a\\*.sqlaudit"]),
+            AuditPathSetting::Patterns(vec!["C:\\a\\*.sqlaudit".into()])
+        );
+        assert_eq!(
+            with(&["--audit-path", "C:\\a\\*.sqlaudit;D:\\b\\*.sqlaudit"]),
+            AuditPathSetting::Patterns(vec![
+                "C:\\a\\*.sqlaudit".into(),
+                "D:\\b\\*.sqlaudit".into()
+            ])
+        );
+        assert_eq!(
+            with(&["--audit-path", "AUTO"]),
+            AuditPathSetting::Auto { exclude: vec![] }
+        );
+        assert_eq!(
+            with(&["--audit-path", "AUTO", "--audit-exclude", "A;B"]),
+            AuditPathSetting::Auto {
+                exclude: vec!["A".into(), "B".into()]
+            }
+        );
+        // AUDIT_EXCLUDE is applied only in AUTO mode.
+        assert_eq!(
+            with(&["--audit-path", "C:\\a\\*.sqlaudit", "--audit-exclude", "A"]),
+            AuditPathSetting::Patterns(vec!["C:\\a\\*.sqlaudit".into()])
+        );
+        // The file accepts both keys without an unknown-key warning.
+        let inv = build(
+            &[],
+            &[],
+            Some((
+                "/cfg",
+                "SOURCE=sqlserver\nSQL_AUTH=sql\nSQL_USER=u\nSQL_PASSWORD=p\nAUDIT_PATH=AUTO\nAUDIT_EXCLUDE=A\n",
+            )),
+        )
+        .unwrap();
+        assert_eq!(
+            inv.config.audit_path,
+            Some(AuditPathSetting::Auto {
+                exclude: vec!["A".into()]
+            })
+        );
+        assert!(inv.warnings.is_empty(), "{:?}", inv.warnings);
+    }
+
+    #[test]
+    fn empty_audit_path_is_rejected() {
+        for value in ["", "   ", "; ;"] {
+            let args = [
+                "--source",
+                "sqlserver",
+                "--sql-conn",
+                "Server=h",
+                "--audit-path",
+                value,
+            ];
+            assert!(parse(&args, &[]).is_err(), "{value:?} was accepted");
+        }
+        assert!(from_file(
+            "SOURCE=sqlserver\nSQL_AUTH=sql\nSQL_USER=u\nSQL_PASSWORD=p\nAUDIT_PATH=\n"
+        )
+        .is_err());
+        assert!(parse(
+            &[
+                "--source",
+                "sqlserver",
+                "--sql-conn",
+                "Server=h",
+                "--audit-path",
+                "AUTO;C:\\a\\*.sqlaudit"
+            ],
+            &[]
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn discover_audits_needs_sql_but_no_audit_path() {
+        let inv = build(&["--discover-audits", "--sql-conn", "Server=h"], &[], None).unwrap();
+        assert!(inv.discover_audits);
+        assert_eq!(inv.config.audit_path, None);
+        assert!(inv.config.sql.is_some());
+        // Without the flag the sqlserver source still requires a path.
+        assert!(build(
+            &["--source", "sqlserver", "--sql-conn", "Server=h"],
+            &[],
+            None
+        )
+        .is_err());
     }
 
     #[test]
