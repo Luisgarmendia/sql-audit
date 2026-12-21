@@ -5,6 +5,7 @@
 mod args;
 mod conf;
 mod core;
+mod discovery;
 mod elevate;
 #[path = "../common/handoff.rs"]
 mod handoff;

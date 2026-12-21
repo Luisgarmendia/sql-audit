@@ -6,12 +6,14 @@ use std::time::Duration;
 
 use gpui::{
     div, prelude::*, px, rgb, size, App, Bounds, Context, Div, FocusHandle, FontWeight,
-    KeyDownEvent, MouseButton, Render, Window, WindowBounds, WindowDecorations, WindowOptions,
+    KeyDownEvent, MouseButton, Render, ScrollHandle, Window, WindowBounds, WindowDecorations,
+    WindowOptions,
 };
 use gpui_platform::application;
 
 use crate::conf::Conf;
 use crate::core::{self, Session, DEFAULT_INSTALL_DIR};
+use crate::discovery::{self, Discovery};
 use crate::log;
 use crate::titlebar;
 
@@ -100,6 +102,11 @@ enum Item {
     User,
     Password,
     Trust,
+    Discover,
+    AutoDetect,
+    SelectAll,
+    SelectNone,
+    AuditRow(usize),
     Audit,
     Cat(usize),
     Start,
@@ -145,17 +152,9 @@ impl Form {
         }
     }
 
-    fn validate(&self) -> Result<(), String> {
-        if self.host.trim().is_empty() {
-            return Err("SQL host is required".into());
-        }
-        if self.port.trim().parse::<u16>().is_err() {
-            return Err("SQL port must be a number between 0 and 65535".into());
-        }
-        if self.sql_auth && self.user.trim().is_empty() {
-            return Err("SQL login requires a user".into());
-        }
-        if self.audit.trim().is_empty() {
+    fn validate_with_audit(&self, audit: String) -> Result<(), String> {
+        self.validate_connection()?;
+        if audit.trim().is_empty() {
             return Err("Audit path is required".into());
         }
         if !self.cats.iter().any(|c| *c) {
@@ -167,7 +166,21 @@ impl Form {
         Ok(())
     }
 
-    fn apply(&self, conf: &mut Conf) {
+    /// The SQL connection fields only: discovery needs a connection but no audit path.
+    fn validate_connection(&self) -> Result<(), String> {
+        if self.host.trim().is_empty() {
+            return Err("SQL host is required".into());
+        }
+        if self.port.trim().parse::<u16>().is_err() {
+            return Err("SQL port must be a number between 0 and 65535".into());
+        }
+        if self.sql_auth && self.user.trim().is_empty() {
+            return Err("SQL login requires a user".into());
+        }
+        Ok(())
+    }
+
+    fn apply_connection(&self, conf: &mut Conf) {
         conf.set("SQL_HOST", self.host.trim());
         conf.set("SQL_PORT", self.port.trim());
         conf.set("SQL_AUTH", if self.sql_auth { "sql" } else { "windows" });
@@ -176,6 +189,10 @@ impl Form {
             conf.set("SQL_PASSWORD", &self.password);
         }
         conf.set("SQL_TRUST_CERT", if self.trust { "true" } else { "false" });
+    }
+
+    fn apply(&self, conf: &mut Conf) {
+        self.apply_connection(conf);
         conf.set("AUDIT_PATH", self.audit.trim());
         let cats: Vec<&str> = CATEGORIES
             .iter()
@@ -208,13 +225,27 @@ impl Form {
         }
     }
 
-    fn items(&self) -> Vec<Item> {
+    fn items(&self, discovery: Option<&Discovery>) -> Vec<Item> {
         let mut v = vec![Item::Host, Item::Port, Item::Auth];
         if self.sql_auth {
             v.push(Item::User);
             v.push(Item::Password);
         }
         v.push(Item::Trust);
+        v.push(Item::Discover);
+        if let Some(discovery) = discovery {
+            v.push(Item::AutoDetect);
+            v.push(Item::SelectAll);
+            v.push(Item::SelectNone);
+            v.extend(
+                discovery
+                    .audits()
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, audit)| audit.file_audit)
+                    .map(|(index, _)| Item::AuditRow(index)),
+            );
+        }
         v.push(Item::Audit);
         v.extend((0..CATEGORIES.len()).map(Item::Cat));
         v.push(Item::Start);
@@ -242,6 +273,10 @@ struct Wizard {
     success: bool,
     /// Set when the window was asked to close during an install; shows the confirm bar.
     confirm_close: bool,
+    discovery: Option<Discovery>,
+    discovering: bool,
+    discovery_error: Option<String>,
+    discovery_scroll: ScrollHandle,
 }
 
 impl Wizard {
@@ -291,6 +326,10 @@ impl Wizard {
             running: false,
             success: false,
             confirm_close: false,
+            discovery: None,
+            discovering: false,
+            discovery_error: None,
+            discovery_scroll: ScrollHandle::new(),
         }
     }
 
@@ -316,12 +355,19 @@ impl Wizard {
                 self.error = None;
             }
             Step::Config => {
-                if let Err(e) = self.form.validate() {
+                let mut conf = self.conf.clone();
+                self.form.apply(&mut conf);
+                if let Some(discovery) = &self.discovery {
+                    discovery.apply(&mut conf);
+                }
+                let audit = conf.get("AUDIT_PATH").unwrap_or_default();
+                if let Err(e) = self.form.validate_with_audit(audit.clone()) {
                     log::warn(format!("configuration invalid: {e}"));
                     self.error = Some(e);
                 } else {
                     self.error = None;
-                    self.form.apply(&mut self.conf);
+                    self.conf = conf;
+                    self.form.audit = audit;
                     let saved = self.session.as_ref().map(|s| s.save_conf(&self.conf));
                     match saved {
                         Some(Ok(())) => {
@@ -444,16 +490,121 @@ impl Wizard {
         .detach();
     }
 
+    fn focus_item(&mut self, item: Item) {
+        self.focus = item;
+        if let Item::AuditRow(index) = item {
+            self.discovery_scroll.scroll_to_item(index);
+        }
+    }
+
+    /// Saves the connection fields, then runs the bundled agent's read-only
+    /// discovery on a thread; the UI keeps working and the step stays optional.
+    fn start_discovery(&mut self, cx: &mut Context<Self>) {
+        if self.discovering {
+            return;
+        }
+        if let Err(e) = self.form.validate_connection() {
+            self.error = Some(e);
+            cx.notify();
+            return;
+        }
+        self.form.apply_connection(&mut self.conf);
+        let Some(session) = &self.session else {
+            return;
+        };
+        if let Err(e) = session.save_conf(&self.conf) {
+            log::fail(&e);
+            self.error = Some(e);
+            cx.notify();
+            return;
+        }
+        let agent = session.agent_path();
+        let conf = session.conf_path();
+        let (tx, rx) = mpsc::channel();
+        self.discovering = true;
+        self.discovery_error = None;
+        self.error = None;
+        std::thread::spawn(move || {
+            let result = discovery::run_with(core::run_agent_capture, &agent, &conf);
+            let _ = tx.send(result);
+        });
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            match rx.try_recv() {
+                Ok(result) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.discovering = false;
+                        match result {
+                            Ok(audits) => {
+                                log::ok(format!("audit discovery: {} audit(s)", audits.len()));
+                                this.discovery = Some(Discovery::new(audits));
+                                this.discovery_error = None;
+                                if let Some(value) =
+                                    this.discovery.as_ref().and_then(Discovery::audit_value)
+                                {
+                                    this.form.audit = value;
+                                }
+                            }
+                            Err(e) => {
+                                log::fail(&e);
+                                this.discovery_error = Some(e);
+                            }
+                        }
+                        cx.notify();
+                    });
+                    break;
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.discovering = false;
+                        this.discovery_error =
+                            Some("El descubrimiento se interrumpió.".to_string());
+                        cx.notify();
+                    });
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     fn toggle(&mut self, item: Item) {
         match item {
             Item::Trust => self.form.trust = !self.form.trust,
             Item::Cat(i) => self.form.cats[i] = !self.form.cats[i],
             Item::Auth => self.form.sql_auth = !self.form.sql_auth,
             Item::Start => self.form.from_beginning = !self.form.from_beginning,
+            Item::AuditRow(i) => {
+                if let Some(discovery) = self.discovery.as_mut() {
+                    discovery.toggle(i);
+                }
+            }
+            Item::AutoDetect => {
+                if let Some(discovery) = self.discovery.as_mut() {
+                    discovery.toggle_auto();
+                }
+            }
+            Item::SelectAll => {
+                if let Some(discovery) = self.discovery.as_mut() {
+                    discovery.select_all();
+                }
+            }
+            Item::SelectNone => {
+                if let Some(discovery) = self.discovery.as_mut() {
+                    discovery.select_none();
+                }
+            }
             _ => {}
         }
-        if !self.form.items().contains(&self.focus) {
-            self.focus = Item::Auth;
+        if let Some(value) = self.discovery.as_ref().and_then(Discovery::audit_value) {
+            self.form.audit = value;
+        }
+        let items = self.form.items(self.discovery.as_ref());
+        if !items.contains(&self.focus) {
+            self.focus_item(Item::Auth);
         }
     }
 
@@ -466,13 +617,18 @@ impl Wizard {
                 return cx.notify();
             }
             "escape" => return self.cancel(cx),
-            "enter" if !event.is_held => return self.next(cx),
+            "enter" if !event.is_held => {
+                if self.step == Step::Config && self.focus == Item::Discover {
+                    return self.start_discovery(cx);
+                }
+                return self.next(cx);
+            }
             _ => {}
         }
         if self.step != Step::Config {
             return;
         }
-        let items = self.form.items();
+        let items = self.form.items(self.discovery.as_ref());
         let pos = items.iter().position(|i| *i == self.focus).unwrap_or(0);
         let primary = mods.control || mods.platform;
         if primary && key.eq_ignore_ascii_case("v") {
@@ -489,9 +645,9 @@ impl Wizard {
             return;
         }
         match key {
-            "tab" if mods.shift => self.focus = items[(pos + items.len() - 1) % items.len()],
-            "tab" | "down" => self.focus = items[(pos + 1) % items.len()],
-            "up" => self.focus = items[(pos + items.len() - 1) % items.len()],
+            "tab" if mods.shift => self.focus_item(items[(pos + items.len() - 1) % items.len()]),
+            "tab" | "down" => self.focus_item(items[(pos + 1) % items.len()]),
+            "up" => self.focus_item(items[(pos + items.len() - 1) % items.len()]),
             "backspace" => {
                 if let Some(f) = self.form.text_mut(self.focus) {
                     f.pop();
@@ -508,7 +664,13 @@ impl Wizard {
                     self.toggle(focus);
                 }
             }
-            "space" if self.form.text_mut(self.focus).is_none() => self.toggle(self.focus),
+            "space" if self.form.text_mut(self.focus).is_none() => {
+                if self.focus == Item::Discover {
+                    self.start_discovery(cx);
+                } else {
+                    self.toggle(self.focus);
+                }
+            }
             _ => match event.keystroke.key_char.as_deref() {
                 Some(t) if !t.chars().any(char::is_control) => {
                     if let Some(f) = self.form.text_mut(self.focus) {
@@ -585,7 +747,7 @@ impl Wizard {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
-                            this.focus = item;
+                            this.focus_item(item);
                             cx.notify();
                         }),
                     ),
@@ -611,7 +773,7 @@ impl Wizard {
         on: bool,
         radio: bool,
         cx: &mut Context<Self>,
-        set: fn(&mut Wizard),
+        set: impl Fn(&mut Wizard) + 'static,
     ) -> Div {
         let mark = match (radio, on) {
             (true, true) => "(●)",
@@ -623,8 +785,21 @@ impl Wizard {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
-                    this.focus = item;
+                    this.focus_item(item);
                     set(this);
+                    cx.notify();
+                }),
+            )
+    }
+
+    /// A clickable text chip (select all/none helpers).
+    fn chip(&self, item: Item, label: &'static str, cx: &mut Context<Self>) -> Div {
+        self.choice(label.to_string(), false, self.focus == item)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.focus_item(item);
+                    this.toggle(item);
                     cx.notify();
                 }),
             )
@@ -707,6 +882,7 @@ impl Wizard {
                     |w| w.form.trust = !w.form.trust,
                 )),
             ))
+            .child(self.render_discovery(cx))
             .child(self.text_field("Audit path", Item::Audit, cx));
         let mut cats = div();
         for (i, name) in CATEGORIES.iter().enumerate() {
@@ -717,15 +893,16 @@ impl Wizard {
                 false,
                 cx,
                 match i {
-                    0 => |w| w.form.cats[0] = !w.form.cats[0],
-                    1 => |w| w.form.cats[1] = !w.form.cats[1],
-                    2 => |w| w.form.cats[2] = !w.form.cats[2],
-                    3 => |w| w.form.cats[3] = !w.form.cats[3],
-                    _ => |w| w.form.cats[4] = !w.form.cats[4],
+                    0 => |w: &mut Wizard| w.form.cats[0] = !w.form.cats[0],
+                    1 => |w: &mut Wizard| w.form.cats[1] = !w.form.cats[1],
+                    2 => |w: &mut Wizard| w.form.cats[2] = !w.form.cats[2],
+                    3 => |w: &mut Wizard| w.form.cats[3] = !w.form.cats[3],
+                    _ => |w: &mut Wizard| w.form.cats[4] = !w.form.cats[4],
                 },
             ));
         }
-        col.child(self.row("Categories", cats))
+        let content = col
+            .child(self.row("Categories", cats))
             .child(
                 self.row(
                     "Start from",
@@ -745,7 +922,128 @@ impl Wizard {
                         )),
                 ),
             )
-            .child(self.text_field("Poll seconds", Item::Poll, cx))
+            .child(self.text_field("Poll seconds", Item::Poll, cx));
+        div().flex().flex_col().flex_1().min_h_0().child(
+            div()
+                .id("config-scroll")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(content),
+        )
+    }
+
+    fn render_discovery(&self, cx: &mut Context<Self>) -> Div {
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .p(px(8.0))
+            .border_1()
+            .border_color(rgb(LINE))
+            .bg(rgb(BG2))
+            .child(
+                div()
+                    .text_color(rgb(ACCENT))
+                    .child("Descubrir rutas de auditoría"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(self.button(
+                        if self.discovering {
+                            "Descubriendo…"
+                        } else {
+                            "Descubrir rutas"
+                        },
+                        !self.discovering,
+                        false,
+                        cx,
+                        discover_action,
+                    ))
+                    .child(
+                        div()
+                            .text_color(rgb(FAINT))
+                            .child("Solo lectura: no se modifica SQL Server."),
+                    ),
+            );
+        if let Some(error) = &self.discovery_error {
+            section = section.child(div().text_color(rgb(FAIL)).child(error.clone()));
+        }
+        if let Some(discovery) = &self.discovery {
+            section = section
+                .child(div().text_color(rgb(MUTED)).child(format!(
+                    "{} auditorías encontradas.",
+                    discovery.audits().len()
+                )))
+                .child(self.option(
+                    Item::AutoDetect,
+                    "Detectar nuevas rutas automáticamente",
+                    discovery.auto_detect(),
+                    false,
+                    cx,
+                    |w| w.toggle(Item::AutoDetect),
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(6.0))
+                        .child(self.chip(Item::SelectAll, "Todas", cx))
+                        .child(self.chip(Item::SelectNone, "Ninguna", cx)),
+                );
+            let mut rows = div()
+                .id("audit-rows")
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .max_h(px(150.0))
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&self.discovery_scroll);
+            for (index, audit) in discovery.audits().iter().enumerate() {
+                if audit.file_audit {
+                    let label = format!(
+                        "{} · {} · {}",
+                        audit.audit_name,
+                        audit.path,
+                        if audit.enabled {
+                            "habilitada"
+                        } else {
+                            "deshabilitada"
+                        }
+                    );
+                    rows = rows.child(self.option(
+                        Item::AuditRow(index),
+                        &label,
+                        discovery.selected(index),
+                        false,
+                        cx,
+                        move |w| w.toggle(Item::AuditRow(index)),
+                    ));
+                } else {
+                    rows = rows.child(div().px(px(8.0)).py(px(3.0)).text_color(rgb(FAINT)).child(
+                        format!(
+                            "[-] {} · log de aplicación/seguridad: no soportado",
+                            audit.audit_name
+                        ),
+                    ));
+                }
+            }
+            section = section.child(rows).child(div().text_color(rgb(FAINT)).child(
+                if discovery.auto_detect() {
+                    "Se guardará AUDIT_PATH=AUTO; las auditorías no seleccionadas se añadirán a AUDIT_EXCLUDE."
+                } else {
+                    "Se guardará AUDIT_PATH con las rutas seleccionadas separadas por ;."
+                },
+            ));
+        }
+        section
     }
 
     fn render_output(&self) -> Div {
@@ -831,6 +1129,11 @@ impl Wizard {
 
 fn open_log_action(_w: &mut Wizard, _cx: &mut Context<Wizard>) {
     let _ = log::open_log();
+}
+
+fn discover_action(w: &mut Wizard, cx: &mut Context<Wizard>) {
+    w.focus_item(Item::Discover);
+    w.start_discovery(cx);
 }
 
 fn heading(text: &str) -> Div {
@@ -972,6 +1275,53 @@ impl Render for Wizard {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::discovery::DiscoveredAudit;
+
+    #[test]
+    fn discovery_items_follow_the_supported_rows() {
+        let form = Form::from_conf(&Conf::parse(""));
+        let manual = form.items(None);
+        assert!(manual.contains(&Item::Discover));
+        assert!(!manual.contains(&Item::AutoDetect));
+        assert!(manual.contains(&Item::Audit));
+
+        let discovery = Discovery::new(vec![
+            DiscoveredAudit {
+                audit_name: "FileAudit".into(),
+                path: r"F:\A\*.sqlaudit".into(),
+                enabled: true,
+                file_audit: true,
+            },
+            DiscoveredAudit {
+                audit_name: "AppLog".into(),
+                path: String::new(),
+                enabled: true,
+                file_audit: false,
+            },
+        ]);
+        let items = form.items(Some(&discovery));
+        assert!(items.contains(&Item::AutoDetect));
+        assert!(items.contains(&Item::SelectAll));
+        assert!(items.contains(&Item::SelectNone));
+        assert!(items.contains(&Item::AuditRow(0)));
+        assert!(!items.contains(&Item::AuditRow(1)));
+    }
+
+    #[test]
+    fn auto_audit_path_is_valid_but_an_empty_one_is_not() {
+        let mut form = Form::from_conf(&Conf::parse(
+            "SQL_HOST=db1\nSQL_PORT=1433\nAUDIT_PATH=AUTO\n",
+        ));
+        form.cats[0] = true;
+        assert!(form.validate_with_audit(form.audit.clone()).is_ok());
+        form.audit.clear();
+        assert_eq!(
+            form.validate_with_audit(form.audit.clone()),
+            Err("Audit path is required".to_string())
+        );
+    }
+
     #[test]
     fn default_install_dir_matches_service_layout() {
         #[cfg(windows)]
