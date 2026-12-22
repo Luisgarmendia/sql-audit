@@ -230,6 +230,40 @@ fn ignores_a_version_that_is_not_the_staged_one() {
 }
 
 #[test]
+fn an_apply_request_before_staging_becomes_applicable_after_it() {
+    let env = Env::new();
+    let applier = env.applier("0.1.0");
+    assert!(matches!(
+        applier.check_apply("0.2.0"),
+        Err(ApplyError::NotApplicable(_))
+    ));
+    assert_eq!(applier.staged_version(), None);
+
+    env.stage("0.2.0", NEW);
+
+    assert_eq!(applier.staged_version().as_deref(), Some("0.2.0"));
+    applier.check_apply("0.2.0").unwrap();
+}
+
+#[test]
+fn a_refused_apply_request_does_not_disturb_rollback() {
+    let env = Env::new();
+    env.swapped("0.1.0", "0.2.0", 0);
+    let applier = env.applier("0.2.0");
+    applier.on_start();
+
+    assert!(matches!(
+        applier.check_apply("0.3.0"),
+        Err(ApplyError::NotApplicable(_))
+    ));
+    applier.rollback().unwrap();
+
+    assert_eq!(env.exe_bytes(), OLD);
+    assert!(env.pending().is_none());
+    assert!(is_rejected(&RealFs, &env.dir, "0.2.0"));
+}
+
+#[test]
 fn nothing_staged_applies_nothing() {
     let env = Env::new();
     let err = env.applier("0.1.0").apply("0.2.0").unwrap_err();

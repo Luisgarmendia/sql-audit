@@ -532,6 +532,15 @@ impl<F: FileOps, C: Clock> Applier<F, C> {
             && self.clock.now().saturating_sub(self.started) >= CONFIRMATION_TIMEOUT
     }
 
+    /// Version recorded for the staged file, if any. An apply request for this
+    /// version is retried as soon as it appears, without waiting for the backoff.
+    pub fn staged_version(&self) -> Option<String> {
+        let bytes = self.fs.read(&self.dir.join(STAGED_META)).ok()?;
+        serde_json::from_slice::<StagedMeta>(&bytes)
+            .ok()
+            .map(|meta| meta.version)
+    }
+
     /// Re-verifies that `named` is the staged version and that the staged file
     /// still matches its recorded size and sha256 (S26, S30).
     pub fn check_apply(&self, named: &str) -> Result<(), ApplyError> {

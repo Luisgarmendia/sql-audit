@@ -13,7 +13,7 @@ use crate::apply::{
     check_binary_version, is_rejected, record_rejected, record_staged, RealFs, RealVersionProbe,
     VersionFault, VersionProbe,
 };
-use crate::client::{open_channel, sleep_or_stop, TlsConfig};
+use crate::client::{open_channel, TlsConfig};
 use crate::pb::audit_service_client::AuditServiceClient;
 use crate::pb::{
     DownloadAgentUpdateRequest, DownloadAgentUpdateResponse, GetAgentUpdateInfoRequest,
@@ -163,8 +163,14 @@ impl AgentUpdater {
     }
 
     /// Runs until `shutdown` turns true (or its sender is dropped): checks now,
-    /// then waits one interval after every attempt, successful or not.
-    pub async fn run(&self, mut shutdown: watch::Receiver<bool>) {
+    /// then waits one interval after every attempt, successful or not. A newly
+    /// named operator target wakes the wait and stages it immediately, so an
+    /// apply request never waits for the next hourly check.
+    pub async fn run(
+        &self,
+        mut shutdown: watch::Receiver<bool>,
+        mut targets: watch::Receiver<Option<String>>,
+    ) {
         loop {
             if *shutdown.borrow() {
                 return;
@@ -179,11 +185,56 @@ impl AgentUpdater {
                 Ok(None) => {}
                 Err(error) => tracing::warn!(
                     error = %error,
-                    "agent update check failed; will retry next interval"
+                    "agent update check failed; will retry later"
                 ),
             }
-            if sleep_or_stop(self.interval, &mut shutdown).await {
+            if !self.wait_for_next_check(&mut shutdown, &mut targets).await {
                 return;
+            }
+        }
+    }
+
+    /// Waits for the check interval, a newly named target, or shutdown.
+    /// Returns false when the agent is shutting down.
+    async fn wait_for_next_check(
+        &self,
+        shutdown: &mut watch::Receiver<bool>,
+        targets: &mut watch::Receiver<Option<String>>,
+    ) -> bool {
+        let sleep = tokio::time::sleep(self.interval);
+        tokio::pin!(sleep);
+        let mut targets_open = true;
+        loop {
+            if targets_open {
+                tokio::select! {
+                    () = &mut sleep => return true,
+                    changed = shutdown.changed() => {
+                        if changed.is_err() || *shutdown.borrow() {
+                            return false;
+                        }
+                    }
+                    changed = targets.changed() => {
+                        if changed.is_err() {
+                            // No more target updates; keep the interval only.
+                            targets_open = false;
+                        } else if targets.borrow().is_some() {
+                            tracing::info!(
+                                target = targets.borrow().as_deref().unwrap_or_default(),
+                                "agent update target named; checking now"
+                            );
+                            return true;
+                        }
+                    }
+                }
+            } else {
+                tokio::select! {
+                    () = &mut sleep => return true,
+                    changed = shutdown.changed() => {
+                        if changed.is_err() || *shutdown.borrow() {
+                            return false;
+                        }
+                    }
+                }
             }
         }
     }
@@ -495,6 +546,110 @@ fn compare_numeric(a: &str, b: &str) -> std::cmp::Ordering {
     a.len().cmp(&b.len()).then_with(|| a.cmp(b))
 }
 
+/// Apply attempts allowed for one named target before it is abandoned.
+pub const APPLY_MAX_ATTEMPTS: u32 = 8;
+/// First retry delay after a refused apply request; doubles per attempt.
+pub const APPLY_RETRY_INITIAL: Duration = Duration::from_secs(30);
+/// Retry delay cap.
+pub const APPLY_RETRY_MAX: Duration = Duration::from_secs(5 * 60);
+
+/// Bounded retry state for the operator's apply request when the named
+/// version is not staged yet. Pure: callers pass monotonic time.
+#[derive(Debug, Default)]
+pub struct ApplyRequest {
+    target: Option<String>,
+    attempts: u32,
+    next_at: Duration,
+    abandoned: bool,
+    /// A staged match re-arms the budget once, not on every heartbeat.
+    credited_staged: Option<String>,
+}
+
+/// What the heartbeat observer should do for the named version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApplyStep {
+    /// Try to apply now.
+    Attempt,
+    /// Keep the request and try again after `retry_in`.
+    Wait { retry_in: Duration },
+    /// The bounded attempts are exhausted for this target.
+    GaveUp,
+}
+
+/// Result of a failed apply attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApplyOutcome {
+    /// Another attempt is scheduled after `retry_in`.
+    Retry { attempts: u32, retry_in: Duration },
+    /// No more attempts for this target.
+    GaveUp { attempts: u32 },
+}
+
+impl ApplyRequest {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The heartbeat named `version`; `staged` is the version on disk, if any.
+    pub fn named(&mut self, version: &str, now: Duration, staged: Option<&str>) -> ApplyStep {
+        if self.target.as_deref() != Some(version) {
+            self.target = Some(version.to_string());
+            self.attempts = 0;
+            self.next_at = now;
+            self.abandoned = false;
+            self.credited_staged = None;
+        }
+        if staged == Some(version) && self.credited_staged.as_deref() != Some(version) {
+            self.credited_staged = Some(version.to_string());
+            self.attempts = 0;
+            self.next_at = now;
+            self.abandoned = false;
+        }
+        if self.abandoned {
+            return ApplyStep::GaveUp;
+        }
+        if now >= self.next_at {
+            ApplyStep::Attempt
+        } else {
+            ApplyStep::Wait {
+                retry_in: self.next_at - now,
+            }
+        }
+    }
+
+    /// The last attempt failed; schedules the next one or gives up.
+    pub fn failed(&mut self, now: Duration) -> ApplyOutcome {
+        self.attempts = self.attempts.saturating_add(1);
+        if self.attempts >= APPLY_MAX_ATTEMPTS {
+            self.abandoned = true;
+            return ApplyOutcome::GaveUp {
+                attempts: self.attempts,
+            };
+        }
+        let retry_in = retry_delay(self.attempts);
+        self.next_at = now + retry_in;
+        ApplyOutcome::Retry {
+            attempts: self.attempts,
+            retry_in,
+        }
+    }
+
+    /// The apply was accepted; forgets the request.
+    pub fn succeeded(&mut self) {
+        self.target = None;
+        self.attempts = 0;
+        self.next_at = Duration::ZERO;
+        self.abandoned = false;
+        self.credited_staged = None;
+    }
+}
+
+/// Exponential backoff after `attempts` failed applies, capped.
+fn retry_delay(attempts: u32) -> Duration {
+    let factor = 1u32 << attempts.saturating_sub(1).min(8);
+    (APPLY_RETRY_INITIAL * factor).min(APPLY_RETRY_MAX)
+}
+
 /// Lowercase hex encoding of `bytes`, the form `GetAgentUpdateInfo` reports `sha256` in.
 fn to_hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -506,7 +661,92 @@ fn to_hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::strictly_newer;
+    use super::{strictly_newer, ApplyOutcome, ApplyRequest, ApplyStep, APPLY_MAX_ATTEMPTS};
+    use std::time::Duration;
+
+    #[test]
+    fn an_apply_request_before_staging_waits_then_rearms_when_staged() {
+        let mut request = ApplyRequest::new();
+        let start = Duration::ZERO;
+        assert_eq!(request.named("0.2.0", start, None), ApplyStep::Attempt);
+        assert_eq!(
+            request.failed(start),
+            ApplyOutcome::Retry {
+                attempts: 1,
+                retry_in: Duration::from_secs(30)
+            }
+        );
+        assert_eq!(
+            request.named("0.2.0", Duration::from_secs(10), None),
+            ApplyStep::Wait {
+                retry_in: Duration::from_secs(20)
+            }
+        );
+        // The updater staged the exact target: retry now, before the backoff.
+        assert_eq!(
+            request.named("0.2.0", Duration::from_secs(10), Some("0.2.0")),
+            ApplyStep::Attempt
+        );
+    }
+
+    #[test]
+    fn a_newer_target_supersedes_and_resets_the_retry_budget() {
+        let mut request = ApplyRequest::new();
+        let start = Duration::ZERO;
+        assert_eq!(request.named("0.2.0", start, None), ApplyStep::Attempt);
+        request.failed(start);
+        assert_eq!(
+            request.named("0.3.0", start + Duration::from_secs(1), None),
+            ApplyStep::Attempt
+        );
+    }
+
+    #[test]
+    fn retries_are_bounded_and_staging_rearms_only_once() {
+        let mut request = ApplyRequest::new();
+        let mut now = Duration::ZERO;
+        assert_eq!(request.named("0.2.0", now, None), ApplyStep::Attempt);
+        let mut last_retry = 0;
+        loop {
+            match request.failed(now) {
+                ApplyOutcome::Retry { attempts, retry_in } => {
+                    last_retry = attempts;
+                    now += retry_in;
+                    assert_eq!(request.named("0.2.0", now, None), ApplyStep::Attempt);
+                }
+                ApplyOutcome::GaveUp { attempts } => {
+                    assert_eq!(attempts, APPLY_MAX_ATTEMPTS);
+                    break;
+                }
+            }
+        }
+        assert_eq!(last_retry, APPLY_MAX_ATTEMPTS - 1);
+        // A target that was abandoned stays abandoned without new staging.
+        assert_eq!(request.named("0.2.0", now, None), ApplyStep::GaveUp);
+        // Staging the exact target re-arms it exactly once.
+        assert_eq!(
+            request.named("0.2.0", now, Some("0.2.0")),
+            ApplyStep::Attempt
+        );
+        assert_eq!(
+            request.named("0.2.0", now, Some("0.2.0")),
+            ApplyStep::Attempt
+        );
+    }
+
+    #[test]
+    fn staging_another_version_does_not_rearm() {
+        let mut request = ApplyRequest::new();
+        assert_eq!(
+            request.named("0.2.0", Duration::ZERO, None),
+            ApplyStep::Attempt
+        );
+        request.failed(Duration::ZERO);
+        assert!(matches!(
+            request.named("0.2.0", Duration::from_secs(1), Some("0.1.9")),
+            ApplyStep::Wait { .. }
+        ));
+    }
 
     #[test]
     fn strictly_newer_matches_the_control_plane_rules() {

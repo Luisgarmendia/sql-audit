@@ -3,15 +3,16 @@
 
 use crate::config::{Config, SourceKind};
 use agent_core::{
-    staging_dir, AgentUpdater, Applier, AsyncBuffer, AuditPathSetting, BufferError, ClientConfig,
-    DiskBuffer, FileRuleStore, HeartbeatObserver, LogBuffer, MockSource, MultiPathConfig,
-    MultiPathSource, RealFs, Reporter, SharedCategories, SharedExclusions, Source, SqlServerConfig,
-    StartupAction, SystemClock, TlsConfig, HEARTBEAT_INTERVAL,
+    staging_dir, AgentUpdater, Applier, ApplyOutcome, ApplyRequest, ApplyStep, AsyncBuffer,
+    AuditPathSetting, BufferError, ClientConfig, Clock, DiskBuffer, FileRuleStore,
+    HeartbeatObserver, LogBuffer, MockSource, MultiPathConfig, MultiPathSource, RealFs, Reporter,
+    SharedCategories, SharedExclusions, Source, SqlServerConfig, StartupAction, SystemClock,
+    TlsConfig, HEARTBEAT_INTERVAL,
 };
 use anyhow::{Context, Result};
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 
@@ -137,9 +138,15 @@ pub async fn run(
         };
         match trigger {
             Trigger::Apply(version) => match applier.apply(&version) {
-                Ok(()) => anyhow::bail!(
-                    "agent updated to {version}; exiting so service recovery restarts it"
-                ),
+                Ok(()) => {
+                    tracing::info!(
+                        version = %version,
+                        "agent update applied; exiting so service recovery restarts it"
+                    );
+                    anyhow::bail!(
+                        "agent updated to {version}; exiting so service recovery restarts it"
+                    )
+                }
                 Err(error) => {
                     tracing::error!(%error, "agent update not applied; keeping the current version");
                 }
@@ -230,6 +237,9 @@ async fn run_pipeline(
         Some(logs) => reporter.with_logs(logs),
         None => reporter,
     };
+    let (target_tx, target_rx) = watch::channel::<Option<String>>(None);
+    let apply_request = Mutex::new(ApplyRequest::new());
+    let request_clock = SystemClock::new();
     let reporter = match &applier {
         Some(applier) => {
             let applier = applier.clone();
@@ -239,13 +249,69 @@ async fn run_pipeline(
                 if named.is_empty() {
                     return;
                 }
-                match applier.check_apply(named) {
-                    Ok(()) => {
-                        let _ = trigger_tx.send(Trigger::Apply(named.to_string()));
+                // The updater stages this exact target without waiting for its
+                // hourly check.
+                let _ = target_tx.send_if_modified(|target| {
+                    if target.as_deref() == Some(named) {
+                        false
+                    } else {
+                        *target = Some(named.to_string());
+                        true
                     }
-                    Err(error) => {
-                        tracing::warn!(version = %named, %error, "ignoring update request")
-                    }
+                });
+                let staged = applier.staged_version();
+                let step = match apply_request.lock() {
+                    Ok(mut request) => request.named(named, request_clock.now(), staged.as_deref()),
+                    Err(_) => return,
+                };
+                match step {
+                    ApplyStep::Attempt => match applier.check_apply(named) {
+                        Ok(()) => {
+                            if let Ok(mut request) = apply_request.lock() {
+                                request.succeeded();
+                            }
+                            tracing::info!(
+                                version = %named,
+                                "agent update request accepted; applying it"
+                            );
+                            let _ = trigger_tx.send(Trigger::Apply(named.to_string()));
+                        }
+                        Err(error) => {
+                            let outcome = apply_request
+                                .lock()
+                                .map(|mut request| request.failed(request_clock.now()));
+                            match outcome {
+                                Ok(ApplyOutcome::Retry { attempts, retry_in }) => tracing::warn!(
+                                    version = %named,
+                                    %error,
+                                    attempts,
+                                    retry_in_ms =
+                                        u64::try_from(retry_in.as_millis()).unwrap_or(u64::MAX),
+                                    "ignoring update request"
+                                ),
+                                Ok(ApplyOutcome::GaveUp { attempts }) => tracing::warn!(
+                                    version = %named,
+                                    %error,
+                                    attempts,
+                                    "giving up on update request"
+                                ),
+                                Err(_) => tracing::warn!(
+                                    version = %named,
+                                    %error,
+                                    "ignoring update request"
+                                ),
+                            }
+                        }
+                    },
+                    ApplyStep::Wait { retry_in } => tracing::debug!(
+                        version = %named,
+                        retry_in_ms = u64::try_from(retry_in.as_millis()).unwrap_or(u64::MAX),
+                        "update request is waiting for its retry"
+                    ),
+                    ApplyStep::GaveUp => tracing::debug!(
+                        version = %named,
+                        "update request was already abandoned"
+                    ),
                 }
             }))
         }
@@ -265,7 +331,7 @@ async fn run_pipeline(
     });
     let update_task = tokio::spawn({
         let stop = stop_rx.clone();
-        async move { updater.run(stop).await }
+        async move { updater.run(stop, target_rx).await }
     });
 
     let timeout_task = applier
