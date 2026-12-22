@@ -250,7 +250,7 @@ func (s *server) handleLDAPTest(w http.ResponseWriter, r *http.Request) {
 		writeCodedError(w, http.StatusForbidden, "user is not in an allowed group", "not_in_group")
 	case err != nil:
 		s.log.Warn("directory test failed", "error", err)
-		writeCodedError(w, http.StatusBadGateway, "directory test failed: "+err.Error(), auth.ErrorCode(err))
+		writeCodedError(w, http.StatusBadGateway, "directory test failed: "+err.Error(), auth.ErrorCode(err), auth.CertHosts(err)...)
 	default:
 		writeJSON(w, http.StatusOK, ldapTestResponse{OK: true, User: user})
 	}
@@ -296,7 +296,7 @@ func (s *server) handleLDAPGroups(w http.ResponseWriter, r *http.Request) {
 	groups, err := searcher.SearchGroups(r.Context(), toAuthConfig(cur), query, maxGroupResults+1)
 	if err != nil {
 		s.log.Warn("directory group search failed", "error", err)
-		writeCodedError(w, http.StatusBadGateway, "directory group search failed: "+err.Error(), auth.ErrorCode(err))
+		writeCodedError(w, http.StatusBadGateway, "directory group search failed: "+err.Error(), auth.ErrorCode(err), auth.CertHosts(err)...)
 		return
 	}
 	out := ldapGroupsResponse{Groups: groups}
