@@ -1627,6 +1627,7 @@ pub struct ControlPlane {
     loading: bool,
     error: Option<String>,
     last_updated: Option<SystemTime>,
+    account_menu_open: bool,
     /// Last `GET /api/update` answer, its in-flight state and fetch error.
     update_status: Option<api::UpdateStatus>,
     update_loading: bool,
@@ -1726,6 +1727,7 @@ impl ControlPlane {
             loading: false,
             error: startup_error,
             last_updated: None,
+            account_menu_open: false,
             update_status: None,
             update_loading: false,
             update_error: None,
@@ -2229,7 +2231,6 @@ impl ControlPlane {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.refresh_update(cx);
         if self.view == View::Dashboard {
             self.refresh_dashboard(cx);
         }
@@ -2866,6 +2867,10 @@ impl ControlPlane {
     }
 
     fn escape(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.account_menu_open) {
+            cx.notify();
+            return;
+        }
         if self.notice.take().is_some() | self.confirm_delete.take().is_some() {
             cx.notify();
             return;
@@ -4979,8 +4984,17 @@ impl ControlPlane {
             .bg(rgb(theme().bg2))
             .border_r_1()
             .border_color(rgb(theme().line))
-            .child(div().flex().flex_col().py(px(8.0)).children(nav))
-            .child(div().flex_1())
+            .child(
+                div()
+                    .id("sidebar-nav")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .py(px(8.0))
+                    .children(nav),
+            )
             .child(self.render_sidebar_footer(now, cx))
     }
 
@@ -5088,72 +5102,20 @@ impl ControlPlane {
         )
     }
 
+    /// Sidebar footer: only the compact account row (and its menu).
     fn render_sidebar_footer(&self, now: SystemTime, cx: &mut Context<Self>) -> Div {
-        let (dot_color, status) = if self.unauthorized {
-            (theme().danger, "no autorizado".to_string())
-        } else if self.error.is_some() {
-            (theme().danger, "sin conexión".to_string())
-        } else if self.snapshot.is_some() {
-            if self.loading {
-                (theme().warn, "actualizando…".to_string())
-            } else {
-                (theme().success, "conectado".to_string())
-            }
-        } else if self.loading {
-            (theme().warn, "conectando…".to_string())
-        } else {
-            (theme().faint, "inactivo".to_string())
-        };
         div()
             .flex()
+            .flex_none()
             .flex_col()
             .gap(px(4.0))
-            .px(px(16.0))
-            .py(px(12.0))
+            .px(px(12.0))
+            .py(px(8.0))
             .border_t_1()
             .border_color(rgb(theme().line))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(px(6.0))
-                            .rounded_full()
-                            .bg(rgb(dot_color)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgb(theme().text))
-                            .child(status),
-                    ),
-            )
-            .child(self.render_update_status(now, cx))
-            .child(
-                div()
-                    .text_size(px(10.5))
-                    .text_color(rgb(theme().muted))
-                    .child(format::format_freshness(self.last_updated, now)),
-            )
             .children(self.render_user_menu(cx))
-            .child(
-                action_button("sidebar-theme", theme_toggle_label(), theme().accent)
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx))),
-            )
-            .child(
-                action_button("sidebar-refresh", "↻ Actualizar (r)", theme().text)
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-            )
-            .child(
-                div()
-                    .text_size(px(10.0))
-                    .text_color(rgb(theme().faint))
-                    .truncate()
-                    .child(self.api_base.clone()),
-            )
+            // The update block stays here until it moves to Settings.
+            .child(self.render_update_status(now, cx))
     }
 
     fn render_main(&self, now: DateTime<Utc>, cx: &mut Context<Self>) -> Div {
@@ -7228,7 +7190,13 @@ impl ControlPlane {
         }
     }
 
-    fn render_status_bar(&self) -> Div {
+    fn render_status_bar(&self, now: SystemTime, cx: &mut Context<Self>) -> Div {
+        let (dot_color, status) = connection_status(
+            self.unauthorized,
+            self.error.is_some(),
+            self.snapshot.is_some(),
+            self.loading,
+        );
         let view = self.view.label().to_lowercase();
         let filters = self.filters_summary();
         let len = self.current_len();
@@ -7277,15 +7245,58 @@ impl ControlPlane {
             .text_size(px(10.5))
             .child(
                 div()
+                    .flex()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_color(rgb(theme().muted))
-                    .child(left),
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(6.0))
+                            .max_w(px(280.0))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .size(px(6.0))
+                                    .rounded_full()
+                                    .bg(rgb(dot_color)),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_color(rgb(theme().text))
+                                    .child(format!("{status} · {}", self.api_base)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(rgb(theme().muted))
+                            .child(left),
+                    ),
             )
             .child(
                 div()
+                    .flex()
                     .flex_none()
+                    .items_center()
+                    .gap(px(8.0))
+                    .text_color(rgb(theme().muted))
+                    .child(format::format_freshness(self.last_updated, now))
+                    .child(
+                        action_button("status-refresh", "↻ r", theme().text)
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
                     .text_color(rgb(theme().muted))
                     .child(self.key_hints()),
             )
@@ -7318,7 +7329,7 @@ impl Render for ControlPlane {
                     .h_full()
                     .child(self.render_main(now, cx))
                     .children(self.render_notice(cx))
-                    .child(self.render_status_bar()),
+                    .child(self.render_status_bar(system_now, cx)),
             );
         if self.needs_login() {
             content = self.render_login_screen(cx);
@@ -7936,6 +7947,30 @@ fn render_preview_panel(
         );
     }
     body
+}
+
+/// Connection state shown in the status bar: dot color and label.
+fn connection_status(
+    unauthorized: bool,
+    has_error: bool,
+    has_snapshot: bool,
+    loading: bool,
+) -> (u32, &'static str) {
+    if unauthorized {
+        (theme().danger, "no autorizado")
+    } else if has_error {
+        (theme().danger, "sin conexión")
+    } else if has_snapshot {
+        if loading {
+            (theme().warn, "actualizando…")
+        } else {
+            (theme().success, "conectado")
+        }
+    } else if loading {
+        (theme().warn, "conectando…")
+    } else {
+        (theme().faint, "inactivo")
+    }
 }
 
 fn theme_toggle_label() -> String {
@@ -10888,6 +10923,19 @@ fn render_loading_state(api_base: &str) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connection_status_keeps_the_sidebar_states() {
+        let label = |unauthorized, error, snapshot, loading| {
+            connection_status(unauthorized, error, snapshot, loading).1
+        };
+        assert_eq!(label(true, true, true, true), "no autorizado");
+        assert_eq!(label(false, true, true, true), "sin conexión");
+        assert_eq!(label(false, false, true, true), "actualizando…");
+        assert_eq!(label(false, false, true, false), "conectado");
+        assert_eq!(label(false, false, false, true), "conectando…");
+        assert_eq!(label(false, false, false, false), "inactivo");
+    }
 
     #[test]
     fn nav_shortcuts_follow_position_in_view_all() {

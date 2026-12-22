@@ -429,34 +429,80 @@ impl ControlPlane {
             )
     }
 
-    /// Name, role / method and "Cerrar sesión" in the sidebar footer.
+    /// Compact account row (name + role badge); activating it opens a menu
+    /// with the login method, the theme toggle and "Cerrar sesión".
     pub(super) fn render_user_menu(&self, cx: &mut Context<Self>) -> Option<Div> {
         let session = self.session.as_ref()?;
+        let mut root = div().flex().flex_col().gap(px(4.0));
+        if self.account_menu_open {
+            root = root.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .p(px(6.0))
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(rgb(theme().line2))
+                    .bg(rgb(theme().bg3))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(rgb(theme().muted))
+                            .whitespace_normal()
+                            .child(session.method_line()),
+                    )
+                    .child(
+                        action_button("sidebar-theme", theme_toggle_label(), theme().accent)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx))),
+                    )
+                    .child(
+                        action_button("sidebar-logout", "Cerrar sesión", theme().warn).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.account_menu_open = false;
+                                this.logout(cx);
+                            }),
+                        ),
+                    ),
+            );
+        }
         Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(3.0))
-                .py(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(theme().text))
-                        .truncate()
-                        .child(session.user.shown_name().to_string()),
-                )
-                .child(
-                    div()
-                        .text_size(px(10.5))
-                        .text_color(rgb(theme().muted))
-                        .whitespace_normal()
-                        .child(session.summary()),
-                )
-                .child(
-                    action_button("sidebar-logout", "Cerrar sesión", theme().warn)
-                        .on_click(cx.listener(|this, _, _, cx| this.logout(cx))),
-                ),
+            root.child(
+                div()
+                    .id("sidebar-account")
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.0))
+                    .h(px(28.0))
+                    .px(px(6.0))
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(rgb(theme().hover)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.account_menu_open = !this.account_menu_open;
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(theme().text))
+                            .child(session.user.shown_name().to_string()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .px(px(6.0))
+                            .rounded_sm()
+                            .bg(rgb(theme().accent_soft))
+                            .text_size(px(10.0))
+                            .text_color(rgb(theme().accent))
+                            .child(session.user.role.label()),
+                    ),
+            ),
         )
     }
 
