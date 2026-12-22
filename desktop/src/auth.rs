@@ -133,9 +133,9 @@ impl Session {
         self.expires_at.is_some_and(|expires| expires <= now)
     }
 
-    /// "Administrador · Directorio (LDAP)" line of the user menu.
-    pub fn summary(&self) -> String {
-        format!("{} · {}", self.user.role.label(), self.method.label())
+    /// Login method line of the account menu (the role is the row's badge).
+    pub fn method_line(&self) -> &'static str {
+        self.method.label()
     }
 }
 
@@ -589,6 +589,22 @@ mod tests {
     }
 
     #[test]
+    fn method_line_names_only_the_login_method() {
+        let session = Session {
+            user: user(Role::Admin),
+            method: Method::AdminToken,
+            expires_at: None,
+        };
+        assert_eq!(session.method_line(), "Token de administrador");
+        assert!(!session.method_line().contains(Role::Admin.label()));
+        let ldap = Session {
+            method: Method::Ldap,
+            ..session
+        };
+        assert_eq!(ldap.method_line(), "Directorio (LDAP)");
+    }
+
+    #[test]
     fn login_body_trims_the_user_and_keeps_the_password_as_typed() {
         assert_eq!(
             login_body("  CONTOSO\\jdoe ", " p@ss "),
@@ -624,7 +640,7 @@ mod tests {
         assert_eq!(session.user.role, Role::Admin);
         assert_eq!(session.user.shown_name(), "Luis");
         assert_eq!(session.expires_at, Some(at("2026-12-16T20:00:00Z")));
-        assert_eq!(session.summary(), "Administrador · Directorio (LDAP)");
+        assert_eq!(session.method_line(), "Directorio (LDAP)");
     }
 
     #[test]
@@ -648,13 +664,13 @@ mod tests {
         .unwrap();
         assert_eq!(me.user.role, Role::Viewer);
         assert_eq!(me.user.shown_name(), "u");
-        assert_eq!(me.summary(), "Lector · Directorio (LDAP)");
+        assert_eq!(me.method_line(), "Directorio (LDAP)");
         let token =
             parse_me(br#"{"user":{"username":"admin","role":"admin"},"method":"admin_token"}"#)
                 .unwrap();
         assert_eq!(token.method, Method::AdminToken);
         assert_eq!(token.expires_at, None);
-        assert_eq!(token.summary(), "Administrador · Token de administrador");
+        assert_eq!(token.method_line(), "Token de administrador");
     }
 
     #[test]
