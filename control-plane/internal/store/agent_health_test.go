@@ -80,3 +80,38 @@ func TestReplaceAgentAuditHealth(t *testing.T) {
 		t.Fatalf("got = %+v", got)
 	}
 }
+
+func TestAgentHealthState(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "hs.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	if got, err := s.ListAgentHealthState(ctx); err != nil || len(got) != 0 {
+		t.Fatalf("empty = %+v, %v", got, err)
+	}
+	at := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	notified := at.Add(time.Second)
+	if err := s.SaveAgentHealthState(ctx, AgentHealthState{AgentID: "ag1", Status: "warn", ChangedAt: at, NotifiedAt: &notified}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveAgentHealthState(ctx, AgentHealthState{AgentID: "ag2", Status: "ok", ChangedAt: at}); err != nil {
+		t.Fatal(err)
+	}
+	// Upsert replaces the row of the same agent.
+	later := at.Add(time.Hour)
+	if err := s.SaveAgentHealthState(ctx, AgentHealthState{AgentID: "ag1", Status: "critical", ChangedAt: later}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ListAgentHealthState(ctx)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("list = %+v, %v", got, err)
+	}
+	if g := got["ag1"]; g.Status != "critical" || !g.ChangedAt.Equal(later) || g.NotifiedAt != nil {
+		t.Fatalf("ag1 = %+v", g)
+	}
+	if g := got["ag2"]; g.Status != "ok" || !g.ChangedAt.Equal(at) || g.NotifiedAt != nil {
+		t.Fatalf("ag2 = %+v", g)
+	}
+}

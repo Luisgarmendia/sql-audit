@@ -1,0 +1,165 @@
+package health
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/sqlaudit/control-plane/internal/rules"
+	"github.com/sqlaudit/control-plane/internal/store"
+)
+
+// OnlineWindow is how recent an agent's last heartbeat must be to count as online.
+const OnlineWindow = 2 * time.Minute
+
+// DefaultInterval is how often the monitor evaluates every agent.
+const DefaultInterval = 60 * time.Second
+
+const notifyRuleName = "audit_health"
+
+// MonitorStore is the persistence the Monitor needs.
+type MonitorStore interface {
+	ListAgents(ctx context.Context) ([]store.Agent, error)
+	ListAgentAuditHealth(ctx context.Context) (map[string][]store.AuditHealth, error)
+	LoadHealthNotify(ctx context.Context) (store.HealthNotify, error)
+	ListAgentHealthState(ctx context.Context) (map[string]store.AgentHealthState, error)
+	SaveAgentHealthState(ctx context.Context, st store.AgentHealthState) error
+}
+
+// Monitor evaluates every non-revoked agent and announces status changes
+// through the configured channel: one message per change to warn or critical
+// and one when the agent recovers to ok. The last status of each agent is
+// persisted, so repeated checks and restarts do not resend.
+type Monitor struct {
+	Store     MonitorStore
+	Notifiers map[string]rules.Notifier
+	// PublicURL is the optional console base URL used for the message link.
+	PublicURL string
+	Logger    *slog.Logger
+	// Now defaults to time.Now.
+	Now func() time.Time
+}
+
+// Run checks immediately and then every interval until ctx is cancelled.
+func (m *Monitor) Run(ctx context.Context, interval time.Duration) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		if err := m.Check(ctx); err != nil && ctx.Err() == nil {
+			m.logger().Warn("audit health check failed", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// Check evaluates all agents once. An agent whose notification could not be
+// delivered keeps its previous state and is retried on the next check; other
+// agents are still processed and the errors are joined.
+func (m *Monitor) Check(ctx context.Context) error {
+	now := m.now()
+	agents, err := m.Store.ListAgents(ctx)
+	if err != nil {
+		return err
+	}
+	audits, err := m.Store.ListAgentAuditHealth(ctx)
+	if err != nil {
+		return err
+	}
+	states, err := m.Store.ListAgentHealthState(ctx)
+	if err != nil {
+		return err
+	}
+	cfg, err := m.Store.LoadHealthNotify(ctx)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, a := range agents {
+		if !a.RevokedAt.IsZero() {
+			continue
+		}
+		online := !a.LastSeenAt.IsZero() && now.Sub(a.LastSeenAt) <= OnlineWindow
+		// An offline agent cannot have fresh data and Evaluate ignores lag for it,
+		// which would read as a recovery: keep its state until it is back.
+		if !online {
+			continue
+		}
+		res := Evaluate(audits[a.ID], online)
+		if res.Status == StatusUnknown {
+			continue
+		}
+		prev, known := states[a.ID]
+		if known && prev.Status == res.Status {
+			continue
+		}
+		next := store.AgentHealthState{AgentID: a.ID, Status: res.Status, ChangedAt: now}
+		// A first ok report is only a baseline; any other change is announced.
+		if (known || res.Status != StatusOK) && cfg.Channel != "none" {
+			if err := m.send(ctx, cfg, a, prev.Status, res, now); err != nil {
+				errs = append(errs, fmt.Errorf("notify health of agent %s: %w", a.ID, err))
+				continue
+			}
+			next.NotifiedAt = &now
+		}
+		if err := m.Store.SaveAgentHealthState(ctx, next); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (m *Monitor) send(ctx context.Context, cfg store.HealthNotify, a store.Agent, prev string, res Result, now time.Time) error {
+	nt, ok := m.Notifiers[cfg.Channel]
+	if !ok {
+		return fmt.Errorf("no notifier for channel %q", cfg.Channel)
+	}
+	subject := fmt.Sprintf("Salud de la auditoría de %s: %s", a.InstanceID, strings.ToUpper(res.Status))
+	status := "Estado: " + res.Status
+	if res.Status == StatusOK {
+		subject = fmt.Sprintf("Salud de la auditoría de %s: recuperada (OK)", a.InstanceID)
+		status = "Estado: ok (recuperada)"
+	}
+	if prev != "" {
+		status += " (antes: " + prev + ")"
+	}
+	lines := []string{"Instancia: " + a.InstanceID, status}
+	for _, r := range res.Reasons {
+		lines = append(lines, "- "+r.Message)
+	}
+	n := rules.Notification{
+		Rule:     store.AlarmRule{Name: notifyRuleName, NotifyChannel: cfg.Channel, NotifyTarget: cfg.Target},
+		GroupKey: a.InstanceID,
+		OpenedAt: now,
+		Subject:  subject,
+		Lines:    lines,
+	}
+	if base := strings.TrimRight(strings.TrimSpace(m.PublicURL), "/"); base != "" {
+		n.IncidentURL = base + "/?view=agents"
+	}
+	if err := nt.Notify(ctx, n); err != nil {
+		return err
+	}
+	m.logger().Info("audit health notification sent", "instance_id", a.InstanceID, "agent_id", a.ID, "status", res.Status, "channel", cfg.Channel)
+	return nil
+}
+
+func (m *Monitor) now() time.Time {
+	if m.Now != nil {
+		return m.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (m *Monitor) logger() *slog.Logger {
+	if m.Logger != nil {
+		return m.Logger
+	}
+	return slog.Default()
+}

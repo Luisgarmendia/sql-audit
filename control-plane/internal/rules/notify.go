@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/smtp"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,8 +41,13 @@ type Notification struct {
 	// IncidentID identifies the incident that was just opened.
 	IncidentID string
 	// IncidentURL links to the incident in the console; empty when no public
-	// console URL is configured.
+	// console URL is configured. Custom notifications use it for their console link.
 	IncidentURL string
+	// Subject and Lines, when Subject is set, replace the incident text with a
+	// custom message (audit health changes); the rule only names the channel
+	// and target.
+	Subject string
+	Lines   []string
 }
 
 // Notifier delivers a notification for a newly opened incident.
@@ -79,16 +85,35 @@ func NewWebhookNotifier() *WebhookNotifier {
 }
 
 type webhookPayload struct {
-	Rule        string `json:"rule"`
-	GroupKey    string `json:"group_key"`
-	EventCount  int    `json:"event_count"`
-	OpenedAt    string `json:"opened_at"`
-	IncidentID  string `json:"incident_id"`
-	IncidentURL string `json:"incident_url,omitempty"`
+	Rule        string   `json:"rule"`
+	GroupKey    string   `json:"group_key"`
+	EventCount  int      `json:"event_count"`
+	OpenedAt    string   `json:"opened_at"`
+	IncidentID  string   `json:"incident_id"`
+	IncidentURL string   `json:"incident_url,omitempty"`
+	Subject     string   `json:"subject,omitempty"`
+	Lines       []string `json:"lines,omitempty"`
 }
 
-func validHTTPURL(target string) bool {
-	return strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://")
+func validHTTPURL(target string) bool { return ValidateHTTPURL(target) == nil }
+
+// redactURLError drops the request URL from a *url.Error: webhook and Slack
+// URLs carry secret tokens and must never reach logs or API responses.
+func redactURLError(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return ue.Err
+	}
+	return err
+}
+
+// ValidateHTTPURL reports whether target is an http or https URL with a host.
+func ValidateHTTPURL(target string) error {
+	u, err := url.Parse(target)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("target must be an http or https URL")
+	}
+	return nil
 }
 
 func boundedContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
@@ -107,7 +132,7 @@ func (w *WebhookNotifier) Notify(ctx context.Context, n Notification) error {
 	}
 	body, err := json.Marshal(webhookPayload{Rule: n.Rule.Name, GroupKey: n.GroupKey,
 		EventCount: n.EventCount, OpenedAt: n.OpenedAt.UTC().Format(time.RFC3339),
-		IncidentID: n.IncidentID, IncidentURL: n.IncidentURL})
+		IncidentID: n.IncidentID, IncidentURL: n.IncidentURL, Subject: sanitizeLine(n.Subject), Lines: n.Lines})
 	if err != nil {
 		return fmt.Errorf("encode webhook payload: %w", err)
 	}
@@ -150,12 +175,12 @@ func (w *WebhookNotifier) Notify(ctx context.Context, n Notification) error {
 func postWebhook(ctx context.Context, client *http.Client, target string, body []byte) (bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
-		return false, fmt.Errorf("build webhook request: %w", err)
+		return false, fmt.Errorf("build webhook request: %w", redactURLError(err))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return ctx.Err() == nil, fmt.Errorf("post webhook: %w", err)
+		return ctx.Err() == nil, fmt.Errorf("post webhook: %w", redactURLError(err))
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, resp.Body)
@@ -175,6 +200,9 @@ func NewSlackNotifier() *SlackNotifier {
 }
 
 func notificationSubject(n Notification) string {
+	if n.Subject != "" {
+		return "[SQL Audit] " + sanitizeLine(n.Subject)
+	}
 	s := fmt.Sprintf("[SQL Audit] %s: %s (%d events)",
 		sanitizeLine(n.Rule.Name), sanitizeLine(n.GroupKey), n.EventCount)
 	if n.IncidentID != "" {
@@ -184,6 +212,16 @@ func notificationSubject(n Notification) string {
 }
 
 func slackSummary(n Notification) string {
+	if n.Subject != "" {
+		s := notificationSubject(n)
+		for _, l := range n.Lines {
+			s += "\n" + sanitizeLine(l)
+		}
+		if n.IncidentURL != "" {
+			s += "\n" + sanitizeLine(n.IncidentURL)
+		}
+		return s
+	}
 	s := fmt.Sprintf("[SQL Audit] %s: %s (%d events) opened at %s",
 		sanitizeLine(n.Rule.Name), sanitizeLine(n.GroupKey), n.EventCount, n.OpenedAt.UTC().Format(time.RFC3339))
 	if n.IncidentID != "" {
@@ -215,7 +253,7 @@ func (s *SlackNotifier) Notify(ctx context.Context, n Notification) error {
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("build slack request: %w", err)
+		return fmt.Errorf("build slack request: %w", redactURLError(err))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	client := s.Client
@@ -224,7 +262,7 @@ func (s *SlackNotifier) Notify(ctx context.Context, n Notification) error {
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("post slack: %w", err)
+		return fmt.Errorf("post slack: %w", redactURLError(err))
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, resp.Body)
@@ -366,6 +404,15 @@ func buildEmailMessage(from string, recipients []string, n Notification) []byte 
 	fmt.Fprintf(&b, "To: %s\r\n", strings.Join(recipients, ", "))
 	fmt.Fprintf(&b, "Subject: %s\r\n", notificationSubject(n))
 	b.WriteString("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n")
+	if n.Subject != "" {
+		for _, l := range n.Lines {
+			fmt.Fprintf(&b, "%s\r\n", sanitizeLine(l))
+		}
+		if n.IncidentURL != "" {
+			fmt.Fprintf(&b, "Link: %s\r\n", sanitizeLine(n.IncidentURL))
+		}
+		return []byte(b.String())
+	}
 	fmt.Fprintf(&b, "Rule: %s\r\n", sanitizeLine(n.Rule.Name))
 	fmt.Fprintf(&b, "Group: %s\r\n", sanitizeLine(n.GroupKey))
 	fmt.Fprintf(&b, "Events: %d\r\n", n.EventCount)

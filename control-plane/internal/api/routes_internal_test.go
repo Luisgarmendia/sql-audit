@@ -43,6 +43,7 @@ var routePolicy = map[string]struct{ public, viewerGET, viewerPOST bool }{
 	"/api/backup":                  {},
 	"/api/settings/smtp":           {},
 	"/api/settings/smtp/test":      {},
+	"/api/settings/health":         {},
 	"/api/settings/ldap":           {},
 	"/api/settings/ldap/test":      {},
 	"/api/settings/ldap/groups":    {},

@@ -124,3 +124,62 @@ func (s *Store) ListAgentAuditHealth(ctx context.Context) (map[string][]AuditHea
 	}
 	return out, nil
 }
+
+// AgentHealthState is the last health status the monitor recorded for an agent.
+type AgentHealthState struct {
+	AgentID   string
+	Status    string
+	ChangedAt time.Time
+	// NotifiedAt is when a notification for this status was delivered; nil when none was.
+	NotifiedAt *time.Time
+}
+
+// SaveAgentHealthState records the state of one agent, replacing its previous one.
+func (s *Store) SaveAgentHealthState(ctx context.Context, st AgentHealthState) error {
+	var notified *string
+	if st.NotifiedAt != nil {
+		v := st.NotifiedAt.UTC().Format(timeLayout)
+		notified = &v
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO agent_health_state (agent_id, status, changed_at, notified_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT (agent_id) DO UPDATE SET status = excluded.status,
+		changed_at = excluded.changed_at, notified_at = excluded.notified_at`,
+		st.AgentID, st.Status, st.ChangedAt.UTC().Format(timeLayout), notified); err != nil {
+		return fmt.Errorf("save health state of agent %s: %w", st.AgentID, err)
+	}
+	return nil
+}
+
+// ListAgentHealthState returns the recorded health state of every agent keyed by agent id.
+func (s *Store) ListAgentHealthState(ctx context.Context) (map[string]AgentHealthState, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT agent_id, status, changed_at, notified_at FROM agent_health_state`)
+	if err != nil {
+		return nil, fmt.Errorf("list agent health state: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]AgentHealthState{}
+	for rows.Next() {
+		var st AgentHealthState
+		var changed string
+		var notified sql.NullString
+		if err := rows.Scan(&st.AgentID, &st.Status, &changed, &notified); err != nil {
+			return nil, fmt.Errorf("scan agent health state: %w", err)
+		}
+		if st.ChangedAt, err = time.Parse(timeLayout, changed); err != nil {
+			return nil, fmt.Errorf("parse changed_at of agent %s: %w", st.AgentID, err)
+		}
+		if notified.Valid {
+			t, err := time.Parse(timeLayout, notified.String)
+			if err != nil {
+				return nil, fmt.Errorf("parse notified_at of agent %s: %w", st.AgentID, err)
+			}
+			st.NotifiedAt = &t
+		}
+		out[st.AgentID] = st
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate agent health state: %w", err)
+	}
+	return out, nil
+}

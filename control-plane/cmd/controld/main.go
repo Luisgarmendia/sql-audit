@@ -22,6 +22,7 @@ import (
 	"github.com/sqlaudit/control-plane/internal/api"
 	"github.com/sqlaudit/control-plane/internal/ca"
 	"github.com/sqlaudit/control-plane/internal/config"
+	"github.com/sqlaudit/control-plane/internal/health"
 	"github.com/sqlaudit/control-plane/internal/ingest"
 	pb "github.com/sqlaudit/control-plane/internal/pb/audit/v1"
 	"github.com/sqlaudit/control-plane/internal/rules"
@@ -328,6 +329,14 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		if err := engine.Run(engineCtx, cfg.RulesInterval); !errors.Is(err, context.Canceled) {
 			errC <- fmt.Errorf("rules engine: %w", err)
 		}
+	}()
+	healthMonitor := &health.Monitor{Store: st, Notifiers: notifiers, PublicURL: cfg.PublicURL, Logger: log}
+	healthCtx, stopHealth := context.WithCancel(ctx)
+	healthDone := make(chan struct{})
+	defer func() { stopHealth(); <-healthDone }()
+	go func() {
+		defer close(healthDone)
+		healthMonitor.Run(healthCtx, health.DefaultInterval)
 	}()
 	retentionCtx, stopRetention := context.WithCancel(ctx)
 	retentionDone := make(chan struct{})
