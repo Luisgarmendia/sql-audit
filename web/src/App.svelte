@@ -64,6 +64,9 @@
   let scriptsFor = $state(null); // instance whose SQL scripts panel is open
   let alarmsTick = $state(0);
   let alarmSummary = $state({ open: null, ack: null, rules: null });
+  let openIncidents = $state(null); // sidebar badge: open (not acknowledged) incidents
+  let incidentId = $state(initial.incident);
+  let incidentsSeq = 0;
 
   let lastUpdatedAt = $state(null);
   let nowMs = $state(Date.now());
@@ -532,6 +535,28 @@
     writeUrl();
   }
 
+  function setIncidentId(value) {
+    incidentId = value || "";
+    writeUrl();
+  }
+
+  // Open (not acknowledged) incident count for the sidebar badge; failures keep the last value.
+  async function loadOpenIncidents() {
+    const seq = ++incidentsSeq;
+    try {
+      const rows = await apiJSON("/api/incidents?status=open");
+      if (seq !== incidentsSeq) return;
+      openIncidents = Array.isArray(rows) ? rows.length : 0;
+    } catch {
+      /* keep the previous badge */
+    }
+  }
+
+  function openIncidentEvents(next) {
+    incidentId = "";
+    commitFilters(next, { reset: true });
+  }
+
   function openRuleEvents(rule) {
     const filter = (rule && rule.filter) || {};
     const next = {
@@ -558,7 +583,7 @@
 
   function writeUrl(replace = false) {
     if (typeof window === "undefined") return;
-    const qs = buildQuery({ view, filters, page });
+    const qs = buildQuery({ view, filters, page, incident: incidentId });
     const next = window.location.pathname + qs + window.location.hash;
     const current = window.location.pathname + window.location.search + window.location.hash;
     if (next === current) return;
@@ -574,6 +599,8 @@
     const label = filters.label.trim();
     if (label) params.set("label", label);
     if (filters.category) params.set("category", filters.category);
+    if (filters.principal) params.set("principal", filters.principal);
+    if (filters.client_host) params.set("client_host", filters.client_host);
     if (filters.outcome === "success") params.set("success", "true");
     else if (filters.outcome === "failed") params.set("success", "false");
     const q = filters.q.trim();
@@ -817,6 +844,7 @@
   function refreshAll() {
     clearError();
     alarmsTick++;
+    loadOpenIncidents();
     loadOverview();
     loadOptions();
     loadAgents();
@@ -983,6 +1011,7 @@
       ...(nextView === "dashboard" || nextView === "noise" ? { range: "24h" } : {}),
     };
     page = 1;
+    incidentId = "";
     serverPanel = null;
     scriptsFor = null;
     certPanel = null;
@@ -1023,6 +1052,7 @@
     view = next.view;
     filters = { ...next.filters };
     page = next.page;
+    incidentId = next.incident;
     serverPanel = null;
     scriptsFor = null;
     ruleFormOpen = false;
@@ -1224,6 +1254,7 @@
   }
 
   onMount(() => {
+    loadOpenIncidents();
     loadOverview();
     loadOptions();
     loadAgents();
@@ -1265,6 +1296,7 @@
     collapsed={sidebarCollapsed}
     drawer={narrow}
     open={drawerOpen}
+    badges={{ alarms: openIncidents }}
     onNavigate={navigate}
     onToggle={toggleSidebar}
     onClose={() => setDrawer(false)}
@@ -1541,6 +1573,10 @@
         rule={filters.rule}
         onRuleChange={setAlarmRule}
         onOpenEvents={openRuleEvents}
+        onOpenAudit={openIncidentEvents}
+        {incidentId}
+        onIncidentChange={setIncidentId}
+        onIncidentsChanged={loadOpenIncidents}
         now={nowMs}
         refreshToken={alarmsTick}
         instances={instances || []}

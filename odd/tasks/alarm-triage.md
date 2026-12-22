@@ -16,8 +16,8 @@ Turn the basic incident list into a triage experience in web and desktop: expand
 - T1 S2,S3,S4 control plane: incident detail, related events (+csv), breakdown, events principal/client_host filters — done (this commit)
 - T2 S5 control plane: attribution columns + notes table (migration 0016) + endpoints — done (this commit; independent verifier: S5 met)
 - T3 S8 control plane: incident id/link in notifications — done (this commit; --public-url / CONTROLD_PUBLIC_URL)
-- T4 S6,S7,S9 web UI — pending (after T1–T3)
-- T5 S6,S7,S9 desktop UI — pending (after T1–T3; parallel with T4)
+- T4 S6,S7,S9 web UI — done (tests; visual pending live backend)
+- T5 S6,S7,S9 desktop UI — done (tests; visual pending live backend)
 
 ## Log
 - L1 "revisemos el modulo de alertas pra ver como podemos mejorar el sistema, porque por ele momento solo es una gestion basica y me gustaria una mayor interacion al desplegar la alerta mostrar los eventos relacionados y demas cosas necesarias"
