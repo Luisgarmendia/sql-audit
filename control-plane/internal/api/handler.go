@@ -56,9 +56,10 @@ type server struct {
 	smtpKey []byte
 	smtpMu  sync.Mutex // serialises smtp settings writes
 
-	updateStatus  func() update.Status
-	updateApplier *update.Applier
-	servedVersion func(context.Context) string
+	updateStatus     func() update.Status
+	updateApplier    *update.Applier
+	updateDownloader update.Downloader
+	servedVersion    func(context.Context) string
 
 	dir        auth.Directory
 	now        func() time.Time
@@ -82,17 +83,18 @@ const agentOnlineWindow = 2 * time.Minute
 type Option func(*handlerOptions)
 
 type handlerOptions struct {
-	allowedHosts  []string
-	dataDir       string
-	smtp          *rules.SMTPSettings
-	smtpKey       []byte
-	dir           auth.Directory
-	now           func() time.Time
-	loginDelay    time.Duration
-	delaySet      bool
-	updateStatus  func() update.Status
-	updateApplier *update.Applier
-	servedVersion func(context.Context) string
+	allowedHosts     []string
+	dataDir          string
+	smtp             *rules.SMTPSettings
+	smtpKey          []byte
+	dir              auth.Directory
+	now              func() time.Time
+	loginDelay       time.Duration
+	delaySet         bool
+	updateStatus     func() update.Status
+	updateApplier    *update.Applier
+	updateDownloader update.Downloader
+	servedVersion    func(context.Context) string
 }
 
 // defaultLoginFailureDelay is the minimum duration of a failed login. It is
@@ -148,6 +150,12 @@ func WithUpdateApplier(a *update.Applier) Option {
 	return func(o *handlerOptions) { o.updateApplier = a }
 }
 
+// WithUpdateDownloader overrides the installer downloader behind
+// GET /api/update/installer (the zero value is the production default).
+func WithUpdateDownloader(d update.Downloader) Option {
+	return func(o *handlerOptions) { o.updateDownloader = d }
+}
+
 // WithSMTPSettings shares the live SMTP settings holder with the API and sets
 // the master key used to encrypt the stored SMTP password. When the key is
 // omitted the factory master key is used.
@@ -199,7 +207,7 @@ func newHandler(st Store, log *slog.Logger, deps *FactoryDeps, adminToken string
 		o.loginDelay = defaultLoginFailureDelay
 	}
 	s := &server{store: st, log: log, factory: deps, version: version.Current(), dataDir: o.dataDir, smtp: o.smtp, smtpKey: o.smtpKey,
-		updateStatus: o.updateStatus, servedVersion: o.servedVersion, updateApplier: o.updateApplier,
+		updateStatus: o.updateStatus, servedVersion: o.servedVersion, updateApplier: o.updateApplier, updateDownloader: o.updateDownloader,
 		dir: o.dir, now: o.now, throttle: auth.NewThrottle(), ipThrottle: auth.NewThrottleWithLimit(auth.ThrottleIPMaxFailures), loginDelay: o.loginDelay}
 	mux, policies := s.newMux()
 	return withHSTS(requireAllowedHosts(o.allowedHosts, s.authenticate(adminToken, mux, policies)))
@@ -234,6 +242,7 @@ func (s *server) routes() []route {
 		{"/api/agents/", s.handleAgentSub, accessAdmin},
 		{"/api/logs", s.handleLogs, accessReadOnly},
 		{"/api/update", s.handleUpdate, accessReadOnly},
+		{"/api/update/installer", s.handleUpdateInstaller, accessAdmin},
 		{"/api/update/apply", s.handleUpdateApply, accessAdmin},
 		{"/api/overview", s.handleOverview, accessReadOnly},
 		{"/api/dashboard", s.handleDashboard, accessReadOnly},

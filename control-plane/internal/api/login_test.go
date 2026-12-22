@@ -406,6 +406,7 @@ func TestViewerRoleEnforcement(t *testing.T) {
 		{"GET", "/api/settings/smtp"}, {"PUT", "/api/settings/smtp"}, {"POST", "/api/settings/smtp/test"},
 		{"GET", "/api/settings/ldap"}, {"PUT", "/api/settings/ldap"}, {"POST", "/api/settings/ldap/test"},
 		{"GET", "/api/instances/x/agent-bundle?os=linux"}, {"GET", "/api/instances/x/agent-installer?os=linux"},
+		{"GET", "/api/update/installer"},
 		{"GET", "/api/instances/x/scripts/some-script"},
 		{"POST", "/api/session"},
 	} {
