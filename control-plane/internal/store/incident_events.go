@@ -1,0 +1,200 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+)
+
+const (
+	// incidentTopLimit is the number of values each breakdown top lists.
+	incidentTopLimit = 5
+	// maxIncidentSeriesPoints bounds the per-bucket series of a breakdown.
+	maxIncidentSeriesPoints = 240
+)
+
+// IncidentScope selects the events of one incident: the rule filter, the
+// incident's group values and the half-open range [From, To), exactly the
+// conditions CountGroups applies.
+type IncidentScope struct {
+	Rule     AlarmRule
+	GroupKey string
+	From, To time.Time
+}
+
+// IncidentRange returns the range an incident is evaluated over: from
+// opened_at minus the rule window to closed_at, or now while it is active.
+func IncidentRange(inc Incident, r AlarmRule, now time.Time) (time.Time, time.Time) {
+	to := now.UTC()
+	if inc.ClosedAt != nil {
+		to = inc.ClosedAt.UTC()
+	}
+	return inc.OpenedAt.UTC().Add(-time.Duration(r.WindowSeconds) * time.Second), to
+}
+
+// ParseGroupKey decodes an incident group key into field -> value.
+func ParseGroupKey(key string) (map[string]string, error) {
+	group := map[string]string{}
+	if err := json.Unmarshal([]byte(key), &group); err != nil {
+		return nil, fmt.Errorf("parse group key: %w", err)
+	}
+	return group, nil
+}
+
+// conditions builds the WHERE clause. Group values compare against the same
+// COALESCE(column, empty) expressions the engine groups by, so an empty value
+// matches events without that field.
+func (sc IncidentScope) conditions() (string, []any, error) {
+	group, err := ParseGroupKey(sc.GroupKey)
+	if err != nil {
+		return "", nil, err
+	}
+	conds := []string{"occurred_at >= ?", "occurred_at < ?"}
+	args := []any{sc.From.UTC().Format(timeLayout), sc.To.UTC().Format(timeLayout)}
+	filterConds, filterArgs := alarmFilterConditions(sc.Rule.Filter)
+	conds = append(conds, filterConds...)
+	args = append(args, filterArgs...)
+	fields := make([]string, 0, len(group))
+	for f := range group {
+		if _, ok := groupColumns[f]; !ok {
+			return "", nil, fmt.Errorf("group key %s: field %q is not a group_by field", sc.GroupKey, f)
+		}
+		fields = append(fields, f)
+	}
+	sort.Strings(fields)
+	for i, col := range alarmGroupColumns(fields) {
+		conds = append(conds, col+" = ?")
+		args = append(args, group[fields[i]])
+	}
+	return "WHERE " + strings.Join(conds, " AND "), args, nil
+}
+
+// IncidentEvents returns the incident's events newest first plus the total
+// number of matches ignoring limit and offset. The caller bounds limit.
+func (s *Store) IncidentEvents(ctx context.Context, sc IncidentScope, limit, offset int) ([]Event, int, error) {
+	where, args, err := sc.conditions()
+	if err != nil {
+		return nil, 0, fmt.Errorf("incident events: %w", err)
+	}
+	return s.queryEventPage(ctx, where, args, limit, offset)
+}
+
+// ValueCount is a value and how many events carry it.
+type ValueCount struct {
+	Value string
+	Count int
+}
+
+// IncidentBreakdown summarizes an incident's events.
+type IncidentBreakdown struct {
+	Total        int
+	Actions      []ValueCount
+	Objects      []ValueCount
+	Databases    []ValueCount
+	ClientHosts  []ValueCount
+	Principals   []ValueCount
+	Bucket       time.Duration
+	SeriesStart  time.Time
+	SeriesCounts []int
+}
+
+// IncidentBreakdown returns the top values per field and the event counts per
+// time bucket over [From, To). The bucket is one minute, widened in whole
+// minutes so the series never exceeds maxIncidentSeriesPoints points.
+func (s *Store) IncidentBreakdown(ctx context.Context, sc IncidentScope) (IncidentBreakdown, error) {
+	where, args, err := sc.conditions()
+	if err != nil {
+		return IncidentBreakdown{}, fmt.Errorf("incident breakdown: %w", err)
+	}
+	var b IncidentBreakdown
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events `+where, args...).Scan(&b.Total); err != nil {
+		return IncidentBreakdown{}, fmt.Errorf("incident breakdown total: %w", err)
+	}
+	for _, t := range []struct {
+		column string
+		dest   *[]ValueCount
+	}{
+		{"action", &b.Actions}, {"object_name", &b.Objects}, {"database_name", &b.Databases},
+		{"client_host", &b.ClientHosts}, {"principal", &b.Principals},
+	} {
+		if *t.dest, err = s.incidentTop(ctx, where, args, t.column); err != nil {
+			return IncidentBreakdown{}, err
+		}
+	}
+	if err := s.incidentSeries(ctx, sc, where, args, &b); err != nil {
+		return IncidentBreakdown{}, err
+	}
+	return b, nil
+}
+
+// incidentTop lists the most frequent non-empty values of column (an internal
+// constant), ties broken by value.
+func (s *Store) incidentTop(ctx context.Context, where string, args []any, column string) ([]ValueCount, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT COALESCE(`+column+`, ''), COUNT(*) AS n FROM audit_events `+where+
+		` AND TRIM(COALESCE(`+column+`, '')) <> '' GROUP BY 1 ORDER BY n DESC, 1 LIMIT ?`,
+		append(append([]any{}, args...), incidentTopLimit)...)
+	if err != nil {
+		return nil, fmt.Errorf("incident top %s: %w", column, err)
+	}
+	defer rows.Close()
+	out := []ValueCount{}
+	for rows.Next() {
+		var v ValueCount
+		if err := rows.Scan(&v.Value, &v.Count); err != nil {
+			return nil, fmt.Errorf("scan incident top %s: %w", column, err)
+		}
+		out = append(out, v)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate incident top %s: %w", column, err)
+	}
+	return out, nil
+}
+
+// incidentSeries counts events per minute in SQL (the stored text is
+// fixed-width, so substr yields the minute) and folds the minutes into buckets.
+func (s *Store) incidentSeries(ctx context.Context, sc IncidentScope, where string, args []any, b *IncidentBreakdown) error {
+	start := sc.From.UTC().Truncate(time.Minute)
+	span := sc.To.UTC().Sub(start)
+	bucket := time.Minute
+	if span > maxIncidentSeriesPoints*bucket {
+		minutes := (span + maxIncidentSeriesPoints*time.Minute - 1) / (maxIncidentSeriesPoints * time.Minute)
+		bucket = minutes * time.Minute
+	}
+	n := int((span + bucket - 1) / bucket)
+	if n < 1 {
+		n = 1
+	}
+	b.Bucket, b.SeriesStart, b.SeriesCounts = bucket, start, make([]int, n)
+	rows, err := s.db.QueryContext(ctx, `SELECT substr(occurred_at, 1, 16), COUNT(*) FROM audit_events `+where+` GROUP BY 1`, args...)
+	if err != nil {
+		return fmt.Errorf("incident series: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var minute string
+		var count int
+		if err := rows.Scan(&minute, &count); err != nil {
+			return fmt.Errorf("scan incident series: %w", err)
+		}
+		t, err := time.Parse("2006-01-02T15:04", minute)
+		if err != nil {
+			return fmt.Errorf("parse incident series minute %q: %w", minute, err)
+		}
+		idx := int(t.Sub(start) / bucket)
+		if idx < 0 {
+			idx = 0
+		}
+		if idx >= n {
+			idx = n - 1
+		}
+		b.SeriesCounts[idx] += count
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate incident series: %w", err)
+	}
+	return nil
+}
