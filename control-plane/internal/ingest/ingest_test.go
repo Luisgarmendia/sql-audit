@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,6 +35,12 @@ func setup(t *testing.T) (pb.AuditServiceClient, *store.Store) {
 // setupWith serves over bufconn without TLS; allowInsecure sets the server's plaintext opt-in.
 func setupWith(t *testing.T, allowInsecure bool, extra ...ingest.Option) (pb.AuditServiceClient, *store.Store) {
 	t.Helper()
+	return setupWithLogger(t, allowInsecure, io.Discard, extra...)
+}
+
+// setupWithLogger is setupWith writing the server log to logs.
+func setupWithLogger(t *testing.T, allowInsecure bool, logs io.Writer, extra ...ingest.Option) (pb.AuditServiceClient, *store.Store) {
+	t.Helper()
 	var opts []ingest.Option
 	if allowInsecure {
 		opts = append(opts, ingest.AllowInsecure())
@@ -45,7 +52,7 @@ func setupWith(t *testing.T, allowInsecure bool, extra ...ingest.Option) (pb.Aud
 	}
 	lis := bufconn.Listen(1 << 20)
 	srv := grpc.NewServer()
-	pb.RegisterAuditServiceServer(srv, ingest.NewServer(st, slog.New(slog.NewTextHandler(io.Discard, nil)), func() time.Time { return now }, opts...))
+	pb.RegisterAuditServiceServer(srv, ingest.NewServer(st, slog.New(slog.NewTextHandler(logs, nil)), func() time.Time { return now }, opts...))
 	go func() { _ = srv.Serve(lis) }()
 	conn, err := grpc.NewClient("passthrough:///bufnet",
 		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return lis.Dial() }),
@@ -124,18 +131,55 @@ func TestHeartbeat(t *testing.T) {
 
 func TestFetchConfig(t *testing.T) {
 	ctx := context.Background()
-	c, _ := setup(t)
-	cfg, err := c.FetchConfig(ctx, &pb.FetchConfigRequest{InstanceId: "inst1"})
-	if err != nil {
+	c, st := setup(t)
+	for _, inst := range []store.InstanceRecord{
+		{ID: "login-admin", Name: "login-admin", Engine: "sqlserver", Host: "h", Port: 1433, Categories: "login,admin"},
+		{ID: "all", Name: "all", Engine: "sqlserver", Host: "h", Port: 1433},
+		{ID: "unknown", Name: "unknown", Engine: "sqlserver", Host: "h", Port: 1433, Categories: "login,bogus,admin"},
+	} {
+		if err := st.CreateInstance(ctx, inst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tests := []struct {
+		name     string
+		req      *pb.FetchConfigRequest
+		want     []pb.Category
+		wantCode codes.Code
+	}{
+		{"stored categories in order", &pb.FetchConfigRequest{InstanceId: "login-admin"}, []pb.Category{pb.Category_CATEGORY_LOGIN, pb.Category_CATEGORY_ADMIN}, codes.OK},
+		{"empty csv means all categories", &pb.FetchConfigRequest{InstanceId: "all"}, nil, codes.OK},
+		{"unknown csv values are skipped", &pb.FetchConfigRequest{InstanceId: "unknown"}, []pb.Category{pb.Category_CATEGORY_LOGIN, pb.Category_CATEGORY_ADMIN}, codes.OK},
+		{"missing instance keeps returning a config", &pb.FetchConfigRequest{InstanceId: "absent"}, nil, codes.OK},
+		{"missing instance id is invalid", &pb.FetchConfigRequest{}, nil, codes.InvalidArgument},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := c.FetchConfig(ctx, tt.req)
+			if got := status.Code(err); got != tt.wantCode {
+				t.Fatalf("code = %v (%v), want %v", got, err, tt.wantCode)
+			}
+			if tt.wantCode == codes.OK && !slices.Equal(cfg.Categories, tt.want) {
+				t.Fatalf("categories = %v, want %v", cfg.Categories, tt.want)
+			}
+		})
+	}
+}
+
+func TestFetchConfigLogsUnknownCategoryOnce(t *testing.T) {
+	ctx := context.Background()
+	logs := &lockedBuf{}
+	c, st := setupWithLogger(t, true, logs)
+	if err := st.CreateInstance(ctx, store.InstanceRecord{ID: "inst1", Name: "inst1", Engine: "sqlserver", Host: "h", Port: 1433, Categories: "login,bogus,bogus"}); err != nil {
 		t.Fatal(err)
 	}
-	want := []pb.Category{pb.Category_CATEGORY_LOGIN, pb.Category_CATEGORY_PERMISSION, pb.Category_CATEGORY_DDL}
-	if cfg.InstanceId != "inst1" || !slices.Equal(cfg.Categories, want) {
-		t.Fatalf("unexpected config %v", cfg)
+	for i := 0; i < 2; i++ {
+		if _, err := c.FetchConfig(ctx, &pb.FetchConfigRequest{InstanceId: "inst1"}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	_, err = c.FetchConfig(ctx, &pb.FetchConfigRequest{})
-	if status.Code(err) != codes.InvalidArgument {
-		t.Fatalf("empty instance: code %v, want InvalidArgument", status.Code(err))
+	if n := strings.Count(logs.String(), "unknown instance category"); n != 1 {
+		t.Fatalf("unknown category log lines = %d, want 1", n)
 	}
 }
 
@@ -200,7 +244,7 @@ func TestReportEventsStoresStatement(t *testing.T) {
 func TestFetchConfigReturnsEffectiveExclusions(t *testing.T) {
 	ctx := context.Background()
 	c, st := setup(t)
-	if err := st.CreateInstance(ctx, store.InstanceRecord{ID: "inst1", Name: "inst1", Engine: "sqlserver", Host: "h", Port: 1433}); err != nil {
+	if err := st.CreateInstance(ctx, store.InstanceRecord{ID: "inst1", Name: "inst1", Engine: "sqlserver", Host: "h", Port: 1433, Categories: "dml"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.CreateInstance(ctx, store.InstanceRecord{ID: "other", Name: "other", Engine: "sqlserver", Host: "h", Port: 1433}); err != nil {
@@ -235,8 +279,8 @@ func TestFetchConfigReturnsEffectiveExclusions(t *testing.T) {
 	if cfg.ConfigRefreshSeconds != 60 {
 		t.Fatalf("config_refresh_seconds = %d, want 60", cfg.ConfigRefreshSeconds)
 	}
-	if len(cfg.Categories) != 3 {
-		t.Fatalf("categories = %v", cfg.Categories)
+	if want := []pb.Category{pb.Category_CATEGORY_DML}; !slices.Equal(cfg.Categories, want) {
+		t.Fatalf("categories = %v, want %v", cfg.Categories, want)
 	}
 }
 
