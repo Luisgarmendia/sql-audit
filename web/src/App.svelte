@@ -18,6 +18,7 @@
   import Filters from "./lib/Filters.svelte";
   import CertPanel from "./lib/CertPanel.svelte";
   import InstancesTable from "./lib/InstancesTable.svelte";
+  import LogsView from "./lib/LogsView.svelte";
   import NavPanel from "./lib/NavPanel.svelte";
   import NoiseView from "./lib/NoiseView.svelte";
   import SqlScripts from "./lib/SqlScripts.svelte";
@@ -193,6 +194,7 @@
     if (view === "agents") {
       return t("listTitle.agents", { count: agentRows ? fmtNumber(agentRows.length) : "…" });
     }
+    if (view === "logs") return t("listTitle.logs");
     if (view === "alarms") return t("listTitle.alarms");
     if (view === "noise") return t("listTitle.noise", { range: filters.range });
     if (view === "settings") return t("listTitle.settings");
@@ -1341,6 +1343,8 @@
         <span class="list-hint">
           <b>{agentOnlineCount}</b> {t("hint.agentsOnline")} · <b>{agentOfflineCount}</b> {t("hint.agentsOffline")}
         </span>
+      {:else if view === "logs"}
+        <span class="list-hint">{t("hint.logs")}</span>
       {:else if view === "settings"}
         <span class="list-hint">{t("hint.settings")}</span>
       {/if}
@@ -1556,6 +1560,10 @@
       {:else}
         <SettingsView refreshToken={alarmsTick} />
       {/if}
+    {:else if view === "logs"}
+      <section class="content">
+        <LogsView instances={instances || []} refreshToken={alarmsTick} />
+      </section>
     {/if}
   </main>
 
@@ -1578,6 +1586,8 @@
         {t("status.view")} <b>{t("status.view.agents")}</b> · <b>{agentRows ? agentRows.length : "—"}</b> {t("status.registered")} · <b
           >{agentOnlineCount}</b
         > {t("status.online")} · <b>{agentOfflineCount}</b> {t("status.offline")}
+      {:else if view === "logs"}
+        {t("status.view")} <b>{t("status.view.logs")}</b>
       {:else if view === "noise"}
         {t("status.view")} <b>{t("status.view.noise")}</b> · {t("status.scope")} <b>{filters.instance || t("status.allInstances")}</b> · {t("status.window")}
         <b>{t("status.windowLast", { range: filters.range })}</b>

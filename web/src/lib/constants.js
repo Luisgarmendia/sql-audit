@@ -25,6 +25,7 @@ export const NAV_ITEMS = [
   { id: "instances", label: "Instances" },
   { id: "databases", label: "Databases" },
   { id: "agents", label: "Agents" },
+  { id: "logs", label: "Logs" },
   { id: "alarms", label: "Alarms" },
   { id: "noise", label: "Noise" },
   { id: "settings", label: "Settings" },
