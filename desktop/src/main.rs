@@ -10,6 +10,7 @@ mod dropdown;
 mod format;
 mod inputs;
 mod ldap;
+mod logging;
 mod noise;
 mod save_dialog;
 mod scripts;
@@ -25,9 +26,18 @@ use gpui_platform::application;
 use app::ControlPlane;
 
 fn main() {
+    logging::init();
+    logging::install_panic_hook();
     let args: Vec<String> = std::env::args().collect();
     theme::set(theme::initial_theme(&args));
     let api_base = api::resolve_api_base(args.clone(), std::env::var("SQLAUDIT_API").ok());
+    logging::info(format!(
+        "inicio: versión={} usuario={} datos={} api={}",
+        env!("CARGO_PKG_VERSION"),
+        logging::current_user(),
+        logging::data_dir().display(),
+        logging::redact(&api_base),
+    ));
     let token = api::resolve_token(
         &args,
         |name| std::env::var(name).ok(),
@@ -37,7 +47,10 @@ fn main() {
     let (tls, startup_error) = match ca_cert {
         Some(path) => match api::TlsConfig::from_ca_file(&path) {
             Ok(tls) => (tls, None),
-            Err(error) => (api::TlsConfig::default(), Some(error)),
+            Err(error) => {
+                logging::error(format!("no se pudo cargar la CA {path}: {error}"));
+                (api::TlsConfig::default(), Some(error))
+            }
         },
         None => (api::TlsConfig::default(), None),
     };

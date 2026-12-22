@@ -13,6 +13,8 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{json, Map, Value};
 use ureq::rustls;
 
+use crate::logging;
+
 pub const DEFAULT_API_BASE: &str = "http://127.0.0.1:8080";
 pub const EVENT_PAGE_LIMIT: usize = 200;
 pub const DEFAULT_TOKEN_FILE: &str = "controld-data/admin.token";
@@ -743,7 +745,7 @@ pub fn fetch_platform_installer(
     token: &str,
     tls: &TlsConfig,
 ) -> Result<PlatformInstaller, String> {
-    let (bytes, disposition) = send_request_full(
+    let response = send_request_full(
         base,
         token,
         tls,
@@ -752,8 +754,23 @@ pub fn fetch_platform_installer(
         None,
         Duration::from_secs(300),
     )
-    .map_err(|message| platform_installer_error(&message))?;
-    Ok(PlatformInstaller { bytes, disposition })
+    .map_err(|message| {
+        let message = platform_installer_error(&message);
+        logging::error(format!(
+            "instalador de actualización: {}",
+            logging::short_error(&message, 300)
+        ));
+        message
+    })?;
+    logging::info(format!(
+        "instalador de actualización: HTTP {} · {} bytes",
+        response.status,
+        response.bytes.len()
+    ));
+    Ok(PlatformInstaller {
+        bytes: response.bytes,
+        disposition: response.disposition,
+    })
 }
 
 /// Suggested installer name: the server's `Content-Disposition` filename when
@@ -2493,21 +2510,45 @@ fn get_json<T: DeserializeOwned>(
         .set("Authorization", &format!("Bearer {token}"));
     match request.call() {
         Ok(response) => response.into_json::<T>().map_err(|err| {
-            FetchError::Other(format!(
-                "Respuesta no válida del plano de control en {base}: {err}"
-            ))
+            let message = format!("Respuesta no válida del plano de control en {base}: {err}");
+            logging::error(format!(
+                "API GET {} -> respuesta no válida: {}",
+                logging::redact_path(path),
+                logging::short_error(&message, 300)
+            ));
+            FetchError::Other(message)
         }),
-        Err(ureq::Error::Status(401, _)) => Err(FetchError::Unauthorized),
+        Err(ureq::Error::Status(401, _)) => {
+            logging::error(format!(
+                "API GET {} -> HTTP 401: no autorizado",
+                logging::redact_path(path)
+            ));
+            Err(FetchError::Unauthorized)
+        }
         Err(ureq::Error::Status(code, response)) => {
             let retry_after = response.header("Retry-After").map(str::to_string);
-            Err(FetchError::Other(http_error_message(
+            let message = http_error_message(
                 code,
                 path,
                 &response.into_string().unwrap_or_default(),
                 retry_after.as_deref(),
-            )))
+            );
+            logging::error(format!(
+                "API GET {} -> HTTP {code}: {}",
+                logging::redact_path(path),
+                logging::short_error(&message, 300)
+            ));
+            Err(FetchError::Other(message))
         }
-        Err(_) => Err(FetchError::Other(unreachable_message(base))),
+        Err(_) => {
+            let message = unreachable_message(base);
+            logging::error(format!(
+                "API GET {} -> sin conexión: {}",
+                logging::redact_path(path),
+                logging::short_error(&message, 300)
+            ));
+            Err(FetchError::Other(message))
+        }
     }
 }
 
@@ -2614,7 +2655,14 @@ pub fn send_request(
     body: Option<&Value>,
     timeout: Duration,
 ) -> Result<Vec<u8>, String> {
-    send_request_full(base, token, tls, method, path, body, timeout).map(|(bytes, _)| bytes)
+    send_request_full(base, token, tls, method, path, body, timeout).map(|response| response.bytes)
+}
+
+/// Raw answer of a request: status, body and `Content-Disposition`.
+struct RawResponse {
+    status: u16,
+    bytes: Vec<u8>,
+    disposition: Option<String>,
 }
 
 /// Like [`send_request`], also returning the `Content-Disposition` header.
@@ -2626,7 +2674,7 @@ fn send_request_full(
     path: &str,
     body: Option<&Value>,
     timeout: Duration,
-) -> Result<(Vec<u8>, Option<String>), String> {
+) -> Result<RawResponse, String> {
     let agent = tls.agent(timeout);
     let mut request = agent.request(method, &format!("{base}{path}"));
     // Login is the only unauthenticated call: it carries no token.
@@ -2639,14 +2687,27 @@ fn send_request_full(
     };
     match result {
         Ok(response) => {
+            let status = response.status();
             let disposition = response.header("Content-Disposition").map(str::to_string);
             let mut bytes = Vec::new();
             response
                 .into_reader()
                 .take(512 * 1024 * 1024)
                 .read_to_end(&mut bytes)
-                .map_err(|err| format!("Error al leer la respuesta de {path}: {err}"))?;
-            Ok((bytes, disposition))
+                .map_err(|err| {
+                    let message = format!("Error al leer la respuesta de {path}: {err}");
+                    logging::error(format!(
+                        "API {method} {} -> HTTP {status}: {}",
+                        logging::redact_path(path),
+                        logging::short_error(&message, 300)
+                    ));
+                    message
+                })?;
+            Ok(RawResponse {
+                status,
+                bytes,
+                disposition,
+            })
         }
         Err(ureq::Error::Status(code, response)) => {
             let retry_after = response.header("Retry-After").map(str::to_string);
@@ -2654,16 +2715,31 @@ fn send_request_full(
             // A 401 is a rejected token, except the directory's "bad
             // credentials" answer (login and the settings test).
             if code == 401 && error_detail(&body) != crate::auth::SERVER_INVALID_CREDENTIALS {
-                return Err(UNAUTHORIZED_MESSAGE.to_string());
+                let message = UNAUTHORIZED_MESSAGE.to_string();
+                logging::error(format!(
+                    "API {method} {} -> HTTP 401: {}",
+                    logging::redact_path(path),
+                    logging::short_error(&message, 300)
+                ));
+                return Err(message);
             }
-            Err(http_error_message(
-                code,
-                path,
-                &body,
-                retry_after.as_deref(),
-            ))
+            let message = http_error_message(code, path, &body, retry_after.as_deref());
+            logging::error(format!(
+                "API {method} {} -> HTTP {code}: {}",
+                logging::redact_path(path),
+                logging::short_error(&message, 300)
+            ));
+            Err(message)
         }
-        Err(_) => Err(unreachable_message(base)),
+        Err(_) => {
+            let message = unreachable_message(base);
+            logging::error(format!(
+                "API {method} {} -> sin conexión: {}",
+                logging::redact_path(path),
+                logging::short_error(&message, 300)
+            ));
+            Err(message)
+        }
     }
 }
 
@@ -3502,7 +3578,7 @@ pub fn fetch_backup(
     passphrase: &str,
 ) -> Result<BackupDownload, String> {
     let body = crate::backup::request_body(passphrase);
-    let (bytes, disposition) = send_request_full(
+    let response = send_request_full(
         base,
         token,
         tls,
@@ -3513,8 +3589,9 @@ pub fn fetch_backup(
     )
     .map_err(|message| crate::backup::map_error(&message))?;
     Ok(BackupDownload {
-        bytes,
-        filename: disposition
+        bytes: response.bytes,
+        filename: response
+            .disposition
             .as_deref()
             .and_then(crate::backup::filename_from_disposition),
     })

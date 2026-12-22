@@ -23,6 +23,7 @@ use crate::certificates;
 use crate::dropdown;
 use crate::format;
 use crate::ldap;
+use crate::logging;
 use crate::save_dialog;
 use crate::smtp;
 use crate::text_edit::EditState;
@@ -1932,9 +1933,11 @@ impl ControlPlane {
         self.update_generation = self.update_generation.wrapping_add(1);
         let generation = self.update_generation;
         if self.startup_error.is_some() {
+            logging::warn("comprobación de actualización omitida: error de inicio");
             return;
         }
         let Some(token) = self.token.clone() else {
+            logging::warn("comprobación de actualización omitida: sin sesión");
             return;
         };
         self.update_loading = true;
@@ -1953,11 +1956,25 @@ impl ControlPlane {
                 this.update_loading = false;
                 match result {
                     Ok(status) => {
+                        logging::info(format!(
+                            "comprobación de actualización: actual={} última={} disponible={} comprobado={} error={}",
+                            non_empty(&status.current_version),
+                            non_empty(&status.latest_version),
+                            status.update_available,
+                            non_empty(&status.checked_at),
+                            non_empty(&status.error),
+                        ));
                         this.update_status = Some(status);
                         this.update_error = None;
                     }
-                    Err(api::FetchError::Unauthorized) => this.on_unauthorized(),
-                    Err(api::FetchError::Other(message)) => this.update_error = Some(message),
+                    Err(api::FetchError::Unauthorized) => {
+                        logging::error("comprobación de actualización: no autorizado");
+                        this.on_unauthorized();
+                    }
+                    Err(api::FetchError::Other(message)) => {
+                        logging::error(format!("comprobación de actualización: {message}"));
+                        this.update_error = Some(message);
+                    }
                 }
                 cx.notify();
             });
@@ -1991,6 +2008,7 @@ impl ControlPlane {
             cx.notify();
             return;
         };
+        logging::info(format!("aplicar actualización: solicitado {target}"));
         let api_base = self.api_base.clone();
         let tls = self.tls.clone();
         cx.spawn(async move |this, cx| {
@@ -2006,13 +2024,18 @@ impl ControlPlane {
                         } else {
                             accepted.target_version.as_str()
                         };
+                        logging::info(format!("aplicar actualización: aceptada {accepted}"));
                         this.update_apply.accepted(accepted);
                     }
                     Err(message) if message == api::UNAUTHORIZED_MESSAGE => {
+                        logging::error("aplicar actualización: no autorizado");
                         this.update_apply = UpdateApplyState::Idle;
                         this.on_unauthorized();
                     }
-                    Err(message) => this.update_apply.failed(message),
+                    Err(message) => {
+                        logging::error(format!("aplicar actualización: {message}"));
+                        this.update_apply.failed(message);
+                    }
                 }
                 cx.notify();
             });
@@ -2037,6 +2060,7 @@ impl ControlPlane {
         if !self.installer_save.begin() {
             return;
         }
+        logging::info(format!("descarga del instalador: inicio (última {latest})"));
         let Some(token) = self.token.clone() else {
             self.installer_save
                 .failed(api::UNAUTHORIZED_MESSAGE.to_string());
@@ -2056,12 +2080,17 @@ impl ControlPlane {
                     Ok(download) => {
                         // A logout (or another reset) while downloading drops the bytes.
                         if !matches!(this.installer_save, InstallerSaveState::Downloading) {
+                            logging::warn("descarga del instalador: descartada tras cerrar sesión");
                             return;
                         }
                         let filename = api::platform_installer_filename(
                             download.disposition.as_deref(),
                             &latest,
                         );
+                        logging::info(format!(
+                            "descarga del instalador: {} bytes, nombre {filename}",
+                            download.bytes.len()
+                        ));
                         if this.save_dialog_open {
                             this.installer_save
                                 .failed("Ya hay un diálogo de guardado abierto".to_string());
@@ -2077,10 +2106,14 @@ impl ControlPlane {
                         }
                     }
                     Err(message) if message == api::UNAUTHORIZED_MESSAGE => {
+                        logging::error("descarga del instalador: no autorizado");
                         this.installer_save.failed(message);
                         this.on_unauthorized();
                     }
-                    Err(message) => this.installer_save.failed(message),
+                    Err(message) => {
+                        logging::error(format!("descarga del instalador: {message}"));
+                        this.installer_save.failed(message);
+                    }
                 }
                 cx.notify();
             });
@@ -2095,6 +2128,7 @@ impl ControlPlane {
         path: std::path::PathBuf,
         cx: &mut Context<Self>,
     ) {
+        logging::info(format!("guardar instalador: {}", path.display()));
         cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
             let result = executor
@@ -2103,6 +2137,7 @@ impl ControlPlane {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(path) => {
+                        logging::info(format!("instalador guardado: {}", path.display()));
                         this.installer_save.saved();
                         this.set_notice(
                             format!("Instalador guardado: {}", path.display()),
@@ -2110,7 +2145,10 @@ impl ControlPlane {
                             cx,
                         );
                     }
-                    Err(message) => this.installer_save.failed(message),
+                    Err(message) => {
+                        logging::error(format!("guardar instalador: {message}"));
+                        this.installer_save.failed(message);
+                    }
                 }
                 cx.notify();
             });
@@ -3598,6 +3636,12 @@ impl ControlPlane {
             "l" if self.view == View::Settings => self.focus_ldap(cx),
             "s" if self.view == View::Settings => self.submit_retention(cx),
             "b" if self.view == View::Settings => self.open_backup_form(cx),
+            "g" if self.view == View::Settings => {
+                self.open_desktop_logs(logging::LogAction::OpenFolder, cx)
+            }
+            "o" if self.view == View::Settings => {
+                self.open_desktop_logs(logging::LogAction::OpenFile, cx)
+            }
             "u" if self.view == View::Agents => self.update_selected_agent(cx),
             "j" | "down" => self.move_selection(1, cx),
             "k" | "up" => self.move_selection(-1, cx),
@@ -4451,6 +4495,21 @@ impl ControlPlane {
             }
             "enter" if !event.is_held => self.submit_retention(cx),
             _ => {}
+        }
+    }
+
+    fn open_desktop_logs(&mut self, action: logging::LogAction, cx: &mut Context<Self>) {
+        match logging::open(action) {
+            Ok(()) => self.set_notice(
+                format!("Abriendo {}…", action.label().to_lowercase()),
+                theme().success,
+                cx,
+            ),
+            Err(error) => self.set_notice(
+                format!("No se pudo abrir el registro: {error}"),
+                theme().danger,
+                cx,
+            ),
         }
     }
 
@@ -6794,7 +6853,7 @@ impl ControlPlane {
         let header = view_header(
             "AJUSTES",
             subtitle,
-            "e retención · c correo · l directorio · s guardar retención · b backup · F2 tema · r actualizar · 1-8 vistas · q salir",
+            "e retención · c correo · l directorio · s guardar retención · b backup · g carpeta de logs · o abrir log · F2 tema · r actualizar · 1-8 vistas · q salir",
         );
         let theme_section = self.render_theme_section(cx);
         let root = div().flex().flex_col().flex_1().min_h_0().child(header);
@@ -6968,6 +7027,46 @@ impl ControlPlane {
                 .whitespace_normal()
                 .child("0 = conservar siempre · la limpieza se ejecuta cada hora"),
         );
+        let log_section = dash_section(
+            "REGISTRO",
+            "log del escritorio para diagnosticar actualizaciones".to_string(),
+        )
+        .child(settings_row(
+            "Archivo de log",
+            logging::log_path().display().to_string(),
+        ))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .pt(px(4.0))
+                .child(
+                    action_button(
+                        "settings-log-folder",
+                        "Abrir carpeta de logs (g)",
+                        theme().text,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_desktop_logs(logging::LogAction::OpenFolder, cx)
+                    })),
+                )
+                .child(
+                    action_button("settings-log-file", "Abrir el log (o)", theme().text).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.open_desktop_logs(logging::LogAction::OpenFile, cx)
+                        }),
+                    ),
+                ),
+        )
+        .child(
+            div()
+                .pt(px(6.0))
+                .text_size(px(10.5))
+                .text_color(rgb(theme().faint))
+                .whitespace_normal()
+                .child("Se conservan 3 archivos de 5 MB; el más antiguo se descarta."),
+        );
         let backup_section = dash_section(
             "BACKUP",
             "copia de seguridad del plano de control".to_string(),
@@ -6991,7 +7090,8 @@ impl ControlPlane {
         let body = body
             .child(theme_section)
             .child(storage_section)
-            .child(retention_section);
+            .child(retention_section)
+            .child(log_section);
         if !auth::can_mutate(self.session.as_ref()) {
             // Mail, directory and backup reveal secrets or change config.
             return root.child(body.child(self.render_admin_only_section()));
@@ -7127,7 +7227,7 @@ impl ControlPlane {
                 "clic o j/k · Tab panel · a reconocer · x resolver · s estado · v eventos · i incidentes · p vista previa · e alternar · d eliminar · n nueva regla · t plantilla · F2 tema · q salir"
             }
             View::Settings => {
-                "e retención · c correo · l directorio · s guardar retención · b backup · F2 tema · r actualizar · 1-8 vistas · q salir"
+                "e retención · c correo · l directorio · s guardar retención · b backup · g carpeta de logs · o abrir log · F2 tema · r actualizar · 1-8 vistas · q salir"
             }
             View::Logs => {
                 "j/k fila · g/G inicio/fin · RePág/AvPág página · r actualizar · Esc limpia filtros · F2 tema · 1-9 vistas · q salir"
