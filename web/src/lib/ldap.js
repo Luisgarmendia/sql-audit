@@ -3,6 +3,12 @@
 export const DEFAULT_FILTER = "(&(objectClass=user)(sAMAccountName={username}))";
 export const DEFAULT_HOURS = 8;
 export const MIN_QUERY = 2;
+export const MAX_QUERY = 128;
+
+// True when a group query exceeds the API cap (counted in characters, not UTF-16 units).
+export function queryTooLong(q) {
+  return [...String(q ?? "")].length > MAX_QUERY;
+}
 
 const SCHEMES = {
   ldaps: { scheme: "ldaps", port: 636, startTls: false },
@@ -66,6 +72,7 @@ const CODE_KEYS = [
   "bind_failed",
   "directory_error",
   "query_too_short",
+  "query_too_long",
   "unavailable",
 ];
 

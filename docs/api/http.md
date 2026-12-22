@@ -430,7 +430,8 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   login). It answers 200 `{"groups": [{"name": "<cn>", "dn": "<DN>"}],
   "truncated": false}` (at most 25 groups, sorted by name; `truncated` is true
   when more matched), 400 `query must be at least 2 characters` (code
-  `query_too_short`), 400 `directory is not configured` (`not_configured`),
+  `query_too_short`), 400 `query must be at most 128 characters` (code
+  `query_too_long`; the trimmed query is capped at 128 characters), 400 `directory is not configured` (`not_configured`),
   or 502 `directory group search failed: <err>` with code `unreachable`,
   `tls`, `bind_failed` or `directory_error`; 503
   `directory group search is not available` (code `unavailable`) if the

@@ -99,6 +99,28 @@ func TestLDAPGroupSearchQueryTooShort(t *testing.T) {
 	}
 }
 
+func TestLDAPGroupSearchQueryLengthCap(t *testing.T) {
+	e := newLoginEnv(t)
+	e.saveLDAP(t)
+	// Multi-byte runes: the cap counts characters, not bytes.
+	long := strings.Repeat("ñ", 129)
+	w := e.admin("GET", groupsPath+"?q=%20"+long+"%20", "")
+	got := decodeErr(t, w.Body.String())
+	if w.Code != 400 || got.Code != "query_too_long" || got.Error != "query must be at most 128 characters" {
+		t.Fatalf("129 runes: %d %s", w.Code, w.Body)
+	}
+	if len(e.dir.groupCalls) != 0 {
+		t.Fatal("directory contacted for an over-long query")
+	}
+	ok := strings.Repeat("ñ", 128)
+	if w := e.admin("GET", groupsPath+"?q="+ok, ""); w.Code != 200 {
+		t.Fatalf("128 runes: %d %s", w.Code, w.Body)
+	}
+	if n := len(e.dir.groupCalls); n != 1 || e.dir.groupCalls[0].query != ok {
+		t.Fatalf("group calls = %+v", e.dir.groupCalls)
+	}
+}
+
 func TestLDAPGroupSearchReturnsGroupsWithSavedSettings(t *testing.T) {
 	e := newLoginEnv(t)
 	e.saveLDAP(t)

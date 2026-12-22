@@ -15,6 +15,8 @@ func TestBuildGroupFilterEscapesQuery(t *testing.T) {
 		{"parens", "a(b)", "(&(objectClass=group)(cn=*a\\28b\\29*))"},
 		{"backslash", "a\\b", "(&(objectClass=group)(cn=*a\\5cb*))"},
 		{"nul", "a\x00b", "(&(objectClass=group)(cn=*a\\00b*))"},
+		{"non-ascii", "ñ", "(&(objectClass=group)(cn=*\\c3\\b1*))"},
+		{"invalid utf8", "\xff", "(&(objectClass=group)(cn=*\\ff*))"},
 		{"injection", "x)(objectClass=*", "(&(objectClass=group)(cn=*x\\29\\28objectClass=\\2a*))"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

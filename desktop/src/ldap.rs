@@ -57,6 +57,7 @@ const URL_REQUIRED: &str = "El dominio o servidor es obligatorio para habilitar 
 pub(crate) const SERVER_FORMAT: &str =
     "Escribe solo el dominio o servidor (por ejemplo example.local), sin ldap:// ni rutas";
 pub const GROUP_QUERY_SHORT: &str = "Escribe al menos 2 letras del nombre del grupo para buscarlo";
+pub const GROUP_QUERY_LONG: &str = "Escribe como máximo 128 caracteres para buscar el grupo";
 pub const GROUP_NEEDS_SAVE: &str = "Guarda el servidor y la cuenta de servicio para buscar grupos; también puedes escribir el DN completo";
 pub const GROUP_NOT_FOUND: &str = "No se encontró ese grupo en el directorio: revisa el DN";
 const GROUP_FOUND: &str = "El grupo existe en el directorio";
@@ -181,10 +182,14 @@ pub fn derive_base_dn(server: &str) -> Option<String> {
     )
 }
 
+/// Longest group query the API accepts, in characters.
+const MAX_GROUP_QUERY: usize = 128;
+
 /// Spanish text for each stable `code` of the test and group-search errors.
 fn code_message(code: &str) -> Option<&'static str> {
     Some(match code {
         "query_too_short" => GROUP_QUERY_SHORT,
+        "query_too_long" => GROUP_QUERY_LONG,
         "not_configured" => "El directorio no está configurado: guarda el servidor, la cuenta de servicio y el DN base antes de probar",
         "credentials_required" => "Escribe el usuario y la contraseña de prueba",
         "ambiguous_user" => "El filtro de usuario encontró varias cuentas: revísalo en Avanzado",
@@ -837,6 +842,8 @@ impl LdapForm {
             GROUP_NEEDS_SAVE
         } else if query.chars().count() < 2 {
             GROUP_QUERY_SHORT
+        } else if query.chars().count() > MAX_GROUP_QUERY {
+            GROUP_QUERY_LONG
         } else {
             self.clear_groups();
             self.searching = true;
@@ -1605,6 +1612,7 @@ mod tests {
     fn error_codes_map_to_plain_spanish() {
         for code in [
             "query_too_short",
+            "query_too_long",
             "not_configured",
             "credentials_required",
             "ambiguous_user",
@@ -1704,6 +1712,24 @@ mod tests {
         type_text(&mut form, "x");
         assert_eq!(form.begin_group_search(ADMIN_GROUP), None);
         assert_eq!(form.message.as_ref().unwrap().text, GROUP_NEEDS_SAVE);
+    }
+
+    #[test]
+    fn group_search_refuses_queries_over_128_chars_without_calling_the_api() {
+        let mut form = loaded();
+        form.focus(ADMIN_GROUP);
+        for _ in 0..40 {
+            press(&mut form, "backspace");
+        }
+        type_text(&mut form, &"ñ".repeat(129));
+        assert_eq!(form.begin_group_search(ADMIN_GROUP), None);
+        assert_eq!(form.message.as_ref().unwrap().text, GROUP_QUERY_LONG);
+        assert!(!form.searching);
+        for _ in 0..140 {
+            press(&mut form, "backspace");
+        }
+        type_text(&mut form, &"ñ".repeat(128));
+        assert!(form.begin_group_search(ADMIN_GROUP).is_some());
     }
 
     #[test]
