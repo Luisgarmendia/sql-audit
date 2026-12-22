@@ -55,6 +55,17 @@ const CATEGORIES: [(&str, &str); 5] = [
     ("admin", "Administración"),
 ];
 
+/// Category toggles of the instance form, in display order.
+const FORM_CATEGORIES: [(&str, &str); 5] = [
+    ("login", "Iniciar sesión"),
+    ("permission", "Permisos"),
+    ("ddl", "DDL"),
+    ("dml", "DML"),
+    ("admin", "Administración"),
+];
+const CATEGORY_FIELD: usize = 9;
+const CATEGORY_OPTION_COUNT: usize = FORM_CATEGORIES.len();
+
 const W_BAR: f32 = 2.0;
 const W_GUTTER: f32 = 16.0;
 const W_TIME: f32 = 64.0;
@@ -404,6 +415,9 @@ enum FieldKind {
         options: Vec<String>,
     },
     Toggle,
+    /// Five category toggles stored as a comma list in `value`; unknown
+    /// values loaded from the API are kept in the list.
+    Categories,
     Static,
 }
 
@@ -412,6 +426,7 @@ enum FieldType {
     Text,
     Choice,
     Toggle,
+    Categories,
     Static,
 }
 
@@ -429,8 +444,85 @@ impl FormField {
             FieldKind::Text { .. } => FieldType::Text,
             FieldKind::Choice { .. } => FieldType::Choice,
             FieldKind::Toggle => FieldType::Toggle,
+            FieldKind::Categories => FieldType::Categories,
             FieldKind::Static => FieldType::Static,
         }
+    }
+}
+
+/// Category selection of the instance form. Values keep their stored order
+/// (a comma list) so an unchanged selection round-trips; unknown values stay
+/// in the list instead of being dropped.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CategorySelection {
+    values: Vec<String>,
+}
+
+impl CategorySelection {
+    fn parse(csv: &str) -> Self {
+        let mut values: Vec<String> = Vec::new();
+        for part in csv.split(',') {
+            let raw = part.trim();
+            if raw.is_empty() {
+                continue;
+            }
+            let value = FORM_CATEGORIES
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(raw))
+                .map(|(key, _)| (*key).to_string())
+                .unwrap_or_else(|| raw.to_string());
+            if !values
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&value))
+            {
+                values.push(value);
+            }
+        }
+        Self { values }
+    }
+
+    fn is_on(&self, category: &str) -> bool {
+        self.values
+            .iter()
+            .any(|value| value.eq_ignore_ascii_case(category))
+    }
+
+    fn toggle(&mut self, category: &str) {
+        if let Some(position) = self
+            .values
+            .iter()
+            .position(|value| value.eq_ignore_ascii_case(category))
+        {
+            self.values.remove(position);
+        } else {
+            self.values.push(category.to_string());
+        }
+    }
+
+    fn remove(&mut self, category: &str) {
+        self.values
+            .retain(|value| !value.eq_ignore_ascii_case(category));
+    }
+
+    /// No category selected means every category is collected.
+    fn is_all(&self) -> bool {
+        self.values.is_empty()
+    }
+
+    fn unknown(&self) -> Vec<&str> {
+        self.values
+            .iter()
+            .filter(|value| {
+                !FORM_CATEGORIES
+                    .iter()
+                    .any(|(key, _)| key.eq_ignore_ascii_case(value))
+            })
+            .map(String::as_str)
+            .collect()
+    }
+
+    fn to_csv(&self) -> String {
+        self.values.join(",")
     }
 }
 
@@ -469,6 +561,15 @@ fn choice_field(label: impl Into<String>, value: &str, options: &[&str]) -> Form
     }
 }
 
+fn categories_field(value: impl Into<String>) -> FormField {
+    FormField {
+        label: "Categorías".into(),
+        value: value.into(),
+        kind: FieldKind::Categories,
+        edit: EditState::default(),
+    }
+}
+
 fn toggle_field(label: impl Into<String>, on: bool) -> FormField {
     FormField {
         label: label.into(),
@@ -498,6 +599,8 @@ struct TextForm {
     mode: FormMode,
     fields: Vec<FormField>,
     active: usize,
+    /// Toggle of the categories field that has keyboard focus (Tab/Espacio).
+    category_focus: usize,
     error: Option<String>,
     submitting: bool,
     editing_id: Option<String>,
@@ -529,9 +632,10 @@ impl TextForm {
                 text_field("Usuario SQL", ""),
                 secret_field("Contraseña SQL", None),
                 text_field("Ruta de auditoría", ""),
-                text_field("Categorías (lista separada por comas)", ""),
+                categories_field(""),
             ],
             active: 0,
+            category_focus: 0,
             error: None,
             submitting: false,
             editing_id: None,
@@ -570,12 +674,10 @@ impl TextForm {
                     Some("déjalo vacío para mantener la actual"),
                 ),
                 text_field("Ruta de auditoría", instance.audit_path.clone()),
-                text_field(
-                    "Categorías (lista separada por comas)",
-                    instance.categories.join(","),
-                ),
+                categories_field(instance.categories.join(",")),
             ],
             active: 0,
+            category_focus: 0,
             error: None,
             submitting: false,
             editing_id: Some(instance.id.clone()),
@@ -654,6 +756,7 @@ impl TextForm {
             mode: FormMode::NewRule,
             fields,
             active: 0,
+            category_focus: 0,
             error: None,
             submitting: false,
             editing_id: None,
@@ -877,6 +980,12 @@ impl TextForm {
                         changed = true;
                     }
                 }
+                FieldType::Categories => {
+                    if ch == ' ' {
+                        self.toggle_category(self.category_focus);
+                        changed = true;
+                    }
+                }
                 FieldType::Text | FieldType::Static => {}
             }
         }
@@ -892,6 +1001,20 @@ impl TextForm {
         if count == 0 {
             return;
         }
+        // Tab walks the five category toggles before leaving their field.
+        let categories_active = self.mode != FormMode::NewRule
+            && self.active == CATEGORY_FIELD
+            && self.is_navigable(CATEGORY_FIELD);
+        if categories_active {
+            if delta > 0 && self.category_focus + 1 < CATEGORY_OPTION_COUNT {
+                self.category_focus += 1;
+                return;
+            }
+            if delta < 0 && self.category_focus > 0 {
+                self.category_focus -= 1;
+                return;
+            }
+        }
         let position = order
             .iter()
             .position(|index| *index == self.active)
@@ -905,6 +1028,13 @@ impl TextForm {
             let index = order[next];
             if self.is_navigable(index) {
                 self.active = index;
+                if self.mode != FormMode::NewRule && index == CATEGORY_FIELD {
+                    self.category_focus = if delta < 0 {
+                        CATEGORY_OPTION_COUNT - 1
+                    } else {
+                        0
+                    };
+                }
                 return;
             }
         }
@@ -1010,6 +1140,27 @@ impl TextForm {
     fn toggle(&mut self, index: usize) {
         let on = self.fields[index].value == "1";
         self.fields[index].value = if on { "" } else { "1" }.to_string();
+        self.error = None;
+    }
+
+    fn category_selection(&self) -> CategorySelection {
+        CategorySelection::parse(&self.fields[CATEGORY_FIELD].value)
+    }
+
+    fn toggle_category(&mut self, option: usize) {
+        let Some((category, _)) = FORM_CATEGORIES.get(option) else {
+            return;
+        };
+        let mut selection = self.category_selection();
+        selection.toggle(category);
+        self.fields[CATEGORY_FIELD].value = selection.to_csv();
+        self.error = None;
+    }
+
+    fn remove_category(&mut self, category: &str) {
+        let mut selection = self.category_selection();
+        selection.remove(category);
+        self.fields[CATEGORY_FIELD].value = selection.to_csv();
         self.error = None;
     }
 
@@ -4589,6 +4740,10 @@ impl ControlPlane {
             "space" => match form.field_type(index) {
                 FieldType::Choice => form.cycle_choice(index, 1),
                 FieldType::Toggle => form.toggle(index),
+                FieldType::Categories => {
+                    let focus = form.category_focus;
+                    form.toggle_category(focus);
+                }
                 FieldType::Text | FieldType::Static => return,
             },
             _ => match key_char.as_deref() {
@@ -10022,20 +10177,26 @@ impl ControlPlane {
             let navigable = form.is_navigable(index);
             let cursor = if active { "▏" } else { "" };
             let is_choice = matches!(field.kind, FieldKind::Choice { .. });
+            let is_categories = matches!(field.kind, FieldKind::Categories);
             let picker = Picker::FormChoice(index);
             let open = is_choice && self.dropdown.is_open_for(picker);
             let mut row = div()
                 .id(SharedString::from(format!("form-field-{index}")))
                 .flex()
                 .items_center()
-                .h(px(30.0))
                 .border_b_1()
                 .border_color(rgb(theme().line))
                 .bg(rgb(if active {
                     theme().selection
                 } else {
                     theme().bg
-                }))
+                }));
+            row = if is_categories {
+                row.min_h(px(30.0)).py(px(3.0))
+            } else {
+                row.h(px(30.0))
+            };
+            row = row
                 .child(
                     div()
                         .flex_none()
@@ -10052,7 +10213,100 @@ impl ControlPlane {
                         .text_color(rgb(if active { theme().text } else { theme().muted }))
                         .child(field.label.to_string()),
                 );
-            if is_choice {
+            if is_categories {
+                let selection = CategorySelection::parse(&field.value);
+                let mut chips = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(4.0))
+                    .flex_1()
+                    .min_w_0()
+                    .pr(px(8.0));
+                if selection.is_all() {
+                    chips = chips.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .h(px(22.0))
+                            .px(px(6.0))
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(rgb(theme().accent))
+                            .text_size(px(11.0))
+                            .text_color(rgb(theme().accent))
+                            .child("todas"),
+                    );
+                }
+                for (option, (_, label)) in FORM_CATEGORIES.iter().enumerate() {
+                    let on = selection.is_on(FORM_CATEGORIES[option].0);
+                    let focused = active && form.category_focus == option;
+                    chips = chips.child(
+                        div()
+                            .id(SharedString::from(format!("form-category-{option}")))
+                            .flex()
+                            .items_center()
+                            .h(px(22.0))
+                            .px(px(6.0))
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(rgb(if focused {
+                                theme().sel_bar
+                            } else if on {
+                                theme().success
+                            } else {
+                                theme().line2
+                            }))
+                            .bg(rgb(if on { theme().selection } else { theme().bg2 }))
+                            .cursor_pointer()
+                            .text_size(px(11.0))
+                            .text_color(rgb(if on { theme().text } else { theme().muted }))
+                            .child(format!("{} {label}", if on { "[x]" } else { "[ ]" }))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                window.focus(&this.focus_handle, cx);
+                                if let Some(form) =
+                                    this.form.as_mut().filter(|form| !form.submitting)
+                                {
+                                    form.active = CATEGORY_FIELD;
+                                    form.category_focus = option;
+                                    form.toggle_category(option);
+                                }
+                                cx.notify();
+                            })),
+                    );
+                }
+                for unknown in selection.unknown() {
+                    let value = unknown.to_string();
+                    chips = chips.child(
+                        div()
+                            .id(SharedString::from(format!("form-category-unknown-{value}")))
+                            .flex()
+                            .items_center()
+                            .h(px(22.0))
+                            .px(px(6.0))
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(rgb(theme().warn))
+                            .text_size(px(11.0))
+                            .text_color(rgb(theme().warn))
+                            .cursor_pointer()
+                            .child(format!("desconocida: {value} ×"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                window.focus(&this.focus_handle, cx);
+                                if let Some(form) =
+                                    this.form.as_mut().filter(|form| !form.submitting)
+                                {
+                                    form.active = CATEGORY_FIELD;
+                                    form.remove_category(&value);
+                                }
+                                cx.notify();
+                            })),
+                    );
+                }
+                row = row.child(chips);
+            } else if is_choice {
                 let control = div()
                     .id(SharedString::from(format!("form-choice-{index}")))
                     .flex()
@@ -10203,6 +10457,7 @@ impl ControlPlane {
                             if on { theme().success } else { theme().muted },
                         ))
                     }
+                    FieldKind::Categories => None,
                     FieldKind::Static => Some((field.value.clone(), theme().muted)),
                 };
                 if let Some((value, value_color)) = static_value {
@@ -10240,7 +10495,7 @@ impl ControlPlane {
                         };
                         match field_type {
                             FieldType::Choice => this.toggle_picker(Picker::FormChoice(index), cx),
-                            FieldType::Text | FieldType::Toggle => {
+                            FieldType::Text | FieldType::Toggle | FieldType::Categories => {
                                 this.schedule_rule_form_preview(cx);
                                 cx.notify();
                             }
@@ -10312,7 +10567,19 @@ impl ControlPlane {
                     format!("{enabled_help}{target_help} · {filter_help} · {negation_help} · {silence_help}")
                 }
             }
-            _ => String::new(),
+            FormMode::AddServer | FormMode::EditServer => {
+                let selection = form.category_selection();
+                let unknown = selection.unknown();
+                let base = "Categorías: sin ninguna seleccionada = todas · Espacio o clic alterna · Tab cambia entre ellas";
+                if unknown.is_empty() {
+                    base.to_string()
+                } else {
+                    format!(
+                        "{base} · desconocidas (clic para quitar, el servidor no las acepta): {}",
+                        unknown.join(", ")
+                    )
+                }
+            }
         };
         let save_label = match form.mode {
             FormMode::AddServer => "Guardar servidor",
@@ -11204,6 +11471,81 @@ mod tests {
         assert_eq!(form.fields[8].value, "D:\\SqlAudit");
         assert_eq!(form.fields[9].value, "login,ddl");
         assert!(!form.is_navigable(1), "static id field is skipped by Tab");
+    }
+
+    #[test]
+    fn category_selection_parses_toggles_and_preserves_unknown_values() {
+        let selection = CategorySelection::parse("ddl, future ,login,DDL");
+        assert!(selection.is_on("login"));
+        assert!(selection.is_on("ddl"));
+        assert!(!selection.is_on("permission"));
+        assert_eq!(selection.unknown(), vec!["future"]);
+        assert_eq!(selection.to_csv(), "ddl,future,login");
+        assert!(!selection.is_all());
+    }
+
+    #[test]
+    fn category_selection_toggle_composes_stable_csv() {
+        let mut selection = CategorySelection::parse("ddl,login");
+        assert_eq!(selection.to_csv(), "ddl,login");
+        selection.toggle("permission");
+        assert_eq!(selection.to_csv(), "ddl,login,permission");
+        selection.toggle("ddl");
+        assert_eq!(selection.to_csv(), "login,permission");
+        selection.toggle("ddl");
+        assert_eq!(selection.to_csv(), "login,permission,ddl");
+
+        let mut selection = CategorySelection::parse("future,login");
+        selection.toggle("ddl");
+        assert_eq!(selection.to_csv(), "future,login,ddl");
+        selection.remove("future");
+        assert_eq!(selection.to_csv(), "login,ddl");
+    }
+
+    #[test]
+    fn category_selection_empty_means_all() {
+        let selection = CategorySelection::parse(" , ");
+        assert!(selection.is_all());
+        assert_eq!(selection.to_csv(), "");
+        assert!(selection.unknown().is_empty());
+    }
+
+    #[test]
+    fn category_toggles_share_tab_focus_and_space_toggles_the_focused_one() {
+        let mut form = TextForm::add_server();
+        form.active = CATEGORY_FIELD;
+        form.category_focus = 0;
+        assert_eq!(form.field_type(CATEGORY_FIELD), FieldType::Categories);
+        for expected in 1..CATEGORY_OPTION_COUNT {
+            form.move_active(1);
+            assert_eq!(form.active, CATEGORY_FIELD);
+            assert_eq!(form.category_focus, expected);
+        }
+        form.move_active(1);
+        assert_ne!(form.active, CATEGORY_FIELD);
+        form.move_active(-1);
+        assert_eq!(form.active, CATEGORY_FIELD);
+        assert_eq!(form.category_focus, CATEGORY_OPTION_COUNT - 1);
+
+        form.active = CATEGORY_FIELD;
+        form.category_focus = 2;
+        assert!(!form.type_text("x"));
+        assert!(form.type_text(" "));
+        assert!(form.category_selection().is_on("ddl"));
+        assert!(form.type_text(" "));
+        assert!(!form.category_selection().is_on("ddl"));
+    }
+
+    #[test]
+    fn edit_server_form_keeps_unknown_categories_in_the_selection() {
+        let mut instance = sample_instance();
+        instance.categories = vec!["ddl".to_string(), "future".to_string()];
+        let form = TextForm::edit_server(&instance);
+        assert_eq!(form.fields[CATEGORY_FIELD].value, "ddl,future");
+        let selection = form.category_selection();
+        assert!(selection.is_on("ddl"));
+        assert_eq!(selection.unknown(), vec!["future"]);
+        assert!(!selection.is_all());
     }
 
     #[test]
