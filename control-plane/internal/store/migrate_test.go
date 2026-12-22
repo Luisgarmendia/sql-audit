@@ -1,0 +1,90 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"path/filepath"
+	"testing"
+)
+
+func TestIncidentActivityMigration(t *testing.T) {
+	ctx := context.Background()
+	t.Run("fresh schema has attribution columns and notes table", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "fresh.db")
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		for _, col := range []string{"acknowledged_by", "acknowledged_at", "resolved_by", "resolved_at"} {
+			if found, nn, _ := tableHasColumn(t, db, "alarm_incidents", col); !found || nn {
+				t.Fatalf("alarm_incidents.%s = found %v notnull %v, want nullable column", col, found, nn)
+			}
+		}
+		for _, col := range []string{"id", "incident_id", "author", "text", "created_at"} {
+			if found, nn, _ := tableHasColumn(t, db, "incident_notes", col); !found || !nn && col != "id" {
+				t.Fatalf("incident_notes.%s = found %v notnull %v", col, found, nn)
+			}
+		}
+	})
+
+	t.Run("database at the previous version keeps incidents with NULL attribution", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "legacy.db")
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, `CREATE TABLE schema_migrations (
+			version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)`); err != nil {
+			t.Fatal(err)
+		}
+		ms, err := loadMigrations()
+		if err != nil {
+			t.Fatal(err)
+		}
+		last := ms[len(ms)-1]
+		if last.name != "0016_incident_activity.sql" {
+			t.Fatalf("latest migration = %s, want 0016_incident_activity.sql", last.name)
+		}
+		for _, m := range ms[:len(ms)-1] {
+			if err := applyMigration(ctx, db, m); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ts := "2026-01-02T03:04:05.000000000Z"
+		if _, err := db.ExecContext(ctx, `INSERT INTO alarm_rules
+			(id, name, filter, group_by, threshold, window_seconds, notify_channel, notify_target, enabled, created_at)
+			VALUES ('r', 'legacy', '{}', '["principal"]', 1, 60, 'log', '', 1, ?)`, ts); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO alarm_incidents
+			(id, rule_id, group_key, status, event_count, opened_at, last_event_at, closed_at)
+			VALUES ('inc', 'r', '{}', ?, 3, ?, ?, ?)`, IncidentResolved, ts, ts, ts); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		inc, err := s.GetIncident(ctx, "inc")
+		if err != nil || inc.EventCount != 3 || inc.Status != IncidentResolved || inc.ClosedAt == nil {
+			t.Fatalf("legacy incident = %+v, %v", inc, err)
+		}
+		if inc.AcknowledgedBy != nil || inc.AcknowledgedAt != nil || inc.ResolvedBy != nil || inc.ResolvedAt != nil {
+			t.Fatalf("legacy attribution = %+v, want all nil", inc)
+		}
+		notes, err := s.ListIncidentNotes(ctx, "inc")
+		if err != nil || len(notes) != 0 {
+			t.Fatalf("legacy notes = %+v, %v", notes, err)
+		}
+	})
+}

@@ -7,7 +7,7 @@
   import { updateState } from "./updateState.svelte.js";
 
   // Left sidebar. Wide: expanded or an icon rail. Narrow (drawer): off-canvas, opened from the top bar.
-  let { view, collapsed, drawer, open, onNavigate, onToggle, onClose } = $props();
+  let { view, collapsed, drawer, open, badges = {}, onNavigate, onToggle, onClose } = $props();
 
   let root = $state();
   let rail = $derived(collapsed && !drawer);
@@ -92,6 +92,9 @@
             {#if !rail}
               <span class="side-label">{label}</span>
               <kbd class="side-n" aria-hidden="true">{index + 1}</kbd>
+            {/if}
+            {#if badges[item.id] > 0}
+              <span class="side-badge" class:rail aria-label={t("nav.openBadge", { count: badges[item.id] })}>{badges[item.id] > 99 ? "99+" : badges[item.id]}</span>
             {/if}
           </button>
         </li>

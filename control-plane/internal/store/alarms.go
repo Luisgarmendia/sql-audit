@@ -72,7 +72,16 @@ type Incident struct {
 	LastEventAt time.Time
 	ClosedAt    *time.Time
 	NotifiedAt  *time.Time
+	// Attribution of the acknowledge and resolve actions. Nil for incidents
+	// that predate it, and ResolvedBy nil when the actor was not recorded.
+	AcknowledgedBy *string
+	AcknowledgedAt *time.Time
+	ResolvedBy     *string
+	ResolvedAt     *time.Time
 }
+
+// IncidentActorSystem is the actor recorded when the engine acts on an incident.
+const IncidentActorSystem = "sistema"
 
 // GroupCount is one group of matching events that reached the rule threshold.
 type GroupCount struct {
@@ -287,6 +296,10 @@ func (s *Store) DeleteRule(ctx context.Context, id string) error {
 		return fmt.Errorf("delete alarm rule %s: %w", id, err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM incident_notes WHERE incident_id IN
+		(SELECT id FROM alarm_incidents WHERE rule_id = ?)`, id); err != nil {
+		return fmt.Errorf("delete incident notes of rule %s: %w", id, err)
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM alarm_incidents WHERE rule_id = ?`, id); err != nil {
 		return fmt.Errorf("delete incidents of rule %s: %w", id, err)
 	}
@@ -577,12 +590,20 @@ func (s *Store) UpdateIncident(ctx context.Context, id string, count int, lastEv
 	return requireOne(res, err, "update incident "+id)
 }
 
-// AckIncident marks an open incident acknowledged.
+// AckIncident marks an open incident acknowledged without recording an actor.
 func (s *Store) AckIncident(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE alarm_incidents SET status = ? WHERE id = ? AND status = ?`,
-		IncidentAcknowledged, id, IncidentOpen)
+	return s.AckIncidentBy(ctx, id, "", time.Now())
+}
+
+// AckIncidentBy marks an open incident acknowledged by actor at at.
+func (s *Store) AckIncidentBy(ctx context.Context, id, by string, at time.Time) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE alarm_incidents SET status = ?, acknowledged_by = ?, acknowledged_at = ?
+		WHERE id = ? AND status = ?`,
+		IncidentAcknowledged, nullIfEmpty(by), at.UTC().Format(timeLayout), id, IncidentOpen)
 	return requireOne(res, err, "acknowledge incident "+id)
 }
+
+func nullIfEmpty(v string) sql.NullString { return sql.NullString{String: v, Valid: v != ""} }
 
 // MarkIncidentNotified records when a notification was sent for an incident.
 func (s *Store) MarkIncidentNotified(ctx context.Context, id string, at time.Time) error {
@@ -609,10 +630,16 @@ func (s *Store) LastNotifiedAt(ctx context.Context, ruleID, groupKey string) (*t
 	return &t, nil
 }
 
-// ResolveIncident closes an active incident at now.
+// ResolveIncident closes an active incident at now without recording an actor.
 func (s *Store) ResolveIncident(ctx context.Context, id string, now time.Time) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE alarm_incidents SET status = ?, closed_at = ?
-		WHERE id = ? AND status IN (?, ?)`, IncidentResolved, now.UTC().Format(timeLayout), id,
+	return s.ResolveIncidentBy(ctx, id, "", now)
+}
+
+// ResolveIncidentBy closes an active incident at now, recording who did it.
+func (s *Store) ResolveIncidentBy(ctx context.Context, id, by string, now time.Time) error {
+	at := now.UTC().Format(timeLayout)
+	res, err := s.db.ExecContext(ctx, `UPDATE alarm_incidents SET status = ?, closed_at = ?, resolved_by = ?, resolved_at = ?
+		WHERE id = ? AND status IN (?, ?)`, IncidentResolved, at, nullIfEmpty(by), at, id,
 		IncidentOpen, IncidentAcknowledged)
 	return requireOne(res, err, "resolve incident "+id)
 }
@@ -648,7 +675,8 @@ func (s *Store) GetIncident(ctx context.Context, id string) (Incident, error) {
 }
 
 func (s *Store) queryIncidents(ctx context.Context, where string, args ...any) ([]Incident, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, rule_id, group_key, status, event_count, opened_at, last_event_at, closed_at, notified_at
+	rows, err := s.db.QueryContext(ctx, `SELECT id, rule_id, group_key, status, event_count, opened_at, last_event_at, closed_at, notified_at,
+		acknowledged_by, acknowledged_at, resolved_by, resolved_at
 		FROM alarm_incidents `+where+" ORDER BY opened_at DESC, id", args...)
 	if err != nil {
 		return nil, fmt.Errorf("list incidents: %w", err)
@@ -658,8 +686,9 @@ func (s *Store) queryIncidents(ctx context.Context, where string, args ...any) (
 	for rows.Next() {
 		var i Incident
 		var opened, last string
-		var closed, notified sql.NullString
-		if err := rows.Scan(&i.ID, &i.RuleID, &i.GroupKey, &i.Status, &i.EventCount, &opened, &last, &closed, &notified); err != nil {
+		var closed, notified, ackBy, ackAt, resBy, resAt sql.NullString
+		if err := rows.Scan(&i.ID, &i.RuleID, &i.GroupKey, &i.Status, &i.EventCount, &opened, &last, &closed, &notified,
+			&ackBy, &ackAt, &resBy, &resAt); err != nil {
 			return nil, fmt.Errorf("scan incident: %w", err)
 		}
 		if i.OpenedAt, err = time.Parse(timeLayout, opened); err != nil {
@@ -682,10 +711,33 @@ func (s *Store) queryIncidents(ctx context.Context, where string, args ...any) (
 			}
 			i.NotifiedAt = &t
 		}
+		if ackBy.Valid {
+			i.AcknowledgedBy = &ackBy.String
+		}
+		if resBy.Valid {
+			i.ResolvedBy = &resBy.String
+		}
+		if i.AcknowledgedAt, err = parseOptTime(ackAt, "acknowledged_at", i.ID); err != nil {
+			return nil, err
+		}
+		if i.ResolvedAt, err = parseOptTime(resAt, "resolved_at", i.ID); err != nil {
+			return nil, err
+		}
 		out = append(out, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate incidents: %w", err)
 	}
 	return out, nil
+}
+
+func parseOptTime(v sql.NullString, column, incidentID string) (*time.Time, error) {
+	if !v.Valid {
+		return nil, nil
+	}
+	t, err := time.Parse(timeLayout, v.String)
+	if err != nil {
+		return nil, fmt.Errorf("parse %s of incident %s: %w", column, incidentID, err)
+	}
+	return &t, nil
 }

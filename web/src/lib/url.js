@@ -13,6 +13,8 @@ export const DEFAULT_FILTERS = {
   outcome: "any",
   status: "active",
   rule: "",
+  principal: "",
+  client_host: "",
 };
 
 export function parseUrlState(search) {
@@ -55,12 +57,15 @@ export function parseUrlState(search) {
       outcome: OUTCOME_VALUES.includes(outcome) ? outcome : DEFAULT_FILTERS.outcome,
       status: ALARM_STATUS_VALUES.includes(status) ? status : DEFAULT_FILTERS.status,
       rule,
+      principal: params.get("principal") || "",
+      client_host: params.get("client_host") || "",
     },
+    incident: view === "alarms" ? params.get("incident") || "" : "",
     page: Number.isFinite(parsedPage) && parsedPage > 1 ? parsedPage : 1,
   };
 }
 
-export function buildQuery({ view, filters, page }) {
+export function buildQuery({ view, filters, page, incident = "" }) {
   const params = new URLSearchParams();
   if (view !== "dashboard") params.set("view", view);
   if (filters.q) params.set("q", filters.q);
@@ -81,6 +86,9 @@ export function buildQuery({ view, filters, page }) {
     params.set("status", filters.status);
   }
   if (view === "alarms" && filters.rule) params.set("rule", filters.rule);
+  if (view === "alarms" && incident) params.set("incident", incident);
+  if (view === "audit" && filters.principal) params.set("principal", filters.principal);
+  if (view === "audit" && filters.client_host) params.set("client_host", filters.client_host);
   if (page > 1) params.set("page", String(page));
   const query = params.toString();
   return query ? "?" + query : "";

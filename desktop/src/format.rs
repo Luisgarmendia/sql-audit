@@ -184,6 +184,32 @@ pub fn format_threshold(threshold: i64, window_seconds: i64) -> String {
     format!("≥{threshold} en {window}")
 }
 
+/// Compact duration such as `45 s`, `5 min`, `1 h 5 min` or `1 d 1 h`.
+pub fn format_duration(seconds: i64) -> String {
+    let seconds = seconds.max(0);
+    let (days, hours, minutes) = (
+        seconds / 86_400,
+        seconds % 86_400 / 3600,
+        seconds % 3600 / 60,
+    );
+    let pair = |big: i64, big_unit: &str, small: i64, small_unit: &str| {
+        if small == 0 {
+            format!("{big} {big_unit}")
+        } else {
+            format!("{big} {big_unit} {small} {small_unit}")
+        }
+    };
+    if days > 0 {
+        pair(days, "d", hours, "h")
+    } else if hours > 0 {
+        pair(hours, "h", minutes, "min")
+    } else if minutes > 0 {
+        format!("{minutes} min")
+    } else {
+        format!("{seconds} s")
+    }
+}
+
 /// Human-readable database/backup size using MB below one GiB and GB above.
 pub fn format_size(bytes: i64) -> String {
     const KB: f64 = 1024.0;
@@ -282,6 +308,18 @@ mod bucket_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn duration_uses_the_two_largest_units() {
+        assert_eq!(format_duration(-5), "0 s");
+        assert_eq!(format_duration(0), "0 s");
+        assert_eq!(format_duration(45), "45 s");
+        assert_eq!(format_duration(300), "5 min");
+        assert_eq!(format_duration(3900), "1 h 5 min");
+        assert_eq!(format_duration(7200), "2 h");
+        assert_eq!(format_duration(90_000), "1 d 1 h");
+        assert_eq!(format_duration(86_400), "1 d");
+    }
+
     #[test]
     fn threshold_label() {
         assert_eq!(super::format_threshold(5, 600), "≥5 en 10m");

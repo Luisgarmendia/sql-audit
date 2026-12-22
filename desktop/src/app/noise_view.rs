@@ -336,6 +336,18 @@ impl ControlPlane {
             );
             return;
         }
+        self.noise.sel_suggestion = flat_index;
+        self.begin_exclude(field, value, cx);
+    }
+
+    /// Starts the confirmation (with its impact preview) to exclude one exact
+    /// value of `field`, from a suggestion row or from an incident group.
+    pub(super) fn begin_exclude(
+        &mut self,
+        field: &'static str,
+        value: String,
+        cx: &mut Context<Self>,
+    ) {
         let pattern = noise::exact_pattern(&value);
         let instance = self.noise.scope.clone();
         let body = match noise::preview_body(field, &pattern, instance.as_deref(), self.noise.range)
@@ -357,7 +369,6 @@ impl ControlPlane {
             seq,
         });
         self.notice = None;
-        self.noise.sel_suggestion = flat_index;
         cx.notify();
         self.fetch_preview(body, seq, 0, cx);
     }

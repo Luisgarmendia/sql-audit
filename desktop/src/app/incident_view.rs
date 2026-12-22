@@ -1,0 +1,1349 @@
+//! Incident detail panel of the Alarms view: header, related events,
+//! breakdown, activity and notes, and the quick actions.
+
+use std::collections::BTreeMap;
+
+use super::*;
+use crate::api::{
+    EventsResponse, IncidentBreakdown, IncidentDetail, IncidentRange, IncidentRule, SeriesPoint,
+};
+use crate::noise;
+
+/// Chips of the incident group, in the rule's `group_by` order and then any
+/// other key alphabetically.
+pub(super) fn group_chips(group: &BTreeMap<String, String>, group_by: &[String]) -> Vec<String> {
+    let ordered = group_by
+        .iter()
+        .filter_map(|key| group.get_key_value(key))
+        .chain(group.iter().filter(|(key, _)| !group_by.contains(key)));
+    ordered
+        .map(|(key, value)| format!("{}: {value}", group_label(key)))
+        .collect()
+}
+
+fn group_label(key: &str) -> &str {
+    match key {
+        "instance_id" => "instancia",
+        "database_name" => "base de datos",
+        "client_host" => "host cliente",
+        "action" => "acción",
+        other => other,
+    }
+}
+
+/// Seconds the incident has been (or was) open: until `closed_at` once
+/// resolved, otherwise until `now`.
+pub(super) fn incident_duration_seconds(incident: &Incident, now: DateTime<Utc>) -> Option<i64> {
+    let opened = format::parse_time(incident.opened_at.as_deref()?)?;
+    let end = match (incident.status.as_str(), incident.closed_at.as_deref()) {
+        ("resolved", Some(closed)) => format::parse_time(closed).unwrap_or(now),
+        _ => now,
+    };
+    Some(end.signed_duration_since(opened).num_seconds().max(0))
+}
+
+/// Height of each bar and of the threshold line as fractions (0..=1) of one
+/// shared scale.
+#[derive(Debug, PartialEq)]
+pub(super) struct SeriesBars {
+    pub bars: Vec<f32>,
+    pub threshold: Option<f32>,
+}
+
+pub(super) fn series_bars(points: &[SeriesPoint], threshold: i64) -> SeriesBars {
+    let scale = series_peak(points).max(threshold).max(1) as f32;
+    let bars = points
+        .iter()
+        .map(|point| match point.count {
+            count if count <= 0 => 0.0,
+            count => (count as f32 / scale).max(MIN_BAR),
+        })
+        .collect();
+    SeriesBars {
+        bars,
+        threshold: (threshold > 0).then(|| threshold as f32 / scale),
+    }
+}
+
+/// A non-zero bucket is always visible.
+const MIN_BAR: f32 = 0.02;
+
+pub(super) fn series_peak(points: &[SeriesPoint]) -> i64 {
+    points
+        .iter()
+        .map(|point| point.count)
+        .max()
+        .unwrap_or(0)
+        .max(0)
+}
+
+/// Audit log filters for "Abrir en Registro de auditoría": the rule filter,
+/// the group values and the evaluated range.
+pub(super) fn incident_audit_filters(
+    rule: &IncidentRule,
+    group: &BTreeMap<String, String>,
+    range: &IncidentRange,
+) -> Filters {
+    let mut filters = api::filters_for_rule_filter(&rule.filter);
+    let value = |key: &str| group.get(key).filter(|value| !value.is_empty()).cloned();
+    filters.principal = value("principal");
+    filters.client_host = value("client_host");
+    if let Some(instance) = value("instance_id") {
+        filters.instance = Some(instance);
+    }
+    if let Some(database) = value("database_name") {
+        filters.database = Some(database);
+    }
+    if let Some(action) = value("action") {
+        filters.q = action;
+    }
+    if !range.from.is_empty() && !range.to.is_empty() {
+        filters.window = Some((range.from.clone(), range.to.clone()));
+    }
+    filters
+}
+
+/// Group values the noise exclusion flow can take, as `(noise field, value)`.
+pub(super) fn exclusion_targets(group: &BTreeMap<String, String>) -> Vec<(&'static str, String)> {
+    ["principal", "client_host", "action"]
+        .into_iter()
+        .filter_map(|field| {
+            let value = group.get(field).filter(|value| !value.is_empty())?;
+            Some((field, value.clone()))
+        })
+        .collect()
+}
+
+// ---- panel state ---------------------------------------------------------
+
+/// A section of the panel that is fetched on its own.
+pub(super) enum Load<T> {
+    Loading,
+    Ready(T),
+    Failed(String),
+}
+
+impl<T> Load<T> {
+    fn set(&mut self, result: Result<T, String>) {
+        *self = match result {
+            Ok(value) => Load::Ready(value),
+            Err(message) => Load::Failed(message),
+        };
+    }
+}
+
+pub(super) struct IncidentPanel {
+    id: String,
+    rule_id: String,
+    generation: u64,
+    detail: Load<IncidentDetail>,
+    events: Load<EventsResponse>,
+    events_offset: usize,
+    open_event: Option<String>,
+    breakdown: Load<IncidentBreakdown>,
+    pub(super) note: String,
+    pub(super) note_edit: EditState,
+    pub(super) note_focused: bool,
+    note_busy: bool,
+    note_error: Option<String>,
+    scroll: ScrollHandle,
+}
+
+impl IncidentPanel {
+    fn new(id: String, rule_id: String, generation: u64) -> Self {
+        Self {
+            id,
+            rule_id,
+            generation,
+            detail: Load::Loading,
+            events: Load::Loading,
+            events_offset: 0,
+            open_event: None,
+            breakdown: Load::Loading,
+            note: String::new(),
+            note_edit: EditState::default(),
+            note_focused: false,
+            note_busy: false,
+            note_error: None,
+            scroll: ScrollHandle::new(),
+        }
+    }
+
+    pub(super) fn note_editable(&self) -> bool {
+        self.note_focused && !self.note_busy
+    }
+
+    fn detail(&self) -> Option<&IncidentDetail> {
+        match &self.detail {
+            Load::Ready(detail) => Some(detail),
+            _ => None,
+        }
+    }
+}
+
+/// Page buttons of the related events: previous and next offsets.
+fn events_pages(offset: usize, total: i64) -> (Option<usize>, Option<usize>) {
+    let page = api::INCIDENT_EVENTS_PAGE;
+    let next = offset + page;
+    (
+        (offset > 0).then(|| offset.saturating_sub(page)),
+        (total > 0 && (next as i64) < total).then_some(next),
+    )
+}
+
+const SILENCE_CHOICES: [i64; 3] = [30, 60, 240];
+const CHART_HEIGHT: f32 = 80.0;
+
+impl ControlPlane {
+    pub(super) fn incident_panel_open(&self) -> bool {
+        self.view == View::Alarms
+            && self.alarm_pane == AlarmPane::Incidents
+            && self.incident_panel.is_some()
+    }
+
+    /// Enter: opens the detail of the selected incident, or closes it when it
+    /// is already open.
+    pub(super) fn toggle_incident_detail(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected_incident().map(|incident| incident.id.clone()) else {
+            return;
+        };
+        if self
+            .incident_panel
+            .as_ref()
+            .is_some_and(|panel| panel.id == id)
+        {
+            self.close_incident_detail(cx);
+        } else {
+            self.open_selected_incident(cx);
+        }
+    }
+
+    /// Opens (or keeps open) the detail of the selected incident.
+    pub(super) fn open_selected_incident(&mut self, cx: &mut Context<Self>) {
+        let Some((id, rule_id)) = self
+            .selected_incident()
+            .map(|incident| (incident.id.clone(), incident.rule_id.clone()))
+        else {
+            return;
+        };
+        if self
+            .incident_panel
+            .as_ref()
+            .is_some_and(|panel| panel.id == id)
+        {
+            return;
+        }
+        self.incident_generation = self.incident_generation.wrapping_add(1);
+        self.incident_panel = Some(IncidentPanel::new(id, rule_id, self.incident_generation));
+        self.reset_detail_scroll();
+        self.load_incident_panel(cx);
+        cx.notify();
+    }
+
+    pub(super) fn close_incident_detail(&mut self, cx: &mut Context<Self>) {
+        if self.incident_panel.take().is_some() {
+            self.incident_generation = self.incident_generation.wrapping_add(1);
+            cx.notify();
+        }
+    }
+
+    /// The panel follows the list selection while it is open.
+    pub(super) fn follow_incident_selection(&mut self, cx: &mut Context<Self>) {
+        if self.incident_panel.is_some() {
+            self.open_selected_incident(cx);
+        }
+    }
+
+    /// Fetches detail, related events and breakdown again, keeping what is on
+    /// screen until the answers arrive (normal refresh, after an action).
+    pub(super) fn load_incident_panel(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = &self.incident_panel else {
+            return;
+        };
+        let (id, offset) = (panel.id.clone(), panel.events_offset);
+        let events_id = id.clone();
+        self.incident_fetch(
+            id.clone(),
+            move |base, token, tls| api::fetch_incident_detail(base, token, tls, &id),
+            |panel, result| panel.detail.set(result),
+            cx,
+        );
+        let id = events_id.clone();
+        self.incident_fetch(
+            events_id.clone(),
+            move |base, token, tls| api::fetch_incident_events(base, token, tls, &id, offset),
+            move |panel, result| {
+                if panel.events_offset == offset {
+                    panel.events.set(result);
+                }
+            },
+            cx,
+        );
+        let id = events_id.clone();
+        self.incident_fetch(
+            events_id,
+            move |base, token, tls| api::fetch_incident_breakdown(base, token, tls, &id),
+            |panel, result| panel.breakdown.set(result),
+            cx,
+        );
+    }
+
+    fn incident_fetch<T: Send + 'static>(
+        &mut self,
+        id: String,
+        job: impl FnOnce(&str, &str, &api::TlsConfig) -> Result<T, String> + Send + 'static,
+        apply: impl FnOnce(&mut IncidentPanel, Result<T, String>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(generation) = self.incident_panel.as_ref().map(|panel| panel.generation) else {
+            return;
+        };
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move { job(&api_base, &token, &tls) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if matches!(&result, Err(message) if message == api::UNAUTHORIZED_MESSAGE) {
+                    this.on_unauthorized();
+                    cx.notify();
+                    return;
+                }
+                if let Some(panel) = this
+                    .incident_panel
+                    .as_mut()
+                    .filter(|panel| panel.id == id && panel.generation == generation)
+                {
+                    apply(panel, result);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn incident_events_page(&mut self, offset: usize, cx: &mut Context<Self>) {
+        let Some(panel) = self.incident_panel.as_mut() else {
+            return;
+        };
+        panel.events_offset = offset;
+        panel.open_event = None;
+        panel.events = Load::Loading;
+        let id = panel.id.clone();
+        let fetch_id = id.clone();
+        self.incident_fetch(
+            id,
+            move |base, token, tls| api::fetch_incident_events(base, token, tls, &fetch_id, offset),
+            move |panel, result| {
+                if panel.events_offset == offset {
+                    panel.events.set(result);
+                }
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    fn toggle_incident_event(&mut self, event_id: String, cx: &mut Context<Self>) {
+        if let Some(panel) = self.incident_panel.as_mut() {
+            panel.open_event = if panel.open_event.as_deref() == Some(event_id.as_str()) {
+                None
+            } else {
+                Some(event_id)
+            };
+            self.reset_detail_scroll();
+            cx.notify();
+        }
+    }
+
+    // ---- actions -----------------------------------------------------------
+
+    fn panel_incident_action(&mut self, action: &'static str, cx: &mut Context<Self>) {
+        let Some(id) = self.incident_panel.as_ref().map(|panel| panel.id.clone()) else {
+            return;
+        };
+        let done = if action == "ack" {
+            "Incidencia reconocida"
+        } else {
+            "Incidencia resuelta"
+        };
+        self.run_action(
+            format!("Actualizando incidencia {id}…"),
+            move |base, token, tls| {
+                api::incident_action(base, token, tls, &id, action).map(|_| done.to_string())
+            },
+            cx,
+        );
+    }
+
+    fn silence_incident_rule(&mut self, minutes: i64, cx: &mut Context<Self>) {
+        let Some(panel) = &self.incident_panel else {
+            return;
+        };
+        let rule_id = panel.rule_id.clone();
+        let name = panel
+            .detail()
+            .map(|detail| detail.rule.name.clone())
+            .unwrap_or_default();
+        self.run_action(
+            format!("Silenciando la regla {name}…"),
+            move |base, token, tls| {
+                api::set_rule_silence(base, token, tls, &rule_id, minutes)
+                    .map(|_| format!("Regla {name} silenciada {minutes} min"))
+            },
+            cx,
+        );
+    }
+
+    /// Noise exclusion of one group value: the Noise view opens with the
+    /// confirmation (and its impact preview) already prepared.
+    fn exclude_incident_value(
+        &mut self,
+        field: &'static str,
+        value: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.deny_viewer(cx) {
+            return;
+        }
+        self.set_view(View::Noise, cx);
+        self.begin_exclude(field, value, cx);
+    }
+
+    pub(super) fn edit_incident_rule(&mut self, cx: &mut Context<Self>) {
+        if !self.incident_panel_open() || self.deny_viewer(cx) {
+            return;
+        }
+        let rule_id = self
+            .incident_panel
+            .as_ref()
+            .map(|panel| panel.rule_id.clone())
+            .unwrap_or_default();
+        let rule = self
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.alarms.rules.iter().find(|rule| rule.id == rule_id))
+            .cloned();
+        let Some(rule) = rule else {
+            self.set_notice("La regla de esta incidencia ya no existe", theme().warn, cx);
+            return;
+        };
+        self.form = Some(TextForm::edit_rule(&rule));
+        self.form_scroll = ScrollHandle::new();
+        self.reset_form_preview();
+        self.notice = None;
+        self.dropdown.close();
+        cx.notify();
+    }
+
+    pub(super) fn open_incident_in_audit(&mut self, cx: &mut Context<Self>) {
+        if !self.incident_panel_open() {
+            return;
+        }
+        let Some(filters) = self
+            .incident_panel
+            .as_ref()
+            .and_then(IncidentPanel::detail)
+            .map(|detail| incident_audit_filters(&detail.rule, &detail.group, &detail.range))
+        else {
+            self.set_notice(
+                "El detalle de la incidencia aún no se ha cargado",
+                theme().warn,
+                cx,
+            );
+            return;
+        };
+        self.open_audit(filters, None, cx);
+    }
+
+    pub(super) fn export_incident_events(&mut self, cx: &mut Context<Self>) {
+        if !self.incident_panel_open() {
+            return;
+        }
+        let Some(id) = self.incident_panel.as_ref().map(|panel| panel.id.clone()) else {
+            return;
+        };
+        let filename = format!("incidencia-{id}-eventos.csv");
+        self.open_save_chooser(
+            filename,
+            PendingSave::IncidentEvents { incident_id: id },
+            cx,
+        );
+    }
+
+    pub(super) fn start_incident_export(
+        &mut self,
+        id: String,
+        path: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(token) = self.token.clone() else {
+            self.set_notice(api::UNAUTHORIZED_MESSAGE, theme().danger, cx);
+            return;
+        };
+        self.set_notice("Exportando eventos relacionados…", theme().accent, cx);
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move {
+                    api::download_incident_events_csv(&api_base, &token, &tls, &id, &path)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(path) => this.set_notice(
+                    format!("Eventos exportados: {}", path.display()),
+                    theme().success,
+                    cx,
+                ),
+                Err(message) => this.set_notice(message, theme().danger, cx),
+            });
+        })
+        .detach();
+    }
+
+    // ---- notes -------------------------------------------------------------
+
+    pub(super) fn clear_incident_note_error(&mut self) {
+        if let Some(panel) = self.incident_panel.as_mut() {
+            panel.note_error = None;
+        }
+    }
+
+    fn focus_incident_note(&mut self, cx: &mut Context<Self>) {
+        if self.deny_viewer(cx) {
+            return;
+        }
+        if let Some(panel) = self.incident_panel.as_mut() {
+            panel.note_focused = true;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn incident_note_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        match event.keystroke.key.as_str() {
+            "escape" => {
+                if let Some(panel) = self.incident_panel.as_mut() {
+                    panel.note_focused = false;
+                }
+                cx.notify();
+            }
+            "enter" if !event.is_held => self.submit_incident_note(cx),
+            _ => {}
+        }
+    }
+
+    fn submit_incident_note(&mut self, cx: &mut Context<Self>) {
+        if self.deny_viewer(cx) {
+            return;
+        }
+        let Some(panel) = self.incident_panel.as_mut() else {
+            return;
+        };
+        if panel.note_busy {
+            return;
+        }
+        let text = match api::validate_incident_note(&panel.note) {
+            Ok(text) => text,
+            Err(message) => {
+                panel.note_error = Some(message);
+                cx.notify();
+                return;
+            }
+        };
+        let Some(token) = self.token.clone() else {
+            self.set_notice(api::UNAUTHORIZED_MESSAGE, theme().danger, cx);
+            return;
+        };
+        panel.note_busy = true;
+        panel.note_error = None;
+        let (id, generation) = (panel.id.clone(), panel.generation);
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let post_id = id.clone();
+            let result = executor
+                .spawn(
+                    async move { api::add_incident_note(&api_base, &token, &tls, &post_id, &text) },
+                )
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if matches!(&result, Err(message) if message == api::UNAUTHORIZED_MESSAGE) {
+                    this.on_unauthorized();
+                    cx.notify();
+                    return;
+                }
+                let Some(panel) = this
+                    .incident_panel
+                    .as_mut()
+                    .filter(|panel| panel.id == id && panel.generation == generation)
+                else {
+                    return;
+                };
+                panel.note_busy = false;
+                match result {
+                    Ok(()) => {
+                        panel.note.clear();
+                        panel.note_edit.reset();
+                        panel.note_error = None;
+                        this.load_incident_panel(cx);
+                    }
+                    Err(message) => panel.note_error = Some(message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    // ---- rendering ---------------------------------------------------------
+
+    pub(super) fn render_incident_panel(
+        &self,
+        now: DateTime<Utc>,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let panel = self.incident_panel.as_ref()?;
+        let mut body = div().flex().flex_col().gap(px(10.0)).pb(px(12.0));
+        body = body.child(self.render_incident_header(panel, now));
+        body = body.child(self.render_incident_actions(panel, cx));
+        body = body.child(self.render_incident_events(panel, now, cx));
+        body = body.child(render_incident_breakdown(panel));
+        body = body.child(self.render_incident_activity(panel, now, cx));
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .mt(px(6.0))
+                .pt(px(4.0))
+                .border_t_1()
+                .border_color(rgb(theme().line2))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .pb(px(4.0))
+                        .child(
+                            div()
+                                .text_size(px(10.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(theme().accent))
+                                .child("DETALLE DE LA INCIDENCIA · Enter/Esc cierra"),
+                        )
+                        .child(
+                            action_button("incident-close", "Cerrar (Esc)", theme().muted)
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.close_incident_detail(cx)),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("incident-panel-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&panel.scroll)
+                        .child(body),
+                ),
+        )
+    }
+
+    fn render_incident_header(&self, panel: &IncidentPanel, now: DateTime<Utc>) -> Div {
+        let detail = match &panel.detail {
+            Load::Ready(detail) => detail,
+            Load::Loading => return muted_line("Cargando detalle…"),
+            Load::Failed(message) => {
+                return error_line(&format!("Detalle no disponible: {message}"))
+            }
+        };
+        let incident = &detail.incident;
+        let status_color = match incident.status.as_str() {
+            "open" => theme().danger,
+            "ack" => theme().warn,
+            _ => theme().success,
+        };
+        let chips = group_chips(&detail.group, &detail.rule.group_by);
+        let mut chip_row = div().flex().flex_wrap().items_center().gap(px(4.0));
+        for chip in chips {
+            chip_row = chip_row.child(
+                div()
+                    .px(px(6.0))
+                    .py(px(1.0))
+                    .rounded_sm()
+                    .bg(rgb(theme().bg3))
+                    .border_1()
+                    .border_color(rgb(theme().line2))
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme().text))
+                    .child(chip),
+            );
+        }
+        let duration = incident_duration_seconds(incident, now)
+            .map(format::format_duration)
+            .unwrap_or_else(|| "—".to_string());
+        let peak = match &panel.breakdown {
+            Load::Ready(breakdown) => format!(
+                "pico {}/min · {} eventos en el rango",
+                series_peak(&breakdown.series.points),
+                format::format_count(breakdown.total)
+            ),
+            _ => format!(
+                "{} eventos en la ventana",
+                format::format_count(incident.event_count)
+            ),
+        };
+        let window = format!(
+            "{} · ventana {}",
+            format::format_threshold(detail.rule.threshold, detail.rule.window_seconds),
+            format::format_duration(detail.rule.window_seconds)
+        );
+        let silence = if detail.rule.silence_minutes > 0 {
+            format!(" · silencio {} min", detail.rule.silence_minutes)
+        } else {
+            String::new()
+        };
+        let notified = match detail.notified_at.as_deref() {
+            Some(at) => format!(
+                "notificada por {} · {}{silence}",
+                non_empty(&detail.rule.notify_channel),
+                format::format_exact(at)
+            ),
+            None => format!(
+                "canal {} · sin notificar{silence}",
+                non_empty(&detail.rule.notify_channel)
+            ),
+        };
+        let times = format!(
+            "abierta {} · último evento {} · cerrada {} · duración {duration}",
+            incident
+                .opened_at
+                .as_deref()
+                .map(format::format_exact)
+                .unwrap_or_else(|| "—".to_string()),
+            incident
+                .last_event_at
+                .as_deref()
+                .map(format::format_exact)
+                .unwrap_or_else(|| "—".to_string()),
+            incident
+                .closed_at
+                .as_deref()
+                .map(format::format_exact)
+                .unwrap_or_else(|| "—".to_string()),
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(3.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme().text))
+                            .child(incident.rule_name.clone()),
+                    )
+                    .child(status_cell(
+                        incident_status_label(&incident.status),
+                        status_color,
+                        None,
+                    )),
+            )
+            .child(chip_row)
+            .child(muted_line(&times))
+            .child(muted_line(&format!("{peak} · {window}")))
+            .child(muted_line(&notified))
+    }
+
+    fn render_incident_actions(&self, panel: &IncidentPanel, cx: &mut Context<Self>) -> Div {
+        let can = self.can_mutate();
+        let targets = panel
+            .detail()
+            .map(|detail| exclusion_targets(&detail.group))
+            .unwrap_or_default();
+        let mut row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                gated_button(can, "incident-detail-ack", "Reconocer (a)", theme().success)
+                    .on_click(cx.listener(|this, _, _, cx| this.panel_incident_action("ack", cx))),
+            )
+            .child(
+                gated_button(
+                    can,
+                    "incident-detail-resolve",
+                    "Resolver (x)",
+                    theme().accent,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.panel_incident_action("resolve", cx))),
+            );
+        for minutes in SILENCE_CHOICES {
+            row = row.child(
+                gated_button(
+                    can,
+                    SharedString::from(format!("incident-silence-{minutes}")),
+                    format!("Silenciar regla {minutes} min"),
+                    theme().text,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.deny_viewer(cx) {
+                        return;
+                    }
+                    this.silence_incident_rule(minutes, cx);
+                })),
+            );
+        }
+        for (field, value) in targets {
+            let label = format!(
+                "Excluir {} del ruido",
+                noise::field_label(field).to_lowercase()
+            );
+            row = row.child(
+                gated_button(
+                    can,
+                    SharedString::from(format!("incident-exclude-{field}")),
+                    label,
+                    theme().warn,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.exclude_incident_value(field, value.clone(), cx);
+                })),
+            );
+        }
+        row.child(
+            gated_button(can, "incident-edit-rule", "Editar regla (m)", theme().text)
+                .on_click(cx.listener(|this, _, _, cx| this.edit_incident_rule(cx))),
+        )
+        .child(
+            action_button("incident-export", "Exportar CSV (c)", theme().text)
+                .on_click(cx.listener(|this, _, _, cx| this.export_incident_events(cx))),
+        )
+        .child(
+            action_button(
+                "incident-open-audit",
+                "Abrir en Registro de auditoría (o)",
+                theme().accent,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.open_incident_in_audit(cx))),
+        )
+    }
+
+    fn render_incident_events(
+        &self,
+        panel: &IncidentPanel,
+        now: DateTime<Utc>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .child(panel_title("EVENTOS RELACIONADOS"));
+        let page = match &panel.events {
+            Load::Loading => return section.child(muted_line("Cargando eventos…")),
+            Load::Failed(message) => {
+                return section.child(error_line(&format!("Eventos no disponibles: {message}")))
+            }
+            Load::Ready(page) => page,
+        };
+        let (prev, next) = events_pages(panel.events_offset, page.total);
+        let range_text =
+            format::format_event_page(panel.events_offset, api::INCIDENT_EVENTS_PAGE, page.total)
+                .unwrap_or_else(|| format::format_showing(page.items.len(), page.total));
+        let pager = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .pb(px(4.0))
+            .child(muted_line(&range_text))
+            .child(match prev {
+                Some(offset) => action_button("incident-events-prev", "‹ Anteriores", theme().text)
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.incident_events_page(offset, cx)),
+                    ),
+                None => action_button("incident-events-prev", "‹ Anteriores", theme().faint),
+            })
+            .child(match next {
+                Some(offset) => action_button("incident-events-next", "Siguientes ›", theme().text)
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.incident_events_page(offset, cx)),
+                    ),
+                None => action_button("incident-events-next", "Siguientes ›", theme().faint),
+            });
+        section = section.child(pager);
+        if page.items.is_empty() {
+            return section.child(muted_line("Sin eventos relacionados en el rango."));
+        }
+        section = section.child(table_head_actions(
+            &[
+                ("HORA", Some(150.0)),
+                ("ACCIÓN", Some(140.0)),
+                ("PRINCIPAL", None),
+                ("HOST", Some(110.0)),
+                ("OBJETO", None),
+            ],
+            &[],
+        ));
+        for event in &page.items {
+            let open = panel.open_event.as_deref() == Some(event.id.as_str());
+            let event_id = event.id.clone();
+            section = section.child(
+                selectable_row(format!("incident-event-{}", event.id), open)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_incident_event(event_id.clone(), cx);
+                    }))
+                    .child(row_bar(open))
+                    .child(row_gutter(open))
+                    .child(cell_text(
+                        &format::format_exact(&event.occurred_at),
+                        theme().muted,
+                        Some(150.0),
+                        false,
+                        11.0,
+                    ))
+                    .child(cell_text(
+                        &event.action,
+                        if event.success {
+                            theme().text
+                        } else {
+                            theme().danger
+                        },
+                        Some(140.0),
+                        false,
+                        11.0,
+                    ))
+                    .child(cell_text(&event.principal, theme().text, None, false, 11.0))
+                    .child(cell_text(
+                        event.client_host.as_deref().unwrap_or("—"),
+                        theme().muted,
+                        Some(110.0),
+                        false,
+                        11.0,
+                    ))
+                    .child(cell_text(
+                        event.object_name.as_deref().unwrap_or("—"),
+                        theme().muted,
+                        None,
+                        false,
+                        11.0,
+                    )),
+            );
+            if open {
+                section = section.child(render_event_detail(event, now, &self.detail_scroll, cx));
+            }
+        }
+        section
+    }
+
+    fn render_incident_activity(
+        &self,
+        panel: &IncidentPanel,
+        now: DateTime<Utc>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(panel_title("ACTIVIDAD Y NOTAS"));
+        if let Some(detail) = panel.detail() {
+            for step in &detail.activity {
+                let verb = match step.kind.as_str() {
+                    "opened" => "abierta",
+                    "acknowledged" => "reconocida",
+                    "resolved" => "resuelta",
+                    other => other,
+                };
+                section = section.child(muted_line(&format!(
+                    "{} · {verb} por {}",
+                    format::format_relative(&step.at, now),
+                    step.by.as_deref().unwrap_or("—"),
+                )));
+            }
+            for note in &detail.notes {
+                section = section.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .py(px(2.0))
+                        .child(muted_line(&format!(
+                            "{} · {}",
+                            note.author,
+                            format::format_exact(&note.created_at)
+                        )))
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(rgb(theme().text))
+                                .child(note.text.clone()),
+                        ),
+                );
+            }
+        }
+        if !self.can_mutate() {
+            return section.child(muted_line("Solo los administradores pueden añadir notas."));
+        }
+        let focused = panel.note_focused;
+        let count = panel.note.chars().count();
+        section = section.child(
+            div()
+                .id("incident-note-field")
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .h(px(30.0))
+                .px(px(8.0))
+                .border_1()
+                .border_color(rgb(if focused {
+                    theme().sel_bar
+                } else {
+                    theme().line2
+                }))
+                .rounded_sm()
+                .bg(rgb(theme().bg2))
+                .cursor_pointer()
+                .text_size(px(12.0))
+                .text_color(rgb(theme().text))
+                .child(self.text_field(
+                    FieldId::IncidentNote,
+                    "Escribe una nota y pulsa Enter…",
+                    cx,
+                ))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(10.0))
+                        .text_color(rgb(theme().faint))
+                        .child(format!("{count}/{}", api::MAX_INCIDENT_NOTE_CHARS)),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                    this.focus_incident_note(cx);
+                })),
+        );
+        if panel.note_busy {
+            section = section.child(muted_line("Guardando nota…"));
+        }
+        if let Some(error) = &panel.note_error {
+            section = section.child(error_line(error));
+        }
+        section
+    }
+}
+
+fn render_incident_breakdown(panel: &IncidentPanel) -> Div {
+    let section = div()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(panel_title("DESGLOSE"));
+    let breakdown = match &panel.breakdown {
+        Load::Loading => return section.child(muted_line("Cargando desglose…")),
+        Load::Failed(message) => {
+            return section.child(error_line(&format!("Desglose no disponible: {message}")))
+        }
+        Load::Ready(breakdown) => breakdown,
+    };
+    let tops = &breakdown.tops;
+    let columns = [
+        ("Acciones", &tops.actions),
+        ("Objetos", &tops.objects),
+        ("Bases de datos", &tops.databases),
+        ("Hosts cliente", &tops.client_hosts),
+        ("Principales", &tops.principals),
+    ];
+    let mut row = div().flex().flex_wrap().gap(px(16.0));
+    for (title, items) in columns {
+        let mut column = div()
+            .flex()
+            .flex_col()
+            .w(px(150.0))
+            .child(muted_line(title));
+        if items.is_empty() {
+            column = column.child(muted_line("—"));
+        }
+        for item in items {
+            column = column.child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .gap(px(6.0))
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme().text))
+                    .child(div().truncate().child(item.value.clone()))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(rgb(theme().muted))
+                            .child(format::format_count(item.count)),
+                    ),
+            );
+        }
+        row = row.child(column);
+    }
+    section
+        .child(row)
+        .child(render_series_chart(&breakdown.series))
+}
+
+/// Per-minute counts as divs; the threshold is a horizontal line across them.
+fn render_series_chart(series: &api::IncidentSeries) -> Div {
+    if series.points.is_empty() {
+        return muted_line("Sin serie de eventos en el rango.");
+    }
+    let bars = series_bars(&series.points, series.threshold);
+    let mut chart = div()
+        .relative()
+        .flex()
+        .items_end()
+        .gap(px(1.0))
+        .h(px(CHART_HEIGHT))
+        .border_b_1()
+        .border_color(rgb(theme().line2));
+    for (fraction, point) in bars.bars.iter().zip(&series.points) {
+        let breaching = series.threshold > 0 && point.count >= series.threshold;
+        chart = chart.child(
+            div()
+                .flex_1()
+                .min_w(px(1.0))
+                .h(px(fraction * CHART_HEIGHT))
+                .bg(rgb(if breaching {
+                    theme().danger
+                } else {
+                    theme().accent
+                })),
+        );
+    }
+    if let Some(fraction) = bars.threshold {
+        chart = chart.child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(fraction * CHART_HEIGHT))
+                .h(px(1.0))
+                .bg(rgb(theme().warn)),
+        );
+    }
+    let span = match (series.points.first(), series.points.last()) {
+        (Some(first), Some(last)) => format!(
+            "{} → {} · ",
+            format::format_bucket_label(&first.at, series.bucket_seconds),
+            format::format_bucket_label(&last.at, series.bucket_seconds)
+        ),
+        _ => String::new(),
+    };
+    let legend = format!(
+        "{span}eventos por {} · pico {} · umbral {}",
+        format::format_duration(series.bucket_seconds),
+        series_peak(&series.points),
+        if series.threshold > 0 {
+            series.threshold.to_string()
+        } else {
+            "—".to_string()
+        }
+    );
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(3.0))
+        .child(chart)
+        .child(muted_line(&legend))
+}
+
+fn panel_title(text: &str) -> Div {
+    div()
+        .pb(px(3.0))
+        .text_size(px(10.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(theme().faint))
+        .child(text.to_string())
+}
+
+fn muted_line(text: &str) -> Div {
+    div()
+        .text_size(px(10.5))
+        .text_color(rgb(theme().muted))
+        .child(text.to_string())
+}
+
+fn error_line(text: &str) -> Div {
+    div()
+        .text_size(px(11.0))
+        .text_color(rgb(theme().danger))
+        .child(text.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn group(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    fn points(counts: &[i64]) -> Vec<SeriesPoint> {
+        counts
+            .iter()
+            .map(|count| SeriesPoint {
+                at: String::new(),
+                count: *count,
+            })
+            .collect()
+    }
+
+    fn incident(status: &str, opened: &str, closed: Option<&str>) -> Incident {
+        serde_json::from_value(serde_json::json!({
+            "id": "i", "status": status, "opened_at": opened, "closed_at": closed
+        }))
+        .unwrap()
+    }
+
+    fn at(text: &str) -> DateTime<Utc> {
+        format::parse_time(text).unwrap()
+    }
+
+    #[test]
+    fn chips_follow_group_by_order_then_extra_keys() {
+        let group = group(&[
+            ("client_host", "172.16.1.9"),
+            ("principal", "ZAMORANO\\x"),
+            ("action", "LOGIN_FAILED"),
+        ]);
+        let by = vec!["principal".to_string(), "client_host".to_string()];
+        assert_eq!(
+            group_chips(&group, &by),
+            [
+                "principal: ZAMORANO\\x",
+                "host cliente: 172.16.1.9",
+                "acción: LOGIN_FAILED"
+            ]
+        );
+        assert!(group_chips(&BTreeMap::new(), &by).is_empty());
+    }
+
+    #[test]
+    fn duration_runs_to_now_while_active_and_to_close_when_resolved() {
+        let now = at("2026-03-05T12:00:00Z");
+        let active = incident("open", "2026-03-05T10:00:00Z", None);
+        assert_eq!(incident_duration_seconds(&active, now), Some(7200));
+        let resolved = incident(
+            "resolved",
+            "2026-03-05T10:00:00Z",
+            Some("2026-03-05T10:05:00Z"),
+        );
+        assert_eq!(incident_duration_seconds(&resolved, now), Some(300));
+        let broken = incident("open", "garbage", None);
+        assert_eq!(incident_duration_seconds(&broken, now), None);
+    }
+
+    #[test]
+    fn bars_share_one_scale_with_the_threshold_line() {
+        let bars = series_bars(&points(&[0, 5, 10]), 20);
+        assert_eq!(bars.bars, [0.0, 0.25, 0.5]);
+        assert_eq!(bars.threshold, Some(1.0));
+        let bars = series_bars(&points(&[10, 2]), 5);
+        assert_eq!(bars.bars, [1.0, 0.2]);
+        assert_eq!(bars.threshold, Some(0.5));
+    }
+
+    #[test]
+    fn small_counts_stay_visible_and_empty_series_are_safe() {
+        let bars = series_bars(&points(&[1, 1000]), 0);
+        assert!(bars.bars[0] > 0.0 && bars.bars[0] < 0.05);
+        assert_eq!(bars.threshold, None);
+        let empty = series_bars(&[], 0);
+        assert!(empty.bars.is_empty());
+        assert_eq!(empty.threshold, None);
+        assert_eq!(series_bars(&points(&[0, 0]), 0).bars, [0.0, 0.0]);
+        assert_eq!(series_peak(&points(&[3, 9, 4])), 9);
+        assert_eq!(series_peak(&[]), 0);
+    }
+
+    #[test]
+    fn audit_filters_combine_rule_filter_group_and_range() {
+        let rule: IncidentRule = serde_json::from_value(serde_json::json!({
+            "filter": {"category": "login", "action": "LOGIN_FAILED", "success": false}
+        }))
+        .unwrap();
+        let group = group(&[
+            ("principal", "ZAMORANO\\x"),
+            ("client_host", "172.16.1.9"),
+            ("instance_id", "srv1"),
+            ("database_name", "Ventas"),
+        ]);
+        let range = IncidentRange {
+            from: "2026-03-05T09:50:00Z".into(),
+            to: "2026-03-05T10:20:00Z".into(),
+        };
+        let filters = incident_audit_filters(&rule, &group, &range);
+        assert_eq!(filters.category.as_deref(), Some("login"));
+        assert_eq!(filters.q, "LOGIN_FAILED");
+        assert_eq!(filters.success, Some(false));
+        assert_eq!(filters.principal.as_deref(), Some("ZAMORANO\\x"));
+        assert_eq!(filters.client_host.as_deref(), Some("172.16.1.9"));
+        assert_eq!(filters.instance.as_deref(), Some("srv1"));
+        assert_eq!(filters.database.as_deref(), Some("Ventas"));
+        assert_eq!(filters.window, Some((range.from.clone(), range.to.clone())));
+        let path = api::events_path(&filters, Utc::now(), 0);
+        assert!(path.contains("from=2026-03-05T09%3A50%3A00Z"), "{path}");
+    }
+
+    #[test]
+    fn audit_filters_without_a_range_keep_the_default_window() {
+        let filters = incident_audit_filters(
+            &IncidentRule::default(),
+            &group(&[("action", "DROP")]),
+            &IncidentRange::default(),
+        );
+        assert_eq!(filters.window, None);
+        assert_eq!(filters.q, "DROP");
+    }
+
+    #[test]
+    fn event_pages_step_by_the_page_size_and_stop_at_the_ends() {
+        assert_eq!(events_pages(0, 0), (None, None));
+        assert_eq!(events_pages(0, 50), (None, None));
+        assert_eq!(events_pages(0, 51), (None, Some(50)));
+        assert_eq!(events_pages(50, 120), (Some(0), Some(100)));
+        assert_eq!(events_pages(100, 120), (Some(50), None));
+    }
+
+    #[test]
+    fn exclusion_targets_prefill_principal_host_and_action_only() {
+        let group = group(&[
+            ("action", "LOGIN_FAILED"),
+            ("instance_id", "srv1"),
+            ("principal", "sa"),
+            ("client_host", ""),
+        ]);
+        assert_eq!(
+            exclusion_targets(&group),
+            [
+                ("principal", "sa".to_string()),
+                ("action", "LOGIN_FAILED".to_string())
+            ]
+        );
+    }
+}

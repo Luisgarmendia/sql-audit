@@ -33,6 +33,7 @@ use crate::titlebar;
 
 mod auth_view;
 mod certificates_view;
+mod incident_view;
 mod ldap_view;
 mod logs_view;
 mod noise_view;
@@ -1276,6 +1277,9 @@ enum PendingSave {
         text: String,
     },
     Backup,
+    IncidentEvents {
+        incident_id: String,
+    },
 }
 
 impl View {
@@ -1682,6 +1686,8 @@ pub struct ControlPlane {
     alarm_incidents_generation: u64,
     incident_rule_filter: Option<(String, String)>,
     incident_status: IncidentStatus,
+    incident_panel: Option<incident_view::IncidentPanel>,
+    incident_generation: u64,
     instance_detail_generation: u64,
     noise: noise_view::NoiseState,
     logs: logs_view::LogsState,
@@ -1782,6 +1788,8 @@ impl ControlPlane {
             alarm_incidents_generation: 0,
             incident_rule_filter: None,
             incident_status: IncidentStatus::default(),
+            incident_panel: None,
+            incident_generation: 0,
             instance_detail_generation: 0,
             noise: noise_view::NoiseState::new(),
             logs: logs_view::LogsState::new(),
@@ -2249,6 +2257,7 @@ impl ControlPlane {
         }
         if self.view == View::Alarms {
             self.refresh_alarm_incidents(cx);
+            self.load_incident_panel(cx);
         }
         if self.view == View::Noise {
             self.refresh_noise(cx);
@@ -2575,6 +2584,9 @@ impl ControlPlane {
             next
         };
         self.scroll[view_index].scroll_to_item(child);
+        if self.view == View::Alarms && self.alarm_pane == AlarmPane::Incidents {
+            self.follow_incident_selection(cx);
+        }
         cx.notify();
     }
 
@@ -2670,6 +2682,9 @@ impl ControlPlane {
                 filters.instance = Some(instance_id);
                 filters.database = Some(database_name);
                 self.open_audit(filters, None, cx);
+            }
+            View::Alarms if self.alarm_pane == AlarmPane::Incidents => {
+                self.toggle_incident_detail(cx)
             }
             View::Dashboard
             | View::Agents
@@ -2885,6 +2900,10 @@ impl ControlPlane {
             cx.notify();
             return;
         }
+        if self.incident_panel_open() {
+            self.close_incident_detail(cx);
+            return;
+        }
         if self.incident_rule_filter.is_some() {
             self.clear_incident_rule_filter(cx);
             return;
@@ -2913,6 +2932,7 @@ impl ControlPlane {
         if self.view != view {
             let previous = self.view;
             self.view = view;
+            self.incident_panel = None;
             self.set_expanded_event(None);
             self.reset_detail_scroll();
             self.form = None;
@@ -3522,6 +3542,15 @@ impl ControlPlane {
             self.on_search_key(event, cx);
             return;
         }
+        if self.view == View::Alarms
+            && self
+                .incident_panel
+                .as_ref()
+                .is_some_and(|panel| panel.note_focused)
+        {
+            self.incident_note_key(event, cx);
+            return;
+        }
         if self.view == View::Noise && self.noise.form.is_some() {
             self.noise_form_key(event, cx);
             return;
@@ -3626,6 +3655,9 @@ impl ControlPlane {
             "a" if alarms => self.incident_action("ack", cx),
             "x" if alarms => self.incident_action("resolve", cx),
             "e" if alarms => self.toggle_rule(cx),
+            "m" if alarms && self.incident_panel_open() => self.edit_incident_rule(cx),
+            "o" if alarms && self.incident_panel_open() => self.open_incident_in_audit(cx),
+            "c" if alarms && self.incident_panel_open() => self.export_incident_events(cx),
             "m" if alarms && self.alarm_pane == AlarmPane::Rules => self.edit_rule(cx),
             "d" if alarms => self.delete_rule(cx),
             "n" if alarms => self.open_rule_form(cx),
@@ -4454,6 +4486,9 @@ impl ControlPlane {
                 self.start_installer_download(instance_id, os, path, cx);
             }
             PendingSave::Backup => self.start_backup_download(path, cx),
+            PendingSave::IncidentEvents { incident_id } => {
+                self.start_incident_export(incident_id, path, cx);
+            }
             PendingSave::PlatformInstaller { bytes } => {
                 self.start_platform_installer_save(bytes, path, cx);
             }
@@ -4947,7 +4982,11 @@ impl ControlPlane {
     fn render_sidebar(&self, cx: &mut Context<Self>) -> Div {
         let collapsed = self.sidebar_collapsed;
         let mut nav: Vec<AnyElement> = Vec::new();
+        let open_badge = self.snapshot.as_ref().and_then(|snapshot| {
+            sidebar::badge_text(sidebar::open_incident_count(&snapshot.alarms.incidents))
+        });
         for view in View::ALL {
+            let badge = open_badge.clone().filter(|_| view == View::Alarms);
             let active = self.view == view;
             let color = if active { theme().accent } else { theme().text };
             let mut item = div()
@@ -4969,8 +5008,15 @@ impl ControlPlane {
                 .child(sidebar::icon(sidebar::view_icon(view), 16.0, color));
             if collapsed {
                 item = item
+                    .relative()
                     .justify_center()
-                    .tooltip(sidebar::tooltip(sidebar::nav_tip(view)));
+                    .tooltip(sidebar::tooltip(match &badge {
+                        Some(count) => format!("{} · {count} abiertas", sidebar::nav_tip(view)),
+                        None => sidebar::nav_tip(view),
+                    }));
+                if let Some(count) = badge {
+                    item = item.child(sidebar::badge(count, true));
+                }
             } else {
                 item = item
                     .justify_between()
@@ -4994,6 +5040,7 @@ impl ControlPlane {
                             })
                             .child(view.label()),
                     )
+                    .children(badge.map(|count| sidebar::badge(count, false)))
                     .child(
                         div()
                             .text_size(px(10.0))
@@ -6497,6 +6544,7 @@ impl ControlPlane {
                 selectable_row(format!("incident-row-{}", incident.id), is_selected)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.select_alarm_row(AlarmPane::Incidents, index, cx);
+                        this.open_selected_incident(cx);
                     }))
                     .child(row_bar(is_selected))
                     .child(row_gutter(is_selected))
@@ -6557,6 +6605,7 @@ impl ControlPlane {
                                 )
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
+                                        cx.stop_propagation();
                                         this.select_alarm_row(AlarmPane::Incidents, index, cx);
                                         this.incident_action("ack", cx);
                                     },
@@ -6571,6 +6620,7 @@ impl ControlPlane {
                                 )
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
+                                        cx.stop_propagation();
                                         this.select_alarm_row(AlarmPane::Incidents, index, cx);
                                         this.incident_action("resolve", cx);
                                     },
@@ -6764,12 +6814,26 @@ impl ControlPlane {
                     .child(format!("Incidencias no disponibles: {error}")),
             );
         }
+        let incidents_scroll = div()
+            .id("incidents-scroll")
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll[View::Alarms.index()])
+            .children(incident_rows);
+        // With the detail open the list shrinks so the panel fits at 900x600.
+        let incidents_scroll = if self.incident_panel_open() {
+            incidents_scroll.flex_none().max_h(px(112.0))
+        } else {
+            incidents_scroll.flex_1()
+        };
         let incidents_title = format!("INCIDENCIAS ({})", self.incident_status.label());
         column = column
             .child(section_label(
                 &incidents_title,
                 in_incidents,
-                "clic o a reconocer · x resolver · s estado",
+                "clic o Enter detalle · a reconocer · x resolver · s estado",
             ))
             .child(table_head_actions(
                 &[
@@ -6782,17 +6846,13 @@ impl ControlPlane {
                 ],
                 &[("ACCIONES", actions_width(&INCIDENT_ACTION_LABELS))],
             ))
-            .child(
-                div()
-                    .id("incidents-scroll")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll[View::Alarms.index()])
-                    .children(incident_rows),
-            )
+            .child(incidents_scroll);
+        if self.incident_panel_open() {
+            if let Some(panel) = self.render_incident_panel(now, cx) {
+                return column.child(panel);
+            }
+        }
+        column = column
             .child(section_label(
                 "REGLAS",
                 !in_incidents,
@@ -7579,6 +7639,12 @@ fn filters_summary_text(filters: &Filters) -> String {
     }
     if let Some(object) = &filters.object {
         parts.push(format!("objeto={object}"));
+    }
+    if let Some(principal) = &filters.principal {
+        parts.push(format!("principal={principal}"));
+    }
+    if let Some(client_host) = &filters.client_host {
+        parts.push(format!("host cliente={client_host}"));
     }
     if let Some(label) = &filters.label {
         let label = label.trim();

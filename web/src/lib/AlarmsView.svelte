@@ -10,6 +10,7 @@
   let ro = $derived(auth.role === "viewer");
   import AlarmPreview from "./AlarmPreview.svelte";
   import RuleForm from "./RuleForm.svelte";
+  import IncidentDetail from "./IncidentDetail.svelte";
 
   const GROUP_BY_VALUES = new Set(GROUP_BY_FIELDS.map((field) => field.value));
   const CHANNEL_VALUES = ["log", "webhook", "email", "slack"];
@@ -28,6 +29,10 @@
     rule = "",
     onRuleChange,
     onOpenEvents,
+    onOpenAudit,
+    incidentId = "",
+    onIncidentChange,
+    onIncidentsChanged,
     now,
     refreshToken = 0,
     instances = [],
@@ -159,6 +164,39 @@
     );
     busyId = null;
     loadIncidents();
+    onIncidentsChanged?.();
+  }
+
+  function openIncident(id) {
+    selectedId = id;
+    onIncidentChange?.(id);
+  }
+
+  function closeIncident() {
+    const id = incidentId;
+    if (!id) return;
+    onIncidentChange?.("");
+    tick().then(() => {
+      document.querySelector('tr.inc-row[data-id="' + CSS.escape(id) + '"]')?.focus();
+    });
+  }
+
+  function rowClick(event, inc) {
+    if (event.target.closest?.("button")) return;
+    openIncident(inc.id);
+  }
+
+  function rowKeydown(event, inc) {
+    if (event.key !== "Enter" || event.target !== event.currentTarget) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (incidentId === inc.id) closeIncident();
+    else openIncident(inc.id);
+  }
+
+  function editRuleById(ruleId) {
+    const target = (rules || []).find((r) => r.id === ruleId);
+    if (target) openEditRule(target);
   }
 
   async function toggleRule(rule) {
@@ -285,6 +323,7 @@
     const index = incidents.findIndex((i) => i.id === selectedId);
     const next = incidents[Math.max(0, Math.min(incidents.length - 1, index === -1 ? 0 : index + delta))];
     selectedId = next.id;
+    if (incidentId) onIncidentChange?.(next.id);
     await tick();
     document.querySelector('tr.inc-row[data-id="' + CSS.escape(next.id) + '"]')?.focus();
   }
@@ -295,6 +334,11 @@
     if (event.key === "Escape" && previewRuleId) {
       event.preventDefault();
       closeSavedPreview();
+      return;
+    }
+    if (event.key === "Escape" && incidentId && !ruleFormOpen) {
+      event.preventDefault();
+      closeIncident();
       return;
     }
     const tag = event.target?.tagName || "";
@@ -386,7 +430,7 @@
           {#each ALARM_STATUSES as s (s.value)}<option value={s.value}>{t("alarmStatus." + s.value)}</option>{/each}
         </select>
       </label>
-      <span class="list-hint"><kbd>j</kbd>/<kbd>k</kbd> {t("alarms.move")} · <kbd>a</kbd> {t("alarms.ack")} · <kbd>x</kbd> {t("alarms.resolve")}</span>
+      <span class="list-hint"><kbd>j</kbd>/<kbd>k</kbd> {t("alarms.move")} · <kbd>⏎</kbd> {t("alarms.details")} · <kbd>a</kbd> {t("alarms.ack")} · <kbd>x</kbd> {t("alarms.resolve")}</span>
     </span>
   </div>
 
@@ -397,6 +441,7 @@
     </div>
   {/if}
 
+  <div class="inc-layout" class:with-detail={Boolean(incidentId)}>
   <div class="table-wrap">
     <table class="deck alarms-deck" aria-busy={incLoading}>
       <caption class="sr-only">{t("alarms.captionIncidents")}</caption>
@@ -440,7 +485,9 @@
               data-id={inc.id}
               tabindex="0"
               aria-selected={inc.id === selectedId}
-              onclick={() => (selectedId = inc.id)}
+              aria-expanded={inc.id === incidentId}
+              onclick={(event) => rowClick(event, inc)}
+              onkeydown={(event) => rowKeydown(event, inc)}
               onfocus={() => (selectedId = inc.id)}
             >
               <td class="c-action">{inc.rule_name || inc.rule_id}</td>
@@ -460,6 +507,23 @@
         {/if}
       </tbody>
     </table>
+  </div>
+
+  {#if incidentId}
+    {#key incidentId}
+      <IncidentDetail
+        id={incidentId}
+        {now}
+        {ro}
+        {refreshToken}
+        onClose={closeIncident}
+        onAction={(verb, inc) => incidentAction(inc, verb)}
+        onEditRule={editRuleById}
+        onRuleChanged={loadRules}
+        {onOpenAudit}
+      />
+    {/key}
+  {/if}
   </div>
 
   <div class="section-head">

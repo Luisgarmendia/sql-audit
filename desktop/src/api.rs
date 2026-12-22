@@ -1,6 +1,6 @@
 //! Control plane HTTP API client and data models.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -152,6 +152,10 @@ pub struct Filters {
     /// Case-insensitive table label/native classification match on `GET /api/events`.
     pub label: Option<String>,
     pub category: Option<String>,
+    /// Exact `principal` match on `GET /api/events`.
+    pub principal: Option<String>,
+    /// Exact `client_host` match on `GET /api/events`.
+    pub client_host: Option<String>,
     pub q: String,
     pub success: Option<bool>,
     pub range: RangePreset,
@@ -174,6 +178,8 @@ impl Filters {
                 .as_deref()
                 .is_none_or(|label| label.trim().is_empty())
             && self.category.is_none()
+            && self.principal.is_none()
+            && self.client_host.is_none()
             && self.q.trim().is_empty()
             && self.success.is_none()
             && self.range == RangePreset::All
@@ -1413,7 +1419,6 @@ pub struct AlarmRule {
 pub struct Incident {
     pub id: String,
     #[serde(default)]
-    #[allow(dead_code)]
     pub rule_id: String,
     #[serde(default)]
     pub rule_name: String,
@@ -1428,8 +1433,187 @@ pub struct Incident {
     #[serde(default)]
     pub last_event_at: Option<String>,
     #[serde(default)]
-    #[allow(dead_code)]
     pub closed_at: Option<String>,
+}
+
+/// Rule snapshot of `GET /api/incidents/{id}`.
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct IncidentRule {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub filter: RuleFilter,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub group_by: Vec<String>,
+    #[serde(default)]
+    pub threshold: i64,
+    #[serde(default)]
+    pub window_seconds: i64,
+    #[serde(default)]
+    pub silence_minutes: i64,
+    #[serde(default)]
+    pub notify_channel: String,
+}
+
+/// Evaluated time range of an incident (RFC 3339).
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct IncidentRange {
+    #[serde(default)]
+    pub from: String,
+    #[serde(default)]
+    pub to: String,
+}
+
+/// One step of an incident's history: `opened`, `acknowledged` or `resolved`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct IncidentActivity {
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    #[serde(default)]
+    pub by: Option<String>,
+    #[serde(default)]
+    pub at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct IncidentNote {
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+/// `GET /api/incidents/{id}`: the incident plus its rule, group and history.
+#[derive(Debug, Clone, Deserialize)]
+pub struct IncidentDetail {
+    #[serde(flatten)]
+    pub incident: Incident,
+    #[serde(default)]
+    pub rule: IncidentRule,
+    #[serde(default, deserialize_with = "null_to_empty_map")]
+    pub group: BTreeMap<String, String>,
+    #[serde(default)]
+    pub range: IncidentRange,
+    #[serde(default)]
+    pub notified_at: Option<String>,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub activity: Vec<IncidentActivity>,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub notes: Vec<IncidentNote>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ValueCount {
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct IncidentTops {
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub actions: Vec<ValueCount>,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub objects: Vec<ValueCount>,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub databases: Vec<ValueCount>,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub client_hosts: Vec<ValueCount>,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub principals: Vec<ValueCount>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SeriesPoint {
+    #[serde(default)]
+    pub at: String,
+    #[serde(default)]
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct IncidentSeries {
+    #[serde(default)]
+    pub bucket_seconds: i64,
+    #[serde(default)]
+    pub threshold: i64,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub points: Vec<SeriesPoint>,
+}
+
+/// `GET /api/incidents/{id}/breakdown`.
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct IncidentBreakdown {
+    #[serde(default)]
+    pub total: i64,
+    #[serde(default)]
+    pub tops: IncidentTops,
+    #[serde(default)]
+    pub series: IncidentSeries,
+}
+
+fn null_to_empty_map<'de, D>(deserializer: D) -> Result<BTreeMap<String, String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Option::<BTreeMap<String, String>>::deserialize(deserializer).map(Option::unwrap_or_default)
+}
+
+pub fn parse_incident_detail(body: &[u8]) -> Result<IncidentDetail, String> {
+    serde_json::from_slice(body)
+        .map_err(|err| format!("Respuesta de detalle de incidencia no válida: {err}"))
+}
+
+pub fn parse_incident_breakdown(body: &[u8]) -> Result<IncidentBreakdown, String> {
+    serde_json::from_slice(body)
+        .map_err(|err| format!("Respuesta de desglose de incidencia no válida: {err}"))
+}
+
+pub fn parse_incident_events(body: &[u8]) -> Result<EventsResponse, String> {
+    serde_json::from_slice(body)
+        .map_err(|err| format!("Respuesta de eventos relacionados no válida: {err}"))
+}
+
+pub const INCIDENT_EVENTS_PAGE: usize = 50;
+pub const MAX_INCIDENT_NOTE_CHARS: usize = 2000;
+
+pub fn incident_detail_path(id: &str) -> String {
+    format!("/api/incidents/{}", encode_query_value(id))
+}
+
+pub fn incident_breakdown_path(id: &str) -> String {
+    format!("{}/breakdown", incident_detail_path(id))
+}
+
+pub fn incident_notes_path(id: &str) -> String {
+    format!("{}/notes", incident_detail_path(id))
+}
+
+/// The JSON page at `offset`, or with `csv` the full related-events export.
+pub fn incident_events_path(id: &str, offset: usize, csv: bool) -> String {
+    let base = format!("{}/events", incident_detail_path(id));
+    if csv {
+        format!("{base}?format=csv")
+    } else {
+        format!("{base}?limit={INCIDENT_EVENTS_PAGE}&offset={offset}")
+    }
+}
+
+/// Trims a note and enforces the control plane's 1 to 2000 character limit.
+pub fn validate_incident_note(text: &str) -> Result<String, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("La nota no puede estar vacía".to_string());
+    }
+    if text.chars().count() > MAX_INCIDENT_NOTE_CHARS {
+        return Err(format!(
+            "La nota no puede superar {MAX_INCIDENT_NOTE_CHARS} caracteres"
+        ));
+    }
+    Ok(text.to_string())
 }
 
 /// Filter over incident statuses in the Alarms pane. `Active` keeps the
@@ -2382,6 +2566,8 @@ pub fn events_path_for_bounds(
         .filter(|label| !label.is_empty());
     push_param(&mut query, "label", label);
     push_param(&mut query, "category", filters.category.as_deref());
+    push_param(&mut query, "principal", filters.principal.as_deref());
+    push_param(&mut query, "client_host", filters.client_host.as_deref());
     let q = filters.q.trim();
     if !q.is_empty() {
         push_param(&mut query, "q", Some(q));
@@ -3191,6 +3377,122 @@ pub fn incident_action(
 ) -> Result<(), String> {
     let path = format!("/api/incidents/{}/{action}", encode_query_value(id));
     send_action(base, token, tls, "POST", &path, None)
+}
+
+const INCIDENT_READ_TIMEOUT: Duration = Duration::from_secs(8);
+const INCIDENT_EXPORT_TIMEOUT: Duration = Duration::from_secs(120);
+
+fn get_incident_body(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    path: &str,
+    timeout: Duration,
+) -> Result<Vec<u8>, String> {
+    send_request(base, token, tls, "GET", path, None, timeout)
+}
+
+pub fn fetch_incident_detail(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    id: &str,
+) -> Result<IncidentDetail, String> {
+    let path = incident_detail_path(id);
+    parse_incident_detail(&get_incident_body(
+        base,
+        token,
+        tls,
+        &path,
+        INCIDENT_READ_TIMEOUT,
+    )?)
+}
+
+pub fn fetch_incident_events(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    id: &str,
+    offset: usize,
+) -> Result<EventsResponse, String> {
+    let path = incident_events_path(id, offset, false);
+    parse_incident_events(&get_incident_body(
+        base,
+        token,
+        tls,
+        &path,
+        INCIDENT_READ_TIMEOUT,
+    )?)
+}
+
+pub fn fetch_incident_breakdown(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    id: &str,
+) -> Result<IncidentBreakdown, String> {
+    let path = incident_breakdown_path(id);
+    parse_incident_breakdown(&get_incident_body(
+        base,
+        token,
+        tls,
+        &path,
+        INCIDENT_READ_TIMEOUT,
+    )?)
+}
+
+/// Downloads the related-events CSV and saves it at `path`.
+pub fn download_incident_events_csv(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    id: &str,
+    path: &Path,
+) -> Result<PathBuf, String> {
+    let bytes = get_incident_body(
+        base,
+        token,
+        tls,
+        &incident_events_path(id, 0, true),
+        INCIDENT_EXPORT_TIMEOUT,
+    )?;
+    save_to_path(path, &bytes)
+}
+
+pub fn add_incident_note(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    id: &str,
+    text: &str,
+) -> Result<(), String> {
+    send_action(
+        base,
+        token,
+        tls,
+        "POST",
+        &incident_notes_path(id),
+        Some(&json!({ "text": text })),
+    )
+}
+
+/// `PATCH /api/alarm-rules/{id}` with only `silence_minutes`.
+pub fn set_rule_silence(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    id: &str,
+    minutes: i64,
+) -> Result<(), String> {
+    let path = format!("/api/alarm-rules/{}", encode_query_value(id));
+    send_action(
+        base,
+        token,
+        tls,
+        "PATCH",
+        &path,
+        Some(&json!({ "silence_minutes": minutes })),
+    )
 }
 
 /// The S5 template: repeated failed logins per principal and instance.
@@ -6568,5 +6870,140 @@ mod table_tracking_api_tests {
         let none: UpdateStatus = serde_json::from_str("{}").unwrap();
         assert_eq!(none.last_apply, None);
         assert_eq!(none.failed_apply_line(), None);
+    }
+}
+
+#[cfg(test)]
+mod incident_detail_tests {
+    use super::*;
+
+    const DETAIL: &str = r#"{
+        "id":"inc 1","rule_id":"r1","rule_name":"Burst","group_key":"ZAMORANO\\x|172.16.1.9",
+        "status":"ack","event_count":7,"opened_at":"2026-03-05T10:00:00Z",
+        "last_event_at":"2026-03-05T10:20:00Z","closed_at":null,
+        "rule":{"name":"Burst","filter":{"category":"login","action":"LOGIN_FAILED"},
+                "group_by":["principal","client_host"],"threshold":5,"window_seconds":600,
+                "silence_minutes":30,"notify_channel":"email"},
+        "group":{"principal":"ZAMORANO\\x","client_host":"172.16.1.9"},
+        "range":{"from":"2026-03-05T09:50:00Z","to":"2026-03-05T10:20:00Z"},
+        "notified_at":"2026-03-05T10:01:00Z",
+        "activity":[{"type":"opened","by":"sistema","at":"2026-03-05T10:00:00Z"},
+                    {"type":"acknowledged","by":null,"at":"2026-03-05T10:05:00Z"}],
+        "notes":[{"id":"n1","author":"ana","text":"revisando","created_at":"2026-03-05T10:06:00Z"}]
+    }"#;
+
+    #[test]
+    fn detail_parses_incident_rule_group_range_activity_and_notes() {
+        let detail = parse_incident_detail(DETAIL.as_bytes()).unwrap();
+        assert_eq!(detail.incident.id, "inc 1");
+        assert_eq!(detail.incident.status, "ack");
+        assert_eq!(detail.incident.event_count, 7);
+        assert_eq!(detail.rule.threshold, 5);
+        assert_eq!(detail.rule.window_seconds, 600);
+        assert_eq!(detail.rule.silence_minutes, 30);
+        assert_eq!(detail.rule.notify_channel, "email");
+        assert_eq!(detail.rule.group_by, ["principal", "client_host"]);
+        assert_eq!(
+            detail.rule.filter.plain_text("category").as_deref(),
+            Some("login")
+        );
+        assert_eq!(detail.group["principal"], "ZAMORANO\\x");
+        assert_eq!(detail.range.from, "2026-03-05T09:50:00Z");
+        assert_eq!(detail.notified_at.as_deref(), Some("2026-03-05T10:01:00Z"));
+        assert_eq!(detail.activity.len(), 2);
+        assert_eq!(detail.activity[1].kind, "acknowledged");
+        assert_eq!(detail.activity[1].by, None);
+        assert_eq!(detail.activity[0].by.as_deref(), Some("sistema"));
+        assert_eq!(detail.notes[0].author, "ana");
+        assert_eq!(detail.notes[0].text, "revisando");
+    }
+
+    #[test]
+    fn detail_tolerates_null_collections_and_rejects_garbage() {
+        let detail = parse_incident_detail(
+            br#"{"id":"i","group":null,"activity":null,"notes":null,"rule":{"group_by":null}}"#,
+        )
+        .unwrap();
+        assert!(detail.group.is_empty());
+        assert!(detail.activity.is_empty());
+        assert!(detail.notes.is_empty());
+        assert!(detail.rule.group_by.is_empty());
+        let err = parse_incident_detail(b"nope").unwrap_err();
+        assert!(err.contains("detalle de incidencia"), "{err}");
+    }
+
+    #[test]
+    fn breakdown_parses_tops_and_series() {
+        let breakdown = parse_incident_breakdown(
+            br#"{"range":{"from":"a","to":"b"},"total":9,
+                "tops":{"actions":[{"value":"LOGIN_FAILED","count":9}],"objects":null,
+                        "databases":[],"client_hosts":[{"value":"h","count":4}],"principals":[]},
+                "series":{"bucket_seconds":60,"threshold":5,
+                          "points":[{"at":"2026-03-05T10:00:00Z","count":2},{"at":"2026-03-05T10:01:00Z","count":7}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(breakdown.total, 9);
+        assert_eq!(breakdown.tops.actions[0].value, "LOGIN_FAILED");
+        assert_eq!(breakdown.tops.client_hosts[0].count, 4);
+        assert!(breakdown.tops.objects.is_empty());
+        assert_eq!(breakdown.series.bucket_seconds, 60);
+        assert_eq!(breakdown.series.threshold, 5);
+        assert_eq!(breakdown.series.points.len(), 2);
+        assert_eq!(breakdown.series.points[1].count, 7);
+        let err = parse_incident_breakdown(b"nope").unwrap_err();
+        assert!(err.contains("desglose"), "{err}");
+    }
+
+    #[test]
+    fn related_events_page_parses_like_the_audit_log() {
+        let page =
+            parse_incident_events(br#"{"items":[],"total":120,"limit":50,"offset":50}"#).unwrap();
+        assert_eq!(page.total, 120);
+        assert!(page.items.is_empty());
+        let err = parse_incident_events(b"x").unwrap_err();
+        assert!(err.contains("eventos relacionados"), "{err}");
+    }
+
+    #[test]
+    fn incident_paths_encode_the_id_and_page() {
+        assert_eq!(incident_detail_path("a b/c"), "/api/incidents/a%20b%2Fc");
+        assert_eq!(incident_breakdown_path("i1"), "/api/incidents/i1/breakdown");
+        assert_eq!(incident_notes_path("i1"), "/api/incidents/i1/notes");
+        assert_eq!(
+            incident_events_path("i1", 100, false),
+            "/api/incidents/i1/events?limit=50&offset=100"
+        );
+        assert_eq!(
+            incident_events_path("i1", 100, true),
+            "/api/incidents/i1/events?format=csv"
+        );
+    }
+
+    #[test]
+    fn note_validation_trims_and_enforces_one_to_2000_characters() {
+        assert_eq!(validate_incident_note("  hola \n").unwrap(), "hola");
+        assert_eq!(
+            validate_incident_note("   ").unwrap_err(),
+            "La nota no puede estar vacía"
+        );
+        let max = "é".repeat(MAX_INCIDENT_NOTE_CHARS);
+        assert_eq!(validate_incident_note(&max).unwrap().chars().count(), 2000);
+        let err = validate_incident_note(&format!("{max}x")).unwrap_err();
+        assert_eq!(err, "La nota no puede superar 2000 caracteres");
+    }
+
+    #[test]
+    fn events_path_carries_exact_principal_and_client_host() {
+        let filters = Filters {
+            principal: Some("ZAMORANO\\x".into()),
+            client_host: Some("172.16.1.9".into()),
+            ..Filters::default()
+        };
+        let path = events_path(&filters, Utc::now(), 0);
+        assert!(path.contains("principal=ZAMORANO%5Cx"), "{path}");
+        assert!(path.contains("client_host=172.16.1.9"), "{path}");
+        assert!(!filters.is_empty());
+        let plain = events_path(&Filters::default(), Utc::now(), 0);
+        assert!(!plain.contains("principal") && !plain.contains("client_host"));
     }
 }

@@ -59,6 +59,7 @@ value becomes the flag's default, so an explicit flag always wins.
 | `--smtp-password` / `CONTROLD_SMTP_PASSWORD` | unset | SMTP password; never logged | `control-plane/internal/config/config.go:load` |
 | `--smtp-from` / `CONTROLD_SMTP_FROM` | `--smtp-user` when SMTP is configured | SMTP from address | `control-plane/internal/config/config.go:load` |
 | `--smtp-tls` / `CONTROLD_SMTP_TLS` | `starttls` when SMTP is configured | SMTP TLS mode: `starttls`, `tls` or `none` | `control-plane/internal/config/config.go:load` |
+| `--public-url` / `CONTROLD_PUBLIC_URL` | unset | public base URL of the web console (`http` or `https`, trailing `/` removed); when set, new-incident notifications include a link `<url>/?view=alarms&incident=<id>`; when unset no link is emitted | `control-plane/internal/config/config.go:load`, `control-plane/internal/config/config.go:NormalizePublicURL`, `control-plane/internal/rules/engine.go:incidentURL` |
 | `--insecure` | `false` | DEVELOPMENT ONLY: plaintext gRPC without mTLS or agent authentication; there is no environment counterpart | `control-plane/internal/config/config.go:load` |
 
 Settings read outside the flag set:
@@ -95,8 +96,19 @@ with it:
   optional port and deduplicated (`control-plane/internal/config/config.go:ParseHTTPHosts`);
 - non-positive rules or retention intervals, negative retention days;
 - an SMTP port outside 1-65535 or a TLS mode other than `starttls`, `tls`, `none`;
+- a `--public-url` that is not an `http`/`https` URL with a host
+  (`control-plane/internal/config/config.go:NormalizePublicURL`);
 - an `--advertise-addr` that is not an `https://host:port` URL
   (`control-plane/internal/config/config.go:ValidateAdvertiseAddr`).
+
+### Alarm notification payloads
+
+Notifications for a newly opened incident include the incident id on every channel
+(`control-plane/internal/rules/notify.go`): email subject suffix `#<id>` and `Incident:` body
+line, Slack text, and the `incident_id` log attribute. The webhook JSON body keeps `rule`,
+`group_key`, `event_count`, `opened_at` and gains `incident_id` (always) and `incident_url`
+(only when `--public-url` is set). With `--public-url` set, email adds a `Link:` line, Slack
+appends the URL and the log gains `incident_url`.
 
 ## agent-bin
 
