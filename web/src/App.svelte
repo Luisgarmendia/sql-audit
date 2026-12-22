@@ -7,6 +7,15 @@
   import { fmtNumber, fmtRelative, rangeBounds } from "./lib/format.js";
   import { locale, setLocale, t } from "./lib/i18n.svelte.js";
   import { toggleTheme } from "./lib/theme.svelte.js";
+  import { checkUpdate } from "./lib/updateState.svelte.js";
+  import {
+    isDrawerWidth,
+    isSidebarToggleKey,
+    readSidebarCollapsed,
+    viewScope,
+    writeSidebarCollapsed,
+  } from "./lib/nav.js";
+  import Icon from "./lib/icons/Icon.svelte";
   import { buildQuery, DEFAULT_FILTERS, parseUrlState } from "./lib/url.js";
   import AgentsTable from "./lib/AgentsTable.svelte";
   import AlarmsView from "./lib/AlarmsView.svelte";
@@ -24,8 +33,6 @@
   import SqlScripts from "./lib/SqlScripts.svelte";
   import SettingsView from "./lib/SettingsView.svelte";
   import Overview from "./lib/Overview.svelte";
-  import ThemeToggle from "./lib/ThemeToggle.svelte";
-  import UpdateNotice from "./lib/UpdateNotice.svelte";
   import UserMenu from "./lib/UserMenu.svelte";
 
   const initial = parseUrlState(typeof window !== "undefined" ? window.location.search : "");
@@ -72,6 +79,13 @@
   let paletteReturnFocus = null;
   let searchEl = $state();
   let paletteButtonEl = $state();
+  let menuButtonEl = $state();
+
+  let sidebarCollapsed = $state(
+    typeof localStorage !== "undefined" ? readSidebarCollapsed(localStorage) : false
+  );
+  let narrow = $state(typeof window !== "undefined" ? isDrawerWidth(window.innerWidth) : false);
+  let drawerOpen = $state(false);
 
   let searchTimer = null;
   let labelTimer = null;
@@ -109,11 +123,20 @@
     return stale ? t("app.stale", { updated }) : updated;
   });
 
-  let brandPath = $derived.by(() => {
-    if (view !== "audit") return "/global/" + view;
-    if (!filters.instance) return "/global/audit";
-    return "/" + filters.instance + (filters.database ? "/" + filters.database : "") + "/audit";
-  });
+  let viewTitle = $derived(t("nav." + view) + " · " + viewScope(view, filters));
+
+  let connection = $derived(
+    mainError ? "bad" : lastUpdatedAt === null ? "wait" : stale ? "warn" : "ok"
+  );
+  let connectionText = $derived(
+    t(
+      connection === "bad"
+        ? "statusbar.disconnected"
+        : connection === "wait"
+          ? "statusbar.connecting"
+          : "statusbar.connected"
+    )
+  );
 
   let selectedInstance = $derived.by(() => {
     const list = instances || [];
@@ -931,7 +954,27 @@
     loadEvents({ clear: true });
   }
 
+  function toggleSidebar() {
+    if (narrow) {
+      setDrawer(!drawerOpen);
+      return;
+    }
+    sidebarCollapsed = !sidebarCollapsed;
+    writeSidebarCollapsed(localStorage, sidebarCollapsed);
+  }
+
+  function setDrawer(open) {
+    drawerOpen = open;
+    if (!open) tick().then(() => menuButtonEl?.focus());
+  }
+
+  function onResize() {
+    narrow = isDrawerWidth(window.innerWidth);
+    if (!narrow) drawerOpen = false;
+  }
+
   function navigate(nextView) {
+    drawerOpen = false;
     if (view === nextView) return;
     cancelInputTimers();
     view = nextView;
@@ -1101,6 +1144,11 @@
 
   function handleGlobalKeydown(event) {
     if (paletteOpen || event.defaultPrevented) return;
+    if (isSidebarToggleKey(event)) {
+      event.preventDefault();
+      toggleSidebar();
+      return;
+    }
     const mod = event.ctrlKey || event.metaKey;
     if (mod && (event.key === "k" || event.key === "K")) {
       event.preventDefault();
@@ -1179,6 +1227,7 @@
     loadOverview();
     loadOptions();
     loadAgents();
+    checkUpdate();
     if (view === "dashboard") loadDashboard({ clear: true });
     if (view === "audit") loadEvents({ clear: true });
 
@@ -1190,6 +1239,7 @@
     }, AUTO_REFRESH_MS);
 
     window.addEventListener("popstate", handlePopState);
+    window.addEventListener("resize", onResize);
     window.addEventListener("keydown", handleGlobalKeydown);
 
     return () => {
@@ -1197,6 +1247,7 @@
       clearInterval(autoTimer);
       cancelInputTimers();
       window.removeEventListener("popstate", handlePopState);
+      window.removeEventListener("resize", onResize);
       window.removeEventListener("keydown", handleGlobalKeydown);
       eventsAbort?.abort();
       dashboardAbort?.abort();
@@ -1209,43 +1260,44 @@
 </script>
 
 <div class="app">
+  <NavPanel
+    {view}
+    collapsed={sidebarCollapsed}
+    drawer={narrow}
+    open={drawerOpen}
+    onNavigate={navigate}
+    onToggle={toggleSidebar}
+    onClose={() => setDrawer(false)}
+  />
+
+  <div class="workspace">
   <header class="topbar">
-    <div class="brand">
-      <img class="brand-mark" src="/favicon.svg" alt="" aria-hidden="true" width="18" height="18" />
-      <span class="brand-name">sqlaudit</span>
-      <span class="brand-path">{brandPath}</span>
-    </div>
-    <NavPanel {view} onNavigate={navigate} />
-    <Overview
-      {instances}
-      {databases}
-      agents={agentRows}
-      {overview}
-      {filters}
-      now={nowMs}
-    />
-    <div class="top-right">
-      <span class="freshness" class:stale class:bad={mainError} title={freshnessText}>
-        {freshnessText}
-      </span>
-      <label class="auto-toggle" title={t("topbar.autoTitle")}>
-        <input
-          type="checkbox"
-          checked={autoRefresh}
-          onchange={(event) => onAutoRefreshChange(event.currentTarget.checked)}
-        />
-        <span>{t("topbar.autoLabel")}</span>
-      </label>
+    {#if narrow}
       <button
         type="button"
-        class="mini-btn"
-        onclick={() => refreshAll()}
-        title={t("topbar.refreshTitle")}
+        class="mini-btn menu-btn"
+        bind:this={menuButtonEl}
+        aria-label={t("nav.menu")}
+        title={t("nav.menu") + " (Ctrl+B)"}
+        aria-expanded={drawerOpen}
+        aria-controls="app-sidebar"
+        onclick={() => setDrawer(!drawerOpen)}
       >
-        ↻ {t("common.refresh")}
+        <Icon name="menu" size={16} />
       </button>
-      <UpdateNotice />
-      <ThemeToggle />
+    {/if}
+    <h1 class="view-title" title={viewTitle}>{viewTitle}</h1>
+    <div class="top-stats">
+      <Overview
+        {instances}
+        {databases}
+        agents={agentRows}
+        {overview}
+        {filters}
+        now={nowMs}
+      />
+    </div>
+    <div class="top-right">
       <button
         type="button"
         class="palette-btn"
@@ -1253,26 +1305,11 @@
         aria-haspopup="dialog"
         aria-controls="paletteLayer"
         aria-keyshortcuts="Control+K Meta+K"
+        aria-label={t("topbar.commands")}
         onclick={openPalette}
       >
-        <kbd>⌘K</kbd> {t("topbar.commands")}
+        <kbd>⌘K</kbd> <span class="palette-label">{t("topbar.commands")}</span>
       </button>
-      <span class="lang-toggle" role="group" aria-label={t("common.switchLang")}>
-        <button
-          type="button"
-          class="lang-btn"
-          class:active={locale.current === "es"}
-          aria-pressed={locale.current === "es"}
-          onclick={() => setLocale("es")}
-        >ES</button>
-        <button
-          type="button"
-          class="lang-btn"
-          class:active={locale.current === "en"}
-          aria-pressed={locale.current === "en"}
-          onclick={() => setLocale("en")}
-        >EN</button>
-      </span>
       <UserMenu />
     </div>
   </header>
@@ -1570,6 +1607,30 @@
   </main>
 
   <footer class="statusbar">
+    <div class="status-ctl">
+      <span class="conn" title={connectionText}>
+        <span class={"conn-dot " + connection} aria-hidden="true"></span>{connectionText}
+      </span>
+      <span class="freshness" class:stale class:bad={mainError} title={freshnessText}>
+        {freshnessText}
+      </span>
+      <label class="auto-toggle" title={t("topbar.autoTitle")}>
+        <input
+          type="checkbox"
+          checked={autoRefresh}
+          onchange={(event) => onAutoRefreshChange(event.currentTarget.checked)}
+        />
+        <span>{t("topbar.autoLabel")}</span>
+      </label>
+      <button
+        type="button"
+        class="mini-btn"
+        onclick={() => refreshAll()}
+        title={t("topbar.refreshTitle")}
+      >
+        ↻ <span class="refresh-label">{t("common.refresh")}</span>
+      </button>
+    </div>
     <div class="status-left" role="status" aria-live="polite">
       {#if view === "dashboard"}
         {t("status.view")} <b>{t("status.view.dashboard")}</b> · {t("status.window")} <b>{rangeLabel}</b> · {t("status.scope")}
@@ -1599,14 +1660,12 @@
       {:else if view === "settings"}
         {t("status.view")} <b>{t("status.view.settings")}</b>
       {/if}
-      {#if overview?.version}
-        <span class="cp-version"> {t("status.cpVersion", { version: overview.version })}</span>
-      {/if}
     </div>
     <div class="status-right" aria-label={t("statusbar.shortcutsAria")}>
       <kbd>1</kbd>–<kbd>{NAV_ITEMS.length}</kbd> {t("statusbar.views")} · <kbd>j</kbd>/<kbd>k</kbd> {t("statusbar.move")} · <kbd>⏎</kbd> {t("statusbar.expand")} · <kbd>/</kbd> {t("statusbar.filter")} · <kbd>⌘K</kbd> {t("statusbar.palette")}
     </div>
   </footer>
+  </div>
 
   {#if paletteOpen}
     <CommandPalette

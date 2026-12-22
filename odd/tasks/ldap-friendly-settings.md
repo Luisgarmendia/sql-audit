@@ -16,7 +16,7 @@ Inventory of today's fields, defaults and errors: see Log L2.
 ## Tasks
 - T1 S6,S8,S9 control plane: AD group search endpoint + error codes on test/search (+tests, docs) — done (this commit; independent verifier: S6,S8,S9 met, no blockers) — Risk: item 2 (auth/directory, LDAP injection)
 - T2 S2-S8 desktop LDAP form redesign — done (this commit; seen on screen L7-L8)
-- T3 S2-S8 web LDAP form redesign — pending (after T1; parallel with T2, disjoint surfaces)
+- T3 S2-S8 web LDAP form redesign — done (web commit with odd/tasks/web-navigation.md T1)
 
 ## Log
 - L1 "revisa la seccion del LDAP para que sea mas amigable porque veo que es muy complicada poner tanta cosa. revisa bien"

@@ -18,10 +18,11 @@ export async function signOut() {
 }
 
 export class ApiError extends Error {
-  constructor(message, status) {
+  constructor(message, status, code = "") {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -40,7 +41,7 @@ async function failFrom(res, token) {
   if (res.status === 401 && token === undefined) clearToken(t("login.sessionExpired"));
   let msg = body && body.error ? body.error : t("errors.requestFailedStatus", { status: res.status });
   if (res.status === 403 && token === undefined && (!body || body.error === "forbidden")) msg = t("auth.needsAdmin");
-  return new ApiError(msg, res.status);
+  return new ApiError(msg, res.status, (body && body.code) || "");
 }
 
 // `token` overrides the stored token (used by the login screen to validate a
