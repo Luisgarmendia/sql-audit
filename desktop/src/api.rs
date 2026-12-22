@@ -697,6 +697,12 @@ impl UpdateStatus {
         (!latest.is_empty()).then_some(latest)
     }
 
+    /// Compact sidebar notice, only while an update is offered.
+    pub fn sidebar_notice(&self) -> Option<String> {
+        self.offered_latest()
+            .map(|latest| format!("Actualización disponible → {}", version_label(latest)))
+    }
+
     /// `checked_at` line: an explicit never-checked state, else the age and
     /// exact time of the last check.
     pub fn checked_label(&self, now: DateTime<Utc>) -> String {
@@ -5687,6 +5693,28 @@ mod tests {
         assert_eq!(unknown.failure(), None);
         assert_eq!(unknown.offered_latest(), None);
         assert_eq!(unknown.checked_label(now), "sin comprobar todavía");
+    }
+
+    #[test]
+    fn sidebar_notice_only_when_an_update_is_offered() {
+        let offered: UpdateStatus = serde_json::from_str(
+            r#"{"current_version":"0.1.6","latest_version":"0.1.7","update_available":true,"checked_at":"2026-02-01T09:00:00Z","error":""}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            offered.sidebar_notice().as_deref(),
+            Some("Actualización disponible → v0.1.7")
+        );
+        let current: UpdateStatus = serde_json::from_str(
+            r#"{"current_version":"0.1.6","latest_version":"0.1.6","update_available":false,"checked_at":"","error":""}"#,
+        )
+        .unwrap();
+        assert_eq!(current.sidebar_notice(), None);
+        let failed: UpdateStatus = serde_json::from_str(
+            r#"{"current_version":"0.1.6","latest_version":"0.1.7","update_available":true,"checked_at":"","error":"sin red"}"#,
+        )
+        .unwrap();
+        assert_eq!(failed.sidebar_notice(), None);
     }
 
     #[test]

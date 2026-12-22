@@ -4922,7 +4922,7 @@ impl ControlPlane {
         }
     }
 
-    fn render_sidebar(&self, now: SystemTime, cx: &mut Context<Self>) -> Div {
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> Div {
         let mut nav: Vec<AnyElement> = Vec::new();
         for view in View::ALL {
             let active = self.view == view;
@@ -4995,15 +4995,14 @@ impl ControlPlane {
                     .py(px(8.0))
                     .children(nav),
             )
-            .child(self.render_sidebar_footer(now, cx))
+            .child(self.render_sidebar_footer(cx))
     }
 
-    /// Update block of the sidebar footer: the control plane version always,
+    /// Update block of the Settings control-plane section: the control plane version always,
     /// the offered release (never on error), the checked_at of the last check
     /// and a "Check now" action. The host verifies the release signature; the
     /// console only renders what `GET /api/update` reports.
-    fn render_update_status(&self, now: SystemTime, cx: &mut Context<Self>) -> Div {
-        let now = DateTime::<Utc>::from(now);
+    fn render_update_status(&self, now: DateTime<Utc>, cx: &mut Context<Self>) -> Div {
         let status = self.update_status.as_ref();
         let current = status
             .map(|status| status.current_version.as_str())
@@ -5102,8 +5101,22 @@ impl ControlPlane {
         )
     }
 
-    /// Sidebar footer: only the compact account row (and its menu).
-    fn render_sidebar_footer(&self, now: SystemTime, cx: &mut Context<Self>) -> Div {
+    /// Sidebar footer: the compact account row (and its menu) plus, while an
+    /// update is offered, a notice that opens Settings.
+    fn render_sidebar_footer(&self, cx: &mut Context<Self>) -> Div {
+        let notice = self
+            .update_status
+            .as_ref()
+            .and_then(api::UpdateStatus::sidebar_notice)
+            .map(|label| {
+                div()
+                    .id("update-notice")
+                    .cursor_pointer()
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme().accent))
+                    .child(label)
+                    .on_click(cx.listener(|this, _, _, cx| this.set_view(View::Settings, cx)))
+            });
         div()
             .flex()
             .flex_none()
@@ -5114,8 +5127,7 @@ impl ControlPlane {
             .border_t_1()
             .border_color(rgb(theme().line))
             .children(self.render_user_menu(cx))
-            // The update block stays here until it moves to Settings.
-            .child(self.render_update_status(now, cx))
+            .children(notice)
     }
 
     fn render_main(&self, now: DateTime<Utc>, cx: &mut Context<Self>) -> Div {
@@ -6811,6 +6823,12 @@ impl ControlPlane {
             "e retención · c correo · l directorio · s guardar retención · b backup · g carpeta de logs · o abrir log · F2 tema · r actualizar · 1-8 vistas · q salir",
         );
         let theme_section = self.render_theme_section(cx);
+        let control_plane_section = dash_section(
+            "PLANO DE CONTROL",
+            "conexión, versión y actualizaciones".to_string(),
+        )
+        .child(settings_row("API", self.api_base.clone()))
+        .child(div().pt(px(6.0)).child(self.render_update_status(now, cx)));
         let root = div().flex().flex_col().flex_1().min_h_0().child(header);
         if self.storage.is_none() {
             let error = self
@@ -6823,7 +6841,8 @@ impl ControlPlane {
                 .gap(px(10.0))
                 .flex_1()
                 .min_h_0()
-                .child(theme_section);
+                .child(theme_section)
+                .child(control_plane_section);
             return match error {
                 Some(error) => root.child(column.child(render_error_state(&error))),
                 None => root.child(
@@ -7044,6 +7063,7 @@ impl ControlPlane {
         );
         let body = body
             .child(theme_section)
+            .child(control_plane_section)
             .child(storage_section)
             .child(retention_section)
             .child(log_section);
@@ -7319,7 +7339,7 @@ impl Render for ControlPlane {
             .flex_row()
             .flex_1()
             .min_h_0()
-            .child(self.render_sidebar(system_now, cx))
+            .child(self.render_sidebar(cx))
             .child(
                 div()
                     .flex()
