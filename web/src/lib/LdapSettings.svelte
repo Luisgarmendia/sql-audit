@@ -9,7 +9,10 @@
     advancedNonDefault,
     baseDnFromDomain,
     buildUrl,
+    certHostHint,
     codeKey,
+    downgradeEnabled,
+    passwordRequired,
     decomposeUrl,
     groupPlaceholder,
   } from "./ldap.js";
@@ -33,6 +36,10 @@
   let viewerGroup = $state("");
   let sessionHours = $state(8);
   let advOpen = $state(false);
+  let savedUrl = ""; // stored URL / service account, to detect changes (S12)
+  let savedBindDn = "";
+  let pwInvalid = $state(false);
+  let certHost = $state(""); // certificate host suggested after a TLS hostname error (S11)
   let saved = $state(false); // server + service account are stored: group search works
 
   let busy = $state(false);
@@ -108,6 +115,8 @@
     viewerGroup = data?.viewer_group_dn ?? "";
     sessionHours = data?.session_hours || 8;
     bindPassword = "";
+    savedUrl = String(data?.url ?? "");
+    savedBindDn = String(data?.bind_dn ?? "");
     saved = !!data?.url && !!data?.bind_dn && passwordSet;
     if (advancedNonDefault({ userFilter, caPem, skipVerify, sessionHours, rawUrl })) {
       advOpen = true;
@@ -133,6 +142,8 @@
     if (anyBusy) return;
     saveError = "";
     saveNotice = "";
+    pwInvalid = false;
+    certHost = "";
     const hours = Number(sessionHours);
     const built = host.trim() !== "" ? buildUrl(host, security) : { url: rawUrl.trim(), start_tls: rawStartTls };
     if (enabled && built.url === "") {
@@ -144,13 +155,20 @@
       advOpen = true;
       return;
     }
+    if (passwordRequired({ url: built.url, bindDn, savedUrl, savedBindDn, password: bindPassword })) {
+      saveError = t("ldap.err.passwordRequired");
+      pwInvalid = true;
+      passwordEl?.focus();
+      return;
+    }
+    const gate = downgradeEnabled(enabled, adminGroup, viewerGroup);
     busy = true;
     try {
       apply(
         await apiJSON("/api/settings/ldap", {
           method: "PUT",
           body: {
-            enabled,
+            enabled: gate.enabled,
             url: built.url,
             start_tls: built.start_tls,
             insecure_skip_verify: skipVerify,
@@ -165,10 +183,13 @@
           },
         }),
       );
-      saveNotice = t("ldap.saved");
+      saveNotice = gate.downgraded ? t("ldap.savedDisabled") : t("ldap.saved");
     } catch (err) {
       saveError = apiErrMsg(err);
-      if (/^bind_password required/.test(errMsg(err).trim())) passwordEl?.focus();
+      if (/^bind_password required/.test(errMsg(err).trim())) {
+        pwInvalid = true;
+        passwordEl?.focus();
+      }
     } finally {
       busy = false;
     }
@@ -178,6 +199,7 @@
     if (anyBusy) return;
     testError = "";
     testResult = null;
+    certHost = "";
     if (testUser.trim() === "" || testPass === "") {
       testError = t("ldap.testRequired");
       return;
@@ -192,6 +214,7 @@
       else testError = apiErrMsg(new Error(res?.error || t("ldap.testFailed")));
     } catch (err) {
       testError = apiErrMsg(err);
+      certHost = certHostHint(err, host);
     } finally {
       testPass = "";
       testing = false;
@@ -255,6 +278,7 @@
       p.results = [];
       p.state = "error";
       p.error = apiErrMsg(err);
+      certHost = certHostHint(err, host);
     }
   }
 
@@ -364,8 +388,20 @@
       <h3 class="wide ldap-sub">{t("ldap.step1")}</h3>
       <label class="fld">
         <span>{t("ldap.url")}</span>
-        <input bind:value={host} autocomplete="off" spellcheck="false" placeholder="example.local" aria-describedby="ldap-host-hint" />
+        <input bind:value={host} autocomplete="off" spellcheck="false" placeholder="dc01.example.local" aria-describedby="ldap-host-hint" />
         <small id="ldap-host-hint">{t("ldap.urlHint")}</small>
+        {#if certHost}
+          <small class="form-error" role="alert">
+            {t("ldap.certFor", { host: certHost, server: host.trim().replace(/:\d+$/, "") })}
+            <button
+              type="button"
+              class="copy-btn"
+              onclick={() => {
+                host = certHost;
+                certHost = "";
+              }}>{t("ldap.certUse", { host: certHost })}</button>
+          </small>
+        {/if}
       </label>
       <label class="fld">
         <span>{t("ldap.security")}</span>
@@ -386,6 +422,9 @@
           type="password"
           bind:this={passwordEl}
           bind:value={bindPassword}
+          aria-invalid={pwInvalid}
+          oninput={() => (pwInvalid = false)}
+          style:border-color={pwInvalid ? "var(--err, #c0392b)" : undefined}
           autocomplete="new-password"
           placeholder={passwordSet ? t("smtp.passwordKeep") : ""}
         />

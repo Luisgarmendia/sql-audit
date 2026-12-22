@@ -98,3 +98,24 @@ export function groupPlaceholder(kind) {
   const name = kind === "viewer" ? "SQLAudit-Viewers" : "SQLAudit-Admins";
   return `CN=${name},OU=Groups,DC=example,DC=com`;
 }
+
+// Saving with "enabled" on and no group would be rejected; save disabled instead (S10).
+export function downgradeEnabled(enabled, adminGroup, viewerGroup) {
+  const noGroup = String(adminGroup ?? "").trim() === "" && String(viewerGroup ?? "").trim() === "";
+  const downgraded = !!enabled && noGroup;
+  return { enabled: !!enabled && !downgraded, downgraded };
+}
+
+// True when the server URL or service account differs from the saved one and no password was typed (S12).
+export function passwordRequired({ url, bindDn, savedUrl, savedBindDn, password }) {
+  if (password !== "") return false;
+  return String(url ?? "").trim() !== String(savedUrl ?? "").trim() ||
+    String(bindDn ?? "").trim() !== String(savedBindDn ?? "").trim();
+}
+
+// First certificate host (from a `tls` API error's `cert_hosts`) that differs from the typed server, or "" (S11).
+export function certHostHint(err, server) {
+  if (!err || err.code !== "tls" || !Array.isArray(err.cert_hosts)) return "";
+  const typed = cleanHost(server).replace(/:\d+$/, "").toLowerCase();
+  return err.cert_hosts.find((h) => typeof h === "string" && h !== "" && h.toLowerCase() !== typed) ?? "";
+}

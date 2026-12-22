@@ -423,7 +423,12 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   `not_configured`, `credentials_required`, `ambiguous_user`,
   `invalid_credentials`, `not_in_group`, and for the 502 case `unreachable`
   (server not reachable), `tls` (certificate/TLS failure), `bind_failed`
-  (service account rejected) or `directory_error` (anything else).
+  (service account rejected) or `directory_error` (anything else). When a
+  `tls` failure is a certificate hostname mismatch (also inside StartTLS
+  errors), the body adds `"cert_hosts": [...]`: the certificate's DNS names,
+  deduplicated, at most 5 (the subject CN if it has no SAN), so clients can
+  suggest the right server name; `cert_hosts` is absent for every other
+  error. The group search 502 carries it the same way.
   `GET .../groups?q=<text>` (admin only) searches AD groups (`objectClass=group`)
   whose `cn` contains the trimmed query, under `base_dn`, with the saved
   server and service account (same TLS settings, 10 s timeout and bind as

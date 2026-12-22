@@ -2490,6 +2490,9 @@ fn error_detail(body: &str) -> String {
 pub struct ApiError {
     pub message: String,
     pub code: Option<String>,
+    /// DNS names of the certificate on a `tls` hostname mismatch (optional
+    /// in the body, empty when absent).
+    pub cert_hosts: Vec<String>,
 }
 
 impl From<String> for ApiError {
@@ -2497,6 +2500,7 @@ impl From<String> for ApiError {
         Self {
             message,
             code: None,
+            cert_hosts: Vec::new(),
         }
     }
 }
@@ -2512,6 +2516,26 @@ fn error_code(body: &str) -> Option<String> {
         .ok()
         .and_then(|value| value.get("code")?.as_str().map(str::to_string))
         .filter(|code| !code.is_empty())
+}
+
+/// The optional `cert_hosts` array of an error body: its non-empty strings
+/// (at most 5); anything else gives none.
+fn error_cert_hosts(body: &str) -> Vec<String> {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|value| {
+            let hosts = value.get("cert_hosts")?.as_array()?;
+            Some(
+                hosts
+                    .iter()
+                    .filter_map(|host| host.as_str().map(str::trim))
+                    .filter(|host| !host.is_empty())
+                    .take(5)
+                    .map(str::to_string)
+                    .collect(),
+            )
+        })
+        .unwrap_or_default()
 }
 
 /// `retry_after` is the `Retry-After` header (seconds) of a 429; it is kept
@@ -2781,6 +2805,7 @@ fn send_request_full(
             Err(ApiError {
                 message,
                 code: error_code(&body),
+                cert_hosts: error_cert_hosts(&body),
             })
         }
         Err(_) => {
@@ -3668,6 +3693,26 @@ mod tests {
             normalize_api_base("http://localhost:9000///"),
             "http://localhost:9000"
         );
+    }
+
+    #[test]
+    fn error_cert_hosts_are_optional_strings_capped_at_five() {
+        assert_eq!(
+            error_cert_hosts(r#"{"code":"tls","cert_hosts":["a.edu","",7," b.edu "]}"#),
+            vec!["a.edu", "b.edu"]
+        );
+        assert_eq!(
+            error_cert_hosts(r#"{"cert_hosts":["1","2","3","4","5","6"]}"#).len(),
+            5
+        );
+        for body in [
+            r#"{"error":"x"}"#,
+            r#"{"cert_hosts":"a.edu"}"#,
+            "not json",
+            "",
+        ] {
+            assert!(error_cert_hosts(body).is_empty(), "{body}");
+        }
     }
 
     #[test]

@@ -113,10 +113,10 @@ Non-`/api` paths skip authentication and go straight to the static file handler
 | 400 | `user filter matched more than one entry; check user_filter` | ambiguous directory search | `control-plane/internal/api/ldap_settings.go:handleLDAPTest` |
 | 401 | `invalid username or password` | directory rejected the credentials | `control-plane/internal/api/ldap_settings.go:handleLDAPTest` |
 | 403 | `user is not in an allowed group` | user matched no admin/viewer group | `control-plane/internal/api/ldap_settings.go:handleLDAPTest` |
-| 502 | `directory test failed: <error>` | directory bind or search failed | `control-plane/internal/api/ldap_settings.go:handleLDAPTest` |
+| 502 | `directory test failed: <error>` | directory bind or search failed; on a TLS certificate hostname mismatch the body also has `cert_hosts` (certificate DNS names, max 5, CN if no SAN) next to `code: "tls"` | `control-plane/internal/api/ldap_settings.go:handleLDAPTest` |
 | 400 | `query must be at least 2 characters` | group search with a query under 2 characters (code `query_too_short`) | `control-plane/internal/api/ldap_settings.go:handleLDAPGroups` |
 | 400 | `query must be at most 128 characters` | group search with a query over 128 characters (code `query_too_long`) | `control-plane/internal/api/ldap_settings.go:handleLDAPGroups` |
-| 502 | `directory group search failed: <error>` | directory connect, bind or search failed during group search | `control-plane/internal/api/ldap_settings.go:handleLDAPGroups` |
+| 502 | `directory group search failed: <error>` | directory connect, bind or search failed during group search; `cert_hosts` is added on a TLS hostname mismatch, as for the test | `control-plane/internal/api/ldap_settings.go:handleLDAPGroups` |
 | 503 | `directory group search is not available` | directory client cannot search groups (code `unavailable`) | `control-plane/internal/api/ldap_settings.go:handleLDAPGroups` |
 
 ### Alarms, incidents and dashboard

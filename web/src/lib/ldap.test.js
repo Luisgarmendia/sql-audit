@@ -62,3 +62,31 @@ test("advancedNonDefault", () => {
   assert.equal(advancedNonDefault({ ...base, sessionHours: 12 }), true);
   assert.equal(advancedNonDefault({ ...base, rawUrl: "ldap://x/y" }), true);
 });
+
+import { downgradeEnabled, passwordRequired, certHostHint } from "./ldap.js";
+
+test("downgradeEnabled: enabled without any group saves disabled", () => {
+  assert.deepEqual(downgradeEnabled(true, "", " "), { enabled: false, downgraded: true });
+  assert.deepEqual(downgradeEnabled(true, "CN=a", ""), { enabled: true, downgraded: false });
+  assert.deepEqual(downgradeEnabled(true, "", "CN=v"), { enabled: true, downgraded: false });
+  assert.deepEqual(downgradeEnabled(false, "", ""), { enabled: false, downgraded: false });
+});
+
+test("passwordRequired: url or account changed and password empty", () => {
+  const base = { url: "ldaps://dc:636", bindDn: "svc", savedUrl: "ldaps://dc:636", savedBindDn: "svc", password: "" };
+  assert.equal(passwordRequired(base), false);
+  assert.equal(passwordRequired({ ...base, url: "ldaps://other:636" }), true);
+  assert.equal(passwordRequired({ ...base, bindDn: " svc2 " }), true);
+  assert.equal(passwordRequired({ ...base, bindDn: " svc " }), false);
+  assert.equal(passwordRequired({ ...base, url: "ldaps://other:636", password: "x" }), false);
+});
+
+test("certHostHint: first certificate host that differs from the server", () => {
+  const err = { code: "tls", cert_hosts: ["dc01.example.edu", "b.example"] };
+  assert.equal(certHostHint(err, "example.edu"), "dc01.example.edu");
+  assert.equal(certHostHint(err, "dc01.example.edu:636"), "b.example");
+  assert.equal(certHostHint({ code: "tls", cert_hosts: ["a"] }, "A"), "");
+  assert.equal(certHostHint({ code: "tls" }, "x"), "");
+  assert.equal(certHostHint({ code: "unreachable", cert_hosts: ["a"] }, "x"), "");
+  assert.equal(certHostHint(null, "x"), "");
+});
