@@ -29,12 +29,16 @@ type exclusionResponse struct {
 	Note       string  `json:"note"`
 	CreatedAt  string  `json:"created_at"`
 	UpdatedAt  string  `json:"updated_at"`
+	// ServerSide is true when the server-audit script can apply the rule in
+	// the SQL Server audit WHERE predicate.
+	ServerSide bool `json:"server_side"`
 }
 
 func toExclusionResponse(r store.ExclusionRule) exclusionResponse {
 	return exclusionResponse{
 		ID: r.ID, Scope: r.Scope, InstanceID: r.InstanceID, Field: r.Field, Pattern: r.Pattern,
 		Enabled: r.Enabled, Note: r.Note, CreatedAt: formatTime(r.CreatedAt), UpdatedAt: formatTime(r.UpdatedAt),
+		ServerSide: store.ServerSideExclusionField(r.Field),
 	}
 }
 
