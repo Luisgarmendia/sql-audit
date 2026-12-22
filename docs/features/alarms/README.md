@@ -8,6 +8,8 @@ sources:
   - control-plane/internal/api/alarms.go
   - control-plane/internal/store/migrations/0001_init.sql
   - control-plane/internal/store/migrations/0006_alarm_notifications.sql
+  - control-plane/internal/store/migrations/0016_incident_activity.sql
+  - control-plane/internal/store/incident_notes.go
 verified: 1769dc3
 status: current
 ---
@@ -38,6 +40,12 @@ is `control-plane/internal/api/alarms.go` (routes registered at
 - An incident exposes its related events, a breakdown and a CSV export,
   computed on demand with the engine's own conditions
   (`control-plane/internal/store/incident_events.go`; endpoints in [HTTP API](../../api/http.md)).
+- An incident records who acknowledged and resolved it and when (the session
+  display name, `token de administrador` for the admin token, `sistema` for the
+  engine's auto-resolve) and carries team notes of up to 2000 characters added
+  with `POST /api/incidents/{id}/notes` (admin only). The detail returns both as
+  `activity` and `notes` (`control-plane/internal/store/incident_notes.go`,
+  `control-plane/internal/api/incident_detail.go`).
 - Operators can preview a rule against stored events before saving it
   (`PreviewAlarmRule`, `control-plane/internal/store/alarms.go:440`).
 
@@ -54,7 +62,7 @@ Who uses it:
 
 | Person | What they can do | Access |
 |---|---|---|
-| Security / compliance admin | create, change, enable/disable and delete rules; acknowledge and resolve incidents; configure SMTP | Admin role for every write |
+| Security / compliance admin | create, change, enable/disable and delete rules; acknowledge and resolve incidents and add notes; configure SMTP | Admin role for every write |
 | Viewer | read rules and incidents | `GET` only |
 
 The policy comes from `accessReadOnly` (`control-plane/internal/api/auth.go:49`):
@@ -122,6 +130,7 @@ it on every send (`NewLiveEmailNotifier`, `control-plane/internal/rules/notify.g
 | Rules engine | evaluator loop, per-rule counting, incident open/update/resolve, notification dispatch | `control-plane/internal/rules/engine.go` |
 | Notifiers | deliver to log, webhook, email and Slack; SMTP client and failure categories | `control-plane/internal/rules/notify.go` |
 | Alarm store | rule and incident persistence, group counting, preview | `control-plane/internal/store/alarms.go` |
+| Incident notes | team notes per incident | `control-plane/internal/store/incident_notes.go` |
 | Alarm filter | decode, validate and compile a filter to SQL conditions | `control-plane/internal/store/alarm_filter.go` |
 | SMTP settings store | persist and load SMTP settings, password encrypted with the master key | `control-plane/internal/store/settings.go` |
 | HTTP handlers | rule, preview, incident (detail, related events, breakdown) and SMTP endpoints | `control-plane/internal/api/alarms.go`, `control-plane/internal/api/incident_detail.go`, `control-plane/internal/api/settings.go` |
@@ -130,7 +139,7 @@ it on every send (`NewLiveEmailNotifier`, `control-plane/internal/rules/notify.g
 ## Depends on / used by
 
 - Uses: the SQLite store (`audit_events`, `alarm_rules`, `alarm_incidents`,
-  `settings`); the notifier set from `DefaultNotifiers`
+  `incident_notes`, `settings`); the notifier set from `DefaultNotifiers`
   (`control-plane/internal/rules/notify.go`).
 - Uses externally: an SMTP server for the `email` channel; an HTTP endpoint for
   `webhook` and `slack`. The SMTP server is listed as an external system in

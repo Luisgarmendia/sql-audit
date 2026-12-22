@@ -102,7 +102,7 @@ func (e *Engine) evaluateRule(ctx context.Context, r store.AlarmRule, now time.T
 		if breaching[inc.GroupKey] || now.Sub(inc.LastEventAt) < window {
 			continue
 		}
-		if err := e.store.ResolveIncident(ctx, inc.ID, now); err != nil {
+		if err := e.store.ResolveIncidentBy(ctx, inc.ID, store.IncidentActorSystem, now); err != nil {
 			errs = append(errs, err)
 		}
 	}

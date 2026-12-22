@@ -809,3 +809,24 @@ func TestDefaultNotifiersChannels(t *testing.T) {
 		}
 	}
 }
+
+func TestAutoResolveRecordsSystemActor(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	f.rule("log", "", true)
+	last := now.Add(-time.Second)
+	f.failures("alice", "i1", 5, last)
+	e := engine(f, &recorder{})
+	if err := e.Evaluate(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	resolveAt := last.Add(10*time.Minute + time.Second)
+	if err := e.Evaluate(ctx, resolveAt); err != nil {
+		t.Fatal(err)
+	}
+	inc, _ := f.s.ListIncidents(ctx, "")
+	if len(inc) != 1 || inc[0].ResolvedBy == nil || *inc[0].ResolvedBy != "sistema" ||
+		inc[0].ResolvedAt == nil || !inc[0].ResolvedAt.Equal(resolveAt) || inc[0].AcknowledgedBy != nil {
+		t.Fatalf("auto-resolved incident = %+v", inc)
+	}
+}
