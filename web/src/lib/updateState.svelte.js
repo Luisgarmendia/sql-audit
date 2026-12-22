@@ -1,5 +1,6 @@
 import { apiJSON } from "./api.js";
 import { t } from "./i18n.svelte.js";
+import { checkUpdateStatus } from "./update.js";
 
 // Shared update-check state: the sidebar item and the Settings section read the same result.
 export const updateState = $state({ info: null, checking: false, error: "", checkedAt: null });
@@ -13,7 +14,7 @@ export async function checkUpdate() {
   updateState.checking = true;
   updateState.error = "";
   try {
-    const data = await apiJSON("/api/update");
+    const data = await checkUpdateStatus(apiJSON);
     updateState.info = data;
     updateState.checkedAt = Date.now();
     if (data?.error) updateState.error = t("update.checkFailed") + ": " + data.error;

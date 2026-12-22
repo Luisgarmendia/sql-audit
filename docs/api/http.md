@@ -314,6 +314,7 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
 | GET | `/api/agents` | read-only | `handler.go:203` → `handler.go:592` `handleAgents` |
 | POST, DELETE | `/api/agents/{id}/update` | admin | `handler.go` → `agent_update.go` `handleAgentSub` |
 | GET | `/api/update` | read-only | `handler.go:215` → `update.go:22` `handleUpdate` |
+| POST | `/api/update/check` | admin | `handler.go` → `update.go` `handleUpdateCheck` |
 | GET | `/api/databases` | read-only | `handler.go:197` → `handler.go:552` `handleDatabases` |
 
 - **Instance list.** `GET` returns an array of `instanceResponse`: `id`,

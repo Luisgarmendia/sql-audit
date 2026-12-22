@@ -57,6 +57,7 @@ type server struct {
 	smtpMu  sync.Mutex // serialises smtp settings writes
 
 	updateStatus     func() update.Status
+	updateRefresh    func(context.Context) update.Status
 	updateApplier    *update.Applier
 	updateDownloader update.Downloader
 	servedVersion    func(context.Context) string
@@ -92,6 +93,7 @@ type handlerOptions struct {
 	loginDelay       time.Duration
 	delaySet         bool
 	updateStatus     func() update.Status
+	updateRefresh    func(context.Context) update.Status
 	updateApplier    *update.Applier
 	updateDownloader update.Downloader
 	servedVersion    func(context.Context) string
@@ -143,6 +145,12 @@ func WithUpdateStatus(status func() update.Status) Option {
 // the target of POST /api/agents/{id}/update. It returns "" when unknown.
 func WithServedVersion(f func(context.Context) string) Option {
 	return func(o *handlerOptions) { o.servedVersion = f }
+}
+
+// WithUpdateRefresh sets the forced check behind POST /api/update/check. It
+// owns any cooldown; without it the endpoint answers the cached status.
+func WithUpdateRefresh(refresh func(context.Context) update.Status) Option {
+	return func(o *handlerOptions) { o.updateRefresh = refresh }
 }
 
 // WithUpdateApplier sets the applier behind POST /api/update/apply.
@@ -207,7 +215,7 @@ func newHandler(st Store, log *slog.Logger, deps *FactoryDeps, adminToken string
 		o.loginDelay = defaultLoginFailureDelay
 	}
 	s := &server{store: st, log: log, factory: deps, version: version.Current(), dataDir: o.dataDir, smtp: o.smtp, smtpKey: o.smtpKey,
-		updateStatus: o.updateStatus, servedVersion: o.servedVersion, updateApplier: o.updateApplier, updateDownloader: o.updateDownloader,
+		updateStatus: o.updateStatus, updateRefresh: o.updateRefresh, servedVersion: o.servedVersion, updateApplier: o.updateApplier, updateDownloader: o.updateDownloader,
 		dir: o.dir, now: o.now, throttle: auth.NewThrottle(), ipThrottle: auth.NewThrottleWithLimit(auth.ThrottleIPMaxFailures), loginDelay: o.loginDelay}
 	mux, policies := s.newMux()
 	return withHSTS(requireAllowedHosts(o.allowedHosts, s.authenticate(adminToken, mux, policies)))
@@ -242,6 +250,7 @@ func (s *server) routes() []route {
 		{"/api/agents/", s.handleAgentSub, accessAdmin},
 		{"/api/logs", s.handleLogs, accessReadOnly},
 		{"/api/update", s.handleUpdate, accessReadOnly},
+		{"/api/update/check", s.handleUpdateCheck, accessAdmin},
 		{"/api/update/installer", s.handleUpdateInstaller, accessAdmin},
 		{"/api/update/apply", s.handleUpdateApply, accessAdmin},
 		{"/api/overview", s.handleOverview, accessReadOnly},

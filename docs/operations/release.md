@@ -94,6 +94,13 @@ verifies the envelope against the embedded release public key and only then
 parses the descriptor. A fetch, signature or parse error records a short reason
 and never offers an update.
 
+`POST /api/update/check` (admin only; viewers get 403 and use `GET`) forces a
+fresh check right away, which is what the "Buscar actualización" / "Check for
+update" buttons call, and answers with the same JSON as `GET /api/update`. To
+protect the release host, a check that finishes less than 30 seconds
+(`update.CheckCooldown`) after the previous real check returns the cached
+result without contacting it, and concurrent calls share one check.
+
 The cached result is served by `GET /api/update` with the same bearer-token
 auth as the other read endpoints:
 
