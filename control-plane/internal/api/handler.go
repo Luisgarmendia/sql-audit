@@ -402,8 +402,8 @@ type eventsResponse struct {
 // (exact case-insensitive match on object_name, e.g. dbo.Clientes), statement
 // (exact case-insensitive match on the truncated statement text), label
 // (trimmed exact case-insensitive match on a followed table label or an
-// inventory column's native sensitivity_label; empty disables it), success,
-// from, to, limit and offset.
+// inventory column's native sensitivity_label; empty disables it), principal
+// and client_host (exact, case-sensitive), success, from, to, limit and offset.
 func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if !requireGET(w, r) {
 		return
@@ -417,6 +417,8 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		Object:       q.Get("object"),
 		Statement:    q.Get("statement"),
 		Label:        strings.TrimSpace(q.Get("label")),
+		Principal:    q.Get("principal"),
+		ClientHost:   q.Get("client_host"),
 		Query:        q.Get("q"),
 	}
 	if f.Category != "" && !validCategories[f.Category] {

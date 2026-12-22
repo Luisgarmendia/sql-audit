@@ -141,6 +141,8 @@ header when it is wrong (`requireGET`, `handler.go:294`; `methodNotAllowed`,
 | `object` | exact, case-insensitive `object_name` match |
 | `statement` | exact, case-insensitive match on the truncated statement text |
 | `label` | trimmed exact, case-insensitive match on a followed-table label or inventory column sensitivity label |
+| `principal` | exact, case-sensitive `principal` match |
+| `client_host` | exact, case-sensitive `client_host` match |
 | `q` | substring search |
 | `success` | `true` or `false` |
 | `from`, `to` | RFC3339 timestamps |
@@ -195,7 +197,9 @@ Timestamps are UTC RFC3339Nano (`handler.go:469`).
 | GET, POST | `/api/alarm-rules` | read-only | `handler.go:206` → `alarms.go:189` `handleAlarmRules` |
 | GET, POST, PUT, PATCH, DELETE | `/api/alarm-rules/preview`, `/api/alarm-rules/{id}`, `/api/alarm-rules/{id}/preview` | read-only | `handler.go:207` → `alarms.go:360` `handleAlarmRuleByID` |
 | GET | `/api/incidents` | read-only | `handler.go:208` → `alarms.go:484` `handleIncidents` |
+| GET | `/api/incidents/{id}`, `/api/incidents/{id}/events`, `/api/incidents/{id}/breakdown` | read-only | `handler.go:209` → `incident_detail.go` `handleIncidentDetail`, `handleIncidentEvents`, `handleIncidentBreakdown` (dispatched from `handleIncidentSub`) |
 | POST | `/api/incidents/{id}/ack`, `/api/incidents/{id}/resolve` | read-only | `handler.go:209` → `alarms.go:526` `handleIncidentSub` |
+| POST | `/api/incidents/{id}/notes` | admin only (viewers get 403 from the route policy) | `handler.go:209` → `incident_detail.go` `handleAddIncidentNote` (dispatched from `handleIncidentSub`) |
 
 Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
 
@@ -248,9 +252,47 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   default is open plus acknowledged) and `rule_id`; a bad status is 400
   `{"error":"status must be open, ack, resolved or all"}` (`alarms.go:501`).
   Response items: `id`, `rule_id`, `rule_name`, `group_key`, `status`,
-  `event_count`, `opened_at`, `last_event_at`, `closed_at`
-  (`incidentResponse`). The stored status `acknowledged` is exposed as `ack`
+  `event_count`, `opened_at`, `last_event_at`, `closed_at`, and the nullable
+  `acknowledged_by`, `acknowledged_at`, `resolved_by`, `resolved_at`
+  (`incidentResponse`; null until the action happens and for incidents that
+  predate them). The stored status `acknowledged` is exposed as `ack`
   (`alarms.go:136`).
+- **Incident detail.** `GET /api/incidents/{id}` returns the incident list
+  fields plus `rule` (snapshot of `name`, `filter`, `group_by`, `threshold`,
+  `window_seconds`, `silence_minutes`, `notify_channel`), `group` (the group key
+  as an object, e.g. `{"principal":"EXAMPLE\\x","client_host":"172.16.1.9"}`),
+  `range` (`from` = `opened_at` minus the rule window, `to` = `closed_at` or now,
+  half-open), `notified_at`, `activity` and `notes`. `activity` is the ordered history of
+  `{type,by,at}`: `opened` (`by` `sistema`, `at` = `opened_at`), `acknowledged`
+  and `resolved`; `by` is null when the actor was not recorded (incidents
+  resolved before attribution existed). `notes` lists
+  `{id,author,text,created_at}`, oldest first (newest last). Unknown id is 404
+  `{"error":"incident not found"}`.
+- **Incident related events.** `GET /api/incidents/{id}/events` returns the
+  events the engine counts for that rule filter, group values and `range`
+  (same conditions as `CountGroups`), newest first, in the `/api/events` shape
+  (`items`, `total`, `limit`, `offset`). Query: `limit` (default 50, max 500),
+  `offset`, `format=json|csv`. `format=csv` answers `text/csv` as an
+  attachment with the header `id,occurred_at,instance_id,database_name,category,action,principal,client_host,object_name,success,severity,application_name,statement`;
+  `limit` defaults to and is capped at 10000 rows, and cells that start with
+  `=`, `+`, `-` or `@` get a leading `'`. Bad values are 400 with the
+  `/api/events` limit/offset messages or `format must be json or csv`.
+- **Incident breakdown.** `GET /api/incidents/{id}/breakdown` returns `range`,
+  `total`, `tops` (`actions`, `objects`, `databases`, `client_hosts`,
+  `principals`: up to 5 `{value,count}` each, empty values skipped) and
+  `series` (`bucket_seconds`, `threshold`, `points` of `{at,count}`). The
+  bucket is one minute and grows in whole minutes so a series never exceeds 240
+  points; empty buckets are included.
+- **Incident actor.** Ack and resolve record who did it: the session display
+  name (username when it has none) or `token de administrador` for the admin
+  token; the engine's auto-resolve records `sistema`.
+- **Incident notes.** `POST /api/incidents/{id}/notes` with
+  `{"text":"..."}` (`application/json`) trims the text and requires 1 to 2000
+  characters, else 400 `{"error":"text must be 1 to 2000 characters"}`; an
+  unknown incident is 404 `{"error":"incident not found"}`; non-POST is 405
+  with `Allow: POST`; viewers get 403 and anonymous callers 401. Success is
+  201 with the note `{id,author,text,created_at}`, the author being the actor
+  above. Deleting a rule deletes its incidents' notes.
 - **Incident actions.** Non-POST is 405 with `Allow: POST`; a malformed path is
   404; an unknown incident is 404 `{"error":"incident not found"}`; a resolved
   incident is 409 `{"error":"incident already resolved"}`; a race between read

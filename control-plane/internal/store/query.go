@@ -50,7 +50,8 @@ var ErrEventNotFound = errors.New("event not found")
 
 // EventFilter selects audit events for the read views. Empty string fields and
 // zero times apply no filter. Object and Statement are exact case-insensitive
-// matches on object_name and statement. Label, trimmed, is an exact
+// matches on object_name and statement. Principal and ClientHost are exact
+// case-sensitive matches. Label, trimmed, is an exact
 // case-insensitive match on either a followed table label or an inventory
 // column's native sensitivity_label of the event's schema-qualified table in
 // the same instance and database. Limit <= 0 uses DefaultEventLimit; values
@@ -62,6 +63,8 @@ type EventFilter struct {
 	Action       string
 	Object       string
 	Statement    string
+	Principal    string
+	ClientHost   string
 	Label        string
 	From         time.Time
 	To           time.Time
@@ -134,6 +137,8 @@ func eventConditions(f EventFilter, scopeOnly bool) (string, []any) {
 			conds = append(conds, unicodeFoldExpr("statement")+" = "+unicodeFoldExpr("?"))
 			args = append(args, f.Statement)
 		}
+		addEq("principal", f.Principal)
+		addEq("client_host", f.ClientHost)
 		if label := strings.TrimSpace(f.Label); label != "" {
 			conds = append(conds, `(EXISTS (
 				SELECT 1 FROM followed_tables ft
@@ -192,29 +197,7 @@ func (s *Store) QueryEvents(ctx context.Context, f EventFilter) ([]Event, int, e
 		limit = MaxEventLimit
 	}
 	where, args := eventConditions(f, false)
-	var total int64
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events `+where, args...).Scan(&total); err != nil {
-		return nil, 0, fmt.Errorf("count events: %w", err)
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+eventColumns+` FROM audit_events `+where+
-		` ORDER BY occurred_at DESC, sequence_no DESC LIMIT ? OFFSET ?`,
-		append(args, limit, f.Offset)...)
-	if err != nil {
-		return nil, 0, fmt.Errorf("query events: %w", err)
-	}
-	defer rows.Close()
-	var out []Event
-	for rows.Next() {
-		e, err := scanEvent(rows)
-		if err != nil {
-			return nil, 0, fmt.Errorf("scan event: %w", err)
-		}
-		out = append(out, e)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, fmt.Errorf("iterate events: %w", err)
-	}
-	return out, int(total), nil
+	return s.queryEventPage(ctx, where, args, limit, f.Offset)
 }
 
 // EventByID returns the event with the given id, or ErrEventNotFound.

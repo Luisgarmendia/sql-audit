@@ -320,6 +320,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	notifiers["email"] = rules.NewLiveEmailNotifier(smtpLive)
 	engine := rules.NewEngine(st, notifiers)
 	engine.Logger = log
+	engine.PublicURL = cfg.PublicURL
 	engineCtx, stopEngine := context.WithCancel(ctx)
 	engineDone := make(chan struct{})
 	go func() {

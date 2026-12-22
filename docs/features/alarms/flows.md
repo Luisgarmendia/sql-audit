@@ -50,7 +50,7 @@ sequenceDiagram
             end
             loop each active incident
                 opt group not breaching and now-lastEventAt at least window
-                    E->>S: ResolveIncident(id, now)
+                    E->>S: ResolveIncidentBy(id, "sistema", now)
                 end
             end
         end
@@ -110,10 +110,10 @@ sequenceDiagram
     else status resolved
         API-->>UI: 409 "incident already resolved"
     else resolve on open or acknowledged
-        API->>S: ResolveIncident(id, now)
+        API->>S: ResolveIncidentBy(id, actor, now)
         API-->>UI: 200 incident, status resolved
     else ack on open
-        API->>S: AckIncident(id)
+        API->>S: AckIncidentBy(id, actor, now)
         API-->>UI: 200 incident, status ack
     else ack on acknowledged
         API-->>UI: 200 unchanged incident

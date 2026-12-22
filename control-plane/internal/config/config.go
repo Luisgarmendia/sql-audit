@@ -58,6 +58,10 @@ type Config struct {
 	// RetentionInterval is how often retention deletes old events; default 1h.
 	RetentionInterval time.Duration
 
+	// PublicURL is the optional public base URL of the web console, used to
+	// link incidents in alarm notifications; empty emits no link.
+	PublicURL string
+
 	// SMTP settings for email alarm notifications. When any SMTP setting is
 	// provided, port defaults to 587, tls to starttls and from to user.
 	// SMTPPassword is never logged.
@@ -163,6 +167,7 @@ func load(args []string, getenv func(string) string, defaultDataDir string, serv
 	fs.StringVar(&c.SMTPPassword, "smtp-password", "", "SMTP password (env CONTROLD_SMTP_PASSWORD; never logged)")
 	fs.StringVar(&c.SMTPFrom, "smtp-from", smtpFromDefault, "SMTP from address (env CONTROLD_SMTP_FROM; default --smtp-user)")
 	fs.StringVar(&c.SMTPTLS, "smtp-tls", smtpTLSDefault, "SMTP TLS mode: starttls, tls or none (env CONTROLD_SMTP_TLS; default starttls)")
+	fs.StringVar(&c.PublicURL, "public-url", def("CONTROLD_PUBLIC_URL", ""), "public base URL of the web console, used for incident links in alarm notifications; http or https, empty disables links (env CONTROLD_PUBLIC_URL)")
 	fs.BoolVar(&c.Insecure, "insecure", false, "DEVELOPMENT ONLY: serve plaintext gRPC without mTLS or agent authentication (default off)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -196,6 +201,11 @@ func load(args []string, getenv func(string) string, defaultDataDir string, serv
 	if c.RetentionInterval <= 0 {
 		return Config{}, fmt.Errorf("retention interval must be positive, got %s", c.RetentionInterval)
 	}
+	publicURL, err := NormalizePublicURL(c.PublicURL)
+	if err != nil {
+		return Config{}, err
+	}
+	c.PublicURL = publicURL
 	seenFlags := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) { seenFlags[f.Name] = true })
 	if !seenFlags["smtp-password"] {
@@ -268,6 +278,20 @@ func load(args []string, getenv func(string) string, defaultDataDir string, serv
 		return Config{}, err
 	}
 	return c, nil
+}
+
+// NormalizePublicURL validates the optional public console URL (http or https
+// with a host) and returns it without trailing slashes. Empty stays empty.
+func NormalizePublicURL(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", fmt.Errorf("public url %q must be an http or https URL with a host", raw)
+	}
+	return strings.TrimRight(raw, "/"), nil
 }
 
 // ValidateHTTPConfig checks the HTTP API listen address and TLS pair. A
