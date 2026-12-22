@@ -5939,7 +5939,7 @@ impl ControlPlane {
             .border_color(rgb(theme().line))
             .child(header_bar())
             .child(header_gutter())
-            .child(header_cell("HORA", Some(W_TIME)))
+            .child(fixed_cell(header_cell("HORA", None), W_TIME))
             .child(header_cell("INSTANCIA", None))
             .child(header_cell("BASE DE DATOS", None))
             .child(header_cell("CATEGORÍA", Some(W_CAT)))
@@ -5959,12 +5959,15 @@ impl ControlPlane {
                 .child(row_bar(is_selected))
                 .child(row_gutter(is_selected))
                 .child(with_tip(
-                    cell_text(
-                        &format::format_relative(&event.occurred_at, now),
-                        theme().muted,
-                        Some(W_TIME),
-                        false,
-                        11.0,
+                    fixed_cell(
+                        cell_text(
+                            &format::format_relative(&event.occurred_at, now),
+                            theme().muted,
+                            None,
+                            false,
+                            11.0,
+                        ),
+                        W_TIME,
                     ),
                     format!("ev-time-{}", event.id),
                     &format::format_exact(&event.occurred_at),
@@ -9666,12 +9669,15 @@ impl ControlPlane {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.dashboard_click(target.clone(), cx);
                     }))
-                    .child(cell_text(
-                        &format::format_relative(&event.occurred_at, now),
-                        theme().muted,
-                        Some(W_TIME),
-                        false,
-                        11.0,
+                    .child(fixed_cell(
+                        cell_text(
+                            &format::format_relative(&event.occurred_at, now),
+                            theme().muted,
+                            None,
+                            false,
+                            11.0,
+                        ),
+                        W_TIME,
                     ))
                     .child(category_cell(event, Some(W_CAT)))
                     .child(cell_text(
