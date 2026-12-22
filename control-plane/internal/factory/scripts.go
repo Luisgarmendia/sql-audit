@@ -326,8 +326,13 @@ func genServerSpec(g *scriptGen) error {
 	}
 	groups := groupsForCategories(cats)
 	spec, audit := bracket(serverSpecName), bracket(auditName)
-
+	wantSensitivity := slices.Contains(groups, sensitivityGroup)
 	g.w("-- Groups: " + strings.Join(groups, ", ") + "\n")
+	if wantSensitivity {
+		g.w("-- " + sensitivityGroup + " needs SQL Server 2019+; it is added in Section 1b only when the\n")
+		g.w("-- server reports major version 15 or later, so this script runs on every version.\n")
+	}
+	groups = slices.DeleteFunc(slices.Clone(groups), func(s string) bool { return s == sensitivityGroup })
 	if slices.Contains(groups, "SCHEMA_OBJECT_ACCESS_GROUP") {
 		g.w("-- Note: SCHEMA_OBJECT_ACCESS_GROUP (category dml) records every access to every\n")
 		g.w("-- object and is by far the noisiest group; enable it only when you need it.\n")
@@ -374,6 +379,9 @@ func genServerSpec(g *scriptGen) error {
 	g.w("        IF EXISTS (SELECT 1 FROM sys.server_audit_specifications WHERE name = " + nlit(serverSpecName) + " AND is_state_enabled = 0)\n")
 	g.w("            ALTER SERVER AUDIT SPECIFICATION " + spec + " WITH (STATE = ON);\n    END\n")
 	g.w("    CLOSE missing_groups;\n    DEALLOCATE missing_groups;\nEND\nGO\n")
+	if wantSensitivity {
+		g.sensitivityStep(spec)
+	}
 
 	// xp_cmdshell execution is an OBJECT-level action, so no server audit group
 	// covers it. Audit it in master with the same reusable, additive pattern as
@@ -429,6 +437,29 @@ func genServerSpec(g *scriptGen) error {
 	g.w("        EXEC (@alter + N' WITH (STATE = ON);');\n")
 	g.w("END;\nGO\n")
 	return nil
+}
+
+// sensitivityStep adds the SQL Server 2019+ group to an existing specification.
+// The group name only appears inside dynamic SQL, so older servers never parse
+// it. The specification state is restored even when the ADD fails.
+func (g *scriptGen) sensitivityStep(spec string) {
+	g.w("\n-- ----- Section 1b: " + sensitivityGroup + " (SQL Server 2019+ only) -----\n")
+	g.w("IF TRY_CONVERT(int, PARSENAME(CONVERT(nvarchar(128), SERVERPROPERTY(N'ProductVersion')), 4)) >= 15\nBEGIN\n")
+	g.w("    IF NOT EXISTS (SELECT 1\n        FROM sys.server_audit_specifications AS s\n")
+	g.w("        JOIN sys.server_audit_specification_details AS d ON d.server_specification_id = s.server_specification_id\n")
+	g.w("        WHERE s.name = " + nlit(serverSpecName) + " AND d.audit_action_name = N'" + sensitivityGroup + "')\n    BEGIN\n")
+	g.w("        DECLARE @was_enabled bit = (SELECT is_state_enabled FROM sys.server_audit_specifications WHERE name = " + nlit(serverSpecName) + ");\n")
+	g.w("        BEGIN TRY\n")
+	g.w("            IF @was_enabled = 1\n                EXEC (N'ALTER SERVER AUDIT SPECIFICATION " + lit(spec) + " WITH (STATE = OFF);');\n")
+	g.w("            EXEC (N'ALTER SERVER AUDIT SPECIFICATION " + lit(spec) + " ADD (" + sensitivityGroup + ");');\n")
+	g.w("        END TRY\n        BEGIN CATCH\n")
+	g.w("            IF @was_enabled = 1 AND EXISTS (SELECT 1 FROM sys.server_audit_specifications WHERE name = " + nlit(serverSpecName) + " AND is_state_enabled = 0)\n")
+	g.w("                EXEC (N'ALTER SERVER AUDIT SPECIFICATION " + lit(spec) + " WITH (STATE = ON);');\n")
+	g.w("            THROW;\n        END CATCH;\n")
+	g.w("        IF @was_enabled = 1\n            EXEC (N'ALTER SERVER AUDIT SPECIFICATION " + lit(spec) + " WITH (STATE = ON);');\n")
+	g.w("        PRINT N'Added " + sensitivityGroup + " to " + lit(spec) + ".';\n    END\n")
+	g.w("    ELSE\n        PRINT N'" + sensitivityGroup + " is already present.';\nEND\nELSE\n")
+	g.w("    PRINT N'Skipped " + sensitivityGroup + ": it requires SQL Server 2019 or later.';\nGO\n")
 }
 
 var dbActions = map[string]bool{"SELECT": true, "INSERT": true, "UPDATE": true, "DELETE": true, "EXECUTE": true}
@@ -537,7 +568,10 @@ func genVerify(g *scriptGen) error {
 	g.w("SELECT s.name, s.is_state_enabled, d.audit_action_name AS group_name\n")
 	g.w("FROM sys.server_audit_specifications AS s\n")
 	g.w("LEFT JOIN sys.server_audit_specification_details AS d ON d.server_specification_id = s.server_specification_id\n")
-	g.w("WHERE s.name = " + nlit(serverSpecName) + "\nORDER BY d.audit_action_name;\n\n")
+	g.w("WHERE s.name = " + nlit(serverSpecName) + "\nORDER BY d.audit_action_name;\n")
+	g.w("-- SENSITIVITY_CLASSIFICATION_CHANGE_GROUP is only expected on SQL Server 2019+ (major version 15).\n")
+	g.w("SELECT TRY_CONVERT(int, PARSENAME(CONVERT(nvarchar(128), SERVERPROPERTY(N'ProductVersion')), 4)) AS server_major_version,\n")
+	g.w("       CASE WHEN TRY_CONVERT(int, PARSENAME(CONVERT(nvarchar(128), SERVERPROPERTY(N'ProductVersion')), 4)) >= 15 THEN 1 ELSE 0 END AS sensitivity_classification_supported;\n\n")
 	g.section("3. Database audit specifications (every online database)")
 	g.w("CREATE TABLE #db_specs (database_name sysname, spec_name sysname, is_state_enabled bit, action_name nvarchar(60) NULL, class_desc nvarchar(60) NULL);\n")
 	g.w("DECLARE @db sysname, @sql nvarchar(max);\n")

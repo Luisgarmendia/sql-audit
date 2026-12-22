@@ -188,7 +188,8 @@ func createServerSpecGroups(t *testing.T, out string) []string {
 }
 
 func TestServerSpecServerOperationGroup(t *testing.T) {
-	want := []string{"BACKUP_RESTORE_GROUP", "SERVER_STATE_CHANGE_GROUP", "SERVER_OPERATION_GROUP"}
+	want := []string{"BACKUP_RESTORE_GROUP", "SERVER_STATE_CHANGE_GROUP", "SERVER_OPERATION_GROUP",
+		"AUDIT_CHANGE_GROUP", "TRACE_CHANGE_GROUP", "DBCC_GROUP", "SERVER_OBJECT_CHANGE_GROUP", "USER_DEFINED_AUDIT_GROUP"}
 	out := gen(t, scriptInst(), "server-spec", map[string]string{"categories": "admin"})
 	if got := createServerSpecGroups(t, out); !slices.Equal(got, want) {
 		t.Fatalf("admin groups = %v, want %v\n%s", got, want, out)
@@ -213,6 +214,95 @@ func TestServerSpecServerOperationGroup(t *testing.T) {
 		out := gen(t, scriptInst(), "server-spec", map[string]string{"categories": category})
 		if slices.Contains(createServerSpecGroups(t, out), "SERVER_OPERATION_GROUP") {
 			t.Errorf("category %s includes SERVER_OPERATION_GROUP", category)
+		}
+	}
+}
+
+var stage1Groups = map[string][]string{
+	"admin":      {"AUDIT_CHANGE_GROUP", "TRACE_CHANGE_GROUP", "DBCC_GROUP", "SERVER_OBJECT_CHANGE_GROUP", "USER_DEFINED_AUDIT_GROUP"},
+	"permission": {"SERVER_PRINCIPAL_CHANGE_GROUP", "DATABASE_PRINCIPAL_CHANGE_GROUP", "SERVER_OBJECT_OWNERSHIP_CHANGE_GROUP", "DATABASE_OWNERSHIP_CHANGE_GROUP", "DATABASE_OBJECT_OWNERSHIP_CHANGE_GROUP", "SCHEMA_OBJECT_OWNERSHIP_CHANGE_GROUP", "SERVER_PRINCIPAL_IMPERSONATION_GROUP", "DATABASE_PRINCIPAL_IMPERSONATION_GROUP"},
+	"ddl":        {"SENSITIVITY_CLASSIFICATION_CHANGE_GROUP"},
+}
+
+func TestServerSpecCoverageGroupsPerCategory(t *testing.T) {
+	for category, groups := range stage1Groups {
+		out := gen(t, scriptInst(), "server-spec", map[string]string{"categories": category})
+		code := stripComments(out)
+		for _, grp := range groups {
+			if !strings.Contains(code, grp) {
+				t.Errorf("category %s: missing %s", category, grp)
+			}
+		}
+		for other, otherGroups := range stage1Groups {
+			if other == category {
+				continue
+			}
+			for _, grp := range otherGroups {
+				if strings.Contains(out, grp) {
+					t.Errorf("category %s contains %s of category %s", category, grp, other)
+				}
+			}
+		}
+	}
+	// Static groups appear in the create list and the @wanted list of the
+	// re-run branch, exactly once each.
+	out := gen(t, scriptInst(), "server-spec", map[string]string{"categories": "admin,permission"})
+	created := createServerSpecGroups(t, out)
+	for _, grp := range append(slices.Clone(stage1Groups["admin"]), stage1Groups["permission"]...) {
+		if !slices.Contains(created, grp) {
+			t.Errorf("CREATE list missing %s", grp)
+		}
+		if n := strings.Count(out, "("+nlit(grp)+")"); n != 1 {
+			t.Errorf("@wanted has %s %d times, want 1", grp, n)
+		}
+	}
+}
+
+func TestServerSpecSensitivityGroupIsVersionGated(t *testing.T) {
+	const grp = "SENSITIVITY_CLASSIFICATION_CHANGE_GROUP"
+	out := gen(t, scriptInst(), "server-spec", map[string]string{"categories": "ddl"})
+	if slices.Contains(createServerSpecGroups(t, out), grp) || strings.Contains(out, "("+nlit(grp)+")") {
+		t.Fatalf("%s must not be in the static create or @wanted lists:\n%s", grp, out)
+	}
+	if n := strings.Count(stripComments(out), "ADD ("+grp+")"); n != 1 {
+		t.Fatalf("ADD (%s) appears %d times in code, want 1 (dynamic SQL only)", grp, n)
+	}
+	for _, want := range []string{
+		"SERVERPROPERTY(N'ProductVersion')", ">= 15",
+		"EXEC (N'ALTER SERVER AUDIT SPECIFICATION [SqlAuditPlatform_Server] ADD (" + grp + ");');",
+		"@was_enabled",
+		"d.audit_action_name = N'" + grp + "'",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q\n%s", want, out)
+		}
+	}
+	// The add is only reachable behind the version check.
+	i := strings.Index(out, ">= 15")
+	j := strings.Index(out, "ADD ("+grp)
+	if i < 0 || j < i {
+		t.Errorf("group is not after the version check")
+	}
+	if strings.Contains(gen(t, scriptInst(), "server-spec", map[string]string{"categories": "login,dml,admin,permission"}), grp) {
+		t.Errorf("%s emitted without ddl", grp)
+	}
+}
+
+func TestServerSpecRerunKeepsAuditAndRestoresState(t *testing.T) {
+	out := gen(t, scriptInst(), "server-spec", map[string]string{"categories": "ddl"})
+	code := strings.ToUpper(stripComments(out))
+	for _, bad := range []string{"DROP SERVER", "CREATE SERVER AUDIT ["} {
+		if strings.Contains(code, bad) {
+			t.Errorf("server-spec contains %q", bad)
+		}
+	}
+	for _, want := range []string{
+		"IF EXISTS (SELECT 1 FROM sys.server_audit_specifications WHERE name = N'SqlAuditPlatform_Server' AND is_state_enabled = 0)",
+		"IF @was_enabled = 1",
+		"THROW;",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q", want)
 		}
 	}
 }
@@ -397,6 +487,9 @@ func TestVerifyScriptIsReadOnly(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q", want)
 		}
+	}
+	if !strings.Contains(out, "audit_action_name AS group_name") || !strings.Contains(out, "sensitivity_classification_supported") {
+		t.Error("verify does not list the configured groups and the version support")
 	}
 	code := strings.ToUpper(stripComments(out))
 	for _, bad := range []string{"CREATE SERVER", "CREATE LOGIN", "GRANT ", "ALTER SERVER", "ALTER DATABASE", "DELETE ", "UPDATE ", "DROP "} {
