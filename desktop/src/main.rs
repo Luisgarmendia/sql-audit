@@ -54,37 +54,39 @@ fn main() {
         },
         None => (api::TlsConfig::default(), None),
     };
-    application().run(move |cx: &mut App| {
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
+    application()
+        .with_assets(app::sidebar::Assets)
+        .run(move |cx: &mut App| {
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
 
-        let bounds = Bounds::centered(None, size(px(1440.0), px(900.0)), cx);
-        let api_base = api_base.clone();
-        let token = token.clone();
-        let tls = tls.clone();
-        let startup_error = startup_error.clone();
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: titlebar::titlebar_options("SQL Audit — Plano de control"),
-                window_decorations: Some(WindowDecorations::Client),
-                window_min_size: Some(size(px(900.0), px(600.0))),
-                focus: true,
-                ..Default::default()
-            },
-            move |window, cx| {
-                let api_base = api_base.clone();
-                let token = token.clone();
-                let tls = tls.clone();
-                let startup_error = startup_error.clone();
-                cx.new(|cx| ControlPlane::new(window, cx, api_base, token, tls, startup_error))
-            },
-        )
-        .detach_and_log_err(cx);
-        cx.activate(true);
-    });
+            let bounds = Bounds::centered(None, size(px(1440.0), px(900.0)), cx);
+            let api_base = api_base.clone();
+            let token = token.clone();
+            let tls = tls.clone();
+            let startup_error = startup_error.clone();
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: titlebar::titlebar_options("SQL Audit — Plano de control"),
+                    window_decorations: Some(WindowDecorations::Client),
+                    window_min_size: Some(size(px(900.0), px(600.0))),
+                    focus: true,
+                    ..Default::default()
+                },
+                move |window, cx| {
+                    let api_base = api_base.clone();
+                    let token = token.clone();
+                    let tls = tls.clone();
+                    let startup_error = startup_error.clone();
+                    cx.new(|cx| ControlPlane::new(window, cx, api_base, token, tls, startup_error))
+                },
+            )
+            .detach_and_log_err(cx);
+            cx.activate(true);
+        });
 }

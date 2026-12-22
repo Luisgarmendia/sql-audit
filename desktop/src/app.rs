@@ -37,6 +37,7 @@ mod ldap_view;
 mod logs_view;
 mod noise_view;
 mod scripts_view;
+pub mod sidebar;
 mod smtp_view;
 mod tables_view;
 mod text_fields;
@@ -1628,6 +1629,7 @@ pub struct ControlPlane {
     error: Option<String>,
     last_updated: Option<SystemTime>,
     account_menu_open: bool,
+    sidebar_collapsed: bool,
     /// Last `GET /api/update` answer, its in-flight state and fetch error.
     update_status: Option<api::UpdateStatus>,
     update_loading: bool,
@@ -1728,6 +1730,8 @@ impl ControlPlane {
             error: startup_error,
             last_updated: None,
             account_menu_open: false,
+            sidebar_collapsed: sidebar::collapsed_path()
+                .is_some_and(|path| sidebar::load_collapsed(&path)),
             update_status: None,
             update_loading: false,
             update_error: None,
@@ -3467,6 +3471,10 @@ impl ControlPlane {
             cx.quit();
             return;
         }
+        if sidebar::is_toggle_key(pressed, primary, alt) && !event.is_held {
+            self.toggle_sidebar(cx);
+            return;
+        }
         if self.text_field_key(event, cx) {
             return;
         }
@@ -3671,6 +3679,14 @@ impl ControlPlane {
         self.form_scroll = ScrollHandle::new();
         self.notice = None;
         self.dropdown.close();
+        cx.notify();
+    }
+
+    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_collapsed = !self.sidebar_collapsed;
+        if let Some(path) = sidebar::collapsed_path() {
+            let _ = sidebar::save_collapsed(&path, self.sidebar_collapsed);
+        }
         cx.notify();
     }
 
@@ -4926,18 +4942,16 @@ impl ControlPlane {
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> Div {
+        let collapsed = self.sidebar_collapsed;
         let mut nav: Vec<AnyElement> = Vec::new();
         for view in View::ALL {
             let active = self.view == view;
-            let label = view.label();
-            let shortcut = view.shortcut();
+            let color = if active { theme().accent } else { theme().text };
             let mut item = div()
                 .id(SharedString::from(format!("nav-{}", view.index())))
                 .flex()
                 .items_center()
-                .justify_between()
                 .h(px(34.0))
-                .px(px(12.0))
                 .border_l_2()
                 .border_color(if active {
                     rgb(theme().sel_bar)
@@ -4949,27 +4963,41 @@ impl ControlPlane {
                     window.focus(&this.focus_handle, cx);
                     this.set_view(view, cx);
                 }))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(if active {
-                            FontWeight::MEDIUM
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_color(if active {
-                            rgb(theme().text)
-                        } else {
-                            rgb(theme().muted)
-                        })
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .text_size(px(10.0))
-                        .text_color(rgb(theme().faint))
-                        .child(shortcut),
-                );
+                .child(sidebar::icon(sidebar::view_icon(view), 16.0, color));
+            if collapsed {
+                item = item
+                    .justify_center()
+                    .tooltip(sidebar::tooltip(sidebar::nav_tip(view)));
+            } else {
+                item = item
+                    .justify_between()
+                    .px(px(12.0))
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.0))
+                            .font_weight(if active {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(if active {
+                                rgb(theme().text)
+                            } else {
+                                rgb(theme().muted)
+                            })
+                            .child(view.label()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(rgb(theme().faint))
+                            .child(view.shortcut()),
+                    );
+            }
             if active {
                 item = item.bg(rgb(theme().selection));
             } else {
@@ -4978,15 +5006,43 @@ impl ControlPlane {
             nav.push(item.into_any_element());
         }
 
+        let toggle = div()
+            .id("sidebar-toggle")
+            .flex()
+            .items_center()
+            .h(px(34.0))
+            .px(px(14.0))
+            .cursor_pointer()
+            .hover(|style| style.bg(rgb(theme().hover)))
+            .tooltip(sidebar::tooltip(
+                if collapsed {
+                    "Mostrar panel (Ctrl+B)"
+                } else {
+                    "Ocultar panel (Ctrl+B)"
+                }
+                .to_string(),
+            ))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
+            .child(sidebar::icon(
+                if collapsed {
+                    sidebar::EXPAND_ICON
+                } else {
+                    sidebar::COLLAPSE_ICON
+                },
+                16.0,
+                theme().muted,
+            ));
+
         div()
             .flex()
             .flex_none()
             .flex_col()
-            .w(px(232.0))
+            .w(px(sidebar::sidebar_width(collapsed)))
             .h_full()
             .bg(rgb(theme().bg2))
             .border_r_1()
             .border_color(rgb(theme().line))
+            .child(toggle)
             .child(
                 div()
                     .id("sidebar-nav")
@@ -5112,20 +5168,29 @@ impl ControlPlane {
             .as_ref()
             .and_then(api::UpdateStatus::sidebar_notice)
             .map(|label| {
-                div()
+                let notice = div()
                     .id("update-notice")
                     .cursor_pointer()
-                    .text_size(px(10.5))
-                    .text_color(rgb(theme().accent))
-                    .child(label)
-                    .on_click(cx.listener(|this, _, _, cx| this.set_view(View::Settings, cx)))
+                    .on_click(cx.listener(|this, _, _, cx| this.set_view(View::Settings, cx)));
+                if self.sidebar_collapsed {
+                    notice
+                        .flex()
+                        .justify_center()
+                        .tooltip(sidebar::tooltip(label))
+                        .child(sidebar::icon(sidebar::UPDATE_ICON, 18.0, theme().accent))
+                } else {
+                    notice
+                        .text_size(px(10.5))
+                        .text_color(rgb(theme().accent))
+                        .child(label)
+                }
             });
         div()
             .flex()
             .flex_none()
             .flex_col()
             .gap(px(4.0))
-            .px(px(12.0))
+            .px(px(if self.sidebar_collapsed { 6.0 } else { 12.0 }))
             .py(px(8.0))
             .border_t_1()
             .border_color(rgb(theme().line))
@@ -6823,7 +6888,7 @@ impl ControlPlane {
         let header = view_header(
             "AJUSTES",
             subtitle,
-            "e retención · c correo · l directorio · s guardar retención · b backup · g carpeta de logs · o abrir log · F2 tema · r actualizar · 1-9 vistas · q salir",
+            "e retención · c correo · l directorio · s guardar retención · b backup · g carpeta de logs · o abrir log · F2 tema · r actualizar · 1-9 vistas · Ctrl+B panel · q salir",
         );
         let theme_section = self.render_theme_section(cx);
         let control_plane_section = dash_section(
@@ -7180,35 +7245,35 @@ impl ControlPlane {
             if self.tables.open_database.is_some() {
                 return "j/k seleccionar · Enter columnas · f seguir/editar · d dejar de seguir · t rango · v eventos · s script · / buscar · Esc volver · F2 tema";
             }
-            return "j/k seleccionar · Enter abrir tablas · / buscar · r actualizar · F2 tema · 1-9 vistas · q salir";
+            return "j/k seleccionar · Enter abrir tablas · / buscar · r actualizar · F2 tema · 1-9 vistas · Ctrl+B panel · q salir";
         }
         match self.view {
             View::Dashboard => {
-                "j/k fila · Tab lista · Enter abrir · clic en barras/números/filas · t rango · r actualizar · F2 tema · 1-9 vistas · q salir"
+                "j/k fila · Tab lista · Enter abrir · clic en barras/números/filas · t rango · r actualizar · F2 tema · 1-9 vistas · Ctrl+B panel · q salir"
             }
             View::Audit => {
-                "clic o j/k seleccionar · Enter detalles · c copiar JSON · / buscar · F2 tema · 1-9 vistas · r actualizar · q salir"
+                "clic o j/k seleccionar · Enter detalles · c copiar JSON · / buscar · F2 tema · 1-9 vistas · Ctrl+B panel · r actualizar · q salir"
             }
             View::Databases => {
-                "clic o j/k seleccionar · Enter detalles · / buscar · F2 tema · 1-9 vistas · r actualizar · q salir"
+                "clic o j/k seleccionar · Enter detalles · / buscar · F2 tema · 1-9 vistas · Ctrl+B panel · r actualizar · q salir"
             }
             View::Agents => {
-                "clic o j/k seleccionar · u actualizar agente seleccionado · c certificados · v revocar · F2 tema · 1-9 vistas · r actualizar · q salir"
+                "clic o j/k seleccionar · u actualizar agente seleccionado · c certificados · v revocar · F2 tema · 1-9 vistas · Ctrl+B panel · r actualizar · q salir"
             }
             View::Instances => {
-                "clic o j/k seleccionar · Enter auditoría · botones o n añadir · e editar · p preparar · s scripts · c certificados · v revocar · F2 tema · 1-9 · q salir"
+                "clic o j/k seleccionar · Enter auditoría · botones o n añadir · e editar · p preparar · s scripts · c certificados · v revocar · F2 tema · 1-9 · Ctrl+B panel · q salir"
             }
             View::Noise => {
-                "clic o j/k seleccionar · Tab panel · x/Enter excluir · e alternar · d eliminar · n nueva regla · i ámbito · t rango · F2 tema · 1-9 · q salir"
+                "clic o j/k seleccionar · Tab panel · x/Enter excluir · e alternar · d eliminar · n nueva regla · i ámbito · t rango · F2 tema · 1-9 · Ctrl+B panel · q salir"
             }
             View::Alarms => {
                 "clic o j/k · Tab panel · a reconocer · x resolver · s estado · v eventos · i incidentes · p vista previa · e alternar · d eliminar · n nueva regla · t plantilla · F2 tema · q salir"
             }
             View::Settings => {
-                "e retención · c correo · l directorio · s guardar retención · b backup · g carpeta de logs · o abrir log · F2 tema · r actualizar · 1-9 vistas · q salir"
+                "e retención · c correo · l directorio · s guardar retención · b backup · g carpeta de logs · o abrir log · F2 tema · r actualizar · 1-9 vistas · Ctrl+B panel · q salir"
             }
             View::Logs => {
-                "j/k fila · g/G inicio/fin · RePág/AvPág página · r actualizar · Esc limpia filtros · F2 tema · 1-9 vistas · q salir"
+                "j/k fila · g/G inicio/fin · RePág/AvPág página · r actualizar · Esc limpia filtros · F2 tema · 1-9 vistas · Ctrl+B panel · q salir"
             }
         }
     }

@@ -16,7 +16,8 @@ Declutter the desktop console sidebar footer (GPUI, `desktop/src/app.rs`): live 
 - T2 S2,S3,S5,S7 status bar + compact account footer + refresh decoupled — done (this commit; S2 Settings API line moved to T3; S7 visual check pending)
 - T3 S4 (+S2 API base in Settings) version/update moved to Settings + sidebar update notice — done (this commit; T1 9c019bb, T2 3dd40e9)
 - T4 S2,S5,S6,S7 visual-check fixes (status bar, startup update check, 1-9 hints, view headers) — done (this commit; seen on screen at 1442 and 900, L9)
-- T5 S8 collapsible sidebar rail + nav icons — pending (after T4)
+- T5 S8 collapsible sidebar rail + nav icons — done (this commit; seen on screen: icons, rail, avatar menu, Ctrl+B)
+- T6 L8 audit-log grid readability (Hora width, column widths) + Admin category diagnosis — pending (after T5; Admin diagnosis read-only now)
 
 ## Log
 - L1 "revisa el diseño web que podemos mejorar, en cuestion de UX y el destop mas que todo la seccion [Image #1] de ese panel ya que todo se esta acumulando abajo"
@@ -28,3 +29,4 @@ Declutter the desktop console sidebar footer (GPUI, `desktop/src/app.rs`): live 
 - L7 Visual check after T4 round 2: startup update check works ("comprobado hace 25 min" without clicking); hints say "1-9"; view headers no longer overdraw the title at 900px. Still failing: at 1442px the status bar shows "● conectado  ht…" (URL truncated to 2 chars because the duplicated key hints take the width); at 900x600 the whole connection item (dot + "conectado") is still invisible — the status bar starts with "Actualizado hace 10 s". Root cause hypothesis: the outer left section that contains the connection item shrinks to zero because the key-hints box has a large intrinsic width; the key hints in the status bar duplicate the hints already shown in each view header.
 - L8 "revisa tambien los grid para que se vea bien la informacion mira en registros de auditoria que hora es muy pequeño revisa lo de las auditoria tipo Admin"
 - L9 Visual check after T4 round 3: status bar shows "● conectado  http://127.0.0.1:8080  vista: …  Actualizado hace 8 s  ↻ r" at both 1442px and 900x600. Audit grid at 900px: HORA truncated ("hace 26…") at both widths; INSTANCIA, BASE DE DATOS and PRINCIPAL squeezed to ~5 chars ("zamo-d…", "Integr…", "zamora…") while CATEGORÍA/ACCIÓN/RESULTADO/HOST CLIENTE keep generous fixed widths. Category tab "Administración 0" and summary "Administración 0" over 99,025 events.
+- L10 Admin diagnosis (explorer, spot-checked): category string "admin" consistent agent→proto→ingest→desktop; factory admin groups = BACKUP_RESTORE_GROUP, SERVER_STATE_CHANGE_GROUP, SERVER_OPERATION_GROUP (prepare.go:370); xp_cmdshell EXECUTE lands as DML, only enabling it (OPSV) is admin. 0 admin events likely a capture/config gap (spec applied before 0002646, or agent CATEGORIES excludes admin), not a UI bug. UI note: the "Administración 0" tab ignores clicks without looking disabled.
