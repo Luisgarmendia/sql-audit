@@ -3006,3 +3006,131 @@ tr.inc-row:focus-visible td.col-actions {
 .logs-empty p:last-child {
   margin-bottom: 0;
 }
+
+/* Alarm incident detail panel */
+.inc-layout.with-detail {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(380px, 460px);
+  gap: 10px;
+  align-items: start;
+}
+.inc-layout .incident-panel {
+  margin: 0;
+  max-height: calc(100vh - 140px);
+  overflow: auto;
+  position: sticky;
+  top: 8px;
+}
+@media (max-width: 860px) {
+  .inc-layout.with-detail {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .inc-layout .incident-panel {
+    position: static;
+    max-height: none;
+    width: 100%;
+  }
+}
+.incident-panel h3 {
+  margin: 10px 0 6px;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.incident-panel h4 {
+  margin: 0 0 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.inc-sec + .inc-sec {
+  border-top: 1px solid var(--line);
+  margin-top: 10px;
+  padding-top: 4px;
+}
+.inc-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin: 0 0 8px;
+}
+.chip {
+  padding: 1px 8px;
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.inc-chart {
+  width: 100%;
+  height: 80px;
+  background: var(--bg-3);
+  border: 1px solid var(--line);
+}
+.inc-line {
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+.inc-threshold {
+  stroke: var(--fail);
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+  vector-effect: non-scaling-stroke;
+}
+.inc-tops {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 8px 14px;
+}
+.inc-tops ol,
+.inc-timeline,
+.inc-notes {
+  margin: 0;
+  padding-left: 18px;
+}
+.inc-tops li,
+.inc-timeline li {
+  overflow-wrap: anywhere;
+}
+.inc-notes {
+  list-style: none;
+  padding: 0;
+}
+.inc-notes p {
+  margin: 2px 0 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.inc-note-form textarea {
+  width: 100%;
+  box-sizing: border-box;
+}
+.inc-events {
+  min-width: 520px;
+}
+.incident-panel .row-actions {
+  margin: 6px 0;
+}
+.side-item {
+  position: relative;
+}
+.side-badge {
+  min-width: 16px;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--fail);
+  color: var(--bg);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+}
+.side-badge.rail {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 14px;
+  line-height: 14px;
+  padding: 0 3px;
+}
