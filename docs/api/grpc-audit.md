@@ -346,6 +346,23 @@ The agent treats a summary as valid only when `accepted + rejected` equals the n
 
 `HeartbeatRequest` (audit.proto:124-127): `instance_id` (1, `string`), required (control-plane/internal/ingest/ingest.go:402-404); `agent_version` (2, `string`), stored with the agent (control-plane/internal/ingest/ingest.go:412-413).
 
+`HeartbeatRequest.audit_health` (3, `repeated AuditHealth`): one entry per audit path the agent reads, sent on every heartbeat; empty from older agents and from non-SQL sources. The control plane ignores it until the health state work lands, and older control planes skip the unknown field. `AuditHealth` fields (all optional ones are absent when the agent could not measure them):
+
+| Field | Number | Meaning |
+|---|---|---|
+| `path` | 1 | `fn_get_audit_file` pattern the agent reads. |
+| `audit_name` | 2 | `sys.server_audits.name` of the audit writing to that path; empty when no audit matches. |
+| `enabled` | 3 | `sys.server_audits.is_state_enabled`. |
+| `status_desc` | 4 | `sys.dm_server_audit_status.status_desc` (e.g. `STARTED`). Absent without `VIEW SERVER STATE`. |
+| `newest_event_unix_ms` | 5 | `event_time` (UTC, milliseconds since the Unix epoch) of the newest record SQL Server wrote, cached from the last poll. Absent until a record has been seen. |
+| `lag_seconds` | 6 | Seconds between the heartbeat and `newest_event_unix_ms` (never negative). Absent when 5 is absent. |
+| `disk_free_bytes` | 7 | Free bytes of the audit folder's drive, measured by SQL Server (`sys.dm_os_enumerate_fixed_drives`, SQL Server 2017+, needs `VIEW SERVER STATE`), so it describes the SQL host even when the agent is remote. Matched by drive letter; absent for UNC paths, unlisted drives, older versions or missing permission. |
+| `disk_total_bytes` | 8 | Reserved for a future total-size measurement; not set today. |
+| `last_error_code` | 9 | SQL Server error number of the last failed read (e.g. `33224`, no files match). Absent when the error has no number or the last poll succeeded. |
+| `last_error_message` | 10 | Redacted text (at most 512 characters) of the last failed read; when the heartbeat's catalog query fails and the poll has no error, that failure. Absent after a successful poll. |
+
+The catalog queries run on a separate agent connection with a 10 s limit and never touch the polling connection or cursor; a failure is reported in `last_error_*`, not as an RPC error. The audit enabled flag needs no extra permission; `status_desc` and `disk_free_bytes` need `VIEW SERVER STATE`.
+
 `HeartbeatResponse` (audit.proto:129-132): `config_changed` (1, `bool`), true when the agent should call `FetchConfig` again (audit.proto:130-131). The server leaves it false today. `apply_update_version` (2, `string`): the version the agent should apply from its staged update, empty when none; set only when the reported `agent_version` is strictly older than the agent's update target (control-plane/internal/ingest/ingest.go `Heartbeat`).
 
 `RenewCertificateRequest` (audit.proto:134-137): `csr_pem` (1, `bytes`), a CSR signed by a locally generated agent key (audit.proto:134-136).

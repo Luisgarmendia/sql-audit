@@ -1,5 +1,6 @@
 //! SQL Server Audit source: polls `sys.fn_get_audit_file` after a persisted cursor.
 
+use crate::audit_health::SharedPollHealth;
 use crate::categories::SharedCategories;
 use crate::exclusions::{build_predicates, SharedExclusions, SELF_APPLICATION};
 use crate::pb::{AuditEvent, Category, ExclusionRule};
@@ -474,6 +475,8 @@ pub struct SqlServerSource {
     /// Columns of `fn_get_audit_file` on the connected server; detected once per
     /// connection (`None` until then, and again after a reconnect).
     columns: Option<AuditColumns>,
+    /// Where each poll publishes the newest record time and the last error (heartbeat health).
+    health: Option<SharedPollHealth>,
 }
 
 pub(crate) async fn open(tds: &Config) -> Result<Client<Compat<TcpStream>>, String> {
@@ -566,6 +569,7 @@ impl SqlServerSource {
             gate_first_poll: false,
             rules_wait: RULES_WAIT,
             columns: None,
+            health: None,
         })
     }
 
@@ -583,6 +587,30 @@ impl SqlServerSource {
     pub(crate) fn use_exclusions(&mut self, exclusions: SharedExclusions) {
         self.exclusions = exclusions;
         self.gate_first_poll = true;
+    }
+
+    /// Publishes every poll's newest record time and last error into `health`.
+    pub(crate) fn use_health(&mut self, health: SharedPollHealth) {
+        self.health = Some(health);
+    }
+
+    fn record_poll(&self, page: &Page) {
+        if let Some(health) = &self.health {
+            let newest = [
+                page.newest.as_ref().map(|p| p.event_time),
+                page.rows.last().map(|r| r.event_time),
+            ]
+            .into_iter()
+            .flatten()
+            .max();
+            health.record_poll(&self.cfg.audit_path, newest);
+        }
+    }
+
+    fn record_error(&self, message: &str) {
+        if let Some(health) = &self.health {
+            health.record_error(&self.cfg.audit_path, &self.redact(message));
+        }
     }
 
     /// Applies the reporter's shared categories (used when a multi-path source adds a
@@ -1205,6 +1233,7 @@ impl Source for SqlServerSource {
             self.await_first_rules().await;
             match self.fetch().await {
                 Ok(page) if page.rows.is_empty() => {
+                    self.record_poll(&page);
                     self.backoff = BACKOFF_INITIAL;
                     self.pattern_hint_logged = false;
                     self.polls += 1;
@@ -1232,6 +1261,7 @@ impl Source for SqlServerSource {
                     tokio::time::sleep(self.cfg.poll_interval).await;
                 }
                 Ok(page) => {
+                    self.record_poll(&page);
                     self.backoff = BACKOFF_INITIAL;
                     self.pattern_hint_logged = false;
                     let rows = page.rows;
@@ -1272,6 +1302,7 @@ impl Source for SqlServerSource {
                     return Ok(Some(events));
                 }
                 Err(msg) => {
+                    self.record_error(&msg);
                     let no_files = is_pattern_no_files_error(&msg);
                     if no_files && !self.pattern_hint_logged {
                         self.pattern_hint_logged = true;
