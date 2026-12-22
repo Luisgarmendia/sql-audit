@@ -33,6 +33,7 @@ use crate::titlebar;
 mod auth_view;
 mod certificates_view;
 mod ldap_view;
+mod logs_view;
 mod noise_view;
 mod scripts_view;
 mod smtp_view;
@@ -79,6 +80,9 @@ pub enum View {
     Alarms,
     Noise,
     Settings,
+    /// Agent logs. Appended so the existing selection/scroll slots keep their
+    /// index; the sidebar still shows it right under Agentes.
+    Logs,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -176,6 +180,9 @@ enum Picker {
     NoiseFormChoice(usize),
     ScriptFormChoice(usize),
     SmtpTls,
+    LogInstance,
+    LogLevel,
+    LogLimit,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -192,6 +199,9 @@ enum PickerValue {
     NoiseFormChoice(String),
     ScriptFormChoice(String),
     SmtpTls(String),
+    LogInstance(Option<String>),
+    LogLevel(logs_view::LogLevelFilter),
+    LogLimit(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -227,6 +237,9 @@ fn picker_id(picker: Picker) -> String {
         Picker::NoiseFormChoice(index) => format!("noise-form-choice-{index}"),
         Picker::ScriptFormChoice(index) => format!("script-form-choice-{index}"),
         Picker::SmtpTls => "smtp-tls".to_string(),
+        Picker::LogInstance => "log-instance".to_string(),
+        Picker::LogLevel => "log-level".to_string(),
+        Picker::LogLimit => "log-limit".to_string(),
     }
 }
 
@@ -1107,12 +1120,13 @@ enum PendingSave {
 }
 
 impl View {
-    pub const ALL: [View; 8] = [
+    pub const ALL: [View; 9] = [
         View::Dashboard,
         View::Audit,
         View::Instances,
         View::Databases,
         View::Agents,
+        View::Logs,
         View::Alarms,
         View::Noise,
         View::Settings,
@@ -1129,6 +1143,7 @@ impl View {
             // Slot 6 belongs to the alarm rules table.
             View::Noise => 7,
             View::Settings => 8,
+            View::Logs => 9,
         }
     }
 
@@ -1142,6 +1157,7 @@ impl View {
             View::Alarms => "Alarmas",
             View::Noise => "Ruido / Exclusiones",
             View::Settings => "Ajustes",
+            View::Logs => "Registros de agentes",
         }
     }
 
@@ -1155,6 +1171,7 @@ impl View {
             View::Alarms => "6",
             View::Noise => "7",
             View::Settings => "8",
+            View::Logs => "9",
         }
     }
 }
@@ -1368,7 +1385,7 @@ pub struct ControlPlane {
     update_generation: u64,
     update_apply: UpdateApplyState,
     agent_updates: HashMap<String, AgentUpdateState>,
-    selected: [usize; 9],
+    selected: [usize; 10],
     expanded_event: Option<String>,
     detail_scroll: ScrollHandle,
     search_focused: bool,
@@ -1382,7 +1399,7 @@ pub struct ControlPlane {
     field_drag: Option<FieldId>,
     dropdown: dropdown::Dropdown<Picker>,
     focus_handle: FocusHandle,
-    scroll: [ScrollHandle; 9],
+    scroll: [ScrollHandle; 10],
     fetch_generation: u64,
     dashboard: Option<Dashboard>,
     dashboard_range: DashRange,
@@ -1411,6 +1428,7 @@ pub struct ControlPlane {
     incident_status: IncidentStatus,
     instance_detail_generation: u64,
     noise: noise_view::NoiseState,
+    logs: logs_view::LogsState,
     tables: tables_view::TablesState,
     scripts: Option<scripts_view::ScriptsState>,
     revoke_form: Option<certificates::RevokeForm>,
@@ -1464,7 +1482,7 @@ impl ControlPlane {
             update_generation: 0,
             update_apply: UpdateApplyState::default(),
             agent_updates: HashMap::new(),
-            selected: [0; 9],
+            selected: [0; 10],
             expanded_event: None,
             detail_scroll: ScrollHandle::new(),
             search_focused: false,
@@ -1506,6 +1524,7 @@ impl ControlPlane {
             incident_status: IncidentStatus::default(),
             instance_detail_generation: 0,
             noise: noise_view::NoiseState::new(),
+            logs: logs_view::LogsState::new(),
             tables: tables_view::TablesState::new(),
             scripts: None,
             revoke_form: None,
@@ -1842,6 +1861,9 @@ impl ControlPlane {
             self.refresh_smtp(cx);
             self.refresh_ldap(cx);
         }
+        if self.view == View::Logs {
+            self.fetch_logs(logs_view::LogsFetch::Latest, cx);
+        }
         self.fetch_generation = self.fetch_generation.wrapping_add(1);
         let generation = self.fetch_generation;
         if let Some(error) = &self.startup_error {
@@ -2037,8 +2059,9 @@ impl ControlPlane {
                 snapshot.alarms.rules.len(),
                 0,
                 0,
+                self.logs.items().len(),
             ],
-            None => [0; 9],
+            None => [0; 10],
         };
         for (slot, count) in self.selected.iter_mut().zip(counts) {
             *slot = (*slot).min(count.saturating_sub(1));
@@ -2064,11 +2087,14 @@ impl ControlPlane {
     }
 
     fn current_len(&self) -> usize {
+        if self.view == View::Logs {
+            return self.logs.items().len();
+        }
         let Some(snapshot) = &self.snapshot else {
             return 0;
         };
         match self.view {
-            View::Dashboard | View::Noise | View::Settings => 0,
+            View::Dashboard | View::Noise | View::Settings | View::Logs => 0,
             View::Audit => snapshot.events.items.len(),
             View::Instances => snapshot.instances.len(),
             View::Databases => self.tables.visible_row_count(&snapshot.databases),
@@ -2185,9 +2211,12 @@ impl ControlPlane {
                 self.selected[view.index()] = index;
                 self.activate_selection(cx);
             }
-            View::Dashboard | View::Agents | View::Alarms | View::Noise | View::Settings => {
-                self.select_row(view, index, cx)
-            }
+            View::Dashboard
+            | View::Agents
+            | View::Alarms
+            | View::Noise
+            | View::Settings
+            | View::Logs => self.select_row(view, index, cx),
         }
     }
 
@@ -2245,7 +2274,12 @@ impl ControlPlane {
                 filters.database = Some(database_name);
                 self.open_audit(filters, None, cx);
             }
-            View::Dashboard | View::Agents | View::Alarms | View::Noise | View::Settings => {}
+            View::Dashboard
+            | View::Agents
+            | View::Alarms
+            | View::Noise
+            | View::Settings
+            | View::Logs => {}
         }
     }
 
@@ -2469,7 +2503,7 @@ impl ControlPlane {
             self.set_label_draft(String::new());
             self.label_focused = false;
             self.dropdown.close();
-            self.selected = [0; 9];
+            self.selected = [0; 10];
             self.filters_changed(cx);
         }
     }
@@ -2517,6 +2551,11 @@ impl ControlPlane {
             }
             if view == View::Databases {
                 self.refresh_databases_view(cx);
+            }
+            if view == View::Logs {
+                self.open_logs(cx);
+            } else if previous == View::Logs {
+                self.cancel_logs_auto_refresh();
             }
             cx.notify();
         }
@@ -2604,6 +2643,20 @@ impl ControlPlane {
             Picker::NoiseFormChoice(index) => self.noise_form_choice_options(index),
             Picker::ScriptFormChoice(index) => self.script_form_choice_options(index),
             Picker::SmtpTls => smtp_view::tls_picker_options(),
+            Picker::LogInstance => {
+                let instances = self
+                    .snapshot
+                    .as_ref()
+                    .map(|snapshot| snapshot.instances.as_slice())
+                    .unwrap_or(&[]);
+                instance_picker_options(
+                    self.logs.filter.instance.as_ref(),
+                    instances,
+                    PickerValue::LogInstance,
+                )
+            }
+            Picker::LogLevel => logs_view::level_picker_options(),
+            Picker::LogLimit => logs_view::limit_picker_options(),
         }
     }
 
@@ -2701,6 +2754,9 @@ impl ControlPlane {
                     .unwrap_or_default(),
             ),
             Picker::SmtpTls => PickerValue::SmtpTls(self.smtp.tls().to_string()),
+            Picker::LogInstance => PickerValue::LogInstance(self.logs.filter.instance.clone()),
+            Picker::LogLevel => PickerValue::LogLevel(self.logs.filter.level),
+            Picker::LogLimit => PickerValue::LogLimit(self.logs.filter.limit),
         }
     }
 
@@ -2859,6 +2915,33 @@ impl ControlPlane {
                 cx.notify();
                 return;
             }
+            (Picker::LogInstance, PickerValue::LogInstance(instance)) => {
+                if self.logs.filter.instance == instance {
+                    cx.notify();
+                    return;
+                }
+                self.logs.filter.instance = instance;
+                self.logs_filter_changed(cx);
+                return;
+            }
+            (Picker::LogLevel, PickerValue::LogLevel(level)) => {
+                if self.logs.filter.level == level {
+                    cx.notify();
+                    return;
+                }
+                self.logs.filter.level = level;
+                self.logs_filter_changed(cx);
+                return;
+            }
+            (Picker::LogLimit, PickerValue::LogLimit(limit)) => {
+                if self.logs.filter.limit == limit || !logs_view::LIMIT_OPTIONS.contains(&limit) {
+                    cx.notify();
+                    return;
+                }
+                self.logs.filter.limit = limit;
+                self.logs_filter_changed(cx);
+                return;
+            }
             _ => {
                 cx.notify();
                 return;
@@ -2995,6 +3078,9 @@ impl ControlPlane {
         }
         if self.needs_login() {
             self.login_key(event, cx);
+            return;
+        }
+        if self.view == View::Logs && self.logs_key(event, cx) {
             return;
         }
         if self.view == View::Settings && self.backup_form.is_some() {
@@ -3175,6 +3261,7 @@ impl ControlPlane {
             "6" => self.set_view(View::Alarms, cx),
             "7" => self.set_view(View::Noise, cx),
             "8" => self.set_view(View::Settings, cx),
+            "9" => self.set_view(View::Logs, cx),
             "r" => self.refresh(cx),
             "q" => cx.quit(),
             _ => {}
@@ -4661,6 +4748,8 @@ impl ControlPlane {
             container = container.child(self.render_noise(now, cx));
         } else if self.view == View::Settings {
             container = container.child(self.render_settings(now, cx));
+        } else if self.view == View::Logs {
+            container = container.child(self.render_logs(now, cx));
         } else if let Some(error) = &self.error {
             container = container.child(render_error_state(error));
         } else if let Some(snapshot) = &self.snapshot {
@@ -4673,6 +4762,7 @@ impl ControlPlane {
                 View::Alarms => self.render_alarms(snapshot, now, cx),
                 View::Noise => self.render_noise(now, cx),
                 View::Settings => self.render_settings(now, cx),
+                View::Logs => self.render_logs(now, cx),
             });
         } else {
             container = container.child(render_loading_state(&self.api_base));
@@ -6652,6 +6742,9 @@ impl ControlPlane {
             View::Settings => {
                 "e retención · c correo · l directorio · s guardar retención · b backup · F2 tema · r actualizar · 1-8 vistas · q salir"
             }
+            View::Logs => {
+                "j/k fila · g/G inicio/fin · RePág/AvPág página · r actualizar · Esc limpia filtros · F2 tema · 1-9 vistas · q salir"
+            }
         }
     }
 
@@ -6675,6 +6768,8 @@ impl ControlPlane {
             )
         } else if self.view == View::Settings {
             "vista: ajustes · almacenamiento".to_string()
+        } else if self.view == View::Logs {
+            format!("{} · {row}", self.logs.status_line())
         } else if self.view == View::Databases {
             format!(
                 "{} · {row}",
