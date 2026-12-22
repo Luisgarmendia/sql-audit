@@ -82,7 +82,7 @@ const NOTICE_SECONDS: u64 = 3;
 /// The table header lives outside the scrollable, so rows start at child 0.
 const AUDIT_SCROLL_HEADER_CHILDREN: usize = 0;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
     Dashboard,
     Audit,
@@ -1316,18 +1316,16 @@ impl View {
         }
     }
 
-    pub fn shortcut(self) -> &'static str {
-        match self {
-            View::Dashboard => "1",
-            View::Audit => "2",
-            View::Instances => "3",
-            View::Databases => "4",
-            View::Agents => "5",
-            View::Alarms => "6",
-            View::Noise => "7",
-            View::Settings => "8",
-            View::Logs => "9",
-        }
+    /// Number key of this view: its 1-based position in `View::ALL`.
+    pub fn shortcut(self) -> String {
+        let position = View::ALL.iter().position(|view| *view == self);
+        (position.unwrap_or(0) + 1).to_string()
+    }
+
+    /// The view whose number key is `key`, using the `View::ALL` order.
+    pub fn from_shortcut(key: &str) -> Option<View> {
+        let number: usize = key.parse().ok()?;
+        View::ALL.get(number.checked_sub(1)?).copied()
     }
 }
 
@@ -3647,18 +3645,13 @@ impl ControlPlane {
             "k" | "up" => self.move_selection(-1, cx),
             "enter" => self.activate_selection(cx),
             "escape" => self.escape(cx),
-            "1" => self.set_view(View::Dashboard, cx),
-            "2" => self.set_view(View::Audit, cx),
-            "3" => self.set_view(View::Instances, cx),
-            "4" => self.set_view(View::Databases, cx),
-            "5" => self.set_view(View::Agents, cx),
-            "6" => self.set_view(View::Alarms, cx),
-            "7" => self.set_view(View::Noise, cx),
-            "8" => self.set_view(View::Settings, cx),
-            "9" => self.set_view(View::Logs, cx),
             "r" => self.refresh(cx),
             "q" => cx.quit(),
-            _ => {}
+            other => {
+                if let Some(view) = View::from_shortcut(other) {
+                    self.set_view(view, cx);
+                }
+            }
         }
     }
 
@@ -10895,6 +10888,20 @@ fn render_loading_state(api_base: &str) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nav_shortcuts_follow_position_in_view_all() {
+        for (position, view) in View::ALL.into_iter().enumerate() {
+            let key = (position + 1).to_string();
+            assert_eq!(view.shortcut(), key);
+            assert_eq!(View::from_shortcut(&key), Some(view));
+        }
+        assert_eq!(View::from_shortcut("0"), None);
+        assert_eq!(View::from_shortcut("10"), None);
+        assert_eq!(View::from_shortcut("x"), None);
+        assert_eq!(View::from_shortcut("6"), Some(View::Logs));
+        assert_eq!(View::from_shortcut("9"), Some(View::Settings));
+    }
 
     #[test]
     fn update_failure_is_muted_only_for_the_missing_descriptor() {
