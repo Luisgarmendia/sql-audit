@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"strconv"
@@ -32,6 +33,28 @@ func (s *server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	if s.updateStatus != nil {
 		st = s.updateStatus()
 	}
+	s.writeUpdateStatus(w, st)
+}
+
+// handleUpdateCheck serves POST /api/update/check: it forces a fresh check
+// (the refresh func applies the cooldown) and answers like GET /api/update.
+func (s *server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		methodNotAllowed(w, http.MethodPost)
+		return
+	}
+	var st update.Status
+	switch {
+	case s.updateRefresh != nil:
+		// A client that gives up must not store a cancelled check as the status.
+		st = s.updateRefresh(context.WithoutCancel(r.Context()))
+	case s.updateStatus != nil:
+		st = s.updateStatus()
+	}
+	s.writeUpdateStatus(w, st)
+}
+
+func (s *server) writeUpdateStatus(w http.ResponseWriter, st update.Status) {
 	checkedAt := ""
 	if !st.CheckedAt.IsZero() {
 		checkedAt = st.CheckedAt.UTC().Format(time.RFC3339)

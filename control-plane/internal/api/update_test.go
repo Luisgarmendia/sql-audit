@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -377,4 +378,63 @@ func TestUpdateEndpointLastApply(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestUpdateCheckEndpoint(t *testing.T) {
+	prev := version.Version
+	version.Version = "0.1.29"
+	t.Cleanup(func() { version.Version = prev })
+	st, err := store.Open(filepath.Join(t.TempDir(), "audit.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	cached := update.Status{LatestVersion: "0.1.29", CheckedAt: time.Date(2026, 12, 22, 19, 52, 50, 0, time.UTC)}
+	fresh := update.Status{LatestVersion: "0.1.30", CheckedAt: time.Date(2026, 12, 22, 20, 5, 0, 0, time.UTC)}
+	refreshed := 0
+	h := api.NewHandler(st, slog.New(slog.NewTextHandler(io.Discard, nil)), testAdminToken,
+		api.WithUpdateStatus(func() update.Status { return cached }),
+		api.WithUpdateRefresh(func(context.Context) update.Status { refreshed++; return fresh }))
+	viewer := viewerToken(t, st)
+
+	do := func(method, token string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/api/update/check", nil)
+		req.Host = "127.0.0.1:8080"
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := do(http.MethodPost, ""); rec.Code != http.StatusUnauthorized || refreshed != 0 {
+		t.Fatalf("anonymous = %d (refreshed %d), want 401 and no check", rec.Code, refreshed)
+	}
+	if rec := do(http.MethodPost, viewer); rec.Code != http.StatusForbidden || refreshed != 0 {
+		t.Fatalf("viewer = %d (refreshed %d), want 403 and no check", rec.Code, refreshed)
+	}
+	if rec := do(http.MethodGet, testAdminToken); rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != http.MethodPost || refreshed != 0 {
+		t.Fatalf("GET = %d allow %q (refreshed %d), want 405 POST", rec.Code, rec.Header().Get("Allow"), refreshed)
+	}
+	rec := do(http.MethodPost, testAdminToken)
+	if rec.Code != http.StatusOK || refreshed != 1 {
+		t.Fatalf("admin = %d (refreshed %d), body %s", rec.Code, refreshed, rec.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode %s: %v", rec.Body.String(), err)
+	}
+	if body["latest_version"] != "0.1.30" || body["update_available"] != true || body["checked_at"] != "2026-12-22T20:05:00Z" || body["current_version"] != "0.1.29" {
+		t.Fatalf("admin body = %s, want the fresh status", rec.Body.String())
+	}
+	// GET /api/update still serves the cached status and never checks.
+	req := httptest.NewRequest(http.MethodGet, "/api/update", nil)
+	req.Host = "127.0.0.1:8080"
+	req.Header.Set("Authorization", "Bearer "+testAdminToken)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || refreshed != 1 || !strings.Contains(rec.Body.String(), `"latest_version":"0.1.29"`) {
+		t.Fatalf("GET /api/update = %d (refreshed %d) %s, want cached", rec.Code, refreshed, rec.Body.String())
+	}
 }
