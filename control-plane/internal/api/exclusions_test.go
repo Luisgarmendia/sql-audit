@@ -349,3 +349,21 @@ func TestExclusionSuggestions(t *testing.T) {
 		t.Fatalf("POST suggestions = %d", w.Code)
 	}
 }
+
+func TestExclusionServerSideFlag(t *testing.T) {
+	h, _ := newTestHandler(t)
+	for field, want := range map[string]bool{"principal": true, "database": true, "application": true, "object": true, "action": false, "client_host": false} {
+		w := exReq(h, "POST", "/api/exclusions", `{"scope":"global","field":"`+field+`","pattern":"x"}`)
+		if w.Code != http.StatusCreated {
+			t.Fatalf("create %s = %d %s", field, w.Code, w.Body)
+		}
+		if got := exDecode[map[string]any](t, w)["server_side"]; got != want {
+			t.Errorf("%s server_side = %v, want %v", field, got, want)
+		}
+	}
+	for _, x := range exDecode[[]map[string]any](t, exReq(h, "GET", "/api/exclusions", "")) {
+		if _, ok := x["server_side"].(bool); !ok {
+			t.Errorf("list item lacks boolean server_side: %v", x)
+		}
+	}
+}

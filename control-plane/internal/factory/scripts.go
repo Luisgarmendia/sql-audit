@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sqlaudit/control-plane/internal/store"
 )
 
 // Object names shared by every generated script.
@@ -106,11 +108,17 @@ func Scripts() []ScriptInfo {
 // GenerateScript renders script name for inst. params holds the raw option
 // values by key (empty = default). now is stamped, in UTC, in the header.
 func GenerateScript(inst Instance, name string, params map[string]string, now time.Time) (string, error) {
+	return generateScript(inst, name, params, now, nil)
+}
+
+// generateScript renders a script; a non-nil rules selects the exclusion-aware
+// server-audit script (see GenerateScriptWithExclusions).
+func generateScript(inst Instance, name string, params map[string]string, now time.Time, rules *[]store.ExclusionRule) (string, error) {
 	for _, d := range scriptDefs {
 		if d.info.Name != name {
 			continue
 		}
-		g := &scriptGen{inst: inst, params: params, info: d.info, now: now.UTC()}
+		g := &scriptGen{inst: inst, params: params, info: d.info, now: now.UTC(), rules: rules}
 		g.header()
 		if err := d.gen(g); err != nil {
 			return "", &ValidationError{Err: err}
@@ -128,7 +136,10 @@ type scriptGen struct {
 	// auditDirLiteral, when set, is emitted as-is (already escaped) instead
 	// of the derived folder; the agent bundle uses it for a sqlcmd variable.
 	auditDirLiteral string
-	b               strings.Builder
+	// rules, when non-nil, are the stored exclusions that feed the audit
+	// WHERE and make the script manage it on an existing audit.
+	rules *[]store.ExclusionRule
+	b     strings.Builder
 }
 
 func (g *scriptGen) opt(key string) string { return strings.TrimSpace(g.params[key]) }
@@ -236,19 +247,6 @@ func (g *scriptGen) auditDir() (dir, sep string, err error) {
 	return dir, sep, nil
 }
 
-// excludePredicate turns patterns (* -> %, ? -> _) into NOT LIKE clauses.
-func excludePredicate(raw string) (string, error) {
-	var parts []string
-	for _, p := range splitList(raw) {
-		if hasControl(p) || len(p) > maxIdentifierLen {
-			return "", errors.New("exclude_principals contains control characters or an overlong pattern")
-		}
-		p = strings.NewReplacer("*", "%", "?", "_").Replace(p)
-		parts = append(parts, "server_principal_name NOT LIKE '"+lit(p)+"'")
-	}
-	return strings.Join(parts, " AND "), nil
-}
-
 func genServerAudit(g *scriptGen) error {
 	size, err := g.intOpt("max_size_mb", defaultMaxSizeMB, minAuditSizeMB)
 	if err != nil {
@@ -258,10 +256,15 @@ func genServerAudit(g *scriptGen) error {
 	if err != nil {
 		return err
 	}
-	pred, err := excludePredicate(g.opt("exclude_principals"))
+	var rules []store.ExclusionRule
+	if g.rules != nil {
+		rules = *g.rules
+	}
+	where, err := buildServerWhere(g.inst, g.opt("exclude_principals"), rules)
 	if err != nil {
 		return err
 	}
+	pred := where.predicate
 	dirSQL, pathDiffers := "", ""
 	if g.auditDirLiteral != "" {
 		dirSQL = g.auditDirLiteral
@@ -277,6 +280,7 @@ func genServerAudit(g *scriptGen) error {
 
 	g.w("-- The audit folder must exist and be writable by the SQL Server service account.\n")
 	g.w("-- The agent reads <folder>*.sqlaudit (AUDIT_PATH in agent.conf).\n")
+	g.writeWhereComments(where)
 	g.w("USE [master];\nGO\n\n")
 	g.section("Section 1: create the server audit when missing")
 	g.w("IF NOT EXISTS (SELECT 1 FROM sys.server_audits WHERE name = " + nlit(auditName) + ")\nBEGIN\n")
@@ -285,6 +289,9 @@ func genServerAudit(g *scriptGen) error {
 		g.w("\n    WHERE " + pred)
 	}
 	g.w(";\n    PRINT N'Created server audit " + bracket(auditName) + ".';\nEND\nELSE\nBEGIN\n")
+	if g.rules != nil {
+		g.alterWhere(pred)
+	}
 	g.w("    IF EXISTS (SELECT 1 FROM sys.server_file_audits WHERE name = " + nlit(auditName) +
 		" AND (max_file_size <> " + strconv.Itoa(size) + " OR max_rollover_files <> " + strconv.Itoa(files) + pathDiffers + "))\n")
 	g.w("        PRINT N'Server audit " + bracket(auditName) + " exists with different settings; it was NOT changed. See the guidance in this script.';\n")
@@ -554,7 +561,14 @@ func genAgentPermissions(g *scriptGen) error {
 	g.w("DECLARE @major int = TRY_CONVERT(int, SERVERPROPERTY('ProductMajorVersion'));\n")
 	g.w("IF @major >= 16\n    SET @sql = N'GRANT VIEW SERVER SECURITY AUDIT TO ' + QUOTENAME(@login) + N';';\nELSE\n")
 	g.w("    SET @sql = N'GRANT CONTROL SERVER TO ' + QUOTENAME(@login) + N';';\n")
-	g.w("EXEC (@sql);\nGO\n")
+	g.w("EXEC (@sql);\n\n")
+	g.section("Section 3: VIEW SERVER STATE (audit health)")
+	g.w("-- The agent reads sys.dm_server_audit_status and sys.dm_os_enumerate_fixed_drives.\n")
+	g.w("-- Skipped when already granted, or implied by CONTROL SERVER.\n")
+	g.w("IF NOT EXISTS (SELECT 1 FROM sys.server_permissions AS p\n")
+	g.w("    JOIN sys.server_principals AS sp ON sp.principal_id = p.grantee_principal_id\n")
+	g.w("    WHERE sp.name = @login AND p.permission_name IN (N'VIEW SERVER STATE', N'CONTROL SERVER') AND p.state IN ('G', 'W'))\n")
+	g.w("BEGIN\n    SET @sql = N'GRANT VIEW SERVER STATE TO ' + QUOTENAME(@login) + N';';\n    EXEC (@sql);\nEND\nGO\n")
 	return nil
 }
 
