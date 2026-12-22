@@ -258,6 +258,7 @@ func (s *server) routes() []route {
 		{"/api/settings/smtp/test", s.handleSMTPTest, accessAdmin},
 		{"/api/settings/ldap", s.handleLDAPSettings, accessAdmin},
 		{"/api/settings/ldap/test", s.handleLDAPTest, accessAdmin},
+		{"/api/settings/ldap/groups", s.handleLDAPGroups, accessAdmin},
 		{"/api/", s.handleNotFound, accessAnyRole},
 		{"/api", s.handleNotFound, accessAnyRole},
 	}
@@ -756,4 +757,9 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+// writeCodedError adds a stable machine code next to the human message.
+func writeCodedError(w http.ResponseWriter, status int, msg, code string) {
+	writeJSON(w, status, map[string]string{"error": msg, "code": code})
 }
