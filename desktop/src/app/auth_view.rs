@@ -437,35 +437,79 @@ impl ControlPlane {
         let session = self.session.as_ref()?;
         let mut root = div().flex().flex_col().gap(px(4.0));
         if self.account_menu_open {
-            root = root.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .p(px(6.0))
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(rgb(theme().line2))
-                    .bg(rgb(theme().bg3))
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .text_color(rgb(theme().muted))
-                            .whitespace_normal()
-                            .child(session.method_line()),
-                    )
-                    .child(
-                        action_button("sidebar-theme", theme_toggle_label(), theme().accent)
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx))),
-                    )
-                    .child(
-                        action_button("sidebar-logout", "Cerrar sesión", theme().warn).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.account_menu_open = false;
-                                this.logout(cx);
-                            }),
-                        ),
+            let menu = div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .p(px(6.0))
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(theme().line2))
+                .bg(rgb(theme().bg3))
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(rgb(theme().muted))
+                        .whitespace_normal()
+                        .child(session.method_line()),
+                )
+                .child(
+                    action_button("sidebar-theme", theme_toggle_label(), theme().accent)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx))),
+                )
+                .child(
+                    action_button("sidebar-logout", "Cerrar sesión", theme().warn).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.account_menu_open = false;
+                            this.logout(cx);
+                        }),
                     ),
+                );
+            // The collapsed rail is too narrow: float the menu beside it.
+            root = if self.sidebar_collapsed {
+                root.relative().child(deferred(
+                    menu.absolute()
+                        .bottom_0()
+                        .left(px(46.0))
+                        .w(px(210.0))
+                        .occlude(),
+                ))
+            } else {
+                root.child(menu)
+            };
+        }
+        if self.sidebar_collapsed {
+            let initial = session
+                .user
+                .shown_name()
+                .chars()
+                .next()
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_default();
+            return Some(
+                root.child(
+                    div()
+                        .id("sidebar-account")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(32.0))
+                        .mx_auto()
+                        .rounded_full()
+                        .bg(rgb(theme().accent_soft))
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(theme().accent))
+                        .cursor_pointer()
+                        .tooltip(super::sidebar::tooltip(
+                            session.user.shown_name().to_string(),
+                        ))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.account_menu_open = !this.account_menu_open;
+                            cx.notify();
+                        }))
+                        .child(initial),
+                ),
             );
         }
         Some(
