@@ -38,6 +38,10 @@ type fakeDir struct {
 	err   error
 	// ambiguous makes every lookup fail as a multi-match user filter.
 	ambiguous int
+
+	groups     []auth.Group
+	groupErr   error
+	groupCalls []groupCall
 }
 
 func (f *fakeDir) Authenticate(_ context.Context, cfg auth.Config, username, password string) (auth.User, error) {
@@ -626,7 +630,7 @@ func TestLDAPTestEndpointReportsAmbiguousUserFilter(t *testing.T) {
 	}
 	e.dir.ambiguous = 2
 	w := e.admin("POST", "/api/settings/ldap/test", `{"username":"bob","password":"pw-bob"}`)
-	if w.Code != 400 || strings.TrimSpace(w.Body.String()) != `{"error":"user filter matched more than one entry; check user_filter"}` {
+	if w.Code != 400 || strings.TrimSpace(w.Body.String()) != `{"code":"ambiguous_user","error":"user filter matched more than one entry; check user_filter"}` {
 		t.Fatalf("ambiguous test: %d %s", w.Code, w.Body)
 	}
 }

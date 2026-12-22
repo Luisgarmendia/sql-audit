@@ -697,6 +697,12 @@ impl UpdateStatus {
         (!latest.is_empty()).then_some(latest)
     }
 
+    /// Compact sidebar notice, only while an update is offered.
+    pub fn sidebar_notice(&self) -> Option<String> {
+        self.offered_latest()
+            .map(|latest| format!("Actualización disponible → {}", version_label(latest)))
+    }
+
     /// `checked_at` line: an explicit never-checked state, else the age and
     /// exact time of the last check.
     pub fn checked_label(&self, now: DateTime<Utc>) -> String {
@@ -755,7 +761,7 @@ pub fn fetch_platform_installer(
         Duration::from_secs(300),
     )
     .map_err(|message| {
-        let message = platform_installer_error(&message);
+        let message = platform_installer_error(&message.message);
         logging::error(format!(
             "instalador de actualización: {}",
             logging::short_error(&message, 300)
@@ -2478,6 +2484,36 @@ fn error_detail(body: &str) -> String {
         .unwrap_or_else(|| body.trim().to_string())
 }
 
+/// A failed request: the display `message` and, when the JSON error body has
+/// one, its stable machine `code` (never part of the message).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiError {
+    pub message: String,
+    pub code: Option<String>,
+}
+
+impl From<String> for ApiError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            code: None,
+        }
+    }
+}
+
+impl From<ApiError> for String {
+    fn from(error: ApiError) -> Self {
+        error.message
+    }
+}
+
+fn error_code(body: &str) -> Option<String> {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|value| value.get("code")?.as_str().map(str::to_string))
+        .filter(|code| !code.is_empty())
+}
+
 /// `retry_after` is the `Retry-After` header (seconds) of a 429; it is kept
 /// at the end of the message as `Retry-After: N` for `auth::map_error`.
 fn http_error_message(code: u16, path: &str, body: &str, retry_after: Option<&str>) -> String {
@@ -2655,6 +2691,19 @@ pub fn send_request(
     body: Option<&Value>,
     timeout: Duration,
 ) -> Result<Vec<u8>, String> {
+    send_request_coded(base, token, tls, method, path, body, timeout).map_err(String::from)
+}
+
+/// Like [`send_request`], keeping the error `code` apart from its message.
+pub fn send_request_coded(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+    timeout: Duration,
+) -> Result<Vec<u8>, ApiError> {
     send_request_full(base, token, tls, method, path, body, timeout).map(|response| response.bytes)
 }
 
@@ -2674,7 +2723,7 @@ fn send_request_full(
     path: &str,
     body: Option<&Value>,
     timeout: Duration,
-) -> Result<RawResponse, String> {
+) -> Result<RawResponse, ApiError> {
     let agent = tls.agent(timeout);
     let mut request = agent.request(method, &format!("{base}{path}"));
     // Login is the only unauthenticated call: it carries no token.
@@ -2721,7 +2770,7 @@ fn send_request_full(
                     logging::redact_path(path),
                     logging::short_error(&message, 300)
                 ));
-                return Err(message);
+                return Err(message.into());
             }
             let message = http_error_message(code, path, &body, retry_after.as_deref());
             logging::error(format!(
@@ -2729,7 +2778,10 @@ fn send_request_full(
                 logging::redact_path(path),
                 logging::short_error(&message, 300)
             ));
-            Err(message)
+            Err(ApiError {
+                message,
+                code: error_code(&body),
+            })
         }
         Err(_) => {
             let message = unreachable_message(base);
@@ -2738,7 +2790,7 @@ fn send_request_full(
                 logging::redact_path(path),
                 logging::short_error(&message, 300)
             ));
-            Err(message)
+            Err(message.into())
         }
     }
 }
@@ -3587,7 +3639,7 @@ pub fn fetch_backup(
         Some(&body),
         Duration::from_secs(120),
     )
-    .map_err(|message| crate::backup::map_error(&message))?;
+    .map_err(|message| crate::backup::map_error(&message.message))?;
     Ok(BackupDownload {
         bytes: response.bytes,
         filename: response
@@ -5687,6 +5739,28 @@ mod tests {
         assert_eq!(unknown.failure(), None);
         assert_eq!(unknown.offered_latest(), None);
         assert_eq!(unknown.checked_label(now), "sin comprobar todavía");
+    }
+
+    #[test]
+    fn sidebar_notice_only_when_an_update_is_offered() {
+        let offered: UpdateStatus = serde_json::from_str(
+            r#"{"current_version":"0.1.6","latest_version":"0.1.7","update_available":true,"checked_at":"2026-02-01T09:00:00Z","error":""}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            offered.sidebar_notice().as_deref(),
+            Some("Actualización disponible → v0.1.7")
+        );
+        let current: UpdateStatus = serde_json::from_str(
+            r#"{"current_version":"0.1.6","latest_version":"0.1.6","update_available":false,"checked_at":"","error":""}"#,
+        )
+        .unwrap();
+        assert_eq!(current.sidebar_notice(), None);
+        let failed: UpdateStatus = serde_json::from_str(
+            r#"{"current_version":"0.1.6","latest_version":"0.1.7","update_available":true,"checked_at":"","error":"sin red"}"#,
+        )
+        .unwrap();
+        assert_eq!(failed.sidebar_notice(), None);
     }
 
     #[test]

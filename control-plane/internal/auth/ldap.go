@@ -73,7 +73,7 @@ func dial(cfg Config) (*ldap.Conn, error) {
 	u, _ := url.Parse(cfg.URL)
 	tc, err := tlsConfig(cfg, u.Hostname())
 	if err != nil {
-		return nil, err
+		return nil, &DirectoryError{Code: CodeTLS, Err: err}
 	}
 	opts := []ldap.DialOpt{ldap.DialWithDialer(&net.Dialer{Timeout: ldapTimeout})}
 	if strings.EqualFold(u.Scheme, "ldaps") {
@@ -81,13 +81,13 @@ func dial(cfg Config) (*ldap.Conn, error) {
 	}
 	conn, err := ldap.DialURL(cfg.URL, opts...)
 	if err != nil {
-		return nil, fmt.Errorf("connect to directory: %w", err)
+		return nil, connectError(fmt.Errorf("connect to directory: %w", err))
 	}
 	conn.SetTimeout(ldapTimeout)
 	if !strings.EqualFold(u.Scheme, "ldaps") {
 		if err := conn.StartTLS(tc); err != nil {
 			_ = conn.Close()
-			return nil, fmt.Errorf("start tls: %w", err)
+			return nil, &DirectoryError{Code: CodeTLS, Err: fmt.Errorf("start tls: %w", err)}
 		}
 	}
 	return conn, nil
@@ -98,7 +98,7 @@ func serviceBind(conn *ldap.Conn, cfg Config) error {
 		return nil
 	}
 	if err := conn.Bind(cfg.BindDN, cfg.BindPassword); err != nil {
-		return fmt.Errorf("service bind: %w", err)
+		return &DirectoryError{Code: CodeBindFailed, Err: fmt.Errorf("service bind: %w", err)}
 	}
 	return nil
 }

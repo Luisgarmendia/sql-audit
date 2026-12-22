@@ -128,7 +128,7 @@ Outcomes:
 | Directory unreachable or other infrastructure error | `502` `directory unavailable` |
 | Throttled | `429` `too many failed login attempts; try again later` |
 
-Management endpoints are admin-only: `GET/PUT /api/settings/ldap` and `POST /api/settings/ldap/test` (the test works even while login is disabled). When a bind password is already stored, changing `url` or `bind_dn` without supplying it again is rejected with `bind_password required when url or bind_dn changes`.
+Management endpoints are admin-only: `GET/PUT /api/settings/ldap`, `POST /api/settings/ldap/test` (the test works even while login is disabled) and `GET /api/settings/ldap/groups?q=` (group search for the admin/viewer group pickers). The group search needs at least 2 characters after trimming, binds with the saved service account over the same TLS configuration and timeout as login, searches `(&(objectClass=group)(cn=*<query>*))` under `base_dn` and returns at most 25 `{name, dn}` entries; the query goes through `ldap.EscapeFilter` (RFC 4515), so `*`, `(`, `)`, `\` and NUL cannot alter the filter (`auth.BuildGroupFilter`). Test and search errors include a machine `code` (`not_configured`, `unreachable`, `tls`, `bind_failed`, `invalid_credentials`, `not_in_group`, `ambiguous_user`, `query_too_short`, `credentials_required`, `directory_error`); public login responses are unchanged. When a bind password is already stored, changing `url` or `bind_dn` without supplying it again is rejected with `bind_password required when url or bind_dn changes`.
 
 ## Login throttling and timing
 

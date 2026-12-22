@@ -37,6 +37,7 @@ mod ldap_view;
 mod logs_view;
 mod noise_view;
 mod scripts_view;
+pub mod sidebar;
 mod smtp_view;
 mod tables_view;
 mod text_fields;
@@ -69,11 +70,14 @@ const CATEGORY_OPTION_COUNT: usize = FORM_CATEGORIES.len();
 
 const W_BAR: f32 = 2.0;
 const W_GUTTER: f32 = 16.0;
-const W_TIME: f32 = 64.0;
+// Longest relative label is 11 chars ("hace 59 min", "justo ahora", "30 sep 2026").
+const W_TIME: f32 = 88.0;
 const W_CAT: f32 = 84.0;
-const W_ACTION: f32 = 120.0;
-const W_OUTCOME: f32 = 76.0;
+const W_ACTION: f32 = 104.0;
+const W_OUTCOME: f32 = 70.0;
 const W_HOST: f32 = 92.0;
+/// Minimum width of a flexible text column; the fixed columns shrink first.
+const FLEX_MIN_W: f32 = 80.0;
 const W_REVOKED: f32 = 168.0;
 const CHART_H: f32 = 150.0;
 const NOTICE_SECONDS: u64 = 3;
@@ -82,7 +86,7 @@ const NOTICE_SECONDS: u64 = 3;
 /// The table header lives outside the scrollable, so rows start at child 0.
 const AUDIT_SCROLL_HEADER_CHILDREN: usize = 0;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
     Dashboard,
     Audit,
@@ -1316,18 +1320,16 @@ impl View {
         }
     }
 
-    pub fn shortcut(self) -> &'static str {
-        match self {
-            View::Dashboard => "1",
-            View::Audit => "2",
-            View::Instances => "3",
-            View::Databases => "4",
-            View::Agents => "5",
-            View::Alarms => "6",
-            View::Noise => "7",
-            View::Settings => "8",
-            View::Logs => "9",
-        }
+    /// Number key of this view: its 1-based position in `View::ALL`.
+    pub fn shortcut(self) -> String {
+        let position = View::ALL.iter().position(|view| *view == self);
+        (position.unwrap_or(0) + 1).to_string()
+    }
+
+    /// The view whose number key is `key`, using the `View::ALL` order.
+    pub fn from_shortcut(key: &str) -> Option<View> {
+        let number: usize = key.parse().ok()?;
+        View::ALL.get(number.checked_sub(1)?).copied()
     }
 }
 
@@ -1629,6 +1631,8 @@ pub struct ControlPlane {
     loading: bool,
     error: Option<String>,
     last_updated: Option<SystemTime>,
+    account_menu_open: bool,
+    sidebar_collapsed: bool,
     /// Last `GET /api/update` answer, its in-flight state and fetch error.
     update_status: Option<api::UpdateStatus>,
     update_loading: bool,
@@ -1728,6 +1732,9 @@ impl ControlPlane {
             loading: false,
             error: startup_error,
             last_updated: None,
+            account_menu_open: false,
+            sidebar_collapsed: sidebar::collapsed_path()
+                .is_some_and(|path| sidebar::load_collapsed(&path)),
             update_status: None,
             update_loading: false,
             update_error: None,
@@ -1801,6 +1808,9 @@ impl ControlPlane {
         };
         app.spawn_timers(cx);
         app.refresh(cx);
+        if app.token.is_some() {
+            app.refresh_update(cx);
+        }
         app
     }
 
@@ -1927,8 +1937,8 @@ impl ControlPlane {
     }
 
     /// Fetches `GET /api/update`. The host refreshes its own check hourly, so
-    /// this only reads the cached status; it also re-runs on "Check now" and
-    /// on every periodic/manual refresh.
+    /// this only reads the cached status; it runs at startup, after login and on
+    /// "Buscar actualización" (never from the periodic/manual data refresh).
     fn refresh_update(&mut self, cx: &mut Context<Self>) {
         self.update_generation = self.update_generation.wrapping_add(1);
         let generation = self.update_generation;
@@ -2231,7 +2241,6 @@ impl ControlPlane {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.refresh_update(cx);
         if self.view == View::Dashboard {
             self.refresh_dashboard(cx);
         }
@@ -2868,6 +2877,10 @@ impl ControlPlane {
     }
 
     fn escape(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.account_menu_open) {
+            cx.notify();
+            return;
+        }
         if self.notice.take().is_some() | self.confirm_delete.take().is_some() {
             cx.notify();
             return;
@@ -3461,6 +3474,10 @@ impl ControlPlane {
             cx.quit();
             return;
         }
+        if sidebar::is_toggle_key(pressed, primary, alt) && !event.is_held {
+            self.toggle_sidebar(cx);
+            return;
+        }
         if self.text_field_key(event, cx) {
             return;
         }
@@ -3647,18 +3664,13 @@ impl ControlPlane {
             "k" | "up" => self.move_selection(-1, cx),
             "enter" => self.activate_selection(cx),
             "escape" => self.escape(cx),
-            "1" => self.set_view(View::Dashboard, cx),
-            "2" => self.set_view(View::Audit, cx),
-            "3" => self.set_view(View::Instances, cx),
-            "4" => self.set_view(View::Databases, cx),
-            "5" => self.set_view(View::Agents, cx),
-            "6" => self.set_view(View::Alarms, cx),
-            "7" => self.set_view(View::Noise, cx),
-            "8" => self.set_view(View::Settings, cx),
-            "9" => self.set_view(View::Logs, cx),
             "r" => self.refresh(cx),
             "q" => cx.quit(),
-            _ => {}
+            other => {
+                if let Some(view) = View::from_shortcut(other) {
+                    self.set_view(view, cx);
+                }
+            }
         }
     }
 
@@ -3670,6 +3682,14 @@ impl ControlPlane {
         self.form_scroll = ScrollHandle::new();
         self.notice = None;
         self.dropdown.close();
+        cx.notify();
+    }
+
+    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_collapsed = !self.sidebar_collapsed;
+        if let Some(path) = sidebar::collapsed_path() {
+            let _ = sidebar::save_collapsed(&path, self.sidebar_collapsed);
+        }
         cx.notify();
     }
 
@@ -4924,19 +4944,17 @@ impl ControlPlane {
         }
     }
 
-    fn render_sidebar(&self, now: SystemTime, cx: &mut Context<Self>) -> Div {
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> Div {
+        let collapsed = self.sidebar_collapsed;
         let mut nav: Vec<AnyElement> = Vec::new();
         for view in View::ALL {
             let active = self.view == view;
-            let label = view.label();
-            let shortcut = view.shortcut();
+            let color = if active { theme().accent } else { theme().text };
             let mut item = div()
                 .id(SharedString::from(format!("nav-{}", view.index())))
                 .flex()
                 .items_center()
-                .justify_between()
                 .h(px(34.0))
-                .px(px(12.0))
                 .border_l_2()
                 .border_color(if active {
                     rgb(theme().sel_bar)
@@ -4948,27 +4966,41 @@ impl ControlPlane {
                     window.focus(&this.focus_handle, cx);
                     this.set_view(view, cx);
                 }))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(if active {
-                            FontWeight::MEDIUM
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_color(if active {
-                            rgb(theme().text)
-                        } else {
-                            rgb(theme().muted)
-                        })
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .text_size(px(10.0))
-                        .text_color(rgb(theme().faint))
-                        .child(shortcut),
-                );
+                .child(sidebar::icon(sidebar::view_icon(view), 16.0, color));
+            if collapsed {
+                item = item
+                    .justify_center()
+                    .tooltip(sidebar::tooltip(sidebar::nav_tip(view)));
+            } else {
+                item = item
+                    .justify_between()
+                    .px(px(12.0))
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.0))
+                            .font_weight(if active {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(if active {
+                                rgb(theme().text)
+                            } else {
+                                rgb(theme().muted)
+                            })
+                            .child(view.label()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(rgb(theme().faint))
+                            .child(view.shortcut()),
+                    );
+            }
             if active {
                 item = item.bg(rgb(theme().selection));
             } else {
@@ -4977,26 +5009,62 @@ impl ControlPlane {
             nav.push(item.into_any_element());
         }
 
+        let toggle = div()
+            .id("sidebar-toggle")
+            .flex()
+            .items_center()
+            .h(px(34.0))
+            .px(px(14.0))
+            .cursor_pointer()
+            .hover(|style| style.bg(rgb(theme().hover)))
+            .tooltip(sidebar::tooltip(
+                if collapsed {
+                    "Mostrar panel (Ctrl+B)"
+                } else {
+                    "Ocultar panel (Ctrl+B)"
+                }
+                .to_string(),
+            ))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
+            .child(sidebar::icon(
+                if collapsed {
+                    sidebar::EXPAND_ICON
+                } else {
+                    sidebar::COLLAPSE_ICON
+                },
+                16.0,
+                theme().muted,
+            ));
+
         div()
             .flex()
             .flex_none()
             .flex_col()
-            .w(px(232.0))
+            .w(px(sidebar::sidebar_width(collapsed)))
             .h_full()
             .bg(rgb(theme().bg2))
             .border_r_1()
             .border_color(rgb(theme().line))
-            .child(div().flex().flex_col().py(px(8.0)).children(nav))
-            .child(div().flex_1())
-            .child(self.render_sidebar_footer(now, cx))
+            .child(toggle)
+            .child(
+                div()
+                    .id("sidebar-nav")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .py(px(8.0))
+                    .children(nav),
+            )
+            .child(self.render_sidebar_footer(cx))
     }
 
-    /// Update block of the sidebar footer: the control plane version always,
+    /// Update block of the Settings control-plane section: the control plane version always,
     /// the offered release (never on error), the checked_at of the last check
     /// and a "Check now" action. The host verifies the release signature; the
     /// console only renders what `GET /api/update` reports.
-    fn render_update_status(&self, now: SystemTime, cx: &mut Context<Self>) -> Div {
-        let now = DateTime::<Utc>::from(now);
+    fn render_update_status(&self, now: DateTime<Utc>, cx: &mut Context<Self>) -> Div {
         let status = self.update_status.as_ref();
         let current = status
             .map(|status| status.current_version.as_str())
@@ -5095,72 +5163,42 @@ impl ControlPlane {
         )
     }
 
-    fn render_sidebar_footer(&self, now: SystemTime, cx: &mut Context<Self>) -> Div {
-        let (dot_color, status) = if self.unauthorized {
-            (theme().danger, "no autorizado".to_string())
-        } else if self.error.is_some() {
-            (theme().danger, "sin conexión".to_string())
-        } else if self.snapshot.is_some() {
-            if self.loading {
-                (theme().warn, "actualizando…".to_string())
-            } else {
-                (theme().success, "conectado".to_string())
-            }
-        } else if self.loading {
-            (theme().warn, "conectando…".to_string())
-        } else {
-            (theme().faint, "inactivo".to_string())
-        };
+    /// Sidebar footer: the compact account row (and its menu) plus, while an
+    /// update is offered, a notice that opens Settings.
+    fn render_sidebar_footer(&self, cx: &mut Context<Self>) -> Div {
+        let notice = self
+            .update_status
+            .as_ref()
+            .and_then(api::UpdateStatus::sidebar_notice)
+            .map(|label| {
+                let notice = div()
+                    .id("update-notice")
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| this.set_view(View::Settings, cx)));
+                if self.sidebar_collapsed {
+                    notice
+                        .flex()
+                        .justify_center()
+                        .tooltip(sidebar::tooltip(label))
+                        .child(sidebar::icon(sidebar::UPDATE_ICON, 18.0, theme().accent))
+                } else {
+                    notice
+                        .text_size(px(10.5))
+                        .text_color(rgb(theme().accent))
+                        .child(label)
+                }
+            });
         div()
             .flex()
+            .flex_none()
             .flex_col()
             .gap(px(4.0))
-            .px(px(16.0))
-            .py(px(12.0))
+            .px(px(if self.sidebar_collapsed { 6.0 } else { 12.0 }))
+            .py(px(8.0))
             .border_t_1()
             .border_color(rgb(theme().line))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(px(6.0))
-                            .rounded_full()
-                            .bg(rgb(dot_color)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgb(theme().text))
-                            .child(status),
-                    ),
-            )
-            .child(self.render_update_status(now, cx))
-            .child(
-                div()
-                    .text_size(px(10.5))
-                    .text_color(rgb(theme().muted))
-                    .child(format::format_freshness(self.last_updated, now)),
-            )
             .children(self.render_user_menu(cx))
-            .child(
-                action_button("sidebar-theme", theme_toggle_label(), theme().accent)
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx))),
-            )
-            .child(
-                action_button("sidebar-refresh", "↻ Actualizar (r)", theme().text)
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-            )
-            .child(
-                div()
-                    .text_size(px(10.0))
-                    .text_color(rgb(theme().faint))
-                    .truncate()
-                    .child(self.api_base.clone()),
-            )
+            .children(notice)
     }
 
     fn render_main(&self, now: DateTime<Utc>, cx: &mut Context<Self>) -> Div {
@@ -5228,6 +5266,22 @@ impl ControlPlane {
         let category_owned: Option<String> = category.map(str::to_string);
         let label = label.to_string();
         let count_text = format::format_count(count);
+        let enabled = tab_enabled(count, active);
+        if !enabled {
+            // Muted, no hover and no click: same idea as a disabled pager button.
+            return div()
+                .id(SharedString::from(format!("tab-{category_key}")))
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .h(px(26.0))
+                .px(px(8.0))
+                .cursor_default()
+                .text_color(rgb(theme().faint))
+                .child(div().text_size(px(11.0)).child(label))
+                .child(div().text_size(px(10.0)).child(count_text))
+                .into_any_element();
+        }
         let mut tab = div()
             .id(SharedString::from(format!("tab-{category_key}")))
             .flex()
@@ -5885,7 +5939,7 @@ impl ControlPlane {
             .border_color(rgb(theme().line))
             .child(header_bar())
             .child(header_gutter())
-            .child(header_cell("HORA", Some(W_TIME)))
+            .child(fixed_cell(header_cell("HORA", None), W_TIME))
             .child(header_cell("INSTANCIA", None))
             .child(header_cell("BASE DE DATOS", None))
             .child(header_cell("CATEGORÍA", Some(W_CAT)))
@@ -5904,40 +5958,59 @@ impl ControlPlane {
                 }))
                 .child(row_bar(is_selected))
                 .child(row_gutter(is_selected))
-                .child(cell_text(
-                    &format::format_relative(&event.occurred_at, now),
-                    theme().muted,
-                    Some(W_TIME),
-                    false,
-                    11.0,
+                .child(with_tip(
+                    fixed_cell(
+                        cell_text(
+                            &format::format_relative(&event.occurred_at, now),
+                            theme().muted,
+                            None,
+                            false,
+                            11.0,
+                        ),
+                        W_TIME,
+                    ),
+                    format!("ev-time-{}", event.id),
+                    &format::format_exact(&event.occurred_at),
                 ))
-                .child(cell_text(
+                .child(with_tip(
+                    cell_text(&event.instance_id, theme().muted, None, false, 11.0),
+                    format!("ev-inst-{}", event.id),
                     &event.instance_id,
-                    theme().muted,
-                    None,
-                    false,
-                    11.0,
                 ))
                 .child(match &event.database_name {
-                    Some(database) => cell_text(database, theme().muted, None, false, 11.0),
-                    None => cell_text("servidor", theme().faint, None, false, 11.0),
+                    Some(database) => with_tip(
+                        cell_text(database, theme().muted, None, false, 11.0),
+                        format!("ev-db-{}", event.id),
+                        database,
+                    ),
+                    None => with_tip(
+                        cell_text("servidor", theme().faint, None, false, 11.0),
+                        format!("ev-db-{}", event.id),
+                        "servidor",
+                    ),
                 })
                 .child(category_cell(event, Some(W_CAT)))
-                .child(cell_text(
+                .child(with_tip(
+                    cell_text(&event.action, theme().text, Some(W_ACTION), true, 11.0),
+                    format!("ev-action-{}", event.id),
                     &event.action,
-                    theme().text,
-                    Some(W_ACTION),
-                    true,
-                    11.0,
                 ))
-                .child(cell_text(&event.principal, theme().text, None, false, 11.0))
+                .child(with_tip(
+                    cell_text(&event.principal, theme().text, None, false, 11.0),
+                    format!("ev-principal-{}", event.id),
+                    &event.principal,
+                ))
                 .child(outcome_cell(event.success, Some(W_OUTCOME)))
-                .child(cell_text(
+                .child(with_tip(
+                    cell_text(
+                        event.client_host.as_deref().unwrap_or("—"),
+                        theme().faint,
+                        Some(W_HOST),
+                        false,
+                        11.0,
+                    ),
+                    format!("ev-host-{}", event.id),
                     event.client_host.as_deref().unwrap_or("—"),
-                    theme().faint,
-                    Some(W_HOST),
-                    false,
-                    11.0,
                 ));
             rows.push(row.into_any_element());
             if is_expanded {
@@ -6853,9 +6926,15 @@ impl ControlPlane {
         let header = view_header(
             "AJUSTES",
             subtitle,
-            "e retención · c correo · l directorio · s guardar retención · b backup · g carpeta de logs · o abrir log · F2 tema · r actualizar · 1-8 vistas · q salir",
+            "e retención · c correo · l directorio · s guardar retención · b backup · g carpeta de logs · o abrir log · F2 tema · r actualizar · 1-9 vistas · Ctrl+B panel · q salir",
         );
         let theme_section = self.render_theme_section(cx);
+        let control_plane_section = dash_section(
+            "PLANO DE CONTROL",
+            "conexión, versión y actualizaciones".to_string(),
+        )
+        .child(settings_row("API", self.api_base.clone()))
+        .child(div().pt(px(6.0)).child(self.render_update_status(now, cx)));
         let root = div().flex().flex_col().flex_1().min_h_0().child(header);
         if self.storage.is_none() {
             let error = self
@@ -6868,7 +6947,8 @@ impl ControlPlane {
                 .gap(px(10.0))
                 .flex_1()
                 .min_h_0()
-                .child(theme_section);
+                .child(theme_section)
+                .child(control_plane_section);
             return match error {
                 Some(error) => root.child(column.child(render_error_state(&error))),
                 None => root.child(
@@ -7089,6 +7169,7 @@ impl ControlPlane {
         );
         let body = body
             .child(theme_section)
+            .child(control_plane_section)
             .child(storage_section)
             .child(retention_section)
             .child(log_section);
@@ -7202,40 +7283,46 @@ impl ControlPlane {
             if self.tables.open_database.is_some() {
                 return "j/k seleccionar · Enter columnas · f seguir/editar · d dejar de seguir · t rango · v eventos · s script · / buscar · Esc volver · F2 tema";
             }
-            return "j/k seleccionar · Enter abrir tablas · / buscar · r actualizar · F2 tema · 1-8 vistas · q salir";
+            return "j/k seleccionar · Enter abrir tablas · / buscar · r actualizar · F2 tema · 1-9 vistas · Ctrl+B panel · q salir";
         }
         match self.view {
             View::Dashboard => {
-                "j/k fila · Tab lista · Enter abrir · clic en barras/números/filas · t rango · r actualizar · F2 tema · 1-8 vistas · q salir"
+                "j/k fila · Tab lista · Enter abrir · clic en barras/números/filas · t rango · r actualizar · F2 tema · 1-9 vistas · Ctrl+B panel · q salir"
             }
             View::Audit => {
-                "clic o j/k seleccionar · Enter detalles · c copiar JSON · / buscar · F2 tema · 1-8 vistas · r actualizar · q salir"
+                "clic o j/k seleccionar · Enter detalles · c copiar JSON · / buscar · F2 tema · 1-9 vistas · Ctrl+B panel · r actualizar · q salir"
             }
             View::Databases => {
-                "clic o j/k seleccionar · Enter detalles · / buscar · F2 tema · 1-8 vistas · r actualizar · q salir"
+                "clic o j/k seleccionar · Enter detalles · / buscar · F2 tema · 1-9 vistas · Ctrl+B panel · r actualizar · q salir"
             }
             View::Agents => {
-                "clic o j/k seleccionar · u actualizar agente seleccionado · c certificados · v revocar · F2 tema · 1-8 vistas · r actualizar · q salir"
+                "clic o j/k seleccionar · u actualizar agente seleccionado · c certificados · v revocar · F2 tema · 1-9 vistas · Ctrl+B panel · r actualizar · q salir"
             }
             View::Instances => {
-                "clic o j/k seleccionar · Enter auditoría · botones o n añadir · e editar · p preparar · s scripts · c certificados · v revocar · F2 tema · 1-8 · q salir"
+                "clic o j/k seleccionar · Enter auditoría · botones o n añadir · e editar · p preparar · s scripts · c certificados · v revocar · F2 tema · 1-9 · Ctrl+B panel · q salir"
             }
             View::Noise => {
-                "clic o j/k seleccionar · Tab panel · x/Enter excluir · e alternar · d eliminar · n nueva regla · i ámbito · t rango · F2 tema · 1-8 · q salir"
+                "clic o j/k seleccionar · Tab panel · x/Enter excluir · e alternar · d eliminar · n nueva regla · i ámbito · t rango · F2 tema · 1-9 · Ctrl+B panel · q salir"
             }
             View::Alarms => {
                 "clic o j/k · Tab panel · a reconocer · x resolver · s estado · v eventos · i incidentes · p vista previa · e alternar · d eliminar · n nueva regla · t plantilla · F2 tema · q salir"
             }
             View::Settings => {
-                "e retención · c correo · l directorio · s guardar retención · b backup · g carpeta de logs · o abrir log · F2 tema · r actualizar · 1-8 vistas · q salir"
+                "e retención · c correo · l directorio · s guardar retención · b backup · g carpeta de logs · o abrir log · F2 tema · r actualizar · 1-9 vistas · Ctrl+B panel · q salir"
             }
             View::Logs => {
-                "j/k fila · g/G inicio/fin · RePág/AvPág página · r actualizar · Esc limpia filtros · F2 tema · 1-9 vistas · q salir"
+                "j/k fila · g/G inicio/fin · RePág/AvPág página · r actualizar · Esc limpia filtros · F2 tema · 1-9 vistas · Ctrl+B panel · q salir"
             }
         }
     }
 
-    fn render_status_bar(&self) -> Div {
+    fn render_status_bar(&self, now: SystemTime, cx: &mut Context<Self>) -> Div {
+        let (dot_color, status) = connection_status(
+            self.unauthorized,
+            self.error.is_some(),
+            self.snapshot.is_some(),
+            self.loading,
+        );
         let view = self.view.label().to_lowercase();
         let filters = self.filters_summary();
         let len = self.current_len();
@@ -7270,6 +7357,12 @@ impl ControlPlane {
         } else {
             format!("vista: {view} · filtros: {filters} · {row}")
         };
+        // Every other view shows its hints in its header; these two do not.
+        let left = if matches!(self.view, View::Dashboard | View::Audit) {
+            format!("{left} · {}", self.key_hints())
+        } else {
+            left
+        };
         div()
             .flex()
             .flex_none()
@@ -7282,19 +7375,67 @@ impl ControlPlane {
             .border_t_1()
             .border_color(rgb(theme().line2))
             .text_size(px(10.5))
+            // Dot + state are direct, non-shrinking children of the bar.
             .child(
                 div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(6.0))
+                            .rounded_full()
+                            .bg(rgb(dot_color)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .text_color(rgb(theme().text))
+                            .child(status),
+                    ),
+            )
+            // URL and view text truncate inside their own box.
+            .child(
+                div()
+                    .flex()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_color(rgb(theme().muted))
-                    .child(left),
+                    .overflow_hidden()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex_shrink(1.0)
+                            .min_w_0()
+                            .max_w(px(240.0))
+                            .truncate()
+                            .text_color(rgb(theme().text))
+                            .child(self.api_base.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(rgb(theme().muted))
+                            .child(left),
+                    ),
             )
             .child(
                 div()
+                    .flex()
                     .flex_none()
+                    .items_center()
+                    .gap(px(8.0))
                     .text_color(rgb(theme().muted))
-                    .child(self.key_hints()),
+                    .child(format::format_freshness(self.last_updated, now))
+                    .child(
+                        action_button("status-refresh", "↻ r", theme().text)
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                    ),
             )
     }
 }
@@ -7315,7 +7456,7 @@ impl Render for ControlPlane {
             .flex_row()
             .flex_1()
             .min_h_0()
-            .child(self.render_sidebar(system_now, cx))
+            .child(self.render_sidebar(cx))
             .child(
                 div()
                     .flex()
@@ -7325,7 +7466,7 @@ impl Render for ControlPlane {
                     .h_full()
                     .child(self.render_main(now, cx))
                     .children(self.render_notice(cx))
-                    .child(self.render_status_bar()),
+                    .child(self.render_status_bar(system_now, cx)),
             );
         if self.needs_login() {
             content = self.render_login_screen(cx);
@@ -7945,6 +8086,30 @@ fn render_preview_panel(
     body
 }
 
+/// Connection state shown in the status bar: dot color and label.
+fn connection_status(
+    unauthorized: bool,
+    has_error: bool,
+    has_snapshot: bool,
+    loading: bool,
+) -> (u32, &'static str) {
+    if unauthorized {
+        (theme().danger, "no autorizado")
+    } else if has_error {
+        (theme().danger, "sin conexión")
+    } else if has_snapshot {
+        if loading {
+            (theme().warn, "actualizando…")
+        } else {
+            (theme().success, "conectado")
+        }
+    } else if loading {
+        (theme().warn, "conectando…")
+    } else {
+        (theme().faint, "inactivo")
+    }
+}
+
 fn theme_toggle_label() -> String {
     let current = theme::current();
     format!("{} {} (F2)", current.icon(), current.label())
@@ -7964,8 +8129,26 @@ fn category_color(category: &str) -> u32 {
 fn sized_cell(cell: Div, width: Option<f32>) -> Div {
     match width {
         Some(width) => cell.flex_shrink(1.0).min_w_0().w(px(width)),
-        None => cell.flex_1().min_w_0(),
+        None => cell.flex_1().min_w(px(FLEX_MIN_W)),
     }
+}
+
+/// Approximate width (px) of a text cell of `chars` characters at `size` px,
+/// plus the 12px cell padding (same approximation as `actions_width`).
+#[cfg(test)]
+fn text_cell_width(chars: usize, size: f32) -> f32 {
+    (chars as f32 * size * 0.6 + 12.0).ceil()
+}
+
+/// A category tab with no events and not selected has nothing to show.
+fn tab_enabled(count: i64, active: bool) -> bool {
+    active || count > 0
+}
+
+/// Full value shown on hover for a cell whose text may be truncated.
+fn with_tip(cell: Div, id: String, text: &str) -> Stateful<Div> {
+    cell.id(SharedString::from(id))
+        .tooltip(sidebar::tooltip(text.to_string()))
 }
 
 /// Column that never shrinks: used for per-row action buttons so they are
@@ -9486,12 +9669,15 @@ impl ControlPlane {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.dashboard_click(target.clone(), cx);
                     }))
-                    .child(cell_text(
-                        &format::format_relative(&event.occurred_at, now),
-                        theme().muted,
-                        Some(W_TIME),
-                        false,
-                        11.0,
+                    .child(fixed_cell(
+                        cell_text(
+                            &format::format_relative(&event.occurred_at, now),
+                            theme().muted,
+                            None,
+                            false,
+                            11.0,
+                        ),
+                        W_TIME,
                     ))
                     .child(category_cell(event, Some(W_CAT)))
                     .child(cell_text(
@@ -10132,6 +10318,7 @@ fn view_header(title: &str, subtitle: String, hint: &str) -> Div {
                 .min_w_0()
                 .child(
                     div()
+                        .flex_none()
                         .text_size(px(12.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(theme().text))
@@ -10147,7 +10334,9 @@ fn view_header(title: &str, subtitle: String, hint: &str) -> Div {
         )
         .child(
             div()
-                .flex_none()
+                .flex_shrink(1.0)
+                .min_w_0()
+                .truncate()
                 .text_size(px(10.5))
                 .text_color(rgb(theme().faint))
                 .child(hint.to_string()),
@@ -10897,6 +11086,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn key_hints_reference_the_full_view_range() {
+        // Build the strings so this test never matches itself.
+        let last = View::ALL.len();
+        assert_eq!(last, 9);
+        let stale = format!("1-{}", last - 1);
+        let source = include_str!("app.rs");
+        let stale_hints: Vec<_> = source
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| line.contains(&format!("{stale} ")))
+            .map(|(i, _)| i + 1)
+            .collect();
+        assert!(
+            stale_hints.is_empty(),
+            "stale hints at lines {stale_hints:?}"
+        );
+    }
+
+    #[test]
+    fn connection_status_keeps_the_sidebar_states() {
+        let label = |unauthorized, error, snapshot, loading| {
+            connection_status(unauthorized, error, snapshot, loading).1
+        };
+        assert_eq!(label(true, true, true, true), "no autorizado");
+        assert_eq!(label(false, true, true, true), "sin conexión");
+        assert_eq!(label(false, false, true, true), "actualizando…");
+        assert_eq!(label(false, false, true, false), "conectado");
+        assert_eq!(label(false, false, false, true), "conectando…");
+        assert_eq!(label(false, false, false, false), "inactivo");
+    }
+
+    #[test]
+    fn nav_shortcuts_follow_position_in_view_all() {
+        for (position, view) in View::ALL.into_iter().enumerate() {
+            let key = (position + 1).to_string();
+            assert_eq!(view.shortcut(), key);
+            assert_eq!(View::from_shortcut(&key), Some(view));
+        }
+        assert_eq!(View::from_shortcut("0"), None);
+        assert_eq!(View::from_shortcut("10"), None);
+        assert_eq!(View::from_shortcut("x"), None);
+        assert_eq!(View::from_shortcut("6"), Some(View::Logs));
+        assert_eq!(View::from_shortcut("9"), Some(View::Settings));
+    }
+
+    #[test]
     fn update_failure_is_muted_only_for_the_missing_descriptor() {
         assert_eq!(
             update_failure_color("no update descriptor published"),
@@ -11177,6 +11412,52 @@ mod tests {
         let two = actions_width(&["abc", "abc"]);
         assert_eq!(two, (2.0_f32 * (3.0 * 6.4 + 18.0) + 4.0 + 12.0).ceil());
         assert!(actions_width(&["abcd"]) > one);
+    }
+
+    #[test]
+    fn time_column_fits_the_longest_relative_label() {
+        let now = format::parse_time("2026-06-30T12:00:00Z").unwrap();
+        let longest = [
+            4,
+            59,
+            3599,
+            86_399,
+            86_400,
+            29 * 86_400,
+            40 * 86_400,
+            300 * 86_400,
+        ]
+        .iter()
+        .map(|secs| {
+            let at = now - chrono::Duration::seconds(*secs);
+            format::format_relative(&at.to_rfc3339(), now)
+                .chars()
+                .count()
+        })
+        .max()
+        .unwrap();
+        assert_eq!(longest, 11);
+        assert!(W_TIME >= text_cell_width(longest, 11.0));
+    }
+
+    #[test]
+    fn text_cell_width_grows_with_chars_and_size() {
+        assert!(text_cell_width(4, 11.0) < text_cell_width(5, 11.0));
+        assert!(text_cell_width(4, 10.0) < text_cell_width(4, 11.0));
+        assert_eq!(text_cell_width(0, 11.0), 12.0);
+    }
+
+    #[test]
+    fn category_tab_is_enabled_when_it_has_events_or_is_active() {
+        assert!(!tab_enabled(0, false));
+        assert!(tab_enabled(0, true));
+        assert!(tab_enabled(1, false));
+        assert!(tab_enabled(99_025, true));
+    }
+
+    #[test]
+    fn flexible_columns_keep_a_readable_minimum() {
+        assert!(FLEX_MIN_W >= 80.0);
     }
 
     #[test]
