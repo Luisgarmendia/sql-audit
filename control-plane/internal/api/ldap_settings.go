@@ -19,6 +19,7 @@ const (
 	errLDAPNotConfigured = "directory is not configured"
 
 	minGroupQueryLen = 2
+	maxGroupQueryLen = 128
 	maxGroupResults  = 25
 )
 
@@ -271,6 +272,10 @@ func (s *server) handleLDAPGroups(w http.ResponseWriter, r *http.Request) {
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 	if utf8.RuneCountInString(query) < minGroupQueryLen {
 		writeCodedError(w, http.StatusBadRequest, "query must be at least 2 characters", "query_too_short")
+		return
+	}
+	if utf8.RuneCountInString(query) > maxGroupQueryLen {
+		writeCodedError(w, http.StatusBadRequest, "query must be at most 128 characters", "query_too_long")
 		return
 	}
 	cur, found, err := s.currentLDAP(r.Context())

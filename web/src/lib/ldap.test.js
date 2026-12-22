@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { advancedNonDefault, baseDnFromDomain, buildUrl, codeKey, decomposeUrl, DEFAULT_FILTER } from "./ldap.js";
+import { advancedNonDefault, baseDnFromDomain, buildUrl, codeKey, decomposeUrl, queryTooLong, DEFAULT_FILTER } from "./ldap.js";
 
 test("buildUrl per security mode and custom port", () => {
   assert.deepEqual(buildUrl("zamorano.local", "ldaps"), { url: "ldaps://zamorano.local:636", start_tls: false });
@@ -37,12 +37,20 @@ test("baseDnFromDomain", () => {
 test("codeKey maps every API code, unknown to empty", () => {
   for (const c of [
     "not_configured", "credentials_required", "ambiguous_user", "invalid_credentials", "not_in_group",
-    "unreachable", "tls", "bind_failed", "directory_error", "query_too_short", "unavailable",
+    "unreachable", "tls", "bind_failed", "directory_error", "query_too_short", "query_too_long", "unavailable",
   ]) {
     assert.equal(codeKey(c), `ldap.code.${c}`);
   }
   assert.equal(codeKey("nope"), "");
   assert.equal(codeKey(undefined), "");
+});
+
+test("queryTooLong counts characters against the 128 cap", () => {
+  assert.equal(queryTooLong("a".repeat(128)), false);
+  assert.equal(queryTooLong("a".repeat(129)), true);
+  assert.equal(queryTooLong("ñ".repeat(128)), false);
+  assert.equal(queryTooLong("😀".repeat(128)), false); // 256 UTF-16 units, 128 characters
+  assert.equal(queryTooLong("😀".repeat(129)), true);
 });
 
 test("advancedNonDefault", () => {

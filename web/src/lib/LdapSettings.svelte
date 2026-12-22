@@ -5,6 +5,7 @@
   import {
     DEFAULT_FILTER,
     MIN_QUERY,
+    queryTooLong,
     advancedNonDefault,
     baseDnFromDomain,
     buildUrl,
@@ -227,6 +228,12 @@
     if (!saved || q.length < MIN_QUERY) {
       p.open = false;
       p.state = "idle";
+      return;
+    }
+    if (queryTooLong(q)) {
+      p.open = false;
+      p.state = "idle";
+      p.error = t("ldap.code.query_too_long");
       return;
     }
     p.state = "searching";
