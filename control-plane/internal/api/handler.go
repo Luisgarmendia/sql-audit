@@ -42,6 +42,7 @@ type Store interface {
 	ExclusionStore
 	StorageStore
 	SMTPStore
+	HealthNotifyStore
 	SessionStore
 	LDAPStore
 	InventoryStore
@@ -80,7 +81,7 @@ var validCategories = map[string]bool{
 	"admin":      true,
 }
 
-const agentOnlineWindow = 2 * time.Minute
+const agentOnlineWindow = health.OnlineWindow
 
 // Option configures optional HTTP handler behavior.
 type Option func(*handlerOptions)
@@ -267,6 +268,7 @@ func (s *server) routes() []route {
 		{"/api/backup", s.handleBackup, accessAdmin},
 		{"/api/settings/smtp", s.handleSMTPSettings, accessAdmin},
 		{"/api/settings/smtp/test", s.handleSMTPTest, accessAdmin},
+		{"/api/settings/health", s.handleHealthSettings, accessAdmin},
 		{"/api/settings/ldap", s.handleLDAPSettings, accessAdmin},
 		{"/api/settings/ldap/test", s.handleLDAPTest, accessAdmin},
 		{"/api/settings/ldap/groups", s.handleLDAPGroups, accessAdmin},

@@ -13,7 +13,7 @@ Detect when SQL Server stops auditing (stopped audit, missing files, lag, low di
 ## Tasks
 - T1 S2,S3 agent health collection + proto fields — done (this commit; HeartbeatRequest.audit_health = 3, AuditHealth fields 1–10)
 - T2 S3,S4 control plane: store health (migration 0017), status rules, /api/agents, /api/overview agents_health — done (this commit; verifier: S3/S4 met, should-fix applied)
-- T3 S5 control plane: health notifications + settings API — pending (after T2)
+- T3 S5 control plane: health notifications + settings API — done (this commit; verifier: S5 met, should-fix applied)
 - T4 S7 factory: server-side WHERE from exclusions, ALTER path, VIEW SERVER STATE grant — done (this commit; re-verified: never broader than the agent)
 - T5 S5,S6,S7 web UI — pending (after T2–T4)
 - T6 S5,S6,S7 desktop UI — pending (after T2–T4)
@@ -26,3 +26,4 @@ Detect when SQL Server stops auditing (stopped audit, missing files, lag, low di
 - L5 Verifier T4: S7 NOT met — blocker: object rule "(schema_name NOT LIKE s OR object_name NOT LIKE o)" with a "*" part also matches empty columns, so "*.*" / "dbo.*" / "*.x" would drop login and other object-less events server-side while the agent keeps them (agent canonical form has no dot when schema or object is empty). Fix: add schema_name <> '' and object_name <> '' guards (or keep such patterns agent-side) + regression tests. Should-fix: predicate limit margin (normalized form is longer than raw; use ~2500); document that every re-run toggles the audit OFF/ON (short gap). NULL handling otherwise safe (audit predicate uses empty strings).
 - L6 Re-verification T4: S7 met — server clause never broader than the agent for principal/database/application/object (dotted and bare, empty columns, logins). Open to confirm on a real SQL Server: audit predicate fields are empty strings (not NULL) — if NULL, object_name = '' would be UNKNOWN; [%]/[_]/[[] escapes in audit LIKE; whitespace edge case (server does not trim) documented as note.
 - L7 Verifier T2: S3 met, S4 met on rules/API. Should-fix: bound untrusted strings on ingest (path/audit_name ~512 B, status_desc 64 B, last_error_message 2 KB, rune-safe) + test; clamp negative lag/disk to nil; confirm agent sends no last_error_code (None) when there is no error (code 0 counts as critical).
+- L8 Verifier T3: S5 met. Should-fix: ValidateHTTPURL accepts uppercase scheme (HTTP://) while the notifier prefix check is case-sensitive → repeated failures; webhook/Slack URLs (which carry tokens) can leak into logs via net/http *url.Error text — redact in the notify layer for all channels.

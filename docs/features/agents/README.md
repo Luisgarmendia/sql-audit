@@ -3,6 +3,8 @@ title: Agent audit health
 owner: TBD
 sources:
   - control-plane/internal/health/health.go
+  - control-plane/internal/health/monitor.go
+  - control-plane/internal/store/migrations/0018_agent_health_state.sql
   - control-plane/internal/store/agent_health.go
   - control-plane/internal/store/migrations/0017_agent_audit_health.sql
   - control-plane/internal/ingest/ingest.go
@@ -57,4 +59,19 @@ first, each with a stable `code`, a Spanish `message` and the audit `path`.
 
 `GET /api/agents` items gain `health` and `GET /api/overview` gains
 `agents_health` (`{warn, critical}`, scoped like `agents_online`). See
-`docs/api/http.md`. Notifications are not part of this unit.
+`docs/api/http.md`.
+
+## Notifications
+
+`health.Monitor` (`internal/health/monitor.go`, started by `controld` next to the rules
+engine) evaluates every non-revoked agent each 60 s and compares the status with the last one
+stored in `agent_health_state` (migration `0018_agent_health_state.sql`: `agent_id`, `status`,
+`changed_at`, `notified_at`). One message is sent per change to `warn` or `critical` and one on
+recovery to `ok`; nothing is repeated while the status is unchanged, also across restarts.
+A first `ok` report is only a baseline and `unknown` never notifies. An agent that is offline
+(no heartbeat within 2 minutes) is skipped and keeps its state, so going offline never reads as a
+recovery; evaluation resumes when it is back. The channel comes from
+`GET/PUT /api/settings/health` (`none`, `email` via the live SMTP settings, `webhook`, `slack`);
+with `none` the state is still updated but nothing is sent. A failed delivery keeps the previous
+state and is retried on the next check. The message carries the instance id, status, reasons
+(Spanish) and, when `--public-url` is set, a link `<public-url>/?view=agents`.

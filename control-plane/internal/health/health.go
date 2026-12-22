@@ -1,5 +1,5 @@
 // Package health turns the audit health an agent reports into an operator
-// status. It is pure: no I/O, no clock.
+// status (Evaluate is pure: no I/O, no clock) and announces status changes (Monitor).
 package health
 
 import (

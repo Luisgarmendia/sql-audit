@@ -1,3 +1,4 @@
+| GET, PUT | `/api/settings/health` | admin | `handler.go` → `health_settings.go` `handleHealthSettings` |
 ---
 title: Control-plane HTTP API
 owner: TBD
@@ -456,6 +457,15 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   `to must be a comma-separated list of valid email addresses`, and 502
   `SMTP test failed: <category>`; success is `{"ok": true}`
   (`settings.go:handleSMTPTest`).
+- **Audit health notifications.** `GET` returns `{"channel": "none", "target": ""}` by default;
+  `PUT` takes `channel` (`none`, `email`, `webhook`, `slack`) and `target` and answers with the
+  stored values. `email` needs a comma-separated list of valid addresses; `webhook` and `slack`
+  need an `http`/`https` URL with a host; `none` clears the target. Rejections are 400
+  (`channel must be none, email, webhook or slack`, `target must be a comma-separated list of
+  valid email addresses`, `target must be an http or https URL`) and leave the stored settings
+  unchanged. Both methods are admin only (the target may hold a secret URL). controld notifies
+  when an agent's health changes to `warn`/`critical` and when it recovers to `ok`; see
+  `docs/features/agents/README.md`.
 - **LDAP.** `GET` returns `enabled`, `url`, `start_tls`,
   `insecure_skip_verify`, `ca_pem`, `bind_dn`, `bind_password_set`, `base_dn`,
   `user_filter`, `admin_group_dn`, `viewer_group_dn`, `session_hours`
