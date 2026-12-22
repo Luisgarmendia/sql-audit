@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/sqlaudit/control-plane/internal/store"
@@ -14,8 +16,11 @@ import (
 // Engine evaluates enabled alarm rules with a sliding window.
 type Engine struct {
 	// Clock supplies the time used by Run. Defaults to time.Now.
-	Clock     func() time.Time
-	Logger    *slog.Logger
+	Clock  func() time.Time
+	Logger *slog.Logger
+	// PublicURL is the optional public console base URL; when set, new-incident
+	// notifications link to the incident.
+	PublicURL string
 	store     *store.Store
 	notifiers map[string]Notifier // by rule notify_channel
 }
@@ -86,7 +91,8 @@ func (e *Engine) evaluateRule(ctx context.Context, r store.AlarmRule, now time.T
 				continue
 			}
 		}
-		if e.notify(ctx, Notification{Rule: r, GroupKey: g.Key, EventCount: g.Count, OpenedAt: now}) {
+		if e.notify(ctx, Notification{Rule: r, GroupKey: g.Key, EventCount: g.Count, OpenedAt: now,
+			IncidentID: inc.ID, IncidentURL: e.incidentURL(inc.ID)}) {
 			if err := e.store.MarkIncidentNotified(ctx, inc.ID, now); err != nil {
 				errs = append(errs, err)
 			}
@@ -101,6 +107,16 @@ func (e *Engine) evaluateRule(ctx context.Context, r store.AlarmRule, now time.T
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// incidentURL returns the console link for an incident, or "" when no public
+// URL is configured.
+func (e *Engine) incidentURL(id string) string {
+	base := strings.TrimRight(strings.TrimSpace(e.PublicURL), "/")
+	if base == "" {
+		return ""
+	}
+	return base + "/?view=alarms&incident=" + url.QueryEscape(id)
 }
 
 // notify delivers a notification, reporting whether it succeeded; failures are

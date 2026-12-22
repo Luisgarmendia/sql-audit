@@ -37,6 +37,11 @@ type Notification struct {
 	GroupKey   string
 	EventCount int
 	OpenedAt   time.Time
+	// IncidentID identifies the incident that was just opened.
+	IncidentID string
+	// IncidentURL links to the incident in the console; empty when no public
+	// console URL is configured.
+	IncidentURL string
 }
 
 // Notifier delivers a notification for a newly opened incident.
@@ -53,8 +58,12 @@ func (l LogNotifier) Notify(ctx context.Context, n Notification) error {
 	if lg == nil {
 		lg = slog.Default()
 	}
-	lg.WarnContext(ctx, "alarm incident opened", "rule", n.Rule.Name, "group_key", n.GroupKey,
-		"event_count", n.EventCount, "opened_at", n.OpenedAt.UTC().Format(time.RFC3339))
+	attrs := []any{"rule", n.Rule.Name, "incident_id", n.IncidentID, "group_key", n.GroupKey,
+		"event_count", n.EventCount, "opened_at", n.OpenedAt.UTC().Format(time.RFC3339)}
+	if n.IncidentURL != "" {
+		attrs = append(attrs, "incident_url", n.IncidentURL)
+	}
+	lg.WarnContext(ctx, "alarm incident opened", attrs...)
 	return nil
 }
 
@@ -70,10 +79,12 @@ func NewWebhookNotifier() *WebhookNotifier {
 }
 
 type webhookPayload struct {
-	Rule       string `json:"rule"`
-	GroupKey   string `json:"group_key"`
-	EventCount int    `json:"event_count"`
-	OpenedAt   string `json:"opened_at"`
+	Rule        string `json:"rule"`
+	GroupKey    string `json:"group_key"`
+	EventCount  int    `json:"event_count"`
+	OpenedAt    string `json:"opened_at"`
+	IncidentID  string `json:"incident_id"`
+	IncidentURL string `json:"incident_url,omitempty"`
 }
 
 func validHTTPURL(target string) bool {
@@ -95,7 +106,8 @@ func (w *WebhookNotifier) Notify(ctx context.Context, n Notification) error {
 		return fmt.Errorf("webhook target must be an http or https URL")
 	}
 	body, err := json.Marshal(webhookPayload{Rule: n.Rule.Name, GroupKey: n.GroupKey,
-		EventCount: n.EventCount, OpenedAt: n.OpenedAt.UTC().Format(time.RFC3339)})
+		EventCount: n.EventCount, OpenedAt: n.OpenedAt.UTC().Format(time.RFC3339),
+		IncidentID: n.IncidentID, IncidentURL: n.IncidentURL})
 	if err != nil {
 		return fmt.Errorf("encode webhook payload: %w", err)
 	}
@@ -163,13 +175,24 @@ func NewSlackNotifier() *SlackNotifier {
 }
 
 func notificationSubject(n Notification) string {
-	return fmt.Sprintf("[SQL Audit] %s: %s (%d events)",
+	s := fmt.Sprintf("[SQL Audit] %s: %s (%d events)",
 		sanitizeLine(n.Rule.Name), sanitizeLine(n.GroupKey), n.EventCount)
+	if n.IncidentID != "" {
+		s += " #" + sanitizeLine(n.IncidentID)
+	}
+	return s
 }
 
 func slackSummary(n Notification) string {
-	return fmt.Sprintf("[SQL Audit] %s: %s (%d events) opened at %s",
+	s := fmt.Sprintf("[SQL Audit] %s: %s (%d events) opened at %s",
 		sanitizeLine(n.Rule.Name), sanitizeLine(n.GroupKey), n.EventCount, n.OpenedAt.UTC().Format(time.RFC3339))
+	if n.IncidentID != "" {
+		s += " - incident " + sanitizeLine(n.IncidentID)
+	}
+	if n.IncidentURL != "" {
+		s += " " + sanitizeLine(n.IncidentURL)
+	}
+	return s
 }
 
 func sanitizeLine(s string) string {
@@ -347,6 +370,12 @@ func buildEmailMessage(from string, recipients []string, n Notification) []byte 
 	fmt.Fprintf(&b, "Group: %s\r\n", sanitizeLine(n.GroupKey))
 	fmt.Fprintf(&b, "Events: %d\r\n", n.EventCount)
 	fmt.Fprintf(&b, "Opened at: %s\r\n", n.OpenedAt.UTC().Format(time.RFC3339))
+	if n.IncidentID != "" {
+		fmt.Fprintf(&b, "Incident: %s\r\n", sanitizeLine(n.IncidentID))
+	}
+	if n.IncidentURL != "" {
+		fmt.Fprintf(&b, "Link: %s\r\n", sanitizeLine(n.IncidentURL))
+	}
 	return []byte(b.String())
 }
 
