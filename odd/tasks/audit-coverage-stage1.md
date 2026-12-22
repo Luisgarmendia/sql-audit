@@ -16,9 +16,10 @@ Close the main audit gaps on the SQL Server side: generate the missing audit act
 
 ## Tasks
 - T1 S2,S7 control plane factory groups + version-gated sensitivity group + verify + docs — done (this commit; T-SQL not executed against a server)
-- T2 S3,S4,S5 agent columns, truncation, mapping — pending (parallel with T1)
+- T2 S3,S4,S5 agent columns, truncation, mapping — done (this commit)
 - T3 S6 web + desktop event detail fields — pending (after T2)
 
 ## Log
 - L1 "ok analicemos con lo que tenemos ahorita a nivel de SQL que podemos mejorar" / "ok hagamos la etapa 1"
 - L2 Evidence (explorer, spot-checked): agent SELECT casts statement/additional_information to nvarchar(4000) (agent/crates/agent-core/src/sqlserver.rs:40-41) before the 4096-byte truncate, so the marker never appears; categoryGroups in control-plane/internal/factory/prepare.go lacks audit/trace change, DBCC, server object, principal change, ownership, impersonation, user-defined and sensitivity groups; server audit uses ON_FAILURE = CONTINUE (scripts.go:283). Stage 1 = items 1–3 of the analysis.
+- L3 T2 note: CR/AL/DR are shared across object classes, so server object and principal creates/alters/drops stay in ddl (class-based mapping deferred). T3 web shows both targets in one row joined by ", "; desktop joins with " · ".

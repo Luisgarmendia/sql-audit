@@ -7,7 +7,9 @@ use crate::source::{Source, SourceError};
 use crate::sqlserver_cursor::{initial_cursor, Cursor, Position, StartFrom};
 use crate::sqlserver_map::{
     action_ids, category_selected, classify, known_action_ids, normalize, AuditRow,
+    STATEMENT_READ_CHARS,
 };
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tiberius::{AuthMethod, Client, Config, Query, Row};
@@ -25,7 +27,11 @@ const IDLE_LOG_INTERVAL: Duration = Duration::from_secs(60);
 /// Upper bound of pages a peek reads while looking for matching events.
 const PEEK_MAX_PAGES: usize = 100;
 
-const SELECT_LIST: &str = "SELECT TOP (@P2) \
+/// Columns that exist in every supported SQL Server version, always selected.
+/// `statement` and `additional_information` are read as `nvarchar(max)` but cut to
+/// [`STATEMENT_READ_CHARS`] characters: `normalize` marks the cut (`[truncated]`) and a
+/// row never carries more text than the event can keep.
+const BASE_COLUMNS: &str = "SELECT TOP (@P2) \
     CAST(event_time AS datetime2(7)) AS event_time, \
     CAST(action_id AS nvarchar(8)) AS action_id, \
     CAST(class_type AS nvarchar(8)) AS class_type, \
@@ -37,11 +43,103 @@ const SELECT_LIST: &str = "SELECT TOP (@P2) \
     CAST(object_name AS nvarchar(256)) AS object_name, \
     CAST(client_ip AS nvarchar(128)) AS client_ip, \
     CAST(application_name AS nvarchar(256)) AS application_name, \
-    CAST(statement AS nvarchar(4000)) AS statement, \
-    CAST(additional_information AS nvarchar(4000)) AS additional_information, \
+    LEFT(CAST(statement AS nvarchar(max)), {READ_CHARS}) AS statement, \
+    LEFT(CAST(additional_information AS nvarchar(max)), {READ_CHARS}) AS additional_information, \
     CAST(file_name AS nvarchar(520)) AS file_name, \
     CAST(audit_file_offset AS bigint) AS audit_file_offset, \
     CAST(sequence_number AS bigint) AS sequence_number";
+
+/// An attribution column of `sys.fn_get_audit_file` that older SQL Server versions lack:
+/// selected only when the server reports it.
+struct ExtraColumn {
+    name: &'static str,
+    /// Select expression, aliased to `name` by [`select_list`].
+    expr: &'static str,
+}
+
+const EXTRA_COLUMNS: &[ExtraColumn] = &[
+    ExtraColumn {
+        name: "session_server_principal_name",
+        expr: "CAST(session_server_principal_name AS nvarchar(256))",
+    },
+    ExtraColumn {
+        name: "server_principal_sid",
+        expr: "CAST(server_principal_sid AS varbinary(85))",
+    },
+    ExtraColumn {
+        name: "database_principal_name",
+        expr: "CAST(database_principal_name AS nvarchar(256))",
+    },
+    ExtraColumn {
+        name: "target_server_principal_name",
+        expr: "CAST(target_server_principal_name AS nvarchar(256))",
+    },
+    ExtraColumn {
+        name: "target_database_principal_name",
+        expr: "CAST(target_database_principal_name AS nvarchar(256))",
+    },
+    ExtraColumn {
+        name: "permission_bitmask",
+        expr: "CAST(permission_bitmask AS varbinary(16))",
+    },
+    ExtraColumn {
+        name: "is_column_permission",
+        expr: "CAST(is_column_permission AS bit)",
+    },
+    ExtraColumn {
+        name: "transaction_id",
+        expr: "CAST(transaction_id AS bigint)",
+    },
+    ExtraColumn {
+        name: "affected_rows",
+        expr: "CAST(affected_rows AS bigint)",
+    },
+    ExtraColumn {
+        name: "response_rows",
+        expr: "CAST(response_rows AS bigint)",
+    },
+    ExtraColumn {
+        name: "duration_milliseconds",
+        expr: "CAST(duration_milliseconds AS bigint)",
+    },
+    ExtraColumn {
+        name: "host_name",
+        expr: "CAST(host_name AS nvarchar(256))",
+    },
+];
+
+/// Columns the connected server's `sys.fn_get_audit_file` returns (lowercase names).
+/// The default is empty: only the base columns are selected.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct AuditColumns(HashSet<String>);
+
+impl AuditColumns {
+    fn from_names<S: AsRef<str>>(names: impl IntoIterator<Item = S>) -> Self {
+        Self(
+            names
+                .into_iter()
+                .map(|n| n.as_ref().to_ascii_lowercase())
+                .collect(),
+        )
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.0.contains(name)
+    }
+}
+
+/// Lists the columns of `sys.fn_get_audit_file` on this server.
+const AUDIT_COLUMNS: &str = "SELECT CAST(name AS nvarchar(128)) AS name \
+    FROM sys.all_columns WHERE object_id = OBJECT_ID(N'sys.fn_get_audit_file')";
+
+/// The select list of a poll: the base columns plus the extra ones `columns` has.
+fn select_list(columns: &AuditColumns) -> String {
+    let mut list = BASE_COLUMNS.replace("{READ_CHARS}", &STATEMENT_READ_CHARS.to_string());
+    for c in EXTRA_COLUMNS.iter().filter(|c| columns.has(c.name)) {
+        list.push_str(&format!(", {} AS {}", c.expr, c.name));
+    }
+    list
+}
 /// Same key order as `Position`'s derived `Ord`.
 const ORDER: &str = " ORDER BY event_time, file_name, audit_file_offset, sequence_number";
 const AFTER_CURSOR: &str = " WHERE event_time > @P3 OR (event_time = @P3 AND \
@@ -131,6 +229,7 @@ fn poll_sql(
     has_cursor: bool,
     incremental: bool,
     exclusions: &[String],
+    columns: &AuditColumns,
 ) -> String {
     let files = files_clause(has_cursor, incremental);
     let mut conditions = Vec::new();
@@ -144,7 +243,7 @@ fn poll_sql(
     } else {
         format!(" WHERE {}", conditions.join(" AND "))
     };
-    format!("{SELECT_LIST}{files}{filter}{ORDER}")
+    format!("{}{files}{filter}{ORDER}", select_list(columns))
 }
 
 /// The newest record position seen in `files` (no category or exclusion filter: this is
@@ -372,6 +471,9 @@ pub struct SqlServerSource {
     /// The first poll waits for known rules (set by [`Self::with_exclusions`]).
     gate_first_poll: bool,
     rules_wait: Duration,
+    /// Columns of `fn_get_audit_file` on the connected server; detected once per
+    /// connection (`None` until then, and again after a reconnect).
+    columns: Option<AuditColumns>,
 }
 
 pub(crate) async fn open(tds: &Config) -> Result<Client<Compat<TcpStream>>, String> {
@@ -463,6 +565,7 @@ impl SqlServerSource {
             applied: Vec::new(),
             gate_first_poll: false,
             rules_wait: RULES_WAIT,
+            columns: None,
         })
     }
 
@@ -526,6 +629,7 @@ impl SqlServerSource {
                 .await
                 .map_err(|_| "connect timed out".to_string())??;
             self.client = Some(c);
+            self.columns = None;
         }
         Ok(())
     }
@@ -591,8 +695,38 @@ impl SqlServerSource {
         let Some(client) = self.client.as_mut() else {
             return Err("no connection".into());
         };
+        let columns = match &self.columns {
+            Some(columns) => columns.clone(),
+            None => match detect_columns(client).await {
+                Ok(columns) => {
+                    tracing::info!(
+                        instance_id = %self.cfg.instance_id,
+                        extra_columns = EXTRA_COLUMNS.iter().filter(|c| columns.has(c.name)).count(),
+                        "detected the audit columns this SQL Server provides"
+                    );
+                    self.columns = Some(columns.clone());
+                    columns
+                }
+                Err(e) => {
+                    // Never fail the poll for this: read the base columns and detect
+                    // again on the next poll.
+                    tracing::warn!(
+                        instance_id = %self.cfg.instance_id,
+                        error = %self.cfg.connection.redact(&e),
+                        "could not list the audit columns; reading the base columns only"
+                    );
+                    AuditColumns::default()
+                }
+            },
+        };
         let limit = i64::try_from(limit.max(1)).unwrap_or(i64::MAX);
-        let mut sql = poll_sql(&categories, has_cursor, incremental, &predicates.sql);
+        let mut sql = poll_sql(
+            &categories,
+            has_cursor,
+            incremental,
+            &predicates.sql,
+            &columns,
+        );
         if has_cursor {
             // Same round trip: the newest position is read before the poll, so rows
             // written after it are never skipped by a scan-position advance.
@@ -634,6 +768,7 @@ impl SqlServerSource {
             .iter()
             .map(read_row)
             .collect::<Result<Vec<_>, _>>()?;
+
         Ok(Page { rows, newest })
     }
 
@@ -975,9 +1110,48 @@ pub(crate) fn text(row: &Row, col: &str) -> Result<Option<String>, String> {
         .map_err(|e| format!("column {col}: {e}"))
 }
 
+/// The columns `fn_get_audit_file` has on the connected server.
+async fn detect_columns(client: &mut Client<Compat<TcpStream>>) -> Result<AuditColumns, String> {
+    let rows = run_query(client, Query::new(AUDIT_COLUMNS)).await?;
+    let mut names = Vec::with_capacity(rows.len());
+    for row in &rows {
+        names.extend(text(row, "name")?);
+    }
+    Ok(AuditColumns::from_names(names))
+}
+
+/// Value of an optional column: `None` when the row has no such column (the server
+/// does not provide it) or the value is NULL.
+fn extra<'a, T: tiberius::FromSql<'a>>(row: &'a Row, col: &str) -> Result<Option<T>, String> {
+    if !row.columns().iter().any(|c| c.name() == col) {
+        return Ok(None);
+    }
+    row.try_get(col).map_err(|e| format!("column {col}: {e}"))
+}
+
+fn extra_text(row: &Row, col: &str) -> Result<Option<String>, String> {
+    Ok(extra::<&str>(row, col)?.map(str::to_string))
+}
+
+fn extra_bytes(row: &Row, col: &str) -> Result<Option<Vec<u8>>, String> {
+    Ok(extra::<&[u8]>(row, col)?.map(<[u8]>::to_vec))
+}
+
 fn read_row(row: &Row) -> Result<AuditRow, String> {
     let err = |c: &str, e: tiberius::error::Error| format!("column {c}: {e}");
     Ok(AuditRow {
+        session_server_principal_name: extra_text(row, "session_server_principal_name")?,
+        server_principal_sid: extra_bytes(row, "server_principal_sid")?,
+        database_principal_name: extra_text(row, "database_principal_name")?,
+        target_server_principal_name: extra_text(row, "target_server_principal_name")?,
+        target_database_principal_name: extra_text(row, "target_database_principal_name")?,
+        permission_bitmask: extra_bytes(row, "permission_bitmask")?,
+        is_column_permission: extra(row, "is_column_permission")?,
+        transaction_id: extra(row, "transaction_id")?,
+        affected_rows: extra(row, "affected_rows")?,
+        response_rows: extra(row, "response_rows")?,
+        duration_milliseconds: extra(row, "duration_milliseconds")?,
+        host_name: extra_text(row, "host_name")?,
         event_time: row
             .try_get("event_time")
             .map_err(|e| err("event_time", e))?
@@ -1191,6 +1365,61 @@ mod tests {
         }
     }
 
+    fn all_extras() -> AuditColumns {
+        AuditColumns::from_names(EXTRA_COLUMNS.iter().map(|c| c.name))
+    }
+
+    #[test]
+    fn select_list_reads_statement_text_without_the_4000_cast() {
+        let sql = poll_sql(&[], false, false, &[], &AuditColumns::default());
+        assert!(!sql.contains("nvarchar(4000)"), "{sql}");
+        assert!(
+            sql.contains("LEFT(CAST(statement AS nvarchar(max)), 4097) AS statement"),
+            "{sql}"
+        );
+        assert!(sql.contains("AS additional_information"), "{sql}");
+    }
+
+    #[test]
+    fn select_list_adds_every_available_extra_column() {
+        let sql = poll_sql(&[], false, false, &[], &all_extras());
+        for c in EXTRA_COLUMNS {
+            assert!(sql.contains(&format!("AS {}", c.name)), "{}: {sql}", c.name);
+        }
+        assert!(
+            sql.contains("CAST(server_principal_sid AS varbinary(85))"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("CAST(permission_bitmask AS varbinary(16))"),
+            "{sql}"
+        );
+        assert!(sql.ends_with(ORDER));
+    }
+
+    #[test]
+    fn select_list_omits_columns_the_server_does_not_have() {
+        // An older server: only some of the extra columns exist.
+        let older = AuditColumns::from_names(["host_name", "transaction_id", "unrelated"]);
+        let sql = poll_sql(&[], false, false, &[], &older);
+        assert!(sql.contains("AS host_name") && sql.contains("AS transaction_id"));
+        for c in EXTRA_COLUMNS {
+            if c.name != "host_name" && c.name != "transaction_id" {
+                assert!(!sql.contains(c.name), "{} must be omitted: {sql}", c.name);
+            }
+        }
+        assert!(!sql.contains("unrelated"), "{sql}");
+        // No column known at all: the base columns still select.
+        let none = poll_sql(&[], false, false, &[], &AuditColumns::default());
+        assert!(none.contains("AS sequence_number") && !none.contains("host_name"));
+    }
+
+    #[test]
+    fn column_names_are_matched_case_insensitively() {
+        let cols = AuditColumns::from_names(["Host_Name"]);
+        assert!(poll_sql(&[], false, false, &[], &cols).contains("AS host_name"));
+    }
+
     #[test]
     fn cursor_queries_use_the_full_ordering_key() {
         assert!(ORDER.ends_with("event_time, file_name, audit_file_offset, sequence_number"));
@@ -1217,14 +1446,26 @@ mod tests {
         let mut src = source(dir.path(), CONN).unwrap();
         let shared = SharedCategories::new(vec![Category::Login]);
         src.use_categories(shared.clone());
-        let before = poll_sql(&src.active_categories(), false, false, &[]);
+        let before = poll_sql(
+            &src.active_categories(),
+            false,
+            false,
+            &[],
+            &AuditColumns::default(),
+        );
         assert!(
             before.contains("'LGIS'") && !before.contains("'CR'"),
             "{before}"
         );
 
         shared.set(vec![Category::Ddl]);
-        let after = poll_sql(&src.active_categories(), false, false, &[]);
+        let after = poll_sql(
+            &src.active_categories(),
+            false,
+            false,
+            &[],
+            &AuditColumns::default(),
+        );
         assert!(
             after.contains("'CR'") && !after.contains("'LGIS'"),
             "{after}"
@@ -1245,7 +1486,7 @@ mod tests {
     #[test]
     fn empty_categories_add_no_action_filter() {
         assert_eq!(category_filter(&[]), None);
-        let sql = poll_sql(&[], false, false, &[]);
+        let sql = poll_sql(&[], false, false, &[], &AuditColumns::default());
         assert!(
             !sql.contains("action_id IN") && !sql.contains("WHERE"),
             "{sql}"
@@ -1369,7 +1610,13 @@ mod tests {
 
     #[test]
     fn poll_sql_combines_cursor_and_category_filter() {
-        let sql = poll_sql(&[Category::Login], true, false, &[]);
+        let sql = poll_sql(
+            &[Category::Login],
+            true,
+            false,
+            &[],
+            &AuditColumns::default(),
+        );
         assert!(sql.contains("FROM sys.fn_get_audit_file(@P1, DEFAULT, DEFAULT)"));
         assert!(sql.contains(" WHERE (event_time > @P3 OR "), "{sql}");
         assert!(sql.contains(") AND (action_id IN ("), "{sql}");
@@ -1377,14 +1624,20 @@ mod tests {
         assert!(!sql.contains("'SL'"), "{sql}");
         assert!(sql.ends_with(ORDER));
         // Without a cursor there is only the category filter.
-        let first = poll_sql(&[Category::Login], false, false, &[]);
+        let first = poll_sql(
+            &[Category::Login],
+            false,
+            false,
+            &[],
+            &AuditColumns::default(),
+        );
         assert!(first.contains(" WHERE (action_id IN ("), "{first}");
         assert!(!first.contains("@P3"));
     }
 
     #[test]
     fn incremental_read_starts_at_the_cursor_file_and_offset() {
-        let inc = poll_sql(&[], true, true, &[]);
+        let inc = poll_sql(&[], true, true, &[], &AuditColumns::default());
         assert!(
             inc.contains("FROM sys.fn_get_audit_file(@P1, @P4, @P5)"),
             "{inc}"
@@ -1393,8 +1646,8 @@ mod tests {
         assert!(inc.contains("sequence_number > @P6"));
         // Fallback and no-cursor polls read every file.
         for sql in [
-            poll_sql(&[], true, false, &[]),
-            poll_sql(&[], false, true, &[]),
+            poll_sql(&[], true, false, &[], &AuditColumns::default()),
+            poll_sql(&[], false, true, &[], &AuditColumns::default()),
         ] {
             assert!(
                 sql.contains("fn_get_audit_file(@P1, DEFAULT, DEFAULT)"),
@@ -1406,7 +1659,13 @@ mod tests {
     #[test]
     fn exclusions_are_anded_into_the_poll_after_cursor_and_categories() {
         let preds = build_predicates(&[], first_exclusion_param(true));
-        let sql = poll_sql(&[Category::Login], true, true, &preds.sql);
+        let sql = poll_sql(
+            &[Category::Login],
+            true,
+            true,
+            &preds.sql,
+            &AuditColumns::default(),
+        );
         assert!(
             sql.contains(") AND (action_id IN (") && sql.contains(")) AND NOT ("),
             "{sql}"
@@ -1415,7 +1674,7 @@ mod tests {
         assert!(sql.ends_with(ORDER));
         // Without a cursor the parameters start right after path and limit.
         let preds = build_predicates(&[], first_exclusion_param(false));
-        let first = poll_sql(&[], false, false, &preds.sql);
+        let first = poll_sql(&[], false, false, &preds.sql, &AuditColumns::default());
         assert!(
             first.contains(" WHERE NOT (") && first.contains("@P3"),
             "{first}"
