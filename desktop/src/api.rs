@@ -722,6 +722,68 @@ pub fn fetch_update_status(
     get_json(&agent, base, token, UPDATE_PATH)
 }
 
+pub const UPDATE_INSTALLER_PATH: &str = "/api/update/installer";
+
+const INSTALLER_FORBIDDEN: &str =
+    "No tienes permiso para descargar el instalador (requiere rol Administrador)";
+const INSTALLER_NOT_OFFERED: &str = "El plano de control no ofrece el instalador de actualización";
+const INSTALLER_UPSTREAM: &str = "No se pudo obtener el instalador del servidor de actualizaciones";
+
+/// Installer bytes plus the raw `Content-Disposition` of the response.
+pub struct PlatformInstaller {
+    pub bytes: Vec<u8>,
+    pub disposition: Option<String>,
+}
+
+/// `GET /api/update/installer`: streams the platform installer. The endpoint
+/// is admin-only and may not exist on an older control plane, so its errors
+/// are mapped to a Spanish notice.
+pub fn fetch_platform_installer(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+) -> Result<PlatformInstaller, String> {
+    let (bytes, disposition) = send_request_full(
+        base,
+        token,
+        tls,
+        "GET",
+        UPDATE_INSTALLER_PATH,
+        None,
+        Duration::from_secs(300),
+    )
+    .map_err(|message| platform_installer_error(&message))?;
+    Ok(PlatformInstaller { bytes, disposition })
+}
+
+/// Suggested installer name: the server's `Content-Disposition` filename when
+/// it is safe, else `sqlaudit-platform-setup-<latest_version>.exe`.
+pub fn platform_installer_filename(disposition: Option<&str>, latest_version: &str) -> String {
+    if let Some(name) = disposition.and_then(crate::backup::filename_from_disposition) {
+        return name;
+    }
+    let version = safe_file_component(latest_version.trim());
+    if version.is_empty() {
+        "sqlaudit-platform-setup.exe".to_string()
+    } else {
+        format!("sqlaudit-platform-setup-{version}.exe")
+    }
+}
+
+/// Spanish text for the installer endpoint's known failures; anything else
+/// (an unreachable host is already Spanish) stays raw.
+pub fn platform_installer_error(message: &str) -> String {
+    if message.contains("HTTP 403") || message == crate::auth::VIEWER_HINT {
+        INSTALLER_FORBIDDEN.to_string()
+    } else if message.contains("HTTP 404") {
+        INSTALLER_NOT_OFFERED.to_string()
+    } else if message.contains("HTTP 502") {
+        INSTALLER_UPSTREAM.to_string()
+    } else {
+        message.to_string()
+    }
+}
+
 pub const UPDATE_APPLY_PATH: &str = "/api/update/apply";
 
 /// `POST /api/update/apply`: the host accepted the update and is applying it.
@@ -3289,11 +3351,9 @@ pub fn preview_body(draft: &RuleDraft, range: PreviewRange) -> Result<Value, Str
     }))
 }
 
-/// Single-file installer name with path-hostile characters replaced:
-/// `sqlaudit-agent-setup-<id>.exe` on Windows, `sqlaudit-agent-<id>.run` on Linux.
-pub fn installer_filename(instance_id: &str, os: &str) -> String {
-    let safe: String = instance_id
-        .chars()
+/// One file-name component with path-hostile characters replaced.
+fn safe_file_component(raw: &str) -> String {
+    raw.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
                 c
@@ -3301,7 +3361,13 @@ pub fn installer_filename(instance_id: &str, os: &str) -> String {
                 '_'
             }
         })
-        .collect();
+        .collect()
+}
+
+/// Single-file installer name with path-hostile characters replaced:
+/// `sqlaudit-agent-setup-<id>.exe` on Windows, `sqlaudit-agent-<id>.run` on Linux.
+pub fn installer_filename(instance_id: &str, os: &str) -> String {
+    let safe = safe_file_component(instance_id);
     match os {
         "windows" => format!("sqlaudit-agent-setup-{safe}.exe"),
         _ => format!("sqlaudit-agent-{safe}.run"),
@@ -5002,6 +5068,70 @@ mod tests {
             agent_installer_path("a b/c", "linux"),
             "/api/instances/a%20b%2Fc/agent-installer?os=linux"
         );
+    }
+
+    #[test]
+    fn platform_installer_filename_parses_disposition_and_falls_back_to_latest() {
+        assert_eq!(UPDATE_INSTALLER_PATH, "/api/update/installer");
+        assert_eq!(
+            platform_installer_filename(
+                Some("attachment; filename=\"sqlaudit-platform-setup-0.2.0.exe\""),
+                "9.9.9"
+            ),
+            "sqlaudit-platform-setup-0.2.0.exe"
+        );
+        assert_eq!(
+            platform_installer_filename(
+                Some("attachment; filename=sqlaudit-platform-setup-0.2.0.exe"),
+                "9.9.9"
+            ),
+            "sqlaudit-platform-setup-0.2.0.exe"
+        );
+        assert_eq!(
+            platform_installer_filename(None, "0.2.0"),
+            "sqlaudit-platform-setup-0.2.0.exe"
+        );
+        assert_eq!(
+            platform_installer_filename(Some("attachment"), "0.2.0"),
+            "sqlaudit-platform-setup-0.2.0.exe"
+        );
+        // A hostile suggestion is rejected and the version is sanitized.
+        assert_eq!(
+            platform_installer_filename(Some("attachment; filename=\"../evil.exe\""), "1/2"),
+            "sqlaudit-platform-setup-1_2.exe"
+        );
+        assert_eq!(
+            platform_installer_filename(None, " "),
+            "sqlaudit-platform-setup.exe"
+        );
+    }
+
+    #[test]
+    fn platform_installer_errors_are_spanish_and_specific() {
+        assert_eq!(
+            platform_installer_error(
+                "El plano de control devolvió HTTP 403 para /api/update/installer: forbidden"
+            ),
+            INSTALLER_FORBIDDEN
+        );
+        assert_eq!(
+            platform_installer_error(crate::auth::VIEWER_HINT),
+            INSTALLER_FORBIDDEN
+        );
+        assert_eq!(
+            platform_installer_error(
+                "El plano de control devolvió HTTP 404 para /api/update/installer"
+            ),
+            INSTALLER_NOT_OFFERED
+        );
+        assert_eq!(
+            platform_installer_error(
+                "El plano de control devolvió HTTP 502 para /api/update/installer: bad gateway"
+            ),
+            INSTALLER_UPSTREAM
+        );
+        let network = unreachable_message("http://127.0.0.1:8080");
+        assert_eq!(platform_installer_error(&network), network);
     }
 
     #[test]

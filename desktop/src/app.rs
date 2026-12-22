@@ -1113,6 +1113,9 @@ enum PendingSave {
         instance_id: String,
         os: &'static str,
     },
+    PlatformInstaller {
+        bytes: Vec<u8>,
+    },
     Script {
         text: String,
     },
@@ -1288,6 +1291,102 @@ impl UpdateApplyState {
     }
 }
 
+/// State of the "Descargar instalador" action of the update block. The bytes
+/// are fetched before the save dialog so its suggested name can come from
+/// `Content-Disposition`; cancelling the dialog writes nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum InstallerSaveState {
+    #[default]
+    Idle,
+    Downloading,
+    Choosing,
+    Saving,
+    Failed {
+        message: String,
+    },
+}
+
+impl InstallerSaveState {
+    /// Button label: only an admin with an offered update sees the action,
+    /// and never while a download, dialog or save is in flight.
+    fn button_label(&self, can_mutate: bool, offered: Option<&str>) -> Option<&'static str> {
+        if !can_mutate {
+            return None;
+        }
+        offered?;
+        match self {
+            InstallerSaveState::Idle | InstallerSaveState::Failed { .. } => {
+                Some("Descargar instalador")
+            }
+            InstallerSaveState::Downloading => Some("Descargando…"),
+            InstallerSaveState::Choosing | InstallerSaveState::Saving => None,
+        }
+    }
+
+    /// Starts a download unless one is already in flight.
+    fn begin(&mut self) -> bool {
+        match self {
+            InstallerSaveState::Idle | InstallerSaveState::Failed { .. } => {
+                *self = InstallerSaveState::Downloading;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The server answered; the save dialog opens next.
+    fn downloaded(&mut self) {
+        if matches!(self, InstallerSaveState::Downloading) {
+            *self = InstallerSaveState::Choosing;
+        }
+    }
+
+    /// The user picked a path; the bytes are being written.
+    fn chosen(&mut self) {
+        if matches!(self, InstallerSaveState::Choosing) {
+            *self = InstallerSaveState::Saving;
+        }
+    }
+
+    /// The dialog was cancelled: nothing is written.
+    fn cancelled(&mut self) {
+        if matches!(self, InstallerSaveState::Choosing) {
+            *self = InstallerSaveState::Idle;
+        }
+    }
+
+    fn saved(&mut self) {
+        if matches!(self, InstallerSaveState::Saving) {
+            *self = InstallerSaveState::Idle;
+        }
+    }
+
+    fn failed(&mut self, message: String) {
+        if matches!(
+            self,
+            InstallerSaveState::Downloading
+                | InstallerSaveState::Choosing
+                | InstallerSaveState::Saving
+        ) {
+            *self = InstallerSaveState::Failed { message };
+        }
+    }
+
+    /// Line under the version while the action runs, or its short error. The
+    /// bool marks an error line.
+    fn status_line(&self) -> Option<(String, bool)> {
+        match self {
+            InstallerSaveState::Idle => None,
+            InstallerSaveState::Downloading => Some(("descargando instalador…".to_string(), false)),
+            InstallerSaveState::Choosing => {
+                Some(("elige dónde guardar el instalador…".to_string(), false))
+            }
+            InstallerSaveState::Saving => Some(("guardando instalador…".to_string(), false)),
+            InstallerSaveState::Failed { message } => Some((message.clone(), true)),
+        }
+    }
+}
+
 /// State of the "Actualizar agente" action of one agent row. The button exists
 /// exactly for an agent with an update available and no target set; confirming
 /// restarts the agent. The pending target itself comes from the agents API
@@ -1384,6 +1483,7 @@ pub struct ControlPlane {
     update_error: Option<String>,
     update_generation: u64,
     update_apply: UpdateApplyState,
+    installer_save: InstallerSaveState,
     agent_updates: HashMap<String, AgentUpdateState>,
     selected: [usize; 10],
     expanded_event: Option<String>,
@@ -1481,6 +1581,7 @@ impl ControlPlane {
             update_error: None,
             update_generation: 0,
             update_apply: UpdateApplyState::default(),
+            installer_save: InstallerSaveState::default(),
             agent_updates: HashMap::new(),
             selected: [0; 10],
             expanded_event: None,
@@ -1761,6 +1862,104 @@ impl ControlPlane {
                         this.on_unauthorized();
                     }
                     Err(message) => this.update_apply.failed(message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// One click on "Descargar instalador": fetches the installer (its name
+    /// comes from `Content-Disposition`) and then opens the save dialog.
+    fn download_platform_installer(&mut self, cx: &mut Context<Self>) {
+        if self.deny_viewer(cx) || self.save_dialog_open {
+            return;
+        }
+        let Some(latest) = self
+            .update_status
+            .as_ref()
+            .and_then(api::UpdateStatus::offered_latest)
+            .map(str::to_string)
+        else {
+            return;
+        };
+        if !self.installer_save.begin() {
+            return;
+        }
+        let Some(token) = self.token.clone() else {
+            self.installer_save
+                .failed(api::UNAUTHORIZED_MESSAGE.to_string());
+            cx.notify();
+            return;
+        };
+        cx.notify();
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move { api::fetch_platform_installer(&api_base, &token, &tls) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(download) => {
+                        // A logout (or another reset) while downloading drops the bytes.
+                        if !matches!(this.installer_save, InstallerSaveState::Downloading) {
+                            return;
+                        }
+                        let filename = api::platform_installer_filename(
+                            download.disposition.as_deref(),
+                            &latest,
+                        );
+                        if this.save_dialog_open {
+                            this.installer_save
+                                .failed("Ya hay un diálogo de guardado abierto".to_string());
+                        } else {
+                            this.installer_save.downloaded();
+                            this.open_save_chooser(
+                                filename,
+                                PendingSave::PlatformInstaller {
+                                    bytes: download.bytes,
+                                },
+                                cx,
+                            );
+                        }
+                    }
+                    Err(message) if message == api::UNAUTHORIZED_MESSAGE => {
+                        this.installer_save.failed(message);
+                        this.on_unauthorized();
+                    }
+                    Err(message) => this.installer_save.failed(message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Writes the already-downloaded platform installer to the chosen path.
+    fn start_platform_installer_save(
+        &mut self,
+        bytes: Vec<u8>,
+        path: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move { api::save_to_path(&path, &bytes) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(path) => {
+                        this.installer_save.saved();
+                        this.set_notice(
+                            format!("Instalador guardado: {}", path.display()),
+                            theme().success,
+                            cx,
+                        );
+                    }
+                    Err(message) => this.installer_save.failed(message),
                 }
                 cx.notify();
             });
@@ -3987,16 +4186,26 @@ impl ControlPlane {
                     Ok(Ok(Some(path))) => {
                         let path = save_dialog::ensure_extension(path, expected.as_deref());
                         this.last_save_folder = save_dialog::folder_of(&path);
+                        if matches!(pending, PendingSave::PlatformInstaller { .. }) {
+                            this.installer_save.chosen();
+                        }
                         this.finish_save(pending, path, cx);
                     }
                     Ok(Ok(None)) | Err(_) => {
                         if matches!(pending, PendingSave::Backup) {
                             this.backup_form = None;
                         }
+                        if matches!(pending, PendingSave::PlatformInstaller { .. }) {
+                            this.installer_save.cancelled();
+                        }
                     }
                     Ok(Err(err)) => {
                         if matches!(pending, PendingSave::Backup) {
                             this.backup_form = None;
+                        }
+                        if matches!(pending, PendingSave::PlatformInstaller { .. }) {
+                            this.installer_save
+                                .failed(format!("No se pudo abrir el diálogo de guardado: {err}"));
                         }
                         this.set_notice(
                             format!("No se pudo abrir el diálogo de guardado: {err}"),
@@ -4030,6 +4239,9 @@ impl ControlPlane {
                 self.start_installer_download(instance_id, os, path, cx);
             }
             PendingSave::Backup => self.start_backup_download(path, cx),
+            PendingSave::PlatformInstaller { bytes } => {
+                self.start_platform_installer_save(bytes, path, cx);
+            }
         }
     }
 
@@ -4608,11 +4820,31 @@ impl ControlPlane {
                     },
                 ));
             }
+            if let Some((line, is_error)) = self.installer_save.status_line() {
+                block = block.child(footer_line(
+                    line,
+                    if is_error {
+                        theme().danger
+                    } else {
+                        theme().accent
+                    },
+                ));
+            }
             let mut actions = div().flex().items_center().gap(px(4.0));
             if let Some(label) = self.update_apply.button_label(Some(latest)) {
                 actions = actions.child(
                     gated_button(self.can_mutate(), "update-apply", label, theme().text)
                         .on_click(cx.listener(|this, _, _, cx| this.update_apply_click(cx))),
+                );
+            }
+            if let Some(label) = self
+                .installer_save
+                .button_label(self.can_mutate(), Some(latest))
+            {
+                actions = actions.child(
+                    action_button("update-installer", label, theme().text).on_click(
+                        cx.listener(|this, _, _, cx| this.download_platform_installer(cx)),
+                    ),
                 );
             }
             if matches!(self.update_apply, UpdateApplyState::Confirming { .. }) {
@@ -10414,6 +10646,87 @@ mod tests {
                 true
             ))
         );
+    }
+
+    #[test]
+    fn installer_action_is_only_offered_to_an_admin_with_an_update() {
+        let state = InstallerSaveState::default();
+        assert_eq!(
+            state.button_label(true, Some("0.2.0")),
+            Some("Descargar instalador")
+        );
+        assert_eq!(state.button_label(false, Some("0.2.0")), None);
+        assert_eq!(state.button_label(true, None), None);
+        assert_eq!(state.button_label(false, None), None);
+    }
+
+    #[test]
+    fn installer_save_state_transitions_and_cancel_writes_nothing() {
+        let mut state = InstallerSaveState::default();
+        assert!(state.begin());
+        assert_eq!(state, InstallerSaveState::Downloading);
+        assert_eq!(
+            state.button_label(true, Some("0.2.0")),
+            Some("Descargando…")
+        );
+        assert!(!state.begin());
+        state.downloaded();
+        assert_eq!(state, InstallerSaveState::Choosing);
+        assert_eq!(state.button_label(true, Some("0.2.0")), None);
+        assert!(!state.begin());
+        state.chosen();
+        assert_eq!(state, InstallerSaveState::Saving);
+        state.saved();
+        assert_eq!(state, InstallerSaveState::Idle);
+
+        // Cancel returns to idle and a late answer cannot reopen the flow.
+        assert!(state.begin());
+        state.downloaded();
+        state.cancelled();
+        assert_eq!(state, InstallerSaveState::Idle);
+        state.downloaded();
+        state.chosen();
+        assert_eq!(state, InstallerSaveState::Idle);
+
+        // A failure is shown and the action can be retried.
+        assert!(state.begin());
+        state.failed("HTTP 404".into());
+        assert_eq!(
+            state,
+            InstallerSaveState::Failed {
+                message: "HTTP 404".into()
+            }
+        );
+        assert_eq!(state.status_line(), Some(("HTTP 404".to_string(), true)));
+        assert_eq!(
+            state.button_label(true, Some("0.2.0")),
+            Some("Descargar instalador")
+        );
+        assert!(state.begin());
+        assert_eq!(state, InstallerSaveState::Downloading);
+    }
+
+    #[test]
+    fn installer_status_line_reports_each_active_state() {
+        let mut state = InstallerSaveState::default();
+        assert_eq!(state.status_line(), None);
+        state.begin();
+        assert_eq!(
+            state.status_line(),
+            Some(("descargando instalador…".to_string(), false))
+        );
+        state.downloaded();
+        assert_eq!(
+            state.status_line(),
+            Some(("elige dónde guardar el instalador…".to_string(), false))
+        );
+        state.chosen();
+        assert_eq!(
+            state.status_line(),
+            Some(("guardando instalador…".to_string(), false))
+        );
+        state.saved();
+        assert_eq!(state.status_line(), None);
     }
 
     fn updatable_agent() -> Agent {
