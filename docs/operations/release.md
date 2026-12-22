@@ -180,3 +180,20 @@ go run ./cmd/releasesign -latest ../dist/latest.json -verify
 
 If a published release does not reach a host or an agent, see
 [Update troubleshooting](update-troubleshooting.md).
+
+## Upgrade note: server audit specification groups
+
+Releases that add audit action groups to the generated `server-spec` script
+do not change SQL Server by themselves. After upgrading the control plane, on
+**each** audited SQL Server the operator must:
+
+1. Regenerate the `server-spec` script for the instance (or download a new
+   agent bundle and use its `setup-sql-audit.sql`).
+2. Run it with a login that can alter server audit specifications. It is
+   re-runnable: the audit and the specification are kept, only missing groups
+   are added, and the specification state is restored.
+3. Run the `verify` script and confirm the new groups appear in section 2.
+
+`SENSITIVITY_CLASSIFICATION_CHANGE_GROUP` is added only on SQL Server 2019 or
+later; older servers print a "skipped" message. See
+[server audit specification groups](../features/instances-and-certificates/flows.md#server-audit-specification-groups).

@@ -333,3 +333,34 @@ the insert (`store.RecordCertificate`), but never `legacy_revoked_at`
 (migration 0010). A renewal (`RecordRenewedClientCert`) never clears either:
 it refuses a revoked identity. The operational procedure is planned as
 `revoke-an-agent.md`.
+
+## Server audit specification groups
+
+The `server-spec` script (and `setup-sql-audit.sql` in the bundle) adds the
+audit action groups of the selected categories to the specification
+`SqlAuditPlatform_Server`
+(`control-plane/internal/factory/prepare.go:categoryGroups`,
+`scripts.go:genServerSpec`):
+
+| Category | Groups |
+|----------|--------|
+| `login` | `SUCCESSFUL_LOGIN_GROUP`, `FAILED_LOGIN_GROUP` |
+| `permission` | `SERVER_PERMISSION_CHANGE_GROUP`, `DATABASE_PERMISSION_CHANGE_GROUP`, `SERVER_ROLE_MEMBER_CHANGE_GROUP`, `DATABASE_ROLE_MEMBER_CHANGE_GROUP`, `SERVER_PRINCIPAL_CHANGE_GROUP`, `DATABASE_PRINCIPAL_CHANGE_GROUP`, `SERVER_OBJECT_OWNERSHIP_CHANGE_GROUP`, `DATABASE_OWNERSHIP_CHANGE_GROUP`, `DATABASE_OBJECT_OWNERSHIP_CHANGE_GROUP`, `SCHEMA_OBJECT_OWNERSHIP_CHANGE_GROUP`, `SERVER_PRINCIPAL_IMPERSONATION_GROUP`, `DATABASE_PRINCIPAL_IMPERSONATION_GROUP` |
+| `ddl` | `DATABASE_OBJECT_CHANGE_GROUP`, `SCHEMA_OBJECT_CHANGE_GROUP`, `DATABASE_CHANGE_GROUP`, `SENSITIVITY_CLASSIFICATION_CHANGE_GROUP` (SQL Server 2019+ only) |
+| `dml` | `SCHEMA_OBJECT_ACCESS_GROUP` |
+| `admin` | `BACKUP_RESTORE_GROUP`, `SERVER_STATE_CHANGE_GROUP`, `SERVER_OPERATION_GROUP`, `AUDIT_CHANGE_GROUP`, `TRACE_CHANGE_GROUP`, `DBCC_GROUP`, `SERVER_OBJECT_CHANGE_GROUP`, `USER_DEFINED_AUDIT_GROUP` |
+
+- `SENSITIVITY_CLASSIFICATION_CHANGE_GROUP` only exists from SQL Server 2019
+  (major version 15). It is never in the static `CREATE`/`ADD` lists: a
+  separate batch ("Section 1b") checks `SERVERPROPERTY('ProductVersion')` at
+  runtime and adds it through dynamic SQL, so the same script runs on every
+  version and older servers print a "skipped" message.
+- The script is re-runnable over an existing specification. It never drops
+  the specification or the server audit: it adds only the missing groups,
+  switching the specification `OFF` for the change and restoring its previous
+  state (also when an `ADD` fails).
+- **Existing installations are not changed automatically.** After upgrading,
+  the operator must regenerate the `server-spec` script (or
+  `setup-sql-audit.sql`) and run it on each SQL Server to get the new groups.
+  The `verify` script lists the groups configured in the specification, plus
+  the server major version and whether the sensitivity group is supported.
