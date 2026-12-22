@@ -4,6 +4,7 @@ package ingest
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"log/slog"
@@ -28,6 +29,7 @@ type Store interface {
 	UpsertAgent(ctx context.Context, agentID, instanceID, version string, now time.Time) error
 	TouchAgent(ctx context.Context, agentID, instanceID string, now time.Time) error
 	ResolveAgentUpdateTarget(ctx context.Context, agentID, reportedVersion string) (string, error)
+	GetInstance(ctx context.Context, id string) (store.InstanceRecord, error)
 	EffectiveExclusions(ctx context.Context, instanceID string) ([]store.ExclusionRule, error)
 	CertificateStatus(ctx context.Context, serial, identity string) (store.CertStatus, error)
 	RecordRenewedClientCert(ctx context.Context, c store.IssuedCert) error
@@ -87,6 +89,7 @@ type Server struct {
 	logMu       sync.Mutex
 	loggedDeny  map[string]struct{} // revoked certificate, per connection
 	loggedUnreg map[string]struct{} // unregistered certificate, per serial
+	loggedCats  map[string]struct{} // unknown instance category, per instance and value
 
 	lastLogPrune atomic.Int64 // UTC Unix seconds of the last prune
 }
@@ -124,6 +127,7 @@ func NewServer(st Store, log *slog.Logger, now func() time.Time, opts ...Option)
 		store: st, log: log, now: now,
 		inventoryMaxTables: maxInventoryTables, inventoryMaxColumns: maxInventoryColumns,
 		loggedDeny: map[string]struct{}{}, loggedUnreg: map[string]struct{}{},
+		loggedCats: map[string]struct{}{},
 	}
 	for _, o := range opts {
 		o(s)
@@ -151,6 +155,13 @@ var (
 		pb.Category_CATEGORY_PERMISSION: "permission",
 		pb.Category_CATEGORY_ADMIN:      "admin",
 	}
+	categoryByName = func() map[string]pb.Category {
+		m := make(map[string]pb.Category, len(categoryNames))
+		for c, name := range categoryNames {
+			m[name] = c
+		}
+		return m
+	}()
 )
 
 // toStore validates e and maps it to a store event; ok is false for invalid events.
@@ -502,6 +513,28 @@ func (s *Server) maybePruneLogs(ctx context.Context) {
 	}
 }
 
+// categoriesFromCSV converts the instance's stored category CSV to proto
+// categories, keeping the stored order. Unknown values are skipped and logged
+// once per instance and value; an empty result means every category.
+func (s *Server) categoriesFromCSV(instanceID, csv string) []pb.Category {
+	var out []pb.Category
+	for _, part := range strings.Split(csv, ",") {
+		name := strings.TrimSpace(part)
+		if name == "" {
+			continue
+		}
+		c, ok := categoryByName[name]
+		if !ok {
+			s.logOnce(s.loggedCats, instanceID+"\x00"+name, func() {
+				s.log.Warn("unknown instance category ignored", "instance_id", instanceID, "category", name)
+			})
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
 // FetchConfig returns the audit config for the instance: the v1 prioritized
 // categories (S7) and its effective (enabled global + instance) exclusions.
 func (s *Server) FetchConfig(ctx context.Context, req *pb.FetchConfigRequest) (*pb.AuditConfig, error) {
@@ -515,6 +548,13 @@ func (s *Server) FetchConfig(ctx context.Context, req *pb.FetchConfigRequest) (*
 	if checkClaim(identity, req.GetInstanceId()) != nil {
 		return nil, s.denyClaim(identity, req.GetInstanceId())
 	}
+	// A missing instance row keeps the historical behaviour: the request still
+	// gets a config, with no stored categories (which means all categories).
+	inst, err := s.store.GetInstance(ctx, req.GetInstanceId())
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		s.log.Error("load instance failed", "instance_id", req.GetInstanceId(), "agent_id", agentID(identity, req.GetInstanceId()), "error", err)
+		return nil, status.Error(codes.Internal, "load instance failed")
+	}
 	rules, err := s.store.EffectiveExclusions(ctx, req.GetInstanceId())
 	if err != nil {
 		s.log.Error("load exclusions failed", "instance_id", req.GetInstanceId(), "agent_id", agentID(identity, req.GetInstanceId()), "error", err)
@@ -527,7 +567,7 @@ func (s *Server) FetchConfig(ctx context.Context, req *pb.FetchConfigRequest) (*
 	s.log.Info("config fetched", "instance_id", req.GetInstanceId(), "agent_id", agentID(identity, req.GetInstanceId()), "exclusions", len(exclusions))
 	return &pb.AuditConfig{
 		InstanceId:           req.GetInstanceId(),
-		Categories:           []pb.Category{pb.Category_CATEGORY_LOGIN, pb.Category_CATEGORY_PERMISSION, pb.Category_CATEGORY_DDL},
+		Categories:           s.categoriesFromCSV(req.GetInstanceId(), inst.Categories),
 		Exclusions:           exclusions,
 		ConfigRefreshSeconds: configRefreshSeconds,
 	}, nil
