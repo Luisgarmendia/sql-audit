@@ -508,6 +508,44 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   directory client cannot search groups. The query is escaped per RFC 4515
   before it is placed in the filter.
 
+### Notification channels
+
+| Method | Path | Access | Handler |
+|---|---|---|---|
+| GET, POST | `/api/notification-channels` | admin | `handler.go` → `notification_channels.go` `handleNotificationChannels` |
+| GET, PUT, PATCH, DELETE | `/api/notification-channels/{id}` | admin | `notification_channels.go` `handleNotificationChannelByID` |
+| POST | `/api/notification-channels/{id}/test` | admin | `notification_channels.go` `handleNotificationChannelTest` |
+
+All of them are admin only (recipients are PII and URLs hold secret tokens).
+A channel is `{id, name, type, recipients, url_host, url_set, enabled,
+created_at, updated_at}`; `type` is `email`, `webhook`, `slack` or `teams`.
+The URL (token included) is write-only: it is sealed with the master key and
+never returned, only its host (`url_host`) and whether one is stored
+(`url_set`).
+
+- **Create** (`POST`, 201) takes `name` (1-100 characters, unique), `type`, and
+  either `recipients` (email: 1-50 valid addresses, no `url`) or `url`
+  (webhook, Slack, Teams: `http`/`https` with a host, at most 2048
+  characters, no `recipients`). New channels are enabled.
+- **Replace** (`PUT`, 200) takes the same body. An omitted or empty `url`
+  keeps the stored one, except that changing the type of a URL channel
+  requires a new `url`. `enabled` is not part of the body.
+- **Enable** (`PATCH`, 200) takes `{"enabled": true|false}`.
+- **Delete** (`DELETE`, 204). Blocking deletion of channels still in use is
+  added with the alarm and health routing (notification-channels C2).
+- **Errors**: 400 with a validation message (leaves the data unchanged), 404
+  `notification channel not found`, 409 `a notification channel with that name
+  already exists`, 405 for other methods.
+- **Test** (`POST .../test`, no body) sends a test message through the same
+  delivery path real notifications use, also for disabled channels, and
+  answers 200 `{"status": "sent"|"failed", "category": "...", "message":
+  "..."}`. `category` is `ok` or one of `configuration`, `network`, `timeout`,
+  `http_4xx`, `http_5xx`, `rate_limited`, `smtp_connection`, `smtp_tls`,
+  `smtp_auth`, `smtp_temporary`, `smtp_rejected`, `error`. `message` is a
+  short safe text: it never holds the URL, tokens or SMTP server replies.
+  Slack, Teams and email are retried up to 3 times on transient errors; see
+  `docs/features/notification-channels/README.md`.
+
 ### Storage and backup
 
 | Method | Path | Access | Handler |

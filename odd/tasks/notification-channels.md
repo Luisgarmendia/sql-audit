@@ -15,7 +15,7 @@ One place to manage where SQL Audit notifies: named reusable channels (email, we
 - S11 UI (web and desktop): Settings → "Canales de notificación" (list with name, type, enabled, last delivery status; create/edit with type-specific fields; URL shown as "configurada"; Probar; enable toggle; delete showing the 409 "en uso por…" message); Settings → "Historial de envíos" (filters: failed, channel, source); alarm rule form: multi-select of channels with a "Crear canal" shortcut; health settings: multi-select of channels.
 
 ## Tasks
-- C1 S2,S4,S5,S6 control plane: channels store (sealed URL tokens) + CRUD/test API + Teams notifier + retries — pending (after stage-2 T3 commit; Risk: items 1,2; own commit)
+- C1 S2,S4,S5,S6 control plane: channels store (sealed URL tokens) + CRUD/test API + Teams notifier + retries — done (this commit; verifier: no blockers)
 - C2 S3,S7,S8,S9,S10 control plane: deliveries log + retention, rule_channels, routing alarm engine and health monitor through channels, data migration, API contract changes — pending (after C1; Risk: items 1,3; own commit)
 - C3 S11 web UI (with stage-2 T5) — pending (after C2)
 - C4 S11 desktop UI (with stage-2 T6) — pending (after C2)
@@ -24,3 +24,4 @@ One place to manage where SQL Audit notifies: named reusable channels (email, we
 - L1 "hay que revisar los medios de notificacion porque por ahorita tenemos SMTP varios medios en las alertas pero no tengo control completo"
 - L2 Map (explorer): SMTP global with sealed password (store/settings.go:12-28); alarm rules store notify_channel/notify_target as plain free text (store/alarms.go:58-59) — webhook/Slack URLs and email lists unencrypted, also in backups; validation is prefix-only (api/alarms.go:245-272); only SMTP has a test endpoint; webhook retries 3x, Slack/email none (rules/notify.go); failures only logged (rules/engine.go:124-134); no Teams; the stage-2 health monitor has its own channel+target setting.
 - L3 Decisions: migration "Uno por destino único"; delete "Bloquear y mostrar quién lo usa"; several channels per rule "Sí, varios"; extras: Microsoft Teams, Historial de envíos (30 days), reintentos en Slack, Teams y mail.
+- L4 Verifier C1: S2/S5/S6 met, S4 met except history (C2). Notes for C2: write Result.Message (never err.Error()) into notification_deliveries; do not retry SMTP after DATA was sent (net.Error at w.Close can duplicate); email budget up to 25 s blocks the engine (consider async/bounded); delete in-use check; add regression tests (empty-URL PUT keeps sealed bytes, userinfo/query never leaked, no-auth 401, QUIT drop delivered once).

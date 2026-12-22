@@ -43,6 +43,7 @@ type Store interface {
 	StorageStore
 	SMTPStore
 	HealthNotifyStore
+	NotificationChannelStore
 	SessionStore
 	LDAPStore
 	InventoryStore
@@ -58,6 +59,8 @@ type server struct {
 	smtp    *rules.SMTPSettings
 	smtpKey []byte
 	smtpMu  sync.Mutex // serialises smtp settings writes
+
+	deliverer *rules.Deliverer // notification channel delivery (test endpoint)
 
 	updateStatus     func() update.Status
 	updateRefresh    func(context.Context) update.Status
@@ -91,6 +94,7 @@ type handlerOptions struct {
 	dataDir          string
 	smtp             *rules.SMTPSettings
 	smtpKey          []byte
+	deliverer        *rules.Deliverer
 	dir              auth.Directory
 	now              func() time.Time
 	loginDelay       time.Duration
@@ -177,6 +181,13 @@ func WithSMTPSettings(live *rules.SMTPSettings, masterKey []byte) Option {
 	}
 }
 
+// WithDeliverer replaces the notification channel deliverer behind
+// POST /api/notification-channels/{id}/test (the default sends through the live
+// SMTP settings and a 5s HTTP client).
+func WithDeliverer(d *rules.Deliverer) Option {
+	return func(o *handlerOptions) { o.deliverer = d }
+}
+
 // NewHandler returns the HTTP handler exposing the JSON read API under /api/
 // and the embedded web UI at /. Every request must carry an allowed Host
 // header (loopback plus configured hosts) and every /api route requires
@@ -208,6 +219,9 @@ func newHandler(st Store, log *slog.Logger, deps *FactoryDeps, adminToken string
 	if len(o.smtpKey) == 0 && deps != nil {
 		o.smtpKey = deps.MasterKey
 	}
+	if o.deliverer == nil {
+		o.deliverer = rules.NewDeliverer(o.smtp)
+	}
 	if o.dir == nil {
 		o.dir = auth.NewLDAP()
 	}
@@ -217,7 +231,7 @@ func newHandler(st Store, log *slog.Logger, deps *FactoryDeps, adminToken string
 	if !o.delaySet {
 		o.loginDelay = defaultLoginFailureDelay
 	}
-	s := &server{store: st, log: log, factory: deps, version: version.Current(), dataDir: o.dataDir, smtp: o.smtp, smtpKey: o.smtpKey,
+	s := &server{store: st, log: log, factory: deps, version: version.Current(), dataDir: o.dataDir, smtp: o.smtp, smtpKey: o.smtpKey, deliverer: o.deliverer,
 		updateStatus: o.updateStatus, updateRefresh: o.updateRefresh, servedVersion: o.servedVersion, updateApplier: o.updateApplier, updateDownloader: o.updateDownloader,
 		dir: o.dir, now: o.now, throttle: auth.NewThrottle(), ipThrottle: auth.NewThrottleWithLimit(auth.ThrottleIPMaxFailures), loginDelay: o.loginDelay}
 	mux, policies := s.newMux()
@@ -269,6 +283,8 @@ func (s *server) routes() []route {
 		{"/api/settings/smtp", s.handleSMTPSettings, accessAdmin},
 		{"/api/settings/smtp/test", s.handleSMTPTest, accessAdmin},
 		{"/api/settings/health", s.handleHealthSettings, accessAdmin},
+		{"/api/notification-channels", s.handleNotificationChannels, accessAdmin},
+		{"/api/notification-channels/", s.handleNotificationChannelByID, accessAdmin},
 		{"/api/settings/ldap", s.handleLDAPSettings, accessAdmin},
 		{"/api/settings/ldap/test", s.handleLDAPTest, accessAdmin},
 		{"/api/settings/ldap/groups", s.handleLDAPGroups, accessAdmin},

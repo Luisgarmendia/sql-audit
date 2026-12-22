@@ -126,73 +126,62 @@ func boundedContext(ctx context.Context, timeout time.Duration) (context.Context
 // Notify implements Notifier. Network errors and 5xx responses are retried up
 // to three attempts with short backoff; the whole chain is bounded by 5s.
 func (w *WebhookNotifier) Notify(ctx context.Context, n Notification) error {
+	_, err := w.send(ctx, n)
+	return err
+}
+
+func (w *WebhookNotifier) send(ctx context.Context, n Notification) (int, error) {
 	target := n.Rule.NotifyTarget
 	if !validHTTPURL(target) {
-		return fmt.Errorf("webhook target must be an http or https URL")
+		return 0, configErrorf("webhook target must be an http or https URL")
 	}
 	body, err := json.Marshal(webhookPayload{Rule: n.Rule.Name, GroupKey: n.GroupKey,
 		EventCount: n.EventCount, OpenedAt: n.OpenedAt.UTC().Format(time.RFC3339),
 		IncidentID: n.IncidentID, IncidentURL: n.IncidentURL, Subject: sanitizeLine(n.Subject), Lines: n.Lines})
 	if err != nil {
-		return fmt.Errorf("encode webhook payload: %w", err)
+		return 0, fmt.Errorf("encode webhook payload: %w", err)
 	}
+	return postWithRetry(ctx, w.Client, w.Backoff, "webhook", target, body, false)
+}
+
+// postWithRetry POSTs body as JSON to target within the 5s delivery budget,
+// retrying transient failures (network errors, 5xx and, when retry429 is set,
+// 429) with backoff. op names the channel in error messages.
+func postWithRetry(ctx context.Context, client *http.Client, backoff []time.Duration, op, target string, body []byte, retry429 bool) (int, error) {
 	ctx, cancel := boundedContext(ctx, webhookTimeout)
 	defer cancel()
-	backoff := w.Backoff
-	if len(backoff) == 0 {
-		backoff = defaultWebhookBackoff
-	}
-	client := w.Client
 	if client == nil {
 		client = &http.Client{Timeout: webhookTimeout}
 	}
-	var lastErr error
-	for attempt := 0; attempt < webhookMaxAttempts; attempt++ {
-		if attempt > 0 {
-			delay := backoff[min(attempt-1, len(backoff)-1)]
-			if delay > 0 {
-				t := time.NewTimer(delay)
-				select {
-				case <-ctx.Done():
-					t.Stop()
-					return fmt.Errorf("post webhook: %w", ctx.Err())
-				case <-t.C:
-				}
-			}
-		}
-		retryable, err := postWebhook(ctx, client, target, body)
-		if err == nil {
-			return nil
-		}
-		lastErr = err
-		if !retryable {
-			return err
-		}
-	}
-	return lastErr
+	return retryDo(ctx, "post "+op, backoff, func(ctx context.Context) (bool, error) {
+		return postJSON(ctx, client, op, target, body, retry429)
+	})
 }
 
-func postWebhook(ctx context.Context, client *http.Client, target string, body []byte) (bool, error) {
+func postJSON(ctx context.Context, client *http.Client, op, target string, body []byte, retry429 bool) (bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
-		return false, fmt.Errorf("build webhook request: %w", redactURLError(err))
+		return false, fmt.Errorf("build %s request: %w", op, redactURLError(err))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return ctx.Err() == nil, fmt.Errorf("post webhook: %w", redactURLError(err))
+		return ctx.Err() == nil, fmt.Errorf("post %s: %w", op, redactURLError(err))
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, resp.Body)
 	if resp.StatusCode >= 200 && resp.StatusCode <= 299 {
 		return false, nil
 	}
-	err = fmt.Errorf("post webhook: status %d", resp.StatusCode)
-	return resp.StatusCode >= 500 && resp.StatusCode <= 599 && ctx.Err() == nil, err
+	transient := resp.StatusCode >= 500 && resp.StatusCode <= 599 || retry429 && resp.StatusCode == http.StatusTooManyRequests
+	return transient && ctx.Err() == nil, &httpStatusError{op: op, status: resp.StatusCode}
 }
 
 // SlackNotifier POSTs {"text": ...} to a Slack incoming webhook URL.
-type SlackNotifier struct{ Client *http.Client }
+type SlackNotifier struct {
+	Client  *http.Client
+	Backoff []time.Duration
+}
 
 // NewSlackNotifier returns a notifier with the 5s delivery timeout.
 func NewSlackNotifier() *SlackNotifier {
@@ -237,39 +226,25 @@ func sanitizeLine(s string) string {
 	return strings.TrimSpace(strings.NewReplacer("\r", " ", "\n", " ").Replace(s))
 }
 
-// Notify implements Notifier.
+// Notify implements Notifier. Transient failures (network errors, 5xx, 429)
+// are retried like the webhook's.
 func (s *SlackNotifier) Notify(ctx context.Context, n Notification) error {
+	_, err := s.send(ctx, n)
+	return err
+}
+
+func (s *SlackNotifier) send(ctx context.Context, n Notification) (int, error) {
 	target := n.Rule.NotifyTarget
 	if !validHTTPURL(target) {
-		return fmt.Errorf("slack target must be an http or https URL")
+		return 0, configErrorf("slack target must be an http or https URL")
 	}
 	body, err := json.Marshal(struct {
 		Text string `json:"text"`
 	}{Text: slackSummary(n)})
 	if err != nil {
-		return fmt.Errorf("encode slack payload: %w", err)
+		return 0, fmt.Errorf("encode slack payload: %w", err)
 	}
-	ctx, cancel := boundedContext(ctx, webhookTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("build slack request: %w", redactURLError(err))
-	}
-	req.Header.Set("Content-Type", "application/json")
-	client := s.Client
-	if client == nil {
-		client = &http.Client{Timeout: webhookTimeout}
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("post slack: %w", redactURLError(err))
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, resp.Body)
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return fmt.Errorf("post slack: status %d", resp.StatusCode)
-	}
-	return nil
+	return postWithRetry(ctx, s.Client, s.Backoff, "slack", target, body, true)
 }
 
 // SMTPConfig holds the daemon SMTP settings used by EmailNotifier.
@@ -338,8 +313,9 @@ func (h *SMTPSettings) Configured() bool {
 // EmailNotifier sends a plain-text email through SMTP. When Live is set its
 // current value is used instead of SMTP.
 type EmailNotifier struct {
-	SMTP SMTPConfig
-	Live *SMTPSettings
+	SMTP    SMTPConfig
+	Live    *SMTPSettings
+	Backoff []time.Duration
 }
 
 // NewEmailNotifier returns an email notifier for cfg.
@@ -427,20 +403,32 @@ func buildEmailMessage(from string, recipients []string, n Notification) []byte 
 }
 
 // Notify implements Notifier using STARTTLS, implicit TLS or plain SMTP.
+// Temporary SMTP failures (4xx) and network errors are retried up to three
+// attempts within a 25s budget; permanent ones fail at once.
 func (e *EmailNotifier) Notify(ctx context.Context, n Notification) error {
+	_, err := e.send(ctx, n)
+	return err
+}
+
+func (e *EmailNotifier) send(ctx context.Context, n Notification) (int, error) {
 	cfg := e.SMTP
 	if e.Live != nil {
 		cfg = e.Live.Get()
 	}
 	if strings.TrimSpace(cfg.Host) == "" {
-		return fmt.Errorf("smtp host is not configured")
+		return 0, configErrorf("smtp host is not configured")
 	}
 	recipients, err := parseEmailTargets(n.Rule.NotifyTarget)
 	if err != nil {
-		return err
+		return 0, &configError{err: err}
 	}
-	return sendMail(ctx, cfg, recipients, func(from string) []byte {
-		return buildEmailMessage(from, recipients, n)
+	ctx, cancel := boundedContext(ctx, emailBudget)
+	defer cancel()
+	return retryDo(ctx, "send email", e.Backoff, func(ctx context.Context) (bool, error) {
+		err := sendMail(ctx, cfg, recipients, func(from string) []byte {
+			return buildEmailMessage(from, recipients, n)
+		})
+		return err != nil && smtpTransient(ctx, err), err
 	})
 }
 
@@ -465,7 +453,7 @@ func SendTestEmail(ctx context.Context, cfg SMTPConfig, to string) error {
 func sendMail(ctx context.Context, cfg SMTPConfig, recipients []string, build func(from string) []byte) error {
 	host := strings.TrimSpace(cfg.Host)
 	if host == "" {
-		return fmt.Errorf("smtp host is not configured")
+		return configErrorf("smtp host is not configured")
 	}
 	var err error
 	port := cfg.Port
@@ -473,21 +461,21 @@ func sendMail(ctx context.Context, cfg SMTPConfig, recipients []string, build fu
 		port = 587
 	}
 	if port < 1 || port > 65535 {
-		return fmt.Errorf("smtp port %d must be between 1 and 65535", port)
+		return configErrorf("smtp port %d must be between 1 and 65535", port)
 	}
 	from := strings.TrimSpace(cfg.From)
 	if from == "" {
 		from = strings.TrimSpace(cfg.User)
 	}
 	if from == "" {
-		return fmt.Errorf("smtp from address is not configured")
+		return configErrorf("smtp from address is not configured")
 	}
 	tlsMode := strings.ToLower(strings.TrimSpace(cfg.TLS))
 	if tlsMode == "" {
 		tlsMode = "starttls"
 	}
 	if tlsMode != "starttls" && tlsMode != "tls" && tlsMode != "none" {
-		return fmt.Errorf("smtp tls mode %q must be starttls, tls or none", cfg.TLS)
+		return configErrorf("smtp tls mode %q must be starttls, tls or none", cfg.TLS)
 	}
 	ctx, cancel := boundedContext(ctx, smtpTimeout)
 	defer cancel()
@@ -553,9 +541,9 @@ func sendMail(ctx context.Context, cfg SMTPConfig, recipients []string, build fu
 	if err := w.Close(); err != nil {
 		return fmt.Errorf("finish smtp data: %w", err)
 	}
-	if err := c.Quit(); err != nil {
-		return fmt.Errorf("smtp quit: %w", err)
-	}
+	// The server accepted the message at w.Close(); a failing QUIT must not
+	// report a failure, or a retry would send the message twice.
+	_ = c.Quit()
 	return nil
 }
 
