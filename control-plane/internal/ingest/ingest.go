@@ -28,6 +28,7 @@ type Store interface {
 	InsertBatch(ctx context.Context, events []store.Event) (accepted, duplicates, rejected int, err error)
 	UpsertAgent(ctx context.Context, agentID, instanceID, version string, now time.Time) error
 	TouchAgent(ctx context.Context, agentID, instanceID string, now time.Time) error
+	ReplaceAgentAuditHealth(ctx context.Context, agentID string, items []store.AuditHealth, reportedAt time.Time) error
 	ResolveAgentUpdateTarget(ctx context.Context, agentID, reportedVersion string) (string, error)
 	GetInstance(ctx context.Context, id string) (store.InstanceRecord, error)
 	EffectiveExclusions(ctx context.Context, instanceID string) ([]store.ExclusionRule, error)
@@ -581,6 +582,71 @@ func agentID(identity, instanceID string) string {
 	return instanceID
 }
 
+// maxAuditHealth bounds how many audit paths one heartbeat may carry.
+const maxAuditHealth = 64
+
+// Byte caps for untrusted audit health strings.
+const (
+	maxAuditPathBytes    = 512
+	maxStatusDescBytes   = 64
+	maxErrorMessageBytes = 2048
+)
+
+// truncateUTF8 cuts s to at most max bytes on a rune boundary.
+func truncateUTF8(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	cut := max
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+func truncatePtr(s *string, max int) *string {
+	if s == nil {
+		return nil
+	}
+	v := truncateUTF8(*s, max)
+	return &v
+}
+
+// nonNegative drops a negative measurement (treated as absent).
+func nonNegative(v *int64) *int64 {
+	if v == nil || *v < 0 {
+		return nil
+	}
+	return v
+}
+
+// auditHealthFromProto converts the reported health (at most maxAuditHealth
+// entries) to store rows; absent optional fields stay nil.
+func auditHealthFromProto(in []*pb.AuditHealth) []store.AuditHealth {
+	if len(in) > maxAuditHealth {
+		in = in[:maxAuditHealth]
+	}
+	out := make([]store.AuditHealth, 0, len(in))
+	for _, h := range in {
+		if h == nil {
+			continue
+		}
+		row := store.AuditHealth{
+			Path: truncateUTF8(h.GetPath(), maxAuditPathBytes), AuditName: truncateUTF8(h.GetAuditName(), maxAuditPathBytes),
+			Enabled: h.Enabled, StatusDesc: truncatePtr(h.StatusDesc, maxStatusDescBytes),
+			LagSeconds: nonNegative(h.LagSeconds), DiskFreeBytes: nonNegative(h.DiskFreeBytes),
+			DiskTotalBytes: nonNegative(h.DiskTotalBytes),
+			LastErrorCode:  h.LastErrorCode, LastErrorMessage: truncatePtr(h.LastErrorMessage, maxErrorMessageBytes),
+		}
+		if h.NewestEventUnixMs != nil {
+			t := time.UnixMilli(*h.NewestEventUnixMs).UTC()
+			row.NewestEventAt = &t
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
 // Heartbeat marks the agent online and answers with the operator's update
 // target when the reported version is strictly older than it. The agent id is
 // the identity of the
@@ -600,6 +666,10 @@ func (s *Server) Heartbeat(ctx context.Context, req *pb.HeartbeatRequest) (*pb.H
 	agent := agentID(identity, id)
 	if err := s.store.UpsertAgent(ctx, agent, id, req.GetAgentVersion(), s.now().UTC()); err != nil {
 		s.log.Error("upsert agent failed", "instance_id", id, "agent_id", agent, "error", err)
+		return nil, status.Error(codes.Internal, "record heartbeat failed")
+	}
+	if err := s.store.ReplaceAgentAuditHealth(ctx, agent, auditHealthFromProto(req.GetAuditHealth()), s.now().UTC()); err != nil {
+		s.log.Error("store audit health failed", "instance_id", id, "agent_id", agent, "error", err)
 		return nil, status.Error(codes.Internal, "record heartbeat failed")
 	}
 	target, err := s.store.ResolveAgentUpdateTarget(ctx, agent, req.GetAgentVersion())

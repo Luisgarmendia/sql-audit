@@ -861,8 +861,8 @@ func TestAgentsEndpoint(t *testing.T) {
 		second["latest_version"] != "dev" || second["update_available"] != false {
 		t.Fatalf("unexpected ag2 row: %#v", second)
 	}
-	if len(first) != 11 || first["revoked"] != false || first["revoked_at"] != nil {
-		t.Fatalf("agent row has %d keys, want 11 (incl. revoked, revoked_at, update_target): %#v", len(first), first)
+	if _, ok := first["health"].(map[string]any); !ok || len(first) != 12 || first["revoked"] != false || first["revoked_at"] != nil {
+		t.Fatalf("agent row has %d keys, want 12 (incl. revoked, revoked_at, update_target, health): %#v", len(first), first)
 	}
 }
 
@@ -974,8 +974,8 @@ func TestOverviewEndpoint(t *testing.T) {
 	if !equalCounts(byCat, want) {
 		t.Fatalf("events_by_category = %#v, want %v", byCat, want)
 	}
-	if len(body) != 5 {
-		t.Fatalf("overview has %d keys, want 5: %#v", len(body), body)
+	if _, ok := body["agents_health"].(map[string]any); !ok || len(body) != 6 {
+		t.Fatalf("overview has %d keys, want 6 (incl. agents_health): %#v", len(body), body)
 	}
 	if _, ok := body["active_agents"]; ok {
 		t.Fatalf("overview still exposes active_agents: %#v", body)

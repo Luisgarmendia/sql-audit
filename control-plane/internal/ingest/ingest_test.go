@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -416,4 +417,100 @@ func TestHeartbeatApplyUpdateVersion(t *testing.T) {
 			t.Fatalf("resp %+v err %v", resp, err)
 		}
 	})
+}
+
+func TestHeartbeatPersistsAuditHealth(t *testing.T) {
+	ctx := context.Background()
+	c, st := setup(t)
+	i64 := func(v int64) *int64 { return &v }
+	str := func(v string) *string { return &v }
+	yes := true
+	code := int32(33224)
+	first := &pb.HeartbeatRequest{InstanceId: "inst1", AgentVersion: "1.0.0", AuditHealth: []*pb.AuditHealth{
+		{Path: "a", AuditName: "SQLAudit", Enabled: &yes, StatusDesc: str("STARTED"),
+			NewestEventUnixMs: i64(now.Add(-time.Minute).UnixMilli()), LagSeconds: i64(60), DiskFreeBytes: i64(123),
+			LastErrorCode: &code, LastErrorMessage: str("missing files")},
+		{Path: "b"},
+	}}
+	if _, err := c.Heartbeat(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.ListAgentAuditHealth(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := got["inst1"]
+	if len(rows) != 2 || rows[0].Path != "a" || rows[1].Path != "b" {
+		t.Fatalf("rows = %+v", rows)
+	}
+	a := rows[0]
+	if a.AuditName != "SQLAudit" || a.Enabled == nil || !*a.Enabled || *a.StatusDesc != "STARTED" || *a.LagSeconds != 60 ||
+		*a.DiskFreeBytes != 123 || *a.LastErrorCode != 33224 || *a.LastErrorMessage != "missing files" ||
+		a.NewestEventAt == nil || !a.NewestEventAt.Equal(now.Add(-time.Minute)) || !a.ReportedAt.Equal(now) {
+		t.Fatalf("row a = %+v", a)
+	}
+	if rows[1].Enabled != nil || rows[1].LagSeconds != nil {
+		t.Fatalf("absent optional fields must stay nil: %+v", rows[1])
+	}
+
+	// The next report replaces the rows: the path no longer reported disappears.
+	if _, err := c.Heartbeat(ctx, &pb.HeartbeatRequest{InstanceId: "inst1", AgentVersion: "1.0.0",
+		AuditHealth: []*pb.AuditHealth{{Path: "b", LagSeconds: i64(5)}}}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = st.ListAgentAuditHealth(ctx)
+	if rows := got["inst1"]; len(rows) != 1 || rows[0].Path != "b" || *rows[0].LagSeconds != 5 {
+		t.Fatalf("rows after replace = %+v", got["inst1"])
+	}
+
+	// A heartbeat from an older agent (no audit_health) leaves no health: unknown.
+	if _, err := c.Heartbeat(ctx, &pb.HeartbeatRequest{InstanceId: "inst1", AgentVersion: "0.9.0"}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = st.ListAgentAuditHealth(ctx)
+	if len(got["inst1"]) != 0 {
+		t.Fatalf("rows for an agent without health = %+v, want none", got["inst1"])
+	}
+}
+
+func TestHeartbeatBoundsUntrustedAuditHealth(t *testing.T) {
+	ctx := context.Background()
+	c, st := setup(t)
+	neg := int64(-1)
+	big := strings.Repeat("é", 2000) // 2 bytes per rune: 4000 bytes
+	long := strings.Repeat("x", 600)
+	if _, err := c.Heartbeat(ctx, &pb.HeartbeatRequest{InstanceId: "inst1", AuditHealth: []*pb.AuditHealth{{
+		Path: long, AuditName: big, StatusDesc: &big, LastErrorMessage: &big,
+		LagSeconds: &neg, DiskFreeBytes: &neg, DiskTotalBytes: &neg,
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := st.ListAgentAuditHealth(ctx)
+	if err != nil || len(rows["inst1"]) != 1 {
+		t.Fatalf("rows = %+v, %v", rows, err)
+	}
+	r := rows["inst1"][0]
+	if len(r.Path) != 512 || len(r.AuditName) != 512 || len(*r.StatusDesc) != 64 || len(*r.LastErrorMessage) != 2048 {
+		t.Fatalf("lengths path=%d name=%d status=%d msg=%d", len(r.Path), len(r.AuditName), len(*r.StatusDesc), len(*r.LastErrorMessage))
+	}
+	for _, s := range []string{r.AuditName, *r.StatusDesc, *r.LastErrorMessage} {
+		if !utf8.ValidString(s) {
+			t.Fatalf("truncated string is not valid UTF-8: %q", s)
+		}
+	}
+	if r.LagSeconds != nil || r.DiskFreeBytes != nil || r.DiskTotalBytes != nil {
+		t.Fatalf("negative values must be absent: %+v", r)
+	}
+
+	many := make([]*pb.AuditHealth, 100)
+	for i := range many {
+		many[i] = &pb.AuditHealth{Path: fmt.Sprintf("p%03d", i)}
+	}
+	if _, err := c.Heartbeat(ctx, &pb.HeartbeatRequest{InstanceId: "inst1", AuditHealth: many}); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ = st.ListAgentAuditHealth(ctx)
+	if len(rows["inst1"]) != 64 {
+		t.Fatalf("stored %d entries, want 64", len(rows["inst1"]))
+	}
 }

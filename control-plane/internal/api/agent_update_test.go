@@ -37,7 +37,7 @@ func TestAgentUpdateSetAndClear(t *testing.T) {
 		t.Fatalf("stored target = %q", a.UpdateTarget)
 	}
 	rows := decodeObjects(t, get(t, h, "/api/agents").Body.Bytes())
-	if rows[0]["update_target"] != "0.2.0" || rows[0]["update_available"] != true || rows[0]["latest_version"] != "0.2.0" || len(rows[0]) != 11 {
+	if rows[0]["update_target"] != "0.2.0" || rows[0]["update_available"] != true || rows[0]["latest_version"] != "0.2.0" || rows[0]["health"] == nil || len(rows[0]) != 12 {
 		t.Fatalf("agent row = %#v", rows[0])
 	}
 	rec = agentUpdateReq(h, http.MethodDelete, "/api/agents/ag-old/update", true)
