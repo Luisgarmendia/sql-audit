@@ -105,6 +105,13 @@ macro_rules! field_slot {
                 &$($m)? $this.label_edit,
                 EditOpts::default(),
             )),
+            FieldId::IncidentNote => $this.incident_panel.$as().map(|panel| {
+                let opts = EditOpts {
+                    max_chars: Some(crate::api::MAX_INCIDENT_NOTE_CHARS),
+                    ..EditOpts::default()
+                };
+                (&$($m)? panel.note, &$($m)? panel.note_edit, opts)
+            }),
         }
     };
 }
@@ -189,6 +196,14 @@ impl ControlPlane {
         }
         if self.search_focused || self.label_focused {
             return audit_focus_field(self.search_focused, self.label_focused);
+        }
+        if self.view == View::Alarms
+            && self
+                .incident_panel
+                .as_ref()
+                .is_some_and(|panel| panel.note_editable())
+        {
+            return Some(FieldId::IncidentNote);
         }
         if self.view == View::Noise {
             if let Some(rule) = &self.noise.form {
@@ -418,6 +433,7 @@ impl ControlPlane {
                     form.error = None;
                 }
             }
+            FieldId::IncidentNote => self.clear_incident_note_error(),
         }
         cx.notify();
     }
