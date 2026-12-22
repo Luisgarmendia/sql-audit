@@ -39,6 +39,7 @@ pub enum FieldId {
     TableSearch,
     FollowLabel,
     AuditLabel,
+    IncidentNote,
 }
 
 /// What [`TextField`] needs to draw a field. Offsets are into `shown`, which

@@ -5,11 +5,12 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    div, prelude::*, px, rgb, svg, AnyView, App, AssetSource, Context, Render, SharedString, Svg,
-    Window,
+    div, prelude::*, px, rgb, svg, AnyView, App, AssetSource, Context, Div, Render, SharedString,
+    Svg, Window,
 };
 
 use super::View;
+use crate::api::Incident;
 use crate::theme::{self, theme};
 
 pub const EXPANDED_WIDTH: f32 = 232.0;
@@ -71,6 +72,41 @@ pub fn view_icon(view: View) -> &'static str {
         View::Alarms => "icons/bell.svg",
         View::Noise => "icons/filter-x.svg",
         View::Settings => "icons/settings.svg",
+    }
+}
+
+/// Incidents waiting for someone: open and not yet acknowledged.
+pub fn open_incident_count(incidents: &[Incident]) -> usize {
+    incidents
+        .iter()
+        .filter(|incident| incident.status == "open")
+        .count()
+}
+
+/// Text of the Alarmas badge; hidden at zero and capped at `99+`.
+pub fn badge_text(count: usize) -> Option<String> {
+    match count {
+        0 => None,
+        1..=99 => Some(count.to_string()),
+        _ => Some("99+".to_string()),
+    }
+}
+
+/// Red count pill; on the collapsed rail it sits on the icon's corner.
+pub fn badge(text: String, overlay: bool) -> Div {
+    let pill = div()
+        .flex_none()
+        .px(px(5.0))
+        .rounded_full()
+        .bg(rgb(theme().danger))
+        .text_size(px(9.5))
+        .font_weight(gpui::FontWeight::BOLD)
+        .text_color(rgb(0xffffff))
+        .child(text);
+    if overlay {
+        pill.absolute().top(px(2.0)).right(px(2.0))
+    } else {
+        pill
     }
 }
 
@@ -169,6 +205,30 @@ mod tests {
             assert!(Assets.load(path).unwrap().is_some(), "{path}");
         }
         assert!(Assets.load("icons/missing.svg").unwrap().is_none());
+    }
+
+    fn incident(status: &str) -> Incident {
+        serde_json::from_value(serde_json::json!({ "id": "i", "status": status })).unwrap()
+    }
+
+    #[test]
+    fn badge_counts_only_open_incidents() {
+        let list = [
+            incident("open"),
+            incident("ack"),
+            incident("open"),
+            incident("resolved"),
+        ];
+        assert_eq!(open_incident_count(&list), 2);
+        assert_eq!(open_incident_count(&[]), 0);
+    }
+
+    #[test]
+    fn badge_is_hidden_at_zero_and_capped() {
+        assert_eq!(badge_text(0), None);
+        assert_eq!(badge_text(1).as_deref(), Some("1"));
+        assert_eq!(badge_text(99).as_deref(), Some("99"));
+        assert_eq!(badge_text(100).as_deref(), Some("99+"));
     }
 
     #[test]
