@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sqlaudit/control-plane/internal/api"
+	"github.com/sqlaudit/control-plane/internal/auth"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
 
@@ -166,12 +167,13 @@ func TestIncidentDetail(t *testing.T) {
 	if got.NotifiedAt != nil {
 		t.Fatalf("notified_at = %v, want null", *got.NotifiedAt)
 	}
-	// T2 fills activity and notes; until then both are present and empty.
-	if got.Activity == nil || len(got.Activity) != 0 || got.Notes == nil || len(got.Notes) != 0 {
-		t.Fatalf("activity/notes = %v / %v", got.Activity, got.Notes)
+	// The fixture resolves through the actor-less store call: opened and
+	// resolved events exist, the resolver is unknown, and there are no notes.
+	if len(got.Activity) != 2 || got.Notes == nil || len(got.Notes) != 0 {
+		t.Fatalf("activity/notes = %s / %s", got.Activity, got.Notes)
 	}
-	if !strings.Contains(w.Body.String(), `"activity":[]`) || !strings.Contains(w.Body.String(), `"notes":[]`) {
-		t.Fatalf("body %s lacks empty activity and notes arrays", w.Body)
+	if !strings.Contains(w.Body.String(), `"notes":[]`) {
+		t.Fatalf("body %s lacks the empty notes array", w.Body)
 	}
 }
 
@@ -464,5 +466,223 @@ func TestEventsPrincipalAndClientHostExactFilters(t *testing.T) {
 	}
 	if got := decode[pageJSON](t, alarmReq(h, "GET", "/api/events?"+p, "")); got.Total != 3 {
 		t.Errorf("total = %d, want 3", got.Total)
+	}
+}
+
+type activityJSON struct {
+	Type string  `json:"type"`
+	By   *string `json:"by"`
+	At   string  `json:"at"`
+}
+
+type noteJSON struct {
+	ID        string `json:"id"`
+	Author    string `json:"author"`
+	Text      string `json:"text"`
+	CreatedAt string `json:"created_at"`
+}
+
+type triageActivityJSON struct {
+	Activity []activityJSON `json:"activity"`
+	Notes    []noteJSON     `json:"notes"`
+}
+
+func bearerReq(h http.Handler, method, target, body, token string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, target, strings.NewReader(body))
+	r.Host = "127.0.0.1:8080"
+	if body != "" {
+		r.Header.Set("Content-Type", "application/json")
+	}
+	r.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func sessionToken(t *testing.T, st *store.Store, role, display string, now time.Time) string {
+	t.Helper()
+	token := role + "-" + display
+	if err := st.CreateSession(context.Background(), store.Session{
+		TokenHash: auth.HashToken(token), Username: role + "1", DisplayName: display, Role: role,
+		CreatedAt: now, ExpiresAt: now.Add(time.Hour), LastSeenAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return token
+}
+
+// openIncident stores a rule and one open incident for the activity tests.
+func openIncident(t *testing.T, st *store.Store) store.Incident {
+	t.Helper()
+	ctx := context.Background()
+	rule, err := st.CreateRule(ctx, store.AlarmRule{Name: "r", Filter: store.AlarmFilter{}, GroupBy: []string{"principal"},
+		Threshold: 1, WindowSeconds: 300, NotifyChannel: "log", Enabled: true}, triageT0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inc, err := st.OpenIncident(ctx, rule.ID, `{"principal":"x"}`, 1, triageT0, triageT0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return inc
+}
+
+func TestIncidentAckResolveRecordActor(t *testing.T) {
+	now := triageT0.Add(30 * time.Minute)
+	h, st := newTestHandler(t, withClock(now))
+	inc := openIncident(t, st)
+	ana := sessionToken(t, st, auth.RoleAdmin, "Ana Pérez", now)
+
+	type attributed struct {
+		AcknowledgedBy *string `json:"acknowledged_by"`
+		AcknowledgedAt *string `json:"acknowledged_at"`
+		ResolvedBy     *string `json:"resolved_by"`
+		ResolvedAt     *string `json:"resolved_at"`
+	}
+	listed := func() attributed {
+		l := decode[[]attributed](t, alarmReq(h, "GET", "/api/incidents?status=all", ""))
+		if len(l) != 1 {
+			t.Fatalf("list = %+v", l)
+		}
+		return l[0]
+	}
+	if l := listed(); l.AcknowledgedBy != nil || l.AcknowledgedAt != nil || l.ResolvedBy != nil || l.ResolvedAt != nil {
+		t.Fatalf("fresh incident attribution = %+v, want all null", l)
+	}
+	if w := bearerReq(h, "POST", "/api/incidents/"+inc.ID+"/ack", "", ana); w.Code != 200 {
+		t.Fatalf("ack = %d %s", w.Code, w.Body)
+	}
+	l := listed()
+	if l.AcknowledgedBy == nil || *l.AcknowledgedBy != "Ana Pérez" || l.AcknowledgedAt == nil || *l.AcknowledgedAt != "2026-03-01T10:30:00Z" ||
+		l.ResolvedBy != nil || l.ResolvedAt != nil {
+		t.Fatalf("after ack = %+v", l)
+	}
+	if w := alarmReq(h, "POST", "/api/incidents/"+inc.ID+"/resolve", ""); w.Code != 200 {
+		t.Fatalf("resolve = %d %s", w.Code, w.Body)
+	}
+	l = listed()
+	if l.ResolvedBy == nil || *l.ResolvedBy != "token de administrador" || l.ResolvedAt == nil || *l.ResolvedAt != "2026-03-01T10:30:00Z" ||
+		*l.AcknowledgedBy != "Ana Pérez" {
+		t.Fatalf("after resolve = %+v", l)
+	}
+
+	d := decode[triageActivityJSON](t, alarmReq(h, "GET", "/api/incidents/"+inc.ID, ""))
+	by := func(v string) *string { return &v }
+	want := []activityJSON{
+		{Type: "opened", By: by("sistema"), At: "2026-03-01T10:00:00Z"},
+		{Type: "acknowledged", By: by("Ana Pérez"), At: "2026-03-01T10:30:00Z"},
+		{Type: "resolved", By: by("token de administrador"), At: "2026-03-01T10:30:00Z"},
+	}
+	if len(d.Activity) != len(want) {
+		t.Fatalf("activity = %+v, want %+v", d.Activity, want)
+	}
+	for i := range want {
+		if d.Activity[i].Type != want[i].Type || *d.Activity[i].By != *want[i].By || d.Activity[i].At != want[i].At {
+			t.Fatalf("activity[%d] = %+v, want %+v", i, d.Activity[i], want[i])
+		}
+	}
+}
+
+func TestIncidentActivityOfEngineResolvedAndLegacyIncidents(t *testing.T) {
+	h, st := newTestHandler(t, withClock(triageT0.Add(time.Hour)))
+	inc := openIncident(t, st)
+	if err := st.ResolveIncidentBy(context.Background(), inc.ID, store.IncidentActorSystem, triageT0.Add(5*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	d := decode[triageActivityJSON](t, alarmReq(h, "GET", "/api/incidents/"+inc.ID, ""))
+	if len(d.Activity) != 2 || d.Activity[1].Type != "resolved" || d.Activity[1].By == nil || *d.Activity[1].By != "sistema" ||
+		d.Activity[1].At != "2026-03-01T10:05:00Z" {
+		t.Fatalf("activity = %+v", d.Activity)
+	}
+	// an incident resolved before attribution existed shows the event without an actor
+	legacy := openIncident(t, st)
+	if err := st.ResolveIncident(context.Background(), legacy.ID, triageT0.Add(7*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	d = decode[triageActivityJSON](t, alarmReq(h, "GET", "/api/incidents/"+legacy.ID, ""))
+	if len(d.Activity) != 2 || d.Activity[1].Type != "resolved" || d.Activity[1].By != nil || d.Activity[1].At != "2026-03-01T10:07:00Z" {
+		t.Fatalf("legacy activity = %+v", d.Activity)
+	}
+}
+
+func TestIncidentNotes(t *testing.T) {
+	now := triageT0.Add(30 * time.Minute)
+	h, st := newTestHandler(t, withClock(now))
+	inc := openIncident(t, st)
+	ana := sessionToken(t, st, auth.RoleAdmin, "Ana Pérez", now)
+	post := func(token, body string) *httptest.ResponseRecorder {
+		return bearerReq(h, "POST", "/api/incidents/"+inc.ID+"/notes", body, token)
+	}
+	noteCount := func() int {
+		return len(decode[triageActivityJSON](t, alarmReq(h, "GET", "/api/incidents/"+inc.ID, "")).Notes)
+	}
+
+	w := post(ana, `{"text":"  looking into it \n"}`)
+	n := decode[noteJSON](t, w)
+	if w.Code != 201 || n.ID == "" || n.Author != "Ana Pérez" || n.Text != "looking into it" || n.CreatedAt != "2026-03-01T10:30:00Z" {
+		t.Fatalf("add note = %d %s", w.Code, w.Body)
+	}
+	if w := post(testAdminToken, `{"text":"`+strings.Repeat("x", 2000)+`"}`); w.Code != 201 {
+		t.Fatalf("2000 chars = %d %s", w.Code, w.Body)
+	}
+	if got := noteCount(); got != 2 {
+		t.Fatalf("notes = %d, want 2", got)
+	}
+
+	for name, body := range map[string]string{
+		"empty":       `{"text":""}`,
+		"blank":       `{"text":"  \t\n "}`,
+		"missing":     `{}`,
+		"too long":    `{"text":"` + strings.Repeat("x", 2001) + `"}`,
+		"padded 2001": `{"text":" ` + strings.Repeat("x", 2001) + ` "}`,
+	} {
+		w := post(ana, body)
+		if w.Code != 400 || !strings.Contains(w.Body.String(), "text must be 1 to 2000 characters") {
+			t.Errorf("%s = %d %s, want 400 with message", name, w.Code, w.Body)
+		}
+	}
+	// multi-byte characters count as one each
+	if w := post(ana, `{"text":"`+strings.Repeat("ñ", 2000)+`"}`); w.Code != 201 {
+		t.Errorf("2000 multibyte chars = %d %s", w.Code, w.Body)
+	}
+	if got := noteCount(); got != 3 {
+		t.Fatalf("notes after rejected input = %d, want 3", got)
+	}
+
+	if w := bearerReq(h, "POST", "/api/incidents/nope/notes", `{"text":"x"}`, ana); w.Code != 404 {
+		t.Errorf("unknown incident = %d %s, want 404", w.Code, w.Body)
+	}
+	viewer := sessionToken(t, st, auth.RoleViewer, "Vera", now)
+	if w := post(viewer, `{"text":"x"}`); w.Code != 403 {
+		t.Errorf("viewer POST = %d, want 403", w.Code)
+	}
+	if w := bearerReq(h, "GET", "/api/incidents/"+inc.ID, "", viewer); w.Code != 200 {
+		t.Errorf("viewer detail = %d, want 200", w.Code)
+	}
+	if w := post("wrong", `{"text":"x"}`); w.Code != 401 {
+		t.Errorf("bad token POST = %d, want 401", w.Code)
+	}
+	if w := bearerReq(h, "GET", "/api/incidents/"+inc.ID+"/notes", "", ana); w.Code != 405 {
+		t.Errorf("GET notes = %d, want 405", w.Code)
+	}
+	if got := noteCount(); got != 3 {
+		t.Fatalf("notes after denied requests = %d, want 3", got)
+	}
+}
+
+func TestIncidentDetailNotesOrder(t *testing.T) {
+	h, st := newTestHandler(t, withClock(triageT0.Add(time.Hour)))
+	inc := openIncident(t, st)
+	ctx := context.Background()
+	if _, err := st.AddIncidentNote(ctx, inc.ID, "Bob", "second", triageT0.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddIncidentNote(ctx, inc.ID, "Ana", "first", triageT0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	d := decode[triageActivityJSON](t, alarmReq(h, "GET", "/api/incidents/"+inc.ID, ""))
+	if len(d.Notes) != 2 || d.Notes[0].Text != "first" || d.Notes[0].Author != "Ana" || d.Notes[0].CreatedAt != "2026-03-01T10:01:00Z" ||
+		d.Notes[1].Text != "second" {
+		t.Fatalf("notes = %+v, want oldest first", d.Notes)
 	}
 }

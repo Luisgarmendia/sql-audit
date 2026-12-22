@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sqlaudit/control-plane/internal/store"
 )
@@ -34,16 +35,61 @@ type incidentRangeResponse struct {
 	To   string `json:"to"`
 }
 
-// incidentDetailResponse is GET /api/incidents/{id}. Activity and Notes are
-// empty placeholders until the activity work (T2, S5) fills them.
+// maxIncidentNoteChars bounds one incident note, in characters.
+const maxIncidentNoteChars = 2000
+
+// Activity event types of an incident.
+const (
+	activityOpened       = "opened"
+	activityAcknowledged = "acknowledged"
+	activityResolved     = "resolved"
+)
+
+// incidentActivityResponse is one event of an incident's history; By is null
+// when the actor was not recorded.
+type incidentActivityResponse struct {
+	Type string  `json:"type"`
+	By   *string `json:"by"`
+	At   string  `json:"at"`
+}
+
+type incidentNoteResponse struct {
+	ID        string `json:"id"`
+	Author    string `json:"author"`
+	Text      string `json:"text"`
+	CreatedAt string `json:"created_at"`
+}
+
+func toIncidentNoteResponse(n store.IncidentNote) incidentNoteResponse {
+	return incidentNoteResponse{ID: n.ID, Author: n.Author, Text: n.Text, CreatedAt: formatTime(n.CreatedAt)}
+}
+
+// incidentActivity lists what happened to an incident, oldest first.
+func incidentActivity(inc store.Incident) []incidentActivityResponse {
+	system := store.IncidentActorSystem
+	out := []incidentActivityResponse{{Type: activityOpened, By: &system, At: formatTime(inc.OpenedAt)}}
+	if inc.AcknowledgedAt != nil {
+		out = append(out, incidentActivityResponse{Type: activityAcknowledged, By: inc.AcknowledgedBy, At: formatTime(*inc.AcknowledgedAt)})
+	}
+	resolvedAt := inc.ResolvedAt
+	if resolvedAt == nil {
+		resolvedAt = inc.ClosedAt // resolved before attribution existed
+	}
+	if resolvedAt != nil {
+		out = append(out, incidentActivityResponse{Type: activityResolved, By: inc.ResolvedBy, At: formatTime(*resolvedAt)})
+	}
+	return out
+}
+
+// incidentDetailResponse is GET /api/incidents/{id}.
 type incidentDetailResponse struct {
 	incidentResponse
-	Rule       incidentRuleSnapshot  `json:"rule"`
-	Group      map[string]string     `json:"group"`
-	Range      incidentRangeResponse `json:"range"`
-	NotifiedAt *string               `json:"notified_at"`
-	Activity   []struct{}            `json:"activity"`
-	Notes      []struct{}            `json:"notes"`
+	Rule       incidentRuleSnapshot       `json:"rule"`
+	Group      map[string]string          `json:"group"`
+	Range      incidentRangeResponse      `json:"range"`
+	NotifiedAt *string                    `json:"notified_at"`
+	Activity   []incidentActivityResponse `json:"activity"`
+	Notes      []incidentNoteResponse     `json:"notes"`
 }
 
 type valueCountResponse struct {
@@ -110,6 +156,15 @@ func (s *server) handleIncidentDetail(w http.ResponseWriter, r *http.Request, id
 	if groupBy == nil {
 		groupBy = []string{}
 	}
+	notes, err := s.store.ListIncidentNotes(r.Context(), id)
+	if err != nil {
+		s.internalError(w, "list incident notes failed", err, "incident_id", id)
+		return
+	}
+	noteOut := make([]incidentNoteResponse, 0, len(notes))
+	for _, n := range notes {
+		noteOut = append(noteOut, toIncidentNoteResponse(n))
+	}
 	writeJSON(w, http.StatusOK, incidentDetailResponse{
 		incidentResponse: toIncidentResponse(inc, sc.Rule.Name),
 		Rule: incidentRuleSnapshot{
@@ -119,9 +174,30 @@ func (s *server) handleIncidentDetail(w http.ResponseWriter, r *http.Request, id
 		Group:      group,
 		Range:      incidentRangeResponse{From: formatTime(sc.From), To: formatTime(sc.To)},
 		NotifiedAt: notifiedAt(inc),
-		Activity:   []struct{}{},
-		Notes:      []struct{}{},
+		Activity:   incidentActivity(inc),
+		Notes:      noteOut,
 	})
+}
+
+// handleAddIncidentNote serves POST /api/incidents/{id}/notes.
+func (s *server) handleAddIncidentNote(w http.ResponseWriter, r *http.Request, id string) {
+	var req struct {
+		Text string `json:"text"`
+	}
+	if !decodeJSONBody(w, r, &req) {
+		return
+	}
+	text := strings.TrimSpace(req.Text)
+	if n := utf8.RuneCountInString(text); n < 1 || n > maxIncidentNoteChars {
+		writeError(w, http.StatusBadRequest, "text must be 1 to "+strconv.Itoa(maxIncidentNoteChars)+" characters")
+		return
+	}
+	note, err := s.store.AddIncidentNote(r.Context(), id, actorName(r), text, s.now())
+	if err != nil {
+		s.alarmErr(w, err, "incident not found", "add incident note failed", "incident_id", id)
+		return
+	}
+	writeJSON(w, http.StatusCreated, toIncidentNoteResponse(note))
 }
 
 func notifiedAt(inc store.Incident) *string {

@@ -23,8 +23,10 @@ type AlarmStore interface {
 	DeleteRule(ctx context.Context, id string) error
 	ListIncidents(ctx context.Context, ruleID string, statuses ...string) ([]store.Incident, error)
 	GetIncident(ctx context.Context, id string) (store.Incident, error)
-	AckIncident(ctx context.Context, id string) error
-	ResolveIncident(ctx context.Context, id string, now time.Time) error
+	AckIncidentBy(ctx context.Context, id, by string, at time.Time) error
+	ResolveIncidentBy(ctx context.Context, id, by string, now time.Time) error
+	AddIncidentNote(ctx context.Context, incidentID, author, text string, at time.Time) (store.IncidentNote, error)
+	ListIncidentNotes(ctx context.Context, incidentID string) ([]store.IncidentNote, error)
 	IncidentEvents(ctx context.Context, sc store.IncidentScope, limit, offset int) ([]store.Event, int, error)
 	IncidentBreakdown(ctx context.Context, sc store.IncidentScope) (store.IncidentBreakdown, error)
 	PreviewAlarmRule(ctx context.Context, r store.AlarmRule, rng string, now time.Time) (store.AlarmPreview, error)
@@ -132,6 +134,11 @@ type incidentResponse struct {
 	OpenedAt    string  `json:"opened_at"`
 	LastEventAt string  `json:"last_event_at"`
 	ClosedAt    *string `json:"closed_at"`
+
+	AcknowledgedBy *string `json:"acknowledged_by"`
+	AcknowledgedAt *string `json:"acknowledged_at"`
+	ResolvedBy     *string `json:"resolved_by"`
+	ResolvedAt     *string `json:"resolved_at"`
 }
 
 // incidentStatusName maps a stored incident status to the API status.
@@ -151,8 +158,35 @@ func toIncidentResponse(i store.Incident, ruleName string) incidentResponse {
 	return incidentResponse{
 		ID: i.ID, RuleID: i.RuleID, RuleName: ruleName, GroupKey: i.GroupKey, Status: status,
 		EventCount: i.EventCount, OpenedAt: formatTime(i.OpenedAt), LastEventAt: formatTime(i.LastEventAt),
-		ClosedAt: closed,
+		ClosedAt:       closed,
+		AcknowledgedBy: i.AcknowledgedBy, AcknowledgedAt: optTime(i.AcknowledgedAt),
+		ResolvedBy: i.ResolvedBy, ResolvedAt: optTime(i.ResolvedAt),
 	}
+}
+
+func optTime(t *time.Time) *string {
+	if t == nil {
+		return nil
+	}
+	return formatTimePtr(*t)
+}
+
+// adminTokenActor is the actor recorded for actions made with the admin token.
+const adminTokenActor = "token de administrador"
+
+// actorName is who an incident action is attributed to: the session display
+// name (username when it has none), or the admin token label.
+func actorName(r *http.Request) string {
+	p, ok := principalFrom(r)
+	switch {
+	case !ok:
+		return ""
+	case p.method == methodAdminToken:
+		return adminTokenActor
+	case p.user.DisplayName != "":
+		return p.user.DisplayName
+	}
+	return p.user.Username
 }
 
 func (s *server) internalError(w http.ResponseWriter, msg string, err error, attrs ...any) {
@@ -525,7 +559,7 @@ func (s *server) handleIncidents(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleIncidentSub serves GET /api/incidents/{id}, /events and /breakdown,
-// and POST /api/incidents/{id}/ack and /resolve.
+// and POST /api/incidents/{id}/ack, /resolve and /notes.
 func (s *server) handleIncidentSub(w http.ResponseWriter, r *http.Request) {
 	id, action, ok := strings.Cut(strings.TrimPrefix(r.URL.Path, "/api/incidents/"), "/")
 	if r.Method == http.MethodGet && id != "" {
@@ -540,6 +574,14 @@ func (s *server) handleIncidentSub(w http.ResponseWriter, r *http.Request) {
 			s.handleIncidentBreakdown(w, r, id)
 			return
 		}
+	}
+	if ok && id != "" && action == "notes" {
+		if r.Method != http.MethodPost {
+			methodNotAllowed(w, http.MethodPost)
+			return
+		}
+		s.handleAddIncidentNote(w, r, id)
+		return
 	}
 	if !ok || id == "" || (action != "ack" && action != "resolve") {
 		s.handleNotFound(w, r)
@@ -561,9 +603,9 @@ func (s *server) handleIncidentSub(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case action == "resolve":
-		err = s.store.ResolveIncident(ctx, id, time.Now())
+		err = s.store.ResolveIncidentBy(ctx, id, actorName(r), s.now())
 	case inc.Status == store.IncidentOpen: // ack of an acknowledged incident is a no-op
-		err = s.store.AckIncident(ctx, id)
+		err = s.store.AckIncidentBy(ctx, id, actorName(r), s.now())
 	}
 	if errors.Is(err, store.ErrAlarmNotFound) {
 		// the incident left the eligible state between the read and the update

@@ -7,22 +7,25 @@ sources:
   - control-plane/internal/store/settings.go
   - control-plane/internal/store/migrations/0001_init.sql
   - control-plane/internal/store/migrations/0006_alarm_notifications.sql
+  - control-plane/internal/store/migrations/0016_incident_activity.sql
+  - control-plane/internal/store/incident_notes.go
 verified: 1769dc3
 status: current
 ---
 
 # Data model
 
-The feature owns two tables, `alarm_rules` and `alarm_incidents`
-(`control-plane/internal/store/migrations/0001_init.sql:50-74`), plus a
-notification-silence column set added later
-(`control-plane/internal/store/migrations/0006_alarm_notifications.sql`). SMTP
+The feature owns three tables, `alarm_rules`, `alarm_incidents` and
+`incident_notes` (`control-plane/internal/store/migrations/0001_init.sql:50-74`,
+`0016_incident_activity.sql`), plus a notification-silence column set added
+later (`control-plane/internal/store/migrations/0006_alarm_notifications.sql`). SMTP
 settings live in the generic `settings` key/value table
 (`control-plane/internal/store/settings.go:12-21`).
 
 ```mermaid
 erDiagram
     alarm_rules ||--o{ alarm_incidents : "rule_id"
+    alarm_incidents ||--o{ incident_notes : "incident_id"
     alarm_rules {
         TEXT id PK
         TEXT name
@@ -46,13 +49,25 @@ erDiagram
         TEXT last_event_at
         TEXT closed_at
         TEXT notified_at
+        TEXT acknowledged_by
+        TEXT acknowledged_at
+        TEXT resolved_by
+        TEXT resolved_at
+    }
+    incident_notes {
+        TEXT id PK
+        TEXT incident_id FK
+        TEXT author
+        TEXT text
+        TEXT created_at
     }
 ```
 
-The foreign key is enforced (`_pragma=foreign_keys(1)`,
-`control-plane/internal/store/store.go:60`) and there is no
-`ON DELETE CASCADE`: `DeleteRule` removes the incidents itself in a
-transaction (`control-plane/internal/store/alarms.go:284`).
+The foreign keys are enforced (`_pragma=foreign_keys(1)`,
+`control-plane/internal/store/store.go:60`). `alarm_incidents.rule_id` has no
+`ON DELETE CASCADE`: `DeleteRule` removes the notes and the incidents itself
+in a transaction (`control-plane/internal/store/alarms.go:284`).
+`incident_notes.incident_id` is `ON DELETE CASCADE`.
 
 ## Data dictionary
 
@@ -91,8 +106,26 @@ Nano (`formatTime`, `control-plane/internal/api/handler.go:469`).
 | `alarm_incidents.event_count` | INTEGER NOT NULL | matching events of the group | >= threshold when opened, then the latest breach count | `OpenIncident`, `UpdateIncident` |
 | `alarm_incidents.opened_at` | TEXT NOT NULL | when opened | `timeLayout` | `OpenIncident` |
 | `alarm_incidents.last_event_at` | TEXT NOT NULL | `MAX(occurred_at)` of the group at the latest breach | `timeLayout` | `OpenIncident`, `UpdateIncident` |
-| `alarm_incidents.closed_at` | TEXT | when resolved | `NULL` until resolved | `ResolveIncident` |
+| `alarm_incidents.closed_at` | TEXT | when resolved | `NULL` until resolved | `ResolveIncident`, `ResolveIncidentBy` |
 | `alarm_incidents.notified_at` | TEXT | last successful notification | `NULL` until a notification succeeds | `MarkIncidentNotified` |
+| `alarm_incidents.acknowledged_by` | TEXT | who acknowledged | `NULL` until acknowledged and for incidents that predate migration 0016; otherwise the session display name or `token de administrador` | `AckIncidentBy` |
+| `alarm_incidents.acknowledged_at` | TEXT | when acknowledged | `NULL` as above; `timeLayout` | `AckIncidentBy` |
+| `alarm_incidents.resolved_by` | TEXT | who resolved | `NULL` until resolved and for incidents resolved before migration 0016; otherwise the session display name, `token de administrador` or `sistema` (engine auto-resolve) | `ResolveIncidentBy` |
+| `alarm_incidents.resolved_at` | TEXT | when resolved | `NULL` as above; equals `closed_at` when set | `ResolveIncidentBy` |
+
+### `incident_notes`
+
+| Field | Type | Meaning | Valid values | Who writes it |
+|---|---|---|---|---|
+| `incident_notes.id` | TEXT PRIMARY KEY | note identifier | 32 lowercase hex chars (`newID`) | `AddIncidentNote` (`incident_notes.go`) |
+| `incident_notes.incident_id` | TEXT NOT NULL REFERENCES `alarm_incidents(id)` ON DELETE CASCADE | owning incident | an existing incident id | `AddIncidentNote` |
+| `incident_notes.author` | TEXT NOT NULL | who wrote it | session display name or `token de administrador` | `AddIncidentNote` |
+| `incident_notes.text` | TEXT NOT NULL | note body | 1 to 2000 characters after trim (checked by the API, `handleAddIncidentNote`) | `AddIncidentNote` |
+| `incident_notes.created_at` | TEXT NOT NULL | when added | `timeLayout` | `AddIncidentNote` |
+
+Migration `0016_incident_activity.sql` is additive: existing incidents keep the
+new `alarm_incidents` columns `NULL`. Notes are listed oldest first using
+`idx_incident_notes_incident_id (incident_id, created_at)`.
 
 Only `idx_alarm_incidents_rule_id` exists (`0001_init.sql:74`). There is no
 unique index for an active incident; uniqueness of one active incident per
