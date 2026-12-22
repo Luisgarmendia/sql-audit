@@ -25,6 +25,7 @@
   import SettingsView from "./lib/SettingsView.svelte";
   import Overview from "./lib/Overview.svelte";
   import ThemeToggle from "./lib/ThemeToggle.svelte";
+  import UpdateNotice from "./lib/UpdateNotice.svelte";
   import UserMenu from "./lib/UserMenu.svelte";
 
   const initial = parseUrlState(typeof window !== "undefined" ? window.location.search : "");
@@ -1243,6 +1244,7 @@
       >
         ↻ {t("common.refresh")}
       </button>
+      <UpdateNotice />
       <ThemeToggle />
       <button
         type="button"

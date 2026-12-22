@@ -1,5 +1,6 @@
 import { auth, clearToken, getToken } from "./auth.svelte.js";
 import { t } from "./i18n.svelte.js";
+import { parseContentDispositionFilename } from "./update.js";
 
 export const EXPIRED_MESSAGE = "Session expired or token rejected";
 
@@ -63,17 +64,7 @@ export async function apiJSON(path, { signal, token, method = "GET", body } = {}
 }
 
 function filenameFrom(res) {
-  const header = res.headers.get("Content-Disposition") || "";
-  const star = /filename\*=UTF-8''([^;]+)/i.exec(header);
-  if (star) {
-    try {
-      return decodeURIComponent(star[1].trim());
-    } catch {
-      /* fall through to the plain filename */
-    }
-  }
-  const plain = /filename="?([^";]+)"?/i.exec(header);
-  return plain ? plain[1].trim() : "";
+  return parseContentDispositionFilename(res.headers.get("Content-Disposition") || "");
 }
 
 // Authenticated binary download. Resolves to { blob, filename } (filename is
@@ -88,6 +79,24 @@ export async function apiDownload(path, { signal, method = "GET", body } = {}) {
   const res = await fetch(path, { ...init, headers: authHeaders(undefined, headers) });
   if (!res.ok) throw await failFrom(res);
   return { blob: await res.blob(), filename: filenameFrom(res) };
+}
+
+// Trigger a browser download through an object URL and revoke it afterwards.
+// Used where the console must not open the save picker (installer download).
+export function downloadViaObjectUrl(filename, blob) {
+  const suggested = filename || "download";
+  const url = URL.createObjectURL(blob);
+  try {
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = suggested;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+  return { filename: suggested };
 }
 
 // Save a blob to disk. Uses the browser save picker when available (Chromium
@@ -119,13 +128,5 @@ export async function downloadBlob(filename, blob) {
     }
     return { filename: handle.name || suggested };
   }
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = suggested;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  return { filename: suggested };
+  return downloadViaObjectUrl(suggested, blob);
 }
