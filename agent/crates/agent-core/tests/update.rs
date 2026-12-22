@@ -443,7 +443,8 @@ async fn unreachable_server_is_logged_without_stopping_the_agent() {
         )
         .with_check_interval(Duration::from_millis(10));
         let (tx, rx) = watch::channel(false);
-        let task = tokio::spawn(async move { updater.run(rx).await });
+        let (_target_tx, target_rx) = watch::channel(None);
+        let task = tokio::spawn(async move { updater.run(rx, target_rx).await });
 
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(
@@ -468,7 +469,8 @@ async fn checks_on_startup_then_waits_the_interval_and_retries_after_failures() 
         let updater = make_updater(addr, tls.clone(), "0.1.0", staging.path())
             .with_check_interval(Duration::from_secs(30));
         let (tx, rx) = watch::channel(false);
-        let task = tokio::spawn(async move { updater.run(rx).await });
+        let (_target_tx, target_rx) = watch::channel(None);
+        let task = tokio::spawn(async move { updater.run(rx, target_rx).await });
         wait_until(|| state.info_calls.load(Ordering::SeqCst) >= 1).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(state.info_calls.load(Ordering::SeqCst), 1);
@@ -487,9 +489,43 @@ async fn checks_on_startup_then_waits_the_interval_and_retries_after_failures() 
         let updater = make_updater(addr, tls, "0.1.0", staging.path())
             .with_check_interval(Duration::from_millis(10));
         let (tx, rx) = watch::channel(false);
-        let task = tokio::spawn(async move { updater.run(rx).await });
+        let (_target_tx, target_rx) = watch::channel(None);
+        let task = tokio::spawn(async move { updater.run(rx, target_rx).await });
         wait_until(|| state.info_calls.load(Ordering::SeqCst) >= 3).await;
         tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("updater did not stop")
+            .unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_named_target_stages_immediately_instead_of_waiting_the_interval() {
+    bounded(async {
+        // Nothing newer at startup, so only a target-driven check can stage.
+        let (addr, state, tls, _keep) = start_server(Served::new("0.1.0")).await;
+        let staging = tempfile::tempdir().unwrap();
+        let updater = make_updater(addr, tls, "0.1.0", staging.path())
+            .with_check_interval(Duration::from_secs(3600));
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (target_tx, target_rx) = watch::channel(None);
+        let task = tokio::spawn(async move { updater.run(shutdown_rx, target_rx).await });
+        wait_until(|| state.info_calls.load(Ordering::SeqCst) >= 1).await;
+
+        // The operator names the version the server now serves.
+        state.served.lock().unwrap().info.version = "0.2.0".into();
+        target_tx.send(Some("0.2.0".into())).unwrap();
+
+        wait_until(|| staging.path().join("staged.json").exists()).await;
+        let meta: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(staging.path().join("staged.json")).unwrap())
+                .unwrap();
+        assert_eq!(meta["version"], "0.2.0");
+        assert_eq!(state.download_calls.load(Ordering::SeqCst), 1);
+
+        shutdown_tx.send(true).unwrap();
         tokio::time::timeout(Duration::from_secs(5), task)
             .await
             .expect("updater did not stop")

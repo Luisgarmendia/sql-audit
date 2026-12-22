@@ -60,7 +60,10 @@ pub use sqlserver_inventory::{
     INVENTORY_BATCH_TABLES, INVENTORY_INTERVAL, INVENTORY_TIMEOUT,
 };
 pub use sqlserver_map::{category_selected, classify, normalize, AuditRow};
-pub use update::{staging_dir, AgentUpdater, StagedUpdate, UpdateError, UPDATE_CHECK_INTERVAL};
+pub use update::{
+    staging_dir, AgentUpdater, ApplyOutcome, ApplyRequest, ApplyStep, StagedUpdate, UpdateError,
+    UPDATE_CHECK_INTERVAL,
+};
 
 /// Generated gRPC/protobuf types for the `audit.v1` contract.
 #[allow(clippy::all, clippy::pedantic)]
