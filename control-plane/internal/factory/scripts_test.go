@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -162,6 +163,133 @@ func TestServerSpecScript(t *testing.T) {
 	}
 	if _, err := GenerateScript(scriptInst(), "server-spec", map[string]string{"categories": "bogus"}, scriptNow); !isValidation(err) {
 		t.Errorf("bad category err = %v", err)
+	}
+}
+
+var specAdd = regexp.MustCompile(`(?m)^\s*ADD \(([A-Z0-9_]+)\)`)
+
+// createServerSpecGroups lists the ADD action groups of the first
+// CREATE SERVER AUDIT SPECIFICATION block, in order.
+func createServerSpecGroups(t *testing.T, out string) []string {
+	t.Helper()
+	start := strings.Index(out, "CREATE SERVER AUDIT SPECIFICATION")
+	if start < 0 {
+		t.Fatalf("no CREATE SERVER AUDIT SPECIFICATION:\n%s", out)
+	}
+	end := strings.Index(out[start:], "WITH (STATE = ON);")
+	if end < 0 {
+		t.Fatalf("unterminated CREATE SERVER AUDIT SPECIFICATION:\n%s", out)
+	}
+	var groups []string
+	for _, m := range specAdd.FindAllStringSubmatch(out[start:start+end], -1) {
+		groups = append(groups, m[1])
+	}
+	return groups
+}
+
+func TestServerSpecServerOperationGroup(t *testing.T) {
+	want := []string{"BACKUP_RESTORE_GROUP", "SERVER_STATE_CHANGE_GROUP", "SERVER_OPERATION_GROUP"}
+	out := gen(t, scriptInst(), "server-spec", map[string]string{"categories": "admin"})
+	if got := createServerSpecGroups(t, out); !slices.Equal(got, want) {
+		t.Fatalf("admin groups = %v, want %v\n%s", got, want, out)
+	}
+	// The branch that adds missing groups to an existing specification must
+	// request each group exactly once too.
+	start := strings.Index(out, "INSERT INTO @wanted (group_name) VALUES")
+	if start < 0 {
+		t.Fatalf("no @wanted block:\n%s", out)
+	}
+	end := strings.Index(out[start:], "DECLARE @group")
+	if end < 0 {
+		t.Fatalf("unterminated @wanted block:\n%s", out)
+	}
+	wanted := out[start : start+end]
+	for _, group := range want {
+		if n := strings.Count(wanted, "("+nlit(group)+")"); n != 1 {
+			t.Errorf("@wanted has %s %d times, want 1", group, n)
+		}
+	}
+	for _, category := range []string{"login", "permission", "ddl", "dml"} {
+		out := gen(t, scriptInst(), "server-spec", map[string]string{"categories": category})
+		if slices.Contains(createServerSpecGroups(t, out), "SERVER_OPERATION_GROUP") {
+			t.Errorf("category %s includes SERVER_OPERATION_GROUP", category)
+		}
+	}
+}
+
+func TestServerSpecAuditsXpCmdshellExecution(t *testing.T) {
+	out := gen(t, scriptInst(), "server-spec", nil)
+	for _, want := range []string{
+		"USE [master];",
+		"IF DB_ID(N'master') IS NULL OR DB_ID() <> DB_ID(N'master')",
+		"THROW 50007",
+		"DECLARE @audit_guid uniqueidentifier = (SELECT audit_guid FROM sys.server_audits WHERE name = N'SqlAuditPlatform')",
+		"IF @audit_guid IS NULL",
+		"THROW 50004",
+		"WHERE name = N'SqlAuditPlatform_DB' AND (audit_guid IS NULL OR audit_guid <> @audit_guid)",
+		"THROW 50005",
+		"FROM sys.database_audit_specifications WHERE audit_guid = @audit_guid",
+		"IF @spec_id IS NULL",
+		"CREATE DATABASE AUDIT SPECIFICATION [SqlAuditPlatform_DB]",
+		"FOR SERVER AUDIT [SqlAuditPlatform]",
+		"ADD (EXECUTE ON OBJECT::sys.xp_cmdshell BY public)",
+		"ELSE",
+		"PRINT N'Reusing database audit specification ' + QUOTENAME(@spec_name)",
+		"N'ALTER DATABASE AUDIT SPECIFICATION ' + QUOTENAME(@spec_name)",
+		"sys.database_audit_specification_details",
+		"DECLARE @object_id int = OBJECT_ID(N'sys.xp_cmdshell')",
+		"THROW 50008",
+		"class_desc = N'OBJECT'",
+		"major_id = @object_id",
+		"minor_id = 0",
+		"audited_principal_id = DATABASE_PRINCIPAL_ID(N'public')",
+		"audit_action_name = N'EXECUTE'",
+		"WITH (STATE = OFF)",
+		"WITH (STATE = ON)",
+		"BEGIN CATCH",
+		"THROW;",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q\n%s", want, out)
+		}
+	}
+	if n := strings.Count(out, "CREATE DATABASE AUDIT SPECIFICATION"); n != 1 {
+		t.Errorf("CREATE DATABASE AUDIT SPECIFICATION appears %d times, want 1", n)
+	}
+	if n := strings.Count(out, "EXECUTE ON OBJECT::sys.xp_cmdshell BY public"); n != 2 {
+		t.Errorf("xp_cmdshell rule appears %d times (create and additive alter), want 2", n)
+	}
+
+	// USE, guards and every audit change stay in one batch: a GO would let a
+	// client keep going after a failed guard.
+	idx := strings.LastIndex(out, "USE [master];")
+	if idx < 0 {
+		t.Fatal("no USE [master];")
+	}
+	batch := strings.TrimSpace(out[idx+len("USE [master];"):])
+	batch = strings.TrimSpace(strings.TrimSuffix(batch, "GO"))
+	if regexp.MustCompile(`(?im)^\s*GO\s*$`).MatchString(batch) {
+		t.Errorf("batch separator inside the guarded master block:\n%s", batch)
+	}
+	rest := batch
+	for _, step := range []string{
+		"IF DB_ID(N'master') IS NULL OR DB_ID() <> DB_ID(N'master')", "THROW",
+		"IF @audit_guid IS NULL", "THROW",
+		"WHERE name = N'SqlAuditPlatform_DB'", "THROW",
+		"@spec_id = database_specification_id", "@spec_name = name", "WHERE audit_guid = @audit_guid",
+		"IF @spec_id IS NULL", "CREATE DATABASE AUDIT SPECIFICATION [SqlAuditPlatform_DB]",
+		"ADD (EXECUTE ON OBJECT::sys.xp_cmdshell BY public)",
+		"ELSE", "N'ALTER DATABASE AUDIT SPECIFICATION ' + QUOTENAME(@spec_name)", "IF NOT EXISTS", "sys.database_audit_specification_details",
+		"class_desc = N'OBJECT'", "major_id = @object_id", "minor_id = 0",
+		"audited_principal_id = DATABASE_PRINCIPAL_ID(N'public')", "audit_action_name = N'EXECUTE'",
+		"WITH (STATE = OFF)", "EXEC (@alter + N' ADD (EXECUTE ON OBJECT::sys.xp_cmdshell BY public);')",
+		"BEGIN CATCH", "WITH (STATE = ON)", "THROW;", "END CATCH",
+	} {
+		_, after, found := strings.Cut(rest, step)
+		if !found {
+			t.Fatalf("missing or out of order: %q\n%s", step, out)
+		}
+		rest = after
 	}
 }
 
