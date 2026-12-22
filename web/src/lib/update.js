@@ -1,6 +1,18 @@
 // Pure helpers for the console update notice. No DOM and no fetch here: the
 // component and the tests share exactly the same parsing and decisions.
 
+// Forces a fresh check on the host (POST /api/update/check). A viewer gets 403
+// there, so that case reads the cached GET /api/update instead. `fetchJSON` is
+// apiJSON (injected so the decision is testable without fetch).
+export async function checkUpdateStatus(fetchJSON) {
+  try {
+    return await fetchJSON("/api/update/check", { method: "POST" });
+  } catch (err) {
+    if (err?.status !== 403) throw err;
+    return fetchJSON("/api/update");
+  }
+}
+
 const INSTALLER_PREFIX = "sqlaudit-platform-setup-";
 
 // Installer name suggested when the server sends no usable
