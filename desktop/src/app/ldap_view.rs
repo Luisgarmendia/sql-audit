@@ -288,6 +288,17 @@ impl ControlPlane {
                 row = row.child(tag("sugerido", theme().warn));
             }
             section = section.child(row);
+            if index == ldap::SERVER {
+                section = section.child(
+                    div()
+                        .ml(px(232.0))
+                        .w(px(INPUT_WIDTH))
+                        .text_size(px(10.5))
+                        .text_color(rgb(theme().faint))
+                        .whitespace_normal()
+                        .child(ldap::SERVER_HELP),
+                );
+            }
         }
         section = section.child(heading("2 · Cuenta de servicio"));
         for index in [ldap::BIND_USER, ldap::BIND_PASSWORD] {
@@ -428,6 +439,18 @@ impl ControlPlane {
                     .child(message.text.clone()),
             );
         }
+        if let Some(host) = &state.cert_host {
+            section = section.child(
+                div().pt(px(4.0)).child(
+                    action_button("ldap-use-cert-host", format!("Usar {host}"), theme().accent)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            window.focus(&this.focus_handle, cx);
+                            this.ldap.use_cert_host();
+                            cx.notify();
+                        })),
+                ),
+            );
+        }
         section.child(note)
     }
 
@@ -505,11 +528,15 @@ impl ControlPlane {
             .px(px(8.0))
             .py(px(4.0))
             .border_1()
-            .border_color(rgb(if active {
-                theme().sel_bar
-            } else {
-                theme().line2
-            }))
+            .border_color(rgb(
+                if index == ldap::BIND_PASSWORD && state.password_error {
+                    theme().danger
+                } else if active {
+                    theme().sel_bar
+                } else {
+                    theme().line2
+                },
+            ))
             .rounded_sm()
             .bg(rgb(if active {
                 theme().selection

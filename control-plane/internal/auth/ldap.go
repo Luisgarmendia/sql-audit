@@ -87,7 +87,7 @@ func dial(cfg Config) (*ldap.Conn, error) {
 	if !strings.EqualFold(u.Scheme, "ldaps") {
 		if err := conn.StartTLS(tc); err != nil {
 			_ = conn.Close()
-			return nil, &DirectoryError{Code: CodeTLS, Err: fmt.Errorf("start tls: %w", err)}
+			return nil, starttlsError(fmt.Errorf("start tls: %w", err))
 		}
 	}
 	return conn, nil

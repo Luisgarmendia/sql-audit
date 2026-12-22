@@ -39,6 +39,9 @@ type GroupSearcher interface {
 type DirectoryError struct {
 	Code string
 	Err  error
+	// CertHosts lists the host names the server certificate is valid for when
+	// the failure is a TLS hostname mismatch; empty otherwise.
+	CertHosts []string
 }
 
 func (e *DirectoryError) Error() string { return e.Err.Error() }
@@ -54,6 +57,51 @@ func ErrorCode(err error) string {
 	return CodeDirectoryError
 }
 
+// maxCertHosts caps how many certificate names an error reports.
+const maxCertHosts = 5
+
+// CertHosts returns the certificate host names carried by a TLS hostname
+// mismatch error, or nil for any other error.
+func CertHosts(err error) []string {
+	var de *DirectoryError
+	if errors.As(err, &de) {
+		return de.CertHosts
+	}
+	return nil
+}
+
+// certHosts returns the DNS names of the certificate in a hostname mismatch
+// (deduplicated, at most maxCertHosts), falling back to the subject CN when it
+// has no SAN DNS names.
+func certHosts(err error) []string {
+	var hostname x509.HostnameError
+	if !errors.As(err, &hostname) || hostname.Certificate == nil {
+		return nil
+	}
+	names := hostname.Certificate.DNSNames
+	if len(names) == 0 && hostname.Certificate.Subject.CommonName != "" {
+		names = []string{hostname.Certificate.Subject.CommonName}
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, n := range names {
+		if n == "" || seen[n] {
+			continue
+		}
+		seen[n] = true
+		out = append(out, n)
+		if len(out) == maxCertHosts {
+			break
+		}
+	}
+	return out
+}
+
+// starttlsError tags a StartTLS failure as a TLS problem.
+func starttlsError(err error) error {
+	return &DirectoryError{Code: CodeTLS, Err: err, CertHosts: certHosts(err)}
+}
+
 // connectError tags a dial failure as a certificate/TLS problem or as an
 // unreachable server.
 func connectError(err error) error {
@@ -66,7 +114,7 @@ func connectError(err error) error {
 	)
 	if errors.As(err, &unknown) || errors.As(err, &hostname) || errors.As(err, &invalid) ||
 		errors.As(err, &verify) || errors.As(err, &record) {
-		return &DirectoryError{Code: CodeTLS, Err: err}
+		return &DirectoryError{Code: CodeTLS, Err: err, CertHosts: certHosts(err)}
 	}
 	return &DirectoryError{Code: CodeUnreachable, Err: err}
 }
