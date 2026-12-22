@@ -177,6 +177,8 @@ Timestamps are UTC RFC3339Nano (`handler.go:469`).
   `event_count`, `events_by_category`, `agents_online`, `last_event_at`,
   `version` (`overviewResponse`). `agents_online` is scoped by `instance`, or
   by every instance that has the requested `database` (`handler.go:handleOverview`).
+  `agents_health` (additive) is `{"warn": n, "critical": n}`: the agents in scope
+  whose audit health status is `warn` / `critical` (see `GET /api/agents`).
 - **Dashboard.** Query: `range` (`1h`, `24h`, `7d`, `30d`, `all`; default
   `24h`), `instance`, `database`. An invalid range is 400
   `{"error":"range must be 1h, 24h, 7d, 30d or all"}` (`dashboard.go:153`).
@@ -328,6 +330,16 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   `online` means the agent was seen within `agentOnlineWindow` (2 minutes,
   `handler.go:70`). `update_target` is the version the operator asked the
   agent to update to, empty when none; the other fields are unchanged.
+  `health` (additive) is the audit health from the agent's last heartbeat:
+  `status` (`ok`, `warn`, `critical` or `unknown`), `reasons[]`
+  (`code`, Spanish `message`, `path`), `audits[]` (`path`, `audit_name`,
+  `enabled`, `status_desc`, `newest_event_at`, `lag_seconds`,
+  `disk_free_bytes`, `disk_total_bytes`, `last_error` `{code, message}`; unmeasured
+  values are `null`) and `reported_at`. An agent that never reported (older agent)
+  is `unknown` with the single reason `no_data` ("sin datos de salud"), empty
+  `audits` and `reported_at` null. Reason codes: `audit_disabled`,
+  `audit_stopped`, `read_error`, `lag`, `disk_low`, `no_data`. Rules and
+  thresholds: `docs/features/agents/README.md`.
 - **Agent update target.** `POST /api/agents/{id}/update` (admin; `{id}` is the
   agent `id` of `GET /api/agents`) sets the agent's update target to the version of the
   agent binary the control plane currently serves (the version that binary

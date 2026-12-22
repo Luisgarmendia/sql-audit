@@ -1,0 +1,144 @@
+// Package health turns the audit health an agent reports into an operator
+// status. It is pure: no I/O, no clock.
+package health
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/sqlaudit/control-plane/internal/store"
+)
+
+// Statuses, from best to worst (unknown means no report yet).
+const (
+	StatusOK       = "ok"
+	StatusWarn     = "warn"
+	StatusCritical = "critical"
+	StatusUnknown  = "unknown"
+)
+
+// Stable machine codes of a Reason.
+const (
+	CodeNoData        = "no_data"
+	CodeAuditDisabled = "audit_disabled"
+	CodeAuditStopped  = "audit_stopped"
+	CodeReadError     = "read_error"
+	CodeLag           = "lag"
+	CodeDiskLow       = "disk_low"
+)
+
+// Thresholds (fixed for now; configurable later).
+const (
+	lagWarnSeconds     = 15 * 60
+	lagCriticalSeconds = 60 * 60
+	diskWarnBytes      = int64(2) << 30
+	diskCriticalBytes  = int64(512) << 20
+)
+
+// Reason is one finding: a stable code, a Spanish message for operators and the
+// audit path it refers to (empty for agent-wide reasons).
+type Reason struct {
+	Code    string
+	Message string
+	Path    string
+}
+
+// Result is the status of an agent and the reasons behind it.
+type Result struct {
+	Status  string
+	Reasons []Reason
+}
+
+// Evaluate computes the agent status from its reported audits. Lag is only
+// judged while the agent is online (an offline agent cannot have fresh data).
+// No audits means the agent never reported: unknown.
+func Evaluate(audits []store.AuditHealth, online bool) Result {
+	if len(audits) == 0 {
+		return Result{Status: StatusUnknown, Reasons: []Reason{{Code: CodeNoData, Message: "sin datos de salud"}}}
+	}
+	res := Result{Status: StatusOK}
+	var ranks []int
+	add := func(status string, r Reason) {
+		res.Reasons = append(res.Reasons, r)
+		ranks = append(ranks, rank(status))
+		if rank(status) > rank(res.Status) {
+			res.Status = status
+		}
+	}
+	for _, a := range audits {
+		name := a.AuditName
+		if name == "" {
+			name = a.Path
+		}
+		switch {
+		case a.Enabled != nil && !*a.Enabled:
+			add(StatusCritical, Reason{CodeAuditDisabled, fmt.Sprintf("La auditoría «%s» está deshabilitada", name), a.Path})
+		case a.StatusDesc != nil && !strings.EqualFold(*a.StatusDesc, "STARTED"):
+			add(StatusCritical, Reason{CodeAuditStopped, fmt.Sprintf("La auditoría «%s» no está iniciada (estado %s)", name, *a.StatusDesc), a.Path})
+		}
+		if (a.LastErrorCode != nil && *a.LastErrorCode != 0) || (a.LastErrorMessage != nil && *a.LastErrorMessage != "") {
+			add(StatusCritical, Reason{CodeReadError, "Error al leer los archivos de auditoría" + errorDetail(a), a.Path})
+		}
+		if online && a.LagSeconds != nil && *a.LagSeconds > lagWarnSeconds {
+			st := StatusWarn
+			if *a.LagSeconds > lagCriticalSeconds {
+				st = StatusCritical
+			}
+			add(st, Reason{CodeLag, fmt.Sprintf("Sin eventos nuevos hace %d min", *a.LagSeconds/60), a.Path})
+		}
+		if a.DiskFreeBytes != nil && *a.DiskFreeBytes < diskWarnBytes {
+			st := StatusWarn
+			if *a.DiskFreeBytes < diskCriticalBytes {
+				st = StatusCritical
+			}
+			add(st, Reason{CodeDiskLow, "Poco espacio en disco: " + diskDetail(a), a.Path})
+		}
+	}
+	// Worst first; audit order is kept among equals.
+	idx := make([]int, len(ranks))
+	for i := range idx {
+		idx[i] = i
+	}
+	sort.SliceStable(idx, func(i, j int) bool { return ranks[idx[i]] > ranks[idx[j]] })
+	sorted := make([]Reason, len(idx))
+	for i, k := range idx {
+		sorted[i] = res.Reasons[k]
+	}
+	res.Reasons = sorted
+	return res
+}
+
+func rank(status string) int {
+	switch status {
+	case StatusCritical:
+		return 2
+	case StatusWarn:
+		return 1
+	}
+	return 0
+}
+
+func errorDetail(a store.AuditHealth) string {
+	var parts []string
+	if a.LastErrorCode != nil {
+		parts = append(parts, fmt.Sprintf("código %d", *a.LastErrorCode))
+	}
+	if a.LastErrorMessage != nil && *a.LastErrorMessage != "" {
+		parts = append(parts, *a.LastErrorMessage)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(parts, ": ") + ")"
+}
+
+// diskDetail formats the free space, with its percentage only when the total is known.
+func diskDetail(a store.AuditHealth) string {
+	free := float64(*a.DiskFreeBytes) / (1 << 30)
+	s := fmt.Sprintf("%.1f GB libres", free)
+	if a.DiskTotalBytes != nil && *a.DiskTotalBytes > 0 {
+		s += fmt.Sprintf(" (%d %%)", *a.DiskFreeBytes*100 / *a.DiskTotalBytes)
+	}
+	return s
+}
