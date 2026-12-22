@@ -55,7 +55,7 @@ const TEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 const URL_REQUIRED: &str = "El dominio o servidor es obligatorio para habilitar el directorio";
 pub(crate) const SERVER_FORMAT: &str =
-    "Escribe solo el dominio o servidor (por ejemplo zamorano.local), sin ldap:// ni rutas";
+    "Escribe solo el nombre del servidor (por ejemplo dc01.zamorano.local), sin ldap:// ni rutas";
 pub const GROUP_QUERY_SHORT: &str = "Escribe al menos 2 letras del nombre del grupo para buscarlo";
 pub const GROUP_QUERY_LONG: &str = "Escribe como máximo 128 caracteres para buscar el grupo";
 pub const GROUP_NEEDS_SAVE: &str = "Guarda el servidor y la cuenta de servicio para buscar grupos; también puedes escribir el DN completo";
@@ -65,6 +65,15 @@ pub(crate) const PLAIN_LDAP: &str =
     "ldap:// sin StartTLS se rechaza (las contraseñas viajarían en claro): usa ldaps:// o activa StartTLS";
 pub(crate) const HOURS_INVALID: &str =
     "Las horas de sesión deben ser un número entero entre 1 y 720";
+pub const SERVER_LABEL: &str = "Servidor (controlador de dominio)";
+pub const SERVER_PLACEHOLDER: &str = "dc01.zamorano.local";
+pub const SERVER_HELP: &str =
+    "Usá el nombre que figura en el certificado del controlador de dominio, no solo el dominio.";
+pub const SAVED_DISABLED: &str = "Guardado sin habilitar: elegí al menos un grupo y volvé a guardar para habilitar el directorio.";
+pub const PASSWORD_CHANGED: &str =
+    "Cambiaste el servidor o la cuenta: volvé a escribir la contraseña de la cuenta de servicio.";
+/// Text of the server's rejection for a changed endpoint without a password.
+const SERVER_PASSWORD_REQUIRED: &str = "bind_password required when url or bind_dn changes";
 const UNSAVED_TEST: &str = "Hay cambios sin guardar: pulsa Guardar (Ctrl+Enter) y luego Probar; la prueba usa la configuración guardada";
 const UNCONFIGURED_TEST: &str = "Configura y guarda el servidor antes de probar";
 
@@ -207,10 +216,48 @@ fn code_message(code: &str) -> Option<&'static str> {
 /// Plain-language text for an API error: the `code` when known, else the
 /// existing message mapping (raw text when unmapped).
 pub fn map_directory_error(error: &api::ApiError) -> String {
+    if error.message.contains(SERVER_PASSWORD_REQUIRED) {
+        return PASSWORD_CHANGED.to_string();
+    }
     match error.code.as_deref().and_then(code_message) {
         Some(message) => message.to_string(),
         None => auth::map_error(&error.message),
     }
+}
+
+/// A failed directory call: the plain-language `text` and, for a `tls`
+/// hostname mismatch, the DNS names the certificate is valid for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirError {
+    pub text: String,
+    pub cert_hosts: Vec<String>,
+}
+
+impl From<String> for DirError {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            cert_hosts: Vec::new(),
+        }
+    }
+}
+
+/// [`map_directory_error`] plus `cert_hosts`, kept only for code `tls`.
+pub fn directory_error(error: &api::ApiError) -> DirError {
+    let tls = error.code.as_deref() == Some("tls");
+    DirError {
+        text: map_directory_error(error),
+        cert_hosts: if tls {
+            error.cert_hosts.clone()
+        } else {
+            Vec::new()
+        },
+    }
+}
+
+/// "El certificado es para <host>, no para <server>".
+fn cert_message(host: &str, server: &str) -> String {
+    format!("El certificado es para {host}, no para {server}")
 }
 
 /// `GET /api/settings/ldap` (also the `PUT` response). The bind password is
@@ -528,7 +575,7 @@ pub fn parse_test_response(body: &[u8]) -> Result<TestUser, String> {
 /// Hint of an empty field; the DN base shows what is used when left empty.
 pub fn placeholder(index: usize, server: &str) -> Option<String> {
     let text = match index {
-        SERVER => "zamorano.local o dc01.zamorano.local",
+        SERVER => SERVER_PLACEHOLDER,
         ADV_URL => "solo si el servidor no encaja arriba, p. ej. ldaps://dc:636",
         CA_PEM => "opcional · certificado(s) CA en formato PEM",
         BIND_PASSWORD => PASSWORD_PLACEHOLDER,
@@ -545,15 +592,9 @@ pub fn placeholder(index: usize, server: &str) -> Option<String> {
 }
 
 pub fn fetch(base: &str, token: &str, tls: &TlsConfig) -> Result<LdapSettings, String> {
-    parse_settings(&send(
-        base,
-        token,
-        tls,
-        "GET",
-        SETTINGS_PATH,
-        None,
-        TIMEOUT,
-    )?)
+    let body =
+        send(base, token, tls, "GET", SETTINGS_PATH, None, TIMEOUT).map_err(|error| error.text)?;
+    parse_settings(&body)
 }
 
 pub fn update(
@@ -561,16 +602,9 @@ pub fn update(
     token: &str,
     tls: &TlsConfig,
     body: &Value,
-) -> Result<LdapSettings, String> {
-    parse_settings(&send(
-        base,
-        token,
-        tls,
-        "PUT",
-        SETTINGS_PATH,
-        Some(body),
-        TIMEOUT,
-    )?)
+) -> Result<LdapSettings, DirError> {
+    let body = send(base, token, tls, "PUT", SETTINGS_PATH, Some(body), TIMEOUT)?;
+    parse_settings(&body).map_err(DirError::from)
 }
 
 /// Sends the test login and zeroes the password in `body` afterwards.
@@ -579,7 +613,7 @@ pub fn send_test(
     token: &str,
     tls: &TlsConfig,
     body: &mut Value,
-) -> Result<TestUser, String> {
+) -> Result<TestUser, DirError> {
     let result = send(
         base,
         token,
@@ -590,7 +624,7 @@ pub fn send_test(
         TEST_TIMEOUT,
     );
     auth::wipe_passwords(body);
-    parse_test_response(&result?)
+    parse_test_response(&result?).map_err(DirError::from)
 }
 
 fn send(
@@ -601,9 +635,9 @@ fn send(
     path: &str,
     body: Option<&Value>,
     timeout: Duration,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, DirError> {
     api::send_request_coded(base, token, tls, method, path, body, timeout)
-        .map_err(|error| map_directory_error(&error))
+        .map_err(|error| directory_error(&error))
 }
 
 /// Searches AD groups by name with the saved server and service account.
@@ -612,9 +646,10 @@ pub fn search_groups(
     token: &str,
     tls: &TlsConfig,
     query: &str,
-) -> Result<GroupSearch, String> {
+) -> Result<GroupSearch, DirError> {
     let path = format!("{GROUPS_PATH}?q={}", api::encode_query_value(query));
-    parse_groups(&send(base, token, tls, "GET", &path, None, TEST_TIMEOUT)?)
+    let body = send(base, token, tls, "GET", &path, None, TEST_TIMEOUT)?;
+    parse_groups(&body).map_err(DirError::from)
 }
 
 /// What the view must do after a key press.
@@ -645,6 +680,13 @@ pub struct LdapForm {
     pub searching: bool,
     /// The DN base shown is the suggested one (marked "sugerido").
     pub base_suggested: bool,
+    /// The save was sent with "Habilitado" off because no group is chosen.
+    downgraded: bool,
+    /// The service password must be typed again (changed server or account):
+    /// the password field is highlighted.
+    pub password_error: bool,
+    /// First certificate host of a `tls` mismatch, offered as "Usar <host>".
+    pub cert_host: Option<String>,
     /// A typed DN being checked: the search found it or not.
     verify_dn: Option<String>,
     group_generation: u64,
@@ -658,7 +700,7 @@ impl Default for LdapForm {
         Self {
             form: MiniForm::new(vec![
                 toggle("Habilitado"),
-                MiniField::text("Dominio o servidor", ""),
+                MiniField::text(SERVER_LABEL, ""),
                 MiniField::choice(
                     "Seguridad",
                     Security::Ldaps.label(),
@@ -691,6 +733,9 @@ impl Default for LdapForm {
             group_field: ADMIN_GROUP,
             searching: false,
             base_suggested: false,
+            downgraded: false,
+            password_error: false,
+            cert_host: None,
             verify_dn: None,
             group_generation: 0,
             generation: 0,
@@ -848,7 +893,7 @@ impl LdapForm {
             self.clear_groups();
             self.searching = true;
             self.group_field = field;
-            self.message = None;
+            self.clear_message();
             self.verify_dn = text.contains('=').then_some(text);
             return Some((query, self.group_generation));
         };
@@ -856,13 +901,13 @@ impl LdapForm {
         None
     }
 
-    pub fn finish_group_search(&mut self, generation: u64, result: Result<GroupSearch, String>) {
+    pub fn finish_group_search(&mut self, generation: u64, result: Result<GroupSearch, DirError>) {
         if generation != self.group_generation {
             return;
         }
         self.searching = false;
         match (result, self.verify_dn.take()) {
-            (Err(text), _) => self.message = Some(Message::error(text)),
+            (Err(error), _) => self.fail(error),
             (Ok(found), Some(dn)) => {
                 let exists = found.groups.iter().any(|g| g.dn.eq_ignore_ascii_case(&dn));
                 self.message = Some(if exists {
@@ -888,7 +933,7 @@ impl LdapForm {
         if let Some(group) = self.groups.get(index).cloned() {
             self.form.fields[self.group_field].set_value(group.dn);
             self.clear_groups();
-            self.message = None;
+            self.clear_message();
         }
     }
 
@@ -911,12 +956,26 @@ impl LdapForm {
         if self.saving {
             return None;
         }
-        match update_body(&self.draft()) {
+        let mut draft = self.draft();
+        // Saving the server and account never needs a group: enabling waits.
+        self.downgraded = draft.enabled
+            && draft.admin_group.trim().is_empty()
+            && draft.viewer_group.trim().is_empty();
+        if self.downgraded {
+            draft.enabled = false;
+        }
+        match update_body(&draft) {
+            Ok(_) if self.password_required(&draft) => {
+                self.clear_message();
+                self.password_error = true;
+                self.message = Some(Message::error(PASSWORD_CHANGED));
+                None
+            }
             Ok(body) => {
                 self.saving = true;
                 self.loading = false;
                 self.generation = self.generation.wrapping_add(1);
-                self.message = None;
+                self.clear_message();
                 Some(body)
             }
             Err(text) => {
@@ -928,10 +987,11 @@ impl LdapForm {
 
     /// Adopts the server's answer on success (the bind password is wiped); on
     /// failure the edits stay so the user can fix them.
-    pub fn finish_save(&mut self, result: Result<LdapSettings, String>) -> bool {
+    pub fn finish_save(&mut self, result: Result<LdapSettings, DirError>) -> bool {
         self.saving = false;
         match result {
             Ok(settings) => {
+                self.clear_message();
                 self.settings = Some(settings);
                 self.load_error = None;
                 let was_open = self.advanced_open();
@@ -939,13 +999,56 @@ impl LdapForm {
                 if was_open {
                     self.form.fields[ADVANCED].value = YES.to_string();
                 }
-                self.message = Some(Message::ok("Configuración del directorio guardada"));
+                self.message = Some(Message::ok(if self.downgraded {
+                    SAVED_DISABLED
+                } else {
+                    "Configuración del directorio guardada"
+                }));
+                self.downgraded = false;
                 true
             }
-            Err(text) => {
-                self.message = Some(Message::error(text));
+            Err(error) => {
+                self.fail(error);
                 false
             }
+        }
+    }
+
+    /// The saved service password would be sent to a changed server or
+    /// account without the operator typing it again (the API refuses it).
+    fn password_required(&self, draft: &Draft) -> bool {
+        let Some(settings) = &self.settings else {
+            return false;
+        };
+        let (saved, now) = (Draft::from_settings(settings), draft.trimmed());
+        settings.bind_password_set
+            && now.bind_password.is_empty()
+            && (saved.url() != now.url() || saved.bind_dn != now.bind_dn)
+    }
+
+    fn clear_message(&mut self) {
+        self.message = None;
+        self.cert_host = None;
+        self.password_error = false;
+    }
+
+    /// Shows a failed call; a certificate host mismatch names both hosts and
+    /// offers the certificate's host (see [`Self::use_cert_host`]).
+    fn fail(&mut self, error: DirError) {
+        self.clear_message();
+        let host = error.cert_hosts.into_iter().find(|host| !host.is_empty());
+        self.message = Some(Message::error(match &host {
+            Some(host) => cert_message(host, self.form.value(SERVER).trim()),
+            None => error.text,
+        }));
+        self.cert_host = host;
+    }
+
+    /// "Usar <host>": puts the certificate's host in the server field.
+    pub fn use_cert_host(&mut self) {
+        if let Some(host) = self.cert_host.take() {
+            self.form.fields[SERVER].set_value(host);
+            self.edited();
         }
     }
 
@@ -969,7 +1072,7 @@ impl LdapForm {
         match body {
             Ok(body) => {
                 self.testing = true;
-                self.message = None;
+                self.clear_message();
                 Some(body)
             }
             Err(text) => {
@@ -979,7 +1082,7 @@ impl LdapForm {
         }
     }
 
-    pub fn finish_test(&mut self, result: Result<TestUser, String>) -> bool {
+    pub fn finish_test(&mut self, result: Result<TestUser, DirError>) -> bool {
         self.testing = false;
         match result {
             Ok(user) => {
@@ -989,8 +1092,8 @@ impl LdapForm {
                 )));
                 true
             }
-            Err(text) => {
-                self.message = Some(Message::error(text));
+            Err(error) => {
+                self.fail(error);
                 false
             }
         }
@@ -1003,7 +1106,7 @@ impl LdapForm {
     /// Discards every edit (including typed passwords) and leaves the form.
     pub fn revert(&mut self) {
         self.focused = false;
-        self.message = None;
+        self.clear_message();
         wipe(&mut self.form.fields[TEST_PASSWORD].value);
         self.form.fields[TEST_PASSWORD].edit.reset();
         self.load_into_form();
@@ -1038,13 +1141,13 @@ impl LdapForm {
         self.focus(index);
         if self.form.fields[index].is_choice() {
             self.form.cycle_choice(index, 1);
-            self.message = None;
+            self.clear_message();
         }
     }
 
     /// A text field changed (typed, pasted, deleted): the last result is stale.
     pub fn edited(&mut self) {
-        self.message = None;
+        self.clear_message();
         self.clear_groups();
         self.sync_base_suggestion();
     }
@@ -1330,7 +1433,7 @@ mod tests {
         form.focus(BIND_PASSWORD);
         type_text(&mut form, "x");
         form.begin_save().unwrap();
-        assert!(!form.finish_save(Err("boom".to_string())));
+        assert!(!form.finish_save(Err("boom".to_string().into())));
         assert_eq!(form.form.value(BIND_PASSWORD), "x");
         assert!(!form.message.as_ref().unwrap().ok);
         assert!(!form.saving);
@@ -1443,7 +1546,7 @@ mod tests {
             form.message.as_ref().unwrap().text,
             "Inicio de sesión correcto: Luis (lf) · rol Administrador"
         );
-        assert!(!form.finish_test(Err("x".to_string())));
+        assert!(!form.finish_test(Err("x".to_string().into())));
     }
 
     #[test]
@@ -1587,7 +1690,146 @@ mod tests {
         api::ApiError {
             message: message.to_string(),
             code: code.map(str::to_string),
+            cert_hosts: Vec::new(),
         }
+    }
+
+    fn without_groups() -> LdapForm {
+        let mut form = loaded();
+        for field in [ADMIN_GROUP, VIEWER_GROUP] {
+            form.focus(field);
+            for _ in 0..60 {
+                press(&mut form, "backspace");
+            }
+        }
+        form
+    }
+
+    #[test]
+    fn saving_enabled_without_a_group_saves_disabled_and_enables_group_search() {
+        let mut form = without_groups();
+        assert_eq!(form.form.value(ENABLED), YES);
+        let body = form.begin_save().unwrap();
+        assert_eq!(body["enabled"], false);
+        assert_eq!(body["url"], "ldaps://dc.example.com:636");
+        let after = LdapSettings {
+            enabled: false,
+            admin_group_dn: String::new(),
+            viewer_group_dn: String::new(),
+            ..saved()
+        };
+        assert!(form.finish_save(Ok(after)));
+        let message = form.message.as_ref().unwrap();
+        assert_eq!(message.text, SAVED_DISABLED);
+        assert!(message.ok);
+        assert_eq!(form.form.value(ENABLED), NO);
+        form.focus(ADMIN_GROUP);
+        type_text(&mut form, "aud");
+        assert!(form.begin_group_search(ADMIN_GROUP).is_some());
+        // With a group the enabled flag is sent as typed and the usual message shows.
+        let mut form = loaded();
+        assert_eq!(form.begin_save().unwrap()["enabled"], true);
+        assert!(form.finish_save(Ok(saved())));
+        assert_eq!(
+            form.message.as_ref().unwrap().text,
+            "Configuración del directorio guardada"
+        );
+    }
+
+    #[test]
+    fn changed_server_or_account_without_password_blocks_the_save() {
+        let mut form = loaded();
+        form.focus(SERVER);
+        type_text(&mut form, "x");
+        assert_eq!(form.begin_save(), None);
+        assert!(!form.saving);
+        assert!(form.password_error);
+        assert_eq!(form.message.as_ref().unwrap().text, PASSWORD_CHANGED);
+        assert!(!form.message.as_ref().unwrap().ok);
+        // Typing the password lifts the block and the highlight.
+        form.focus(BIND_PASSWORD);
+        type_text(&mut form, "pw");
+        assert!(!form.password_error);
+        assert_eq!(form.begin_save().unwrap()["bind_password"], "pw");
+        let mut form = loaded();
+        form.focus(BIND_USER);
+        type_text(&mut form, "x");
+        assert_eq!(form.begin_save(), None);
+        assert_eq!(form.message.as_ref().unwrap().text, PASSWORD_CHANGED);
+        // Nothing stored yet to protect: no block.
+        let mut form = LdapForm::default();
+        form.apply_loaded(LdapSettings {
+            bind_password_set: false,
+            ..saved()
+        });
+        form.focus(SERVER);
+        type_text(&mut form, "x");
+        assert!(form.begin_save().is_some());
+        // An unrelated edit keeps saving without a password.
+        let mut form = loaded();
+        form.focus(BASE_DN);
+        type_text(&mut form, "X");
+        assert!(form.begin_save().is_some());
+    }
+
+    #[test]
+    fn server_password_message_maps_to_the_same_text() {
+        for (message, code) in [
+            ("bind_password required when url or bind_dn changes", None),
+            (
+                "HTTP 400: bind_password required when url or bind_dn changes",
+                Some("x"),
+            ),
+        ] {
+            assert_eq!(map_directory_error(&coded(message, code)), PASSWORD_CHANGED);
+        }
+    }
+
+    #[test]
+    fn server_field_texts_follow_the_spec() {
+        assert_eq!(LdapForm::default().form.fields[SERVER].label, SERVER_LABEL);
+        assert_eq!(SERVER_LABEL, "Servidor (controlador de dominio)");
+        assert_eq!(
+            placeholder(SERVER, "").as_deref(),
+            Some("dc01.zamorano.local")
+        );
+        assert_eq!(
+            SERVER_HELP,
+            "Usá el nombre que figura en el certificado del controlador de dominio, no solo el dominio."
+        );
+    }
+
+    #[test]
+    fn tls_mismatch_offers_the_certificate_host_and_fills_the_server() {
+        let mut error = coded("HTTP 502 raw", Some("tls"));
+        error.cert_hosts = vec!["zamo-dc-01.zamorano.edu".to_string(), "b.edu".to_string()];
+        let dir = directory_error(&error);
+        assert_eq!(dir.cert_hosts, error.cert_hosts);
+        // Hosts of any other code are ignored.
+        let mut other = coded("x", Some("unreachable"));
+        other.cert_hosts = vec!["h".to_string()];
+        assert!(directory_error(&other).cert_hosts.is_empty());
+
+        let mut form = loaded();
+        form.focus(SERVER);
+        for _ in 0..30 {
+            press(&mut form, "backspace");
+        }
+        type_text(&mut form, "zamorano.edu");
+        form.finish_save(Err(dir));
+        assert_eq!(
+            form.message.as_ref().unwrap().text,
+            "El certificado es para zamo-dc-01.zamorano.edu, no para zamorano.edu"
+        );
+        assert_eq!(form.cert_host.as_deref(), Some("zamo-dc-01.zamorano.edu"));
+        form.use_cert_host();
+        assert_eq!(form.form.value(SERVER), "zamo-dc-01.zamorano.edu");
+        assert_eq!(form.cert_host, None);
+        assert!(form.message.is_none());
+        // Without hosts the plain tls text shows and nothing is offered.
+        form.finish_save(Err(directory_error(&coded("x", Some("tls")))));
+        assert_eq!(form.cert_host, None);
+        assert!(form.message.as_ref().unwrap().text.contains("certificado"));
     }
 
     #[test]

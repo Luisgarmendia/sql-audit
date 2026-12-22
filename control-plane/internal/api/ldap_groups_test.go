@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -30,6 +32,8 @@ func (f *fakeDir) SearchGroups(_ context.Context, cfg auth.Config, query string,
 type codedErr struct {
 	Error string `json:"error"`
 	Code  string `json:"code"`
+	// CertHosts is nil when the key is absent.
+	CertHosts []string `json:"cert_hosts"`
 }
 
 func decodeErr(t *testing.T, body string) codedErr {
@@ -225,4 +229,39 @@ func TestLDAPTestEndpointErrorCodes(t *testing.T) {
 	}
 	e.dir.err = io.ErrUnexpectedEOF
 	check(ok, 502, "directory test failed: unexpected EOF", "directory_error")
+}
+
+func TestLDAPCertHostsOnTLSErrors(t *testing.T) {
+	hostErr := &auth.DirectoryError{Code: auth.CodeTLS, Err: errors.New("boom"), CertHosts: []string{"zamo-dc-01.zamorano.edu"}}
+	e := newLoginEnv(t)
+	e.saveLDAP(t)
+	e.dir.groupErr = hostErr
+	e.dir.err = hostErr
+	for name, w := range map[string]*httptest.ResponseRecorder{
+		"groups": e.admin("GET", groupsPath+"?q=ad", ""),
+		"test":   e.admin("POST", "/api/settings/ldap/test", `{"username":"bob","password":"pw-bob"}`),
+	} {
+		got := decodeErr(t, w.Body.String())
+		if w.Code != 502 || got.Code != "tls" || !reflect.DeepEqual(got.CertHosts, []string{"zamo-dc-01.zamorano.edu"}) {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body)
+		}
+	}
+}
+
+func TestLDAPCertHostsOmittedForOtherErrors(t *testing.T) {
+	e := newLoginEnv(t)
+	e.saveLDAP(t)
+	tlsNoHosts := &auth.DirectoryError{Code: auth.CodeTLS, Err: errors.New("boom")}
+	for _, err := range []error{tlsNoHosts, &auth.DirectoryError{Code: auth.CodeUnreachable, Err: errors.New("boom")}} {
+		e.dir.groupErr = err
+		e.dir.err = err
+		for name, w := range map[string]*httptest.ResponseRecorder{
+			"groups": e.admin("GET", groupsPath+"?q=ad", ""),
+			"test":   e.admin("POST", "/api/settings/ldap/test", `{"username":"bob","password":"pw-bob"}`),
+		} {
+			if w.Code != 502 || strings.Contains(w.Body.String(), "cert_hosts") {
+				t.Errorf("%s: %d %s", name, w.Code, w.Body)
+			}
+		}
+	}
 }

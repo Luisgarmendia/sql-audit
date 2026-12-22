@@ -759,7 +759,12 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 
-// writeCodedError adds a stable machine code next to the human message.
-func writeCodedError(w http.ResponseWriter, status int, msg, code string) {
-	writeJSON(w, status, map[string]string{"error": msg, "code": code})
+// writeCodedError adds a stable machine code next to the human message, and
+// cert_hosts when the caller passes certificate host names.
+func writeCodedError(w http.ResponseWriter, status int, msg, code string, certHosts ...string) {
+	body := map[string]any{"error": msg, "code": code}
+	if len(certHosts) > 0 {
+		body["cert_hosts"] = certHosts
+	}
+	writeJSON(w, status, body)
 }
