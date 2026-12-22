@@ -5,8 +5,8 @@ use crate::config::{Config, SourceKind};
 use agent_core::{
     staging_dir, AgentUpdater, Applier, AsyncBuffer, AuditPathSetting, BufferError, ClientConfig,
     DiskBuffer, FileRuleStore, HeartbeatObserver, LogBuffer, MockSource, MultiPathConfig,
-    MultiPathSource, RealFs, Reporter, SharedExclusions, Source, SqlServerConfig, StartupAction,
-    SystemClock, TlsConfig, HEARTBEAT_INTERVAL,
+    MultiPathSource, RealFs, Reporter, SharedCategories, SharedExclusions, Source, SqlServerConfig,
+    StartupAction, SystemClock, TlsConfig, HEARTBEAT_INTERVAL,
 };
 use anyhow::{Context, Result};
 use std::future::Future;
@@ -193,6 +193,8 @@ async fn run_pipeline(
     let exclusions = SharedExclusions::with_store(Arc::new(FileRuleStore::new(
         data_dir(cfg).join(EXCLUSIONS_FILE),
     )));
+    // agent.conf CATEGORIES is the initial value; controld's FetchConfig replaces it.
+    let categories = SharedCategories::new(cfg.categories.clone());
     let (stop_tx, stop_rx) = watch::channel(false);
     let tls = TlsConfig {
         client_cert: cfg.tls_cert.clone(),
@@ -222,7 +224,8 @@ async fn run_pipeline(
         },
         buffer.clone(),
     )
-    .with_exclusions(exclusions.clone());
+    .with_exclusions(exclusions.clone())
+    .with_categories(categories.clone());
     let reporter = match logs {
         Some(logs) => reporter.with_logs(logs),
         None => reporter,
@@ -294,7 +297,8 @@ async fn run_pipeline(
         SourceKind::SqlServer => {
             let source = MultiPathSource::new(multi_path_config(cfg)?)
                 .context("opening SQL Server source")?
-                .with_exclusions(exclusions);
+                .with_exclusions(exclusions)
+                .with_categories(categories);
             tokio::spawn(collect(source, buffer, stop_rx))
         }
     };
