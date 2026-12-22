@@ -1944,9 +1944,10 @@ impl ControlPlane {
         .detach();
     }
 
-    /// Fetches `GET /api/update`. The host refreshes its own check hourly, so
-    /// this only reads the cached status; it runs at startup, after login and on
-    /// "Buscar actualización" (never from the periodic/manual data refresh).
+    /// Asks the host for a fresh check (`POST /api/update/check`, which falls
+    /// back to the cached `GET /api/update` for a viewer). It runs at startup,
+    /// after login and on "Buscar actualización" (never from the
+    /// periodic/manual data refresh); the host throttles repeated checks.
     fn refresh_update(&mut self, cx: &mut Context<Self>) {
         self.update_generation = self.update_generation.wrapping_add(1);
         let generation = self.update_generation;
@@ -1965,7 +1966,7 @@ impl ControlPlane {
         cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
             let result = executor
-                .spawn(async move { api::fetch_update_status(&api_base, &token, &tls) })
+                .spawn(async move { api::check_update_status(&api_base, &token, &tls) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.update_generation != generation {
@@ -5204,9 +5205,17 @@ impl ControlPlane {
                 } else {
                     "↻ Buscar actualización"
                 },
-                theme().text,
+                if self.update_loading {
+                    theme().faint
+                } else {
+                    theme().text
+                },
             )
-            .on_click(cx.listener(|this, _, _, cx| this.refresh_update(cx))),
+            .on_click(cx.listener(|this, _, _, cx| {
+                if !this.update_loading {
+                    this.refresh_update(cx);
+                }
+            })),
         )
     }
 

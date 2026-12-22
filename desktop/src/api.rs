@@ -736,6 +736,24 @@ pub fn fetch_update_status(
     get_json(&agent, base, token, UPDATE_PATH)
 }
 
+pub const UPDATE_CHECK_PATH: &str = "/api/update/check";
+
+/// `POST /api/update/check`: forces a fresh check on the host (it applies its
+/// own cooldown). A viewer gets 403 there, so that case falls back to the
+/// cached `GET /api/update`.
+pub fn check_update_status(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+) -> Result<UpdateStatus, FetchError> {
+    // The host may query the release server, so allow more than a plain read.
+    let agent = tls.agent(Duration::from_secs(30));
+    match request_json("POST", &agent, base, token, UPDATE_CHECK_PATH) {
+        Err((_, Some(403))) => fetch_update_status(base, token, tls),
+        other => other.map_err(|(err, _)| err),
+    }
+}
+
 pub const UPDATE_INSTALLER_PATH: &str = "/api/update/installer";
 
 const INSTALLER_FORBIDDEN: &str =
@@ -2750,26 +2768,38 @@ fn get_json<T: DeserializeOwned>(
     token: &str,
     path: &str,
 ) -> Result<T, FetchError> {
+    request_json("GET", agent, base, token, path).map_err(|(err, _)| err)
+}
+
+/// Sends `method` and decodes the JSON answer; a failure carries the HTTP
+/// status when the host answered one.
+fn request_json<T: DeserializeOwned>(
+    method: &str,
+    agent: &ureq::Agent,
+    base: &str,
+    token: &str,
+    path: &str,
+) -> Result<T, (FetchError, Option<u16>)> {
     let url = format!("{base}{path}");
     let request = agent
-        .get(&url)
+        .request(method, &url)
         .set("Authorization", &format!("Bearer {token}"));
     match request.call() {
         Ok(response) => response.into_json::<T>().map_err(|err| {
             let message = format!("Respuesta no válida del plano de control en {base}: {err}");
             logging::error(format!(
-                "API GET {} -> respuesta no válida: {}",
+                "API {method} {} -> respuesta no válida: {}",
                 logging::redact_path(path),
                 logging::short_error(&message, 300)
             ));
-            FetchError::Other(message)
+            (FetchError::Other(message), None)
         }),
         Err(ureq::Error::Status(401, _)) => {
             logging::error(format!(
-                "API GET {} -> HTTP 401: no autorizado",
+                "API {method} {} -> HTTP 401: no autorizado",
                 logging::redact_path(path)
             ));
-            Err(FetchError::Unauthorized)
+            Err((FetchError::Unauthorized, Some(401)))
         }
         Err(ureq::Error::Status(code, response)) => {
             let retry_after = response.header("Retry-After").map(str::to_string);
@@ -2780,20 +2810,20 @@ fn get_json<T: DeserializeOwned>(
                 retry_after.as_deref(),
             );
             logging::error(format!(
-                "API GET {} -> HTTP {code}: {}",
+                "API {method} {} -> HTTP {code}: {}",
                 logging::redact_path(path),
                 logging::short_error(&message, 300)
             ));
-            Err(FetchError::Other(message))
+            Err((FetchError::Other(message), Some(code)))
         }
         Err(_) => {
             let message = unreachable_message(base);
             logging::error(format!(
-                "API GET {} -> sin conexión: {}",
+                "API {method} {} -> sin conexión: {}",
                 logging::redact_path(path),
                 logging::short_error(&message, 300)
             ));
-            Err(FetchError::Other(message))
+            Err((FetchError::Other(message), None))
         }
     }
 }
@@ -7005,5 +7035,79 @@ mod incident_detail_tests {
         assert!(!filters.is_empty());
         let plain = events_path(&Filters::default(), Utc::now(), 0);
         assert!(!plain.contains("principal") && !plain.contains("client_host"));
+    }
+}
+
+#[cfg(test)]
+mod update_check_tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    /// Serves one canned answer per connection and returns each request line.
+    fn serve(answers: Vec<(u16, &'static str)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let mut lines = Vec::new();
+            for (code, body) in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap();
+                let text = String::from_utf8_lossy(&buf[..n]).to_string();
+                lines.push(text.lines().next().unwrap_or("").to_string());
+                let response = format!(
+                    "HTTP/1.1 {code} X
+Content-Type: application/json
+Content-Length: {}
+Connection: close
+
+{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+            lines
+        });
+        (format!("http://127.0.0.1:{port}"), handle)
+    }
+
+    const FRESH: &str = r#"{"current_version":"0.1.29","latest_version":"0.1.30","update_available":true,"checked_at":"2026-12-22T20:05:00Z","error":""}"#;
+
+    #[test]
+    fn check_posts_and_returns_the_fresh_status() {
+        let (base, server) = serve(vec![(200, FRESH)]);
+        let status = check_update_status(&base, "tok", &TlsConfig::default()).unwrap();
+        assert_eq!(status.latest_version, "0.1.30");
+        assert_eq!(status.checked_at, "2026-12-22T20:05:00Z");
+        assert_eq!(UPDATE_CHECK_PATH, "/api/update/check");
+        assert_eq!(
+            server.join().unwrap(),
+            vec!["POST /api/update/check HTTP/1.1"]
+        );
+    }
+
+    #[test]
+    fn check_falls_back_to_the_cached_status_for_a_viewer() {
+        let (base, server) = serve(vec![(403, r#"{"error":"forbidden"}"#), (200, FRESH)]);
+        let status = check_update_status(&base, "tok", &TlsConfig::default()).unwrap();
+        assert_eq!(status.latest_version, "0.1.30");
+        assert_eq!(
+            server.join().unwrap(),
+            vec![
+                "POST /api/update/check HTTP/1.1",
+                "GET /api/update HTTP/1.1"
+            ]
+        );
+    }
+
+    #[test]
+    fn check_reports_unauthorized_without_falling_back() {
+        let (base, server) = serve(vec![(401, r#"{"error":"unauthorized"}"#)]);
+        let err = check_update_status(&base, "tok", &TlsConfig::default()).unwrap_err();
+        assert!(matches!(err, FetchError::Unauthorized));
+        assert_eq!(server.join().unwrap().len(), 1);
     }
 }

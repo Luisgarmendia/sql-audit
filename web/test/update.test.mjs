@@ -91,3 +91,38 @@ test("the installer action is visible only to admins with an available update", 
   assert.equal(showInstallerButton(true, available), true);
   assert.equal(showInstallerButton(false, available), false);
 });
+
+const { checkUpdateStatus } = await import(new URL("../src/lib/update.js", import.meta.url));
+
+test("update check posts to /api/update/check and returns the fresh status", async () => {
+  const calls = [];
+  const status = await checkUpdateStatus(async (path, opts) => {
+    calls.push([path, opts?.method ?? "GET"]);
+    return { latest_version: "0.1.30" };
+  });
+  assert.deepEqual(calls, [["/api/update/check", "POST"]]);
+  assert.equal(status.latest_version, "0.1.30");
+});
+
+test("update check falls back to the cached GET for a viewer (403)", async () => {
+  const calls = [];
+  const status = await checkUpdateStatus(async (path, opts) => {
+    calls.push([path, opts?.method ?? "GET"]);
+    if (opts?.method === "POST") throw Object.assign(new Error("forbidden"), { status: 403 });
+    return { latest_version: "0.1.29" };
+  });
+  assert.deepEqual(calls, [["/api/update/check", "POST"], ["/api/update", "GET"]]);
+  assert.equal(status.latest_version, "0.1.29");
+});
+
+test("update check does not fall back on other failures", async () => {
+  let calls = 0;
+  await assert.rejects(
+    checkUpdateStatus(async () => {
+      calls++;
+      throw Object.assign(new Error("boom"), { status: 500 });
+    }),
+    /boom/
+  );
+  assert.equal(calls, 1);
+});
