@@ -15,7 +15,7 @@ status: current
 # Error surfaces
 
 Where the platform produces errors, what it emits at each surface, and which code raises
-it. This is not an error taxonomy: the HTTP API has no error codes, and the daemon and
+it. This is not an error taxonomy: the HTTP API has no general error codes (only the directory test and group search add a `code`), and the daemon and
 agent report failures through exit codes, log lines and returned error chains. Messages are
 reproduced exactly as the code declares them.
 
@@ -23,7 +23,7 @@ reproduced exactly as the code declares them.
 
 ### Response envelope
 
-`control-plane/internal/api/handler.go:writeError` is the only JSON error writer:
+`control-plane/internal/api/handler.go:writeError` is the JSON error writer (`writeCodedError` adds a `code` for the directory test and group search):
 
 ```go
 writeJSON(w, status, map[string]string{"error": msg})
@@ -108,12 +108,16 @@ Non-`/api` paths skip authentication and go straight to the static file handler
 | 400 | `<validation message>` | directory settings rejected by their validator | `control-plane/internal/api/ldap_settings.go:handleLDAPSettings` |
 | 400 | `bind_password required when url or bind_dn changes` | bind password omitted while changing URL or bind DN | `control-plane/internal/api/ldap_settings.go:handleLDAPSettings` |
 | 503 | `directory settings storage is not available` | no directory store wired into the handler | `control-plane/internal/api/ldap_settings.go:handleLDAPSettings` |
-| 400 | `directory is not configured` | test requested with no stored directory settings | `control-plane/internal/api/ldap_settings.go:handleLDAPTest` |
+| 400 | `directory is not configured` | test or group search requested with no stored directory settings | `control-plane/internal/api/ldap_settings.go:handleLDAPTest` |
 | 400 | `username and password are required` | directory test without credentials | `control-plane/internal/api/ldap_settings.go:handleLDAPTest` |
 | 400 | `user filter matched more than one entry; check user_filter` | ambiguous directory search | `control-plane/internal/api/ldap_settings.go:handleLDAPTest` |
 | 401 | `invalid username or password` | directory rejected the credentials | `control-plane/internal/api/ldap_settings.go:handleLDAPTest` |
 | 403 | `user is not in an allowed group` | user matched no admin/viewer group | `control-plane/internal/api/ldap_settings.go:handleLDAPTest` |
 | 502 | `directory test failed: <error>` | directory bind or search failed | `control-plane/internal/api/ldap_settings.go:handleLDAPTest` |
+| 400 | `query must be at least 2 characters` | group search with a query under 2 characters (code `query_too_short`) | `control-plane/internal/api/ldap_settings.go:handleLDAPGroups` |
+| 400 | `query must be at most 128 characters` | group search with a query over 128 characters (code `query_too_long`) | `control-plane/internal/api/ldap_settings.go:handleLDAPGroups` |
+| 502 | `directory group search failed: <error>` | directory connect, bind or search failed during group search | `control-plane/internal/api/ldap_settings.go:handleLDAPGroups` |
+| 503 | `directory group search is not available` | directory client cannot search groups (code `unavailable`) | `control-plane/internal/api/ldap_settings.go:handleLDAPGroups` |
 
 ### Alarms, incidents and dashboard
 
@@ -441,7 +445,7 @@ directory "<path>"`, `remove data directory <path>: <err>`
 
 - Document owner: TBD (owner: SQL Audit Platform maintainers).
 - Whether the HTTP API error envelope will gain a stable machine-readable code: TBD
-  (owner: control-plane API maintainers). Today `writeError` sends only `error`.
+  (owner: control-plane API maintainers). Today `writeError` sends only `error`; `writeCodedError` (directory test and group search) also sends `code`.
 - Whether agent exit codes beyond success/failure are part of the supported contract: TBD
   (owner: agent maintainers). The code only distinguishes success, `--check` failure and a
   returned error.

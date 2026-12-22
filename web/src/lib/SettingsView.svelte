@@ -3,10 +3,18 @@
   import { ApiError, apiDownload, apiJSON, downloadBlob } from "./api.js";
   import { fmtBytes, fmtExact, fmtNumber, fmtRelative, fmtUtc } from "./format.js";
   import { t } from "./i18n.svelte.js";
+  import UpdateNotice from "./UpdateNotice.svelte";
+  import { updateState } from "./updateState.svelte.js";
   import SmtpSettings from "./SmtpSettings.svelte";
   import LdapSettings from "./LdapSettings.svelte";
 
   let { refreshToken = 0 } = $props();
+
+  let nowTick = $state(Date.now());
+  onMount(() => {
+    const id = setInterval(() => (nowTick = Date.now()), 15000);
+    return () => clearInterval(id);
+  });
 
   let storage = $state(null);
   let loading = $state(true);
@@ -176,6 +184,26 @@
 </script>
 
 <section class="content settings" aria-busy={loading}>
+  <div class="section-head">
+    <h2 class="section-title">{t("settings.controlPlaneTitle")}</h2>
+  </div>
+  <section class="panel setting-panel">
+    <dl class="cp-facts">
+      <dt>{t("settings.cpVersion")}</dt>
+      <dd>{updateState.info?.current_version ? "v" + updateState.info.current_version : "—"}</dd>
+      <dt>{t("settings.cpLastCheck")}</dt>
+      <dd>
+        {#if updateState.checkedAt}
+          {@const iso = new Date(updateState.checkedAt).toISOString()}
+          <time datetime={iso} title={fmtExact(iso)}>{fmtRelative(iso, nowTick)} · {fmtUtc(iso)}</time>
+        {:else}—{/if}
+      </dd>
+      <dt>{t("settings.cpApiBase")}</dt>
+      <dd class="mono">{typeof window !== "undefined" ? window.location.origin : ""}</dd>
+    </dl>
+    <UpdateNotice />
+  </section>
+
   <div class="section-head">
     <h2 class="section-title">{t("settings.storageTitle")}</h2>
   </div>
@@ -370,6 +398,20 @@
   }
   .setting-panel .form-grid {
     align-items: end;
+  }
+  .cp-facts {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 4px 16px;
+    margin: 0;
+    font-size: 12px;
+  }
+  .cp-facts dt {
+    color: var(--faint);
+  }
+  .cp-facts dd {
+    margin: 0;
+    overflow-wrap: anywhere;
   }
   .setting-actions {
     align-self: end;

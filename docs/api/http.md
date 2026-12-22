@@ -384,6 +384,7 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
 | POST | `/api/settings/smtp/test` | admin | `handler.go:215` → `settings.go:192` `handleSMTPTest` |
 | GET, PUT | `/api/settings/ldap` | admin | `handler.go:216` → `ldap_settings.go:86` `handleLDAPSettings` |
 | POST | `/api/settings/ldap/test` | admin | `handler.go:217` → `ldap_settings.go:215` `handleLDAPTest` |
+| GET | `/api/settings/ldap/groups` | admin | `handler.go` → `ldap_settings.go` `handleLDAPGroups` |
 
 - **SMTP.** `GET` returns `host`, `port`, `user`, `password_set`, `from`,
   `tls` and, only on load failure, `load_error` (`smtpResponse`,
@@ -417,7 +418,25 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   `username and password are required`, 401
   `invalid username or password`, 403
   `user is not in an allowed group`, or 502 `directory test failed: <err>`
-  (`ldap_settings.go:215-250`).
+  (`ldap_settings.go:215-250`). Every error from `POST .../test` also carries
+  a stable machine `code` next to the unchanged `error` text:
+  `not_configured`, `credentials_required`, `ambiguous_user`,
+  `invalid_credentials`, `not_in_group`, and for the 502 case `unreachable`
+  (server not reachable), `tls` (certificate/TLS failure), `bind_failed`
+  (service account rejected) or `directory_error` (anything else).
+  `GET .../groups?q=<text>` (admin only) searches AD groups (`objectClass=group`)
+  whose `cn` contains the trimmed query, under `base_dn`, with the saved
+  server and service account (same TLS settings, 10 s timeout and bind as
+  login). It answers 200 `{"groups": [{"name": "<cn>", "dn": "<DN>"}],
+  "truncated": false}` (at most 25 groups, sorted by name; `truncated` is true
+  when more matched), 400 `query must be at least 2 characters` (code
+  `query_too_short`), 400 `query must be at most 128 characters` (code
+  `query_too_long`; the trimmed query is capped at 128 characters), 400 `directory is not configured` (`not_configured`),
+  or 502 `directory group search failed: <err>` with code `unreachable`,
+  `tls`, `bind_failed` or `directory_error`; 503
+  `directory group search is not available` (code `unavailable`) if the
+  directory client cannot search groups. The query is escaped per RFC 4515
+  before it is placed in the filter.
 
 ### Storage and backup
 

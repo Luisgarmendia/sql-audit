@@ -1,6 +1,5 @@
 <script>
-  import { onMount } from "svelte";
-  import { apiDownload, apiJSON, downloadViaObjectUrl } from "./api.js";
+  import { apiDownload, downloadViaObjectUrl } from "./api.js";
   import { isViewer } from "./auth.svelte.js";
   import { t } from "./i18n.svelte.js";
   import {
@@ -8,10 +7,11 @@
     showInstallerButton,
     updateDownloadErrorKey,
   } from "./update.js";
+  import { checkUpdate, updateState } from "./updateState.svelte.js";
 
-  let update = $state(null);
-  let checking = $state(false);
-  let checkError = $state("");
+  let update = $derived(updateState.info);
+  let checking = $derived(updateState.checking);
+  let checkError = $derived(updateState.error);
   let downloading = $state(false);
   let downloadError = $state("");
   let downloadNotice = $state("");
@@ -20,25 +20,6 @@
   let latest = $derived(update?.latest_version || "");
   let hasUpdate = $derived(update?.update_available === true);
   let canInstall = $derived(showInstallerButton(isViewer() ? "viewer" : "admin", update));
-
-  function errMsg(err) {
-    return err instanceof Error ? err.message : String(err);
-  }
-
-  async function checkUpdate() {
-    if (checking) return;
-    checking = true;
-    checkError = "";
-    try {
-      const data = await apiJSON("/api/update");
-      update = data;
-      if (data?.error) checkError = t("update.checkFailed") + ": " + data.error;
-    } catch (err) {
-      checkError = t("update.checkFailed") + ": " + errMsg(err);
-    } finally {
-      checking = false;
-    }
-  }
 
   async function downloadInstaller() {
     if (downloading || !canInstall) return;
@@ -61,17 +42,13 @@
     }
   }
 
-  onMount(checkUpdate);
 </script>
 
 <div class="update-notice" role="group" aria-label={t("update.region")}>
-  {#if current}
+  {#if current && hasUpdate && latest}
     <span class="update-version" title={t("update.current", { version: current })}>
-      v{current}
-      {#if hasUpdate && latest}
-        <span aria-hidden="true">→</span>
-        <b>v{latest}</b>
-      {/if}
+      v{current} <span aria-hidden="true">→</span>
+      <b>v{latest}</b>
     </span>
   {/if}
 

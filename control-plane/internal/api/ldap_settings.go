@@ -6,15 +6,21 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/sqlaudit/control-plane/internal/auth"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
 
 const (
-	defaultLDAPURL      = "ldaps://dc.example.com:636"
-	maxSessionHours     = 24 * 30
-	errLDAPStoreMissing = "directory settings storage is not available"
+	defaultLDAPURL       = "ldaps://dc.example.com:636"
+	maxSessionHours      = 24 * 30
+	errLDAPStoreMissing  = "directory settings storage is not available"
+	errLDAPNotConfigured = "directory is not configured"
+
+	minGroupQueryLen = 2
+	maxGroupQueryLen = 128
+	maxGroupResults  = 25
 )
 
 // LDAPStore is the directory settings persistence the API needs.
@@ -227,25 +233,78 @@ func (s *server) handleLDAPTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !found || cur.URL == "" || cur.BaseDN == "" {
-		writeError(w, http.StatusBadRequest, "directory is not configured")
+		writeCodedError(w, http.StatusBadRequest, errLDAPNotConfigured, "not_configured")
 		return
 	}
 	if req.Password == "" || strings.TrimSpace(req.Username) == "" {
-		writeError(w, http.StatusBadRequest, "username and password are required")
+		writeCodedError(w, http.StatusBadRequest, "username and password are required", "credentials_required")
 		return
 	}
 	user, err := s.dir.Authenticate(r.Context(), toAuthConfig(cur), req.Username, req.Password)
 	switch {
 	case errors.Is(err, auth.ErrAmbiguousUser):
-		writeError(w, http.StatusBadRequest, "user filter matched more than one entry; check user_filter")
+		writeCodedError(w, http.StatusBadRequest, "user filter matched more than one entry; check user_filter", "ambiguous_user")
 	case errors.Is(err, auth.ErrInvalidCredentials):
-		writeError(w, http.StatusUnauthorized, errLoginInvalid)
+		writeCodedError(w, http.StatusUnauthorized, errLoginInvalid, "invalid_credentials")
 	case errors.Is(err, auth.ErrNotInGroup):
-		writeError(w, http.StatusForbidden, "user is not in an allowed group")
+		writeCodedError(w, http.StatusForbidden, "user is not in an allowed group", "not_in_group")
 	case err != nil:
 		s.log.Warn("directory test failed", "error", err)
-		writeError(w, http.StatusBadGateway, "directory test failed: "+err.Error())
+		writeCodedError(w, http.StatusBadGateway, "directory test failed: "+err.Error(), auth.ErrorCode(err))
 	default:
 		writeJSON(w, http.StatusOK, ldapTestResponse{OK: true, User: user})
 	}
+}
+
+type ldapGroupsResponse struct {
+	Groups    []auth.Group `json:"groups"`
+	Truncated bool         `json:"truncated"`
+}
+
+// handleLDAPGroups lists directory groups whose name contains the "q" query,
+// using the saved server and service-account settings, so the operator picks
+// groups that exist instead of typing DNs.
+func (s *server) handleLDAPGroups(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		methodNotAllowed(w, http.MethodGet)
+		return
+	}
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	if utf8.RuneCountInString(query) < minGroupQueryLen {
+		writeCodedError(w, http.StatusBadRequest, "query must be at least 2 characters", "query_too_short")
+		return
+	}
+	if utf8.RuneCountInString(query) > maxGroupQueryLen {
+		writeCodedError(w, http.StatusBadRequest, "query must be at most 128 characters", "query_too_long")
+		return
+	}
+	cur, found, err := s.currentLDAP(r.Context())
+	if err != nil {
+		s.internalError(w, "load directory settings failed", err)
+		return
+	}
+	if !found || cur.URL == "" || cur.BaseDN == "" {
+		writeCodedError(w, http.StatusBadRequest, errLDAPNotConfigured, "not_configured")
+		return
+	}
+	searcher, ok := s.dir.(auth.GroupSearcher)
+	if !ok {
+		writeCodedError(w, http.StatusServiceUnavailable, "directory group search is not available", "unavailable")
+		return
+	}
+	// Ask for one more than the cap to know whether results were cut off.
+	groups, err := searcher.SearchGroups(r.Context(), toAuthConfig(cur), query, maxGroupResults+1)
+	if err != nil {
+		s.log.Warn("directory group search failed", "error", err)
+		writeCodedError(w, http.StatusBadGateway, "directory group search failed: "+err.Error(), auth.ErrorCode(err))
+		return
+	}
+	out := ldapGroupsResponse{Groups: groups}
+	if out.Groups == nil {
+		out.Groups = []auth.Group{}
+	}
+	if len(out.Groups) > maxGroupResults {
+		out.Groups, out.Truncated = out.Groups[:maxGroupResults], true
+	}
+	writeJSON(w, http.StatusOK, out)
 }

@@ -1,7 +1,9 @@
 <script>
   import { signOut } from "./api.js";
   import { auth } from "./auth.svelte.js";
-  import { t } from "./i18n.svelte.js";
+  import { locale, setLocale, t } from "./i18n.svelte.js";
+  import Icon from "./icons/Icon.svelte";
+  import ThemeToggle from "./ThemeToggle.svelte";
 
   let open = $state(false);
   let busy = $state(false);
@@ -40,8 +42,11 @@
     aria-haspopup="true"
     aria-expanded={open}
     aria-controls="user-menu-pop"
+    aria-label={name || t("auth.account")}
+    title={name || t("auth.account")}
     onclick={() => (open = !open)}
   >
+    <Icon name="user" size={14} />
     <span class="user-name">{name || t("auth.account")}</span>
     <span class={"role-badge " + (auth.role === "viewer" ? "viewer" : "admin")}>{roleLabel}</span>
   </button>
@@ -53,6 +58,29 @@
       {/if}
       <div class="user-line c-dim">{t("auth.role")}: {roleLabel}</div>
       <div class="user-line c-dim">{t("auth.method")}: {methodLabel}</div>
+      <div class="user-row">
+        <span>{t("usermenu.theme")}</span>
+        <ThemeToggle />
+      </div>
+      <div class="user-row">
+        <span>{t("usermenu.language")}</span>
+        <span class="lang-toggle" role="group" aria-label={t("common.switchLang")}>
+          <button
+            type="button"
+            class="lang-btn"
+            class:active={locale.current === "es"}
+            aria-pressed={locale.current === "es"}
+            onclick={() => setLocale("es")}
+          >ES</button>
+          <button
+            type="button"
+            class="lang-btn"
+            class:active={locale.current === "en"}
+            aria-pressed={locale.current === "en"}
+            onclick={() => setLocale("en")}
+          >EN</button>
+        </span>
+      </div>
       <button type="button" class="mini-btn user-logout" onclick={logout} disabled={busy} title={t("topbar.lockTitle")}>
         ⏻ {t("auth.logout")}
       </button>
