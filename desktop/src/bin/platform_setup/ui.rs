@@ -85,13 +85,13 @@ fn run_wizard(initial: Initial) {
             }
         })
         .detach();
-        let bounds = Bounds::centered(None, size(px(760.0), px(640.0)), cx);
+        let bounds = Bounds::centered(None, size(px(860.0), px(700.0)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: titlebar::titlebar_options("SQL Audit Platform Setup"),
                 window_decorations: Some(WindowDecorations::Client),
-                window_min_size: Some(size(px(760.0), px(640.0))),
+                window_min_size: Some(size(px(640.0), px(480.0))),
                 focus: true,
                 ..Default::default()
             },
@@ -977,6 +977,7 @@ impl Render for Wizard {
         };
         let confirm = self.confirm_close.then(|| {
             div()
+                .flex_none()
                 .flex()
                 .flex_row()
                 .items_center()
@@ -1056,16 +1057,36 @@ impl Render for Wizard {
         };
         footer =
             footer.child(self.button(primary_label, self.can_next(), true, cx, |w, cx| w.next(cx)));
-        let mut main = div()
-            .flex_1()
-            .p(px(24.0))
+        // Fixed header (title bar) and footer; only this body scrolls.
+        let scroll_body = div()
+            .id("body-scroll")
             .flex()
             .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
             .gap(px(8.0))
+            .p(px(24.0))
             .child(body);
+        let mut main = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .child(scroll_body);
+        // Validation errors stay visible above the footer, outside the scroll area.
         if let (Some(e), false) = (&self.error, fatal) {
-            main = main.child(div().text_color(rgb(FAIL)).child(e.clone()));
+            main = main.child(
+                div()
+                    .flex_none()
+                    .px(px(24.0))
+                    .pb(px(8.0))
+                    .text_color(rgb(FAIL))
+                    .child(e.clone()),
+            );
         }
+        let footer = footer.flex_none();
         let root = div()
             .id("root")
             .key_context("sql-audit-platform-setup")
