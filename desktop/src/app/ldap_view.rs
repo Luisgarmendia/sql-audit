@@ -87,7 +87,36 @@ impl ControlPlane {
             KeyAction::Changed => cx.notify(),
             KeyAction::Save => self.ldap_save(cx),
             KeyAction::Test => self.ldap_test(cx),
+            KeyAction::Search => self.ldap_search_groups(cx),
         }
+    }
+
+    /// Searches AD groups with the text of the focused group field (the saved
+    /// server and service account are used by the control plane).
+    fn ldap_search_groups(&mut self, cx: &mut Context<Self>) {
+        let Some(token) = self.token.clone() else {
+            self.ldap.set_error(api::UNAUTHORIZED_MESSAGE);
+            cx.notify();
+            return;
+        };
+        let Some((query, generation)) = self.ldap.begin_group_search(self.ldap.form.active) else {
+            cx.notify();
+            return;
+        };
+        cx.notify();
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move { ldap::search_groups(&api_base, &token, &tls, &query) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.ldap.finish_group_search(generation, result);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn ldap_save(&mut self, cx: &mut Context<Self>) {
@@ -237,41 +266,106 @@ impl ControlPlane {
                     )),
             );
         }
-        for index in [ldap::ENABLED, ldap::URL, ldap::START_TLS, ldap::SKIP_VERIFY] {
-            section = section.child(self.ldap_row(index, INPUT_WIDTH, cx));
-            if index == ldap::SKIP_VERIFY && state.skip_verify() {
-                section = section.child(
-                    div()
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(theme().danger))
-                        .whitespace_normal()
-                        .child(ldap::SKIP_VERIFY_WARNING),
-                );
-            }
-        }
-        for index in [
-            ldap::CA_PEM,
-            ldap::BIND_DN,
-            ldap::BIND_PASSWORD,
-            ldap::BASE_DN,
-            ldap::USER_FILTER,
-            ldap::ADMIN_GROUP,
-            ldap::VIEWER_GROUP,
-            ldap::SESSION_HOURS,
-        ] {
+        let tag = |text: &str, color: u32| {
+            div()
+                .flex_none()
+                .text_size(px(11.0))
+                .text_color(rgb(color))
+                .child(text.to_string())
+        };
+        let heading = |text: &str| {
+            div()
+                .pt(px(8.0))
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(theme().text))
+                .child(text.to_string())
+        };
+        section = section.child(heading("1 · Servidor"));
+        for index in [ldap::ENABLED, ldap::SERVER, ldap::SECURITY, ldap::BASE_DN] {
             let mut row = self.ldap_row(index, INPUT_WIDTH, cx);
-            if index == ldap::BIND_PASSWORD && state.password_configured() {
-                row = row.child(
-                    div()
-                        .flex_none()
-                        .text_size(px(11.0))
-                        .text_color(rgb(theme().success))
-                        .child("(configurada)"),
-                );
+            if index == ldap::BASE_DN && state.base_suggested {
+                row = row.child(tag("sugerido", theme().warn));
             }
             section = section.child(row);
         }
+        section = section.child(heading("2 · Cuenta de servicio"));
+        for index in [ldap::BIND_USER, ldap::BIND_PASSWORD] {
+            let mut row = self.ldap_row(index, INPUT_WIDTH, cx);
+            if index == ldap::BIND_PASSWORD && state.password_configured() {
+                row = row.child(tag("(configurada)", theme().success));
+            }
+            section = section.child(row);
+        }
+        section = section.child(heading(
+            "3 · Quién puede iniciar sesión (al menos un grupo)",
+        ));
+        for index in [ldap::ADMIN_GROUP, ldap::VIEWER_GROUP] {
+            let button = action_button(
+                SharedString::from(format!("ldap-search-{index}")),
+                if state.searching && state.group_field == index {
+                    "Buscando…"
+                } else {
+                    "Buscar"
+                },
+                theme().accent,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                window.focus(&this.focus_handle, cx);
+                this.ldap.focus(index);
+                this.ldap_search_groups(cx);
+            }));
+            section = section.child(self.ldap_row(index, INPUT_WIDTH, cx).child(button));
+            if state.group_field == index && !state.groups.is_empty() {
+                section = section.child(self.ldap_group_list(cx));
+            }
+        }
+        let active = state.focused && state.form.active == ldap::ADVANCED;
+        let open = state.is_visible(ldap::ADV_URL);
+        section = section.child(
+            div()
+                .id("ldap-advanced")
+                .mt(px(8.0))
+                .px(px(6.0))
+                .py(px(3.0))
+                .cursor_pointer()
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(if active { theme().sel_bar } else { theme().bg }))
+                .text_size(px(11.5))
+                .text_color(rgb(if active { theme().text } else { theme().muted }))
+                .hover(|style| style.text_color(rgb(theme().text)))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                    this.ldap_click_field(ldap::ADVANCED, cx);
+                }))
+                .child(format!(
+                    "{} Opciones avanzadas · filtro, CA, TLS, horas",
+                    if open { "▾" } else { "▸" }
+                )),
+        );
+        if open {
+            for index in [
+                ldap::ADV_URL,
+                ldap::USER_FILTER,
+                ldap::CA_PEM,
+                ldap::SKIP_VERIFY,
+                ldap::SESSION_HOURS,
+            ] {
+                section = section.child(self.ldap_row(index, INPUT_WIDTH, cx));
+                if index == ldap::SKIP_VERIFY && state.skip_verify() {
+                    section = section.child(
+                        div()
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(theme().danger))
+                            .whitespace_normal()
+                            .child(ldap::SKIP_VERIFY_WARNING),
+                    );
+                }
+            }
+        }
+        section = section.child(heading("4 · Guardar y probar"));
         section = section.child(
             div().pt(px(6.0)).child(
                 action_button(
@@ -335,6 +429,46 @@ impl ControlPlane {
             );
         }
         section.child(note)
+    }
+
+    /// Matches of the last group search: name and DN, click to pick.
+    fn ldap_group_list(&self, cx: &mut Context<Self>) -> Div {
+        let state = &self.ldap;
+        let mut list = div().flex().flex_col().ml(px(232.0)).w(px(INPUT_WIDTH));
+        for (index, group) in state.groups.iter().enumerate() {
+            let selected = index == state.group_cursor;
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("ldap-group-{index}")))
+                    .cursor_pointer()
+                    .px(px(8.0))
+                    .py(px(3.0))
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme().text))
+                    .bg(rgb(if selected {
+                        theme().selection
+                    } else {
+                        theme().bg2
+                    }))
+                    .hover(|style| style.bg(rgb(theme().bg3)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        window.focus(&this.focus_handle, cx);
+                        this.ldap.pick_group(index);
+                        cx.notify();
+                    }))
+                    .child(format!("{} — {}", group.name, group.dn)),
+            );
+        }
+        if state.truncated {
+            list = list.child(
+                div()
+                    .px(px(8.0))
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme().warn))
+                    .child("Hay más resultados: refina la búsqueda"),
+            );
+        }
+        list
     }
 
     fn ldap_row(&self, index: usize, width: f32, cx: &mut Context<Self>) -> Div {
@@ -409,7 +543,8 @@ impl ControlPlane {
             box_div = box_div.child(
                 self.text_field_lines(
                     FieldId::Ldap(index),
-                    ldap::placeholder(index).unwrap_or_default(),
+                    ldap::placeholder(index, self.ldap.form.value(ldap::SERVER))
+                        .unwrap_or_default(),
                     if index == ldap::CA_PEM {
                         CA_MAX_LINES
                     } else {

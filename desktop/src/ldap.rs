@@ -17,11 +17,12 @@ use crate::inputs::{KeyOutcome, MiniField, MiniForm};
 use crate::smtp::Message;
 
 pub const SECTION_TITLE: &str = "Directorio (LDAP)";
-pub const NOTE: &str = "Inicio de sesión de usuarios con Active Directory / LDAP. La contraseña de enlace se guarda cifrada y no se muestra. Enter guarda (en «CA» inserta una línea; Ctrl+Enter guarda).";
+pub const NOTE: &str = "Inicio de sesión de usuarios con Active Directory / LDAP. La contraseña de la cuenta se guarda cifrada y no se muestra. Enter guarda (en un grupo busca o comprueba el DN; en Opciones avanzadas abre/cierra; en «CA» inserta una línea; Ctrl+Enter guarda). Tab avanza, Esc descarta.";
 pub const SKIP_VERIFY_WARNING: &str = "¡Peligro! Omitir la verificación del certificado permite que cualquiera en la red suplante al servidor de directorio y capture las contraseñas.";
 pub const PASSWORD_PLACEHOLDER: &str = "dejar vacío para mantener la actual";
 pub const SETTINGS_PATH: &str = "/api/settings/ldap";
 pub const TEST_PATH: &str = "/api/settings/ldap/test";
+pub const GROUPS_PATH: &str = "/api/settings/ldap/groups";
 pub const DEFAULT_FILTER: &str = "(&(objectClass=user)(sAMAccountName={username}))";
 pub const DEFAULT_SESSION_HOURS: i64 = 8;
 /// The server rejects longer sessions (30 days).
@@ -29,33 +30,183 @@ pub const MAX_SESSION_HOURS: i64 = 720;
 pub const YES: &str = "sí";
 pub const NO: &str = "no";
 
-/// Field positions inside [`LdapForm::form`].
+/// Field positions inside [`LdapForm::form`], in Tab order. `ADV_URL` to
+/// `SESSION_HOURS` are the "Avanzado" fields, hidden unless `ADVANCED` is on.
 pub const ENABLED: usize = 0;
-pub const URL: usize = 1;
-pub const START_TLS: usize = 2;
-pub const SKIP_VERIFY: usize = 3;
-pub const CA_PEM: usize = 4;
-pub const BIND_DN: usize = 5;
-pub const BIND_PASSWORD: usize = 6;
-pub const BASE_DN: usize = 7;
-pub const USER_FILTER: usize = 8;
-pub const ADMIN_GROUP: usize = 9;
-pub const VIEWER_GROUP: usize = 10;
-pub const SESSION_HOURS: usize = 11;
-pub const TEST_USER: usize = 12;
-pub const TEST_PASSWORD: usize = 13;
+pub const SERVER: usize = 1;
+pub const SECURITY: usize = 2;
+pub const BASE_DN: usize = 3;
+pub const BIND_USER: usize = 4;
+pub const BIND_PASSWORD: usize = 5;
+pub const ADMIN_GROUP: usize = 6;
+pub const VIEWER_GROUP: usize = 7;
+pub const ADVANCED: usize = 8;
+pub const ADV_URL: usize = 9;
+pub const USER_FILTER: usize = 10;
+pub const CA_PEM: usize = 11;
+pub const SKIP_VERIFY: usize = 12;
+pub const SESSION_HOURS: usize = 13;
+pub const TEST_USER: usize = 14;
+pub const TEST_PASSWORD: usize = 15;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// A test login walks the directory (bind, search, group chain).
 const TEST_TIMEOUT: Duration = Duration::from_secs(30);
 
-const URL_REQUIRED: &str = "La URL del servidor es obligatoria para habilitar el directorio";
+const URL_REQUIRED: &str = "El dominio o servidor es obligatorio para habilitar el directorio";
+pub(crate) const SERVER_FORMAT: &str =
+    "Escribe solo el dominio o servidor (por ejemplo zamorano.local), sin ldap:// ni rutas";
+pub const GROUP_QUERY_SHORT: &str = "Escribe al menos 2 letras del nombre del grupo para buscarlo";
+pub const GROUP_NEEDS_SAVE: &str = "Guarda el servidor y la cuenta de servicio para buscar grupos; también puedes escribir el DN completo";
+pub const GROUP_NOT_FOUND: &str = "No se encontró ese grupo en el directorio: revisa el DN";
+const GROUP_FOUND: &str = "El grupo existe en el directorio";
 pub(crate) const PLAIN_LDAP: &str =
     "ldap:// sin StartTLS se rechaza (las contraseñas viajarían en claro): usa ldaps:// o activa StartTLS";
 pub(crate) const HOURS_INVALID: &str =
     "Las horas de sesión deben ser un número entero entre 1 y 720";
-const UNSAVED_TEST: &str = "Guarda los cambios antes de probar el inicio de sesión";
-const UNCONFIGURED_TEST: &str = "Configura y guarda la URL del servidor antes de probar";
+const UNSAVED_TEST: &str = "Hay cambios sin guardar: pulsa Guardar (Ctrl+Enter) y luego Probar; la prueba usa la configuración guardada";
+const UNCONFIGURED_TEST: &str = "Configura y guarda el servidor antes de probar";
+
+/// Connection security choices of the main form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Security {
+    Ldaps,
+    StartTls,
+}
+
+impl Security {
+    const ALL: [Security; 2] = [Security::Ldaps, Security::StartTls];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Security::Ldaps => "LDAPS (recomendado)",
+            Security::StartTls => "StartTLS",
+        }
+    }
+
+    fn parse(label: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|security| security.label() == label)
+            .unwrap_or(Security::Ldaps)
+    }
+
+    fn scheme(self) -> &'static str {
+        if self == Security::Ldaps {
+            "ldaps"
+        } else {
+            "ldap"
+        }
+    }
+
+    fn port(self) -> u16 {
+        if self == Security::Ldaps {
+            636
+        } else {
+            389
+        }
+    }
+}
+
+/// `ldaps://host:636`, `ldap://host:389`; a `host:port` keeps its port.
+pub fn build_url(server: &str, security: Security) -> String {
+    let server = server.trim();
+    if server.is_empty() {
+        return String::new();
+    }
+    let port = if server.contains(':') {
+        String::new()
+    } else {
+        format!(":{}", security.port())
+    };
+    format!("{}://{server}{port}", security.scheme())
+}
+
+/// Inverse of [`build_url`] for a saved URL; `None` when it has a form the
+/// simple fields cannot express (no port, path, userinfo, IPv6, upper case
+/// scheme, `ldaps` with StartTLS…), so it is shown as-is in Avanzado.
+pub fn decompose_url(url: &str, start_tls: bool) -> Option<(String, Security)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let security = match (scheme, start_tls) {
+        ("ldaps", false) => Security::Ldaps,
+        ("ldap", true) => Security::StartTls,
+        _ => return None,
+    };
+    if rest.contains(|c: char| matches!(c, '/' | '@' | '[' | '?' | '#') || c.is_whitespace()) {
+        return None;
+    }
+    let (host, port) = rest.rsplit_once(':')?;
+    let port: u16 = port.parse().ok()?;
+    if host.is_empty() || host.contains(':') {
+        return None;
+    }
+    let server = if port == security.port() {
+        host.to_string()
+    } else {
+        format!("{host}:{port}")
+    };
+    Some((server, security))
+}
+
+/// Suggested DN base for a domain or server. Rule: the port is ignored; IPs
+/// and single-label names give nothing; all labels become `DC=` parts
+/// (`zamorano.local` → `DC=zamorano,DC=local`), except that with three or
+/// more labels a first label that looks like a machine name (contains a digit
+/// or starts with "dc", any case) is dropped (`dc01.zamorano.local` →
+/// `DC=zamorano,DC=local`). Never applied silently: see [`LdapForm`].
+pub fn derive_base_dn(server: &str) -> Option<String> {
+    let host = server.trim().split(':').next().unwrap_or_default();
+    let mut labels: Vec<&str> = host.split('.').collect();
+    if labels.len() < 2 || labels.iter().any(|label| label.is_empty()) {
+        return None;
+    }
+    if labels
+        .iter()
+        .all(|label| label.chars().all(|c| c.is_ascii_digit()))
+    {
+        return None;
+    }
+    let first = labels[0];
+    let machine = first.chars().any(|c| c.is_ascii_digit())
+        || first.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("dc"));
+    if labels.len() >= 3 && machine {
+        labels.remove(0);
+    }
+    Some(
+        labels
+            .iter()
+            .map(|label| format!("DC={label}"))
+            .collect::<Vec<_>>()
+            .join(","),
+    )
+}
+
+/// Spanish text for each stable `code` of the test and group-search errors.
+fn code_message(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "query_too_short" => GROUP_QUERY_SHORT,
+        "not_configured" => "El directorio no está configurado: guarda el servidor, la cuenta de servicio y el DN base antes de probar",
+        "credentials_required" => "Escribe el usuario y la contraseña de prueba",
+        "ambiguous_user" => "El filtro de usuario encontró varias cuentas: revísalo en Avanzado",
+        "invalid_credentials" => auth::INVALID_CREDENTIALS,
+        "not_in_group" => "El usuario existe, pero no pertenece al grupo de administradores ni al de lectores",
+        "unreachable" => "No se pudo conectar con el servidor de directorio: revisa el nombre, el puerto y el firewall",
+        "tls" => "Falló la conexión segura con el directorio: revisa el certificado (CA en Avanzado) o prueba con otro modo de seguridad",
+        "bind_failed" => "El directorio rechazó la cuenta de servicio: revisa su usuario y contraseña",
+        "directory_error" => "El directorio devolvió un error: revisa el DN base y el filtro de usuario en Avanzado",
+        "unavailable" => "El directorio no está disponible en este momento: reintenta en unos segundos",
+        _ => return None,
+    })
+}
+
+/// Plain-language text for an API error: the `code` when known, else the
+/// existing message mapping (raw text when unmapped).
+pub fn map_directory_error(error: &api::ApiError) -> String {
+    match error.code.as_deref().and_then(code_message) {
+        Some(message) => message.to_string(),
+        None => auth::map_error(&error.message),
+    }
+}
 
 /// `GET /api/settings/ldap` (also the `PUT` response). The bind password is
 /// never returned, only whether one is stored.
@@ -143,8 +294,10 @@ fn normalize_pem(text: &str) -> String {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Draft {
     pub enabled: bool,
-    pub url: String,
-    pub start_tls: bool,
+    pub server: String,
+    pub security: Security,
+    /// A saved URL the simple fields cannot express, used as-is when set.
+    pub custom_url: String,
     pub skip_verify: bool,
     pub ca_pem: String,
     pub bind_dn: String,
@@ -159,15 +312,31 @@ pub struct Draft {
 impl Draft {
     /// What the form shows for `settings`: no bind password.
     fn from_settings(settings: &LdapSettings) -> Self {
+        let url = settings.url.trim();
+        let (server, security, custom_url) = match decompose_url(url, settings.start_tls) {
+            Some((server, security)) => (server, security, String::new()),
+            None => {
+                let security = if settings.start_tls {
+                    Security::StartTls
+                } else {
+                    Security::Ldaps
+                };
+                (String::new(), security, url.to_string())
+            }
+        };
         Self {
             enabled: settings.enabled,
-            url: settings.url.trim().to_string(),
-            start_tls: settings.start_tls,
+            security,
+            custom_url,
             skip_verify: settings.insecure_skip_verify,
             ca_pem: normalize_pem(&settings.ca_pem),
             bind_dn: settings.bind_dn.trim().to_string(),
             bind_password: String::new(),
-            base_dn: settings.base_dn.trim().to_string(),
+            base_dn: match settings.base_dn.trim() {
+                "" => derive_base_dn(&server).unwrap_or_default(),
+                stored => stored.to_string(),
+            },
+            server,
             user_filter: settings.form_filter().to_string(),
             admin_group: settings.admin_group_dn.trim().to_string(),
             viewer_group: settings.viewer_group_dn.trim().to_string(),
@@ -175,9 +344,18 @@ impl Draft {
         }
     }
 
+    /// The URL that is saved: the custom one, else built from the fields.
+    fn url(&self) -> String {
+        match self.custom_url.trim() {
+            "" => build_url(&self.server, self.security),
+            custom => custom.to_string(),
+        }
+    }
+
     fn trimmed(&self) -> Self {
         let mut copy = self.clone();
-        copy.url = copy.url.trim().to_string();
+        copy.server = copy.server.trim().to_string();
+        copy.custom_url = copy.custom_url.trim().to_string();
         copy.ca_pem = normalize_pem(&copy.ca_pem).trim().to_string();
         copy.bind_dn = copy.bind_dn.trim().to_string();
         copy.base_dn = copy.base_dn.trim().to_string();
@@ -187,6 +365,47 @@ impl Draft {
         copy.session_hours = copy.session_hours.trim().to_string();
         copy
     }
+}
+
+/// Whether any "Avanzado" value differs from its default, so the section
+/// starts open: custom URL, filter, CA, skipped verification or session hours.
+pub fn advanced_non_default(draft: &Draft) -> bool {
+    !draft.custom_url.is_empty()
+        || draft.user_filter != DEFAULT_FILTER
+        || !draft.ca_pem.is_empty()
+        || draft.skip_verify
+        || draft.session_hours != DEFAULT_SESSION_HOURS.to_string()
+}
+
+/// A group search result: `name` is the CN, `dn` the stored value.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Group {
+    pub name: String,
+    pub dn: String,
+}
+
+/// `GET /api/settings/ldap/groups`; `truncated` means more matches exist.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct GroupSearch {
+    pub groups: Vec<Group>,
+    pub truncated: bool,
+}
+
+pub fn parse_groups(body: &[u8]) -> Result<GroupSearch, String> {
+    serde_json::from_slice(body)
+        .map_err(|err| format!("Respuesta de búsqueda de grupos no válida: {err}"))
+}
+
+/// What to search for a group field: the text itself, or the CN of a typed
+/// DN (`CN=Admins,DC=x` → `Admins`, to check that it exists).
+fn group_query(text: &str) -> Option<String> {
+    let text = text.trim();
+    if !text.contains('=') {
+        return Some(text.to_string());
+    }
+    let rest = text.get(..3).filter(|p| p.eq_ignore_ascii_case("cn="))?;
+    Some(text[rest.len()..].split(',').next()?.trim().to_string())
 }
 
 pub fn parse_settings(body: &[u8]) -> Result<LdapSettings, String> {
@@ -202,14 +421,22 @@ pub fn parse_hours(raw: &str) -> Result<i64, String> {
         .ok_or_else(|| HOURS_INVALID.to_string())
 }
 
-/// Checks a draft before `PUT`: plain `ldap://` needs StartTLS (the server
-/// rejects it too), an enabled directory needs a URL and the hours a number.
+/// Checks a draft before `PUT`: the server is a bare host, plain `ldap://`
+/// needs StartTLS (the server rejects it too), an enabled directory needs a
+/// server and the hours a number.
 pub fn validate(draft: &Draft) -> Result<(), String> {
     let draft = draft.trimmed();
-    if draft.enabled && draft.url.is_empty() {
+    let not_a_host = draft
+        .server
+        .contains(|c: char| matches!(c, '/' | '@') || c.is_whitespace());
+    if not_a_host && draft.custom_url.is_empty() {
+        return Err(SERVER_FORMAT.to_string());
+    }
+    let url = draft.url();
+    if draft.enabled && url.is_empty() {
         return Err(URL_REQUIRED.to_string());
     }
-    if draft.url.to_ascii_lowercase().starts_with("ldap://") && !draft.start_tls {
+    if url.to_ascii_lowercase().starts_with("ldap://") && draft.security != Security::StartTls {
         return Err(PLAIN_LDAP.to_string());
     }
     parse_hours(&draft.session_hours).map(|_| ())
@@ -222,8 +449,8 @@ pub fn update_body(draft: &Draft) -> Result<Value, String> {
     let trimmed = draft.trimmed();
     Ok(json!({
         "enabled": trimmed.enabled,
-        "url": trimmed.url,
-        "start_tls": trimmed.start_tls,
+        "url": trimmed.url(),
+        "start_tls": trimmed.security == Security::StartTls,
         "insecure_skip_verify": trimmed.skip_verify,
         "ca_pem": trimmed.ca_pem,
         "bind_dn": trimmed.bind_dn,
@@ -293,16 +520,23 @@ pub fn parse_test_response(body: &[u8]) -> Result<TestUser, String> {
     }
 }
 
-pub fn placeholder(index: usize) -> Option<&'static str> {
-    match index {
-        URL => Some("ldaps://dc.example.com:636"),
-        CA_PEM => Some("opcional · certificado(s) CA en formato PEM"),
-        BIND_PASSWORD => Some(PASSWORD_PLACEHOLDER),
-        BIND_DN => Some("CN=svc-audit,OU=Servicios,DC=example,DC=com"),
-        BASE_DN => Some("DC=example,DC=com"),
-        ADMIN_GROUP | VIEWER_GROUP => Some("CN=Grupo,OU=Grupos,DC=example,DC=com"),
-        _ => None,
-    }
+/// Hint of an empty field; the DN base shows what is used when left empty.
+pub fn placeholder(index: usize, server: &str) -> Option<String> {
+    let text = match index {
+        SERVER => "zamorano.local o dc01.zamorano.local",
+        ADV_URL => "solo si el servidor no encaja arriba, p. ej. ldaps://dc:636",
+        CA_PEM => "opcional · certificado(s) CA en formato PEM",
+        BIND_PASSWORD => PASSWORD_PLACEHOLDER,
+        TEST_USER => "usuario de prueba",
+        TEST_PASSWORD => "contraseña",
+        BIND_USER => "svc-audit · DOMINIO\\svc-audit · svc-audit@dominio · o un DN",
+        BASE_DN => {
+            return Some(derive_base_dn(server).unwrap_or_else(|| "DC=example,DC=com".into()))
+        }
+        ADMIN_GROUP | VIEWER_GROUP => "escribe parte del nombre y pulsa Enter para buscar",
+        _ => return None,
+    };
+    Some(text.to_string())
 }
 
 pub fn fetch(base: &str, token: &str, tls: &TlsConfig) -> Result<LdapSettings, String> {
@@ -363,8 +597,19 @@ fn send(
     body: Option<&Value>,
     timeout: Duration,
 ) -> Result<Vec<u8>, String> {
-    api::send_request(base, token, tls, method, path, body, timeout)
-        .map_err(|message| auth::map_error(&message))
+    api::send_request_coded(base, token, tls, method, path, body, timeout)
+        .map_err(|error| map_directory_error(&error))
+}
+
+/// Searches AD groups by name with the saved server and service account.
+pub fn search_groups(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    query: &str,
+) -> Result<GroupSearch, String> {
+    let path = format!("{GROUPS_PATH}?q={}", api::encode_query_value(query));
+    parse_groups(&send(base, token, tls, "GET", &path, None, TEST_TIMEOUT)?)
 }
 
 /// What the view must do after a key press.
@@ -374,6 +619,8 @@ pub enum KeyAction {
     Changed,
     Save,
     Test,
+    /// Enter in a group field holding a name to look up.
+    Search,
 }
 
 pub struct LdapForm {
@@ -385,6 +632,17 @@ pub struct LdapForm {
     pub saving: bool,
     pub testing: bool,
     pub message: Option<Message>,
+    /// Matches of the last group search, shown under `group_field`.
+    pub groups: Vec<Group>,
+    pub truncated: bool,
+    pub group_cursor: usize,
+    pub group_field: usize,
+    pub searching: bool,
+    /// The DN base shown is the suggested one (marked "sugerido").
+    pub base_suggested: bool,
+    /// A typed DN being checked: the search found it or not.
+    verify_dn: Option<String>,
+    group_generation: u64,
     generation: u64,
 }
 
@@ -395,16 +653,22 @@ impl Default for LdapForm {
         Self {
             form: MiniForm::new(vec![
                 toggle("Habilitado"),
-                MiniField::text("URL del servidor", ""),
-                toggle("StartTLS"),
-                toggle("Omitir verificación TLS"),
-                MiniField::text("CA (PEM)", "").multiline(),
-                MiniField::text("DN de enlace", ""),
-                MiniField::text("Contraseña de enlace", "").secret(),
+                MiniField::text("Dominio o servidor", ""),
+                MiniField::choice(
+                    "Seguridad",
+                    Security::Ldaps.label(),
+                    Security::ALL.map(|s| s.label().to_string()).to_vec(),
+                ),
                 MiniField::text("DN base", ""),
-                MiniField::text("Filtro de usuario", DEFAULT_FILTER),
+                MiniField::text("Usuario de servicio", ""),
+                MiniField::text("Contraseña de la cuenta", "").secret(),
                 MiniField::text("Grupo administradores", ""),
                 MiniField::text("Grupo lectores", ""),
+                toggle("Opciones avanzadas"),
+                MiniField::text("URL completa", ""),
+                MiniField::text("Filtro de usuario", DEFAULT_FILTER),
+                MiniField::text("CA (PEM)", "").multiline(),
+                toggle("Omitir verificación TLS"),
                 MiniField::text("Horas de sesión", DEFAULT_SESSION_HOURS.to_string()).digits(4),
                 MiniField::text("Usuario de prueba", ""),
                 MiniField::text("Contraseña de prueba", "").secret(),
@@ -416,6 +680,14 @@ impl Default for LdapForm {
             saving: false,
             testing: false,
             message: None,
+            groups: Vec::new(),
+            truncated: false,
+            group_cursor: 0,
+            group_field: ADMIN_GROUP,
+            searching: false,
+            base_suggested: false,
+            verify_dn: None,
+            group_generation: 0,
             generation: 0,
         }
     }
@@ -480,11 +752,12 @@ impl LdapForm {
     fn draft(&self) -> Draft {
         Draft {
             enabled: self.form.value(ENABLED) == YES,
-            url: self.form.value(URL).to_string(),
-            start_tls: self.form.value(START_TLS) == YES,
+            server: self.form.value(SERVER).to_string(),
+            security: Security::parse(self.form.value(SECURITY)),
+            custom_url: self.form.value(ADV_URL).to_string(),
             skip_verify: self.skip_verify(),
             ca_pem: self.form.value(CA_PEM).to_string(),
-            bind_dn: self.form.value(BIND_DN).to_string(),
+            bind_dn: self.form.value(BIND_USER).to_string(),
             bind_password: self.form.value(BIND_PASSWORD).to_string(),
             base_dn: self.form.value(BASE_DN).to_string(),
             user_filter: self.form.value(USER_FILTER).to_string(),
@@ -501,18 +774,129 @@ impl LdapForm {
         let saved = Draft::from_settings(&settings);
         let fields = &mut self.form.fields;
         fields[ENABLED].value = yes_no(saved.enabled).to_string();
-        fields[URL].set_value(saved.url);
-        fields[START_TLS].value = yes_no(saved.start_tls).to_string();
+        fields[SERVER].set_value(saved.server.clone());
+        fields[SECURITY].value = saved.security.label().to_string();
+        fields[ADV_URL].set_value(saved.custom_url.clone());
+        fields[ADVANCED].value = yes_no(advanced_non_default(&saved)).to_string();
         fields[SKIP_VERIFY].value = yes_no(saved.skip_verify).to_string();
         fields[CA_PEM].set_value(saved.ca_pem);
-        fields[BIND_DN].set_value(saved.bind_dn);
+        fields[BIND_USER].set_value(saved.bind_dn);
         wipe(&mut fields[BIND_PASSWORD].value);
         fields[BIND_PASSWORD].edit.reset();
-        fields[BASE_DN].set_value(saved.base_dn);
+        fields[BASE_DN].set_value(saved.base_dn.clone());
         fields[USER_FILTER].set_value(saved.user_filter);
         fields[ADMIN_GROUP].set_value(saved.admin_group);
         fields[VIEWER_GROUP].set_value(saved.viewer_group);
         fields[SESSION_HOURS].set_value(saved.session_hours);
+        self.base_suggested = settings.base_dn.trim().is_empty() && !saved.base_dn.is_empty();
+        self.clear_groups();
+    }
+
+    fn advanced_open(&self) -> bool {
+        self.form.value(ADVANCED) == YES
+    }
+
+    /// Fields of the closed "Avanzado" section are skipped by Tab and arrows.
+    pub fn is_visible(&self, index: usize) -> bool {
+        self.advanced_open() || !(ADV_URL..=SESSION_HOURS).contains(&index)
+    }
+
+    fn clear_groups(&mut self) {
+        self.groups.clear();
+        self.truncated = false;
+        self.group_cursor = 0;
+        self.verify_dn = None;
+        self.group_generation = self.group_generation.wrapping_add(1);
+        self.searching = false;
+    }
+
+    /// Whether the saved server and service account (with a stored password)
+    /// are what the form shows, so the backend can search the directory.
+    fn search_ready(&self) -> bool {
+        let Some(settings) = &self.settings else {
+            return false;
+        };
+        let (saved, now) = (Draft::from_settings(settings), self.draft().trimmed());
+        settings.configured()
+            && settings.bind_password_set
+            && !settings.bind_dn.trim().is_empty()
+            && saved.url() == now.url()
+            && saved.bind_dn == now.bind_dn
+            && now.bind_password.is_empty()
+    }
+
+    /// Starts a group search from the text of `field`: a name (≥2 chars) or a
+    /// typed DN, looked up by its CN to check it exists. Returns the query and
+    /// the generation to hand to [`Self::finish_group_search`].
+    pub fn begin_group_search(&mut self, field: usize) -> Option<(String, u64)> {
+        let text = self.form.value(field).trim().to_string();
+        let query = group_query(&text).unwrap_or_default();
+        let refusal = if self.searching {
+            return None;
+        } else if !self.search_ready() {
+            GROUP_NEEDS_SAVE
+        } else if query.chars().count() < 2 {
+            GROUP_QUERY_SHORT
+        } else {
+            self.clear_groups();
+            self.searching = true;
+            self.group_field = field;
+            self.message = None;
+            self.verify_dn = text.contains('=').then_some(text);
+            return Some((query, self.group_generation));
+        };
+        self.message = Some(Message::error(refusal));
+        None
+    }
+
+    pub fn finish_group_search(&mut self, generation: u64, result: Result<GroupSearch, String>) {
+        if generation != self.group_generation {
+            return;
+        }
+        self.searching = false;
+        match (result, self.verify_dn.take()) {
+            (Err(text), _) => self.message = Some(Message::error(text)),
+            (Ok(found), Some(dn)) => {
+                let exists = found.groups.iter().any(|g| g.dn.eq_ignore_ascii_case(&dn));
+                self.message = Some(if exists {
+                    Message::ok(GROUP_FOUND)
+                } else {
+                    Message::error(GROUP_NOT_FOUND)
+                });
+            }
+            (Ok(found), None) if found.groups.is_empty() => {
+                self.message = Some(Message::error(
+                    "No hay grupos con ese nombre en el directorio",
+                ));
+            }
+            (Ok(found), None) => {
+                self.groups = found.groups;
+                self.truncated = found.truncated;
+            }
+        }
+    }
+
+    /// Puts the DN of result `index` in the group field it was searched from.
+    pub fn pick_group(&mut self, index: usize) {
+        if let Some(group) = self.groups.get(index).cloned() {
+            self.form.fields[self.group_field].set_value(group.dn);
+            self.clear_groups();
+            self.message = None;
+        }
+    }
+
+    /// Fills the DN base with the suggestion while it is empty or still the
+    /// previous suggestion; typing in it makes it the user's own value.
+    fn sync_base_suggestion(&mut self) {
+        if self.form.active == BASE_DN {
+            self.base_suggested = false;
+            return;
+        }
+        let suggestion = derive_base_dn(self.form.value(SERVER)).unwrap_or_default();
+        if self.form.value(BASE_DN).trim().is_empty() || self.base_suggested {
+            self.form.fields[BASE_DN].set_value(suggestion.clone());
+            self.base_suggested = !suggestion.is_empty();
+        }
     }
 
     /// Validates the form and marks the save as running.
@@ -543,7 +927,11 @@ impl LdapForm {
             Ok(settings) => {
                 self.settings = Some(settings);
                 self.load_error = None;
+                let was_open = self.advanced_open();
                 self.load_into_form();
+                if was_open {
+                    self.form.fields[ADVANCED].value = YES.to_string();
+                }
                 self.message = Some(Message::ok("Configuración del directorio guardada"));
                 true
             }
@@ -650,11 +1038,15 @@ impl LdapForm {
     /// A text field changed (typed, pasted, deleted): the last result is stale.
     pub fn edited(&mut self) {
         self.message = None;
+        self.clear_groups();
+        self.sync_base_suggestion();
     }
 
     /// Handles one key press while the form has the keyboard. Enter saves
-    /// (tests in the test fields; in «CA» the text input takes it as a line
-    /// break); Ctrl+Enter always saves; Esc discards the edits.
+    /// (tests in the test fields, searches a group name in the group fields;
+    /// in «CA» the text input takes it as a line break); Ctrl+Enter always
+    /// saves; Esc closes the group list, else discards the edits. With a
+    /// group list open, Up/Down choose and Enter picks.
     pub fn handle_key(
         &mut self,
         key: &str,
@@ -670,17 +1062,58 @@ impl LdapForm {
             return KeyAction::Save;
         }
         let active = self.form.active;
+        if !self.groups.is_empty() && active == self.group_field && !primary && !alt {
+            let last = self.groups.len() - 1;
+            match key {
+                "down" => self.group_cursor = (self.group_cursor + 1).min(last),
+                "up" => self.group_cursor = self.group_cursor.saturating_sub(1),
+                "enter" => self.pick_group(self.group_cursor),
+                "escape" => self.clear_groups(),
+                _ => return self.handle_form_key(key, shift, primary, alt, paste),
+            }
+            return KeyAction::Changed;
+        }
+        self.handle_form_key(key, shift, primary, alt, paste)
+    }
+
+    fn handle_form_key(
+        &mut self,
+        key: &str,
+        shift: bool,
+        primary: bool,
+        alt: bool,
+        paste: impl FnOnce() -> Option<String>,
+    ) -> KeyAction {
+        let active = self.form.active;
+        let searchable = matches!(active, ADMIN_GROUP | VIEWER_GROUP)
+            && !self.form.value(active).trim().is_empty();
         match self.form.handle_key(key, shift, primary, alt, paste) {
             KeyOutcome::Ignored => KeyAction::Ignored,
-            KeyOutcome::Moved => KeyAction::Changed,
+            KeyOutcome::Moved => {
+                // Skip the hidden "Avanzado" fields in the direction of travel.
+                let step = if shift && key == "tab" || key == "up" {
+                    -1
+                } else {
+                    1
+                };
+                while !self.is_visible(self.form.active) {
+                    self.form.move_active(step);
+                }
+                KeyAction::Changed
+            }
             KeyOutcome::Cancel => {
                 self.revert();
                 KeyAction::Changed
             }
             KeyOutcome::Submit if matches!(active, TEST_USER | TEST_PASSWORD) => KeyAction::Test,
+            KeyOutcome::Submit if searchable => KeyAction::Search,
+            KeyOutcome::Submit if active == ADVANCED => {
+                self.form.cycle_choice(ADVANCED, 1);
+                KeyAction::Changed
+            }
             KeyOutcome::Submit => KeyAction::Save,
             KeyOutcome::Edited => {
-                self.message = None;
+                self.edited();
                 KeyAction::Changed
             }
         }
@@ -796,15 +1229,15 @@ mod tests {
     #[test]
     fn validation_rejects_plain_ldap_missing_url_and_bad_hours() {
         let mut d = draft();
-        d.url = "ldap://dc.example.com".to_string();
+        d.custom_url = "ldap://dc.example.com".to_string();
         assert_eq!(validate(&d), Err(PLAIN_LDAP.to_string()));
-        d.start_tls = true;
+        d.security = Security::StartTls;
         assert_eq!(validate(&d), Ok(()));
-        d.url = "LDAP://dc".to_string();
-        d.start_tls = false;
+        d.custom_url = "LDAP://dc".to_string();
+        d.security = Security::Ldaps;
         assert_eq!(validate(&d), Err(PLAIN_LDAP.to_string()));
         let mut d = draft();
-        d.url.clear();
+        d.server.clear();
         assert_eq!(validate(&d), Err(URL_REQUIRED.to_string()));
         d.enabled = false;
         assert_eq!(validate(&d), Ok(()));
@@ -856,7 +1289,7 @@ mod tests {
         let mut form = loaded();
         assert!(!form.is_dirty());
         assert_eq!(form.form.value(ENABLED), YES);
-        assert_eq!(form.form.value(START_TLS), NO);
+        assert_eq!(form.form.value(SECURITY), Security::Ldaps.label());
         assert_eq!(form.form.value(SESSION_HOURS), "8");
         assert!(form.password_configured());
         form.focus(BASE_DN);
@@ -899,10 +1332,7 @@ mod tests {
     #[test]
     fn invalid_save_shows_the_error_without_starting() {
         let mut form = loaded();
-        form.focus(URL);
-        for _ in 0..40 {
-            press(&mut form, "backspace");
-        }
+        form.focus(ADV_URL);
         type_text(&mut form, "ldap://dc");
         assert_eq!(form.begin_save(), None);
         assert!(!form.saving);
@@ -912,9 +1342,9 @@ mod tests {
     #[test]
     fn choices_toggle_with_space_and_click() {
         let mut form = loaded();
-        form.focus(START_TLS);
+        form.focus(SECURITY);
         assert_eq!(press(&mut form, "space"), KeyAction::Changed);
-        assert_eq!(form.form.value(START_TLS), YES);
+        assert_eq!(form.form.value(SECURITY), Security::StartTls.label());
         form.click(SKIP_VERIFY);
         assert!(form.skip_verify());
         form.click(SKIP_VERIFY);
@@ -1030,6 +1460,280 @@ mod tests {
         assert!(!form.focused);
         assert_eq!(form.form.value(BIND_PASSWORD), "");
         assert!(!form.is_dirty());
+    }
+
+    #[test]
+    fn urls_build_and_decompose_round_trip() {
+        for (url, start_tls, server, security) in [
+            (
+                "ldaps://dc.example.com:636",
+                false,
+                "dc.example.com",
+                Security::Ldaps,
+            ),
+            (
+                "ldap://dc.example.com:389",
+                true,
+                "dc.example.com",
+                Security::StartTls,
+            ),
+            (
+                "ldaps://dc.example.com:3269",
+                false,
+                "dc.example.com:3269",
+                Security::Ldaps,
+            ),
+        ] {
+            let parts = decompose_url(url, start_tls);
+            assert_eq!(parts, Some((server.to_string(), security)), "{url}");
+            assert_eq!(build_url(server, security), url);
+        }
+        for (url, start_tls) in [
+            ("ldaps://dc", false),
+            ("ldap://dc:389", false),
+            ("LDAPS://dc:636", false),
+            ("ldaps://dc:636", true),
+            ("ldaps://[::1]:636", false),
+            ("ldaps://dc:636/x", false),
+            ("http://dc:389", false),
+            ("dc:636", false),
+        ] {
+            assert_eq!(decompose_url(url, start_tls), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn base_dn_comes_from_the_domain() {
+        let dn = Some("DC=zamorano,DC=local".to_string());
+        assert_eq!(derive_base_dn("zamorano.local"), dn);
+        for host in [
+            "dc01.zamorano.local:636",
+            "DC.zamorano.local",
+            "srv2.zamorano.local",
+        ] {
+            assert_eq!(derive_base_dn(host), dn, "{host}");
+        }
+        // No machine-like first label: every label is kept.
+        assert_eq!(
+            derive_base_dn("corp.zamorano.local"),
+            Some("DC=corp,DC=zamorano,DC=local".to_string())
+        );
+        // Two labels are a domain even when they look like a machine.
+        assert_eq!(
+            derive_base_dn("dc01.local"),
+            Some("DC=dc01,DC=local".to_string())
+        );
+        assert_eq!(derive_base_dn("localhost"), None);
+        assert_eq!(derive_base_dn("10.0.0.5"), None);
+        assert_eq!(derive_base_dn(""), None);
+    }
+
+    #[test]
+    fn empty_base_dn_is_filled_from_the_server_on_save() {
+        let mut d = Draft::from_settings(&LdapSettings {
+            url: "ldaps://dc01.zamorano.local:636".to_string(),
+            admin_group_dn: "CN=A,DC=zamorano,DC=local".to_string(),
+            ..LdapSettings::default()
+        });
+        assert_eq!(update_body(&d).unwrap()["base_dn"], "DC=zamorano,DC=local");
+        d.base_dn = "DC=otro".to_string();
+        assert_eq!(update_body(&d).unwrap()["base_dn"], "DC=otro");
+    }
+
+    #[test]
+    fn suggested_base_dn_is_shown_marked_and_saved_as_shown() {
+        let mut form = LdapForm::default();
+        form.apply_loaded(LdapSettings::default());
+        form.focus(SERVER);
+        type_text(&mut form, "dc01.zamorano.local");
+        assert_eq!(form.form.value(BASE_DN), "DC=zamorano,DC=local");
+        assert!(form.base_suggested);
+        // Typing a DN base makes it the user's own: the server no longer rewrites it.
+        form.focus(BASE_DN);
+        type_text(&mut form, "X");
+        assert!(!form.base_suggested);
+        form.focus(SERVER);
+        type_text(&mut form, "2");
+        assert!(form.form.value(BASE_DN).ends_with('X'));
+        // An empty saved base is prefilled on load and does not make it dirty.
+        let mut form = LdapForm::default();
+        form.apply_loaded(LdapSettings {
+            url: "ldaps://dc01.zamorano.local:636".to_string(),
+            ..LdapSettings::default()
+        });
+        assert!(form.base_suggested && !form.is_dirty());
+        assert_eq!(form.form.value(BASE_DN), "DC=zamorano,DC=local");
+    }
+
+    #[test]
+    fn server_must_be_a_bare_host_and_custom_url_wins() {
+        let mut d = draft();
+        d.server = "ldaps://dc".to_string();
+        assert_eq!(validate(&d), Err(SERVER_FORMAT.to_string()));
+        d.server.clear();
+        d.custom_url = "ldaps://dc.example.com".to_string();
+        assert_eq!(validate(&d), Ok(()));
+        assert_eq!(update_body(&d).unwrap()["url"], "ldaps://dc.example.com");
+    }
+
+    fn coded(message: &str, code: Option<&str>) -> api::ApiError {
+        api::ApiError {
+            message: message.to_string(),
+            code: code.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn enter_in_a_group_field_checks_a_dn_and_enter_on_advanced_toggles() {
+        let mut form = loaded();
+        form.focus(ADMIN_GROUP);
+        assert_eq!(press(&mut form, "enter"), KeyAction::Search);
+        assert_eq!(
+            form.handle_key("enter", false, true, false, || None),
+            KeyAction::Save
+        );
+        for _ in 0..60 {
+            press(&mut form, "backspace");
+        }
+        assert_eq!(press(&mut form, "enter"), KeyAction::Save);
+        form.focus(ADVANCED);
+        assert_eq!(press(&mut form, "enter"), KeyAction::Changed);
+        assert_eq!(form.form.value(ADVANCED), YES);
+    }
+
+    #[test]
+    fn error_codes_map_to_plain_spanish() {
+        for code in [
+            "query_too_short",
+            "not_configured",
+            "credentials_required",
+            "ambiguous_user",
+            "invalid_credentials",
+            "not_in_group",
+            "unreachable",
+            "tls",
+            "bind_failed",
+            "directory_error",
+            "unavailable",
+        ] {
+            let text = map_directory_error(&coded("HTTP 502 raw english", Some(code)));
+            assert!(!text.contains("raw english"), "{code}: {text}");
+        }
+        assert!(map_directory_error(&coded("x", Some("unreachable"))).contains("firewall"));
+        // An unknown or missing code falls back to the message, never showing a code.
+        assert_eq!(
+            map_directory_error(&coded("directory is not configured", Some("new_code"))),
+            auth::map_error("directory is not configured")
+        );
+        assert_eq!(
+            map_directory_error(&coded("boom", Some("new_code"))),
+            "boom"
+        );
+        assert_eq!(map_directory_error(&coded("boom", None)), "boom");
+    }
+
+    #[test]
+    fn advanced_expands_only_for_non_default_values() {
+        assert!(!advanced_non_default(&Draft::from_settings(&saved())));
+        let tweak = |f: fn(&mut LdapSettings)| {
+            let mut s = saved();
+            f(&mut s);
+            advanced_non_default(&Draft::from_settings(&s))
+        };
+        assert!(!tweak(|s| s.base_dn = "DC=otro".to_string()));
+        assert!(tweak(|s| s.user_filter = "(cn={username})".to_string()));
+        assert!(tweak(|s| s.ca_pem = "x".to_string()));
+        assert!(tweak(|s| s.insecure_skip_verify = true));
+        assert!(tweak(|s| s.session_hours = 12));
+        assert!(tweak(|s| s.url = "ldaps://dc".to_string()));
+        let mut form = loaded();
+        assert_eq!(form.form.value(ADVANCED), NO);
+        form.apply_loaded(LdapSettings {
+            session_hours: 12,
+            ..saved()
+        });
+        form.revert();
+        assert_eq!(form.form.value(ADVANCED), YES);
+    }
+
+    #[test]
+    fn saved_settings_round_trip_into_the_same_body() {
+        let mut s = saved();
+        s.start_tls = true;
+        s.url = "ldap://dc.example.com:389".to_string();
+        s.insecure_skip_verify = true;
+        s.session_hours = 12;
+        let mut form = LdapForm::default();
+        form.apply_loaded(s);
+        assert_eq!(form.form.value(SERVER), "dc.example.com");
+        assert_eq!(form.form.value(SECURITY), Security::StartTls.label());
+        let body = form.begin_save().unwrap();
+        assert_eq!(body["url"], "ldap://dc.example.com:389");
+        assert_eq!(body["start_tls"], true);
+        assert_eq!(body["bind_dn"], "CN=svc,DC=example,DC=com");
+        assert_eq!(body["session_hours"], 12);
+        assert!(!form.is_dirty());
+    }
+
+    #[test]
+    fn tab_skips_hidden_advanced_fields() {
+        let mut form = loaded();
+        form.focus(ADVANCED - 1);
+        press(&mut form, "tab");
+        assert_eq!(form.form.active, ADVANCED);
+        press(&mut form, "tab");
+        assert_eq!(form.form.active, TEST_USER);
+        form.focus(ADVANCED);
+        press(&mut form, "space");
+        press(&mut form, "tab");
+        assert_eq!(form.form.active, ADV_URL);
+    }
+
+    #[test]
+    fn group_search_needs_saved_account_and_two_chars() {
+        let mut form = loaded();
+        form.focus(ADMIN_GROUP);
+        for _ in 0..40 {
+            press(&mut form, "backspace");
+        }
+        type_text(&mut form, "a");
+        assert_eq!(form.begin_group_search(ADMIN_GROUP), None);
+        assert_eq!(form.message.as_ref().unwrap().text, GROUP_QUERY_SHORT);
+        type_text(&mut form, "d");
+        form.focus(SERVER);
+        type_text(&mut form, "x");
+        assert_eq!(form.begin_group_search(ADMIN_GROUP), None);
+        assert_eq!(form.message.as_ref().unwrap().text, GROUP_NEEDS_SAVE);
+    }
+
+    #[test]
+    fn group_search_lists_picks_and_flags_unknown_dns() {
+        let mut form = loaded();
+        form.focus(VIEWER_GROUP);
+        for _ in 0..60 {
+            press(&mut form, "backspace");
+        }
+        type_text(&mut form, "audit");
+        assert_eq!(press(&mut form, "enter"), KeyAction::Search);
+        let (query, generation) = form.begin_group_search(VIEWER_GROUP).unwrap();
+        assert_eq!(query, "audit");
+        let found = parse_groups(
+            br#"{"groups":[{"name":"Auditores","dn":"CN=Auditores,DC=x"},{"name":"Audit2","dn":"CN=Audit2,DC=x"}],"truncated":true}"#,
+        )
+        .unwrap();
+        form.finish_group_search(generation, Ok(found));
+        assert_eq!(form.groups.len(), 2);
+        assert!(form.truncated);
+        press(&mut form, "down");
+        assert_eq!(press(&mut form, "enter"), KeyAction::Changed);
+        assert_eq!(form.form.value(VIEWER_GROUP), "CN=Audit2,DC=x");
+        assert!(form.groups.is_empty());
+        // A typed DN is looked up by its CN and flagged when absent.
+        let (query, generation) = form.begin_group_search(VIEWER_GROUP).unwrap();
+        assert_eq!(query, "Audit2");
+        form.finish_group_search(generation, Ok(GroupSearch::default()));
+        assert_eq!(form.message.as_ref().unwrap().text, GROUP_NOT_FOUND);
+        assert!(!form.message.as_ref().unwrap().ok);
     }
 
     #[test]
