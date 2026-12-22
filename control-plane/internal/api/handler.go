@@ -43,6 +43,7 @@ type Store interface {
 	SessionStore
 	LDAPStore
 	InventoryStore
+	LogStore
 }
 
 type server struct {
@@ -231,6 +232,7 @@ func (s *server) routes() []route {
 		{"/api/followed-tables/script", s.handleFollowedTablesScript, accessAdmin},
 		{"/api/agents", s.handleAgents, accessReadOnly},
 		{"/api/agents/", s.handleAgentSub, accessAdmin},
+		{"/api/logs", s.handleLogs, accessReadOnly},
 		{"/api/update", s.handleUpdate, accessReadOnly},
 		{"/api/update/apply", s.handleUpdateApply, accessAdmin},
 		{"/api/overview", s.handleOverview, accessReadOnly},

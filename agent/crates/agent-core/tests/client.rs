@@ -2,14 +2,15 @@ mod common;
 
 use agent_core::pb::audit_service_server::{AuditService, AuditServiceServer};
 use agent_core::pb::{
-    AuditConfig, AuditEvent, DownloadAgentUpdateRequest, DownloadAgentUpdateResponse,
-    FetchConfigRequest, GetAgentUpdateInfoRequest, GetAgentUpdateInfoResponse, HeartbeatRequest,
-    HeartbeatResponse, InventoryBatch, RenewCertificateRequest, RenewCertificateResponse,
-    ReportInventorySummary, ReportSummary,
+    AgentLogEntry, AuditConfig, AuditEvent, DownloadAgentUpdateRequest,
+    DownloadAgentUpdateResponse, FetchConfigRequest, GetAgentUpdateInfoRequest,
+    GetAgentUpdateInfoResponse, HeartbeatRequest, HeartbeatResponse, InventoryBatch,
+    RenewCertificateRequest, RenewCertificateResponse, ReportInventorySummary, ReportLogsBatch,
+    ReportLogsSummary, ReportSummary,
 };
 use agent_core::{
-    AsyncBuffer, ClientConfig, DiskBuffer, HeartbeatObserver, MockSource, Reporter, Source,
-    TlsConfig,
+    AsyncBuffer, ClientConfig, DiskBuffer, HeartbeatObserver, LogBuffer, LogEntry, MockSource,
+    Reporter, Source, TlsConfig,
 };
 use common::Pki;
 use std::net::SocketAddr;
@@ -22,6 +23,7 @@ use tonic::{Request, Response, Status, Streaming};
 #[derive(Default)]
 struct State {
     received: Mutex<Vec<AuditEvent>>,
+    logs: Mutex<Vec<AgentLogEntry>>,
     heartbeats: Mutex<Vec<HeartbeatRequest>>,
     fail_first: AtomicUsize,
     fail_heartbeats_after: AtomicUsize,
@@ -58,6 +60,25 @@ impl AuditService for Mock {
         _: Request<Streaming<InventoryBatch>>,
     ) -> Result<Response<ReportInventorySummary>, Status> {
         Err(Status::unimplemented("not used"))
+    }
+
+    async fn report_logs(
+        &self,
+        request: Request<Streaming<ReportLogsBatch>>,
+    ) -> Result<Response<ReportLogsSummary>, Status> {
+        let mut stream = request.into_inner();
+        let mut accepted = 0u64;
+        while let Some(batch) = stream.message().await? {
+            if batch.instance_id != "inst-1" {
+                return Err(Status::invalid_argument("unexpected instance"));
+            }
+            accepted += batch.entries.len() as u64;
+            self.0.logs.lock().unwrap().extend(batch.entries);
+        }
+        Ok(Response::new(ReportLogsSummary {
+            accepted,
+            dropped: 0,
+        }))
     }
 
     async fn fetch_config(
@@ -172,6 +193,28 @@ async fn flush_sends_events_heartbeats_and_acks() {
     }
     // Nothing left: a further flush is a no-op.
     assert_eq!(reporter.flush_once(&mut client).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn buffered_logs_are_shipped_and_acked() {
+    let (addr, state, tls, _keep) = start_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let buffer = AsyncBuffer::new(DiskBuffer::open(dir.path().join("b"), 1 << 20).unwrap());
+    let logs = LogBuffer::new(10, 1 << 20);
+    logs.push(LogEntry::new(1, "info", "agent_core::client", "hello"));
+    logs.push(LogEntry::new(2, "warn", "agent_core::buffer", "world"));
+    let reporter = Reporter::new(cfg(addr, tls), buffer).with_logs(logs.clone());
+
+    let mut client = reporter.connect().await.unwrap();
+    assert_eq!(reporter.flush_logs_once(&mut client).await.unwrap(), 2);
+    assert_eq!(reporter.flush_logs_once(&mut client).await.unwrap(), 0);
+
+    let shipped = state.logs.lock().unwrap();
+    assert_eq!(shipped.len(), 2);
+    assert_eq!(shipped[0].message, "hello");
+    assert_eq!(shipped[1].level, "warn");
+    drop(shipped);
+    assert!(logs.is_empty());
 }
 
 #[tokio::test]

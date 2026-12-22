@@ -4,9 +4,9 @@
 use crate::config::{Config, SourceKind};
 use agent_core::{
     staging_dir, AgentUpdater, Applier, AsyncBuffer, AuditPathSetting, BufferError, ClientConfig,
-    DiskBuffer, FileRuleStore, HeartbeatObserver, MockSource, MultiPathConfig, MultiPathSource,
-    RealFs, Reporter, SharedExclusions, Source, SqlServerConfig, StartupAction, SystemClock,
-    TlsConfig, HEARTBEAT_INTERVAL,
+    DiskBuffer, FileRuleStore, HeartbeatObserver, LogBuffer, MockSource, MultiPathConfig,
+    MultiPathSource, RealFs, Reporter, SharedExclusions, Source, SqlServerConfig, StartupAction,
+    SystemClock, TlsConfig, HEARTBEAT_INTERVAL,
 };
 use anyhow::{Context, Result};
 use std::future::Future;
@@ -95,7 +95,11 @@ pub fn multi_path_config(cfg: &Config) -> Result<MultiPathConfig> {
 /// An update apply or rollback also stops the pipeline through the same path and
 /// then ends with an error, so the process exits non-zero and the service
 /// recovery restarts the swapped binary. The service is never touched here.
-pub async fn run(cfg: Config, shutdown: impl Future<Output = Result<()>>) -> Result<()> {
+pub async fn run(
+    cfg: Config,
+    logs: Option<LogBuffer>,
+    shutdown: impl Future<Output = Result<()>>,
+) -> Result<()> {
     let data_dir = data_dir(&cfg);
     let applier = match std::env::current_exe() {
         Ok(exe) => Some(Arc::new(Applier::new(
@@ -125,6 +129,7 @@ pub async fn run(cfg: Config, shutdown: impl Future<Output = Result<()>>) -> Res
             applier.clone(),
             &trigger_tx,
             &mut trigger_rx,
+            logs.clone(),
         )
         .await?;
         let (Some(applier), Ended::Trigger(trigger)) = (&applier, ended) else {
@@ -167,6 +172,7 @@ async fn run_pipeline(
     applier: Option<Arc<SelfApplier>>,
     trigger_tx: &mpsc::UnboundedSender<Trigger>,
     trigger_rx: &mut mpsc::UnboundedReceiver<Trigger>,
+    logs: Option<LogBuffer>,
 ) -> Result<Ended> {
     tracing::info!(
         instance_id = %cfg.instance_id,
@@ -217,6 +223,10 @@ async fn run_pipeline(
         buffer.clone(),
     )
     .with_exclusions(exclusions.clone());
+    let reporter = match logs {
+        Some(logs) => reporter.with_logs(logs),
+        None => reporter,
+    };
     let reporter = match &applier {
         Some(applier) => {
             let applier = applier.clone();

@@ -5,6 +5,7 @@
 //! diagnoses the setup and exits; `--peek <n>` prints the next `n` SQL events read-only. Subcommands: `service` (service-manager entry
 //! point), `install`, `uninstall`, `status`.
 
+mod capture;
 mod check;
 mod config;
 mod discover;
@@ -22,8 +23,10 @@ mod platform;
 #[path = "platform_windows.rs"]
 mod platform;
 
+use agent_core::LogBuffer;
 use anyhow::{Context, Result};
 use std::process::ExitCode;
+use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::EnvFilter;
 
 const HELP: &str = "\
@@ -77,7 +80,17 @@ pub fn run_foreground(args: Vec<String>) -> Result<ExitCode> {
         .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
     let invocation = config::load(args, |k| std::env::var(k).ok(), exe_dir.as_deref())
         .context("invalid configuration")?;
-    init_tracing(invocation.discover_audits);
+    // The ring/spool only serves a running agent; one-shot commands stay plain.
+    let logs = if !invocation.discover_audits && !invocation.check && invocation.peek.is_none() {
+        open_log_buffer(&invocation.config)
+    } else {
+        None
+    };
+    init_tracing(
+        invocation.discover_audits,
+        logs.as_ref()
+            .map(|logs| capture::LogCapture::new(logs.clone())),
+    );
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -105,11 +118,34 @@ pub fn run_foreground(args: Vec<String>) -> Result<ExitCode> {
     for w in &invocation.warnings {
         tracing::warn!("{w}");
     }
-    runtime.block_on(runner::run(invocation.config, async {
+    runtime.block_on(runner::run(invocation.config, logs, async {
         tokio::signal::ctrl_c().await.context("waiting for ctrl-c")
     }))?;
     Ok(ExitCode::SUCCESS)
 }
+
+/// Opens the agent-log buffer beside the audit buffer; a failure only disables
+/// log shipping, never the agent.
+pub fn open_log_buffer(cfg: &config::Config) -> Option<LogBuffer> {
+    let dir = cfg
+        .buffer_path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map_or_else(
+            || std::path::PathBuf::from("."),
+            std::path::Path::to_path_buf,
+        );
+    match LogBuffer::open(dir.join(LOG_BUFFER_FILE)) {
+        Ok(buffer) => Some(buffer),
+        Err(error) => {
+            eprintln!("warning: agent log buffer unavailable: {error}");
+            None
+        }
+    }
+}
+
+/// File name of the on-disk log spool inside the agent data directory.
+pub const LOG_BUFFER_FILE: &str = "agent-logs.dat";
 
 /// Where foreground logs go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,13 +164,28 @@ fn log_stream(discover_audits: bool) -> LogStream {
     }
 }
 
-/// Initializes foreground logging on the stream chosen by [`log_stream`].
-fn init_tracing(discover_audits: bool) {
+/// Initializes foreground logging on the stream chosen by [`log_stream`],
+/// optionally capturing every line into the agent-log buffer.
+fn init_tracing(discover_audits: bool, capture: Option<capture::LogCapture>) {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    let builder = tracing_subscriber::fmt().with_env_filter(filter);
     match log_stream(discover_audits) {
-        LogStream::Stderr => builder.with_writer(std::io::stderr).init(),
-        LogStream::Stdout => builder.init(),
+        LogStream::Stderr => init_with(std::io::stderr, filter, capture),
+        LogStream::Stdout => init_with(std::io::stdout, filter, capture),
+    }
+}
+
+fn init_with<W>(writer: W, filter: EnvFilter, capture: Option<capture::LogCapture>)
+where
+    W: for<'a> MakeWriter<'a> + Send + Sync + 'static,
+{
+    use tracing_subscriber::prelude::*;
+    let fmt_layer = tracing_subscriber::fmt::layer()
+        .with_writer(writer)
+        .with_filter(filter);
+    let registry = tracing_subscriber::registry().with(fmt_layer);
+    match capture {
+        Some(capture) => registry.with(capture).init(),
+        None => registry.init(),
     }
 }
 

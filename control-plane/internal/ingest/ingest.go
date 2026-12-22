@@ -7,8 +7,11 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/peer"
@@ -29,6 +32,8 @@ type Store interface {
 	CertificateStatus(ctx context.Context, serial, identity string) (store.CertStatus, error)
 	RecordRenewedClientCert(ctx context.Context, c store.IssuedCert) error
 	ReplaceInventory(ctx context.Context, instanceID, databaseName string, tables []store.InventoryTable, updatedAt time.Time) error
+	InsertAgentLogs(ctx context.Context, instanceID string, entries []store.AgentLog, receivedAt time.Time) (int, error)
+	PruneAgentLogs(ctx context.Context, now time.Time, maxAge time.Duration, maxPerInstance int) (int64, error)
 }
 
 // eventBatchSize is how many streamed events are buffered before one store transaction.
@@ -39,6 +44,22 @@ const (
 	maxInventoryTables  = 50_000
 	maxInventoryColumns = 2_000_000
 )
+
+// Agent log stream caps bound what one agent can push at once.
+const (
+	maxLogBatchEntries  = 5_000
+	maxLogStreamEntries = 100_000
+	maxLogMessageBytes  = 8 * 1024
+	maxLogTargetBytes   = 256
+)
+
+// validLogLevels are the tracing levels the agent may report.
+var validLogLevels = map[string]bool{
+	"trace": true, "debug": true, "info": true, "warn": true, "error": true,
+}
+
+// logPruneInterval bounds how often an ingest stream prunes stored agent logs.
+const logPruneInterval = 10 * time.Minute
 
 // configRefreshSeconds is how often agents are told to refetch their config.
 const configRefreshSeconds = 60
@@ -66,6 +87,8 @@ type Server struct {
 	logMu       sync.Mutex
 	loggedDeny  map[string]struct{} // revoked certificate, per connection
 	loggedUnreg map[string]struct{} // unregistered certificate, per serial
+
+	lastLogPrune atomic.Int64 // UTC Unix seconds of the last prune
 }
 
 // maxLoggedKeys bounds the once-only log sets; at the cap a set is emptied, so
@@ -250,8 +273,7 @@ func (s *Server) ReportEvents(stream pb.AuditService_ReportEventsServer) error {
 	return stream.SendAndClose(&pb.ReportSummary{Accepted: accepted, Rejected: rejected})
 }
 
-// ReportInventory accumulates one database table-inventory snapshot streamed
-// by an authenticated agent and replaces the stored rows for that instance and
+// ReportInventory accumulates one database table-inventory snapshot streamed// by an authenticated agent and replaces the stored rows for that instance and
 // database in one transaction when the final batch completes cleanly. Any
 // error or incomplete stream leaves the previous snapshot untouched.
 func (s *Server) ReportInventory(stream pb.AuditService_ReportInventoryServer) error {
@@ -360,6 +382,124 @@ func (s *Server) ReportInventory(stream pb.AuditService_ReportInventoryServer) e
 	s.log.Info("inventory reported", "instance_id", instanceID, "agent_id", agentID(identity, instanceID),
 		"database", databaseName, "tables", tableCount, "columns", columnCount)
 	return stream.SendAndClose(&pb.ReportInventorySummary{Tables: uint64(tableCount), Columns: uint64(columnCount)})
+}
+
+// truncateLogText cuts agent-controlled text to max UTF-8 bytes on a character
+// boundary and marks the cut.
+func truncateLogText(text string, max int) string {
+	if len(text) <= max {
+		return text
+	}
+	end := max
+	for end > 0 && !utf8.RuneStart(text[end]) {
+		end--
+	}
+	return text[:end] + " [truncated]"
+}
+
+// ReportLogs stores the agent's own log lines streamed over mTLS. Identity and
+// revocation follow every other agent RPC: the instance id of each batch must
+// match the presented certificate and the claim never changes within a stream.
+// Invalid entries (unknown level, empty message) are dropped and counted in the
+// summary instead of failing the stream, and every payload is bounded.
+func (s *Server) ReportLogs(stream pb.AuditService_ReportLogsServer) error {
+	ctx := stream.Context()
+	identity, serial, err := s.identifyCert(ctx)
+	if err != nil {
+		return err
+	}
+	remote := ""
+	if p, ok := peer.FromContext(ctx); ok {
+		remote = remoteAddr(p)
+	}
+	var accepted, dropped uint64
+	var instanceID string
+	received := 0
+	for {
+		batch, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		id := batch.GetInstanceId()
+		if id == "" {
+			return status.Error(codes.InvalidArgument, "instance_id is required")
+		}
+		if checkClaim(identity, id) != nil {
+			return s.denyClaim(identity, id)
+		}
+		if instanceID == "" {
+			instanceID = id
+		} else if id != instanceID {
+			return status.Error(codes.PermissionDenied, "instance id must not change within a logs stream")
+		}
+		incoming := batch.GetEntries()
+		if len(incoming) > maxLogBatchEntries || received+len(incoming) > maxLogStreamEntries {
+			return status.Error(codes.ResourceExhausted, "too many log entries in one stream")
+		}
+		received += len(incoming)
+		entries := make([]store.AgentLog, 0, len(incoming))
+		for _, e := range incoming {
+			level := strings.ToLower(strings.TrimSpace(e.GetLevel()))
+			message := strings.TrimSpace(e.GetMessage())
+			if !validLogLevels[level] || message == "" {
+				dropped++
+				continue
+			}
+			entries = append(entries, store.AgentLog{
+				TimestampUnixMs: e.GetTimestampUnixMs(),
+				Level:           level,
+				Target:          truncateLogText(e.GetTarget(), maxLogTargetBytes),
+				Message:         truncateLogText(message, maxLogMessageBytes),
+			})
+		}
+		if len(entries) == 0 {
+			continue
+		}
+		// The stream may outlive the certificate: re-check before storing.
+		if serial != "" {
+			if err := s.checkCert(ctx, identity, serial, remote); err != nil {
+				return err
+			}
+		}
+		n, err := s.store.InsertAgentLogs(ctx, id, entries, s.now().UTC())
+		if err != nil {
+			s.log.Error("store agent logs failed", "instance_id", id, "agent_id", agentID(identity, id), "error", err)
+			return status.Error(codes.Internal, "store agent logs failed")
+		}
+		accepted += uint64(n)
+	}
+	if instanceID != "" {
+		s.log.Debug("agent logs reported", "instance_id", instanceID, "agent_id", agentID(identity, instanceID), "accepted", accepted, "dropped", dropped)
+	}
+	if accepted > 0 {
+		s.maybePruneLogs(ctx)
+	}
+	return stream.SendAndClose(&pb.ReportLogsSummary{Accepted: accepted, Dropped: dropped})
+}
+
+// maybePruneLogs enforces the agent-log retention (age and per-instance count)
+// at most once per logPruneInterval, on the ingest path so no extra loop or
+// lifecycle is needed. A prune failure never fails the reporting stream.
+func (s *Server) maybePruneLogs(ctx context.Context) {
+	now := s.now().UTC()
+	last := s.lastLogPrune.Load()
+	if last != 0 && now.Unix()-last < int64(logPruneInterval/time.Second) {
+		return
+	}
+	if !s.lastLogPrune.CompareAndSwap(last, now.Unix()) {
+		return
+	}
+	deleted, err := s.store.PruneAgentLogs(ctx, now, store.LogRetention, store.MaxLogsPerInstance)
+	if err != nil {
+		s.log.Error("prune agent logs failed", "error", err)
+		return
+	}
+	if deleted > 0 {
+		s.log.Info("agent logs pruned", "deleted", deleted)
+	}
 }
 
 // FetchConfig returns the audit config for the instance: the v1 prioritized

@@ -7,6 +7,7 @@ mod audit_paths;
 mod buffer;
 mod client;
 mod exclusions;
+mod logs;
 mod mock;
 mod renewal;
 mod source;
@@ -35,6 +36,10 @@ pub use client::{
 pub use exclusions::{
     build_predicates, clamp_refresh, glob_to_like, FileRuleStore, Predicates, RuleSource,
     RuleStore, SharedExclusions, SELF_APPLICATION,
+};
+pub use logs::{
+    now_unix_ms, redact, truncate_utf8, LogBuffer, LogEntry, LOG_BATCH_ENTRIES, LOG_FLUSH_ENTRIES,
+    MAX_LOG_BYTES, MAX_LOG_ENTRIES, MAX_LOG_MESSAGE_BYTES, MAX_SPOOL_BYTES,
 };
 pub use mock::MockSource;
 pub use renewal::{
@@ -95,6 +100,19 @@ mod tests {
         assert_eq!(decoded.database_name.as_deref(), Some("orders"));
         assert_eq!(decoded.client_host, None);
         assert_eq!(decoded.received_at, None);
+    }
+
+    #[test]
+    fn agent_log_entry_round_trips() {
+        let entry =
+            crate::logs::LogEntry::new(1_764_000_000_123, "warn", "agent_core::client", "x");
+        let pb = entry.to_pb();
+        let decoded = crate::pb::AgentLogEntry::decode(pb.encode_to_vec().as_slice()).unwrap();
+        assert_eq!(decoded, pb);
+        assert_eq!(decoded.timestamp_unix_ms, 1_764_000_000_123);
+        assert_eq!(decoded.level, "warn");
+        assert_eq!(decoded.target, "agent_core::client");
+        assert_eq!(decoded.message, "x");
     }
 
     #[test]
