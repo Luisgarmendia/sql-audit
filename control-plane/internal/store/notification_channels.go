@@ -318,12 +318,17 @@ func (s *Store) SetNotificationChannelEnabled(ctx context.Context, id string, en
 	return s.GetNotificationChannel(ctx, id)
 }
 
-// DeleteNotificationChannel removes channel id.
-//
-// TODO(notification-channels C2): refuse with an in-use error listing the
-// alarm rules and the health notification that reference the channel, before
-// the delete below.
+// DeleteNotificationChannel removes channel id. A channel used by an alarm
+// rule or by the health notification is not deleted: the error is a
+// *ChannelInUseError (errors.Is ErrChannelInUse) listing its users.
 func (s *Store) DeleteNotificationChannel(ctx context.Context, id string) error {
+	users, err := s.channelUsers(ctx, id)
+	if err != nil {
+		return err
+	}
+	if len(users) > 0 {
+		return fmt.Errorf("delete notification channel %s: %w", id, &ChannelInUseError{Users: users})
+	}
 	res, err := s.db.ExecContext(ctx, `DELETE FROM notification_channels WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("delete notification channel %s: %w", id, err)

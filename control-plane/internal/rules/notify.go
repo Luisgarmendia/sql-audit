@@ -374,6 +374,13 @@ func (e *SMTPFailure) Unwrap() error { return e.Err }
 
 func smtpFail(category string, err error) error { return &SMTPFailure{Category: category, Err: err} }
 
+// dataSentError marks a failure after the DATA command was accepted: the
+// message may have been delivered, so it must not be sent again.
+type dataSentError struct{ err error }
+
+func (e *dataSentError) Error() string { return e.err.Error() }
+func (e *dataSentError) Unwrap() error { return e.err }
+
 func buildEmailMessage(from string, recipients []string, n Notification) []byte {
 	var b strings.Builder
 	fmt.Fprintf(&b, "From: %s\r\n", sanitizeLine(from))
@@ -534,12 +541,14 @@ func sendMail(ctx context.Context, cfg SMTPConfig, recipients []string, build fu
 	if err != nil {
 		return fmt.Errorf("smtp data: %w", err)
 	}
+	// From here the server may already have accepted the message, so no error
+	// is retried (dataSentError): a retry could deliver it twice.
 	if _, err := w.Write(build(from)); err != nil {
 		_ = w.Close()
-		return fmt.Errorf("write smtp data: %w", err)
+		return &dataSentError{fmt.Errorf("write smtp data: %w", err)}
 	}
 	if err := w.Close(); err != nil {
-		return fmt.Errorf("finish smtp data: %w", err)
+		return &dataSentError{fmt.Errorf("finish smtp data: %w", err)}
 	}
 	// The server accepted the message at w.Close(); a failing QUIT must not
 	// report a failure, or a retry would send the message twice.

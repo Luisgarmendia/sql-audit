@@ -97,7 +97,8 @@ func retryDo(ctx context.Context, op string, backoff []time.Duration, fn func(co
 // a temporary 4xx reply or a network-level failure. Permanent 5xx replies,
 // authentication and configuration errors are not.
 func smtpTransient(ctx context.Context, err error) bool {
-	if ctx.Err() != nil {
+	var sent *dataSentError
+	if ctx.Err() != nil || errors.As(err, &sent) {
 		return false
 	}
 	var tp *textproto.Error

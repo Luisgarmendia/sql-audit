@@ -24,18 +24,19 @@ const notifyRuleName = "audit_health"
 type MonitorStore interface {
 	ListAgents(ctx context.Context) ([]store.Agent, error)
 	ListAgentAuditHealth(ctx context.Context) (map[string][]store.AuditHealth, error)
-	LoadHealthNotify(ctx context.Context) (store.HealthNotify, error)
+	LoadHealthChannelIDs(ctx context.Context) ([]string, error)
 	ListAgentHealthState(ctx context.Context) (map[string]store.AgentHealthState, error)
 	SaveAgentHealthState(ctx context.Context, st store.AgentHealthState) error
 }
 
 // Monitor evaluates every non-revoked agent and announces status changes
-// through the configured channel: one message per change to warn or critical
-// and one when the agent recovers to ok. The last status of each agent is
-// persisted, so repeated checks and restarts do not resend.
+// through the configured notification channels: one message per change to warn
+// or critical and one when the agent recovers to ok. The last status of each
+// agent is persisted, so repeated checks and restarts do not resend.
 type Monitor struct {
-	Store     MonitorStore
-	Notifiers map[string]rules.Notifier
+	Store MonitorStore
+	// Router delivers to the channels and records every delivery.
+	Router *rules.Router
 	// PublicURL is the optional console base URL used for the message link.
 	PublicURL string
 	Logger    *slog.Logger
@@ -76,7 +77,7 @@ func (m *Monitor) Check(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := m.Store.LoadHealthNotify(ctx)
+	channelIDs, err := m.Store.LoadHealthChannelIDs(ctx)
 	if err != nil {
 		return err
 	}
@@ -101,8 +102,8 @@ func (m *Monitor) Check(ctx context.Context) error {
 		}
 		next := store.AgentHealthState{AgentID: a.ID, Status: res.Status, ChangedAt: now}
 		// A first ok report is only a baseline; any other change is announced.
-		if (known || res.Status != StatusOK) && cfg.Channel != "none" {
-			if err := m.send(ctx, cfg, a, prev.Status, res, now); err != nil {
+		if (known || res.Status != StatusOK) && len(channelIDs) > 0 {
+			if err := m.send(ctx, channelIDs, a, prev.Status, res, now); err != nil {
 				errs = append(errs, fmt.Errorf("notify health of agent %s: %w", a.ID, err))
 				continue
 			}
@@ -115,10 +116,13 @@ func (m *Monitor) Check(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-func (m *Monitor) send(ctx context.Context, cfg store.HealthNotify, a store.Agent, prev string, res Result, now time.Time) error {
-	nt, ok := m.Notifiers[cfg.Channel]
-	if !ok {
-		return fmt.Errorf("no notifier for channel %q", cfg.Channel)
+// send delivers the change to every channel. It fails, so the change is
+// retried on the next check, only when no channel got it and at least one
+// failed; channels that are disabled are skipped (and recorded) without
+// blocking the announcement.
+func (m *Monitor) send(ctx context.Context, channelIDs []string, a store.Agent, prev string, res Result, now time.Time) error {
+	if m.Router == nil {
+		return errors.New("no router for notification channels")
 	}
 	subject := fmt.Sprintf("Salud de la auditoría de %s: %s", a.InstanceID, strings.ToUpper(res.Status))
 	status := "Estado: " + res.Status
@@ -134,7 +138,7 @@ func (m *Monitor) send(ctx context.Context, cfg store.HealthNotify, a store.Agen
 		lines = append(lines, "- "+r.Message)
 	}
 	n := rules.Notification{
-		Rule:     store.AlarmRule{Name: notifyRuleName, NotifyChannel: cfg.Channel, NotifyTarget: cfg.Target},
+		Rule:     store.AlarmRule{Name: notifyRuleName},
 		GroupKey: a.InstanceID,
 		OpenedAt: now,
 		Subject:  subject,
@@ -143,10 +147,12 @@ func (m *Monitor) send(ctx context.Context, cfg store.HealthNotify, a store.Agen
 	if base := strings.TrimRight(strings.TrimSpace(m.PublicURL), "/"); base != "" {
 		n.IncidentURL = base + "/?view=agents"
 	}
-	if err := nt.Notify(ctx, n); err != nil {
-		return err
+	out := m.Router.Send(ctx, rules.SourceHealth, a.ID, channelIDs, n)
+	if out.Sent == 0 && out.Failed > 0 {
+		return fmt.Errorf("no notification channel accepted the message (%d failed)", out.Failed)
 	}
-	m.logger().Info("audit health notification sent", "instance_id", a.InstanceID, "agent_id", a.ID, "status", res.Status, "channel", cfg.Channel)
+	m.logger().Info("audit health notification sent", "instance_id", a.InstanceID, "agent_id", a.ID, "status", res.Status,
+		"sent", out.Sent, "suppressed", out.Suppressed, "failed", out.Failed)
 	return nil
 }
 

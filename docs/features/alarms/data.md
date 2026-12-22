@@ -25,6 +25,7 @@ settings live in the generic `settings` key/value table
 ```mermaid
 erDiagram
     alarm_rules ||--o{ alarm_incidents : "rule_id"
+    alarm_rules ||--o{ rule_channels : "rule_id (cascade)"
     alarm_incidents ||--o{ incident_notes : "incident_id"
     alarm_rules {
         TEXT id PK
@@ -86,8 +87,9 @@ Nano (`formatTime`, `control-plane/internal/api/handler.go:469`).
 | `alarm_rules.threshold` | INTEGER NOT NULL, `CHECK (threshold > 0)` | matching events in one group needed to breach | > 0 | `CreateRule`, `UpdateRule` |
 | `alarm_rules.window_seconds` | INTEGER NOT NULL, `CHECK (window_seconds > 0)` | sliding window length | > 0 | `CreateRule`, `UpdateRule` |
 | `alarm_rules.silence_minutes` | INTEGER NOT NULL DEFAULT 0 | per rule/group notification silence | >= 0 | `CreateRule`, `SetRuleSilenceMinutes`, `UpdateRule` |
-| `alarm_rules.notify_channel` | TEXT NOT NULL | delivery channel | `log`, `webhook`, `email`, `slack` (`validNotify`, `control-plane/internal/api/alarms.go`; no DB check) | `CreateRule`, `UpdateRule` |
-| `alarm_rules.notify_target` | TEXT NOT NULL | channel target | webhook/slack: `http://` or `https://` URL; email: comma-separated addresses; `log`: unused | `CreateRule`, `UpdateRule` |
+| `alarm_rules.notify_channel` | TEXT NOT NULL | legacy delivery channel, no longer read for delivery (kept one version) | `log`, `webhook`, `email`, `slack`; API writes store `log`, or the legacy value when sent (`planRuleNotify`, `control-plane/internal/api/alarms.go`; no DB check) | `CreateRule`, `UpdateRule` |
+| `alarm_rules.notify_target` | TEXT NOT NULL | legacy target, no longer read for delivery. Migrated rules keep their old value (a plaintext URL until edited); API writes keep only an email list and store `""` for URLs, which live sealed in the channel; the API never returns it for webhook-type channels | email: comma-separated addresses; others: unused or a legacy URL | `CreateRule`, `UpdateRule` |
+| `rule_channels.rule_id`, `rule_channels.channel_id` | TEXT NOT NULL, composite primary key; `rule_id` references `alarm_rules` `ON DELETE CASCADE`, `channel_id` references `notification_channels` with no cascade | notification channels of the rule (several allowed); a rule with none only logs. See [Notification channels](../notification-channels/README.md#routing) | existing ids | `SetRuleChannels`, `MigrateNotificationTargets` |
 | `alarm_rules.enabled` | INTEGER NOT NULL DEFAULT 1, `CHECK (enabled IN (0, 1))` | rule is evaluated when 1 | `0`, `1` | `CreateRule` (API always sets 1), `SetRuleEnabled`, `UpdateRule` |
 | `alarm_rules.created_at` | TEXT NOT NULL | creation time | `timeLayout` | `CreateRule` (kept by `UpdateRule`) |
 

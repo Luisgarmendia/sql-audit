@@ -240,6 +240,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	if err := migrateNotificationTargets(ctx, st, masterKey, time.Now(), log); err != nil {
+		return err
+	}
 
 	lis, err := net.Listen("tcp", cfg.GRPCAddr)
 	if err != nil {
@@ -317,9 +320,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		}, adminToken, api.WithAllowedHTTPHosts(cfg.HTTPHostList()...), api.WithDataDir(cfg.DataDir), api.WithSMTPSettings(smtpLive, masterKey), api.WithUpdateStatus(updateCache.Status), api.WithUpdateRefresh(updateCache.CheckNow), api.WithUpdateApplier(updateApplier), api.WithServedVersion(ingestSrv.ServedAgentVersion)),
 		httpTLSConfig, defaultHTTPTimeouts)
 	errC := make(chan error, 3)
-	notifiers := rules.DefaultNotifiers()
-	notifiers["email"] = rules.NewLiveEmailNotifier(smtpLive)
-	engine := rules.NewEngine(st, notifiers)
+	router := &rules.Router{Store: st, Deliverer: rules.NewDeliverer(smtpLive), MasterKey: masterKey, Logger: log}
+	engine := rules.NewEngine(st, router)
 	engine.Logger = log
 	engine.PublicURL = cfg.PublicURL
 	engineCtx, stopEngine := context.WithCancel(ctx)
@@ -330,7 +332,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 			errC <- fmt.Errorf("rules engine: %w", err)
 		}
 	}()
-	healthMonitor := &health.Monitor{Store: st, Notifiers: notifiers, PublicURL: cfg.PublicURL, Logger: log}
+	healthMonitor := &health.Monitor{Store: st, Router: router, PublicURL: cfg.PublicURL, Logger: log}
 	healthCtx, stopHealth := context.WithCancel(ctx)
 	healthDone := make(chan struct{})
 	defer func() { stopHealth(); <-healthDone }()

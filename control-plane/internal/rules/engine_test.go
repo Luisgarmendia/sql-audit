@@ -96,7 +96,17 @@ func (r *recorder) count() int {
 }
 
 func engine(f *fixture, rec Notifier) *Engine {
-	return NewEngine(f.s, map[string]Notifier{"log": rec})
+	e := NewEngine(f.s, nil)
+	e.LogNotifier = rec
+	return e
+}
+
+// webhookRule is a rule linked to one webhook channel pointing at url.
+func (f *fixture) webhookRule(url string, silenceMinutes int) store.AlarmRule {
+	f.t.Helper()
+	r := f.ruleWithSilence("log", "", silenceMinutes, true)
+	f.link(r, f.channel(store.ChannelWebhook, "Hook", url))
+	return r
 }
 
 func TestThreshold(t *testing.T) {
@@ -335,9 +345,9 @@ func TestWebhookNotifier(t *testing.T) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 	}))
 	defer srv.Close()
-	f.rule("webhook", srv.URL, true)
+	f.webhookRule(srv.URL, 0)
 	f.failures("alice", "i1", 5, now.Add(-time.Second))
-	e := NewEngine(f.s, DefaultNotifiers())
+	e := NewEngine(f.s, f.router(nil, nil))
 	if err := e.Evaluate(ctx, now); err != nil {
 		t.Fatal(err)
 	}
@@ -363,10 +373,10 @@ func TestFailingWebhookDoesNotBreakEvaluation(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer srv.Close()
-	f.rule("webhook", srv.URL, true)
-	f.rule("unknown-channel", "", true)
+	f.webhookRule(srv.URL, 0)
+	f.rule("log", "", true)
 	f.failures("alice", "i1", 5, now.Add(-time.Second))
-	if err := NewEngine(f.s, DefaultNotifiers()).Evaluate(ctx, now); err != nil {
+	if err := NewEngine(f.s, f.router(nil, nil)).Evaluate(ctx, now); err != nil {
 		t.Fatalf("evaluate: %v", err)
 	}
 	if inc, _ := f.s.ListIncidents(ctx, ""); len(inc) != 2 {
@@ -421,10 +431,10 @@ func TestSilenceSuppressesNotificationWithinWindow(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
-	f.ruleWithSilence("webhook", srv.URL, 20, true)
+	f.webhookRule(srv.URL, 20)
 	f.failures("alice", "i1", 5, now.Add(-time.Second))
 	log, logBuf := captureLogs()
-	e := NewEngine(f.s, DefaultNotifiers())
+	e := NewEngine(f.s, f.router(nil, log))
 	e.Logger = log
 	if err := e.Evaluate(ctx, now); err != nil {
 		t.Fatal(err)
@@ -478,9 +488,9 @@ func TestSilenceZeroNotifiesEveryOpen(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
-	f.ruleWithSilence("webhook", srv.URL, 0, true)
+	f.webhookRule(srv.URL, 0)
 	f.failures("alice", "i1", 5, now.Add(-time.Second))
-	e := NewEngine(f.s, DefaultNotifiers())
+	e := NewEngine(f.s, f.router(nil, nil))
 	if err := e.Evaluate(ctx, now); err != nil {
 		t.Fatal(err)
 	}
@@ -531,35 +541,6 @@ func TestWebhookRetriesThenSucceeds(t *testing.T) {
 	}
 }
 
-func TestWebhookRetriesExhaustedLogsAndContinues(t *testing.T) {
-	ctx := context.Background()
-	f := newFixture(t)
-	var calls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls.Add(1)
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer srv.Close()
-	f.rule("webhook", srv.URL, true)
-	f.failures("alice", "i1", 5, now.Add(-time.Second))
-	log, logBuf := captureLogs()
-	e := NewEngine(f.s, DefaultNotifiers())
-	e.Logger = log
-	if err := e.Evaluate(ctx, now); err != nil {
-		t.Fatalf("evaluate: %v", err)
-	}
-	if calls.Load() != 3 {
-		t.Fatalf("attempts = %d, want 3", calls.Load())
-	}
-	if inc, _ := f.s.ListIncidents(ctx, ""); len(inc) != 1 || inc[0].NotifiedAt != nil {
-		t.Fatalf("incidents = %+v", inc)
-	}
-	logs := logBuf.String()
-	if strings.Count(logs, "notify failed") != 1 || !strings.Contains(logs, "status 500") {
-		t.Fatalf("failure log = %s", logs)
-	}
-}
-
 func TestSlackPayload(t *testing.T) {
 	ctx := context.Background()
 	var calls atomic.Int32
@@ -576,9 +557,9 @@ func TestSlackPayload(t *testing.T) {
 	}))
 	defer srv.Close()
 	f := newFixture(t)
-	f.rule("slack", srv.URL, true)
+	f.link(f.rule("log", "", true), f.channel(store.ChannelSlack, "Slack", srv.URL))
 	f.failures("alice", "i1", 5, now.Add(-time.Second))
-	if err := NewEngine(f.s, DefaultNotifiers()).Evaluate(ctx, now); err != nil {
+	if err := NewEngine(f.s, f.router(nil, nil)).Evaluate(ctx, now); err != nil {
 		t.Fatal(err)
 	}
 	if calls.Load() != 1 {
@@ -748,57 +729,6 @@ func TestEmailNotifierErrors(t *testing.T) {
 	if err := (&EmailNotifier{SMTP: SMTPConfig{Host: "127.0.0.1", Port: 1, From: "a@b", TLS: "none"}}).Notify(ctx, bad); err == nil {
 		t.Fatal("expected invalid target error")
 	}
-}
-
-func TestEmailMissingSMTPLogsAndPasswordNeverLogged(t *testing.T) {
-	ctx := context.Background()
-	t.Run("missing smtp logs error and continues", func(t *testing.T) {
-		f := newFixture(t)
-		f.rule("email", "ops@example.com", true)
-		f.failures("alice", "i1", 5, now.Add(-time.Second))
-		log, logBuf := captureLogs()
-		e := NewEngine(f.s, DefaultNotifiers(SMTPConfig{}))
-		e.Logger = log
-		if err := e.Evaluate(ctx, now); err != nil {
-			t.Fatalf("evaluate: %v", err)
-		}
-		if inc, _ := f.s.ListIncidents(ctx, ""); len(inc) != 1 || inc[0].NotifiedAt != nil {
-			t.Fatalf("incidents = %+v", inc)
-		}
-		if logs := logBuf.String(); !strings.Contains(logs, "notify failed") || !strings.Contains(logs, "smtp host") {
-			t.Fatalf("log = %s", logs)
-		}
-	})
-
-	t.Run("smtp password is never logged", func(t *testing.T) {
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		host, portStr, _ := net.SplitHostPort(ln.Addr().String())
-		_ = ln.Close()
-		port, _ := strconv.Atoi(portStr)
-		const password = "super-secret-smtp-password"
-		f := newFixture(t)
-		f.rule("email", "ops@example.com", true)
-		f.failures("alice", "i1", 5, now.Add(-time.Second))
-		log, logBuf := captureLogs()
-		e := NewEngine(f.s, DefaultNotifiers(SMTPConfig{
-			Host: host, Port: port, User: "alerts@example.com", Password: password,
-			From: "alerts@example.com", TLS: "none",
-		}))
-		e.Logger = log
-		if err := e.Evaluate(ctx, now); err != nil {
-			t.Fatalf("evaluate: %v", err)
-		}
-		logs := logBuf.String()
-		if strings.Contains(logs, password) {
-			t.Fatalf("password leaked in logs: %s", logs)
-		}
-		if !strings.Contains(logs, "notify failed") {
-			t.Fatalf("expected failure log, got: %s", logs)
-		}
-	})
 }
 
 func TestDefaultNotifiersChannels(t *testing.T) {

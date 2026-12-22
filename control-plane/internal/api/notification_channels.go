@@ -27,6 +27,9 @@ type NotificationChannelStore interface {
 	UpdateNotificationChannel(ctx context.Context, masterKey []byte, id string, ch store.NotificationChannel, now time.Time) (store.NotificationChannel, error)
 	SetNotificationChannelEnabled(ctx context.Context, id string, enabled bool, now time.Time) (store.NotificationChannel, error)
 	DeleteNotificationChannel(ctx context.Context, id string) error
+	EnsureNotificationChannel(ctx context.Context, masterKey []byte, typ, target string, now time.Time) (store.NotificationChannel, bool, error)
+	RecordNotificationDelivery(ctx context.Context, d store.NotificationDelivery) error
+	ListNotificationDeliveries(ctx context.Context, f store.DeliveryFilter) ([]store.NotificationDelivery, int, error)
 }
 
 // channelResponse never carries the URL or its token: url_host and url_set
@@ -103,8 +106,26 @@ func channelFromRequest(req channelRequest) (store.NotificationChannel, string) 
 	return ch, ""
 }
 
+// channelUserResponse is one user of a channel in a 409 answer: a rule (id
+// and name) or the health notification (kind only).
+type channelUserResponse struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id,omitempty"`
+	Name string `json:"name,omitempty"`
+}
+
 func (s *server) channelErr(w http.ResponseWriter, err error, logMsg, id string) {
+	var inUse *store.ChannelInUseError
 	switch {
+	case errors.As(err, &inUse):
+		users := make([]channelUserResponse, 0, len(inUse.Users))
+		for _, u := range inUse.Users {
+			users = append(users, channelUserResponse{Kind: u.Kind, ID: u.ID, Name: u.Name})
+		}
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":   "notification channel is in use and cannot be deleted",
+			"used_by": users,
+		})
 	case errors.Is(err, store.ErrChannelNotFound):
 		writeError(w, http.StatusNotFound, "notification channel not found")
 	case errors.Is(err, store.ErrChannelNameTaken):
@@ -231,21 +252,20 @@ func (s *server) handleNotificationChannelTest(w http.ResponseWriter, r *http.Re
 		methodNotAllowed(w, http.MethodPost)
 		return
 	}
-	ch, err := s.store.OpenNotificationChannel(r.Context(), s.smtpKey, id)
+	ch, err := s.store.GetNotificationChannel(r.Context(), id)
 	if err != nil {
-		s.channelErr(w, err, "open notification channel failed", id)
+		s.channelErr(w, err, "get notification channel failed", id)
 		return
 	}
-	now := s.now()
-	res, derr := s.deliverer.Deliver(r.Context(), ch, rules.Notification{
+	res, err := s.router.Test(r.Context(), id, rules.Notification{
 		Rule:     store.AlarmRule{Name: ch.Name},
-		OpenedAt: now,
+		OpenedAt: s.now(),
 		Subject:  "Test notification",
 		Lines:    []string{"Channel: " + ch.Name, "This is a test message from SQL Audit."},
 	})
-	if derr != nil {
-		// The error text may carry server replies; log only the safe category.
-		s.log.Warn("notification channel test failed", "channel_id", id, "category", res.Category, "attempts", res.Attempts)
+	if err != nil {
+		s.channelErr(w, err, "open notification channel failed", id)
+		return
 	}
 	writeJSON(w, http.StatusOK, channelTestResponse{Status: res.Status, Category: res.Category, Message: res.Message})
 }

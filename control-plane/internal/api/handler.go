@@ -60,7 +60,7 @@ type server struct {
 	smtpKey []byte
 	smtpMu  sync.Mutex // serialises smtp settings writes
 
-	deliverer *rules.Deliverer // notification channel delivery (test endpoint)
+	router *rules.Router // notification channel delivery and its history (test endpoint)
 
 	updateStatus     func() update.Status
 	updateRefresh    func(context.Context) update.Status
@@ -231,7 +231,8 @@ func newHandler(st Store, log *slog.Logger, deps *FactoryDeps, adminToken string
 	if !o.delaySet {
 		o.loginDelay = defaultLoginFailureDelay
 	}
-	s := &server{store: st, log: log, factory: deps, version: version.Current(), dataDir: o.dataDir, smtp: o.smtp, smtpKey: o.smtpKey, deliverer: o.deliverer,
+	s := &server{store: st, log: log, factory: deps, version: version.Current(), dataDir: o.dataDir, smtp: o.smtp, smtpKey: o.smtpKey,
+		router:       &rules.Router{Store: st, Deliverer: o.deliverer, MasterKey: o.smtpKey, Logger: log, Now: o.now},
 		updateStatus: o.updateStatus, updateRefresh: o.updateRefresh, servedVersion: o.servedVersion, updateApplier: o.updateApplier, updateDownloader: o.updateDownloader,
 		dir: o.dir, now: o.now, throttle: auth.NewThrottle(), ipThrottle: auth.NewThrottleWithLimit(auth.ThrottleIPMaxFailures), loginDelay: o.loginDelay}
 	mux, policies := s.newMux()
@@ -285,6 +286,7 @@ func (s *server) routes() []route {
 		{"/api/settings/health", s.handleHealthSettings, accessAdmin},
 		{"/api/notification-channels", s.handleNotificationChannels, accessAdmin},
 		{"/api/notification-channels/", s.handleNotificationChannelByID, accessAdmin},
+		{"/api/notification-deliveries", s.handleNotificationDeliveries, accessAdmin},
 		{"/api/settings/ldap", s.handleLDAPSettings, accessAdmin},
 		{"/api/settings/ldap/test", s.handleLDAPTest, accessAdmin},
 		{"/api/settings/ldap/groups", s.handleLDAPGroups, accessAdmin},

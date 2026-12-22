@@ -70,8 +70,11 @@ stored in `agent_health_state` (migration `0018_agent_health_state.sql`: `agent_
 recovery to `ok`; nothing is repeated while the status is unchanged, also across restarts.
 A first `ok` report is only a baseline and `unknown` never notifies. An agent that is offline
 (no heartbeat within 2 minutes) is skipped and keeps its state, so going offline never reads as a
-recovery; evaluation resumes when it is back. The channel comes from
-`GET/PUT /api/settings/health` (`none`, `email` via the live SMTP settings, `webhook`, `slack`);
-with `none` the state is still updated but nothing is sent. A failed delivery keeps the previous
-state and is retried on the next check. The message carries the instance id, status, reasons
+recovery; evaluation resumes when it is back. The notification channels come from
+`GET/PUT /api/settings/health` (`{"channel_ids": [...]}`, several allowed; see
+`docs/features/notification-channels/README.md`); each enabled channel gets the message, a
+disabled one is skipped and recorded as `suppressed`, and with no channels the state is still
+updated but nothing is sent. Every send is recorded in the delivery history (source `health`,
+source id = agent id). The change is retried on the next check only when every channel failed. The
+message carries the instance id, status, reasons
 (Spanish) and, when `--public-url` is set, a link `<public-url>/?view=agents`.
