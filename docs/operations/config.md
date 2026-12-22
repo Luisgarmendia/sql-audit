@@ -110,10 +110,10 @@ line, Slack text, and the `incident_id` log attribute. The webhook JSON body kee
 (only when `--public-url` is set). With `--public-url` set, email adds a `Link:` line, Slack
 appends the URL and the log gains `incident_url`.
 
-Audit health notifications (`GET/PUT /api/settings/health`) reuse the same notifiers and SMTP
-settings; with `--public-url` set their link is `<url>/?view=agents`. They add `subject` and
-`lines` to the webhook body (instead of the incident fields) and send the text as the Slack
-message / email body.
+Audit health notifications (`GET/PUT /api/settings/health`) go through the notification channels
+(`docs/features/notification-channels/README.md`) and the same SMTP settings; with `--public-url`
+set their link is `<url>/?view=agents`. They add `subject` and `lines` to the webhook body (instead
+of the incident fields) and send the text as the Slack message / email body.
 
 ## agent-bin
 

@@ -6,6 +6,7 @@ sources:
   - control-plane/internal/store/store.go
   - control-plane/internal/store/migrate.go
   - control-plane/internal/store/storage.go
+  - control-plane/internal/store/notification_deliveries.go
   - control-plane/internal/store/settings.go
   - control-plane/internal/store/ldap.go
   - control-plane/internal/store/sessions.go
@@ -17,7 +18,7 @@ status: current
 
 This is the canonical overview of the control plane's single SQLite database: every table, how
 they relate, and where each table's field dictionary lives. The schema is the sum of the embedded
-migrations `0001`-`0013` plus the `schema_migrations` bookkeeping table created by the runner
+migrations `0001`-`0020` plus the `schema_migrations` bookkeeping table created by the runner
 (`control-plane/internal/store/migrate.go:51-55`). A table's field dictionary is owned by the
 feature that owns the table; this document links to it instead of repeating it.
 
@@ -37,6 +38,9 @@ erDiagram
     instances ||--o{ agents : "instance_id (FK)"
     instances ||--o{ exclusion_rules : "instance_id (FK, scope = instance)"
     alarm_rules ||--o{ alarm_incidents : "rule_id (FK)"
+    alarm_rules ||--o{ rule_channels : "rule_id (FK, cascade)"
+    notification_channels ||--o{ rule_channels : "channel_id (FK)"
+    notification_channels ||--o{ notification_deliveries : "channel_id (FK, set null)"
     instances ||--o{ audit_events : "instance_id (logical, no FK)"
     instances ||--o{ issued_certificates : "identity (logical, no FK)"
     instances ||--o{ inventory_tables : "instance_id (logical, no FK)"
@@ -127,6 +131,9 @@ field dictionary describes the table; documents that do not exist yet are named 
 | `alarm_incidents` | `0001_init.sql:63`; `notified_at` `0006_alarm_notifications.sql:5` | Incidents opened per rule and group, with their status and counts | [Alarms](../alarms/data.md) |
 | `exclusion_rules` | `0004_exclusions.sql:5` | Noise-exclusion rules that agents apply before events leave SQL Server | [Audit log](../audit-log/data.md#exclusion_rules) |
 | `settings` | `0007_storage.sql:3` | Key/value settings: retention, SMTP and LDAP | This document, [`settings`](#settings) |
+| `notification_channels` | `0019_notification_channels.sql` | Named notification channels; the URL is sealed with the master key | [Notification channels](../notification-channels/README.md#storage) |
+| `rule_channels` | `0020_notification_deliveries.sql` | Links alarm rules to their notification channels (`rule_id` cascades; `channel_id` has no cascade, so a used channel cannot be deleted) | [Notification channels](../notification-channels/README.md#routing) |
+| `notification_deliveries` | `0020_notification_deliveries.sql` | Delivery history, 30-day retention; `channel_id` becomes NULL when the channel is deleted | [Notification channels](../notification-channels/README.md#delivery-history) |
 | `auth_sessions` | `0008_auth_sessions.sql:4` | Directory-login sessions; only the SHA-256 of the bearer token is stored | `docs/features/access-control/data.md` (planned) |
 | `issued_certificates` | `0009_certificates.sql:6` | Registry of every certificate issued by the internal CA, including revocation | `docs/features/instances-and-certificates/data.md` (planned) |
 | `inventory_tables` | `0011_inventory.sql:3` | The latest table inventory snapshot per instance and database | `docs/features/inventory-tracking/data.md` (planned) |
@@ -169,6 +176,9 @@ store their own namespace inside it. It is created empty; nothing is seeded in S
 | `retention_days` | This feature | Days of audit events to keep; `0` keeps them forever |
 | `smtp.host`, `smtp.port`, `smtp.user`, `smtp.password_enc`, `smtp.from`, `smtp.tls`, `smtp_seeded` | [Alarms](../alarms/data.md#smtp-settings) | SMTP delivery settings; the password is sealed with the master key |
 | `ldap.*` (`ldap.enabled` through `ldap.session_hours`) | `docs/features/access-control/data.md` (planned) | Directory-login settings; the bind password is sealed with the master key (`control-plane/internal/store/ldap.go:12-23`) |
+| `health.notify_channel`, `health.notify_target` | [Agents](../agents/README.md) | Legacy health notification target: read once by the channel migration, then ignored (kept for one version) |
+| `health.channel_ids` | [Notification channels](../notification-channels/README.md#routing) | JSON array of the channel ids audit health changes are sent to |
+| `notify.channels_migrated` | [Notification channels](../notification-channels/README.md#migration-of-legacy-targets) | `1` once the legacy targets became channels |
 
 ### `retention_days`
 
@@ -195,6 +205,10 @@ other than those on `audit_events`.
 | `idx_exclusion_rules_instance_id` | `(instance_id)` | `exclusion_rules` | `0004_exclusions.sql:18` |
 | `idx_auth_sessions_expires` | `(expires_at)` | `auth_sessions` | `0008_auth_sessions.sql:13` |
 | `idx_issued_certificates_identity` | `(identity, issued_at)` | `issued_certificates` | `0009_certificates.sql:16` |
+| `idx_rule_channels_channel` | `(channel_id)` | `rule_channels` | `0020_notification_deliveries.sql` |
+| `idx_notification_deliveries_created` | `(created_at)` | `notification_deliveries` | `0020_notification_deliveries.sql` |
+| `idx_notification_deliveries_channel` | `(channel_id, created_at)` | `notification_deliveries` | `0020_notification_deliveries.sql` |
+| `idx_notification_deliveries_status` | `(status, created_at)` | `notification_deliveries` | `0020_notification_deliveries.sql` |
 
 `audit_events` has seven explicit indexes (dedup, instance, category/action, time ordering,
 failed-event partial index and category/time), documented in
