@@ -13,7 +13,7 @@ Declutter the desktop console sidebar footer (GPUI, `desktop/src/app.rs`): live 
 ## Tasks
 - T1 S6 shortcuts derived from nav position (+tests, docs) — done (this commit)
 - T2 S2,S3,S5,S7 status bar + compact account footer + refresh decoupled — done (this commit; S2 Settings API line moved to T3; S7 visual check pending)
-- T3 S4 (+S2 API base in Settings) version/update moved to Settings + sidebar update notice — pending
+- T3 S4 (+S2 API base in Settings) version/update moved to Settings + sidebar update notice — done (this commit; T1 9c019bb, T2 3dd40e9)
 
 ## Log
 - L1 "revisa el diseño web que podemos mejorar, en cuestion de UX y el destop mas que todo la seccion [Image #1] de ese panel ya que todo se esta acumulando abajo"
