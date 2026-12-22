@@ -1,7 +1,9 @@
 package api
 
 import (
+	"io"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/sqlaudit/control-plane/internal/update"
@@ -42,6 +44,45 @@ func (s *server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		Error:           st.Err,
 		LastApply:       update.ReadLastApply(s.dataDir, nil),
 	})
+}
+
+// handleUpdateInstaller serves GET /api/update/installer: it streams the
+// platform installer of the latest verified release. Nothing is written to
+// disk and the body goes through a fixed copy buffer.
+func (s *server) handleUpdateInstaller(w http.ResponseWriter, r *http.Request) {
+	if !requireGET(w, r) {
+		return
+	}
+	var st update.Status
+	if s.updateStatus != nil {
+		st = s.updateStatus()
+	}
+	inst, ok := update.InstallerAsset(s.version, st)
+	if !ok {
+		s.log.Warn("update installer unavailable", "version", st.LatestVersion, "asset", st.Installer, "status", http.StatusNotFound)
+		writeError(w, http.StatusNotFound, "no update available")
+		return
+	}
+	dl, err := s.updateDownloader.Open(r.Context(), inst)
+	if err != nil {
+		s.log.Warn("update installer upstream failed", "version", inst.Version, "asset", inst.Name, "status", http.StatusBadGateway)
+		writeError(w, http.StatusBadGateway, "update download failed")
+		return
+	}
+	defer func() { _ = dl.Close() }()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+inst.Name+`"`)
+	w.Header().Set("Cache-Control", "no-store")
+	if dl.Size >= 0 {
+		w.Header().Set("Content-Length", strconv.FormatInt(dl.Size, 10))
+	}
+	w.WriteHeader(http.StatusOK)
+	n, err := io.CopyBuffer(w, dl.Body, make([]byte, 32<<10))
+	if err != nil {
+		s.log.Warn("update installer stream aborted", "version", inst.Version, "asset", inst.Name, "size", n, "status", http.StatusBadGateway)
+		return
+	}
+	s.log.Info("update installer issued", "version", inst.Version, "asset", inst.Name, "size", n, "status", http.StatusOK)
 }
 
 // updateApplyResponse is POST /api/update/apply: the accepted target and the

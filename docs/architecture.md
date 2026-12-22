@@ -53,6 +53,11 @@ See `odd/tasks/sql-audit-platform.md` for the complete specs, ADRs and tasks.
 - Restore is staged: files are written and fsynced into a hidden sibling directory of the data dir, then renamed into place. An existing data directory is first moved to `<dir>.pre-restore-<UTC yyyyMMdd-HHmmss>` (the path is printed); on any failure the staging directory is removed and the original is untouched.
 - The passphrase is never logged or stored; losing it makes the backup unrecoverable.
 
+## Updates
+
+- `GET /api/update` (viewer allowed) returns the cached update-check result: `current_version`, `latest_version`, `update_available`, `checked_at` and `error` (plus `last_apply` when the host installer recorded one). The check fetches the signed `latest.json` descriptor from the GitHub release download URL, verifies its ed25519 signature with the embedded release key before parsing it, and never exposes the installer name, hash or URL in this response.
+- `GET /api/update/installer` (admin only; viewers get 403) streams the platform installer of that verified release as `application/octet-stream` with `Content-Disposition: attachment; filename="sqlaudit-platform-setup-<version>.exe"`. It resolves the asset from the cached status (the `sqlaudit-platform-setup-*.exe` name signed in the descriptor), follows GitHub redirects only over https to GitHub or its asset hosts (`*.githubusercontent.com`) with a 5 minute overall timeout, and aborts at a 256 MiB cap instead of buffering more. It never writes the installer to disk and holds only a fixed copy buffer. No update or no installer asset answers 404 `{"error":"no update available"}`; an upstream error, timeout or unsafe redirect answers 502 `{"error":"update download failed"}` without internal details. The request context cancels the upstream download when the client disconnects. Logs carry only version, asset name, size and status, never the admin token, signed URLs or the body.
+
 ## Authentication and roles
 
 Every `/api` route except `POST /api/auth/login` requires `Authorization: Bearer <token>`; the static UI is public. Two kinds of token are accepted:

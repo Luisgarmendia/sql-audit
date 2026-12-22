@@ -28,6 +28,7 @@ var routePolicy = map[string]struct{ public, viewerGET, viewerPOST bool }{
 	"/api/agents/":                 {},
 	"/api/logs":                    {viewerGET: true},
 	"/api/update":                  {viewerGET: true},
+	"/api/update/installer":        {},
 	"/api/update/apply":            {},
 	"/api/overview":                {viewerGET: true},
 	"/api/dashboard":               {viewerGET: true},
