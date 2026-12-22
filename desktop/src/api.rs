@@ -248,6 +248,20 @@ where
     Option::<Vec<T>>::deserialize(deserializer).map(|value| value.unwrap_or_default())
 }
 
+/// Agent log pages tolerate `items: null` and null entries inside the array.
+fn logs_items<'de, D>(deserializer: D) -> Result<Vec<AgentLogEntry>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(
+        Option::<Vec<Option<AgentLogEntry>>>::deserialize(deserializer)?
+            .unwrap_or_default()
+            .into_iter()
+            .flatten()
+            .collect(),
+    )
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct EventsResponse {
     #[serde(default)]
@@ -260,6 +274,34 @@ pub struct EventsResponse {
     #[serde(default)]
     #[allow(dead_code)]
     pub offset: usize,
+}
+
+/// One line of an agent's own log, as `GET /api/logs` returns it.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+pub struct AgentLogEntry {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub id: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub instance_id: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub timestamp: String,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub timestamp_unix_ms: i64,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub level: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub target: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub message: String,
+}
+
+/// `GET /api/logs` page. `total` counts every match, ignoring the cursor.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct LogsResponse {
+    #[serde(default, deserialize_with = "logs_items")]
+    pub items: Vec<AgentLogEntry>,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub total: i64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -2417,6 +2459,18 @@ pub fn fetch_events(
     let agent = tls.agent(Duration::from_secs(3));
     let now = Utc::now();
     get_json(&agent, base, token, &events_path(filters, now, offset))
+}
+
+/// Fetches one page of agent logs. `path` comes from the Logs view query
+/// builder, including its `before` cursor for older pages.
+pub fn fetch_agent_logs(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    path: &str,
+) -> Result<LogsResponse, FetchError> {
+    let agent = tls.agent(Duration::from_secs(3));
+    get_json(&agent, base, token, path)
 }
 
 pub fn fetch_snapshot(
