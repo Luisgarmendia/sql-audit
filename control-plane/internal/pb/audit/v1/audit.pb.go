@@ -383,6 +383,187 @@ func (x *ReportSummary) GetRejected() uint64 {
 	return 0
 }
 
+// AgentLogEntry is one line of the agent's own log, already redacted and
+// bounded by the agent.
+type AgentLogEntry struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Log time in UTC Unix milliseconds.
+	TimestampUnixMs int64 `protobuf:"varint,1,opt,name=timestamp_unix_ms,json=timestampUnixMs,proto3" json:"timestamp_unix_ms,omitempty"`
+	// Lowercase level: trace, debug, info, warn or error.
+	Level string `protobuf:"bytes,2,opt,name=level,proto3" json:"level,omitempty"`
+	// Module that emitted the line.
+	Target string `protobuf:"bytes,3,opt,name=target,proto3" json:"target,omitempty"`
+	// Redacted, bounded message.
+	Message       string `protobuf:"bytes,4,opt,name=message,proto3" json:"message,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AgentLogEntry) Reset() {
+	*x = AgentLogEntry{}
+	mi := &file_audit_v1_audit_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AgentLogEntry) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AgentLogEntry) ProtoMessage() {}
+
+func (x *AgentLogEntry) ProtoReflect() protoreflect.Message {
+	mi := &file_audit_v1_audit_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AgentLogEntry.ProtoReflect.Descriptor instead.
+func (*AgentLogEntry) Descriptor() ([]byte, []int) {
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *AgentLogEntry) GetTimestampUnixMs() int64 {
+	if x != nil {
+		return x.TimestampUnixMs
+	}
+	return 0
+}
+
+func (x *AgentLogEntry) GetLevel() string {
+	if x != nil {
+		return x.Level
+	}
+	return ""
+}
+
+func (x *AgentLogEntry) GetTarget() string {
+	if x != nil {
+		return x.Target
+	}
+	return ""
+}
+
+func (x *AgentLogEntry) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
+// ReportLogsBatch is a chunk of agent log entries for one instance.
+type ReportLogsBatch struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	InstanceId    string                 `protobuf:"bytes,1,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
+	Entries       []*AgentLogEntry       `protobuf:"bytes,2,rep,name=entries,proto3" json:"entries,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReportLogsBatch) Reset() {
+	*x = ReportLogsBatch{}
+	mi := &file_audit_v1_audit_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReportLogsBatch) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReportLogsBatch) ProtoMessage() {}
+
+func (x *ReportLogsBatch) ProtoReflect() protoreflect.Message {
+	mi := &file_audit_v1_audit_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReportLogsBatch.ProtoReflect.Descriptor instead.
+func (*ReportLogsBatch) Descriptor() ([]byte, []int) {
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *ReportLogsBatch) GetInstanceId() string {
+	if x != nil {
+		return x.InstanceId
+	}
+	return ""
+}
+
+func (x *ReportLogsBatch) GetEntries() []*AgentLogEntry {
+	if x != nil {
+		return x.Entries
+	}
+	return nil
+}
+
+// ReportLogsSummary acknowledges a ReportLogs stream: accepted entries were
+// stored, dropped entries were invalid and are not retried.
+type ReportLogsSummary struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Accepted      uint64                 `protobuf:"varint,1,opt,name=accepted,proto3" json:"accepted,omitempty"`
+	Dropped       uint64                 `protobuf:"varint,2,opt,name=dropped,proto3" json:"dropped,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReportLogsSummary) Reset() {
+	*x = ReportLogsSummary{}
+	mi := &file_audit_v1_audit_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReportLogsSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReportLogsSummary) ProtoMessage() {}
+
+func (x *ReportLogsSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_audit_v1_audit_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReportLogsSummary.ProtoReflect.Descriptor instead.
+func (*ReportLogsSummary) Descriptor() ([]byte, []int) {
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *ReportLogsSummary) GetAccepted() uint64 {
+	if x != nil {
+		return x.Accepted
+	}
+	return 0
+}
+
+func (x *ReportLogsSummary) GetDropped() uint64 {
+	if x != nil {
+		return x.Dropped
+	}
+	return 0
+}
+
 // InventoryBatch is one chunk of a database table-inventory snapshot.
 type InventoryBatch struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -396,7 +577,7 @@ type InventoryBatch struct {
 
 func (x *InventoryBatch) Reset() {
 	*x = InventoryBatch{}
-	mi := &file_audit_v1_audit_proto_msgTypes[2]
+	mi := &file_audit_v1_audit_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -408,7 +589,7 @@ func (x *InventoryBatch) String() string {
 func (*InventoryBatch) ProtoMessage() {}
 
 func (x *InventoryBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_audit_v1_audit_proto_msgTypes[2]
+	mi := &file_audit_v1_audit_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -421,7 +602,7 @@ func (x *InventoryBatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InventoryBatch.ProtoReflect.Descriptor instead.
 func (*InventoryBatch) Descriptor() ([]byte, []int) {
-	return file_audit_v1_audit_proto_rawDescGZIP(), []int{2}
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *InventoryBatch) GetInstanceId() string {
@@ -464,7 +645,7 @@ type InventoryTable struct {
 
 func (x *InventoryTable) Reset() {
 	*x = InventoryTable{}
-	mi := &file_audit_v1_audit_proto_msgTypes[3]
+	mi := &file_audit_v1_audit_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -476,7 +657,7 @@ func (x *InventoryTable) String() string {
 func (*InventoryTable) ProtoMessage() {}
 
 func (x *InventoryTable) ProtoReflect() protoreflect.Message {
-	mi := &file_audit_v1_audit_proto_msgTypes[3]
+	mi := &file_audit_v1_audit_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -489,7 +670,7 @@ func (x *InventoryTable) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InventoryTable.ProtoReflect.Descriptor instead.
 func (*InventoryTable) Descriptor() ([]byte, []int) {
-	return file_audit_v1_audit_proto_rawDescGZIP(), []int{3}
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *InventoryTable) GetSchemaName() string {
@@ -531,7 +712,7 @@ type InventoryColumn struct {
 
 func (x *InventoryColumn) Reset() {
 	*x = InventoryColumn{}
-	mi := &file_audit_v1_audit_proto_msgTypes[4]
+	mi := &file_audit_v1_audit_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -543,7 +724,7 @@ func (x *InventoryColumn) String() string {
 func (*InventoryColumn) ProtoMessage() {}
 
 func (x *InventoryColumn) ProtoReflect() protoreflect.Message {
-	mi := &file_audit_v1_audit_proto_msgTypes[4]
+	mi := &file_audit_v1_audit_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -556,7 +737,7 @@ func (x *InventoryColumn) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InventoryColumn.ProtoReflect.Descriptor instead.
 func (*InventoryColumn) Descriptor() ([]byte, []int) {
-	return file_audit_v1_audit_proto_rawDescGZIP(), []int{4}
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *InventoryColumn) GetName() string {
@@ -626,7 +807,7 @@ type ReportInventorySummary struct {
 
 func (x *ReportInventorySummary) Reset() {
 	*x = ReportInventorySummary{}
-	mi := &file_audit_v1_audit_proto_msgTypes[5]
+	mi := &file_audit_v1_audit_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -638,7 +819,7 @@ func (x *ReportInventorySummary) String() string {
 func (*ReportInventorySummary) ProtoMessage() {}
 
 func (x *ReportInventorySummary) ProtoReflect() protoreflect.Message {
-	mi := &file_audit_v1_audit_proto_msgTypes[5]
+	mi := &file_audit_v1_audit_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -651,7 +832,7 @@ func (x *ReportInventorySummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReportInventorySummary.ProtoReflect.Descriptor instead.
 func (*ReportInventorySummary) Descriptor() ([]byte, []int) {
-	return file_audit_v1_audit_proto_rawDescGZIP(), []int{5}
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ReportInventorySummary) GetTables() uint64 {
@@ -683,7 +864,7 @@ type AuditConfig struct {
 
 func (x *AuditConfig) Reset() {
 	*x = AuditConfig{}
-	mi := &file_audit_v1_audit_proto_msgTypes[6]
+	mi := &file_audit_v1_audit_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -695,7 +876,7 @@ func (x *AuditConfig) String() string {
 func (*AuditConfig) ProtoMessage() {}
 
 func (x *AuditConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_audit_v1_audit_proto_msgTypes[6]
+	mi := &file_audit_v1_audit_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -708,7 +889,7 @@ func (x *AuditConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuditConfig.ProtoReflect.Descriptor instead.
 func (*AuditConfig) Descriptor() ([]byte, []int) {
-	return file_audit_v1_audit_proto_rawDescGZIP(), []int{6}
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *AuditConfig) GetInstanceId() string {
@@ -753,7 +934,7 @@ type ExclusionRule struct {
 
 func (x *ExclusionRule) Reset() {
 	*x = ExclusionRule{}
-	mi := &file_audit_v1_audit_proto_msgTypes[7]
+	mi := &file_audit_v1_audit_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -765,7 +946,7 @@ func (x *ExclusionRule) String() string {
 func (*ExclusionRule) ProtoMessage() {}
 
 func (x *ExclusionRule) ProtoReflect() protoreflect.Message {
-	mi := &file_audit_v1_audit_proto_msgTypes[7]
+	mi := &file_audit_v1_audit_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -778,7 +959,7 @@ func (x *ExclusionRule) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExclusionRule.ProtoReflect.Descriptor instead.
 func (*ExclusionRule) Descriptor() ([]byte, []int) {
-	return file_audit_v1_audit_proto_rawDescGZIP(), []int{7}
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *ExclusionRule) GetId() string {
@@ -811,7 +992,7 @@ type FetchConfigRequest struct {
 
 func (x *FetchConfigRequest) Reset() {
 	*x = FetchConfigRequest{}
-	mi := &file_audit_v1_audit_proto_msgTypes[8]
+	mi := &file_audit_v1_audit_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -823,7 +1004,7 @@ func (x *FetchConfigRequest) String() string {
 func (*FetchConfigRequest) ProtoMessage() {}
 
 func (x *FetchConfigRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_audit_v1_audit_proto_msgTypes[8]
+	mi := &file_audit_v1_audit_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -836,7 +1017,7 @@ func (x *FetchConfigRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FetchConfigRequest.ProtoReflect.Descriptor instead.
 func (*FetchConfigRequest) Descriptor() ([]byte, []int) {
-	return file_audit_v1_audit_proto_rawDescGZIP(), []int{8}
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *FetchConfigRequest) GetInstanceId() string {
@@ -856,7 +1037,7 @@ type HeartbeatRequest struct {
 
 func (x *HeartbeatRequest) Reset() {
 	*x = HeartbeatRequest{}
-	mi := &file_audit_v1_audit_proto_msgTypes[9]
+	mi := &file_audit_v1_audit_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -868,7 +1049,7 @@ func (x *HeartbeatRequest) String() string {
 func (*HeartbeatRequest) ProtoMessage() {}
 
 func (x *HeartbeatRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_audit_v1_audit_proto_msgTypes[9]
+	mi := &file_audit_v1_audit_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -881,7 +1062,7 @@ func (x *HeartbeatRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HeartbeatRequest.ProtoReflect.Descriptor instead.
 func (*HeartbeatRequest) Descriptor() ([]byte, []int) {
-	return file_audit_v1_audit_proto_rawDescGZIP(), []int{9}
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *HeartbeatRequest) GetInstanceId() string {
@@ -910,7 +1091,7 @@ type HeartbeatResponse struct {
 
 func (x *HeartbeatResponse) Reset() {
 	*x = HeartbeatResponse{}
-	mi := &file_audit_v1_audit_proto_msgTypes[10]
+	mi := &file_audit_v1_audit_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -922,7 +1103,7 @@ func (x *HeartbeatResponse) String() string {
 func (*HeartbeatResponse) ProtoMessage() {}
 
 func (x *HeartbeatResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_audit_v1_audit_proto_msgTypes[10]
+	mi := &file_audit_v1_audit_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -935,7 +1116,7 @@ func (x *HeartbeatResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HeartbeatResponse.ProtoReflect.Descriptor instead.
 func (*HeartbeatResponse) Descriptor() ([]byte, []int) {
-	return file_audit_v1_audit_proto_rawDescGZIP(), []int{10}
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *HeartbeatResponse) GetConfigChanged() bool {
@@ -962,7 +1143,7 @@ type RenewCertificateRequest struct {
 
 func (x *RenewCertificateRequest) Reset() {
 	*x = RenewCertificateRequest{}
-	mi := &file_audit_v1_audit_proto_msgTypes[11]
+	mi := &file_audit_v1_audit_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -974,7 +1155,7 @@ func (x *RenewCertificateRequest) String() string {
 func (*RenewCertificateRequest) ProtoMessage() {}
 
 func (x *RenewCertificateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_audit_v1_audit_proto_msgTypes[11]
+	mi := &file_audit_v1_audit_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -987,7 +1168,7 @@ func (x *RenewCertificateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RenewCertificateRequest.ProtoReflect.Descriptor instead.
 func (*RenewCertificateRequest) Descriptor() ([]byte, []int) {
-	return file_audit_v1_audit_proto_rawDescGZIP(), []int{11}
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *RenewCertificateRequest) GetCsrPem() []byte {
@@ -1010,7 +1191,7 @@ type RenewCertificateResponse struct {
 
 func (x *RenewCertificateResponse) Reset() {
 	*x = RenewCertificateResponse{}
-	mi := &file_audit_v1_audit_proto_msgTypes[12]
+	mi := &file_audit_v1_audit_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1022,7 +1203,7 @@ func (x *RenewCertificateResponse) String() string {
 func (*RenewCertificateResponse) ProtoMessage() {}
 
 func (x *RenewCertificateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_audit_v1_audit_proto_msgTypes[12]
+	mi := &file_audit_v1_audit_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1035,7 +1216,7 @@ func (x *RenewCertificateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RenewCertificateResponse.ProtoReflect.Descriptor instead.
 func (*RenewCertificateResponse) Descriptor() ([]byte, []int) {
-	return file_audit_v1_audit_proto_rawDescGZIP(), []int{12}
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *RenewCertificateResponse) GetCertificatePem() []byte {
@@ -1068,7 +1249,7 @@ type GetAgentUpdateInfoRequest struct {
 
 func (x *GetAgentUpdateInfoRequest) Reset() {
 	*x = GetAgentUpdateInfoRequest{}
-	mi := &file_audit_v1_audit_proto_msgTypes[13]
+	mi := &file_audit_v1_audit_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1080,7 +1261,7 @@ func (x *GetAgentUpdateInfoRequest) String() string {
 func (*GetAgentUpdateInfoRequest) ProtoMessage() {}
 
 func (x *GetAgentUpdateInfoRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_audit_v1_audit_proto_msgTypes[13]
+	mi := &file_audit_v1_audit_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1093,7 +1274,7 @@ func (x *GetAgentUpdateInfoRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetAgentUpdateInfoRequest.ProtoReflect.Descriptor instead.
 func (*GetAgentUpdateInfoRequest) Descriptor() ([]byte, []int) {
-	return file_audit_v1_audit_proto_rawDescGZIP(), []int{13}
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{16}
 }
 
 // GetAgentUpdateInfoResponse describes the agent binary DownloadAgentUpdate
@@ -1112,7 +1293,7 @@ type GetAgentUpdateInfoResponse struct {
 
 func (x *GetAgentUpdateInfoResponse) Reset() {
 	*x = GetAgentUpdateInfoResponse{}
-	mi := &file_audit_v1_audit_proto_msgTypes[14]
+	mi := &file_audit_v1_audit_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1124,7 +1305,7 @@ func (x *GetAgentUpdateInfoResponse) String() string {
 func (*GetAgentUpdateInfoResponse) ProtoMessage() {}
 
 func (x *GetAgentUpdateInfoResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_audit_v1_audit_proto_msgTypes[14]
+	mi := &file_audit_v1_audit_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1137,7 +1318,7 @@ func (x *GetAgentUpdateInfoResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetAgentUpdateInfoResponse.ProtoReflect.Descriptor instead.
 func (*GetAgentUpdateInfoResponse) Descriptor() ([]byte, []int) {
-	return file_audit_v1_audit_proto_rawDescGZIP(), []int{14}
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *GetAgentUpdateInfoResponse) GetAvailable() bool {
@@ -1177,7 +1358,7 @@ type DownloadAgentUpdateRequest struct {
 
 func (x *DownloadAgentUpdateRequest) Reset() {
 	*x = DownloadAgentUpdateRequest{}
-	mi := &file_audit_v1_audit_proto_msgTypes[15]
+	mi := &file_audit_v1_audit_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1189,7 +1370,7 @@ func (x *DownloadAgentUpdateRequest) String() string {
 func (*DownloadAgentUpdateRequest) ProtoMessage() {}
 
 func (x *DownloadAgentUpdateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_audit_v1_audit_proto_msgTypes[15]
+	mi := &file_audit_v1_audit_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1202,7 +1383,7 @@ func (x *DownloadAgentUpdateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DownloadAgentUpdateRequest.ProtoReflect.Descriptor instead.
 func (*DownloadAgentUpdateRequest) Descriptor() ([]byte, []int) {
-	return file_audit_v1_audit_proto_rawDescGZIP(), []int{15}
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{18}
 }
 
 // DownloadAgentUpdateResponse is one chunk of the agent binary. Concatenating
@@ -1217,7 +1398,7 @@ type DownloadAgentUpdateResponse struct {
 
 func (x *DownloadAgentUpdateResponse) Reset() {
 	*x = DownloadAgentUpdateResponse{}
-	mi := &file_audit_v1_audit_proto_msgTypes[16]
+	mi := &file_audit_v1_audit_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1229,7 +1410,7 @@ func (x *DownloadAgentUpdateResponse) String() string {
 func (*DownloadAgentUpdateResponse) ProtoMessage() {}
 
 func (x *DownloadAgentUpdateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_audit_v1_audit_proto_msgTypes[16]
+	mi := &file_audit_v1_audit_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1242,7 +1423,7 @@ func (x *DownloadAgentUpdateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DownloadAgentUpdateResponse.ProtoReflect.Descriptor instead.
 func (*DownloadAgentUpdateResponse) Descriptor() ([]byte, []int) {
-	return file_audit_v1_audit_proto_rawDescGZIP(), []int{16}
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *DownloadAgentUpdateResponse) GetData() []byte {
@@ -1293,7 +1474,19 @@ const file_audit_v1_audit_proto_rawDesc = "" +
 	"_statement\"G\n" +
 	"\rReportSummary\x12\x1a\n" +
 	"\baccepted\x18\x01 \x01(\x04R\baccepted\x12\x1a\n" +
-	"\brejected\x18\x02 \x01(\x04R\brejected\"\xa4\x01\n" +
+	"\brejected\x18\x02 \x01(\x04R\brejected\"\x83\x01\n" +
+	"\rAgentLogEntry\x12*\n" +
+	"\x11timestamp_unix_ms\x18\x01 \x01(\x03R\x0ftimestampUnixMs\x12\x14\n" +
+	"\x05level\x18\x02 \x01(\tR\x05level\x12\x16\n" +
+	"\x06target\x18\x03 \x01(\tR\x06target\x12\x18\n" +
+	"\amessage\x18\x04 \x01(\tR\amessage\"e\n" +
+	"\x0fReportLogsBatch\x12\x1f\n" +
+	"\vinstance_id\x18\x01 \x01(\tR\n" +
+	"instanceId\x121\n" +
+	"\aentries\x18\x02 \x03(\v2\x17.audit.v1.AgentLogEntryR\aentries\"I\n" +
+	"\x11ReportLogsSummary\x12\x1a\n" +
+	"\baccepted\x18\x01 \x01(\x04R\baccepted\x12\x18\n" +
+	"\adropped\x18\x02 \x01(\x04R\adropped\"\xa4\x01\n" +
 	"\x0eInventoryBatch\x12\x1f\n" +
 	"\vinstance_id\x18\x01 \x01(\tR\n" +
 	"instanceId\x12#\n" +
@@ -1370,10 +1563,12 @@ const file_audit_v1_audit_proto_rawDesc = "" +
 	"\fCATEGORY_DDL\x10\x02\x12\x10\n" +
 	"\fCATEGORY_DML\x10\x03\x12\x17\n" +
 	"\x13CATEGORY_PERMISSION\x10\x04\x12\x12\n" +
-	"\x0eCATEGORY_ADMIN\x10\x052\xcc\x04\n" +
+	"\x0eCATEGORY_ADMIN\x10\x052\x94\x05\n" +
 	"\fAuditService\x12?\n" +
 	"\fReportEvents\x12\x14.audit.v1.AuditEvent\x1a\x17.audit.v1.ReportSummary(\x01\x12O\n" +
-	"\x0fReportInventory\x12\x18.audit.v1.InventoryBatch\x1a .audit.v1.ReportInventorySummary(\x01\x12B\n" +
+	"\x0fReportInventory\x12\x18.audit.v1.InventoryBatch\x1a .audit.v1.ReportInventorySummary(\x01\x12F\n" +
+	"\n" +
+	"ReportLogs\x12\x19.audit.v1.ReportLogsBatch\x1a\x1b.audit.v1.ReportLogsSummary(\x01\x12B\n" +
 	"\vFetchConfig\x12\x1c.audit.v1.FetchConfigRequest\x1a\x15.audit.v1.AuditConfig\x12D\n" +
 	"\tHeartbeat\x12\x1a.audit.v1.HeartbeatRequest\x1a\x1b.audit.v1.HeartbeatResponse\x12Y\n" +
 	"\x10RenewCertificate\x12!.audit.v1.RenewCertificateRequest\x1a\".audit.v1.RenewCertificateResponse\x12_\n" +
@@ -1393,57 +1588,63 @@ func file_audit_v1_audit_proto_rawDescGZIP() []byte {
 }
 
 var file_audit_v1_audit_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_audit_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
+var file_audit_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
 var file_audit_v1_audit_proto_goTypes = []any{
 	(Engine)(0),                         // 0: audit.v1.Engine
 	(Category)(0),                       // 1: audit.v1.Category
 	(*AuditEvent)(nil),                  // 2: audit.v1.AuditEvent
 	(*ReportSummary)(nil),               // 3: audit.v1.ReportSummary
-	(*InventoryBatch)(nil),              // 4: audit.v1.InventoryBatch
-	(*InventoryTable)(nil),              // 5: audit.v1.InventoryTable
-	(*InventoryColumn)(nil),             // 6: audit.v1.InventoryColumn
-	(*ReportInventorySummary)(nil),      // 7: audit.v1.ReportInventorySummary
-	(*AuditConfig)(nil),                 // 8: audit.v1.AuditConfig
-	(*ExclusionRule)(nil),               // 9: audit.v1.ExclusionRule
-	(*FetchConfigRequest)(nil),          // 10: audit.v1.FetchConfigRequest
-	(*HeartbeatRequest)(nil),            // 11: audit.v1.HeartbeatRequest
-	(*HeartbeatResponse)(nil),           // 12: audit.v1.HeartbeatResponse
-	(*RenewCertificateRequest)(nil),     // 13: audit.v1.RenewCertificateRequest
-	(*RenewCertificateResponse)(nil),    // 14: audit.v1.RenewCertificateResponse
-	(*GetAgentUpdateInfoRequest)(nil),   // 15: audit.v1.GetAgentUpdateInfoRequest
-	(*GetAgentUpdateInfoResponse)(nil),  // 16: audit.v1.GetAgentUpdateInfoResponse
-	(*DownloadAgentUpdateRequest)(nil),  // 17: audit.v1.DownloadAgentUpdateRequest
-	(*DownloadAgentUpdateResponse)(nil), // 18: audit.v1.DownloadAgentUpdateResponse
-	(*timestamppb.Timestamp)(nil),       // 19: google.protobuf.Timestamp
+	(*AgentLogEntry)(nil),               // 4: audit.v1.AgentLogEntry
+	(*ReportLogsBatch)(nil),             // 5: audit.v1.ReportLogsBatch
+	(*ReportLogsSummary)(nil),           // 6: audit.v1.ReportLogsSummary
+	(*InventoryBatch)(nil),              // 7: audit.v1.InventoryBatch
+	(*InventoryTable)(nil),              // 8: audit.v1.InventoryTable
+	(*InventoryColumn)(nil),             // 9: audit.v1.InventoryColumn
+	(*ReportInventorySummary)(nil),      // 10: audit.v1.ReportInventorySummary
+	(*AuditConfig)(nil),                 // 11: audit.v1.AuditConfig
+	(*ExclusionRule)(nil),               // 12: audit.v1.ExclusionRule
+	(*FetchConfigRequest)(nil),          // 13: audit.v1.FetchConfigRequest
+	(*HeartbeatRequest)(nil),            // 14: audit.v1.HeartbeatRequest
+	(*HeartbeatResponse)(nil),           // 15: audit.v1.HeartbeatResponse
+	(*RenewCertificateRequest)(nil),     // 16: audit.v1.RenewCertificateRequest
+	(*RenewCertificateResponse)(nil),    // 17: audit.v1.RenewCertificateResponse
+	(*GetAgentUpdateInfoRequest)(nil),   // 18: audit.v1.GetAgentUpdateInfoRequest
+	(*GetAgentUpdateInfoResponse)(nil),  // 19: audit.v1.GetAgentUpdateInfoResponse
+	(*DownloadAgentUpdateRequest)(nil),  // 20: audit.v1.DownloadAgentUpdateRequest
+	(*DownloadAgentUpdateResponse)(nil), // 21: audit.v1.DownloadAgentUpdateResponse
+	(*timestamppb.Timestamp)(nil),       // 22: google.protobuf.Timestamp
 }
 var file_audit_v1_audit_proto_depIdxs = []int32{
-	19, // 0: audit.v1.AuditEvent.occurred_at:type_name -> google.protobuf.Timestamp
-	19, // 1: audit.v1.AuditEvent.received_at:type_name -> google.protobuf.Timestamp
+	22, // 0: audit.v1.AuditEvent.occurred_at:type_name -> google.protobuf.Timestamp
+	22, // 1: audit.v1.AuditEvent.received_at:type_name -> google.protobuf.Timestamp
 	0,  // 2: audit.v1.AuditEvent.engine:type_name -> audit.v1.Engine
 	1,  // 3: audit.v1.AuditEvent.category:type_name -> audit.v1.Category
-	5,  // 4: audit.v1.InventoryBatch.tables:type_name -> audit.v1.InventoryTable
-	6,  // 5: audit.v1.InventoryTable.columns:type_name -> audit.v1.InventoryColumn
-	1,  // 6: audit.v1.AuditConfig.categories:type_name -> audit.v1.Category
-	9,  // 7: audit.v1.AuditConfig.exclusions:type_name -> audit.v1.ExclusionRule
-	2,  // 8: audit.v1.AuditService.ReportEvents:input_type -> audit.v1.AuditEvent
-	4,  // 9: audit.v1.AuditService.ReportInventory:input_type -> audit.v1.InventoryBatch
-	10, // 10: audit.v1.AuditService.FetchConfig:input_type -> audit.v1.FetchConfigRequest
-	11, // 11: audit.v1.AuditService.Heartbeat:input_type -> audit.v1.HeartbeatRequest
-	13, // 12: audit.v1.AuditService.RenewCertificate:input_type -> audit.v1.RenewCertificateRequest
-	15, // 13: audit.v1.AuditService.GetAgentUpdateInfo:input_type -> audit.v1.GetAgentUpdateInfoRequest
-	17, // 14: audit.v1.AuditService.DownloadAgentUpdate:input_type -> audit.v1.DownloadAgentUpdateRequest
-	3,  // 15: audit.v1.AuditService.ReportEvents:output_type -> audit.v1.ReportSummary
-	7,  // 16: audit.v1.AuditService.ReportInventory:output_type -> audit.v1.ReportInventorySummary
-	8,  // 17: audit.v1.AuditService.FetchConfig:output_type -> audit.v1.AuditConfig
-	12, // 18: audit.v1.AuditService.Heartbeat:output_type -> audit.v1.HeartbeatResponse
-	14, // 19: audit.v1.AuditService.RenewCertificate:output_type -> audit.v1.RenewCertificateResponse
-	16, // 20: audit.v1.AuditService.GetAgentUpdateInfo:output_type -> audit.v1.GetAgentUpdateInfoResponse
-	18, // 21: audit.v1.AuditService.DownloadAgentUpdate:output_type -> audit.v1.DownloadAgentUpdateResponse
-	15, // [15:22] is the sub-list for method output_type
-	8,  // [8:15] is the sub-list for method input_type
-	8,  // [8:8] is the sub-list for extension type_name
-	8,  // [8:8] is the sub-list for extension extendee
-	0,  // [0:8] is the sub-list for field type_name
+	4,  // 4: audit.v1.ReportLogsBatch.entries:type_name -> audit.v1.AgentLogEntry
+	8,  // 5: audit.v1.InventoryBatch.tables:type_name -> audit.v1.InventoryTable
+	9,  // 6: audit.v1.InventoryTable.columns:type_name -> audit.v1.InventoryColumn
+	1,  // 7: audit.v1.AuditConfig.categories:type_name -> audit.v1.Category
+	12, // 8: audit.v1.AuditConfig.exclusions:type_name -> audit.v1.ExclusionRule
+	2,  // 9: audit.v1.AuditService.ReportEvents:input_type -> audit.v1.AuditEvent
+	7,  // 10: audit.v1.AuditService.ReportInventory:input_type -> audit.v1.InventoryBatch
+	5,  // 11: audit.v1.AuditService.ReportLogs:input_type -> audit.v1.ReportLogsBatch
+	13, // 12: audit.v1.AuditService.FetchConfig:input_type -> audit.v1.FetchConfigRequest
+	14, // 13: audit.v1.AuditService.Heartbeat:input_type -> audit.v1.HeartbeatRequest
+	16, // 14: audit.v1.AuditService.RenewCertificate:input_type -> audit.v1.RenewCertificateRequest
+	18, // 15: audit.v1.AuditService.GetAgentUpdateInfo:input_type -> audit.v1.GetAgentUpdateInfoRequest
+	20, // 16: audit.v1.AuditService.DownloadAgentUpdate:input_type -> audit.v1.DownloadAgentUpdateRequest
+	3,  // 17: audit.v1.AuditService.ReportEvents:output_type -> audit.v1.ReportSummary
+	10, // 18: audit.v1.AuditService.ReportInventory:output_type -> audit.v1.ReportInventorySummary
+	6,  // 19: audit.v1.AuditService.ReportLogs:output_type -> audit.v1.ReportLogsSummary
+	11, // 20: audit.v1.AuditService.FetchConfig:output_type -> audit.v1.AuditConfig
+	15, // 21: audit.v1.AuditService.Heartbeat:output_type -> audit.v1.HeartbeatResponse
+	17, // 22: audit.v1.AuditService.RenewCertificate:output_type -> audit.v1.RenewCertificateResponse
+	19, // 23: audit.v1.AuditService.GetAgentUpdateInfo:output_type -> audit.v1.GetAgentUpdateInfoResponse
+	21, // 24: audit.v1.AuditService.DownloadAgentUpdate:output_type -> audit.v1.DownloadAgentUpdateResponse
+	17, // [17:25] is the sub-list for method output_type
+	9,  // [9:17] is the sub-list for method input_type
+	9,  // [9:9] is the sub-list for extension type_name
+	9,  // [9:9] is the sub-list for extension extendee
+	0,  // [0:9] is the sub-list for field type_name
 }
 
 func init() { file_audit_v1_audit_proto_init() }
@@ -1458,7 +1659,7 @@ func file_audit_v1_audit_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_audit_v1_audit_proto_rawDesc), len(file_audit_v1_audit_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   17,
+			NumMessages:   20,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

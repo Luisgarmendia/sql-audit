@@ -5,9 +5,12 @@
 
 use crate::buffer::{AsyncBuffer, BufferError};
 use crate::exclusions::{clamp_refresh, SharedExclusions, DEFAULT_REFRESH};
+use crate::logs::{LogBuffer, LOG_BATCH_ENTRIES, LOG_FLUSH_ENTRIES};
 use crate::pb::audit_service_client::AuditServiceClient;
 use crate::pb::AuditEvent;
-use crate::pb::{AuditConfig, FetchConfigRequest, HeartbeatRequest, RenewCertificateRequest};
+use crate::pb::{
+    AuditConfig, FetchConfigRequest, HeartbeatRequest, RenewCertificateRequest, ReportLogsBatch,
+};
 use crate::renewal::{
     generate_csr, install_renewal, parse_client_certificate, renewal_check_delay, renewal_needed,
     validate_renewal_response, RenewalError, RENEWAL_TIMEOUT,
@@ -36,6 +39,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Default wait between heartbeats on a live connection (controld treats an agent as
 /// online for 2 minutes after its last one).
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Wait between agent-log reports on a live connection.
+const LOG_FLUSH_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Matches controld's gRPC receive limit, used as the byte budget of one
 /// `ReportEvents` call.
@@ -364,6 +370,7 @@ pub struct Reporter {
     inventory: Option<InventoryReporter>,
     renewal: Arc<RenewalState>,
     heartbeat_observer: Option<HeartbeatObserver>,
+    logs: Option<LogBuffer>,
 }
 
 /// Callback run after every successful heartbeat with the `apply_update_version`
@@ -392,7 +399,16 @@ impl Reporter {
             inventory: None,
             renewal: Arc::new(RenewalState::default()),
             heartbeat_observer: None,
+            logs: None,
         }
+    }
+
+    /// Ships the agent's own buffered log lines over this reporter's mTLS
+    /// connection.
+    #[must_use]
+    pub fn with_logs(mut self, logs: LogBuffer) -> Self {
+        self.logs = Some(logs);
+        self
     }
 
     /// Calls `observer` after every successful heartbeat.
@@ -794,6 +810,40 @@ impl Reporter {
         Ok(sent)
     }
 
+    /// Sends the oldest buffered agent-log lines in one `ReportLogs` stream and
+    /// acknowledges them. Returns how many were sent (0 when none). A summary
+    /// that does not account for every entry leaves the entries buffered.
+    pub async fn flush_logs_once(
+        &self,
+        client: &mut AuditServiceClient<Channel>,
+    ) -> Result<usize, ClientError> {
+        let Some(logs) = &self.logs else {
+            return Ok(0);
+        };
+        let entries = logs.peek(LOG_FLUSH_ENTRIES);
+        if entries.is_empty() {
+            return Ok(0);
+        }
+        let sent = entries.len();
+        let batches = entries
+            .chunks(LOG_BATCH_ENTRIES)
+            .map(|chunk| ReportLogsBatch {
+                instance_id: self.cfg.instance_id.clone(),
+                entries: chunk.iter().map(crate::logs::LogEntry::to_pb).collect(),
+            })
+            .collect::<Vec<_>>();
+        let summary = client
+            .report_logs(tokio_stream::iter(batches))
+            .await?
+            .into_inner();
+        let accounted = summary.accepted.saturating_add(summary.dropped);
+        if accounted != sent as u64 {
+            return Err(ClientError::SummaryMismatch { sent, accounted });
+        }
+        logs.ack(sent);
+        Ok(sent)
+    }
+
     /// Runs until `shutdown` turns true (or its sender is dropped): connects, drains
     /// the buffer, and reconnects with bounded exponential backoff after any failure.
     pub async fn run(&self, mut shutdown: watch::Receiver<bool>) {
@@ -803,10 +853,13 @@ impl Reporter {
             if *shutdown.borrow() {
                 return;
             }
-            let err = match self
+            let result = self
                 .session(&mut shutdown, &mut backoff, &mut last_inventory)
-                .await
-            {
+                .await;
+            if let Some(logs) = &self.logs {
+                logs.set_connected(false);
+            }
+            let err = match result {
                 Ok(()) => return,
                 Err(e) => e,
             };
@@ -831,10 +884,15 @@ impl Reporter {
         last_inventory: &mut Option<tokio::time::Instant>,
     ) -> Result<(), ClientError> {
         let mut client = self.connect().await?;
+        if let Some(logs) = &self.logs {
+            logs.set_connected(true);
+        }
         self.check_renewal(&mut client).await;
         let mut last_heartbeat = tokio::time::Instant::now();
         let mut refresh_every = self.refresh_config(&mut client).await;
         let mut last_refresh = tokio::time::Instant::now();
+        let mut last_logs: Option<tokio::time::Instant> = None;
+        let mut logs_supported = true;
         loop {
             self.check_renewal(&mut client).await;
             let mut config_changed = false;
@@ -854,6 +912,35 @@ impl Reporter {
                 if due {
                     *last_inventory = Some(tokio::time::Instant::now());
                     self.report_inventory(&mut client).await;
+                }
+            }
+            if logs_supported
+                && self.logs.is_some()
+                && match last_logs {
+                    None => true,
+                    Some(at) => at.elapsed() >= LOG_FLUSH_INTERVAL,
+                }
+            {
+                last_logs = Some(tokio::time::Instant::now());
+                // Logs are best effort: a failure must not drop the session.
+                match self.flush_logs_once(&mut client).await {
+                    Ok(_) => {}
+                    Err(ClientError::Rpc(status))
+                        if status.code() == tonic::Code::Unimplemented =>
+                    {
+                        logs_supported = false;
+                        tracing::info!(
+                            instance_id = %self.cfg.instance_id,
+                            "controld does not support agent log reporting; logs stay local"
+                        );
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            instance_id = %self.cfg.instance_id,
+                            error = %error,
+                            "reporting agent logs failed; they stay buffered"
+                        );
+                    }
                 }
             }
             let sent = self.flush_once(&mut client).await?;

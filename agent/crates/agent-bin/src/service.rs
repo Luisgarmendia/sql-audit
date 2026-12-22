@@ -144,15 +144,27 @@ mod windows {
             .parent()
             .map(std::path::Path::to_path_buf)
             .unwrap_or_default();
-        let log = SizeCappedLog::open(&log_path(&args, &exe_dir), MAX_LOG_BYTES)
-            .context("opening the log file")?;
-        tracing_subscriber::fmt()
-            .with_env_filter(
-                EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-            )
+        let log_path = log_path(&args, &exe_dir);
+        let log = SizeCappedLog::open(&log_path, MAX_LOG_BYTES).context("opening the log file")?;
+        let logs = log_path
+            .parent()
+            .and_then(|dir| agent_core::LogBuffer::open(dir.join(crate::LOG_BUFFER_FILE)).ok());
+        use tracing_subscriber::prelude::*;
+        let fmt_layer = tracing_subscriber::fmt::layer()
             .with_ansi(false)
             .with_writer(log.into_writer())
-            .init();
+            .with_filter(
+                EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+            );
+        {
+            let registry = tracing_subscriber::registry().with(fmt_layer);
+            match &logs {
+                Some(logs) => registry
+                    .with(crate::capture::LogCapture::new(logs.clone()))
+                    .init(),
+                None => registry.init(),
+            }
+        }
 
         let invocation = config::load(args, |k| std::env::var(k).ok(), Some(&exe_dir))
             .context("invalid configuration")?;
@@ -164,7 +176,7 @@ mod windows {
             .build()
             .context("starting the async runtime")?;
         let handle = *handle;
-        runtime.block_on(runner::run(invocation.config, async move {
+        runtime.block_on(runner::run(invocation.config, logs, async move {
             handle
                 .set_service_status(status(ServiceState::Running, ServiceExitCode::Win32(0)))
                 .context("reporting Running")?;

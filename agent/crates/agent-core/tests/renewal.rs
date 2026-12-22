@@ -5,7 +5,7 @@ use agent_core::pb::{
     AuditConfig, AuditEvent, DownloadAgentUpdateRequest, DownloadAgentUpdateResponse,
     FetchConfigRequest, GetAgentUpdateInfoRequest, GetAgentUpdateInfoResponse, HeartbeatRequest,
     HeartbeatResponse, InventoryBatch, RenewCertificateRequest, RenewCertificateResponse,
-    ReportInventorySummary, ReportSummary,
+    ReportInventorySummary, ReportLogsBatch, ReportLogsSummary, ReportSummary,
 };
 use agent_core::{
     generate_csr, parse_client_certificate, validate_renewal_response, AsyncBuffer, ClientConfig,
@@ -94,6 +94,13 @@ impl AuditService for Mock {
         &self,
         _: Request<Streaming<InventoryBatch>>,
     ) -> Result<Response<ReportInventorySummary>, Status> {
+        Err(Status::unimplemented("not used"))
+    }
+
+    async fn report_logs(
+        &self,
+        _: Request<Streaming<ReportLogsBatch>>,
+    ) -> Result<Response<ReportLogsSummary>, Status> {
         Err(Status::unimplemented("not used"))
     }
 

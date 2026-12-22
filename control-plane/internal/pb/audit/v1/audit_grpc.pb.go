@@ -23,6 +23,7 @@ const _ = grpc.SupportPackageIsVersion9
 const (
 	AuditService_ReportEvents_FullMethodName        = "/audit.v1.AuditService/ReportEvents"
 	AuditService_ReportInventory_FullMethodName     = "/audit.v1.AuditService/ReportInventory"
+	AuditService_ReportLogs_FullMethodName          = "/audit.v1.AuditService/ReportLogs"
 	AuditService_FetchConfig_FullMethodName         = "/audit.v1.AuditService/FetchConfig"
 	AuditService_Heartbeat_FullMethodName           = "/audit.v1.AuditService/Heartbeat"
 	AuditService_RenewCertificate_FullMethodName    = "/audit.v1.AuditService/RenewCertificate"
@@ -40,6 +41,12 @@ type AuditServiceClient interface {
 	// buf:lint:ignore RPC_REQUEST_STANDARD_NAME
 	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
 	ReportInventory(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[InventoryBatch, ReportInventorySummary], error)
+	// Agent self-observation: ship its own redacted log lines over the same mTLS
+	// channel. Lines written while disconnected stay buffered on the agent and
+	// are re-sent on reconnect.
+	// buf:lint:ignore RPC_REQUEST_STANDARD_NAME
+	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
+	ReportLogs(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[ReportLogsBatch, ReportLogsSummary], error)
 	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
 	FetchConfig(ctx context.Context, in *FetchConfigRequest, opts ...grpc.CallOption) (*AuditConfig, error)
 	Heartbeat(ctx context.Context, in *HeartbeatRequest, opts ...grpc.CallOption) (*HeartbeatResponse, error)
@@ -84,6 +91,19 @@ func (c *auditServiceClient) ReportInventory(ctx context.Context, opts ...grpc.C
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type AuditService_ReportInventoryClient = grpc.ClientStreamingClient[InventoryBatch, ReportInventorySummary]
 
+func (c *auditServiceClient) ReportLogs(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[ReportLogsBatch, ReportLogsSummary], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &AuditService_ServiceDesc.Streams[2], AuditService_ReportLogs_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[ReportLogsBatch, ReportLogsSummary]{ClientStream: stream}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type AuditService_ReportLogsClient = grpc.ClientStreamingClient[ReportLogsBatch, ReportLogsSummary]
+
 func (c *auditServiceClient) FetchConfig(ctx context.Context, in *FetchConfigRequest, opts ...grpc.CallOption) (*AuditConfig, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(AuditConfig)
@@ -126,7 +146,7 @@ func (c *auditServiceClient) GetAgentUpdateInfo(ctx context.Context, in *GetAgen
 
 func (c *auditServiceClient) DownloadAgentUpdate(ctx context.Context, in *DownloadAgentUpdateRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[DownloadAgentUpdateResponse], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	stream, err := c.cc.NewStream(ctx, &AuditService_ServiceDesc.Streams[2], AuditService_DownloadAgentUpdate_FullMethodName, cOpts...)
+	stream, err := c.cc.NewStream(ctx, &AuditService_ServiceDesc.Streams[3], AuditService_DownloadAgentUpdate_FullMethodName, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -153,6 +173,12 @@ type AuditServiceServer interface {
 	// buf:lint:ignore RPC_REQUEST_STANDARD_NAME
 	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
 	ReportInventory(grpc.ClientStreamingServer[InventoryBatch, ReportInventorySummary]) error
+	// Agent self-observation: ship its own redacted log lines over the same mTLS
+	// channel. Lines written while disconnected stay buffered on the agent and
+	// are re-sent on reconnect.
+	// buf:lint:ignore RPC_REQUEST_STANDARD_NAME
+	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
+	ReportLogs(grpc.ClientStreamingServer[ReportLogsBatch, ReportLogsSummary]) error
 	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
 	FetchConfig(context.Context, *FetchConfigRequest) (*AuditConfig, error)
 	Heartbeat(context.Context, *HeartbeatRequest) (*HeartbeatResponse, error)
@@ -176,6 +202,9 @@ func (UnimplementedAuditServiceServer) ReportEvents(grpc.ClientStreamingServer[A
 }
 func (UnimplementedAuditServiceServer) ReportInventory(grpc.ClientStreamingServer[InventoryBatch, ReportInventorySummary]) error {
 	return status.Error(codes.Unimplemented, "method ReportInventory not implemented")
+}
+func (UnimplementedAuditServiceServer) ReportLogs(grpc.ClientStreamingServer[ReportLogsBatch, ReportLogsSummary]) error {
+	return status.Error(codes.Unimplemented, "method ReportLogs not implemented")
 }
 func (UnimplementedAuditServiceServer) FetchConfig(context.Context, *FetchConfigRequest) (*AuditConfig, error) {
 	return nil, status.Error(codes.Unimplemented, "method FetchConfig not implemented")
@@ -226,6 +255,13 @@ func _AuditService_ReportInventory_Handler(srv interface{}, stream grpc.ServerSt
 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type AuditService_ReportInventoryServer = grpc.ClientStreamingServer[InventoryBatch, ReportInventorySummary]
+
+func _AuditService_ReportLogs_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(AuditServiceServer).ReportLogs(&grpc.GenericServerStream[ReportLogsBatch, ReportLogsSummary]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type AuditService_ReportLogsServer = grpc.ClientStreamingServer[ReportLogsBatch, ReportLogsSummary]
 
 func _AuditService_FetchConfig_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(FetchConfigRequest)
@@ -343,6 +379,11 @@ var AuditService_ServiceDesc = grpc.ServiceDesc{
 		{
 			StreamName:    "ReportInventory",
 			Handler:       _AuditService_ReportInventory_Handler,
+			ClientStreams: true,
+		},
+		{
+			StreamName:    "ReportLogs",
+			Handler:       _AuditService_ReportLogs_Handler,
 			ClientStreams: true,
 		},
 		{

@@ -64,6 +64,32 @@ message ReportSummary {
   uint64 rejected = 2;
 }
 
+// AgentLogEntry is one line of the agent's own log, already redacted and
+// bounded by the agent.
+message AgentLogEntry {
+  // Log time in UTC Unix milliseconds.
+  int64 timestamp_unix_ms = 1;
+  // Lowercase level: trace, debug, info, warn or error.
+  string level = 2;
+  // Module that emitted the line.
+  string target = 3;
+  // Redacted, bounded message.
+  string message = 4;
+}
+
+// ReportLogsBatch is a chunk of agent log entries for one instance.
+message ReportLogsBatch {
+  string instance_id = 1;
+  repeated AgentLogEntry entries = 2;
+}
+
+// ReportLogsSummary acknowledges a ReportLogs stream: accepted entries were
+// stored, dropped entries were invalid and are not retried.
+message ReportLogsSummary {
+  uint64 accepted = 1;
+  uint64 dropped = 2;
+}
+
 // InventoryBatch is one chunk of a database table-inventory snapshot.
 message InventoryBatch {
   string instance_id = 1;
@@ -177,6 +203,12 @@ service AuditService {
   // buf:lint:ignore RPC_REQUEST_STANDARD_NAME
   // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
   rpc ReportInventory(stream InventoryBatch) returns (ReportInventorySummary);
+  // Agent self-observation: ship its own redacted log lines over the same mTLS
+  // channel. Lines written while disconnected stay buffered on the agent and
+  // are re-sent on reconnect.
+  // buf:lint:ignore RPC_REQUEST_STANDARD_NAME
+  // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
+  rpc ReportLogs(stream ReportLogsBatch) returns (ReportLogsSummary);
   // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
   rpc FetchConfig(FetchConfigRequest) returns (AuditConfig);
   rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
