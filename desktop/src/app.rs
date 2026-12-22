@@ -1801,6 +1801,9 @@ impl ControlPlane {
         };
         app.spawn_timers(cx);
         app.refresh(cx);
+        if app.token.is_some() {
+            app.refresh_update(cx);
+        }
         app
     }
 
@@ -1927,8 +1930,8 @@ impl ControlPlane {
     }
 
     /// Fetches `GET /api/update`. The host refreshes its own check hourly, so
-    /// this only reads the cached status; it also re-runs on "Check now" and
-    /// on every periodic/manual refresh.
+    /// this only reads the cached status; it runs at startup, after login and on
+    /// "Buscar actualización" (never from the periodic/manual data refresh).
     fn refresh_update(&mut self, cx: &mut Context<Self>) {
         self.update_generation = self.update_generation.wrapping_add(1);
         let generation = self.update_generation;
@@ -6820,7 +6823,7 @@ impl ControlPlane {
         let header = view_header(
             "AJUSTES",
             subtitle,
-            "e retención · c correo · l directorio · s guardar retención · b backup · g carpeta de logs · o abrir log · F2 tema · r actualizar · 1-8 vistas · q salir",
+            "e retención · c correo · l directorio · s guardar retención · b backup · g carpeta de logs · o abrir log · F2 tema · r actualizar · 1-9 vistas · q salir",
         );
         let theme_section = self.render_theme_section(cx);
         let control_plane_section = dash_section(
@@ -7177,32 +7180,32 @@ impl ControlPlane {
             if self.tables.open_database.is_some() {
                 return "j/k seleccionar · Enter columnas · f seguir/editar · d dejar de seguir · t rango · v eventos · s script · / buscar · Esc volver · F2 tema";
             }
-            return "j/k seleccionar · Enter abrir tablas · / buscar · r actualizar · F2 tema · 1-8 vistas · q salir";
+            return "j/k seleccionar · Enter abrir tablas · / buscar · r actualizar · F2 tema · 1-9 vistas · q salir";
         }
         match self.view {
             View::Dashboard => {
-                "j/k fila · Tab lista · Enter abrir · clic en barras/números/filas · t rango · r actualizar · F2 tema · 1-8 vistas · q salir"
+                "j/k fila · Tab lista · Enter abrir · clic en barras/números/filas · t rango · r actualizar · F2 tema · 1-9 vistas · q salir"
             }
             View::Audit => {
-                "clic o j/k seleccionar · Enter detalles · c copiar JSON · / buscar · F2 tema · 1-8 vistas · r actualizar · q salir"
+                "clic o j/k seleccionar · Enter detalles · c copiar JSON · / buscar · F2 tema · 1-9 vistas · r actualizar · q salir"
             }
             View::Databases => {
-                "clic o j/k seleccionar · Enter detalles · / buscar · F2 tema · 1-8 vistas · r actualizar · q salir"
+                "clic o j/k seleccionar · Enter detalles · / buscar · F2 tema · 1-9 vistas · r actualizar · q salir"
             }
             View::Agents => {
-                "clic o j/k seleccionar · u actualizar agente seleccionado · c certificados · v revocar · F2 tema · 1-8 vistas · r actualizar · q salir"
+                "clic o j/k seleccionar · u actualizar agente seleccionado · c certificados · v revocar · F2 tema · 1-9 vistas · r actualizar · q salir"
             }
             View::Instances => {
-                "clic o j/k seleccionar · Enter auditoría · botones o n añadir · e editar · p preparar · s scripts · c certificados · v revocar · F2 tema · 1-8 · q salir"
+                "clic o j/k seleccionar · Enter auditoría · botones o n añadir · e editar · p preparar · s scripts · c certificados · v revocar · F2 tema · 1-9 · q salir"
             }
             View::Noise => {
-                "clic o j/k seleccionar · Tab panel · x/Enter excluir · e alternar · d eliminar · n nueva regla · i ámbito · t rango · F2 tema · 1-8 · q salir"
+                "clic o j/k seleccionar · Tab panel · x/Enter excluir · e alternar · d eliminar · n nueva regla · i ámbito · t rango · F2 tema · 1-9 · q salir"
             }
             View::Alarms => {
                 "clic o j/k · Tab panel · a reconocer · x resolver · s estado · v eventos · i incidentes · p vista previa · e alternar · d eliminar · n nueva regla · t plantilla · F2 tema · q salir"
             }
             View::Settings => {
-                "e retención · c correo · l directorio · s guardar retención · b backup · g carpeta de logs · o abrir log · F2 tema · r actualizar · 1-8 vistas · q salir"
+                "e retención · c correo · l directorio · s guardar retención · b backup · g carpeta de logs · o abrir log · F2 tema · r actualizar · 1-9 vistas · q salir"
             }
             View::Logs => {
                 "j/k fila · g/G inicio/fin · RePág/AvPág página · r actualizar · Esc limpia filtros · F2 tema · 1-9 vistas · q salir"
@@ -7251,6 +7254,12 @@ impl ControlPlane {
         } else {
             format!("vista: {view} · filtros: {filters} · {row}")
         };
+        // Every other view shows its hints in its header; these two do not.
+        let left = if matches!(self.view, View::Dashboard | View::Audit) {
+            format!("{left} · {}", self.key_hints())
+        } else {
+            left
+        };
         div()
             .flex()
             .flex_none()
@@ -7263,33 +7272,45 @@ impl ControlPlane {
             .border_t_1()
             .border_color(rgb(theme().line2))
             .text_size(px(10.5))
+            // Dot + state are direct, non-shrinking children of the bar.
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(6.0))
+                            .rounded_full()
+                            .bg(rgb(dot_color)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .text_color(rgb(theme().text))
+                            .child(status),
+                    ),
+            )
+            // URL and view text truncate inside their own box.
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_w_0()
+                    .overflow_hidden()
                     .items_center()
                     .gap(px(12.0))
                     .child(
                         div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(px(6.0))
-                            .max_w(px(280.0))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .size(px(6.0))
-                                    .rounded_full()
-                                    .bg(rgb(dot_color)),
-                            )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_color(rgb(theme().text))
-                                    .child(format!("{status} · {}", self.api_base)),
-                            ),
+                            .flex_shrink(1.0)
+                            .min_w_0()
+                            .max_w(px(240.0))
+                            .truncate()
+                            .text_color(rgb(theme().text))
+                            .child(self.api_base.clone()),
                     )
                     .child(
                         div()
@@ -7312,13 +7333,6 @@ impl ControlPlane {
                         action_button("status-refresh", "↻ r", theme().text)
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     ),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(rgb(theme().muted))
-                    .child(self.key_hints()),
             )
     }
 }
@@ -10180,6 +10194,7 @@ fn view_header(title: &str, subtitle: String, hint: &str) -> Div {
                 .min_w_0()
                 .child(
                     div()
+                        .flex_none()
                         .text_size(px(12.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(theme().text))
@@ -10195,7 +10210,9 @@ fn view_header(title: &str, subtitle: String, hint: &str) -> Div {
         )
         .child(
             div()
-                .flex_none()
+                .flex_shrink(1.0)
+                .min_w_0()
+                .truncate()
                 .text_size(px(10.5))
                 .text_color(rgb(theme().faint))
                 .child(hint.to_string()),
@@ -10943,6 +10960,25 @@ fn render_loading_state(api_base: &str) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_hints_reference_the_full_view_range() {
+        // Build the strings so this test never matches itself.
+        let last = View::ALL.len();
+        assert_eq!(last, 9);
+        let stale = format!("1-{}", last - 1);
+        let source = include_str!("app.rs");
+        let stale_hints: Vec<_> = source
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| line.contains(&format!("{stale} ")))
+            .map(|(i, _)| i + 1)
+            .collect();
+        assert!(
+            stale_hints.is_empty(),
+            "stale hints at lines {stale_hints:?}"
+        );
+    }
 
     #[test]
     fn connection_status_keeps_the_sidebar_states() {
