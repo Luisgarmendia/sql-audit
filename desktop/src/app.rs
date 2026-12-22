@@ -8712,6 +8712,53 @@ fn raw_json_text(event: &Event) -> String {
     }
 }
 
+/// Labeled attribution values the agent keeps in the raw payload, in
+/// display order. Absent, null or empty values are skipped, and the session
+/// principal is hidden when it equals the event principal.
+fn attribution_rows(event: &Event) -> Vec<(&'static str, String)> {
+    let Ok(raw) = serde_json::from_str::<serde_json::Value>(&event.raw) else {
+        return Vec::new();
+    };
+    let text = |key: &str| -> Option<String> {
+        match raw.get(key)? {
+            serde_json::Value::String(value) if !value.is_empty() => Some(value.clone()),
+            serde_json::Value::Number(value) => Some(value.to_string()),
+            _ => None,
+        }
+    };
+    let mut rows = Vec::new();
+    if let Some(session) = text("session_server_principal_name").filter(|s| *s != event.principal) {
+        rows.push(("Sesión como", session));
+    }
+    if let Some(value) = text("database_principal_name") {
+        rows.push(("Usuario de BD", value));
+    }
+    let target_server = text("target_server_principal_name");
+    let target_database = text("target_database_principal_name");
+    let target = match (target_server, target_database) {
+        (Some(server), Some(database)) if server != database => {
+            Some(format!("{server} · {database}"))
+        }
+        (Some(value), _) | (None, Some(value)) => Some(value),
+        (None, None) => None,
+    };
+    if let Some(value) = target {
+        rows.push(("Destinatario", value));
+    }
+    for (label, key) in [
+        ("Filas afectadas", "affected_rows"),
+        ("Filas devueltas", "response_rows"),
+        ("Duración (ms)", "duration_milliseconds"),
+        ("Host", "host_name"),
+        ("Transacción", "transaction_id"),
+    ] {
+        if let Some(value) = text(key) {
+            rows.push((label, value));
+        }
+    }
+    rows
+}
+
 /// Every event field as pretty JSON, with the raw payload nested.
 fn event_json_text(event: &Event) -> String {
     let raw = serde_json::from_str::<serde_json::Value>(&event.raw)
@@ -8848,6 +8895,36 @@ fn render_event_detail(
         let mut row = div().flex().items_start().gap(px(16.0)).w_full();
         for field in chunk {
             row = row.child(fact_item(event, field, now, cx));
+        }
+        for _ in chunk.len()..3 {
+            row = row.child(div().flex_1().min_w_0());
+        }
+        fact_rows.push(row.into_any_element());
+    }
+    for chunk in attribution_rows(event).chunks(3) {
+        let mut row = div().flex().items_start().gap(px(16.0)).w_full();
+        for (label, value) in chunk {
+            row = row.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .text_color(rgb(theme().faint))
+                            .child(label.to_uppercase()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(theme().text))
+                            .whitespace_normal()
+                            .child(value.clone()),
+                    ),
+            );
         }
         for _ in chunk.len()..3 {
             row = row.child(div().flex_1().min_w_0());
@@ -11751,6 +11828,55 @@ mod tests {
             sequence_no: 7,
             raw: "{\"a\":{\"b\":1}}".to_string(),
         }
+    }
+
+    #[test]
+    fn attribution_rows_show_only_present_labeled_values() {
+        let mut event = sample_event();
+        assert!(attribution_rows(&event).is_empty());
+
+        event.raw = serde_json::json!({
+            "session_server_principal_name": "bob",
+            "database_principal_name": "dbo",
+            "target_server_principal_name": "srv_login",
+            "target_database_principal_name": "db_user",
+            "affected_rows": 12,
+            "response_rows": 0,
+            "duration_milliseconds": 45,
+            "host_name": "WS01",
+            "transaction_id": 99,
+            "other": "ignored"
+        })
+        .to_string();
+        let expected = vec![
+            ("Sesión como", "bob".to_string()),
+            ("Usuario de BD", "dbo".to_string()),
+            ("Destinatario", "srv_login · db_user".to_string()),
+            ("Filas afectadas", "12".to_string()),
+            ("Filas devueltas", "0".to_string()),
+            ("Duración (ms)", "45".to_string()),
+            ("Host", "WS01".to_string()),
+            ("Transacción", "99".to_string()),
+        ];
+        assert_eq!(attribution_rows(&event), expected);
+        // Raw JSON is untouched.
+        assert!(raw_json_text(&event).contains("\"other\""));
+
+        // Session equal to the event principal, empty and null values hide.
+        event.raw = serde_json::json!({
+            "session_server_principal_name": "alice",
+            "target_database_principal_name": "db_user",
+            "host_name": "",
+            "affected_rows": null
+        })
+        .to_string();
+        assert_eq!(
+            attribution_rows(&event),
+            vec![("Destinatario", "db_user".to_string())]
+        );
+
+        event.raw = "not json".to_string();
+        assert!(attribution_rows(&event).is_empty());
     }
 
     #[test]

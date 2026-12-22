@@ -27,6 +27,20 @@ pub struct AuditRow {
     pub audit_file_offset: i64,
     /// Row within one audit record (records with many statements span several rows).
     pub sequence_number: i64,
+    // Attribution columns kept only in `raw`. `None` when NULL or when the server's
+    // `fn_get_audit_file` lacks the column (older SQL Server versions).
+    pub session_server_principal_name: Option<String>,
+    pub server_principal_sid: Option<Vec<u8>>,
+    pub database_principal_name: Option<String>,
+    pub target_server_principal_name: Option<String>,
+    pub target_database_principal_name: Option<String>,
+    pub permission_bitmask: Option<Vec<u8>>,
+    pub is_column_permission: Option<bool>,
+    pub transaction_id: Option<i64>,
+    pub affected_rows: Option<i64>,
+    pub response_rows: Option<i64>,
+    pub duration_milliseconds: Option<i64>,
+    pub host_name: Option<String>,
 }
 
 fn clean(v: &Option<String>) -> Option<&str> {
@@ -35,6 +49,11 @@ fn clean(v: &Option<String>) -> Option<&str> {
 
 /// Longest statement text kept in one event, in UTF-8 bytes.
 const STATEMENT_MAX_BYTES: usize = 4096;
+/// Characters of `statement` / `additional_information` the SQL read asks for: one more
+/// than [`STATEMENT_MAX_BYTES`]. Every character is at least one UTF-8 byte, so a text
+/// cut by the read is always over the byte cap and [`truncate_statement`] marks it,
+/// while a row never carries more than this many characters (bounded memory).
+pub(crate) const STATEMENT_READ_CHARS: usize = STATEMENT_MAX_BYTES + 1;
 /// Appended to a statement that had to be cut at [`STATEMENT_MAX_BYTES`].
 const STATEMENT_TRUNCATION_MARKER: &str = " [truncated]";
 
@@ -52,6 +71,15 @@ fn truncate_statement(statement: &str) -> String {
     out.push_str(&statement[..end]);
     out.push_str(STATEMENT_TRUNCATION_MARKER);
     out
+}
+
+/// Lowercase hex of a binary column (`sid`, `permission_bitmask`).
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes.iter().fold(String::new(), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
 }
 
 /// Object kinds and the `class_type` codes that give them. Any other code is `OBJECT`.
@@ -555,7 +583,7 @@ pub fn normalize(row: &AuditRow, instance_id: &str, sequence_no: u64) -> AuditEv
         (Some(s), None) => Some(s.to_string()),
         (None, None) => None,
     };
-    let raw = serde_json::json!({
+    let mut raw = serde_json::json!({
         "event_time": row.event_time.format("%Y-%m-%dT%H:%M:%S%.9f").to_string(),
         "action_id": row.action_id,
         "class_type": row.class_type,
@@ -567,10 +595,50 @@ pub fn normalize(row: &AuditRow, instance_id: &str, sequence_no: u64) -> AuditEv
         "object_name": row.object_name,
         "client_ip": row.client_ip,
         "statement": row.statement,
-        "additional_information": row.additional_information,
+        "additional_information": row.additional_information.as_deref().map(truncate_statement),
         "file_name": row.file_name,
         "audit_file_offset": row.audit_file_offset,
     });
+    // Attribution columns: present only when the server returned a value.
+    if let Some(fields) = raw.as_object_mut() {
+        let mut put = |key: &str, value: Option<serde_json::Value>| {
+            if let Some(v) = value {
+                fields.insert(key.to_string(), v);
+            }
+        };
+        let text = |v: &Option<String>| v.as_deref().map(serde_json::Value::from);
+        let bin = |v: &Option<Vec<u8>>| v.as_deref().map(|b| serde_json::Value::from(hex(b)));
+        put(
+            "session_server_principal_name",
+            text(&row.session_server_principal_name),
+        );
+        put("server_principal_sid", bin(&row.server_principal_sid));
+        put(
+            "database_principal_name",
+            text(&row.database_principal_name),
+        );
+        put(
+            "target_server_principal_name",
+            text(&row.target_server_principal_name),
+        );
+        put(
+            "target_database_principal_name",
+            text(&row.target_database_principal_name),
+        );
+        put("permission_bitmask", bin(&row.permission_bitmask));
+        put(
+            "is_column_permission",
+            row.is_column_permission.map(serde_json::Value::from),
+        );
+        put("transaction_id", row.transaction_id.map(Into::into));
+        put("affected_rows", row.affected_rows.map(Into::into));
+        put("response_rows", row.response_rows.map(Into::into));
+        put(
+            "duration_milliseconds",
+            row.duration_milliseconds.map(Into::into),
+        );
+        put("host_name", text(&row.host_name));
+    }
     let utc = row.event_time.and_utc();
     AuditEvent {
         id: event_id(instance_id, sequence_no),
@@ -961,6 +1029,136 @@ mod tests {
         let mut r = row("SL", "U ");
         r.statement = Some(text.clone());
         assert_eq!(normalize(&r, "inst", 1).statement, Some(text));
+    }
+
+    #[test]
+    fn raw_carries_the_attribution_columns_with_binary_as_lowercase_hex() {
+        let mut r = row("G", "U ");
+        r.session_server_principal_name = Some("DOM\\alice".into());
+        r.server_principal_sid = Some(vec![0x01, 0x05, 0xAB, 0xFF, 0x00]);
+        r.database_principal_name = Some("dbuser".into());
+        r.target_server_principal_name = Some("bob".into());
+        r.target_database_principal_name = Some("bobdb".into());
+        r.permission_bitmask = Some(vec![0x00, 0x10, 0xCD]);
+        r.is_column_permission = Some(true);
+        r.transaction_id = Some(1234);
+        r.affected_rows = Some(7);
+        r.response_rows = Some(3);
+        r.duration_milliseconds = Some(42);
+        r.host_name = Some("WS01".into());
+        let e = normalize(&r, "inst", 1);
+        let raw: serde_json::Value = serde_json::from_str(&e.raw).unwrap();
+        assert_eq!(raw["session_server_principal_name"], "DOM\\alice");
+        assert_eq!(raw["server_principal_sid"], "0105abff00");
+        assert_eq!(raw["database_principal_name"], "dbuser");
+        assert_eq!(raw["target_server_principal_name"], "bob");
+        assert_eq!(raw["target_database_principal_name"], "bobdb");
+        assert_eq!(raw["permission_bitmask"], "0010cd");
+        assert_eq!(raw["is_column_permission"], true);
+        assert_eq!(raw["transaction_id"], 1234);
+        assert_eq!(raw["affected_rows"], 7);
+        assert_eq!(raw["response_rows"], 3);
+        assert_eq!(raw["duration_milliseconds"], 42);
+        assert_eq!(raw["host_name"], "WS01");
+        // Promoted fields do not change.
+        assert_eq!(e.principal, "");
+        assert_eq!(e.action, "GRANT");
+    }
+
+    #[test]
+    fn raw_omits_attribution_columns_that_are_null() {
+        let e = normalize(&row("G", "U "), "inst", 1);
+        let raw: serde_json::Value = serde_json::from_str(&e.raw).unwrap();
+        let fields = raw.as_object().unwrap();
+        for key in [
+            "session_server_principal_name",
+            "server_principal_sid",
+            "database_principal_name",
+            "target_server_principal_name",
+            "target_database_principal_name",
+            "permission_bitmask",
+            "is_column_permission",
+            "transaction_id",
+            "affected_rows",
+            "response_rows",
+            "duration_milliseconds",
+            "host_name",
+        ] {
+            assert!(!fields.contains_key(key), "{key} must be absent");
+        }
+        // Existing keys keep their shape.
+        assert!(fields.contains_key("statement") && fields.contains_key("audit_file_offset"));
+    }
+
+    #[test]
+    fn text_cut_by_the_sql_read_is_marked_truncated() {
+        // The SQL read returns at most STATEMENT_READ_CHARS characters: a longer text
+        // arrives as 4097 characters, which is over the byte cap and gets the marker.
+        let cut = "a".repeat(STATEMENT_READ_CHARS);
+        let mut r = row("SL", "U ");
+        r.statement = Some(cut.clone());
+        r.additional_information = Some(cut);
+        let e = normalize(&r, "inst", 1);
+        let expected = format!("{} [truncated]", "a".repeat(4096));
+        assert_eq!(e.statement.as_deref(), Some(expected.as_str()));
+        let raw: serde_json::Value = serde_json::from_str(&e.raw).unwrap();
+        assert_eq!(raw["additional_information"], expected.as_str());
+        // A text of 4000 chars or fewer is untouched.
+        let mut r = row("SL", "U ");
+        r.additional_information = Some("x".repeat(4000));
+        let raw: serde_json::Value = serde_json::from_str(&normalize(&r, "inst", 1).raw).unwrap();
+        assert_eq!(raw["additional_information"].as_str().unwrap().len(), 4000);
+    }
+
+    #[test]
+    fn long_statement_over_4000_chars_gets_the_marker() {
+        // 4001 chars (the old nvarchar(4000) cast would have cut silently) of 2-byte
+        // chars is 8002 bytes: cut at 4096 bytes with the marker.
+        let mut r = row("SL", "U ");
+        r.statement = Some("á".repeat(4001));
+        let statement = normalize(&r, "inst", 1).statement.unwrap();
+        assert_eq!(statement, format!("{} [truncated]", "á".repeat(2048)));
+    }
+
+    #[test]
+    fn stage1_group_actions_map_to_their_s2_category() {
+        // Action ids the stage 1 server audit groups emit (sys.dm_audit_actions /
+        // "SQL Server Audit Action Groups and Actions"). Ids shared by several
+        // object classes (CR/AL/DR) are named by class_type and stay ddl.
+        let cases = [
+            // AUDIT_CHANGE_GROUP, TRACE_CHANGE_GROUP, DBCC_GROUP,
+            // USER_DEFINED_AUDIT_GROUP: admin.
+            ("AUSC", Category::Admin),
+            ("AUSF", Category::Admin),
+            ("ALTR", Category::Admin),
+            ("C2ON", Category::Admin),
+            ("C2OF", Category::Admin),
+            ("DBCC", Category::Admin),
+            ("UDAU", Category::Admin),
+            // Principal change, ownership and impersonation groups: permission.
+            ("APRL", Category::Permission),
+            ("DPRL", Category::Permission),
+            ("LGDA", Category::Permission),
+            ("LGEA", Category::Permission),
+            ("LGNM", Category::Permission),
+            ("PWC", Category::Permission),
+            ("TO", Category::Permission),
+            ("TRO", Category::Permission),
+            ("IMP", Category::Permission),
+            // SENSITIVITY_CLASSIFICATION_CHANGE_GROUP; CR/AL/DR of server object,
+            // principal and audit changes: ddl.
+            ("ADSC", Category::Ddl),
+            ("DRSC", Category::Ddl),
+            ("CR", Category::Ddl),
+            ("AL", Category::Ddl),
+            ("DR", Category::Ddl),
+        ];
+        let known = known_action_ids();
+        for (id, category) in cases {
+            assert!(known.contains(&id), "{id} must be in KNOWN");
+            assert!(action_ids(category).contains(&id), "{id} -> {category:?}");
+            assert_eq!(classify(Some(id), Some("SV")).0, category, "{id}");
+        }
     }
 
     #[test]
