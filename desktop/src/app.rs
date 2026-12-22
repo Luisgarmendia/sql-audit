@@ -70,11 +70,14 @@ const CATEGORY_OPTION_COUNT: usize = FORM_CATEGORIES.len();
 
 const W_BAR: f32 = 2.0;
 const W_GUTTER: f32 = 16.0;
-const W_TIME: f32 = 64.0;
+// Longest relative label is 11 chars ("hace 59 min", "justo ahora", "30 sep 2026").
+const W_TIME: f32 = 88.0;
 const W_CAT: f32 = 84.0;
-const W_ACTION: f32 = 120.0;
-const W_OUTCOME: f32 = 76.0;
+const W_ACTION: f32 = 104.0;
+const W_OUTCOME: f32 = 70.0;
 const W_HOST: f32 = 92.0;
+/// Minimum width of a flexible text column; the fixed columns shrink first.
+const FLEX_MIN_W: f32 = 80.0;
 const W_REVOKED: f32 = 168.0;
 const CHART_H: f32 = 150.0;
 const NOTICE_SECONDS: u64 = 3;
@@ -5263,6 +5266,22 @@ impl ControlPlane {
         let category_owned: Option<String> = category.map(str::to_string);
         let label = label.to_string();
         let count_text = format::format_count(count);
+        let enabled = tab_enabled(count, active);
+        if !enabled {
+            // Muted, no hover and no click: same idea as a disabled pager button.
+            return div()
+                .id(SharedString::from(format!("tab-{category_key}")))
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .h(px(26.0))
+                .px(px(8.0))
+                .cursor_default()
+                .text_color(rgb(theme().faint))
+                .child(div().text_size(px(11.0)).child(label))
+                .child(div().text_size(px(10.0)).child(count_text))
+                .into_any_element();
+        }
         let mut tab = div()
             .id(SharedString::from(format!("tab-{category_key}")))
             .flex()
@@ -5939,40 +5958,56 @@ impl ControlPlane {
                 }))
                 .child(row_bar(is_selected))
                 .child(row_gutter(is_selected))
-                .child(cell_text(
-                    &format::format_relative(&event.occurred_at, now),
-                    theme().muted,
-                    Some(W_TIME),
-                    false,
-                    11.0,
+                .child(with_tip(
+                    cell_text(
+                        &format::format_relative(&event.occurred_at, now),
+                        theme().muted,
+                        Some(W_TIME),
+                        false,
+                        11.0,
+                    ),
+                    format!("ev-time-{}", event.id),
+                    &format::format_exact(&event.occurred_at),
                 ))
-                .child(cell_text(
+                .child(with_tip(
+                    cell_text(&event.instance_id, theme().muted, None, false, 11.0),
+                    format!("ev-inst-{}", event.id),
                     &event.instance_id,
-                    theme().muted,
-                    None,
-                    false,
-                    11.0,
                 ))
                 .child(match &event.database_name {
-                    Some(database) => cell_text(database, theme().muted, None, false, 11.0),
-                    None => cell_text("servidor", theme().faint, None, false, 11.0),
+                    Some(database) => with_tip(
+                        cell_text(database, theme().muted, None, false, 11.0),
+                        format!("ev-db-{}", event.id),
+                        database,
+                    ),
+                    None => with_tip(
+                        cell_text("servidor", theme().faint, None, false, 11.0),
+                        format!("ev-db-{}", event.id),
+                        "servidor",
+                    ),
                 })
                 .child(category_cell(event, Some(W_CAT)))
-                .child(cell_text(
+                .child(with_tip(
+                    cell_text(&event.action, theme().text, Some(W_ACTION), true, 11.0),
+                    format!("ev-action-{}", event.id),
                     &event.action,
-                    theme().text,
-                    Some(W_ACTION),
-                    true,
-                    11.0,
                 ))
-                .child(cell_text(&event.principal, theme().text, None, false, 11.0))
+                .child(with_tip(
+                    cell_text(&event.principal, theme().text, None, false, 11.0),
+                    format!("ev-principal-{}", event.id),
+                    &event.principal,
+                ))
                 .child(outcome_cell(event.success, Some(W_OUTCOME)))
-                .child(cell_text(
+                .child(with_tip(
+                    cell_text(
+                        event.client_host.as_deref().unwrap_or("—"),
+                        theme().faint,
+                        Some(W_HOST),
+                        false,
+                        11.0,
+                    ),
+                    format!("ev-host-{}", event.id),
                     event.client_host.as_deref().unwrap_or("—"),
-                    theme().faint,
-                    Some(W_HOST),
-                    false,
-                    11.0,
                 ));
             rows.push(row.into_any_element());
             if is_expanded {
@@ -8091,8 +8126,26 @@ fn category_color(category: &str) -> u32 {
 fn sized_cell(cell: Div, width: Option<f32>) -> Div {
     match width {
         Some(width) => cell.flex_shrink(1.0).min_w_0().w(px(width)),
-        None => cell.flex_1().min_w_0(),
+        None => cell.flex_1().min_w(px(FLEX_MIN_W)),
     }
+}
+
+/// Approximate width (px) of a text cell of `chars` characters at `size` px,
+/// plus the 12px cell padding (same approximation as `actions_width`).
+#[cfg(test)]
+fn text_cell_width(chars: usize, size: f32) -> f32 {
+    (chars as f32 * size * 0.6 + 12.0).ceil()
+}
+
+/// A category tab with no events and not selected has nothing to show.
+fn tab_enabled(count: i64, active: bool) -> bool {
+    active || count > 0
+}
+
+/// Full value shown on hover for a cell whose text may be truncated.
+fn with_tip(cell: Div, id: String, text: &str) -> Stateful<Div> {
+    cell.id(SharedString::from(id))
+        .tooltip(sidebar::tooltip(text.to_string()))
 }
 
 /// Column that never shrinks: used for per-row action buttons so they are
@@ -11353,6 +11406,52 @@ mod tests {
         let two = actions_width(&["abc", "abc"]);
         assert_eq!(two, (2.0_f32 * (3.0 * 6.4 + 18.0) + 4.0 + 12.0).ceil());
         assert!(actions_width(&["abcd"]) > one);
+    }
+
+    #[test]
+    fn time_column_fits_the_longest_relative_label() {
+        let now = format::parse_time("2026-06-30T12:00:00Z").unwrap();
+        let longest = [
+            4,
+            59,
+            3599,
+            86_399,
+            86_400,
+            29 * 86_400,
+            40 * 86_400,
+            300 * 86_400,
+        ]
+        .iter()
+        .map(|secs| {
+            let at = now - chrono::Duration::seconds(*secs);
+            format::format_relative(&at.to_rfc3339(), now)
+                .chars()
+                .count()
+        })
+        .max()
+        .unwrap();
+        assert_eq!(longest, 11);
+        assert!(W_TIME >= text_cell_width(longest, 11.0));
+    }
+
+    #[test]
+    fn text_cell_width_grows_with_chars_and_size() {
+        assert!(text_cell_width(4, 11.0) < text_cell_width(5, 11.0));
+        assert!(text_cell_width(4, 10.0) < text_cell_width(4, 11.0));
+        assert_eq!(text_cell_width(0, 11.0), 12.0);
+    }
+
+    #[test]
+    fn category_tab_is_enabled_when_it_has_events_or_is_active() {
+        assert!(!tab_enabled(0, false));
+        assert!(tab_enabled(0, true));
+        assert!(tab_enabled(1, false));
+        assert!(tab_enabled(99_025, true));
+    }
+
+    #[test]
+    fn flexible_columns_keep_a_readable_minimum() {
+        assert!(FLEX_MIN_W >= 80.0);
     }
 
     #[test]
