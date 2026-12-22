@@ -1,5 +1,6 @@
 //! Audit path settings, discovery and multi-path SQL Server reading.
 
+use crate::categories::SharedCategories;
 use crate::exclusions::SharedExclusions;
 use crate::pb::{AuditEvent, Category};
 use crate::source::{Source, SourceError};
@@ -335,6 +336,7 @@ pub struct MultiPathSource<D = SqlServerDiscovery> {
     pending: Option<String>,
     auto: Option<AutoState<D>>,
     exclusions: SharedExclusions,
+    categories: SharedCategories,
     /// One explicit path keeps the legacy sequence space; every other mode gives
     /// each path its own namespace so ids never collide across directories.
     single_path: bool,
@@ -375,6 +377,8 @@ impl<D: AuditDiscovery> MultiPathSource<D> {
                 }),
             ),
         };
+        // agent.conf CATEGORIES seeds the shared holder until controld replaces it.
+        let categories = SharedCategories::new(cfg.categories.clone());
         let mut source = Self {
             cfg,
             paths,
@@ -383,6 +387,7 @@ impl<D: AuditDiscovery> MultiPathSource<D> {
             pending: None,
             auto,
             exclusions: SharedExclusions::default(),
+            categories,
             single_path,
             namespaces,
             namespace_path,
@@ -397,6 +402,16 @@ impl<D: AuditDiscovery> MultiPathSource<D> {
         self.exclusions = exclusions.clone();
         for source in self.sources.values_mut() {
             source.use_exclusions(exclusions.clone());
+        }
+        self
+    }
+
+    /// Uses the reporter's instance categories for every current and future path.
+    #[must_use]
+    pub fn with_categories(mut self, categories: SharedCategories) -> Self {
+        self.categories = categories.clone();
+        for source in self.sources.values_mut() {
+            source.use_categories(categories.clone());
         }
         self
     }
@@ -422,6 +437,7 @@ impl<D: AuditDiscovery> MultiPathSource<D> {
             categories: self.cfg.categories.clone(),
         })?;
         source.use_exclusions(self.exclusions.clone());
+        source.use_categories(self.categories.clone());
         Ok(source)
     }
 
@@ -834,6 +850,65 @@ mod tests {
         );
         // A's cursor survived the removal.
         assert_eq!(Cursor::load(&path_state_path(&base, &a)).unwrap(), cursor_a);
+    }
+
+    #[test]
+    fn local_categories_are_the_initial_multi_path_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = "C:\\a\\*.sqlaudit".to_string();
+        let mut cfg = multi_cfg(dir.path(), AuditPathSetting::Patterns(vec![a.clone()]));
+        cfg.categories = vec![Category::Login];
+        let source = MultiPathSource::new(cfg).unwrap();
+        assert_eq!(
+            source.sources[&a].active_categories(),
+            vec![Category::Login]
+        );
+    }
+
+    #[tokio::test]
+    async fn shared_categories_reach_existing_and_rediscovered_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = "C:\\a\\*.sqlaudit".to_string();
+        let b = "C:\\b\\*.sqlaudit".to_string();
+        let c = "C:\\c\\*.sqlaudit".to_string();
+        let discovery = MockDiscovery {
+            results: VecDeque::from([
+                Ok(vec![entry("A", &a, true, true), entry("B", &b, true, true)]),
+                Ok(vec![
+                    entry("A", &a, true, true),
+                    entry("B", &b, true, true),
+                    entry("C", &c, true, true),
+                ]),
+            ]),
+        };
+        let mut source = MultiPathSource::with_discovery(
+            multi_cfg(
+                dir.path(),
+                AuditPathSetting::Auto {
+                    exclude: Vec::new(),
+                },
+            ),
+            discovery,
+        )
+        .unwrap();
+        let shared = SharedCategories::new(vec![Category::Login]);
+        source = source.with_categories(shared.clone());
+        source.maybe_discover().await;
+        assert_eq!(source.sources.len(), 2);
+
+        shared.set(vec![Category::Ddl]);
+        for sql in source.sources.values() {
+            assert_eq!(sql.active_categories(), vec![Category::Ddl]);
+        }
+
+        // A path added by a later discovery shares the same holder.
+        source.auto.as_mut().unwrap().next_at = Instant::now();
+        source.maybe_discover().await;
+        assert_eq!(source.sources.len(), 3);
+        shared.set(Vec::new());
+        for sql in source.sources.values() {
+            assert!(sql.active_categories().is_empty());
+        }
     }
 
     #[tokio::test]

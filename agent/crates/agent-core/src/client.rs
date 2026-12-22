@@ -4,6 +4,7 @@
 //! and trusts only the control plane's CA. There is no plaintext mode.
 
 use crate::buffer::{AsyncBuffer, BufferError};
+use crate::categories::{from_proto, SharedCategories};
 use crate::exclusions::{clamp_refresh, SharedExclusions, DEFAULT_REFRESH};
 use crate::logs::{LogBuffer, LOG_BATCH_ENTRIES, LOG_FLUSH_ENTRIES};
 use crate::pb::audit_service_client::AuditServiceClient;
@@ -367,6 +368,7 @@ pub struct Reporter {
     cfg: ClientConfig,
     buffer: AsyncBuffer,
     exclusions: SharedExclusions,
+    categories: SharedCategories,
     inventory: Option<InventoryReporter>,
     renewal: Arc<RenewalState>,
     heartbeat_observer: Option<HeartbeatObserver>,
@@ -396,6 +398,7 @@ impl Reporter {
             cfg,
             buffer,
             exclusions: SharedExclusions::default(),
+            categories: SharedCategories::default(),
             inventory: None,
             renewal: Arc::new(RenewalState::default()),
             heartbeat_observer: None,
@@ -422,6 +425,13 @@ impl Reporter {
     #[must_use]
     pub fn with_exclusions(mut self, exclusions: SharedExclusions) -> Self {
         self.exclusions = exclusions;
+        self
+    }
+
+    /// Publishes the instance categories fetched from controld into `categories`.
+    #[must_use]
+    pub fn with_categories(mut self, categories: SharedCategories) -> Self {
+        self.categories = categories;
         self
     }
 
@@ -471,13 +481,21 @@ impl Reporter {
                         "exclusions updated: {count} rules"
                     );
                 }
+                let categories = from_proto(&config.categories);
+                let category_count = categories.len();
+                if self.categories.set(categories) {
+                    tracing::info!(
+                        instance_id = %self.cfg.instance_id,
+                        "categories updated: {category_count} categories"
+                    );
+                }
                 clamp_refresh(config.config_refresh_seconds)
             }
             Err(error) => {
                 tracing::warn!(
                     instance_id = %self.cfg.instance_id,
                     error = %error,
-                    "fetching config failed; keeping the current exclusions"
+                    "fetching config failed; keeping the current categories and exclusions"
                 );
                 DEFAULT_REFRESH
             }

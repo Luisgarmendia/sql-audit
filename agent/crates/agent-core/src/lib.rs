@@ -5,6 +5,7 @@
 mod apply;
 mod audit_paths;
 mod buffer;
+mod categories;
 mod client;
 mod exclusions;
 mod logs;
@@ -29,6 +30,7 @@ pub use audit_paths::{
     REDISCOVERY_INTERVAL,
 };
 pub use buffer::{AsyncBuffer, BufferError, DiskBuffer};
+pub use categories::{from_proto as categories_from_proto, SharedCategories};
 pub use client::{
     probe_endpoint, Backoff, ClientConfig, ClientError, HeartbeatObserver, Reporter, TlsConfig,
     HEARTBEAT_INTERVAL,

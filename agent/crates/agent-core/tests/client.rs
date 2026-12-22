@@ -2,19 +2,19 @@ mod common;
 
 use agent_core::pb::audit_service_server::{AuditService, AuditServiceServer};
 use agent_core::pb::{
-    AgentLogEntry, AuditConfig, AuditEvent, DownloadAgentUpdateRequest,
-    DownloadAgentUpdateResponse, FetchConfigRequest, GetAgentUpdateInfoRequest,
+    AgentLogEntry, AuditConfig, AuditEvent, Category, DownloadAgentUpdateRequest,
+    DownloadAgentUpdateResponse, ExclusionRule, FetchConfigRequest, GetAgentUpdateInfoRequest,
     GetAgentUpdateInfoResponse, HeartbeatRequest, HeartbeatResponse, InventoryBatch,
     RenewCertificateRequest, RenewCertificateResponse, ReportInventorySummary, ReportLogsBatch,
     ReportLogsSummary, ReportSummary,
 };
 use agent_core::{
     AsyncBuffer, ClientConfig, DiskBuffer, HeartbeatObserver, LogBuffer, LogEntry, MockSource,
-    Reporter, Source, TlsConfig,
+    Reporter, SharedCategories, SharedExclusions, Source, TlsConfig,
 };
 use common::Pki;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::watch;
@@ -29,6 +29,10 @@ struct State {
     fail_heartbeats_after: AtomicUsize,
     summary_override: Mutex<Option<(u64, u64)>>,
     apply_version: Mutex<String>,
+    config: Mutex<AuditConfig>,
+    fail_config: AtomicBool,
+    fetches: AtomicUsize,
+    config_changed: AtomicBool,
 }
 
 struct Mock(Arc<State>);
@@ -85,7 +89,11 @@ impl AuditService for Mock {
         &self,
         _: Request<FetchConfigRequest>,
     ) -> Result<Response<AuditConfig>, Status> {
-        Err(Status::unimplemented("not used"))
+        self.0.fetches.fetch_add(1, Ordering::SeqCst);
+        if self.0.fail_config.load(Ordering::SeqCst) {
+            return Err(Status::internal("config boom"));
+        }
+        Ok(Response::new(self.0.config.lock().unwrap().clone()))
     }
 
     async fn heartbeat(
@@ -100,7 +108,7 @@ impl AuditService for Mock {
         }
         drop(hb);
         Ok(Response::new(HeartbeatResponse {
-            config_changed: false,
+            config_changed: self.0.config_changed.swap(false, Ordering::SeqCst),
             apply_update_version: self.0.apply_version.lock().unwrap().clone(),
         }))
     }
@@ -128,6 +136,73 @@ impl AuditService for Mock {
     ) -> Result<Response<Self::DownloadAgentUpdateStream>, Status> {
         Err(Status::unimplemented("not used"))
     }
+}
+
+async fn wait_until(mut ready: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !ready() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "condition not reached in time"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn server_config_replaces_local_categories_and_exclusions_and_failure_keeps_them() {
+    let (addr, state, tls, _keep) = start_server().await;
+    let rule = ExclusionRule {
+        id: "r1".into(),
+        field: "principal".into(),
+        pattern: "svc_*".into(),
+    };
+    *state.config.lock().unwrap() = AuditConfig {
+        instance_id: "inst-1".into(),
+        categories: vec![Category::Login as i32, Category::Ddl as i32],
+        exclusions: vec![rule.clone()],
+        config_refresh_seconds: 0,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let buffer = AsyncBuffer::new(DiskBuffer::open(dir.path().join("b"), 1 << 20).unwrap());
+    let exclusions = SharedExclusions::default();
+    let categories = SharedCategories::new(vec![Category::Dml]);
+    let mut config = cfg(addr, tls);
+    config.heartbeat_interval = Duration::from_millis(20);
+    let reporter = Reporter::new(config, buffer)
+        .with_exclusions(exclusions.clone())
+        .with_categories(categories.clone());
+    let (tx, rx) = watch::channel(false);
+    let task = tokio::spawn(async move { reporter.run(rx).await });
+
+    // The first successful fetch replaces the local initial values.
+    wait_until(|| {
+        categories.get() == vec![Category::Login, Category::Ddl]
+            && exclusions.get() == vec![rule.clone()]
+    })
+    .await;
+
+    // A failed fetch keeps the last known categories and exclusions.
+    *state.config.lock().unwrap() = AuditConfig::default();
+    state.fail_config.store(true, Ordering::SeqCst);
+    state.config_changed.store(true, Ordering::SeqCst);
+    let before = state.fetches.load(Ordering::SeqCst);
+    wait_until(|| state.fetches.load(Ordering::SeqCst) > before).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(categories.get(), vec![Category::Login, Category::Ddl]);
+    assert_eq!(exclusions.get(), vec![rule]);
+
+    // An empty server list means all categories (and no exclusions).
+    state.fail_config.store(false, Ordering::SeqCst);
+    state.config_changed.store(true, Ordering::SeqCst);
+    wait_until(|| categories.get().is_empty() && exclusions.get().is_empty()).await;
+    assert!(agent_core::category_selected(
+        &categories.get(),
+        Category::Admin
+    ));
+
+    tx.send(true).unwrap();
+    task.await.unwrap();
 }
 
 async fn start_server() -> (SocketAddr, Arc<State>, TlsConfig, tempfile::TempDir) {

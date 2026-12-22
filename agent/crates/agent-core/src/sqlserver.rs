@@ -1,5 +1,6 @@
 //! SQL Server Audit source: polls `sys.fn_get_audit_file` after a persisted cursor.
 
+use crate::categories::SharedCategories;
 use crate::exclusions::{build_predicates, SharedExclusions, SELF_APPLICATION};
 use crate::pb::{AuditEvent, Category, ExclusionRule};
 use crate::source::{Source, SourceError};
@@ -364,6 +365,8 @@ pub struct SqlServerSource {
     last_idle_log: Instant,
     /// Central exclusion rules, refreshed by the reporter.
     exclusions: SharedExclusions,
+    /// Instance categories, refreshed by the reporter (`agent.conf` until then).
+    categories: SharedCategories,
     /// Rules the last poll used, to report changes.
     applied: Vec<ExclusionRule>,
     /// The first poll waits for known rules (set by [`Self::with_exclusions`]).
@@ -441,6 +444,7 @@ impl SqlServerSource {
         let tds = cfg.connection.tds()?;
         let needs_init = !cfg.state_path.exists();
         let cursor = Cursor::load(&cfg.state_path)?;
+        let categories = SharedCategories::new(cfg.categories.clone());
         Ok(Self {
             cfg,
             tds,
@@ -455,6 +459,7 @@ impl SqlServerSource {
             polls: 0,
             last_idle_log: Instant::now(),
             exclusions: SharedExclusions::default(),
+            categories,
             applied: Vec::new(),
             gate_first_poll: false,
             rules_wait: RULES_WAIT,
@@ -475,6 +480,18 @@ impl SqlServerSource {
     pub(crate) fn use_exclusions(&mut self, exclusions: SharedExclusions) {
         self.exclusions = exclusions;
         self.gate_first_poll = true;
+    }
+
+    /// Applies the reporter's shared categories (used when a multi-path source adds a
+    /// path after startup).
+    pub(crate) fn use_categories(&mut self, categories: SharedCategories) {
+        self.categories = categories;
+    }
+
+    /// Categories the next poll uses: the latest value from controld, or the local
+    /// `agent.conf` value until the first successful fetch.
+    pub(crate) fn active_categories(&self) -> Vec<Category> {
+        self.categories.get()
     }
 
     /// Overrides the bound of the first wait for a config fetch (30 s by default).
@@ -570,16 +587,12 @@ impl SqlServerSource {
             );
             self.applied = rules;
         }
+        let categories = self.active_categories();
         let Some(client) = self.client.as_mut() else {
             return Err("no connection".into());
         };
         let limit = i64::try_from(limit.max(1)).unwrap_or(i64::MAX);
-        let mut sql = poll_sql(
-            &self.cfg.categories,
-            has_cursor,
-            incremental,
-            &predicates.sql,
-        );
+        let mut sql = poll_sql(&categories, has_cursor, incremental, &predicates.sql);
         if has_cursor {
             // Same round trip: the newest position is read before the poll, so rows
             // written after it are never skipped by a scan-position advance.
@@ -665,8 +678,12 @@ impl SqlServerSource {
                 advance_scan(&mut cursor, page.newest.as_ref(), false);
                 break;
             }
-            let (mut next, batch) =
-                build_batch(&cursor, &rows, &self.cfg.instance_id, &self.cfg.categories);
+            let (mut next, batch) = build_batch(
+                &cursor,
+                &rows,
+                &self.cfg.instance_id,
+                &self.active_categories(),
+            );
             advance_scan(&mut next, page.newest.as_ref(), more);
             read += rows.len();
             filtered += rows.len() - batch.len();
@@ -1048,7 +1065,7 @@ impl Source for SqlServerSource {
                         &self.cursor,
                         &rows,
                         &self.cfg.instance_id,
-                        &self.cfg.categories,
+                        &self.active_categories(),
                     );
                     advance_scan(
                         &mut next,
@@ -1139,6 +1156,14 @@ mod tests {
     const CONN: &str = "Server=tcp:localhost,1433;User Id=sa;Password=x";
 
     fn source(dir: &std::path::Path, conn: &str) -> Result<SqlServerSource, SourceError> {
+        source_with(dir, conn, Vec::new())
+    }
+
+    fn source_with(
+        dir: &std::path::Path,
+        conn: &str,
+        categories: Vec<Category>,
+    ) -> Result<SqlServerSource, SourceError> {
         SqlServerSource::new(SqlServerConfig {
             connection: SqlConnection::ConnectionString(Secret::new(conn)),
             audit_path: "C:\\a\\*.sqlaudit".into(),
@@ -1147,7 +1172,7 @@ mod tests {
             poll_interval: Duration::from_millis(1),
             batch_size: 10,
             start_from: StartFrom::Now,
-            categories: Vec::new(),
+            categories,
         })
     }
 
@@ -1171,6 +1196,50 @@ mod tests {
         assert!(ORDER.ends_with("event_time, file_name, audit_file_offset, sequence_number"));
         assert!(AFTER_CURSOR.contains("audit_file_offset = @P5 AND sequence_number > @P6"));
         assert!(newest_sql(FILES_ALL).contains("sequence_number DESC"));
+    }
+
+    #[test]
+    fn local_categories_seed_the_filter_until_the_server_value_arrives() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut src = source_with(dir.path(), CONN, vec![Category::Login]).unwrap();
+        assert_eq!(src.active_categories(), vec![Category::Login]);
+        let shared = SharedCategories::new(vec![Category::Ddl]);
+        src.use_categories(shared.clone());
+        assert_eq!(src.active_categories(), vec![Category::Ddl]);
+        shared.set(Vec::new());
+        assert!(src.active_categories().is_empty());
+        assert!(category_selected(&src.active_categories(), Category::Admin));
+    }
+
+    #[test]
+    fn changed_shared_categories_change_the_sql_predicate_and_selected_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut src = source(dir.path(), CONN).unwrap();
+        let shared = SharedCategories::new(vec![Category::Login]);
+        src.use_categories(shared.clone());
+        let before = poll_sql(&src.active_categories(), false, false, &[]);
+        assert!(
+            before.contains("'LGIS'") && !before.contains("'CR'"),
+            "{before}"
+        );
+
+        shared.set(vec![Category::Ddl]);
+        let after = poll_sql(&src.active_categories(), false, false, &[]);
+        assert!(
+            after.contains("'CR'") && !after.contains("'LGIS'"),
+            "{after}"
+        );
+        assert_ne!(before, after);
+
+        let rows = [row("LGIS", 1), row("CR", 2)];
+        let (_, events) = build_batch(&Cursor::default(), &rows, "i", &src.active_categories());
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].action, "CREATE_TABLE");
+
+        // Empty means all: both rows are emitted again.
+        shared.set(Vec::new());
+        let (_, events) = build_batch(&Cursor::default(), &rows, "i", &src.active_categories());
+        assert_eq!(events.len(), 2);
     }
 
     #[test]

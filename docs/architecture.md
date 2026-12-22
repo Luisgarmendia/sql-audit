@@ -35,6 +35,10 @@ flowchart LR
 
 See `odd/tasks/sql-audit-platform.md` for the complete specs, ADRs and tasks.
 
+## Agent configuration
+
+The instance categories (**Instancias**) are pushed to the agent in `FetchConfig` (`AuditConfig.categories`, empty meaning all) together with the central exclusions, and the agent refreshes them every `config_refresh_seconds` (or when a heartbeat reports `config_changed`). The SQL source reads the latest values on each poll, so a change applies without restarting the agent; a failed fetch keeps the last known categories and exclusions instead of falling back to `agent.conf`.
+
 ## SMTP (email notifications)
 
 - SMTP is configured in the UI under **Ajustes** (`GET/PUT /api/settings/smtp`, `POST /api/settings/smtp/test`); changes apply live without restarting `controld`.
