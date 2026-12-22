@@ -25,6 +25,8 @@ type AlarmStore interface {
 	GetIncident(ctx context.Context, id string) (store.Incident, error)
 	AckIncident(ctx context.Context, id string) error
 	ResolveIncident(ctx context.Context, id string, now time.Time) error
+	IncidentEvents(ctx context.Context, sc store.IncidentScope, limit, offset int) ([]store.Event, int, error)
+	IncidentBreakdown(ctx context.Context, sc store.IncidentScope) (store.IncidentBreakdown, error)
 	PreviewAlarmRule(ctx context.Context, r store.AlarmRule, rng string, now time.Time) (store.AlarmPreview, error)
 }
 
@@ -522,9 +524,23 @@ func (s *server) handleIncidents(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// handleIncidentSub serves POST /api/incidents/{id}/ack and /resolve.
+// handleIncidentSub serves GET /api/incidents/{id}, /events and /breakdown,
+// and POST /api/incidents/{id}/ack and /resolve.
 func (s *server) handleIncidentSub(w http.ResponseWriter, r *http.Request) {
 	id, action, ok := strings.Cut(strings.TrimPrefix(r.URL.Path, "/api/incidents/"), "/")
+	if r.Method == http.MethodGet && id != "" {
+		switch {
+		case !ok:
+			s.handleIncidentDetail(w, r, id)
+			return
+		case action == "events":
+			s.handleIncidentEvents(w, r, id)
+			return
+		case action == "breakdown":
+			s.handleIncidentBreakdown(w, r, id)
+			return
+		}
+	}
 	if !ok || id == "" || (action != "ack" && action != "resolve") {
 		s.handleNotFound(w, r)
 		return

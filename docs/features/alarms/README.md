@@ -35,6 +35,9 @@ is `control-plane/internal/api/alarms.go` (routes registered at
 - On opening an incident the engine notifies the rule's `notify_channel`
   (`log`, `webhook`, `email` or `slack`) unless the rule's silence window
   suppresses it (`(*Engine).notify`, `engine.go:108`).
+- An incident exposes its related events, a breakdown and a CSV export,
+  computed on demand with the engine's own conditions
+  (`control-plane/internal/store/incident_events.go`; endpoints in [HTTP API](../../api/http.md)).
 - Operators can preview a rule against stored events before saving it
   (`PreviewAlarmRule`, `control-plane/internal/store/alarms.go:440`).
 
@@ -121,7 +124,7 @@ it on every send (`NewLiveEmailNotifier`, `control-plane/internal/rules/notify.g
 | Alarm store | rule and incident persistence, group counting, preview | `control-plane/internal/store/alarms.go` |
 | Alarm filter | decode, validate and compile a filter to SQL conditions | `control-plane/internal/store/alarm_filter.go` |
 | SMTP settings store | persist and load SMTP settings, password encrypted with the master key | `control-plane/internal/store/settings.go` |
-| HTTP handlers | rule, preview, incident and SMTP endpoints | `control-plane/internal/api/alarms.go`, `control-plane/internal/api/settings.go` |
+| HTTP handlers | rule, preview, incident (detail, related events, breakdown) and SMTP endpoints | `control-plane/internal/api/alarms.go`, `control-plane/internal/api/incident_detail.go`, `control-plane/internal/api/settings.go` |
 | Web UI | alarm list, rule editor, filter rows | `web/src/lib/AlarmsView.svelte`, `web/src/lib/RuleForm.svelte`, `web/src/lib/alarmFilter.js` |
 
 ## Depends on / used by
