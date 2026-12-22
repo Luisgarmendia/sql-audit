@@ -17,7 +17,7 @@ Close the main audit gaps on the SQL Server side: generate the missing audit act
 ## Tasks
 - T1 S2,S7 control plane factory groups + version-gated sensitivity group + verify + docs — done (this commit; T-SQL not executed against a server)
 - T2 S3,S4,S5 agent columns, truncation, mapping — done (this commit)
-- T3 S6 web + desktop event detail fields — pending (after T2)
+- T3 S6 web + desktop event detail fields — done (this commit)
 
 ## Log
 - L1 "ok analicemos con lo que tenemos ahorita a nivel de SQL que podemos mejorar" / "ok hagamos la etapa 1"

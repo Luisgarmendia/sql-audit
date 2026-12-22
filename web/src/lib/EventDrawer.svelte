@@ -3,6 +3,7 @@
   import { categoryLabel } from "./constants.js";
   import { fmtRelative, fmtUtc, prettyJSON } from "./format.js";
   import { t } from "./i18n.svelte.js";
+  import { rawFacts } from "./rawFacts.js";
   import { statementInfo } from "./statement.js";
 
   let { event, loading, error, now, onRetry } = $props();
@@ -12,6 +13,7 @@
 
   let prettyRaw = $derived.by(() => prettyJSON(event?.raw));
   let outcomeOk = $derived(Boolean(event?.success));
+  let extraFacts = $derived(rawFacts(event?.raw, event?.principal));
   let statement = $derived(statementInfo(event?.statement));
 
   onDestroy(() => {
@@ -123,6 +125,12 @@
           <dt>{t("event.facts.sequence_no")}</dt>
           <dd>{event.sequence_no ?? "—"}</dd>
         </div>
+        {#each extraFacts as fact (fact.id)}
+          <div>
+            <dt>{t("event.facts." + fact.id)}</dt>
+            <dd>{fact.value}</dd>
+          </div>
+        {/each}
       </dl>
 
       <div class="raw-block">
