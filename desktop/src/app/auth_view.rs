@@ -214,6 +214,7 @@ impl ControlPlane {
                         this.unauthorized = false;
                         this.error = None;
                         this.refresh(cx);
+                        this.refresh_update(cx);
                         this.refresh_me(cx);
                     }
                     Err(message) => {
@@ -251,6 +252,7 @@ impl ControlPlane {
                 self.error = None;
                 self.login.message = None;
                 self.refresh(cx);
+                self.refresh_update(cx);
             }
             None => {
                 let paths = api::token_search_paths().join(", ");
