@@ -167,6 +167,7 @@ async fn server_config_replaces_local_categories_and_exclusions_and_failure_keep
         id: "r1".into(),
         field: "principal".into(),
         pattern: "svc_*".into(),
+        conditions: Vec::new(),
     };
     *state.config.lock().unwrap() = AuditConfig {
         instance_id: "inst-1".into(),

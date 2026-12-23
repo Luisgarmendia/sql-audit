@@ -2,7 +2,7 @@
 
 use crate::audit_health::SharedPollHealth;
 use crate::categories::SharedCategories;
-use crate::exclusions::{build_predicates, SharedExclusions, SELF_APPLICATION};
+use crate::exclusions::{build_predicates, uses_host_name, SharedExclusions, SELF_APPLICATION};
 use crate::host_os::HostOs;
 use crate::pb::{AuditEvent, Category, ExclusionRule};
 use crate::source::{Source, SourceError};
@@ -724,17 +724,6 @@ impl SqlServerSource {
     ) -> Result<Page, String> {
         let rules = self.exclusions.get();
         let has_cursor = cursor.last.is_some();
-        let predicates = build_predicates(&rules, first_exclusion_param(has_cursor));
-        if rules != self.applied {
-            tracing::info!(
-                instance_id = %self.cfg.instance_id,
-                rules = rules.len(),
-                ignored = predicates.skipped,
-                "exclusions changed for the SQL poll; the cursor is not rewound \
-                 (rows already read or skipped are not re-read)"
-            );
-            self.applied = rules;
-        }
         let categories = self.active_categories();
         let Some(client) = self.client.as_mut() else {
             return Err("no connection".into());
@@ -763,6 +752,23 @@ impl SqlServerSource {
                 }
             },
         };
+        // A machine name condition cannot be true where the server has no such column.
+        let usable: Vec<_> = rules
+            .iter()
+            .filter(|r| columns.has("host_name") || !uses_host_name(r))
+            .cloned()
+            .collect();
+        let predicates = build_predicates(&usable, first_exclusion_param(has_cursor));
+        if rules != self.applied {
+            tracing::info!(
+                instance_id = %self.cfg.instance_id,
+                rules = rules.len(),
+                ignored = predicates.skipped + rules.len() - usable.len(),
+                "exclusions changed for the SQL poll; the cursor is not rewound \
+                 (rows already read or skipped are not re-read)"
+            );
+            self.applied = rules;
+        }
         let limit = i64::try_from(limit.max(1)).unwrap_or(i64::MAX);
         let mut sql = poll_sql(
             &categories,

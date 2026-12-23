@@ -59,10 +59,10 @@ func TestMigration0004FreshDB(t *testing.T) {
 	}
 	// DB-level constraints back up the application validation.
 	bad := []string{
-		`INSERT INTO exclusion_rules VALUES ('a','nope',NULL,'principal','x',1,'','t','t')`,
-		`INSERT INTO exclusion_rules VALUES ('b','global',NULL,'nope','x',1,'','t','t')`,
-		`INSERT INTO exclusion_rules VALUES ('c','instance',NULL,'principal','x',1,'','t','t')`,
-		`INSERT INTO exclusion_rules VALUES ('d','global','i1','principal','x',1,'','t','t')`,
+		`INSERT INTO exclusion_rules (id, scope, instance_id, field, pattern, enabled, note, created_at, updated_at) VALUES ('a','nope',NULL,'principal','x',1,'','t','t')`,
+		`INSERT INTO exclusion_rules (id, scope, instance_id, field, pattern, enabled, note, created_at, updated_at) VALUES ('b','global',NULL,'nope','x',1,'','t','t')`,
+		`INSERT INTO exclusion_rules (id, scope, instance_id, field, pattern, enabled, note, created_at, updated_at) VALUES ('c','instance',NULL,'principal','x',1,'','t','t')`,
+		`INSERT INTO exclusion_rules (id, scope, instance_id, field, pattern, enabled, note, created_at, updated_at) VALUES ('d','global','i1','principal','x',1,'','t','t')`,
 	}
 	for _, q := range bad {
 		if _, err := s.db.Exec(q); err == nil {
@@ -263,10 +263,10 @@ func TestExclusionCRUD(t *testing.T) {
 	if _, err := s.UpdateExclusion(ctx, "nope", patch, later); !errors.Is(err, ErrExclusionNotFound) {
 		t.Fatalf("update missing err = %v", err)
 	}
-	if err := s.DeleteExclusion(ctx, "nope"); !errors.Is(err, ErrExclusionNotFound) {
+	if err := s.deleteForTest(ctx, "nope"); !errors.Is(err, ErrExclusionNotFound) {
 		t.Fatalf("delete missing err = %v", err)
 	}
-	if err := s.DeleteExclusion(ctx, g.ID); err != nil {
+	if err := s.deleteForTest(ctx, g.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.GetExclusion(ctx, g.ID); !errors.Is(err, ErrExclusionNotFound) {
@@ -430,11 +430,11 @@ func TestPreviewExclusion(t *testing.T) {
 		{"like escaping percent underscore", "object", "100%_done", "", "24h", 2, 8, "24h", "100%_done", 2, 1},
 		{"underscore is literal", "object", "100_done", "", "24h", 0, 8, "24h", "", 0, 0},
 		{"no match", "principal", "zzz*", "", "24h", 0, 8, "24h", "", 0, 0},
-		{"null column never matches", "application", "*", "", "24h", 0, 8, "24h", "", 0, 0},
+		{"star matches events without the value, as the agent does", "application", "*", "", "24h", 8, 8, "24h", "", 0, 0},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			p, err := s.PreviewExclusion(ctx, tc.field, tc.pattern, tc.inst, tc.rng, exNow)
+			p, err := s.previewForTest(ctx, tc.field, tc.pattern, tc.inst, tc.rng, exNow)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -451,20 +451,20 @@ func TestPreviewExclusion(t *testing.T) {
 	for i := 0; i < 7; i++ {
 		add("i3", h, fmt.Sprintf("cap_%d", i), nil)
 	}
-	p, err := s.PreviewExclusion(ctx, "principal", "cap_*", "i3", "24h", exNow)
+	p, err := s.previewForTest(ctx, "principal", "cap_*", "i3", "24h", exNow)
 	if err != nil || p.Matched != 7 || len(p.Samples) != 5 {
 		t.Fatalf("capped preview = %+v, %v", p, err)
 	}
 
 	for name, call := range map[string]func() error{
-		"bad field":   func() error { _, err := s.PreviewExclusion(ctx, "category", "x", "", "", exNow); return err },
-		"bad pattern": func() error { _, err := s.PreviewExclusion(ctx, "principal", "", "", "", exNow); return err },
+		"bad field":   func() error { _, err := s.previewForTest(ctx, "category", "x", "", "", exNow); return err },
+		"bad pattern": func() error { _, err := s.previewForTest(ctx, "principal", "", "", "", exNow); return err },
 	} {
 		if err := call(); !errors.Is(err, ErrInvalidExclusion) {
 			t.Errorf("%s err = %v", name, err)
 		}
 	}
-	if _, err := s.PreviewExclusion(ctx, "principal", "x", "", "1y", exNow); !errors.Is(err, ErrInvalidDashboardRange) {
+	if _, err := s.previewForTest(ctx, "principal", "x", "", "1y", exNow); !errors.Is(err, ErrInvalidDashboardRange) {
 		t.Errorf("bad range err = %v", err)
 	}
 }
@@ -582,4 +582,12 @@ func TestServerSideExclusionField(t *testing.T) {
 			t.Errorf("ServerSideExclusionField(%q) = %v, want %v", field, got, want)
 		}
 	}
+}
+
+func (s *Store) deleteForTest(ctx context.Context, id string) error {
+	return s.DeleteExclusion(ctx, id, "tester", exNow)
+}
+
+func (s *Store) previewForTest(ctx context.Context, field, pattern, instanceID, rng string, now time.Time) (ExclusionPreview, error) {
+	return s.PreviewExclusion(ctx, ExclusionRule{Field: field, Pattern: pattern}, instanceID, rng, now)
 }

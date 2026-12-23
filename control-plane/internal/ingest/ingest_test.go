@@ -514,3 +514,31 @@ func TestHeartbeatBoundsUntrustedAuditHealth(t *testing.T) {
 		t.Fatalf("stored %d entries, want 64", len(rows["inst1"]))
 	}
 }
+
+func TestFetchConfigSendsSeveralConditionsOnlyInTheNewField(t *testing.T) {
+	ctx := context.Background()
+	c, st := setup(t)
+	for _, conds := range [][]store.ExclusionCondition{
+		{{Field: "principal", Pattern: "svc"}, {Field: "host_name", Pattern: "WS1"}},
+		{{Field: "database", Pattern: "tmp"}},
+	} {
+		if _, err := st.CreateExclusion(ctx, store.ExclusionRule{Scope: store.ExclusionScopeGlobal, Conditions: conds, Enabled: true}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg, err := c.FetchConfig(ctx, &pb.FetchConfigRequest{InstanceId: "inst1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range cfg.Exclusions {
+		s := r.Field + "|" + r.Pattern
+		for _, x := range r.Conditions {
+			s += "|" + x.Field + "=" + x.Pattern
+		}
+		got = append(got, s)
+	}
+	if want := []string{"||principal=svc|host_name=WS1", "database|tmp"}; !slices.Equal(got, want) {
+		t.Fatalf("exclusions = %q, want %q", got, want)
+	}
+}

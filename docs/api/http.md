@@ -568,30 +568,62 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
 
 | Method | Path | Access | Handler |
 |---|---|---|---|
-| GET, POST | `/api/exclusions` | read-only | `handler.go:210` → `exclusions.go:104` `handleExclusions` |
-| GET, POST, PATCH, DELETE | `/api/exclusions/preview`, `/api/exclusions/suggestions`, `/api/exclusions/{id}` | read-only | `handler.go:211` → `exclusions.go:146` `handleExclusionSub` |
+| GET, POST | `/api/exclusions` | read-only | `handler.go:210` → `exclusions.go:203` `handleExclusions` |
+| GET, POST, PATCH, DELETE | `/api/exclusions/preview`, `/api/exclusions/suggestions`, `/api/exclusions/{id}` | read-only | `handler.go:211` → `exclusions.go:245` `handleExclusionSub` |
 
 | Method | Path | Dispatch |
 |---|---|---|
-| POST | `/api/exclusions/preview` | `exclusions.go:150` → `exclusions.go:189` `handleExclusionPreview` |
-| GET | `/api/exclusions/suggestions` | `exclusions.go:152` → `exclusions.go:210` `handleExclusionSuggestions` |
-| PATCH, DELETE | `/api/exclusions/{id}` | `exclusions.go:155` → `exclusions.go:159` `handleExclusionByID` |
+| POST | `/api/exclusions/preview` | `exclusions.go:249` → `exclusions.go:290` `handleExclusionPreview` |
+| GET | `/api/exclusions/suggestions` | `exclusions.go:251` → `exclusions.go:339` `handleExclusionSuggestions` |
+| PATCH, DELETE | `/api/exclusions/{id}` | `exclusions.go:254` → `exclusions.go:258` `handleExclusionByID` |
 
 - **Rule shape.** `exclusionResponse`: `id`, `scope`, `instance_id`, `field`,
-  `pattern`, `enabled`, `note`, `created_at`, `updated_at`. `POST` accepts
-  `scope`, `instance_id`, `field`, `pattern`, `enabled`, `note` and answers 201
-  (`createExclusionRequest`, `exclusions.go:124`). `PATCH` accepts `pattern`,
-  `enabled`, `note`; an empty patch is 400
-  `pattern, enabled or note is required`; `DELETE` answers 204
-  (`exclusions.go:159-185`).
-- **Preview.** Body `field`, `pattern`, `instance_id`, `range`
-  (`previewExclusionRequest`); response `matched`, `total`, `range`, `samples`
-  (`value`, `count`).
+  `pattern`, `conditions`, `enabled`, `note`, `created_at`, `updated_at`,
+  `created_by`, `updated_by`, `server_side`. `conditions` is a list of
+  `{field, pattern}` and is always filled; an event is excluded only when all of
+  them match, and any matching rule excludes. `field` and `pattern` repeat the
+  single condition and are `""` when there are several. Fields: `principal`,
+  `database`, `action`, `object`, `client_host` (IP address), `application`,
+  `host_name` (machine name; sent by the client program, so it can be forged).
+  `created_by`/`updated_by` are `""` on rules older than this.
+- **Create.** `POST` takes `scope`, `instance_id`, `enabled`, `note` and either
+  `field` + `pattern` or `conditions`, never both; answers 201.
+- **Change.** `PATCH` takes `pattern` (one-condition rules only), `conditions`
+  (replaces them all), `enabled`, `note`; an empty patch is 400
+  `pattern, conditions, enabled or note is required`. `DELETE` answers 204.
+  Every create, change and delete records user and time
+  (`exclusion_rule_changes`).
+- **Limits.** Any number of conditions, a field may repeat, exact duplicates are
+  rejected. The enabled rules one instance receives (global plus its own) may
+  hold 2000 conditions in total, one SQL parameter each; creating or enabling
+  past that is 400 `invalid exclusion: too many exclusion conditions for one SQL
+  Server query: <used> of 2000 are already used by the enabled rules, <free>
+  available, this rule needs <n>`. Bodies over 64 KiB are accepted only with
+  `conditions` (up to 4 MiB).
+- **Absent values.** A condition on a value the event does not have never
+  matches, except in a one-condition rule on a field other than `host_name`,
+  where the value counts as empty text (so `*` matches it).
+- **Preview.** Body `field` + `pattern` or `conditions`, plus `instance_id`,
+  `range` (`24h` default, `7d`, `30d`). Response: `matched`, `total`, `range`;
+  `conditions` (`field`, `pattern`, `matched` for that condition alone);
+  `samples` (`value`, `count`; one-condition rules only, else `[]`); `events`
+  (newest 5 hidden: `id`, `occurred_at`, `instance_id`, `category`, `action`,
+  `success`, `principal`, `database_name`, `object_name`, `client_host`,
+  `application_name`, `host_name`; absent values are `null`); `warnings`
+  (`code`, `count`, and `accounts` or `fields`); `alarm_rules` (enabled alarm
+  rules that would lose events: `id`, `name`, `events`).
+- **Warning codes.** `failed_logins`, `permission_changes`, `audit_changes`
+  (`count` = hidden events); `admin_account` (`accounts`: every event of theirs
+  in the range would be hidden and they have `admin` or `permission` events;
+  `count` = those events); `matches_any_value` (`fields` whose pattern matches
+  anything, empty included, such as `*`; `count` = `matched`).
 - **Suggestions.** Query `instance`, `range`; response `range`, `total`,
-  `fields` (each field maps to items `value`, `count`, `excluded`).
-- **Errors** (`exclusionErr`, `exclusions.go:89`): 400 with the store's
-  validation message, 400 `range must be 24h, 7d or 30d` for a bad range, 404
-  `instance not found`, 404 `exclusion rule not found`.
+  `fields` (each field, now including `host_name`, maps to items `value`,
+  `count`, `excluded`). `excluded` is true only when a rule hides every event
+  with that value, so a rule that also tests another field does not set it.
+- **Errors** (`exclusionErr`): 400 with the store's validation message, 400
+  `range must be 24h, 7d or 30d` for a bad range, 404 `instance not found`, 404
+  `exclusion rule not found`.
 
 ### Settings
 

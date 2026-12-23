@@ -576,7 +576,15 @@ func (s *Server) FetchConfig(ctx context.Context, req *pb.FetchConfigRequest) (*
 	}
 	exclusions := make([]*pb.ExclusionRule, 0, len(rules))
 	for _, r := range rules {
-		exclusions = append(exclusions, &pb.ExclusionRule{Id: r.ID, Field: r.Field, Pattern: r.Pattern})
+		rule := &pb.ExclusionRule{Id: r.ID, Field: r.Field, Pattern: r.Pattern}
+		// Several conditions travel only in the new field, so an agent that
+		// does not know it sees an empty rule and ignores it.
+		if len(r.Conditions) > 1 {
+			for _, c := range r.Conditions {
+				rule.Conditions = append(rule.Conditions, &pb.ExclusionCondition{Field: c.Field, Pattern: c.Pattern})
+			}
+		}
+		exclusions = append(exclusions, rule)
 	}
 	s.log.Info("config fetched", "instance_id", req.GetInstanceId(), "agent_id", agentID(identity, req.GetInstanceId()), "exclusions", len(exclusions))
 	return &pb.AuditConfig{

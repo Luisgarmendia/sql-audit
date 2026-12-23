@@ -277,3 +277,21 @@ func TestScriptDocumentsOffOnGap(t *testing.T) {
 		t.Errorf("gap not documented:\n%s", out)
 	}
 }
+
+func TestCombinedRuleIsNeverPushedToTheAudit(t *testing.T) {
+	// Each condition alone could be applied server-side; together they must not.
+	rule := store.ExclusionRule{Enabled: true, Scope: store.ExclusionScopeGlobal, Conditions: []store.ExclusionCondition{
+		{Field: "principal", Pattern: "svc"}, {Field: "database", Pattern: "sales"},
+	}}
+	w, err := buildServerWhere(Instance{ID: "i1"}, "", []store.ExclusionRule{rule})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.predicate != "" || len(w.applied) != 0 {
+		t.Fatalf("combined rule applied server-side: %q %v", w.predicate, w.applied)
+	}
+	want := "principal svc AND database sales (combined rules are filtered by the agent)"
+	if len(w.agentSide) != 1 || w.agentSide[0] != want {
+		t.Fatalf("comment = %q, want %q", w.agentSide, want)
+	}
+}

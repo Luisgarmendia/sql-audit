@@ -66,7 +66,8 @@ Details and failure handling:
   (`SqlServerSource::next_batch`).
 - Rows outside the selected categories still advance the cursor; only emitted
   events consume a `sequence_no` (`sqlserver.rs:build_batch`). Exclusion rules
-  are ANDed into the SQL, so excluded rows never leave SQL Server.
+  are ANDed into the SQL, so excluded rows never leave SQL Server. The
+  conditions of one rule are ANDed inside its negation.
 - Startup never polls without the rules the agent last knew
   (`SharedExclusions::wait_first`, `SqlServerSource::await_first_rules`). The
   first poll waits for the first successful `FetchConfig`, bounded by 30 s. If
@@ -76,7 +77,8 @@ Details and failure handling:
   no audit row is skipped. The log line `first SQL poll starts with these
   exclusion rules` carries `rule_source` = `fetched` or `persisted`; `waiting`
   is logged (warn) while there are no rules at all.
-- `exclusions.json` (`{"rules":[{"id","field","pattern"}]}`) is rewritten
+- `exclusions.json` (`{"rules":[{"id","field","pattern","conditions"}]}`, `conditions` only on
+  rules with several) is rewritten
   atomically (temporary `exclusions.json.tmp`, then rename) every time a
   received rule set differs from the previous one, and also when the file does
   not hold the current set yet. A missing or corrupt file counts as no
