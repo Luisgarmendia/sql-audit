@@ -33,8 +33,11 @@ jobs:
           SQLAUDIT_REQUIRE_ROOT_TESTS: "1"
         run: |
           set -o pipefail
-          sudo -E env "PATH=$PATH" "CARGO_HOME=$CARGO_HOME" "RUSTUP_HOME=$RUSTUP_HOME" \
-            cargo test -p agent-bin owner_tests -- --nocapture 2>&1 | tee root-tests.log
+          EXE=$(cargo test -p agent-bin --no-run --message-format=json \
+            | jq -r 'select(.reason == "compiler-artifact" and .target.name == "agent-bin" and .profile.test == true and .executable != null) | .executable' \
+            | head -n1)
+          test -n "$EXE" && test -x "$EXE"
+          sudo -E env SQLAUDIT_REQUIRE_ROOT_TESTS=1 "$EXE" owner_tests --nocapture 2>&1 | tee root-tests.log
           grep -q "owner_tests::writing_keeps_the_owner.* ok" root-tests.log
           ! grep -q "skipped: needs root" root-tests.log
       - name: Build agent-bin (static musl)
