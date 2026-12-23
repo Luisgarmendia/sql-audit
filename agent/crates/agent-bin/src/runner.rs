@@ -321,11 +321,13 @@ async fn run_pipeline(
     let poll_health = SharedPollHealth::default();
     let reporter = if cfg.source == SourceKind::SqlServer {
         match cfg.sql.clone() {
-            Some(connection) => reporter
-                .with_audit_health(
-                    AuditHealthCollector::new(connection.clone(), poll_health.clone()).provider(),
-                )
-                .with_inventory(connection),
+            Some(connection) => {
+                let collector = AuditHealthCollector::new(connection.clone(), poll_health.clone());
+                reporter
+                    .with_audit_health(collector.clone().provider())
+                    .with_audit_spec(collector.spec_provider())
+                    .with_inventory(connection)
+            }
             None => anyhow::bail!("sqlserver source needs SQL connection settings"),
         }
     } else {

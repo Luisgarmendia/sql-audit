@@ -10,7 +10,7 @@ Alert when someone stops auditing: an agent that goes silent (dead man's switch)
 
 ## Tasks
 - E1 S2 control plane: silent-agent health status + notification — done (this commit)
-- E2 S3,S4,S5 agent drift collection + proto — pending (after design check of expected-config source)
+- E2 S3,S4,S5 agent drift collection + proto — done (this commit; HeartbeatRequest.audit_spec_state = 4, cached and sent on every heartbeat after the first collection)
 - E3 S3 control plane: expected vs actual comparison + reasons — pending (after E2)
 - E4 UI (web + desktop): drift reasons in Agents detail and dashboard card — pending (after E3)
 
