@@ -16,9 +16,9 @@ Run the agent and the control plane on Linux, audit SQL Server on Linux correctl
 - L2 S5 encrypted SQL password — done (this commit; verifier should-fixes applied; unix key check runs only in ci-linux)
 - L3a S4 controld hardened Linux service + factory systemd template pin — done (this commit; uninstall keeps the existing contract: data removed unless --keep-data, same as Windows)
 - L3b S4 agent-bin hardened Linux unit + install conversion + self-update — done (this commit; Linux paths proven by ci-linux only)
-- L4 S6 agent console TUI + non-interactive subcommands — pending (after L2, L3)
+- L4 S6 agent console TUI + non-interactive subcommands — done (c6d2b5a, cdc7a6b; root ownership test ran as root in ci-linux)
 - L5 S7 controld Linux (TLS, web embed check, docs) — done (this commit; verifier: S7 met, readability check before stop, Unix-exact semantics)
-- L6 S8 multi-platform release (CI, latest.json per-OS assets, tarballs, updater selection) — pending (after L1; Risk: item 5)
+- L6 S8 multi-platform release — done (193482a, c58ced9; verifier passed; dry-run green twice)
 
 ## Log
 - L1 (S1 requests verbatim above)
@@ -28,3 +28,4 @@ Run the agent and the control plane on Linux, audit SQL Server on Linux correctl
 - L5 ci-linux green after L4 console (run 51279765116): agent fmt/clippy/tests and musl build of agent-bin with ratatui/crossterm on Ubuntu.
 - L6 Verifier L4: S5 met, S6 mostly met. BLOCKER (Linux): config set / set-password / console save run as root write agent.conf via temp+rename as root:root 0600 (and may create agent.key.secret as root) inside the sqlaudit-owned install dir → the User=sqlaudit service cannot read its config after restart. Fix: preserve the original file uid/gid (std::os::unix::fs::chown, safe API) on the temp file before rename; give a newly created key the conf owner. Should-fix: repeated --config should keep last-wins (only reject --config with --answers); UTF-8 BOM before SQL_PASSWORD= leaks in config show and is not encrypted by rewrite; mask commented-out passwords; restore raw mode in read_password on panic (guard); docs: restart the service after a config change. Regression tests listed by the verifier.
 - L7 Verifier L6: S8 met, no blockers. Should-fix: flat agent-bin fallback checks only arch, not OS (foreign OS gets controld own binary) → require goos==runtime.GOOS && goarch==runtime.GOARCH + regression test; release.yml windows/linux build jobs should have contents: read (only publish writes); foreign-platform agent version is advertised as controld own version (document; agent --version probe is the guard). Note for release notes: a hand-placed flat Linux agent-bin on a Windows controld is no longer served (place it under linux-amd64/).
+- L8 First full release dry-run green on PR #13 (run 51281569363, commit 193482a): Build Windows, Build Linux, Dry run (append assets + hash checks) success; Publish skipped. ci-linux green (51281569342).
