@@ -924,6 +924,13 @@ tr.event-row.is-selected td {
   font-variant-numeric: tabular-nums;
 }
 
+.split-part {
+  margin-right: 4px;
+  color: var(--accent);
+  font-weight: 700;
+  letter-spacing: 0.1em;
+}
+
 .cat-tag {
   display: inline-flex;
   align-items: center;
@@ -1286,6 +1293,11 @@ tr.detail-row td {
 .statement:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+.parts-note {
+  margin: 0 0 4px;
+  font-size: 10.5px;
 }
 
 /* ---------- Note + pager + status bar ---------- */
@@ -3053,6 +3065,15 @@ tr.inc-row:focus-visible td.col-actions {
   gap: 6px;
   align-items: center;
   margin: 0 0 8px;
+}
+.inc-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 0 0 8px;
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 .chip {
   padding: 1px 8px;

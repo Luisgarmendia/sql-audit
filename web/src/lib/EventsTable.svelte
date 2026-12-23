@@ -2,6 +2,7 @@
   import { categoryLabel } from "./constants.js";
   import { fmtExact, fmtRelative, timeOf } from "./format.js";
   import { t } from "./i18n.svelte.js";
+  import { isSplitPart } from "./statementParts.js";
   import EventDetailRow from "./EventDrawer.svelte";
 
   let {
@@ -100,6 +101,9 @@
           >
             <td class="gutter" aria-hidden="true">{selectedId === item.id ? ">" : ""}</td>
             <td class="c-time col-time">
+              {#if isSplitPart(item)}
+                <span class="split-part" role="img" title={t("events.splitPart")} aria-label={t("events.splitPart")}>⋯</span>
+              {/if}
               <time
                 datetime={item.occurred_at}
                 title={fmtExact(item.occurred_at) + " · " + fmtRelative(item.occurred_at, now)}

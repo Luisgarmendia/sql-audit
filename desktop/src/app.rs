@@ -1,6 +1,6 @@
 //! GPUI view for the SQL Audit control plane desktop console.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
@@ -1709,6 +1709,32 @@ impl AgentUpdateState {
     }
 }
 
+/// `GET /api/events/{id}` answer for the event whose detail is open, plus the
+/// joined-statement toggle.
+#[derive(Default)]
+struct EventDetailState {
+    id: String,
+    detail: Option<api::EventDetail>,
+    error: Option<String>,
+    show_joined: bool,
+}
+
+impl EventDetailState {
+    fn parts(&self) -> usize {
+        self.detail
+            .as_ref()
+            .map(|detail| detail.parts.len())
+            .unwrap_or(0)
+    }
+
+    fn joined_statement(&self) -> Option<&str> {
+        self.detail
+            .as_ref()
+            .map(|detail| detail.joined_statement.as_str())
+            .filter(|joined| !joined.is_empty())
+    }
+}
+
 pub struct ControlPlane {
     api_base: String,
     token: Option<String>,
@@ -1734,6 +1760,7 @@ pub struct ControlPlane {
     agent_updates: HashMap<String, AgentUpdateState>,
     selected: [usize; 10],
     expanded_event: Option<String>,
+    event_detail: Option<EventDetailState>,
     detail_scroll: ScrollHandle,
     search_focused: bool,
     search_draft: String,
@@ -1849,6 +1876,7 @@ impl ControlPlane {
             agent_updates: HashMap::new(),
             selected: [0; 10],
             expanded_event: None,
+            event_detail: None,
             detail_scroll: ScrollHandle::new(),
             search_focused: false,
             search_draft: String::new(),
@@ -2353,7 +2381,61 @@ impl ControlPlane {
     }
 
     fn set_expanded_event(&mut self, next: Option<String>) -> bool {
-        apply_expanded_event(&mut self.expanded_event, &self.detail_scroll, next)
+        let changed = apply_expanded_event(&mut self.expanded_event, &self.detail_scroll, next);
+        if self.expanded_event.is_none() {
+            self.event_detail = None;
+        }
+        changed
+    }
+
+    /// Fetches `GET /api/events/{id}` for the detail that is now open; a
+    /// slower answer for another event is ignored by id.
+    fn open_event_detail(&mut self, id: String, cx: &mut Context<Self>) {
+        if self
+            .event_detail
+            .as_ref()
+            .is_some_and(|state| state.id == id)
+        {
+            return;
+        }
+        self.event_detail = Some(EventDetailState {
+            id: id.clone(),
+            ..EventDetailState::default()
+        });
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let fetch_id = id.clone();
+            let result = executor
+                .spawn(async move { api::fetch_event_detail(&api_base, &token, &tls, &fetch_id) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if matches!(&result, Err(message) if message == api::UNAUTHORIZED_MESSAGE) {
+                    this.on_unauthorized();
+                    cx.notify();
+                    return;
+                }
+                if let Some(state) = this.event_detail.as_mut().filter(|state| state.id == id) {
+                    match result {
+                        Ok(detail) => state.detail = Some(detail),
+                        Err(message) => state.error = Some(message),
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn toggle_joined_statement(&mut self, cx: &mut Context<Self>) {
+        if let Some(state) = self.event_detail.as_mut() {
+            state.show_joined = !state.show_joined;
+            cx.notify();
+        }
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -2761,6 +2843,9 @@ impl ControlPlane {
                 };
                 let next = toggled_event_expansion(self.expanded_event.as_deref(), &id);
                 self.set_expanded_event(next);
+                if let Some(id) = self.expanded_event.clone() {
+                    self.open_event_detail(id, cx);
+                }
                 if self.expanded_event.is_some() {
                     let child = event_detail_child_index(
                         self.selected_index(),
@@ -2835,6 +2920,9 @@ impl ControlPlane {
         self.view = View::Audit;
         self.filters_changed(cx);
         self.set_expanded_event(expand);
+        if let Some(id) = self.expanded_event.clone() {
+            self.open_event_detail(id, cx);
+        }
     }
 
     fn dashboard_click(&mut self, target: DashboardTarget, cx: &mut Context<Self>) {
@@ -6355,6 +6443,7 @@ impl ControlPlane {
             .child(header_cell("RESULTADO", Some(W_OUTCOME)))
             .child(header_cell("HOST CLIENTE", Some(W_HOST)));
 
+        let split_parts = split_part_ids(&events.items);
         let mut rows: Vec<AnyElement> = Vec::new();
         for (index, event) in events.items.iter().enumerate() {
             let is_selected = index == selected;
@@ -6367,13 +6456,20 @@ impl ControlPlane {
                 .child(row_gutter(is_selected))
                 .child(with_tip(
                     fixed_cell(
-                        cell_text(
-                            &format::format_relative(&event.occurred_at, now),
-                            theme().muted,
-                            None,
-                            false,
-                            11.0,
-                        ),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(3.0))
+                            .when(split_parts.contains(event.id.as_str()), |cell| {
+                                cell.child(split_part_marker(&event.id))
+                            })
+                            .child(cell_text(
+                                &format::format_relative(&event.occurred_at, now),
+                                theme().muted,
+                                None,
+                                false,
+                                11.0,
+                            )),
                         W_TIME,
                     ),
                     format!("ev-time-{}", event.id),
@@ -6422,7 +6518,16 @@ impl ControlPlane {
             rows.push(row.into_any_element());
             if is_expanded {
                 rows.push(
-                    render_event_detail(event, now, &self.detail_scroll, cx).into_any_element(),
+                    render_event_detail(
+                        event,
+                        self.event_detail
+                            .as_ref()
+                            .filter(|state| state.id == event.id),
+                        now,
+                        &self.detail_scroll,
+                        cx,
+                    )
+                    .into_any_element(),
                 );
             }
         }
@@ -8644,6 +8749,18 @@ fn tab_enabled(count: i64, active: bool) -> bool {
     active || count > 0
 }
 
+const SPLIT_PART_TIP: &str = "parte de una sentencia partida";
+
+/// "⋯" before the time of an event that is one part of a split statement.
+fn split_part_marker(id: &str) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(format!("split-{id}")))
+        .tooltip(sidebar::tooltip(SPLIT_PART_TIP.to_string()))
+        .text_size(px(10.5))
+        .text_color(rgb(theme().muted))
+        .child("⋯")
+}
+
 /// Full value shown on hover for a cell whose text may be truncated.
 fn with_tip(cell: Div, id: String, text: &str) -> Stateful<Div> {
     cell.id(SharedString::from(id))
@@ -9269,47 +9386,137 @@ fn fact_item(
         )
 }
 
-/// Dedicated "Sentencia" section of the event detail, shown only when the
-/// event carries statement text. The statement is plain text (never markup)
-/// in the monospace font, wrapped to the available width.
-fn statement_section(event: &Event) -> Option<Div> {
-    let (body, truncated) = statement_lines(event)?;
-    let mut header = div().flex().items_center().gap(px(6.0)).child(
-        div()
-            .text_size(px(9.5))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(rgb(theme().faint))
-            .child("Sentencia"),
-    );
-    if truncated {
-        header = header.child(
+/// Header of the joined statement: only a statement stored as several audit
+/// records (more than one part) offers it.
+fn parts_summary(parts: usize) -> Option<String> {
+    (parts > 1).then(|| format!("Sentencia completa: {parts} partes"))
+}
+
+/// Caption under the joined statement, naming where it comes from.
+fn joined_statement_caption(parts: usize) -> String {
+    format!("Reconstruida a partir de {parts} registros de auditoría")
+}
+
+/// IDs of the events that are one part of a statement written as several
+/// audit events: more than one event shares their `occurred_at` and
+/// `session_id` (the same rule the API uses for `split_part`).
+fn split_part_ids(events: &[Event]) -> HashSet<&str> {
+    let mut counts: HashMap<(&str, &str), usize> = HashMap::new();
+    for event in events {
+        *counts
+            .entry((event.occurred_at.as_str(), event.session_id.as_str()))
+            .or_default() += 1;
+    }
+    events
+        .iter()
+        .filter(|event| counts[&(event.occurred_at.as_str(), event.session_id.as_str())] > 1)
+        .map(|event| event.id.as_str())
+        .collect()
+}
+
+/// Dedicated "Sentencia" section of the event detail: the statement text
+/// and, for a statement stored as several audit records, the joined
+/// statement. Both are plain text (never markup) in the monospace font,
+/// wrapped to the available width.
+fn statement_section(
+    event: &Event,
+    detail: Option<&EventDetailState>,
+    cx: &mut Context<ControlPlane>,
+) -> Option<Div> {
+    let statement = statement_lines(event);
+    let has_parts = detail.is_some_and(|detail| parts_summary(detail.parts()).is_some());
+    if statement.is_none() && !has_parts {
+        return None;
+    }
+    let mut section = div().flex().flex_col().gap(px(4.0)).w_full();
+    if let Some((body, truncated)) = statement {
+        let mut header = div().flex().items_center().gap(px(6.0)).child(
             div()
                 .text_size(px(9.5))
-                .text_color(rgb(theme().muted))
-                .child("(truncada)"),
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(theme().faint))
+                .child("Sentencia"),
+        );
+        if truncated {
+            header = header.child(
+                div()
+                    .text_size(px(9.5))
+                    .text_color(rgb(theme().muted))
+                    .child("(truncada)"),
+            );
+        }
+        section = section.child(header).child(
+            div()
+                .id(SharedString::from(format!("statement-{}", event.id)))
+                .font_family(MONO)
+                .text_size(px(10.5))
+                .text_color(rgb(theme().detail_text))
+                .whitespace_normal()
+                .child(body.to_string()),
         );
     }
-    Some(
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .w_full()
-            .child(header)
-            .child(
+    if let Some(detail) = detail {
+        if let Some(summary) = parts_summary(detail.parts()) {
+            let open = detail.show_joined;
+            section = section.child(
                 div()
-                    .id(SharedString::from(format!("statement-{}", event.id)))
-                    .font_family(MONO)
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .text_color(rgb(theme().muted))
+                            .child(summary),
+                    )
+                    .child(
+                        action_button(
+                            SharedString::from(format!("toggle-joined-{}", event.id)),
+                            if open {
+                                "Ocultar sentencia unida"
+                            } else {
+                                "Ver sentencia unida"
+                            },
+                            theme().accent,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_joined_statement(cx))),
+                    ),
+            );
+            if open {
+                if let Some(joined) = detail.joined_statement() {
+                    section = section
+                        .child(
+                            div()
+                                .text_size(px(9.5))
+                                .text_color(rgb(theme().faint))
+                                .child(joined_statement_caption(detail.parts())),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("joined-{}", event.id)))
+                                .font_family(MONO)
+                                .text_size(px(10.5))
+                                .text_color(rgb(theme().detail_text))
+                                .whitespace_normal()
+                                .child(joined.to_string()),
+                        );
+                }
+            }
+        } else if let Some(error) = &detail.error {
+            section = section.child(
+                div()
                     .text_size(px(10.5))
-                    .text_color(rgb(theme().detail_text))
-                    .whitespace_normal()
-                    .child(body.to_string()),
-            ),
-    )
+                    .text_color(rgb(theme().danger))
+                    .child(format!("Sentencia completa no disponible: {error}")),
+            );
+        }
+    }
+    Some(section)
 }
 
 fn render_event_detail(
     event: &Event,
+    event_detail: Option<&EventDetailState>,
     now: DateTime<Utc>,
     detail_scroll: &ScrollHandle,
     cx: &mut Context<ControlPlane>,
@@ -9450,7 +9657,7 @@ fn render_event_detail(
                         .min_w_0()
                         .gap(px(8.0))
                         .children(fact_rows)
-                        .children(statement_section(event)),
+                        .children(statement_section(event, event_detail, cx)),
                 )
                 .child(raw_block),
         )
@@ -12430,6 +12637,47 @@ mod tests {
         assert_eq!(statement_lines(&event), Some(("SELECT 1", false)));
         event.statement = Some(format!("SELECT 1{STATEMENT_TRUNCATION_MARKER}"));
         assert_eq!(statement_lines(&event), Some(("SELECT 1", true)));
+    }
+
+    #[test]
+    fn parts_summary_only_announces_a_really_split_statement() {
+        assert_eq!(parts_summary(0), None);
+        assert_eq!(parts_summary(1), None);
+        assert_eq!(
+            parts_summary(2).as_deref(),
+            Some("Sentencia completa: 2 partes")
+        );
+        assert_eq!(
+            parts_summary(64).as_deref(),
+            Some("Sentencia completa: 64 partes")
+        );
+        assert_eq!(
+            joined_statement_caption(3),
+            "Reconstruida a partir de 3 registros de auditoría"
+        );
+    }
+
+    #[test]
+    fn split_part_ids_require_another_event_of_the_same_statement() {
+        let mut first = sample_event();
+        first.id = "a".to_string();
+        first.occurred_at = "2026-03-05T14:30:10Z".to_string();
+        first.session_id = "s1".to_string();
+        let mut second = first.clone();
+        second.id = "b".to_string();
+        second.sequence_no = 8;
+        let mut other_session = first.clone();
+        other_session.id = "c".to_string();
+        other_session.session_id = "s2".to_string();
+        let mut other_time = first.clone();
+        other_time.id = "d".to_string();
+        other_time.occurred_at = "2026-03-05T14:31:10Z".to_string();
+        let events = [first, second, other_session, other_time];
+        let ids = split_part_ids(&events);
+        assert!(ids.contains("a") && ids.contains("b"));
+        assert!(!ids.contains("c") && !ids.contains("d"));
+        assert_eq!(ids.len(), 2);
+        assert!(split_part_ids(&[]).is_empty());
     }
 
     #[test]

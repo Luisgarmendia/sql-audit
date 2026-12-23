@@ -5,16 +5,19 @@
   import { t } from "./i18n.svelte.js";
   import { rawFacts } from "./rawFacts.js";
   import { statementInfo } from "./statement.js";
+  import { partsSummary } from "./statementParts.js";
 
   let { event, loading, error, now, onRetry } = $props();
 
   let copied = $state("");
   let copyTimer = null;
+  let showJoined = $state(false);
 
   let prettyRaw = $derived.by(() => prettyJSON(event?.raw));
   let outcomeOk = $derived(Boolean(event?.success));
   let extraFacts = $derived(rawFacts(event?.raw, event?.principal));
   let statement = $derived(statementInfo(event?.statement));
+  let parts = $derived(partsSummary(event));
 
   onDestroy(() => {
     if (copyTimer) clearTimeout(copyTimer);
@@ -172,6 +175,35 @@
               : ""}
         </span>
       </div>
+
+      {#if parts}
+        <section class="statement-block" aria-labelledby={"parts-title-" + event.id}>
+          <div class="raw-head">
+            <h3 id={"parts-title-" + event.id}>{t("event.partsSummary", { n: parts.count })}</h3>
+            {#if parts.canShowJoined}
+              <button
+                type="button"
+                class="copy-btn"
+                aria-expanded={showJoined}
+                aria-controls={"joined-" + event.id}
+                onclick={() => (showJoined = !showJoined)}
+              >
+                {t("event.showJoined")}
+              </button>
+            {/if}
+          </div>
+          {#if showJoined && parts.canShowJoined}
+            <p class="c-faint parts-note">{t("event.partsReconstructed", { n: parts.count })}</p>
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+            <pre
+              id={"joined-" + event.id}
+              class="statement"
+              tabindex="0"
+              aria-label={t("event.partsReconstructed", { n: parts.count })}>{parts.joined}</pre
+            >
+          {/if}
+        </section>
+      {/if}
 
       {#if statement}
         <section class="statement-block" aria-labelledby={"statement-title-" + event.id}>

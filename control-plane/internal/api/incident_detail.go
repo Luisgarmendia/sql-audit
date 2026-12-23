@@ -84,12 +84,13 @@ func incidentActivity(inc store.Incident) []incidentActivityResponse {
 // incidentDetailResponse is GET /api/incidents/{id}.
 type incidentDetailResponse struct {
 	incidentResponse
-	Rule       incidentRuleSnapshot       `json:"rule"`
-	Group      map[string]string          `json:"group"`
-	Range      incidentRangeResponse      `json:"range"`
-	NotifiedAt *string                    `json:"notified_at"`
-	Activity   []incidentActivityResponse `json:"activity"`
-	Notes      []incidentNoteResponse     `json:"notes"`
+	Rule               incidentRuleSnapshot       `json:"rule"`
+	Group              map[string]string          `json:"group"`
+	Range              incidentRangeResponse      `json:"range"`
+	NotifiedAt         *string                    `json:"notified_at"`
+	Activity           []incidentActivityResponse `json:"activity"`
+	Notes              []incidentNoteResponse     `json:"notes"`
+	DistinctStatements int                        `json:"distinct_statements"`
 }
 
 type valueCountResponse struct {
@@ -118,10 +119,11 @@ type incidentSeriesResponse struct {
 
 // incidentBreakdownResponse is GET /api/incidents/{id}/breakdown.
 type incidentBreakdownResponse struct {
-	Range  incidentRangeResponse  `json:"range"`
-	Total  int                    `json:"total"`
-	Tops   incidentTopsResponse   `json:"tops"`
-	Series incidentSeriesResponse `json:"series"`
+	Range              incidentRangeResponse  `json:"range"`
+	Total              int                    `json:"total"`
+	DistinctStatements int                    `json:"distinct_statements"`
+	Tops               incidentTopsResponse   `json:"tops"`
+	Series             incidentSeriesResponse `json:"series"`
 }
 
 // incidentScope loads the incident, its rule and the evaluated range. It
@@ -161,6 +163,11 @@ func (s *server) handleIncidentDetail(w http.ResponseWriter, r *http.Request, id
 		s.internalError(w, "list incident notes failed", err, "incident_id", id)
 		return
 	}
+	distinct, err := s.store.IncidentDistinctStatements(r.Context(), sc)
+	if err != nil {
+		s.internalError(w, "count incident statements failed", err, "incident_id", id)
+		return
+	}
 	noteOut := make([]incidentNoteResponse, 0, len(notes))
 	for _, n := range notes {
 		noteOut = append(noteOut, toIncidentNoteResponse(n))
@@ -176,6 +183,8 @@ func (s *server) handleIncidentDetail(w http.ResponseWriter, r *http.Request, id
 		NotifiedAt: notifiedAt(inc),
 		Activity:   incidentActivity(inc),
 		Notes:      noteOut,
+
+		DistinctStatements: distinct,
 	})
 }
 
@@ -254,9 +263,16 @@ func (s *server) handleIncidentEvents(w http.ResponseWriter, r *http.Request, id
 		writeEventsCSV(w, id, evs)
 		return
 	}
+	split, err := s.store.SplitPartIDs(r.Context(), evs)
+	if err != nil {
+		s.internalError(w, "mark incident split statements failed", err, "incident_id", id)
+		return
+	}
 	out := make([]eventResponse, 0, len(evs))
 	for _, e := range evs {
-		out = append(out, toEventResponse(e))
+		resp := toEventResponse(e)
+		resp.SplitPart = split[e.ID]
+		out = append(out, resp)
 	}
 	writeJSON(w, http.StatusOK, eventsResponse{Items: out, Total: total, Limit: limit, Offset: offset})
 }
@@ -317,8 +333,9 @@ func (s *server) handleIncidentBreakdown(w http.ResponseWriter, r *http.Request,
 		points[i] = seriesPointResponse{At: formatTime(b.SeriesStart.Add(time.Duration(i) * b.Bucket)), Count: c}
 	}
 	writeJSON(w, http.StatusOK, incidentBreakdownResponse{
-		Range: incidentRangeResponse{From: formatTime(sc.From), To: formatTime(sc.To)},
-		Total: b.Total,
+		Range:              incidentRangeResponse{From: formatTime(sc.From), To: formatTime(sc.To)},
+		Total:              b.Total,
+		DistinctStatements: b.DistinctStatements,
 		Tops: incidentTopsResponse{
 			Actions: toValueCounts(b.Actions), Objects: toValueCounts(b.Objects), Databases: toValueCounts(b.Databases),
 			ClientHosts: toValueCounts(b.ClientHosts), Principals: toValueCounts(b.Principals),

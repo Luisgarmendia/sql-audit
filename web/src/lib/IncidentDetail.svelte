@@ -5,6 +5,7 @@
   import { fmtExact, fmtNumber, fmtRelative } from "./format.js";
   import { t } from "./i18n.svelte.js";
   import EventDrawer from "./EventDrawer.svelte";
+  import { incidentCounts, isSplitPart, sinceActionCounts } from "./statementParts.js";
   import {
     NOTE_MAX_LENGTH,
     auditLinkFilters,
@@ -84,6 +85,8 @@
   let pages = $derived(events ? Math.max(1, Math.ceil((events.total || 0) / PAGE)) : 1);
   let activity = $derived(Array.isArray(detail?.activity) ? detail.activity : []);
   let notes = $derived(Array.isArray(detail?.notes) ? detail.notes : []);
+  let counts = $derived(incidentCounts(detail, breakdown));
+  let since = $derived(detail && events ? sinceActionCounts(detail, events.items, events.total) : {});
 
   function errMsg(err) {
     return err instanceof Error ? err.message : String(err);
@@ -350,6 +353,15 @@
           <span class="chip" title={fieldLabel(chip.field)}><span class="c-faint">{fieldLabel(chip.field)}</span> {chip.value}</span>
         {/each}
       </p>
+      <p class="inc-counts">
+        <span>{t("incident.counts", { events: fmtNumber(counts.events), statements: fmtNumber(counts.statements) })}</span>
+        {#if since.ack}
+          <span title={since.ack.exact ? undefined : t("incident.sincePartial")}>{t("incident.sinceAck", { n: fmtNumber(since.ack.count) })}</span>
+        {/if}
+        {#if since.resolved}
+          <span title={since.resolved.exact ? undefined : t("incident.sincePartial")}>{t("incident.sinceResolved", { n: fmtNumber(since.resolved.count) })}</span>
+        {/if}
+      </p>
       <dl class="facts inc-facts">
         <div><dt>{t("alarms.thOpened")}</dt><dd>{fmtExact(detail.opened_at)} · {fmtRelative(detail.opened_at, now)}</dd></div>
         <div><dt>{t("alarms.thLastEvent")}</dt><dd>{fmtExact(detail.last_event_at)}</dd></div>
@@ -475,7 +487,12 @@
                   onclick={() => toggleEvent(item)}
                   onkeydown={(e) => eventKeydown(e, item)}
                 >
-                  <td><time datetime={item.occurred_at} title={fmtExact(item.occurred_at)}>{fmtRelative(item.occurred_at, now)}</time></td>
+                  <td>
+                    {#if isSplitPart(item)}
+                      <span class="split-part" role="img" title={t("events.splitPart")} aria-label={t("events.splitPart")}>⋯</span>
+                    {/if}
+                    <time datetime={item.occurred_at} title={fmtExact(item.occurred_at)}>{fmtRelative(item.occurred_at, now)}</time>
+                  </td>
                   <td class="c-dim">{item.principal || "—"}</td>
                   <td class="c-dim">{item.client_host || "—"}</td>
                   <td class="c-action">{item.action || "—"}</td>

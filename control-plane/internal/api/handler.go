@@ -32,6 +32,9 @@ var staticFS embed.FS
 type Store interface {
 	QueryEvents(ctx context.Context, f store.EventFilter) ([]store.Event, int, error)
 	EventByID(ctx context.Context, id string) (store.Event, error)
+	EventParts(ctx context.Context, e store.Event) (store.EventParts, error)
+	SplitPartIDs(ctx context.Context, events []store.Event) (map[string]bool, error)
+	IncidentDistinctStatements(ctx context.Context, sc store.IncidentScope) (int, error)
 	Overview(ctx context.Context, f store.EventFilter) (int64, map[string]int64, *time.Time, error)
 	ListInstances(ctx context.Context) ([]store.Instance, error)
 	ListDatabases(ctx context.Context, instanceID string) ([]store.Database, error)
@@ -434,6 +437,9 @@ type eventResponse struct {
 
 	ApplicationName *string `json:"application_name"`
 	Statement       *string `json:"statement"`
+	// SplitPart marks an event that is one part of a statement written as
+	// several audit events. It is computed for the event list endpoints.
+	SplitPart bool `json:"split_part"`
 }
 
 func toEventResponse(e store.Event) eventResponse {
@@ -467,6 +473,22 @@ type eventsResponse struct {
 	Offset int             `json:"offset"`
 }
 
+// eventPartResponse is one audit part of a split statement.
+type eventPartResponse struct {
+	ID         string  `json:"id"`
+	SequenceNo uint64  `json:"sequence_no"`
+	Statement  *string `json:"statement"`
+	IsThis     bool    `json:"is_this"`
+}
+
+// eventDetailResponse is GET /api/events/{id}: the event plus its statement
+// parts reconstructed at read time.
+type eventDetailResponse struct {
+	eventResponse
+	Parts           []eventPartResponse `json:"parts"`
+	JoinedStatement string              `json:"joined_statement"`
+}
+
 // handleEvents serves GET /api/events. Filters: instance (instance_id),
 // database (database_name), category, action, q (substring search), object
 // (exact case-insensitive match on object_name, e.g. dbo.Clientes), statement
@@ -489,7 +511,13 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
-	writeJSON(w, http.StatusOK, newEventsResponse(evs, total, f))
+	split, err := s.store.SplitPartIDs(r.Context(), evs)
+	if err != nil {
+		s.log.Error("mark split statement parts failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	writeJSON(w, http.StatusOK, newEventsResponseWithSplit(evs, total, f, split))
 }
 
 // parseEventFilter builds the filter and page of an events request from its
@@ -567,6 +595,14 @@ func newEventsResponse(evs []store.Event, total int, f store.EventFilter) events
 	return eventsResponse{Items: out, Total: total, Limit: f.Limit, Offset: f.Offset}
 }
 
+func newEventsResponseWithSplit(evs []store.Event, total int, f store.EventFilter, split map[string]bool) eventsResponse {
+	out := newEventsResponse(evs, total, f)
+	for i := range out.Items {
+		out.Items[i].SplitPart = split[evs[i].ID]
+	}
+	return out
+}
+
 func (s *server) handleEventByID(w http.ResponseWriter, r *http.Request) {
 	if !requireGET(w, r) {
 		return
@@ -586,7 +622,17 @@ func (s *server) handleEventByID(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
-	writeJSON(w, http.StatusOK, toEventResponse(ev))
+	parts, err := s.store.EventParts(r.Context(), ev)
+	if err != nil {
+		s.log.Error("get event parts failed", "event_id", id, "error", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	out := eventDetailResponse{eventResponse: toEventResponse(ev), Parts: make([]eventPartResponse, 0, len(parts.Parts)), JoinedStatement: parts.JoinedStatement}
+	for _, p := range parts.Parts {
+		out.Parts = append(out.Parts, eventPartResponse{ID: p.ID, SequenceNo: p.SequenceNo, Statement: p.Statement, IsThis: p.IsThis})
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func formatTime(t time.Time) string {
