@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -112,8 +113,8 @@ func TestUpdateEndpoint(t *testing.T) {
 			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 				t.Fatalf("decode %s: %v", rec.Body.String(), err)
 			}
-			if len(body) != 5 {
-				t.Fatalf("response has %d fields, want exactly 5: %s", len(body), rec.Body.String())
+			if len(body) != 6 {
+				t.Fatalf("response has %d fields, want exactly 6: %s", len(body), rec.Body.String())
 			}
 			if body["current_version"] != tt.current {
 				t.Errorf("current_version = %#v, want %q", body["current_version"], tt.current)
@@ -354,8 +355,8 @@ func TestUpdateEndpointLastApply(t *testing.T) {
 
 	t.Run("failed apply is reported with its reason", func(t *testing.T) {
 		body := decode(t, setup(t, "2026-12-18 11:55:56 [FAIL] cannot copy a to b: os error 32\n2026-12-18 11:55:57 [FAIL] result: failed\n"))
-		if len(body) != 6 {
-			t.Fatalf("want five fields plus last_apply: %v", body)
+		if len(body) != 7 {
+			t.Fatalf("want six fields plus last_apply: %v", body)
 		}
 		last, ok := body["last_apply"].(map[string]any)
 		if !ok || last["result"] != "failed" || last["error"] != "cannot copy a to b: os error 32" || last["at"] == "" {
@@ -375,8 +376,8 @@ func TestUpdateEndpointLastApply(t *testing.T) {
 	t.Run("unknown result omits last_apply", func(t *testing.T) {
 		for _, log := range []string{"", "2026-12-18 11:55:57 [INFO] older installer\n"} {
 			body := decode(t, setup(t, log))
-			if len(body) != 5 {
-				t.Fatalf("want exactly five fields: %v", body)
+			if len(body) != 6 {
+				t.Fatalf("want exactly six fields: %v", body)
 			}
 		}
 	})
@@ -512,5 +513,51 @@ func TestUpdateOnLinuxNeedsTheControldAssetAndStagesItForManualApply(t *testing.
 	}
 	if rec := postUpdateApply(h); rec.Code != http.StatusConflict {
 		t.Fatalf("apply without asset = %d, want 409", rec.Code)
+	}
+}
+
+func TestUpdateEndpointNotes(t *testing.T) {
+	release := func(v string) update.Release {
+		return update.Release{Version: v, Date: "2026-05-02", Groups: []update.NoteGroup{{Title: "Mejoras", Items: []string{"**a** `b`"}}}}
+	}
+	published := []update.Release{release("0.1.44"), release("0.1.43"), release("0.1.42"), release("0.1.41")}
+	tests := []struct {
+		name, current, errText, wantCurrent string
+		want                                []string
+	}{
+		{name: "skipped versions", current: "0.1.42", want: []string{"0.1.44", "0.1.43"}, wantCurrent: "0.1.42"},
+		{name: "up to date", current: "0.1.44", want: []string{}},
+		{name: "offline keeps installed notes", current: "0.1.42", errText: "fetch latest.json: offline", want: []string{}, wantCurrent: "0.1.42"},
+		{name: "dev build", current: "dev", want: []string{}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			status := update.Status{LatestVersion: "0.1.44", Notes: published, Err: tc.errText}
+			if tc.errText != "" {
+				status = update.Status{Err: tc.errText}
+			}
+			rec := get(t, newUpdateHandler(t, tc.current, status), "/api/update")
+			var body struct {
+				Notes        []update.Release `json:"notes"`
+				CurrentNotes *update.Release  `json:"current_notes"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusOK {
+				t.Fatalf("status %d, %v: %s", rec.Code, err, rec.Body)
+			}
+			if body.Notes == nil {
+				t.Fatalf("notes must always be an array: %s", rec.Body)
+			}
+			got := []string{}
+			for _, r := range body.Notes {
+				got = append(got, r.Version)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("notes = %v, want %v", got, tc.want)
+			}
+			if (body.CurrentNotes == nil) != (tc.wantCurrent == "") ||
+				(body.CurrentNotes != nil && (body.CurrentNotes.Version != tc.wantCurrent || len(body.CurrentNotes.Groups) == 0)) {
+				t.Errorf("current_notes = %+v, want %q", body.CurrentNotes, tc.wantCurrent)
+			}
+		})
 	}
 }
