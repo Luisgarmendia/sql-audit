@@ -219,7 +219,7 @@ impl ControlPlane {
     /// `None` when that part has no text field active (choices, busy forms,
     /// an open dropdown...).
     pub(super) fn focused_field(&self) -> Option<FieldId> {
-        if self.dropdown.is_open() {
+        if self.dropdown.is_open() || self.notes_panel.is_some() {
             return None;
         }
         let editable = |form: &MiniForm| {

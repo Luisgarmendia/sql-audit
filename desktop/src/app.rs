@@ -44,6 +44,7 @@ mod instance_help;
 mod ldap_view;
 mod logs_view;
 mod noise_view;
+mod notes_view;
 mod reports_view;
 mod scripts_view;
 pub mod sidebar;
@@ -1779,6 +1780,8 @@ pub struct ControlPlane {
     update_error: Option<String>,
     update_generation: u64,
     update_apply: UpdateApplyState,
+    /// Open "Ver novedades" panel.
+    notes_panel: Option<notes_view::NotesPanel>,
     installer_save: InstallerSaveState,
     agent_updates: HashMap<String, AgentUpdateState>,
     selected: [usize; 11],
@@ -1897,6 +1900,7 @@ impl ControlPlane {
             update_error: None,
             update_generation: 0,
             update_apply: UpdateApplyState::default(),
+            notes_panel: None,
             installer_save: InstallerSaveState::default(),
             agent_updates: HashMap::new(),
             selected: [0; 11],
@@ -3283,6 +3287,9 @@ impl ControlPlane {
                 self.reports.focused = None;
             }
             self.zone.close();
+            if view == View::Settings {
+                self.refresh_zone_options(cx);
+            }
             self.smtp.close();
             self.ldap.close();
             self.archive.blur();
@@ -3857,6 +3864,11 @@ impl ControlPlane {
         }
         if primary && pressed.eq_ignore_ascii_case("q") {
             cx.quit();
+            return;
+        }
+        // The notes panel takes every other key: nothing behind it reacts.
+        if self.notes_panel.is_some() {
+            self.notes_key(event, cx);
             return;
         }
         if sidebar::is_toggle_key(pressed, primary, alt) && !event.is_held {
@@ -5548,10 +5560,26 @@ impl ControlPlane {
                     .as_ref()
                     .and_then(|snapshot| snapshot.overview.version.as_deref())
             });
-        let mut block = div().flex().flex_col().gap(px(2.0)).child(footer_line(
-            api::control_plane_version_line(current),
-            theme().muted,
-        ));
+        let version_line = api::control_plane_version_line(current);
+        // The version number opens its own notes, when the server has them.
+        let has_notes = status
+            .and_then(api::UpdateStatus::installed_notes)
+            .is_some();
+        let version = if has_notes {
+            div().flex().child(
+                div()
+                    .id("settings-version-notes")
+                    .cursor_pointer()
+                    .underline()
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme().accent))
+                    .child(format!("{version_line} · ver sus novedades"))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_notes(false, cx))),
+            )
+        } else {
+            footer_line(version_line, theme().muted)
+        };
+        let mut block = div().flex().flex_col().gap(px(2.0)).child(version);
         let failure = self
             .update_error
             .as_deref()
@@ -5586,7 +5614,13 @@ impl ControlPlane {
                     },
                 ));
             }
-            let mut actions = div().flex().items_center().gap(px(4.0));
+            let mut actions = div().flex().flex_wrap().items_center().gap(px(4.0));
+            if status.and_then(api::UpdateStatus::pending_notes).is_some() {
+                actions = actions.child(
+                    action_button("update-notes", "Ver novedades", theme().accent)
+                        .on_click(cx.listener(|this, _, _, cx| this.open_notes(true, cx))),
+                );
+            }
             if let Some(label) = self.update_apply.button_label(Some(latest)) {
                 actions = actions.child(
                     gated_button(self.can_mutate(), "update-apply", label, theme().text)
@@ -5681,6 +5715,17 @@ impl ControlPlane {
             .border_color(rgb(theme().line))
             .children(self.render_user_menu(cx))
             .children(notice)
+            // The collapsed rail has no room: its icon leads to Settings.
+            .children(
+                self.update_status
+                    .as_ref()
+                    .and_then(api::UpdateStatus::pending_notes)
+                    .filter(|_| !self.sidebar_collapsed)
+                    .map(|_| {
+                        action_button("sidebar-notes", "Ver novedades", theme().accent)
+                            .on_click(cx.listener(|this, _, _, cx| this.open_notes(true, cx)))
+                    }),
+            )
     }
 
     fn render_main(&self, now: DateTime<Utc>, cx: &mut Context<Self>) -> Div {
@@ -8014,6 +8059,8 @@ impl Render for ControlPlane {
             );
         if self.needs_login() {
             content = self.render_login_screen(cx);
+        } else {
+            content = content.children(self.render_notes(cx));
         }
         let mut body = div()
             .id("root")
@@ -10238,7 +10285,7 @@ impl ControlPlane {
         let readout = match self.hover_bucket.and_then(|index| series.get(index)) {
             Some(point) => format!(
                 "{} · {} eventos · acceso {} · ddl {} · dml {} · permisos {} · administración {} · fallidos {}",
-                format::format_bucket_tooltip(&point.t, bucket_seconds),
+                format::format_bucket_tooltip(&point.t, &point.end, bucket_seconds),
                 format::format_count(point.total()),
                 point.login,
                 point.ddl,
@@ -10256,6 +10303,7 @@ impl ControlPlane {
         for (index, point) in series.iter().enumerate() {
             let hovered = self.hover_bucket == Some(index);
             let t = point.t.clone();
+            let end = point.end.clone();
             let mut column = div()
                 .id(SharedString::from(format!("bar-{index}")))
                 .flex()
@@ -10274,7 +10322,13 @@ impl ControlPlane {
                     cx.notify();
                 }))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.dashboard_click(DashboardTarget::Bucket { t: t.clone() }, cx);
+                    this.dashboard_click(
+                        DashboardTarget::Bucket {
+                            t: t.clone(),
+                            end: end.clone(),
+                        },
+                        cx,
+                    );
                 }));
             if hovered {
                 column = column.bg(rgb(theme().bg3));
