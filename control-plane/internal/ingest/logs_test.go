@@ -2,6 +2,8 @@ package ingest_test
 
 import (
 	"context"
+	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -22,8 +24,11 @@ func sendLogs(ctx context.Context, c pb.AuditServiceClient, batches ...*pb.Repor
 	if err != nil {
 		return nil, err
 	}
+	// EOF means the server ended the stream; CloseAndRecv has the status.
 	for _, batch := range batches {
-		if err := stream.Send(batch); err != nil {
+		if err := stream.Send(batch); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
 			return nil, err
 		}
 	}
@@ -122,7 +127,7 @@ func TestReportLogsRevokedCertIsDeniedAndStoresNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	batch.Entries[0].Message = "after"
-	if _, err := sendLogs(ctx, c, batch); status.Code(err) != codes.PermissionDenied {
+	if _, err := sendLogs(ctx, endedFirst{c}, batch); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("revoked cert: %v, want PermissionDenied", err)
 	}
 	after, _, err := env.st.QueryLogs(ctx, store.LogFilter{InstanceID: "inst1"})

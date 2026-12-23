@@ -389,7 +389,7 @@ func TestMTLSReportInventoryRejectsIdentityMismatchAndEmptyInstance(t *testing.T
 	}
 }
 
-// endedFirst returns inventory streams only once the server has answered, so a
+// endedFirst returns client streams only once the server has answered, so a
 // rejected stream is already over at the first Send: the race made certain.
 type endedFirst struct{ pb.AuditServiceClient }
 
@@ -397,6 +397,14 @@ func (c endedFirst) ReportInventory(ctx context.Context, opts ...grpc.CallOption
 	stream, err := c.AuditServiceClient.ReportInventory(ctx, opts...)
 	if err == nil {
 		// Returns when headers or the final status arrive.
+		_, _ = stream.Header()
+	}
+	return stream, err
+}
+
+func (c endedFirst) ReportLogs(ctx context.Context, opts ...grpc.CallOption) (pb.AuditService_ReportLogsClient, error) {
+	stream, err := c.AuditServiceClient.ReportLogs(ctx, opts...)
+	if err == nil {
 		_, _ = stream.Header()
 	}
 	return stream, err
