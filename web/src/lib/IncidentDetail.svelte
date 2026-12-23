@@ -1,9 +1,12 @@
 <script>
   import { onMount, untrack } from "svelte";
   import { apiDownload, apiJSON, downloadBlob } from "./api.js";
+  import { filterSummaryParts } from "./alarmFilter.js";
   import { exactPattern } from "./exclusionPattern.js";
   import { fmtDateTime, fmtExact, fmtIso, fmtNumber, fmtRelative } from "./format.js";
   import { t } from "./i18n.svelte.js";
+  import { platformZone } from "./platformZone.svelte.js";
+  import { conditionTexts } from "./ruleConditions.js";
   import EventDrawer from "./EventDrawer.svelte";
   import { incidentCounts, isSplitPart, sinceActionCounts } from "./statementParts.js";
   import {
@@ -87,6 +90,11 @@
   let notes = $derived(Array.isArray(detail?.notes) ? detail.notes : []);
   let counts = $derived(incidentCounts(detail, breakdown));
   let since = $derived(detail && events ? sinceActionCounts(detail, events.items, events.total) : {});
+
+  function ruleLines(rule) {
+    const filter = filterSummaryParts(rule.filter, (op) => t("ruleForm.operator." + op), t("ruleForm.filterAnd"));
+    return [filter.join(" ") || t("alarms.allEvents"), ...conditionTexts(rule, t, platformZone.zone)];
+  }
 
   function errMsg(err) {
     return err instanceof Error ? err.message : String(err);
@@ -372,6 +380,12 @@
           <dd>{breakdown ? t("incident.peakValue", { peak: fmtNumber(peak), threshold: fmtNumber(detail.rule?.threshold ?? 0) }) : "—"}</dd>
         </div>
         <div><dt>{t("incident.window")}</dt><dd>{fmtWindow(detail.rule?.window_seconds)}</dd></div>
+        {#if detail.rule}
+          <div>
+            <dt>{t("condition.label")}</dt>
+            <dd>{#each ruleLines(detail.rule) as line (line)}<div>{line}</div>{/each}</dd>
+          </div>
+        {/if}
         <div>
           <dt>{t("incident.notified")}</dt>
           <dd>{detail.notified_at ? (detail.rule?.notify_channel || "—") + " · " + fmtDateTime(detail.notified_at, fmtIso) : t("incident.notNotified")}</dd>

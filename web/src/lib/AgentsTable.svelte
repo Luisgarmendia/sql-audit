@@ -24,7 +24,7 @@
     return d.detail ? title + ": " + d.detail : title;
   }
 
-  const SEV_GLYPH = { critical: "■", warn: "▲", unknown: "○" };
+  const SEV_GLYPH = { critical: "■", warn: "▲", unknown: "○", info: "ℹ" };
   const sevText = (code) => t("health.status." + reasonSeverity(code));
 
   // Followed-table coverage filters, per agent.
