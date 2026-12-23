@@ -1,15 +1,23 @@
 //! Agentes / registros view: the agent's own log lines, newest first, with
-//! instance, level and page-size filters, `before` cursor paging, keyboard
-//! navigation and a 15 s auto-refresh.
+//! search, instance, level and page-size filters, `before` cursor paging,
+//! keyboard navigation and a 15 s auto-refresh.
 
 use super::*;
 use crate::api::{AgentLogEntry, LogsResponse};
+use crate::text_edit::EditState;
+use crate::text_input::FieldId;
+use gpui::{HighlightStyle, StyledText};
 use std::collections::HashSet;
+use std::ops::Range;
 
 pub(super) const DEFAULT_LIMIT: usize = 100;
 pub(super) const LIMIT_OPTIONS: [usize; 4] = [50, 100, 200, 500];
 const AUTO_REFRESH: Duration = Duration::from_secs(15);
 const PAGE_STEP: usize = 10;
+/// Longest search `GET /api/logs` accepts.
+pub(super) const MAX_SEARCH_CHARS: usize = 200;
+const UNSUPPORTED_SEARCH: &str =
+    "Este servidor no admite la búsqueda de registros; actualiza el plano de control.";
 
 const W_LOG_TIME: f32 = 100.0;
 const W_LOG_LEVEL: f32 = 66.0;
@@ -66,6 +74,8 @@ impl LogLevelFilter {
 /// last loaded entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct LogsFilter {
+    /// Applied search text, trimmed; empty sends no `q` parameter.
+    pub(super) search: String,
     pub(super) instance: Option<String>,
     pub(super) level: LogLevelFilter,
     pub(super) limit: usize,
@@ -74,6 +84,7 @@ pub(super) struct LogsFilter {
 impl Default for LogsFilter {
     fn default() -> Self {
         Self {
+            search: String::new(),
             instance: None,
             level: LogLevelFilter::All,
             limit: DEFAULT_LIMIT,
@@ -83,7 +94,10 @@ impl Default for LogsFilter {
 
 impl LogsFilter {
     pub(super) fn is_active(&self) -> bool {
-        self.instance.is_some() || self.level != LogLevelFilter::All || self.limit != DEFAULT_LIMIT
+        !self.search.is_empty()
+            || self.instance.is_some()
+            || self.level != LogLevelFilter::All
+            || self.limit != DEFAULT_LIMIT
     }
 }
 
@@ -101,6 +115,10 @@ pub(super) fn logs_path(filter: &LogsFilter, before: Option<&str>) -> String {
     }
     if let Some(level) = filter.level.api_key() {
         query.push(format!("level={level}"));
+    }
+    let search = filter.search.trim();
+    if !search.is_empty() {
+        query.push(format!("q={}", api::encode_query_value(search)));
     }
     query.push(format!("limit={}", filter.limit));
     if let Some(before) = before.map(str::trim).filter(|value| !value.is_empty()) {
@@ -241,8 +259,49 @@ pub(super) fn entry_time_label(entry: &AgentLogEntry) -> String {
     }
 }
 
+/// Lower case one character at a time, as the server does.
+fn fold_char(c: char) -> char {
+    c.to_lowercase().next().unwrap_or(c)
+}
+
+/// Byte ranges of every literal, case-insensitive match of `search` in `text`.
+pub(super) fn match_ranges(text: &str, search: &str) -> Vec<Range<usize>> {
+    let needle: String = search.trim().chars().map(fold_char).collect();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    // Folding may change lengths, so keep the source offset of every byte.
+    let mut folded = String::new();
+    let mut offsets = Vec::new();
+    for (offset, c) in text.char_indices() {
+        let lower = fold_char(c);
+        offsets.extend(std::iter::repeat_n(offset, lower.len_utf8()));
+        folded.push(lower);
+    }
+    offsets.push(text.len());
+    folded
+        .match_indices(&needle)
+        .map(|(at, found)| offsets[at]..offsets[at + found.len()])
+        .collect()
+}
+
+/// Text with the matches of the search marked.
+fn highlighted(text: String, search: &str) -> StyledText {
+    let style = HighlightStyle {
+        background_color: Some(gpui::rgba((theme().warn << 8) | 0x55).into()),
+        ..HighlightStyle::default()
+    };
+    let ranges = match_ranges(&text, search);
+    StyledText::new(text).with_highlights(ranges.into_iter().map(|range| (range, style)))
+}
+
 pub(super) fn logs_empty_state(filter: &LogsFilter) -> (&'static str, &'static str) {
-    if filter.is_active() {
+    if !filter.search.is_empty() {
+        (
+            "Ningún registro coincide con la búsqueda",
+            "Pulsa Esc para limpiarla, o cambia la instancia o el nivel.",
+        )
+    } else if filter.is_active() {
         (
             "Ningún registro coincide con los filtros",
             "Cambia la instancia o el nivel, o limpia los filtros con Esc.",
@@ -266,6 +325,10 @@ pub(super) enum LogsFetch {
 
 pub(super) struct LogsState {
     pub(super) filter: LogsFilter,
+    /// Text of the search box; Enter applies it to the filter.
+    pub(super) search_draft: String,
+    pub(super) search_edit: EditState,
+    pub(super) search_focused: bool,
     items: Vec<AgentLogEntry>,
     total: i64,
     loading: bool,
@@ -281,6 +344,9 @@ impl LogsState {
     pub(super) fn new() -> Self {
         Self {
             filter: LogsFilter::default(),
+            search_draft: String::new(),
+            search_edit: EditState::default(),
+            search_focused: false,
             items: Vec::new(),
             total: 0,
             loading: false,
@@ -291,6 +357,29 @@ impl LogsState {
             generation: 0,
             auto_generation: 0,
         }
+    }
+
+    /// Applies the typed search; `true` when the query changed.
+    pub(super) fn apply_search(&mut self) -> bool {
+        let search = self.search_draft.trim().to_string();
+        if search == self.filter.search {
+            return false;
+        }
+        self.filter.search = search;
+        true
+    }
+
+    /// Empties the box and the applied search; `true` when the query changed.
+    pub(super) fn clear_search(&mut self) -> bool {
+        self.search_draft.clear();
+        self.apply_search()
+    }
+
+    /// Drops the loaded lines, which belong to the previous filters.
+    fn reset_page(&mut self) {
+        self.items.clear();
+        self.total = 0;
+        self.new_count = 0;
     }
 
     pub(super) fn items(&self) -> &[AgentLogEntry] {
@@ -355,6 +444,12 @@ impl LogsState {
         page: LogsResponse,
         selected: usize,
     ) -> usize {
+        // An older server ignores `q` and would answer with every line.
+        if !self.filter.search.is_empty() && page.q.is_none() {
+            self.reset_page();
+            self.error = Some(UNSUPPORTED_SEARCH.to_string());
+            return 0;
+        }
         let mut selected = selected;
         match mode {
             LogsFetch::First => {
@@ -494,6 +589,7 @@ impl ControlPlane {
     /// Any filter change starts a new first page and drops the old cursor.
     pub(super) fn logs_filter_changed(&mut self, cx: &mut Context<Self>) {
         self.cancel_logs_auto_refresh();
+        self.logs.reset_page();
         self.selected[View::Logs.index()] = 0;
         self.scroll[View::Logs.index()].set_offset(point(px(0.0), px(0.0)));
         self.fetch_logs(LogsFetch::First, cx);
@@ -503,6 +599,7 @@ impl ControlPlane {
     fn clear_logs_filters(&mut self, cx: &mut Context<Self>) {
         if self.logs.filter.is_active() {
             self.logs.filter = LogsFilter::default();
+            self.logs.search_draft.clear();
             self.logs_filter_changed(cx);
         } else {
             cx.notify();
@@ -520,10 +617,31 @@ impl ControlPlane {
         cx.notify();
     }
 
+    /// Keys of the focused search box: Enter applies, Esc clears. Everything
+    /// else is typing, so no shortcut acts on it.
+    fn logs_search_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let changed = match event.keystroke.key.as_str() {
+            "enter" if !event.is_held => self.logs.apply_search(),
+            "escape" => {
+                self.logs.search_focused = false;
+                cx.notify();
+                self.logs.clear_search()
+            }
+            _ => false,
+        };
+        if changed {
+            self.logs_filter_changed(cx);
+        }
+    }
+
     /// Keys owned by the Logs view. It consumes navigation, refresh, filter
-    /// clearing and `/` (there is no search field here), so no global shortcut
-    /// acts behind the view.
+    /// clearing and `/` (focus the search box), so no global shortcut acts
+    /// behind the view.
     pub(super) fn logs_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        if self.logs.search_focused {
+            self.logs_search_key(event, cx);
+            return true;
+        }
         let pressed = event.keystroke.key.as_str();
         let shift = event.keystroke.modifiers.shift;
         let key_char = event.keystroke.key_char.as_deref();
@@ -551,7 +669,11 @@ impl ControlPlane {
                 self.fetch_logs(LogsFetch::Latest, cx);
                 true
             }
-            "/" => true,
+            "/" => {
+                self.logs.search_focused = true;
+                cx.notify();
+                true
+            }
             "escape" => {
                 self.clear_logs_filters(cx);
                 true
@@ -576,14 +698,25 @@ impl ControlPlane {
                 items.len(),
                 format::format_count(self.logs.total())
             ),
-            "j/k fila · g/G inicio/fin · RePág/AvPág página · r actualizar · Esc limpia filtros · F2 tema",
+            "j/k fila · g/G inicio/fin · RePág/AvPág página · r actualizar · / buscar (Enter aplica) · Esc limpia filtros · F2 tema",
         );
+        let search_field =
+            self.text_field(FieldId::LogSearch, "buscar en mensaje o componente…", cx);
+        let search_box = input_box("logs-search", "/", self.logs.search_focused, search_field)
+            .w(px(280.0))
+            .on_click(cx.listener(|this, _, window, cx| {
+                window.focus(&this.focus_handle, cx);
+                this.logs.search_focused = true;
+                this.dropdown.close();
+                cx.notify();
+            }));
         let filter_row = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(px(6.0))
             .py(px(6.0))
+            .child(search_box)
             .child(self.render_filter_control(
                 "log-instance",
                 "instancia",
@@ -796,13 +929,19 @@ impl ControlPlane {
                 false,
                 11.0,
             ))
-            .child(cell_text(
-                non_empty(&entry.target),
-                theme().muted,
-                Some(W_LOG_TARGET),
-                false,
-                11.0,
-            ))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(W_LOG_TARGET))
+                    .px(px(6.0))
+                    .truncate()
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme().muted))
+                    .child(highlighted(
+                        non_empty(&entry.target).to_string(),
+                        &self.logs.filter.search,
+                    )),
+            )
             .child(
                 div()
                     .flex_1()
@@ -811,7 +950,7 @@ impl ControlPlane {
                     .whitespace_normal()
                     .text_size(px(11.0))
                     .text_color(rgb(theme().text))
-                    .child(message),
+                    .child(highlighted(message, &self.logs.filter.search)),
             )
             .into_any_element()
     }
@@ -842,7 +981,11 @@ mod tests {
     }
 
     fn page(items: Vec<AgentLogEntry>, total: i64) -> LogsResponse {
-        LogsResponse { items, total }
+        LogsResponse {
+            items,
+            total,
+            q: None,
+        }
     }
 
     #[test]
@@ -851,6 +994,7 @@ mod tests {
         assert_eq!(logs_path(&filter, None), "/api/logs?limit=100");
 
         let filter = LogsFilter {
+            search: String::new(),
             instance: Some("sql 01&x".to_string()),
             level: LogLevelFilter::Error,
             limit: 200,
@@ -978,6 +1122,63 @@ mod tests {
         });
         assert_eq!(title, "Ningún registro coincide con los filtros");
         assert!(detail.contains("Esc"));
+    }
+
+    #[test]
+    fn search_is_part_of_the_query_and_of_the_active_filters() {
+        let filter = LogsFilter {
+            search: " 100% á ".to_string(),
+            ..LogsFilter::default()
+        };
+        assert!(filter.is_active());
+        assert_eq!(
+            logs_path(&filter, Some("c")),
+            "/api/logs?q=100%25%20%C3%A1&limit=100&before=c"
+        );
+        let (title, detail) = logs_empty_state(&filter);
+        assert_eq!(title, "Ningún registro coincide con la búsqueda");
+        assert!(detail.contains("Esc"));
+    }
+
+    #[test]
+    fn enter_applies_the_draft_and_escape_clears_it() {
+        let mut state = LogsState::new();
+        state.search_draft = "  boom ".to_string();
+        assert!(state.apply_search());
+        assert_eq!(state.filter.search, "boom");
+        assert!(!state.apply_search(), "an unchanged search does not reload");
+        assert!(state.clear_search());
+        assert_eq!(
+            (state.search_draft.as_str(), state.filter.search.as_str()),
+            ("", "")
+        );
+        assert!(!state.clear_search());
+    }
+
+    #[test]
+    fn a_server_that_ignores_the_search_shows_a_message_and_no_lines() {
+        let mut state = LogsState::new();
+        state.filter.search = "boom".to_string();
+        state.apply_page(LogsFetch::First, page(vec![entry("a", 10)], 1), 0);
+        assert!(state.items().is_empty());
+        assert_eq!(state.total(), 0);
+        assert!(state.error().unwrap().contains("no admite la búsqueda"));
+
+        let mut echoed = page(vec![entry("a", 10)], 1);
+        echoed.q = Some("boom".to_string());
+        state.set_error(None);
+        state.apply_page(LogsFetch::First, echoed, 0);
+        assert_eq!(state.items().len(), 1);
+        assert_eq!(state.error(), None);
+    }
+
+    #[test]
+    fn highlights_cover_every_literal_match_ignoring_case() {
+        assert_eq!(match_ranges("Boom then BOOM", "boom"), [0..4, 10..14]);
+        assert_eq!(match_ranges("CONEXIÓN", "conexión"), [0..9]);
+        assert_eq!(match_ranges("İx 100%", "x 100%"), [2..8]);
+        assert!(match_ranges("plain", "").is_empty());
+        assert!(match_ranges("plain", "zzz").is_empty());
     }
 
     #[test]

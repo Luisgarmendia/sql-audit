@@ -46,6 +46,14 @@ macro_rules! field_slot {
                 &$($m)? $this.search_edit,
                 EditOpts::default(),
             )),
+            FieldId::LogSearch => Some((
+                &$($m)? $this.logs.search_draft,
+                &$($m)? $this.logs.search_edit,
+                EditOpts {
+                    max_chars: Some(logs_view::MAX_SEARCH_CHARS),
+                    ..EditOpts::default()
+                },
+            )),
             FieldId::Retention => Some((
                 &$($m)? $this.retention_draft,
                 &$($m)? $this.retention_edit,
@@ -220,6 +228,9 @@ impl ControlPlane {
                 .then(|| editable(&self.login.form))
                 .flatten()
                 .map(FieldId::Login);
+        }
+        if self.view == View::Logs && self.logs.search_focused {
+            return Some(FieldId::LogSearch);
         }
         if self.view == View::Settings {
             if let Some(backup) = &self.backup_form {
@@ -482,6 +493,7 @@ impl ControlPlane {
     fn after_edit(&mut self, id: FieldId, cx: &mut Context<Self>) {
         match id {
             FieldId::Search
+            | FieldId::LogSearch
             | FieldId::Retention
             | FieldId::AuditLabel
             | FieldId::StatementSearch => {}

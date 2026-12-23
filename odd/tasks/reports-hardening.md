@@ -19,8 +19,8 @@ Extends `odd/tasks/management-reports.md`; where they differ, this document wins
 - [x] T2 S7 PDF content (after T1) - worker - commit:
 - [x] T3 S8 queries and index migration (after T2) - worker + verifier - commit:
 - [x] T4 S9 web (after T1) - worker - commit:
-- [ ] T5 S10 desktop (after T1) - worker - commit:
-- [ ] T7 agent log search (see L6) - worker - commit:
+- [x] T5 S10 desktop (after T1) - worker - commit:
+- [x] T7 agent log search (see L6) - worker - commit:
 - [ ] T6 release
 
 ## Log

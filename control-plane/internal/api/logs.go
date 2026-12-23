@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sqlaudit/control-plane/internal/store"
 )
@@ -15,6 +16,9 @@ import (
 type LogStore interface {
 	QueryLogs(ctx context.Context, f store.LogFilter) ([]store.AgentLog, int, error)
 }
+
+// maxLogSearchRunes caps the q parameter of GET /api/logs.
+const maxLogSearchRunes = 200
 
 // validLogLevels are the tracing levels an agent reports.
 var validLogLevels = map[string]bool{
@@ -34,10 +38,15 @@ type logResponse struct {
 type logsResponse struct {
 	Items []logResponse `json:"items"`
 	Total int           `json:"total"`
+	// Q echoes the applied search, so a client can tell it from a server that
+	// ignores the parameter.
+	Q string `json:"q,omitempty"`
 }
 
 // handleLogs serves GET /api/logs: the agent's own log lines, newest first.
 // Filters: instance_id, level (trace|debug|info|warn|error, case-insensitive),
+// q (literal text in the message or target, ignoring case, trimmed, at most
+// 200 characters),
 // limit (default 100, max 500) and before (the id of the last item of the
 // previous page). Viewer readable: it only reads stored, already redacted lines.
 func (s *server) handleLogs(w http.ResponseWriter, r *http.Request) {
@@ -61,6 +70,11 @@ func (s *server) handleLogs(w http.ResponseWriter, r *http.Request) {
 		}
 		f.Limit = n
 	}
+	f.Search = strings.TrimSpace(q.Get("q"))
+	if utf8.RuneCountInString(f.Search) > maxLogSearchRunes {
+		writeError(w, http.StatusBadRequest, "q must be at most 200 characters")
+		return
+	}
 	f.Before = strings.TrimSpace(q.Get("before"))
 	logs, total, err := s.store.QueryLogs(r.Context(), f)
 	if errors.Is(err, store.ErrInvalidLogCursor) {
@@ -83,5 +97,5 @@ func (s *server) handleLogs(w http.ResponseWriter, r *http.Request) {
 			Message:         e.Message,
 		})
 	}
-	writeJSON(w, http.StatusOK, logsResponse{Items: items, Total: total})
+	writeJSON(w, http.StatusOK, logsResponse{Items: items, Total: total, Q: f.Search})
 }

@@ -7,9 +7,12 @@
     applyLogPage,
     buildLogsQuery,
     DEFAULT_LOG_LIMIT,
+    highlightParts,
     lastLogCursor,
     LOG_LEVELS,
     LOG_PAGE_SIZES,
+    MAX_LOG_SEARCH,
+    searchIgnored,
   } from "./logs.js";
 
   let { instances = [], refreshToken = 0 } = $props();
@@ -19,6 +22,10 @@
   let instance = $state("");
   let level = $state("");
   let limit = $state(String(DEFAULT_LOG_LIMIT));
+  // What is typed, and the debounced search the list is showing.
+  let searchText = $state("");
+  let search = $state("");
+  let searchTimer;
   let items = $state([]);
   let total = $state(0);
   let hasMore = $state(false);
@@ -65,8 +72,17 @@
     error = "";
     try {
       const before = mode === "more" ? lastLogCursor(items) : "";
-      const data = await apiJSON(buildLogsQuery({ instanceId: instance, level, limit, before }));
+      const data = await apiJSON(
+        buildLogsQuery({ instanceId: instance, level, search, limit, before }),
+      );
       if (seq !== loadSeq) return;
+      if (searchIgnored(data, search)) {
+        items = [];
+        total = 0;
+        hasMore = false;
+        error = t("logs.searchUnsupported");
+        return;
+      }
       const next = applyLogPage({ items }, data, limit);
       items = next.items;
       total = next.total;
@@ -88,8 +104,31 @@
     void instance;
     void level;
     void limit;
+    void search;
     untrack(() => load("reset"));
   });
+
+  $effect(() => () => clearTimeout(searchTimer));
+
+  function applySearch() {
+    clearTimeout(searchTimer);
+    search = searchText.trim();
+  }
+
+  function onSearchInput() {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(applySearch, 280);
+  }
+
+  function onSearchKeydown(event) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      searchText = "";
+      applySearch();
+    } else if (event.key === "Enter") {
+      applySearch();
+    }
+  }
 
   // The app-level refresh (manual or every 15 s) reloads the newest page and
   // merges it into what is already shown, so the cursor paging stays valid.
@@ -105,8 +144,27 @@
   }
 </script>
 
+{#snippet marked(text)}
+  {#each highlightParts(text, search) as part, i (i)}{#if part.match}<mark>{part.text}</mark
+      >{:else}{part.text}{/if}{/each}
+{/snippet}
+
 <div class="logs-view">
   <div class="logs-toolbar">
+    <label class="f">
+      <span class="f-label" aria-hidden="true">/</span>
+      <span class="sr-only">{t("logs.searchAria")}</span>
+      <input
+        type="search"
+        bind:value={searchText}
+        maxlength={MAX_LOG_SEARCH}
+        placeholder={t("logs.searchPlaceholder")}
+        autocomplete="off"
+        spellcheck="false"
+        oninput={onSearchInput}
+        onkeydown={onSearchKeydown}
+      />
+    </label>
     <label class="f">
       <span class="f-label">{t("logs.instance")}</span>
       <select bind:value={instance} aria-label={t("logs.instanceAria")}>
@@ -173,10 +231,12 @@
               {instanceLabel(item.instance_id)}
             </span>
             {#if item.target}
-              <span class="log-target" title={item.target}>{item.target}</span>
+              <span class="log-target" title={item.target}>{@render marked(item.target)}</span>
             {/if}
           </div>
-          <p class="log-message">{item.message || t("logs.emptyMessage")}</p>
+          <p class="log-message">
+            {#if item.message}{@render marked(item.message)}{:else}{t("logs.emptyMessage")}{/if}
+          </p>
         </li>
       {/each}
     </ol>
@@ -196,6 +256,11 @@
     </div>
   {:else if loading}
     <p class="note" role="status">{t("logs.loading")}</p>
+  {:else if !error && search}
+    <div class="logs-empty">
+      <p>{t("logs.noMatches", { q: search })}</p>
+      <p class="form-hint">{t("logs.noMatchesHint")}</p>
+    </div>
   {:else if !error}
     <div class="logs-empty">
       <p>{t("logs.empty")}</p>

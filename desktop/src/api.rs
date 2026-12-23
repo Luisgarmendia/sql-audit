@@ -355,6 +355,9 @@ pub struct LogsResponse {
     pub items: Vec<AgentLogEntry>,
     #[serde(default, deserialize_with = "null_as_zero_i64")]
     pub total: i64,
+    /// The applied search, echoed back. A server without log search omits it.
+    #[serde(default)]
+    pub q: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -3144,7 +3147,8 @@ pub fn fetch_agent_logs(
     tls: &TlsConfig,
     path: &str,
 ) -> Result<LogsResponse, FetchError> {
-    let agent = tls.agent(Duration::from_secs(3));
+    // A search reads every stored line, which can take a few seconds.
+    let agent = tls.agent(EVENT_READ_TIMEOUT);
     get_json(&agent, base, token, path)
 }
 

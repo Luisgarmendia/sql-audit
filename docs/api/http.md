@@ -181,6 +181,39 @@ returns one element and `joined_statement` equal to `statement`. It is 404
 `{"error":"event not found"}` when the ID is unknown (`handler.go:458`), and 404
 `{"error":"not found"}` for an empty or nested ID (`handler.go:451-455`).
 
+### Agent logs
+
+| Method | Path | Access | Handler |
+|---|---|---|---|
+| GET | `/api/logs` | read-only | `handler.go` → `logs.go` `handleLogs` |
+
+The agents' own log lines, newest first. Query parameters:
+
+| Parameter | Meaning |
+|---|---|
+| `instance_id` | exact instance |
+| `level` | `trace`, `debug`, `info`, `warn` or `error`, ignoring case; anything else is 400 `unknown level` |
+| `q` | search text, see below |
+| `limit` | positive integer, default 100, clamped to 500 |
+| `before` | `id` of the last item of the previous page (exclusive); malformed is 400 `invalid before cursor` |
+
+`q` keeps the lines whose `message` or `target` contains it. It is trimmed
+(blank means no search) and literal: `%`, `_` and `\` are ordinary characters.
+Case is ignored. For non-ASCII letters (`Á`/`á`) that holds when `q` itself has
+a non-ASCII character; accents still count (`a` does not match `á`). More than
+200 characters is 400 `q must be at most 200 characters`. It combines with the
+other parameters and covers every stored line, not only the returned page.
+
+The response is `{"items": [...], "total": n}`; each item has `id`,
+`instance_id`, `timestamp`, `timestamp_unix_ms`, `level`, `target` and
+`message`. `total` counts every match, ignoring `before` and `limit`. When a
+search was applied the response also echoes it as `q`; servers without search
+ignore the parameter and omit the echo.
+
+A search reads every line in scope (no text index): the agent's lines when
+`instance_id` is given, otherwise the whole table, bounded by the retention of
+30 days and 200,000 lines per instance.
+
 ### Overview and dashboard
 
 | Method | Path | Access | Handler |

@@ -3310,6 +3310,7 @@ impl ControlPlane {
             if view == View::Logs {
                 self.open_logs(cx);
             } else if previous == View::Logs {
+                self.logs.search_focused = false;
                 self.cancel_logs_auto_refresh();
             }
             if view == View::Reports {
@@ -8004,6 +8005,10 @@ impl Render for ControlPlane {
                     window.focus(&this.focus_handle, cx);
                     if this.search_focused {
                         this.search_focused = false;
+                        cx.notify();
+                    }
+                    if this.logs.search_focused {
+                        this.logs.search_focused = false;
                         cx.notify();
                     }
                     if this.statement_focused {
