@@ -3,7 +3,7 @@
   import { bucketFullLabel, bucketTickLabel, fmtNumber } from "./format.js";
   import { t } from "./i18n.svelte.js";
 
-  let { series, bucketSeconds, onBucket, showFailed = true } = $props();
+  let { series, bucketSeconds, onBucket, showFailed = true, zone = "" } = $props();
 
   const HEIGHT = 190;
   const ML = 40;
@@ -68,7 +68,7 @@
   let tickStep = $derived(Math.max(1, Math.ceil((n * 64) / innerW)));
   let ticks = $derived(
     series
-      .map((b, i) => ({ i, label: bucketTickLabel(b.t, bucketSeconds, n) }))
+      .map((b, i) => ({ i, label: bucketTickLabel(b.t, bucketSeconds, n, zone) }))
       .filter((t) => t.i % tickStep === 0)
   );
 
@@ -77,7 +77,7 @@
 
   function summary(b) {
     return t("chart.summary", {
-      bucket: bucketFullLabel(b.t, bucketSeconds, b.end),
+      bucket: bucketFullLabel(b.t, bucketSeconds, b.end, zone),
       total: fmtNumber(total(b)),
       failed: showFailed ? fmtNumber(b.failed || 0) : "",
       cats: CATEGORIES.map((c) => categoryLabel(c.value) + " " + (b[c.value] || 0)).join(", "),
@@ -171,7 +171,7 @@
 
   {#if active}
     <div class="tip" style={"left:" + tipLeft + "px"} aria-hidden="true">
-      <div class="tip-head">{bucketFullLabel(active.t, bucketSeconds, active.end)}</div>
+      <div class="tip-head">{bucketFullLabel(active.t, bucketSeconds, active.end, zone)}</div>
       <div class="tip-row"><span>{t("chart.total")}</span><b>{fmtNumber(total(active))}</b></div>
       {#each CATEGORIES as c (c.value)}
         <div class={"tip-row cat-" + c.value}>

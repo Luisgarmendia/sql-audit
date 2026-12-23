@@ -1,7 +1,7 @@
 <script>
   import { untrack } from "svelte";
   import { apiJSON } from "./api.js";
-  import { fmtExact, fmtNumber, fmtUtc } from "./format.js";
+  import { fmtDateTime, fmtExact, fmtNumber } from "./format.js";
   import { t } from "./i18n.svelte.js";
   import {
     applyLogPage,
@@ -224,7 +224,7 @@
               datetime={item.timestamp || undefined}
               title={fmtExact(item.timestamp)}
             >
-              {fmtUtc(item.timestamp)}
+              {fmtDateTime(item.timestamp)}
             </time>
             <span class="log-level lv-{levelKey(item.level)}">{levelText(item.level)}</span>
             <span class="log-instance" title={item.instance_id || undefined}>

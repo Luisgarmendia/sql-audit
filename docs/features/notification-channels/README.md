@@ -51,6 +51,11 @@ store: no URL, token or SMTP server text) plus an error for logs.
 | `teams` | an Adaptive Card message (below) |
 | `email` | plain text through the global SMTP settings |
 
+Times in message texts use the platform time zone (`/api/settings/timezone`,
+default `America/Tegucigalpa`) and name it, as in
+`2026-03-01 06:00:00 America/Tegucigalpa (UTC-06:00)`. The `Router` reads the
+setting once per notification; the webhook `opened_at` stays UTC.
+
 ### Teams payload
 
 A Teams incoming webhook URL (the Workflows "Post to a channel when a webhook

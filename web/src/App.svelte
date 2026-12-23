@@ -4,8 +4,9 @@
   import { isViewer } from "./lib/auth.svelte.js";
   import { AUTO_REFRESH_MS, NAV_ITEMS, PAGE_SIZE, RANGES } from "./lib/constants.js";
   import { clearError, errorState, reportError } from "./lib/errors.svelte.js";
-  import { fmtNumber, fmtRelative, rangeBounds } from "./lib/format.js";
+  import { displayZone, fmtDateTime, fmtExact, fmtNumber, fmtRelative, rangeBounds } from "./lib/format.js";
   import { locale, setLocale, t } from "./lib/i18n.svelte.js";
+  import { loadPlatformZone } from "./lib/platformZone.svelte.js";
   import { toggleTheme } from "./lib/theme.svelte.js";
   import { agentsHealthBadge } from "./lib/agentHealth.js";
   import { consultEventsBase, consultSessionPath, isSessionGone } from "./lib/archive.js";
@@ -37,6 +38,7 @@
   import ReportsView from "./lib/ReportsView.svelte";
   import SqlScripts from "./lib/SqlScripts.svelte";
   import SettingsView from "./lib/SettingsView.svelte";
+  import ZoneSettings from "./lib/ZoneSettings.svelte";
   import Overview from "./lib/Overview.svelte";
   import UserMenu from "./lib/UserMenu.svelte";
 
@@ -139,6 +141,15 @@
     return stale ? t("app.stale", { updated }) : updated;
   });
 
+  let freshnessTitle = $derived(
+    lastUpdatedAt === null
+      ? freshnessText
+      : freshnessText + " · " + fmtExact(new Date(lastUpdatedAt).toISOString())
+  );
+
+  // Zone named once per view; reports name their own, which the URL may change.
+  let zoneLabel = $derived(displayZone());
+
   let viewTitle = $derived(t("nav." + view) + " · " + viewScope(view, filters));
 
   let connection = $derived(
@@ -188,12 +199,9 @@
 
   let windowText = $derived.by(() => {
     if (filters.range === "custom") {
-      const from = filters.from
-        ? filters.from.replace("T", " ").replace(/\.\d+Z$/, "Z")
-        : "…";
-      const to = filters.to
-        ? filters.to.replace("T", " ").replace(/\.\d+Z$/, "Z")
-        : t("common.now");
+      const plain = (value) => value.replace("T", " ").replace(/\.\d+Z$/, "Z");
+      const from = filters.from ? fmtDateTime(filters.from, plain) : "…";
+      const to = filters.to ? fmtDateTime(filters.to, plain) : t("common.now");
       return from + " → " + to;
     }
     return rangeLabel;
@@ -911,6 +919,7 @@
 
   function refreshAll() {
     clearError();
+    loadPlatformZone();
     alarmsTick++;
     loadOpenIncidents();
     loadOverview();
@@ -1514,6 +1523,9 @@
       {:else if view === "settings"}
         <span class="list-hint">{t("hint.settings")}</span>
       {/if}
+      {#if zoneLabel && view !== "reports"}
+        <span class="list-hint">{t("reports.zoneNote", { zone: zoneLabel })}</span>
+      {/if}
     </div>
 
     {#if view === "audit" && (archiveSession || archiveNotice)}
@@ -1537,6 +1549,7 @@
           instance={filters.instance}
           {instanceOptions}
           {freshnessText}
+          {freshnessTitle}
           onRange={(value) => setDashboard({ range: value })}
           onInstance={(value) => setDashboard({ instance: value })}
           onRefresh={() => refreshAll()}
@@ -1740,6 +1753,7 @@
       {#if isViewer()}
         <section class="content settings">
           <p class="form-hint" role="status">{t("auth.needsAdmin")}</p>
+          <ZoneSettings />
         </section>
       {:else}
         <SettingsView refreshToken={alarmsTick} onConsult={openArchive} />
@@ -1771,7 +1785,7 @@
           <span class="conn-dot warn" aria-hidden="true"></span>{t("health.statusBar", { count: healthIssues })}
         </button>
       {/if}
-      <span class="freshness" class:stale class:bad={mainError} title={freshnessText}>
+      <span class="freshness" class:stale class:bad={mainError} title={freshnessTitle}>
         {freshnessText}
       </span>
       <label class="auto-toggle" title={t("topbar.autoTitle")}>

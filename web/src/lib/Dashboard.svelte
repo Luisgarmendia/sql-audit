@@ -1,7 +1,7 @@
 <script>
   import { DASHBOARD_RANGES, RANGES, categoryLabel } from "./constants.js";
   import { deltaInfo, safeList } from "./dashboard.js";
-  import { fmtExact, fmtNumber, fmtRelative, timeOf } from "./format.js";
+  import { displayZone, fmtClock, fmtExact, fmtNumber, fmtRelative } from "./format.js";
   import { t } from "./i18n.svelte.js";
   import ActivityChart from "./ActivityChart.svelte";
   import HealthCard from "./HealthCard.svelte";
@@ -15,6 +15,7 @@
     instance,
     instanceOptions,
     freshnessText,
+    freshnessTitle,
     onRange,
     onInstance,
     onRefresh,
@@ -172,7 +173,7 @@
         {/each}
       </select>
     </label>
-    <span class="dash-fresh" role="status">{freshnessText}</span>
+    <span class="dash-fresh" role="status" title={freshnessTitle}>{freshnessText}</span>
     <button type="button" class="mini-btn" onclick={onRefresh} title={t("dashboard.refreshTitle")}>
       ↻ {t("common.refresh")}
     </button>
@@ -248,6 +249,7 @@
         <ActivityChart
           series={data.series || []}
           bucketSeconds={data.range.bucket_seconds}
+          zone={displayZone()}
           onBucket={(bucket) => onAudit(bucketWindow(bucket))}
         />
       {/if}
@@ -420,7 +422,7 @@
                       <time datetime={item.occurred_at} title={fmtExact(item.occurred_at)}>
                         {fmtRelative(item.occurred_at, now)}
                       </time>
-                      <span class="sr-only">{timeOf(item.occurred_at)} UTC</span>
+                      <span class="sr-only">{fmtClock(item.occurred_at)}{displayZone() ? "" : " UTC"}</span>
                     </td>
                     <td class="c-dim">{item.instance_id || "—"}</td>
                     <td class={item.database_name ? "c-dim" : "c-server"}>{item.database_name || t("common.server")}</td>

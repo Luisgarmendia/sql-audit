@@ -1,5 +1,5 @@
 <script>
-  import { fmtNumber, fmtRelative } from "./format.js";
+  import { fmtNumber, fmtExact, fmtRelative } from "./format.js";
   import { t } from "./i18n.svelte.js";
 
   let { instances, databases, agents, overview, filters, now } = $props();
@@ -52,7 +52,7 @@
       class="fleet-scope"
       title={t("overview.scopeTitle", {
         last: overview.last_event_at ? lastEventText : "—",
-      })}
+      }) + (overview.last_event_at ? " · " + fmtExact(overview.last_event_at) : "")}
     >
       {t("overview.eventsInScope", {
         n: fmtNumber(overview.event_count || 0),
