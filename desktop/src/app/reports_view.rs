@@ -14,6 +14,12 @@ pub(super) const DECISIONS_LIMIT: usize = 50;
 pub(super) const FIELD_PRINCIPAL: usize = 0;
 pub(super) const FIELD_FROM: usize = 1;
 pub(super) const FIELD_TO: usize = 2;
+pub(super) const FIELD_TIMEZONE: usize = 3;
+pub(super) const FIELD_DBA: usize = 4;
+pub(super) const FIELD_SUBJECT: usize = 5;
+
+/// Zone of report requests until the user types another; always sent.
+pub(super) const DEFAULT_TIMEZONE: &str = "America/Tegucigalpa";
 
 pub(super) const PRINCIPAL_PLACEHOLDER: &str = "ej. User_Dev_02 o User_Dev_*";
 pub(super) const PRINCIPAL_HELP: &str = "Coincidencia exacta o con comodines * y ?";
@@ -77,36 +83,17 @@ impl ReportRange {
     }
 }
 
-/// `from`/`to` of the range bar, as the API accepts them (`YYYY-MM-DD`).
-/// Custom bounds are validated dates.
-pub(super) fn range_bounds(
-    range: ReportRange,
-    now: DateTime<Utc>,
-    custom_from: &str,
-    custom_to: &str,
-) -> Result<(String, String), String> {
-    let today = now.date_naive();
-    match range {
-        ReportRange::Today => Ok((date_text(today), date_text(today))),
-        ReportRange::Last7d => Ok((
-            date_text(today - chrono::Duration::days(6)),
-            date_text(today),
-        )),
-        ReportRange::Last30d => Ok((
-            date_text(today - chrono::Duration::days(29)),
-            date_text(today),
-        )),
-        ReportRange::Custom => {
-            let from = parse_custom_date(custom_from)
-                .ok_or_else(|| "Rango personalizado: «desde» debe ser AAAA-MM-DD".to_string())?;
-            let to = parse_custom_date(custom_to)
-                .ok_or_else(|| "Rango personalizado: «hasta» debe ser AAAA-MM-DD".to_string())?;
-            if to < from {
-                return Err("El rango termina antes de empezar".to_string());
-            }
-            Ok((date_text(from), date_text(to)))
-        }
+/// `from`/`to` of a custom range: validated `YYYY-MM-DD` days, which the
+/// server reads as UTC days. Named ranges are resolved by the server.
+pub(super) fn custom_bounds(from: &str, to: &str) -> Result<(String, String), String> {
+    let from = parse_custom_date(from)
+        .ok_or_else(|| "Rango personalizado: «desde» debe ser AAAA-MM-DD".to_string())?;
+    let to = parse_custom_date(to)
+        .ok_or_else(|| "Rango personalizado: «hasta» debe ser AAAA-MM-DD".to_string())?;
+    if to < from {
+        return Err("El rango termina antes de empezar".to_string());
     }
+    Ok((date_text(from), date_text(to)))
 }
 
 fn parse_custom_date(text: &str) -> Option<NaiveDate> {
@@ -503,6 +490,19 @@ pub(super) struct ReportsState {
     pub(super) principal_draft_edit: EditState,
     /// Focused `FieldId::Report` slot, if any.
     pub(super) focused: Option<usize>,
+    /// Zone applied to the queries, and its typed draft.
+    pub(super) timezone: String,
+    pub(super) timezone_draft: String,
+    pub(super) timezone_edit: EditState,
+    /// Comma-separated DBA principals of the "DDL de no DBA" preset.
+    pub(super) dba: String,
+    pub(super) dba_draft: String,
+    pub(super) dba_edit: EditState,
+    /// Subject filter of the decisions list and the page shown.
+    pub(super) subject: String,
+    pub(super) subject_draft: String,
+    pub(super) subject_edit: EditState,
+    pub(super) decision_offset: usize,
     pub(super) risk_preset: RiskPreset,
     pub(super) risk_counts: HashMap<&'static str, i64>,
     pub(super) risk_selected: usize,
@@ -535,6 +535,16 @@ impl ReportsState {
             principal_draft: String::new(),
             principal_draft_edit: EditState::default(),
             focused: None,
+            timezone: DEFAULT_TIMEZONE.to_string(),
+            timezone_draft: DEFAULT_TIMEZONE.to_string(),
+            timezone_edit: EditState::default(),
+            dba: String::new(),
+            dba_draft: String::new(),
+            dba_edit: EditState::default(),
+            subject: String::new(),
+            subject_draft: String::new(),
+            subject_edit: EditState::default(),
+            decision_offset: 0,
             risk_preset: RiskPreset::default(),
             risk_counts: HashMap::new(),
             risk_selected: 0,
@@ -554,28 +564,32 @@ impl ReportsState {
     }
 
     /// Query of the active tab; errors are the custom range validation.
-    pub(super) fn query(&self, now: DateTime<Utc>) -> Result<api::ReportQuery, String> {
-        let (from, to) = range_bounds(self.range, now, &self.custom_from, &self.custom_to)?;
+    pub(super) fn query(&self) -> Result<api::ReportQuery, String> {
+        let (range, (from, to)) = match self.range {
+            ReportRange::Custom => (None, custom_bounds(&self.custom_from, &self.custom_to)?),
+            preset => (Some(preset.key().to_string()), Default::default()),
+        };
         let principal = self.principal.trim();
         Ok(api::ReportQuery {
             from,
             to,
+            range,
             instance: self.instance.clone(),
             principal: (!principal.is_empty()).then(|| principal.to_string()),
             preset: Some(self.risk_preset.key().to_string()),
-            timezone: None,
-            dba: None,
+            timezone: Some(self.timezone.clone()),
+            dba: (!self.dba.is_empty()).then(|| self.dba.clone()),
         })
     }
 
     pub(super) fn decision_filter_path(&self) -> String {
         api::report_decisions_path(
             self.decision_scope,
-            None,
+            Some(self.subject.as_str()),
             self.decision_status.map(|status| status.key()),
             self.decision_pending,
             DECISIONS_LIMIT,
-            0,
+            self.decision_offset,
         )
     }
 
@@ -613,6 +627,7 @@ impl ReportsState {
         self.instance_report = None;
         self.risk_report = None;
         self.decisions = None;
+        self.risk_counts.clear();
         self.error = None;
         self.risk_selected = 0;
         self.decision_selected = 0;
@@ -638,6 +653,201 @@ impl ReportsState {
             self.invalidate();
         }
     }
+}
+
+impl ReportsState {
+    /// Enter on a text field: applies its trimmed draft.
+    pub(super) fn apply_field(&mut self, slot: usize) {
+        match slot {
+            FIELD_PRINCIPAL => self.apply_principal(),
+            FIELD_FROM | FIELD_TO => self.invalidate(),
+            FIELD_TIMEZONE => {
+                let applied = normalize_principal(&self.timezone_draft)
+                    .unwrap_or_else(|| DEFAULT_TIMEZONE.to_string());
+                self.timezone_draft = applied.clone();
+                self.timezone_edit = EditState::default();
+                if self.timezone != applied {
+                    self.timezone = applied;
+                    self.invalidate();
+                }
+            }
+            FIELD_DBA => {
+                let applied = normalize_principal(&self.dba_draft).unwrap_or_default();
+                self.dba_draft = applied.clone();
+                self.dba_edit = EditState::default();
+                if self.dba != applied {
+                    self.dba = applied;
+                    self.invalidate();
+                }
+            }
+            FIELD_SUBJECT => {
+                let applied = normalize_principal(&self.subject_draft).unwrap_or_default();
+                self.subject_draft = applied.clone();
+                self.subject_edit = EditState::default();
+                if self.subject != applied {
+                    self.subject = applied;
+                    self.filter_decisions_changed();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Esc on a text field: clears it (the zone goes back to the default). The
+    /// custom range dates are only left.
+    pub(super) fn clear_field(&mut self, slot: usize) {
+        match slot {
+            FIELD_PRINCIPAL => return self.clear_principal(),
+            FIELD_TIMEZONE => self.timezone_draft.clear(),
+            FIELD_DBA => self.dba_draft.clear(),
+            FIELD_SUBJECT => self.subject_draft.clear(),
+            _ => return,
+        }
+        self.apply_field(slot);
+    }
+
+    /// Back to the first page when a decisions filter changes.
+    pub(super) fn filter_decisions_changed(&mut self) {
+        self.decision_offset = 0;
+        self.decision_selected = 0;
+        self.decisions = None;
+    }
+
+    /// Moves one page of decisions; false when there is none that way.
+    pub(super) fn page_decisions(&mut self, forward: bool) -> bool {
+        let Some(total) = self.decisions.as_ref().map(|page| page.total) else {
+            return false;
+        };
+        let offset = if forward {
+            let next = self.decision_offset + DECISIONS_LIMIT;
+            if next as i64 >= total {
+                return false;
+            }
+            next
+        } else {
+            if self.decision_offset == 0 {
+                return false;
+            }
+            self.decision_offset.saturating_sub(DECISIONS_LIMIT)
+        };
+        self.filter_decisions_changed();
+        self.decision_offset = offset;
+        true
+    }
+
+    /// Trends shows the applied principal's series when there is one.
+    fn trends_of_principal(&self) -> bool {
+        !self.principal.trim().is_empty()
+    }
+
+    /// Report behind the Export buttons. The API has no principal trends
+    /// export, so that tab exports the principal report, which includes them.
+    pub(super) fn export_kind(&self) -> Option<api::ReportKind> {
+        if self.tab == ReportTab::Trends && self.trends_of_principal() {
+            return Some(api::ReportKind::Principal);
+        }
+        self.tab.export_kind()
+    }
+
+    /// Period the server resolved for the report on screen.
+    pub(super) fn shown_range(&self) -> Option<&api::ReportRange> {
+        let principal = || self.principal_report.as_ref().map(|report| &report.range);
+        let instance = || self.instance_report.as_ref().map(|report| &report.range);
+        match self.tab {
+            ReportTab::User => principal(),
+            ReportTab::Instance => instance(),
+            ReportTab::Trends if self.trends_of_principal() => principal(),
+            ReportTab::Trends => instance(),
+            ReportTab::Risk => self.risk_report.as_ref().map(|report| &report.range),
+            ReportTab::Decisions => None,
+        }
+    }
+
+    /// Series of the report on screen; risk and decisions have none.
+    pub(super) fn shown_trends(&self) -> Option<&api::ReportTrends> {
+        let principal = || self.principal_report.as_ref().map(|report| &report.trends);
+        let instance = || self.instance_report.as_ref().map(|report| &report.trends);
+        match self.tab {
+            ReportTab::User => principal(),
+            ReportTab::Instance => instance(),
+            ReportTab::Trends if self.trends_of_principal() => principal(),
+            ReportTab::Trends => instance(),
+            ReportTab::Risk | ReportTab::Decisions => None,
+        }
+    }
+
+    /// Suggested export file name, with the days the server uses: the local
+    /// days of a named range, the UTC days of a custom one.
+    pub(super) fn export_name(&self, kind: api::ReportKind, format: api::ReportFormat) -> String {
+        let days = match self.range {
+            ReportRange::Custom => {
+                return export_filename(kind, format, &self.custom_from, &self.custom_to)
+            }
+            ReportRange::Today => 1,
+            ReportRange::Last7d => 7,
+            ReportRange::Last30d => 30,
+        };
+        // A named range starts at local midnight, so half a day later is on
+        // the local date in every zone from UTC-12 to UTC+12.
+        let first = self
+            .shown_range()
+            .and_then(|range| DateTime::parse_from_rfc3339(&range.from).ok())
+            .map(|from| (from.with_timezone(&Utc) + chrono::Duration::hours(12)).date_naive());
+        match first {
+            Some(first) => export_filename(
+                kind,
+                format,
+                &date_text(first),
+                &date_text(first + chrono::Duration::days(days - 1)),
+            ),
+            None => format!(
+                "informe-{}-{}.{}",
+                kind.key(),
+                self.range.key(),
+                format.extension()
+            ),
+        }
+    }
+}
+
+/// An API instant on the clock of the report zone, using the offset of the
+/// server bucket that contains it. Without one it stays in UTC and says so:
+/// the console has no time zone database.
+pub(super) fn time_text(value: &str, trends: Option<&api::ReportTrends>) -> String {
+    let parse = |text: &str| DateTime::parse_from_rfc3339(text).ok();
+    let local = parse(value).and_then(|instant| {
+        let trends = trends?;
+        let hours = trends.hour.iter().map(|point| (point, false));
+        let days = trends.day.iter().map(|point| (point, true));
+        hours.chain(days).find_map(|(point, whole_day)| {
+            let (start, end) = (parse(&point.t)?, parse(&point.end)?);
+            // A day whose offset changes does not say which one applies.
+            if instant < start || instant > end || (whole_day && start.offset() != end.offset()) {
+                return None;
+            }
+            let offset = if instant == end {
+                end.offset()
+            } else {
+                start.offset()
+            };
+            Some(instant.with_timezone(offset))
+        })
+    });
+    match local {
+        Some(time) => time.format("%Y-%m-%d %H:%M:%S").to_string(),
+        None => format::format_exact(value),
+    }
+}
+
+/// Notice of a per-instance breakdown the server cut.
+pub(super) fn truncation_notice(report: &api::PrincipalReport) -> Option<String> {
+    report.by_instance_truncated.then(|| {
+        format!(
+            "Se muestran {} de {} instancias.",
+            report.by_instance.len(),
+            format::format_count(report.by_instance_total)
+        )
+    })
 }
 
 // ---- small UI helpers ----------------------------------------------------
@@ -695,7 +905,11 @@ fn scope_label(scope: &str) -> &str {
     }
 }
 
-fn summary_block(title: &str, summary: &api::ReportSummary) -> Div {
+fn summary_block(
+    title: &str,
+    summary: &api::ReportSummary,
+    trends: Option<&api::ReportTrends>,
+) -> Div {
     let mut categories = div().flex().flex_wrap().items_center().gap(px(10.0));
     for (key, label, count) in category_rows(&summary.by_category) {
         categories = categories.child(
@@ -712,8 +926,8 @@ fn summary_block(title: &str, summary: &api::ReportSummary) -> Div {
     let seen = match (&summary.first_seen, &summary.last_seen) {
         (Some(first), Some(last)) => Some(format!(
             "primera vez {} · última {}",
-            format::format_exact(first),
-            format::format_exact(last)
+            time_text(first, trends),
+            time_text(last, trends)
         )),
         _ => None,
     };
@@ -770,7 +984,7 @@ fn top_list(title: &str, rows: &[api::ReportTop], color: u32, empty: &str) -> Di
                 .child(empty.to_string()),
         );
     }
-    for row in rows.iter().take(8) {
+    for row in rows.iter().take(10) {
         column = column.child(
             div()
                 .flex()
@@ -796,7 +1010,23 @@ fn top_list(title: &str, rows: &[api::ReportTop], color: u32, empty: &str) -> Di
     column
 }
 
-fn series_chart(title: &str, points: &[api::ReportSeriesPoint], height: f32) -> Div {
+/// Axis label of a bucket as the server sent it, in the report zone: the day,
+/// or the hour with its offset.
+fn bucket_label(t: &str, hourly: bool) -> String {
+    if !hourly {
+        return t.chars().take(10).collect();
+    }
+    let clock: String = t.chars().take(16).collect();
+    let offset: String = t.chars().skip(19).collect();
+    format!("{} {offset}", clock.replace('T', " "))
+}
+
+fn series_chart(
+    title: &'static str,
+    points: &[api::ReportSeriesPoint],
+    height: f32,
+    hourly: bool,
+) -> Div {
     if points.is_empty() {
         return div()
             .flex()
@@ -822,6 +1052,8 @@ fn series_chart(title: &str, points: &[api::ReportSeriesPoint], height: f32) -> 
         .items_end()
         .gap(px(1.0))
         .h(px(height))
+        // Two pixels per bucket; a long hourly series scrolls sideways.
+        .min_w(px(points.len() as f32 * 2.0))
         .border_b_1()
         .border_color(rgb(theme().line2));
     for bar_height in heights {
@@ -835,11 +1067,11 @@ fn series_chart(title: &str, points: &[api::ReportSeriesPoint], height: f32) -> 
     }
     let first = points
         .first()
-        .map(|point| point.t.chars().take(10).collect::<String>())
+        .map(|point| bucket_label(&point.t, hourly))
         .unwrap_or_default();
     let last = points
         .last()
-        .map(|point| point.t.chars().take(10).collect::<String>())
+        .map(|point| bucket_label(&point.t, hourly))
         .unwrap_or_default();
     div()
         .flex()
@@ -855,7 +1087,14 @@ fn series_chart(title: &str, points: &[api::ReportSeriesPoint], height: f32) -> 
                 .child(title.to_string())
                 .child(format!("máx {}", format::format_count(max))),
         )
-        .child(bars)
+        .child(
+            div()
+                .id(title)
+                .flex()
+                .flex_col()
+                .overflow_x_scroll()
+                .child(bars),
+        )
         .child(
             div()
                 .flex()
@@ -986,7 +1225,7 @@ impl ControlPlane {
         let Some(token) = self.token.clone() else {
             return;
         };
-        let query = match self.reports.query(Utc::now()) {
+        let query = match self.reports.query() {
             Ok(query) => query,
             Err(message) => {
                 self.reports.error = Some(message);
@@ -1072,7 +1311,7 @@ impl ControlPlane {
     }
 
     fn report_query_or_notice(&mut self, cx: &mut Context<Self>) -> Option<api::ReportQuery> {
-        match self.reports.query(Utc::now()) {
+        match self.reports.query() {
             Ok(query) => Some(query),
             Err(message) => {
                 self.transient_notice(message, theme().danger, cx);
@@ -1087,6 +1326,7 @@ impl ControlPlane {
             return;
         }
         self.reports.range = range;
+        self.reports.focused = None;
         self.reports.invalidate();
         self.refresh_reports(cx);
     }
@@ -1114,6 +1354,7 @@ impl ControlPlane {
     }
 
     fn select_risk_preset(&mut self, preset: RiskPreset, cx: &mut Context<Self>) {
+        self.reports.focused = None;
         if self.reports.risk_preset != preset {
             self.reports.risk_preset = preset;
             self.reports.risk_report = None;
@@ -1242,6 +1483,7 @@ impl ControlPlane {
             self.reports.custom_from = from.chars().take(10).collect();
             self.reports.custom_to = to.chars().take(10).collect();
         }
+        self.reports.invalidate();
         self.refresh_reports(cx);
     }
 
@@ -1431,6 +1673,12 @@ impl ControlPlane {
         let api_base = self.api_base.clone();
         let tls = self.tls.clone();
         let id = decision.id.clone();
+        // Deleting the only row of a later page goes back one page.
+        let last_of_page = self
+            .reports
+            .decisions
+            .as_ref()
+            .is_some_and(|page| page.items.len() == 1);
         cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
             let result = executor
@@ -1439,6 +1687,10 @@ impl ControlPlane {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(()) => {
+                        if last_of_page {
+                            this.reports.decision_offset =
+                                this.reports.decision_offset.saturating_sub(DECISIONS_LIMIT);
+                        }
                         this.set_notice("Decisión eliminada", theme().success, cx);
                         this.refresh_reports(cx);
                     }
@@ -1454,7 +1706,7 @@ impl ControlPlane {
     }
 
     fn export_report(&mut self, format: api::ReportFormat, cx: &mut Context<Self>) {
-        let Some(kind) = self.reports.tab.export_kind() else {
+        let Some(kind) = self.reports.export_kind() else {
             return;
         };
         let Some(query) = self.report_query_or_notice(cx) else {
@@ -1464,7 +1716,7 @@ impl ControlPlane {
             self.transient_notice("Busca un usuario antes de exportar", theme().warn, cx);
             return;
         }
-        let filename = export_filename(kind, format, &query.from, &query.to);
+        let filename = self.reports.export_name(kind, format);
         let path = query.export_path(kind, format);
         self.open_save_chooser(filename, PendingSave::ReportExport { path }, cx);
     }
@@ -1515,22 +1767,19 @@ impl ControlPlane {
         if self.reports.decision_form.is_some() {
             return self.decision_form_key(pressed, cx);
         }
-        if self.reports.focused.is_some() {
+        if let Some(slot) = self.reports.focused {
             match pressed {
                 "escape" => {
-                    if self.reports.focused == Some(FIELD_PRINCIPAL) {
-                        self.reports.clear_principal();
-                        self.reports.focused = None;
-                        self.refresh_reports(cx);
-                    } else {
-                        self.reports.focused = None;
+                    self.reports.focused = None;
+                    if matches!(slot, FIELD_FROM | FIELD_TO) {
                         cx.notify();
+                    } else {
+                        self.reports.clear_field(slot);
+                        self.refresh_reports(cx);
                     }
                 }
                 "enter" if !event.is_held => {
-                    if self.reports.focused == Some(FIELD_PRINCIPAL) {
-                        self.reports.apply_principal();
-                    }
+                    self.reports.apply_field(slot);
                     self.reports.focused = None;
                     self.refresh_reports(cx);
                 }
@@ -1568,6 +1817,7 @@ impl ControlPlane {
             "x" if self.reports.tab == ReportTab::Decisions => {
                 self.reports.decision_pending = !self.reports.decision_pending;
                 self.reports.decision_status = None;
+                self.reports.filter_decisions_changed();
                 self.refresh_reports(cx);
             }
             "s" if self.reports.tab == ReportTab::Decisions => {
@@ -1579,6 +1829,7 @@ impl ControlPlane {
                     }
                 };
                 self.reports.decision_pending = false;
+                self.reports.filter_decisions_changed();
                 self.refresh_reports(cx);
             }
             "o" if self.reports.tab == ReportTab::Decisions => {
@@ -1588,6 +1839,7 @@ impl ControlPlane {
                     Some("instance") => Some("risk"),
                     Some(_) => None,
                 };
+                self.reports.filter_decisions_changed();
                 self.refresh_reports(cx);
             }
             "escape" => {
@@ -1639,15 +1891,12 @@ impl ControlPlane {
 
 impl ControlPlane {
     pub(super) fn render_reports(&self, _now: DateTime<Utc>, cx: &mut Context<Self>) -> Div {
-        let range = match self.reports.query(Utc::now()) {
-            Ok(query) => format!("{} → {}", query.from, query.to),
-            Err(message) => message,
-        };
         let header = view_header(
             "INFORMES",
             format!(
-                "{} · instancia {} · {}",
-                range,
+                "{} · zona {} · instancia {} · {}",
+                self.reports.range.label(),
+                self.reports.timezone,
                 self.reports.instance.as_deref().unwrap_or("todas"),
                 self.reports.tab.label()
             ),
@@ -1669,6 +1918,7 @@ impl ControlPlane {
             .child(header)
             .child(self.render_range_bar(cx))
             .child(self.render_report_tabs(cx))
+            .children(self.render_period())
             .children(self.render_export_row(cx))
             .children(self.reports.error.as_ref().map(|error| {
                 div()
@@ -1678,6 +1928,79 @@ impl ControlPlane {
                     .child(error.clone())
             }))
             .child(content)
+    }
+
+    /// A text field of the view that takes focus on click; Enter applies it
+    /// and Esc clears it.
+    fn report_field(
+        &self,
+        slot: usize,
+        id: &'static str,
+        placeholder: &'static str,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        self.text_field(FieldId::Report(slot), placeholder, cx)
+            .w(px(width))
+            .id(id)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                window.focus(&this.focus_handle, cx);
+                this.reports.focused = Some(slot);
+                cx.notify();
+            }))
+    }
+
+    fn labelled_field(label: &'static str, field: Stateful<Div>, help: &'static str) -> Div {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme().text))
+                    .child(label),
+            )
+            .child(field)
+            .child(
+                div()
+                    .text_size(px(9.5))
+                    .text_color(rgb(theme().faint))
+                    .child(help),
+            )
+    }
+
+    /// Bounds the server resolved for the report on screen, with its zone.
+    fn render_period(&self) -> Option<Div> {
+        if self.reports.tab == ReportTab::Decisions {
+            return None;
+        }
+        let text = match (self.reports.query(), self.reports.shown_range()) {
+            (Err(message), _) => message,
+            (Ok(_), None) => format!("zona {}", self.reports.timezone),
+            (Ok(_), Some(range)) => {
+                let trends = self.reports.shown_trends();
+                let zone = if range.timezone.is_empty() {
+                    &self.reports.timezone
+                } else {
+                    &range.timezone
+                };
+                format!(
+                    "Periodo: {} → {} · zona {zone}",
+                    time_text(&range.from, trends),
+                    time_text(&range.to, trends)
+                )
+            }
+        };
+        Some(
+            div()
+                .py(px(2.0))
+                .text_size(px(10.5))
+                .text_color(rgb(theme().muted))
+                .child(text),
+        )
     }
 
     fn render_range_bar(&self, cx: &mut Context<Self>) -> Div {
@@ -1709,33 +2032,33 @@ impl ControlPlane {
             );
         }
         if self.reports.range == ReportRange::Custom {
-            row = row.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(
-                        self.text_field(FieldId::Report(FIELD_FROM), "desde AAAA-MM-DD", cx)
-                            .w(px(130.0))
-                            .id("report-from")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                window.focus(&this.focus_handle, cx);
-                                this.reports.focused = Some(FIELD_FROM);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        self.text_field(FieldId::Report(FIELD_TO), "hasta AAAA-MM-DD", cx)
-                            .w(px(130.0))
-                            .id("report-to")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                window.focus(&this.focus_handle, cx);
-                                this.reports.focused = Some(FIELD_TO);
-                                cx.notify();
-                            })),
-                    ),
-            );
+            row = row
+                .child(self.report_field(
+                    FIELD_FROM,
+                    "report-from",
+                    "desde AAAA-MM-DD (UTC)",
+                    170.0,
+                    cx,
+                ))
+                .child(self.report_field(
+                    FIELD_TO,
+                    "report-to",
+                    "hasta AAAA-MM-DD (UTC)",
+                    170.0,
+                    cx,
+                ));
         }
+        row = row.child(Self::labelled_field(
+            "Zona horaria",
+            self.report_field(
+                FIELD_TIMEZONE,
+                "report-timezone",
+                "ej. America/Tegucigalpa",
+                190.0,
+                cx,
+            ),
+            "Enter aplica · Esc restablece",
+        ));
         row.child(
             self.render_filter_control(
                 "report-instance",
@@ -1768,6 +2091,7 @@ impl ControlPlane {
     fn render_report_tabs(&self, cx: &mut Context<Self>) -> Div {
         let mut row = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(px(2.0))
             .border_b_1()
@@ -1798,26 +2122,40 @@ impl ControlPlane {
     }
 
     fn render_export_row(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let kind = self.reports.tab.export_kind()?;
-        let mut row = div().flex().items_center().gap(px(6.0)).py(px(4.0));
+        let kind = self.reports.export_kind()?;
+        // Say so when the tab exports another report than its own.
+        let replaced = self.reports.tab.export_kind() != Some(kind);
+        let suffix = if replaced {
+            " (informe de usuario)"
+        } else {
+            ""
+        };
+        let mut row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.0))
+            .py(px(4.0));
         for format in api::ReportFormat::ALL {
             row = row.child(
                 action_button(
                     SharedString::from(format!("report-export-{}", format.key())),
-                    format!("Exportar {}", format.label()),
+                    format!("Exportar {}{suffix}", format.label()),
                     theme().text,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.export_report(format, cx))),
             );
         }
+        let hint = if replaced {
+            "el informe de usuario incluye estas tendencias".to_string()
+        } else {
+            format!("exporta el informe de {}", kind.label().to_lowercase())
+        };
         row = row.child(
             div()
                 .text_size(px(10.0))
                 .text_color(rgb(theme().faint))
-                .child(format!(
-                    "exporta el informe de {}",
-                    kind.label().to_lowercase()
-                )),
+                .child(hint),
         );
         Some(row)
     }
@@ -1942,38 +2280,47 @@ impl ControlPlane {
                     Some(range),
                     cx,
                 ))
-                .child(summary_block("RESUMEN DEL USUARIO", &report.summary))
+                .child(summary_block(
+                    "RESUMEN DEL USUARIO",
+                    &report.summary,
+                    Some(&report.trends),
+                ))
                 .child(
                     div()
                         .flex()
                         .flex_wrap()
                         .gap(px(16.0))
                         .child(top_list(
-                            "ACCIONES",
+                            "ACCIONES PRINCIPALES (TOP 10)",
                             &report.top_actions,
                             theme().login,
                             "sin acciones",
                         ))
                         .child(top_list(
-                            "OBJETOS",
+                            "OBJETOS PRINCIPALES (TOP 10)",
                             &report.top_objects,
                             theme().ddl,
                             "sin objetos",
                         ))
                         .child(top_list(
-                            "BASES",
+                            "BASES DE DATOS PRINCIPALES (TOP 10)",
                             &report.top_databases,
                             theme().dml,
                             "sin bases",
                         ))
                         .child(top_list(
-                            "HOSTS",
+                            "EQUIPOS CLIENTE PRINCIPALES (TOP 10)",
                             &report.top_client_hosts,
                             theme().permission,
                             "sin hosts",
                         )),
                 )
-                .child(series_chart("EVOLUCIÓN POR DÍA", &report.trends.day, 90.0));
+                .child(series_chart(
+                    "EVOLUCIÓN POR DÍA",
+                    &report.trends.day,
+                    90.0,
+                    false,
+                ));
             if !report.by_instance.is_empty() {
                 let mut rows = div().flex().flex_col().gap(px(1.0));
                 for instance in &report.by_instance {
@@ -2011,6 +2358,12 @@ impl ControlPlane {
                                 .text_color(rgb(theme().faint))
                                 .child("POR INSTANCIA"),
                         )
+                        .children(truncation_notice(report).map(|notice| {
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(rgb(theme().warn))
+                                .child(notice)
+                        }))
                         .child(rows),
                 );
             }
@@ -2040,38 +2393,47 @@ impl ControlPlane {
                     Some(range),
                     cx,
                 ))
-                .child(summary_block("RESUMEN DE LA INSTANCIA", &report.summary))
+                .child(summary_block(
+                    "RESUMEN DE LA INSTANCIA",
+                    &report.summary,
+                    Some(&report.trends),
+                ))
                 .child(
                     div()
                         .flex()
                         .flex_wrap()
                         .gap(px(16.0))
                         .child(top_list(
-                            "PRINCIPALES",
+                            "USUARIOS PRINCIPALES (TOP 10)",
                             &report.top_principals,
                             theme().login,
                             "sin datos",
                         ))
                         .child(top_list(
-                            "OBJETOS",
+                            "OBJETOS PRINCIPALES (TOP 10)",
                             &report.top_objects,
                             theme().ddl,
                             "sin datos",
                         ))
                         .child(top_list(
-                            "PRINCIPALES CON FALLOS",
+                            "USUARIOS CON MÁS FALLOS (TOP 10)",
                             &report.top_failed_principals,
                             theme().danger,
                             "sin fallos",
                         ))
                         .child(top_list(
-                            "ACCIONES FALLIDAS",
+                            "ACCIONES FALLIDAS PRINCIPALES (TOP 10)",
                             &report.top_failed_actions,
                             theme().danger,
                             "sin fallos",
                         )),
                 )
-                .child(series_chart("EVOLUCIÓN POR DÍA", &report.trends.day, 90.0));
+                .child(series_chart(
+                    "EVOLUCIÓN POR DÍA",
+                    &report.trends.day,
+                    90.0,
+                    false,
+                ));
         } else if self.reports.loading {
             column = column.child(empty_state(
                 "Cargando informe…",
@@ -2102,6 +2464,13 @@ impl ControlPlane {
             ));
         }
         let mut column = div().flex().flex_col().gap(px(4.0)).child(presets);
+        if self.reports.risk_preset == RiskPreset::DdlByNonDba {
+            column = column.child(Self::labelled_field(
+                "Usuarios DBA permitidos",
+                self.report_field(FIELD_DBA, "report-dba", "ej. sa, dbo", 220.0, cx),
+                "Separados por coma · vacío muestra todo el DDL · Enter aplica · Esc limpia",
+            ));
+        }
         if let Some(report) = &self.reports.risk_report {
             let range = (report.range.from.as_str(), report.range.to.as_str());
             column = column
@@ -2122,21 +2491,14 @@ impl ControlPlane {
                             report.rows.len(),
                             report.limit
                         )),
-                )
-                .child(table_head(&[
-                    ("HORA", Some(92.0)),
-                    ("INSTANCIA", Some(110.0)),
-                    ("PRINCIPAL", None),
-                    ("ACCIÓN", Some(90.0)),
-                    ("MOTIVO", None),
-                ]));
+                );
             if report.rows.is_empty() {
                 column = column.child(empty_state(
                     "Sin coincidencias",
                     "Ningún evento cumple este preset en el rango.",
                 ));
             } else {
-                let mut rows = div().flex().flex_col().flex_1().min_h_0();
+                let mut rows = div().flex().flex_col();
                 for (index, row) in report.rows.iter().enumerate() {
                     rows = rows.child(self.render_risk_row(index, row, cx));
                 }
@@ -2158,17 +2520,20 @@ impl ControlPlane {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let selected = index == self.reports.risk_selected;
-        let tooltip_text = format!(
-            "{} · {} · {} · {}",
-            row.principal, row.client_host, row.object_name, row.reason
-        );
+        // Two wrapping lines, so nothing is cut in a narrow window.
+        let line = || div().flex().flex_wrap().gap_x(px(10.0));
+        let field = |label: &str, value: &str| {
+            div()
+                .min_w_0()
+                .child(format!("{label}: {}", non_empty(value)))
+        };
         div()
             .id(SharedString::from(format!("risk-row-{index}")))
             .flex()
-            .items_center()
-            .h(px(24.0))
-            .gap(px(8.0))
+            .flex_col()
+            .gap(px(2.0))
             .px(px(4.0))
+            .py(px(3.0))
             .cursor_pointer()
             .bg(rgb(if selected {
                 theme().selection
@@ -2184,71 +2549,45 @@ impl ControlPlane {
                 cx.notify();
             }))
             .child(
-                div()
-                    .flex_none()
-                    .w(px(92.0))
-                    .truncate()
-                    .text_size(px(10.5))
-                    .text_color(rgb(theme().muted))
-                    .child(row.occurred_at.chars().take(19).collect::<String>()),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(110.0))
-                    .truncate()
-                    .text_size(px(10.5))
-                    .child(row.instance_id.clone()),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
+                line()
                     .text_size(px(11.0))
-                    .child(row.principal.clone()),
+                    .child(
+                        div()
+                            .text_color(rgb(theme().muted))
+                            .child(time_text(&row.occurred_at, None)),
+                    )
+                    .child(field("instancia", &row.instance_id))
+                    .child(field("usuario", &row.principal))
+                    .child(field("acción", &row.action)),
             )
             .child(
-                div()
-                    .flex_none()
-                    .w(px(90.0))
-                    .truncate()
+                line()
                     .text_size(px(10.5))
                     .text_color(rgb(theme().muted))
-                    .child(row.action.clone()),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(80.0))
-                    .truncate()
-                    .text_size(px(10.5))
-                    .text_color(rgb(theme().faint))
-                    .child(tooltip_text),
+                    .child(field("equipo", &row.client_host))
+                    .child(field("objeto", &row.object_name))
+                    .child(field("motivo", &row.reason)),
             )
             .into_any_element()
     }
 
     fn render_trends_tab(&self) -> Div {
-        let trends = if !self.reports.principal.trim().is_empty() {
-            self.reports
-                .principal_report
-                .as_ref()
-                .map(|report| &report.trends)
-        } else {
-            self.reports
-                .instance_report
-                .as_ref()
-                .map(|report| &report.trends)
-        };
-        match trends {
+        let previous = self.reports.shown_range().map(|range| {
+            let trends = self.reports.shown_trends();
+            format!(
+                "{} → {}",
+                time_text(&range.previous_from, trends),
+                time_text(&range.previous_to, trends)
+            )
+        });
+        match self.reports.shown_trends() {
             Some(trends) => div()
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
                 .py(px(6.0))
-                .child(series_chart("POR DÍA", &trends.day, 90.0))
-                .child(series_chart("POR HORA", &trends.hour, 70.0))
+                .child(series_chart("POR DÍA", &trends.day, 90.0, false))
+                .child(series_chart("POR HORA", &trends.hour, 70.0, true))
                 .child(
                     div()
                         .flex()
@@ -2264,6 +2603,12 @@ impl ControlPlane {
                                     format::format_count(trends.previous.total)
                                 )),
                         )
+                        .children(previous.map(|previous| {
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(rgb(theme().faint))
+                                .child(previous)
+                        }))
                         .child(trend_comparison(&trends.previous)),
                 ),
             None => empty_state(
@@ -2294,6 +2639,7 @@ impl ControlPlane {
                         Some("instance") => Some("risk"),
                         Some(_) => None,
                     };
+                    this.reports.filter_decisions_changed();
                     this.refresh_reports(cx);
                 }),
             ),
@@ -2314,6 +2660,7 @@ impl ControlPlane {
                         }
                     };
                     this.reports.decision_pending = false;
+                    this.reports.filter_decisions_changed();
                     this.refresh_reports(cx);
                 }),
             ),
@@ -2331,6 +2678,7 @@ impl ControlPlane {
             .on_click(cx.listener(|this, _, _, cx| {
                 this.reports.decision_pending = !this.reports.decision_pending;
                 this.reports.decision_status = None;
+                this.reports.filter_decisions_changed();
                 this.refresh_reports(cx);
             })),
         );
@@ -2346,7 +2694,23 @@ impl ControlPlane {
                 );
             }
         }
-        let mut column = div().flex().flex_col().gap(px(4.0)).child(filters);
+        let subject = Self::labelled_field(
+            "Sujeto",
+            self.report_field(
+                FIELD_SUBJECT,
+                "report-subject",
+                "usuario, instancia o preset",
+                230.0,
+                cx,
+            ),
+            "Enter aplica · Esc limpia",
+        );
+        let mut column = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(filters)
+            .child(subject);
         if let Some(form) = &self.reports.decision_form {
             column = column.child(self.render_decision_form(form, cx));
         }
@@ -2373,6 +2737,34 @@ impl ControlPlane {
                 }
                 column = column.child(rows);
             }
+            let pages = (page.total.max(0) as usize)
+                .div_ceil(DECISIONS_LIMIT)
+                .max(1);
+            let number = self.reports.decision_offset / DECISIONS_LIMIT + 1;
+            let turn = |id: &'static str, label: &'static str, forward: bool, enabled: bool| {
+                let color = if enabled { theme().text } else { theme().faint };
+                action_button(id, label, color).on_click(cx.listener(move |this, _, _, cx| {
+                    if this.reports.page_decisions(forward) {
+                        this.refresh_reports(cx);
+                    }
+                }))
+            };
+            column = column.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.0))
+                    .py(px(4.0))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(rgb(theme().muted))
+                            .child(format!("Página {number} de {pages}")),
+                    )
+                    .child(turn("decision-prev", "Anterior", false, number > 1))
+                    .child(turn("decision-next", "Siguiente", true, number < pages)),
+            );
         } else if self.reports.loading {
             column = column.child(empty_state(
                 "Cargando decisiones…",
@@ -2392,6 +2784,7 @@ impl ControlPlane {
         div()
             .id(SharedString::from(format!("decision-row-{index}")))
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(px(8.0))
             .px(px(4.0))
@@ -2571,36 +2964,192 @@ impl ControlPlane {
 mod tests {
     use super::*;
 
-    fn now() -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339("2026-05-20T15:30:00Z")
-            .unwrap()
-            .with_timezone(&Utc)
+    #[test]
+    fn named_ranges_are_left_to_the_server_and_custom_is_validated() {
+        let mut state = ReportsState::new();
+        for (range, key) in [
+            (ReportRange::Today, "today"),
+            (ReportRange::Last7d, "7d"),
+            (ReportRange::Last30d, "30d"),
+        ] {
+            state.range = range;
+            let query = state.query().unwrap();
+            assert_eq!(query.range.as_deref(), Some(key));
+            assert_eq!((query.from.as_str(), query.to.as_str()), ("", ""));
+            assert_eq!(
+                query.instance_path(),
+                format!("/api/reports/instance?range={key}&timezone=America%2FTegucigalpa")
+            );
+        }
+        state.range = ReportRange::Custom;
+        state.custom_from = " 2026-01-01 ".to_string();
+        state.custom_to = "2026-01-31".to_string();
+        assert_eq!(
+            state.query().unwrap().instance_path(),
+            "/api/reports/instance?from=2026-01-01&to=2026-01-31&timezone=America%2FTegucigalpa"
+        );
+        for (from, to) in [
+            ("", "2026-01-31"),
+            ("2026-02-01", "2026-01-31"),
+            ("ayer", "hoy"),
+        ] {
+            state.custom_from = from.to_string();
+            state.custom_to = to.to_string();
+            assert!(state.query().is_err());
+        }
+        assert_eq!(ReportRange::Last30d.next(), ReportRange::Custom);
+        assert_eq!(ReportRange::Custom.next(), ReportRange::Today);
     }
 
     #[test]
-    fn range_presets_are_inclusive_days_and_custom_is_validated() {
-        let n = now();
+    fn zone_and_dba_apply_on_enter_and_clear_on_escape() {
+        let mut state = ReportsState::new();
+        state.risk_preset = RiskPreset::DdlByNonDba;
+        state.risk_counts.insert("ddl_by_non_dba", 3);
+        state.risk_report = Some(api::RiskReport::default());
+        state.timezone_draft = " Europe/Madrid ".to_string();
+        state.dba_draft = " sa, dbo ".to_string();
+        // A typed draft is not sent until applied.
         assert_eq!(
-            range_bounds(ReportRange::Today, n, "", "").unwrap(),
-            ("2026-05-20".to_string(), "2026-05-20".to_string())
+            state.query().unwrap().timezone.as_deref(),
+            Some(DEFAULT_TIMEZONE)
+        );
+        state.apply_field(FIELD_TIMEZONE);
+        state.apply_field(FIELD_DBA);
+        assert!(state.risk_report.is_none() && state.risk_counts.is_empty());
+        assert_eq!(
+            state.query().unwrap().risk_path(),
+            "/api/reports/risk?preset=ddl_by_non_dba&range=today&timezone=Europe%2FMadrid&dba=sa%2C%20dbo"
+        );
+        state.clear_field(FIELD_TIMEZONE);
+        state.clear_field(FIELD_DBA);
+        assert_eq!(state.timezone_draft, DEFAULT_TIMEZONE);
+        assert_eq!(state.dba_draft, "");
+        assert_eq!(
+            state.query().unwrap().risk_path(),
+            "/api/reports/risk?preset=ddl_by_non_dba&range=today&timezone=America%2FTegucigalpa"
+        );
+        // A blank zone means the default.
+        state.timezone_draft = "  ".to_string();
+        state.apply_field(FIELD_TIMEZONE);
+        assert_eq!(state.timezone, DEFAULT_TIMEZONE);
+    }
+
+    #[test]
+    fn decisions_filter_by_subject_and_page() {
+        let page = || api::DecisionsPage {
+            total: 120,
+            ..api::DecisionsPage::default()
+        };
+        let mut state = ReportsState::new();
+        state.decisions = Some(page());
+        assert!(!state.page_decisions(false));
+        assert!(state.page_decisions(true));
+        assert!(state.decision_filter_path().ends_with("limit=50&offset=50"));
+        state.decisions = Some(page());
+        assert!(state.page_decisions(true));
+        state.decisions = Some(page());
+        assert!(!state.page_decisions(true), "no page after the last one");
+        state.subject_draft = " sa ".to_string();
+        state.apply_field(FIELD_SUBJECT);
+        assert_eq!(
+            state.decision_filter_path(),
+            "/api/reports/decisions?subject=sa&limit=50"
+        );
+        state.clear_field(FIELD_SUBJECT);
+        assert_eq!(
+            state.decision_filter_path(),
+            "/api/reports/decisions?limit=50"
+        );
+        state.decision_offset = 50;
+        state.filter_decisions_changed();
+        assert_eq!(state.decision_offset, 0);
+    }
+
+    #[test]
+    fn trends_export_the_report_they_show() {
+        let mut state = ReportsState::new();
+        state.tab = ReportTab::Trends;
+        assert_eq!(state.export_kind(), Some(api::ReportKind::Trends));
+        state.principal = "sa".to_string();
+        assert_eq!(state.export_kind(), Some(api::ReportKind::Principal));
+        assert!(state
+            .query()
+            .unwrap()
+            .export_path(api::ReportKind::Principal, api::ReportFormat::Csv)
+            .starts_with("/api/reports/export?kind=principal&format=csv&principal=sa&range=today"));
+    }
+
+    #[test]
+    fn export_names_use_the_local_days_of_the_resolved_range() {
+        let name = |range: ReportRange, from: &str| {
+            let mut state = ReportsState::new();
+            state.tab = ReportTab::Instance;
+            state.range = range;
+            state.instance_report = Some(api::InstanceReport {
+                range: api::ReportRange {
+                    from: from.to_string(),
+                    ..api::ReportRange::default()
+                },
+                ..api::InstanceReport::default()
+            });
+            state.export_name(api::ReportKind::Instance, api::ReportFormat::Csv)
+        };
+        // Local midnight west and east of Greenwich.
+        assert_eq!(
+            name(ReportRange::Today, "2026-05-20T06:00:00Z"),
+            "informe-instance-2026-05-20-2026-05-20.csv"
         );
         assert_eq!(
-            range_bounds(ReportRange::Last7d, n, "", "").unwrap(),
-            ("2026-05-14".to_string(), "2026-05-20".to_string())
+            name(ReportRange::Last7d, "2026-05-13T22:00:00Z"),
+            "informe-instance-2026-05-14-2026-05-20.csv"
         );
+        let mut state = ReportsState::new();
         assert_eq!(
-            range_bounds(ReportRange::Last30d, n, "", "").unwrap(),
-            ("2026-04-21".to_string(), "2026-05-20".to_string())
+            state.export_name(api::ReportKind::Risk, api::ReportFormat::Pdf),
+            "informe-risk-today.pdf"
         );
+        state.range = ReportRange::Custom;
+        state.custom_from = "2026-05-01".to_string();
+        state.custom_to = "2026-05-02".to_string();
         assert_eq!(
-            range_bounds(ReportRange::Custom, n, " 2026-01-01 ", "2026-01-31").unwrap(),
-            ("2026-01-01".to_string(), "2026-01-31".to_string())
+            state.export_name(api::ReportKind::Risk, api::ReportFormat::Pdf),
+            "informe-risk-2026-05-01-2026-05-02.pdf"
         );
-        assert!(range_bounds(ReportRange::Custom, n, "", "2026-01-31").is_err());
-        assert!(range_bounds(ReportRange::Custom, n, "2026-02-01", "2026-01-31").is_err());
-        assert!(range_bounds(ReportRange::Custom, n, "ayer", "hoy").is_err());
-        assert_eq!(ReportRange::Last30d.next(), ReportRange::Custom);
-        assert_eq!(ReportRange::Custom.next(), ReportRange::Today);
+    }
+
+    #[test]
+    fn times_use_the_offset_the_server_gave_or_say_utc() {
+        let trends: api::ReportTrends = serde_json::from_str(
+            r#"{"hour":[{"t":"2026-05-20T09:00:00-06:00","end":"2026-05-20T10:00:00-06:00","total":1}],
+                "day":[{"t":"2026-11-01T00:00:00-04:00","end":"2026-11-02T00:00:00-05:00","total":1}]}"#,
+        )
+        .unwrap();
+        let text = |value| time_text(value, Some(&trends));
+        assert_eq!(text("2026-05-20T15:30:05.123Z"), "2026-05-20 09:30:05");
+        assert_eq!(text("2026-05-20T16:00:00Z"), "2026-05-20 10:00:00");
+        // Outside every bucket, or inside a day whose offset changes.
+        assert_eq!(text("2026-05-20T17:00:00Z"), "2026-05-20 17:00:00 UTC");
+        assert_eq!(text("2026-11-01T12:00:00Z"), "2026-11-01 12:00:00 UTC");
+        assert_eq!(
+            time_text("2026-05-20T15:30:00Z", None),
+            "2026-05-20 15:30:00 UTC"
+        );
+    }
+
+    #[test]
+    fn truncated_instance_breakdown_says_so() {
+        let report: api::PrincipalReport = serde_json::from_str(
+            r#"{"range":{"timezone":"America/Tegucigalpa"},"principal":"x","summary":{"total":0},
+                "by_instance":[{"instance_id":"a"}],"by_instance_total":130,"by_instance_truncated":true}"#,
+        )
+        .unwrap();
+        assert_eq!(report.range.timezone, "America/Tegucigalpa");
+        assert_eq!(
+            truncation_notice(&report).as_deref(),
+            Some("Se muestran 1 de 130 instancias.")
+        );
+        assert_eq!(truncation_notice(&api::PrincipalReport::default()), None);
     }
 
     #[test]
@@ -2761,6 +3310,7 @@ mod tests {
         let query = api::ReportQuery {
             from: "2026-05-01".to_string(),
             to: "2026-05-02".to_string(),
+            range: None,
             instance: Some("sql 01".to_string()),
             principal: Some("sa".to_string()),
             preset: Some("xp_cmdshell_use".to_string()),
@@ -2769,11 +3319,11 @@ mod tests {
         };
         assert_eq!(
             query.principal_path(),
-            "/api/reports/principal?principal=sa&from=2026-05-01&to=2026-05-02&instance=sql%2001"
+            "/api/reports/principal?principal=sa&from=2026-05-01&to=2026-05-02&instance=sql%2001&timezone=America%2FMexico_City"
         );
         assert_eq!(
             query.instance_path(),
-            "/api/reports/instance?from=2026-05-01&to=2026-05-02&instance=sql%2001"
+            "/api/reports/instance?from=2026-05-01&to=2026-05-02&instance=sql%2001&timezone=America%2FMexico_City"
         );
         assert_eq!(
             query.risk_path(),
@@ -2781,7 +3331,7 @@ mod tests {
         );
         assert_eq!(
             query.export_path(api::ReportKind::Principal, api::ReportFormat::Csv),
-            "/api/reports/export?kind=principal&format=csv&principal=sa&from=2026-05-01&to=2026-05-02&instance=sql%2001"
+            "/api/reports/export?kind=principal&format=csv&principal=sa&from=2026-05-01&to=2026-05-02&instance=sql%2001&timezone=America%2FMexico_City"
         );
         let risk_pdf = query.export_path(api::ReportKind::Risk, api::ReportFormat::Pdf);
         assert!(
@@ -2869,6 +3419,7 @@ mod tests {
     fn bar_heights_scale_to_the_tallest_bucket() {
         let point = |total: i64| api::ReportSeriesPoint {
             t: "t".to_string(),
+            end: "u".to_string(),
             total,
             by_category: BTreeMap::new(),
         };
@@ -2886,21 +3437,19 @@ mod tests {
     #[test]
     fn state_query_uses_the_range_tab_filters_and_principal() {
         let mut state = ReportsState::new();
-        state.range = ReportRange::Today;
         state.instance = Some("sql-01".to_string());
         state.principal = " sa ".to_string();
         state.risk_preset = RiskPreset::DdlByNonDba;
-        let query = state.query(now()).unwrap();
-        assert_eq!(query.from, "2026-05-20");
-        assert_eq!(query.to, "2026-05-20");
+        let query = state.query().unwrap();
+        assert_eq!(query.range.as_deref(), Some("today"));
         assert_eq!(query.instance.as_deref(), Some("sql-01"));
         assert_eq!(query.principal.as_deref(), Some("sa"));
         assert_eq!(query.preset.as_deref(), Some("ddl_by_non_dba"));
         state.principal = "   ".to_string();
-        assert!(state.query(now()).unwrap().principal.is_none());
+        assert!(state.query().unwrap().principal.is_none());
         state.range = ReportRange::Custom;
         state.custom_from = "nope".to_string();
-        assert!(state.query(now()).is_err());
+        assert!(state.query().is_err());
     }
 
     #[test]
