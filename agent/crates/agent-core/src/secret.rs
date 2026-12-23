@@ -275,6 +275,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = key_path(&dir);
         fs::write(&path, b"short").unwrap();
+        // Private mode, so the length check (not the permission check) is what rejects it.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
         assert!(matches!(
             load_or_create_key(&path),
             Err(SecretError::KeyInvalid(_))
