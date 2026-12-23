@@ -88,21 +88,33 @@ export function bucketTickLabel(value, bucketSeconds, bucketCount = 1, zone = ""
   return hourMinute(d);
 }
 
+// Whether an instant is the first of its day in a zone (not always 00:00).
+function startsDay(ms, zone) {
+  const day = (at) => Math.floor(zoneClock(at, zone) / DAY_MS);
+  return day(ms) !== day(ms - 1000);
+}
+
 // `endValue` is the bucket's own end when the server sends one.
 export function bucketFullLabel(value, bucketSeconds, endValue, zone = "") {
   let d = wallClock(value);
   if (Number.isNaN(d.getTime())) return String(value);
   let zonedEnd = null;
   if (zone) {
-    const end = d.getTime() + bucketSeconds * 1000;
-    d = new Date(zoneClock(d.getTime(), zone));
+    const start = d.getTime();
+    const end = endValue ? Date.parse(endValue) : start + bucketSeconds * 1000;
+    d = new Date(zoneClock(start, zone));
     zonedEnd = new Date(zoneClock(end, zone));
+    if (bucketSeconds >= 86400) {
+      const first = utcDay(d);
+      // Local bounds of a UTC bucket of days, which does not cover local days.
+      if (!startsDay(start, zone) || !startsDay(end, zone)) {
+        return first + " " + hourMinute(d) + " – " + utcDay(zonedEnd) + " " + hourMinute(zonedEnd);
+      }
+      const last = utcDay(new Date(zoneClock(end - 1000, zone)));
+      return last === first ? first : first + " – " + last;
+    }
   }
   const day = utcDay(d);
-  // Local bounds of a UTC bucket of days, which need not start at midnight.
-  if (zonedEnd && bucketSeconds >= 86400 && hourMinute(d) !== "00:00") {
-    return day + " " + hourMinute(d) + " – " + utcDay(zonedEnd) + " " + hourMinute(zonedEnd);
-  }
   if (bucketSeconds >= 86400) {
     if (bucketSeconds > 86400) {
       const end = new Date(d.getTime() + bucketSeconds * 1000 - 1000);
@@ -114,6 +126,15 @@ export function bucketFullLabel(value, bucketSeconds, endValue, zone = "") {
   const end = zonedEnd || (endValue ? wallClock(endValue) : new Date(d.getTime() + bucketSeconds * 1000));
   const span = day + " " + hourMinute(d) + "–" + hourMinute(end);
   return zone ? span : span + " " + offsetName(value);
+}
+
+// Audit window of one dashboard bucket.
+export function bucketBounds(bucket, bucketSeconds) {
+  const start = new Date(bucket.t).getTime();
+  // Older servers send no end; their buckets are all of the same width.
+  const end = bucket.end ? Date.parse(bucket.end) : start + (bucketSeconds || 0) * 1000;
+  const iso = (ms) => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
+  return { from: iso(start), to: iso(end) };
 }
 
 // Date and time of an instant in an IANA zone; the zone name is shown apart.
