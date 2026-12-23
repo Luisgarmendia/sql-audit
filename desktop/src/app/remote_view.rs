@@ -70,8 +70,15 @@ pub(super) fn block_reason(code: &str, message: &str) -> String {
         "agent_unsupported" => {
             "Este agente es demasiado antiguo para las acciones remotas: actualízalo primero."
         }
+        // The server's message carries which reason it is; a refused request
+        // wraps it in the HTTP error text.
         "restart_not_supported" => {
-            "El agente no se ejecuta como servicio: nadie lo volvería a arrancar."
+            let reason = message
+                .split_once("/orders: ")
+                .map_or(message, |(_, detail)| detail);
+            return format!(
+                "Nadie volvería a arrancar el agente si se detiene. Motivo del servidor: {reason}"
+            );
         }
         "inventory_not_supported" => "Este agente no lee el inventario de bases.",
         "order_pending" => "Ya hay una orden en curso para este agente.",
@@ -117,7 +124,15 @@ pub(super) fn progress_line(order: &AgentOrder) -> String {
         "expired" => {
             "Vencido: el agente no lo recogió en 10 minutos; ya no se ejecutará.".to_string()
         }
-        other => format!("Estado: {other}"),
+        "not_possible" => {
+            "No fue posible: el agente siguió en marcha porque nada lo volvería a arrancar."
+                .to_string()
+        }
+        "cancelled" => {
+            "Cancelado: un reinicio reemplazó esta lectura; el agente lee las bases al arrancar."
+                .to_string()
+        }
+        other => format!("Estado que esta consola no reconoce: {other}"),
     }
 }
 
@@ -140,6 +155,41 @@ pub(super) fn agent_for_instance<'a>(agents: &'a [Agent], instance: &str) -> Opt
         .iter()
         .filter(|agent| agent.instance_id == instance && !agent.revoked)
         .min_by_key(|agent| !agent.online)
+}
+
+/// Whether this refresh asks the server again for remote actions.
+fn needs_probe(supported: Option<bool>) -> bool {
+    supported != Some(true)
+}
+
+/// What the confirmation of `action` says.
+fn confirmation(action: RemoteAction, orders: &AgentOrders) -> String {
+    let mut text = action.explanation().to_string();
+    let pending_read = orders.orders.iter().any(|order| {
+        order.action == "read_inventory" && matches!(order.state.as_str(), "requested" | "received")
+    });
+    if action == RemoteAction::Restart && pending_read {
+        text.push_str(" El reinicio reemplaza la lectura de bases pendiente, que queda cancelada; el agente las lee al arrancar.");
+    }
+    text
+}
+
+/// Why a pending self-update waits and what to do, when the agent holds it.
+pub(super) fn update_wait_line(agent: &Agent) -> Option<String> {
+    let why = match agent.update_blocked.as_str() {
+        "" => return None,
+        "not_a_service" => "el agente no se ejecuta como servicio y nadie lo volvería a arrancar. Actualízalo en su servidor o instálalo como servicio.".to_string(),
+        "recovery_not_configured" => "la recuperación del servicio no lo volvería a arrancar. En su servidor: en Windows, sc.exe failureflag y sc.exe failure para SqlAuditAgent$<sufijo>; en Linux, Restart=always en la unidad; o ejecuta el instalador de un paquete nuevo. Después se aplica sola.".to_string(),
+        "recovery_unverified" => "el agente no pudo leer la recuperación de su servicio. Mira la causa en Registros de agentes y corrige sus permisos; se aplica sola cuando pueda comprobarla.".to_string(),
+        other => format!("motivo «{other}». Mira la causa en Registros de agentes."),
+    };
+    Some(match agent.pending_target() {
+        Some(target) => format!(
+            "La actualización a {} espera: {why}",
+            api::version_label(target)
+        ),
+        None => format!("La actualización espera: {why}"),
+    })
 }
 
 pub(super) struct RemotePanel {
@@ -170,10 +220,11 @@ impl ControlPlane {
         self.remote_panel.is_some()
     }
 
-    /// Asks once whether this control plane has remote actions, so an older
-    /// one shows none of them.
+    /// Asks whether this control plane has remote actions, so an older one
+    /// shows none of them. Asked again until it has: it may be upgraded while
+    /// the console is open.
     pub(super) fn probe_remote(&mut self, cx: &mut Context<Self>) {
-        if self.remote_supported.is_some() {
+        if !needs_probe(self.remote_supported) {
             return;
         }
         let (Some(token), Some(agent_id)) = (
@@ -514,7 +565,7 @@ impl ControlPlane {
                     format!("Confirmar: {} (Enter)", action.label())
                 };
                 body = body
-                    .child(line(action.explanation().to_string(), theme().warn))
+                    .child(line(confirmation(action, data), theme().warn))
                     .child(
                         div()
                             .flex()
@@ -604,9 +655,10 @@ impl ControlPlane {
         }
         for order in &data.orders {
             let color = match order.state.as_str() {
+                "requested" | "received" => theme().accent,
                 "done" => theme().success,
-                "expired" => theme().danger,
-                _ => theme().accent,
+                "expired" | "not_possible" => theme().danger,
+                _ => theme().muted,
             };
             body = body.child(
                 div()
@@ -684,7 +736,6 @@ mod tests {
         for (code, word) in [
             ("agent_offline", "desconectado"),
             ("agent_unsupported", "antiguo"),
-            ("restart_not_supported", "servicio"),
             ("inventory_not_supported", "inventario"),
             ("order_pending", "en curso"),
             ("restart_too_soon", "5 minutos"),
@@ -693,6 +744,94 @@ mod tests {
             assert!(block_reason(code, "x").contains(word), "{code}");
         }
         assert_eq!(block_reason("other", "server words"), "server words");
+    }
+
+    #[test]
+    fn a_refused_restart_shows_the_servers_reason() {
+        let why = "the agent could not verify that its service manager would start it again";
+        let line = block_reason("restart_not_supported", why);
+        assert!(
+            line.contains(why) && line.contains("volvería a arrancar"),
+            "{line}"
+        );
+        let sent =
+            format!("El plano de control devolvió HTTP 409 para /api/agents/1/orders: {why}");
+        assert_eq!(block_reason("restart_not_supported", &sent), line);
+    }
+
+    #[test]
+    fn the_newer_final_states_are_said_in_words_and_unknown_ones_neutrally() {
+        let line = progress_line(&order("restart", "not_possible"));
+        assert!(
+            line.starts_with("No fue posible") && line.contains("siguió en marcha"),
+            "{line}"
+        );
+        let line = progress_line(&order("read_inventory", "cancelled"));
+        assert!(
+            line.starts_with("Cancelado") && line.contains("reinicio"),
+            "{line}"
+        );
+        let line = progress_line(&order("restart", "paused"));
+        assert!(
+            line.contains("no reconoce") && line.contains("paused"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn a_restart_says_it_replaces_a_pending_read() {
+        let with = |state: &str| AgentOrders {
+            orders: vec![order("read_inventory", state)],
+            ..AgentOrders::default()
+        };
+        for state in ["requested", "received"] {
+            let text = confirmation(RemoteAction::Restart, &with(state));
+            assert!(text.contains("reemplaza la lectura"), "{state}: {text}");
+        }
+        let text = confirmation(RemoteAction::Restart, &with("done"));
+        assert!(!text.contains("reemplaza"), "{text}");
+        assert!(text.starts_with("El agente se detendrá"));
+    }
+
+    #[test]
+    fn a_held_update_says_why_and_what_to_do() {
+        let agent = |blocked: &str, target: &str| -> Agent {
+            serde_json::from_value(serde_json::json!({
+                "id": "1", "instance_id": "a", "version": "1", "status": "", "online": true,
+                "update_target": target, "update_blocked": blocked,
+            }))
+            .unwrap()
+        };
+        for (code, why, what) in [
+            (
+                "not_a_service",
+                "no se ejecuta como servicio",
+                "como servicio",
+            ),
+            (
+                "recovery_not_configured",
+                "no lo volvería a arrancar",
+                "sc.exe failureflag",
+            ),
+            (
+                "recovery_unverified",
+                "no pudo leer",
+                "Registros de agentes",
+            ),
+            ("new_reason", "new_reason", "Registros de agentes"),
+        ] {
+            let line = update_wait_line(&agent(code, "2.0")).unwrap_or_default();
+            assert!(line.contains("v2.0 espera"), "{code}: {line}");
+            assert!(line.contains(why) && line.contains(what), "{code}: {line}");
+        }
+        assert_eq!(update_wait_line(&agent("", "2.0")), None);
+    }
+
+    #[test]
+    fn support_is_asked_again_until_the_server_has_it() {
+        assert!(needs_probe(None));
+        assert!(needs_probe(Some(false)));
+        assert!(!needs_probe(Some(true)));
     }
 
     #[test]
