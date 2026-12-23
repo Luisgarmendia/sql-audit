@@ -14,6 +14,7 @@ mod host_os;
 mod logs;
 mod mock;
 mod renewal;
+mod secret;
 mod source;
 mod sqlserver;
 mod sqlserver_cursor;
@@ -59,6 +60,10 @@ pub use renewal::{
     generate_csr, install_renewal, parse_client_certificate, renewal_check_delay, renewal_needed,
     validate_renewal_response, ClientCertificate, NewKey, RenewalError, ValidatedRenewal,
     RENEWAL_CHECK_INTERVAL, RENEWAL_CHECK_JITTER, RENEWAL_TIMEOUT, RENEWAL_WINDOW,
+};
+pub use secret::{
+    decrypt as decrypt_secret, encrypt as encrypt_secret, load_or_create_key, read_key,
+    SecretError, ENC_PREFIX, KEY_FILE_NAME,
 };
 pub use source::{Source, SourceError};
 pub use sqlserver::{

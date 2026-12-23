@@ -12,7 +12,7 @@ const DEFAULT_CONTROLD_ADDR: &str = "https://127.0.0.1:50051";
 const DEFAULT_TLS_CERT: &str = "client.crt";
 const DEFAULT_TLS_KEY: &str = "client.key";
 const DEFAULT_TLS_CA: &str = "ca.crt";
-const DEFAULT_INSTANCE_ID: &str = "mock-instance";
+pub(crate) const DEFAULT_INSTANCE_ID: &str = "mock-instance";
 const DEFAULT_BUFFER_PATH: &str = "audit-buffer.dat";
 const DEFAULT_BUFFER_MAX_BYTES: u64 = 64 * 1024 * 1024;
 const DEFAULT_POLL_SECONDS: u64 = 5;
@@ -37,6 +37,7 @@ const FILE_KEYS: &[&str] = &[
     "SQL_AUTH",
     "SQL_USER",
     "SQL_PASSWORD",
+    "SQL_PASSWORD_ENC",
     "SQL_TRUST_CERT",
     "AUDIT_PATH",
     "AUDIT_EXCLUDE",
@@ -197,6 +198,15 @@ pub fn parse_conf(text: &str) -> Result<(BTreeMap<String, String>, Vec<String>)>
     Ok((values, warnings))
 }
 
+/// `INSTANCE_ID` from the file values (the AAD of the encrypted password), else the default.
+pub(crate) fn file_instance_id(values: &BTreeMap<String, String>) -> &str {
+    values
+        .get("INSTANCE_ID")
+        .map(String::as_str)
+        .filter(|v| !v.is_empty())
+        .unwrap_or(DEFAULT_INSTANCE_ID)
+}
+
 fn parse_value(raw: &str) -> String {
     let v = raw.trim();
     if let Some(rest) = v.strip_prefix('"') {
@@ -263,6 +273,25 @@ impl Layers {
         [&self.flags, &self.env, &self.file]
             .iter()
             .any(|map| map.get(key).is_some_and(|v| v.trim().is_empty()))
+    }
+
+    /// The SQL password: a flag or env value, else the file's `SQL_PASSWORD_ENC` decrypted with
+    /// the host key next to the file, else the file's plain `SQL_PASSWORD` (compatibility).
+    fn sql_password(&self) -> Result<Option<String>> {
+        let file_enc = self
+            .file
+            .get(crate::secret::ENC_KEY)
+            .filter(|v| !v.is_empty());
+        match (self.get(&["SQL_PASSWORD"]), file_enc, &self.file_dir) {
+            (Some((v, origin)), _, _) if origin != Origin::File => Ok(Some(v.to_string())),
+            (_, Some(enc), Some(dir)) => {
+                let instance_id = file_instance_id(&self.file);
+                crate::secret::decrypt_password(dir, instance_id, enc)
+                    .map(Some)
+                    .context("SQL_PASSWORD_ENC")
+            }
+            (plain, _, _) => Ok(plain.map(|(v, _)| v.to_string())),
+        }
     }
 
     /// Non-blank value, if any.
@@ -362,7 +391,7 @@ fn build_sql(l: &Layers) -> Result<SqlConnection> {
             SqlAuth::Windows
         }
         Some("sql") => {
-            let (Some(user), Some(password)) = (l.set("SQL_USER"), l.text("SQL_PASSWORD")) else {
+            let (Some(user), Some(password)) = (l.set("SQL_USER"), l.sql_password()?) else {
                 bail!("SQL_USER and SQL_PASSWORD are required when SQL_AUTH=sql");
             };
             if password.is_empty() {
@@ -1108,5 +1137,110 @@ mod tests {
         )
         .is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn sql_conf(password_line: &str) -> String {
+        format!("SOURCE=sqlserver\nINSTANCE_ID=prod-1\nSQL_AUTH=sql\nSQL_USER=u\n{password_line}\nAUDIT_PATH=/a/*.sqlaudit\n")
+    }
+
+    fn password_of(c: &Config) -> String {
+        match &c.sql {
+            Some(SqlConnection::Direct {
+                auth: SqlAuth::Sql { password, .. },
+                ..
+            }) => password.expose().to_string(),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    fn enc_conf(dir: &Path, plain: &str) -> String {
+        crate::secret::rewrite_conf_text(&sql_conf(&format!("SQL_PASSWORD={plain}")), dir).unwrap()
+    }
+
+    fn build_in(dir: &Path, text: &str, env: &[(&str, &str)]) -> Result<Config> {
+        build(&[], env, Some((dir.to_str().unwrap(), text))).map(|i| i.config)
+    }
+
+    #[test]
+    fn encrypted_password_is_decrypted_at_load_and_never_displayed() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = enc_conf(dir.path(), "hunter2");
+        assert!(!text.contains("hunter2"));
+        let c = build_in(dir.path(), &text, &[]).unwrap();
+        assert_eq!(password_of(&c), "hunter2");
+        assert!(!format!("{c:?}").contains("hunter2"));
+    }
+
+    #[test]
+    fn plain_password_still_works_and_env_overrides_encrypted() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = build_in(dir.path(), &sql_conf("SQL_PASSWORD=plain1"), &[]).unwrap();
+        assert_eq!(password_of(&c), "plain1");
+        // An encrypted value that cannot be decrypted is not touched when a higher layer
+        // supplies the password.
+        let c = build_in(
+            dir.path(),
+            &sql_conf("SQL_PASSWORD_ENC=v1:AAAA"),
+            &[("SQLAUDIT_SQL_PASSWORD", "fromenv")],
+        )
+        .unwrap();
+        assert_eq!(password_of(&c), "fromenv");
+    }
+
+    #[test]
+    fn encrypted_password_wins_over_a_plain_line_in_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = format!("{}SQL_PASSWORD=stale\n", enc_conf(dir.path(), "good"));
+        assert_eq!(
+            password_of(&build_in(dir.path(), &text, &[]).unwrap()),
+            "good"
+        );
+    }
+
+    #[test]
+    fn missing_key_fails_at_load_without_leaking_the_value_or_key_bytes() {
+        let with_key = tempfile::tempdir().unwrap();
+        let text = enc_conf(with_key.path(), "hunter2");
+        let enc = text
+            .lines()
+            .find_map(|l| l.strip_prefix("SQL_PASSWORD_ENC="))
+            .unwrap()
+            .to_string();
+        let key = std::fs::read(with_key.path().join(agent_core::KEY_FILE_NAME)).unwrap();
+        let without_key = tempfile::tempdir().unwrap();
+        let e = format!(
+            "{:#}",
+            build_in(without_key.path(), &text, &[]).unwrap_err()
+        );
+        assert!(
+            e.contains("SQL_PASSWORD_ENC") && e.contains("key file"),
+            "{e}"
+        );
+        let leaks = [
+            enc.clone(),
+            enc.trim_start_matches("v1:").to_string(),
+            "hunter2".to_string(),
+            key.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            format!("{key:?}"),
+        ];
+        assert!(leaks.iter().all(|l| !e.contains(l.as_str())), "{e}");
+    }
+
+    #[test]
+    fn undecryptable_password_is_a_clear_error_without_the_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = enc_conf(dir.path(), "hunter2");
+        // Wrong INSTANCE_ID.
+        let moved = text.replace("INSTANCE_ID=prod-1", "INSTANCE_ID=prod-2");
+        let e = format!("{:#}", build_in(dir.path(), &moved, &[]).unwrap_err());
+        assert!(
+            e.contains("SQL_PASSWORD_ENC") && e.contains("cannot decrypt"),
+            "{e}"
+        );
+        assert!(!e.contains("hunter2"));
+        // Missing key file.
+        let empty = tempfile::tempdir().unwrap();
+        let e = format!("{:#}", build_in(empty.path(), &text, &[]).unwrap_err());
+        assert!(e.contains("key file"), "{e}");
     }
 }

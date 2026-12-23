@@ -49,6 +49,20 @@ pub(crate) fn staged_file_name() -> &'static str {
     }
 }
 
+/// Marks a downloaded binary executable (owner, group, others: rwxr-xr-x). No-op on Windows.
+fn make_executable(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
 /// Name of the in-progress download; removed on every failure.
 fn partial_file_name() -> &'static str {
     if cfg!(windows) {
@@ -355,6 +369,8 @@ impl AgentUpdater {
         tokio::fs::rename(partial, staged)
             .await
             .map_err(|source| io_error(staged, source))?;
+        // Created 0644 by the download; the probe and, after the swap, the service run it.
+        make_executable(staged).map_err(|source| io_error(staged, source))?;
         self.verify_version(staged, &info.version).await?;
         let update = StagedUpdate {
             path: staged.to_path_buf(),
@@ -663,6 +679,26 @@ fn to_hex(bytes: &[u8]) -> String {
 mod tests {
     use super::{strictly_newer, ApplyOutcome, ApplyRequest, ApplyStep, APPLY_MAX_ATTEMPTS};
     use std::time::Duration;
+
+    /// A downloaded binary is created 0644: without the exec bit the `--version` probe
+    /// fails and, under systemd, the swapped binary would never start (L3b).
+    #[cfg(unix)]
+    #[test]
+    fn a_staged_binary_becomes_executable() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("agent-bin.staged");
+        std::fs::write(&file, b"bin").unwrap();
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        super::make_executable(&file).unwrap();
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+    }
 
     #[test]
     fn an_apply_request_before_staging_waits_then_rearms_when_staged() {
