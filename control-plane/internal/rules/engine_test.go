@@ -959,24 +959,54 @@ func TestReopenAfterClearBetweenEvaluations(t *testing.T) {
 	if err := f.s.ResolveIncidentBy(ctx, incs[0].ID, "operator", now.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	// 120s interval, 60s window: the whole clear window passed between two
-	// evaluations, so the next evaluation sees no event at all.
-	clearAt := now.Add(120 * time.Second)
-	if err := e.Evaluate(ctx, clearAt); err != nil {
-		t.Fatal(err)
-	}
-	got, err := f.s.GetIncident(ctx, incs[0].ID)
-	if err != nil || got.ClearedAt == nil || !got.ClearedAt.Equal(clearAt) {
-		t.Fatalf("cleared_at = %v, %v, want %v", got.ClearedAt, err, clearAt)
-	}
-	breachAt := now.Add(180 * time.Second)
+	// 120s interval, 60s window: the whole clear window passed between the
+	// resolution and the next evaluation, and the group breaches again before
+	// it, so the window has events but none could have existed during
+	// [closed_at, closed_at+window).
+	breachAt := now.Add(120 * time.Second)
 	f.failures("alice", "i1", 5, breachAt.Add(-time.Second))
 	if err := e.Evaluate(ctx, breachAt); err != nil {
 		t.Fatal(err)
 	}
+	got, err := f.s.GetIncident(ctx, incs[0].ID)
+	if err != nil || got.ClearedAt == nil || !got.ClearedAt.Equal(breachAt) {
+		t.Fatalf("cleared_at = %v, %v, want %v", got.ClearedAt, err, breachAt)
+	}
 	incs, _ = f.s.ListIncidents(ctx, "")
 	if len(incs) != 2 || rec.count() != 2 {
 		t.Fatalf("incidents = %d notifications = %d, want 2 and 2", len(incs), rec.count())
+	}
+}
+
+func TestReopenNotAfterDenseEventsAcrossWindow(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	f.ruleWithWindow(60, 5)
+	f.failures("alice", "i1", 5, now.Add(-time.Second))
+	rec := &recorder{}
+	e := engine(f, rec)
+	if err := e.Evaluate(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	incs, _ := f.s.ListIncidents(ctx, "")
+	if err := f.s.ResolveIncidentBy(ctx, incs[0].ID, "operator", now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	// Dense events across the window: the earliest matching event lies inside
+	// [closed_at, closed_at+window), so no full quiet window is proven.
+	breachAt := now.Add(120 * time.Second)
+	f.failures("alice", "i1", 5, now.Add(63*time.Second))
+	f.failures("alice", "i1", 5, breachAt.Add(-time.Second))
+	if err := e.Evaluate(ctx, breachAt); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.s.GetIncident(ctx, incs[0].ID)
+	if err != nil || got.ClearedAt != nil {
+		t.Fatalf("cleared_at = %v, %v, want nil", got.ClearedAt, err)
+	}
+	incs, _ = f.s.ListIncidents(ctx, "")
+	if len(incs) != 1 || rec.count() != 1 {
+		t.Fatalf("incidents = %d notifications = %d, want 1 and 1", len(incs), rec.count())
 	}
 }
 
