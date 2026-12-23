@@ -52,5 +52,8 @@ jobs:
         with:
           workspaces: agent
       - run: node scripts/ci/agent-service.mjs build
-      - run: sudo -E "$(command -v node)" scripts/ci/agent-service.mjs test
+      # The runner's sudo ignores -E: each variable the test needs is named here.
+      # RUNNER_TEMP is where the build step left its output. root's HOME is its
+      # own and is deliberately not passed.
+      - run: sudo env CI="$CI" PATH="$PATH" RUNNER_TEMP="$RUNNER_TEMP" "$(command -v node)" scripts/ci/agent-service.mjs test
         timeout-minutes: 30
