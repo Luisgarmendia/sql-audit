@@ -87,6 +87,12 @@
 
   let lastToken = untrack(() => refreshToken);
 
+  let mergedRows = $derived(mergeDatabases(inventoryDatabases, databases));
+  let counts = $derived(statusCounts(mergedRows));
+  let filteredDatabases = $derived(
+    filterDatabases(mergedRows, { query: dbSearch, state: counts ? stateFilter : "all" })
+  );
+
   let selectedDatabase = $derived(
     selectedDb ? mergedRows.find((row) => row.key === selectedDb.key) || selectedDb : null
   );

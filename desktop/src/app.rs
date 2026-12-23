@@ -47,6 +47,7 @@ mod logs_view;
 mod noise_view;
 mod notes_view;
 mod recommended_view;
+mod remote_view;
 mod reports_view;
 mod scripts_view;
 pub mod sidebar;
@@ -1867,6 +1868,10 @@ pub struct ControlPlane {
     scripts: Option<scripts_view::ScriptsState>,
     revoke_form: Option<certificates::RevokeForm>,
     certificate_panel: Option<certificates_view::CertificatesPanel>,
+    remote_panel: Option<remote_view::RemotePanel>,
+    /// Whether the control plane has remote actions; unknown until asked.
+    remote_supported: Option<bool>,
+    remote_seq: u64,
     certificate_request: u64,
     save_dialog_open: bool,
     last_save_folder: Option<std::path::PathBuf>,
@@ -1982,6 +1987,9 @@ impl ControlPlane {
             scripts: None,
             revoke_form: None,
             certificate_panel: None,
+            remote_panel: None,
+            remote_supported: None,
+            remote_seq: 0,
             certificate_request: 0,
             save_dialog_open: false,
             last_save_folder: None,
@@ -2497,6 +2505,7 @@ impl ControlPlane {
         if self.view == View::Databases {
             self.refresh_databases_view(cx);
         }
+        self.load_remote(cx);
         if self.view == View::Alarms {
             self.refresh_alarm_incidents(cx);
             self.load_incident_panel(cx);
@@ -2567,6 +2576,9 @@ impl ControlPlane {
                         this.snapshot = Some(snapshot);
                         this.error = None;
                         this.clamp_selections();
+                        if this.view == View::Agents {
+                            this.probe_remote(cx);
+                        }
                         let expanded_missing = match (&this.expanded_event, this.snapshot.as_ref())
                         {
                             (Some(id), Some(snapshot)) => {
@@ -3299,6 +3311,7 @@ impl ControlPlane {
             self.scripts = None;
             self.revoke_form = None;
             self.certificate_panel = None;
+            self.remote_panel = None;
             self.retention_focused = false;
             self.backup_form = None;
             if previous == View::Agents {
@@ -3340,6 +3353,9 @@ impl ControlPlane {
                 self.refresh_archive(cx);
                 self.refresh_ldap(cx);
                 self.refresh_notifications(cx);
+            }
+            if view == View::Agents {
+                self.probe_remote(cx);
             }
             if view == View::Databases {
                 self.refresh_databases_view(cx);
@@ -3925,6 +3941,10 @@ impl ControlPlane {
             self.certificates_key(event, cx);
             return;
         }
+        if self.remote_open() {
+            self.remote_key(event, cx);
+            return;
+        }
         if self.form.is_some() {
             self.on_form_key(event, cx);
             return;
@@ -4126,6 +4146,13 @@ impl ControlPlane {
                 self.open_desktop_logs(logging::LogAction::OpenFile, cx)
             }
             "u" if self.view == View::Agents => self.update_selected_agent(cx),
+            "a" if self.view == View::Agents => self.open_remote_selected(None, cx),
+            "i" if self.view == View::Agents => {
+                self.open_remote_selected(Some(remote_view::RemoteAction::Restart), cx)
+            }
+            "l" if self.view == View::Agents => {
+                self.open_remote_selected(Some(remote_view::RemoteAction::ReadInventory), cx)
+            }
             "j" | "down" => self.move_selection(1, cx),
             "k" | "up" => self.move_selection(-1, cx),
             "enter" => self.activate_selection(cx),
@@ -5783,6 +5810,8 @@ impl ControlPlane {
             container = container.child(self.render_revoke_form(form, cx));
         } else if let Some(panel) = self.certificate_panel.as_ref().filter(|_| admin) {
             container = container.child(self.render_certificates_panel(panel, now, cx));
+        } else if self.remote_open() && !self.unauthorized {
+            container = container.child(self.render_remote_panel(cx));
         } else if let Some(form) = form_for_view {
             container = container.child(self.render_form(form, &self.form_preview, now, cx));
         } else if self.unauthorized {
@@ -6831,6 +6860,7 @@ impl ControlPlane {
             subtitle,
             "Enter o clic en la fila: detalle · u actualiza · c certificados · v revocar · Esc quita filtro/detalle",
         );
+        let remote = self.remote_supported == Some(true);
         let actions = div()
             .flex()
             .items_center()
@@ -6853,7 +6883,28 @@ impl ControlPlane {
                     theme().danger,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.open_revoke_form(cx))),
-            );
+            )
+            .children((remote && self.can_mutate()).then(|| {
+                action_button("agents-restart", "Reiniciar agente (i)", theme().text).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.open_remote_selected(Some(remote_view::RemoteAction::Restart), cx)
+                    }),
+                )
+            }))
+            .children((remote && self.can_mutate()).then(|| {
+                action_button("agents-read", "Leer bases ahora (l)", theme().text).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.open_remote_selected(
+                            Some(remote_view::RemoteAction::ReadInventory),
+                            cx,
+                        )
+                    }),
+                )
+            }))
+            .children(remote.then(|| {
+                action_button("agents-orders", "Órdenes (a)", theme().text)
+                    .on_click(cx.listener(|this, _, _, cx| this.open_remote_selected(None, cx)))
+            }));
         let table_head = table_head_actions(
             &[
                 ("AGENTE", None),
@@ -7883,6 +7934,9 @@ impl ControlPlane {
         if self.certificate_panel.is_some() {
             return "Esc cerrar · F2 tema";
         }
+        if self.remote_open() {
+            return "i reiniciar · l leer bases · Enter confirmar · c copiar comando · r actualizar · Esc volver · F2 tema";
+        }
         if self.form.is_some() {
             return "escribe/espacio/clic editar · Tab/↑↓ campo · Enter/clic Guardar · Esc/clic Cancelar · F2 tema";
         }
@@ -7911,7 +7965,7 @@ impl ControlPlane {
             if self.tables.open_database.is_some() {
                 return "j/k seleccionar · Enter columnas · f seguir/editar · d dejar de seguir · t rango · v eventos · s script · / buscar · Esc volver · F2 tema";
             }
-            return "j/k seleccionar · Enter abrir tablas · / buscar · r actualizar · F2 tema · 1-9 vistas · Ctrl+B panel · q salir";
+            return "j/k seleccionar · Enter abrir tablas · / buscar · e estado · l leer bases · r actualizar · F2 tema · 1-9 vistas · Ctrl+B panel · q salir";
         }
         match self.view {
             View::Dashboard => {
@@ -7924,7 +7978,7 @@ impl ControlPlane {
                 "clic o j/k seleccionar · Enter detalles · / buscar · F2 tema · 1-9 vistas · Ctrl+B panel · r actualizar · q salir"
             }
             View::Agents => {
-                "clic o j/k seleccionar · u actualizar agente seleccionado · c certificados · v revocar · F2 tema · 1-9 vistas · Ctrl+B panel · r actualizar · q salir"
+                "clic o j/k seleccionar · u actualizar agente seleccionado · i reiniciar · l leer bases · a órdenes · c certificados · v revocar · F2 tema · 1-9 vistas · Ctrl+B panel · r actualizar · q salir"
             }
             View::Instances => {
                 "clic o j/k seleccionar · Enter auditoría · botones o n añadir · e editar · p preparar · s scripts · c certificados · v revocar · F2 tema · 1-9 · Ctrl+B panel · q salir"
@@ -9418,13 +9472,35 @@ fn attribution_rows(event: &Event) -> Vec<(&'static str, String)> {
     if let Some(value) = target {
         rows.push(("Destinatario", value));
     }
+    // SQL Server fills the counts and the duration only on completed batch
+    // and RPC events; elsewhere their zero means "not reported".
+    let counted = ["BATCH_COMPLETED", "RPC_COMPLETED"]
+        .iter()
+        .any(|suffix| event.action.ends_with(suffix));
+    let mut unreported = None;
     for (label, key) in [
         ("Filas afectadas", "affected_rows"),
         ("Filas devueltas", "response_rows"),
         ("Duración (ms)", "duration_milliseconds"),
-        ("Host", "host_name"),
-        ("Transacción", "transaction_id"),
     ] {
+        match text(key) {
+            Some(value) if !counted && value == "0" => {
+                unreported.get_or_insert(rows.len());
+            }
+            Some(value) => rows.push((label, value)),
+            None => {}
+        }
+    }
+    if let Some(position) = unreported {
+        rows.insert(
+            position,
+            (
+                "Filas y duración",
+                "SQL Server no informa este dato en este tipo de evento".to_string(),
+            ),
+        );
+    }
+    for (label, key) in [("Host", "host_name"), ("Transacción", "transaction_id")] {
         if let Some(value) = text(key) {
             rows.push((label, value));
         }
@@ -12695,10 +12771,50 @@ mod tests {
     }
 
     #[test]
+    fn zeros_the_server_never_fills_are_replaced_by_one_note() {
+        let mut event = sample_event();
+        event.raw = serde_json::json!({
+            "affected_rows": 0, "response_rows": 0, "duration_milliseconds": 0,
+            "host_name": "WS01"
+        })
+        .to_string();
+        let untouched = raw_json_text(&event);
+        event.action = "SELECT".to_string();
+        assert_eq!(
+            attribution_rows(&event),
+            vec![
+                (
+                    "Filas y duración",
+                    "SQL Server no informa este dato en este tipo de evento".to_string()
+                ),
+                ("Host", "WS01".to_string()),
+            ]
+        );
+        assert_eq!(raw_json_text(&event), untouched);
+        for action in [
+            "BATCH_COMPLETED",
+            "RPC_COMPLETED",
+            "SENSITIVE_BATCH_COMPLETED",
+        ] {
+            event.action = action.to_string();
+            let rows = attribution_rows(&event);
+            assert_eq!(rows.len(), 4, "{action}");
+            assert_eq!(rows[0], ("Filas afectadas", "0".to_string()));
+        }
+        // A non-zero value is always shown; the zeros still get the note.
+        event.action = "SELECT".to_string();
+        event.raw = serde_json::json!({"affected_rows": 0, "response_rows": 7}).to_string();
+        let labels: Vec<&str> = attribution_rows(&event).iter().map(|row| row.0).collect();
+        assert_eq!(labels, ["Filas y duración", "Filas devueltas"]);
+    }
+
+    #[test]
     fn attribution_rows_show_only_present_labeled_values() {
         let mut event = sample_event();
         assert!(attribution_rows(&event).is_empty());
 
+        // Counts are real on this action, zero included.
+        event.action = "BATCH_COMPLETED".to_string();
         event.raw = serde_json::json!({
             "session_server_principal_name": "bob",
             "database_principal_name": "dbo",
