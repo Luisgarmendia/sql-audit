@@ -1,5 +1,6 @@
 use super::*;
 use std::cell::RefCell;
+use std::time::Duration;
 
 struct Fake {
     settings: RefCell<FailureSettings>,
@@ -12,6 +13,8 @@ fn fake(non_crash_flag: bool, actions: &[FailureAction]) -> Fake {
         settings: RefCell::new(FailureSettings {
             non_crash_flag,
             actions: actions.to_vec(),
+            start_disabled: false,
+            longest_restart_delay: Duration::from_secs(5),
         }),
         can_write: true,
         unreadable: false,
@@ -117,4 +120,50 @@ fn systemd_restarts_only_its_own_unit_with_restart_always_or_on_failure() {
         Some("b.service")
     );
     assert_eq!(own_unit("0::/user.slice/session-1.scope\n"), None);
+}
+
+#[test]
+fn repair_never_changes_an_administrators_choice_nor_arms_it() {
+    for actions in [
+        &[Other, Other, Other][..],
+        &[Nothing, Nothing, Nothing],
+        &[Restart, Restart, Nothing],
+        &[Restart, Other],
+    ] {
+        let svc = fake(false, actions);
+        assert!(repair_windows(&svc).is_empty(), "{actions:?}");
+        let after = svc.settings.borrow();
+        assert!(!after.non_crash_flag, "{actions:?}");
+        assert_eq!(after.actions, actions);
+    }
+}
+
+#[test]
+fn windows_that_would_not_or_not_soon_start_it_is_not_verified() {
+    let svc = fake(true, &[Restart]);
+    svc.settings.borrow_mut().start_disabled = true;
+    assert_eq!(check_windows(&svc), NOT_CONFIGURED);
+    for (delay, want) in [(300, Ok(())), (301, NOT_CONFIGURED)] {
+        let svc = fake(true, &[Restart]);
+        svc.settings.borrow_mut().longest_restart_delay = Duration::from_secs(delay);
+        assert_eq!(check_windows(&svc), want, "{delay}");
+    }
+}
+
+#[test]
+fn systemd_excluding_the_agents_exit_status_is_not_verified() {
+    let show = |prevent: &str, success: &str| {
+        format!(
+            "MainPID=42\nRestart=on-failure\nRestartPreventExitStatus={prevent}\nSuccessExitStatus={success}\n"
+        )
+    };
+    assert_eq!(check_systemd(&show("", ""), 42), Ok(()));
+    assert_eq!(check_systemd(&show("2 10 SIGKILL", "143"), 42), Ok(()));
+    for (prevent, success) in [("1", ""), ("2 FAILURE", ""), ("", "1"), ("", "SIGTERM 1")] {
+        assert_eq!(
+            check_systemd(&show(prevent, success), 42),
+            NOT_CONFIGURED,
+            "{prevent:?} {success:?}"
+        );
+    }
 }

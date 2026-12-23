@@ -196,9 +196,6 @@ mod windows {
             .context("starting the async runtime")?;
         let handle = *handle;
         let stopped = async move {
-            handle
-                .set_service_status(status(ServiceState::Running, ServiceExitCode::Win32(0)))
-                .context("reporting Running")?;
             stop_rx
                 .wait_for(|stop| *stop)
                 .await
@@ -209,7 +206,12 @@ mod windows {
                 .context("reporting StopPending")?;
             Ok(())
         };
-        // Before the pipeline: an update rollback at startup needs the recovery too.
+        // Running is reported first: the SCM names this process as the service's
+        // only from then on, and the guard needs that to read its own settings.
+        // It comes before the pipeline, whose startup rollback asks the guard.
+        handle
+            .set_service_status(status(ServiceState::Running, ServiceExitCode::Win32(0)))
+            .context("reporting Running")?;
         let guard = crate::platform::service_guard(name);
         runtime.block_on(runner::run(invocation.config, logs, stopped, guard))
     }

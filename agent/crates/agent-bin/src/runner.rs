@@ -125,16 +125,9 @@ pub async fn run(
     };
     if let Some(applier) = &applier {
         if let StartupAction::Rollback { attempts } = applier.on_start() {
-            match guard() {
-                Ok(()) => {
-                    tracing::error!(attempts, "agent update did not start cleanly; rolling back");
-                    return finish_rollback(applier);
-                }
-                Err(blocker) => tracing::error!(
-                    attempts,
-                    blocker = ?blocker,
-                    "agent update did not start cleanly; not rolling back because nothing would start the agent again"
-                ),
+            tracing::error!(attempts, "agent update did not start cleanly; rolling back");
+            if let Some(exit) = startup_rollback(&guard, || applier.rollback()) {
+                return exit;
             }
         }
     }
@@ -177,6 +170,29 @@ pub async fn run(
             return exit;
         }
     }
+}
+
+/// Rolls back a version that did not start cleanly; `Some` ends the process.
+///
+/// The swap comes first, whatever `guard` says: the running version is likely
+/// about to crash, and the previous binary must already be on disk when it does.
+/// The process only exits when something will start it again.
+fn startup_rollback(
+    guard: &RestartGuard,
+    rollback: impl FnOnce() -> Result<(), ApplyError>,
+) -> Option<Result<()>> {
+    let swapped = rollback();
+    if let Err(blocker) = guard() {
+        match swapped {
+            Ok(()) => tracing::error!(
+                blocker = ?blocker,
+                "previous agent version restored; it takes effect at the next start because nothing is verified to start the agent again"
+            ),
+            Err(error) => tracing::error!(%error, "agent update rollback failed"),
+        }
+        return None;
+    }
+    Some(rolled_back(swapped))
 }
 
 /// Acts on a pipeline trigger; `Some` ends the process. It only ends when `guard`
@@ -222,7 +238,11 @@ fn on_trigger(
 }
 
 fn finish_rollback(applier: &SelfApplier) -> Result<()> {
-    match applier.rollback() {
+    rolled_back(applier.rollback())
+}
+
+fn rolled_back(swapped: Result<(), ApplyError>) -> Result<()> {
+    match swapped {
         Ok(()) => anyhow::bail!(
             "agent update rolled back to the previous binary; exiting so service recovery restarts it"
         ),
@@ -567,6 +587,34 @@ mod tests {
             assert!(outcome.is_none());
         }
         assert_eq!(state(&actions), AgentOrderState::Refused);
+    }
+
+    #[test]
+    fn a_startup_rollback_swaps_first_and_exits_only_when_it_will_be_started_again() {
+        for (verified, exits) in [(true, true), (false, false)] {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let asked = calls.clone();
+            let guard: RestartGuard = Arc::new(move || {
+                asked.lock().unwrap().push("guard");
+                if verified {
+                    Ok(())
+                } else {
+                    Err(RestartBlocker::RecoveryUnverified)
+                }
+            });
+            let outcome = startup_rollback(&guard, || {
+                calls.lock().unwrap().push("swap");
+                Ok(())
+            });
+            assert_eq!(outcome.is_some_and(|r| r.is_err()), exits);
+            // A version about to crash must already be gone from disk.
+            assert_eq!(*calls.lock().unwrap(), ["swap", "guard"]);
+        }
+        let failed = || Err(ApplyError::Swap("locked".into()));
+        let verified: RestartGuard = Arc::new(|| Ok(()));
+        assert!(startup_rollback(&verified, failed).is_some_and(|r| r.is_err()));
+        let blocked: RestartGuard = Arc::new(|| Err(RestartBlocker::NotAService));
+        assert!(startup_rollback(&blocked, failed).is_none());
     }
 
     #[test]
