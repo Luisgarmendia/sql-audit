@@ -5,6 +5,7 @@
 import { notifyEn, notifyEs } from "./i18n.notify.js";
 import { archiveEn, archiveEs } from "./i18n.archive.js";
 import { alertsEn, alertsEs } from "./i18n.alerts.js";
+import { actionsEn, actionsEs } from "./i18n.actions.js";
 
 const STORAGE_KEY = "sqlaudit.lang";
 
@@ -1312,6 +1313,7 @@ export const en = {
   ...notifyEn,
   ...alertsEn,
   ...archiveEn,
+  ...actionsEn,
 };
 
 export const es = {
@@ -2618,6 +2620,7 @@ export const es = {
   ...notifyEs,
   ...alertsEs,
   ...archiveEs,
+  ...actionsEs,
 };
 
 export const dictionaries = { en, es };
