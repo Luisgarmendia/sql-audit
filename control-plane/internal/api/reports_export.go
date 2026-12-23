@@ -119,6 +119,15 @@ func (r reportRangeResponse) localPtr(v *string) string {
 	return r.local(*v)
 }
 
+// fileDays are the days in the export file name: the requested local days, the
+// local days of a range preset or the UTC days of from and to.
+func (r reportRangeResponse) fileDays() (string, string) {
+	if r.window.FirstDay != "" {
+		return r.window.FirstDay, r.window.LastDay
+	}
+	return r.fileDay(r.From), r.fileDay(r.To)
+}
+
 // fileDay is the day of a bound in file names: the local day for a range
 // preset, the UTC day for from and to.
 func (r reportRangeResponse) fileDay(v string) string {
@@ -219,7 +228,8 @@ func (s *server) handleReportExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-%s-%s.%s"`, kind, doc.rng.fileDay(doc.rng.From), doc.rng.fileDay(doc.rng.To), format))
+	first, last := doc.rng.fileDays()
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-%s-%s.%s"`, kind, first, last, format))
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(buf.Bytes())

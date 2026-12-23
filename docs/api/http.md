@@ -774,6 +774,24 @@ parameters and `instance` (optional).
   required. They accept RFC3339 or `YYYY-MM-DD`; a date-only `from` is 00:00 UTC
   and a date-only `to` covers that whole UTC day, whatever the zone. The range
   must be at most 366 days and `to` must be after `from`.
+- `from_day`/`to_day`: local days of `timezone`, `YYYY-MM-DD`, `to_day`
+  included: from the local midnight that starts `from_day` to the one that ends
+  `to_day`, so a DST day lasts 23 or 25 hours. Sending either with `range`,
+  `from` or `to` is 400 `from_day and to_day cannot be combined with range, from
+  or to`. Other errors: `from_day is required`, `to_day is required`,
+  `from_day must be YYYY-MM-DD`, `to_day must be YYYY-MM-DD`, `to_day must not
+  be before from_day` and `range must be at most 366 days`. The previous period
+  is the same number of local days immediately before.
+
+**Local times.** A field named `<field>_local` carries the same instant as
+`<field>`, as RFC3339 with the offset of the report zone (`Z` when the offset is
+zero); `<field>` itself stays UTC. They are:
+`range.from_local`, `to_local`, `previous_from_local`, `previous_to_local`;
+`summary.first_seen_local`, `last_seen_local`; the same pair in each
+`by_instance` row; `rows[].occurred_at_local`; and `created_at_local`,
+`range_from_local`, `range_to_local` of a decision. A summary or instance
+`_local` field is `null` when its field is; the decision range ones are omitted
+when the decision has no range.
 
 Unknown query parameters are 400 `unknown parameter: <name>`
 (`reports.RejectUnknown`). Every report response is
@@ -796,7 +814,8 @@ errors apply unchanged and unknown parameters are rejected. The response is an
 attachment with `Content-Type` `text/csv; charset=utf-8` or `application/pdf`,
 `Cache-Control: no-store` and
 `Content-Disposition: attachment; filename="<kind>-<from>-<to>.<ext>"` (the day
-of each bound: local with `range`, UTC with `from`/`to`). Top list sections end
+of each bound: local with `range`, UTC with `from`/`to`; with
+`from_day`/`to_day`, those two days). Top list sections end
 in `(Top 10)`; a cut per-instance section is named
 `Por instancia (truncado: 100 de N)`.
 CSV is machine readable: UTF-8 with CRLF records and RFC 4180 quoting, every
@@ -868,7 +887,10 @@ range_from, range_to}` (`reportDecisionRequest`). `scope` is `principal`,
 characters; `range_from`/`range_to` are optional but must be sent together.
 The author is the session display name (or the admin-token label) and
 `created_at` comes from the server clock. `GET` filters by `scope`, `subject`,
-`status`, `pending`, `limit` (default 50, max 200) and `offset`; `pending=true`
+`status`, `pending`, `limit` (default 50, max 200) and `offset`, and takes an
+optional `timezone` (validated as above, empty means the default) that adds the
+decision `_local` fields; without it the items have none, as in the `POST`
+answer. `pending=true`
 keeps only the latest decision of each subject when it is still
 `requiere_accion` and cannot be combined with `status`. The response is
 `{items, total, limit, offset}`. Validation errors are 400 and leave the stored

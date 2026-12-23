@@ -4349,15 +4349,16 @@ impl ReportFormat {
     }
 }
 
-/// Filters shared by the report endpoints. `range` (or `from`/`to`),
+/// Filters shared by the report endpoints. `range` (or `from_day`/`to_day`),
 /// `instance` and `timezone` come from the range bar; the rest belongs to one
 /// report kind.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReportQuery {
-    pub from: String,
-    pub to: String,
+    /// Custom range as local days of `timezone`, both included.
+    pub from_day: String,
+    pub to_day: String,
     /// Named range (`today`, `7d`, `30d`); the server resolves it and rejects
-    /// it together with `from`/`to`.
+    /// it together with the days.
     pub range: Option<String>,
     pub instance: Option<String>,
     pub principal: Option<String>,
@@ -4371,8 +4372,8 @@ impl ReportQuery {
         if self.range.is_some() {
             push_param(query, "range", self.range.as_deref());
         } else {
-            push_param(query, "from", Some(self.from.as_str()));
-            push_param(query, "to", Some(self.to.as_str()));
+            push_param(query, "from_day", Some(self.from_day.as_str()));
+            push_param(query, "to_day", Some(self.to_day.as_str()));
         }
         push_param(query, "instance", self.instance.as_deref());
         push_param(query, "timezone", self.timezone.as_deref());
@@ -4428,6 +4429,12 @@ pub struct ReportRange {
     pub previous_from: String,
     pub previous_to: String,
     pub timezone: String,
+    /// The `_local` fields carry the same instant as their UTC twin in the
+    /// report zone; empty from a server that does not send them.
+    pub from_local: String,
+    pub to_local: String,
+    pub previous_from_local: String,
+    pub previous_to_local: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
@@ -4446,6 +4453,8 @@ pub struct ReportSummary {
     pub first_seen: Option<String>,
     #[serde(default)]
     pub last_seen: Option<String>,
+    pub first_seen_local: Option<String>,
+    pub last_seen_local: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
@@ -4518,6 +4527,9 @@ pub struct ReportDecision {
     pub author: String,
     #[serde(default)]
     pub created_at: String,
+    pub range_from_local: Option<String>,
+    pub range_to_local: Option<String>,
+    pub created_at_local: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
@@ -4592,6 +4604,7 @@ pub struct RiskRow {
     pub action: String,
     #[serde(default)]
     pub reason: String,
+    pub occurred_at_local: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
@@ -4698,9 +4711,17 @@ pub fn fetch_report_decisions(
     token: &str,
     tls: &TlsConfig,
     path: &str,
+    timezone: &str,
 ) -> Result<DecisionsPage, FetchError> {
     let agent = tls.agent(Duration::from_secs(10));
-    get_json(&agent, base, token, path)
+    let local = format!("{path}&timezone={}", encode_query_value(timezone));
+    match get_json(&agent, base, token, &local) {
+        // A server without local times rejects the parameter.
+        Err(FetchError::Other(message)) if message.contains("unknown parameter: timezone") => {
+            get_json(&agent, base, token, path)
+        }
+        answer => answer,
+    }
 }
 
 pub fn create_report_decision(
@@ -7889,6 +7910,38 @@ Connection: close
                 "GET /api/update HTTP/1.1"
             ]
         );
+    }
+
+    #[test]
+    fn decisions_ask_for_local_times_and_accept_an_older_server() {
+        const PAGE: &str = r#"{"items":[],"total":0,"limit":50,"offset":0}"#;
+        const OLD: &str = r#"{"error":"unknown parameter: timezone"}"#;
+        let fetch = |base: &str| {
+            fetch_report_decisions(
+                base,
+                "tok",
+                &TlsConfig::default(),
+                "/api/reports/decisions?limit=50",
+                "America/Tegucigalpa",
+            )
+        };
+        let asked = "GET /api/reports/decisions?limit=50&timezone=America%2FTegucigalpa HTTP/1.1";
+        let (base, server) = serve(vec![(200, PAGE)]);
+        assert!(fetch(&base).is_ok());
+        assert_eq!(server.join().unwrap(), vec![asked]);
+        let (base, server) = serve(vec![(400, OLD), (200, PAGE)]);
+        assert!(fetch(&base).is_ok());
+        assert_eq!(
+            server.join().unwrap(),
+            vec![asked, "GET /api/reports/decisions?limit=50 HTTP/1.1"]
+        );
+        // Any other rejection is reported, not retried.
+        let (base, server) = serve(vec![(
+            400,
+            r#"{"error":"timezone must be a valid IANA time zone"}"#,
+        )]);
+        assert!(fetch(&base).is_err());
+        assert_eq!(server.join().unwrap().len(), 1);
     }
 
     #[test]
