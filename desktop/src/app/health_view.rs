@@ -2,6 +2,7 @@
 //! the Panel card rows, the sidebar / status-bar counts and the Agents detail.
 //! The pure part is unit tested; the rendering is at the end of the file.
 
+use super::health_detail;
 use crate::api::{Agent, AuditHealth};
 use crate::format;
 
@@ -92,6 +93,19 @@ pub fn reason_text(agent: &Agent) -> String {
             None => reason.message.clone(),
         },
         "no_data" => no_data,
+        code if super::health_detail::is_drift(code) => {
+            let others = health
+                .reasons
+                .iter()
+                .skip(1)
+                .filter(|other| super::health_detail::is_drift(&other.code))
+                .count();
+            if others == 0 {
+                reason.message.clone()
+            } else {
+                format!("{} (+{others} más de configuración)", reason.message)
+            }
+        }
         _ => reason.message.clone(),
     }
 }
@@ -343,7 +357,12 @@ fn detail_line(text: String, color: u32, bold: bool) -> Div {
 
 /// Audit health detail under an agent row: reasons, then every audit path
 /// with its status, lag, free disk and last read error.
-pub(super) fn render_agent_detail(agent: &Agent, now: DateTime<Utc>) -> Div {
+pub(super) fn render_agent_detail(
+    agent: &Agent,
+    now: DateTime<Utc>,
+    uncovered_only: bool,
+    cx: &mut Context<ControlPlane>,
+) -> Div {
     let mut block = div()
         .flex()
         .flex_col()
@@ -354,7 +373,11 @@ pub(super) fn render_agent_detail(agent: &Agent, now: DateTime<Utc>) -> Div {
         .border_color(rgb(theme().line))
         .bg(rgb(theme().bg2));
     let status = status_of(agent);
-    let Some(health) = agent.health.as_ref().filter(|h| !h.audits.is_empty()) else {
+    let Some(health) = agent
+        .health
+        .as_ref()
+        .filter(|_| health_detail::has_detail(agent))
+    else {
         return block.child(detail_line(
             "Sin datos de salud: el agente aún no ha informado (agente antiguo o recién conectado)."
                 .to_string(),
@@ -371,12 +394,30 @@ pub(super) fn render_agent_detail(agent: &Agent, now: DateTime<Utc>) -> Div {
         status_color(status),
         true,
     ));
-    for reason in &health.reasons {
+    let (drift, other): (Vec<_>, Vec<_>) = health
+        .reasons
+        .iter()
+        .partition(|reason| health_detail::is_drift(&reason.code));
+    for reason in other {
         block = block.child(detail_line(
             format!("• {}", reason.message),
-            status_color(status),
+            status_color(health_detail::reason_severity(&reason.code)),
             false,
         ));
+    }
+    if !drift.is_empty() {
+        block = block.child(detail_line(
+            "Configuración de la auditoría en SQL Server:".to_string(),
+            theme().text,
+            true,
+        ));
+        for reason in drift {
+            block = block.child(detail_line(
+                format!("  • {}", reason.message),
+                status_color(health_detail::reason_severity(&reason.code)),
+                false,
+            ));
+        }
     }
     for audit in &health.audits {
         let mut lines = audit_detail(audit).into_iter();
@@ -388,6 +429,45 @@ pub(super) fn render_agent_detail(agent: &Agent, now: DateTime<Utc>) -> Div {
             item = item.child(detail_line(format!("  {line}"), theme().muted, false));
         }
         block = block.child(item);
+    }
+    if let Some(summary) = health_detail::coverage_summary(&health.followed_coverage) {
+        let label = if uncovered_only {
+            "Ver todas"
+        } else {
+            "Solo sin cubrir"
+        };
+        block = block.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.0))
+                .pt(px(4.0))
+                .child(detail_line(summary, theme().text, true))
+                .child(
+                    action_button(
+                        SharedString::from(format!("coverage-filter-{}", agent.id)),
+                        label,
+                        theme().accent,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.coverage_uncovered_only = !this.coverage_uncovered_only;
+                        cx.notify();
+                    })),
+                ),
+        );
+        let rows = health_detail::coverage_rows(&health.followed_coverage, uncovered_only);
+        if rows.is_empty() {
+            block = block.child(detail_line(
+                "  Todas las tablas seguidas están cubiertas.".to_string(),
+                theme().success,
+                false,
+            ));
+        }
+        for (text, covered) in rows {
+            let color = if covered { theme().muted } else { theme().warn };
+            block = block.child(detail_line(format!("  {text}"), color, false));
+        }
     }
     block
 }
@@ -626,6 +706,38 @@ mod tests {
         // An unknown code falls back to the server's own message.
         let other = json!({"status":"warn","reasons":[{"code":"new_thing","message":"Algo nuevo","path":"p"}],"audits":[]});
         assert_eq!(reason_text(&agent("a", "i", Some(other))), "Algo nuevo");
+    }
+
+    #[test]
+    fn evasion_reasons_show_their_message_and_count_the_other_drift_findings() {
+        let offline = json!({"status":"critical","reasons":[
+            {"code":"agent_offline","message":"Agente sin reportar desde hace 12 min","path":""}],
+            "audits":[],"reported_at":"2026-01-01T00:00:00Z"});
+        assert_eq!(
+            reason_text(&agent("a", "i", Some(offline))),
+            "Agente sin reportar desde hace 12 min"
+        );
+        let drift = json!({"status":"critical","reasons":[
+            {"code":"audit_drift","message":"Falta el grupo AUDIT_CHANGE_GROUP en la especificación del servidor","path":""},
+            {"code":"audit_drift","message":"La especificación SqlAuditPlatform_DB está deshabilitada en evodb","path":""},
+            {"code":"audit_drift_extra","message":"Grupo adicional X en la especificación del servidor","path":""},
+            {"code":"lag","message":"Sin eventos nuevos hace 42 min","path":"D:/a"}],"audits":[]});
+        assert_eq!(
+            reason_text(&agent("a", "i", Some(drift))),
+            "Falta el grupo AUDIT_CHANGE_GROUP en la especificación del servidor (+2 más de configuración)"
+        );
+        let single = json!({"status":"critical","reasons":[
+            {"code":"audit_drift","message":"Falta la especificación de xp_cmdshell en master","path":""}],"audits":[]});
+        assert_eq!(
+            reason_text(&agent("a", "i", Some(single))),
+            "Falta la especificación de xp_cmdshell en master"
+        );
+        let unknown = json!({"status":"warn","reasons":[
+            {"code":"drift_unknown","message":"Sin permiso para verificar la configuración","path":""}],"audits":[]});
+        assert_eq!(
+            reason_text(&agent("a", "i", Some(unknown))),
+            "Sin permiso para verificar la configuración"
+        );
     }
 
     #[test]
