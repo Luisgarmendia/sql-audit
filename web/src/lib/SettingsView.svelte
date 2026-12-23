@@ -10,8 +10,13 @@
   import ChannelsSettings from "./ChannelsSettings.svelte";
   import DeliveriesSettings from "./DeliveriesSettings.svelte";
   import HealthSettings from "./HealthSettings.svelte";
+  import ArchiveSettings from "./ArchiveSettings.svelte";
+  import { indexStatus, lateRowsStatus, validateHotDays } from "./storageSettings.js";
 
-  let { refreshToken = 0 } = $props();
+  let { refreshToken = 0, onConsult } = $props();
+
+  let idx = $derived(indexStatus(storage));
+  let late = $derived(lateRowsStatus(storage));
 
   let nowTick = $state(Date.now());
   onMount(() => {
@@ -84,12 +89,12 @@
     event.preventDefault();
     saveError = "";
     saveNotice = "";
-    const value =
-      retention === "" || retention === null || retention === undefined ? NaN : Number(retention);
-    if (!Number.isInteger(value) || value < 0) {
-      saveError = t("settings.retentionInvalid");
+    const check = validateHotDays(retention);
+    if (!check.ok) {
+      saveError = t("settings.retentionErr." + check.error);
       return;
     }
+    const value = check.value;
     saving = true;
     try {
       const res = await apiJSON("/api/storage", {
@@ -264,6 +269,25 @@
           <p class="c-faint setting-note">{t("settings.noEvents")}</p>
         {/if}
       </article>
+      <article class="panel setting-card">
+        <h3 class="section-title">{t("settings.indexTitle")}</h3>
+        <p class={"setting-value index-" + idx.state} role="status">{t(idx.key, idx.vars)}</p>
+        {#if idx.state === "building"}
+          <progress class="index-progress" max="100" value={idx.vars.percent} aria-label={t("settings.indexTitle")}></progress>
+        {/if}
+        {#if idx.state === "building" || idx.state === "ready" || idx.state === "unavailable"}
+          <p class="c-faint setting-note">
+            {t("settings.indexNote" + idx.state[0].toUpperCase() + idx.state.slice(1))}
+          </p>
+        {/if}
+      </article>
+      {#if late.pending}
+        <article class="panel setting-card">
+          <h3 class="section-title">{t("settings.lateRowsTitle")}</h3>
+          <p class="setting-value">{t("settings.lateRowsValue", { count: fmtNumber(late.rows) })}</p>
+          <p class="c-faint setting-note">{t("settings.lateRowsNote")}</p>
+        </article>
+      {/if}
     </div>
 
     <div class="section-head">
@@ -276,10 +300,12 @@
           <input
             type="number"
             min="0"
+            max="3650"
             step="1"
             inputmode="numeric"
             bind:value={retention}
-            aria-describedby="retention-help"
+            aria-invalid={saveError ? "true" : undefined}
+            aria-describedby={"retention-help" + (saveError ? " retention-error" : "")}
           />
           <small id="retention-help">{t("settings.retentionHelp")}</small>
         </label>
@@ -289,7 +315,7 @@
           </button>
         </div>
       </form>
-      {#if saveError}<p class="form-error" role="alert">{saveError}</p>{/if}
+      {#if saveError}<p id="retention-error" class="form-error" role="alert">{saveError}</p>{/if}
       {#if saveNotice}<p class="form-ok" role="status">{saveNotice}</p>{/if}
     </section>
 
@@ -357,6 +383,8 @@
     </section>
   {/if}
 
+  <ArchiveSettings {refreshToken} {onConsult} />
+
   <SmtpSettings />
 
   <ChannelsSettings {refreshToken} />
@@ -394,6 +422,9 @@
     font-size: 12px;
     font-weight: 500;
     overflow-wrap: anywhere;
+  }
+  .index-progress {
+    width: 100%;
   }
   .setting-note {
     margin: 0;

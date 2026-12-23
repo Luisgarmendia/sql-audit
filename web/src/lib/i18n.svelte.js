@@ -3,6 +3,7 @@
 // choice exists in localStorage["sqlaudit.lang"]).
 
 import { notifyEn, notifyEs } from "./i18n.notify.js";
+import { archiveEn, archiveEs } from "./i18n.archive.js";
 
 const STORAGE_KEY = "sqlaudit.lang";
 
@@ -899,9 +900,6 @@ export const en = {
   "settings.newestEvent": "Newest event",
   "settings.noEvents": "No events",
   "settings.retentionTitle": "Retention",
-  "settings.retentionLabel": "Retention (days)",
-  "settings.retentionHelp": "0 = keep forever. Cleanup runs hourly.",
-  "settings.retentionInvalid": "Retention must be 0 or a whole number ≥ 1",
   "settings.retentionSaved": "Retention updated.",
   "settings.retentionSaveFailed": "Could not save retention",
   "settings.backupTitle": "Backup",
@@ -1163,6 +1161,7 @@ export const en = {
   "incident.noteFailed": "Could not add note",
   "alarms.details": "details",
   ...notifyEn,
+  ...archiveEn,
 };
 
 export const es = {
@@ -2058,9 +2057,6 @@ export const es = {
   "settings.newestEvent": "Evento más reciente",
   "settings.noEvents": "Sin eventos",
   "settings.retentionTitle": "Retención",
-  "settings.retentionLabel": "Retención (días)",
-  "settings.retentionHelp": "0 = conservar para siempre. La limpieza se ejecuta cada hora.",
-  "settings.retentionInvalid": "La retención debe ser 0 o un número entero ≥ 1",
   "settings.retentionSaved": "Retención actualizada.",
   "settings.retentionSaveFailed": "No se pudo guardar la retención",
   "settings.backupTitle": "Copia de seguridad",
@@ -2322,6 +2318,7 @@ export const es = {
   "incident.noteFailed": "No se pudo añadir la nota",
   "alarms.details": "detalle",
   ...notifyEs,
+  ...archiveEs,
 };
 
 export const dictionaries = { en, es };

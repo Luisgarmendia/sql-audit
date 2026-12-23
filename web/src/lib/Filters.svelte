@@ -14,6 +14,8 @@
     onSearchSubmit,
     onLabelInput,
     onLabelSubmit,
+    onStatementInput,
+    onStatementSubmit,
     onFilterChange,
     onClearAll,
     searchEl = $bindable(),
@@ -37,6 +39,22 @@
         onSearchSubmit();
       } else {
         searchEl?.blur();
+      }
+    }
+  }
+
+  function onStatementKeydown(event) {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      onStatementSubmit();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (filters.statement_q) {
+        onStatementInput("");
+        onStatementSubmit();
+      } else {
+        event.currentTarget.blur();
       }
     }
   }
@@ -94,10 +112,28 @@
         placeholder={t("filters.searchPlaceholder")}
         autocomplete="off"
         spellcheck="false"
+        aria-describedby="event-search-help"
         oninput={(event) => onSearchInput(event.currentTarget.value)}
         onkeydown={onSearchKeydown}
       />
     </label>
+    <span id="event-search-help" class="filter-note" role="note">{t("filters.searchHelp")}</span>
+
+    <label class="f">
+      <span class="f-label">{t("filters.statement")}</span>
+      <input
+        type="search"
+        value={filters.statement_q}
+        aria-label={t("filters.statementAria")}
+        aria-describedby="event-statement-note"
+        placeholder={t("filters.statementPlaceholder")}
+        autocomplete="off"
+        spellcheck="false"
+        oninput={(event) => onStatementInput(event.currentTarget.value)}
+        onkeydown={onStatementKeydown}
+      />
+    </label>
+    <span id="event-statement-note" class="filter-note" role="note">{t("filters.statementNote")}</span>
 
     <label class="f">
       <span class="f-label">{t("filters.window")}</span>

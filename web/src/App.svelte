@@ -8,6 +8,9 @@
   import { locale, setLocale, t } from "./lib/i18n.svelte.js";
   import { toggleTheme } from "./lib/theme.svelte.js";
   import { agentsHealthBadge } from "./lib/agentHealth.js";
+  import { consultEventsBase, consultSessionPath, isSessionGone } from "./lib/archive.js";
+  import { buildEventsPath } from "./lib/eventsQuery.js";
+  import ArchivedBanner from "./lib/ArchivedBanner.svelte";
   import { checkUpdate } from "./lib/updateState.svelte.js";
   import {
     isDrawerWidth,
@@ -95,6 +98,12 @@
 
   let searchTimer = null;
   let labelTimer = null;
+  let statementTimer = null;
+
+  // Archived audit log: bound to a consult session (null = live data).
+  let archiveSession = $state(null);
+  let archiveNotice = $state("");
+  let archiveExiting = $state(false);
 
   let eventsSeq = 0;
   let eventsAbort = null;
@@ -192,6 +201,7 @@
     const parts = [];
     if (filters.category) parts.push("category=" + filters.category);
     if (filters.q.trim()) parts.push('query="' + filters.q.trim() + '"');
+    if (filters.statement_q.trim()) parts.push('statement="' + filters.statement_q.trim() + '"');
     if (filters.instance) parts.push("instance=" + filters.instance);
     if (filters.database) parts.push("database=" + filters.database);
     if (filters.object) parts.push("object=" + filters.object);
@@ -202,6 +212,7 @@
 
   let hasActiveFilters = $derived(
     Boolean(filters.q.trim()) ||
+      Boolean(filters.statement_q.trim()) ||
       filters.range !== "all" ||
       Boolean(filters.instance) ||
       Boolean(filters.database) ||
@@ -587,6 +598,10 @@
       clearTimeout(labelTimer);
       labelTimer = null;
     }
+    if (statementTimer) {
+      clearTimeout(statementTimer);
+      statementTimer = null;
+    }
   }
 
   function writeUrl(replace = false) {
@@ -600,26 +615,52 @@
   }
 
   function eventsQuery() {
-    const params = new URLSearchParams();
-    if (filters.instance) params.set("instance", filters.instance);
-    if (filters.database) params.set("database", filters.database);
-    if (filters.object) params.set("object", filters.object);
-    const label = filters.label.trim();
-    if (label) params.set("label", label);
-    if (filters.category) params.set("category", filters.category);
-    if (filters.principal) params.set("principal", filters.principal);
-    if (filters.client_host) params.set("client_host", filters.client_host);
-    if (filters.outcome === "success") params.set("success", "true");
-    else if (filters.outcome === "failed") params.set("success", "false");
-    const q = filters.q.trim();
-    if (q) params.set("q", q);
     const { from, to } = rangeBounds(filters, Date.now());
-    if (from) params.set("from", from);
-    if (to) params.set("to", to);
-    params.set("limit", String(PAGE_SIZE));
-    params.set("offset", String((page - 1) * PAGE_SIZE));
-    const qs = params.toString();
-    return "/api/events" + (qs ? "?" + qs : "");
+    const base = archiveSession ? consultEventsBase(archiveSession.session) : "/api/events";
+    return buildEventsPath(base, filters, {
+      from,
+      to,
+      limit: PAGE_SIZE,
+      offset: (page - 1) * PAGE_SIZE,
+    });
+  }
+
+  // Archived view: open a consult session in the audit log, same filters.
+  function openArchive(session) {
+    cancelInputTimers();
+    archiveSession = session;
+    archiveNotice = "";
+    view = "audit";
+    filters = { ...DEFAULT_FILTERS };
+    page = 1;
+    collapseDetail();
+    clearError();
+    writeUrl();
+    loadEvents({ clear: true });
+    loadOverview();
+    if (instances === null || databases === null) loadOptions();
+  }
+
+  // Drops the consult session on the server (best effort: it also expires on
+  // its own) and returns to live data.
+  async function closeArchive({ expired = false, reload = true } = {}) {
+    const session = archiveSession;
+    if (!session) return;
+    archiveExiting = true;
+    archiveNotice = expired ? t("archived.expired") : "";
+    if (!expired) {
+      try {
+        await apiJSON(consultSessionPath(session.session), { method: "DELETE" });
+      } catch (err) {
+        if (!isSessionGone(err)) archiveNotice = t("archived.closeFailed");
+      }
+    }
+    archiveSession = null;
+    archiveExiting = false;
+    if (reload && view === "audit") {
+      collapseDetail();
+      loadEvents({ clear: true });
+    }
   }
 
   function overviewQuery() {
@@ -651,6 +692,12 @@
     detail = null;
     detailError = "";
     detailLoading = true;
+    if (archiveSession) {
+      // The consult API has no per-event route; list items carry the full event.
+      detail = events?.items?.find((item) => item.id === id) ?? null;
+      detailLoading = false;
+      return;
+    }
     try {
       const data = await apiJSON("/api/events/" + encodeURIComponent(id), {
         signal: controller.signal,
@@ -713,6 +760,10 @@
     } catch (err) {
       if (seq !== eventsSeq || err?.name === "AbortError") return;
       eventsLoading = false;
+      if (archiveSession && isSessionGone(err)) {
+        closeArchive({ expired: true });
+        return;
+      }
       reportError(t("errors.loadEvents"), err, { retry: () => refreshAll() });
     }
   }
@@ -956,6 +1007,26 @@
     loadEvents({ clear: true });
   }
 
+  function onStatementInput(value) {
+    filters.statement_q = value;
+    page = 1;
+    cancelInputTimers();
+    statementTimer = setTimeout(() => {
+      statementTimer = null;
+      clearError();
+      writeUrl();
+      loadEvents({ clear: true });
+    }, 280);
+  }
+
+  function onStatementSubmit() {
+    cancelInputTimers();
+    page = 1;
+    clearError();
+    writeUrl();
+    loadEvents({ clear: true });
+  }
+
   function clearAllFilters({ focusSearch = false } = {}) {
     cancelInputTimers();
     view = "audit";
@@ -1013,6 +1084,7 @@
     drawerOpen = false;
     if (view === nextView) return;
     cancelInputTimers();
+    if (archiveSession && nextView !== "audit") closeArchive({ reload: false });
     view = nextView;
     filters = {
       ...DEFAULT_FILTERS,
@@ -1367,6 +1439,8 @@
       onSearchSubmit={onSearchSubmit}
       onLabelInput={onLabelInput}
       onLabelSubmit={onLabelSubmit}
+      onStatementInput={onStatementInput}
+      onStatementSubmit={onStatementSubmit}
       onFilterChange={onFilterChange}
       onClearAll={clearAllFilters}
     />
@@ -1428,6 +1502,16 @@
         <span class="list-hint">{t("hint.settings")}</span>
       {/if}
     </div>
+
+    {#if view === "audit" && (archiveSession || archiveNotice)}
+      <ArchivedBanner
+        session={archiveSession}
+        notice={archiveNotice}
+        exiting={archiveExiting}
+        onExit={() => closeArchive()}
+        onDismiss={() => (archiveNotice = "")}
+      />
+    {/if}
 
     {#if view === "dashboard"}
       <section class="content">
@@ -1645,7 +1729,7 @@
           <p class="form-hint" role="status">{t("auth.needsAdmin")}</p>
         </section>
       {:else}
-        <SettingsView refreshToken={alarmsTick} />
+        <SettingsView refreshToken={alarmsTick} onConsult={openArchive} />
       {/if}
     {:else if view === "logs"}
       <section class="content">

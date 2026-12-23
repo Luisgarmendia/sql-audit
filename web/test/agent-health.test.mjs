@@ -116,3 +116,108 @@ test("filterAgentsByInstance keeps everything without a filter", () => {
   assert.deepEqual(filterAgentsByInstance(agents, "i-ok").map((a) => a.id), ["a1"]);
   assert.equal(filterAgentsByInstance(null, "x"), null);
 });
+
+const {
+  reasonSeverity,
+  followedCoverage,
+  agentServiceName,
+  namedInstanceHint,
+} = await import(new URL("../src/lib/agentHealth.js", import.meta.url));
+
+test("offline and drift reasons are localized and keep the server detail", () => {
+  const off = reasonDescriptor({ code: "agent_offline", message: "Agente sin reportar desde hace 12 min" }, []);
+  assert.deepEqual(off, {
+    key: "health.reason.agent_offline",
+    vars: { minutes: 12 },
+    bytes: null,
+    text: "Agente sin reportar desde hace 12 min",
+  });
+  const offNoN = reasonDescriptor({ code: "agent_offline", message: "Agente sin reportar" }, []);
+  assert.equal(offNoN.key, null);
+  assert.equal(offNoN.text, "Agente sin reportar");
+
+  const drift = reasonDescriptor({ code: "audit_drift", message: "Falta el grupo AUDIT_CHANGE_GROUP" }, []);
+  assert.equal(drift.key, "health.reason.audit_drift");
+  assert.equal(drift.detail, "Falta el grupo AUDIT_CHANGE_GROUP");
+  const extra = reasonDescriptor({ code: "audit_drift_extra", message: "Grupo adicional X" }, []);
+  assert.equal(extra.key, "health.reason.audit_drift_extra");
+  assert.equal(extra.detail, "Grupo adicional X");
+  const unk = reasonDescriptor({ code: "drift_unknown", message: "Sin permiso para verificar la configuración" }, []);
+  assert.equal(unk.key, "health.reason.drift_unknown");
+  assert.equal(unk.detail, undefined);
+});
+
+test("reason severity covers offline and drift codes", () => {
+  assert.equal(reasonSeverity("agent_offline"), "critical");
+  assert.equal(reasonSeverity("audit_drift"), "critical");
+  assert.equal(reasonSeverity("audit_drift_extra"), "warn");
+  assert.equal(reasonSeverity("drift_unknown"), "warn");
+  assert.equal(reasonSeverity("lag"), "warn");
+  assert.equal(reasonSeverity("audit_stopped"), "critical");
+  assert.equal(reasonSeverity("no_data"), "unknown");
+  assert.equal(reasonSeverity("future"), "unknown");
+});
+
+test("main reason prefers the most severe reason, keeping server order on ties", () => {
+  const h = {
+    status: "critical",
+    reasons: [
+      { code: "audit_drift_extra", message: "extra" },
+      { code: "audit_drift", message: "falta" },
+      { code: "agent_offline", message: "Agente sin reportar desde hace 9 min" },
+    ],
+  };
+  assert.equal(mainReason(h).key, "health.reason.audit_drift");
+  const warns = { reasons: [{ code: "drift_unknown", message: "a" }, { code: "audit_drift_extra", message: "b" }] };
+  assert.equal(mainReason(warns).key, "health.reason.drift_unknown");
+});
+
+const cov = [
+  { instance: "i", database: "evodb", schema: "dbo", table: "b", covered_by_spec: false },
+  { instance: "i", database: "evodb", schema: "dbo", table: "a", covered_by_spec: true },
+  { instance: "i", database: "adm", schema: "hr", table: "emp", covered_by_spec: false },
+];
+
+test("followed coverage lists uncovered tables first and filters by state and text", () => {
+  const all = followedCoverage({ followed_coverage: cov }, {});
+  assert.equal(all.total, 3);
+  assert.equal(all.covered, 1);
+  assert.equal(all.uncovered, 2);
+  assert.deepEqual(all.rows.map((r) => r.name), ["adm.hr.emp", "evodb.dbo.b", "evodb.dbo.a"]);
+  assert.deepEqual(all.rows.map((r) => r.covered), [false, false, true]);
+  const unc = followedCoverage({ followed_coverage: cov }, { filter: "uncovered" });
+  assert.equal(unc.rows.length, 2);
+  assert.equal(unc.total, 3);
+  const c = followedCoverage({ followed_coverage: cov }, { filter: "covered" });
+  assert.deepEqual(c.rows.map((r) => r.name), ["evodb.dbo.a"]);
+  const q = followedCoverage({ followed_coverage: cov }, { query: " EMP " });
+  assert.deepEqual(q.rows.map((r) => r.name), ["adm.hr.emp"]);
+  const bad = followedCoverage({ followed_coverage: cov }, { filter: "nope" });
+  assert.equal(bad.rows.length, 3);
+});
+
+test("followed coverage tolerates missing data (hidden when empty or truncated)", () => {
+  for (const h of [undefined, null, {}, { followed_coverage: null }, { followed_coverage: [] }]) {
+    const out = followedCoverage(h, {});
+    assert.deepEqual(out, { rows: [], total: 0, covered: 0, uncovered: 0, available: false });
+  }
+  assert.equal(followedCoverage({ followed_coverage: cov }, {}).available, true);
+  assert.deepEqual(followedCoverage({ followed_coverage: [null, 5, { table: "x" }] }, {}).rows.map((r) => r.name), ["x"]);
+});
+
+test("agent service name mirrors the control plane suffix rule", () => {
+  assert.equal(agentServiceName("sql-01"), "SqlAuditAgent$sql-01");
+  assert.equal(agentServiceName("SQL-01"), "SqlAuditAgent$sql-01-aca38e79");
+  assert.equal(agentServiceName("srv.corp.local"), "SqlAuditAgent$srv_corp_local-e1af09ad");
+  assert.equal(agentServiceName("123456789012345678901234567890abc"), "SqlAuditAgent$12345678901234567890123-42505ab4");
+  assert.equal(agentServiceName("ñandú-1"), "SqlAuditAgent$_and_-1-0091b119");
+  assert.equal(agentServiceName(""), "");
+  assert.equal(agentServiceName(undefined), "");
+});
+
+test("named instance hint requires an explicit port for HOST\\INSTANCE", () => {
+  assert.deepEqual(namedInstanceHint("srv\\INST1", ""), { named: true, portMissing: true });
+  assert.deepEqual(namedInstanceHint("srv\\INST1", "1450"), { named: true, portMissing: false });
+  assert.deepEqual(namedInstanceHint("srv", ""), { named: false, portMissing: false });
+  assert.deepEqual(namedInstanceHint(undefined, ""), { named: false, portMissing: false });
+});

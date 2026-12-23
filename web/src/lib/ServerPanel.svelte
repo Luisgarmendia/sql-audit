@@ -4,6 +4,7 @@
   import { CATEGORIES, categoryLabel } from "./constants.js";
   import { t } from "./i18n.svelte.js";
   import AgentPrepare from "./AgentPrepare.svelte";
+  import { agentServiceName, namedInstanceHint } from "./agentHealth.js";
 
   let { mode, instance = null, onClose, onCreated, onUpdated } = $props();
 
@@ -32,6 +33,8 @@
   let returnFocus = null;
 
   let target = $derived(mode === "prepare" ? instance : created);
+  let hint = $derived(namedInstanceHint(host, port));
+  let serviceName = $derived(agentServiceName(target?.id || (mode === "edit" ? instance?.id : "")));
 
   function validate() {
     const next = {};
@@ -39,6 +42,7 @@
     if (!host.trim()) next.host = t("server.validation.hostRequired");
     const p = Number(port);
     if (port !== "" && (!Number.isInteger(p) || p < 1 || p > 65535)) next.port = t("server.validation.portRange");
+    if (namedInstanceHint(host, port).portMissing && !next.port) next.port = t("server.validation.namedPort");
     if (categories.length === 0) next.categories = t("server.validation.categoriesRequired");
     if (mode === "edit" && sqlAuth === "sql" && !sqlUsername.trim()) {
       next.sql_username = t("server.validation.usernameRequired");
@@ -150,12 +154,14 @@
       </label>
       <label class="fld">
         <span>{t("server.host")}</span>
-        <input bind:value={host} placeholder="sql01.corp.local" aria-invalid={errors.host ? "true" : undefined} aria-describedby={errors.host ? "e-host" : undefined} required />
+        <input bind:value={host} placeholder="sql01.corp.local" aria-invalid={errors.host ? "true" : undefined} aria-describedby={"host-help" + (errors.host ? " e-host" : "")} required />
+        <small id="host-help">{t("server.hostHelp")}</small>
         {#if errors.host}<em id="e-host" class="fld-err">{errors.host}</em>{/if}
       </label>
       <label class="fld">
         <span>{t("server.port")}</span>
-        <input bind:value={port} inputmode="numeric" aria-invalid={errors.port ? "true" : undefined} aria-describedby={errors.port ? "e-port" : undefined} />
+        <input bind:value={port} inputmode="numeric" aria-invalid={errors.port ? "true" : undefined} aria-describedby={(hint.named ? "port-hint " : "") + (errors.port ? "e-port" : "") || undefined} />
+        {#if hint.named}<small id="port-hint">{t("server.namedPortHint")}</small>{/if}
         {#if errors.port}<em id="e-port" class="fld-err">{errors.port}</em>{/if}
       </label>
       <label class="fld">
@@ -210,6 +216,9 @@
         {/each}
         {#if errors.categories}<em class="fld-err">{errors.categories}</em>{/if}
       </fieldset>
+      <p class="form-hint wide" id="service-name-note">
+        {serviceName ? t("server.serviceName", { name: serviceName }) : t("server.serviceNameAdd")}
+      </p>
       {#if formError}<p class="form-error wide" role="alert">{formError}</p>{/if}
       <div class="form-actions wide">
         <button type="submit" class="copy-btn primary" disabled={submitting}>
@@ -230,6 +239,7 @@
         {t("server.createdPrefix")} <b>{created.name || created.id}</b> ({created.id}) · {created.host}{created.port ? ":" + created.port : ""}
       </p>
     {/if}
+    {#if serviceName}<p class="form-hint">{t("server.serviceName", { name: serviceName })}</p>{/if}
     <AgentPrepare instance={target} />
   {/if}
 </section>
