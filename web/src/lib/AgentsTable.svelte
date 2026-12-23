@@ -4,11 +4,12 @@
   import { auth } from "./auth.svelte.js";
   import { fmtBytes } from "./format.js";
   import { filterAgentsByInstance, followedCoverage, healthStatus, reasonDescriptor, reasonSeverity } from "./agentHealth.js";
+  import AgentActions from "./AgentActions.svelte";
   import HealthChip from "./HealthChip.svelte";
 
   let ro = $derived(auth.role === "viewer");
 
-  let { rows, loading, now, onUpdate, onRevoke, onCerts, instanceFilter = "", onClearFilter } = $props();
+  let { rows, loading, now, onUpdate, onRevoke, onCerts, instanceFilter = "", onClearFilter, refreshToken = 0 } = $props();
 
   let shown = $derived(filterAgentsByInstance(rows, instanceFilter));
   let expanded = $state({});
@@ -174,6 +175,7 @@
               </span>
             </td>
           </tr>
+          <AgentActions {agent} {refreshToken} />
           {#if expanded[agent.id]}
             <tr class="health-detail" id={"health-" + agent.id}>
               <td colspan="8">

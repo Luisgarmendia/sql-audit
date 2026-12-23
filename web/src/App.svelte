@@ -71,6 +71,7 @@
   let ruleFormOpen = $state(false);
   let certPanel = $state(null); // { mode: "revoke" | "certs", instance }
   let scriptsFor = $state(null); // instance whose SQL scripts panel is open
+  let scriptsInitial = $state(""); // script preselected in that panel
   let alarmsTick = $state(0);
   let alarmSummary = $state({ open: null, ack: null, rules: null });
   let openIncidents = $state(null); // sidebar badge: open (not acknowledged) incidents
@@ -526,8 +527,9 @@
     certPanel = { mode, instance: row };
   }
 
-  async function openScripts(instance = selectedInstance) {
+  async function openScripts(instance = selectedInstance, initial = "") {
     if (!instance) return;
+    scriptsInitial = initial;
     if (view !== "instances") navigate("instances");
     serverPanel = null;
     instanceNotice = "";
@@ -1655,7 +1657,7 @@
         {/if}
         {#if scriptsFor}
           {#key scriptsFor.id}
-            <SqlScripts instance={scriptsFor} onClose={() => (scriptsFor = null)} />
+            <SqlScripts instance={scriptsFor} initial={scriptsInitial} onClose={() => (scriptsFor = null)} />
           {/key}
         {/if}
         {#if certPanel}
@@ -1721,6 +1723,8 @@
           refreshToken={alarmsTick}
           onDrill={drillTo}
           onCount={(n) => (databasesCount = n)}
+          onScripts={(id) => openScripts((instances || []).find((i) => i.id === id), "agent-permissions")}
+          onReadNow={dashboardOpenAgents}
         />
       </section>
     {:else if view === "agents"}
@@ -1745,6 +1749,7 @@
           loading={agentsLoading}
           now={nowMs}
           onUpdate={openAgentUpdate}
+          refreshToken={alarmsTick}
           onRevoke={(row) => openCertPanel("revoke", row)}
           onCerts={(row) => openCertPanel("certs", row)}
         />
