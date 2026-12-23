@@ -185,6 +185,7 @@ func TestUpdateApplyAcceptedInvokesLauncherOnceAfterResponse(t *testing.T) {
 	launches := 0
 	var rec *httptest.ResponseRecorder
 	applier := &update.Applier{
+		GOOS: "windows",
 		Status: func() update.Status {
 			return update.Status{
 				LatestVersion:   "0.1.7",
@@ -259,6 +260,7 @@ func TestUpdateApplyConcurrentRequestConflicts(t *testing.T) {
 	release := make(chan struct{})
 	launches := 0
 	applier := &update.Applier{
+		GOOS: "windows",
 		Status: func() update.Status {
 			return update.Status{
 				LatestVersion:   "0.1.7",
@@ -436,5 +438,79 @@ func TestUpdateCheckEndpoint(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || refreshed != 1 || !strings.Contains(rec.Body.String(), `"latest_version":"0.1.29"`) {
 		t.Fatalf("GET /api/update = %d (refreshed %d) %s, want cached", rec.Code, refreshed, rec.Body.String())
+	}
+}
+
+func newLinuxUpdateHandler(t *testing.T, current string, applier *update.Applier) http.Handler {
+	t.Helper()
+	prev := version.Version
+	version.Version = current
+	t.Cleanup(func() { version.Version = prev })
+	st, err := store.Open(filepath.Join(t.TempDir(), "audit.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	return withToken(api.NewHandler(st, log, testAdminToken, api.WithUpdateStatus(applier.Status), api.WithUpdateApplier(applier)))
+}
+
+func getUpdate(t *testing.T, h http.Handler) map[string]any {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/api/update", nil)
+	req.Host = "127.0.0.1:8080"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	var got map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode %s: %v", rec.Body.String(), err)
+	}
+	return got
+}
+
+func TestUpdateOnLinuxNeedsTheControldAssetAndStagesItForManualApply(t *testing.T) {
+	body := []byte("controld tarball")
+	name := "sqlaudit-controld-0.1.7-linux-amd64.tar.gz"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) }))
+	defer srv.Close()
+	sum := sha256.Sum256(body)
+	asset := update.Asset{OS: "linux", Arch: "amd64", Kind: update.KindControld, Name: name, SHA256: hex.EncodeToString(sum[:]), URL: srv.URL + "/" + name}
+	status := update.Status{LatestVersion: "0.1.7", Installer: "sqlaudit-platform-setup-0.1.7.exe", CheckedAt: t0, Assets: []update.Asset{asset}}
+	dataDir := t.TempDir()
+	applier := &update.Applier{Status: func() update.Status { return status }, DataDir: dataDir, Client: srv.Client(), GOOS: "linux", GOARCH: "amd64"}
+	h := newLinuxUpdateHandler(t, "0.1.6", applier)
+
+	got := getUpdate(t, h)
+	if got["update_available"] != true || got["asset"] != name {
+		t.Fatalf("GET /api/update = %v, want available with asset %s", got, name)
+	}
+
+	rec := postUpdateApply(h)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("apply status = %d, want 200; body %s", rec.Code, rec.Body.String())
+	}
+	var applied map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &applied); err != nil {
+		t.Fatal(err)
+	}
+	path, _ := applied["staged_path"].(string)
+	if applied["status"] != "staged" || applied["target_version"] != "0.1.7" || filepath.Base(path) != name || !strings.HasPrefix(path, dataDir) {
+		t.Fatalf("apply body = %s", rec.Body.String())
+	}
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != string(body) {
+		t.Fatalf("staged file = %q, %v", raw, err)
+	}
+
+	// The same release without a linux/amd64 controld asset is not offered.
+	status.Assets = []update.Asset{{OS: "linux", Arch: "arm64", Kind: update.KindControld, Name: name, SHA256: asset.SHA256, URL: asset.URL}}
+	got = getUpdate(t, h)
+	if got["update_available"] != false {
+		t.Fatalf("GET /api/update = %v, want not available", got)
+	}
+	if _, has := got["asset"]; has {
+		t.Fatalf("asset reported without a match: %v", got)
+	}
+	if rec := postUpdateApply(h); rec.Code != http.StatusConflict {
+		t.Fatalf("apply without asset = %d, want 409", rec.Code)
 	}
 }

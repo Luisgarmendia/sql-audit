@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -194,8 +195,9 @@ func TestAgentBundleStreamsZip(t *testing.T) {
 	e := newFactoryEnv(t)
 	e.do("POST", "/api/instances", "application/json", validBody)
 	for osName, bin := range map[string]string{"windows": "agent-bin.exe", "linux": "agent-bin"} {
+		platformDir := osName + "-amd64"
 		t.Run(osName, func(t *testing.T) {
-			if err := os.WriteFile(filepath.Join(e.binDir, bin), []byte(fakeBinary), 0o600); err != nil {
+			if err := writeAgentBinary(e.binDir, platformDir, bin); err != nil {
 				t.Fatal(err)
 			}
 			w := e.do("GET", "/api/instances/sql-01/agent-bundle?os="+osName, "", "")
@@ -237,7 +239,7 @@ func TestAgentBundleErrors(t *testing.T) {
 		{"unknown instance", "/api/instances/nope/agent-bundle?os=linux", http.StatusNotFound, ""},
 		{"missing os", "/api/instances/sql-01/agent-bundle", http.StatusBadRequest, "os"},
 		{"bad os", "/api/instances/sql-01/agent-bundle?os=darwin", http.StatusBadRequest, "os"},
-		{"binary missing", "/api/instances/sql-01/agent-bundle?os=windows", http.StatusServiceUnavailable, filepath.Join(e.binDir, "agent-bin.exe")},
+		{"binary missing", "/api/instances/sql-01/agent-bundle?os=windows", http.StatusServiceUnavailable, filepath.Join(e.binDir, "windows-amd64", "agent-bin.exe")},
 		{"unknown subpath", "/api/instances/sql-01/other", http.StatusNotFound, ""},
 	}
 	for _, tc := range tests {
@@ -295,7 +297,7 @@ func TestPostInstanceAuditPathSQLAuthAndBundleConf(t *testing.T) {
 		t.Fatalf("bad sql_auth status = %d body=%s", w.Code, w.Body)
 	}
 
-	if err := os.WriteFile(filepath.Join(e.binDir, "agent-bin"), []byte(fakeBinary), 0o600); err != nil {
+	if err := writeAgentBinary(e.binDir, "linux-amd64", "agent-bin"); err != nil {
 		t.Fatal(err)
 	}
 	w = e.do("GET", "/api/instances/sql-01/agent-bundle?os=linux", "", "")
@@ -371,10 +373,11 @@ func assertPayload(t *testing.T, entries map[string][]byte, bin string) {
 func TestAgentInstallerWindows(t *testing.T) {
 	e := newFactoryEnv(t)
 	e.do("POST", "/api/instances", "application/json", validBody)
-	for name, data := range map[string]string{"agent-bin.exe": fakeBinary, "sqlaudit-agent-setup.exe": fakeStub} {
-		if err := os.WriteFile(filepath.Join(e.binDir, name), []byte(data), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	if err := writeAgentBinary(e.binDir, "windows-amd64", "agent-bin.exe"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.binDir, "sqlaudit-agent-setup.exe"), []byte(fakeStub), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	w := e.do("GET", "/api/instances/sql-01/agent-installer?os=windows", "", "")
 	if w.Code != http.StatusOK {
@@ -405,7 +408,7 @@ func TestAgentInstallerWindows(t *testing.T) {
 func TestAgentInstallerLinux(t *testing.T) {
 	e := newFactoryEnv(t)
 	e.do("POST", "/api/instances", "application/json", validBody)
-	if err := os.WriteFile(filepath.Join(e.binDir, "agent-bin"), []byte(fakeBinary), 0o600); err != nil {
+	if err := writeAgentBinary(e.binDir, "linux-amd64", "agent-bin"); err != nil {
 		t.Fatal(err)
 	}
 	w := e.do("GET", "/api/instances/sql-01/agent-installer?os=linux", "", "")
@@ -455,7 +458,7 @@ func TestAgentInstallerLinux(t *testing.T) {
 func TestAgentInstallerErrors(t *testing.T) {
 	e := newFactoryEnv(t)
 	e.do("POST", "/api/instances", "application/json", validBody)
-	if err := os.WriteFile(filepath.Join(e.binDir, "agent-bin.exe"), []byte(fakeBinary), 0o600); err != nil {
+	if err := writeAgentBinary(e.binDir, "windows-amd64", "agent-bin.exe"); err != nil {
 		t.Fatal(err)
 	}
 	tests := []struct {
@@ -464,7 +467,7 @@ func TestAgentInstallerErrors(t *testing.T) {
 		contains     string
 	}{
 		{"stub missing", "/api/instances/sql-01/agent-installer?os=windows", http.StatusServiceUnavailable, filepath.Join(e.binDir, "sqlaudit-agent-setup.exe")},
-		{"linux binary missing", "/api/instances/sql-01/agent-installer?os=linux", http.StatusServiceUnavailable, filepath.Join(e.binDir, "agent-bin")},
+		{"linux binary missing", "/api/instances/sql-01/agent-installer?os=linux", http.StatusServiceUnavailable, filepath.Join(e.binDir, "linux-amd64", "agent-bin")},
 		{"unknown instance", "/api/instances/nope/agent-installer?os=linux", http.StatusNotFound, ""},
 		{"bad os", "/api/instances/sql-01/agent-installer?os=darwin", http.StatusBadRequest, "os"},
 	}
@@ -504,7 +507,7 @@ func TestAgentInstallerLinuxExtractAppliesOverrides(t *testing.T) {
 	}
 	e := newFactoryEnv(t)
 	e.do("POST", "/api/instances", "application/json", validBody)
-	if err := os.WriteFile(filepath.Join(e.binDir, "agent-bin"), []byte(fakeBinary), 0o600); err != nil {
+	if err := writeAgentBinary(e.binDir, "linux-amd64", "agent-bin"); err != nil {
 		t.Fatal(err)
 	}
 	w := e.do("GET", "/api/instances/sql-01/agent-installer?os=linux", "", "")
@@ -632,7 +635,7 @@ func TestPatchInstancePasswordKeepReplaceClear(t *testing.T) {
 		if bytes.Contains(after.SQLPasswordEnc, []byte(newPassword)) || bytes.Contains(after.SQLPasswordEnc, []byte(apiPassword)) {
 			t.Fatal("stored blob contains plaintext password")
 		}
-		if err := os.WriteFile(filepath.Join(e.binDir, "agent-bin"), []byte(fakeBinary), 0o600); err != nil {
+		if err := writeAgentBinary(e.binDir, "linux-amd64", "agent-bin"); err != nil {
 			t.Fatal(err)
 		}
 		bw := e.do("GET", "/api/instances/sql-01/agent-bundle?os=linux", "", "")
@@ -827,5 +830,90 @@ func TestGetInstanceDetailForEdit(t *testing.T) {
 	}
 	if w := e.do("GET", "/api/instances/nope", "", ""); w.Code != http.StatusNotFound {
 		t.Fatalf("unknown detail status = %d body=%s", w.Code, w.Body)
+	}
+}
+
+// writeAgentBinary writes the fake agent binary at <binDir>/<parts...>.
+func writeAgentBinary(binDir string, parts ...string) error {
+	path := filepath.Join(append([]string{binDir}, parts...)...)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(fakeBinary), 0o600)
+}
+
+func bundleEntry(t *testing.T, w *httptest.ResponseRecorder, name string) []byte {
+	t.Helper()
+	zr, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
+	if err != nil {
+		t.Fatalf("response is not a zip: %v", err)
+	}
+	for _, f := range zr.File {
+		if f.Name == name {
+			rc, err := f.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = rc.Close() }()
+			b, _ := io.ReadAll(rc)
+			return b
+		}
+	}
+	t.Fatalf("bundle has no %s", name)
+	return nil
+}
+
+func TestAgentBundleFlatLayoutFallback(t *testing.T) {
+	// A flat windows binary (the original layout) still serves Windows.
+	e := newFactoryEnv(t)
+	e.do("POST", "/api/instances", "application/json", validBody)
+	if err := writeAgentBinary(e.binDir, "agent-bin.exe"); err != nil {
+		t.Fatal(err)
+	}
+	w := e.do("GET", "/api/instances/sql-01/agent-bundle?os=windows", "", "")
+	if w.Code != http.StatusOK || string(bundleEntry(t, w, "agent-bin.exe")) != fakeBinary {
+		t.Fatalf("flat windows status = %d body=%s", w.Code, w.Body)
+	}
+
+	// A flat linux binary serves Linux only when controld itself is linux/amd64.
+	if err := writeAgentBinary(e.binDir, "agent-bin"); err != nil {
+		t.Fatal(err)
+	}
+	w = e.do("GET", "/api/instances/sql-01/agent-bundle?os=linux", "", "")
+	if runtime.GOOS == "linux" && runtime.GOARCH == "amd64" {
+		if w.Code != http.StatusOK {
+			t.Fatalf("flat linux on linux/amd64 status = %d body=%s", w.Code, w.Body)
+		}
+	} else if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "linux-amd64") {
+		t.Fatalf("flat linux elsewhere status = %d body=%s", w.Code, w.Body)
+	}
+
+	// The per-OS binary wins over the flat one.
+	if err := os.WriteFile(filepath.Join(e.binDir, "agent-bin.exe"), []byte("flat"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAgentBinary(e.binDir, "windows-amd64", "agent-bin.exe"); err != nil {
+		t.Fatal(err)
+	}
+	w = e.do("GET", "/api/instances/sql-01/agent-bundle?os=windows", "", "")
+	if got := string(bundleEntry(t, w, "agent-bin.exe")); got != fakeBinary {
+		t.Fatalf("per-OS binary did not win: %q", got)
+	}
+}
+
+func TestAgentDownloadsNameTheMissingPlatformBinary(t *testing.T) {
+	e := newFactoryEnv(t)
+	e.do("POST", "/api/instances", "application/json", validBody)
+	// Only the Windows binary exists: Linux requests fail clearly.
+	if err := writeAgentBinary(e.binDir, "windows-amd64", "agent-bin.exe"); err != nil {
+		t.Fatal(err)
+	}
+	for _, sub := range []string{"agent-bundle", "agent-installer"} {
+		w := e.do("GET", "/api/instances/sql-01/"+sub+"?os=linux", "", "")
+		body := strings.ReplaceAll(w.Body.String(), `\\`, `\`)
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(body, "linux/amd64") ||
+			!strings.Contains(body, filepath.Join(e.binDir, "linux-amd64", "agent-bin")) {
+			t.Fatalf("%s: status = %d body=%s", sub, w.Code, w.Body)
+		}
 	}
 }

@@ -58,6 +58,9 @@ type InstallOptions struct {
 	HTTPTLSCert    string
 	HTTPTLSKey     string
 	HTTPHosts      string
+	// HTTPTLSSelfSigned generates the HTTPS certificate in the data dir
+	// (Linux, testing and internal use); HTTPTLSCert/Key then point at it.
+	HTTPTLSSelfSigned bool
 }
 
 // UninstallOptions are the settings of uninstall-service.
@@ -231,6 +234,7 @@ func SystemdUnit(opts InstallOptions) string {
 		"\n" +
 		"[Service]\n" +
 		"Type=simple\n" +
+		systemdServiceSecurity(opts) +
 		"ExecStart=" + strings.Join(args, " ") + "\n" +
 		"Restart=always\n" +
 		"\n" +
@@ -514,6 +518,7 @@ func resolveInstallOptions(args []string, hostname string, windows bool) (Instal
 	fs.StringVar(&opts.HTTPAddr, "http-addr", opts.HTTPAddr, "HTTP/API listen address; non-loopback requires --http-tls-cert/--http-tls-key")
 	fs.StringVar(&opts.HTTPTLSCert, "http-tls-cert", "", "PEM certificate for HTTPS on the HTTP API; requires --http-tls-key")
 	fs.StringVar(&opts.HTTPTLSKey, "http-tls-key", "", "PEM private key for HTTPS on the HTTP API; requires --http-tls-cert")
+	fs.BoolVar(&opts.HTTPTLSSelfSigned, "http-tls-self-signed", false, "Linux only: generate a self-signed HTTPS certificate in the data dir (testing/internal use; --http-hosts adds its names)")
 	fs.StringVar(&opts.HTTPHosts, "http-hosts", "", "comma-separated additional Host header names/IPs allowed for the HTTP API")
 	fs.StringVar(&opts.GRPCAddr, "grpc-addr", opts.GRPCAddr, "agent-facing gRPC listen address")
 	fs.StringVar(&opts.AgentBinaryDir, "agent-binary-dir", "", "directory with prebuilt agent binaries (default <data-dir>/agent-bin)")
@@ -523,6 +528,16 @@ func resolveInstallOptions(args []string, hostname string, windows bool) (Instal
 			return InstallOptions{}, flagSetUsage(fs, "install-service")
 		}
 		return InstallOptions{}, fmt.Errorf("parse flags: %w", err)
+	}
+	if opts.HTTPTLSSelfSigned {
+		if windows {
+			return InstallOptions{}, errors.New("--http-tls-self-signed is supported on Linux only")
+		}
+		if opts.HTTPTLSCert != "" || opts.HTTPTLSKey != "" {
+			return InstallOptions{}, errors.New("--http-tls-self-signed cannot be combined with --http-tls-cert/--http-tls-key")
+		}
+		plan := PlanSelfSigned(opts.DataDir, hostname, opts.HTTPAddr, opts.HTTPHosts)
+		opts.HTTPTLSCert, opts.HTTPTLSKey = plan.CertPath, plan.KeyPath
 	}
 	hosts, err := config.ParseHTTPHosts(opts.HTTPHosts)
 	if err != nil {

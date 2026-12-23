@@ -98,8 +98,22 @@ pub fn restrict_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Nothing to do per file: files inherit the restricted directory ACL.
-pub fn harden_file(_path: &Path, _executable: bool) -> Result<()> {
+/// Files inherit the restricted directory ACL, except the host key of the encrypted SQL
+/// password (S5): it gets its own explicit ACL, SYSTEM and Administrators only, no inheritance.
+pub fn harden_file(path: &Path, _executable: bool) -> Result<()> {
+    if path.file_name() != Some(agent_core::KEY_FILE_NAME.as_ref()) {
+        return Ok(());
+    }
+    let args = [
+        path.to_string_lossy().into_owned(),
+        "/inheritance:r".to_string(),
+        "/grant:r".to_string(),
+        "*S-1-5-18:F".to_string(),
+        "/grant:r".to_string(),
+        "*S-1-5-32-544:F".to_string(),
+    ];
+    run_checked("icacls.exe", &args)
+        .with_context(|| format!("restricting access to {}", path.display()))?;
     Ok(())
 }
 

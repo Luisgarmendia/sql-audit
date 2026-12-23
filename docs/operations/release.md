@@ -2,20 +2,33 @@
 
 Releases are tag-driven. Pushing a `vX.Y.Z` tag to the public repository
 `Luisgarmendia/sql-audit` runs `.github/workflows/release.yml`, which builds the
-Windows host installer and publishes a GitHub Release.
+Windows host installer and the Linux tarballs and publishes one GitHub Release.
 
 ## Artifacts
 
-For version `X.Y.Z` a release contains exactly five assets:
+For version `X.Y.Z` a release contains exactly nine assets:
 
-- `sqlaudit-platform-setup-X.Y.Z.exe` - the host installer
+- `sqlaudit-platform-setup-X.Y.Z.exe` - the Windows host installer
 - `sqlaudit-platform-setup-X.Y.Z.exe.sha256` - `sha256sum`-compatible checksum
 - `sqlaudit-platform-setup-X.Y.Z.manifest.json` - payload and installer hashes
-- `latest.json` - the update descriptor:
+- `sqlaudit-agent-X.Y.Z-linux-amd64.tar.gz` (+ `.sha256`) - the static musl `agent-bin`, `LICENSE` and `README.md` (the [agent on Linux](agent-on-linux.md) notes, including the systemd unit)
+- `sqlaudit-controld-X.Y.Z-linux-amd64.tar.gz` (+ `.sha256`) - the static `controld` (`CGO_ENABLED=0`, web console embedded, version stamped like `make build`), `LICENSE` and `README.md` (the [controld on Linux](controld-on-linux.md) notes)
+- `latest.json` - the update descriptor. The first four fields are the original schema and are what releases before multi-platform clients read (the Windows installer); `assets` is additive:
 
   ```json
-  {"version":"X.Y.Z","installer":"sqlaudit-platform-setup-X.Y.Z.exe","sha256":"<installer sha256>","manifest":"sqlaudit-platform-setup-X.Y.Z.manifest.json"}
+  {"version":"X.Y.Z","installer":"sqlaudit-platform-setup-X.Y.Z.exe","sha256":"<installer sha256>","manifest":"sqlaudit-platform-setup-X.Y.Z.manifest.json",
+   "assets":[
+    {"os":"windows","arch":"amd64","kind":"platform-installer","name":"sqlaudit-platform-setup-X.Y.Z.exe","sha256":"<sha256>"},
+    {"os":"linux","arch":"amd64","kind":"agent","name":"sqlaudit-agent-X.Y.Z-linux-amd64.tar.gz","sha256":"<sha256>"},
+    {"os":"linux","arch":"amd64","kind":"controld","name":"sqlaudit-controld-X.Y.Z-linux-amd64.tar.gz","sha256":"<sha256>"}]}
   ```
+
+  (shown on several lines; the file itself is compact JSON). `os` and `arch` use Go
+  `GOOS`/`GOARCH` names, `kind` is `platform-installer`, `agent` or `controld`, `name` is a
+  plain release asset file name resolved next to `latest.json` (there is no free-form URL,
+  so a descriptor can never point a client elsewhere) and `sha256` is the full lowercase hex
+  digest. Clients ignore entries they do not understand (unknown kind, malformed name or
+  digest) and releases without `assets` keep working as before.
 
 - `latest.json.sig` - the detached ed25519 signature over the exact UTF-8
   bytes of `latest.json`:
@@ -50,13 +63,30 @@ environment secret `SQLAUDIT_UPDATE_SIGNING_KEY`.
    git tag vX.Y.Z
    git push origin vX.Y.Z
    ```
-4. Watch the `Release` workflow. It runs only for `v*` tags, on
-   `windows-latest`, with `contents: write`, a per-tag concurrency group and the
-   `release` environment. It uses `actions/checkout`, `actions/setup-go` (Go
-   version from `control-plane/go.mod`) and the runner's preinstalled Rust,
-   Node and `gh`. If GNU make is missing it is installed with Chocolatey, and
-   re-running the workflow for an existing tag re-uploads the five assets with
-   `gh release upload --clobber`.
+4. Watch the `Release` workflow. It runs for `v*` tags (and by hand as a dry run, below), with
+   `contents: write` and a per-tag concurrency group, in three jobs:
+   - `windows` (`windows-latest`): `make release`, unchanged, then the same
+     installer/`latest.json` consistency checks; uploads the installer, checksum,
+     manifest and the unsigned `latest.json` as the `release-windows` artifact.
+     If GNU make is missing it is installed with Chocolatey.
+   - `linux` (`ubuntu-latest`): adds the `x86_64-unknown-linux-musl` target and
+     `musl-tools`, then `make release-linux VERSION=X.Y.Z`, which builds the
+     static `agent-bin` and `controld` and writes both tarballs and their
+     `.sha256` files into `dist/` (see below); uploads them as `release-linux`.
+   - `publish` (`ubuntu-latest`, `release` environment, after both): downloads the
+     artifacts, adds the Linux assets to `latest.json`, signs it, verifies the
+     signature and every asset hash, and uploads all assets. Only this job sees the
+     signing key. Re-running it for an existing tag re-uploads the assets with
+     `gh release upload --clobber`.
+   It uses `actions/checkout`, `actions/setup-go` (Go version from
+   `control-plane/go.mod`) and the runner's preinstalled Rust, Node, `jq` and `gh`.
+   **Dry run before tagging:** it runs automatically on pull requests that touch the release path (`release.yml`, `Makefile`, `control-plane/**`, `agent/**`), and you can also run the workflow by hand (Actions > Release > Run workflow,
+   or `gh workflow run release.yml --ref <branch> -f dry_run=true`). It builds the `windows`
+   and `linux` jobs as version `0.0.0-dryrun`, then a `dry-run` job adds the Linux assets with
+   `packhost -append-assets` and checks `latest.json` against every file's sha256. It never
+   references the signing key, never uses the `release` environment and never creates a
+   release; the `publish` job runs only for tag pushes. A manual run with `dry_run=false`
+   fails: publishing is only done by pushing a tag.
 5. Confirm the published release:
 
    ```sh
@@ -67,9 +97,40 @@ The `release` environment must exist in the repository settings and hold the
 `SQLAUDIT_UPDATE_SIGNING_KEY` secret (base64 of a PKCS8 PEM ed25519 private
 key). The workflow fails closed when it is missing, empty or invalid.
 
+## Linux tarballs
+
+`make release-linux VERSION=X.Y.Z` (run on Linux; `VERSION` must be on the command
+line, like `make release`) writes into `dist/`:
+
+```
+sqlaudit-controld-X.Y.Z-linux-amd64.tar.gz   controld, LICENSE, README.md
+sqlaudit-agent-X.Y.Z-linux-amd64.tar.gz      agent-bin, LICENSE, README.md
+*.tar.gz.sha256                              sha256sum -c compatible
+```
+
+Each archive holds one top-level directory named like the file without `.tar.gz`. The
+`controld` build is `CGO_ENABLED=0 GOOS=linux GOARCH=amd64` with the
+`internal/version.Version` ldflag, so the binary reports the release version. `make release`
+still builds only the Windows installer and works on Windows as before.
+
+The Linux assets are added to the descriptor by `packhost` before signing:
+
+```sh
+cd control-plane
+go run ./cmd/packhost -append-assets -latest ../dist/latest.json \
+  -asset linux/amd64/agent=../dist/sqlaudit-agent-X.Y.Z-linux-amd64.tar.gz \
+  -asset linux/amd64/controld=../dist/sqlaudit-controld-X.Y.Z-linux-amd64.tar.gz
+```
+
+`-asset` is `os/arch/kind=path` (repeatable); the asset name is the file's base name and the
+sha256 is computed from the file. It rewrites `latest.json` only when every spec is valid, no
+`(os, arch, kind)` repeats and every file exists.
+
 ## Signing
 
-After the build the workflow signs the descriptor and immediately verifies it:
+In the `publish` job, after the Linux assets are added, the workflow signs the descriptor and
+immediately verifies it. The signature covers the exact bytes of the final `latest.json`, so
+the per-OS assets and their hashes are authenticated too:
 
 ```sh
 cd control-plane
@@ -115,6 +176,13 @@ newer than `current_version` as a semantic version (a leading `v` is accepted;
 configuration surface yet; the descriptor URL is the package constant
 `update.DefaultDescriptorURL`.
 
+On a non-Windows host the update is offered only when the verified descriptor lists a
+`controld` asset for the host's `runtime.GOOS`/`runtime.GOARCH` (a descriptor without
+`assets`, from a release before multi-platform, keeps the old answer). `GET /api/update` then
+also carries `"asset":"sqlaudit-controld-X.Y.Z-linux-amd64.tar.gz"`; the field is omitted
+otherwise. A release that has no tarball for the host's architecture reports
+`update_available: false`.
+
 ## Apply a host update
 
 When the cached check offers a newer release, `POST /api/update/apply` (admin
@@ -137,6 +205,19 @@ CA, keys, admin token and stored settings) in place; like any unattended
 install it uses the installer defaults for the service arguments unless they
 are passed on the command line.
 
+On Linux (any non-Windows host) `POST /api/update/apply` downloads the host's `controld` tarball
+into the same `update-staging-*` directory, verifies its sha256 against the signed descriptor
+and stops there: nothing is launched, because replacing a running service binary is done by
+the operator (see [controld on Linux](controld-on-linux.md#upgrade-with-the-release-tarball)).
+It answers 200 with the verified path:
+
+```json
+{"target_version":"X.Y.Z","status":"staged","staged_path":"/var/lib/sql-audit-platform/platform/update-staging-123/sqlaudit-controld-X.Y.Z-linux-amd64.tar.gz"}
+```
+
+and the same `409 {"error":"no update available"}` when there is nothing to stage. Staging
+does not hold the apply lock, so it can be repeated.
+
 The installer waits for the closed desktop console to exit, retries files that are still in
 use (renaming a locked one aside to `<name>.old`, removed at the next install) and replaces
 the binaries all or nothing: on a failure the replaced files are restored, the previous
@@ -153,7 +234,8 @@ installation ([install or upgrade the host](deploy-and-rollback.md#install-or-up
 The workflow publishes nothing when a build fails, when `latest.json`
 `version` differs from the tag without its `v` prefix, when the descriptor's
 `installer`/`manifest` names are not the expected assets, when the installer's
-SHA-256 differs from `latest.json` `sha256`, when the signing secret is
+SHA-256 differs from `latest.json` `sha256`, when a Linux tarball is missing or its
+SHA-256 differs from its `assets` entry, when the signing secret is
 missing or invalid, or when the produced `latest.json.sig` does not verify
 against the embedded release key. Signature verification happens before
 `latest.json` is parsed or published. The tag job never runs for pull requests
@@ -197,3 +279,7 @@ do not change SQL Server by themselves. After upgrading the control plane, on
 `SENSITIVITY_CLASSIFICATION_CHANGE_GROUP` is added only on SQL Server 2019 or
 later; older servers print a "skipped" message. See
 [server audit specification groups](../features/instances-and-certificates/flows.md#server-audit-specification-groups).
+
+## Upgrade note: per-platform agent binaries
+
+controld now serves agent binaries (agent self-update and the agent bundle/installer downloads) from `<agent-binary-dir>/<os>-<arch>/<name>`, for example `linux-amd64/agent-bin` and `windows-amd64/agent-bin.exe`. The original flat layout still works, but only for the **same OS and architecture controld itself runs on**. A flat Linux `agent-bin` kept in the agent binary directory of a **Windows** controld is no longer served: move it to `linux-amd64/agent-bin` before upgrading, or Linux agent bundles answer 503 naming the expected path. See [agent self-update](agent-update.md#which-binary-the-agent-gets-per-os-and-architecture).

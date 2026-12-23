@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -50,6 +51,10 @@ type Applier struct {
 	// Launch starts the staged installer detached; nil uses the platform
 	// launcher (on Windows: the installer with /quiet).
 	Launch func(installerPath string) error
+	// GOOS and GOARCH name the host being updated; empty uses the running
+	// platform. Windows applies the platform installer; any other OS stages the
+	// verified controld tarball for a manual apply.
+	GOOS, GOARCH string
 	// StallTimeout and TotalTimeout bound the installer download; zero uses
 	// 60 seconds without progress and 10 minutes in total.
 	StallTimeout time.Duration
@@ -63,7 +68,12 @@ type Applier struct {
 // installer stops controld.
 type Staged struct {
 	TargetVersion string
+	// InstallerPath is the verified file: the installer on Windows, the controld
+	// tarball elsewhere.
 	InstallerPath string
+	// Manual means nothing is launched: the operator applies the staged tarball
+	// (docs/operations/controld-on-linux.md).
+	Manual bool
 
 	owner  *Applier
 	launch func(string) error
@@ -93,6 +103,10 @@ func (a *Applier) Stage(ctx context.Context, current string) (*Staged, error) {
 	if err != nil {
 		return nil, err
 	}
+	if goos, _ := a.Platform(); goos != "windows" {
+		// Nothing restarts the host, so the apply is not held.
+		return &Staged{TargetVersion: st.LatestVersion, InstallerPath: installerPath, Manual: true, owner: a}, nil
+	}
 	launch := a.Launch
 	if launch == nil {
 		launch = launchInstaller
@@ -104,6 +118,9 @@ func (a *Applier) Stage(ctx context.Context, current string) (*Staged, error) {
 // Launch starts the staged installer. A launch error releases the apply so it
 // can be retried; otherwise the apply stays owned because the host restarts.
 func (s *Staged) Launch() error {
+	if s.Manual {
+		return errors.New("update apply: a staged tarball is applied manually")
+	}
 	if err := s.launch(s.InstallerPath); err != nil {
 		s.owner.applying.Store(false)
 		return err
@@ -111,9 +128,23 @@ func (s *Staged) Launch() error {
 	return nil
 }
 
+// Platform returns the OS and architecture of the host being updated. It is
+// safe on a nil Applier.
+func (a *Applier) Platform() (goos, goarch string) {
+	goos, goarch = runtime.GOOS, runtime.GOARCH
+	if a != nil && a.GOOS != "" {
+		goos = a.GOOS
+	}
+	if a != nil && a.GOARCH != "" {
+		goarch = a.GOARCH
+	}
+	return goos, goarch
+}
+
 // offered is the cached status when it describes an update that may be
 // applied: no check error, strictly newer, and a plain installer name, URL and
-// sha256.
+// sha256. Off Windows the installer fields are replaced by the host's controld
+// tarball asset; the legacy .exe is never staged there.
 func (a *Applier) offered(current string) (Status, bool) {
 	if a.Status == nil {
 		return Status{}, false
@@ -121,6 +152,13 @@ func (a *Applier) offered(current string) (Status, bool) {
 	st := a.Status()
 	if st.Err != "" || !version.StrictlyNewer(st.LatestVersion, current) {
 		return Status{}, false
+	}
+	if goos, goarch := a.Platform(); goos != "windows" {
+		asset, ok := st.HostAsset(goos, goarch)
+		if !ok || asset.URL == "" {
+			return Status{}, false
+		}
+		st.Installer, st.InstallerURL, st.InstallerSHA256 = asset.Name, asset.URL, asset.SHA256
 	}
 	name := strings.TrimSpace(st.Installer)
 	if name == "" || name == "." || name == ".." || path.Base(name) != name || strings.ContainsAny(name, `/\`) {

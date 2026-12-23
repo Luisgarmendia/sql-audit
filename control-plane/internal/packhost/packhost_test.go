@@ -204,9 +204,78 @@ func TestLatestDescriptorExactJSON(t *testing.T) {
 	}
 	want := `{"version":"0.1.18","installer":"sqlaudit-platform-setup-0.1.18.exe","sha256":"` +
 		hex.EncodeToString(sum[:]) +
-		`","manifest":"sqlaudit-platform-setup-0.1.18.manifest.json"}`
+		`","manifest":"sqlaudit-platform-setup-0.1.18.manifest.json",` +
+		`"assets":[{"os":"windows","arch":"amd64","kind":"platform-installer","name":"sqlaudit-platform-setup-0.1.18.exe","sha256":"` +
+		hex.EncodeToString(sum[:]) + `"}]}`
 	if string(raw) != want {
 		t.Errorf("latest JSON = %s, want %s", raw, want)
+	}
+}
+
+func TestLatestKeepsLegacyFieldsForOldClients(t *testing.T) {
+	raw, err := NewLatest("0.1.18", []byte("installer-bytes"), "setup.exe", "m.json").JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An old client decodes only these four fields and must still read them.
+	var old struct {
+		Version, Installer, SHA256, Manifest string
+	}
+	if err := json.Unmarshal(raw, &old); err != nil {
+		t.Fatal(err)
+	}
+	if old.Version != "0.1.18" || old.Installer != "setup.exe" || old.Manifest != "m.json" || old.SHA256 != SHA256Hex([]byte("installer-bytes")) {
+		t.Errorf("legacy fields = %+v", old)
+	}
+}
+
+func TestAppendAssetsAddsLinuxAssetsAndKeepsEverythingElse(t *testing.T) {
+	base, err := NewLatest("0.2.0", []byte("installer"), "setup.exe", "m.json").JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := NewAsset("linux", "amd64", KindAgent, "sqlaudit-agent-0.2.0-linux-amd64.tar.gz", []byte("agent tar"))
+	controld := NewAsset("linux", "amd64", KindControld, "sqlaudit-controld-0.2.0-linux-amd64.tar.gz", []byte("controld tar"))
+	out, err := AppendAssets(base, []Asset{agent, controld})
+	if err != nil {
+		t.Fatalf("AppendAssets: %v", err)
+	}
+	var got Latest
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Version != "0.2.0" || got.Installer != "setup.exe" || got.Manifest != "m.json" || got.SHA256 != SHA256Hex([]byte("installer")) {
+		t.Errorf("legacy fields changed: %+v", got)
+	}
+	if len(got.Assets) != 3 || got.Assets[0].Kind != KindPlatformInstaller || got.Assets[1] != agent || got.Assets[2] != controld {
+		t.Errorf("assets = %+v", got.Assets)
+	}
+	if agent.SHA256 != SHA256Hex([]byte("agent tar")) {
+		t.Errorf("asset sha256 = %s", agent.SHA256)
+	}
+}
+
+func TestAppendAssetsRejectsBadInput(t *testing.T) {
+	base, err := NewLatest("0.2.0", []byte("installer"), "setup.exe", "m.json").JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	good := NewAsset("linux", "amd64", KindAgent, "sqlaudit-agent-0.2.0-linux-amd64.tar.gz", []byte("x"))
+	for name, assets := range map[string][]Asset{
+		"unknown kind":                   {NewAsset("linux", "amd64", "bogus", "a.tar.gz", []byte("x"))},
+		"path in name":                   {NewAsset("linux", "amd64", KindAgent, "../a.tar.gz", []byte("x"))},
+		"empty os":                       {NewAsset("", "amd64", KindAgent, "a.tar.gz", []byte("x"))},
+		"duplicate slot":                 {good, good},
+		"slot already in the descriptor": {NewAsset("windows", "amd64", KindPlatformInstaller, "other.exe", []byte("x"))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if out, err := AppendAssets(base, assets); err == nil {
+				t.Fatalf("AppendAssets = %s, want an error", out)
+			}
+		})
+	}
+	if _, err := AppendAssets([]byte("not json"), []Asset{good}); err == nil {
+		t.Fatal("invalid descriptor was accepted")
 	}
 }
 

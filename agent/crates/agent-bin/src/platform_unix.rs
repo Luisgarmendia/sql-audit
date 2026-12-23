@@ -37,15 +37,17 @@ pub fn require_privileges() -> Result<()> {
     Ok(())
 }
 
-/// Install directory is private to root.
+/// Install directory: private to the service account (it is handed over by
+/// [`own_install_dir`]) and its group, closed to everyone else.
 pub fn restrict_dir(dir: &Path) -> Result<()> {
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o750))
         .with_context(|| format!("restricting access to {}", dir.display()))
 }
 
-/// Copied files: the executable runs, everything else (config, keys) is root-only.
+/// Copied files: the executable stays root-owned and runs as the service account;
+/// everything else (config, keys) is readable by its owner only.
 pub fn harden_file(path: &Path, executable: bool) -> Result<()> {
-    let mode = if executable { 0o700 } else { 0o600 };
+    let mode = if executable { 0o755 } else { 0o600 };
     fs::set_permissions(path, fs::Permissions::from_mode(mode))
         .with_context(|| format!("setting permissions of {}", path.display()))
 }
@@ -75,8 +77,51 @@ pub fn start_service(naming: &Naming) -> Result<()> {
     systemctl(&["start", naming.unit.as_str()]).map(|_| ())
 }
 
-/// Writes the unit, enables and (re)starts it. Fails unless the service becomes active.
+/// Creates the `sqlaudit` group and user when missing (same account as the factory script).
+fn ensure_service_account(dir: &Path) -> Result<()> {
+    let exists = |program: &str, arg: &str| {
+        Command::new(program)
+            .args([arg, plan::SERVICE_USER])
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    let commands = plan::account_commands(
+        &dir.to_string_lossy(),
+        exists("getent", "group"),
+        exists("id", "-u"),
+    );
+    for mut cmd in commands {
+        let program = cmd.remove(0);
+        run_checked(&program, &cmd)?;
+    }
+    Ok(())
+}
+
+/// Hands the install directory to the service account (see [`plan::ownership_commands`]).
+/// Idempotent, so a root-run install is migrated in place; it must run before the restart.
+fn own_install_dir(dir: &Path) -> Result<()> {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+        entries.push(
+            entry
+                .with_context(|| format!("reading {}", dir.display()))?
+                .file_name()
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
+    for mut cmd in plan::ownership_commands(dir, &entries) {
+        let program = cmd.remove(0);
+        run_checked(&program, &cmd)?;
+    }
+    Ok(())
+}
+
+/// Creates the service account, hands it the install directory, writes the unit, enables
+/// and (re)starts it. Fails unless the service becomes active.
 pub fn register_and_start(naming: &Naming, dir: &Path) -> Result<()> {
+    ensure_service_account(dir)?;
+    own_install_dir(dir)?;
     let unit = unit_path(naming);
     fs::write(&unit, plan::systemd_unit(naming, &dir.to_string_lossy()))
         .with_context(|| format!("writing {}", unit.display()))?;
