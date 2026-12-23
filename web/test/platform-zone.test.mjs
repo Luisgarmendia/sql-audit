@@ -161,6 +161,39 @@ test("dashboard buckets are labelled in the given zone", () => {
   assert.equal(format.bucketFullLabel(day, 86400, undefined, "UTC"), "05/02/2024");
 });
 
+// Buckets as the server sends them: UTC, end exclusive, bucket_seconds nominal.
+const SPRING_DAY = { t: "2024-03-10T05:00:00Z", end: "2024-03-11T04:00:00Z" }; // 23 h
+const AUTUMN_DAY = { t: "2024-11-03T04:00:00Z", end: "2024-11-04T05:00:00Z" }; // 25 h
+const SPRING_SLOT = { t: "2024-03-10T05:00:00Z", end: "2024-03-10T10:00:00Z" }; // 00-06 local, 5 h
+
+test("the drill-down window of a bucket ends where the server says", () => {
+  for (const [bucket, seconds] of [[SPRING_DAY, 86400], [AUTUMN_DAY, 86400], [SPRING_SLOT, 21600]]) {
+    assert.deepEqual(format.bucketBounds(bucket, seconds), { from: bucket.t, to: bucket.end });
+  }
+  // An older server sends no end.
+  assert.deepEqual(format.bucketBounds({ t: SPRING_DAY.t }, 86400), {
+    from: "2024-03-10T05:00:00Z",
+    to: "2024-03-11T05:00:00Z",
+  });
+});
+
+test("bucket labels follow the real end and the local day across DST", () => {
+  setLocale("en");
+  const full = (bucket, seconds, zone = NY) => format.bucketFullLabel(bucket.t, seconds, bucket.end, zone);
+  assert.equal(full(SPRING_DAY, 86400), "03/10/2024");
+  assert.equal(full(AUTUMN_DAY, 86400), "11/03/2024");
+  assert.equal(full(SPRING_SLOT, 21600), "03/10/2024 00:00\u201306:00");
+  // Midnight is skipped there, so the day starts at 01:00.
+  const skipped = { t: "2024-09-08T04:00:00Z", end: "2024-09-09T03:00:00Z" };
+  assert.equal(full(skipped, 86400, "America/Santiago"), "09/08/2024");
+  // The last bucket of the all range can hold fewer days than the nominal width.
+  const short = { t: "2024-03-09T05:00:00Z", end: "2024-03-11T04:00:00Z" };
+  assert.equal(full(short, 3 * 86400), "03/09/2024 \u2013 03/10/2024");
+  assert.equal(format.bucketTickLabel(SPRING_DAY.t, 86400, 30, NY), "Mar 10");
+  assert.equal(format.bucketTickLabel(AUTUMN_DAY.t, 86400, 30, NY), "Nov 3");
+  assert.equal(format.bucketTickLabel(SPRING_SLOT.t, 21600, 28, NY), "03/10 00h");
+});
+
 test("reports start from the setting and a URL zone wins", () => {
   assert.equal(reportZone("", NY), NY);
   assert.equal(reportZone("Europe/Madrid", NY), "Europe/Madrid");

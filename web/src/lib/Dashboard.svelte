@@ -1,7 +1,7 @@
 <script>
   import { DASHBOARD_RANGES, RANGES, categoryLabel } from "./constants.js";
   import { deltaInfo, safeList } from "./dashboard.js";
-  import { displayZone, fmtClock, fmtExact, fmtNumber, fmtRelative } from "./format.js";
+  import { bucketBounds, displayZone, fmtClock, fmtExact, fmtNumber, fmtRelative } from "./format.js";
   import { t } from "./i18n.svelte.js";
   import ActivityChart from "./ActivityChart.svelte";
   import HealthCard from "./HealthCard.svelte";
@@ -40,13 +40,6 @@
 
   function windowPatch(extra = {}) {
     return { from: win.from, to: win.to, ...extra };
-  }
-
-  function bucketWindow(bucket) {
-    const start = new Date(bucket.t).getTime();
-    const end = start + (data.range.bucket_seconds || 0) * 1000;
-    const iso = (ms) => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
-    return { from: iso(start), to: iso(end) };
   }
 
   const summaryItems = [
@@ -250,7 +243,7 @@
           series={data.series || []}
           bucketSeconds={data.range.bucket_seconds}
           zone={displayZone()}
-          onBucket={(bucket) => onAudit(bucketWindow(bucket))}
+          onBucket={(bucket) => onAudit(bucketBounds(bucket, data.range.bucket_seconds))}
         />
       {/if}
     </div>
