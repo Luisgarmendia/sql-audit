@@ -59,6 +59,7 @@ type Store interface {
 	LDAPStore
 	InventoryStore
 	LogStore
+	ReportStore
 }
 
 type server struct {
@@ -309,6 +310,12 @@ func (s *server) routes() []route {
 		{"/api/update/apply", s.handleUpdateApply, accessAdmin},
 		{"/api/overview", s.handleOverview, accessReadOnly},
 		{"/api/dashboard", s.handleDashboard, accessReadOnly},
+		{"/api/reports/principal", s.handleReportPrincipal, accessReadOnly},
+		{"/api/reports/instance", s.handleReportInstance, accessReadOnly},
+		{"/api/reports/risk", s.handleReportRisk, accessReadOnly},
+		{"/api/reports/export", s.handleReportExport, accessReadOnly},
+		{"/api/reports/decisions", s.handleReportDecisions, accessReadOnly},
+		{"/api/reports/decisions/", s.handleReportDecisionByID, accessAdmin},
 		{"/api/alarm-rules", s.handleAlarmRules, accessReadOnly},
 		{"/api/alarm-rules/", s.handleAlarmRuleByID, accessReadOnly},
 		{"/api/incidents", s.handleIncidents, accessReadOnly},

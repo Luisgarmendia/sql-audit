@@ -4277,6 +4277,447 @@ pub fn fetch_backup(
     })
 }
 
+// ---- management reports (S2-S7) -----------------------------------------
+
+/// Longest decision comment the control plane stores.
+pub const MAX_REPORT_DECISION_COMMENT_CHARS: usize = 2000;
+/// Rows a risk report returns at most (the rest is its `total`).
+pub const REPORT_RISK_LIMIT: usize = 500;
+
+/// Which report a request or an export refers to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportKind {
+    Principal,
+    Instance,
+    Risk,
+    Trends,
+}
+
+impl ReportKind {
+    pub const ALL: [ReportKind; 4] = [
+        ReportKind::Principal,
+        ReportKind::Instance,
+        ReportKind::Risk,
+        ReportKind::Trends,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            ReportKind::Principal => "principal",
+            ReportKind::Instance => "instance",
+            ReportKind::Risk => "risk",
+            ReportKind::Trends => "trends",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ReportKind::Principal => "Usuario",
+            ReportKind::Instance => "Instancia",
+            ReportKind::Risk => "Actividad para revisar",
+            ReportKind::Trends => "Tendencias",
+        }
+    }
+}
+
+/// File format of an export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportFormat {
+    Csv,
+    Pdf,
+}
+
+impl ReportFormat {
+    pub const ALL: [ReportFormat; 2] = [ReportFormat::Csv, ReportFormat::Pdf];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            ReportFormat::Csv => "csv",
+            ReportFormat::Pdf => "pdf",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ReportFormat::Csv => "CSV",
+            ReportFormat::Pdf => "PDF",
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        self.key()
+    }
+}
+
+/// Filters shared by the report endpoints. `from`/`to` are the range bar and
+/// `instance` its instance filter; the rest belongs to one report kind.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReportQuery {
+    pub from: String,
+    pub to: String,
+    pub instance: Option<String>,
+    pub principal: Option<String>,
+    pub preset: Option<String>,
+    pub timezone: Option<String>,
+    pub dba: Option<String>,
+}
+
+impl ReportQuery {
+    fn range_params(&self, query: &mut Vec<String>) {
+        push_param(query, "from", Some(self.from.as_str()));
+        push_param(query, "to", Some(self.to.as_str()));
+        push_param(query, "instance", self.instance.as_deref());
+    }
+
+    pub fn principal_path(&self) -> String {
+        let mut query = Vec::new();
+        push_param(&mut query, "principal", self.principal.as_deref());
+        self.range_params(&mut query);
+        path_with_query("/api/reports/principal", query)
+    }
+
+    pub fn instance_path(&self) -> String {
+        let mut query = Vec::new();
+        self.range_params(&mut query);
+        path_with_query("/api/reports/instance", query)
+    }
+
+    pub fn risk_path(&self) -> String {
+        let mut query = Vec::new();
+        push_param(&mut query, "preset", self.preset.as_deref());
+        self.range_params(&mut query);
+        push_param(&mut query, "timezone", self.timezone.as_deref());
+        push_param(&mut query, "dba", self.dba.as_deref());
+        path_with_query("/api/reports/risk", query)
+    }
+
+    /// `GET /api/reports/export` for `kind`: the same filters as its report
+    /// plus `kind` and `format` (trends exports the instance report data).
+    pub fn export_path(&self, kind: ReportKind, format: ReportFormat) -> String {
+        let mut query = vec![
+            format!("kind={}", kind.key()),
+            format!("format={}", format.key()),
+        ];
+        if kind == ReportKind::Principal {
+            push_param(&mut query, "principal", self.principal.as_deref());
+        }
+        if kind == ReportKind::Risk {
+            push_param(&mut query, "preset", self.preset.as_deref());
+        }
+        self.range_params(&mut query);
+        if kind == ReportKind::Risk {
+            push_param(&mut query, "timezone", self.timezone.as_deref());
+            push_param(&mut query, "dba", self.dba.as_deref());
+        }
+        path_with_query("/api/reports/export", query)
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ReportRange {
+    pub from: String,
+    pub to: String,
+    pub previous_from: String,
+    pub previous_to: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ReportSummary {
+    pub total: i64,
+    #[serde(default)]
+    pub by_category: BTreeMap<String, i64>,
+    pub failed: i64,
+    pub successful_logins: i64,
+    pub failed_logins: i64,
+    pub ddl: i64,
+    pub permission: i64,
+    pub admin: i64,
+    #[serde(default)]
+    pub first_seen: Option<String>,
+    #[serde(default)]
+    pub last_seen: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ReportTop {
+    pub value: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ReportSeriesPoint {
+    pub t: String,
+    pub total: i64,
+    #[serde(default)]
+    pub by_category: BTreeMap<String, i64>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ReportPrevious {
+    pub total: i64,
+    #[serde(default)]
+    pub by_category: BTreeMap<String, i64>,
+    /// Percent change per key (and `total`); `None` when the previous count
+    /// was zero.
+    #[serde(default)]
+    pub change_percent: BTreeMap<String, Option<f64>>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ReportTrends {
+    #[serde(default)]
+    pub day: Vec<ReportSeriesPoint>,
+    #[serde(default)]
+    pub hour: Vec<ReportSeriesPoint>,
+    #[serde(default)]
+    pub previous: ReportPrevious,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ReportInstanceRow {
+    pub instance_id: String,
+    pub events: i64,
+    pub failed: i64,
+    #[serde(default)]
+    pub first_seen: Option<String>,
+    #[serde(default)]
+    pub last_seen: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ReportDecision {
+    pub id: String,
+    pub scope: String,
+    pub subject: String,
+    #[serde(default)]
+    pub range_from: Option<String>,
+    #[serde(default)]
+    pub range_to: Option<String>,
+    pub status: String,
+    #[serde(default)]
+    pub comment: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct DecisionsPage {
+    #[serde(default)]
+    pub items: Vec<ReportDecision>,
+    pub total: i64,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PrincipalReport {
+    pub range: ReportRange,
+    pub principal: String,
+    #[serde(default)]
+    pub instance: String,
+    pub summary: ReportSummary,
+    #[serde(default)]
+    pub top_actions: Vec<ReportTop>,
+    #[serde(default)]
+    pub top_objects: Vec<ReportTop>,
+    #[serde(default)]
+    pub top_databases: Vec<ReportTop>,
+    #[serde(default)]
+    pub top_client_hosts: Vec<ReportTop>,
+    #[serde(default)]
+    pub by_instance: Vec<ReportInstanceRow>,
+    #[serde(default)]
+    pub trends: ReportTrends,
+    #[serde(default)]
+    pub latest_decision: Option<ReportDecision>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct InstanceReport {
+    pub range: ReportRange,
+    #[serde(default)]
+    pub instance: String,
+    pub summary: ReportSummary,
+    #[serde(default)]
+    pub top_principals: Vec<ReportTop>,
+    #[serde(default)]
+    pub top_objects: Vec<ReportTop>,
+    #[serde(default)]
+    pub top_failed_principals: Vec<ReportTop>,
+    #[serde(default)]
+    pub top_failed_actions: Vec<ReportTop>,
+    #[serde(default)]
+    pub trends: ReportTrends,
+    #[serde(default)]
+    pub latest_decision: Option<ReportDecision>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct RiskRow {
+    pub event_id: String,
+    pub occurred_at: String,
+    pub instance_id: String,
+    pub principal: String,
+    #[serde(default)]
+    pub client_host: String,
+    #[serde(default)]
+    pub object_name: String,
+    pub action: String,
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct RiskReport {
+    pub preset: String,
+    pub range: ReportRange,
+    #[serde(default)]
+    pub instance: String,
+    #[serde(default)]
+    pub rows: Vec<RiskRow>,
+    pub total: i64,
+    pub limit: i64,
+    #[serde(default)]
+    pub latest_decision: Option<ReportDecision>,
+}
+
+/// Export bytes plus the server's `Content-Disposition`.
+pub struct ReportDownload {
+    pub bytes: Vec<u8>,
+    pub disposition: Option<String>,
+}
+
+pub fn fetch_principal_report(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    query: &ReportQuery,
+) -> Result<PrincipalReport, FetchError> {
+    let agent = tls.agent(Duration::from_secs(20));
+    get_json(&agent, base, token, &query.principal_path())
+}
+
+pub fn fetch_instance_report(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    query: &ReportQuery,
+) -> Result<InstanceReport, FetchError> {
+    let agent = tls.agent(Duration::from_secs(20));
+    get_json(&agent, base, token, &query.instance_path())
+}
+
+pub fn fetch_risk_report(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    query: &ReportQuery,
+) -> Result<RiskReport, FetchError> {
+    let agent = tls.agent(Duration::from_secs(30));
+    get_json(&agent, base, token, &query.risk_path())
+}
+
+/// `GET /api/reports/export`: the CSV or PDF bytes of one report.
+pub fn fetch_report_export(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    path: &str,
+) -> Result<ReportDownload, String> {
+    let response = send_request_full(
+        base,
+        token,
+        tls,
+        "GET",
+        path,
+        None,
+        Duration::from_secs(120),
+    )?;
+    Ok(ReportDownload {
+        bytes: response.bytes,
+        disposition: response.disposition,
+    })
+}
+
+pub fn report_decisions_path(
+    scope: Option<&str>,
+    subject: Option<&str>,
+    status: Option<&str>,
+    pending: bool,
+    limit: usize,
+    offset: usize,
+) -> String {
+    let mut query = Vec::new();
+    push_param(&mut query, "scope", scope);
+    push_param(&mut query, "subject", subject);
+    push_param(&mut query, "status", status);
+    if pending {
+        query.push("pending=true".to_string());
+    }
+    query.push(format!("limit={limit}"));
+    if offset > 0 {
+        query.push(format!("offset={offset}"));
+    }
+    path_with_query("/api/reports/decisions", query)
+}
+
+pub fn report_decision_path(id: &str) -> String {
+    format!("/api/reports/decisions/{}", encode_query_value(id))
+}
+
+pub fn fetch_report_decisions(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    path: &str,
+) -> Result<DecisionsPage, FetchError> {
+    let agent = tls.agent(Duration::from_secs(10));
+    get_json(&agent, base, token, path)
+}
+
+pub fn create_report_decision(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    body: &Value,
+) -> Result<ReportDecision, String> {
+    let bytes = send_request(
+        base,
+        token,
+        tls,
+        "POST",
+        "/api/reports/decisions",
+        Some(body),
+        ACTION_TIMEOUT,
+    )?;
+    serde_json::from_slice(&bytes)
+        .map_err(|err| format!("Respuesta no válida del plano de control: {err}"))
+}
+
+pub fn delete_report_decision(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    id: &str,
+) -> Result<(), String> {
+    send_action(base, token, tls, "DELETE", &report_decision_path(id), None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

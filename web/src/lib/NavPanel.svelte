@@ -78,20 +78,21 @@
     <ul>
       {#each NAV_ITEMS as item, index (item.id)}
         {@const label = t("nav." + item.id)}
+        {@const shortcut = index < 9 ? String(index + 1) : ""}
         <li>
           <button
             type="button"
             class="side-item"
             aria-current={view === item.id ? "page" : undefined}
             aria-label={label}
-            aria-keyshortcuts={String(index + 1)}
-            title={rail ? label + " (" + (index + 1) + ")" : t("nav.shortcut", { n: index + 1 })}
+            aria-keyshortcuts={shortcut || undefined}
+            title={rail ? label + (shortcut ? " (" + shortcut + ")" : "") : shortcut ? t("nav.shortcut", { n: shortcut }) : label}
             onclick={() => onNavigate(item.id)}
           >
             <Icon name={item.id} />
             {#if !rail}
               <span class="side-label">{label}</span>
-              <kbd class="side-n" aria-hidden="true">{index + 1}</kbd>
+              {#if shortcut}<kbd class="side-n" aria-hidden="true">{shortcut}</kbd>{/if}
             {/if}
             {#if badges[item.id] > 0}
               <span class="side-badge" class:rail aria-label={t(item.id === "agents" ? "health.badgeAria" : "nav.openBadge", { count: badges[item.id] })}>{badges[item.id] > 99 ? "99+" : badges[item.id]}</span>

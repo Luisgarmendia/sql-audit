@@ -43,6 +43,10 @@ pub enum FieldId {
     StatementSearch,
     Archive(usize),
     IncidentNote,
+    /// Informes view: principal search or custom range bound.
+    Report(usize),
+    /// Comment field of the decision form.
+    ReportComment,
 }
 
 /// What [`TextField`] needs to draw a field. Offsets are into `shown`, which
