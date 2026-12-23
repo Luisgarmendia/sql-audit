@@ -2,15 +2,15 @@ mod common;
 
 use agent_core::pb::audit_service_server::{AuditService, AuditServiceServer};
 use agent_core::pb::{
-    AgentLogEntry, AuditConfig, AuditEvent, Category, DownloadAgentUpdateRequest,
+    AgentLogEntry, AuditConfig, AuditEvent, AuditHealth, Category, DownloadAgentUpdateRequest,
     DownloadAgentUpdateResponse, ExclusionRule, FetchConfigRequest, GetAgentUpdateInfoRequest,
     GetAgentUpdateInfoResponse, HeartbeatRequest, HeartbeatResponse, InventoryBatch,
     RenewCertificateRequest, RenewCertificateResponse, ReportInventorySummary, ReportLogsBatch,
     ReportLogsSummary, ReportSummary,
 };
 use agent_core::{
-    AsyncBuffer, ClientConfig, DiskBuffer, HeartbeatObserver, LogBuffer, LogEntry, MockSource,
-    Reporter, SharedCategories, SharedExclusions, Source, TlsConfig,
+    AsyncBuffer, AuditHealthProvider, ClientConfig, DiskBuffer, HeartbeatObserver, LogBuffer,
+    LogEntry, MockSource, Reporter, SharedCategories, SharedExclusions, Source, TlsConfig,
 };
 use common::Pki;
 use std::net::SocketAddr;
@@ -442,4 +442,43 @@ async fn run_pipeline_retries_with_backoff_until_all_events_delivered() {
     task.await.unwrap();
 
     assert_eq!(*state.received.lock().unwrap(), expected);
+}
+
+#[tokio::test]
+async fn heartbeat_carries_the_audit_health_of_the_provider() {
+    let (addr, state, tls, _keep) = start_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let buffer = AsyncBuffer::new(DiskBuffer::open(dir.path().join("b"), 1 << 20).unwrap());
+    let reporter = Reporter::new(cfg(addr, tls), buffer).with_audit_health(
+        AuditHealthProvider::new(|| async {
+            vec![AuditHealth {
+                path: "D:\\Audit\\*.sqlaudit".into(),
+                enabled: Some(false),
+                last_error_code: Some(33224),
+                ..Default::default()
+            }]
+        }),
+    );
+
+    let _client = reporter.connect().await.unwrap();
+
+    let hb = state.heartbeats.lock().unwrap();
+    assert_eq!(hb.len(), 1);
+    assert_eq!(hb[0].audit_health.len(), 1);
+    assert_eq!(hb[0].audit_health[0].path, "D:\\Audit\\*.sqlaudit");
+    assert_eq!(hb[0].audit_health[0].enabled, Some(false));
+    assert_eq!(hb[0].audit_health[0].last_error_code, Some(33224));
+    assert_eq!(hb[0].audit_health[0].disk_free_bytes, None);
+}
+
+#[tokio::test]
+async fn heartbeat_without_a_provider_sends_no_health() {
+    let (addr, state, tls, _keep) = start_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let buffer = AsyncBuffer::new(DiskBuffer::open(dir.path().join("b"), 1 << 20).unwrap());
+    let reporter = Reporter::new(cfg(addr, tls), buffer);
+
+    let _client = reporter.connect().await.unwrap();
+
+    assert!(state.heartbeats.lock().unwrap()[0].audit_health.is_empty());
 }

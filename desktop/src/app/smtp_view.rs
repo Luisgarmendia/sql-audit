@@ -66,6 +66,7 @@ impl ControlPlane {
             return;
         }
         self.ldap.blur();
+        self.channels.focused = false;
         self.retention_focused = false;
         self.smtp.focus(smtp::HOST);
         self.scroll[View::Settings.index()]
@@ -76,6 +77,7 @@ impl ControlPlane {
     fn smtp_click_field(&mut self, index: usize, cx: &mut Context<Self>) {
         self.retention_focused = false;
         self.ldap.blur();
+        self.channels.focused = false;
         self.smtp.focus(index);
         if index == smtp::TLS {
             self.toggle_picker(Picker::SmtpTls, cx);

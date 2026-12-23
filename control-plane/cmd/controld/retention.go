@@ -13,6 +13,14 @@ import (
 const retentionBatchSize = 5000
 
 func runRetentionOnce(ctx context.Context, st *store.Store, now func() time.Time, log *slog.Logger) error {
+	// Delivery history has its own fixed retention, independent of retention_days.
+	purged, err := st.DeleteNotificationDeliveriesBefore(ctx, now().UTC().AddDate(0, 0, -store.DeliveryRetentionDays))
+	if err != nil {
+		return fmt.Errorf("retention: %w", err)
+	}
+	if purged > 0 {
+		log.Info(fmt.Sprintf("retention: deleted %d notification deliveries older than %d days", purged, store.DeliveryRetentionDays), "deleted", purged)
+	}
 	days, err := st.RetentionDays(ctx)
 	if err != nil {
 		return fmt.Errorf("retention: read retention_days: %w", err)

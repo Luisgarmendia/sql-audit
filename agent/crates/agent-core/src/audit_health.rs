@@ -1,0 +1,438 @@
+//! Audit health: what the agent knows about each audit path at heartbeat time.
+//!
+//! The poll loop caches the newest record position and the last read error per path
+//! ([`SharedPollHealth`]); the heartbeat adds one cheap catalog read (audit enabled,
+//! runtime status, free disk as seen by SQL Server) and builds [`AuditHealth`] messages.
+//! Collection never touches the poll's connection or cursor.
+
+use crate::audit_paths::audit_pattern;
+use crate::pb::AuditHealth;
+use crate::sqlserver::{open, run_query, text, SqlConnection};
+use chrono::NaiveDateTime;
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+use tiberius::{Client, Query};
+use tokio::net::TcpStream;
+use tokio_util::compat::Compat;
+
+/// Upper bound of one health collection (connect plus the three catalog queries).
+const COLLECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Longest error text sent to controld.
+const MAX_ERROR_CHARS: usize = 512;
+
+const AUDITS_SQL: &str = "SELECT CAST(sa.name AS nvarchar(128)) AS name, \
+    CAST(sa.is_state_enabled AS int) AS is_state_enabled, \
+    CAST(sfa.log_file_path AS nvarchar(520)) AS log_file_path \
+    FROM sys.server_audits sa \
+    LEFT JOIN sys.server_file_audits sfa ON sfa.audit_id = sa.audit_id";
+/// Needs VIEW SERVER STATE; a failure only drops `status_desc`.
+const STATUS_SQL: &str = "SELECT CAST(sa.name AS nvarchar(128)) AS name, \
+    CAST(st.status_desc AS nvarchar(60)) AS status_desc \
+    FROM sys.dm_server_audit_status st \
+    JOIN sys.server_audits sa ON sa.audit_id = st.audit_id";
+/// SQL Server 2017+ and VIEW SERVER STATE; a failure only drops the disk fields.
+const DRIVES_SQL: &str = "SELECT CAST(fixed_drive_path AS nvarchar(260)) AS fixed_drive_path, \
+    CAST(free_space_in_bytes AS bigint) AS free_space_in_bytes \
+    FROM sys.dm_os_enumerate_fixed_drives";
+
+/// What the poll of one audit path last saw.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PathObservation {
+    /// `event_time` (UTC) of the newest record SQL Server had written at the last poll.
+    pub newest: Option<NaiveDateTime>,
+    /// Error code (when SQL Server gave one) and message of the last failed poll.
+    pub error: Option<(Option<i32>, String)>,
+}
+
+/// Per-path poll results, written by the sources and read by the heartbeat.
+#[derive(Debug, Clone, Default)]
+pub struct SharedPollHealth(Arc<Mutex<BTreeMap<String, PathObservation>>>);
+
+impl SharedPollHealth {
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, PathObservation>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A poll of `path` succeeded: records the newest record time and clears the error.
+    pub fn record_poll(&self, path: &str, newest: Option<NaiveDateTime>) {
+        let mut map = self.lock();
+        let entry = map.entry(path.to_string()).or_default();
+        entry.newest = newest.or(entry.newest);
+        entry.error = None;
+    }
+
+    /// A poll of `path` failed with `message` (already redacted).
+    pub fn record_error(&self, path: &str, message: &str) {
+        let error = (parse_error_code(message), truncate(message));
+        self.lock().entry(path.to_string()).or_default().error = Some(error);
+    }
+
+    /// Drops the paths that are no longer read.
+    pub fn retain(&self, active: impl Fn(&str) -> bool) {
+        self.lock().retain(|path, _| active(path));
+    }
+
+    pub fn snapshot(&self) -> BTreeMap<String, PathObservation> {
+        self.lock().clone()
+    }
+}
+
+fn truncate(message: &str) -> String {
+    message.chars().take(MAX_ERROR_CHARS).collect()
+}
+
+/// SQL Server error number in a tiberius error text (`... (code: 33224, state: ...`).
+pub fn parse_error_code(message: &str) -> Option<i32> {
+    let rest = message.split("(code: ").nth(1)?;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+/// One row of `sys.server_audits` (+ file path and runtime status).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CatalogAudit {
+    pub name: String,
+    pub enabled: bool,
+    pub log_file_path: Option<String>,
+    pub status_desc: Option<String>,
+}
+
+/// One row of `sys.dm_os_enumerate_fixed_drives`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixedDrive {
+    pub path: String,
+    pub free_bytes: i64,
+}
+
+/// What the heartbeat read from SQL Server.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SqlHealth {
+    pub audits: Vec<CatalogAudit>,
+    /// Empty when the DMV is unavailable or denied.
+    pub drives: Vec<FixedDrive>,
+}
+
+/// Free bytes of the drive that holds the audit folder of `pattern`. `None` for UNC
+/// paths, paths without a drive letter, and drives SQL Server did not list.
+fn free_bytes(pattern: &str, drives: &[FixedDrive]) -> Option<i64> {
+    let mut chars = pattern.trim().chars();
+    let letter = chars.next().filter(char::is_ascii_alphabetic)?;
+    if chars.next() != Some(':') {
+        return None;
+    }
+    drives
+        .iter()
+        .find(|d| {
+            let mut c = d.path.trim().chars();
+            c.next().is_some_and(|l| l.eq_ignore_ascii_case(&letter)) && c.next() == Some(':')
+        })
+        .map(|d| d.free_bytes)
+}
+
+/// Health of every path in `observed`. `sql` is the catalog read of this heartbeat, or
+/// the reason it failed; a failure is reported as the path's error when the poll has
+/// none of its own.
+pub fn build_health(
+    observed: &BTreeMap<String, PathObservation>,
+    sql: &Result<SqlHealth, String>,
+    now: NaiveDateTime,
+) -> Vec<AuditHealth> {
+    observed
+        .iter()
+        .map(|(path, obs)| {
+            let mut health = AuditHealth {
+                path: path.clone(),
+                ..Default::default()
+            };
+            if let Some(newest) = obs.newest {
+                health.newest_event_unix_ms = Some(newest.and_utc().timestamp_millis());
+                health.lag_seconds = Some((now - newest).num_seconds().max(0));
+            }
+            let mut error = obs.error.clone();
+            match sql {
+                Ok(sql) => {
+                    let audit = sql.audits.iter().find(|a| {
+                        a.log_file_path
+                            .as_deref()
+                            .is_some_and(|p| audit_pattern(p).eq_ignore_ascii_case(path))
+                    });
+                    if let Some(audit) = audit {
+                        health.audit_name = audit.name.clone();
+                        health.enabled = Some(audit.enabled);
+                        health.status_desc = audit.status_desc.clone();
+                    }
+                    health.disk_free_bytes = free_bytes(path, &sql.drives);
+                }
+                Err(reason) => {
+                    error = error.or_else(|| Some((None, truncate(reason))));
+                }
+            }
+            if let Some((code, message)) = error {
+                health.last_error_code = code;
+                health.last_error_message = Some(message);
+            }
+            health
+        })
+        .collect()
+}
+
+async fn read_sql_health(client: &mut Client<Compat<TcpStream>>) -> Result<SqlHealth, String> {
+    let rows = run_query(client, Query::new(AUDITS_SQL)).await?;
+    let mut audits = Vec::with_capacity(rows.len());
+    for row in &rows {
+        audits.push(CatalogAudit {
+            name: text(row, "name")?.unwrap_or_default(),
+            enabled: row
+                .try_get::<i32, _>("is_state_enabled")
+                .ok()
+                .flatten()
+                .unwrap_or(0)
+                != 0,
+            log_file_path: text(row, "log_file_path")?,
+            status_desc: None,
+        });
+    }
+    if let Ok(rows) = run_query(client, Query::new(STATUS_SQL)).await {
+        for row in &rows {
+            let (Ok(Some(name)), Ok(status)) = (text(row, "name"), text(row, "status_desc")) else {
+                continue;
+            };
+            for audit in audits.iter_mut().filter(|a| a.name == name) {
+                audit.status_desc.clone_from(&status);
+            }
+        }
+    }
+    let mut drives = Vec::new();
+    if let Ok(rows) = run_query(client, Query::new(DRIVES_SQL)).await {
+        for row in &rows {
+            let (Ok(Some(path)), Ok(Some(free_bytes))) = (
+                text(row, "fixed_drive_path"),
+                row.try_get::<i64, _>("free_space_in_bytes"),
+            ) else {
+                continue;
+            };
+            drives.push(FixedDrive { path, free_bytes });
+        }
+    }
+    Ok(SqlHealth { audits, drives })
+}
+
+/// Reads the catalog health over its own connection (never the poll's).
+#[derive(Clone)]
+pub struct AuditHealthCollector {
+    connection: SqlConnection,
+    poll: SharedPollHealth,
+    client: Arc<tokio::sync::Mutex<Option<Client<Compat<TcpStream>>>>>,
+}
+
+impl AuditHealthCollector {
+    pub fn new(connection: SqlConnection, poll: SharedPollHealth) -> Self {
+        Self {
+            connection,
+            poll,
+            client: Arc::default(),
+        }
+    }
+
+    async fn read(&self) -> Result<SqlHealth, String> {
+        let mut slot = self.client.lock().await;
+        let result = async {
+            if slot.is_none() {
+                *slot = Some(open(&self.connection.tds().map_err(|e| e.to_string())?).await?);
+            }
+            match slot.as_mut() {
+                Some(client) => read_sql_health(client).await,
+                None => Err("no connection".into()),
+            }
+        }
+        .await;
+        if result.is_err() {
+            *slot = None;
+        }
+        result.map_err(|e| self.connection.redact(&e))
+    }
+
+    /// Health of every polled path. Bounded by [`COLLECT_TIMEOUT`]; failures become
+    /// per-path errors.
+    pub async fn collect(&self) -> Vec<AuditHealth> {
+        let observed = self.poll.snapshot();
+        if observed.is_empty() {
+            return Vec::new();
+        }
+        let sql = match tokio::time::timeout(COLLECT_TIMEOUT, self.read()).await {
+            Ok(result) => result,
+            Err(_) => {
+                // The abandoned connection may be mid-query: reconnect next time.
+                *self.client.lock().await = None;
+                Err("health query timed out".to_string())
+            }
+        };
+        let now_ms = crate::logs::now_unix_ms();
+        let now = chrono::DateTime::from_timestamp_millis(now_ms)
+            .map(|t| t.naive_utc())
+            .unwrap_or_default();
+        build_health(&observed, &sql, now)
+    }
+
+    /// The provider the [`crate::Reporter`] calls on every heartbeat.
+    pub fn provider(self) -> AuditHealthProvider {
+        AuditHealthProvider::new(move || {
+            let collector = self.clone();
+            async move { collector.collect().await }
+        })
+    }
+}
+
+type HealthFuture = Pin<Box<dyn Future<Output = Vec<AuditHealth>> + Send>>;
+
+/// Supplies the `audit_health` of each heartbeat.
+#[derive(Clone)]
+pub struct AuditHealthProvider(Arc<dyn Fn() -> HealthFuture + Send + Sync>);
+
+impl AuditHealthProvider {
+    pub fn new<F, Fut>(provider: F) -> Self
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Vec<AuditHealth>> + Send + 'static,
+    {
+        Self(Arc::new(move || Box::pin(provider())))
+    }
+
+    pub(crate) async fn collect(&self) -> Vec<AuditHealth> {
+        (self.0)().await
+    }
+}
+
+impl std::fmt::Debug for AuditHealthProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AuditHealthProvider")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::NaiveDate;
+
+    fn at(h: u32, m: u32, s: u32) -> NaiveDateTime {
+        NaiveDate::from_ymd_opt(2024, 3, 1)
+            .unwrap()
+            .and_hms_opt(h, m, s)
+            .unwrap()
+    }
+
+    const PATH: &str = "D:\\Audit\\*.sqlaudit";
+
+    fn observed(obs: PathObservation) -> BTreeMap<String, PathObservation> {
+        BTreeMap::from([(PATH.to_string(), obs)])
+    }
+
+    fn catalog() -> SqlHealth {
+        SqlHealth {
+            audits: vec![CatalogAudit {
+                name: "SQLAudit".into(),
+                enabled: true,
+                log_file_path: Some("D:\\Audit\\".into()),
+                status_desc: Some("STARTED".into()),
+            }],
+            drives: vec![
+                FixedDrive {
+                    path: "C:\\".into(),
+                    free_bytes: 1,
+                },
+                FixedDrive {
+                    path: "d:\\".into(),
+                    free_bytes: 5_000,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn health_combines_catalog_cached_poll_and_lag() {
+        let obs = observed(PathObservation {
+            newest: Some(at(10, 0, 0)),
+            error: None,
+        });
+        let health = build_health(&obs, &Ok(catalog()), at(10, 5, 30));
+        assert_eq!(health.len(), 1);
+        let h = &health[0];
+        assert_eq!(h.path, PATH);
+        assert_eq!(h.audit_name, "SQLAudit");
+        assert_eq!(h.enabled, Some(true));
+        assert_eq!(h.status_desc.as_deref(), Some("STARTED"));
+        assert_eq!(
+            h.newest_event_unix_ms,
+            Some(at(10, 0, 0).and_utc().timestamp_millis())
+        );
+        assert_eq!(h.lag_seconds, Some(330));
+        assert_eq!(h.disk_free_bytes, Some(5_000));
+        assert_eq!(h.disk_total_bytes, None);
+        assert_eq!(h.last_error_code, None);
+        assert_eq!(h.last_error_message, None);
+    }
+
+    #[test]
+    fn missing_files_error_is_recorded_with_its_code() {
+        let poll = SharedPollHealth::default();
+        poll.record_error(
+            PATH,
+            "query: Token error: 'Cannot bulk load.' on server S executing  on line 1 (code: 33224, state: 1, class: 16)",
+        );
+        let health = build_health(&poll.snapshot(), &Ok(catalog()), at(10, 0, 0));
+        assert_eq!(health[0].last_error_code, Some(33224));
+        assert!(health[0]
+            .last_error_message
+            .as_deref()
+            .unwrap()
+            .contains("Cannot bulk load"));
+        assert_eq!(health[0].newest_event_unix_ms, None);
+        assert_eq!(health[0].lag_seconds, None);
+    }
+
+    #[test]
+    fn a_successful_poll_clears_the_error_and_keeps_the_newest_time() {
+        let poll = SharedPollHealth::default();
+        poll.record_poll(PATH, Some(at(9, 0, 0)));
+        poll.record_error(PATH, "query timed out");
+        poll.record_poll(PATH, None);
+        let snap = poll.snapshot();
+        assert_eq!(snap[PATH].error, None);
+        assert_eq!(snap[PATH].newest, Some(at(9, 0, 0)));
+        assert_eq!(parse_error_code("query timed out"), None);
+    }
+
+    #[test]
+    fn disk_is_omitted_for_unc_paths_and_unlisted_drives() {
+        let unc = "\\\\fileserver\\audit\\*.sqlaudit".to_string();
+        let other = "E:\\Audit\\*.sqlaudit".to_string();
+        let obs = BTreeMap::from([
+            (unc.clone(), PathObservation::default()),
+            (other.clone(), PathObservation::default()),
+        ]);
+        let health = build_health(&obs, &Ok(catalog()), at(10, 0, 0));
+        assert!(health.iter().all(|h| h.disk_free_bytes.is_none()));
+        // Without the DMV (older version, no permission) the local drive is omitted too.
+        let mut no_dmv = catalog();
+        no_dmv.drives.clear();
+        let obs = observed(PathObservation::default());
+        let health = build_health(&obs, &Ok(no_dmv), at(10, 0, 0));
+        assert_eq!(health[0].disk_free_bytes, None);
+        assert_eq!(health[0].enabled, Some(true));
+    }
+
+    #[test]
+    fn a_failed_catalog_read_is_a_health_error_not_a_crash() {
+        let obs = observed(PathObservation::default());
+        let health = build_health(&obs, &Err("sql login: refused".into()), at(10, 0, 0));
+        assert_eq!(health[0].enabled, None);
+        assert_eq!(health[0].last_error_code, None);
+        assert_eq!(
+            health[0].last_error_message.as_deref(),
+            Some("sql login: refused")
+        );
+    }
+}

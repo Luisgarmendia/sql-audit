@@ -119,11 +119,29 @@ Non-`/api` paths skip authentication and go straight to the static file handler
 | 502 | `directory group search failed: <error>` | directory connect, bind or search failed during group search; `cert_hosts` is added on a TLS hostname mismatch, as for the test | `control-plane/internal/api/ldap_settings.go:handleLDAPGroups` |
 | 503 | `directory group search is not available` | directory client cannot search groups (code `unavailable`) | `control-plane/internal/api/ldap_settings.go:handleLDAPGroups` |
 
+### Notification channels, rule channels and deliveries
+
+| HTTP | Message | Cause | Raised in |
+|---|---|---|---|
+| 409 | `notification channel is in use and cannot be deleted` | `DELETE /api/notification-channels/{id}` for a channel used by an alarm rule or the health notifications; the body also has `used_by`: `[{"kind":"rule","id","name"}, {"kind":"health"}]` | `control-plane/internal/api/notification_channels.go:channelErr`, `control-plane/internal/store/notification_channels.go:DeleteNotificationChannel` |
+| 400 | `channel_ids must reference existing notification channels` | an alarm rule or the health setting names a channel that does not exist; nothing is stored | `control-plane/internal/api/alarms.go:planRuleNotify`, `control-plane/internal/api/health_settings.go:putHealthSettings` |
+| 400 | `channel_ids must list at most 50 channels` | more than 50 ids | `control-plane/internal/api/alarms.go:planRuleNotify`, `control-plane/internal/api/health_settings.go:putHealthSettings` |
+| 400 | `send either channel_ids or the legacy channel and target, not both` | `PUT /api/settings/health` with both shapes | `control-plane/internal/api/health_settings.go:putHealthSettings` |
+| 400 | `channel must be none, email, webhook or slack, or send channel_ids` | health body with neither a valid channel_ids nor a legacy channel | `control-plane/internal/api/health_settings.go:legacyHealthChannels` |
+| 400 | `status must be sent, failed or suppressed`, `source must be alarm, health or test`, `limit must be an integer from 1 to 500`, `offset must be a non-negative integer` | bad filter on `GET /api/notification-deliveries` | `control-plane/internal/api/notification_deliveries.go:handleNotificationDeliveries` |
+
+Delivery results are not HTTP errors: they are recorded in `notification_deliveries` with a
+`category` (`ok`, `disabled`, `configuration`, `network`, `timeout`, `http_4xx`, `http_5xx`,
+`rate_limited`, `smtp_connection`, `smtp_tls`, `smtp_auth`, `smtp_temporary`, `smtp_rejected`,
+`error`) and a safe `message`. `configuration` also covers a channel that was deleted or whose
+sealed URL cannot be opened. Details are in the controld log (`notify failed`,
+`open notification channel failed`, `record notification delivery failed`).
+
 ### Alarms, incidents and dashboard
 
 | HTTP | Message | Cause | Raised in |
 |---|---|---|---|
-| 400 | `<message>` | `notify_channel`/`notify_target` rejected: `notify_target must be an http or https URL for webhook`, `notify_target must be an http or https URL for slack`, `notify_target must list at least one email address for email`, `notify_target must be a comma-separated list of valid email addresses for email`, `notify_channel must be log, webhook, email or slack` | `control-plane/internal/api/alarms.go:validNotify` |
+| 400 | `<message>` | `notify_channel`/`notify_target` rejected: `notify_target must be an http or https URL for webhook`, `notify_target must be an http or https URL for slack`, `notify_target must list at least one email address for email`, `notify_target must be a comma-separated list of valid email addresses for email`, `notify_target must be an http or https URL with a host for <channel>`, `notify_channel must be log, webhook, email or slack` | `control-plane/internal/api/alarms.go:validNotify`, `control-plane/internal/api/alarms.go:planRuleNotify` |
 | 400 | `email notifications require SMTP configuration (Settings > SMTP)` | email rule without an SMTP host | `control-plane/internal/api/alarms.go:handleCreateAlarmRule`, `control-plane/internal/api/alarms.go:handleUpdateAlarmRule` |
 | 400 | `silence_minutes must be non-negative` | negative silence on create or update | `control-plane/internal/api/alarms.go` |
 | 400 | `enabled or silence_minutes is required` | PATCH without any editable field | `control-plane/internal/api/alarms.go:handleAlarmRuleByID` |
@@ -237,6 +255,7 @@ the `controld failed` line carries a chain such as:
 | `ensure server certificate: ` | server certificate could not be minted or renewed |
 | `seed retention days: ` | initial retention setting could not be stored |
 | `seed smtp settings: ` | SMTP settings from flags could not be stored |
+| `migrate notification targets: ` | the one-time conversion of legacy notification targets into channels failed (database error or an unreadable channel URL); invalid legacy targets are only logged as warnings (`control-plane/cmd/controld/notify_migration.go`) |
 | `listen <addr>: ` | gRPC listener could not bind |
 | `listen http <addr>: ` | HTTP listener could not bind |
 | `configure mTLS: ` | server certificate or CA unreadable (`ingest.ServerTLS`) |

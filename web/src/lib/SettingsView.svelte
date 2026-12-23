@@ -7,6 +7,9 @@
   import { updateState } from "./updateState.svelte.js";
   import SmtpSettings from "./SmtpSettings.svelte";
   import LdapSettings from "./LdapSettings.svelte";
+  import ChannelsSettings from "./ChannelsSettings.svelte";
+  import DeliveriesSettings from "./DeliveriesSettings.svelte";
+  import HealthSettings from "./HealthSettings.svelte";
 
   let { refreshToken = 0 } = $props();
 
@@ -355,6 +358,12 @@
   {/if}
 
   <SmtpSettings />
+
+  <ChannelsSettings {refreshToken} />
+
+  <DeliveriesSettings {refreshToken} />
+
+  <HealthSettings {refreshToken} />
 
   <LdapSettings />
 </section>

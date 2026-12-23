@@ -82,6 +82,11 @@ macro_rules! field_slot {
                 .$as()
                 .and_then(|state| $mini(&$($m)? state.form, i)),
             FieldId::Smtp(i) => $mini(&$($m)? $this.smtp.form, i),
+            FieldId::Channel(i) => $this
+                .channels
+                .form
+                .$as()
+                .and_then(|channel| $mini(&$($m)? channel.form, i)),
             FieldId::Ldap(i) => $mini(&$($m)? $this.ldap.form, i),
             FieldId::DatabaseSearch => Some((
                 &$($m)? $this.tables.database_filter,
@@ -220,6 +225,13 @@ impl ControlPlane {
                 .then(|| editable(&state.form))
                 .flatten()
                 .map(FieldId::Script);
+        }
+        if self.view == View::Settings && self.channels.focused && !self.unauthorized {
+            let channel = self.channels.form.as_ref()?;
+            return (!channel.busy)
+                .then(|| editable(&channel.form))
+                .flatten()
+                .map(FieldId::Channel);
         }
         if self.view == View::Settings && self.smtp.focused && !self.unauthorized {
             return (!self.smtp.saving)
@@ -422,6 +434,11 @@ impl ControlPlane {
                 }
             }
             FieldId::Smtp(_) => self.smtp.edited(),
+            FieldId::Channel(_) => {
+                if let Some(form) = self.channels.form.as_mut() {
+                    form.edited();
+                }
+            }
             FieldId::Ldap(_) => self.ldap.edited(),
             FieldId::DatabaseSearch => self.tables.on_database_filter_edited(),
             FieldId::TableSearch => {

@@ -1,3 +1,4 @@
+| GET, PUT | `/api/settings/health` | admin | `handler.go` → `health_settings.go` `handleHealthSettings` |
 ---
 title: Control-plane HTTP API
 owner: TBD
@@ -177,6 +178,8 @@ Timestamps are UTC RFC3339Nano (`handler.go:469`).
   `event_count`, `events_by_category`, `agents_online`, `last_event_at`,
   `version` (`overviewResponse`). `agents_online` is scoped by `instance`, or
   by every instance that has the requested `database` (`handler.go:handleOverview`).
+  `agents_health` (additive) is `{"warn": n, "critical": n}`: the agents in scope
+  whose audit health status is `warn` / `critical` (see `GET /api/agents`).
 - **Dashboard.** Query: `range` (`1h`, `24h`, `7d`, `30d`, `all`; default
   `24h`), `instance`, `database`. An invalid range is 400
   `{"error":"range must be 1h, 24h, 7d, 30d or all"}` (`dashboard.go:153`).
@@ -212,14 +215,35 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
 
 - **Rule shape.** `alarmRuleResponse`: `id`, `name`, `filter`, `group_by`,
   `threshold`, `window_seconds`, `silence_minutes`, `notify_channel`,
-  `notify_target`, `enabled`, `created_at`. `POST /api/alarm-rules` accepts
+  `notify_target`, `channels`, `enabled`, `created_at`. `channels` is the list
+  of notification channels of the rule, `[{id, name, type}]` ordered by name
+  (`[]` when the rule only logs). `notify_target` is returned only for
+  `email`; it is `""` for webhook, Slack and Teams because those URLs carry a
+  secret token. `POST /api/alarm-rules` accepts
   `name`, `filter`, `group_by`, `threshold`, `window_seconds`,
-  `silence_minutes`, `notify_channel`, `notify_target`
-  (`createAlarmRuleRequest`) and answers 201 with the rule
-  (`alarms.go:277`).
+  `silence_minutes`, `channel_ids`, and the legacy `notify_channel`,
+  `notify_target` (`createAlarmRuleRequest`) and answers 201 with the rule.
+- **Rule channels** (notification-channels S8). `channel_ids` lists existing
+  notification channels (at most 50, repeats ignored); an unknown id is a 400
+  `channel_ids must reference existing notification channels` and nothing is
+  stored. On `PUT` it replaces the rule's channels (`[]` clears them). A rule
+  with no channels only logs. The legacy `notify_channel` / `notify_target`
+  are accepted for one version: a webhook, Slack or email target is converted
+  to a channel (reusing the channel that already has the same target, so
+  identical targets share one channel, named like `Slack – hooks.slack.com`)
+  and added to `channel_ids`; `notify_channel` may be omitted when
+  `channel_ids` is sent, and a legacy channel without a target is ignored when
+  `channel_ids` is sent. The URL is never stored in the rule: for a URL type
+  the rule keeps `notify_channel` and an empty `notify_target`. On `PUT`, a
+  `notify_channel` of `log` (or only `channel_ids`) leaves the rule with
+  exactly the channels sent. A `PUT` that sends none of `channel_ids`,
+  `notify_channel` and `notify_target` (an older client) keeps the rule's
+  channels and legacy columns unchanged; only `channel_ids: []` or a legacy
+  `log` unlinks them.
 - **Notification validation** (`validNotify`, `alarms.go:209`): 400
   `notify_channel must be log, webhook, email or slack`; for webhook and slack
-  `notify_target must be an http or https URL for <channel>`; for email
+  `notify_target must be an http or https URL for <channel>` and a URL without
+  a host is `notify_target must be an http or https URL with a host for <channel>`; for email
   `notify_target must list at least one email address for email` or
   `notify_target must be a comma-separated list of valid email addresses for email`.
   Email also requires SMTP configuration: 400
@@ -328,6 +352,16 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   `online` means the agent was seen within `agentOnlineWindow` (2 minutes,
   `handler.go:70`). `update_target` is the version the operator asked the
   agent to update to, empty when none; the other fields are unchanged.
+  `health` (additive) is the audit health from the agent's last heartbeat:
+  `status` (`ok`, `warn`, `critical` or `unknown`), `reasons[]`
+  (`code`, Spanish `message`, `path`), `audits[]` (`path`, `audit_name`,
+  `enabled`, `status_desc`, `newest_event_at`, `lag_seconds`,
+  `disk_free_bytes`, `disk_total_bytes`, `last_error` `{code, message}`; unmeasured
+  values are `null`) and `reported_at`. An agent that never reported (older agent)
+  is `unknown` with the single reason `no_data` ("sin datos de salud"), empty
+  `audits` and `reported_at` null. Reason codes: `audit_disabled`,
+  `audit_stopped`, `read_error`, `lag`, `disk_low`, `no_data`. Rules and
+  thresholds: `docs/features/agents/README.md`.
 - **Agent update target.** `POST /api/agents/{id}/update` (admin; `{id}` is the
   agent `id` of `GET /api/agents`) sets the agent's update target to the version of the
   agent binary the control plane currently serves (the version that binary
@@ -444,6 +478,20 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   `to must be a comma-separated list of valid email addresses`, and 502
   `SMTP test failed: <category>`; success is `{"ok": true}`
   (`settings.go:handleSMTPTest`).
+- **Audit health notifications.** `GET` returns `{"channel_ids": []}` by default (the notification
+  channels audit health changes are sent to, in the order saved). `PUT` takes `{"channel_ids":
+  ["<id>", ...]}` (at most 50 existing channels; `[]` turns the notifications off) and answers with
+  the stored value. The legacy body `{"channel": "none"|"email"|"webhook"|"slack", "target": "..."}`
+  is still accepted for one version: `none` clears the channels, the other types are converted to
+  a channel (or reuse the channel that already has the same target) and become the only health
+  channel. Sending both shapes is a 400. Rejections are 400 (`channel_ids must reference existing
+  notification channels`, `channel_ids must list at most 50 channels`, `send either channel_ids or
+  the legacy channel and target, not both`, `channel must be none, email, webhook or slack, or send
+  channel_ids`, `target must be a comma-separated list of valid email addresses`, `target must be an
+  http or https URL`) and leave the stored settings unchanged. Both methods are admin only. controld
+  notifies when an agent's health changes to `warn`/`critical` and when it recovers to `ok`, to every
+  enabled channel; see `docs/features/agents/README.md` and
+  `docs/features/notification-channels/README.md`.
 - **LDAP.** `GET` returns `enabled`, `url`, `start_tls`,
   `insecure_skip_verify`, `ca_pem`, `bind_dn`, `bind_password_set`, `base_dn`,
   `user_filter`, `admin_group_dn`, `viewer_group_dn`, `session_hours`
@@ -485,6 +533,68 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   `directory group search is not available` (code `unavailable`) if the
   directory client cannot search groups. The query is escaped per RFC 4515
   before it is placed in the filter.
+
+### Notification channels
+
+| Method | Path | Access | Handler |
+|---|---|---|---|
+| GET, POST | `/api/notification-channels` | admin | `handler.go` → `notification_channels.go` `handleNotificationChannels` |
+| GET, PUT, PATCH, DELETE | `/api/notification-channels/{id}` | admin | `notification_channels.go` `handleNotificationChannelByID` |
+| POST | `/api/notification-channels/{id}/test` | admin | `notification_channels.go` `handleNotificationChannelTest` |
+
+All of them are admin only (recipients are PII and URLs hold secret tokens).
+A channel is `{id, name, type, recipients, url_host, url_set, enabled,
+created_at, updated_at}`; `type` is `email`, `webhook`, `slack` or `teams`.
+The URL (token included) is write-only: it is sealed with the master key and
+never returned, only its host (`url_host`) and whether one is stored
+(`url_set`).
+
+- **Create** (`POST`, 201) takes `name` (1-100 characters, unique), `type`, and
+  either `recipients` (email: 1-50 valid addresses, no `url`) or `url`
+  (webhook, Slack, Teams: `http`/`https` with a host, at most 2048
+  characters, no `recipients`). New channels are enabled.
+- **Replace** (`PUT`, 200) takes the same body. An omitted or empty `url`
+  keeps the stored one, except that changing the type of a URL channel
+  requires a new `url`. `enabled` is not part of the body.
+- **Enable** (`PATCH`, 200) takes `{"enabled": true|false}`.
+- **Delete** (`DELETE`, 204). A channel used by an alarm rule or by the health
+  notifications is not deleted: 409 `{"error": "notification channel is in use
+  and cannot be deleted", "used_by": [{"kind": "rule", "id": "...", "name":
+  "..."}, {"kind": "health"}]}` (rules by name, then health). Deleting a rule
+  removes its links; delivery history of a deleted channel is kept without the
+  channel.
+- **Errors**: 400 with a validation message (leaves the data unchanged), 404
+  `notification channel not found`, 409 `a notification channel with that name
+  already exists` (or the in-use answer above), 405 for other methods.
+- **Test** (`POST .../test`, no body) sends a test message through the same
+  delivery path real notifications use, also for disabled channels, and
+  answers 200 `{"status": "sent"|"failed", "category": "...", "message":
+  "..."}`. `category` is `ok` or one of `configuration`, `network`, `timeout`,
+  `http_4xx`, `http_5xx`, `rate_limited`, `smtp_connection`, `smtp_tls`,
+  `smtp_auth`, `smtp_temporary`, `smtp_rejected`, `error`. `message` is a
+  short safe text: it never holds the URL, tokens or SMTP server replies.
+  Slack, Teams and email are retried up to 3 times on transient errors; see
+  `docs/features/notification-channels/README.md`. The result is also recorded
+  in the delivery history with source `test`.
+
+### Notification deliveries
+
+| Method | Path | Access | Handler |
+|---|---|---|---|
+| GET | `/api/notification-deliveries` | admin | `handler.go` → `notification_deliveries.go` `handleNotificationDeliveries` |
+
+The delivery history, newest first: `{"items": [...], "total": n}`. Each item is
+`{id, channel_id, channel_name, source, source_id, status, category, message,
+attempts, created_at}`; `channel_id` and `channel_name` are `null` when the
+channel was deleted or no longer existed. `source` is `alarm` (`source_id` is
+the incident id), `health` (the agent id) or `test` (the channel id); `status`
+is `sent`, `failed` or `suppressed` (the channel was disabled). `category` and
+`message` are the safe delivery result (never the URL, token or SMTP server
+text). Filters: `status`, `source`, `channel_id`; `limit` (1-500, default 50) and
+`offset` page through the matches and `total` counts all of them. Bad values are
+400 (`status must be sent, failed or suppressed`, `source must be alarm, health
+or test`, `limit must be an integer from 1 to 500`, `offset must be a
+non-negative integer`). Rows older than 30 days are purged by the retention job.
 
 ### Storage and backup
 

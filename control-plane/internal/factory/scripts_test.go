@@ -129,7 +129,7 @@ func TestServerAuditScript(t *testing.T) {
 	})
 	for _, want := range []string{
 		`FILEPATH = N'F:\O''Brien\'`, "MAXSIZE = 512 MB", "MAX_ROLLOVER_FILES = 7",
-		`WHERE server_principal_name NOT LIKE 'NT SERVICE\%' AND server_principal_name NOT LIKE 'svc__bk'`,
+		`WHERE server_principal_name NOT LIKE 'NT SERVICE\%' AND server_principal_name NOT LIKE 'svc[_]_bk'`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q\n%s", want, out)

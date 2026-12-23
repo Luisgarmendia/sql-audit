@@ -3,6 +3,7 @@
 //! Pipeline: [`Source`] -> [`DiskBuffer`] (S8) -> [`Reporter`] (gRPC to controld).
 
 mod apply;
+mod audit_health;
 mod audit_paths;
 mod buffer;
 mod categories;
@@ -22,6 +23,10 @@ pub use apply::{
     is_rejected, record_rejected, record_staged, staged_file_path, Applier, ApplyError, Clock,
     FileOps, RealFs, RealVersionProbe, StartupAction, SystemClock, VersionProbe,
     CONFIRMATION_TIMEOUT, MAX_ATTEMPTS, VERSION_PROBE_TIMEOUT,
+};
+pub use audit_health::{
+    build_health, parse_error_code, AuditHealthCollector, AuditHealthProvider, CatalogAudit,
+    FixedDrive, PathObservation, SharedPollHealth, SqlHealth,
 };
 pub use audit_paths::{
     audit_entries, audit_pattern, discover_audits, discovery_json, discovery_report,

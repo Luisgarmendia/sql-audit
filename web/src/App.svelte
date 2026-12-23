@@ -7,6 +7,7 @@
   import { fmtNumber, fmtRelative, rangeBounds } from "./lib/format.js";
   import { locale, setLocale, t } from "./lib/i18n.svelte.js";
   import { toggleTheme } from "./lib/theme.svelte.js";
+  import { agentsHealthBadge } from "./lib/agentHealth.js";
   import { checkUpdate } from "./lib/updateState.svelte.js";
   import {
     isDrawerWidth,
@@ -54,6 +55,8 @@
   let events = $state(null);
   let eventsLoading = $state(initial.view === "audit");
   let agentRows = $state(null);
+  let agentsInstanceFilter = $state(""); // Agents view filtered by instance (from the dashboard health card)
+  let healthIssues = $derived(agentsHealthBadge(overview));
   let agentsLoading = $state(true);
 
   let serverPanel = $state(null); // null | { mode: "add" } | { mode: "prepare", instance } | { mode: "edit", instance }
@@ -507,6 +510,11 @@
     serverPanel = null;
     instanceNotice = "";
     scriptsFor = instance;
+  }
+
+  function dashboardOpenAgents(instanceId) {
+    navigate("agents");
+    agentsInstanceFilter = instanceId || "";
   }
 
   async function openNewRule() {
@@ -1296,7 +1304,7 @@
     collapsed={sidebarCollapsed}
     drawer={narrow}
     open={drawerOpen}
-    badges={{ alarms: openIncidents }}
+    badges={{ alarms: openIncidents, agents: healthIssues }}
     onNavigate={navigate}
     onToggle={toggleSidebar}
     onClose={() => setDrawer(false)}
@@ -1444,6 +1452,8 @@
           onOpenAlarms={dashboardOpenAlarms}
           onOpenEvent={dashboardOpenEvent}
           onNavigate={navigate}
+          agents={agentRows}
+          onOpenAgents={dashboardOpenAgents}
         />
       </section>
     {:else if view === "audit"}
@@ -1620,6 +1630,8 @@
         {/if}
         <AgentsTable
           rows={agentRows}
+          instanceFilter={agentsInstanceFilter}
+          onClearFilter={() => (agentsInstanceFilter = "")}
           loading={agentsLoading}
           now={nowMs}
           onUpdate={openAgentUpdate}
@@ -1647,6 +1659,11 @@
       <span class="conn" title={connectionText}>
         <span class={"conn-dot " + connection} aria-hidden="true"></span>{connectionText}
       </span>
+      {#if healthIssues > 0}
+        <button type="button" class="conn health-warn" title={t("health.statusBarTitle")} onclick={() => navigate("agents")}>
+          <span class="conn-dot warn" aria-hidden="true"></span>{t("health.statusBar", { count: healthIssues })}
+        </button>
+      {/if}
       <span class="freshness" class:stale class:bad={mainError} title={freshnessText}>
         {freshnessText}
       </span>

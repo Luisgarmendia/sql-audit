@@ -225,6 +225,19 @@ pub struct Overview {
     pub last_event_at: Option<String>,
     #[serde(default)]
     pub version: Option<String>,
+    /// Agents in scope with warn / critical audit health. The sidebar badge
+    /// counts every agent instead (an instance filter scopes this one).
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub agents_health: AgentsHealthCounts,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Default, PartialEq, Eq)]
+pub struct AgentsHealthCounts {
+    #[serde(default)]
+    pub warn: i64,
+    #[serde(default)]
+    pub critical: i64,
 }
 
 fn null_as_false<'de, D>(deserializer: D) -> Result<bool, D::Error>
@@ -589,6 +602,64 @@ pub struct Agent {
     /// Version the operator asked this agent to update to; empty when none.
     #[serde(default, deserialize_with = "null_as_empty_string")]
     pub update_target: String,
+    /// Audit health of the last heartbeat; absent on older control planes.
+    #[serde(default)]
+    pub health: Option<AgentHealth>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct AgentHealth {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub status: String,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub reasons: Vec<HealthReason>,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub audits: Vec<AuditHealth>,
+    #[serde(default)]
+    pub reported_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct HealthReason {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub code: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub message: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    #[allow(dead_code)]
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct AuditHealth {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub path: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub audit_name: String,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub status_desc: Option<String>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub newest_event_at: Option<String>,
+    #[serde(default)]
+    pub lag_seconds: Option<i64>,
+    #[serde(default)]
+    pub disk_free_bytes: Option<i64>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub disk_total_bytes: Option<i64>,
+    #[serde(default)]
+    pub last_error: Option<AuditError>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct AuditError {
+    #[serde(default)]
+    pub code: Option<i64>,
+    #[serde(default)]
+    pub message: Option<String>,
 }
 
 impl Agent {
@@ -1420,6 +1491,7 @@ pub struct AlarmRule {
     #[serde(default)]
     pub window_seconds: i64,
     #[serde(default)]
+    #[allow(dead_code)]
     pub notify_channel: String,
     #[serde(default)]
     #[allow(dead_code)]
@@ -1431,6 +1503,18 @@ pub struct AlarmRule {
     #[serde(default)]
     #[allow(dead_code)]
     pub created_at: Option<String>,
+    /// Notification channels of the rule (`[]` when it only logs).
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub channels: Vec<ChannelRef>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct ChannelRef {
+    pub id: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub name: String,
+    #[serde(default, rename = "type", deserialize_with = "null_as_empty_string")]
+    pub kind: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -2751,6 +2835,11 @@ fn http_error_message(code: u16, path: &str, body: &str, retry_after: Option<&st
             detail = format!("{detail}; Retry-After: {seconds}");
         }
     }
+    if code == 409 {
+        if let Some(message) = used_by_message(body) {
+            return message;
+        }
+    }
     if code == 403 && detail == "forbidden" {
         // The viewer role hit a mutating or secret-revealing endpoint.
         return crate::auth::VIEWER_HINT.to_string();
@@ -2760,6 +2849,36 @@ fn http_error_message(code: u16, path: &str, body: &str, retry_after: Option<&st
     } else {
         format!("El plano de control devolvió HTTP {code} para {path}: {detail}")
     }
+}
+
+/// "en uso por…" text of a 409 on deleting a channel that rules or the
+/// health notifications still use (`used_by` of the answer).
+fn used_by_message(body: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(body).ok()?;
+    let parts: Vec<String> = value
+        .get("used_by")?
+        .as_array()?
+        .iter()
+        .filter_map(|item| match item.get("kind")?.as_str()? {
+            "rule" => {
+                let name = item.get("name").and_then(Value::as_str).unwrap_or("");
+                Some(if name.is_empty() {
+                    "regla".to_string()
+                } else {
+                    format!("regla «{name}»")
+                })
+            }
+            "health" => Some("salud de la auditoría".to_string()),
+            _ => None,
+        })
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "El canal está en uso por: {}. Quítalo de ahí antes de eliminarlo.",
+        parts.join(", ")
+    ))
 }
 
 fn get_json<T: DeserializeOwned>(
@@ -3548,7 +3667,7 @@ pub const GROUP_BY_FIELDS: [&str; 5] = [
     "action",
 ];
 
-fn valid_email_address(addr: &str) -> bool {
+pub fn valid_email_address(addr: &str) -> bool {
     if addr.is_empty() || addr.chars().any(char::is_whitespace) {
         return false;
     }
@@ -3689,10 +3808,12 @@ pub struct RuleDraft {
     pub group_by: Vec<String>,
     pub threshold: String,
     pub window_minutes: String,
-    pub channel: String,
-    pub target: String,
+    /// Notification channels of the rule; empty means it only logs.
+    pub channel_ids: Vec<String>,
     pub silence_minutes: String,
 }
+
+pub const MAX_RULE_CHANNELS: usize = 50;
 
 struct RuleShape {
     filter: Value,
@@ -3758,51 +3879,15 @@ pub fn rule_body(draft: &RuleDraft) -> Result<Value, String> {
             .filter(|v| *v >= 0)
             .ok_or_else(|| "El silencio (minutos) debe ser un número entero >= 0".to_string())?
     };
-    let channel = draft.channel.trim();
-    if !matches!(channel, "log" | "webhook" | "email" | "slack") {
-        return Err("El canal debe ser log, webhook, email o slack".to_string());
+    let mut channel_ids: Vec<String> = Vec::new();
+    for id in &draft.channel_ids {
+        let id = id.trim();
+        if !id.is_empty() && !channel_ids.iter().any(|known| known == id) {
+            channel_ids.push(id.to_string());
+        }
     }
-    let mut target = "";
-    match channel {
-        "webhook" => {
-            target = draft.target.trim();
-            if target.is_empty() {
-                return Err(
-                    "El destino del webhook es obligatorio para el canal webhook".to_string(),
-                );
-            }
-            if !target.starts_with("http://") && !target.starts_with("https://") {
-                return Err("La URL del webhook debe empezar por http:// o https://".to_string());
-            }
-        }
-        "slack" => {
-            target = draft.target.trim();
-            if target.is_empty() {
-                return Err("El destino de Slack es obligatorio para el canal slack".to_string());
-            }
-            if !target.starts_with("http://") && !target.starts_with("https://") {
-                return Err(
-                    "La URL del webhook de Slack debe empezar por http:// o https://".to_string(),
-                );
-            }
-        }
-        "email" => {
-            target = draft.target.trim();
-            if target.is_empty() {
-                return Err("El destino de correo es obligatorio para el canal email".to_string());
-            }
-            let recipients: Vec<&str> = target.split(',').map(str::trim).collect();
-            if recipients
-                .iter()
-                .any(|recipient| !valid_email_address(recipient))
-            {
-                return Err(
-                    "Los correos deben estar separados por coma y ser direcciones válidas"
-                        .to_string(),
-                );
-            }
-        }
-        _ => {}
+    if channel_ids.len() > MAX_RULE_CHANNELS {
+        return Err("Una regla admite como máximo 50 canales".to_string());
     }
     Ok(json!({
         "name": name,
@@ -3810,8 +3895,7 @@ pub fn rule_body(draft: &RuleDraft) -> Result<Value, String> {
         "group_by": shape.group_by,
         "threshold": shape.threshold,
         "window_seconds": shape.window_seconds,
-        "notify_channel": channel,
-        "notify_target": target,
+        "channel_ids": channel_ids,
         "silence_minutes": silence_minutes,
     }))
 }
@@ -4940,8 +5024,7 @@ mod tests {
             group_by: vec!["principal".into(), "instance_id".into()],
             threshold: "5".into(),
             window_minutes: "10".into(),
-            channel: "webhook".into(),
-            target: "https://hook.example/x".into(),
+            channel_ids: vec!["c1".into(), "c2".into()],
             silence_minutes: "60".into(),
         }
     }
@@ -4959,8 +5042,7 @@ mod tests {
                 "group_by":["principal","instance_id"],
                 "threshold":5,
                 "window_seconds":600,
-                "notify_channel":"webhook",
-                "notify_target":"https://hook.example/x",
+                "channel_ids":["c1","c2"],
                 "silence_minutes":60
             })
         );
@@ -4970,8 +5052,7 @@ mod tests {
             group_by: vec!["principal".into()],
             threshold: "1".into(),
             window_minutes: "1".into(),
-            channel: "log".into(),
-            target: "ignored".into(),
+            channel_ids: Vec::new(),
             silence_minutes: "".into(),
         };
         assert_eq!(
@@ -4982,8 +5063,7 @@ mod tests {
                 "group_by":["principal"],
                 "threshold":1,
                 "window_seconds":60,
-                "notify_channel":"log",
-                "notify_target":"",
+                "channel_ids":[],
                 "silence_minutes":0
             })
         );
@@ -5038,23 +5118,18 @@ mod tests {
         assert_eq!(rule_body(&d).unwrap()["silence_minutes"], 0);
 
         let mut d = rule_draft();
-        d.channel = "sms".into();
+        d.channel_ids = (0..=MAX_RULE_CHANNELS).map(|n| format!("c{n}")).collect();
         assert_eq!(
             rule_body(&d).unwrap_err(),
-            "El canal debe ser log, webhook, email o slack"
+            "Una regla admite como máximo 50 canales"
         );
-
-        let mut d = rule_draft();
-        d.channel = "webhook".into();
-        d.target = " ".into();
+        d.channel_ids.pop();
         assert_eq!(
-            rule_body(&d).unwrap_err(),
-            "El destino del webhook es obligatorio para el canal webhook"
-        );
-        d.target = "ftp://hook.example".into();
-        assert_eq!(
-            rule_body(&d).unwrap_err(),
-            "La URL del webhook debe empezar por http:// o https://"
+            rule_body(&d).unwrap()["channel_ids"]
+                .as_array()
+                .unwrap()
+                .len(),
+            MAX_RULE_CHANNELS
         );
     }
 
@@ -5071,8 +5146,7 @@ mod tests {
             group_by: vec!["principal".into()],
             threshold: "5".into(),
             window_minutes: "10".into(),
-            channel: "log".into(),
-            target: String::new(),
+            channel_ids: Vec::new(),
             silence_minutes: "0".into(),
         };
         let body = rule_update_body(&draft, false).unwrap();
@@ -5432,58 +5506,94 @@ mod tests {
     }
 
     #[test]
-    fn rule_body_accepts_email_and_slack_channels() {
-        let mut email = rule_draft();
-        email.channel = "email".into();
-        email.target = "ops@example.com, dba@example.com".into();
-        let body = rule_body(&email).unwrap();
-        assert_eq!(body["notify_channel"], "email");
-        assert_eq!(body["notify_target"], "ops@example.com, dba@example.com");
-        assert_eq!(body["silence_minutes"], 60);
+    fn rule_body_sends_channel_ids_once_and_never_a_legacy_target() {
+        let mut draft = rule_draft();
+        draft.channel_ids = vec!["c2".into(), "c1".into(), "c2".into(), " ".into()];
+        let body = rule_body(&draft).unwrap();
+        assert_eq!(body["channel_ids"], json!(["c2", "c1"]));
+        // The URL of a channel never travels in a rule.
+        assert!(body.get("notify_channel").is_none());
+        assert!(body.get("notify_target").is_none());
+        let update = rule_update_body(&draft, true).unwrap();
+        assert_eq!(update["channel_ids"], json!(["c2", "c1"]));
+        // A rule without channels sends an explicit empty list so it only
+        // logs (a missing key would keep the stored links).
+        draft.channel_ids.clear();
+        assert_eq!(rule_body(&draft).unwrap()["channel_ids"], json!([]));
+    }
 
-        let mut bad_email = rule_draft();
-        bad_email.channel = "email".into();
-        bad_email.target = "".into();
+    #[test]
+    fn used_by_409_is_reported_as_en_uso_por_with_rules_and_health() {
+        let body = r#"{"error":"notification channel is in use and cannot be deleted","used_by":[{"kind":"rule","id":"r1","name":"Ráfaga"},{"kind":"rule","id":"r2","name":"DDL"},{"kind":"health"}]}"#;
         assert_eq!(
-            rule_body(&bad_email).unwrap_err(),
-            "El destino de correo es obligatorio para el canal email"
+            http_error_message(409, "/api/notification-channels/c1", body, None),
+            "El canal está en uso por: regla «Ráfaga», regla «DDL», salud de la auditoría. Quítalo de ahí antes de eliminarlo."
         );
-        bad_email.target = "ops, dba@example.com".into();
+        // Other 409s keep the generic message.
         assert_eq!(
-            rule_body(&bad_email).unwrap_err(),
-            "Los correos deben estar separados por coma y ser direcciones válidas"
+            http_error_message(
+                409,
+                "/api/notification-channels",
+                r#"{"error":"a notification channel with that name already exists"}"#,
+                None
+            ),
+            "El plano de control devolvió HTTP 409 para /api/notification-channels: a notification channel with that name already exists"
         );
-        bad_email.target = "ops@example.com, ".into();
         assert_eq!(
-            rule_body(&bad_email).unwrap_err(),
-            "Los correos deben estar separados por coma y ser direcciones válidas"
+            http_error_message(
+                409,
+                "/api/notification-channels/c1",
+                r#"{"error":"in use","used_by":[]}"#,
+                None
+            ),
+            "El plano de control devolvió HTTP 409 para /api/notification-channels/c1: in use"
         );
-        bad_email.target = "a b@example.com".into();
-        assert_eq!(
-            rule_body(&bad_email).unwrap_err(),
-            "Los correos deben estar separados por coma y ser direcciones válidas"
-        );
+    }
 
-        let mut slack = rule_draft();
-        slack.channel = "slack".into();
-        slack.target = "https://hooks.slack.com/services/T/B/X".into();
-        let body = rule_body(&slack).unwrap();
-        assert_eq!(body["notify_channel"], "slack");
-        assert_eq!(
-            body["notify_target"],
-            "https://hooks.slack.com/services/T/B/X"
-        );
+    #[test]
+    fn agent_health_overview_and_rule_channels_parse() {
+        let agents: Vec<Agent> = serde_json::from_str(
+            r#"[{"id":"a1","instance_id":"sql1","version":"1.0","status":"ok","online":true,"last_seen_at":null,
+            "health":{"status":"critical","reasons":[{"code":"audit_stopped","message":"La auditoría «x» no está iniciada","path":"D:/a"}],
+            "audits":[{"path":"D:/a","audit_name":"x","enabled":true,"status_desc":"STOPPED","newest_event_at":"2026-01-01T00:00:00Z","lag_seconds":2520,"disk_free_bytes":1288490188,"disk_total_bytes":null,"last_error":{"code":33224,"message":"missing files"}}],
+            "reported_at":"2026-01-01T00:01:00Z"}},
+            {"id":"a2","instance_id":"sql2","version":"1.0","status":"ok","online":true,"last_seen_at":null,
+            "health":{"status":"unknown","reasons":[{"code":"no_data","message":"sin datos de salud","path":""}],"audits":null,"reported_at":null}},
+            {"id":"a3","instance_id":"sql3","version":"1.0","status":"ok","online":true,"last_seen_at":null}]"#,
+        )
+        .unwrap();
+        let health = agents[0].health.as_ref().unwrap();
+        assert_eq!(health.status, "critical");
+        assert_eq!(health.reasons[0].code, "audit_stopped");
+        let audit = &health.audits[0];
+        assert_eq!(audit.enabled, Some(true));
+        assert_eq!(audit.status_desc.as_deref(), Some("STOPPED"));
+        assert_eq!(audit.lag_seconds, Some(2520));
+        assert_eq!(audit.disk_free_bytes, Some(1_288_490_188));
+        assert_eq!(audit.disk_total_bytes, None);
+        let error = audit.last_error.as_ref().unwrap();
+        assert_eq!(error.code, Some(33224));
+        assert_eq!(error.message.as_deref(), Some("missing files"));
+        assert_eq!(health.reported_at.as_deref(), Some("2026-01-01T00:01:00Z"));
+        assert!(agents[1].health.as_ref().unwrap().audits.is_empty());
+        assert!(agents[2].health.is_none());
 
-        slack.target = " ".into();
-        assert_eq!(
-            rule_body(&slack).unwrap_err(),
-            "El destino de Slack es obligatorio para el canal slack"
-        );
-        slack.target = "hooks.slack.com".into();
-        assert_eq!(
-            rule_body(&slack).unwrap_err(),
-            "La URL del webhook de Slack debe empezar por http:// o https://"
-        );
+        let overview: Overview =
+            serde_json::from_str(r#"{"event_count":1,"agents_health":{"warn":2,"critical":1}}"#)
+                .unwrap();
+        assert_eq!(overview.agents_health.warn, 2);
+        assert_eq!(overview.agents_health.critical, 1);
+        let old: Overview = serde_json::from_str(r#"{"event_count":1}"#).unwrap();
+        assert_eq!(old.agents_health.warn + old.agents_health.critical, 0);
+
+        let rules: Vec<AlarmRule> = serde_json::from_str(
+            r#"[{"id":"r1","name":"A","notify_channel":"slack","notify_target":"","channels":[{"id":"c1","name":"Ops","type":"slack"}]},{"id":"r2","name":"B","channels":null}]"#,
+        )
+        .unwrap();
+        assert_eq!(rules[0].channels[0].id, "c1");
+        assert_eq!(rules[0].channels[0].name, "Ops");
+        assert_eq!(rules[0].channels[0].kind, "slack");
+        assert!(rules[1].channels.is_empty());
     }
 
     #[test]

@@ -364,3 +364,43 @@ audit action groups of the selected categories to the specification
   `setup-sql-audit.sql`) and run it on each SQL Server to get the new groups.
   The `verify` script lists the groups configured in the specification, plus
   the server major version and whether the sensitivity group is supported.
+
+## Server audit WHERE from Noise exclusions
+
+The `server-audit` script (`GET /api/instances/{id}/scripts/server-audit`)
+builds the server audit `WHERE` predicate from the enabled Noise exclusions
+(global plus that instance) and the per-request `exclude_principals`, so SQL
+Server stops writing that noise.
+
+- Mapping (all `NOT LIKE`, joined with `AND`): `principal` →
+  `server_principal_name`, `database` → `database_name`, `application` →
+  `application_name`, `object` → `object_name`; `schema.object` →
+  `(schema_name NOT LIKE … OR object_name NOT LIKE …)`.
+- Globs become `LIKE` patterns without `ESCAPE` (the audit predicate has
+  none): `*`→`%`, `?`→`_`, literal `%`, `_`, `[` → `[%]`, `[_]`, `[[]`;
+  quotes are doubled.
+- Stay agent-side: `client_host`, `action`, patterns with non-ASCII
+  characters, and any rule that would push the predicate past 2500
+  characters (SQL Server stores a longer normalized form in
+  `sys.server_audits.predicate`, `nvarchar(3000)`, so the limit keeps a margin);
+  `exclude_principals` over the limit is rejected. The script comments list
+  what was applied server-side and what stayed agent-side.
+- New audit: `CREATE SERVER AUDIT … WHERE …`. Existing audit: `STATE = OFF` →
+  `ALTER SERVER AUDIT … WHERE …` (`REMOVE WHERE` when empty and a predicate is
+  set) → `STATE = ON`, restoring the previous state when the `ALTER` fails.
+  Every re-run that applies a `WHERE` toggles the audit `OFF` and `ON`: a
+  short collection gap each time, so re-run only after changing exclusions.
+- Server-side is never broader than the agent. `object` clauses keep events
+  with an empty schema or object (logins and other object-less events), e.g.
+  `*.*` becomes `(schema_name = '' OR object_name = '' OR schema_name NOT LIKE
+  '%' OR object_name NOT LIKE '%')`; a bare `*` becomes `(object_name = '' OR
+  object_name NOT LIKE '%')`.
+- String comparison in the predicate follows SQL Server rules; if it is case
+  sensitive the server filters less than the agent, which still applies every
+  rule, so no event is lost.
+- The `agent-permissions` script also grants `VIEW SERVER STATE` (audit
+  runtime status and disk free space for health) unless already granted or
+  implied by `CONTROL SERVER`.
+- `GenerateScript` (and the install bundle's `setup-sql-audit.sql`) leave an
+  existing audit's `WHERE` untouched; only `GenerateScriptWithExclusions`
+  manages it.

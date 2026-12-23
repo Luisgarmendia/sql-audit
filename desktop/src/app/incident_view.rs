@@ -434,6 +434,7 @@ impl ControlPlane {
             return;
         };
         self.form = Some(TextForm::edit_rule(&rule));
+        self.prepare_rule_channels(cx);
         self.form_scroll = ScrollHandle::new();
         self.reset_form_preview();
         self.notice = None;

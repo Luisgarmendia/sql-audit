@@ -188,3 +188,60 @@ func writeSMTP(ctx context.Context, tx *sql.Tx, masterKey []byte, cfg SMTPSettin
 	}
 	return nil
 }
+
+const (
+	healthNotifyChannelKey = "health.notify_channel"
+	healthNotifyTargetKey  = "health.notify_target"
+)
+
+// HealthNotify is where audit health changes are announced. Channel is none,
+// email, webhook or slack; Target is empty for none.
+type HealthNotify struct {
+	Channel string
+	Target  string
+}
+
+// LoadHealthNotify returns the stored health notification settings; channel
+// none when nothing is stored.
+func (s *Store) LoadHealthNotify(ctx context.Context) (HealthNotify, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT key, value FROM settings WHERE key LIKE 'health.notify_%'`)
+	if err != nil {
+		return HealthNotify{}, fmt.Errorf("read health notification settings: %w", err)
+	}
+	defer rows.Close()
+	vals := map[string]string{}
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return HealthNotify{}, fmt.Errorf("scan health notification settings: %w", err)
+		}
+		vals[k] = v
+	}
+	if err := rows.Err(); err != nil {
+		return HealthNotify{}, fmt.Errorf("iterate health notification settings: %w", err)
+	}
+	out := HealthNotify{Channel: vals[healthNotifyChannelKey], Target: vals[healthNotifyTargetKey]}
+	if out.Channel == "" {
+		out.Channel = "none"
+	}
+	return out, nil
+}
+
+// SaveHealthNotify replaces the stored health notification settings atomically.
+func (s *Store) SaveHealthNotify(ctx context.Context, cfg HealthNotify) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("save health notification settings: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, kv := range [][2]string{{healthNotifyChannelKey, cfg.Channel}, {healthNotifyTargetKey, cfg.Target}} {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES (?, ?)
+			ON CONFLICT (key) DO UPDATE SET value = excluded.value`, kv[0], kv[1]); err != nil {
+			return fmt.Errorf("write %s: %w", kv[0], err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("save health notification settings: %w", err)
+	}
+	return nil
+}

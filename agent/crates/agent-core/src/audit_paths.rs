@@ -1,5 +1,6 @@
 //! Audit path settings, discovery and multi-path SQL Server reading.
 
+use crate::audit_health::SharedPollHealth;
 use crate::categories::SharedCategories;
 use crate::exclusions::SharedExclusions;
 use crate::pb::{AuditEvent, Category};
@@ -342,6 +343,7 @@ pub struct MultiPathSource<D = SqlServerDiscovery> {
     single_path: bool,
     namespaces: NamespaceStore,
     namespace_path: PathBuf,
+    health: SharedPollHealth,
 }
 
 impl MultiPathSource<SqlServerDiscovery> {
@@ -391,6 +393,7 @@ impl<D: AuditDiscovery> MultiPathSource<D> {
             single_path,
             namespaces,
             namespace_path,
+            health: SharedPollHealth::default(),
         };
         source.sync_sources();
         Ok(source)
@@ -416,6 +419,19 @@ impl<D: AuditDiscovery> MultiPathSource<D> {
         self
     }
 
+    /// Publishes every path's poll results into `health` (the heartbeat reads it).
+    #[must_use]
+    pub fn with_health(mut self, health: SharedPollHealth) -> Self {
+        for source in self.sources.values_mut() {
+            source.use_health(health.clone());
+        }
+        for path in self.sources.keys() {
+            health.record_poll(path, None);
+        }
+        self.health = health;
+        self
+    }
+
     /// Cursor file of one pattern: the base file for a lone explicit path (existing
     /// deployments keep their cursor), a per-pattern file otherwise.
     fn cursor_path(&self, pattern: &str) -> PathBuf {
@@ -438,6 +454,8 @@ impl<D: AuditDiscovery> MultiPathSource<D> {
         })?;
         source.use_exclusions(self.exclusions.clone());
         source.use_categories(self.categories.clone());
+        source.use_health(self.health.clone());
+        self.health.record_poll(pattern, None);
         Ok(source)
     }
 
@@ -446,6 +464,7 @@ impl<D: AuditDiscovery> MultiPathSource<D> {
     fn sync_sources(&mut self) {
         let active: BTreeSet<String> = self.paths.active().map(str::to_string).collect();
         self.sources.retain(|path, _| active.contains(path));
+        self.health.retain(|path| active.contains(path));
         for path in &active {
             if self.sources.contains_key(path) {
                 continue;

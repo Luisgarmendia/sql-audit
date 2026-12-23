@@ -2,6 +2,8 @@
 // Default locale is Spanish, unless the browser prefers English (or a saved
 // choice exists in localStorage["sqlaudit.lang"]).
 
+import { notifyEn, notifyEs } from "./i18n.notify.js";
+
 const STORAGE_KEY = "sqlaudit.lang";
 
 export const en = {
@@ -1160,6 +1162,7 @@ export const en = {
   "incident.addNoteButton": "add note",
   "incident.noteFailed": "Could not add note",
   "alarms.details": "details",
+  ...notifyEn,
 };
 
 export const es = {
@@ -2318,6 +2321,7 @@ export const es = {
   "incident.addNoteButton": "añadir nota",
   "incident.noteFailed": "No se pudo añadir la nota",
   "alarms.details": "detalle",
+  ...notifyEs,
 };
 
 export const dictionaries = { en, es };

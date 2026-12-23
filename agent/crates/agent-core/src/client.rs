@@ -3,6 +3,7 @@
 //! The channel is always mutual TLS (A3/A8): the agent presents its client certificate
 //! and trusts only the control plane's CA. There is no plaintext mode.
 
+use crate::audit_health::AuditHealthProvider;
 use crate::buffer::{AsyncBuffer, BufferError};
 use crate::categories::{from_proto, SharedCategories};
 use crate::exclusions::{clamp_refresh, SharedExclusions, DEFAULT_REFRESH};
@@ -372,6 +373,7 @@ pub struct Reporter {
     inventory: Option<InventoryReporter>,
     renewal: Arc<RenewalState>,
     heartbeat_observer: Option<HeartbeatObserver>,
+    audit_health: Option<AuditHealthProvider>,
     logs: Option<LogBuffer>,
 }
 
@@ -402,6 +404,7 @@ impl Reporter {
             inventory: None,
             renewal: Arc::new(RenewalState::default()),
             heartbeat_observer: None,
+            audit_health: None,
             logs: None,
         }
     }
@@ -411,6 +414,13 @@ impl Reporter {
     #[must_use]
     pub fn with_logs(mut self, logs: LogBuffer) -> Self {
         self.logs = Some(logs);
+        self
+    }
+
+    /// Adds the audit health from `provider` to every heartbeat.
+    #[must_use]
+    pub fn with_audit_health(mut self, provider: AuditHealthProvider) -> Self {
+        self.audit_health = Some(provider);
         self
     }
 
@@ -772,10 +782,15 @@ impl Reporter {
         &self,
         client: &mut AuditServiceClient<Channel>,
     ) -> Result<bool, ClientError> {
+        let audit_health = match &self.audit_health {
+            Some(provider) => provider.collect().await,
+            None => Vec::new(),
+        };
         let resp = client
             .heartbeat(HeartbeatRequest {
                 instance_id: self.cfg.instance_id.clone(),
                 agent_version: crate::VERSION.to_string(),
+                audit_health,
             })
             .await?
             .into_inner();
