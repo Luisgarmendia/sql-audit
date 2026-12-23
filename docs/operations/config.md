@@ -187,6 +187,10 @@ subcommands `service`, `install`, `uninstall`, `status`
 | `--api <url>` / `--api=<url>` | `http://127.0.0.1:8080` (`desktop/src/api.rs:DEFAULT_API_BASE`) | control-plane API base URL; trailing `/` characters are trimmed | `desktop/src/api.rs:resolve_api_base` |
 | `SQLAUDIT_API` | unset | same setting when no `--api` flag is given; blank values are ignored | `desktop/src/api.rs:resolve_api_base` |
 
+The terminal console `sqlaudit-tui` is configured separately (`--url`,
+`--token-file`, `--insecure`, `SQLAUDIT_URL`, `SQLAUDIT_TOKEN_FILE` and the
+`tui.conf` profile): see [TUI panel](tui-panel.md).
+
 ## Web UI
 
 The Svelte SPA in `web/` is served as static files by controld; during development the Vite

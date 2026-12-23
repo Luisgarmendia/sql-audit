@@ -10,6 +10,18 @@ pub struct Cli {
     pub url: Option<String>,
     pub token_file: Option<String>,
     pub insecure: bool,
+    /// `--view panel|audit|alarms|agents`
+    pub view: Option<String>,
+    /// `--incident <id>`: opens the audit log on that incident.
+    pub incident: Option<String>,
+    /// `--help`: prints the usage and exits.
+    pub help: bool,
+    /// `--version`: prints the version and exits.
+    pub version: bool,
+    /// `--print-config`: prints the URL and the masked token and exits.
+    pub print_config: bool,
+    /// `--check-config`: probes the control plane and exits 0/1.
+    pub check_config: bool,
 }
 
 /// Parses `--url`, `--token-file` and `--insecure` (both `--flag value` and
@@ -20,6 +32,14 @@ pub fn parse_args(args: &[String]) -> Result<Cli, String> {
     while let Some(arg) = iter.next() {
         if arg == "--insecure" {
             cli.insecure = true;
+        } else if arg == "--help" {
+            cli.help = true;
+        } else if arg == "--version" {
+            cli.version = true;
+        } else if arg == "--print-config" {
+            cli.print_config = true;
+        } else if arg == "--check-config" {
+            cli.check_config = true;
         } else if arg == "--url" {
             cli.url = Some(required_value(arg, iter.next().map(String::as_str))?);
         } else if let Some(value) = arg.strip_prefix("--url=") {
@@ -28,6 +48,14 @@ pub fn parse_args(args: &[String]) -> Result<Cli, String> {
             cli.token_file = Some(required_value(arg, iter.next().map(String::as_str))?);
         } else if let Some(value) = arg.strip_prefix("--token-file=") {
             cli.token_file = Some(required_value("--token-file", Some(value))?);
+        } else if arg == "--view" {
+            cli.view = Some(required_value(arg, iter.next().map(String::as_str))?);
+        } else if let Some(value) = arg.strip_prefix("--view=") {
+            cli.view = Some(required_value("--view", Some(value))?);
+        } else if arg == "--incident" {
+            cli.incident = Some(required_value(arg, iter.next().map(String::as_str))?);
+        } else if let Some(value) = arg.strip_prefix("--incident=") {
+            cli.incident = Some(required_value("--incident", Some(value))?);
         } else {
             return Err(format!("opción desconocida: {arg}"));
         }
@@ -292,8 +320,36 @@ mod tests {
                 url: Some("https://cp:8443/".into()),
                 token_file: Some("/tmp/token".into()),
                 insecure: true,
+                ..Cli::default()
             })
         );
+    }
+
+    #[test]
+    fn parses_the_view_and_incident_start_options() {
+        let cli = parse_args(&args(&["--view", "audit", "--incident=inc-7"])).unwrap();
+        assert_eq!(cli.view.as_deref(), Some("audit"));
+        assert_eq!(cli.incident.as_deref(), Some("inc-7"));
+        assert_eq!(
+            parse_args(&args(&["--view"])).unwrap_err(),
+            "falta el valor de --view"
+        );
+    }
+
+    #[test]
+    fn parses_the_automation_flags() {
+        let cli = parse_args(&args(&[
+            "--help",
+            "--version",
+            "--print-config",
+            "--check-config",
+        ]))
+        .unwrap();
+        assert!(cli.help);
+        assert!(cli.version);
+        assert!(cli.print_config);
+        assert!(cli.check_config);
+        assert_eq!(parse_args(&args(&[])).unwrap(), Cli::default());
     }
 
     #[test]
@@ -383,6 +439,7 @@ mod tests {
                 url: Some("http://flag:9000/".into()),
                 token_file: Some("/run/token".into()),
                 insecure: true,
+                ..Cli::default()
             },
             Some("http://env:8080".into()),
             Some("/run/env-token".into()),

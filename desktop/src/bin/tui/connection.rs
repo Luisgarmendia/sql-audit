@@ -30,6 +30,8 @@ pub enum ConnectionEvent {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProbeStatus {
+    /// The probe is in flight.
+    Loading,
     /// Overview came back: version and event count.
     Ok { version: String, events: i64 },
     /// Plain-language failure.

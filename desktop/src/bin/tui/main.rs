@@ -1,14 +1,17 @@
 //! `sqlaudit-tui`: keyboard-only terminal console for the SQL Audit control
-//! plane. Pure state lives in `app`, `connection`, `profile` and rendering in
-//! `ui`; this file only does terminal and network I/O.
+//! plane. Pure state lives in `app`, `connection`, `profile` and `screens`,
+//! rendering in `ui`; this file only does terminal and network I/O.
 
 mod app;
+mod automation;
 mod client;
 mod connection;
+mod open;
 mod profile;
+mod screens;
 mod ui;
 
-use std::io::{self, Stdout};
+use std::io::{self, Stdout, Write};
 use std::panic;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -22,8 +25,9 @@ use ratatui::crossterm::terminal::{
 };
 use ratatui::Terminal;
 
-use app::{MainState, NavCounts};
+use app::{MainState, MainTask, NavCounts, Screen};
 use connection::{ConnectionEvent, ConnectionForm, ProbeStatus};
+use screens::audit::Osc52Support;
 use sql_audit_desktop::api::{self, Overview, TlsConfig};
 
 type Tui = Terminal<CrosstermBackend<Stdout>>;
@@ -38,6 +42,7 @@ struct Runtime {
     settings: profile::Settings,
     profile_path: Option<PathBuf>,
     tls: TlsConfig,
+    start: StartOptions,
 }
 
 fn main() {
@@ -47,9 +52,37 @@ fn main() {
     }
 }
 
+/// Start options `--view` and `--incident`.
+struct StartOptions {
+    view: Option<Screen>,
+    incident: Option<String>,
+}
+
+fn start_options(cli: &profile::Cli) -> Result<StartOptions, String> {
+    let view = match cli.view.as_deref() {
+        Some(value) => Some(Screen::from_name(value).ok_or_else(|| {
+            format!("vista desconocida: {value} (usa panel, audit, alarms o agents)")
+        })?),
+        None => None,
+    };
+    Ok(StartOptions {
+        view,
+        incident: cli.incident.clone(),
+    })
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().collect();
     let cli = profile::parse_args(&args)?;
+    if cli.help {
+        print!("{}", automation::USAGE);
+        return Ok(());
+    }
+    if cli.version {
+        println!("{}", automation::version_line());
+        return Ok(());
+    }
+    let start = start_options(&cli)?;
     let profile_path = profile::profile_path_from_env();
     let saved = match &profile_path {
         Some(path) => profile::load_profile(path)?,
@@ -67,6 +100,19 @@ fn run() -> Result<(), String> {
     } else {
         TlsConfig::default()
     };
+    if cli.print_config {
+        print!("{}", automation::config_lines(&settings));
+    }
+    if cli.check_config {
+        let (line, code) = automation::check_config(|| probe(&settings, &tls));
+        println!("{line}");
+        if code != 0 {
+            std::process::exit(code);
+        }
+    }
+    if cli.print_config || cli.check_config {
+        return Ok(());
+    }
 
     let effective = profile::ConnectionProfile::new(&settings.url, &settings.token);
     let mut form = ConnectionForm::new(Some(&effective));
@@ -89,20 +135,34 @@ fn run() -> Result<(), String> {
         None => Session::Connection(form),
     };
 
-    let mut terminal = init_terminal()?;
+    let mut runtime = Runtime {
+        session,
+        settings,
+        profile_path,
+        tls,
+        start,
+    };
     let theme = ui::UiTheme::from_no_color(std::env::var("NO_COLOR").ok().as_deref());
-    let result = event_loop(
-        &mut terminal,
-        theme,
-        Runtime {
-            session,
-            settings,
-            profile_path,
-            tls,
-        },
-    );
+    if let Session::Main(state) = &mut runtime.session {
+        state.screens.audit.osc52 = osc52_support();
+        let tasks = state.apply_start(runtime.start.view, runtime.start.incident.as_deref());
+        run_tasks(None, theme, state, &runtime.settings, &runtime.tls, tasks)?;
+    }
+
+    let mut terminal = init_terminal()?;
+    let result = event_loop(&mut terminal, theme, runtime);
     restore_terminal(&mut terminal);
     result
+}
+
+fn osc52_support() -> Osc52Support {
+    let term = std::env::var("TERM").ok();
+    let tmux = std::env::var_os("TMUX").is_some();
+    let screen = term
+        .as_deref()
+        .map(|term| term.starts_with("screen"))
+        .unwrap_or(false);
+    Osc52Support::from_env(term.as_deref(), tmux, screen)
 }
 
 fn state_from_overview(settings: &profile::Settings, overview: &Overview) -> MainState {
@@ -112,6 +172,7 @@ fn state_from_overview(settings: &profile::Settings, overview: &Overview) -> Mai
         api::control_plane_version_line(overview.version.as_deref())
     );
     let mut state = MainState::new(connection, NavCounts::from_overview(overview));
+    state.screens.audit.console_url = screens::audit::console_base(&settings.url);
     state.mark_refreshed(Utc::now());
     state
 }
@@ -120,39 +181,85 @@ fn probe(runtime_settings: &profile::Settings, tls: &TlsConfig) -> Result<Overvi
     client::probe_overview(&runtime_settings.url, &runtime_settings.token, tls)
 }
 
-fn refresh(state: &mut MainState, settings: &profile::Settings, tls: &TlsConfig) {
-    match probe(settings, tls) {
-        Ok(overview) => {
-            state.counts = NavCounts::from_overview(&overview);
-            state.mark_refreshed(Utc::now());
-        }
-        Err(_) => {
-            // Keep the last good data; the status bar still shows the
-            // connection and the freshness of the last successful refresh.
+fn draw_main(terminal: &mut Tui, theme: ui::UiTheme, state: &MainState) -> Result<(), String> {
+    terminal
+        .draw(|frame| ui::draw(frame, ui::View::Main(state), theme))
+        .map(|_| ())
+        .map_err(|error| format!("no se pudo dibujar: {error}"))
+}
+
+fn draw_connection(
+    terminal: &mut Tui,
+    theme: ui::UiTheme,
+    form: &ConnectionForm,
+) -> Result<(), String> {
+    terminal
+        .draw(|frame| ui::draw(frame, ui::View::Connection(form), theme))
+        .map(|_| ())
+        .map_err(|error| format!("no se pudo dibujar: {error}"))
+}
+
+/// Runs the network and clipboard tasks queued by the pure state. With a
+/// terminal, the loading state is drawn before each synchronous request so a
+/// slow server is visible.
+fn run_tasks(
+    mut terminal: Option<&mut Tui>,
+    theme: ui::UiTheme,
+    state: &mut MainState,
+    settings: &profile::Settings,
+    tls: &TlsConfig,
+    tasks: Vec<MainTask>,
+) -> Result<(), String> {
+    for task in tasks {
+        match task {
+            MainTask::Load(request) => {
+                state.begin_load(&request);
+                if let Some(terminal) = terminal.as_deref_mut() {
+                    draw_main(terminal, theme, state)?;
+                }
+                let data = client::load(&settings.url, &settings.token, tls, &request);
+                state.apply_data(data, Utc::now());
+            }
+            MainTask::CopyOsc52(sequence) => {
+                let mut stdout = io::stdout();
+                let _ = stdout.write_all(sequence.as_bytes());
+                let _ = stdout.flush();
+            }
+            MainTask::ShowUrl(url) => {
+                if let Err(reason) = open::open_in_browser(&url) {
+                    state.browser_failed(&url, &reason);
+                }
+            }
         }
     }
+    Ok(())
 }
 
 fn event_loop(terminal: &mut Tui, theme: ui::UiTheme, mut runtime: Runtime) -> Result<(), String> {
     loop {
         match &runtime.session {
-            Session::Connection(form) => {
-                terminal
-                    .draw(|frame| ui::draw(frame, ui::View::Connection(form), theme))
-                    .map_err(|error| format!("no se pudo dibujar: {error}"))?;
-            }
-            Session::Main(state) => {
-                terminal
-                    .draw(|frame| ui::draw(frame, ui::View::Main(state), theme))
-                    .map_err(|error| format!("no se pudo dibujar: {error}"))?;
-            }
+            Session::Connection(form) => draw_connection(terminal, theme, form)?,
+            Session::Main(state) => draw_main(terminal, theme, state)?,
         }
 
         let timeout = Duration::from_millis(250);
         if !event::poll(timeout).map_err(|error| format!("no se pudo leer la terminal: {error}"))? {
-            if let Session::Main(state) = &mut runtime.session {
-                if state.refresh_due(Utc::now()) {
-                    refresh(state, &runtime.settings, &runtime.tls);
+            let now = Utc::now();
+            let due = match &runtime.session {
+                Session::Main(state) => state.refresh_due(now) && state.mode() == app::Mode::Normal,
+                Session::Connection(_) => false,
+            };
+            if due {
+                if let Session::Main(state) = &mut runtime.session {
+                    let effect = state.apply(app::Action::Refresh, now);
+                    run_tasks(
+                        Some(&mut *terminal),
+                        theme,
+                        state,
+                        &runtime.settings,
+                        &runtime.tls,
+                        effect.tasks,
+                    )?;
                 }
             }
             continue;
@@ -163,7 +270,8 @@ fn event_loop(terminal: &mut Tui, theme: ui::UiTheme, mut runtime: Runtime) -> R
                 .resize(ratatui::layout::Rect::new(0, 0, width, height))
                 .map_err(|error| format!("no se pudo redimensionar: {error}"))?,
             Event::Key(key)
-                if key.kind != KeyEventKind::Release && handle_key(&mut runtime, key)? =>
+                if key.kind != KeyEventKind::Release
+                    && handle_key(terminal, theme, &mut runtime, key)? =>
             {
                 return Ok(());
             }
@@ -173,11 +281,20 @@ fn event_loop(terminal: &mut Tui, theme: ui::UiTheme, mut runtime: Runtime) -> R
 }
 
 /// Returns true when the user asked to leave.
-fn handle_key(runtime: &mut Runtime, key: KeyEvent) -> Result<bool, String> {
+fn handle_key(
+    terminal: &mut Tui,
+    theme: ui::UiTheme,
+    runtime: &mut Runtime,
+    key: KeyEvent,
+) -> Result<bool, String> {
     let profile_path = runtime.profile_path.clone();
+    let start_view = runtime.start.view;
+    let start_incident = runtime.start.incident.clone();
+    let mut tasks = Vec::new();
+    let mut quit = false;
     match &mut runtime.session {
         Session::Connection(form) => match form.handle_key(key) {
-            ConnectionEvent::Quit => Ok(true),
+            ConnectionEvent::Quit => quit = true,
             ConnectionEvent::Probe => {
                 form.url = profile::normalize_url(&form.url);
                 if form.url.is_empty() || form.token.is_empty() {
@@ -194,31 +311,41 @@ fn handle_key(runtime: &mut Runtime, key: KeyEvent) -> Result<bool, String> {
                 }
                 runtime.settings.url = form.url.clone();
                 runtime.settings.token = form.token.clone();
+                form.status = Some(ProbeStatus::Loading);
+                draw_connection(terminal, theme, form)?;
                 match probe(&runtime.settings, &runtime.tls) {
                     Ok(overview) => {
                         form.apply_probe(Ok(overview.clone()));
-                        runtime.session = Session::Main(Box::new(state_from_overview(
-                            &runtime.settings,
-                            &overview,
-                        )));
+                        let mut state = state_from_overview(&runtime.settings, &overview);
+                        state.screens.audit.osc52 = osc52_support();
+                        tasks = state.apply_start(start_view, start_incident.as_deref());
+                        runtime.session = Session::Main(Box::new(state));
                     }
                     Err(error) => {
                         form.apply_probe(Err(error));
                     }
                 }
-                Ok(false)
             }
-            ConnectionEvent::None => Ok(false),
+            ConnectionEvent::None => {}
         },
         Session::Main(state) => {
             let action = app::key_to_action(key, state.mode());
             let effect = state.apply(action, Utc::now());
-            if effect.refresh {
-                refresh(state, &runtime.settings, &runtime.tls);
-            }
-            Ok(effect.quit)
+            tasks = effect.tasks;
+            quit = effect.quit;
         }
     }
+    if let Session::Main(state) = &mut runtime.session {
+        run_tasks(
+            Some(terminal),
+            theme,
+            state,
+            &runtime.settings,
+            &runtime.tls,
+            tasks,
+        )?;
+    }
+    Ok(quit)
 }
 
 fn save_profile(path: Option<&std::path::Path>, form: &ConnectionForm) -> Result<(), String> {

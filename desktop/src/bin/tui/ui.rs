@@ -33,7 +33,7 @@ impl UiTheme {
         }
     }
 
-    fn title(self) -> Style {
+    pub(crate) fn title(self) -> Style {
         self.style(
             Style::default()
                 .fg(Color::Cyan)
@@ -41,7 +41,7 @@ impl UiTheme {
         )
     }
 
-    fn focus(self) -> Style {
+    pub(crate) fn focus(self) -> Style {
         self.style(
             Style::default()
                 .fg(Color::Black)
@@ -50,11 +50,19 @@ impl UiTheme {
         )
     }
 
-    fn error(self) -> Style {
+    pub(crate) fn error(self) -> Style {
         self.style(Style::default().fg(Color::Red))
     }
 
-    fn ok(self) -> Style {
+    pub(crate) fn warn(self) -> Style {
+        self.style(Style::default().fg(Color::Yellow))
+    }
+
+    pub(crate) fn muted(self) -> Style {
+        self.style(Style::default().fg(Color::DarkGray))
+    }
+
+    pub(crate) fn ok(self) -> Style {
         self.style(Style::default().fg(Color::Green))
     }
 }
@@ -191,6 +199,7 @@ fn draw_connection(frame: &mut Frame, area: Rect, form: &ConnectionForm, theme: 
         rows[5],
     );
     let (status, style) = match &form.status {
+        Some(ProbeStatus::Loading) => ("Probando…".to_string(), theme.warn()),
         Some(ProbeStatus::Ok { version, events }) => (
             format!("Conectado · {version} · {events} eventos"),
             theme.ok(),
@@ -226,63 +235,64 @@ fn nav_item(screen: Screen, counts: &app::NavCounts) -> String {
 
 fn draw_main(frame: &mut Frame, area: Rect, state: &MainState, theme: UiTheme) {
     let rows = Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).split(area);
-    let columns = Layout::horizontal([Constraint::Length(24), Constraint::Min(10)]).split(rows[0]);
 
-    let items: Vec<ListItem> = Screen::ALL
-        .iter()
-        .map(|screen| {
-            let text = nav_item(*screen, &state.counts);
-            let style = if *screen == state.screen {
-                theme.focus()
-            } else {
-                Style::default()
-            };
-            ListItem::new(Line::from(Span::styled(text, style)))
-        })
-        .collect();
-    let nav = List::new(items).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(theme.title())
-            .title(Span::styled(" Navegación ", theme.title())),
-    );
-    frame.render_widget(nav, columns[0]);
+    if let Some(logs) = &state.logs {
+        crate::screens::logs::render(frame, rows[0], logs, theme);
+    } else {
+        let columns =
+            Layout::horizontal([Constraint::Length(24), Constraint::Min(10)]).split(rows[0]);
 
-    let mut lines = vec![
-        Line::from(Span::styled(
-            state.screen.label().to_string(),
-            theme.title(),
-        )),
-        Line::from(""),
-        Line::from("en construcción"),
-        Line::from(""),
-        Line::from(format!(
-            "Filtro: {}",
-            if state.editing_filter {
-                format!("{}█", state.filter)
-            } else if state.filter.is_empty() {
-                "(sin filtro)".to_string()
-            } else {
-                state.filter.clone()
+        let items: Vec<ListItem> = Screen::ALL
+            .iter()
+            .map(|screen| {
+                let text = nav_item(*screen, &state.counts);
+                let style = if *screen == state.screen {
+                    theme.focus()
+                } else {
+                    Style::default()
+                };
+                ListItem::new(Line::from(Span::styled(text, style)))
+            })
+            .collect();
+        let nav = List::new(items).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(theme.title())
+                .title(Span::styled(" Navegación ", theme.title())),
+        );
+        frame.render_widget(nav, columns[0]);
+
+        let now = chrono::Utc::now();
+        match state.screen {
+            Screen::Panel => crate::screens::panel::render(
+                frame,
+                columns[1],
+                &state.screens.panel,
+                theme,
+                &state.filter,
+                now,
+            ),
+            Screen::AuditLog => {
+                crate::screens::audit::render(frame, columns[1], &state.screens.audit, theme, now)
             }
-        )),
-    ];
-    if state.detail_open {
-        lines.push(Line::from(""));
-        lines.push(Line::from("Detalle: en construcción"));
+            Screen::Alarms => {
+                crate::screens::alarms::render(frame, columns[1], &state.screens.alarms, theme, now)
+            }
+            Screen::Agents => crate::screens::agents::render(
+                frame,
+                columns[1],
+                &state.screens.agents,
+                theme,
+                &state.filter,
+            ),
+        }
     }
-    let content = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(theme.title())
-            .title(Span::styled(
-                format!(" {} ", state.screen.label()),
-                theme.title(),
-            )),
-    );
-    frame.render_widget(content, columns[1]);
 
-    let freshness = state.freshness(chrono::Utc::now());
+    let freshness = if state.loading {
+        "cargando…".to_string()
+    } else {
+        state.freshness(chrono::Utc::now())
+    };
     let hints = "? ayuda · r actualizar · q salir";
     let status = app::status_line(&state.connection, &freshness, hints, rows[1].width as usize);
     frame.render_widget(
@@ -317,6 +327,10 @@ fn draw_help(frame: &mut Frame, area: Rect, theme: UiTheme) {
         Line::from("Tab  cambiar el foco"),
         Line::from("j/k  mover · Enter abrir/cerrar detalle"),
         Line::from("/    filtrar · Esc cerrar"),
+        Line::from("n/p  página · e relacionados (desde incidencia)"),
+        Line::from("c    copiar evento (OSC52) · o URL del navegador"),
+        Line::from("a/x/s/n/e  acciones de alarma (próxima versión)"),
+        Line::from("l    registros del agente · t pestañas de alarmas"),
         Line::from("r    actualizar ahora"),
         Line::from("?    esta ayuda"),
         Line::from("q    salir (pide confirmación si hay texto)"),
@@ -402,7 +416,7 @@ mod tests {
         assert!(text.contains("2 Audit log [120]"));
         assert!(text.contains("3 Alarmas [3]"));
         assert!(text.contains("4 Agentes [2/1]"));
-        assert!(text.contains("en construcción"));
+        assert!(text.contains("Cargando…"));
         assert!(text.contains("? ayuda"));
         assert!(text.contains("q salir"));
     }
@@ -457,6 +471,22 @@ mod tests {
         ));
         let text = render(View::Connection(&form), 80, 24);
         assert!(text.contains("No se pudo conectar"));
+    }
+
+    #[test]
+    fn connection_screen_shows_the_probe_in_flight() {
+        let mut form = ConnectionForm::new(None);
+        form.status = Some(ProbeStatus::Loading);
+        let text = render(View::Connection(&form), 80, 24);
+        assert!(text.contains("Probando…"), "{text}");
+    }
+
+    #[test]
+    fn status_bar_shows_the_request_in_flight() {
+        let mut state = main_state();
+        state.loading = true;
+        let text = render(View::Main(&state), 80, 24);
+        assert!(text.contains("cargando…"), "{text}");
     }
 
     #[test]
