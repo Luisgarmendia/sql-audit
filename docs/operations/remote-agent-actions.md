@@ -19,8 +19,8 @@ right before exiting.
 
 | Host | Verified when |
 | --- | --- |
-| Windows | Its own service has the non-crash failure flag (`sc failureflag 1`) and **every** recovery action is "Restart the service". A third action "Take no action" does not count. |
-| Linux | The agent is the main process of a systemd unit whose loaded `Restart` is `always` or `on-failure`. |
+| Windows | Its own service has the non-crash failure flag (`sc failureflag 1`), **every** recovery action is "Restart the service", no restart waits more than 5 minutes, and the start type is not Disabled. A third action "Take no action" does not count. |
+| Linux | The agent is the main process of a systemd unit whose loaded `Restart` is `always` or `on-failure`, and neither `RestartPreventExitStatus` nor `SuccessExitStatus` lists exit status 1. |
 
 | Reason | Meaning |
 | --- | --- |
@@ -33,10 +33,12 @@ returns the reason in `update_blocked`. It is applied once the settings are fixe
 
 ### Windows services installed by a script
 
-At each start the service repairs its own recovery settings when they are missing
-(restart actions, failure flag) and logs what it changed. It needs the rights to do
-so (LocalSystem has them), never touches another service, and keeps recovery actions
-an administrator set to something else.
+At each start the service repairs its own recovery settings and logs what it
+changed: it creates restart actions only when none are configured, and sets the
+failure flag only when every action is a restart. Reboot, run-command, "Take no
+action" and mixed lists are an administrator's choice: nothing is changed and the
+flag is not set. It needs the rights to repair (LocalSystem has them) and never
+touches another service.
 
 An agent **older than this repair** cannot do it. If its service has no failure flag,
 its self-update stops it and nothing starts it again. Before updating such an agent,
@@ -50,6 +52,17 @@ sc.exe failure 'SqlAuditAgent$<suffix>' reset= 86400 actions= restart/5000/resta
 Or run the `install-windows.ps1` of a fresh bundle, which also fixes services that an
 older script registered without the `service` subcommand (see
 `docs/operations/deploy-and-rollback.md`).
+
+### When an update does not start
+
+After three starts without reaching the control plane, the new version puts the
+previous binary back **first**, even if the recovery is not verified: a version that
+crashes on start must not stay on disk. It then exits only when it will be started
+again; otherwise it keeps running and the previous version takes effect at the next
+start.
+
+The `agent-service` workflow checks these rules against the Windows service manager
+and systemd on disposable CI runners (`scripts/ci/agent-service.mjs`).
 
 ## States
 

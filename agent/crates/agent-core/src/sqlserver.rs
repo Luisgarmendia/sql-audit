@@ -108,6 +108,14 @@ const EXTRA_COLUMNS: &[ExtraColumn] = &[
         name: "host_name",
         expr: "CAST(host_name AS nvarchar(256))",
     },
+    ExtraColumn {
+        name: "sequence_group_id",
+        expr: "CAST(sequence_group_id AS varbinary(85))",
+    },
+    ExtraColumn {
+        name: "connection_id",
+        expr: "CAST(connection_id AS nvarchar(36))",
+    },
 ];
 
 /// Columns the connected server's `sys.fn_get_audit_file` returns (lowercase names).
@@ -1204,6 +1212,8 @@ fn read_row(row: &Row) -> Result<AuditRow, String> {
         response_rows: extra(row, "response_rows")?,
         duration_milliseconds: extra(row, "duration_milliseconds")?,
         host_name: extra_text(row, "host_name")?,
+        sequence_group_id: extra_bytes(row, "sequence_group_id")?,
+        connection_id: extra_text(row, "connection_id")?,
         event_time: row
             .try_get("event_time")
             .map_err(|e| err("event_time", e))?
@@ -1469,6 +1479,23 @@ mod tests {
         // No column known at all: the base columns still select.
         let none = poll_sql(&[], false, false, &[], &AuditColumns::default());
         assert!(none.contains("AS sequence_number") && !none.contains("host_name"));
+    }
+
+    #[test]
+    fn split_record_and_connection_columns_are_read_only_where_they_exist() {
+        let both = AuditColumns::from_names(["sequence_group_id", "connection_id"]);
+        let sql = poll_sql(&[], false, false, &[], &both);
+        assert!(
+            sql.contains("CAST(sequence_group_id AS varbinary(85)) AS sequence_group_id"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("CAST(connection_id AS nvarchar(36)) AS connection_id"),
+            "{sql}"
+        );
+        assert!(sql.ends_with(ORDER));
+        let older = poll_sql(&[], false, false, &[], &AuditColumns::default());
+        assert!(!older.contains("sequence_group_id") && !older.contains("connection_id"));
     }
 
     #[test]

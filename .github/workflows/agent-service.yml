@@ -1,0 +1,59 @@
+name: agent-service
+
+# Restart orders and update rollback against real service managers, on
+# disposable runners. The logic is in scripts/ci/agent-service.mjs.
+on:
+  pull_request:
+    paths:
+      - 'agent/**'
+      - 'control-plane/internal/ingest/**'
+      - 'scripts/ci/**'
+      - '.github/workflows/agent-service.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: control-plane/go.mod
+          cache-dependency-path: control-plane/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: agent
+      - run: node scripts/ci/agent-service.mjs build
+      # Hosted Windows runners run as administrator.
+      - run: node scripts/ci/agent-service.mjs test
+        timeout-minutes: 30
+
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: control-plane/go.mod
+          cache-dependency-path: control-plane/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: agent
+      - run: node scripts/ci/agent-service.mjs build
+      # The runner's sudo ignores -E: each variable the test needs is named here.
+      # RUNNER_TEMP is where the build step left its output. root's HOME is its
+      # own and is deliberately not passed.
+      - run: sudo env CI="$CI" PATH="$PATH" RUNNER_TEMP="$RUNNER_TEMP" "$(command -v node)" scripts/ci/agent-service.mjs test
+        timeout-minutes: 30

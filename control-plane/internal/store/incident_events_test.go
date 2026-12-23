@@ -18,7 +18,7 @@ func TestIncidentDistinctStatements(t *testing.T) {
 	}
 	t0 := time.Date(2026, 4, 1, 10, 0, 0, 0, time.UTC)
 	events := []Event{
-		{ID: "e1", OccurredAt: t0, SessionID: "s1", SequenceNo: 1},
+		{ID: "e1", OccurredAt: t0, SessionID: "s1", SequenceNo: 1, Statement: fullPart("select")},
 		{ID: "e2", OccurredAt: t0, SessionID: "s1", SequenceNo: 2},
 		{ID: "e3", OccurredAt: t0, SessionID: "s2", SequenceNo: 3},
 		{ID: "e4", OccurredAt: t0.Add(time.Minute), SessionID: "s1", SequenceNo: 4},

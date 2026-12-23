@@ -99,12 +99,21 @@ unset. `PUT` without the field keeps it (older clients cannot erase it),
 `null` removes it, an object replaces it whole. Unknown keys are rejected.
 The saved-rule preview, incidents, their events and breakdown apply them.
 
+A rule with a condition takes a `window_seconds` of at most 604800 (7 days):
+`window_seconds must be at most 604800 for a rule with a condition`.
+
 ### `after_failures`: `{"count": 5, "window_seconds": 300}`
 
 An event counts only when it is a successful login that follows at least
 `count` failed ones of the same principal and client host in the
 `window_seconds` before (inclusive), with no successful login in between.
-Logouts are neither. A rule whose filter does not select successful logins never matches. It is the definition of the `brute_force_success` report
+Logouts are neither. Principal and client host are matched ignoring ASCII
+case. Rules with `after_failures`, and rules made from the `brute` or `denied`
+template, also group `principal` and `client_host` that way; the incident shows
+one recorded spelling and keeps it. Every other rule groups them as recorded.
+A preview of unsaved rule fields (`POST /api/alarm-rules/preview`) has no
+template, so it groups `brute` and `denied` as recorded. A rule whose filter
+does not select successful logins never matches. It is the definition of the `brute_force_success` report
 (which therefore ignores logouts too). The rule's `threshold` counts such
 successes, so two successes in a row count once. Failures are read from the
 rule's `instance` filter, or from every instance without one. Incident events
@@ -249,7 +258,11 @@ Rules without a condition keep the sticky resolution of
 [incident reopen](../../../odd/tasks/incident-reopen.md).
 
 Storage: one row (two ids) per event an incident of the rule covers, deleted
-with the rule.
+with the rule, and
+cleaned a step of 100 rows per evaluation once it can no longer matter: the
+event was removed by retention, or is older than 7 days (the widest window of a
+rule with a condition) and no other incident of the group spans it, which is
+kept so that incident does not list it again.
 
 ## Evidence
 

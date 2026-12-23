@@ -250,7 +250,7 @@ func (s *Store) MarkOrderDone(ctx context.Context, agentID, orderID string, agen
 		started = agentStartedAt.UTC().Format(timeLayout)
 	}
 	if _, err := s.db.ExecContext(ctx, `UPDATE agent_orders SET received_at = COALESCE(received_at, ?), done_at = ?,
-		agent_started_at = ? WHERE id = ? AND agent_id = ? AND done_at IS NULL`,
+		agent_started_at = ? WHERE id = ? AND agent_id = ? AND done_at IS NULL AND closed_at IS NULL`,
 		ts, ts, started, orderID, agentID); err != nil {
 		return fmt.Errorf("mark order %s done: %w", orderID, err)
 	}

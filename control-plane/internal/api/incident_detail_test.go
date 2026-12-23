@@ -31,13 +31,16 @@ type triageFixture struct {
 	inGroup  []string // ids of the events the engine counts for the incident, newest first
 }
 
-func triageEvent(t *testing.T, st *store.Store, seq int, at time.Time, category, action, principal, host, object, db string) string {
+func triageEvent(t *testing.T, st *store.Store, seq int, at time.Time, category, action, principal, host, object, db string, raw ...string) string {
 	t.Helper()
 	id := "ev" + strconv.Itoa(seq)
 	e := store.Event{
 		ID: id, OccurredAt: at, ReceivedAt: at, InstanceID: "i1", Engine: "sql_server",
 		Category: category, Action: action, Principal: principal, Severity: "info",
 		SessionID: "s", SequenceNo: uint64(seq), Raw: "{}", Success: false,
+	}
+	if len(raw) > 0 {
+		e.Raw = raw[0]
 	}
 	if host != "" {
 		e.ClientHost = strPtr(host)
@@ -696,8 +699,8 @@ func TestIncidentDetailDistinctStatements(t *testing.T) {
 	// Two events of one statement: they add one distinct statement key but
 	// keep the stored incident event_count untouched.
 	at := triageT0.Add(3 * time.Minute)
-	triageEvent(t, f.st, 100, at, "login", "LOGIN_FAILED", `ZAMORANO\x`, "172.16.1.9", "", "master")
-	triageEvent(t, f.st, 101, at, "login", "LOGIN_FAILED", `ZAMORANO\x`, "172.16.1.9", "", "master")
+	triageEvent(t, f.st, 100, at, "login", "LOGIN_FAILED", `ZAMORANO\x`, "172.16.1.9", "", "master", `{"sequence_group_id":"0a","sequence_number":1}`)
+	triageEvent(t, f.st, 101, at, "login", "LOGIN_FAILED", `ZAMORANO\x`, "172.16.1.9", "", "master", `{"sequence_group_id":"0a","sequence_number":2}`)
 
 	got := decode[incidentDetailJSON](t, alarmReq(f.h, "GET", "/api/incidents/"+f.incident.ID, ""))
 	// five keys of the fixture plus the shared key of the two added events
@@ -716,8 +719,8 @@ func TestIncidentDetailDistinctStatements(t *testing.T) {
 func TestIncidentEventsSplitPartMarker(t *testing.T) {
 	f := newTriageFixture(t)
 	at := triageT0.Add(3 * time.Minute)
-	first := triageEvent(t, f.st, 100, at, "login", "LOGIN_FAILED", `ZAMORANO\x`, "172.16.1.9", "", "master")
-	second := triageEvent(t, f.st, 101, at, "login", "LOGIN_FAILED", `ZAMORANO\x`, "172.16.1.9", "", "master")
+	first := triageEvent(t, f.st, 100, at, "login", "LOGIN_FAILED", `ZAMORANO\x`, "172.16.1.9", "", "master", `{"sequence_group_id":"0a","sequence_number":1}`)
+	second := triageEvent(t, f.st, 101, at, "login", "LOGIN_FAILED", `ZAMORANO\x`, "172.16.1.9", "", "master", `{"sequence_group_id":"0a","sequence_number":2}`)
 	page := decode[pageJSON](t, alarmReq(f.h, "GET", "/api/incidents/"+f.incident.ID+"/events", ""))
 	marks := map[string]bool{}
 	for _, item := range page.Items {

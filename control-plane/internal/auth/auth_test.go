@@ -13,12 +13,12 @@ import (
 
 func TestNormalizeUsername(t *testing.T) {
 	for in, want := range map[string]string{
-		"jdoe":                  "jdoe",
+		"jdoe":                 "jdoe",
 		`CONTOSO\jdoe`:         "jdoe",
 		"jdoe@contoso.local":   "jdoe",
 		`  CONTOSO\jdoe@x.y  `: "jdoe",
-		"":                            "",
-		`DOMAIN\`:                     "",
+		"":                     "",
+		`DOMAIN\`:              "",
 	} {
 		if got := NormalizeUsername(in); got != want {
 			t.Errorf("NormalizeUsername(%q) = %q, want %q", in, got, want)
