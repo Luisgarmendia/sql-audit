@@ -5,6 +5,66 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
 ## [Sin publicar]
 
+## [0.1.43] - 2026-12-23
+
+### Antes de actualizar
+
+- Haga una copia de seguridad.
+- Actualice primero el servidor y después los agentes y la consola de escritorio.
+- El primer arranque puede tardar más mientras se prepara la base de datos. **No lo interrumpa.**
+- En cada SQL Server, vuelva a generar y ejecutar el script de especificación del servidor
+  (`server-spec`) para auditar los cambios de contraseña. **No lo cancele:** la auditoría del
+  servidor podría quedar apagada. Después compruébela con el script de verificación.
+- En cada SQL Server, vuelva a generar y ejecutar el script de permisos del agente. En SQL Server
+  2022 o posterior hacen falta dos permisos nuevos para listar todas las bases. Permiten ver las
+  definiciones (por ejemplo, el código de vistas y procedimientos), pero no leer los datos de las
+  tablas.
+- Un agente de Windows instalado con `install-windows.ps1` puede quedar detenido al actualizarse.
+  Con el servidor ya actualizado, genere un paquete nuevo y ejecute su `install-windows.ps1` en
+  ese equipo en lugar de actualizarlo desde la consola.
+- Un agente solo admite el reinicio desde la consola después de actualizarlo. Haga el primer
+  reinicio remoto en un servidor al que pueda acceder.
+
+### Novedades
+
+- **Alertas recomendadas:** en Alarmas hay 17 alertas ya preparadas para situaciones comunes, como
+  intentos fallidos repetidos, cambios de permisos o borrado de tablas. Puede ver una vista previa
+  antes de activarlas; ninguna se activa sola. Si un servidor envía el número de filas, aparece
+  además una para lecturas o cambios masivos.
+- Nuevas condiciones de alerta: **éxito después de varios fallos**, **fuera de horario** y
+  **equipo nuevo** (una cuenta que entra desde un equipo donde no se la había visto).
+- En Ajustes puede elegir la **zona horaria de la plataforma**, que se usa para mostrar las horas en
+  la web, el escritorio y las notificaciones.
+- Desde la consola puede **reiniciar un agente** y **leer las bases ahora**, sin entrar al servidor.
+  El agente debe estar conectado y, para reiniciarse, funcionar como servicio.
+- **Ver novedades** muestra los cambios de cada versión nueva antes de actualizar y los de la versión
+  instalada.
+- La consola del agente se abre con `sqlaudit-agent console` desde cualquier terminal, como
+  administrador. En Windows, `sqlaudit-tui` también. En un agente de Linux ya instalado, el comando
+  no se agrega al actualizarlo desde la consola: descargue el paquete nuevo y ejecute en él
+  `sudo ./agent-bin command install`.
+- Se auditan los cambios de contraseña y los desbloqueos de los inicios de sesión de SQL Server,
+  nunca la contraseña. Requiere el script indicado en Antes de actualizar.
+
+### Mejoras
+
+- Se muestran todas las bases de datos de cada servidor, con su estado y, si no se pudieron leer,
+  qué hacer.
+- Los días del panel empiezan a la medianoche de la zona horaria de la plataforma.
+- En las alertas con las nuevas condiciones, lo que ya pertenece a un incidente resuelto no vuelve a
+  contar: hacen falta hechos nuevos para abrir otro. Las demás alertas se comportan como antes.
+
+### Correcciones
+
+- **Sentencia completa** podía unir accesos distintos como si fueran una sola sentencia. No se fíe de
+  lo que mostraban las versiones anteriores en ese apartado.
+- El detalle de un evento ya no muestra ceros en filas y duración cuando SQL Server no informa esos
+  datos.
+- El `install-windows.ps1` generado creaba un servicio que no podía arrancar.
+- Antes de salir para reiniciarse o actualizarse, el agente comprueba que su servicio volverá a
+  arrancarlo; si no, sigue en marcha e indica el motivo.
+- La consulta de fuerza bruta de Informes ya no cuenta los cierres de sesión.
+
 ## [0.1.42] - 2026-12-23
 
 ### Antes de actualizar
