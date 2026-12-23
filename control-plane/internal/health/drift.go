@@ -29,13 +29,18 @@ type SpecInput struct {
 }
 
 // NewSpecInput returns the drift input of an agent, or nil when it never sent
-// spec state.
+// spec state or its instance is unknown (its expected groups cannot be computed,
+// and an unknown instance must not be read as "all categories").
 func NewSpecInput(states map[string]store.SpecState, categories map[string]string, a store.Agent) *SpecInput {
 	st, ok := states[a.ID]
 	if !ok {
 		return nil
 	}
-	return &SpecInput{Categories: categories[a.InstanceID], State: st}
+	cats, ok := categories[a.InstanceID]
+	if !ok {
+		return nil
+	}
+	return &SpecInput{Categories: cats, State: st}
 }
 
 type finding struct {
@@ -54,10 +59,14 @@ func isXPCmdshellDetail(d store.SpecDetail) bool {
 // driftFindings compares the reported configuration with the expected one.
 // Missing or disabled parts are critical, extra server groups are warnings; a
 // catalog the agent could not read yields only drift_unknown (the specs are
-// then partial, so nothing is compared).
-func driftFindings(in SpecInput) []finding {
+// then partial, so nothing is compared); so does an empty report while the audit
+// exists (audited: no visibility permission returns zero rows). A truncated
+// report proves no absence, so "missing" findings are skipped; disabled and
+// extra ones stay.
+func driftFindings(in SpecInput, audited bool) []finding {
 	st := in.State
-	if st.ConfigErrorCode != nil || (st.ConfigErrorMessage != nil && *st.ConfigErrorMessage != "") {
+	unreadable := st.ConfigErrorCode != nil || (st.ConfigErrorMessage != nil && *st.ConfigErrorMessage != "")
+	if unreadable || (audited && len(st.ServerSpecs) == 0 && len(st.DatabaseSpecs) == 0) {
 		return []finding{{StatusWarn, Reason{Code: CodeDriftUnknown, Message: "Sin permiso para verificar la configuración"}}}
 	}
 	var out []finding
@@ -72,14 +81,16 @@ func driftFindings(in SpecInput) []finding {
 		}
 	}
 	if server == nil {
-		crit(fmt.Sprintf("Falta la especificación %s", factory.ServerSpecName))
+		if !st.Truncated {
+			crit(fmt.Sprintf("Falta la especificación %s", factory.ServerSpecName))
+		}
 	} else {
 		if !server.Enabled {
 			crit(fmt.Sprintf("La especificación %s está deshabilitada", factory.ServerSpecName))
 		}
 		want := factory.ExpectedServerGroups(in.Categories, in.ServerMajor)
 		for _, g := range want.Required {
-			if !slices.ContainsFunc(server.ActionGroups, func(a string) bool { return strings.EqualFold(a, g) }) {
+			if !st.Truncated && !slices.ContainsFunc(server.ActionGroups, func(a string) bool { return strings.EqualFold(a, g) }) {
 				crit(fmt.Sprintf("Falta el grupo %s en la especificación del servidor", g))
 			}
 		}
@@ -104,7 +115,7 @@ func driftFindings(in SpecInput) []finding {
 			crit(fmt.Sprintf("La especificación %s está deshabilitada en %s", d.Name, d.Database))
 		}
 	}
-	if !xp {
+	if !xp && !st.Truncated {
 		crit("Falta la especificación de xp_cmdshell en master")
 	}
 	return out

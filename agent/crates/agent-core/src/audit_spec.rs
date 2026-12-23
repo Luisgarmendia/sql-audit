@@ -35,7 +35,7 @@ const SERVER_SPECS_SQL: &str = "SELECT CAST(s.name AS nvarchar(128)) AS spec_nam
     LEFT JOIN sys.server_audit_specification_details d \
     ON d.server_specification_id = s.server_specification_id \
     ORDER BY s.name, d.audit_action_name";
-const DATABASES_SQL: &str = "SELECT TOP (200) CAST(name AS nvarchar(128)) AS name \
+const DATABASES_SQL: &str = "SELECT TOP (201) CAST(name AS nvarchar(128)) AS name \
     FROM sys.databases WHERE state = 0 AND database_id <> 2 AND HAS_DBACCESS(name) = 1 \
     ORDER BY database_id";
 
@@ -64,7 +64,8 @@ fn class_name(class: Option<i32>) -> &'static str {
     }
 }
 
-/// Server specifications with their action groups, in catalog order.
+/// Server specifications with their action groups, the platform ones first (so a cap
+/// downstream never cuts them while foreign ones are kept), then in catalog order.
 pub fn build_server_specs(rows: &[SpecRow]) -> Vec<ServerAuditSpec> {
     let mut specs: Vec<ServerAuditSpec> = Vec::new();
     for row in rows {
@@ -79,6 +80,7 @@ pub fn build_server_specs(rows: &[SpecRow]) -> Vec<ServerAuditSpec> {
             spec.action_groups.push(action.clone());
         }
     }
+    specs.sort_by_key(|s| !s.name.starts_with(PLATFORM_SPEC_PREFIX));
     specs
 }
 
@@ -112,16 +114,27 @@ pub fn build_database_specs(database: &str, rows: &[SpecRow]) -> Vec<DatabaseAud
 /// The state from the catalog reads of one collection: the server specifications and
 /// one result per database. A server read failure becomes `config_error_*`; a database
 /// that failed is skipped, except for a permission error, which is reported (a missing
-/// grant must be visible, not silent).
+/// grant must be visible, not silent). The state is `truncated` (a missing specification
+/// proves nothing) when databases were left out (`more_databases`) or a read failed for
+/// a reason other than permissions, master included.
 pub fn build_spec_state(
     server: Result<Vec<SpecRow>, String>,
     databases: Vec<(String, Result<Vec<SpecRow>, String>)>,
+    more_databases: bool,
 ) -> AuditSpecState {
-    let mut state = AuditSpecState::default();
+    let mut state = AuditSpecState {
+        truncated: more_databases,
+        ..Default::default()
+    };
+    let denied =
+        |message: &str| parse_error_code(message).is_some_and(|c| PERMISSION_CODES.contains(&c));
     let mut error: Option<String> = None;
     match server {
         Ok(rows) => state.server_specs = build_server_specs(&rows),
-        Err(message) => error = Some(message),
+        Err(message) => {
+            state.truncated |= !denied(&message);
+            error = Some(message);
+        }
     }
     for (database, result) in databases {
         match result {
@@ -129,9 +142,9 @@ pub fn build_spec_state(
                 .database_specs
                 .extend(build_database_specs(&database, &rows)),
             Err(message) => {
-                let denied =
-                    parse_error_code(&message).is_some_and(|c| PERMISSION_CODES.contains(&c));
-                if denied && error.is_none() {
+                if !denied(&message) {
+                    state.truncated = true;
+                } else if error.is_none() {
                     error = Some(message);
                 }
             }
@@ -183,6 +196,13 @@ fn spec_rows(rows: &[tiberius::Row]) -> Result<Vec<SpecRow>, String> {
         .collect()
 }
 
+/// The first [`MAX_DATABASES`] names, and whether more were left out.
+fn limit_databases(mut names: Vec<String>) -> (Vec<String>, bool) {
+    let more = names.len() > MAX_DATABASES;
+    names.truncate(MAX_DATABASES);
+    (names, more)
+}
+
 /// Reads the specification catalogs over `client`: the server ones, then each online,
 /// accessible database (at most [`MAX_DATABASES`]).
 pub(crate) async fn read_audit_specs(client: &mut Client<Compat<TcpStream>>) -> AuditSpecState {
@@ -198,7 +218,7 @@ pub(crate) async fn read_audit_specs(client: &mut Client<Compat<TcpStream>>) -> 
             }
         }
     }
-    names.truncate(MAX_DATABASES);
+    let (names, more_databases) = limit_databases(names);
     let mut databases = Vec::with_capacity(names.len());
     for name in names {
         let result = match run_query(client, Query::new(database_specs_sql(&name))).await {
@@ -207,7 +227,7 @@ pub(crate) async fn read_audit_specs(client: &mut Client<Compat<TcpStream>>) -> 
         };
         databases.push((name, result));
     }
-    build_spec_state(server, databases)
+    build_spec_state(server, databases, more_databases)
 }
 
 type SpecFuture = Pin<Box<dyn Future<Output = Option<AuditSpecState>> + Send>>;
@@ -367,6 +387,11 @@ mod tests {
                     Err("query: login failed (code: 4060, state: 1)".into()),
                 ),
             ],
+            false,
+        );
+        assert!(
+            state.truncated,
+            "a skipped database makes the report partial"
         );
         assert_eq!(state.server_specs.len(), 1);
         assert_eq!(state.database_specs.len(), 1);
@@ -378,7 +403,7 @@ mod tests {
     #[test]
     fn server_permission_error_becomes_config_error() {
         let msg = "query: Token error: 'The SELECT permission was denied' (code: 229, state: 5, class: 14)";
-        let state = build_spec_state(Err(msg.into()), vec![]);
+        let state = build_spec_state(Err(msg.into()), vec![], false);
         assert!(state.server_specs.is_empty());
         assert_eq!(state.config_error_code, Some(229));
         assert!(state
@@ -399,6 +424,7 @@ mod tests {
                 ),
                 ("y".into(), Ok(vec![row("SqlAuditPlatform_DB", true, None)])),
             ],
+            false,
         );
         assert_eq!(state.config_error_code, Some(297));
         assert_eq!(state.database_specs.len(), 1);
@@ -407,9 +433,68 @@ mod tests {
     #[test]
     fn error_without_a_code_has_message_only_and_is_truncated() {
         let long = "e".repeat(2_000);
-        let state = build_spec_state(Err(long), vec![]);
+        let state = build_spec_state(Err(long), vec![], false);
         assert_eq!(state.config_error_code, None);
         assert_eq!(state.config_error_message.unwrap().chars().count(), 512);
+    }
+
+    #[test]
+    fn platform_server_specs_are_listed_first() {
+        let mut rows: Vec<SpecRow> = (0..20)
+            .map(|i| row(&format!("Other{i:02}"), true, Some("A")))
+            .collect();
+        rows.push(row("SqlAuditPlatform_Server", true, Some("B")));
+        let specs = build_server_specs(&rows);
+        assert_eq!(specs.len(), 21);
+        assert_eq!(specs[0].name, "SqlAuditPlatform_Server");
+        assert_eq!(specs[1].name, "Other00");
+    }
+
+    #[test]
+    fn more_databases_than_the_limit_mark_the_state_truncated() {
+        let names: Vec<String> = (0..=MAX_DATABASES).map(|i| format!("db{i}")).collect();
+        let (kept, more) = limit_databases(names);
+        assert_eq!(kept.len(), MAX_DATABASES);
+        assert!(more);
+        let (kept, more) = limit_databases(vec!["a".into()]);
+        assert_eq!((kept.len(), more), (1, false));
+        assert!(DATABASES_SQL.contains(&format!("TOP ({})", MAX_DATABASES + 1)));
+        assert!(build_spec_state(Ok(vec![]), vec![], true).truncated);
+    }
+
+    #[test]
+    fn unreadable_database_for_another_reason_marks_the_state_truncated() {
+        let ok = |n: &str| {
+            (
+                n.to_string(),
+                Ok(vec![row("SqlAuditPlatform_DB", true, None)]),
+            )
+        };
+        let failed = |n: &str, msg: &str| (n.to_string(), Err(msg.to_string()));
+        // master failed for a non-permission reason: partial, no config error.
+        let state = build_spec_state(
+            Ok(vec![]),
+            vec![
+                failed("master", "query: timeout (code: 1205, state: 1)"),
+                ok("a"),
+            ],
+            false,
+        );
+        assert!(state.truncated);
+        assert_eq!(state.config_error_code, None);
+        // A server read failure that is not a permission one is partial too.
+        let state = build_spec_state(Err("query: broken pipe".into()), vec![], false);
+        assert!(state.truncated);
+        // A permission error is reported through config_error_*, not as truncated.
+        let state = build_spec_state(
+            Ok(vec![]),
+            vec![failed("x", "query: denied (code: 297, state: 1)")],
+            false,
+        );
+        assert!(!state.truncated);
+        assert_eq!(state.config_error_code, Some(297));
+        // Everything read: complete.
+        assert!(!build_spec_state(Ok(vec![]), vec![ok("master")], false).truncated);
     }
 
     #[test]

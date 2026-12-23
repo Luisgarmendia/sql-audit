@@ -170,6 +170,10 @@ message AuditSpecState {
   // could not be read; the specs are then empty or partial.
   optional int32 config_error_code = 3;
   optional string config_error_message = 4;
+  // The report is incomplete: the agent hit its database limit or could not read
+  // master or a database for a reason other than permissions, or controld cut a
+  // list at its caps. The absence of a specification proves nothing then.
+  bool truncated = 5;
 }
 
 // ServerAuditSpec is one row of sys.server_audit_specifications.
