@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows_service::service::{
     Service, ServiceAccess, ServiceAction, ServiceActionType, ServiceFailureActions,
-    ServiceFailureResetPeriod, ServiceState,
+    ServiceFailureResetPeriod, ServiceStartType, ServiceState,
 };
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_EXPAND_SZ, REG_SZ};
@@ -264,6 +264,17 @@ impl OwnService for RunningService {
             .actions
             .unwrap_or_default();
         Ok(FailureSettings {
+            start_disabled: service
+                .query_config()
+                .context("reading the start type")?
+                .start_type
+                == ServiceStartType::Disabled,
+            longest_restart_delay: actions
+                .iter()
+                .filter(|action| matches!(action.action_type, ServiceActionType::Restart))
+                .map(|action| action.delay)
+                .max()
+                .unwrap_or_default(),
             non_crash_flag: service
                 .get_failure_actions_on_non_crash_failures()
                 .context("reading the recovery flag")?,

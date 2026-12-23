@@ -101,12 +101,29 @@ the control plane re-stamps `received_at` in
 | `severity` | `string` | Severity label | Always `info` from the agent | `normalize` |
 | `session_id` | `string` | SQL Server session id | Decimal text, `""` when absent | `normalize` |
 | `sequence_no` | `uint64` | Ordering and dedup key within an instance | Starts at the cursor's sequence; incremented only for emitted events | `sqlserver.rs:build_batch` |
-| `raw` | `string` | Original row as JSON | Object with `event_time` (`%Y-%m-%dT%H:%M:%S%.9f`), `action_id`, `class_type`, `succeeded`, `session_id`, `server_principal_name`, `database_name`, `schema_name`, `object_name`, `client_ip`, `statement` (untruncated), `additional_information`, `file_name`, `audit_file_offset` | `normalize` |
+| `raw` | `string` | Original row as JSON | Object with `event_time` (`%Y-%m-%dT%H:%M:%S%.9f`), `action_id`, `class_type`, `succeeded`, `session_id`, `server_principal_name`, `database_name`, `schema_name`, `object_name`, `client_ip`, `statement` (untruncated), `additional_information`, `file_name`, `audit_file_offset`, `sequence_number`; when the server reports them, `sequence_group_id` (lowercase hex) and `connection_id` | `normalize` |
 | `application_name` | `optional string` | Client application | Absent when blank | `normalize` |
 | `statement` | `optional string` | Statement text | At most 4096 UTF-8 bytes, cut on a character boundary; ` [truncated]` appended only when cut; absent when the engine gave none | `normalize` (`truncate_statement`) |
 
 Storage adds the same event to `audit_events` (`store.Event`,
 `control-plane/internal/store/store.go`). Deduplication uses the primary key
+### Split records and connections
+
+SQL Server writes one long audit record as several rows that share
+`sequence_group_id` and count up in `sequence_number`. Rows are parts of one statement
+only when they share that id; time, session and action are not enough.
+`connection_id` identifies the connection that ran the statement.
+
+The agent reads a column only when the server's `sys.fn_get_audit_file` has it
+(probed on connect), so an absent or NULL value is omitted from `raw`, never an error.
+Microsoft's documentation of the function lists:
+
+| Column | Where |
+| --- | --- |
+| `sequence_number` | every version |
+| `sequence_group_id` | SQL Server 2016 and later |
+| `connection_id` | Azure SQL Database and SQL Managed Instance only: do not count on it from a SQL Server instance |
+
 `id` and the unique index on `(instance_id, sequence_no)`
 (`control-plane/internal/store/migrations/0001_init.sql`); re-delivered events
 therefore count as accepted duplicates rather than errors

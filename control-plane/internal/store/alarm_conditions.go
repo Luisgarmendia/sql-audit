@@ -158,9 +158,9 @@ func newLoginFailures(window time.Duration) loginFailures {
 }
 
 // observe records one attempt and, for a success, returns how many failures of
-// the principal and host it follows. A success uses up the failures before it.
+// the principal and host it follows. Names ignore ASCII case. A success uses up the failures before it.
 func (l loginFailures) observe(principal, host string, at time.Time, success bool) int {
-	key := principal + "\x00" + host
+	key := asciiLower(principal) + "\x00" + asciiLower(host)
 	since := at.Add(-l.window)
 	kept := l.byKey[key]
 	for len(kept) > 0 && kept[0].Before(since) {
@@ -295,6 +295,10 @@ func (s *Store) InstancesWithRowCounts(ctx context.Context) (map[string]bool, er
 }
 
 func validateRuleConditions(r AlarmRule) error {
+	if r.Conditional() && r.WindowSeconds > maxConditionalWindowSeconds {
+		return fmt.Errorf("%w: window_seconds must be at most %d for a rule with a condition, got %d",
+			ErrInvalidAlarmRule, maxConditionalWindowSeconds, r.WindowSeconds)
+	}
 	if f := r.AfterFailures; f != nil {
 		if f.Count <= 0 {
 			return fmt.Errorf("%w: after_failures count must be positive, got %d", ErrInvalidAlarmRule, f.Count)
@@ -345,7 +349,7 @@ func (s *Store) groupConditions(ctx context.Context, r AlarmRule, groupKey strin
 		return nil, nil, err
 	}
 	for _, field := range r.GroupBy {
-		conds = append(conds, "COALESCE("+groupColumns[field]+", '') = ?")
+		conds = append(conds, r.groupValueCond(field))
 		args = append(args, values[field])
 	}
 	return conds, args, nil

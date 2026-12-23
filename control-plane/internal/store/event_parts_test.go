@@ -24,6 +24,20 @@ func insertPart(t *testing.T, s *Store, id, session string, at time.Time, seq ui
 	return e
 }
 
+// fullPart is a statement that filled its audit record, so another part follows.
+func fullPart(s string) *string { return partStmt(s + strings.Repeat(" ", statementRecordChars)) }
+
+func insertGroupPart(t *testing.T, s *Store, id string, at time.Time, n int) Event {
+	t.Helper()
+	e := Event{ID: id, OccurredAt: at, ReceivedAt: at, InstanceID: "i1", Engine: "sql_server", Category: "dml",
+		Action: "SELECT", Principal: "p", Success: true, Severity: "info", SessionID: "s1", SequenceNo: uint64(n),
+		Raw: fmt.Sprintf(`{"sequence_group_id":"0a","sequence_number":%d}`, n), Statement: partStmt("line")}
+	if err := s.Insert(context.Background(), e); err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
 func partIDs(parts EventParts) string {
 	ids := make([]string, len(parts.Parts))
 	for i, p := range parts.Parts {
@@ -37,8 +51,8 @@ func TestEventPartsGroupContiguousSessionEvents(t *testing.T) {
 	t0 := time.Date(2026, 4, 1, 10, 0, 0, 0, time.UTC)
 	t1 := t0.Add(time.Second)
 	s := openAlarmStore(t)
-	insertPart(t, s, "a", "s1", t0, 1, partStmt("SELECT *"))
-	b := insertPart(t, s, "b", "s1", t0, 2, partStmt("FROM t"))
+	insertPart(t, s, "a", "s1", t0, 1, fullPart("SELECT *"))
+	b := insertPart(t, s, "b", "s1", t0, 2, fullPart("FROM t"))
 	insertPart(t, s, "c", "s1", t0, 3, partStmt("WHERE x = 1"))
 	d := insertPart(t, s, "d", "s1", t1, 4, partStmt("other time"))
 	e := insertPart(t, s, "e", "s1", t0, 5, partStmt("after the break"))
@@ -51,7 +65,7 @@ func TestEventPartsGroupContiguousSessionEvents(t *testing.T) {
 		wantIDs  string
 		wantJoin string
 	}{
-		{"split run", b, "a,b,c", "SELECT *\nFROM t\nWHERE x = 1"},
+		{"split run", b, "a,b,c", *fullPart("SELECT *") + "\n" + *fullPart("FROM t") + "\nWHERE x = 1"},
 		{"different time", d, "d", "other time"},
 		{"non-contiguous", e, "e", "after the break"},
 		{"single part", single, "z", "single"},
@@ -104,7 +118,7 @@ func TestEventPartsBounds(t *testing.T) {
 		s := openAlarmStore(t)
 		var target Event
 		for i := 1; i <= 70; i++ {
-			e := insertPart(t, s, fmt.Sprintf("p%d", i), "s1", at, uint64(i), partStmt("line"))
+			e := insertGroupPart(t, s, fmt.Sprintf("p%d", i), at, i)
 			if i == 35 {
 				target = e
 			}
@@ -152,7 +166,7 @@ func TestSplitPartIDs(t *testing.T) {
 	t0 := time.Date(2026, 4, 1, 10, 0, 0, 0, time.UTC)
 	t1 := t0.Add(time.Second)
 	s := openAlarmStore(t)
-	a := insertPart(t, s, "a", "s1", t0, 1, partStmt("one"))
+	a := insertPart(t, s, "a", "s1", t0, 1, fullPart("one"))
 	b := insertPart(t, s, "b", "s1", t0, 2, partStmt("two"))
 	c := insertPart(t, s, "c", "s1", t1, 3, partStmt("other time"))
 	d := insertPart(t, s, "d", "s2", t0, 4, partStmt("other session"))

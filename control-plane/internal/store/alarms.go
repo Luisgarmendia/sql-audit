@@ -420,15 +420,15 @@ func (s *Store) CountGroupsFrom(ctx context.Context, r AlarmRule, from, to time.
 		return nil, fmt.Errorf("count groups: %w", err)
 	}
 	cols := alarmGroupColumns(r.GroupBy)
+	selected, grouped := r.groupSQL()
 	conds, args, err := s.ruleConditions(ctx, r, from, to)
 	if err != nil {
 		return nil, fmt.Errorf("count groups of rule %s: %w", r.ID, err)
 	}
 	conds, args = notResolvedConds(r, conds, args)
 	args = append(args, minCount)
-	list := strings.Join(cols, ", ")
-	rows, err := s.db.QueryContext(ctx, "SELECT "+list+", COUNT(*), MAX(occurred_at) FROM audit_events WHERE "+
-		strings.Join(conds, " AND ")+" GROUP BY "+list+" HAVING COUNT(*) >= ? ORDER BY "+list, args...)
+	rows, err := s.db.QueryContext(ctx, "SELECT "+selected+", COUNT(*), MAX(occurred_at) FROM audit_events WHERE "+
+		strings.Join(conds, " AND ")+" GROUP BY "+grouped+" HAVING COUNT(*) >= ? ORDER BY "+grouped, args...)
 	if err != nil {
 		return nil, fmt.Errorf("count groups of rule %s: %w", r.ID, err)
 	}
@@ -457,6 +457,12 @@ func (s *Store) CountGroupsFrom(ctx context.Context, r AlarmRule, from, to time.
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate groups of rule %s: %w", r.ID, err)
 	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close groups of rule %s: %w", r.ID, err)
+	}
+	if err := s.keepIncidentSpelling(ctx, r, out); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -476,7 +482,7 @@ func (s *Store) FirstGroupEvent(ctx context.Context, r AlarmRule, groupKey strin
 		return time.Time{}, fmt.Errorf("first group event of rule %s: %w", r.ID, err)
 	}
 	for _, field := range r.GroupBy {
-		conds = append(conds, "COALESCE("+groupColumns[field]+", '') = ?")
+		conds = append(conds, r.groupValueCond(field))
 		args = append(args, values[field])
 	}
 	var first sql.NullString
@@ -610,15 +616,15 @@ func (s *Store) PreviewAlarmRule(ctx context.Context, r AlarmRule, rng string, n
 
 func (s *Store) previewAlarmGroups(ctx context.Context, r AlarmRule, from, to time.Time) ([]AlarmPreviewGroup, int, error) {
 	cols := alarmGroupColumns(r.GroupBy)
-	list := strings.Join(cols, ", ")
+	selected, grouped := r.groupSQL()
 	conds, args, err := s.ruleConditions(ctx, r, from, to)
 	if err != nil {
 		return nil, 0, fmt.Errorf("preview alarm rule groups: %w", err)
 	}
 	where := strings.Join(conds, " AND ")
 	groupArgs := append(append([]any{}, args...), alarmPreviewGroupLimit)
-	rows, err := s.db.QueryContext(ctx, "SELECT "+list+", COUNT(*), MAX(occurred_at) FROM audit_events WHERE "+
-		where+" GROUP BY "+list+" ORDER BY COUNT(*) DESC, "+list+" LIMIT ?", groupArgs...)
+	rows, err := s.db.QueryContext(ctx, "SELECT "+selected+", COUNT(*), MAX(occurred_at) FROM audit_events WHERE "+
+		where+" GROUP BY "+grouped+" ORDER BY COUNT(*) DESC, "+grouped+" LIMIT ?", groupArgs...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("preview alarm rule groups: %w", err)
 	}
@@ -654,7 +660,7 @@ func (s *Store) previewAlarmGroups(ctx context.Context, r AlarmRule, from, to ti
 	var breaching int
 	countArgs := append(append([]any{}, args...), r.Threshold)
 	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM (SELECT 1 FROM audit_events WHERE "+where+
-		" GROUP BY "+list+" HAVING COUNT(*) >= ?) AS breaching_groups", countArgs...).Scan(&breaching); err != nil {
+		" GROUP BY "+grouped+" HAVING COUNT(*) >= ?) AS breaching_groups", countArgs...).Scan(&breaching); err != nil {
 		return nil, 0, fmt.Errorf("preview alarm rule breaching groups: %w", err)
 	}
 	return out, breaching, nil

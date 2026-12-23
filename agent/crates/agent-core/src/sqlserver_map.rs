@@ -41,6 +41,9 @@ pub struct AuditRow {
     pub response_rows: Option<i64>,
     pub duration_milliseconds: Option<i64>,
     pub host_name: Option<String>,
+    /// Shared by the records SQL Server split one long audit record into.
+    pub sequence_group_id: Option<Vec<u8>>,
+    pub connection_id: Option<String>,
 }
 
 fn clean(v: &Option<String>) -> Option<&str> {
@@ -598,6 +601,7 @@ pub fn normalize(row: &AuditRow, instance_id: &str, sequence_no: u64) -> AuditEv
         "additional_information": row.additional_information.as_deref().map(truncate_statement),
         "file_name": row.file_name,
         "audit_file_offset": row.audit_file_offset,
+        "sequence_number": row.sequence_number,
     });
     // Attribution columns: present only when the server returned a value.
     if let Some(fields) = raw.as_object_mut() {
@@ -638,6 +642,8 @@ pub fn normalize(row: &AuditRow, instance_id: &str, sequence_no: u64) -> AuditEv
             row.duration_milliseconds.map(Into::into),
         );
         put("host_name", text(&row.host_name));
+        put("sequence_group_id", bin(&row.sequence_group_id));
+        put("connection_id", text(&row.connection_id));
     }
     let utc = row.event_time.and_utc();
     AuditEvent {
@@ -1063,6 +1069,31 @@ mod tests {
         // Promoted fields do not change.
         assert_eq!(e.principal, "");
         assert_eq!(e.action, "GRANT");
+    }
+
+    #[test]
+    fn raw_says_how_records_are_split_and_which_connection_ran_them() {
+        let mut r = row("SL", "U ");
+        r.sequence_number = 2;
+        r.sequence_group_id = Some(vec![0x0A, 0xFF, 0x00, 0x91]);
+        r.connection_id = Some("9F1C2D3E-0000-4000-8000-0123456789AB".into());
+        let e = normalize(&r, "inst", 7);
+        let raw: serde_json::Value = serde_json::from_str(&e.raw).unwrap();
+        assert_eq!(raw["sequence_group_id"], "0aff0091");
+        assert_eq!(raw["sequence_number"], 2);
+        assert_eq!(raw["connection_id"], "9F1C2D3E-0000-4000-8000-0123456789AB");
+
+        // A server without the columns: only the sequence number, which every
+        // version has; the event identity does not depend on any of them.
+        r.sequence_group_id = None;
+        r.connection_id = None;
+        let older = normalize(&r, "inst", 7);
+        let raw: serde_json::Value = serde_json::from_str(&older.raw).unwrap();
+        let fields = raw.as_object().unwrap();
+        assert!(!fields.contains_key("sequence_group_id"));
+        assert!(!fields.contains_key("connection_id"));
+        assert_eq!(raw["sequence_number"], 2);
+        assert_eq!((older.id, older.sequence_no), (e.id, e.sequence_no));
     }
 
     #[test]

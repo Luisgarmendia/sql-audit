@@ -2,6 +2,8 @@ package ingest_test
 
 import (
 	"context"
+	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"path/filepath"
@@ -67,15 +69,27 @@ func inventoryMTLSClient(t *testing.T, env mtlsEnv, id string) pb.AuditServiceCl
 	return env.dial(t, env.ca.CertPEM(), certPEM, keyPEM)
 }
 
+// sendInventory sends batches. Send returns io.EOF once the server has ended the
+// stream; the status that ended it is only returned by CloseAndRecv, so EOF
+// stops the sending without being an error.
+func sendInventory(stream pb.AuditService_ReportInventoryClient, batches []*pb.InventoryBatch) error {
+	for _, batch := range batches {
+		if err := stream.Send(batch); errors.Is(err, io.EOF) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func reportInventory(ctx context.Context, c pb.AuditServiceClient, batches ...*pb.InventoryBatch) (*pb.ReportInventorySummary, error) {
 	stream, err := c.ReportInventory(ctx)
 	if err != nil {
 		return nil, err
 	}
-	for i, batch := range batches {
-		if err := stream.Send(batch); err != nil && i == 0 {
-			return nil, err
-		}
+	if err := sendInventory(stream, batches); err != nil {
+		return nil, err
 	}
 	return stream.CloseAndRecv()
 }
@@ -313,10 +327,8 @@ func TestMTLSReportInventoryErrorsLeaveSnapshotUntouched(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for i, batch := range tt.batches {
-				if err := stream.Send(batch); err != nil && i == 0 {
-					t.Fatal(err)
-				}
+			if err := sendInventory(stream, tt.batches); err != nil {
+				t.Fatal(err)
 			}
 			_, err = stream.CloseAndRecv()
 			if status.Code(err) != codes.InvalidArgument {
@@ -377,6 +389,27 @@ func TestMTLSReportInventoryRejectsIdentityMismatchAndEmptyInstance(t *testing.T
 	}
 }
 
+// endedFirst returns client streams only once the server has answered, so a
+// rejected stream is already over at the first Send: the race made certain.
+type endedFirst struct{ pb.AuditServiceClient }
+
+func (c endedFirst) ReportInventory(ctx context.Context, opts ...grpc.CallOption) (pb.AuditService_ReportInventoryClient, error) {
+	stream, err := c.AuditServiceClient.ReportInventory(ctx, opts...)
+	if err == nil {
+		// Returns when headers or the final status arrive.
+		_, _ = stream.Header()
+	}
+	return stream, err
+}
+
+func (c endedFirst) ReportLogs(ctx context.Context, opts ...grpc.CallOption) (pb.AuditService_ReportLogsClient, error) {
+	stream, err := c.AuditServiceClient.ReportLogs(ctx, opts...)
+	if err == nil {
+		_, _ = stream.Header()
+	}
+	return stream, err
+}
+
 func TestMTLSReportInventoryRejectsRevokedCertificate(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -389,7 +422,7 @@ func TestMTLSReportInventoryRejectsRevokedCertificate(t *testing.T) {
 	if err := env.st.RevokeInstance(ctx, "inst1", "stolen", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := reportInventory(ctx, c,
+	if _, err := reportInventory(ctx, endedFirst{c},
 		inventoryBatch("inst1", "orders", true,
 			inventoryTable("dbo", "new", inventoryCol("id", 1))),
 	); status.Code(err) != codes.PermissionDenied {

@@ -40,8 +40,9 @@ pub fn foreground_guard() -> RestartGuard {
         let cgroup = fs::read_to_string("/proc/self/cgroup")
             .map_err(|_| RestartBlocker::RecoveryUnverified)?;
         let unit = recovery::own_unit(&cgroup).ok_or(RestartBlocker::NotAService)?;
-        let shown = systemctl(&["show", unit, "--property=MainPID", "--property=Restart"])
-            .map_err(|_| RestartBlocker::RecoveryUnverified)?;
+        let mut args = vec!["show", unit];
+        args.extend(recovery::SYSTEMD_PROPERTIES);
+        let shown = systemctl(&args).map_err(|_| RestartBlocker::RecoveryUnverified)?;
         recovery::check_systemd(&shown, std::process::id())
     })
 }

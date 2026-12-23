@@ -71,9 +71,9 @@ func (s *Store) incidentConditions(ctx context.Context, sc IncidentScope) (strin
 		fields = append(fields, f)
 	}
 	sort.Strings(fields)
-	for i, col := range alarmGroupColumns(fields) {
-		conds = append(conds, col+" = ?")
-		args = append(args, group[fields[i]])
+	for _, field := range fields {
+		conds = append(conds, sc.Rule.groupValueCond(field))
+		args = append(args, group[field])
 	}
 	return "WHERE " + strings.Join(conds, " AND "), args, nil
 }
@@ -140,9 +140,9 @@ func (s *Store) IncidentBreakdown(ctx context.Context, sc IncidentScope) (Incide
 	return b, nil
 }
 
-// IncidentDistinctStatements counts the distinct statements (occurred_at and
-// session_id pairs) among the incident's events, with the same conditions as
-// IncidentEvents.
+// IncidentDistinctStatements counts the distinct statements among the
+// incident's events, with the same conditions as IncidentEvents. The parts of
+// one statement count once: see statementRuns.
 func (s *Store) IncidentDistinctStatements(ctx context.Context, sc IncidentScope) (int, error) {
 	where, args, err := s.incidentConditions(ctx, sc)
 	if err != nil {
@@ -152,11 +152,11 @@ func (s *Store) IncidentDistinctStatements(ctx context.Context, sc IncidentScope
 }
 
 func (s *Store) incidentDistinctStatements(ctx context.Context, where string, args []any) (int, error) {
-	var n int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT occurred_at || '|' || session_id) FROM audit_events `+where, args...).Scan(&n); err != nil {
+	records, err := s.partRecords(ctx, where, args)
+	if err != nil {
 		return 0, fmt.Errorf("incident distinct statements: %w", err)
 	}
-	return n, nil
+	return len(statementRuns(records)), nil
 }
 
 // incidentTop lists the most frequent non-empty values of column (an internal
