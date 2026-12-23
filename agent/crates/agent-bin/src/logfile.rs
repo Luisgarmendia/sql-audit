@@ -2,6 +2,9 @@
 //! exceed the cap it is renamed to `<name>.1` (replacing the previous one) and a fresh
 //! file starts, so the log never grows past roughly twice the cap.
 
+// Only the Windows service logs to a file; the module is built everywhere so its tests run on
+// Linux too, where nothing but the tests uses it.
+#![cfg_attr(not(windows), allow(dead_code))]
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
