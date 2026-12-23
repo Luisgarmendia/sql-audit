@@ -424,6 +424,7 @@ func (s *Store) CountGroupsFrom(ctx context.Context, r AlarmRule, from, to time.
 	if err != nil {
 		return nil, fmt.Errorf("count groups of rule %s: %w", r.ID, err)
 	}
+	conds, args = notResolvedConds(r, conds, args)
 	args = append(args, minCount)
 	list := strings.Join(cols, ", ")
 	rows, err := s.db.QueryContext(ctx, "SELECT "+list+", COUNT(*), MAX(occurred_at) FROM audit_events WHERE "+

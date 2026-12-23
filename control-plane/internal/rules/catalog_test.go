@@ -270,3 +270,19 @@ func TestCatalogTexts(t *testing.T) {
 		t.Errorf("spray explanation must say it counts failures: %+v", spray)
 	}
 }
+
+func TestCatalogTextsMatchTheScripts(t *testing.T) {
+	login := templateByID(t, "login").Explanation
+	for lang, text := range map[string]string{"es": login.ES, "en": login.EN} {
+		if !strings.Contains(text, "LOGIN_CHANGE_PASSWORD_GROUP") || !strings.Contains(text, "server-spec") {
+			t.Errorf("login %s = %q", lang, text)
+		}
+	}
+	if strings.Contains(login.EN, "does not add") || strings.Contains(login.ES, "no agrega") {
+		t.Errorf("login still says the script omits the group: %+v", login)
+	}
+	newhost := templateByID(t, "newhost").Explanation
+	if !strings.Contains(newhost.ES, "en un servidor, no se vuelve a avisar en otro") || strings.Contains(newhost.ES, "parejas") {
+		t.Errorf("newhost es = %q", newhost.ES)
+	}
+}

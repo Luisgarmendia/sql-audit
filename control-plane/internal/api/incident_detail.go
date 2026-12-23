@@ -144,7 +144,7 @@ func (s *server) incidentScope(ctx context.Context, w http.ResponseWriter, id st
 		return store.Incident{}, store.IncidentScope{}, false
 	}
 	from, to := store.IncidentRange(inc, rule, s.now())
-	return inc, store.IncidentScope{Rule: rule, GroupKey: inc.GroupKey, From: from, To: to}, true
+	return inc, store.IncidentScope{Rule: rule, IncidentID: inc.ID, GroupKey: inc.GroupKey, From: from, To: to}, true
 }
 
 // handleIncidentDetail serves GET /api/incidents/{id}.

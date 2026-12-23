@@ -20,9 +20,12 @@ const (
 // incident's group values and the half-open range [From, To), exactly the
 // conditions CountGroups applies.
 type IncidentScope struct {
-	Rule     AlarmRule
-	GroupKey string
-	From, To time.Time
+	Rule AlarmRule
+	// IncidentID, for a conditional rule, leaves out the events that its other
+	// incidents cover.
+	IncidentID string
+	GroupKey   string
+	From, To   time.Time
 }
 
 // IncidentRange returns the range an incident is evaluated over: from
@@ -55,6 +58,10 @@ func (s *Store) incidentConditions(ctx context.Context, sc IncidentScope) (strin
 	conds, args, err := s.ruleConditions(ctx, sc.Rule, sc.From, sc.To)
 	if err != nil {
 		return "", nil, err
+	}
+	if sc.Rule.Conditional() && sc.IncidentID != "" {
+		conds = append(conds, "NOT "+coveredSQL("i.id <> ?"))
+		args = append(args, sc.Rule.ID, sc.IncidentID)
 	}
 	fields := make([]string, 0, len(group))
 	for f := range group {

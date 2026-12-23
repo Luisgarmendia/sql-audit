@@ -467,7 +467,11 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   older than 5 minutes, "Agente sin reportar desde hace N min"), `no_data`; configuration
   drift (from `HeartbeatRequest.audit_spec_state`): `audit_drift` (critical: missing or
   disabled platform specification, missing server group, missing xp_cmdshell specification
-  in master), `audit_drift_extra` (warn: extra group on the server specification) and
+  in master), `audit_drift_extra` (warn: extra group on the server specification),
+  `audit_script_outdated` (informative, does not raise the status:
+  `LOGIN_CHANGE_PASSWORD_GROUP` is missing and was never reported, because the
+  instance was set up with an older script; password changes and unlocks are not
+  audited until `server-spec` is applied again) and
   `drift_unknown` (warn, "Sin permiso para verificar la configuración": the agent could not
   read the catalog). An agent that never sent spec state has no drift reason. `health` also
   has `followed_coverage[]` (`instance`, `database`, `schema`, `table`, `covered_by_spec`):
