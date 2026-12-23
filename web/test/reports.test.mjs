@@ -14,6 +14,7 @@ const {
   principalFilter,
   rangeLabelKey,
   reportBounds,
+  reportFileName,
   reportPath,
   statusLabelKey,
   trendSeries,
@@ -282,4 +283,11 @@ test("decision status chips map to the three visual states", () => {
   assert.equal(decisionStatusClass("justificado"), "info");
   assert.equal(decisionStatusClass("requiere_accion"), "warn");
   assert.equal(decisionStatusClass("nope"), "");
+});
+
+test("report file name matches the server attachment name", () => {
+  assert.equal(reportFileName("risk", "pdf", BOUNDS), "risk-2024-05-01-2024-05-10.pdf");
+  // The server names files with the UTC day of each bound.
+  const offset = { from: "2024-05-01T22:00:00-06:00", to: "2024-05-10T00:00:00Z" };
+  assert.equal(reportFileName("trends", "csv", offset), "trends-2024-05-02-2024-05-10.csv");
 });

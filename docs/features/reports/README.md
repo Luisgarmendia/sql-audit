@@ -82,6 +82,12 @@ they never disagree. The response is an attachment named
   `SQL Audit · Informe <kind>`, range and filters, wrapped table cells with
   `…` truncation, automatic page breaks and `Página N de M` footers.
 
+In the web console the save dialog opens on the click, before the report is
+requested, with the same `<kind>-<from>-<to>.<ext>` name, so the path can
+always be chosen. Browsers without a save dialog (or that refuse to show it)
+download the file to their downloads folder. The console confirms which of the
+two happened.
+
 ## Risk presets
 
 `preset` is required and one of:

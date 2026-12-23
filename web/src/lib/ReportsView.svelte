@@ -1,7 +1,7 @@
 <script>
   import { untrack } from "svelte";
   import ActivityChart from "./ActivityChart.svelte";
-  import { apiDownload, apiJSON, downloadBlob } from "./api.js";
+  import { apiDownload, apiJSON, saveReport } from "./api.js";
   import { isViewer } from "./auth.svelte.js";
   import { CATEGORIES, categoryLabel } from "./constants.js";
   import { fmtExact, fmtNumber, fmtUtc, isoToLocalInput, localInputToISO } from "./format.js";
@@ -19,6 +19,7 @@
     DECISION_STATUSES,
     exportPath,
     presetLabelKey,
+    reportFileName,
     principalFilter,
     rangeLabelKey,
     reportBounds,
@@ -89,6 +90,7 @@
 
   let exportBusy = $state("");
   let exportError = $state("");
+  let exportNotice = $state("");
 
   function errMsg(err) {
     return err instanceof Error ? err.message : String(err);
@@ -391,10 +393,20 @@
     const key = kind + "-" + format;
     exportBusy = key;
     exportError = "";
+    exportNotice = "";
     try {
       const path = exportPath(kind, format, exportFilters(kind), bounds);
-      const { blob, filename } = await apiDownload(path);
-      await downloadBlob(filename || kind + "-" + format, blob);
+      // No await before saveReport: the save picker needs the click.
+      const saved = await saveReport(
+        reportFileName(kind, format, bounds),
+        format,
+        async () => (await apiDownload(path)).blob
+      );
+      if (saved) {
+        exportNotice = t(saved.downloaded ? "reports.exportDownloaded" : "reports.exportSaved", {
+          file: saved.filename,
+        });
+      }
     } catch (err) {
       exportError = t("reports.exportFailed") + ": " + errMsg(err);
     } finally {
@@ -645,6 +657,9 @@
       >
         {exportBusy === exportKind + "-pdf" ? t("common.loading") : t("reports.exportPdf")}
       </button>
+      {#if tab === "principal" && !filters.principal}
+        <span class="form-hint">{t("reports.exportNeedsPrincipal")}</span>
+      {/if}
     {:else}
       <button type="button" class="copy-btn" disabled title={t("reports.exportUnsupportedHint")}>
         {t("reports.exportCsv")}
@@ -657,6 +672,9 @@
   </div>
   {#if exportError}
     <div class="error-banner" role="alert">{exportError}</div>
+  {/if}
+  {#if exportNotice}
+    <p class="form-ok" role="status">{exportNotice}</p>
   {/if}
 {/snippet}
 

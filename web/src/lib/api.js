@@ -105,34 +105,90 @@ export function downloadViaObjectUrl(filename, blob) {
   return { filename: suggested };
 }
 
+function pickerAvailable() {
+  return typeof window !== "undefined" && typeof window.showSaveFilePicker === "function";
+}
+
+async function writeToHandle(handle, blob) {
+  let writable;
+  try {
+    writable = await handle.createWritable();
+    await writable.write(blob);
+    await writable.close();
+  } catch (err) {
+    try {
+      await writable?.abort?.();
+    } catch {
+      /* ignore abort errors while surfacing the write failure */
+    }
+    throw err;
+  }
+}
+
 // Save a blob to disk. Uses the browser save picker when available (Chromium
-// in a secure context), otherwise falls back to an anchor download. Resolves to
-// { filename } after a save/download, or null when the user cancels the picker;
-// throws when the picker or writing the file fails.
+// in a secure context), otherwise falls back to an anchor download, also when
+// the browser refuses to show the picker (e.g. the click is too old after a
+// slow request). Resolves to { filename } after a save/download, or null when
+// the user cancels the picker; throws when writing the file fails.
 export async function downloadBlob(filename, blob) {
   const suggested = filename || "download";
-  if (typeof window !== "undefined" && typeof window.showSaveFilePicker === "function") {
+  if (pickerAvailable()) {
     let handle;
     try {
       handle = await window.showSaveFilePicker({ suggestedName: suggested });
     } catch (err) {
       if (err?.name === "AbortError") return null;
-      throw err;
+      return downloadViaObjectUrl(suggested, blob);
     }
-    let writable;
-    try {
-      writable = await handle.createWritable();
-      await writable.write(blob);
-      await writable.close();
-    } catch (err) {
-      try {
-        await writable?.abort?.();
-      } catch {
-        /* ignore abort errors while surfacing the write failure */
-      }
-      throw err;
-    }
+    await writeToHandle(handle, blob);
     return { filename: handle.name || suggested };
   }
   return downloadViaObjectUrl(suggested, blob);
+}
+
+const REPORT_FILE_TYPES = {
+  pdf: { description: "PDF", accept: { "application/pdf": [".pdf"] } },
+  csv: { description: "CSV", accept: { "text/csv": [".csv"] } },
+};
+
+// Remove the empty file the save picker created; a file with content is the
+// user's own and stays.
+async function removeEmptyFile(handle) {
+  try {
+    const file = await handle.getFile();
+    if (file.size === 0) await handle.remove?.();
+  } catch {
+    /* best effort: the caller reports the original error */
+  }
+}
+
+// Save a report that still has to be fetched. The picker opens first, while the
+// click is still active, so the user can always choose the path; call this
+// directly from the click handler. Resolves to { filename, downloaded }
+// (downloaded is true for the browser-download fallback) or null on cancel.
+export async function saveReport(filename, format, fetchBlob) {
+  let handle = null;
+  if (pickerAvailable()) {
+    try {
+      handle = await window.showSaveFilePicker({
+        suggestedName: filename,
+        types: [REPORT_FILE_TYPES[format]],
+      });
+    } catch (err) {
+      if (err?.name === "AbortError") return null;
+    }
+  }
+  if (!handle) {
+    downloadViaObjectUrl(filename, await fetchBlob());
+    return { filename, downloaded: true };
+  }
+  let blob;
+  try {
+    blob = await fetchBlob();
+  } catch (err) {
+    await removeEmptyFile(handle);
+    throw err;
+  }
+  await writeToHandle(handle, blob);
+  return { filename: handle.name || filename, downloaded: false };
 }
