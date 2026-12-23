@@ -32,6 +32,13 @@ type reportRangeResponse struct {
 	PreviousTo   string `json:"previous_to"`
 	Timezone     string `json:"timezone"`
 
+	// The _local fields of the report responses carry the same instant as the
+	// field they are named after, with the offset of the report zone.
+	FromLocal         string `json:"from_local"`
+	ToLocal           string `json:"to_local"`
+	PreviousFromLocal string `json:"previous_from_local"`
+	PreviousToLocal   string `json:"previous_to_local"`
+
 	// window carries the zone and preset to the export.
 	window reports.Window
 }
@@ -47,6 +54,8 @@ type reportSummaryResponse struct {
 	Admin            int64            `json:"admin"`
 	FirstSeen        *string          `json:"first_seen"`
 	LastSeen         *string          `json:"last_seen"`
+	FirstSeenLocal   *string          `json:"first_seen_local"`
+	LastSeenLocal    *string          `json:"last_seen_local"`
 }
 
 type reportTopResponse struct {
@@ -74,11 +83,13 @@ type reportTrendsResponse struct {
 }
 
 type reportInstanceRowResponse struct {
-	InstanceID string  `json:"instance_id"`
-	Events     int64   `json:"events"`
-	Failed     int64   `json:"failed"`
-	FirstSeen  *string `json:"first_seen"`
-	LastSeen   *string `json:"last_seen"`
+	InstanceID     string  `json:"instance_id"`
+	Events         int64   `json:"events"`
+	Failed         int64   `json:"failed"`
+	FirstSeen      *string `json:"first_seen"`
+	LastSeen       *string `json:"last_seen"`
+	FirstSeenLocal *string `json:"first_seen_local"`
+	LastSeenLocal  *string `json:"last_seen_local"`
 }
 
 type reportDecisionResponse struct {
@@ -91,6 +102,10 @@ type reportDecisionResponse struct {
 	Comment   string  `json:"comment"`
 	Author    string  `json:"author"`
 	CreatedAt string  `json:"created_at"`
+	// Omitted when the request names no zone.
+	RangeFromLocal *string `json:"range_from_local,omitempty"`
+	RangeToLocal   *string `json:"range_to_local,omitempty"`
+	CreatedAtLocal string  `json:"created_at_local,omitempty"`
 }
 
 type reportDecisionsResponse struct {
@@ -137,6 +152,8 @@ type riskRowResponse struct {
 	ObjectName string `json:"object_name"`
 	Action     string `json:"action"`
 	Reason     string `json:"reason"`
+
+	OccurredAtLocal string `json:"occurred_at_local"`
 }
 
 type riskReportResponse struct {
@@ -162,20 +179,44 @@ func rangeResponse(w reports.Window) reportRangeResponse {
 		From: formatTime(w.Current.From), To: formatTime(w.Current.To),
 		PreviousFrom: formatTime(w.Previous.From), PreviousTo: formatTime(w.Previous.To),
 		Timezone: w.Zone, window: w,
+		FromLocal: localTime(w.Current.From, w.Location), ToLocal: localTime(w.Current.To, w.Location),
+		PreviousFromLocal: localTime(w.Previous.From, w.Location), PreviousToLocal: localTime(w.Previous.To, w.Location),
 	}
+}
+
+// localTime is t in the zone of loc, RFC3339 with its offset.
+func localTime(t time.Time, loc *time.Location) string {
+	return t.In(loc).Format(time.RFC3339Nano)
+}
+
+// localTimePtr is localTime for an optional time: nil without a time or a zone.
+func localTimePtr(t time.Time, loc *time.Location) *string {
+	if t.IsZero() || loc == nil {
+		return nil
+	}
+	v := localTime(t, loc)
+	return &v
 }
 
 // reportWindow resolves the period parameters shared by the report endpoints.
 func (s *server) reportWindow(q url.Values) (reports.Window, error) {
+	given := func(name string) bool { return strings.TrimSpace(q.Get(name)) != "" }
+	if given("from_day") || given("to_day") {
+		if given("range") || given("from") || given("to") {
+			return reports.Window{}, errors.New("from_day and to_day cannot be combined with range, from or to")
+		}
+		return reports.DayWindow(q.Get("from_day"), q.Get("to_day"), q.Get("timezone"))
+	}
 	return reports.ResolveWindow(q.Get("range"), q.Get("from"), q.Get("to"), q.Get("timezone"), s.now)
 }
 
-func summaryResponse(sm store.ReportSummary) reportSummaryResponse {
+func summaryResponse(sm store.ReportSummary, loc *time.Location) reportSummaryResponse {
 	return reportSummaryResponse{
 		Total: sm.Total, ByCategory: categories(sm.ByCategory), Failed: sm.Failed,
 		SuccessfulLogins: sm.SuccessfulLogins, FailedLogins: sm.FailedLogins,
 		DDL: sm.DDL, Permission: sm.Permission, Admin: sm.Admin,
 		FirstSeen: formatTimePtr(sm.FirstSeen), LastSeen: formatTimePtr(sm.LastSeen),
+		FirstSeenLocal: localTimePtr(sm.FirstSeen, loc), LastSeenLocal: localTimePtr(sm.LastSeen, loc),
 	}
 }
 
@@ -205,15 +246,22 @@ func trendsResponse(tr store.ReportTrends) reportTrendsResponse {
 	}
 }
 
-func decisionResponse(d *store.ReportDecision) *reportDecisionResponse {
+// decisionResponse renders a decision; loc adds the local times and may be nil.
+func decisionResponse(d *store.ReportDecision, loc *time.Location) *reportDecisionResponse {
 	if d == nil {
 		return nil
 	}
-	return &reportDecisionResponse{
+	out := &reportDecisionResponse{
 		ID: d.ID, Scope: d.Scope, Subject: d.Subject,
 		RangeFrom: formatTimePtr(ptrTime(d.RangeFrom)), RangeTo: formatTimePtr(ptrTime(d.RangeTo)),
 		Status: d.Status, Comment: d.Comment, Author: d.Author, CreatedAt: formatTime(d.CreatedAt),
 	}
+	if loc != nil {
+		out.RangeFromLocal = localTimePtr(ptrTime(d.RangeFrom), loc)
+		out.RangeToLocal = localTimePtr(ptrTime(d.RangeTo), loc)
+		out.CreatedAtLocal = localTime(d.CreatedAt, loc)
+	}
+	return out
 }
 
 func ptrTime(t *time.Time) time.Time {
@@ -223,12 +271,13 @@ func ptrTime(t *time.Time) time.Time {
 	return *t
 }
 
-func instanceRows(in []store.ReportInstanceRow) []reportInstanceRowResponse {
+func instanceRows(in []store.ReportInstanceRow, loc *time.Location) []reportInstanceRowResponse {
 	out := make([]reportInstanceRowResponse, 0, len(in))
 	for _, r := range in {
 		out = append(out, reportInstanceRowResponse{
 			InstanceID: r.InstanceID, Events: r.Events, Failed: r.Failed,
 			FirstSeen: formatTimePtr(r.FirstSeen), LastSeen: formatTimePtr(r.LastSeen),
+			FirstSeenLocal: localTimePtr(r.FirstSeen, loc), LastSeenLocal: localTimePtr(r.LastSeen, loc),
 		})
 	}
 	return out
@@ -266,7 +315,7 @@ func (s *server) writeReportError(w http.ResponseWriter, err error, logMsg strin
 
 // loadPrincipalReport validates the S2 filters and loads the principal report.
 func (s *server) loadPrincipalReport(ctx context.Context, q url.Values) (reportPrincipalResponse, error) {
-	if err := reports.RejectUnknown(q, "principal", "from", "to", "range", "timezone", "instance"); err != nil {
+	if err := reports.RejectUnknown(q, "principal", "from", "to", "from_day", "to_day", "range", "timezone", "instance"); err != nil {
 		return reportPrincipalResponse{}, reportInput(err)
 	}
 	principal := strings.TrimSpace(q.Get("principal"))
@@ -286,11 +335,11 @@ func (s *server) loadPrincipalReport(ctx context.Context, q url.Values) (reportP
 	}
 	return reportPrincipalResponse{
 		Range: rangeResponse(win), Principal: rep.Principal, Instance: rep.InstanceID,
-		Summary: summaryResponse(rep.Summary), TopActions: topResponses(rep.TopActions),
+		Summary: summaryResponse(rep.Summary, win.Location), TopActions: topResponses(rep.TopActions),
 		TopObjects: topResponses(rep.TopObjects), TopDatabases: topResponses(rep.TopDatabases),
-		TopClientHosts: topResponses(rep.TopClientHosts), ByInstance: instanceRows(rep.ByInstance),
+		TopClientHosts: topResponses(rep.TopClientHosts), ByInstance: instanceRows(rep.ByInstance, win.Location),
 		ByInstanceTotal: rep.ByInstanceTotal, ByInstanceTruncated: rep.ByInstanceTotal > len(rep.ByInstance),
-		Trends: trendsResponse(rep.Trends), LatestDecision: decisionResponse(rep.LatestDecision),
+		Trends: trendsResponse(rep.Trends), LatestDecision: decisionResponse(rep.LatestDecision, win.Location),
 	}, nil
 }
 
@@ -308,7 +357,7 @@ func (s *server) handleReportPrincipal(w http.ResponseWriter, r *http.Request) {
 
 // loadInstanceReport validates the S3 filters and loads the instance report.
 func (s *server) loadInstanceReport(ctx context.Context, q url.Values) (reportInstanceResponse, error) {
-	if err := reports.RejectUnknown(q, "instance", "from", "to", "range", "timezone"); err != nil {
+	if err := reports.RejectUnknown(q, "instance", "from", "to", "from_day", "to_day", "range", "timezone"); err != nil {
 		return reportInstanceResponse{}, reportInput(err)
 	}
 	win, err := s.reportWindow(q)
@@ -323,10 +372,10 @@ func (s *server) loadInstanceReport(ctx context.Context, q url.Values) (reportIn
 		return reportInstanceResponse{}, err
 	}
 	return reportInstanceResponse{
-		Range: rangeResponse(win), Instance: rep.InstanceID, Summary: summaryResponse(rep.Summary),
+		Range: rangeResponse(win), Instance: rep.InstanceID, Summary: summaryResponse(rep.Summary, win.Location),
 		TopPrincipals: topResponses(rep.TopPrincipals), TopObjects: topResponses(rep.TopObjects),
 		TopFailedPrincipals: topResponses(rep.TopFailedPrincipals), TopFailedActions: topResponses(rep.TopFailedActions),
-		Trends: trendsResponse(rep.Trends), LatestDecision: decisionResponse(rep.LatestDecision),
+		Trends: trendsResponse(rep.Trends), LatestDecision: decisionResponse(rep.LatestDecision, win.Location),
 	}, nil
 }
 
@@ -344,7 +393,7 @@ func (s *server) handleReportInstance(w http.ResponseWriter, r *http.Request) {
 
 // loadRiskReport validates the S4 filters and runs the prepared risk query.
 func (s *server) loadRiskReport(ctx context.Context, q url.Values) (riskReportResponse, error) {
-	if err := reports.RejectUnknown(q, "preset", "from", "to", "range", "instance", "timezone", "dba"); err != nil {
+	if err := reports.RejectUnknown(q, "preset", "from", "to", "from_day", "to_day", "range", "instance", "timezone", "dba"); err != nil {
 		return riskReportResponse{}, reportInput(err)
 	}
 	preset := strings.TrimSpace(q.Get("preset"))
@@ -367,12 +416,12 @@ func (s *server) loadRiskReport(ctx context.Context, q url.Values) (riskReportRe
 		rows = append(rows, riskRowResponse{
 			EventID: row.EventID, OccurredAt: formatTime(row.OccurredAt), InstanceID: row.InstanceID,
 			Principal: row.Principal, ClientHost: row.ClientHost, ObjectName: row.ObjectName,
-			Action: row.Action, Reason: row.Reason,
+			Action: row.Action, Reason: row.Reason, OccurredAtLocal: localTime(row.OccurredAt, win.Location),
 		})
 	}
 	return riskReportResponse{
 		Preset: rep.Preset, Range: rangeResponse(win), Instance: rep.InstanceID,
-		Rows: rows, Total: rep.Total, Limit: rep.Limit, LatestDecision: decisionResponse(rep.LatestDecision),
+		Rows: rows, Total: rep.Total, Limit: rep.Limit, LatestDecision: decisionResponse(rep.LatestDecision, win.Location),
 	}, nil
 }
 
@@ -418,9 +467,17 @@ func (s *server) handleReportDecisions(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) listReportDecisions(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	if err := reports.RejectUnknown(q, "scope", "subject", "status", "pending", "limit", "offset"); err != nil {
+	if err := reports.RejectUnknown(q, "scope", "subject", "status", "pending", "limit", "offset", "timezone"); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	var loc *time.Location
+	if q.Has("timezone") {
+		var err error
+		if loc, _, err = reports.Location(q.Get("timezone")); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	f := store.ReportDecisionFilter{Scope: strings.TrimSpace(q.Get("scope")), Subject: strings.TrimSpace(q.Get("subject")), Status: strings.TrimSpace(q.Get("status"))}
 	if f.Scope != "" && !validDecisionScope(f.Scope) {
@@ -472,7 +529,7 @@ func (s *server) listReportDecisions(w http.ResponseWriter, r *http.Request) {
 		out.Limit = store.DefaultReportDecisionLimit
 	}
 	for i := range items {
-		out.Items = append(out.Items, *decisionResponse(&items[i]))
+		out.Items = append(out.Items, *decisionResponse(&items[i], loc))
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -501,7 +558,7 @@ func (s *server) createReportDecision(w http.ResponseWriter, r *http.Request) {
 		s.reportErr(w, err, "create report decision failed")
 		return
 	}
-	writeJSON(w, http.StatusCreated, decisionResponse(&d))
+	writeJSON(w, http.StatusCreated, decisionResponse(&d, nil))
 }
 
 func (s *server) handleReportDecisionByID(w http.ResponseWriter, r *http.Request) {

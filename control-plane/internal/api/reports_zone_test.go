@@ -59,7 +59,9 @@ func TestReportRangeAndTimezone(t *testing.T) {
 	wantRange := map[string]any{
 		"from": "2026-03-09T04:00:00Z", "to": "2026-03-09T16:00:00Z",
 		"previous_from": "2026-03-08T05:00:00Z", "previous_to": "2026-03-08T16:00:00Z",
-		"timezone": "America/New_York",
+		"timezone":   "America/New_York",
+		"from_local": "2026-03-09T00:00:00-04:00", "to_local": "2026-03-09T12:00:00-04:00",
+		"previous_from_local": "2026-03-08T00:00:00-05:00", "previous_to_local": "2026-03-08T12:00:00-04:00",
 	}
 	for name, c := range map[string]struct {
 		h      http.HandlerFunc

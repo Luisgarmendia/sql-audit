@@ -83,8 +83,8 @@ impl ReportRange {
     }
 }
 
-/// `from`/`to` of a custom range: validated `YYYY-MM-DD` days, which the
-/// server reads as UTC days. Named ranges are resolved by the server.
+/// Days of a custom range: validated `YYYY-MM-DD` local days of the report
+/// zone. Named ranges are resolved by the server.
 pub(super) fn custom_bounds(from: &str, to: &str) -> Result<(String, String), String> {
     let from = parse_custom_date(from)
         .ok_or_else(|| "Rango personalizado: «desde» debe ser AAAA-MM-DD".to_string())?;
@@ -522,13 +522,13 @@ pub(super) struct ReportsState {
 
 impl ReportsState {
     pub(super) fn new() -> Self {
-        let today = Utc::now().date_naive();
+        let (custom_from, custom_to) = default_custom_days(Utc::now());
         Self {
             tab: ReportTab::default(),
             range: ReportRange::default(),
-            custom_from: date_text(today - chrono::Duration::days(6)),
+            custom_from,
             custom_from_edit: EditState::default(),
-            custom_to: date_text(today),
+            custom_to,
             custom_to_edit: EditState::default(),
             instance: None,
             principal: String::new(),
@@ -565,14 +565,14 @@ impl ReportsState {
 
     /// Query of the active tab; errors are the custom range validation.
     pub(super) fn query(&self) -> Result<api::ReportQuery, String> {
-        let (range, (from, to)) = match self.range {
+        let (range, (from_day, to_day)) = match self.range {
             ReportRange::Custom => (None, custom_bounds(&self.custom_from, &self.custom_to)?),
             preset => (Some(preset.key().to_string()), Default::default()),
         };
         let principal = self.principal.trim();
         Ok(api::ReportQuery {
-            from,
-            to,
+            from_day,
+            to_day,
             range,
             instance: self.instance.clone(),
             principal: (!principal.is_empty()).then(|| principal.to_string()),
@@ -810,32 +810,13 @@ impl ReportsState {
     }
 }
 
-/// An API instant on the clock of the report zone, using the offset of the
-/// server bucket that contains it. Without one it stays in UTC and says so:
-/// the console has no time zone database.
-pub(super) fn time_text(value: &str, trends: Option<&api::ReportTrends>) -> String {
-    let parse = |text: &str| DateTime::parse_from_rfc3339(text).ok();
-    let local = parse(value).and_then(|instant| {
-        let trends = trends?;
-        let hours = trends.hour.iter().map(|point| (point, false));
-        let days = trends.day.iter().map(|point| (point, true));
-        hours.chain(days).find_map(|(point, whole_day)| {
-            let (start, end) = (parse(&point.t)?, parse(&point.end)?);
-            // A day whose offset changes does not say which one applies.
-            if instant < start || instant > end || (whole_day && start.offset() != end.offset()) {
-                return None;
-            }
-            let offset = if instant == end {
-                end.offset()
-            } else {
-                start.offset()
-            };
-            Some(instant.with_timezone(offset))
-        })
-    });
-    match local {
-        Some(time) => time.format("%Y-%m-%d %H:%M:%S").to_string(),
-        None => format::format_exact(value),
+/// A time of an API answer on the clock of the report zone: the server's
+/// `_local` value without offset or fraction. A server that sends none leaves
+/// `value` in UTC, and says so.
+pub(super) fn time_text(value: &str, local: &str) -> String {
+    match DateTime::parse_from_rfc3339(local) {
+        Ok(time) => time.format("%Y-%m-%d %H:%M:%S").to_string(),
+        Err(_) => format::format_exact(value),
     }
 }
 
@@ -848,6 +829,32 @@ pub(super) fn truncation_notice(report: &api::PrincipalReport) -> Option<String>
             format::format_count(report.by_instance_total)
         )
     })
+}
+
+/// The last seven days of the default zone, to start a custom range with.
+/// Tegucigalpa is always UTC-6, so no time zone database is needed for it.
+pub(super) fn default_custom_days(now: DateTime<Utc>) -> (String, String) {
+    let today = (now - chrono::Duration::hours(6)).date_naive();
+    (
+        date_text(today - chrono::Duration::days(6)),
+        date_text(today),
+    )
+}
+
+/// Days of a saved decision's range, to reopen it as a custom range. The end
+/// bound is exclusive, so one at local midnight stops the day before. A server
+/// without local times leaves the UTC days.
+pub(super) fn decision_days(decision: &api::ReportDecision) -> Option<(String, String)> {
+    let (from, to) = (decision.range_from.as_ref()?, decision.range_to.as_ref()?);
+    let day = |text: &str| text.chars().take(10).collect::<String>();
+    let from = day(decision.range_from_local.as_ref().unwrap_or(from));
+    let to = decision
+        .range_to_local
+        .as_ref()
+        .and_then(|local| DateTime::parse_from_rfc3339(local).ok())
+        .map(|end| date_text((end - chrono::Duration::seconds(1)).date_naive()))
+        .unwrap_or_else(|| day(to));
+    Some((from, to))
 }
 
 // ---- small UI helpers ----------------------------------------------------
@@ -905,11 +912,7 @@ fn scope_label(scope: &str) -> &str {
     }
 }
 
-fn summary_block(
-    title: &str,
-    summary: &api::ReportSummary,
-    trends: Option<&api::ReportTrends>,
-) -> Div {
+fn summary_block(title: &str, summary: &api::ReportSummary) -> Div {
     let mut categories = div().flex().flex_wrap().items_center().gap(px(10.0));
     for (key, label, count) in category_rows(&summary.by_category) {
         categories = categories.child(
@@ -926,8 +929,11 @@ fn summary_block(
     let seen = match (&summary.first_seen, &summary.last_seen) {
         (Some(first), Some(last)) => Some(format!(
             "primera vez {} · última {}",
-            time_text(first, trends),
-            time_text(last, trends)
+            time_text(
+                first,
+                summary.first_seen_local.as_deref().unwrap_or_default()
+            ),
+            time_text(last, summary.last_seen_local.as_deref().unwrap_or_default())
         )),
         _ => None,
     };
@@ -1297,8 +1303,10 @@ impl ControlPlane {
             }
             ReportTab::Decisions => {
                 let path = self.reports.decision_filter_path();
-                let job: ReportJob<api::DecisionsPage> =
-                    Box::new(move || api::fetch_report_decisions(&api_base, &token, &tls, &path));
+                let zone = self.reports.timezone.clone();
+                let job: ReportJob<api::DecisionsPage> = Box::new(move || {
+                    api::fetch_report_decisions(&api_base, &token, &tls, &path, &zone)
+                });
                 self.spawn_report_fetch(generation, cx, job, |this, result| match result {
                     Ok(page) => {
                         this.reports.decision_selected = 0;
@@ -1478,10 +1486,10 @@ impl ControlPlane {
             }
             _ => {}
         }
-        if let (Some(from), Some(to)) = (&decision.range_from, &decision.range_to) {
+        if let Some((from, to)) = decision_days(decision) {
             self.reports.range = ReportRange::Custom;
-            self.reports.custom_from = from.chars().take(10).collect();
-            self.reports.custom_to = to.chars().take(10).collect();
+            self.reports.custom_from = from;
+            self.reports.custom_to = to;
         }
         self.reports.invalidate();
         self.refresh_reports(cx);
@@ -1894,9 +1902,8 @@ impl ControlPlane {
         let header = view_header(
             "INFORMES",
             format!(
-                "{} · zona {} · instancia {} · {}",
+                "{} · instancia {} · {}",
                 self.reports.range.label(),
-                self.reports.timezone,
                 self.reports.instance.as_deref().unwrap_or("todas"),
                 self.reports.tab.label()
             ),
@@ -1972,26 +1979,29 @@ impl ControlPlane {
             )
     }
 
-    /// Bounds the server resolved for the report on screen, with its zone.
+    /// Bounds the server resolved for the report on screen. This line names
+    /// the zone of every time of the view, except in a custom range, whose day
+    /// fields are already labelled with it.
     fn render_period(&self) -> Option<Div> {
-        if self.reports.tab == ReportTab::Decisions {
-            return None;
-        }
-        let text = match (self.reports.query(), self.reports.shown_range()) {
-            (Err(message), _) => message,
-            (Ok(_), None) => format!("zona {}", self.reports.timezone),
-            (Ok(_), Some(range)) => {
-                let trends = self.reports.shown_trends();
-                let zone = if range.timezone.is_empty() {
-                    &self.reports.timezone
-                } else {
-                    &range.timezone
-                };
-                format!(
-                    "Periodo: {} → {} · zona {zone}",
-                    time_text(&range.from, trends),
-                    time_text(&range.to, trends)
-                )
+        let custom = self.reports.range == ReportRange::Custom;
+        let zone = &self.reports.timezone;
+        let text = if self.reports.tab == ReportTab::Decisions {
+            (!custom).then(|| format!("Horas en {zone}"))?
+        } else {
+            match (self.reports.query(), self.reports.shown_range()) {
+                (Err(message), _) => message,
+                (Ok(_), None) => (!custom).then(|| format!("zona {zone}"))?,
+                (Ok(_), Some(range)) => {
+                    let mut text = format!(
+                        "Periodo: {} → {}",
+                        time_text(&range.from, &range.from_local),
+                        time_text(&range.to, &range.to_local)
+                    );
+                    if !custom {
+                        text.push_str(&format!(" · zona {zone}"));
+                    }
+                    text
+                }
             }
         };
         Some(
@@ -2033,20 +2043,14 @@ impl ControlPlane {
         }
         if self.reports.range == ReportRange::Custom {
             row = row
-                .child(self.report_field(
-                    FIELD_FROM,
-                    "report-from",
-                    "desde AAAA-MM-DD (UTC)",
-                    170.0,
-                    cx,
-                ))
-                .child(self.report_field(
-                    FIELD_TO,
-                    "report-to",
-                    "hasta AAAA-MM-DD (UTC)",
-                    170.0,
-                    cx,
-                ));
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(rgb(theme().text))
+                        .child(format!("Días en {}", self.reports.timezone)),
+                )
+                .child(self.report_field(FIELD_FROM, "report-from", "desde AAAA-MM-DD", 170.0, cx))
+                .child(self.report_field(FIELD_TO, "report-to", "hasta AAAA-MM-DD", 170.0, cx));
         }
         row = row.child(Self::labelled_field(
             "Zona horaria",
@@ -2280,11 +2284,7 @@ impl ControlPlane {
                     Some(range),
                     cx,
                 ))
-                .child(summary_block(
-                    "RESUMEN DEL USUARIO",
-                    &report.summary,
-                    Some(&report.trends),
-                ))
+                .child(summary_block("RESUMEN DEL USUARIO", &report.summary))
                 .child(
                     div()
                         .flex()
@@ -2393,11 +2393,7 @@ impl ControlPlane {
                     Some(range),
                     cx,
                 ))
-                .child(summary_block(
-                    "RESUMEN DE LA INSTANCIA",
-                    &report.summary,
-                    Some(&report.trends),
-                ))
+                .child(summary_block("RESUMEN DE LA INSTANCIA", &report.summary))
                 .child(
                     div()
                         .flex()
@@ -2554,7 +2550,7 @@ impl ControlPlane {
                     .child(
                         div()
                             .text_color(rgb(theme().muted))
-                            .child(time_text(&row.occurred_at, None)),
+                            .child(time_text(&row.occurred_at, &row.occurred_at_local)),
                     )
                     .child(field("instancia", &row.instance_id))
                     .child(field("usuario", &row.principal))
@@ -2573,11 +2569,10 @@ impl ControlPlane {
 
     fn render_trends_tab(&self) -> Div {
         let previous = self.reports.shown_range().map(|range| {
-            let trends = self.reports.shown_trends();
             format!(
                 "{} → {}",
-                time_text(&range.previous_from, trends),
-                time_text(&range.previous_to, trends)
+                time_text(&range.previous_from, &range.previous_from_local),
+                time_text(&range.previous_to, &range.previous_to_local)
             )
         });
         match self.reports.shown_trends() {
@@ -2820,7 +2815,7 @@ impl ControlPlane {
                     .flex_none()
                     .text_size(px(10.0))
                     .text_color(rgb(theme().faint))
-                    .child(format::format_exact(&decision.created_at)),
+                    .child(time_text(&decision.created_at, &decision.created_at_local)),
             )
             .into_any_element()
     }
@@ -2975,7 +2970,7 @@ mod tests {
             state.range = range;
             let query = state.query().unwrap();
             assert_eq!(query.range.as_deref(), Some(key));
-            assert_eq!((query.from.as_str(), query.to.as_str()), ("", ""));
+            assert_eq!((query.from_day.as_str(), query.to_day.as_str()), ("", ""));
             assert_eq!(
                 query.instance_path(),
                 format!("/api/reports/instance?range={key}&timezone=America%2FTegucigalpa")
@@ -2986,7 +2981,7 @@ mod tests {
         state.custom_to = "2026-01-31".to_string();
         assert_eq!(
             state.query().unwrap().instance_path(),
-            "/api/reports/instance?from=2026-01-01&to=2026-01-31&timezone=America%2FTegucigalpa"
+            "/api/reports/instance?from_day=2026-01-01&to_day=2026-01-31&timezone=America%2FTegucigalpa"
         );
         for (from, to) in [
             ("", "2026-01-31"),
@@ -3119,21 +3114,71 @@ mod tests {
     }
 
     #[test]
-    fn times_use_the_offset_the_server_gave_or_say_utc() {
-        let trends: api::ReportTrends = serde_json::from_str(
-            r#"{"hour":[{"t":"2026-05-20T09:00:00-06:00","end":"2026-05-20T10:00:00-06:00","total":1}],
-                "day":[{"t":"2026-11-01T00:00:00-04:00","end":"2026-11-02T00:00:00-05:00","total":1}]}"#,
+    fn times_show_the_server_local_value_or_say_utc() {
+        let report: api::RiskReport = serde_json::from_str(
+            r#"{"range":{"from":"2026-03-09T04:00:00Z","from_local":"2026-03-09T00:00:00-04:00"},
+                "rows":[{"occurred_at":"2026-03-09T14:00:00.5Z",
+                         "occurred_at_local":"2026-03-09T10:00:00.5-04:00"}]}"#,
         )
         .unwrap();
-        let text = |value| time_text(value, Some(&trends));
-        assert_eq!(text("2026-05-20T15:30:05.123Z"), "2026-05-20 09:30:05");
-        assert_eq!(text("2026-05-20T16:00:00Z"), "2026-05-20 10:00:00");
-        // Outside every bucket, or inside a day whose offset changes.
-        assert_eq!(text("2026-05-20T17:00:00Z"), "2026-05-20 17:00:00 UTC");
-        assert_eq!(text("2026-11-01T12:00:00Z"), "2026-11-01 12:00:00 UTC");
+        let row = &report.rows[0];
         assert_eq!(
-            time_text("2026-05-20T15:30:00Z", None),
-            "2026-05-20 15:30:00 UTC"
+            time_text(&row.occurred_at, &row.occurred_at_local),
+            "2026-03-09 10:00:00"
+        );
+        assert_eq!(
+            time_text(&report.range.from, &report.range.from_local),
+            "2026-03-09 00:00:00"
+        );
+        // An older server sends no local value.
+        assert_eq!(
+            time_text("2026-03-09T14:00:00.5Z", ""),
+            "2026-03-09 14:00:00 UTC"
+        );
+    }
+
+    #[test]
+    fn a_decision_reopens_the_local_days_of_its_range() {
+        let decision = |from: &str, to: &str| api::ReportDecision {
+            range_from: Some("2026-05-01T06:00:00Z".to_string()),
+            range_to: Some("2026-05-03T02:00:00Z".to_string()),
+            range_from_local: (!from.is_empty()).then(|| from.to_string()),
+            range_to_local: (!to.is_empty()).then(|| to.to_string()),
+            ..api::ReportDecision::default()
+        };
+        let days = |from: &str, to: &str| Some((from.to_string(), to.to_string()));
+        // A range that ends at local midnight does not include that day.
+        assert_eq!(
+            decision_days(&decision(
+                "2026-05-01T00:00:00-06:00",
+                "2026-05-03T00:00:00-06:00"
+            )),
+            days("2026-05-01", "2026-05-02")
+        );
+        assert_eq!(
+            decision_days(&decision(
+                "2026-05-01T00:00:00-06:00",
+                "2026-05-02T20:00:00-06:00"
+            )),
+            days("2026-05-01", "2026-05-02")
+        );
+        // Older server: the UTC days, as before.
+        assert_eq!(
+            decision_days(&decision("", "")),
+            days("2026-05-01", "2026-05-03")
+        );
+        assert_eq!(decision_days(&api::ReportDecision::default()), None);
+    }
+
+    #[test]
+    fn default_custom_days_are_those_of_the_default_zone() {
+        // 20:00 on May 20 in Tegucigalpa.
+        let now = DateTime::parse_from_rfc3339("2026-05-21T02:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        assert_eq!(
+            default_custom_days(now),
+            ("2026-05-14".to_string(), "2026-05-20".to_string())
         );
     }
 
@@ -3308,8 +3353,8 @@ mod tests {
     #[test]
     fn export_paths_carry_the_same_filters_as_their_report() {
         let query = api::ReportQuery {
-            from: "2026-05-01".to_string(),
-            to: "2026-05-02".to_string(),
+            from_day: "2026-05-01".to_string(),
+            to_day: "2026-05-02".to_string(),
             range: None,
             instance: Some("sql 01".to_string()),
             principal: Some("sa".to_string()),
@@ -3319,19 +3364,19 @@ mod tests {
         };
         assert_eq!(
             query.principal_path(),
-            "/api/reports/principal?principal=sa&from=2026-05-01&to=2026-05-02&instance=sql%2001&timezone=America%2FMexico_City"
+            "/api/reports/principal?principal=sa&from_day=2026-05-01&to_day=2026-05-02&instance=sql%2001&timezone=America%2FMexico_City"
         );
         assert_eq!(
             query.instance_path(),
-            "/api/reports/instance?from=2026-05-01&to=2026-05-02&instance=sql%2001&timezone=America%2FMexico_City"
+            "/api/reports/instance?from_day=2026-05-01&to_day=2026-05-02&instance=sql%2001&timezone=America%2FMexico_City"
         );
         assert_eq!(
             query.risk_path(),
-            "/api/reports/risk?preset=xp_cmdshell_use&from=2026-05-01&to=2026-05-02&instance=sql%2001&timezone=America%2FMexico_City&dba=sa%2Cdba"
+            "/api/reports/risk?preset=xp_cmdshell_use&from_day=2026-05-01&to_day=2026-05-02&instance=sql%2001&timezone=America%2FMexico_City&dba=sa%2Cdba"
         );
         assert_eq!(
             query.export_path(api::ReportKind::Principal, api::ReportFormat::Csv),
-            "/api/reports/export?kind=principal&format=csv&principal=sa&from=2026-05-01&to=2026-05-02&instance=sql%2001&timezone=America%2FMexico_City"
+            "/api/reports/export?kind=principal&format=csv&principal=sa&from_day=2026-05-01&to_day=2026-05-02&instance=sql%2001&timezone=America%2FMexico_City"
         );
         let risk_pdf = query.export_path(api::ReportKind::Risk, api::ReportFormat::Pdf);
         assert!(
@@ -3340,13 +3385,13 @@ mod tests {
         assert!(risk_pdf.contains("timezone=America%2FMexico_City"));
         // The instance filter is optional and omitted when empty.
         let bare = api::ReportQuery {
-            from: "2026-05-01".to_string(),
-            to: "2026-05-02".to_string(),
+            from_day: "2026-05-01".to_string(),
+            to_day: "2026-05-02".to_string(),
             ..api::ReportQuery::default()
         };
         assert_eq!(
             bare.instance_path(),
-            "/api/reports/instance?from=2026-05-01&to=2026-05-02"
+            "/api/reports/instance?from_day=2026-05-01&to_day=2026-05-02"
         );
     }
 
