@@ -50,26 +50,30 @@ make host-installer
 
 `VERSION` defaults to `0.1.18` (`Makefile` `VERSION ?= 0.1.18`) and is stamped into the Go binary
 (`GO_VERSION_LDFLAGS`) and into every output name. The target builds `controld.exe`, the
-desktop console, the platform and agent setup stubs and the release agent binary, then runs
-`packhost` (`Makefile`). Outputs in `dist/` (`README.md`; `control-plane/cmd/packhost/main.go`):
+desktop console, the TUI panel, the platform and agent setup stubs and the release agent
+binary, then runs `packhost` (`Makefile`). Outputs in `dist/` (`README.md`;
+`control-plane/cmd/packhost/main.go`):
 
 - `sqlaudit-platform-setup-<version>.exe` — the installer
 - `sqlaudit-platform-setup-<version>.exe.sha256` — `sha256sum`-compatible checksum
 - `sqlaudit-platform-setup-<version>.manifest.json` — name, version, payload entry hashes and
   installer SHA-256
 
-The payload contains `controld.exe`, `sql-audit-desktop.exe`, `agent-bin/agent-bin.exe` and
-`agent-bin/sqlaudit-agent-setup.exe` (`README.md`; `control-plane/internal/packhost`).
+The payload contains `controld.exe`, `sql-audit-desktop.exe`, `sqlaudit-tui.exe`,
+`agent-bin/agent-bin.exe` and `agent-bin/sqlaudit-agent-setup.exe` (`README.md`;
+`control-plane/internal/packhost`). `sqlaudit-tui.exe` is the terminal triage panel for the
+console API ([tui-panel.md](tui-panel.md)).
 `packhost` can also be run directly (`README.md`):
 
 ```sh
 cd control-plane
 go run ./cmd/packhost -setup <stub.exe> -out <out.exe> [-version <v>] \
-  [-controld <exe>] [-desktop <exe>] [-agent <exe>] [-agent-setup <exe>] [-manifest <file>]
+  [-controld <exe>] [-desktop <exe>] [-tui <exe>] [-agent <exe>] [-agent-setup <exe>] \
+  [-manifest <file>]
 ```
 
 Its flags default to `control-plane/dist/controld.exe`,
-`desktop/target/release/sql-audit-desktop.exe`,
+`desktop/target/release/sql-audit-desktop.exe`, `desktop/target/release/sqlaudit-tui.exe`,
 `agent/target/release/agent-bin.exe` and
 `desktop/target/release/sqlaudit-agent-setup.exe` (`control-plane/cmd/packhost/main.go:run`).
 
@@ -109,8 +113,8 @@ What an install does (`desktop/src/bin/platform_setup/core.rs:install`):
 1. Stops an existing `SqlAuditPlatformControl` service only when its binary is under the
    install directory (or the legacy one); a service owned by another product fails the
    install (`plan.rs:service_decision`, `plan.rs:bin_path_under_install_dir`).
-2. Copies `controld.exe` and `sql-audit-desktop.exe` into the install directory and the
-   agent factory binaries (`agent-bin.exe`, `sqlaudit-agent-setup.exe`) into
+2. Copies `controld.exe`, `sql-audit-desktop.exe` and `sqlaudit-tui.exe` into the install
+   directory and the agent factory binaries (`agent-bin.exe`, `sqlaudit-agent-setup.exe`) into
    `<data-dir>\agent-bin`.
 3. Runs `controld.exe install-service --install-dir ... --data-dir ... --http-addr ...
    --grpc-addr ... --agent-binary-dir ... [--advertise-addr ...]`
@@ -134,9 +138,9 @@ The binary replacement is all or nothing (`desktop/src/bin/platform_setup/upgrad
 
 1. After terminating a running `sql-audit-desktop.exe` the installer waits for it to exit
    (at most 30 s) before copying.
-2. Every payload file (`controld.exe`, `sql-audit-desktop.exe`, the `agent-bin` factory
-   binaries) is first copied to `<name>.new` next to its destination and its SHA-256 is
-   checked against the payload; a mismatch replaces nothing.
+2. Every payload file (`controld.exe`, `sql-audit-desktop.exe`, `sqlaudit-tui.exe`, the
+   `agent-bin` factory binaries) is first copied to `<name>.new` next to its destination and
+   its SHA-256 is checked against the payload; a mismatch replaces nothing.
 3. A copy or replacement that fails with a sharing violation or access denied (os error 32 or 5) is retried with
    backoff for at most 30 s. A destination that is still locked is renamed aside to
    `<name>.old` and the new file is put in place. `*.old` leftovers are removed at the next
@@ -194,7 +198,10 @@ controld service --data-dir <dir> ...
 The platform setup's `/uninstall` goes further: it calls `controld uninstall-service`,
 removes the Start Menu shortcut, `%APPDATA%\SQL Audit Platform\admin.token`, the
 Add/Remove Programs entry and the install directory, and removes the data directory unless
-`/keepdata` is passed (`desktop/src/bin/platform_setup/core.rs:uninstall`).
+`/keepdata` is passed (`desktop/src/bin/platform_setup/core.rs:uninstall`). The install
+directory is removed file by file, so a running `sqlaudit-tui.exe` (like any other locked
+executable there) can block it with `[FAIL] cannot remove <path>`: close the TUI panel
+before uninstalling.
 
 ## Install an agent on a database server
 

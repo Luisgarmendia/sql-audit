@@ -36,7 +36,7 @@ test:
 
 host-installer:
 	cd control-plane && go build -ldflags "$(GO_VERSION_LDFLAGS)" -o dist/controld.exe ./cmd/controld
-	cd desktop && cargo build --release --bin sql-audit-desktop --bin sqlaudit-platform-setup --bin sqlaudit-agent-setup
+	cd desktop && cargo build --release --bin sql-audit-desktop --bin sqlaudit-tui --bin sqlaudit-platform-setup --bin sqlaudit-agent-setup
 	cd agent && SQLAUDIT_VERSION=$(VERSION) cargo build --release --package agent-bin
 	mkdir -p dist
 	cd control-plane && go run ./cmd/packhost \
@@ -45,6 +45,7 @@ host-installer:
 		-version "$(VERSION)" \
 		-controld dist/controld.exe \
 		-desktop ../desktop/target/release/sql-audit-desktop.exe \
+		-tui ../desktop/target/release/sqlaudit-tui.exe \
 		-agent ../agent/target/release/agent-bin.exe \
 		-agent-setup ../desktop/target/release/sqlaudit-agent-setup.exe $(PACKHOST_ARGS)
 

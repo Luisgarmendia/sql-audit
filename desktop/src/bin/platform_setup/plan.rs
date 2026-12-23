@@ -18,6 +18,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const SERVICE_NAME: &str = "SqlAuditPlatformControl";
 pub const CONTROLD_EXE_NAME: &str = "controld.exe";
 pub const DESKTOP_EXE_NAME: &str = "sql-audit-desktop.exe";
+pub const TUI_EXE_NAME: &str = "sqlaudit-tui.exe";
 pub const INSTALLER_EXE_NAME: &str = "sqlaudit-platform-setup.exe";
 pub const ADMIN_TOKEN_NAME: &str = "admin.token";
 pub const AGENT_BIN_DIR: &str = "agent-bin";

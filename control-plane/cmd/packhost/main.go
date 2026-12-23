@@ -28,6 +28,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	version := fs.String("version", packhost.DefaultVersion, "installer version recorded in the manifest")
 	controld := fs.String("controld", "control-plane/dist/controld.exe", "controld executable")
 	desktop := fs.String("desktop", "desktop/target/release/sql-audit-desktop.exe", "desktop console executable")
+	tui := fs.String("tui", "desktop/target/release/sqlaudit-tui.exe", "TUI panel executable")
 	agent := fs.String("agent", "agent/target/release/agent-bin.exe", "agent executable")
 	agentSetup := fs.String("agent-setup", "desktop/target/release/sqlaudit-agent-setup.exe", "agent setup stub executable")
 	manifestPath := fs.String("manifest", "", "manifest JSON path (default <out>.manifest.json)")
@@ -51,6 +52,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	files, err := packhost.Collect(packhost.Sources{
 		ControlD:   *controld,
 		Desktop:    *desktop,
+		TUI:        *tui,
 		Agent:      *agent,
 		AgentSetup: *agentSetup,
 	})

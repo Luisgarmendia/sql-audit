@@ -2561,6 +2561,7 @@ pub fn resolve_ca_cert(args: &[String], env_value: Option<String>) -> Option<Str
 #[derive(Clone, Default)]
 pub struct TlsConfig {
     custom: Option<Arc<rustls::ClientConfig>>,
+    insecure: bool,
 }
 
 impl TlsConfig {
@@ -2574,17 +2575,94 @@ impl TlsConfig {
             .map_err(|err| format!("no se pudo cargar el certificado CA {path}: {err}"))?;
         Ok(Self {
             custom: Some(config),
+            insecure: false,
         })
+    }
+
+    /// Accepts any server certificate. Explicit opt-in for self-signed hosts.
+    pub fn insecure() -> Self {
+        Self {
+            custom: None,
+            insecure: true,
+        }
     }
 
     fn agent(&self, timeout: Duration) -> ureq::Agent {
         let builder = ureq::AgentBuilder::new().timeout(timeout);
         let builder = match &self.custom {
             Some(config) => builder.tls_config(config.clone()),
+            None if self.insecure => builder.tls_config(insecure_tls_config()),
             None => builder,
         };
         builder.build()
     }
+}
+
+/// rustls verifier that accepts every certificate. Only used for `--insecure`.
+#[derive(Debug)]
+struct NoCertificateVerification(Arc<rustls::crypto::CryptoProvider>);
+
+impl rustls::client::danger::ServerCertVerifier for NoCertificateVerification {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+#[allow(deprecated)] // ring is the provider ureq uses for rustls here
+fn insecure_tls_config() -> Arc<rustls::ClientConfig> {
+    let provider = Arc::new(ring_crypto_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .expect("ring supports the default protocol versions")
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(NoCertificateVerification(provider)))
+        .with_no_client_auth();
+    Arc::new(config)
+}
+
+/// Reads the overview card the TUI connection screen probes after login.
+pub fn fetch_overview(base: &str, token: &str, tls: &TlsConfig) -> Result<Overview, FetchError> {
+    let agent = tls.agent(Duration::from_secs(8));
+    get_json(&agent, base, token, "/api/overview")
 }
 
 fn parse_ca_pem(pem: &[u8]) -> Result<Vec<CertificateDer<'static>>, String> {

@@ -120,6 +120,7 @@ manifest of the release (`sqlaudit-platform-setup-X.Y.Z.manifest.json`, with
 $m = Get-Content .\sqlaudit-platform-setup-X.Y.Z.manifest.json -Raw | ConvertFrom-Json
 $m.files | Format-Table name, sha256
 Get-FileHash '<install dir>\controld.exe', '<install dir>\sql-audit-desktop.exe',
+  '<install dir>\sqlaudit-tui.exe',
   'C:\ProgramData\SQL Audit Platform\platform\agent-bin\agent-bin.exe' -Algorithm SHA256
 ```
 
