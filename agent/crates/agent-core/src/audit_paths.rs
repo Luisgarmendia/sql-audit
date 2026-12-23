@@ -3,6 +3,7 @@
 use crate::audit_health::SharedPollHealth;
 use crate::categories::SharedCategories;
 use crate::exclusions::SharedExclusions;
+use crate::host_os::HostOs;
 use crate::pb::{AuditEvent, Category};
 use crate::source::{Source, SourceError};
 use crate::sqlserver::{open, run_query, text, SqlConnection, SqlServerConfig, SqlServerSource};
@@ -56,26 +57,16 @@ pub struct AuditEntry {
     pub file_audit: bool,
 }
 
-/// The `fn_get_audit_file` pattern of a file audit: `<log_file_path>\*.sqlaudit`,
-/// with the trailing separator normalized away (UNC prefixes are preserved).
-pub fn audit_pattern(log_file_path: &str) -> String {
-    let path = log_file_path.trim();
-    let base = path.trim_end_matches(['\\', '/']);
-    if base.is_empty() {
-        return String::new();
-    }
-    format!("{base}\\*.sqlaudit")
-}
-
 /// Maps catalog rows to discovery entries. Non-file audits keep `file_audit=false`
-/// and an empty path so they are listed but never read.
-pub fn audit_entries(rows: &[AuditCatalogRow]) -> Vec<AuditEntry> {
+/// and an empty path so they are listed but never read. Patterns are joined with the
+/// separator of the SQL Server host OS.
+pub fn audit_entries(rows: &[AuditCatalogRow], os: HostOs) -> Vec<AuditEntry> {
     rows.iter()
         .map(|row| {
             let path = row
                 .log_file_path
                 .as_deref()
-                .map(audit_pattern)
+                .map(|path| os.audit_pattern(path))
                 .unwrap_or_default();
             let file_audit = !path.is_empty();
             AuditEntry {
@@ -259,6 +250,7 @@ pub async fn discover_audits(conn: &SqlConnection) -> Result<Vec<AuditEntry>, So
         .await
         .map_err(|_| SourceError::Read("audit discovery connect timed out".into()))?
         .map_err(|error| SourceError::Read(conn.redact(&error)))?;
+    let os = HostOs::detect(&mut client).await;
     let rows = run_query(&mut client, Query::new(DISCOVERY_SQL))
         .await
         .map_err(|error| SourceError::Read(conn.redact(&error)))?;
@@ -281,7 +273,7 @@ pub async fn discover_audits(conn: &SqlConnection) -> Result<Vec<AuditEntry>, So
             log_file_path,
         });
     }
-    Ok(audit_entries(&catalog))
+    Ok(audit_entries(&catalog, os))
 }
 
 /// Where AUTO discovery comes from; [`SqlServerDiscovery`] in production.
@@ -648,23 +640,30 @@ mod tests {
 
     #[test]
     fn pattern_appends_the_wildcard_and_normalizes_the_trailing_separator() {
-        assert_eq!(audit_pattern("F:\\SQLAudit\\"), "F:\\SQLAudit\\*.sqlaudit");
-        assert_eq!(audit_pattern("F:\\SQLAudit"), "F:\\SQLAudit\\*.sqlaudit");
+        let win = HostOs::Windows;
         assert_eq!(
-            audit_pattern("F:\\SQLAudit\\\\"),
+            win.audit_pattern("F:\\SQLAudit\\"),
             "F:\\SQLAudit\\*.sqlaudit"
         );
         assert_eq!(
-            audit_pattern("  F:\\SQLAudit\\  "),
+            win.audit_pattern("F:\\SQLAudit"),
+            "F:\\SQLAudit\\*.sqlaudit"
+        );
+        assert_eq!(
+            win.audit_pattern("F:\\SQLAudit\\\\"),
+            "F:\\SQLAudit\\*.sqlaudit"
+        );
+        assert_eq!(
+            win.audit_pattern("  F:\\SQLAudit\\  "),
             "F:\\SQLAudit\\*.sqlaudit"
         );
         // A UNC share keeps both leading separators.
         assert_eq!(
-            audit_pattern("\\\\server\\share\\audit\\"),
+            win.audit_pattern("\\\\server\\share\\audit\\"),
             "\\\\server\\share\\audit\\*.sqlaudit"
         );
         assert_eq!(
-            audit_pattern("\\\\server\\share"),
+            win.audit_pattern("\\\\server\\share"),
             "\\\\server\\share\\*.sqlaudit"
         );
     }
@@ -689,11 +688,34 @@ mod tests {
             },
         ];
         assert_eq!(
-            audit_entries(&rows),
+            audit_entries(&rows, HostOs::Windows),
             vec![
                 entry("FILE", "F:\\SQLAudit\\*.sqlaudit", true, true),
                 entry("APP", "", true, false),
                 entry("OFF", "G:\\Audit\\*.sqlaudit", false, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn linux_catalog_rows_become_posix_patterns() {
+        let rows = [
+            AuditCatalogRow {
+                name: "FILE".into(),
+                enabled: true,
+                log_file_path: Some("/var/opt/mssql/audit/".into()),
+            },
+            AuditCatalogRow {
+                name: "APP".into(),
+                enabled: true,
+                log_file_path: None,
+            },
+        ];
+        assert_eq!(
+            audit_entries(&rows, HostOs::Linux),
+            vec![
+                entry("FILE", "/var/opt/mssql/audit/*.sqlaudit", true, true),
+                entry("APP", "", true, false),
             ]
         );
     }

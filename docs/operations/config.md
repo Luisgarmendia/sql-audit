@@ -144,7 +144,7 @@ Config file location (`agent/crates/agent-bin/src/config.rs:load`): `--config`, 
 | `SQL_USER` | unset | SQL login; required with `SQL_AUTH=sql` | `agent/crates/agent-bin/src/config.rs:build_sql` |
 | `SQL_PASSWORD` | unset | SQL password; required with `SQL_AUTH=sql` | `agent/crates/agent-bin/src/config.rs:build_sql` |
 | `SQL_TRUST_CERT` | `false` | trust the SQL Server certificate without verifying it (`true`/`false`) | `agent/crates/agent-bin/src/config.rs:build_sql` |
-| `AUDIT_PATH` | unset | `sys.fn_get_audit_file` file pattern, e.g. `C:\SQLAudit\*.sqlaudit`; required for `SOURCE=sqlserver` | `agent/crates/agent-bin/src/config.rs:Config::build` |
+| `AUDIT_PATH` | unset | `sys.fn_get_audit_file` file pattern, e.g. `C:\SQLAudit\*.sqlaudit` or, for SQL Server on Linux, `/var/opt/mssql/audit/*.sqlaudit` (see [SQL Server on Linux](sql-server-on-linux.md)); required for `SOURCE=sqlserver` | `agent/crates/agent-bin/src/config.rs:Config::build` |
 | `POLL_SECONDS` | `5` | seconds between source polls; must be greater than zero | `agent/crates/agent-bin/src/config.rs:Config::build` |
 | `START_FROM` | `now` | where to start reading: `now` or `beginning` | `agent/crates/agent-bin/src/config.rs:Config::build` |
 | `CATEGORIES` | empty (all categories) | comma-separated `login`, `ddl`, `dml`, `permission`, `admin`; an explicit empty flag value clears a file value | `agent/crates/agent-bin/src/config.rs:parse_categories` |

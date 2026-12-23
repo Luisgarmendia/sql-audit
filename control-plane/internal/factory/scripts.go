@@ -13,6 +13,9 @@ import (
 
 // Object names shared by every generated script.
 const (
+	// linuxAuditDir is the default folder for SQL Server on Linux (owned by the mssql user).
+	linuxAuditDir = `/var/opt/mssql/audit`
+
 	auditName      = "SqlAuditPlatform"
 	serverSpecName = "SqlAuditPlatform_Server"
 	dbSpecName     = "SqlAuditPlatform_DB"
@@ -265,10 +268,17 @@ func genServerAudit(g *scriptGen) error {
 		return err
 	}
 	pred := where.predicate
+	// Without a configured folder the host OS is unknown at script time, so the
+	// script picks the default folder while it runs on the server.
+	runtimeDir := g.auditDirLiteral == "" && g.opt("audit_dir") == "" && g.inst.AuditPath == ""
 	dirSQL, pathDiffers := "", ""
-	if g.auditDirLiteral != "" {
+	switch {
+	case runtimeDir:
+		dirSQL = "<" + defaultAuditDir + `\ on Windows, ` + linuxAuditDir + "/ on Linux>"
+		pathDiffers = " OR (CASE WHEN RIGHT(log_file_path, 1) = RIGHT(@audit_dir, 1) THEN log_file_path ELSE log_file_path + RIGHT(@audit_dir, 1) END) <> @audit_dir"
+	case g.auditDirLiteral != "":
 		dirSQL = g.auditDirLiteral
-	} else {
+	default:
 		dir, sep, err := g.auditDir()
 		if err != nil {
 			return err
@@ -283,12 +293,26 @@ func genServerAudit(g *scriptGen) error {
 	g.writeWhereComments(where)
 	g.w("USE [master];\nGO\n\n")
 	g.section("Section 1: create the server audit when missing")
-	g.w("IF NOT EXISTS (SELECT 1 FROM sys.server_audits WHERE name = " + nlit(auditName) + ")\nBEGIN\n")
-	g.w("    CREATE SERVER AUDIT " + bracket(auditName) + "\n    " + to + "\n    WITH (QUEUE_DELAY = 1000, ON_FAILURE = CONTINUE)")
-	if pred != "" {
-		g.w("\n    WHERE " + pred)
+	if runtimeDir {
+		g.w("-- No audit_path or audit_dir: SQL Server on Linux uses " + linuxAuditDir + "/ (the folder must exist and be owned by the mssql user), Windows uses " + defaultAuditDir + `\` + ".\n")
+		g.w("DECLARE @audit_dir nvarchar(260) = CASE WHEN @@VERSION LIKE N'%on Linux%' THEN N'" + linuxAuditDir + "/' ELSE N'" + lit(defaultAuditDir) + `\' END;` + "\n")
 	}
-	g.w(";\n    PRINT N'Created server audit " + bracket(auditName) + ".';\nEND\nELSE\nBEGIN\n")
+	g.w("IF NOT EXISTS (SELECT 1 FROM sys.server_audits WHERE name = " + nlit(auditName) + ")\nBEGIN\n")
+	if runtimeDir {
+		create := "CREATE SERVER AUDIT " + bracket(auditName) + "\n    TO FILE (FILEPATH = N'"
+		tail := fmt.Sprintf("', MAXSIZE = %d MB, MAX_ROLLOVER_FILES = %d, RESERVE_DISK_SPACE = OFF)\n    WITH (QUEUE_DELAY = 1000, ON_FAILURE = CONTINUE)", size, files)
+		if pred != "" {
+			tail += "\n    WHERE " + pred
+		}
+		g.w("    EXEC (N'" + lit(create) + "' + @audit_dir + N'" + lit(tail) + "');")
+	} else {
+		g.w("    CREATE SERVER AUDIT " + bracket(auditName) + "\n    " + to + "\n    WITH (QUEUE_DELAY = 1000, ON_FAILURE = CONTINUE)")
+		if pred != "" {
+			g.w("\n    WHERE " + pred)
+		}
+		g.w(";")
+	}
+	g.w("\n    PRINT N'Created server audit " + bracket(auditName) + ".';\nEND\nELSE\nBEGIN\n")
 	if g.rules != nil {
 		g.alterWhere(pred)
 	}

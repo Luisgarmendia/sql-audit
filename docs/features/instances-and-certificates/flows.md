@@ -407,3 +407,18 @@ Server stops writing that noise.
 - `GenerateScript` (and the install bundle's `setup-sql-audit.sql`) leave an
   existing audit's `WHERE` untouched; only `GenerateScriptWithExclusions`
   manages it.
+
+## SQL Server on Linux
+
+- `audit_path` accepts POSIX patterns such as `/var/opt/mssql/audit/*.sqlaudit`
+  (`validateInput` only requires a `*` or a `.sqlaudit` suffix). The `server-audit`
+  script derives the folder from the path (`/var/opt/mssql/audit/`) and joins it with `/`.
+- With no `audit_path` and no `audit_dir`, the factory does not know the OS of the
+  SQL Server when it generates the script, so the script declares `@audit_dir` and
+  chooses at run time: `/var/opt/mssql/audit/` when `@@VERSION` contains
+  `on Linux`, `D:\SqlAudit\` otherwise, and creates the audit with dynamic SQL
+  (`CREATE SERVER AUDIT` needs a literal path). The `setup-sql-audit.sql` of the
+  install bundle keeps the `$(AUDIT_DIR)` sqlcmd variable instead.
+- Permissions: the folder must exist and be owned by the `mssql` user
+  (`sudo mkdir -p /var/opt/mssql/audit && sudo chown mssql:mssql /var/opt/mssql/audit`).
+  Details and the health disk lookup: [SQL Server on Linux](../../operations/sql-server-on-linux.md).
