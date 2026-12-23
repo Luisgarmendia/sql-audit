@@ -42,14 +42,18 @@ fn parse_install_args(args: &[String]) -> Result<InstallArgs> {
     while let Some(a) = it.next() {
         match a.as_str() {
             "--skip-check" => skip_check = true,
-            "--config" | "--install-dir" => {
+            "--config" | "--answers" | "--install-dir" => {
                 let v = it
                     .next()
                     .with_context(|| format!("missing value for {a}"))?;
-                if a == "--config" {
-                    config = Some(PathBuf::from(v));
-                } else {
+                if a == "--install-dir" {
                     install_dir = Some(PathBuf::from(v));
+                } else if config.is_some() {
+                    bail!("use only one of --config and --answers");
+                } else {
+                    // An answers file is an agent.conf-style file (a plain SQL_PASSWORD in
+                    // it is stored encrypted by the install, S5).
+                    config = Some(PathBuf::from(v));
                 }
             }
             other => bail!("unknown argument: {other}"),
@@ -734,9 +738,22 @@ pub fn uninstall(args: &[String]) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn status(args: &[String]) -> Result<ExitCode> {
-    let args = parse_status_args(args)?;
-    let target = resolve_target(args.instance.as_deref())?;
+/// What `status` reports (also shown by the console).
+pub struct StatusReport {
+    pub service: String,
+    pub installed: bool,
+    pub running: bool,
+    pub text: String,
+    /// Last heartbeat log line; `None` when not installed or none recorded yet.
+    pub heartbeat: Option<String>,
+    /// Directory holding the install, when known.
+    pub dir: Option<PathBuf>,
+}
+
+/// Service state and last heartbeat of the instance (`explicit`, else the one next to this
+/// executable). Read-only.
+pub fn status_report(explicit: Option<&str>) -> Result<StatusReport> {
+    let target = resolve_target(explicit)?;
     let mut naming = target.naming.clone();
     let mut info = platform::service_state(&naming)?;
     if !info.installed {
@@ -746,20 +763,38 @@ pub fn status(args: &[String]) -> Result<ExitCode> {
             info = platform::service_state(&naming)?;
         }
     }
-    println!("Service {}: {}", naming.service, info.text);
+    let mut dir = None;
+    let mut heartbeat = None;
     if info.installed {
-        let dir = target
+        let d = target
             .dir_hint
             .or_else(|| platform::registered_install_dir(&naming))
             .unwrap_or_default();
-        let heartbeat = platform::recent_log(&naming, &dir)
+        heartbeat = platform::recent_log(&naming, &d)
             .and_then(|log| plan::last_heartbeat(&log).map(str::to_string));
-        match heartbeat {
+        dir = Some(d);
+    }
+    Ok(StatusReport {
+        service: naming.service,
+        installed: info.installed,
+        running: info.running,
+        text: info.text,
+        heartbeat,
+        dir,
+    })
+}
+
+pub fn status(args: &[String]) -> Result<ExitCode> {
+    let args = parse_status_args(args)?;
+    let report = status_report(args.instance.as_deref())?;
+    println!("Service {}: {}", report.service, report.text);
+    if report.installed {
+        match &report.heartbeat {
             Some(line) => println!("Last heartbeat: {line}"),
             None => println!("Last heartbeat: none recorded yet"),
         }
     }
-    Ok(if info.running {
+    Ok(if report.running {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -791,6 +826,19 @@ mod tests {
                 skip_check: true
             }
         );
+        let answers = parse_install_args(&s(&["--answers", "a.conf", "--skip-check"])).unwrap();
+        assert_eq!(
+            answers,
+            InstallArgs {
+                config: "a.conf".into(),
+                install_dir: None,
+                skip_check: true
+            }
+        );
+        let e = parse_install_args(&s(&["--answers", "a", "--config", "b"])).unwrap_err();
+        assert_eq!(e.to_string(), "use only one of --config and --answers");
+        let e = parse_install_args(&s(&["--answers"])).unwrap_err();
+        assert_eq!(e.to_string(), "missing value for --answers");
         let e = parse_install_args(&s(&["--skip-check"])).unwrap_err();
         assert_eq!(e.to_string(), "install needs --config <path>");
         let e = parse_install_args(&s(&["--config"])).unwrap_err();

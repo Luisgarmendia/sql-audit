@@ -66,6 +66,21 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     file.sync_all()
 }
 
+/// Replaces `path` by `text` (temp file + rename, same permissions as the file it replaces).
+/// On error the file is left as it was.
+pub fn write_conf_text(path: &Path, text: &str) -> Result<()> {
+    let tmp = path.with_extension("conf.tmp");
+    write_private(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
+    let done = fs::metadata(path)
+        .and_then(|m| fs::set_permissions(&tmp, m.permissions()))
+        .and_then(|()| fs::rename(&tmp, path));
+    if let Err(e) = done {
+        let _ = fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("replacing {}", path.display()));
+    }
+    Ok(())
+}
+
 /// Rewrites the config file in place (temp file + rename, same permissions); returns whether
 /// it changed. The key file lives next to it. On error the file is left as it was.
 #[allow(dead_code)]
@@ -79,15 +94,7 @@ pub fn rewrite_conf_file(path: &Path) -> Result<bool> {
     if rewritten == text {
         return Ok(false);
     }
-    let tmp = path.with_extension("conf.tmp");
-    write_private(&tmp, &rewritten).with_context(|| format!("writing {}", tmp.display()))?;
-    let done = fs::metadata(path)
-        .and_then(|m| fs::set_permissions(&tmp, m.permissions()))
-        .and_then(|()| fs::rename(&tmp, path));
-    if let Err(e) = done {
-        let _ = fs::remove_file(&tmp);
-        return Err(e).with_context(|| format!("replacing {}", path.display()));
-    }
+    write_conf_text(path, &rewritten)?;
     Ok(true)
 }
 
