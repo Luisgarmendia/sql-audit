@@ -379,6 +379,91 @@ fn parse_audit_path(value: &str, exclude: &str) -> Result<AuditPathSetting> {
     Ok(AuditPathSetting::Patterns(parts))
 }
 
+/// Checks one `agent.conf` value the way [`Config::build`] would, for editors (console,
+/// `config set`). An empty value means "unset" (the default) except for `AUDIT_PATH` and
+/// `INSTANCE_ID`. The password keys are not handled here: they have their own commands.
+pub(crate) fn validate_field(key: &str, value: &str) -> Result<()> {
+    let v = value.trim();
+    if v.is_empty() && key != "AUDIT_PATH" && key != "INSTANCE_ID" {
+        return if FILE_KEYS.contains(&key) {
+            Ok(())
+        } else {
+            bail!("unknown key {key}")
+        };
+    }
+    match key {
+        "CONTROLD_ADDR" if !v.starts_with("https://") => {
+            bail!("controld address must start with https:// (mTLS is mandatory)")
+        }
+        "INSTANCE_ID" if v.is_empty() => bail!("instance id must not be empty"),
+        "BUFFER_MAX_MB" => {
+            let n: u64 = v
+                .parse()
+                .context("buffer max size must be a positive integer")?;
+            if n == 0 {
+                bail!("buffer max bytes must be greater than zero");
+            }
+        }
+        "SOURCE" if !matches!(v, "mock" | "sqlserver") => {
+            bail!("source must be mock or sqlserver")
+        }
+        "SQL_HOST" => {
+            if let Some((name, instance)) = v.split_once('\\') {
+                if name.is_empty() || instance.is_empty() || instance.contains('\\') {
+                    bail!("SQL_HOST must be HOST or HOST\\INSTANCE, got {v:?}");
+                }
+            }
+        }
+        "SQL_PORT" => {
+            if v.parse::<u16>().ok().filter(|p| *p != 0).is_none() {
+                bail!("SQL_PORT must be a port number");
+            }
+        }
+        "SQL_AUTH" => match v {
+            "sql" => {}
+            "windows" if cfg!(windows) => {}
+            "windows" => bail!(
+                "SQL_AUTH=windows is only supported on Windows; use SQL_AUTH=sql with SQL_USER and SQL_PASSWORD"
+            ),
+            _ => bail!("SQL_AUTH must be windows or sql"),
+        },
+        "SQL_TRUST_CERT" if !matches!(v.to_ascii_lowercase().as_str(), "true" | "false") => {
+            bail!("SQL_TRUST_CERT must be true or false")
+        }
+        "AUDIT_PATH" => {
+            parse_audit_path(v, "")?;
+        }
+        "POLL_SECONDS" => {
+            let n: u64 = v
+                .parse()
+                .context("poll seconds must be a positive integer")?;
+            if n == 0 {
+                bail!("poll seconds must be greater than zero");
+            }
+        }
+        "START_FROM" if !matches!(v, "now" | "beginning") => {
+            bail!("START_FROM must be now or beginning")
+        }
+        "CATEGORIES" => {
+            parse_categories(v)?;
+        }
+        k if FILE_KEYS.contains(&k) => {}
+        _ => bail!("unknown key {key}"),
+    }
+    Ok(())
+}
+
+/// Validates a whole `agent.conf` text (relative paths resolve against `dir`), without
+/// environment or flags. Used to warn about an incomplete or inconsistent result.
+pub(crate) fn validate_conf_text(text: &str, dir: &Path) -> Result<()> {
+    let flags = Flags::parse(std::iter::empty::<String>())?;
+    let file = FileInput {
+        dir: dir.to_path_buf(),
+        text: text.to_string(),
+    };
+    Config::build(&flags, &|_| None, Some(&file)).map(|_| ())
+}
+
 fn build_sql(l: &Layers) -> Result<SqlConnection> {
     if let Some(conn) = l.set("SQL_CONN") {
         return Ok(SqlConnection::ConnectionString(Secret::new(conn)));
@@ -1242,5 +1327,53 @@ mod tests {
         let empty = tempfile::tempdir().unwrap();
         let e = format!("{:#}", build_in(empty.path(), &text, &[]).unwrap_err());
         assert!(e.contains("key file"), "{e}");
+    }
+
+    #[test]
+    fn validate_field_accepts_good_values_and_rejects_bad_ones() {
+        for (key, value) in [
+            ("CONTROLD_ADDR", "https://h:1"),
+            ("BUFFER_MAX_MB", "64"),
+            ("SOURCE", "sqlserver"),
+            ("SQL_HOST", "db\\inst"),
+            ("SQL_PORT", "1433"),
+            ("SQL_AUTH", "sql"),
+            ("SQL_TRUST_CERT", "TRUE"),
+            ("AUDIT_PATH", "/a/*.sqlaudit;/b/*.sqlaudit"),
+            ("AUDIT_PATH", "AUTO"),
+            ("POLL_SECONDS", "5"),
+            ("START_FROM", "beginning"),
+            ("CATEGORIES", "login, ddl"),
+            ("TLS_DOMAIN", ""),
+            ("SQL_USER", "sa"),
+        ] {
+            assert!(validate_field(key, value).is_ok(), "{key}={value}");
+        }
+        for (key, value) in [
+            ("CONTROLD_ADDR", "http://h"),
+            ("BUFFER_MAX_MB", "0"),
+            ("SOURCE", "x"),
+            ("SQL_HOST", "\\inst"),
+            ("SQL_PORT", "0"),
+            ("SQL_PORT", "70000"),
+            ("SQL_AUTH", "kerberos"),
+            ("SQL_TRUST_CERT", "yes"),
+            ("AUDIT_PATH", ""),
+            ("AUDIT_PATH", "AUTO;/a"),
+            ("POLL_SECONDS", "0"),
+            ("START_FROM", "later"),
+            ("CATEGORIES", "bogus"),
+            ("INSTANCE_ID", " "),
+            ("NOPE", "1"),
+        ] {
+            assert!(validate_field(key, value).is_err(), "{key}={value}");
+        }
+    }
+
+    #[test]
+    fn validate_conf_text_reports_inconsistent_files() {
+        let dir = Path::new(".");
+        assert!(validate_conf_text("INSTANCE_ID=a\n", dir).is_ok());
+        assert!(validate_conf_text("SOURCE=sqlserver\n", dir).is_err());
     }
 }

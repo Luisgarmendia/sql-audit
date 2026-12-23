@@ -7,7 +7,9 @@
 
 mod capture;
 mod check;
+mod confedit;
 mod config;
+mod console;
 mod discover;
 mod install;
 mod instance_suffix;
@@ -39,6 +41,19 @@ USAGE:
     agent-bin service|install|uninstall|status ...
     agent-bin install --config <file> [--install-dir <dir>] [--skip-check]
                                       one service per instance: SqlAuditAgent$<suffix>
+    agent-bin install --answers <file> [--install-dir <dir>] [--skip-check]
+                                      unattended install: the answers file is an agent.conf
+                                      (a plain SQL_PASSWORD is stored encrypted)
+    agent-bin console [--config <file>]
+                                      full-screen management console (keyboard only)
+    agent-bin check|discover [FLAGS]  same as --check / --discover-audits
+    agent-bin config show [--config <file>]
+                                      print agent.conf with the password masked
+    agent-bin config set KEY=VALUE [--config <file>]
+                                      validate and set one value (needs admin/root)
+    agent-bin config set-password [--config <file>]
+                                      read the SQL password from the terminal (no echo) or
+                                      stdin and store it encrypted (needs admin/root)
     agent-bin uninstall|status [--instance <id>] [--quiet] [--keep-data]
                                       default: the instance of this install directory
 
@@ -72,12 +87,27 @@ fn main() -> Result<ExitCode> {
             println!("{}", agent_core::VERSION);
             Ok(ExitCode::SUCCESS)
         }
+        Some("console") => console::run(&args[1..]),
+        Some("config") => confedit::run(&args[1..]),
+        Some(sub @ ("check" | "discover")) => run_foreground(flag_form(sub, &args[1..])),
         Some("service") => service::run(args[1..].to_vec()),
         Some("install") => install::install(&args[1..]),
         Some("uninstall") => install::uninstall(&args[1..]),
         Some("status") => install::status(&args[1..]),
         _ => run_foreground(args),
     }
+}
+
+/// `check` and `discover` are the subcommand spellings of `--check` and `--discover-audits`.
+fn flag_form(sub: &str, rest: &[String]) -> Vec<String> {
+    let flag = if sub == "check" {
+        "--check"
+    } else {
+        "--discover-audits"
+    };
+    std::iter::once(flag.to_string())
+        .chain(rest.iter().cloned())
+        .collect()
 }
 
 /// Runs the agent (or `--check`) in the foreground until ctrl-c.
@@ -198,7 +228,17 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{log_stream, LogStream};
+    use super::{flag_form, log_stream, LogStream};
+
+    #[test]
+    fn check_and_discover_subcommands_map_to_their_flags() {
+        let rest = ["--config".to_string(), "a.conf".to_string()];
+        assert_eq!(flag_form("check", &rest), ["--check", "--config", "a.conf"]);
+        assert_eq!(
+            flag_form("discover", &rest),
+            ["--discover-audits", "--config", "a.conf"]
+        );
+    }
 
     #[test]
     fn discovery_logs_go_to_stderr_so_stdout_stays_json() {
