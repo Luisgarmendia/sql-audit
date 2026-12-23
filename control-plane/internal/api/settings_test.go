@@ -336,7 +336,7 @@ func TestSMTPHotApplyToEmailNotifier(t *testing.T) {
 		t.Fatalf("notify after PUT: %v", err)
 	}
 	f.wait(t)
-	if data, _ := f.snapshot(); !strings.Contains(data, "Subject: [SQL Audit] r:") {
+	if data, _ := f.snapshot(); !strings.Contains(data, "Subject: [SQL Audit] CRÍTICO · r · {}") {
 		t.Fatalf("data = %s", data)
 	}
 	putSMTP(sh.h, `{"host":""}`)

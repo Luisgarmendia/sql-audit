@@ -112,7 +112,7 @@ func TestEmailIncludesIncident(t *testing.T) {
 				t.Fatal("fake SMTP did not finish")
 			}
 			_, _, data := cap.snapshot()
-			if !strings.Contains(data, "Subject: [SQL Audit] failed logins: "+`{"principal":"alice"}`+" (5 events) #"+testIncidentID) {
+			if !strings.Contains(data, "Subject: [SQL Audit] CRÍTICO · failed logins · "+`{"principal":"alice"}`+" #"+testIncidentID) {
 				t.Errorf("subject lacks incident id:\n%s", data)
 			}
 			if !strings.Contains(data, "Incident: "+testIncidentID) {
