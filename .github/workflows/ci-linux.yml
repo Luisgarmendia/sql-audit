@@ -28,6 +28,15 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - name: Root-only ownership tests (must run, not skip)
+        env:
+          SQLAUDIT_REQUIRE_ROOT_TESTS: "1"
+        run: |
+          set -o pipefail
+          sudo -E env "PATH=$PATH" "CARGO_HOME=$CARGO_HOME" "RUSTUP_HOME=$RUSTUP_HOME" \
+            cargo test -p agent-bin owner_tests -- --nocapture 2>&1 | tee root-tests.log
+          grep -q "owner_tests::writing_keeps_the_owner.* ok" root-tests.log
+          ! grep -q "skipped: needs root" root-tests.log
       - name: Build agent-bin (static musl)
         run: cargo build --release --target x86_64-unknown-linux-musl -p agent-bin
 
