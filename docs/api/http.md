@@ -162,9 +162,8 @@ The response is `{"items": [...], "total": n, "limit": n, "offset": n}`
 `principal`, `client_host`, `object_name`, `success`, `severity`, `session_id`,
 `sequence_no`, `raw`, `application_name`, `statement` and the additive
 `split_part` (`handler.go:303`). `split_part` is true when the event is one
-part of a statement written as several audit events: more than one event
-shares its `occurred_at` and `session_id` (SQL Server splits one long
-statement). It is computed at read time with one grouped query per page and
+part of a statement written as several audit events (see [split
+statements](#split-statements)). It is computed at read time with one query per page and
 is only populated on the event list endpoints (`GET /api/events` and
 `GET /api/incidents/{id}/events`); other `eventResponse` payloads carry
 `false`. Timestamps are UTC RFC3339Nano (`handler.go:469`).
@@ -172,14 +171,29 @@ is only populated on the event list endpoints (`GET /api/events` and
 `GET /api/events/{id}` returns one `eventDetailResponse`: the `eventResponse`
 fields plus the additive `parts` and `joined_statement`, reconstructed at read
 time from the stored events (`EventParts`, `control-plane/internal/store/event_parts.go`).
-`parts` is `[{id, sequence_no, statement, is_this}]` in sequence order: the
-events of the same `occurred_at` and `session_id` that are contiguous in that
-session's sequence order (no other event of the session between them), with
-`is_this` true for the requested event. `joined_statement` is their statements
+`parts` is `[{id, sequence_no, statement, is_this}]` in order: the events of
+the requested event's statement, with `is_this` true for the requested one. `joined_statement` is their statements
 joined by `"\n"`, bounded to 64 parts and 256 KiB; a single-part statement
 returns one element and `joined_statement` equal to `statement`. It is 404
 `{"error":"event not found"}` when the ID is unknown (`handler.go:458`), and 404
 `{"error":"not found"}` for an empty or nested ID (`handler.go:451-455`).
+
+#### Split statements
+
+SQL Server writes a record that does not fit (a statement over 4000
+characters) as several audit events. Sharing a time and a session is **not**
+enough: one batch reading three tables records separate events with the same
+time. One rule decides joining, `split_part` and `distinct_statements`; events
+always share instance, `occurred_at` and `session_id`, and:
+
+- when `raw` has `sequence_group_id`: the same id, ordered by
+  `sequence_number` (a repeated number joins nothing);
+- otherwise (stored events, older agents), only what looks like a split:
+  consecutive `sequence_no`, the same action, object, principal and database,
+  and every part but the last holding at least 4000 characters of statement
+  (read from `raw`, which keeps what the agent cuts at 4096 bytes).
+
+When in doubt, events are not joined.
 
 ### Agent logs
 
@@ -365,7 +379,7 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   as an object, e.g. `{"principal":"ZAMORANO\\x","client_host":"172.16.1.9"}`),
   `range` (`from` = `opened_at` minus the rule window, `to` = `closed_at` or now,
   half-open), `notified_at`, `activity`, `notes` and the additive
-  `distinct_statements`: `COUNT(DISTINCT occurred_at || '|' || session_id)` over
+  `distinct_statements`: the statements ([split statements](#split-statements)) among
   the incident's related events (same conditions as the related-events list),
   i.e. statements rather than audit parts. `event_count` keeps its stored value
   and is not recomputed. `activity` is the ordered history of
@@ -1027,7 +1041,8 @@ period described above; `change_percent` has a `total` key and one key per categ
 brute_force_success, off_hours_permission_change, ddl_by_non_dba,
 first_access_sensitive, xp_cmdshell_use`. `brute_force_success` counts the
 failures of the previous 5 minutes; a successful login uses them up. Logouts are
-neither a failure nor a login.
+neither a failure nor a login. Principal and client host are
+matched ignoring ASCII case.
 Off-hours is evaluated in the report zone.
 `dba` is a comma-separated DBA principal allowlist for `ddl_by_non_dba`
 (default empty, matched case-insensitively). Response: `preset`, `range`,
