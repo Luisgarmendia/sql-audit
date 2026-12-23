@@ -1,23 +1,17 @@
 //! Native GPUI console: GUI subsystem so Windows never opens a console window.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-mod api;
 mod app;
-mod auth;
-mod backup;
 mod certificates;
 mod dropdown;
-mod format;
-mod inputs;
-mod ldap;
-mod logging;
 mod noise;
 mod save_dialog;
 mod scripts;
-mod smtp;
-mod text_edit;
 mod text_input;
 mod titlebar;
+
+// Shared with the TUI binary through the package library.
+pub use sql_audit_desktop::{api, auth, backup, format, inputs, ldap, logging, smtp, text_edit};
 pub use titlebar::theme;
 
 use gpui::{prelude::*, px, size, App, Bounds, WindowBounds, WindowDecorations, WindowOptions};
