@@ -276,3 +276,74 @@ func TestAgentSpecStateMigration(t *testing.T) {
 		}
 	})
 }
+
+func TestIncidentContinuationMigration(t *testing.T) {
+	ctx := context.Background()
+	t.Run("fresh schema has the continuation columns", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "fresh.db")
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		for _, col := range []string{"cleared_at", "escalated_at"} {
+			if found, nn, _ := tableHasColumn(t, db, "alarm_incidents", col); !found || nn {
+				t.Fatalf("alarm_incidents.%s = found %v notnull %v, want nullable column", col, found, nn)
+			}
+		}
+	})
+	t.Run("database at 0024 keeps incidents with NULL continuation", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "legacy.db")
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, `CREATE TABLE schema_migrations (
+			version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)`); err != nil {
+			t.Fatal(err)
+		}
+		ms, err := loadMigrations()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range ms {
+			if m.version > 24 {
+				continue
+			}
+			if err := applyMigration(ctx, db, m); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ts := "2026-01-02T03:04:05.000000000Z"
+		if _, err := db.ExecContext(ctx, `INSERT INTO alarm_rules
+			(id, name, filter, group_by, threshold, window_seconds, notify_channel, notify_target, enabled, created_at)
+			VALUES ('r', 'legacy', '{}', '["principal"]', 1, 60, 'log', '', 1, ?)`, ts); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO alarm_incidents
+			(id, rule_id, group_key, status, event_count, opened_at, last_event_at, closed_at)
+			VALUES ('inc', 'r', '{}', ?, 3, ?, ?, ?)`, IncidentResolved, ts, ts, ts); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		inc, err := s.GetIncident(ctx, "inc")
+		if err != nil || inc.EventCount != 3 || inc.Status != IncidentResolved {
+			t.Fatalf("legacy incident = %+v, %v", inc, err)
+		}
+		if inc.ClearedAt != nil || inc.EscalatedAt != nil {
+			t.Fatalf("legacy continuation = cleared %v escalated %v, want nil", inc.ClearedAt, inc.EscalatedAt)
+		}
+	})
+}

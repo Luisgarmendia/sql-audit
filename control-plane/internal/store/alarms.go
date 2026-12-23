@@ -78,6 +78,11 @@ type Incident struct {
 	AcknowledgedAt *time.Time
 	ResolvedBy     *string
 	ResolvedAt     *time.Time
+	// Continuation after resolution (S2-S4). ClearedAt is set the first time
+	// the group stops breaching after the resolution; EscalatedAt records the
+	// one "still happening" notification.
+	ClearedAt   *time.Time
+	EscalatedAt *time.Time
 }
 
 // IncidentActorSystem is the actor recorded when the engine acts on an incident.
@@ -324,6 +329,14 @@ func alarmGroupColumns(fields []string) []string {
 // CountGroups counts events matching the rule filter in [from, to), grouped by
 // the rule's group_by fields, keeping only groups with count >= threshold.
 func (s *Store) CountGroups(ctx context.Context, r AlarmRule, from, to time.Time) ([]GroupCount, error) {
+	return s.CountGroupsFrom(ctx, r, from, to, r.Threshold)
+}
+
+// CountGroupsFrom counts events matching the rule filter in [from, to), grouped
+// by the rule's group_by fields, keeping only groups with count >= minCount.
+// CountGroups uses the rule threshold; the engine uses minCount 1 to know
+// whether a group still has any matching event in the window.
+func (s *Store) CountGroupsFrom(ctx context.Context, r AlarmRule, from, to time.Time, minCount int) ([]GroupCount, error) {
 	if err := validateRule(r); err != nil {
 		return nil, fmt.Errorf("count groups: %w", err)
 	}
@@ -333,7 +346,7 @@ func (s *Store) CountGroups(ctx context.Context, r AlarmRule, from, to time.Time
 	filterConds, filterArgs := alarmFilterConditions(r.Filter)
 	conds = append(conds, filterConds...)
 	args = append(args, filterArgs...)
-	args = append(args, r.Threshold)
+	args = append(args, minCount)
 	list := strings.Join(cols, ", ")
 	rows, err := s.db.QueryContext(ctx, "SELECT "+list+", COUNT(*), MAX(occurred_at) FROM audit_events WHERE "+
 		strings.Join(conds, " AND ")+" GROUP BY "+list+" HAVING COUNT(*) >= ? ORDER BY "+list, args...)
@@ -366,6 +379,41 @@ func (s *Store) CountGroups(ctx context.Context, r AlarmRule, from, to time.Time
 		return nil, fmt.Errorf("iterate groups of rule %s: %w", r.ID, err)
 	}
 	return out, nil
+}
+
+// FirstGroupEvent returns the earliest matching event of the group in [from, to),
+// or the zero time when there is none. The engine uses it to prove whether a
+// rule window after an incident was closed had no event at all.
+func (s *Store) FirstGroupEvent(ctx context.Context, r AlarmRule, groupKey string, from, to time.Time) (time.Time, error) {
+	if err := validateRule(r); err != nil {
+		return time.Time{}, fmt.Errorf("first group event: %w", err)
+	}
+	var values map[string]string
+	if err := json.Unmarshal([]byte(groupKey), &values); err != nil {
+		return time.Time{}, fmt.Errorf("decode group key %s: %w", groupKey, err)
+	}
+	conds := []string{"occurred_at >= ?", "occurred_at < ?"}
+	args := []any{from.UTC().Format(timeLayout), to.UTC().Format(timeLayout)}
+	filterConds, filterArgs := alarmFilterConditions(r.Filter)
+	conds = append(conds, filterConds...)
+	args = append(args, filterArgs...)
+	for _, field := range r.GroupBy {
+		conds = append(conds, "COALESCE("+groupColumns[field]+", '') = ?")
+		args = append(args, values[field])
+	}
+	var first sql.NullString
+	if err := s.db.QueryRowContext(ctx, "SELECT MIN(occurred_at) FROM audit_events WHERE "+
+		strings.Join(conds, " AND "), args...).Scan(&first); err != nil {
+		return time.Time{}, fmt.Errorf("first group event of rule %s: %w", r.ID, err)
+	}
+	if !first.Valid {
+		return time.Time{}, nil
+	}
+	t, err := time.Parse(timeLayout, first.String)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("parse first group event of rule %s: %w", r.ID, err)
+	}
+	return t, nil
 }
 
 var alarmPreviewRanges = map[string]time.Duration{
@@ -605,6 +653,62 @@ func (s *Store) AckIncidentBy(ctx context.Context, id, by string, at time.Time) 
 
 func nullIfEmpty(v string) sql.NullString { return sql.NullString{String: v, Valid: v != ""} }
 
+// LatestIncident returns the newest incident for a rule and group key, whatever
+// its status, or nil when that rule has no incident for the group. It is the
+// bounded (LIMIT 1) lookup the engine uses to decide whether a breach may
+// reopen an incident.
+func (s *Store) LatestIncident(ctx context.Context, ruleID, groupKey string) (*Incident, error) {
+	is, err := s.queryIncidentsSuffix(ctx, "WHERE rule_id = ? AND group_key = ?", " DESC LIMIT 1", ruleID, groupKey)
+	if err != nil {
+		return nil, err
+	}
+	if len(is) == 0 {
+		return nil, nil
+	}
+	return &is[0], nil
+}
+
+// ListLatestResolvedIncidents returns up to limit resolved incidents that are the
+// newest incident of their rule and group key, newest first. The engine scans
+// them to record cleared_at when a group is no longer breaching; the limit keeps
+// the per-tick work bounded.
+func (s *Store) ListLatestResolvedIncidents(ctx context.Context, ruleID string, limit int) ([]Incident, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	return s.queryIncidentsSuffix(ctx, `WHERE rule_id = ? AND status = ? AND NOT EXISTS (
+		SELECT 1 FROM alarm_incidents j
+		WHERE j.rule_id = alarm_incidents.rule_id AND j.group_key = alarm_incidents.group_key
+		AND (j.opened_at > alarm_incidents.opened_at
+			OR (j.opened_at = alarm_incidents.opened_at AND j.id > alarm_incidents.id)))`,
+		" LIMIT ?", ruleID, IncidentResolved, limit)
+}
+
+// ContinueIncident refreshes event_count and last_event_at of a resolved
+// incident whose group keeps breaching. The incident stays resolved (no new
+// notification), but the operator sees the ongoing events.
+func (s *Store) ContinueIncident(ctx context.Context, id string, count int, lastEventAt time.Time) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE alarm_incidents SET event_count = ?, last_event_at = ?
+		WHERE id = ? AND status = ?`, count, lastEventAt.UTC().Format(timeLayout), id, IncidentResolved)
+	return requireOne(res, err, "continue incident "+id)
+}
+
+// MarkIncidentCleared records when a resolved incident's group first stopped
+// breaching. Repeating it keeps the first timestamp.
+func (s *Store) MarkIncidentCleared(ctx context.Context, id string, at time.Time) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE alarm_incidents SET cleared_at = COALESCE(cleared_at, ?)
+		WHERE id = ? AND status = ?`, at.UTC().Format(timeLayout), id, IncidentResolved)
+	return requireOne(res, err, "mark incident "+id+" cleared")
+}
+
+// MarkIncidentEscalated records the single "still happening" notification of a
+// resolved incident. Repeating it keeps the first timestamp.
+func (s *Store) MarkIncidentEscalated(ctx context.Context, id string, at time.Time) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE alarm_incidents SET escalated_at = COALESCE(escalated_at, ?)
+		WHERE id = ? AND status = ?`, at.UTC().Format(timeLayout), id, IncidentResolved)
+	return requireOne(res, err, "mark incident "+id+" escalated")
+}
+
 // MarkIncidentNotified records when a notification was sent for an incident.
 func (s *Store) MarkIncidentNotified(ctx context.Context, id string, at time.Time) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE alarm_incidents SET notified_at = ? WHERE id = ?`,
@@ -675,9 +779,15 @@ func (s *Store) GetIncident(ctx context.Context, id string) (Incident, error) {
 }
 
 func (s *Store) queryIncidents(ctx context.Context, where string, args ...any) ([]Incident, error) {
+	return s.queryIncidentsSuffix(ctx, where, "", args...)
+}
+
+// queryIncidentsSuffix is queryIncidents plus a SQL suffix (LIMIT) after the
+// fixed ordering, so every incident read shares one shape.
+func (s *Store) queryIncidentsSuffix(ctx context.Context, where, suffix string, args ...any) ([]Incident, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, rule_id, group_key, status, event_count, opened_at, last_event_at, closed_at, notified_at,
-		acknowledged_by, acknowledged_at, resolved_by, resolved_at
-		FROM alarm_incidents `+where+" ORDER BY opened_at DESC, id", args...)
+		acknowledged_by, acknowledged_at, resolved_by, resolved_at, cleared_at, escalated_at
+		FROM alarm_incidents `+where+" ORDER BY opened_at DESC, id"+suffix, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list incidents: %w", err)
 	}
@@ -686,9 +796,9 @@ func (s *Store) queryIncidents(ctx context.Context, where string, args ...any) (
 	for rows.Next() {
 		var i Incident
 		var opened, last string
-		var closed, notified, ackBy, ackAt, resBy, resAt sql.NullString
+		var closed, notified, ackBy, ackAt, resBy, resAt, cleared, escalated sql.NullString
 		if err := rows.Scan(&i.ID, &i.RuleID, &i.GroupKey, &i.Status, &i.EventCount, &opened, &last, &closed, &notified,
-			&ackBy, &ackAt, &resBy, &resAt); err != nil {
+			&ackBy, &ackAt, &resBy, &resAt, &cleared, &escalated); err != nil {
 			return nil, fmt.Errorf("scan incident: %w", err)
 		}
 		if i.OpenedAt, err = time.Parse(timeLayout, opened); err != nil {
@@ -721,6 +831,12 @@ func (s *Store) queryIncidents(ctx context.Context, where string, args ...any) (
 			return nil, err
 		}
 		if i.ResolvedAt, err = parseOptTime(resAt, "resolved_at", i.ID); err != nil {
+			return nil, err
+		}
+		if i.ClearedAt, err = parseOptTime(cleared, "cleared_at", i.ID); err != nil {
+			return nil, err
+		}
+		if i.EscalatedAt, err = parseOptTime(escalated, "escalated_at", i.ID); err != nil {
 			return nil, err
 		}
 		out = append(out, i)

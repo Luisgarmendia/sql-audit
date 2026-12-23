@@ -217,6 +217,11 @@ func TestDeliverEmailRetryPolicy(t *testing.T) {
 		if !strings.Contains(f.delivered[0], "Subject: [SQL Audit] Test notification") || !strings.Contains(f.delivered[0], "To: a@x.com, b@x.com") {
 			t.Fatalf("message = %q", f.delivered[0])
 		}
+		for _, want := range []string{"Content-Type: multipart/alternative", "Content-Type: text/plain; charset=utf-8", "Content-Type: text/html; charset=utf-8"} {
+			if !strings.Contains(f.delivered[0], want) {
+				t.Fatalf("message lacks %q: %q", want, f.delivered[0])
+			}
+		}
 	})
 	t.Run("temporary 4xx retried until ok", func(t *testing.T) {
 		f := newFakeSMTP(t, func(n int) string {

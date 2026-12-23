@@ -296,6 +296,131 @@ func TestAlarmNotificationsMigration(t *testing.T) {
 	})
 }
 
+func TestIncidentContinuationAfterResolution(t *testing.T) {
+	ctx := context.Background()
+	s := openAlarmStore(t)
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	r, err := s.CreateRule(ctx, AlarmRule{Name: "r", GroupBy: []string{"principal"}, Threshold: 1,
+		WindowSeconds: 60, NotifyChannel: "log", Enabled: true}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	latest, err := s.LatestIncident(ctx, r.ID, "k1")
+	if err != nil || latest != nil {
+		t.Fatalf("latest before any incident = %+v, %v", latest, err)
+	}
+	inc, err := s.OpenIncident(ctx, r.ID, "k1", 5, now, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	latest, err = s.LatestIncident(ctx, r.ID, "k1")
+	if err != nil || latest == nil || latest.ID != inc.ID || latest.Status != IncidentOpen {
+		t.Fatalf("latest open = %+v, %v", latest, err)
+	}
+	// Continuation only applies to a resolved incident.
+	if err := s.ContinueIncident(ctx, inc.ID, 9, now.Add(time.Minute)); !errors.Is(err, ErrAlarmNotFound) {
+		t.Fatalf("continue open err = %v, want ErrAlarmNotFound", err)
+	}
+	if err := s.MarkIncidentCleared(ctx, inc.ID, now); !errors.Is(err, ErrAlarmNotFound) {
+		t.Fatalf("clear open err = %v, want ErrAlarmNotFound", err)
+	}
+	resolvedAt := now.Add(2 * time.Minute)
+	if err := s.ResolveIncidentBy(ctx, inc.ID, "operator", resolvedAt); err != nil {
+		t.Fatal(err)
+	}
+	continued := now.Add(3 * time.Minute)
+	if err := s.ContinueIncident(ctx, inc.ID, 9, continued); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetIncident(ctx, inc.ID)
+	if err != nil || got.Status != IncidentResolved || got.EventCount != 9 || !got.LastEventAt.Equal(continued) {
+		t.Fatalf("continued incident = %+v, %v", got, err)
+	}
+	firstClear := now.Add(4 * time.Minute)
+	if err := s.MarkIncidentCleared(ctx, inc.ID, firstClear); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkIncidentCleared(ctx, inc.ID, now.Add(5*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.GetIncident(ctx, inc.ID)
+	if got.ClearedAt == nil || !got.ClearedAt.Equal(firstClear) {
+		t.Fatalf("cleared_at = %v, want first %v", got.ClearedAt, firstClear)
+	}
+	firstEscalation := now.Add(6 * time.Minute)
+	if err := s.MarkIncidentEscalated(ctx, inc.ID, firstEscalation); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkIncidentEscalated(ctx, inc.ID, now.Add(7*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.GetIncident(ctx, inc.ID)
+	if got.EscalatedAt == nil || !got.EscalatedAt.Equal(firstEscalation) {
+		t.Fatalf("escalated_at = %v, want first %v", got.EscalatedAt, firstEscalation)
+	}
+	// A newer incident for the same group becomes the latest.
+	inc2, err := s.OpenIncident(ctx, r.ID, "k1", 5, now.Add(8*time.Minute), now.Add(8*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	latest, err = s.LatestIncident(ctx, r.ID, "k1")
+	if err != nil || latest == nil || latest.ID != inc2.ID {
+		t.Fatalf("latest after reopen = %+v, %v", latest, err)
+	}
+	if other, err := s.LatestIncident(ctx, r.ID, "other"); err != nil || other != nil {
+		t.Fatalf("latest other group = %+v, %v", other, err)
+	}
+}
+
+func TestListLatestResolvedIncidents(t *testing.T) {
+	ctx := context.Background()
+	s := openAlarmStore(t)
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	r, err := s.CreateRule(ctx, AlarmRule{Name: "r", GroupBy: []string{"principal"}, Threshold: 1,
+		WindowSeconds: 60, NotifyChannel: "log", Enabled: true}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := func(key string, at time.Time) Incident {
+		t.Helper()
+		inc, err := s.OpenIncident(ctx, r.ID, key, 1, at, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return inc
+	}
+	resolve := func(inc Incident, at time.Time) {
+		t.Helper()
+		if err := s.ResolveIncident(ctx, inc.ID, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := open("k1", now)
+	resolve(a, now.Add(time.Minute))
+	b := open("k1", now.Add(5*time.Minute))
+	resolve(b, now.Add(6*time.Minute))
+	c := open("k2", now.Add(2*time.Minute))
+	resolve(c, now.Add(2*time.Minute))
+	_ = open("k2", now.Add(6*time.Minute)) // latest for k2 is active, so k2 is not listed
+	e := open("k3", now.Add(3*time.Minute))
+	resolve(e, now.Add(3*time.Minute))
+
+	all, err := s.ListLatestResolvedIncidents(ctx, r.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 2 || all[0].ID != b.ID || all[1].ID != e.ID {
+		t.Fatalf("latest resolved = %+v, want %s then %s", all, b.ID, e.ID)
+	}
+	one, err := s.ListLatestResolvedIncidents(ctx, r.ID, 1)
+	if err != nil || len(one) != 1 || one[0].ID != b.ID {
+		t.Fatalf("limited latest resolved = %+v, %v", one, err)
+	}
+	if none, err := s.ListLatestResolvedIncidents(ctx, r.ID, 0); err != nil || none != nil {
+		t.Fatalf("zero limit = %+v, %v", none, err)
+	}
+}
+
 func TestAlarmRuleSilenceMinutes(t *testing.T) {
 	ctx := context.Background()
 	s := openAlarmStore(t)
@@ -703,4 +828,80 @@ func TestUpdateRule(t *testing.T) {
 			t.Fatalf("rejected update changed the rule: %+v, %v", stored, err)
 		}
 	})
+}
+
+func TestCountGroupsFromMinCount(t *testing.T) {
+	ctx := context.Background()
+	s := openAlarmStore(t)
+	now := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+	var seq uint64
+	add := func(princ string, n int) {
+		for i := 0; i < n; i++ {
+			seq++
+			seedPreviewAlarmEvent(t, s, fmt.Sprintf("c%d", seq), seq, now.Add(-time.Duration(i+1)*time.Second),
+				"i1", "login", "LOGIN_FAILED", princ)
+		}
+	}
+	add("alice", 3)
+	add("bob", 5)
+	rule := AlarmRule{Name: "r", Filter: AlarmFilter{Category: "login", Action: "LOGIN_FAILED"},
+		GroupBy: []string{"principal"}, Threshold: 5, WindowSeconds: 600}
+	breaching, err := s.CountGroups(ctx, rule, now.Add(-10*time.Minute), now)
+	if err != nil || len(breaching) != 1 || breaching[0].Count != 5 {
+		t.Fatalf("thresholded groups = %+v, %v", breaching, err)
+	}
+	seen, err := s.CountGroupsFrom(ctx, rule, now.Add(-10*time.Minute), now, 1)
+	if err != nil || len(seen) != 2 {
+		t.Fatalf("min-count groups = %+v, %v", seen, err)
+	}
+	var aliceCount, bobCount int
+	for _, g := range seen {
+		switch g.Key {
+		case `{"principal":"alice"}`:
+			aliceCount = g.Count
+		case `{"principal":"bob"}`:
+			bobCount = g.Count
+		}
+	}
+	if aliceCount != 3 || bobCount != 5 {
+		t.Fatalf("min-count groups = %+v, want alice 3 and bob 5", seen)
+	}
+}
+
+func TestFirstGroupEvent(t *testing.T) {
+	ctx := context.Background()
+	s := openAlarmStore(t)
+	now := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+	var seq uint64
+	add := func(princ string, n int, end time.Time) {
+		for i := 0; i < n; i++ {
+			seq++
+			seedPreviewAlarmEvent(t, s, fmt.Sprintf("c%d", seq), seq, end.Add(-time.Duration(i)*time.Minute),
+				"i1", "login", "LOGIN_FAILED", princ)
+		}
+	}
+	add("alice", 2, now.Add(-30*time.Minute))
+	add("alice", 2, now.Add(-5*time.Minute))
+	add("bob", 2, now.Add(-20*time.Minute))
+	rule := AlarmRule{Name: "r", Filter: AlarmFilter{Category: "login", Action: "LOGIN_FAILED"},
+		GroupBy: []string{"principal"}, Threshold: 5, WindowSeconds: 600}
+
+	first, err := s.FirstGroupEvent(ctx, rule, `{"principal":"alice"}`, now.Add(-time.Hour), now)
+	if err != nil || !first.Equal(now.Add(-31*time.Minute)) {
+		t.Fatalf("alice first = %v, %v, want %v", first, err, now.Add(-31*time.Minute))
+	}
+	// The range is half-open: events at or after from are included.
+	first, err = s.FirstGroupEvent(ctx, rule, `{"principal":"alice"}`, now.Add(-29*time.Minute), now)
+	if err != nil || !first.Equal(now.Add(-6*time.Minute)) {
+		t.Fatalf("alice in range = %v, %v, want %v", first, err, now.Add(-6*time.Minute))
+	}
+	// No matching event of the group in range: zero time, no error.
+	first, err = s.FirstGroupEvent(ctx, rule, `{"principal":"carol"}`, now.Add(-time.Hour), now)
+	if err != nil || !first.IsZero() {
+		t.Fatalf("carol first = %v, %v, want zero", first, err)
+	}
+	// A malformed group key is an error, not a silent empty result.
+	if _, err := s.FirstGroupEvent(ctx, rule, `not json`, now.Add(-time.Hour), now); err == nil {
+		t.Fatal("expected an error for a malformed group key")
+	}
 }
