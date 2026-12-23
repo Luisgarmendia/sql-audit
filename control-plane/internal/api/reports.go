@@ -102,7 +102,7 @@ type reportDecisionResponse struct {
 	Comment   string  `json:"comment"`
 	Author    string  `json:"author"`
 	CreatedAt string  `json:"created_at"`
-	// Omitted when the request names no zone.
+	// Omitted in the POST answer, which has no zone.
 	RangeFromLocal *string `json:"range_from_local,omitempty"`
 	RangeToLocal   *string `json:"range_to_local,omitempty"`
 	CreatedAtLocal string  `json:"created_at_local,omitempty"`
@@ -201,15 +201,28 @@ func localTimePtr(t time.Time, loc *time.Location) *string {
 }
 
 // reportWindow resolves the period parameters shared by the report endpoints.
-func (s *server) reportWindow(q url.Values) (reports.Window, error) {
+// Its parameter errors are reportInputError.
+func (s *server) reportWindow(ctx context.Context, q url.Values) (reports.Window, error) {
+	_, zone, err := s.requestZone(ctx, q.Get("timezone"))
+	if err != nil {
+		return reports.Window{}, err
+	}
 	given := func(name string) bool { return strings.TrimSpace(q.Get(name)) != "" }
 	if given("from_day") || given("to_day") {
 		if given("range") || given("from") || given("to") {
-			return reports.Window{}, errors.New("from_day and to_day cannot be combined with range, from or to")
+			return reports.Window{}, reportInput(errors.New("from_day and to_day cannot be combined with range, from or to"))
 		}
-		return reports.DayWindow(q.Get("from_day"), q.Get("to_day"), q.Get("timezone"))
+		w, err := reports.DayWindow(q.Get("from_day"), q.Get("to_day"), zone)
+		if err != nil {
+			return w, reportInput(err)
+		}
+		return w, nil
 	}
-	return reports.ResolveWindow(q.Get("range"), q.Get("from"), q.Get("to"), q.Get("timezone"), s.now)
+	w, err := reports.ResolveWindow(q.Get("range"), q.Get("from"), q.Get("to"), zone, s.now)
+	if err != nil {
+		return w, reportInput(err)
+	}
+	return w, nil
 }
 
 func summaryResponse(sm store.ReportSummary, loc *time.Location) reportSummaryResponse {
@@ -324,9 +337,9 @@ func (s *server) loadPrincipalReport(ctx context.Context, q url.Values) (reportP
 	if err := reports.ValidatePrincipal(principal); err != nil {
 		return reportPrincipalResponse{}, reportInput(err)
 	}
-	win, err := s.reportWindow(q)
+	win, err := s.reportWindow(ctx, q)
 	if err != nil {
-		return reportPrincipalResponse{}, reportInput(err)
+		return reportPrincipalResponse{}, err
 	}
 	rep, err := s.store.ReportPrincipal(ctx, store.ReportPrincipalParams{
 		Principal: principal, InstanceID: strings.TrimSpace(q.Get("instance")), From: win.Current.From, To: win.Current.To,
@@ -362,9 +375,9 @@ func (s *server) loadInstanceReport(ctx context.Context, q url.Values) (reportIn
 	if err := reports.RejectUnknown(q, "instance", "from", "to", "from_day", "to_day", "range", "timezone"); err != nil {
 		return reportInstanceResponse{}, reportInput(err)
 	}
-	win, err := s.reportWindow(q)
+	win, err := s.reportWindow(ctx, q)
 	if err != nil {
-		return reportInstanceResponse{}, reportInput(err)
+		return reportInstanceResponse{}, err
 	}
 	rep, err := s.store.ReportInstance(ctx, store.ReportInstanceParams{
 		InstanceID: strings.TrimSpace(q.Get("instance")), From: win.Current.From, To: win.Current.To,
@@ -402,9 +415,9 @@ func (s *server) loadRiskReport(ctx context.Context, q url.Values) (riskReportRe
 	if err := reports.ValidatePreset(preset); err != nil {
 		return riskReportResponse{}, reportInput(err)
 	}
-	win, err := s.reportWindow(q)
+	win, err := s.reportWindow(ctx, q)
 	if err != nil {
-		return riskReportResponse{}, reportInput(err)
+		return riskReportResponse{}, err
 	}
 	rep, err := s.store.ReportRisk(ctx, store.ReportRiskParams{
 		Preset: preset, InstanceID: strings.TrimSpace(q.Get("instance")), From: win.Current.From, To: win.Current.To,
@@ -474,13 +487,10 @@ func (s *server) listReportDecisions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	var loc *time.Location
-	if q.Has("timezone") {
-		var err error
-		if loc, _, err = reports.Location(q.Get("timezone")); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
+	loc, _, err := s.requestZone(r.Context(), q.Get("timezone"))
+	if err != nil {
+		s.writeReportError(w, err, "list report decisions failed")
+		return
 	}
 	f := store.ReportDecisionFilter{Scope: strings.TrimSpace(q.Get("scope")), Subject: strings.TrimSpace(q.Get("subject")), Status: strings.TrimSpace(q.Get("status"))}
 	if f.Scope != "" && !validDecisionScope(f.Scope) {

@@ -50,6 +50,7 @@ var routePolicy = map[string]struct{ public, viewerGET, viewerPOST bool }{
 	"/api/settings/smtp":               {},
 	"/api/settings/smtp/test":          {},
 	"/api/settings/health":             {},
+	"/api/settings/timezone":           {viewerGET: true},
 	"/api/notification-channels":       {},
 	"/api/notification-channels/":      {},
 	"/api/notification-deliveries":     {},
