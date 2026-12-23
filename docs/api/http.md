@@ -274,8 +274,9 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   activate build a rule from a template and the adjustments in the body. Full
   contract: [alert catalog](../features/alert-catalog/README.md).
 - **Rule conditions** (alert-catalog S6). Optional `after_failures`
-  `{"count": 5, "window_seconds": 300}` and `outside_schedule`
-  `{"days": ["mon"], "from": "08:00", "to": "18:00"}` on create, `POST
+  `{"count": 5, "window_seconds": 300}`, `outside_schedule`
+  `{"days": ["mon"], "from": "08:00", "to": "18:00"}`, `first_seen`
+  `{"learning_days": 7}` and `rows_over` (a number) on create, `POST
   /api/alarm-rules/preview`, rule and template responses and the incident
   detail rule; absent when unset. On `PUT` an omitted field keeps the stored
   value, `null` removes it and an object replaces it. Semantics, validation

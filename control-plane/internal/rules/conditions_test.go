@@ -256,43 +256,6 @@ func TestPlainRuleResolveUnchanged(t *testing.T) {
 	}
 }
 
-func TestConditionalRuleSilenceAndEscalation(t *testing.T) {
-	ctx := context.Background()
-	t.Run("silence", func(t *testing.T) {
-		f := newFixture(t)
-		r := f.activate("offhours", TemplateInputs{SilenceMinutes: 600})
-		rec := &recorder{}
-		f.add("permission", "ADD_MEMBER", "alice", "h", true, now.Add(-time.Minute))
-		f.tick(rec, now)
-		f.tick(rec, now.Add(2*time.Hour)) // resolves and clears
-		f.add("permission", "ADD_MEMBER", "alice", "h", true, now.Add(3*time.Hour))
-		f.tick(rec, now.Add(3*time.Hour+time.Minute))
-		if len(f.incidents(r)) != 2 || rec.count() != 1 {
-			t.Fatalf("incidents = %d notifications = %d, want 2 and 1", len(f.incidents(r)), rec.count())
-		}
-	})
-	t.Run("escalation", func(t *testing.T) {
-		f := newFixture(t)
-		r := f.activate("offhours", TemplateInputs{})
-		rec := &recorder{}
-		// 2026-02-28 is a Saturday: the whole run is outside the schedule
-		start := time.Date(2026, 2, 28, 7, 0, 0, 0, time.UTC)
-		for i := range 60 { // every 30 minutes for 30 hours
-			at := start.Add(time.Duration(i) * 30 * time.Minute)
-			f.add("permission", "ADD_MEMBER", "alice", "h", true, at)
-			f.tick(rec, at.Add(time.Minute))
-			if i == 0 {
-				if err := f.s.ResolveIncidentBy(ctx, f.incidents(r)[0].ID, "ana", at.Add(2*time.Minute)); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
-		if len(f.incidents(r)) != 1 || rec.count() != 2 || rec.ns[1].Subject != "sigue ocurriendo" {
-			t.Fatalf("incidents = %d notifications = %+v", len(f.incidents(r)), rec.ns)
-		}
-	})
-}
-
 func TestOutsideSchedule(t *testing.T) {
 	utc := func(month time.Month, day, hour, min, sec int) time.Time {
 		return time.Date(2026, month, day, hour, min, sec, 0, time.UTC)

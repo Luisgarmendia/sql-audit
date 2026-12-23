@@ -69,9 +69,16 @@ type AlarmRule struct {
 	AfterFailures *AlarmFailures
 	// OutsideSchedule, when set, counts only events outside this weekly schedule.
 	OutsideSchedule *AlarmSchedule
+	// FirstSeen, when set, counts only first logins of a principal from a host.
+	FirstSeen *AlarmFirstSeen
+	// RowsOver, when set, counts only statements with more rows than this.
+	RowsOver *int
 	// TimeZone is the zone OutsideSchedule is read in. It is not stored: the
 	// caller sets the platform zone before counting events.
 	TimeZone *time.Location
+	// history, set by previews, replaces what FirstSeen learnt with the ids of
+	// the events it would have alerted.
+	history string
 }
 
 // Incident is an alarm occurrence for one rule and group key.
@@ -192,17 +199,17 @@ func (s *Store) CreateRule(ctx context.Context, r AlarmRule, now time.Time) (Ala
 	if err != nil {
 		return AlarmRule{}, fmt.Errorf("encode group_by: %w", err)
 	}
-	failures, schedule, err := encodeConditions(r)
+	failures, schedule, firstSeen, err := encodeConditions(r)
 	if err != nil {
 		return AlarmRule{}, err
 	}
 	r.ID, r.CreatedAt = id, now.UTC()
 	_, err = s.db.ExecContext(ctx, `INSERT INTO alarm_rules (id, name, filter, group_by, threshold,
 		window_seconds, silence_minutes, notify_channel, notify_target, enabled, created_at, template_key,
-		after_failures, outside_schedule)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		after_failures, outside_schedule, first_seen, rows_over)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.ID, r.Name, string(filter), string(groupBy), r.Threshold, r.WindowSeconds, r.SilenceMinutes,
-		r.NotifyChannel, r.NotifyTarget, r.Enabled, r.CreatedAt.Format(timeLayout), nullIfEmpty(r.TemplateID), failures, schedule)
+		r.NotifyChannel, r.NotifyTarget, r.Enabled, r.CreatedAt.Format(timeLayout), nullIfEmpty(r.TemplateID), failures, schedule, firstSeen, r.RowsOver)
 	// ids are random, so only the template index can be violated
 	if r.TemplateID != "" && isUniqueViolation(err) {
 		return AlarmRule{}, fmt.Errorf("create alarm rule from template %s: %w", r.TemplateID, ErrTemplateActive)
@@ -227,16 +234,16 @@ func (s *Store) UpdateRule(ctx context.Context, r AlarmRule) (AlarmRule, error) 
 	if err != nil {
 		return AlarmRule{}, fmt.Errorf("encode group_by: %w", err)
 	}
-	failures, schedule, err := encodeConditions(r)
+	failures, schedule, firstSeen, err := encodeConditions(r)
 	if err != nil {
 		return AlarmRule{}, err
 	}
 	res, err := s.db.ExecContext(ctx, `UPDATE alarm_rules SET name = ?, filter = ?, group_by = ?, threshold = ?,
 		window_seconds = ?, silence_minutes = ?, notify_channel = ?, notify_target = ?, enabled = ?,
-		after_failures = ?, outside_schedule = ?
+		after_failures = ?, outside_schedule = ?, first_seen = ?, rows_over = ?
 		WHERE id = ?`,
 		r.Name, string(filter), string(groupBy), r.Threshold, r.WindowSeconds, r.SilenceMinutes,
-		r.NotifyChannel, r.NotifyTarget, r.Enabled, failures, schedule, r.ID)
+		r.NotifyChannel, r.NotifyTarget, r.Enabled, failures, schedule, firstSeen, r.RowsOver, r.ID)
 	if err := requireOne(res, err, "update alarm rule "+r.ID); err != nil {
 		return AlarmRule{}, err
 	}
@@ -263,7 +270,7 @@ func (s *Store) GetRule(ctx context.Context, id string) (AlarmRule, error) {
 func (s *Store) queryRules(ctx context.Context, where string, args ...any) ([]AlarmRule, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, name, filter, group_by, threshold, window_seconds,
 		silence_minutes, notify_channel, notify_target, enabled, created_at, COALESCE(template_key, ''),
-		after_failures, outside_schedule FROM alarm_rules `+where+` ORDER BY created_at, id`, args...)
+		after_failures, outside_schedule, first_seen, rows_over FROM alarm_rules `+where+` ORDER BY created_at, id`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list alarm rules: %w", err)
 	}
@@ -272,10 +279,11 @@ func (s *Store) queryRules(ctx context.Context, where string, args ...any) ([]Al
 	for rows.Next() {
 		var r AlarmRule
 		var filter, groupBy, created string
-		var failures, schedule sql.NullString
+		var failures, schedule, firstSeen sql.NullString
+		var rowsOver sql.NullInt64
 		if err := rows.Scan(&r.ID, &r.Name, &filter, &groupBy, &r.Threshold, &r.WindowSeconds,
 			&r.SilenceMinutes, &r.NotifyChannel, &r.NotifyTarget, &r.Enabled, &created, &r.TemplateID,
-			&failures, &schedule); err != nil {
+			&failures, &schedule, &firstSeen, &rowsOver); err != nil {
 			return nil, fmt.Errorf("scan alarm rule: %w", err)
 		}
 		if err := json.Unmarshal([]byte(filter), &r.Filter); err != nil {
@@ -294,6 +302,15 @@ func (s *Store) queryRules(ctx context.Context, where string, args ...any) ([]Al
 				return nil, fmt.Errorf("decode outside_schedule of rule %s: %w", r.ID, err)
 			}
 		}
+		if firstSeen.Valid {
+			if err := json.Unmarshal([]byte(firstSeen.String), &r.FirstSeen); err != nil {
+				return nil, fmt.Errorf("decode first_seen of rule %s: %w", r.ID, err)
+			}
+		}
+		if rowsOver.Valid {
+			n := int(rowsOver.Int64)
+			r.RowsOver = &n
+		}
 		if r.CreatedAt, err = time.Parse(timeLayout, created); err != nil {
 			return nil, fmt.Errorf("parse created_at of rule %s: %w", r.ID, err)
 		}
@@ -305,14 +322,17 @@ func (s *Store) queryRules(ctx context.Context, where string, args ...any) ([]Al
 	return out, nil
 }
 
-func encodeConditions(r AlarmRule) (failures, schedule any, err error) {
+func encodeConditions(r AlarmRule) (failures, schedule, firstSeen any, err error) {
 	if failures, err = optionalJSON(r.AfterFailures); err != nil {
-		return nil, nil, fmt.Errorf("encode after_failures: %w", err)
+		return nil, nil, nil, fmt.Errorf("encode after_failures: %w", err)
 	}
 	if schedule, err = optionalJSON(r.OutsideSchedule); err != nil {
-		return nil, nil, fmt.Errorf("encode outside_schedule: %w", err)
+		return nil, nil, nil, fmt.Errorf("encode outside_schedule: %w", err)
 	}
-	return failures, schedule, nil
+	if firstSeen, err = optionalJSON(r.FirstSeen); err != nil {
+		return nil, nil, nil, fmt.Errorf("encode first_seen: %w", err)
+	}
+	return failures, schedule, firstSeen, nil
 }
 
 func requireOne(res sql.Result, err error, what string) error {
@@ -354,6 +374,15 @@ func (s *Store) DeleteRule(ctx context.Context, id string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM incident_notes WHERE incident_id IN
 		(SELECT id FROM alarm_incidents WHERE rule_id = ?)`, id); err != nil {
 		return fmt.Errorf("delete incident notes of rule %s: %w", id, err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM alarm_incident_events WHERE incident_id IN
+		(SELECT id FROM alarm_incidents WHERE rule_id = ?)`, id); err != nil {
+		return fmt.Errorf("delete covered events of rule %s: %w", id, err)
+	}
+	for _, table := range []string{"alarm_first_seen", "alarm_first_seen_state"} {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE rule_id = ?`, id); err != nil {
+			return fmt.Errorf("delete %s of rule %s: %w", table, id, err)
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM alarm_incidents WHERE rule_id = ?`, id); err != nil {
 		return fmt.Errorf("delete incidents of rule %s: %w", id, err)
@@ -552,6 +581,11 @@ func (s *Store) PreviewAlarmRule(ctx context.Context, r AlarmRule, rng string, n
 	from, to, err := s.alarmPreviewRange(ctx, r.Filter, rng, now)
 	if err != nil {
 		return AlarmPreview{}, err
+	}
+	if r.FirstSeen != nil {
+		if r.history, err = s.firstSeenHistory(ctx, r); err != nil {
+			return AlarmPreview{}, fmt.Errorf("preview alarm rule: %w", err)
+		}
 	}
 	totalWhere, totalArgs := eventConditions(EventFilter{From: from, To: to}, false)
 	var total int64

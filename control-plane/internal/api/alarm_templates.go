@@ -34,6 +34,9 @@ type alarmTemplateResponse struct {
 type coverageGapResponse struct {
 	InstanceID        string   `json:"instance_id"`
 	MissingCategories []string `json:"missing_categories"`
+	// MissingData lists data the template needs that the instance has not sent:
+	// "row_counts".
+	MissingData []string `json:"missing_data,omitempty"`
 }
 
 type templateRequest struct {
@@ -57,6 +60,11 @@ func (s *server) handleAlarmTemplates(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "list instance categories failed", err)
 		return
 	}
+	withRows, err := s.store.InstancesWithRowCounts(r.Context())
+	if err != nil {
+		s.internalError(w, "list instances with row counts failed", err)
+		return
+	}
 	active := make(map[string]store.AlarmRule, len(stored))
 	for _, x := range stored {
 		if x.TemplateID != "" {
@@ -70,7 +78,11 @@ func (s *server) handleAlarmTemplates(w http.ResponseWriter, r *http.Request) {
 			Key: t.ID, Name: t.Name, Explanation: t.Explanation, Severity: t.Severity,
 			Filter: t.Filter, GroupBy: t.GroupBy, Threshold: t.Threshold, WindowSeconds: t.WindowSeconds,
 			Categories: t.Categories, Inputs: t.Inputs(), CoverageGaps: coverageGaps(t.Categories, categories),
-			ruleConditionsJSON: ruleConditionsJSON{AfterFailures: t.AfterFailures, OutsideSchedule: t.OutsideSchedule},
+			ruleConditionsJSON: ruleConditionsJSON{AfterFailures: t.AfterFailures, OutsideSchedule: t.OutsideSchedule,
+				FirstSeen: t.FirstSeen, RowsOver: t.RowsOver},
+		}
+		if t.RowsOver != nil {
+			resp.CoverageGaps = rowCountGaps(resp.CoverageGaps, categories, withRows)
 		}
 		if x, ok := active[t.ID]; ok {
 			resp.Active, resp.RuleID, resp.RuleEnabled = true, &x.ID, &x.Enabled
@@ -106,6 +118,24 @@ func coverageGaps(needed []string, instances map[string]string) []coverageGapRes
 		}
 	}
 	return out
+}
+
+// rowCountGaps adds to the category gaps the instances that have sent no row
+// count, so the alarm is not shown as covering them.
+func rowCountGaps(gaps []coverageGapResponse, instances map[string]string, withRows map[string]bool) []coverageGapResponse {
+	for _, id := range slices.Sorted(maps.Keys(instances)) {
+		if withRows[id] {
+			continue
+		}
+		i := slices.IndexFunc(gaps, func(g coverageGapResponse) bool { return g.InstanceID == id })
+		if i < 0 {
+			gaps = append(gaps, coverageGapResponse{InstanceID: id, MissingCategories: []string{}})
+			i = len(gaps) - 1
+		}
+		gaps[i].MissingData = []string{"row_counts"}
+	}
+	slices.SortFunc(gaps, func(a, b coverageGapResponse) int { return strings.Compare(a.InstanceID, b.InstanceID) })
+	return gaps
 }
 
 // handleAlarmTemplateAction serves POST /api/alarm-templates/{key}/preview and

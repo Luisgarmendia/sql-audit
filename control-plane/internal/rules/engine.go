@@ -49,8 +49,10 @@ func NewEngine(s *store.Store, router *Router) *Engine {
 // notifies) or updates the active one. A resolved incident whose group keeps
 // breaching is continued instead of reopened (no notification) until the group
 // clears; one escalation notification is sent when it keeps breaching past
-// ContinuingEscalation. Active incidents whose group has not breached the
-// threshold for a full window since its last event are resolved.
+// ContinuingEscalation. A rule with a condition instead reopens as soon as an
+// event its resolved incident does not cover matches, and never for the covered
+// ones. Active incidents whose group has not breached the threshold for a full
+// window since its last event are resolved.
 // A failing rule does not stop the others; errors are joined.
 func (e *Engine) Evaluate(ctx context.Context, now time.Time) error {
 	rules, err := e.store.ListRules(ctx)
@@ -84,6 +86,11 @@ func (e *Engine) Evaluate(ctx context.Context, now time.Time) error {
 
 func (e *Engine) evaluateRule(ctx context.Context, r store.AlarmRule, now time.Time) error {
 	window := time.Duration(r.WindowSeconds) * time.Second
+	if r.FirstSeen != nil {
+		if err := e.store.LearnFirstSeen(ctx, r, now.Add(-window), now); err != nil {
+			return err
+		}
+	}
 	// minCount 1 returns every group with any matching event, so a group that
 	// dipped below the threshold is not mistaken for a cleared condition.
 	seen, err := e.store.CountGroupsFrom(ctx, r, now.Add(-window), now, 1)
@@ -110,6 +117,10 @@ func (e *Engine) evaluateRule(ctx context.Context, r store.AlarmRule, now time.T
 		if inc, ok := byKey[g.Key]; ok {
 			if err := e.store.UpdateIncident(ctx, inc.ID, g.Count, g.LastEventAt); err != nil {
 				errs = append(errs, err)
+			} else if r.Conditional() {
+				if err := e.store.CoverIncident(ctx, r, inc.ID, g.Key, now.Add(-window), now); err != nil {
+					errs = append(errs, err)
+				}
 			}
 			continue
 		}
@@ -118,7 +129,17 @@ func (e *Engine) evaluateRule(ctx context.Context, r store.AlarmRule, now time.T
 			errs = append(errs, err)
 			continue
 		}
-		if latest != nil && latest.Status == store.IncidentResolved && latest.ClearedAt == nil {
+		resolvedBefore := latest != nil && latest.Status == store.IncidentResolved
+		if resolvedBefore && r.Conditional() {
+			// Its events never alert again; any other one does.
+			fresh, err := e.store.HasUncoveredEvent(ctx, r, latest.ID, g.Key, now.Add(-window), now)
+			if err != nil {
+				errs = append(errs, err)
+			}
+			if !fresh {
+				continue
+			}
+		} else if resolvedBefore && latest.ClearedAt == nil {
 			closed := latest.ClosedAt
 			if closed == nil {
 				closed = latest.ResolvedAt
@@ -137,12 +158,6 @@ func (e *Engine) evaluateRule(ctx context.Context, r store.AlarmRule, now time.T
 					continue
 				}
 				provenClear = first.IsZero() || !first.Before(closed.Add(window))
-				// A rule with conditions has a long window: the event already
-				// alerted is still in it, so no event since the close proves
-				// nothing and must not open the same alert again.
-				if r.AfterFailures != nil || r.OutsideSchedule != nil {
-					provenClear = !first.IsZero() && !first.Before(closed.Add(window))
-				}
 			}
 			if provenClear {
 				if err := e.store.MarkIncidentCleared(ctx, latest.ID, now); err != nil {
@@ -166,6 +181,11 @@ func (e *Engine) evaluateRule(ctx context.Context, r store.AlarmRule, now time.T
 		if err != nil {
 			errs = append(errs, err)
 			continue
+		}
+		if r.Conditional() {
+			if err := e.store.CoverIncident(ctx, r, inc.ID, g.Key, now.Add(-window), now); err != nil {
+				errs = append(errs, err)
+			}
 		}
 		if r.SilenceMinutes > 0 {
 			last, err := e.store.LastNotifiedAt(ctx, r.ID, g.Key)
