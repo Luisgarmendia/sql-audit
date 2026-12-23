@@ -400,10 +400,17 @@ func genServerSpec(g *scriptGen) error {
 	g.w("            WHERE s.name = " + nlit(serverSpecName) + " AND d.audit_action_name = w.group_name);\n")
 	g.w("    OPEN missing_groups;\n    FETCH NEXT FROM missing_groups INTO @group;\n")
 	g.w("    IF @@FETCH_STATUS = 0\n    BEGIN\n")
+	// A failed change switches the specification on again. A cancelled batch or
+	// a killed session never reaches CATCH.
+	g.w("        BEGIN TRY\n")
 	g.w("        ALTER SERVER AUDIT SPECIFICATION " + spec + " WITH (STATE = OFF);\n")
 	g.w("        WHILE @@FETCH_STATUS = 0\n        BEGIN\n")
 	g.w("            SET @sql = N'ALTER SERVER AUDIT SPECIFICATION " + spec + " ADD (' + @group + N');';\n")
 	g.w("            EXEC (@sql);\n            FETCH NEXT FROM missing_groups INTO @group;\n        END\n")
+	g.w("        END TRY\n        BEGIN CATCH\n")
+	g.w("            IF EXISTS (SELECT 1 FROM sys.server_audit_specifications WHERE name = " + nlit(serverSpecName) + " AND is_state_enabled = 0)\n")
+	g.w("                ALTER SERVER AUDIT SPECIFICATION " + spec + " WITH (STATE = ON);\n")
+	g.w("            THROW;\n        END CATCH;\n")
 	g.w("        ALTER SERVER AUDIT SPECIFICATION " + spec + " WITH (STATE = ON);\n")
 	g.w("        PRINT N'Added the missing groups to " + spec + ".';\n    END\n")
 	g.w("    ELSE\n    BEGIN\n        PRINT N'" + spec + " already has every requested group.';\n")

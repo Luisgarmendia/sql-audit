@@ -71,6 +71,7 @@ it with what the control plane can compute:
 | Condition | Code | Status | Message |
 |---|---|---|---|
 | Group of the instance categories missing (`factory.ExpectedServerGroups`) | `audit_drift` | critical | "Falta el grupo X en la especificación del servidor" |
+| `LOGIN_CHANGE_PASSWORD_GROUP` missing and never reported by the instance (script not re-applied) | `audit_script_outdated` | unchanged (not notified) | "El script de auditoría está desactualizado: …" |
 | `SqlAuditPlatform_Server` missing / disabled | `audit_drift` | critical | "Falta la especificación SqlAuditPlatform_Server" / "La especificación SqlAuditPlatform_Server está deshabilitada" |
 | No platform spec in master with EXECUTE on `sys.xp_cmdshell` | `audit_drift` | critical | "Falta la especificación de xp_cmdshell en master" |
 | Any `SqlAuditPlatform*` database spec disabled | `audit_drift` | critical | "La especificación SqlAuditPlatform_DB está deshabilitada en <db>" |
@@ -86,6 +87,16 @@ major version is known to be >= 15 and is never extra when present. The control 
 version yet, so today it is never required. The per-database DML specification list is not persisted, so its absence
 cannot be detected. Drift is re-evaluated on every read and every monitor check, and notified on the status
 transition like the rest of health (the monitor message lists the drift reasons).
+
+`LOGIN_CHANGE_PASSWORD_GROUP` is missing from every installation scripted before it existed, so it is `audit_drift` only
+after the instance has reported it. `ingest.Heartbeat` keeps that memory in the `settings` table, one entry per instance
+(`audit.group_memory.<instance id>`: the instance creation time, host and port), written only when it changes and deleted
+when the categories stop including `permission`. A different creation time, host or port does not match the entry.
+Instances cannot be deleted today; code that adds deletion must delete the entry. When the group is absent but
+remembered, ingest appends a `controld:remembered` entry to the stored server specifications, which `health` reads.
+A failed memory read or write is logged and never fails the heartbeat: after a failed read the report shows
+`audit_script_outdated` instead of `audit_drift` until the next successful one (a critical status may be notified as
+recovered meanwhile); after a failed write the next report with the group retries.
 
 `followed_coverage` in the `health` object of `GET /api/agents` marks each followed table as covered when an enabled
 platform database specification of that database has an OBJECT detail on its schema and table, or a SCHEMA detail on its

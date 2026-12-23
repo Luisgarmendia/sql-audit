@@ -39,6 +39,9 @@ type Store interface {
 	ReplaceInventory(ctx context.Context, instanceID, databaseName string, tables []store.InventoryTable, updatedAt time.Time) error
 	InsertAgentLogs(ctx context.Context, instanceID string, entries []store.AgentLog, receivedAt time.Time) (int, error)
 	PruneAgentLogs(ctx context.Context, now time.Time, maxAge time.Duration, maxPerInstance int) (int64, error)
+	AuditGroupMemory(ctx context.Context, instanceID string) (string, error)
+	SetAuditGroupMemory(ctx context.Context, instanceID, value string) error
+	DeleteAuditGroupMemory(ctx context.Context, instanceID string) error
 }
 
 // eventBatchSize is how many streamed events are buffered before one store transaction.
@@ -752,7 +755,9 @@ func (s *Server) Heartbeat(ctx context.Context, req *pb.HeartbeatRequest) (*pb.H
 	}
 	// Absent spec state (older agent, or before the first collection) keeps the last one.
 	if spec := req.GetAuditSpecState(); spec != nil {
-		if err := s.store.ReplaceAgentSpecState(ctx, agent, specStateFromProto(spec), s.now().UTC()); err != nil {
+		state := specStateFromProto(spec)
+		s.recallAuditGroups(ctx, id, &state)
+		if err := s.store.ReplaceAgentSpecState(ctx, agent, state, s.now().UTC()); err != nil {
 			s.log.Error("store audit spec state failed", "instance_id", id, "agent_id", agent, "error", err)
 			return nil, status.Error(codes.Internal, "record heartbeat failed")
 		}

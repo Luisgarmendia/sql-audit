@@ -348,7 +348,7 @@ audit action groups of the selected categories to the specification
 | Category | Groups |
 |----------|--------|
 | `login` | `SUCCESSFUL_LOGIN_GROUP`, `FAILED_LOGIN_GROUP` |
-| `permission` | `SERVER_PERMISSION_CHANGE_GROUP`, `DATABASE_PERMISSION_CHANGE_GROUP`, `SERVER_ROLE_MEMBER_CHANGE_GROUP`, `DATABASE_ROLE_MEMBER_CHANGE_GROUP`, `SERVER_PRINCIPAL_CHANGE_GROUP`, `DATABASE_PRINCIPAL_CHANGE_GROUP`, `SERVER_OBJECT_OWNERSHIP_CHANGE_GROUP`, `DATABASE_OWNERSHIP_CHANGE_GROUP`, `DATABASE_OBJECT_OWNERSHIP_CHANGE_GROUP`, `SCHEMA_OBJECT_OWNERSHIP_CHANGE_GROUP`, `SERVER_PRINCIPAL_IMPERSONATION_GROUP`, `DATABASE_PRINCIPAL_IMPERSONATION_GROUP` |
+| `permission` | `SERVER_PERMISSION_CHANGE_GROUP`, `DATABASE_PERMISSION_CHANGE_GROUP`, `SERVER_ROLE_MEMBER_CHANGE_GROUP`, `DATABASE_ROLE_MEMBER_CHANGE_GROUP`, `SERVER_PRINCIPAL_CHANGE_GROUP`, `DATABASE_PRINCIPAL_CHANGE_GROUP`, `LOGIN_CHANGE_PASSWORD_GROUP`, `SERVER_OBJECT_OWNERSHIP_CHANGE_GROUP`, `DATABASE_OWNERSHIP_CHANGE_GROUP`, `DATABASE_OBJECT_OWNERSHIP_CHANGE_GROUP`, `SCHEMA_OBJECT_OWNERSHIP_CHANGE_GROUP`, `SERVER_PRINCIPAL_IMPERSONATION_GROUP`, `DATABASE_PRINCIPAL_IMPERSONATION_GROUP` |
 | `ddl` | `DATABASE_OBJECT_CHANGE_GROUP`, `SCHEMA_OBJECT_CHANGE_GROUP`, `DATABASE_CHANGE_GROUP`, `SENSITIVITY_CLASSIFICATION_CHANGE_GROUP` (SQL Server 2019+ only) |
 | `dml` | `SCHEMA_OBJECT_ACCESS_GROUP` |
 | `admin` | `BACKUP_RESTORE_GROUP`, `SERVER_STATE_CHANGE_GROUP`, `SERVER_OPERATION_GROUP`, `AUDIT_CHANGE_GROUP`, `TRACE_CHANGE_GROUP`, `DBCC_GROUP`, `SERVER_OBJECT_CHANGE_GROUP`, `USER_DEFINED_AUDIT_GROUP` |
@@ -360,8 +360,9 @@ audit action groups of the selected categories to the specification
   version and older servers print a "skipped" message.
 - The script is re-runnable over an existing specification. It never drops
   the specification or the server audit: it adds only the missing groups,
-  switching the specification `OFF` for the change and restoring its previous
-  state (also when an `ADD` fails).
+  switching the specification `OFF` for the change and back `ON` afterwards
+  (also when an `ADD` fails). A cancelled batch can leave it off; see the
+  [upgrade note](../../operations/release.md#password-changes-and-unlocks-login_change_password_group).
 - **Existing installations are not changed automatically.** After upgrading,
   the operator must regenerate the `server-spec` script (or
   `setup-sql-audit.sql`) and run it on each SQL Server to get the new groups.

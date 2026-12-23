@@ -691,3 +691,40 @@ func TestSetupSQLAuditEqualsServerAuditPlusSpec(t *testing.T) {
 		t.Errorf("bundle without audit path must keep the sqlcmd variable:\n%s", got)
 	}
 }
+
+func TestServerSpecAuditsPasswordChanges(t *testing.T) {
+	const group = "LOGIN_CHANGE_PASSWORD_GROUP"
+	out := gen(t, scriptInst(), "server-spec", map[string]string{"categories": "permission"})
+	if !slices.Contains(createServerSpecGroups(t, out), group) {
+		t.Errorf("CREATE list misses %s", group)
+	}
+	if n := strings.Count(out, "("+nlit(group)+")"); n != 1 {
+		t.Errorf("@wanted has %s %d times, want 1", group, n)
+	}
+	if !slices.Contains(ExpectedServerGroups("permission", 0).Required, group) {
+		t.Errorf("expected groups miss %s", group)
+	}
+	if other := gen(t, scriptInst(), "server-spec", map[string]string{"categories": "login,ddl,dml,admin"}); strings.Contains(other, group) {
+		t.Errorf("%s emitted without permission", group)
+	}
+}
+
+func TestServerSpecAddGroupsLeavesSpecificationOn(t *testing.T) {
+	out := gen(t, scriptInst(), "server-spec", map[string]string{"categories": "permission"})
+	// A failed OFF or ADD switches the specification on again and rethrows.
+	rest := out
+	for _, step := range []string{
+		"BEGIN TRY", "ALTER SERVER AUDIT SPECIFICATION [SqlAuditPlatform_Server] WITH (STATE = OFF);",
+		"EXEC (@sql);", "END TRY", "BEGIN CATCH",
+		"IF EXISTS (SELECT 1 FROM sys.server_audit_specifications WHERE name = N'SqlAuditPlatform_Server' AND is_state_enabled = 0)",
+		"ALTER SERVER AUDIT SPECIFICATION [SqlAuditPlatform_Server] WITH (STATE = ON);",
+		"THROW;", "END CATCH",
+		"ALTER SERVER AUDIT SPECIFICATION [SqlAuditPlatform_Server] WITH (STATE = ON);",
+	} {
+		_, after, found := strings.Cut(rest, step)
+		if !found {
+			t.Fatalf("missing or out of order: %q\n%s", step, out)
+		}
+		rest = after
+	}
+}

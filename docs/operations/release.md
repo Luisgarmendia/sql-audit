@@ -280,6 +280,40 @@ do not change SQL Server by themselves. After upgrading the control plane, on
 later; older servers print a "skipped" message. See
 [server audit specification groups](../features/instances-and-certificates/flows.md#server-audit-specification-groups).
 
+### Password changes and unlocks (`LOGIN_CHANGE_PASSWORD_GROUP`)
+
+Scripts from earlier releases do not include this group, so password resets,
+own password changes and account unlocks are not audited on those servers. It
+belongs to the `permission` category and exists on every supported SQL Server
+version (2016 or later). Follow the steps above. On an existing instance:
+
+- The server audit is not dropped or recreated, and earlier audit files are
+  kept.
+- `SqlAuditPlatform_Server` is switched off only while the missing groups are
+  added (about 10 ms on an idle SQL Server 2022), then back on. Events of its
+  groups that happen in that moment are not recorded. The script also turns on
+  a specification that was off.
+- If adding a group fails, the script switches the specification on again and
+  reports the error. A cancelled query, a client query timeout, a lost
+  connection, a killed session or a server stop can still leave it **off**, and
+  `sqlcmd` may exit 0 after a timeout. SQL Server does not allow this change
+  inside a transaction. Run the `verify` script; if the specification is off,
+  run `server-spec` again. Agent health also reports it as disabled.
+
+What agent health shows for an instance whose categories include `permission`:
+
+| Group | Reported before by this instance | Health |
+|---|---|---|
+| present | any | nothing |
+| absent | no | `audit_script_outdated`: a note that password changes are not audited; the status does not change and nothing is notified for it |
+| absent | yes | `audit_drift`, critical: the group was removed |
+
+The control plane remembers the first report of the group. It forgets it, or
+stops using it, when the instance categories no longer include `permission`
+(at the next report) or when the instance host or port changes. To stop
+auditing password changes on purpose, change the instance categories;
+regenerating a script with other categories never removes a group.
+
 ## Upgrade note: per-platform agent binaries
 
 controld now serves agent binaries (agent self-update and the agent bundle/installer downloads) from `<agent-binary-dir>/<os>-<arch>/<name>`, for example `linux-amd64/agent-bin` and `windows-amd64/agent-bin.exe`. The original flat layout still works, but only for the **same OS and architecture controld itself runs on**. A flat Linux `agent-bin` kept in the agent binary directory of a **Windows** controld is no longer served: move it to `linux-amd64/agent-bin` before upgrading, or Linux agent bundles answer 503 naming the expected path. See [agent self-update](agent-update.md#which-binary-the-agent-gets-per-os-and-architecture).
