@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sqlaudit/control-plane/internal/reports"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
 
@@ -209,9 +210,15 @@ func (e *Engine) escalateContinuing(ctx context.Context, r store.AlarmRule, g st
 		Rule: r, GroupKey: g.Key, EventCount: g.Count, OpenedAt: now,
 		IncidentID: inc.ID, IncidentURL: e.incidentURL(inc.ID),
 		Subject: "sigue ocurriendo",
-		Lines: []string{fmt.Sprintf("%s sigue en brecha desde el cierre (%s): %d eventos en la ventana",
-			g.Key, closed.UTC().Format(time.RFC3339), g.Count)},
 	}
+	// The line carries a time, so the zone is needed before routing.
+	loc, _, err := reports.PlatformLocation(ctx, e.store, e.Logger)
+	if err != nil {
+		e.Logger.WarnContext(ctx, "read time zone failed; using the default", "error", err)
+	}
+	n.Location = loc
+	n.Lines = []string{fmt.Sprintf("%s sigue en brecha desde el cierre (%s): %d eventos en la ventana",
+		g.Key, n.localTime(*closed), g.Count)}
 	if !e.notify(ctx, n) {
 		return nil
 	}

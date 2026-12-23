@@ -522,6 +522,7 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
 
 | Method | Path | Access | Handler |
 |---|---|---|---|
+| GET, PUT | `/api/settings/timezone` | read-only (viewer GET; PUT is admin-only) | `handler.go` → `timezone.go` `handleTimezone` |
 | GET, PUT | `/api/settings/archive` | admin | `handler.go` → `archive_settings.go` `handleArchiveSettings` |
 | GET | `/api/settings/archive/public-key` | admin | `handler.go` → `archive_settings.go` `handleArchivePublicKey` |
 | GET | `/api/archive/days` | admin | `handler.go` → `archive_days.go` `handleArchiveDays` |
@@ -535,6 +536,38 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
 | POST | `/api/settings/ldap/test` | admin | `handler.go:217` → `ldap_settings.go:215` `handleLDAPTest` |
 | GET | `/api/settings/ldap/groups` | admin | `handler.go` → `ldap_settings.go` `handleLDAPGroups` |
 
+- **Platform time zone.** One IANA zone for the whole platform, stored in the
+  database (so backups and restores carry it); `America/Tegucigalpa` until an
+  admin saves another. `PUT` takes `{"timezone": "<IANA name>"}` and answers
+  like `GET`; an empty, unknown or `Local` name is 400
+  `timezone must be a valid IANA time zone` and nothing is stored. A change
+  applies to the next request and notification, without a restart. A stored
+  value that is no longer valid reads as the default and is logged. `GET`:
+
+  ```json
+  {"timezone": "America/Tegucigalpa",
+   "offsets_from": "2000-01-01T00:00:00Z", "offsets_to": "2029-01-01T00:00:00Z",
+   "periods": [
+     {"from": "2000-01-01T00:00:00Z", "offset_seconds": -21600, "abbreviation": "CST"},
+     {"from": "2006-05-07T06:00:00Z", "offset_seconds": -18000, "abbreviation": "CDT"},
+     {"from": "2006-08-07T05:00:00Z", "offset_seconds": -21600, "abbreviation": "CST"}]}
+  ```
+
+  `periods` is ordered by `from` (a UTC instant) and covers
+  `[offsets_from, offsets_to)` without gaps; `periods[0].from` is
+  `offsets_from`. A period lasts until the next one starts. The span starts in
+  2000, before any retained data, and ends on 1 January of the third year after
+  the current one, so it always reaches more than two years ahead; it holds at
+  most about two periods per year. `abbreviation` is the zone database's and may
+  be numeric (`+1030`); `offset_seconds` is local minus UTC and need not be a
+  whole hour.
+
+  To show an instant, add the offset of the last period whose `from` is not
+  after it. An instant outside the span uses the first or last period. To read a
+  local wall time (a date filter), take for each period the instant
+  `wall - offset_seconds` and keep those that fall inside that period: with two
+  (a repeated time) use the earlier; with none (a skipped time) use the `from`
+  of the period that skips it, which matches the server's local day bounds.
 - **SMTP.** `GET` returns `host`, `port`, `user`, `password_set`, `from`,
   `tls` and, only on load failure, `load_error` (`smtpResponse`,
   `settings.go:27`). `PUT` accepts any of `host`, `port`, `user`, `password`,
@@ -795,7 +828,8 @@ non-negative integer`). Rows older than 30 days are purged by the retention job.
 The principal, instance and risk reports, and the export, share the period
 parameters and `instance` (optional).
 
-- `timezone`: IANA zone name, default `America/Tegucigalpa`. A bad name (or
+- `timezone`: IANA zone name, default the platform time zone
+  (`/api/settings/timezone`). A bad name (or
   `Local`) is 400 `timezone must be a valid IANA time zone`. The zone
   database is embedded in the server. The zone drives the day and hour buckets,
   off-hours, the range presets and the exported dates.
@@ -922,9 +956,9 @@ characters; `range_from`/`range_to` are optional but must be sent together.
 The author is the session display name (or the admin-token label) and
 `created_at` comes from the server clock. `GET` filters by `scope`, `subject`,
 `status`, `pending`, `limit` (default 50, max 200) and `offset`, and takes an
-optional `timezone` (validated as above, empty means the default) that adds the
-decision `_local` fields; without it the items have none, as in the `POST`
-answer. `pending=true`
+optional `timezone` (validated as above, empty or absent means the platform time
+zone) for the decision `_local` fields; the `POST` answer has none.
+`pending=true`
 keeps only the latest decision of each subject when it is still
 `requiere_accion` and cannot be combined with `status`. The response is
 `{items, total, limit, offset}`. Validation errors are 400 and leave the stored

@@ -82,12 +82,9 @@ func TestReportLocalTimes(t *testing.T) {
 		}
 	}
 
-	plain := zoneGet(t, s, s.handleReportDecisions, "/api/reports/decisions")
-	raw, _ := json.Marshal(plain)
-	if strings.Contains(string(raw), "_local") {
-		t.Errorf("decisions without timezone = %s, want no local fields", raw)
-	}
 	for target, want := range map[string]string{
+		// Without timezone the platform setting applies.
+		"":                          "2026-03-09T09:00:00-06:00",
 		"timezone=America/New_York": "2026-03-09T11:00:00-04:00",
 		"timezone=":                 "2026-03-09T09:00:00-06:00",
 	} {

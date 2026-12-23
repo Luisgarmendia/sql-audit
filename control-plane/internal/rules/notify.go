@@ -49,6 +49,9 @@ type Notification struct {
 	// and target.
 	Subject string
 	Lines   []string
+	// Location is the zone of the times in the message texts. The Router sets
+	// the platform zone when it is nil.
+	Location *time.Location
 }
 
 // Notifier delivers a notification for a newly opened incident.
@@ -332,7 +335,7 @@ func slackSummary(n Notification) string {
 		return s
 	}
 	s := fmt.Sprintf("[SQL Audit] %s: %s (%d events) opened at %s",
-		sanitizeLine(n.Rule.Name), sanitizeLine(n.GroupKey), n.EventCount, n.OpenedAt.UTC().Format(time.RFC3339))
+		sanitizeLine(n.Rule.Name), sanitizeLine(n.GroupKey), n.EventCount, n.localTime(n.OpenedAt))
 	if n.IncidentID != "" {
 		s += " - incident " + sanitizeLine(n.IncidentID)
 	}
@@ -516,7 +519,7 @@ func renderEmailText(n Notification) string {
 	fmt.Fprintf(&b, "Rule: %s\r\n", sanitizeLine(n.Rule.Name))
 	fmt.Fprintf(&b, "Group: %s\r\n", sanitizeLine(n.GroupKey))
 	fmt.Fprintf(&b, "Events: %d\r\n", n.EventCount)
-	fmt.Fprintf(&b, "Opened at: %s\r\n", n.OpenedAt.UTC().Format(time.RFC3339))
+	fmt.Fprintf(&b, "Opened at: %s\r\n", n.localTime(n.OpenedAt))
 	if n.IncidentID != "" {
 		fmt.Fprintf(&b, "Incident: %s\r\n", sanitizeLine(n.IncidentID))
 	}
@@ -551,7 +554,7 @@ func emailFacts(n Notification) []emailFact {
 		}
 		facts = append(facts, emailFact{"Eventos", strconv.Itoa(n.EventCount)})
 		if !n.OpenedAt.IsZero() {
-			facts = append(facts, emailFact{"Abierto", n.OpenedAt.UTC().Format(time.RFC3339)})
+			facts = append(facts, emailFact{"Abierto", n.localTime(n.OpenedAt)})
 		}
 		if n.IncidentID != "" {
 			facts = append(facts, emailFact{"Incidente", n.IncidentID})
@@ -562,7 +565,7 @@ func emailFacts(n Notification) []emailFact {
 			facts = append(facts, emailFact{"Estado", state})
 		}
 		if !n.OpenedAt.IsZero() {
-			facts = append(facts, emailFact{"Reportado", n.OpenedAt.UTC().Format(time.RFC3339)})
+			facts = append(facts, emailFact{"Reportado", n.localTime(n.OpenedAt)})
 		}
 	}
 	if tw := thresholdWindow(n.Rule); tw != "" {

@@ -111,7 +111,7 @@ func buildTeamsMessage(n Notification) teamsMessage {
 			teamsFact{Title: "Events", Value: fmt.Sprint(n.EventCount)})
 	}
 	if !n.OpenedAt.IsZero() {
-		facts = append(facts, teamsFact{Title: "Time", Value: n.OpenedAt.UTC().Format(time.RFC3339)})
+		facts = append(facts, teamsFact{Title: "Time", Value: n.localTime(n.OpenedAt)})
 	}
 	body := []teamsElement{title}
 	if len(facts) > 0 {
