@@ -234,18 +234,22 @@ incidents active longer.
 ### After an incident is resolved (rules with a condition)
 
 Every incident records the events it was evaluated over (table
-`alarm_incident_events`, only the latest incident of each rule and group).
-Those events never alert again, after a restart or a wider window either. Any
-other matching event of the group, stored while the group is at or above
-`threshold`, opens a new incident at the next evaluation, even if it happened
-earlier than the covered ones (late delivery) or minutes after the resolve.
-`silence_minutes` then only holds back the notification, as configured. There is
-no "still happening" reminder for these rules: nothing is added to a resolved
-incident. Rules without a condition keep the sticky resolution of
+`alarm_incident_events`). Once it is resolved those events never count again,
+after a restart or a wider window either: not toward `threshold`, not in
+`event_count`, the notification or the related events of a later incident. A
+new incident opens at the next evaluation when the events no resolved incident
+covers reach `threshold` on their own, including ones that happened earlier
+than the covered ones (late delivery). With `threshold` 3, two new events after
+a resolve do not fire; the third does. `silence_minutes` then only holds back
+the notification, as configured. There is no "still happening" reminder for
+these rules: nothing is added to a resolved incident. The preview ignores
+incidents.
+
+Rules without a condition keep the sticky resolution of
 [incident reopen](../../../odd/tasks/incident-reopen.md).
 
-Storage: one row (two ids) per event of the latest incident of each group,
-deleted with the rule or when the group gets a new incident.
+Storage: one row (two ids) per event an incident of the rule covers, deleted
+with the rule.
 
 ## Evidence
 
@@ -264,7 +268,7 @@ Rows were read with the agent's `SqlServerSource`, so they went through
 | `ALTER ROLE ... ADD MEMBER`, `sp_addrolemember` | permission `ADD_MEMBER` `APRL/RL`, object = role | `DATABASE_ROLE_MEMBER_CHANGE_GROUP` (permission) |
 | `CREATE LOGIN`, `sp_addlogin` | ddl `CREATE_OBJECT` `CR/SL` | `SERVER_PRINCIPAL_CHANGE_GROUP` (permission) |
 | `ALTER LOGIN` disable, enable, policy, defaults, rename | permission, one action per kind (`LGDA`, `LGEA`, `PWPL`, `LGDB`, `LGLG`, `LGNM`) | `SERVER_PRINCIPAL_CHANGE_GROUP` (permission) |
-| password reset, own change, unlock, `sp_password` | permission `PWR`, `PWCS`, `PWU` | `LOGIN_CHANGE_PASSWORD_GROUP` (**not generated**) |
+| password reset, own change, unlock, `sp_password` | permission `PWR`, `PWCS`, `PWU` | `LOGIN_CHANGE_PASSWORD_GROUP` (permission; generated since `server-spec` added it) |
 | `ALTER`/`DROP` audit and audit specifications | ddl `ALTER_OBJECT`/`DROP_OBJECT` `AL`,`DR` / `A`,`SA`,`DA` | `AUDIT_CHANGE_GROUP` (admin) |
 | `RECONFIGURE` | admin `ALTER_SETTINGS` `ALST/SR` | `SERVER_OPERATION_GROUP` (admin) |
 | `sp_configure` | dml `EXECUTE` on `sys.sp_configure`, also when it only reads | `SCHEMA_OBJECT_ACCESS_GROUP` (dml) |
@@ -286,10 +290,10 @@ What the capture showed beyond the names:
 
 ## Limits
 
-- **Password changes are not audited by the generated scripts**: they need
-  `LOGIN_CHANGE_PASSWORD_GROUP`, which `server-spec` does not add. `login`
-  matches them only when the audit has that group, and the coverage warning
-  cannot tell.
+- **Password changes need a current script.** `server-spec` adds
+  `LOGIN_CHANGE_PASSWORD_GROUP`. Instances set up with an older script must
+  re-apply `server-spec` to see password changes and unlocks; agent health
+  reports them as `audit_script_outdated`. The coverage warning cannot tell.
 - Not confirmed: other SQL Server versions and SQL Server on Windows, Windows
   logins, a real SSMS client (the application names were set by a test client),
   and `xp` on Windows. On Linux `xp_cmdshell` cannot be enabled; a blocked

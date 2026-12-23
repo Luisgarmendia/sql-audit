@@ -329,7 +329,7 @@ func optionalJSON[T any](v *T) (any, error) {
 }
 
 // Conditional reports whether the rule has a condition on top of its filter.
-// Such a rule alerts each event once: see CoverIncident.
+// Such a rule counts each event in one incident only: see CoverIncident.
 func (r AlarmRule) Conditional() bool {
 	return r.AfterFailures != nil || r.OutsideSchedule != nil || r.FirstSeen != nil || r.RowsOver != nil
 }
@@ -351,40 +351,35 @@ func (s *Store) groupConditions(ctx context.Context, r AlarmRule, groupKey strin
 	return conds, args, nil
 }
 
-// CoverIncident records the events of the group in [from, to) as covered by the
-// incident, and forgets what earlier incidents of the group covered: only the
-// latest one is asked.
+// coveredSQL holds for an event that an incident of the rule covers; the extra
+// condition says which incidents.
+func coveredSQL(incidents string) string {
+	return `EXISTS (SELECT 1 FROM alarm_incident_events c JOIN alarm_incidents i ON i.id = c.incident_id
+		WHERE c.event_id = audit_events.id AND i.rule_id = ? AND ` + incidents + `)`
+}
+
+// notResolvedConds leaves out the events a resolved incident of a conditional
+// rule covers: they never count again. It goes by the stored events, not their
+// times, so an event that arrives late counts.
+func notResolvedConds(r AlarmRule, conds []string, args []any) ([]string, []any) {
+	if !r.Conditional() {
+		return conds, args
+	}
+	return append(conds, "NOT "+coveredSQL("i.status = ?")), append(args, r.ID, IncidentResolved)
+}
+
+// CoverIncident records the events of the group in [from, to) that no resolved
+// incident covers as covered by this one.
 func (s *Store) CoverIncident(ctx context.Context, r AlarmRule, incidentID, groupKey string, from, to time.Time) error {
 	conds, args, err := s.groupConditions(ctx, r, groupKey, from, to)
 	if err != nil {
 		return fmt.Errorf("cover incident %s: %w", incidentID, err)
 	}
+	conds, args = notResolvedConds(r, conds, args)
 	if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO alarm_incident_events (incident_id, event_id)
 		SELECT ?, id FROM audit_events WHERE `+strings.Join(conds, " AND "),
 		append([]any{incidentID}, args...)...); err != nil {
 		return fmt.Errorf("cover incident %s: %w", incidentID, err)
 	}
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM alarm_incident_events WHERE incident_id IN
-		(SELECT id FROM alarm_incidents WHERE rule_id = ? AND group_key = ? AND id <> ?)`,
-		r.ID, groupKey, incidentID); err != nil {
-		return fmt.Errorf("forget covered events of rule %s: %w", r.ID, err)
-	}
 	return nil
-}
-
-// HasUncoveredEvent reports whether the group has an event in [from, to) that
-// the incident does not cover. It goes by the stored events, not their times,
-// so an event that arrives late counts.
-func (s *Store) HasUncoveredEvent(ctx context.Context, r AlarmRule, incidentID, groupKey string, from, to time.Time) (bool, error) {
-	conds, args, err := s.groupConditions(ctx, r, groupKey, from, to)
-	if err != nil {
-		return false, fmt.Errorf("uncovered events of incident %s: %w", incidentID, err)
-	}
-	conds = append(conds, "id NOT IN (SELECT event_id FROM alarm_incident_events WHERE incident_id = ?)")
-	var found bool
-	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM audit_events WHERE `+
-		strings.Join(conds, " AND ")+`)`, append(args, incidentID)...).Scan(&found); err != nil {
-		return false, fmt.Errorf("uncovered events of incident %s: %w", incidentID, err)
-	}
-	return found, nil
 }

@@ -2,6 +2,7 @@ package rules
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -126,7 +127,58 @@ func TestResolvedConditionalIncident(t *testing.T) {
 		f.expect(r, rec, 1, 1, "wider window")
 	})
 
-	t.Run("threshold above one", func(t *testing.T) {
+}
+
+// A new incident counts, lists and announces only what the resolved ones do not
+// cover.
+func TestNewIncidentLeavesOutCoveredEvents(t *testing.T) {
+	ctx := context.Background()
+	m := func(n int) time.Time { return now.Add(time.Duration(n) * time.Minute) }
+	listed := func(t *testing.T, f *fixture, r store.AlarmRule, inc store.Incident) []string {
+		t.Helper()
+		r.TimeZone = time.UTC
+		from, to := store.IncidentRange(inc, r, m(60))
+		events, total, err := f.s.IncidentEvents(ctx, store.IncidentScope{Rule: r, IncidentID: inc.ID, GroupKey: inc.GroupKey,
+			From: from, To: to}, 100, 0)
+		if err != nil || total != len(events) {
+			t.Fatalf("events = %d of %d, %v", len(events), total, err)
+		}
+		var at []string
+		for _, e := range events {
+			at = append(at, e.OccurredAt.Format("15:04"))
+		}
+		slices.Sort(at)
+		return at
+	}
+	check := func(t *testing.T, f *fixture, r store.AlarmRule, rec *recorder, first, second []string) {
+		t.Helper()
+		incs := f.incidents(r) // newest first
+		if len(incs) != 2 || rec.count() != 2 || incs[0].EventCount != len(second) || rec.ns[1].EventCount != len(second) {
+			t.Fatalf("incidents = %+v, notifications = %+v, want %d new events", incs, rec.ns, len(second))
+		}
+		if got := listed(t, f, r, incs[0]); !slices.Equal(got, second) {
+			t.Errorf("new incident lists %v, want %v", got, second)
+		}
+		if got := listed(t, f, r, incs[1]); !slices.Equal(got, first) {
+			t.Errorf("resolved incident lists %v, want %v", got, first)
+		}
+	}
+
+	t.Run("bfok, threshold one", func(t *testing.T) {
+		f := newFixture(t)
+		r, rec := f.activate("bfok", TemplateInputs{}), &recorder{}
+		f.fails("alice", "h", 5, m(-2))
+		f.succeed("alice", "h", m(-1))
+		f.tick(rec, m(0))
+		f.resolveActive(r, m(0))
+		f.fails("alice", "h", 5, m(1))
+		f.succeed("alice", "h", m(1).Add(time.Second))
+		f.tick(rec, m(2))
+		f.tick(rec, m(3))
+		check(t, f, r, rec, []string{"11:59"}, []string{"12:01"})
+	})
+
+	t.Run("threshold three", func(t *testing.T) {
 		f := newFixture(t)
 		three := 3
 		r, rec := f.activate("offhours", TemplateInputs{Threshold: &three}), &recorder{}
@@ -134,11 +186,22 @@ func TestResolvedConditionalIncident(t *testing.T) {
 			f.change(m(-1))
 		}
 		f.tick(rec, m(0))
-		f.resolveActive(r, m(1))
+		f.resolveActive(r, m(0))
+		f.change(m(1))
+		f.change(m(1))
 		f.tick(rec, m(2))
-		f.expect(r, rec, 1, 1, "nothing new")
+		f.expect(r, rec, 1, 1, "two covered events do not count with two new ones")
 		f.change(m(3))
 		f.tick(rec, m(4))
-		f.expect(r, rec, 2, 2, "a fourth change")
+		check(t, f, r, rec, []string{"11:59", "11:59", "11:59"}, []string{"12:01", "12:01", "12:03"})
+		// a second resolve: neither earlier incident counts again
+		f.resolveActive(r, m(5))
+		f.change(m(6))
+		f.change(m(6))
+		f.tick(rec, m(7))
+		f.expect(r, rec, 2, 2, "covered by two resolved incidents")
+		if got := listed(t, f, r, f.incidents(r)[0]); len(got) != 3 {
+			t.Errorf("second incident lists %v", got)
+		}
 	})
 }

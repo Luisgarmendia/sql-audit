@@ -282,8 +282,8 @@ func Catalog() []Template {
 			Name:     Localized{"Creación o cambio de un login", "Login created or altered"},
 			Severity: "medium",
 			Explanation: Localized{
-				"Se ejecutó CREATE LOGIN o ALTER LOGIN. Los cambios de contraseña solo se ven si la auditoría incluye LOGIN_CHANGE_PASSWORD_GROUP, que el script generado no agrega.",
-				"CREATE LOGIN or ALTER LOGIN was executed. Password changes are only seen when the audit includes LOGIN_CHANGE_PASSWORD_GROUP, which the generated script does not add.",
+				"Se ejecutó CREATE LOGIN o ALTER LOGIN. Los cambios de contraseña y los desbloqueos se ven con LOGIN_CHANGE_PASSWORD_GROUP, que el script server-spec actual agrega: en las instancias configuradas con un script anterior hay que volver a aplicar server-spec.",
+				"CREATE LOGIN or ALTER LOGIN was executed. Password changes and unlocks are seen with LOGIN_CHANGE_PASSWORD_GROUP, which the current server-spec script adds: instances set up with an older script must re-apply server-spec.",
 			},
 			Categories: by("permission", "ddl"),
 			Filter: store.AlarmFilter{
@@ -446,8 +446,8 @@ func Catalog() []Template {
 			Name:     Localized{"Primer acceso de una cuenta desde un equipo", "First login of an account from a host"},
 			Severity: "medium",
 			Explanation: Localized{
-				"Una cuenta inició sesión desde un equipo desde el que nunca se la había visto. Al activarla aprende de los eventos guardados y, durante el periodo de aprendizaje, registra sin alertar. Las parejas cuenta y equipo valen para todas las instancias de la regla.",
-				"An account logged in from a host it had never been seen on. On activation it learns from the stored events and, during the learning period, records without alerting. Account and host pairs are shared by every instance of the rule.",
+				"Una cuenta inició sesión desde un equipo desde el que nunca se la había visto. Al activarla aprende de los eventos guardados y, durante el periodo de aprendizaje, registra sin alertar. Si ya se vio a una cuenta entrar desde un equipo en un servidor, no se vuelve a avisar en otro.",
+				"An account logged in from a host it had never been seen on. On activation it learns from the stored events and, during the learning period, records without alerting. An account already seen from a host on one server is not reported again on another.",
 			},
 			Categories: by("login"),
 			Filter:     store.AlarmFilter{Category: "login", Action: "LOGIN_SUCCEEDED", Success: &succeeded},

@@ -49,9 +49,9 @@ func NewEngine(s *store.Store, router *Router) *Engine {
 // notifies) or updates the active one. A resolved incident whose group keeps
 // breaching is continued instead of reopened (no notification) until the group
 // clears; one escalation notification is sent when it keeps breaching past
-// ContinuingEscalation. A rule with a condition instead reopens as soon as an
-// event its resolved incident does not cover matches, and never for the covered
-// ones. Active incidents whose group has not breached the threshold for a full
+// ContinuingEscalation. A rule with a condition instead counts only the events
+// no resolved incident covers, and opens a new incident once those reach the
+// threshold. Active incidents whose group has not breached the threshold for a full
 // window since its last event are resolved.
 // A failing rule does not stop the others; errors are joined.
 func (e *Engine) Evaluate(ctx context.Context, now time.Time) error {
@@ -129,17 +129,9 @@ func (e *Engine) evaluateRule(ctx context.Context, r store.AlarmRule, now time.T
 			errs = append(errs, err)
 			continue
 		}
-		resolvedBefore := latest != nil && latest.Status == store.IncidentResolved
-		if resolvedBefore && r.Conditional() {
-			// Its events never alert again; any other one does.
-			fresh, err := e.store.HasUncoveredEvent(ctx, r, latest.ID, g.Key, now.Add(-window), now)
-			if err != nil {
-				errs = append(errs, err)
-			}
-			if !fresh {
-				continue
-			}
-		} else if resolvedBefore && latest.ClearedAt == nil {
+		// A conditional rule counts no event of a resolved incident, so what
+		// breaches here is new and there is nothing to continue.
+		if !r.Conditional() && latest != nil && latest.Status == store.IncidentResolved && latest.ClearedAt == nil {
 			closed := latest.ClosedAt
 			if closed == nil {
 				closed = latest.ResolvedAt
