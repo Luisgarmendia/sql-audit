@@ -287,6 +287,14 @@ pub fn restrict_commands(dir: &str) -> Vec<Vec<String>> {
     ]
 }
 
+/// `icacls` run that hands `path` to the Administrators group: its owner may rewrite its
+/// permissions, so no single account should be it.
+pub fn owner_args(path: &str) -> Vec<String> {
+    [path, "/setowner", "*S-1-5-32-544"]
+        .map(String::from)
+        .to_vec()
+}
+
 /// `sc.exe create` arguments. `binPath=` and its value are separate arguments, as sc needs.
 pub fn sc_create_args(naming: &Naming, dir: &str) -> Vec<String> {
     vec![
@@ -629,6 +637,14 @@ mod tests {
                     .map(String::as_str)
                     .collect(),
             ]
+        );
+    }
+
+    #[test]
+    fn installed_files_are_handed_to_the_administrators_group() {
+        assert_eq!(
+            owner_args(r"D:\a b\agent-bin.exe"),
+            [r"D:\a b\agent-bin.exe", "/setowner", "*S-1-5-32-544"]
         );
     }
 

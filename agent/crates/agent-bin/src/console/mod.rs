@@ -2,7 +2,7 @@
 //! keyboard only). State transitions live in [`app`], drawing in [`ui`], and everything that
 //! touches the system in [`effects`].
 
-mod ansi;
+pub mod ansi;
 mod app;
 mod effects;
 mod ui;

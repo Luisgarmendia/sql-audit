@@ -53,6 +53,11 @@ pub fn harden_file(path: &Path, executable: bool) -> Result<()> {
         .with_context(|| format!("setting permissions of {}", path.display()))
 }
 
+/// Linux folders are judged by their owner when read (`safefs`); there is no ACL to report.
+pub fn location_findings(_dir: &Path, _exe: Option<&Path>) -> Result<Vec<crate::winacl::Finding>> {
+    Ok(Vec::new())
+}
+
 /// Stops and disables the unit when it exists. Returns whether one was present.
 pub fn remove_existing_service(naming: &Naming) -> Result<bool> {
     if !unit_path(naming).exists() {
