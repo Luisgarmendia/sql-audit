@@ -7,6 +7,7 @@ sources:
   - control-plane/internal/store/report_decisions.go
   - control-plane/internal/store/report_zone.go
   - control-plane/internal/store/migrations/0026_report_decisions.sql
+  - control-plane/internal/store/migrations/0027_report_principal_index.sql
   - control-plane/internal/api/reports.go
   - control-plane/internal/api/reports_export.go
   - control-plane/internal/reports/export.go
@@ -135,13 +136,46 @@ of each subject when it is still `requiere_accion`; it cannot be combined with
 
 ## Performance and indexes
 
-The reports aggregate in SQL over the existing `audit_events` indexes
-(`idx_audit_events_occurred`, `idx_audit_events_instance_occurred`,
-`idx_audit_events_category_occurred`, `idx_audit_events_failed`). Risk presets
-stream their candidate rows and keep at most 500 in memory. The decision table
-has `(scope, subject, created_at)` and `(status, created_at)` indexes.
+The reports aggregate in SQL over `audit_events`. Each aggregate runs once
+per report: the period-over-period change reuses the report summary. Risk
+presets stream their candidate rows and keep at most 500 in memory. The
+decision table has `(scope, subject, created_at)` and `(status, created_at)`
+indexes.
 
-Indexes worth adding when the data grows: `(principal, occurred_at)` for the
-principal report and `(category, instance_id, occurred_at)` for the risk
-presets; `first_access_sensitive` benefits from an inventory index on
-`(instance_id, database_name, table_name)`.
+An exact principal (no `*` or `?`; `[*]`, `[?]`, `[[]` are literals) is searched
+with `idx_audit_events_principal_occurred` on `(lower(principal), occurred_at)`
+(migration `0027_report_principal_index.sql`), with or without an instance
+filter and without `ANALYZE` statistics:
+
+| Query | Before | After |
+|---|---|---|
+| exact principal | `SEARCH ... idx_audit_events_occurred (occurred_at>? AND occurred_at<?)` | `SEARCH ... idx_audit_events_principal_occurred (<expr>=? AND occurred_at>? AND occurred_at<?)` |
+| exact principal + instance | `SEARCH ... idx_audit_events_instance_occurred (instance_id=? AND occurred_at>? AND occurred_at<?)` | same principal index search |
+| wildcard principal | time or instance index | unchanged |
+
+Matching is unchanged: ASCII letters are case-insensitive, other letters are
+not, and `%`, `_` and `\` are literal. The `LIKE` predicate still filters; the
+index only narrows the rows it sees. `LIKE` stops at a NUL character, so a
+stored name such as `bob\0x` also matches `bob`; while such a row exists, the
+report for that name scans by time as before.
+
+Measured on a development PC (Windows, temporary database, 627k synthetic
+events over 30 days, warm cache, median of 5 store calls; it depends on the
+hardware and data, so it says nothing about a given server):
+
+| Measure | Before | After |
+|---|---|---|
+| principal with 27k events, 1 day | 1.06 s | 0.29-0.30 s |
+| same, one instance (9k events) | 0.40 s | 0.23-0.32 s |
+| same principal, 30 days (28k events) | 8.8 s | 0.41-0.48 s |
+| principal with 92 events, 1 day | 0.56 s | 0.003 s |
+| wildcard principal, 1 day | 0.67 s | 0.64 s |
+| instance report, 1 day, all instances | 0.58 s | 0.44 s |
+| ingest, 50k events in batches of 500 | 2500-2800 events/s | 1950-2250 events/s |
+| database size | 624 MiB | 652 MiB |
+
+The index costs roughly 20% of ingest throughput in that measurement and 4.5%
+more disk. Building it took about 2-3 s at first start; see
+[upgrade](../../operations/deploy-and-rollback.md#first-start-after-an-upgrade-index-build).
+
+Not indexed: wildcard principals and the risk presets.
