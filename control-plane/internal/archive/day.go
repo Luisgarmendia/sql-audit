@@ -15,6 +15,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sqlaudit/control-plane/internal/store"
@@ -305,6 +307,45 @@ func VerifySegment(dest, day string, segment int, pub ed25519.PublicKey) (Manife
 		return Manifest{}, err
 	}
 	gzPath, manPath, sigPath := Paths(dest, day, segment)
+	return verifyFiles(gzPath, manPath, sigPath, day, segment, pub)
+}
+
+// VerifyManifestFile verifies the file set next to a manifest at manPath
+// (<base>.manifest.json, <base>.manifest.sig and <base>.jsonl.gz) the way
+// VerifySegment does. The day and segment are taken from the file name, so a
+// set renamed to another day does not verify. It needs no database and is what
+// an external auditor runs.
+func VerifyManifestFile(manPath string, pub ed25519.PublicKey) (Manifest, error) {
+	name := filepath.Base(manPath)
+	base, ok := strings.CutSuffix(name, ".manifest.json")
+	if !ok {
+		return Manifest{}, fmt.Errorf("%s is not a manifest file name (<day>.manifest.json)", name)
+	}
+	day, segment, err := parseUnitName(base)
+	if err != nil {
+		return Manifest{}, err
+	}
+	prefix := filepath.Join(filepath.Dir(manPath), base)
+	return verifyFiles(prefix+".jsonl.gz", manPath, prefix+".manifest.sig", day, segment, pub)
+}
+
+// parseUnitName splits "<day>" or "<day>.late-<n>" into day and segment.
+func parseUnitName(base string) (string, int, error) {
+	day, rest, late := strings.Cut(base, ".")
+	if err := validDay(day); err != nil {
+		return "", 0, fmt.Errorf("file name %q does not start with a YYYY-MM-DD day", base)
+	}
+	if !late {
+		return day, 0, nil
+	}
+	n, err := strconv.Atoi(strings.TrimPrefix(rest, "late-"))
+	if !strings.HasPrefix(rest, "late-") || err != nil || n < 1 || strconv.Itoa(n) != strings.TrimPrefix(rest, "late-") {
+		return "", 0, fmt.Errorf("file name %q is neither <day> nor <day>.late-<n>", base)
+	}
+	return day, n, nil
+}
+
+func verifyFiles(gzPath, manPath, sigPath, day string, segment int, pub ed25519.PublicKey) (Manifest, error) {
 	manBytes, err := os.ReadFile(manPath)
 	if err != nil {
 		return Manifest{}, fmt.Errorf("read manifest: %w", err)

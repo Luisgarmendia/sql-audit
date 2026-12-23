@@ -158,3 +158,21 @@ func installNew(dir, path string, data []byte) error {
 	}
 	return nil
 }
+
+// ParsePublicKeyPEM parses the PKIX "PUBLIC KEY" PEM of an Ed25519 key, as
+// exported by GET /api/settings/archive/public-key.
+func ParsePublicKeyPEM(data []byte) (ed25519.PublicKey, error) {
+	block, _ := pem.Decode(data)
+	if block == nil || block.Type != "PUBLIC KEY" {
+		return nil, errors.New("not a PUBLIC KEY PEM block")
+	}
+	pub, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("parse public key: %w", err)
+	}
+	ed, ok := pub.(ed25519.PublicKey)
+	if !ok {
+		return nil, errors.New("public key is not an Ed25519 key")
+	}
+	return ed, nil
+}

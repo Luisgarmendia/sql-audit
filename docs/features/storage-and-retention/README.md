@@ -243,6 +243,20 @@ set with `PUT /api/settings/archive` ([HTTP API § Cold archive settings](../../
   verify `<day>.manifest.sig` over `<day>.manifest.json` with the exported public key (Ed25519,
   for example `openssl pkeyutl -verify -pubin -inkey pub.pem -rawin -in <day>.manifest.json -sigfile
   <day>.manifest.sig`).
+- **List, verify and consult (admin).** `GET /api/archive/days` lists archived days and late segments with
+  rows, bytes, status (`verified`, `archived`, `failed` + reason), `verified_at` and path. `POST
+  /api/archive/days/{day}/verify` re-checks the day and its late segments (signature, key id, hash, row count and the
+  recorded hash) and updates `verified_at`/`status`. `POST /api/archive/consult` loads up to 31 verified days into a
+  temporary SQLite database under `<data-dir>/archive-consult/` (at most 3 sessions, 1,000,000 events, 30 minutes idle,
+  expired every minute, dropped at shutdown and removed at startup) and `GET /api/archive/consult/{session}/events` answers like `/api/events`, labelled as archived
+  data; `q` is a substring search without the index. Nothing unverifiable is ever loaded. See [HTTP API](../../api/http.md#cold-archive-days-verification-and-consult).
+- **Offline verification.** `controld verify-archive <dir> --public-key <pem>` verifies every manifest, signature, hash and row
+  count under a copy of the archive without the database and exits non-zero on any failure or orphan file
+  ([runbook](../../operations/runbooks/archive.md)).
+- **Recovering a failed day.** A day whose files are missing or corrupt stays `failed` with its rows kept in SQLite. Restore its
+  files (`.jsonl.gz`, `.manifest.json`, `.manifest.sig`) from a copy of the share into the same folder and run
+  `POST /api/archive/days/{day}/verify` (or wait for the next retention run, which re-checks it): it returns to
+  `verified` and the job finishes removing the exported events.
 - **SMB permissions.** The archive folder is written by the account the controld service runs as
   (on a network share a `LocalSystem` service authenticates as the *computer account* `DOMAIN\HOST$`). Grant that account **Modify** on the share **and** the NTFS folder (create files,
   rename, delete); `Settings → Archivo` runs the write/read/delete probe and reports
