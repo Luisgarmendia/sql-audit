@@ -30,6 +30,7 @@ func TestRunWritesLatestDescriptor(t *testing.T) {
 		"-version", "0.1.18",
 		"-controld", write("controld.exe", "controld"),
 		"-desktop", write("desktop.exe", "desktop"),
+		"-tui", write("sqlaudit-tui.exe", "tui"),
 		"-agent", write("agent.exe", "agent"),
 		"-agent-setup", write("agent-setup.exe", "agent-setup"),
 		"-latest", latestPath,
@@ -55,6 +56,25 @@ func TestRunWritesLatestDescriptor(t *testing.T) {
 		"sqlaudit-platform-setup-0.1.18.manifest.json")
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("latest.json = %+v, want %+v", got, want)
+	}
+
+	manifestRaw, err := os.ReadFile(filepath.Join(dir, "dist", "sqlaudit-platform-setup-0.1.18.manifest.json"))
+	if err != nil {
+		t.Fatalf("read manifest: %v", err)
+	}
+	var manifest packhost.Manifest
+	if err := json.Unmarshal(manifestRaw, &manifest); err != nil {
+		t.Fatalf("decode manifest: %v", err)
+	}
+	wantFiles := []packhost.ManifestFile{
+		{Name: "controld.exe", SHA256: packhost.SHA256Hex([]byte("controld"))},
+		{Name: "sql-audit-desktop.exe", SHA256: packhost.SHA256Hex([]byte("desktop"))},
+		{Name: "sqlaudit-tui.exe", SHA256: packhost.SHA256Hex([]byte("tui"))},
+		{Name: "agent-bin/agent-bin.exe", SHA256: packhost.SHA256Hex([]byte("agent"))},
+		{Name: "agent-bin/sqlaudit-agent-setup.exe", SHA256: packhost.SHA256Hex([]byte("agent-setup"))},
+	}
+	if !reflect.DeepEqual(manifest.Files, wantFiles) {
+		t.Errorf("manifest files = %+v, want %+v", manifest.Files, wantFiles)
 	}
 }
 

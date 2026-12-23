@@ -31,6 +31,7 @@ const (
 var EntryNames = []string{
 	"controld.exe",
 	"sql-audit-desktop.exe",
+	"sqlaudit-tui.exe",
 	"agent-bin/agent-bin.exe",
 	"agent-bin/sqlaudit-agent-setup.exe",
 }
@@ -48,6 +49,7 @@ type File struct {
 type Sources struct {
 	ControlD   string
 	Desktop    string
+	TUI        string
 	Agent      string
 	AgentSetup string
 }
@@ -71,7 +73,7 @@ func HasPayload(b []byte) bool {
 // Collect reads every payload input in EntryNames order. Missing, empty or
 // non-file inputs are rejected with the entry name and path.
 func Collect(s Sources) ([]File, error) {
-	paths := []string{s.ControlD, s.Desktop, s.Agent, s.AgentSetup}
+	paths := []string{s.ControlD, s.Desktop, s.TUI, s.Agent, s.AgentSetup}
 	files := make([]File, 0, len(EntryNames))
 	for i, name := range EntryNames {
 		path := paths[i]
