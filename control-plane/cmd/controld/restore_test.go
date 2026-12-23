@@ -422,7 +422,7 @@ func TestRestoreBackupCommandPrintsNextSteps(t *testing.T) {
 
 func TestRestoreBackupCommandEncrypted(t *testing.T) {
 	files := map[string][]byte{
-		"controld.db": []byte("DB"),
+		"controld.db": realDBBytes(t),
 		"ca.crt":      []byte("CA"),
 		"ca.key.enc":  []byte("KEY"),
 	}

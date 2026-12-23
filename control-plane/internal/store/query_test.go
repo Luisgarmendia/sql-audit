@@ -221,6 +221,10 @@ func TestQueryEventsSuccessFilter(t *testing.T) {
 func TestQueryEventsQuerySubstringAndEscaping(t *testing.T) {
 	s, _ := openTemp(t)
 	ctx := context.Background()
+	// Substring semantics belong to the LIKE search used when the FTS index is not ready.
+	if err := s.MarkSearchIndexUnavailable(ctx); err != nil {
+		t.Fatal(err)
+	}
 	events := []store.Event{
 		filterEvent("pct", "i1", strPtr("db1"), "login", "LOGIN", 1),
 		filterEvent("x", "i1", strPtr("db2"), "login", "LOGOUT", 2),
@@ -275,6 +279,10 @@ func TestQueryEventsQuerySubstringAndEscaping(t *testing.T) {
 func TestQueryEventsObjectExactCaseInsensitiveWithScope(t *testing.T) {
 	s, _ := openTemp(t)
 	ctx := context.Background()
+	// The substring query case below is LIKE semantics (FTS index not ready).
+	if err := s.MarkSearchIndexUnavailable(ctx); err != nil {
+		t.Fatal(err)
+	}
 	base := time.Date(2026, 2, 1, 12, 0, 0, 0, time.UTC)
 	makeEvent := func(id, instance, database, object string, seq uint64) store.Event {
 		e := filterEvent(id, instance, strPtr(database), "dml", "SELECT", seq)

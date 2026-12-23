@@ -370,6 +370,7 @@ func restoreBackupCommand(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	resetRestoredSearchIndex(*dataDir, out)
 	if moved != "" {
 		fmt.Fprintf(out, "previous data directory moved to %s\n", moved)
 	}

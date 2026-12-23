@@ -137,3 +137,60 @@ carry a stored lifecycle state.
 - Who owns this feature document? `TBD (owner: project maintainer)`.
 - Where off-host backups are stored and how long they are kept: `TBD (owner: operations)`; the same
   gap is open in [Data classification](../../security/data-classification.md#open-questions).
+
+## Full-text search index
+
+Migration `0022_events_fts.sql` adds `audit_events_fts`, an external-content FTS5 index over
+`audit_events` (`principal`, `action`, `client_host`, `object_name`, `database_name`,
+`application_name`, `statement`; `unicode61` tokenizer, case-insensitive, diacritics kept). The
+document id is the implicit `rowid` of `audit_events` (its primary key is the TEXT `id`). Insert,
+delete and update triggers keep it in sync, so retention deletes remove index entries too. The
+migration only creates the table, the triggers and three settings; it never indexes existing rows.
+
+- **Availability.** At startup controld probes the embedded SQLite build for FTS5
+  (`store.ProbeFTS5`). `modernc.org/sqlite` v1.64.0 supports it. If a build ever does not, the
+  migration is skipped, controld logs one warning, sets `search.fts_state` to `unavailable` and the
+  events search keeps using `LIKE`.
+- **Background build.** Rows that existed when the migration ran are indexed by controld in
+  transactions of 2000 rowids with a 50 ms pause between them, so ingest is never blocked for long.
+  Progress is stored in `settings`: `search.fts_state` (`building`, `ready`, `unavailable`),
+  `search.fts_built_upto` (last indexed rowid) and `search.fts_build_target` (highest rowid at
+  migration time). It resumes after a restart. A row is indexed iff `rowid <= built_upto` or
+  `rowid > build_target` (the triggers apply the same test), so the index never receives a delete
+  for a row it does not hold. New databases start `ready`.
+- **Visibility.** `GET /api/storage` adds `search_index_state` and `search_index_percent`.
+- **Search semantics.** When the state is `ready` and `q` contains only letters, digits and
+  spaces, `q` is matched as tokens: each word is a case-insensitive prefix (`ali` finds `alice`),
+  words are ANDed, and only the six columns `q` always searched are matched (`statement` is indexed
+  but not searched by `q`). It does not match in the middle of a word (`lic` no longer finds
+  `alice`). Queries with any other character (`dbo.ord`, `10.0.0.`, `%`, `\`) and every query while
+  the index is `building` or `unavailable` use the previous case-insensitive substring `LIKE`
+  search. User input is never passed as FTS syntax: words are split out, quoted and starred.
+- **Caveat.** The index is keyed by `rowid`; `VACUUM` may renumber rowids of tables without an
+  integer primary key. controld never runs an in-place `VACUUM`; if one is run by hand, rebuild
+  with `INSERT INTO audit_events_fts(audit_events_fts) VALUES('rebuild')`.
+- **Restore and consistency.** Backups are made with `VACUUM INTO`, which may renumber `rowid`s and
+  so invalidate the index. `controld restore-backup` therefore resets the restored database's index
+  (clears it, `built_upto` 0, `build_target` = max rowid, state `building`) so controld rebuilds it
+  at next start. At every start controld also runs a cheap check (indexed document count equals the
+  number of covered rows, and the lowest and highest 10 covered rows are found in the index under
+  their own rowid); on a mismatch it logs `search index inconsistent` and does the same reset.
+  Searches use `LIKE` until the rebuild finishes.
+- **Statement search.** `statement` is indexed so statement text can be searched by words:
+  `GET /api/events?statement_q=drop table` (additive; the existing `statement` filter stays an exact
+  case-insensitive match). Same rules as `q`: word-prefix, ANDed, restricted to the statement column
+  via FTS5 when the index is `ready` and the text has only letters, digits and spaces; otherwise a
+  case-insensitive substring `LIKE`.
+- **Locking.** The database is opened with `_txlock=immediate`: every transaction takes the write
+  lock at `BEGIN`, so a transaction that already read can never fail with `SQLITE_BUSY` on upgrade
+  (ingest, the index builder and reset all rely on it; waiting is bounded by `busy_timeout`, 15 s).
+  If the builder still gets busy/locked it retries with exponential backoff (100 ms up to 5 s)
+  instead of stopping.
+- **Availability reconciliation.** At open: without FTS5 the four `audit_events_fts_*` triggers are
+  dropped (inserts must not fail with `no such module`) and the state is `unavailable`. With FTS5
+  and a state of `unavailable`, or missing triggers, the triggers are recreated and the index is
+  reset to `building`, in one transaction.
+- **Ingest cost.** Maintaining the index by trigger makes event inserts measurably slower: a
+  verifier measured about 6x slower inserts with all seven columns (including `statement`) indexed.
+  The cost is the price of fast search and of statement search; the builder and the triggers never
+  hold the write lock for more than one short transaction.

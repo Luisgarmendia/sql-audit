@@ -58,6 +58,34 @@ message only when `disk_total_bytes` is known (SQL Server reports free space
 only today). The agent status is the worst reason; reasons are listed worst
 first, each with a stable `code`, a Spanish `message` and the audit `path`.
 
+## Configuration drift
+
+Since the agent reports `HeartbeatRequest.audit_spec_state` (`odd/tasks/evasion-detection.md`, S3/S4), `ingest.Heartbeat`
+stores the latest one per agent in `agent_spec_state` (migration `0021_agent_spec_state.sql`: `agent_id`,
+`state` JSON, `reported_at`). It is bounded: 16 server specs, 128 groups per spec, 512 database specs, 256 details
+per spec, names 256 bytes, class 32, error message 2048. A heartbeat without it (older agent, or before the first
+collection) keeps the previous one. `health.Evaluate` takes an optional `SpecInput` (nil: no drift reason) and compares
+it with what the control plane can compute:
+
+| Condition | Code | Status | Message |
+|---|---|---|---|
+| Group of the instance categories missing (`factory.ExpectedServerGroups`) | `audit_drift` | critical | "Falta el grupo X en la especificación del servidor" |
+| `SqlAuditPlatform_Server` missing / disabled | `audit_drift` | critical | "Falta la especificación SqlAuditPlatform_Server" / "La especificación SqlAuditPlatform_Server está deshabilitada" |
+| No platform spec in master with EXECUTE on `sys.xp_cmdshell` | `audit_drift` | critical | "Falta la especificación de xp_cmdshell en master" |
+| Any `SqlAuditPlatform*` database spec disabled | `audit_drift` | critical | "La especificación SqlAuditPlatform_DB está deshabilitada en <db>" |
+| Group on the server spec that the categories do not generate | `audit_drift_extra` | warn | "Grupo adicional X en la especificación del servidor" |
+| The agent could not read the catalog (`config_error_*`) | `drift_unknown` | warn | "Sin permiso para verificar la configuración" (nothing else is compared) |
+
+`SENSITIVITY_CLASSIFICATION_CHANGE_GROUP` (ddl) exists only on SQL Server 2019+: it is required only when the server
+major version is known to be >= 15 and is never extra when present. The control plane does not store the server
+version yet, so today it is never required. The per-database DML specification list is not persisted, so its absence
+cannot be detected. Drift is re-evaluated on every read and every monitor check, and notified on the status
+transition like the rest of health (the monitor message lists the drift reasons).
+
+`followed_coverage` in the `health` object of `GET /api/agents` marks each followed table as covered when an enabled
+platform database specification of that database has an OBJECT detail on its schema and table, or a SCHEMA detail on its
+schema.
+
 ## API
 
 `GET /api/agents` items gain `health` and `GET /api/overview` gains

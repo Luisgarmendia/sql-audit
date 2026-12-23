@@ -34,6 +34,9 @@ type Store interface {
 	ListDatabases(ctx context.Context, instanceID string) ([]store.Database, error)
 	ListAgents(ctx context.Context) ([]store.Agent, error)
 	ListAgentAuditHealth(ctx context.Context) (map[string][]store.AuditHealth, error)
+	ListAgentSpecState(ctx context.Context) (map[string]store.SpecState, error)
+	ListInstanceCategories(ctx context.Context) (map[string]string, error)
+	ListFollowedTableKeys(ctx context.Context) ([]store.FollowedTable, error)
 	GetAgent(ctx context.Context, agentID string) (store.Agent, error)
 	SetAgentUpdateTarget(ctx context.Context, agentID, target string) error
 	ClearAgentUpdateTarget(ctx context.Context, agentID string) error
@@ -441,16 +444,17 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	f := store.EventFilter{
-		InstanceID:   q.Get("instance"),
-		DatabaseName: q.Get("database"),
-		Category:     q.Get("category"),
-		Action:       q.Get("action"),
-		Object:       q.Get("object"),
-		Statement:    q.Get("statement"),
-		Label:        strings.TrimSpace(q.Get("label")),
-		Principal:    q.Get("principal"),
-		ClientHost:   q.Get("client_host"),
-		Query:        q.Get("q"),
+		InstanceID:     q.Get("instance"),
+		DatabaseName:   q.Get("database"),
+		Category:       q.Get("category"),
+		Action:         q.Get("action"),
+		Object:         q.Get("object"),
+		Statement:      q.Get("statement"),
+		Label:          strings.TrimSpace(q.Get("label")),
+		Principal:      q.Get("principal"),
+		ClientHost:     q.Get("client_host"),
+		Query:          q.Get("q"),
+		StatementQuery: q.Get("statement_q"),
 	}
 	if f.Category != "" && !validCategories[f.Category] {
 		writeError(w, http.StatusBadRequest, "unknown category")
@@ -684,6 +688,12 @@ func (s *server) handleAgents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
+	in, err := s.loadDriftInputs(r.Context(), true)
+	if err != nil {
+		s.log.Error("load drift inputs failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
 	now := time.Now().UTC()
 	out := make([]agentResponse, 0, len(agents))
 	for _, a := range agents {
@@ -693,7 +703,7 @@ func (s *server) handleAgents(w http.ResponseWriter, r *http.Request) {
 			LatestVersion: s.version, UpdateAvailable: version.UpdateAvailable(a.Version, s.version),
 			Revoked: !a.RevokedAt.IsZero(), RevokedAt: formatTimePtr(a.RevokedAt),
 			UpdateTarget: a.UpdateTarget,
-			Health:       agentHealth(a, audits[a.ID], now),
+			Health:       agentHealth(a, audits[a.ID], now, in),
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -770,6 +780,12 @@ func (s *server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
+	in, err := s.loadDriftInputs(r.Context(), false)
+	if err != nil {
+		s.log.Error("load drift inputs failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
 	online := 0
 	var healthSummary agentsHealthSummary
 	for _, a := range agents {
@@ -785,7 +801,7 @@ func (s *server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		if isAgentOnline(a.LastSeenAt, now) {
 			online++
 		}
-		switch agentHealth(a, audits[a.ID], now).Status {
+		switch agentHealth(a, audits[a.ID], now, in).Status {
 		case health.StatusWarn:
 			healthSummary.Warn++
 		case health.StatusCritical:

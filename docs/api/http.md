@@ -144,7 +144,8 @@ header when it is wrong (`requireGET`, `handler.go:294`; `methodNotAllowed`,
 | `label` | trimmed exact, case-insensitive match on a followed-table label or inventory column sensitivity label |
 | `principal` | exact, case-sensitive `principal` match |
 | `client_host` | exact, case-sensitive `client_host` match |
-| `q` | substring search |
+| `q` | case-insensitive search over principal, action, client host, object, database and application. Word-prefix match (words ANDed) via the FTS5 index when `search_index_state` is `ready` and `q` has only letters, digits and spaces; otherwise substring match |
+| `statement_q` | words of the statement text: word-prefix match (words ANDed) via the FTS5 index when `search_index_state` is `ready` and the text has only letters, digits and spaces; otherwise case-insensitive substring. Unlike `statement`, which is an exact match |
 | `success` | `true` or `false` |
 | `from`, `to` | RFC3339 timestamps |
 | `limit` | positive integer, clamped to `store.MaxEventLimit` |
@@ -361,8 +362,17 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   is `unknown` with the single reason `no_data` ("sin datos de salud"), empty
   `audits` and `reported_at` null. Reason codes: `audit_disabled`,
   `audit_stopped`, `read_error`, `lag`, `disk_low`, `agent_offline` (critical: last heartbeat
-  older than 5 minutes, "Agente sin reportar desde hace N min"), `no_data`. Rules and
-  thresholds: `docs/features/agents/README.md`.
+  older than 5 minutes, "Agente sin reportar desde hace N min"), `no_data`; configuration
+  drift (from `HeartbeatRequest.audit_spec_state`): `audit_drift` (critical: missing or
+  disabled platform specification, missing server group, missing xp_cmdshell specification
+  in master), `audit_drift_extra` (warn: extra group on the server specification) and
+  `drift_unknown` (warn, "Sin permiso para verificar la configuración": the agent could not
+  read the catalog). An agent that never sent spec state has no drift reason. `health` also
+  has `followed_coverage[]` (`instance`, `database`, `schema`, `table`, `covered_by_spec`):
+  per followed table of the agent's instance, whether an enabled platform database
+  specification audits the table (OBJECT) or its schema (SCHEMA); empty while the agent has
+  not reported its specifications. Drift counts in `GET /api/overview` `agents_health` too.
+  Rules and thresholds: `docs/features/agents/README.md`.
 - **Agent update target.** `POST /api/agents/{id}/update` (admin; `{id}` is the
   agent `id` of `GET /api/agents`) sets the agent's update target to the version of the
   agent binary the control plane currently serves (the version that binary
@@ -605,8 +615,9 @@ non-negative integer`). Rows older than 30 days are purged by the retention job.
 | POST | `/api/backup` | admin | `handler.go:213` → `storage.go:146` `handleBackup` |
 
 - **Storage.** `GET` returns `events`, `db_bytes`, `wal_bytes`,
-  `oldest_event_at`, `newest_event_at`, `retention_days`
-  (`storageResponse`). `PATCH` takes `{"retention_days": n}` (required
+  `oldest_event_at`, `newest_event_at`, `retention_days`, and the search index
+  fields `search_index_state` (`building`, `ready` or `unavailable`) and
+  `search_index_percent` (0-100 build progress) (`storageResponse`). `PATCH` takes `{"retention_days": n}` (required
   integer, `0` or positive) and returns `{"retention_days": n}`; errors are 415
   `content type must be application/json`, 400
   `retention_days is required`, `retention_days must be an integer` or

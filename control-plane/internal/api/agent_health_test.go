@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sqlaudit/control-plane/internal/factory"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
 
@@ -129,4 +130,93 @@ func sameTime(v any, want time.Time) bool {
 	s, _ := v.(string)
 	got, err := time.Parse(time.RFC3339Nano, s)
 	return err == nil && got.Equal(want)
+}
+
+func TestAgentsHealthDriftAndFollowedCoverage(t *testing.T) {
+	ctx := context.Background()
+	h, st := newTestHandler(t)
+	now := time.Now().UTC()
+	for _, id := range []string{"drifted", "clean", "old"} {
+		if err := st.UpsertAgent(ctx, id, "i-"+id, "1.0", now); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.ReplaceAgentAuditHealth(ctx, id, []store.AuditHealth{{Path: "p", Enabled: boolp(true), StatusDesc: strp("STARTED")}}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cats, err := st.ListInstanceCategories(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	groups := func(inst string) []string {
+		return factory.ExpectedServerGroups(cats[inst], 0).Required
+	}
+	xp := store.DatabaseSpec{Database: "master", Name: "SqlAuditPlatform_DB", Enabled: true,
+		Details: []store.SpecDetail{{ActionName: "EXECUTE", Class: "OBJECT", Schema: "sys", Object: "xp_cmdshell"}}}
+	state := func(inst string, enabled bool, extra ...store.DatabaseSpec) store.SpecState {
+		return store.SpecState{
+			ServerSpecs:   []store.ServerSpec{{Name: "SqlAuditPlatform_Server", Enabled: enabled, ActionGroups: groups(inst)}},
+			DatabaseSpecs: append([]store.DatabaseSpec{xp}, extra...),
+		}
+	}
+	evo := store.DatabaseSpec{Database: "evodb", Name: "SqlAuditPlatform_evodb", Enabled: true, Details: []store.SpecDetail{
+		{ActionName: "SELECT", Class: "OBJECT", Schema: "dbo", Object: "orders"},
+		{ActionName: "UPDATE", Class: "SCHEMA", Schema: "sales"},
+	}}
+	if err := st.ReplaceAgentSpecState(ctx, "drifted", state("i-drifted", false, evo), now); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ReplaceAgentSpecState(ctx, "clean", state("i-clean", true, evo), now); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []struct{ schema, table string }{{"dbo", "orders"}, {"sales", "customers"}, {"dbo", "other"}} {
+		if _, err := st.UpsertFollowedTable(ctx, store.FollowedTable{InstanceID: "i-clean", DatabaseName: "evodb",
+			SchemaName: f.schema, TableName: f.table, Actions: []string{"SELECT"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.UpsertFollowedTable(ctx, store.FollowedTable{InstanceID: "i-old", DatabaseName: "evodb",
+		SchemaName: "dbo", TableName: "t", Actions: []string{"SELECT"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	rows := decodeObjects(t, get(t, h, "/api/agents").Body.Bytes())
+	hl := func(id string) map[string]any { return agentByID(t, rows, id)["health"].(map[string]any) }
+
+	d := hl("drifted")
+	reasons := d["reasons"].([]any)
+	if d["status"] != "critical" || len(reasons) != 1 || reasons[0].(map[string]any)["code"] != "audit_drift" ||
+		reasons[0].(map[string]any)["message"] != "La especificación SqlAuditPlatform_Server está deshabilitada" {
+		t.Fatalf("drifted health = %#v", d)
+	}
+	if hl("clean")["status"] != "ok" || len(hl("clean")["reasons"].([]any)) != 0 {
+		t.Fatalf("clean health = %#v", hl("clean"))
+	}
+	// An agent that never sent spec state has no drift reason and no coverage data.
+	old := hl("old")
+	if old["status"] != "ok" || len(old["reasons"].([]any)) != 0 || len(old["followed_coverage"].([]any)) != 0 {
+		t.Fatalf("old health = %#v", old)
+	}
+
+	cov := map[string]bool{}
+	for _, c := range hl("clean")["followed_coverage"].([]any) {
+		m := c.(map[string]any)
+		if m["instance"] != "i-clean" || m["database"] != "evodb" {
+			t.Fatalf("coverage item = %#v", m)
+		}
+		cov[m["schema"].(string)+"."+m["table"].(string)] = m["covered_by_spec"].(bool)
+	}
+	want := map[string]bool{"dbo.orders": true, "sales.customers": true, "dbo.other": false}
+	if len(cov) != 3 || cov["dbo.orders"] != true || cov["sales.customers"] != true || cov["dbo.other"] != false {
+		t.Fatalf("coverage = %v, want %v", cov, want)
+	}
+
+	var ov map[string]any
+	if err := json.Unmarshal(get(t, h, "/api/overview").Body.Bytes(), &ov); err != nil {
+		t.Fatal(err)
+	}
+	ah := ov["agents_health"].(map[string]any)
+	if ah["critical"] != float64(1) || ah["warn"] != float64(0) {
+		t.Fatalf("agents_health = %#v", ah)
+	}
 }

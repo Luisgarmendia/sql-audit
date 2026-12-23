@@ -21,6 +21,8 @@ const notifyRuleName = "audit_health"
 type MonitorStore interface {
 	ListAgents(ctx context.Context) ([]store.Agent, error)
 	ListAgentAuditHealth(ctx context.Context) (map[string][]store.AuditHealth, error)
+	ListAgentSpecState(ctx context.Context) (map[string]store.SpecState, error)
+	ListInstanceCategories(ctx context.Context) (map[string]string, error)
 	LoadHealthChannelIDs(ctx context.Context) ([]string, error)
 	ListAgentHealthState(ctx context.Context) (map[string]store.AgentHealthState, error)
 	SaveAgentHealthState(ctx context.Context, st store.AgentHealthState) error
@@ -28,7 +30,7 @@ type MonitorStore interface {
 
 // Monitor evaluates every non-revoked agent and announces status changes
 // through the configured notification channels: one message per change to warn
-// or critical (an agent silent for more than OfflineThreshold is critical) and one when the agent recovers to ok. The last status of each
+// or critical (configuration drift included; an agent silent for more than OfflineThreshold is critical) and one when the agent recovers to ok. The last status of each
 // agent is persisted, so repeated checks and restarts do not resend.
 type Monitor struct {
 	Store MonitorStore
@@ -70,6 +72,14 @@ func (m *Monitor) Check(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	specs, err := m.Store.ListAgentSpecState(ctx)
+	if err != nil {
+		return err
+	}
+	categories, err := m.Store.ListInstanceCategories(ctx)
+	if err != nil {
+		return err
+	}
 	states, err := m.Store.ListAgentHealthState(ctx)
 	if err != nil {
 		return err
@@ -89,7 +99,7 @@ func (m *Monitor) Check(ctx context.Context) error {
 		if silent := now.Sub(a.LastSeenAt); !a.LastSeenAt.IsZero() && silent > OnlineWindow && silent <= OfflineThreshold {
 			continue
 		}
-		res := Evaluate(audits[a.ID], a.LastSeenAt, now)
+		res := Evaluate(audits[a.ID], a.LastSeenAt, now, NewSpecInput(specs, categories, a))
 		if res.Status == StatusUnknown {
 			continue
 		}
