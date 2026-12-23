@@ -47,13 +47,49 @@ not measured), `reported_at` (UTC, when the control plane received it).
 | Lag > 60 min, agent online | `lag` | critical |
 | Disk free < 2 GB | `disk_low` | warn |
 | Disk free < 512 MB | `disk_low` | critical |
+| Last heartbeat older than 5 min (not revoked, at least one heartbeat) | `agent_offline` ("Agente sin reportar desde hace N min", N whole minutes) | critical |
 | No report ever | `no_data` ("sin datos de salud") | unknown |
 
 Thresholds are strict (`>` / `<`) and fixed in code (configurable later). Lag is
-ignored while the agent is offline. The percentage free is added to the disk
+ignored while the agent is offline (no heartbeat within 2 minutes, `health.OnlineWindow`, the UI
+"en línea" flag). The 5-minute silence threshold is the constant `health.OfflineThreshold` (configurable
+later); an agent that never sent a heartbeat stays `unknown`. The percentage free is added to the disk
 message only when `disk_total_bytes` is known (SQL Server reports free space
 only today). The agent status is the worst reason; reasons are listed worst
 first, each with a stable `code`, a Spanish `message` and the audit `path`.
+
+## Configuration drift
+
+Since the agent reports `HeartbeatRequest.audit_spec_state` (`odd/tasks/evasion-detection.md`, S3/S4), `ingest.Heartbeat`
+stores the latest one per agent in `agent_spec_state` (migration `0021_agent_spec_state.sql`: `agent_id`,
+`state` JSON, `reported_at`). It is bounded: 16 server specs, 128 groups per spec, 512 database specs, 256 details
+per spec, names 256 bytes, class 32, error message 2048. Platform (`SqlAuditPlatform*`) specs are kept before any cap
+is applied, and the stored state gets `truncated` when the agent reported it or any cap cut data. A heartbeat without it (older agent, or before the first
+collection) keeps the previous one. `health.Evaluate` takes an optional `SpecInput` (nil: no drift reason) and compares
+it with what the control plane can compute:
+
+| Condition | Code | Status | Message |
+|---|---|---|---|
+| Group of the instance categories missing (`factory.ExpectedServerGroups`) | `audit_drift` | critical | "Falta el grupo X en la especificación del servidor" |
+| `SqlAuditPlatform_Server` missing / disabled | `audit_drift` | critical | "Falta la especificación SqlAuditPlatform_Server" / "La especificación SqlAuditPlatform_Server está deshabilitada" |
+| No platform spec in master with EXECUTE on `sys.xp_cmdshell` | `audit_drift` | critical | "Falta la especificación de xp_cmdshell en master" |
+| Any `SqlAuditPlatform*` database spec disabled | `audit_drift` | critical | "La especificación SqlAuditPlatform_DB está deshabilitada en <db>" |
+| Group on the server spec that the categories do not generate | `audit_drift_extra` | warn | "Grupo adicional X en la especificación del servidor" |
+| The agent could not read the catalog (`config_error_*`), or reported no specification at all while its audit exists (no visibility permission returns zero rows) | `drift_unknown` | warn | "Sin permiso para verificar la configuración" (nothing else is compared) |
+
+While the state is `truncated` (agent database limit, master or a database unreadable for a non-permission reason, or a
+controld cap) no "Falta …" finding is raised and `followed_coverage` is empty: the absence of a specification proves
+nothing. Disabled and extra findings stay. An agent whose instance is not in the stored categories gets no drift
+evaluation (it is not read as "all categories").
+`SENSITIVITY_CLASSIFICATION_CHANGE_GROUP` (ddl) exists only on SQL Server 2019+: it is required only when the server
+major version is known to be >= 15 and is never extra when present. The control plane does not store the server
+version yet, so today it is never required. The per-database DML specification list is not persisted, so its absence
+cannot be detected. Drift is re-evaluated on every read and every monitor check, and notified on the status
+transition like the rest of health (the monitor message lists the drift reasons).
+
+`followed_coverage` in the `health` object of `GET /api/agents` marks each followed table as covered when an enabled
+platform database specification of that database has an OBJECT detail on its schema and table, or a SCHEMA detail on its
+schema.
 
 ## API
 
@@ -69,8 +105,9 @@ stored in `agent_health_state` (migration `0018_agent_health_state.sql`: `agent_
 `changed_at`, `notified_at`). One message is sent per change to `warn` or `critical` and one on
 recovery to `ok`; nothing is repeated while the status is unchanged, also across restarts.
 A first `ok` report is only a baseline and `unknown` never notifies. An agent that is offline
-(no heartbeat within 2 minutes) is skipped and keeps its state, so going offline never reads as a
-recovery; evaluation resumes when it is back. The notification channels come from
+for 2 to 5 minutes is skipped and keeps its state, so lag being ignored never reads as a
+recovery. Past 5 minutes without a heartbeat it is `critical` (`agent_offline`) and notified once on
+the transition; when heartbeats resume it is evaluated normally (recovery is sent if `ok`). The notification channels come from
 `GET/PUT /api/settings/health` (`{"channel_ids": [...]}`, several allowed; see
 `docs/features/notification-channels/README.md`); each enabled channel gets the message, a
 disabled one is skipped and recorded as `suppressed`, and with no channels the state is still

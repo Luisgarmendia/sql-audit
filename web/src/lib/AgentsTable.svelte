@@ -3,7 +3,7 @@
   import { t } from "./i18n.svelte.js";
   import { auth } from "./auth.svelte.js";
   import { fmtBytes } from "./format.js";
-  import { filterAgentsByInstance, healthStatus, reasonDescriptor } from "./agentHealth.js";
+  import { filterAgentsByInstance, followedCoverage, healthStatus, reasonDescriptor, reasonSeverity } from "./agentHealth.js";
   import HealthChip from "./HealthChip.svelte";
 
   let ro = $derived(auth.role === "viewer");
@@ -20,8 +20,17 @@
   function reasonText(reason, audits) {
     const d = reasonDescriptor(reason, audits);
     if (d.key === null) return d.text;
-    return t(d.key, { ...d.vars, size: d.bytes === null ? "" : fmtBytes(d.bytes) });
+    const title = t(d.key, { ...d.vars, size: d.bytes === null ? "" : fmtBytes(d.bytes) });
+    return d.detail ? title + ": " + d.detail : title;
   }
+
+  const SEV_GLYPH = { critical: "■", warn: "▲", unknown: "○" };
+  const sevText = (code) => t("health.status." + reasonSeverity(code));
+
+  // Followed-table coverage filters, per agent.
+  let covFilter = $state({});
+  let covQuery = $state({});
+  const COV_FILTERS = ["all", "uncovered", "covered"];
 
   function lagText(seconds) {
     return typeof seconds === "number"
@@ -180,9 +189,62 @@
                   <p><b>{t("health.reasons")}:</b></p>
                   <ul>
                     {#each reasons as reason, index (index)}
-                      <li>{reasonText(reason, audits)}{reason.path ? " · " + reason.path : ""}</li>
+                      <li class={"reason-" + reasonSeverity(reason.code)}>
+                        <span class="sr-only">{t("health.reasonSeverity")}: {sevText(reason.code)}.</span>
+                        <span aria-hidden="true">{SEV_GLYPH[reasonSeverity(reason.code)]}</span>
+                        {reasonText(reason, audits)}{reason.path ? " · " + reason.path : ""}
+                      </li>
                     {/each}
                   </ul>
+                {/if}
+                {#if followedCoverage(agent.health).available}
+                  {@const cov = followedCoverage(agent.health, { filter: covFilter[agent.id] || "all", query: covQuery[agent.id] || "" })}
+                  <p>
+                    <b>{t("health.coverage.title")}:</b>
+                    <span class="c-faint">{t("health.coverage.summary", { covered: cov.covered, total: cov.total })}</span>
+                  </p>
+                  <div class="cov-tools">
+                    <select
+                      aria-label={t("health.coverage.filterAria")}
+                      value={covFilter[agent.id] || "all"}
+                      onchange={(e) => (covFilter = { ...covFilter, [agent.id]: e.currentTarget.value })}
+                    >
+                      {#each COV_FILTERS as f (f)}
+                        <option value={f}>{t("health.coverage." + f)}</option>
+                      {/each}
+                    </select>
+                    <input
+                      type="search"
+                      aria-label={t("health.coverage.searchAria")}
+                      placeholder={t("health.coverage.searchPlaceholder")}
+                      value={covQuery[agent.id] || ""}
+                      oninput={(e) => (covQuery = { ...covQuery, [agent.id]: e.currentTarget.value })}
+                    />
+                  </div>
+                  {#if cov.rows.length === 0}
+                    <p class="c-faint" role="status">{t("health.coverage.none")}</p>
+                  {:else}
+                    <table class="deck health-audits">
+                      <caption class="sr-only">{t("health.coverage.caption")}</caption>
+                      <thead>
+                        <tr>
+                          <th scope="col">{t("health.coverage.thTable")}</th>
+                          <th scope="col">{t("health.coverage.thState")}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {#each cov.rows as row (row.name)}
+                          <tr>
+                            <td class="mono">{row.name}</td>
+                            <td class={row.covered ? "cov-yes" : "cov-no"}>
+                              <span aria-hidden="true">{row.covered ? "●" : "▲"}</span>
+                              {row.covered ? t("health.coverage.covered") : t("health.coverage.uncovered")}
+                            </td>
+                          </tr>
+                        {/each}
+                      </tbody>
+                    </table>
+                  {/if}
                 {/if}
                 <p><b>{t("health.audits")}:</b></p>
                 {#if audits.length === 0}
@@ -245,6 +307,24 @@
   }
   .health-detail p {
     margin: 2px 0;
+  }
+  .reason-critical {
+    color: var(--fail);
+  }
+  .reason-warn {
+    color: var(--warn);
+  }
+  .cov-tools {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 4px 0;
+  }
+  .cov-yes {
+    color: var(--ok);
+  }
+  .cov-no {
+    color: var(--warn);
   }
   .health-detail ul {
     margin: 2px 0 6px;

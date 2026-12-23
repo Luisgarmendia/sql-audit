@@ -5,6 +5,7 @@
 mod apply;
 mod audit_health;
 mod audit_paths;
+mod audit_spec;
 mod buffer;
 mod categories;
 mod client;
@@ -33,6 +34,10 @@ pub use audit_paths::{
     path_state_path, selected_paths, AuditCatalogRow, AuditDiscovery, AuditEntry, AuditPathSetting,
     MultiPathConfig, MultiPathSource, PathChange, PathSet, SqlServerDiscovery,
     REDISCOVERY_INTERVAL,
+};
+pub use audit_spec::{
+    build_database_specs, build_server_specs, build_spec_state, AuditSpecProvider, SpecRow,
+    MAX_DATABASES, PLATFORM_SPEC_PREFIX, SPEC_EVERY_HEARTBEATS,
 };
 pub use buffer::{AsyncBuffer, BufferError, DiskBuffer};
 pub use categories::{from_proto as categories_from_proto, SharedCategories};

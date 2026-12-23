@@ -116,7 +116,7 @@ func TestPrepareAgentBundle(t *testing.T) {
 	}
 	wantNames := []string{
 		"agent-bin", "client.crt", "client.key", "ca.crt", "agent.conf",
-		"install-systemd.sh", "install-windows.ps1", "run-agent.cmd", "run-agent.sh",
+		"install-systemd.sh", "install-windows.ps1", "uninstall-systemd.sh", "uninstall-windows.ps1", "run-agent.cmd", "run-agent.sh",
 		"setup-sql-audit.sql", "README.txt",
 	}
 	if !slices.Equal(info.Files, wantNames) {
@@ -201,7 +201,7 @@ func TestPrepareAgentBundle(t *testing.T) {
 
 	systemd := string(entries["install-systemd.sh"])
 	for _, want := range []string{
-		"ExecStart=/opt/sqlaudit-agent/agent-bin --config /opt/sqlaudit-agent/agent.conf",
+		"ExecStart=/opt/sql-audit-platform/agent/inst-01/agent-bin --config /opt/sql-audit-platform/agent/inst-01/agent.conf",
 		"systemctl enable", "client.key", "agent.conf", "0600", "User=sqlaudit", "--check",
 	} {
 		if !strings.Contains(systemd, want) {
@@ -728,5 +728,38 @@ func TestPrepareRecordsClientCertificateInRegistry(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("bundle certificate serial %s not in registry %+v", ca.SerialHex(bundleCert), got)
+	}
+}
+
+func TestAgentConfNamedInstanceNeedsAnExplicitPort(t *testing.T) {
+	cfg := agentConfig{advertiseAddr: "https://c:1", tlsDomain: "c"}
+
+	withPort, err := agentConf(cfg, store.InstanceRecord{ID: "n1", Host: `DB01\INST1`, Port: 50123}, prepKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := parseConf(t, withPort)
+	if got["SQL_HOST"] != `DB01\INST1` || got["SQL_PORT"] != "50123" {
+		t.Fatalf("named instance with port: SQL_HOST=%q SQL_PORT=%q", got["SQL_HOST"], got["SQL_PORT"])
+	}
+
+	noPort, err := agentConf(cfg, store.InstanceRecord{ID: "n2", Host: `DB01\INST2`}, prepKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = parseConf(t, noPort)
+	if got["SQL_PORT"] != "" {
+		t.Fatalf("named instance without port must not default to 1433, got SQL_PORT=%q", got["SQL_PORT"])
+	}
+	if !strings.Contains(string(noPort), "set SQL_PORT to the TCP port of the named instance") {
+		t.Fatalf("agent.conf lacks the SQL_PORT note:\n%s", noPort)
+	}
+
+	plain, err := agentConf(cfg, store.InstanceRecord{ID: "n3", Host: "db01"}, prepKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := parseConf(t, plain)["SQL_PORT"]; got != "1433" {
+		t.Fatalf("default instance keeps port 1433, got %q", got)
 	}
 }

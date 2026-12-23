@@ -4,6 +4,9 @@ owner: TBD
 sources:
   - agent/crates/agent-bin/src/install.rs
   - agent/crates/agent-bin/src/plan.rs
+  - agent/crates/agent-bin/src/instance_suffix.rs
+  - control-plane/internal/factory/service_name.go
+  - control-plane/internal/factory/install_scripts.go
   - agent/crates/agent-bin/src/main.rs
   - agent/crates/agent-bin/src/check.rs
   - agent/crates/agent-bin/src/platform_windows.rs
@@ -108,7 +111,7 @@ sudo sh ./sqlaudit-agent-<id>.run [--quiet] [--extract <dir>] [KEY=VALUE ...]
 
 ```text
 agent-bin install --config <dir>/agent.conf [--install-dir <dir>] [--skip-check]
-agent-bin status
+agent-bin status [--instance <id>]
 ```
 
 `install` (`agent/crates/agent-bin/src/install.rs:install`):
@@ -133,9 +136,9 @@ agent-bin status
 
 | Item | Windows | Linux | Source |
 |---|---|---|---|
-| Service | `SqlAuditPlatformAgent` | `sqlaudit-platform-agent.service` | `agent/crates/agent-bin/src/plan.rs:SERVICE_NAME`, `UNIT_NAME` |
-| Default install directory | `C:\Program Files\SQL Audit Platform\agent` | `/opt/sql-audit-platform/agent` | `plan.rs:WINDOWS_DEFAULT_DIR`, `UNIX_DEFAULT_DIR` |
-| Legacy directory, still recognized | `C:\Program Files\SQL Audit Platform Agent` | `/opt/sqlaudit-platform-agent` | `plan.rs:LEGACY_WINDOWS_DEFAULT_DIR`, `LEGACY_UNIX_DEFAULT_DIR` |
+| Service (one per instance) | `SqlAuditAgent$<suffix>` | `sqlaudit-agent-<suffix>.service` | `agent/crates/agent-bin/src/plan.rs:Naming`, `instance_suffix.rs:service_suffix` |
+| Default install directory (one per instance) | `C:\Program Files\SQL Audit Platform\agent\<suffix>` | `/opt/sql-audit-platform/agent/<suffix>` | `plan.rs:instance_install_dir` |
+| Old shared installs, upgraded in place | service `SqlAuditPlatformAgent` in `...\SQL Audit Platform\agent` or `C:\Program Files\SQL Audit Platform Agent`; service `SqlAuditAgent` in `C:\Program Files\SQLAuditAgent` | `sqlaudit-platform-agent.service` in `/opt/sql-audit-platform/agent` or `/opt/sqlaudit-platform-agent`; `sqlaudit-agent.service` in `/opt/sqlaudit-agent` | `plan.rs:legacy_installs` |
 | Config file | `<dir>\agent.conf` | `<dir>/agent.conf` | `plan.rs:CONF_NAME` |
 | Executable | `agent-bin.exe` | `agent-bin` | `plan.rs:exe_name` |
 | Buffer and cursor (kept by `--keep-data`) | `audit-buffer.dat`, `audit-buffer.dat.*`, `audit-buffer.tmp` | same | `plan.rs:is_data_file`; `BUFFER_PATH` in [configuration](../config.md) |
@@ -144,8 +147,8 @@ The Windows service command line is `"<dir>\agent-bin.exe" service --config
 "<dir>\agent.conf"` (`plan.rs:windows_bin_path`); the systemd unit runs `ExecStart=<dir>/agent-bin
 service --config <dir>/agent.conf` with `Restart=always` (`plan.rs:systemd_unit`). The
 Windows install also registers an Add/Remove Programs entry under
-`HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\SqlAuditPlatformAgent`
-(`plan.rs:uninstall_key`) and restart-on-failure actions (`platform_windows.rs:register_and_start`).
+`HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\SqlAuditAgent$<suffix>`
+(`plan.rs:Naming::uninstall_key`) and restart-on-failure actions (`platform_windows.rs:register_and_start`).
 
 `agent.conf` is the only file an operator edits (`readmeText` in
 `control-plane/internal/factory/prepare.go`). Its keys, defaults and precedence are in
@@ -157,25 +160,74 @@ payload copies that `agent.conf` over the installed one and rewrites its TLS pat
 ### Reinstall over an existing installation
 
 Running the installer again is the upgrade path. `install` detects the owned service
-(including one in a legacy directory), stops it, swaps the files and restarts the service
+**of this instance**, stops it, swaps the files and restarts the service
 (`install.rs:install`, `owned_dirs`). The buffer is not part of the copy plan, so it stays in
 the install directory across the swap.
 
-> Inferred: `install` targets `--install-dir` or the current default, not necessarily the
-> directory the old service runs from. Upgrading an installation that lives in a legacy or custom
-> directory without `--install-dir` therefore installs into the default directory and leaves
-> the old buffer behind. Pass `--install-dir <current dir>` (or `/installdir=`) to upgrade in
-> place.
+> `install` targets `--install-dir` or the instance's default directory. A custom
+> directory used before must be passed again (`--install-dir <current dir>` or
+> `/installdir=`); otherwise the install goes to the default directory and the old
+> service of that custom directory is refused as not owned.
+
+### Several instances on one host
+
+Each registered instance (`HOST\INST1`, `HOST\INST2`, the default instance) is its own
+install: its own service, directory, `agent.conf`, buffer, cursor and client certificate.
+Run each instance's installer or bundle; they do not replace each other.
+
+- **Names.** `<suffix>` is the instance id when it only uses lowercase `a-z`, `0-9`, `_`, `-`
+  and is at most 32 characters (`sql-01` gives service `SqlAuditAgent$sql-01`). Otherwise
+  (uppercase, dots, other characters, too long) it is the lowercased, sanitized, truncated
+  id followed by `-` and 8 hex digits of a hash of the full id (`SQL-01` gives
+  `sql-01-aca38e79`), so distinct ids never collide, even in case-insensitive Windows
+  names (`factory.ServiceSuffix`, `instance_suffix.rs:service_suffix`; both are checked
+  against `control-plane/internal/factory/testdata/service_suffix_cases.tsv`).
+- **List them.** Windows: `sc query type= service | findstr SqlAuditAgent` (or
+  `Get-Service 'SqlAuditAgent$*'`). Linux: `systemctl list-units 'sqlaudit-agent-*'`.
+  `agent-bin status --instance <id>` shows one (without `--instance` it uses the
+  `INSTANCE_ID` of the `agent.conf` next to the running `agent-bin`).
+- **Install or reinstall one.** Never stops, deletes or overwrites another instance's
+  service or directory. A service of the same name that does not run from this
+  instance's directories is refused (`ensure_owned`).
+- **Uninstall one.** `agent-bin uninstall [--instance <id>]` (implied when run from the
+  install directory), the Add/Remove Programs entry of that instance, or the bundle
+  scripts `uninstall-windows.ps1 [-KeepData]` / `sh uninstall-systemd.sh [--keep-data]`.
+  Only that instance's service and directory are removed.
+- **Upgrade from the old single shared service.** Older bundles created one shared
+  `SqlAuditAgent` / `sqlaudit-agent` service (and older `agent-bin install` the shared
+  `SqlAuditPlatformAgent`). It is upgraded **only when its `agent.conf` declares the same
+  `INSTANCE_ID`** (case-sensitive; BOM and CRLF tolerated), found by that file whatever the
+  binary is called. A legacy install with another or no `INSTANCE_ID` is left running and
+  untouched (the latter prints a warning). The order never loses the working agent:
+  1. stop the legacy service (it stays registered, its files stay);
+  2. copy its buffer, cursor, rules (`exclusions.json`) and logs into the new directory,
+     never overwriting a file the new instance already has and merging directories;
+  3. stage the new files, create and start the new service and confirm it is running;
+  4. only then delete the legacy service and its old files (if a legacy file was kept
+     because the new instance already had one, that state stays in the old directory and a
+     note says so).
+
+  If anything fails before step 4 the partial new service and directory are removed, the
+  legacy service is started again and the installer exits non-zero; running it again repeats
+  the migration. If the legacy service is already gone but its directory still holds the
+  same instance's `agent.conf` (an interrupted migration), the re-run finishes the copy and
+  cleanup. The uninstall scripts also remove a same-instance legacy service. Reinstalling an
+  old bundle over a migrated host is not supported.
+- **Self-update.** The agent updates itself by swapping its own binary and exiting so the
+  service manager restarts that same service (`agent-core/src/apply.rs`); it never refers
+  to a service name, so each instance updates only itself.
+- **Named SQL Server instances.** Set the instance host as `HOST\INSTANCE` and its TCP port
+  (see [configuration](../config.md)); the SQL Browser is not used.
 
 ## Verify
 
-- `agent-bin status` prints `Service SqlAuditPlatformAgent: <state>` and `Last heartbeat:
+- `agent-bin status` prints `Service SqlAuditAgent$<suffix>: <state>` and `Last heartbeat:
   <line>` (or `Last heartbeat: none recorded yet`); it exits 0 only when the service is
-  running (`install.rs:status`). The printed label is `plan::SERVICE_NAME` on both
-  platforms; on Linux the state comes from `sqlaudit-platform-agent.service`
+  running (`install.rs:status`). The printed label is the instance's service name on both
+  platforms; on Linux the state comes from `sqlaudit-agent-<suffix>.service`
   (`platform_unix.rs:service_state`).
 - `agent-bin status` is the supported check; the service manager shows the same service
-  (`SqlAuditPlatformAgent` / `sqlaudit-platform-agent.service`, `plan.rs`).
+  (`SqlAuditAgent$<suffix>` / `sqlaudit-agent-<suffix>.service`, `plan.rs`).
 - `GET /api/agents` shows the agent online within the 2-minute window
   ([states](../../features/instances-and-certificates/states.md)).
 - The agent log contains `connected to controld`, the marker `status` searches for
@@ -198,12 +250,12 @@ the install directory across the swap.
 
 | Symptom | Cause | What to do |
 |---|---|---|
-| `service SqlAuditPlatformAgent already exists but does not belong to this agent (its binary is <path>); refusing to modify it. Nothing was changed` | The service name is held by another product or an unrecognized directory (`ensure_owned`) | Inspect the binary path; remove it only if it is a stale agent of yours |
+| `service SqlAuditAgent$<suffix> already exists but does not belong to this agent (its binary is <path>); refusing to modify it. Nothing was changed` | The service name is held by another product or an unrecognized directory (`ensure_owned`) | Inspect the binary path; remove it only if it is a stale agent of yours |
 | `the configuration failed the check; nothing was installed or changed (fix agent.conf or pass --skip-check)` | The staged `--check` failed: SQL Server or controld unreachable, bad audit path, bad TLS files (`check.rs:run`) | Fix the cause, then retry; use `--skip-check` only for an environmental failure |
 | `client certificate <path> not found`, `client key ...`, `CA certificate ...` | TLS files missing or wrong paths (`install.rs:install`) | Extract the full payload or fix `TLS_*` |
 | `config file <path> not found` / `install needs --config <path>` | Wrong `--config` (`parse_install_args`) | Pass the extracted `agent.conf` |
 | `this command requires administrator privileges: run this command from an elevated prompt (Run as administrator)` / `this command requires root privileges: re-run it with sudo` | Not elevated (`platform_windows.rs`/`platform_unix.rs:require_privileges`) | Rerun elevated |
-| `the service did not reach Running; see <dir>\logs\agent.log` / `the service did not become active; see journalctl -u sqlaudit-platform-agent.service` | The service started but crashed (`platform_windows.rs`/`platform_unix.rs:register_and_start`) | Read the named log |
+| `the service did not reach Running; see <dir>\logs\agent.log` / `the service did not become active; see journalctl -u sqlaudit-agent-<suffix>.service` | The service started but crashed (`platform_windows.rs`/`platform_unix.rs:register_and_start`) | Read the named log |
 | `unknown or incomplete option: <name>` / `unrecognised argument: ...` | Bad installer argument (`desktop/src/bin/setup/args.rs:parse`) | Use `/quiet`, `/installdir=`, `/extract=` or `KEY=VALUE` |
 | `this installer must run as root` | Linux `.run` without root and without `--extract` (`installer.go:linuxRunHeader`) | Use `sudo`, or `--extract <dir>` only to unpack |
 | `unknown variable: <KEY>` | Override key not present in `agent.conf` (`installer.go:linuxRunHeader`) | Use a documented key ([configuration](../config.md)) |
@@ -216,7 +268,5 @@ Agent command errors are also catalogued in [errors](../errors.md).
 
 - Document owner: TBD (owner: SQL Audit Platform maintainers).
 - Should the legacy install directories be retired? `TBD (owner: agent maintainer)`.
-- The bundle's `install-windows.ps1`/`install-systemd.sh` and `agent-bin install`
-  (`control-plane/internal/factory/prepare.go:systemdInstallScript`,
-  `windowsInstallScript`) create different services; which path is supported is tracked in
-  the [feature overview](../../features/instances-and-certificates/README.md#open-questions).
+- None for the service layout: the bundle scripts and `agent-bin install` share the
+  per-instance names ([feature overview](../../features/instances-and-certificates/README.md#open-questions)).

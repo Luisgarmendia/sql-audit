@@ -6,7 +6,8 @@
 //! Collection never touches the poll's connection or cursor.
 
 use crate::audit_paths::audit_pattern;
-use crate::pb::AuditHealth;
+use crate::audit_spec::{read_audit_specs, AuditSpecProvider, SPEC_EVERY_HEARTBEATS};
+use crate::pb::{AuditHealth, AuditSpecState};
 use crate::sqlserver::{open, run_query, text, SqlConnection};
 use chrono::NaiveDateTime;
 use std::collections::BTreeMap;
@@ -20,6 +21,8 @@ use tokio_util::compat::Compat;
 
 /// Upper bound of one health collection (connect plus the three catalog queries).
 const COLLECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Upper bound of one audit specification collection (many databases).
+const SPEC_COLLECT_TIMEOUT: Duration = Duration::from_secs(60);
 /// Longest error text sent to controld.
 const MAX_ERROR_CHARS: usize = 512;
 
@@ -77,6 +80,14 @@ impl SharedPollHealth {
 
     pub fn snapshot(&self) -> BTreeMap<String, PathObservation> {
         self.lock().clone()
+    }
+}
+
+fn spec_failure(message: &str) -> AuditSpecState {
+    AuditSpecState {
+        config_error_code: parse_error_code(message),
+        config_error_message: Some(truncate(message)),
+        ..Default::default()
     }
 }
 
@@ -253,6 +264,44 @@ impl AuditHealthCollector {
             *slot = None;
         }
         result.map_err(|e| self.connection.redact(&e))
+    }
+
+    /// The audit specification state, read over the same connection as the health.
+    /// Bounded by [`SPEC_COLLECT_TIMEOUT`]; a failure is reported as `config_error_*`,
+    /// never as an error of the heartbeat.
+    pub async fn collect_specs(&self) -> AuditSpecState {
+        let mut slot = self.client.lock().await;
+        let result = tokio::time::timeout(SPEC_COLLECT_TIMEOUT, async {
+            if slot.is_none() {
+                *slot = Some(open(&self.connection.tds().map_err(|e| e.to_string())?).await?);
+            }
+            match slot.as_mut() {
+                Some(client) => Ok(read_audit_specs(client).await),
+                None => Err("no connection".to_string()),
+            }
+        })
+        .await;
+        match result {
+            Ok(Ok(state)) => state,
+            Ok(Err(reason)) => {
+                *slot = None;
+                spec_failure(&self.connection.redact(&reason))
+            }
+            Err(_) => {
+                // The abandoned connection may be mid-query: reconnect next time.
+                *slot = None;
+                spec_failure("audit specification query timed out")
+            }
+        }
+    }
+
+    /// The provider the [`crate::Reporter`] calls on every heartbeat; it reads the
+    /// catalog every [`SPEC_EVERY_HEARTBEATS`] heartbeats and caches the result.
+    pub fn spec_provider(self) -> AuditSpecProvider {
+        AuditSpecProvider::throttled(SPEC_EVERY_HEARTBEATS, move || {
+            let collector = self.clone();
+            async move { collector.collect_specs().await }
+        })
     }
 
     /// Health of every polled path. Bounded by [`COLLECT_TIMEOUT`]; failures become

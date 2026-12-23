@@ -12,7 +12,15 @@ import (
 
 const retentionBatchSize = 5000
 
-func runRetentionOnce(ctx context.Context, st *store.Store, now func() time.Time, log *slog.Logger) error {
+// runRetentionOnce applies the retention window. With archiving enabled, whole
+// UTC days older than the window are exported and verified by ar before their
+// events are removed. The optional archiver (the first one given) may be
+// omitted only when archiving is disabled.
+func runRetentionOnce(ctx context.Context, st *store.Store, now func() time.Time, log *slog.Logger, archivers ...*archiver) error {
+	var ar *archiver
+	if len(archivers) > 0 {
+		ar = archivers[0]
+	}
 	// Delivery history has its own fixed retention, independent of retention_days.
 	purged, err := st.DeleteNotificationDeliveriesBefore(ctx, now().UTC().AddDate(0, 0, -store.DeliveryRetentionDays))
 	if err != nil {
@@ -29,6 +37,22 @@ func runRetentionOnce(ctx context.Context, st *store.Store, now func() time.Time
 		return nil
 	}
 	cutoff := now().UTC().AddDate(0, 0, -days)
+	cfg, err := st.LoadArchiveSettings(ctx)
+	if err != nil {
+		return fmt.Errorf("retention: read archive settings: %w", err)
+	}
+	if cfg.Enabled {
+		// Events are never deleted unarchived: only whole days before the
+		// cutoff day leave SQLite, after they are verified in the archive.
+		if ar == nil {
+			return errors.New("retention: archiving is enabled but the signing key is unavailable")
+		}
+		floor := time.Date(cutoff.Year(), cutoff.Month(), cutoff.Day(), 0, 0, 0, 0, time.UTC)
+		if err := ar.archiveBefore(ctx, st, cfg, floor, now(), log); err != nil {
+			return fmt.Errorf("retention: %w", err)
+		}
+		return st.Checkpoint(ctx)
+	}
 	deleted, err := st.DeleteEventsBefore(ctx, cutoff, retentionBatchSize)
 	if err != nil {
 		return fmt.Errorf("retention: delete events: %w", err)
@@ -43,12 +67,12 @@ func runRetentionOnce(ctx context.Context, st *store.Store, now func() time.Time
 	return nil
 }
 
-func runRetentionLoop(ctx context.Context, st *store.Store, interval time.Duration, log *slog.Logger) {
+func runRetentionLoop(ctx context.Context, st *store.Store, ar *archiver, interval time.Duration, log *slog.Logger) {
 	if interval <= 0 {
 		interval = time.Hour
 	}
 	run := func() {
-		if err := runRetentionOnce(ctx, st, time.Now, log); err != nil && !errors.Is(err, context.Canceled) {
+		if err := runRetentionOnce(ctx, st, time.Now, log, ar); err != nil && !errors.Is(err, context.Canceled) {
 			log.Error("retention job failed", "error", err)
 		}
 	}

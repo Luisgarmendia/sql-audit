@@ -247,3 +247,17 @@ An exclusion rule never deletes or hides a stored event: the read queries in
 3. `PreviewExclusion` (`exclusions.go:408`) and `SuggestExclusions`
    (`exclusions.go:440`) estimate a rule's effect over already-stored events,
    counting in SQL with `LIKE ... ESCAPE` and never loading event rows.
+
+## `q` search modes
+
+`q` uses the FTS5 index (`audit_events_fts`, see
+[Storage and retention](../storage-and-retention/README.md#full-text-search-index)) when the index
+is `ready` and `q` contains only letters, digits and spaces: whole words, case-insensitive prefix
+match, ANDed, over the same six columns. Otherwise (index building or unavailable, or `q` has
+punctuation such as `.`, `%`, `_`, `\`) it falls back to the substring `LIKE` search described
+above. Difference: the index matches tokens (`ali` matches `alice`, `lic` does not), `LIKE` matches
+any substring.
+
+`statement_q` (additive) does the same for the statement text: words of the statement, prefix
+match, ANDed, via FTS5 when ready, otherwise a substring `LIKE`. The `statement` parameter keeps its
+exact, case-insensitive match.

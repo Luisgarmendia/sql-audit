@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 
+	"github.com/sqlaudit/control-plane/internal/factory"
 	pb "github.com/sqlaudit/control-plane/internal/pb/audit/v1"
 	"github.com/sqlaudit/control-plane/internal/store"
 	"github.com/sqlaudit/control-plane/internal/version"
@@ -29,6 +30,7 @@ type Store interface {
 	UpsertAgent(ctx context.Context, agentID, instanceID, version string, now time.Time) error
 	TouchAgent(ctx context.Context, agentID, instanceID string, now time.Time) error
 	ReplaceAgentAuditHealth(ctx context.Context, agentID string, items []store.AuditHealth, reportedAt time.Time) error
+	ReplaceAgentSpecState(ctx context.Context, agentID string, st store.SpecState, reportedAt time.Time) error
 	ResolveAgentUpdateTarget(ctx context.Context, agentID, reportedVersion string) (string, error)
 	GetInstance(ctx context.Context, id string) (store.InstanceRecord, error)
 	EffectiveExclusions(ctx context.Context, instanceID string) ([]store.ExclusionRule, error)
@@ -647,6 +649,81 @@ func auditHealthFromProto(in []*pb.AuditHealth) []store.AuditHealth {
 	return out
 }
 
+// Caps for the untrusted audit specification state of one heartbeat.
+const (
+	maxServerSpecs   = 16
+	maxServerGroups  = 128
+	maxDatabaseSpecs = 512
+	maxSpecDetails   = 256
+	maxSpecNameBytes = 256
+	maxSpecClassByte = 32
+)
+
+// platformFirst drops nil entries and puts the platform specifications (name
+// starting with factory.PlatformSpecPrefix) before the others, keeping the
+// order inside each group, so a cap never cuts a platform specification while
+// foreign ones are kept.
+func platformFirst[T any](in []*T, name func(*T) string) []*T {
+	out := make([]*T, 0, len(in))
+	var rest []*T
+	for _, e := range in {
+		switch {
+		case e == nil:
+		case strings.HasPrefix(strings.ToLower(name(e)), strings.ToLower(factory.PlatformSpecPrefix)):
+			out = append(out, e)
+		default:
+			rest = append(rest, e)
+		}
+	}
+	return append(out, rest...)
+}
+
+// specStateFromProto converts the reported specifications, bounding counts and
+// string sizes; nil entries are dropped. Platform specifications are kept before
+// any cap, and Truncated is set when the agent said so or any cap cut data.
+func specStateFromProto(in *pb.AuditSpecState) store.SpecState {
+	out := store.SpecState{ServerSpecs: []store.ServerSpec{}, DatabaseSpecs: []store.DatabaseSpec{},
+		ConfigErrorCode: in.ConfigErrorCode, ConfigErrorMessage: truncatePtr(in.ConfigErrorMessage, maxErrorMessageBytes),
+		Truncated: in.GetTruncated()}
+	for _, sp := range platformFirst(in.GetServerSpecs(), (*pb.ServerAuditSpec).GetName) {
+		if len(out.ServerSpecs) == maxServerSpecs {
+			out.Truncated = true
+			break
+		}
+		row := store.ServerSpec{Name: truncateUTF8(sp.GetName(), maxSpecNameBytes), Enabled: sp.GetEnabled(), ActionGroups: []string{}}
+		for _, g := range sp.GetActionGroups() {
+			if len(row.ActionGroups) == maxServerGroups {
+				out.Truncated = true
+				break
+			}
+			row.ActionGroups = append(row.ActionGroups, truncateUTF8(g, maxSpecNameBytes))
+		}
+		out.ServerSpecs = append(out.ServerSpecs, row)
+	}
+	for _, sp := range platformFirst(in.GetDatabaseSpecs(), (*pb.DatabaseAuditSpec).GetName) {
+		if len(out.DatabaseSpecs) == maxDatabaseSpecs {
+			out.Truncated = true
+			break
+		}
+		row := store.DatabaseSpec{Database: truncateUTF8(sp.GetDatabase(), maxSpecNameBytes), Name: truncateUTF8(sp.GetName(), maxSpecNameBytes),
+			Enabled: sp.GetEnabled(), Details: []store.SpecDetail{}}
+		for _, d := range sp.GetDetails() {
+			if d == nil {
+				continue
+			}
+			if len(row.Details) == maxSpecDetails {
+				out.Truncated = true
+				break
+			}
+			row.Details = append(row.Details, store.SpecDetail{ActionName: truncateUTF8(d.GetAuditActionName(), maxSpecNameBytes),
+				Class: truncateUTF8(d.GetClass(), maxSpecClassByte), Schema: truncateUTF8(d.GetSchema(), maxSpecNameBytes),
+				Object: truncateUTF8(d.GetObject(), maxSpecNameBytes)})
+		}
+		out.DatabaseSpecs = append(out.DatabaseSpecs, row)
+	}
+	return out
+}
+
 // Heartbeat marks the agent online and answers with the operator's update
 // target when the reported version is strictly older than it. The agent id is
 // the identity of the
@@ -671,6 +748,13 @@ func (s *Server) Heartbeat(ctx context.Context, req *pb.HeartbeatRequest) (*pb.H
 	if err := s.store.ReplaceAgentAuditHealth(ctx, agent, auditHealthFromProto(req.GetAuditHealth()), s.now().UTC()); err != nil {
 		s.log.Error("store audit health failed", "instance_id", id, "agent_id", agent, "error", err)
 		return nil, status.Error(codes.Internal, "record heartbeat failed")
+	}
+	// Absent spec state (older agent, or before the first collection) keeps the last one.
+	if spec := req.GetAuditSpecState(); spec != nil {
+		if err := s.store.ReplaceAgentSpecState(ctx, agent, specStateFromProto(spec), s.now().UTC()); err != nil {
+			s.log.Error("store audit spec state failed", "instance_id", id, "agent_id", agent, "error", err)
+			return nil, status.Error(codes.Internal, "record heartbeat failed")
+		}
 	}
 	target, err := s.store.ResolveAgentUpdateTarget(ctx, agent, req.GetAgentVersion())
 	if err != nil {

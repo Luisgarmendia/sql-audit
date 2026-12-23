@@ -144,7 +144,8 @@ header when it is wrong (`requireGET`, `handler.go:294`; `methodNotAllowed`,
 | `label` | trimmed exact, case-insensitive match on a followed-table label or inventory column sensitivity label |
 | `principal` | exact, case-sensitive `principal` match |
 | `client_host` | exact, case-sensitive `client_host` match |
-| `q` | substring search |
+| `q` | case-insensitive search over principal, action, client host, object, database and application. Word-prefix match (words ANDed) via the FTS5 index when `search_index_state` is `ready` and `q` has only letters, digits and spaces; otherwise substring match |
+| `statement_q` | words of the statement text: word-prefix match (words ANDed) via the FTS5 index when `search_index_state` is `ready` and the text has only letters, digits and spaces; otherwise case-insensitive substring. Unlike `statement`, which is an exact match |
 | `success` | `true` or `false` |
 | `from`, `to` | RFC3339 timestamps |
 | `limit` | positive integer, clamped to `store.MaxEventLimit` |
@@ -360,8 +361,18 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   values are `null`) and `reported_at`. An agent that never reported (older agent)
   is `unknown` with the single reason `no_data` ("sin datos de salud"), empty
   `audits` and `reported_at` null. Reason codes: `audit_disabled`,
-  `audit_stopped`, `read_error`, `lag`, `disk_low`, `no_data`. Rules and
-  thresholds: `docs/features/agents/README.md`.
+  `audit_stopped`, `read_error`, `lag`, `disk_low`, `agent_offline` (critical: last heartbeat
+  older than 5 minutes, "Agente sin reportar desde hace N min"), `no_data`; configuration
+  drift (from `HeartbeatRequest.audit_spec_state`): `audit_drift` (critical: missing or
+  disabled platform specification, missing server group, missing xp_cmdshell specification
+  in master), `audit_drift_extra` (warn: extra group on the server specification) and
+  `drift_unknown` (warn, "Sin permiso para verificar la configuración": the agent could not
+  read the catalog). An agent that never sent spec state has no drift reason. `health` also
+  has `followed_coverage[]` (`instance`, `database`, `schema`, `table`, `covered_by_spec`):
+  per followed table of the agent's instance, whether an enabled platform database
+  specification audits the table (OBJECT) or its schema (SCHEMA); empty while the agent has
+  not reported its specifications. Drift counts in `GET /api/overview` `agents_health` too.
+  Rules and thresholds: `docs/features/agents/README.md`.
 - **Agent update target.** `POST /api/agents/{id}/update` (admin; `{id}` is the
   agent `id` of `GET /api/agents`) sets the agent's update target to the version of the
   agent binary the control plane currently serves (the version that binary
@@ -457,6 +468,13 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
 
 | Method | Path | Access | Handler |
 |---|---|---|---|
+| GET, PUT | `/api/settings/archive` | admin | `handler.go` → `archive_settings.go` `handleArchiveSettings` |
+| GET | `/api/settings/archive/public-key` | admin | `handler.go` → `archive_settings.go` `handleArchivePublicKey` |
+| GET | `/api/archive/days` | admin | `handler.go` → `archive_days.go` `handleArchiveDays` |
+| POST | `/api/archive/days/{day}/verify` | admin | `handler.go` → `archive_days.go` `handleArchiveDaySub` |
+| POST | `/api/archive/consult` | admin | `handler.go` → `archive_consult.go` `handleArchiveConsult` |
+| GET | `/api/archive/consult/{session}/events` | admin | `handler.go` → `archive_consult.go` `handleArchiveConsultSub` |
+| DELETE | `/api/archive/consult/{session}` | admin | `handler.go` → `archive_consult.go` `handleArchiveConsultSub` |
 | GET, PUT | `/api/settings/smtp` | admin | `handler.go:214` → `settings.go:89` `handleSMTPSettings` |
 | POST | `/api/settings/smtp/test` | admin | `handler.go:215` → `settings.go:192` `handleSMTPTest` |
 | GET, PUT | `/api/settings/ldap` | admin | `handler.go:216` → `ldap_settings.go:86` `handleLDAPSettings` |
@@ -534,6 +552,53 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   directory client cannot search groups. The query is escaped per RFC 4515
   before it is placed in the filter.
 
+### Cold archive settings
+
+- **`GET /api/settings/archive`** returns `{"enabled": bool, "destination": string}` (disabled and empty until configured), plus `key_error` (string) only when the archive signing key cannot be opened (wrong master key or corrupted file).
+- **`PUT /api/settings/archive`** takes `{"enabled": bool, "destination": string}` (`enabled` required). When `enabled` is true,
+  `destination` must be an absolute path (local folder or UNC share such as `\\server\share\folder`) that exists, and controld
+  probes it by writing, reading back and deleting a small file as the service account; the archive signing key is also
+  created if needed. Errors are 400 `enabled is required`,
+  `destination is required when archiving is enabled`, `destination must be an absolute path (...)`,
+  `destination is not usable: <cause>` (for example `the service account cannot write to <dir>: ...`,
+  `destination folder <dir> does not exist or is not reachable`, `destination <dir> is not a folder`) and 503
+  `archive signing key is unavailable: <cause> (restore the original archive-signing.key.enc and master key)`. A rejected request leaves the stored value unchanged. Disabling needs no probe.
+- **`GET /api/settings/archive/public-key`** returns the Ed25519 signing public key as a PKIX `PUBLIC KEY` PEM
+  (`application/x-pem-file`, `Cache-Control: no-store`) so auditors can verify manifest signatures. 503 when the key cannot be
+  opened.
+
+All three are admin-only. Details: [Storage and retention § Cold archive](../features/storage-and-retention/README.md#cold-archive).
+
+### Cold archive days, verification and consult
+
+All admin-only. Operations guide: [Archive runbook](../operations/runbooks/archive.md).
+
+- **`GET /api/archive/days?limit=&offset=`** lists archived days and late segments, newest first (by day, a late
+  segment before its day file), paginated like `/api/events` (`limit` default 50, max 500). Response
+  `{"items": [...], "total": n, "limit": n, "offset": n}`; each item is
+  `{"day": "YYYY-MM-DD", "segment": 0, "rows": n, "bytes": n, "status": "verified"|"archived"|"failed", "reason": "", "verified_at": "RFC3339"|null, "path": "<.jsonl.gz>"}`
+  (`segment` 0 is the day file, n > 0 a late segment; `reason` is set for `failed`; `verified_at` is null when it never verified). 400 for a bad `limit`/`offset`.
+- **`POST /api/archive/days/{day}/verify`** re-verifies the day file and its late segments (manifest signature, key id,
+  SHA-256, row count, and the hash recorded when it was exported). Response
+  `{"day", "ok": bool, "files": [{item fields above, "ok": bool, "error": "..."}]}`, one entry per file set; `ok` is
+  false when any verification failed (the request is still 200). A unit that never produced files (\`rows\` 0 and empty \`path\`, for example a failed export) is not verified: its file entry has \`"skipped": "not exported"\`, and its status and reason are left untouched. Each unit's `verified_at` is set on success; on failure it becomes
+  `failed` with the reason (rows and hash are kept, so the retention job re-checks it and it recovers after the files are
+  restored; a unit that failed after being verified and verifies again returns to `verified`). 400 `day must be YYYY-MM-DD`,
+  404 `no archived files for <day>`, 405 for a method other than POST, 503 when the signing key cannot be opened.
+- **`POST /api/archive/consult`** with `{"from_day": "YYYY-MM-DD", "to_day": "YYYY-MM-DD"}` (both required, at most 31 days
+  inclusive) verifies the archived files of the range and loads them read-only into a temporary SQLite database
+  (`<data-dir>/archive-consult/consult-<id>.db`, never the main database). 201
+  `{"session", "archived": true, "from_day", "to_day", "rows", "units": [{"day","segment","rows"}], "expires_at", "idle_timeout_seconds": 1800}`.
+  Errors: 400 (missing/invalid/reversed days, more than 31 days), 404 `no archived days between <a> and <b>`, 422 when a
+  file does not verify (`archive file <day> failed verification: <cause>`, nothing is loaded) or the selection exceeds
+  1,000,000 events, 429 `too many archive consult sessions` (at most 3 at once), 503 when the key or data directory is unavailable.
+- **`GET /api/archive/consult/{session}/events`** takes the same query parameters and returns the same shape as
+  `GET /api/events` (filters, `limit`, `offset`, same 400 messages), over the loaded archive only, plus `"archived": true`
+  and `"session"`, and the header `X-Archived-Data: true`. `q` is a case-insensitive substring match (LIKE), without the
+  search index. Every call resets the 30-minute idle timer; 404 `archive consult session not found or expired`.
+- **`DELETE /api/archive/consult/{session}`** drops the session and its temporary file (204, or 404 as above). Idle sessions
+  expire after 30 minutes (a background task checks every minute), all are dropped when controld shuts down, and leftovers are removed at startup.
+
 ### Notification channels
 
 | Method | Path | Access | Handler |
@@ -604,12 +669,13 @@ non-negative integer`). Rows older than 30 days are purged by the retention job.
 | POST | `/api/backup` | admin | `handler.go:213` → `storage.go:146` `handleBackup` |
 
 - **Storage.** `GET` returns `events`, `db_bytes`, `wal_bytes`,
-  `oldest_event_at`, `newest_event_at`, `retention_days`
-  (`storageResponse`). `PATCH` takes `{"retention_days": n}` (required
-  integer, `0` or positive) and returns `{"retention_days": n}`; errors are 415
+  `oldest_event_at`, `newest_event_at`, `retention_days`, and the search index
+  fields `search_index_state` (`building`, `ready` or `unavailable`) and
+  `search_index_percent` (0-100 build progress) and `archive_late_rows` (events of already archived days waiting to be archived in a late segment) (`storageResponse`). `PATCH` takes `{"retention_days": n}` (required
+  integer from `0` to `3650`; this is the **días en caliente** field: how many days stay in SQLite, `0` keeps everything) and returns `{"retention_days": n}`; errors are 415
   `content type must be application/json`, 400
   `retention_days is required`, `retention_days must be an integer` or
-  `retention_days must be 0 or a positive integer` (`storage.go:decodeRetentionPatch`).
+  `retention_days (hot days) must be an integer between 0 and 3650; 0 keeps everything` (also for non-integers and out-of-range values, `storage.go:decodeRetentionPatch`). A rejected value leaves the stored one unchanged.
 - **Backup.** `POST` takes `{"passphrase": "..."}` and returns an encrypted
   archive as `application/octet-stream`, attachment
   `sqlaudit-backup-<YYYYMMDD-HHMMSS>.sqlbackup`, `Cache-Control: no-store`.
@@ -619,7 +685,7 @@ non-negative integer`). Rows older than 30 days are purged by the retention job.
   in-memory cap is 413
   `database too large for an in-memory backup; stop the service and copy the data directory`
   (`storage.go:170-173`). The archive contents (`controld.db` snapshot,
-  `ca.crt`, `ca.key.enc`, optional `master.key`, `manifest.json`) are built in
+  `ca.crt`, `ca.key.enc`, optional `master.key`, optional `archive-signing.key.enc`, `manifest.json`) are built in
   `storage.go:243` `buildBackup` and described by `backupManifest`.
 
 ### Inventory and followed tables
@@ -691,47 +757,5 @@ is the file server's 404.
   `handler.go:706`).
 - **Method errors.** 405 carries an `Allow` header (`requireGET`,
   `handler.go:294`; `methodNotAllowed`, `alarms.go:184`).
-- **Body limits and decoding.** Mutating endpoints cap the body at 64 KiB
-  (`maxCreateBodyBytes`, `factory.go:23`) and reject unknown JSON fields.
-  `decodeInstanceRequest` (`factory.go:87`), `decodeJSONBody`
-  (`alarms.go:163`) and `decodeRetentionPatch` (`storage.go:106`) also require
-  `Content-Type: application/json` (415
-  `content type must be application/json`); `decodeStrict`
-  (`settings.go:70`) does not check the content type. Oversized bodies are 413
-  `request body too large`; malformed JSON is 400 `invalid JSON body`.
-- **Timestamps.** Most timestamps are UTC RFC3339Nano (`formatTime`,
-  `handler.go:469`); dashboard range bounds and storage timestamps use
-  RFC3339 (`dashboard.go:179`, `storage.go:64`).
-- **Text and binary endpoints.** Scripts are `text/plain`, the agent bundle is
-  a ZIP, the installer is an executable or shell script, and the backup is an
-  encrypted octet-stream; all set `Cache-Control: no-store`.
 
-## Compatibility notes
-
-- The API is unversioned: no route has a version segment
-  (`handler.go:189-219`), so a client is coupled to the `controld` it talks to.
-- Access is fail-closed: a future route registered without a policy entry is
-  admin-only, and the registration test
-  (`control-plane/internal/api/routes_internal_test.go`) fails when a route is
-  added without a reviewed policy.
-- The viewer role is read-only by HTTP method, not by route: any POST, PUT,
-  PATCH or DELETE under a `read-only` pattern requires the admin role.
-- The admin bearer token is a permanent, sessionless credential; revoking it
-  means changing the configured token.
-- The Host allowlist applies to the UI as well as the API; a reverse proxy must
-  send an allowed Host or configure one (`WithAllowedHTTPHosts`).
-- `verified` in the front matter is the commit this document was checked
-  against; `docs-check` reports the document stale when a file matching
-  `control-plane/internal/api/**` changes after it.
-
-## Open questions
-
-- Owner of the HTTP API contract is TBD (owner: TBD).
-- Public versioning/deprecation policy for the unversioned routes is TBD
-  (owner: TBD).
-- CORS policy is not implemented in `internal/api`; whether one is needed is
-  TBD (owner: TBD).
-- Rate limiting beyond login throttling is not implemented in `internal/api`;
-  whether it is needed is TBD (owner: TBD).
-- The script catalogue payload and script option names are owned by
-  `control-plane/internal/factory`; they are TBD here (owner: factory package).
+[Showing lines 1-759 of 804 (50.0KB limit). Use offset=760 to continue.]

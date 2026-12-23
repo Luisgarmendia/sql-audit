@@ -50,6 +50,11 @@ func main() {
 				commandError("restore-backup failed", err, log)
 			}
 			return
+		case "verify-archive":
+			if err := verifyArchiveCommand(os.Args[2:], os.Stdout); err != nil {
+				commandError("verify-archive failed", err, log)
+			}
+			return
 		case "service":
 			if err := serviceCommand(os.Args[2:], log); err != nil {
 				commandError("service failed", err, log)
@@ -233,6 +238,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if !cfg.Insecure && !hotReload {
 		log.Warn("custom server certificate paths: automatic renewal does not apply to them; replace the files and restart controld", "tls_cert", cfg.TLSCert)
 	}
+	// The archive signing key is generated once and sealed in the data
+	// directory; restoring an older backup without it creates a new one here.
+	ensureArchiveKey(cfg.DataDir, masterKey, log)
 	if err := st.SeedRetentionDays(ctx, cfg.RetentionDays); err != nil {
 		return fmt.Errorf("seed retention days: %w", err)
 	}
@@ -317,7 +325,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 			CA:             authority,
 			AgentBinaryDir: cfg.AgentBinaryDir,
 			AdvertiseAddr:  cfg.AdvertiseAddr,
-		}, adminToken, api.WithAllowedHTTPHosts(cfg.HTTPHostList()...), api.WithDataDir(cfg.DataDir), api.WithSMTPSettings(smtpLive, masterKey), api.WithUpdateStatus(updateCache.Status), api.WithUpdateRefresh(updateCache.CheckNow), api.WithUpdateApplier(updateApplier), api.WithServedVersion(ingestSrv.ServedAgentVersion)),
+		}, adminToken, api.WithAllowedHTTPHosts(cfg.HTTPHostList()...), api.WithDataDir(cfg.DataDir), api.WithBackgroundContext(ctx), api.WithSMTPSettings(smtpLive, masterKey), api.WithUpdateStatus(updateCache.Status), api.WithUpdateRefresh(updateCache.CheckNow), api.WithUpdateApplier(updateApplier), api.WithServedVersion(ingestSrv.ServedAgentVersion)),
 		httpTLSConfig, defaultHTTPTimeouts)
 	errC := make(chan error, 3)
 	router := &rules.Router{Store: st, Deliverer: rules.NewDeliverer(smtpLive), MasterKey: masterKey, Logger: log}
@@ -345,7 +353,14 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	defer func() { stopRetention(); <-retentionDone }()
 	go func() {
 		defer close(retentionDone)
-		runRetentionLoop(retentionCtx, st, cfg.RetentionInterval, log)
+		runRetentionLoop(retentionCtx, st, &archiver{DataDir: cfg.DataDir, MasterKey: masterKey}, cfg.RetentionInterval, log)
+	}()
+	searchIndexCtx, stopSearchIndex := context.WithCancel(ctx)
+	searchIndexDone := make(chan struct{})
+	defer func() { stopSearchIndex(); <-searchIndexDone }()
+	go func() {
+		defer close(searchIndexDone)
+		runSearchIndexBuilder(searchIndexCtx, st, store.ProbeFTS5, searchIndexBatch, searchIndexPause, log)
 	}()
 	sessionsCtx, stopSessions := context.WithCancel(ctx)
 	sessionsDone := make(chan struct{})

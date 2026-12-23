@@ -447,3 +447,168 @@ func (s *Store) MigrateNotificationTargets(ctx context.Context, masterKey []byte
 	}
 	return res, nil
 }
+
+const legacyTargetsClearedKey = "notify.legacy_targets_cleared"
+
+// LegacyTargetsCleanup reports what ClearLegacyNotificationTargets did.
+type LegacyTargetsCleanup struct {
+	// Ran is false when the channels migration is not done yet or the cleanup
+	// had already been done.
+	Ran          bool
+	RulesCleared int
+	// Kept lists the rules whose URL target is not represented by a linked channel.
+	Kept          []string
+	HealthCleared bool
+	// HealthKept is true when a URL health target is not covered by the health channels.
+	HealthKept bool
+}
+
+// ClearLegacyNotificationTargets removes, once, the plaintext URL targets the
+// channels migration left behind: the alarm_rules.notify_target of webhook,
+// Slack and Teams rules whose URL is held by a channel linked to the rule, and
+// the health.notify_target setting when health.channel_ids covers it. Email
+// targets stay. A URL no linked channel represents is kept and reported by rule
+// id. It does nothing before notify.channels_migrated is set; the done marker
+// is written last and every step is idempotent, so an interrupted run repeats.
+func (s *Store) ClearLegacyNotificationTargets(ctx context.Context, masterKey []byte) (LegacyTargetsCleanup, error) {
+	var res LegacyTargetsCleanup
+	for _, key := range []string{channelsMigratedKey, legacyTargetsClearedKey} {
+		var v string
+		err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, key).Scan(&v)
+		if errors.Is(err, sql.ErrNoRows) {
+			if key == channelsMigratedKey {
+				return res, nil
+			}
+			continue
+		}
+		if err != nil {
+			return res, fmt.Errorf("read %s: %w", key, err)
+		}
+		if key == legacyTargetsClearedKey {
+			return res, nil
+		}
+	}
+	res.Ran = true
+
+	// urlOf opens the URL of a channel once, and only for URL channel types.
+	type chKey struct{ typ, url string }
+	opened := map[string]chKey{}
+	urlOf := func(c NotificationChannel) (chKey, error) {
+		if k, ok := opened[c.ID]; ok {
+			return k, nil
+		}
+		o, err := s.OpenNotificationChannel(ctx, masterKey, c.ID)
+		if err != nil {
+			return chKey{}, err
+		}
+		k := chKey{o.Type, o.URL}
+		opened[c.ID] = k
+		return k, nil
+	}
+	channels, err := s.ListNotificationChannels(ctx)
+	if err != nil {
+		return res, err
+	}
+	byID := map[string]NotificationChannel{}
+	for _, c := range channels {
+		byID[c.ID] = c
+	}
+
+	type legacyRule struct{ id, channel, target string }
+	rows, err := s.db.QueryContext(ctx, `SELECT id, notify_channel, notify_target FROM alarm_rules
+		WHERE notify_channel IN ('webhook', 'slack', 'teams') AND TRIM(notify_target) <> '' ORDER BY created_at, id`)
+	if err != nil {
+		return res, fmt.Errorf("list legacy notification targets: %w", err)
+	}
+	var legacy []legacyRule
+	for rows.Next() {
+		var r legacyRule
+		if err := rows.Scan(&r.id, &r.channel, &r.target); err != nil {
+			_ = rows.Close()
+			return res, fmt.Errorf("scan legacy notification target: %w", err)
+		}
+		legacy = append(legacy, r)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return res, fmt.Errorf("iterate legacy notification targets: %w", err)
+	}
+	_ = rows.Close()
+
+	for _, r := range legacy {
+		ids, err := s.RuleChannelIDs(ctx, r.id)
+		if err != nil {
+			return res, err
+		}
+		covered := false
+		for _, id := range ids {
+			c, ok := byID[id]
+			if !ok || c.Type != r.channel {
+				continue
+			}
+			k, err := urlOf(c)
+			if err != nil {
+				return res, err
+			}
+			if k.url == strings.TrimSpace(r.target) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			res.Kept = append(res.Kept, r.id)
+			continue
+		}
+		if _, err := s.db.ExecContext(ctx, `UPDATE alarm_rules SET notify_target = '' WHERE id = ?`, r.id); err != nil {
+			return res, fmt.Errorf("clear legacy target of rule %s: %w", r.id, err)
+		}
+		res.RulesCleared++
+	}
+
+	cfg, err := s.LoadHealthNotify(ctx)
+	if err != nil {
+		return res, err
+	}
+	if _, isURL := channelNeedsURL(cfg.Channel); isURL && strings.TrimSpace(cfg.Target) != "" {
+		var raw string
+		err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, healthChannelIDsKey).Scan(&raw)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return res, fmt.Errorf("read %s: %w", healthChannelIDsKey, err)
+		}
+		covered := false
+		if err == nil {
+			ids, err := s.LoadHealthChannelIDs(ctx)
+			if err != nil {
+				return res, err
+			}
+			for _, id := range ids {
+				c, ok := byID[id]
+				if !ok || c.Type != cfg.Channel {
+					continue
+				}
+				k, err := urlOf(c)
+				if err != nil {
+					return res, err
+				}
+				if k.url == strings.TrimSpace(cfg.Target) {
+					covered = true
+					break
+				}
+			}
+		}
+		if covered {
+			if _, err := s.db.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, healthNotifyTargetKey); err != nil {
+				return res, fmt.Errorf("delete %s: %w", healthNotifyTargetKey, err)
+			}
+			res.HealthCleared = true
+		} else {
+			res.HealthKept = true
+		}
+	}
+
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES (?, '1')
+		ON CONFLICT (key) DO UPDATE SET value = excluded.value`, legacyTargetsClearedKey); err != nil {
+		return res, fmt.Errorf("write %s: %w", legacyTargetsClearedKey, err)
+	}
+	return res, nil
+}

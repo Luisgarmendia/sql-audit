@@ -157,6 +157,12 @@ pub struct Filters {
     /// Exact `client_host` match on `GET /api/events`.
     pub client_host: Option<String>,
     pub q: String,
+    /// Words of the statement text (`statement_q` on `GET /api/events`).
+    pub statement_q: String,
+    /// Consult session of the cold archive: events come from
+    /// `/api/archive/consult/{session}/events` instead of the live database.
+    /// Not a user filter (see `is_empty`).
+    pub archive_session: Option<String>,
     pub success: Option<bool>,
     pub range: RangePreset,
     /// Explicit `(from, to)` bounds (RFC3339) that override `range`, set when
@@ -181,6 +187,7 @@ impl Filters {
             && self.principal.is_none()
             && self.client_host.is_none()
             && self.q.trim().is_empty()
+            && self.statement_q.trim().is_empty()
             && self.success.is_none()
             && self.range == RangePreset::All
             && self.window.is_none()
@@ -617,6 +624,26 @@ pub struct AgentHealth {
     pub audits: Vec<AuditHealth>,
     #[serde(default)]
     pub reported_at: Option<String>,
+    /// Followed tables of the agent's instance and whether a platform
+    /// database specification audits them; empty until the agent reports its
+    /// specifications (and while that report is truncated).
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub followed_coverage: Vec<FollowedCoverage>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+pub struct FollowedCoverage {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    #[allow(dead_code)]
+    pub instance: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub database: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub schema: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub table: String,
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub covered_by_spec: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -2674,6 +2701,10 @@ pub fn events_path_for_bounds(
     if !q.is_empty() {
         push_param(&mut query, "q", Some(q));
     }
+    let statement_q = filters.statement_q.trim();
+    if !statement_q.is_empty() {
+        push_param(&mut query, "statement_q", Some(statement_q));
+    }
     if let Some(success) = filters.success {
         query.push(format!("success={success}"));
     }
@@ -2681,7 +2712,16 @@ pub fn events_path_for_bounds(
     push_param(&mut query, "to", to);
     query.push(format!("limit={EVENT_PAGE_LIMIT}"));
     query.push(format!("offset={offset}"));
-    path_with_query("/api/events", query)
+    match filters.archive_session.as_deref() {
+        Some(session) => path_with_query(
+            &format!(
+                "/api/archive/consult/{}/events",
+                encode_query_value(session)
+            ),
+            query,
+        ),
+        None => path_with_query("/api/events", query),
+    }
 }
 
 pub fn events_path(filters: &Filters, now: DateTime<Utc>, offset: usize) -> String {
@@ -3986,6 +4026,14 @@ pub struct StorageInfo {
     pub newest_event_at: Option<String>,
     #[serde(default)]
     pub retention_days: i64,
+    /// `building`, `ready` or `unavailable`; empty on older control planes.
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub search_index_state: String,
+    #[serde(default)]
+    pub search_index_percent: i64,
+    /// Events of already archived days waiting for a late segment.
+    #[serde(default)]
+    pub archive_late_rows: i64,
 }
 
 pub const STORAGE_PATH: &str = "/api/storage";
@@ -4004,23 +4052,25 @@ pub fn fetch_storage(base: &str, token: &str, tls: &TlsConfig) -> Result<Storage
     get_json(&agent, base, token, storage_path())
 }
 
-/// Parses the editable retention days field (`0` keeps events forever).
+/// Largest "días en caliente" value the control plane accepts.
+pub const MAX_RETENTION_DAYS: i64 = 3650;
+
+pub const RETENTION_RANGE_MESSAGE: &str =
+    "Los días en caliente deben ser un número entero entre 0 y 3650 (0 = conservar todo)";
+
+/// Parses the editable hot days field (`0` keeps events forever).
 pub fn parse_retention_days(raw: &str) -> Result<i64, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("La retención debe ser un número entero >= 0".to_string());
-    }
-    trimmed
+    raw.trim()
         .parse::<i64>()
         .ok()
-        .filter(|value| *value >= 0)
-        .ok_or_else(|| "La retención debe ser un número entero >= 0".to_string())
+        .filter(|value| (0..=MAX_RETENTION_DAYS).contains(value))
+        .ok_or_else(|| RETENTION_RANGE_MESSAGE.to_string())
 }
 
-/// Builds the `PATCH /api/storage` body, rejecting negative retention.
+/// Builds the `PATCH /api/storage` body, rejecting values the API refuses.
 pub fn storage_update_body(retention_days: i64) -> Result<Value, String> {
-    if retention_days < 0 {
-        return Err("La retención debe ser un número entero >= 0".to_string());
+    if !(0..=MAX_RETENTION_DAYS).contains(&retention_days) {
+        return Err(RETENTION_RANGE_MESSAGE.to_string());
     }
     Ok(json!({ "retention_days": retention_days }))
 }
@@ -5636,7 +5686,7 @@ mod tests {
         assert_eq!(storage_update_body(7).unwrap(), json!({"retention_days":7}));
         assert_eq!(
             storage_update_body(-1).unwrap_err(),
-            "La retención debe ser un número entero >= 0"
+            RETENTION_RANGE_MESSAGE
         );
         assert_eq!(parse_retention_days(" 30 ").unwrap(), 30);
         assert_eq!(parse_retention_days("0").unwrap(), 0);
@@ -7219,5 +7269,124 @@ Connection: close
         let err = check_update_status(&base, "tok", &TlsConfig::default()).unwrap_err();
         assert!(matches!(err, FetchError::Unauthorized));
         assert_eq!(server.join().unwrap().len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod search_archive_api_tests {
+    use super::*;
+
+    #[test]
+    fn storage_parses_index_state_and_late_rows_and_old_servers_default() {
+        let storage: StorageInfo = serde_json::from_str(
+            r#"{"events":42,"db_bytes":1,"wal_bytes":2,"oldest_event_at":null,"newest_event_at":null,"retention_days":30,
+            "search_index_state":"building","search_index_percent":37,"archive_late_rows":5}"#,
+        )
+        .unwrap();
+        assert_eq!(storage.search_index_state, "building");
+        assert_eq!(storage.search_index_percent, 37);
+        assert_eq!(storage.archive_late_rows, 5);
+        let old: StorageInfo = serde_json::from_str(r#"{"events":1,"retention_days":0}"#).unwrap();
+        assert_eq!(old.search_index_state, "");
+        assert_eq!(old.search_index_percent, 0);
+        assert_eq!(old.archive_late_rows, 0);
+    }
+
+    #[test]
+    fn retention_accepts_zero_to_3650_and_rejects_the_rest_without_a_body() {
+        assert_eq!(parse_retention_days("3650").unwrap(), 3650);
+        assert_eq!(parse_retention_days(" 0 ").unwrap(), 0);
+        for bad in ["3651", "-1", "", "1.5", "abc", "99999999999999999999"] {
+            let err = parse_retention_days(bad).unwrap_err();
+            assert_eq!(err, RETENTION_RANGE_MESSAGE, "{bad}");
+        }
+        assert_eq!(
+            storage_update_body(3650).unwrap(),
+            json!({"retention_days": 3650})
+        );
+        assert_eq!(
+            storage_update_body(3651).unwrap_err(),
+            RETENTION_RANGE_MESSAGE
+        );
+        assert_eq!(
+            storage_update_body(-1).unwrap_err(),
+            RETENTION_RANGE_MESSAGE
+        );
+    }
+
+    #[test]
+    fn health_parses_followed_coverage_and_tolerates_null_or_missing() {
+        let agents: Vec<Agent> = serde_json::from_str(
+            r#"[{"id":"a","instance_id":"i","version":"1","status":"ok","online":true,"last_seen_at":null,
+            "health":{"status":"ok","reasons":[],"audits":[],"reported_at":null,
+            "followed_coverage":[{"instance":"i","database":"Sales","schema":"dbo","table":"Clientes","covered_by_spec":true},
+                                 {"instance":"i","database":"Sales","schema":"dbo","table":"Pagos","covered_by_spec":false}]}},
+            {"id":"b","instance_id":"i","version":"1","status":"ok","online":true,"last_seen_at":null,
+            "health":{"status":"ok","reasons":[],"audits":[],"followed_coverage":null}},
+            {"id":"c","instance_id":"i","version":"1","status":"ok","online":true,"last_seen_at":null,
+            "health":{"status":"ok","reasons":[],"audits":[]}}]"#,
+        )
+        .unwrap();
+        let coverage = &agents[0].health.as_ref().unwrap().followed_coverage;
+        assert_eq!(coverage.len(), 2);
+        assert_eq!(coverage[0].table, "Clientes");
+        assert!(coverage[0].covered_by_spec);
+        assert!(!coverage[1].covered_by_spec);
+        assert!(agents[1]
+            .health
+            .as_ref()
+            .unwrap()
+            .followed_coverage
+            .is_empty());
+        assert!(agents[2]
+            .health
+            .as_ref()
+            .unwrap()
+            .followed_coverage
+            .is_empty());
+    }
+
+    #[test]
+    fn statement_q_is_sent_trimmed_and_encoded_and_counts_as_a_filter() {
+        let filters = Filters {
+            statement_q: "  drop table  ".into(),
+            ..Filters::default()
+        };
+        let path = events_path(&filters, Utc::now(), 0);
+        assert_eq!(
+            path,
+            "/api/events?statement_q=drop%20table&limit=200&offset=0"
+        );
+        assert!(!filters.is_empty());
+        let blank = Filters {
+            statement_q: "   ".into(),
+            ..Filters::default()
+        };
+        assert_eq!(
+            events_path(&blank, Utc::now(), 0),
+            "/api/events?limit=200&offset=0"
+        );
+        assert!(blank.is_empty());
+    }
+
+    #[test]
+    fn an_archive_session_reads_the_consult_endpoint_with_the_same_filters() {
+        let filters = Filters {
+            q: "login".into(),
+            statement_q: "select".into(),
+            archive_session: Some("abc/1".into()),
+            ..Filters::default()
+        };
+        let path = events_path(&filters, Utc::now(), 200);
+        assert_eq!(
+            path,
+            "/api/archive/consult/abc%2F1/events?q=login&statement_q=select&limit=200&offset=200"
+        );
+        // The session alone is not a user filter.
+        let only_session = Filters {
+            archive_session: Some("s".into()),
+            ..Filters::default()
+        };
+        assert!(only_session.is_empty());
     }
 }

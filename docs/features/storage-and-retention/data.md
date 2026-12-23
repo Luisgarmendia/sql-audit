@@ -173,7 +173,8 @@ store their own namespace inside it. It is created empty; nothing is seeded in S
 
 | Key family | Owner | Meaning |
 |---|---|---|
-| `retention_days` | This feature | Days of audit events to keep; `0` keeps them forever |
+| `retention_days` | This feature | Hot days (**días en caliente**) of audit events kept in SQLite: integer `0`-`3650`, default `90`; `0` keeps them forever |
+| `archive.enabled`, `archive.destination` | This feature | Cold archive switch (`1`/`0`) and destination folder (local absolute path or UNC share) |
 | `smtp.host`, `smtp.port`, `smtp.user`, `smtp.password_enc`, `smtp.from`, `smtp.tls`, `smtp_seeded` | [Alarms](../alarms/data.md#smtp-settings) | SMTP delivery settings; the password is sealed with the master key |
 | `ldap.*` (`ldap.enabled` through `ldap.session_hours`) | `docs/features/access-control/data.md` (planned) | Directory-login settings; the bind password is sealed with the master key (`control-plane/internal/store/ldap.go:12-23`) |
 | `health.notify_channel`, `health.notify_target` | [Agents](../agents/README.md) | Legacy health notification target: read once by the channel migration, then ignored (kept for one version) |
@@ -186,7 +187,7 @@ store their own namespace inside it. It is created empty; nothing is seeded in S
   `DefaultRetentionDays` = `90` (`storage.go:15`), a non-numeric value fails with
   `parse retention_days`, and a negative value fails with `stored retention_days must be
   non-negative`.
-- Written by `SetRetentionDays` (`storage.go:112`), which rejects negative values, and seeded once
+- Written by `SetRetentionDays` (`storage.go:112`), which rejects negative values and values above `MaxRetentionDays` = `3650`, and seeded once
   by `SeedRetentionDays` (`storage.go:124`) with `INSERT ... ON CONFLICT (key) DO NOTHING`.
 - The daemon seeds it from `--retention-days` / `CONTROLD_RETENTION_DAYS` at startup
   (`control-plane/cmd/controld/main.go:234`). Because seeding never overwrites, a value stored
@@ -224,6 +225,26 @@ failed-event partial index and category/time), documented in
   `storage.go:185`).
 - The file is not encrypted as a whole; secrets in it are sealed individually with the master key
   ([Data classification](../../security/data-classification.md)).
+
+## `archived_days`
+
+Migration `0023_archived_days.sql` (additive). One row per UTC day exported by the cold archive ([README § Cold archive](README.md#cold-archive)).
+
+| Column | Type | Meaning |
+|---|---|---|
+| `day` | TEXT PRIMARY KEY | UTC day `YYYY-MM-DD` |
+| `row_count` | INTEGER | Events exported |
+| `bytes` | INTEGER | Size of the `.jsonl.gz` |
+| `sha256` | TEXT | SHA-256 of the `.jsonl.gz` (also in the manifest) |
+| `path` | TEXT | Full path of the `.jsonl.gz` |
+| `max_rowid` | INTEGER | Highest `audit_events` rowid included; later rows of the same day are never deleted without being archived |
+| `verified_at` | TEXT | Verification time, `timeLayout` UTC; empty when never verified |
+| `status` | TEXT | `verified` (written and re-read, rows not yet removed), `archived` (rows removed), `failed` |
+| `reason` | TEXT | Failure cause, at most 500 bytes; empty unless `failed` |
+
+## `archived_segments`
+
+Migration `0024_archived_segments.sql`. Same columns and statuses as `archived_days`, keyed by `(day, seq)` with `seq` >= 1: one row per supplemental late segment (`<day>.late-<seq>.jsonl.gz`) of a day that was already archived.
 
 ## Retention
 

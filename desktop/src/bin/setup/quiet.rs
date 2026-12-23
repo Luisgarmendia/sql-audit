@@ -11,16 +11,17 @@ pub fn log_error(message: &str) {
 /// Returns the process exit code (0 = installed and running).
 pub fn run(args: &Args) -> i32 {
     log::info("mode: /quiet install");
-    let install_dir = core::install_dir_from_args(args);
-    let ok = match core::prepare() {
+    let (ok, install_dir) = match core::prepare() {
         Ok(session) => {
             let ok = pipeline(&session, args);
+            let install_dir =
+                core::install_dir_from_args(args, instance_id(&session, args).as_deref());
             session.cleanup();
-            ok
+            (ok, install_dir)
         }
         Err(e) => {
             log_error(&e);
-            false
+            (false, core::install_dir_from_args(args, None))
         }
     };
     if ok {
@@ -34,6 +35,15 @@ pub fn run(args: &Args) -> i32 {
     } else {
         1
     }
+}
+
+/// INSTANCE_ID the installed agent.conf ends up with (payload plus `KEY=VALUE` overrides).
+fn instance_id(session: &core::Session, args: &Args) -> Option<String> {
+    let mut conf = session.load_conf().ok()?;
+    for (key, value) in &args.overrides {
+        conf.set(key, value);
+    }
+    core::instance_id_of(&conf)
 }
 
 fn pipeline(session: &core::Session, args: &Args) -> bool {

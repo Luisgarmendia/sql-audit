@@ -47,6 +47,8 @@ type Event struct {
 // Store is the embedded database handle.
 type Store struct {
 	db *sql.DB
+	// ftsAvailable is true when the FTS5 index migration is applied.
+	ftsAvailable bool
 }
 
 const insertEventSQL = `INSERT INTO audit_events
@@ -57,7 +59,7 @@ const insertEventSQL = `INSERT INTO audit_events
 // Open opens (creating if needed) the SQLite database at path and applies
 // pending migrations.
 func Open(path string) (*Store, error) {
-	dsn := path + "?_pragma=busy_timeout(15000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)"
+	dsn := path + "?_pragma=busy_timeout(15000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)&_txlock=immediate"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %s: %w", path, err)
@@ -66,7 +68,12 @@ func Open(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate %s: %w", path, err)
 	}
-	return &Store{db: db}, nil
+	s := &Store{db: db, ftsAvailable: ftsProbe() == nil}
+	if err := s.reconcileSearchIndex(context.Background()); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("search index %s: %w", path, err)
+	}
+	return s, nil
 }
 
 // OpenExisting opens the database at path like Open but never creates it: it

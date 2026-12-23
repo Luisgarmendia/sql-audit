@@ -152,6 +152,57 @@ message HeartbeatRequest {
   string agent_version = 2;
   // Health of every audit path the agent reads; empty from older agents.
   repeated AuditHealth audit_health = 3;
+  // Actual SQL Server audit specifications. Sent on the heartbeats that follow a
+  // collection (the agent refreshes it every few minutes and re-sends the cached
+  // value in between); absent from older agents and before the first collection.
+  AuditSpecState audit_spec_state = 4;
+}
+
+// AuditSpecState is the audit configuration SQL Server actually has: the server
+// audit specifications and the platform's (SqlAuditPlatform*) database audit
+// specifications. It reports facts only; controld decides what is drift.
+message AuditSpecState {
+  repeated ServerAuditSpec server_specs = 1;
+  // Only specifications whose name starts with SqlAuditPlatform, from every online
+  // database the agent could read.
+  repeated DatabaseAuditSpec database_specs = 2;
+  // SQL Server error number (e.g. 229 for a missing permission) when the catalog
+  // could not be read; the specs are then empty or partial.
+  optional int32 config_error_code = 3;
+  optional string config_error_message = 4;
+  // The report is incomplete: the agent hit its database limit or could not read
+  // master or a database for a reason other than permissions, or controld cut a
+  // list at its caps. The absence of a specification proves nothing then.
+  bool truncated = 5;
+}
+
+// ServerAuditSpec is one row of sys.server_audit_specifications.
+message ServerAuditSpec {
+  string name = 1;
+  // is_state_enabled.
+  bool enabled = 2;
+  // audit_action_name of each detail (e.g. AUDIT_CHANGE_GROUP).
+  repeated string action_groups = 3;
+}
+
+// DatabaseAuditSpec is one row of sys.database_audit_specifications.
+message DatabaseAuditSpec {
+  string database = 1;
+  string name = 2;
+  bool enabled = 3;
+  repeated DatabaseAuditSpecDetail details = 4;
+}
+
+// DatabaseAuditSpecDetail is one row of sys.database_audit_specification_details.
+message DatabaseAuditSpecDetail {
+  // audit_action_name (e.g. SELECT, INSERT, SCHEMA_OBJECT_CHANGE_GROUP).
+  string audit_action_name = 1;
+  // OBJECT, SCHEMA or DATABASE.
+  string class = 2;
+  // Schema of the audited object or schema; empty for DATABASE class.
+  string schema = 3;
+  // Audited object; empty unless class is OBJECT.
+  string object = 4;
 }
 
 // AuditHealth is the agent's view of one audit path at heartbeat time. Optional

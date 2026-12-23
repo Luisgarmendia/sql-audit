@@ -36,6 +36,24 @@ it renewed, and an admin can revoke it.
   `factory.Register`): validates the id, name, host, port, categories, audit
   path and SQL authentication, seals the SQL password with the master key and
   stores the row (`control-plane/internal/factory/register.go:Register`).
+- **Several instances on one host**: each registered instance is an independent
+  agent install with its own service, directory, buffer, cursor and certificate, so
+  `HOST\INST1` and `HOST\INST2` (and the default instance) run side by side. The
+  service name is `SqlAuditAgent$<suffix>` on Windows and the unit is
+  `sqlaudit-agent-<suffix>.service` on Linux; `<suffix>` is derived from the
+  instance id by `factory.ServiceSuffix` (Rust twin:
+  `agent/crates/agent-bin/src/instance_suffix.rs`) and the install directory is
+  `...\SQL Audit Platform\agent\<suffix>` (`/opt/sql-audit-platform/agent/<suffix>`).
+  See [Reinstall or upgrade an agent](../../operations/runbooks/reinstall-an-agent.md#several-instances-on-one-host).
+- **Named instances**: the instance form takes the `host` as `HOST` or
+  `HOST\INSTANCE`. The agent does not use the SQL Browser (UDP 1434), so a named
+  instance must also have its **explicit TCP port** (the `port` field); the generated
+  `agent.conf` then carries `SQL_HOST=HOST\INSTANCE` and `SQL_PORT=<port>`, and the
+  agent connects to `HOST:<port>`. Without a port a named-instance `agent.conf` leaves
+  `SQL_PORT` empty with a note and the agent refuses to start until it is set
+  (`agent/crates/agent-bin/src/config.rs:build_sql`,
+  `control-plane/internal/factory/prepare.go:agentConf`). The console form hint for the
+  host field is not yet updated to mention this.
 - **Updates** it partially (`PATCH /api/instances/{id}` → `factory.Update`):
   nil fields keep their stored value, switching `sql_auth` to `windows` clears
   the SQL username and the stored ciphertext
@@ -197,9 +215,9 @@ client certificate itself (see [authentication](../../security/auth.md)).
 - Is `agents.cert_serial` (migration 0001) meant to track the agent's current
   certificate serial? No code writes it; the registry keyed by identity is what
   is used instead. `TBD (owner: control-plane maintainer)`.
-- The bundle's `install-windows.ps1`/`install-systemd.sh` create a service named
-  `SqlAuditAgent`/`sqlaudit-agent` under `%ProgramFiles%\SQLAuditAgent` or
-  `/opt/sqlaudit-agent`, while `agent-bin install` uses
-  `SqlAuditPlatformAgent` and the platform roots from
-  `agent/crates/agent-bin/src/plan.rs:11-19`. Whether the scripts are legacy is
-  not stated in the code. `TBD (owner: agent maintainer)`.
+- Resolved: the bundle scripts and `agent-bin install` now use the same per-instance
+  names (`SqlAuditAgent$<suffix>` / `sqlaudit-agent-<suffix>`) and directories; the
+  old shared `SqlAuditAgent`/`sqlaudit-agent` and `SqlAuditPlatformAgent` installs
+  are upgraded in place when they belong to the same instance id.
+- The console instance form (`desktop/src/app.rs`) does not yet tell the user that a
+  `HOST\INSTANCE` host needs an explicit port. `TBD (owner: desktop maintainer)`.

@@ -4,6 +4,7 @@
 //! and trusts only the control plane's CA. There is no plaintext mode.
 
 use crate::audit_health::AuditHealthProvider;
+use crate::audit_spec::AuditSpecProvider;
 use crate::buffer::{AsyncBuffer, BufferError};
 use crate::categories::{from_proto, SharedCategories};
 use crate::exclusions::{clamp_refresh, SharedExclusions, DEFAULT_REFRESH};
@@ -374,6 +375,7 @@ pub struct Reporter {
     renewal: Arc<RenewalState>,
     heartbeat_observer: Option<HeartbeatObserver>,
     audit_health: Option<AuditHealthProvider>,
+    audit_spec: Option<AuditSpecProvider>,
     logs: Option<LogBuffer>,
 }
 
@@ -405,6 +407,7 @@ impl Reporter {
             renewal: Arc::new(RenewalState::default()),
             heartbeat_observer: None,
             audit_health: None,
+            audit_spec: None,
             logs: None,
         }
     }
@@ -421,6 +424,13 @@ impl Reporter {
     #[must_use]
     pub fn with_audit_health(mut self, provider: AuditHealthProvider) -> Self {
         self.audit_health = Some(provider);
+        self
+    }
+
+    /// Adds the audit specification state from `provider` to every heartbeat.
+    #[must_use]
+    pub fn with_audit_spec(mut self, provider: AuditSpecProvider) -> Self {
+        self.audit_spec = Some(provider);
         self
     }
 
@@ -786,11 +796,16 @@ impl Reporter {
             Some(provider) => provider.collect().await,
             None => Vec::new(),
         };
+        let audit_spec_state = match &self.audit_spec {
+            Some(provider) => provider.collect().await,
+            None => None,
+        };
         let resp = client
             .heartbeat(HeartbeatRequest {
                 instance_id: self.cfg.instance_id.clone(),
                 agent_version: crate::VERSION.to_string(),
                 audit_health,
+                audit_spec_state,
             })
             .await?
             .into_inner();
