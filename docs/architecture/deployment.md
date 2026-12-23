@@ -30,7 +30,7 @@ flowchart TB
         mk["make host-installer"]
         ph["packhost"]
         stub["sqlaudit-platform-setup.exe<br/>(setup stub)"]
-        payload["Payload ZIP<br/>controld.exe, sql-audit-desktop.exe,<br/>agent-bin/agent-bin.exe,<br/>agent-bin/sqlaudit-agent-setup.exe"]
+        payload["Payload ZIP<br/>controld.exe, sql-audit-desktop.exe,<br/>sqlaudit-tui.exe,<br/>agent-bin/agent-bin.exe,<br/>agent-bin/sqlaudit-agent-setup.exe"]
         mk --> ph
         stub --> ph
         payload --> ph
@@ -93,18 +93,21 @@ API protects `/api` with a bearer token; the static UI is public
 
 ## Host installer
 
-`make host-installer` builds `controld.exe`, the desktop console, the platform and agent
-setup stubs and the release agent binary, then runs `packhost` (`Makefile`). `packhost`
-writes:
+`make host-installer` builds `controld.exe`, the desktop console, the TUI panel, the platform
+and agent setup stubs and the release agent binary, then runs `packhost` (`Makefile`).
+`packhost` writes:
 
 - `dist/sqlaudit-platform-setup-<version>.exe` — the setup stub with a deterministic ZIP
   payload and a 16-byte trailer (`u64` little-endian payload length + `SQLAUPT1`)
   (`control-plane/internal/packhost/packhost.go` `Assemble`, `Trailer`)
 - `.exe.sha256` and `.exe.manifest.json` (`control-plane/cmd/packhost/main.go`)
 
-The payload contains `controld.exe`, `sql-audit-desktop.exe`, `agent-bin/agent-bin.exe` and
-`agent-bin/sqlaudit-agent-setup.exe` (`README.md`; `control-plane/internal/packhost/packhost.go`
-`Collect`). The setup stub accepts `/quiet`, `/installdir=<dir>`, `/datadir=<dir>`,
+The payload contains `controld.exe`, `sql-audit-desktop.exe`, `sqlaudit-tui.exe`,
+`agent-bin/agent-bin.exe` and `agent-bin/sqlaudit-agent-setup.exe` (`README.md`;
+`control-plane/internal/packhost/packhost.go` `EntryNames`, `Collect`). `sqlaudit-tui.exe` is
+the keyboard-only terminal triage panel for the console API
+([tui-panel.md](../operations/tui-panel.md)), installed next to `sql-audit-desktop.exe`; a
+running instance can block uninstall of the install directory. The setup stub accepts `/quiet`, `/installdir=<dir>`, `/datadir=<dir>`,
 `/extract=<dir>`, `/uninstall`, `/keepdata` and `KEY=VALUE` overrides for `HTTP_ADDR`,
 `GRPC_ADDR`, `INSTALL_DIR`, `DATA_DIR`, `ADVERTISE_ADDR` and `LAUNCH`
 (`desktop/src/bin/platform_setup/args.rs`). A `/quiet` install runs
