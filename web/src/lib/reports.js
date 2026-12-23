@@ -90,6 +90,13 @@ export function exportPath(kind, format, filters = {}, bounds = {}) {
   return "/api/reports/export?" + params.toString();
 }
 
+// Name of an exported report, the same the server sends as attachment: the UTC
+// day of each bound.
+export function reportFileName(kind, format, bounds = {}) {
+  const day = (value) => new Date(value).toISOString().slice(0, 10);
+  return kind + "-" + day(bounds.from) + "-" + day(bounds.to) + "." + format;
+}
+
 // Subject a decision is saved against for the active report.
 export function decisionSubject(scope, filters = {}) {
   if (scope === "principal") return filters.principal || "";
