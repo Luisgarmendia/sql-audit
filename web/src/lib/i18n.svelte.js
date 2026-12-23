@@ -46,6 +46,9 @@ export const en = {
   "theme.light": "Light mode",
   "theme.dark": "Dark mode",
 
+  "notes.show": "See what's new",
+  "notes.pendingTitle": "New since your version",
+  "notes.installedTitle": "What's new in v{version}",
   "update.region": "Update status",
   "update.current": "Running version {version}",
   "update.check": "Check for update",
@@ -1348,6 +1351,9 @@ export const es = {
   "theme.light": "Tema claro",
   "theme.dark": "Modo oscuro",
 
+  "notes.show": "Ver novedades",
+  "notes.pendingTitle": "Novedades antes de actualizar",
+  "notes.installedTitle": "Novedades de la v{version}",
   "update.region": "Estado de actualización",
   "update.current": "Versión en ejecución {version}",
   "update.check": "Buscar actualización",

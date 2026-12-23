@@ -10,7 +10,7 @@ Published releases show no improvements: `--generate-notes` only lists pull requ
 
 ## Tasks
 - [x] T1 S1, S2, S3, S5 changelog, workflow, manifest and API - worker + verifier - commit:
-- [ ] T2 S4 web - worker - commit:
+- [x] T2 S4 web - worker - commit:
 - [ ] T3 S4 desktop - worker - commit:
 
 ## Log

@@ -4,6 +4,7 @@
   import { fmtBytes, fmtDateTime, fmtExact, fmtNumber, fmtRelative, isoToInput } from "./format.js";
   import { t } from "./i18n.svelte.js";
   import UpdateNotice from "./UpdateNotice.svelte";
+  import ReleaseNotes from "./ReleaseNotes.svelte";
   import { updateState } from "./updateState.svelte.js";
   import SmtpSettings from "./SmtpSettings.svelte";
   import LdapSettings from "./LdapSettings.svelte";
@@ -18,6 +19,9 @@
 
   let idx = $derived(indexStatus(storage));
   let late = $derived(lateRowsStatus(storage));
+
+  let installedNotes = $derived(updateState.info?.current_notes);
+  let notesOpen = $state(false);
 
   let nowTick = $state(Date.now());
   onMount(() => {
@@ -190,7 +194,13 @@
   <section class="panel setting-panel">
     <dl class="cp-facts">
       <dt>{t("settings.cpVersion")}</dt>
-      <dd>{updateState.info?.current_version ? "v" + updateState.info.current_version : "—"}</dd>
+      <dd>
+        {#if installedNotes}
+          <button type="button" class="login-link" aria-haspopup="dialog" title={t("notes.show")} onclick={() => (notesOpen = true)}
+            >v{updateState.info.current_version}</button
+          >
+        {:else}{updateState.info?.current_version ? "v" + updateState.info.current_version : "—"}{/if}
+      </dd>
       <dt>{t("settings.cpLastCheck")}</dt>
       <dd>
         {#if updateState.checkedAt}
@@ -389,6 +399,14 @@
 
   <LdapSettings />
 </section>
+
+{#if notesOpen && installedNotes}
+  <ReleaseNotes
+    title={t("notes.installedTitle", { version: installedNotes.version })}
+    releases={[installedNotes]}
+    onClose={() => (notesOpen = false)}
+  />
+{/if}
 
 <style>
   .settings {
