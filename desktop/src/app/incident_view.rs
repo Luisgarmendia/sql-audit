@@ -42,6 +42,44 @@ pub(super) fn incident_duration_seconds(incident: &Incident, now: DateTime<Utc>)
     Some(end.signed_duration_since(opened).num_seconds().max(0))
 }
 
+/// "N eventos · M sentencias distintas" for the incident header.
+pub(super) fn incident_statements_summary(event_count: i64, distinct_statements: i64) -> String {
+    format!(
+        "{} eventos · {} sentencias distintas",
+        format::format_count(event_count),
+        format::format_count(distinct_statements)
+    )
+}
+
+/// Counts of the loaded related events at or after acknowledgement and
+/// resolution. The API has no such counters, so the line says which events
+/// they were computed from.
+pub(super) fn incident_since_summary(
+    acknowledged_at: Option<&str>,
+    resolved_at: Option<&str>,
+    events: &[Event],
+) -> Option<String> {
+    let count_since = |stamp: &str| {
+        let since = format::parse_time(stamp)?;
+        Some(
+            events
+                .iter()
+                .filter(|event| {
+                    format::parse_time(&event.occurred_at).is_some_and(|at| at >= since)
+                })
+                .count(),
+        )
+    };
+    let mut counts = Vec::new();
+    if let Some(count) = acknowledged_at.and_then(count_since) {
+        counts.push(format!("desde reconocimiento: {count}"));
+    }
+    if let Some(count) = resolved_at.and_then(count_since) {
+        counts.push(format!("desde el cierre: {count}"));
+    }
+    (!counts.is_empty()).then(|| format!("{} (sobre los eventos cargados)", counts.join(" · ")))
+}
+
 /// Height of each bar and of the threshold line as fractions (0..=1) of one
 /// shared scale.
 #[derive(Debug, PartialEq)]
@@ -235,12 +273,14 @@ impl ControlPlane {
         }
         self.incident_generation = self.incident_generation.wrapping_add(1);
         self.incident_panel = Some(IncidentPanel::new(id, rule_id, self.incident_generation));
+        self.event_detail = None;
         self.reset_detail_scroll();
         self.load_incident_panel(cx);
         cx.notify();
     }
 
     pub(super) fn close_incident_detail(&mut self, cx: &mut Context<Self>) {
+        self.event_detail = None;
         if self.incident_panel.take().is_some() {
             self.incident_generation = self.incident_generation.wrapping_add(1);
             cx.notify();
@@ -334,6 +374,7 @@ impl ControlPlane {
         panel.events_offset = offset;
         panel.open_event = None;
         panel.events = Load::Loading;
+        self.event_detail = None;
         let id = panel.id.clone();
         let fetch_id = id.clone();
         self.incident_fetch(
@@ -350,15 +391,22 @@ impl ControlPlane {
     }
 
     fn toggle_incident_event(&mut self, event_id: String, cx: &mut Context<Self>) {
-        if let Some(panel) = self.incident_panel.as_mut() {
-            panel.open_event = if panel.open_event.as_deref() == Some(event_id.as_str()) {
-                None
-            } else {
-                Some(event_id)
-            };
-            self.reset_detail_scroll();
-            cx.notify();
+        let Some(panel) = self.incident_panel.as_mut() else {
+            return;
+        };
+        panel.open_event = if panel.open_event.as_deref() == Some(event_id.as_str()) {
+            None
+        } else {
+            Some(event_id.clone())
+        };
+        let open = panel.open_event.is_some();
+        if open {
+            self.open_event_detail(event_id, cx);
+        } else {
+            self.event_detail = None;
         }
+        self.reset_detail_scroll();
+        cx.notify();
     }
 
     // ---- actions -----------------------------------------------------------
@@ -727,6 +775,17 @@ impl ControlPlane {
                 non_empty(&detail.rule.notify_channel)
             ),
         };
+        let statements =
+            incident_statements_summary(incident.event_count, detail.distinct_statements);
+        let since_line = match &panel.events {
+            Load::Ready(page) => incident_since_summary(
+                detail.acknowledged_at.as_deref(),
+                detail.resolved_at.as_deref(),
+                &page.items,
+            )
+            .unwrap_or_default(),
+            _ => String::new(),
+        };
         let times = format!(
             "abierta {} · último evento {} · cerrada {} · duración {duration}",
             incident
@@ -769,6 +828,10 @@ impl ControlPlane {
             )
             .child(chip_row)
             .child(muted_line(&times))
+            .child(muted_line(&statements))
+            .when(!since_line.is_empty(), |header| {
+                header.child(muted_line(&since_line))
+            })
             .child(muted_line(&format!("{peak} · {window}")))
             .child(muted_line(&notified))
     }
@@ -903,6 +966,7 @@ impl ControlPlane {
             ],
             &[],
         ));
+        let split_parts = split_part_ids(&page.items);
         for event in &page.items {
             let open = panel.open_event.as_deref() == Some(event.id.as_str());
             let event_id = event.id.clone();
@@ -913,13 +977,25 @@ impl ControlPlane {
                     }))
                     .child(row_bar(open))
                     .child(row_gutter(open))
-                    .child(cell_text(
-                        &format::format_exact(&event.occurred_at),
-                        theme().muted,
-                        Some(150.0),
-                        false,
-                        11.0,
-                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(3.0))
+                            .flex_shrink(1.0)
+                            .min_w_0()
+                            .w(px(150.0))
+                            .when(split_parts.contains(event.id.as_str()), |cell| {
+                                cell.child(split_part_marker(&event.id))
+                            })
+                            .child(cell_text(
+                                &format::format_exact(&event.occurred_at),
+                                theme().muted,
+                                None,
+                                false,
+                                11.0,
+                            )),
+                    )
                     .child(cell_text(
                         &event.action,
                         if event.success {
@@ -948,7 +1024,15 @@ impl ControlPlane {
                     )),
             );
             if open {
-                section = section.child(render_event_detail(event, now, &self.detail_scroll, cx));
+                section = section.child(render_event_detail(
+                    event,
+                    self.event_detail
+                        .as_ref()
+                        .filter(|state| state.id == event.id),
+                    now,
+                    &self.detail_scroll,
+                    cx,
+                ));
             }
         }
         section
@@ -1257,6 +1341,57 @@ mod tests {
         assert_eq!(incident_duration_seconds(&resolved, now), Some(300));
         let broken = incident("open", "garbage", None);
         assert_eq!(incident_duration_seconds(&broken, now), None);
+    }
+
+    fn event(id: &str, occurred_at: &str) -> Event {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "occurred_at": occurred_at, "received_at": occurred_at,
+            "instance_id": "sql-01", "engine": "sqlserver", "category": "login",
+            "action": "LOGIN_FAILED", "principal": "sa", "success": false,
+            "severity": "high", "session_id": "s1", "sequence_no": 1, "raw": "{}"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn statements_summary_pairs_events_with_distinct_statements() {
+        assert_eq!(
+            incident_statements_summary(7, 3),
+            "7 eventos · 3 sentencias distintas"
+        );
+        assert_eq!(
+            incident_statements_summary(1234, 0),
+            "1,234 eventos · 0 sentencias distintas"
+        );
+    }
+
+    #[test]
+    fn since_summary_counts_loaded_events_at_or_after_each_timestamp() {
+        let events = [
+            event("a", "2026-03-05T10:00:00Z"),
+            event("b", "2026-03-05T10:05:00Z"),
+            event("c", "2026-03-05T10:10:00Z"),
+            event("d", "2026-03-05T10:20:00Z"),
+        ];
+        assert_eq!(
+            incident_since_summary(
+                Some("2026-03-05T10:05:00Z"),
+                Some("2026-03-05T10:10:00Z"),
+                &events,
+            )
+            .as_deref(),
+            Some("desde reconocimiento: 3 · desde el cierre: 2 (sobre los eventos cargados)")
+        );
+        assert_eq!(
+            incident_since_summary(Some("2026-03-05T10:05:00Z"), None, &events).as_deref(),
+            Some("desde reconocimiento: 3 (sobre los eventos cargados)")
+        );
+        assert_eq!(incident_since_summary(None, None, &events), None);
+        assert_eq!(
+            incident_since_summary(Some("2026-03-05T10:05:00Z"), None, &[]).as_deref(),
+            Some("desde reconocimiento: 0 (sobre los eventos cargados)")
+        );
+        assert_eq!(incident_since_summary(Some("garbage"), None, &events), None);
     }
 
     #[test]
