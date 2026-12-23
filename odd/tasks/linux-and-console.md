@@ -13,9 +13,9 @@ Run the agent and the control plane on Linux, audit SQL Server on Linux correctl
 
 ## Tasks
 - L1 S2,S3 agent Linux build + CI job + SQL-on-Linux paths/disk — done (8ebcdb4, 317a9b0; ci-linux green on Ubuntu: fmt, clippy, tests, musl build, control-plane tests)
-- L2 S5 encrypted SQL password (agent-core config) — pending (parallel with L1 if surfaces are disjoint)
+- L2 S5 encrypted SQL password — done (this commit; verifier should-fixes applied; unix key check runs only in ci-linux)
 - L3a S4 controld hardened Linux service + factory systemd template pin — done (this commit; uninstall keeps the existing contract: data removed unless --keep-data, same as Windows)
-- L3b S4 agent-bin hardened Linux unit + self-update under systemd — pending (after L2, shares install.rs)
+- L3b S4 agent-bin hardened Linux unit + install conversion + self-update — done (this commit; Linux paths proven by ci-linux only)
 - L4 S6 agent console TUI + non-interactive subcommands — pending (after L2, L3)
 - L5 S7 controld Linux (TLS, web embed check, docs) — pending (after L3)
 - L6 S8 multi-platform release (CI, latest.json per-OS assets, tarballs, updater selection) — pending (after L1; Risk: item 5)
@@ -23,3 +23,4 @@ Run the agent and the control plane on Linux, audit SQL Server on Linux correctl
 ## Log
 - L1 (S1 requests verbatim above)
 - L2 Map (explorer): agent CLI has service/install/uninstall/status + --check/--discover-audits/--peek; Windows-only deps are cfg-gated, tiberius uses rustls (likely builds on Linux, unverified); `windows` auth is an error off Windows; SQL_PASSWORD and client.key stored plain (0600); setup wizard GUI/quiet is Windows-only; agent-bin and controld Linux units run as root without hardening, unlike the factory template (User=sqlaudit, NoNewPrivileges, ProtectSystem=strict); release.yml windows-latest only; latest.json single installer; audit path joined with `\` and default D:\SqlAudit break SQL Server on Linux regardless of agent OS; disk DMV lookup assumes drive letters.
+- L3 Verifier L2: S5 partly met, no blockers. Should-fix before wiring: rewrite_conf_text must leave exactly one ENC line (drop older SQL_PASSWORD_ENC / duplicate plain lines; a later stale ENC would win in parse_conf). Notes to fix: read_key accepts a 0644/wrong-owner key on unix (reject or warn); seal failure mapped to SecretError::Random (wrong message); rewrite_conf_file temp file created under default umask before set_permissions and no sync_all before rename; Windows key file only inherits the dir ACL (apply icacls); hard_link unsupported filesystems have no fallback. Queued after L3b (L3b owns agent-bin/src/secret.rs while it runs). Add the 4 verifier probe tests.

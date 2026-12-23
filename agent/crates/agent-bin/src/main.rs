@@ -15,6 +15,7 @@ mod logfile;
 mod peek;
 mod plan;
 mod runner;
+mod secret;
 mod service;
 
 #[cfg(unix)]

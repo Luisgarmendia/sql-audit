@@ -288,9 +288,15 @@ pub fn sc_create_args(naming: &Naming, dir: &str) -> Vec<String> {
     ]
 }
 
-/// systemd unit of an install in `dir`.
+/// Service account of the Linux unit; also the factory template's (`install-systemd.sh`).
+pub const SERVICE_USER: &str = "sqlaudit";
+
+/// systemd unit of an install in `dir`. Its `[Service]` hardening is the factory
+/// template's (pinned by `systemd_unit_test.go`); only `ExecStart` differs because the
+/// installed binary is started through its `service` subcommand.
 pub fn systemd_unit(naming: &Naming, dir: &str) -> String {
     let display = &naming.display;
+    let dir = dir.trim_end_matches('/');
     let exe = join(dir, '/', "agent-bin");
     let conf = join(dir, '/', CONF_NAME);
     format!(
@@ -301,13 +307,79 @@ pub fn systemd_unit(naming: &Naming, dir: &str) -> String {
          \n\
          [Service]\n\
          Type=simple\n\
+         User={SERVICE_USER}\n\
+         Group={SERVICE_USER}\n\
+         WorkingDirectory={dir}\n\
          ExecStart={exe} service --config {conf}\n\
          Restart=always\n\
-         RestartSec=10\n\
+         RestartSec=5\n\
+         NoNewPrivileges=true\n\
+         PrivateTmp=true\n\
+         ProtectSystem=strict\n\
+         ProtectHome=true\n\
+         ReadWritePaths={dir}\n\
          \n\
          [Install]\n\
          WantedBy=multi-user.target\n"
     )
+}
+
+/// Paths a unit lets the service write under `ProtectSystem=strict`.
+pub fn unit_read_write_paths(unit: &str) -> Vec<PathBuf> {
+    unit.lines()
+        .filter_map(|l| l.strip_prefix("ReadWritePaths="))
+        .flat_map(str::split_whitespace)
+        .map(PathBuf::from)
+        .collect()
+}
+
+/// Commands (program first) that create the `sqlaudit` group and user when missing: the
+/// factory script's account, a system user without login whose home is `dir`.
+pub fn account_commands(dir: &str, group_exists: bool, user_exists: bool) -> Vec<Vec<String>> {
+    let cmd = |args: &[&str]| args.iter().map(ToString::to_string).collect::<Vec<_>>();
+    let mut out = Vec::new();
+    if !group_exists {
+        out.push(cmd(&["groupadd", "--system", SERVICE_USER]));
+    }
+    if !user_exists {
+        out.push(cmd(&[
+            "useradd",
+            "--system",
+            "--gid",
+            SERVICE_USER,
+            "--home-dir",
+            dir,
+            "--shell",
+            "/usr/sbin/nologin",
+            SERVICE_USER,
+        ]));
+    }
+    out
+}
+
+/// `chown` commands (program first) that hand an install directory to the service
+/// account: the directory itself, then every entry in it (recursively, without following
+/// links) except the executable, which stays root-owned. `entries` are the names found in
+/// `dir`, so the config, certificates, keys (`client.key`, `agent.key.secret`), buffer,
+/// cursor, update staging and logs all follow. Idempotent: run before the restart it
+/// migrates a root-run install in place.
+pub fn ownership_commands(dir: &Path, entries: &[String]) -> Vec<Vec<String>> {
+    let owner = format!("{SERVICE_USER}:{SERVICE_USER}");
+    let mut out = vec![vec![
+        "chown".to_string(),
+        owner.clone(),
+        dir.to_string_lossy().into_owned(),
+    ]];
+    for name in entries.iter().filter(|n| n.as_str() != "agent-bin") {
+        out.push(vec![
+            "chown".to_string(),
+            "-R".to_string(),
+            "-h".to_string(),
+            owner.clone(),
+            dir.join(name).to_string_lossy().into_owned(),
+        ]);
+    }
+    out
 }
 
 /// Raw `cmd /C` argument that, after a short pause, deletes the running `exe` and then
@@ -555,6 +627,133 @@ mod tests {
         assert!(unit.contains("Description=SQL Audit Platform Agent (sql-01)\n"));
         assert!(unit.contains("Restart=always\n"));
         assert!(unit.contains("WantedBy=multi-user.target\n"));
+    }
+
+    /// Expected `[Service]` section of the agent unit. Copied from the factory reference
+    /// `control-plane/internal/factory/systemd_unit_test.go` (TestSystemdUnitHardeningIsPinned);
+    /// update both together. `ExecStart` differs on purpose (`service` subcommand).
+    const FACTORY_SERVICE: [&str; 12] = [
+        "Type=simple",
+        "User=sqlaudit",
+        "Group=sqlaudit",
+        "WorkingDirectory=/opt/sql-audit-platform/agent/inst-01",
+        "ExecStart=/opt/sql-audit-platform/agent/inst-01/agent-bin --config /opt/sql-audit-platform/agent/inst-01/agent.conf",
+        "Restart=always",
+        "RestartSec=5",
+        "NoNewPrivileges=true",
+        "PrivateTmp=true",
+        "ProtectSystem=strict",
+        "ProtectHome=true",
+        "ReadWritePaths=/opt/sql-audit-platform/agent/inst-01",
+    ];
+
+    fn service_section(unit: &str) -> Vec<String> {
+        let mut inside = false;
+        let mut out = Vec::new();
+        for l in unit.lines() {
+            if l.starts_with('[') {
+                inside = l == "[Service]";
+            } else if inside && !l.is_empty() {
+                out.push(l.to_string());
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn systemd_unit_hardening_equals_the_factory_reference() {
+        let n = Naming::for_instance("inst-01").unwrap();
+        let unit = systemd_unit(&n, "/opt/sql-audit-platform/agent/inst-01");
+        let not_exec = |l: &String| !l.starts_with("ExecStart=");
+        let got: Vec<String> = service_section(&unit)
+            .into_iter()
+            .filter(not_exec)
+            .collect();
+        let want: Vec<String> = FACTORY_SERVICE
+            .iter()
+            .map(ToString::to_string)
+            .filter(not_exec)
+            .collect();
+        assert_eq!(got, want);
+        assert!(unit.contains(
+            "ExecStart=/opt/sql-audit-platform/agent/inst-01/agent-bin service --config /opt/sql-audit-platform/agent/inst-01/agent.conf\n"
+        ));
+    }
+
+    #[test]
+    fn account_commands_create_only_what_is_missing() {
+        let dir = "/opt/sql-audit-platform/agent/a";
+        let both = account_commands(dir, false, false);
+        assert_eq!(both.len(), 2);
+        assert_eq!(both[0], ["groupadd", "--system", "sqlaudit"]);
+        assert_eq!(
+            both[1],
+            [
+                "useradd",
+                "--system",
+                "--gid",
+                "sqlaudit",
+                "--home-dir",
+                dir,
+                "--shell",
+                "/usr/sbin/nologin",
+                "sqlaudit"
+            ]
+        );
+        assert_eq!(account_commands(dir, true, false), vec![both[1].clone()]);
+        assert!(account_commands(dir, true, true).is_empty());
+    }
+
+    #[test]
+    fn ownership_covers_the_dir_and_every_state_file_but_the_exe() {
+        let dir = Path::new("/opt/x");
+        let entries: Vec<String> = [
+            "agent-bin",
+            "agent.conf",
+            "client.crt",
+            "client.key",
+            "ca.crt",
+            "agent.key.secret",
+            "audit-buffer.dat",
+            "audit-buffer.dat.cursor",
+            "exclusions.json",
+            "agent-update",
+            "logs",
+        ]
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+        let cmds = ownership_commands(dir, &entries);
+        assert_eq!(cmds[0], ["chown", "sqlaudit:sqlaudit", "/opt/x"]);
+        let targets: Vec<&str> = cmds[1..]
+            .iter()
+            .map(|c| {
+                assert_eq!(c[..4], ["chown", "-R", "-h", "sqlaudit:sqlaudit"]);
+                c[4].as_str()
+            })
+            .collect();
+        let want: Vec<String> = entries[1..]
+            .iter()
+            .map(|n| Path::new("/opt/x").join(n).to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(targets, want);
+    }
+
+    #[test]
+    fn read_write_paths_cover_the_update_swap_and_staging() {
+        let dir = "/opt/sql-audit-platform/agent/a";
+        let unit = systemd_unit(&Naming::for_instance("a").unwrap(), dir);
+        let allowed = unit_read_write_paths(&unit);
+        assert_eq!(allowed, [PathBuf::from(dir)]);
+        // update.rs stages under <buffer dir>/agent-update (runner.rs data_dir); the buffer
+        // sits next to agent.conf, so staging is inside the install dir.
+        let buffer = Path::new(dir).join("audit-buffer.dat");
+        let staging = agent_core::staging_dir(buffer.parent().unwrap());
+        let staged = agent_core::staged_file_path(&staging);
+        assert!(allowed.iter().any(|p| staged.starts_with(p)), "{staged:?}");
+        // The swap renames the exe to sibling files (.previous, .replaced, .restore.tmp).
+        let exe = Path::new(dir).join("agent-bin");
+        assert!(allowed.iter().any(|p| exe.parent() == Some(p.as_path())));
     }
 
     #[test]

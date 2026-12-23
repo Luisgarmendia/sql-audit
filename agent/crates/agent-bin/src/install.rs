@@ -5,6 +5,7 @@ use crate::check;
 use crate::config;
 use crate::plan::{self, LegacyInstall, Naming, Sources};
 use crate::platform;
+use crate::secret;
 use anyhow::{bail, Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -407,9 +408,45 @@ fn staging_dir(dir: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// Staged text of `agent.conf`: TLS paths point at the install layout and a plain
+/// `SQL_PASSWORD` becomes `SQL_PASSWORD_ENC` (S5), the host key being created in `staging`
+/// so it moves with the install. The password is never printed.
+fn stage_conf_text(text: &str, staging: &Path) -> Result<String> {
+    secret::rewrite_conf_text(&plan::rewrite_tls_paths(text), staging)
+}
+
+/// Puts the first existing host key found in `from_dirs` into `staging`, so a conf that
+/// already holds `SQL_PASSWORD_ENC` (an upgrade) keeps decrypting.
+fn seed_key(staging: &Path, from_dirs: &[PathBuf]) -> Result<()> {
+    let Some(key) = from_dirs
+        .iter()
+        .map(|d| d.join(agent_core::KEY_FILE_NAME))
+        .find(|k| k.is_file())
+    else {
+        return Ok(());
+    };
+    let to = staging.join(agent_core::KEY_FILE_NAME);
+    fs::copy(&key, &to).with_context(|| format!("copying the key file to {}", to.display()))?;
+    Ok(())
+}
+
+/// Moves the staged host key (when staging made or received one) into the install dir.
+fn move_staged_key(staging: &Path, dir: &Path) -> Result<()> {
+    let from = staging.join(agent_core::KEY_FILE_NAME);
+    if !from.is_file() {
+        return Ok(());
+    }
+    let to = dir.join(agent_core::KEY_FILE_NAME);
+    fs::rename(&from, &to).with_context(|| format!("moving the key file to {}", to.display()))
+}
+
 /// Copies the plan's files into its (restricted) directory and runs the check against
-/// the staged config unless `skip_check`.
-fn stage_and_check(staged: &plan::InstallPlan, skip_check: bool) -> Result<()> {
+/// the staged config unless `skip_check`. `key_dirs` may hold a host key to reuse.
+fn stage_and_check(
+    staged: &plan::InstallPlan,
+    skip_check: bool,
+    key_dirs: &[PathBuf],
+) -> Result<()> {
     let dir = &staged.install_dir;
     if dir.exists() {
         fs::remove_dir_all(dir)
@@ -417,19 +454,28 @@ fn stage_and_check(staged: &plan::InstallPlan, skip_check: bool) -> Result<()> {
     }
     fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     platform::restrict_dir(dir)?;
+    seed_key(dir, key_dirs)?;
     for item in &staged.copies {
         if item.to == staged.installed_conf {
             let text = fs::read_to_string(&item.from)
                 .with_context(|| format!("reading {}", item.from.display()))?;
-            fs::write(&item.to, plan::rewrite_tls_paths(&text))
+            stage_conf_text(&text, dir)
+                .and_then(|text| fs::write(&item.to, text).map_err(anyhow::Error::from))
         } else {
-            fs::copy(&item.from, &item.to).map(|_| ())
+            fs::copy(&item.from, &item.to)
+                .map(|_| ())
+                .map_err(anyhow::Error::from)
         }
         .with_context(|| format!("copying {} to {}", item.from.display(), item.to.display()))?;
         platform::harden_file(
             &item.to,
             item.to.file_name() == Some(plan::exe_name().as_ref()),
         )?;
+    }
+    // The host key may have been created by the config rewrite above.
+    let host_key = dir.join(agent_core::KEY_FILE_NAME);
+    if host_key.is_file() {
+        platform::harden_file(&host_key, false)?;
     }
     if skip_check {
         return Ok(());
@@ -506,7 +552,13 @@ pub fn install(args: &[String]) -> Result<ExitCode> {
     let legacy = find_legacy(&instance_id)?;
     let staging = staging_dir(&dir);
     let staged_plan = plan::plan_install(&staging, &sources);
-    let verified = stage_and_check(&staged_plan, args.skip_check);
+    let key_dirs: Vec<PathBuf> = conf_path
+        .parent()
+        .map(Path::to_path_buf)
+        .into_iter()
+        .chain([dir.clone()])
+        .collect();
+    let verified = stage_and_check(&staged_plan, args.skip_check, &key_dirs);
     if let Err(e) = verified {
         let _ = fs::remove_dir_all(&staging);
         return Err(e);
@@ -529,6 +581,7 @@ pub fn install(args: &[String]) -> Result<ExitCode> {
                 format!("moving {} to {}", staged.to.display(), target.to.display())
             })?;
         }
+        move_staged_key(&staging, &dir)?;
         platform::register_and_start(&naming, &dir)
     });
     let _ = fs::remove_dir_all(&staging);
@@ -1005,6 +1058,59 @@ mod tests {
         assert!(!new.join("sql-02").exists());
         assert!(old.is_dir());
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    const PLAIN_CONF: &str = "INSTANCE_ID=sql-01\nTLS_KEY=/elsewhere/k.pem\nSQL_PASSWORD=hunter2\n";
+
+    #[test]
+    fn staging_converts_the_plain_password_and_keeps_the_key_in_the_staged_dir() {
+        let staging = scratch("stage-enc");
+        let out = stage_conf_text(PLAIN_CONF, &staging).unwrap();
+        assert!(!out.contains("hunter2") && !out.contains("SQL_PASSWORD="));
+        assert!(out.contains("SQL_PASSWORD_ENC=v1:"));
+        assert!(out.contains("TLS_KEY=client.key"), "{out}");
+        assert!(staging.join(agent_core::KEY_FILE_NAME).is_file());
+
+        // The key moves with the install and the result decrypts there.
+        let dir = scratch("stage-enc-dir");
+        move_staged_key(&staging, &dir).unwrap();
+        assert!(!staging.join(agent_core::KEY_FILE_NAME).exists());
+        let (values, _) = config::parse_conf(&out).unwrap();
+        assert_eq!(
+            crate::secret::decrypt_password(&dir, "sql-01", &values[crate::secret::ENC_KEY])
+                .unwrap(),
+            "hunter2"
+        );
+        fs::remove_dir_all(&staging).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn staging_a_conf_without_a_plain_password_changes_nothing_and_creates_no_key() {
+        let staging = scratch("stage-none");
+        let text = "INSTANCE_ID=sql-01\nTLS_CA=ca.crt\n";
+        assert_eq!(stage_conf_text(text, &staging).unwrap(), text);
+        assert!(!staging.join(agent_core::KEY_FILE_NAME).exists());
+        move_staged_key(&staging, &staging.join("missing")).unwrap();
+        fs::remove_dir_all(&staging).unwrap();
+    }
+
+    #[test]
+    fn an_existing_key_is_reused_by_staging() {
+        let (from, staging) = (scratch("seed-from"), scratch("seed-to"));
+        let none = scratch("seed-none");
+        fs::write(from.join(agent_core::KEY_FILE_NAME), b"existing-key").unwrap();
+        seed_key(&staging, &[none.clone(), from.clone()]).unwrap();
+        assert_eq!(
+            fs::read(staging.join(agent_core::KEY_FILE_NAME)).unwrap(),
+            b"existing-key"
+        );
+        let empty = scratch("seed-empty");
+        seed_key(&empty, std::slice::from_ref(&none)).unwrap();
+        assert!(!empty.join(agent_core::KEY_FILE_NAME).exists());
+        for d in [from, staging, none, empty] {
+            fs::remove_dir_all(&d).unwrap();
+        }
     }
 
     #[test]
