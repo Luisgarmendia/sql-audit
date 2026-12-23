@@ -1112,8 +1112,12 @@ type AuditSpecState struct {
 	// could not be read; the specs are then empty or partial.
 	ConfigErrorCode    *int32  `protobuf:"varint,3,opt,name=config_error_code,json=configErrorCode,proto3,oneof" json:"config_error_code,omitempty"`
 	ConfigErrorMessage *string `protobuf:"bytes,4,opt,name=config_error_message,json=configErrorMessage,proto3,oneof" json:"config_error_message,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// The report is incomplete: the agent hit its database limit or could not read
+	// master or a database for a reason other than permissions, or controld cut a
+	// list at its caps. The absence of a specification proves nothing then.
+	Truncated     bool `protobuf:"varint,5,opt,name=truncated,proto3" json:"truncated,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *AuditSpecState) Reset() {
@@ -1172,6 +1176,13 @@ func (x *AuditSpecState) GetConfigErrorMessage() string {
 		return *x.ConfigErrorMessage
 	}
 	return ""
+}
+
+func (x *AuditSpecState) GetTruncated() bool {
+	if x != nil {
+		return x.Truncated
+	}
+	return false
 }
 
 // ServerAuditSpec is one row of sys.server_audit_specifications.
@@ -1961,12 +1972,13 @@ const file_audit_v1_audit_proto_rawDesc = "" +
 	"instanceId\x12#\n" +
 	"\ragent_version\x18\x02 \x01(\tR\fagentVersion\x128\n" +
 	"\faudit_health\x18\x03 \x03(\v2\x15.audit.v1.AuditHealthR\vauditHealth\x12B\n" +
-	"\x10audit_spec_state\x18\x04 \x01(\v2\x18.audit.v1.AuditSpecStateR\x0eauditSpecState\"\xa9\x02\n" +
+	"\x10audit_spec_state\x18\x04 \x01(\v2\x18.audit.v1.AuditSpecStateR\x0eauditSpecState\"\xc7\x02\n" +
 	"\x0eAuditSpecState\x12<\n" +
 	"\fserver_specs\x18\x01 \x03(\v2\x19.audit.v1.ServerAuditSpecR\vserverSpecs\x12B\n" +
 	"\x0edatabase_specs\x18\x02 \x03(\v2\x1b.audit.v1.DatabaseAuditSpecR\rdatabaseSpecs\x12/\n" +
 	"\x11config_error_code\x18\x03 \x01(\x05H\x00R\x0fconfigErrorCode\x88\x01\x01\x125\n" +
-	"\x14config_error_message\x18\x04 \x01(\tH\x01R\x12configErrorMessage\x88\x01\x01B\x14\n" +
+	"\x14config_error_message\x18\x04 \x01(\tH\x01R\x12configErrorMessage\x88\x01\x01\x12\x1c\n" +
+	"\ttruncated\x18\x05 \x01(\bR\ttruncatedB\x14\n" +
 	"\x12_config_error_codeB\x17\n" +
 	"\x15_config_error_message\"d\n" +
 	"\x0fServerAuditSpec\x12\x12\n" +

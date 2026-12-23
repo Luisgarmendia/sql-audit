@@ -220,3 +220,28 @@ func TestAgentsHealthDriftAndFollowedCoverage(t *testing.T) {
 		t.Fatalf("agents_health = %#v", ah)
 	}
 }
+
+func TestAgentsHealthTruncatedStateHidesMissingAndCoverage(t *testing.T) {
+	ctx := context.Background()
+	h, st := newTestHandler(t)
+	now := time.Now().UTC()
+	if err := st.UpsertAgent(ctx, "trunc", "i-trunc", "1.0", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ReplaceAgentAuditHealth(ctx, "trunc", []store.AuditHealth{{Path: "p", Enabled: boolp(true), StatusDesc: strp("STARTED")}}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertFollowedTable(ctx, store.FollowedTable{InstanceID: "i-trunc", DatabaseName: "evodb",
+		SchemaName: "dbo", TableName: "orders", Actions: []string{"SELECT"}}); err != nil {
+		t.Fatal(err)
+	}
+	other := store.DatabaseSpec{Database: "evodb", Name: "SqlAuditPlatform_evodb", Enabled: true}
+	if err := st.ReplaceAgentSpecState(ctx, "trunc", store.SpecState{DatabaseSpecs: []store.DatabaseSpec{other}, Truncated: true}, now); err != nil {
+		t.Fatal(err)
+	}
+	rows := decodeObjects(t, get(t, h, "/api/agents").Body.Bytes())
+	hl := agentByID(t, rows, "trunc")["health"].(map[string]any)
+	if hl["status"] != "ok" || len(hl["reasons"].([]any)) != 0 || len(hl["followed_coverage"].([]any)) != 0 {
+		t.Fatalf("truncated health = %#v", hl)
+	}
+}

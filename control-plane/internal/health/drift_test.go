@@ -141,3 +141,53 @@ func TestDriftCriticalListedBeforeWarn(t *testing.T) {
 		t.Fatalf("result = %+v", r)
 	}
 }
+
+func TestDriftTruncatedReportSuppressesMissingFindings(t *testing.T) {
+	const cats = "login,admin"
+	s := fullState(cats)
+	s.Truncated = true
+	s.ServerSpecs = nil
+	s.DatabaseSpecs = []store.DatabaseSpec{{Database: "evodb", Name: "SqlAuditPlatform_DB", Enabled: true}}
+	if r := evalDrift(&health.SpecInput{Categories: cats, State: s}); r.Status != health.StatusOK || len(r.Reasons) != 0 {
+		t.Fatalf("truncated, nothing found: %+v, want ok without reasons", r)
+	}
+
+	// Missing group and missing xp_cmdshell spec are also not reported.
+	s = fullState(cats)
+	s.Truncated = true
+	s.ServerSpecs[0].ActionGroups = s.ServerSpecs[0].ActionGroups[1:]
+	s.DatabaseSpecs = nil
+	if r := evalDrift(&health.SpecInput{Categories: cats, State: s}); len(r.Reasons) != 0 {
+		t.Fatalf("truncated, missing group/xp spec: %+v, want none", r.Reasons)
+	}
+
+	// Disabled and extra findings stay.
+	s = fullState(cats)
+	s.Truncated = true
+	s.ServerSpecs[0].Enabled = false
+	s.ServerSpecs[0].ActionGroups = append(s.ServerSpecs[0].ActionGroups, "DBCC_GROUP_X")
+	s.DatabaseSpecs = append(s.DatabaseSpecs, store.DatabaseSpec{Database: "evodb", Name: "SqlAuditPlatform_DB", Enabled: false})
+	got := strings.Join(driftCodes(evalDrift(&health.SpecInput{Categories: cats, State: s})), ",")
+	if got != "audit_drift,audit_drift,audit_drift_extra" {
+		t.Fatalf("truncated, disabled/extra codes = %s", got)
+	}
+}
+
+func TestDriftEmptyCatalogWithExistingAuditIsUnknown(t *testing.T) {
+	r := evalDrift(&health.SpecInput{Categories: "login", State: store.SpecState{}})
+	if r.Status != health.StatusWarn || len(r.Reasons) != 1 || r.Reasons[0].Code != "drift_unknown" ||
+		r.Reasons[0].Message != "Sin permiso para verificar la configuración" {
+		t.Fatalf("empty catalog = %+v", r)
+	}
+}
+
+func TestNewSpecInputNilWhenInstanceUnknown(t *testing.T) {
+	a := store.Agent{ID: "a1", InstanceID: "gone"}
+	states := map[string]store.SpecState{"a1": {}}
+	if in := health.NewSpecInput(states, map[string]string{"other": "login"}, a); in != nil {
+		t.Fatalf("input = %+v, want nil (no drift evaluation)", in)
+	}
+	if in := health.NewSpecInput(states, map[string]string{"gone": ""}, a); in == nil {
+		t.Fatal("instance with empty categories must still be evaluated")
+	}
+}

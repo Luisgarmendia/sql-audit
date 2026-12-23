@@ -15,6 +15,9 @@ type SpecState struct {
 	// ConfigErrorCode/Message are set when the agent could not read the catalog.
 	ConfigErrorCode    *int32  `json:"config_error_code,omitempty"`
 	ConfigErrorMessage *string `json:"config_error_message,omitempty"`
+	// Truncated means the report is incomplete (agent limit, unreadable master or
+	// database, or a controld cap): a missing specification proves nothing.
+	Truncated bool `json:"truncated,omitempty"`
 	// ReportedAt is when the control plane received the report (set by the store).
 	ReportedAt time.Time `json:"-"`
 }

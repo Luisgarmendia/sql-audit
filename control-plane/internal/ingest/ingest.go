@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 
+	"github.com/sqlaudit/control-plane/internal/factory"
 	pb "github.com/sqlaudit/control-plane/internal/pb/audit/v1"
 	"github.com/sqlaudit/control-plane/internal/store"
 	"github.com/sqlaudit/control-plane/internal/version"
@@ -658,32 +659,50 @@ const (
 	maxSpecClassByte = 32
 )
 
+// platformFirst drops nil entries and puts the platform specifications (name
+// starting with factory.PlatformSpecPrefix) before the others, keeping the
+// order inside each group, so a cap never cuts a platform specification while
+// foreign ones are kept.
+func platformFirst[T any](in []*T, name func(*T) string) []*T {
+	out := make([]*T, 0, len(in))
+	var rest []*T
+	for _, e := range in {
+		switch {
+		case e == nil:
+		case strings.HasPrefix(strings.ToLower(name(e)), strings.ToLower(factory.PlatformSpecPrefix)):
+			out = append(out, e)
+		default:
+			rest = append(rest, e)
+		}
+	}
+	return append(out, rest...)
+}
+
 // specStateFromProto converts the reported specifications, bounding counts and
-// string sizes; nil entries are dropped.
+// string sizes; nil entries are dropped. Platform specifications are kept before
+// any cap, and Truncated is set when the agent said so or any cap cut data.
 func specStateFromProto(in *pb.AuditSpecState) store.SpecState {
 	out := store.SpecState{ServerSpecs: []store.ServerSpec{}, DatabaseSpecs: []store.DatabaseSpec{},
-		ConfigErrorCode: in.ConfigErrorCode, ConfigErrorMessage: truncatePtr(in.ConfigErrorMessage, maxErrorMessageBytes)}
-	for _, sp := range in.GetServerSpecs() {
-		if sp == nil {
-			continue
-		}
+		ConfigErrorCode: in.ConfigErrorCode, ConfigErrorMessage: truncatePtr(in.ConfigErrorMessage, maxErrorMessageBytes),
+		Truncated: in.GetTruncated()}
+	for _, sp := range platformFirst(in.GetServerSpecs(), (*pb.ServerAuditSpec).GetName) {
 		if len(out.ServerSpecs) == maxServerSpecs {
+			out.Truncated = true
 			break
 		}
 		row := store.ServerSpec{Name: truncateUTF8(sp.GetName(), maxSpecNameBytes), Enabled: sp.GetEnabled(), ActionGroups: []string{}}
 		for _, g := range sp.GetActionGroups() {
 			if len(row.ActionGroups) == maxServerGroups {
+				out.Truncated = true
 				break
 			}
 			row.ActionGroups = append(row.ActionGroups, truncateUTF8(g, maxSpecNameBytes))
 		}
 		out.ServerSpecs = append(out.ServerSpecs, row)
 	}
-	for _, sp := range in.GetDatabaseSpecs() {
-		if sp == nil {
-			continue
-		}
+	for _, sp := range platformFirst(in.GetDatabaseSpecs(), (*pb.DatabaseAuditSpec).GetName) {
 		if len(out.DatabaseSpecs) == maxDatabaseSpecs {
+			out.Truncated = true
 			break
 		}
 		row := store.DatabaseSpec{Database: truncateUTF8(sp.GetDatabase(), maxSpecNameBytes), Name: truncateUTF8(sp.GetName(), maxSpecNameBytes),
@@ -693,6 +712,7 @@ func specStateFromProto(in *pb.AuditSpecState) store.SpecState {
 				continue
 			}
 			if len(row.Details) == maxSpecDetails {
+				out.Truncated = true
 				break
 			}
 			row.Details = append(row.Details, store.SpecDetail{ActionName: truncateUTF8(d.GetAuditActionName(), maxSpecNameBytes),

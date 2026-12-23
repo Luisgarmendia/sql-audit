@@ -100,7 +100,7 @@ func agentHealth(a store.Agent, audits []store.AuditHealth, now time.Time, in *d
 
 		FollowedCoverage: []followedCoverageResponse{},
 	}
-	if spec != nil && spec.State.ConfigErrorCode == nil && spec.State.ConfigErrorMessage == nil {
+	if spec != nil && spec.State.ConfigErrorCode == nil && spec.State.ConfigErrorMessage == nil && !spec.State.Truncated {
 		for _, c := range health.FollowedCoverage(spec.State, in.followed[a.InstanceID]) {
 			out.FollowedCoverage = append(out.FollowedCoverage, followedCoverageResponse{
 				Instance: c.Instance, Database: c.Database, Schema: c.Schema, Table: c.Table, CoveredBySpec: c.CoveredBySpec})

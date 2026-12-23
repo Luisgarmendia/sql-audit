@@ -116,7 +116,7 @@ func Evaluate(audits []store.AuditHealth, lastSeen, now time.Time, spec *SpecInp
 		}
 	}
 	if spec != nil {
-		for _, f := range driftFindings(*spec) {
+		for _, f := range driftFindings(*spec, len(audits) > 0) {
 			add(f.status, f.reason)
 		}
 	}

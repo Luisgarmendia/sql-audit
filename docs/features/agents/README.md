@@ -63,7 +63,8 @@ first, each with a stable `code`, a Spanish `message` and the audit `path`.
 Since the agent reports `HeartbeatRequest.audit_spec_state` (`odd/tasks/evasion-detection.md`, S3/S4), `ingest.Heartbeat`
 stores the latest one per agent in `agent_spec_state` (migration `0021_agent_spec_state.sql`: `agent_id`,
 `state` JSON, `reported_at`). It is bounded: 16 server specs, 128 groups per spec, 512 database specs, 256 details
-per spec, names 256 bytes, class 32, error message 2048. A heartbeat without it (older agent, or before the first
+per spec, names 256 bytes, class 32, error message 2048. Platform (`SqlAuditPlatform*`) specs are kept before any cap
+is applied, and the stored state gets `truncated` when the agent reported it or any cap cut data. A heartbeat without it (older agent, or before the first
 collection) keeps the previous one. `health.Evaluate` takes an optional `SpecInput` (nil: no drift reason) and compares
 it with what the control plane can compute:
 
@@ -74,8 +75,12 @@ it with what the control plane can compute:
 | No platform spec in master with EXECUTE on `sys.xp_cmdshell` | `audit_drift` | critical | "Falta la especificación de xp_cmdshell en master" |
 | Any `SqlAuditPlatform*` database spec disabled | `audit_drift` | critical | "La especificación SqlAuditPlatform_DB está deshabilitada en <db>" |
 | Group on the server spec that the categories do not generate | `audit_drift_extra` | warn | "Grupo adicional X en la especificación del servidor" |
-| The agent could not read the catalog (`config_error_*`) | `drift_unknown` | warn | "Sin permiso para verificar la configuración" (nothing else is compared) |
+| The agent could not read the catalog (`config_error_*`), or reported no specification at all while its audit exists (no visibility permission returns zero rows) | `drift_unknown` | warn | "Sin permiso para verificar la configuración" (nothing else is compared) |
 
+While the state is `truncated` (agent database limit, master or a database unreadable for a non-permission reason, or a
+controld cap) no "Falta …" finding is raised and `followed_coverage` is empty: the absence of a specification proves
+nothing. Disabled and extra findings stay. An agent whose instance is not in the stored categories gets no drift
+evaluation (it is not read as "all categories").
 `SENSITIVITY_CLASSIFICATION_CHANGE_GROUP` (ddl) exists only on SQL Server 2019+: it is required only when the server
 major version is known to be >= 15 and is never extra when present. The control plane does not store the server
 version yet, so today it is never required. The per-database DML specification list is not persisted, so its absence
