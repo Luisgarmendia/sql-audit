@@ -58,9 +58,22 @@ func (e *Engine) Evaluate(ctx context.Context, now time.Time) error {
 		return fmt.Errorf("evaluate: %w", err)
 	}
 	var errs []error
+	var zone *time.Location
 	for _, r := range rules {
 		if !r.Enabled {
 			continue
+		}
+		if r.OutsideSchedule != nil {
+			if zone == nil {
+				// a schedule read in the wrong zone raises false alarms: skip
+				loc, _, err := reports.PlatformLocation(ctx, e.store, e.Logger)
+				if err != nil {
+					errs = append(errs, fmt.Errorf("rule %s: %w", r.ID, err))
+					continue
+				}
+				zone = loc
+			}
+			r.TimeZone = zone
 		}
 		if err := e.evaluateRule(ctx, r, now); err != nil {
 			errs = append(errs, fmt.Errorf("rule %s: %w", r.ID, err))
@@ -124,6 +137,12 @@ func (e *Engine) evaluateRule(ctx context.Context, r store.AlarmRule, now time.T
 					continue
 				}
 				provenClear = first.IsZero() || !first.Before(closed.Add(window))
+				// A rule with conditions has a long window: the event already
+				// alerted is still in it, so no event since the close proves
+				// nothing and must not open the same alert again.
+				if r.AfterFailures != nil || r.OutsideSchedule != nil {
+					provenClear = !first.IsZero() && !first.Before(closed.Add(window))
+				}
 			}
 			if provenClear {
 				if err := e.store.MarkIncidentCleared(ctx, latest.ID, now); err != nil {

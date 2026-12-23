@@ -44,19 +44,18 @@ func ParseGroupKey(key string) (map[string]string, error) {
 	return group, nil
 }
 
-// conditions builds the WHERE clause. Group values compare against the same
+// incidentConditions builds the WHERE clause. Group values compare against the same
 // COALESCE(column, empty) expressions the engine groups by, so an empty value
 // matches events without that field.
-func (sc IncidentScope) conditions() (string, []any, error) {
+func (s *Store) incidentConditions(ctx context.Context, sc IncidentScope) (string, []any, error) {
 	group, err := ParseGroupKey(sc.GroupKey)
 	if err != nil {
 		return "", nil, err
 	}
-	conds := []string{"occurred_at >= ?", "occurred_at < ?"}
-	args := []any{sc.From.UTC().Format(timeLayout), sc.To.UTC().Format(timeLayout)}
-	filterConds, filterArgs := alarmFilterConditions(sc.Rule.Filter)
-	conds = append(conds, filterConds...)
-	args = append(args, filterArgs...)
+	conds, args, err := s.ruleConditions(ctx, sc.Rule, sc.From, sc.To)
+	if err != nil {
+		return "", nil, err
+	}
 	fields := make([]string, 0, len(group))
 	for f := range group {
 		if _, ok := groupColumns[f]; !ok {
@@ -75,7 +74,7 @@ func (sc IncidentScope) conditions() (string, []any, error) {
 // IncidentEvents returns the incident's events newest first plus the total
 // number of matches ignoring limit and offset. The caller bounds limit.
 func (s *Store) IncidentEvents(ctx context.Context, sc IncidentScope, limit, offset int) ([]Event, int, error) {
-	where, args, err := sc.conditions()
+	where, args, err := s.incidentConditions(ctx, sc)
 	if err != nil {
 		return nil, 0, fmt.Errorf("incident events: %w", err)
 	}
@@ -106,7 +105,7 @@ type IncidentBreakdown struct {
 // time bucket over [From, To). The bucket is one minute, widened in whole
 // minutes so the series never exceeds maxIncidentSeriesPoints points.
 func (s *Store) IncidentBreakdown(ctx context.Context, sc IncidentScope) (IncidentBreakdown, error) {
-	where, args, err := sc.conditions()
+	where, args, err := s.incidentConditions(ctx, sc)
 	if err != nil {
 		return IncidentBreakdown{}, fmt.Errorf("incident breakdown: %w", err)
 	}
@@ -138,7 +137,7 @@ func (s *Store) IncidentBreakdown(ctx context.Context, sc IncidentScope) (Incide
 // session_id pairs) among the incident's events, with the same conditions as
 // IncidentEvents.
 func (s *Store) IncidentDistinctStatements(ctx context.Context, sc IncidentScope) (int, error) {
-	where, args, err := sc.conditions()
+	where, args, err := s.incidentConditions(ctx, sc)
 	if err != nil {
 		return 0, fmt.Errorf("incident distinct statements: %w", err)
 	}

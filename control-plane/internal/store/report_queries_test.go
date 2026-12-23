@@ -310,3 +310,20 @@ func TestReportBruteForceSuccessUsesUpFailures(t *testing.T) {
 		t.Fatalf("rows = %+v (total %d)", rep.Rows, rep.Total)
 	}
 }
+
+// The agent reports logouts in the login category: one neither uses up the
+// failures nor counts as the successful login.
+func TestReportBruteForceIgnoresLogouts(t *testing.T) {
+	s, _ := openTemp(t)
+	t0 := time.Date(2026, 2, 2, 10, 0, 0, 0, time.UTC)
+	reportEvent(t, s, "f1", t0, "i1", "victim", "login", "LOGIN_FAILED", false, "", "", "h", "")
+	reportEvent(t, s, "out", t0.Add(time.Minute), "i1", "victim", "login", "LOGOUT", true, "", "", "h", "")
+	reportEvent(t, s, "ok", t0.Add(2*time.Minute), "i1", "victim", "login", "LOGIN_SUCCEEDED", true, "", "", "h", "")
+	rep, err := s.ReportRisk(context.Background(), store.ReportRiskParams{Preset: "brute_force_success", From: t0, To: t0.Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Total != 1 || len(rep.Rows) != 1 || rep.Rows[0].EventID != "ok" {
+		t.Fatalf("rows = %+v (total %d)", rep.Rows, rep.Total)
+	}
+}

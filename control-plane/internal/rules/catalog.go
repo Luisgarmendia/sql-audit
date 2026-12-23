@@ -44,6 +44,10 @@ type Template struct {
 	Threshold     int
 	WindowSeconds int
 	accounts      int
+	// AfterFailures and OutsideSchedule are copied to the rule; nil when the
+	// template has no such condition.
+	AfterFailures   *store.AlarmFailures
+	OutsideSchedule *store.AlarmSchedule
 }
 
 // TemplateInputs are the adjustments made to a template. Nil and empty fields
@@ -55,6 +59,9 @@ type TemplateInputs struct {
 	SilenceMinutes    int      `json:"silence_minutes"`
 	Accounts          []string `json:"accounts"`
 	ExcludePrincipals []string `json:"exclude_principals"`
+	// AfterFailures and OutsideSchedule replace the template's whole object.
+	AfterFailures   *store.AlarmFailures `json:"after_failures"`
+	OutsideSchedule *store.AlarmSchedule `json:"outside_schedule"`
 }
 
 // excludable reports whether the template takes principals to leave out: only
@@ -68,6 +75,12 @@ func (t Template) Inputs() []TemplateInput {
 	out := []TemplateInput{{Name: "threshold"}, {Name: "window_seconds"}, {Name: "silence_minutes"}, {Name: "channel_ids"}}
 	if t.accounts != accountsNone {
 		out = append(out, TemplateInput{Name: "accounts", Required: true})
+	}
+	if t.AfterFailures != nil {
+		out = append(out, TemplateInput{Name: "after_failures"})
+	}
+	if t.OutsideSchedule != nil {
+		out = append(out, TemplateInput{Name: "outside_schedule"})
 	}
 	if t.excludable() {
 		out = append(out, TemplateInput{Name: "exclude_principals"})
@@ -96,11 +109,16 @@ func (t Template) Rule(in TemplateInputs) (store.AlarmRule, error) {
 		return invalid("template %s does not take accounts", t.ID)
 	case !t.excludable() && len(excluded) > 0:
 		return invalid("template %s does not take exclude_principals", t.ID)
+	case t.AfterFailures == nil && in.AfterFailures != nil:
+		return invalid("template %s does not take after_failures", t.ID)
+	case t.OutsideSchedule == nil && in.OutsideSchedule != nil:
+		return invalid("template %s does not take outside_schedule", t.ID)
 	}
 	r := store.AlarmRule{
 		Name: strings.TrimSpace(in.Name), Filter: t.Filter, GroupBy: slices.Clone(t.GroupBy),
 		Threshold: t.Threshold, WindowSeconds: t.WindowSeconds, SilenceMinutes: in.SilenceMinutes,
 		Enabled: true, TemplateID: t.ID,
+		AfterFailures: t.AfterFailures, OutsideSchedule: t.OutsideSchedule,
 	}
 	if r.Name == "" {
 		r.Name = t.Name.ES
@@ -110,6 +128,12 @@ func (t Template) Rule(in TemplateInputs) (store.AlarmRule, error) {
 	}
 	if in.WindowSeconds != nil {
 		r.WindowSeconds = *in.WindowSeconds
+	}
+	if in.AfterFailures != nil {
+		r.AfterFailures = in.AfterFailures
+	}
+	if in.OutsideSchedule != nil {
+		r.OutsideSchedule = in.OutsideSchedule
 	}
 	switch {
 	case t.accounts == accountsOnly:
@@ -163,7 +187,9 @@ func FindTemplate(id string) (Template, bool) {
 func Catalog() []Template {
 	failed, succeeded := false, true
 	by := func(fields ...string) []string { return fields }
-	const window = 600
+	workingHours := store.WorkingHours()
+	// lateWindow is long so that events an agent delivers late are still seen.
+	const window, lateWindow = 600, 3600
 	return []Template{
 		{
 			ID:       "brute",
@@ -366,6 +392,32 @@ func Catalog() []Template {
 				Application: textOp(store.AlarmTextOp{Contains: ptr("Management Studio")})},
 			GroupBy: by("principal", "client_host"), Threshold: 1, WindowSeconds: window,
 			accounts: accountsOnly,
+		},
+		{
+			ID:       "bfok",
+			Name:     Localized{"Inicio de sesión correcto tras varios fallos", "Successful login after several failures"},
+			Severity: "critical",
+			Explanation: Localized{
+				"Una cuenta inició sesión desde un equipo después de varios intentos fallidos desde ese mismo equipo: puede ser una contraseña adivinada. Un inicio correcto consume los fallos anteriores.",
+				"An account logged in from a host after several failed attempts from that same host: a password may have been guessed. A successful login uses up the failures before it.",
+			},
+			Categories: by("login"),
+			Filter:     store.AlarmFilter{Category: "login", Action: "LOGIN_SUCCEEDED", Success: &succeeded},
+			GroupBy:    by("principal", "client_host"), Threshold: 1, WindowSeconds: lateWindow,
+			AfterFailures: &store.AlarmFailures{Count: 5, WindowSeconds: 300},
+		},
+		{
+			ID:       "offhours",
+			Name:     Localized{"Cambio de permisos fuera de horario", "Permission change outside working hours"},
+			Severity: "high",
+			Explanation: Localized{
+				"Un cambio de permisos fuera del horario permitido, leído en la zona horaria de la plataforma.",
+				"A permission change outside the allowed schedule, read in the platform time zone.",
+			},
+			Categories: by("permission"),
+			Filter:     store.AlarmFilter{Category: "permission", Success: &succeeded},
+			GroupBy:    by("principal", "instance_id"), Threshold: 1, WindowSeconds: lateWindow,
+			OutsideSchedule: &workingHours,
 		},
 	}
 }

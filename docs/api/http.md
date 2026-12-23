@@ -273,6 +273,13 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   lists the templates and their activation and coverage state; preview and
   activate build a rule from a template and the adjustments in the body. Full
   contract: [alert catalog](../features/alert-catalog/README.md).
+- **Rule conditions** (alert-catalog S6). Optional `after_failures`
+  `{"count": 5, "window_seconds": 300}` and `outside_schedule`
+  `{"days": ["mon"], "from": "08:00", "to": "18:00"}` on create, `POST
+  /api/alarm-rules/preview`, rule and template responses and the incident
+  detail rule; absent when unset. On `PUT` an omitted field keeps the stored
+  value, `null` removes it and an object replaces it. Semantics, validation
+  and late events: [alert catalog](../features/alert-catalog/README.md#rule-conditions).
 - **Rule shape.** `alarmRuleResponse`: `id`, `name`, `filter`, `group_by`,
   `threshold`, `window_seconds`, `silence_minutes`, `notify_channel`,
   `notify_target`, `channels`, `enabled`, `created_at`, and `template_key`
@@ -961,7 +968,8 @@ period described above; `change_percent` has a `total` key and one key per categ
 `xp_cmdshell_use`; a bad or missing preset is 400 `preset must be one of
 brute_force_success, off_hours_permission_change, ddl_by_non_dba,
 first_access_sensitive, xp_cmdshell_use`. `brute_force_success` counts the
-failures of the previous 5 minutes; a successful login uses them up.
+failures of the previous 5 minutes; a successful login uses them up. Logouts are
+neither a failure nor a login.
 Off-hours is evaluated in the report zone.
 `dba` is a comma-separated DBA principal allowlist for `ddl_by_non_dba`
 (default empty, matched case-insensitively). Response: `preset`, `range`,

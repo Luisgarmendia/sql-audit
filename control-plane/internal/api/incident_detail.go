@@ -28,6 +28,7 @@ type incidentRuleSnapshot struct {
 	WindowSeconds  int             `json:"window_seconds"`
 	SilenceMinutes int             `json:"silence_minutes"`
 	NotifyChannel  string          `json:"notify_channel"`
+	ruleConditionsJSON
 }
 
 type incidentRangeResponse struct {
@@ -139,6 +140,9 @@ func (s *server) incidentScope(ctx context.Context, w http.ResponseWriter, id st
 		s.alarmErr(w, err, "incident not found", "get incident rule failed", "incident_id", id)
 		return store.Incident{}, store.IncidentScope{}, false
 	}
+	if !s.setRuleZone(ctx, w, &rule) {
+		return store.Incident{}, store.IncidentScope{}, false
+	}
 	from, to := store.IncidentRange(inc, rule, s.now())
 	return inc, store.IncidentScope{Rule: rule, GroupKey: inc.GroupKey, From: from, To: to}, true
 }
@@ -177,6 +181,7 @@ func (s *server) handleIncidentDetail(w http.ResponseWriter, r *http.Request, id
 		Rule: incidentRuleSnapshot{
 			Name: sc.Rule.Name, Filter: sc.Rule.Filter, GroupBy: groupBy, Threshold: sc.Rule.Threshold,
 			WindowSeconds: sc.Rule.WindowSeconds, SilenceMinutes: sc.Rule.SilenceMinutes, NotifyChannel: sc.Rule.NotifyChannel,
+			ruleConditionsJSON: toRuleConditions(sc.Rule),
 		},
 		Group:      group,
 		Range:      incidentRangeResponse{From: formatTime(sc.From), To: formatTime(sc.To)},
