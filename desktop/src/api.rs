@@ -11,6 +11,8 @@ use rustls::pki_types::CertificateDer;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Map, Value};
+
+use crate::alerts::{parse_templates, AlarmTemplate, RuleConditions};
 use ureq::rustls;
 
 use crate::format;
@@ -1222,10 +1224,11 @@ pub enum FilterOperator {
     NotSuffix,
     In,
     NotIn,
+    ContainsAny,
 }
 
 impl FilterOperator {
-    pub const ALL: [FilterOperator; 11] = [
+    pub const ALL: [FilterOperator; 12] = [
         FilterOperator::None,
         FilterOperator::Eq,
         FilterOperator::Contains,
@@ -1237,6 +1240,7 @@ impl FilterOperator {
         FilterOperator::NotSuffix,
         FilterOperator::In,
         FilterOperator::NotIn,
+        FilterOperator::ContainsAny,
     ];
 
     pub fn label(self) -> &'static str {
@@ -1252,6 +1256,7 @@ impl FilterOperator {
             FilterOperator::NotSuffix => "no termina con",
             FilterOperator::In => "en lista",
             FilterOperator::NotIn => "no en lista",
+            FilterOperator::ContainsAny => "contiene alguno de",
         }
     }
 
@@ -1275,6 +1280,7 @@ impl FilterOperator {
             FilterOperator::NotSuffix => Some("not_suffix"),
             FilterOperator::In => Some("in"),
             FilterOperator::NotIn => Some("not_in"),
+            FilterOperator::ContainsAny => Some("contains_any"),
         }
     }
 
@@ -1302,7 +1308,10 @@ impl FilterOperator {
 
     /// Operators whose value is a comma-separated list.
     pub fn uses_list(self) -> bool {
-        matches!(self, FilterOperator::In | FilterOperator::NotIn)
+        matches!(
+            self,
+            FilterOperator::In | FilterOperator::NotIn | FilterOperator::ContainsAny
+        )
     }
 }
 
@@ -1330,6 +1339,9 @@ pub struct RuleFilterForm {
     array: [bool; RULE_FILTER_KEYS.len()],
     success: Option<bool>,
     preserved: Map<String, Value>,
+    /// Conditions and stored JSON of each loaded key: an untouched key goes
+    /// back exactly as stored.
+    loaded: [Option<(Vec<FilterCondition>, Value)>; RULE_FILTER_KEYS.len()],
 }
 
 impl Default for RuleFilterForm {
@@ -1340,6 +1352,7 @@ impl Default for RuleFilterForm {
             array: [false; RULE_FILTER_KEYS.len()],
             success: None,
             preserved: Map::new(),
+            loaded: std::array::from_fn(|_| None),
         }
     }
 }
@@ -1361,6 +1374,10 @@ impl RuleFilterForm {
                     conditions.drain(..conditions.len().min(1));
                     form.extra[index] = conditions;
                     form.array[index] = matches!(value, Value::Array(_));
+                    let loaded = form.conditions(index);
+                    if !loaded.is_empty() {
+                        form.loaded[index] = Some((loaded, value.clone()));
+                    }
                     continue;
                 }
             }
@@ -1434,12 +1451,31 @@ impl RuleFilterForm {
         conditions
     }
 
+    /// Keys of conditions the form keeps but cannot show.
+    pub fn unshown(&self) -> Vec<String> {
+        self.preserved
+            .keys()
+            .map(|key| filter_key_label(key).to_string())
+            .collect()
+    }
+
     /// Validates the editable keys and builds the filter JSON object, merging
     /// the preserved keys back in.
     pub fn to_filter(&self) -> Result<Value, String> {
         let mut map = self.preserved.clone();
         for (index, (name, label)) in RULE_FILTER_KEYS.iter().enumerate() {
             let conditions = self.conditions(index);
+            if let Some((loaded, stored)) = &self.loaded[index] {
+                if *loaded == conditions {
+                    map.insert((*name).to_string(), stored.clone());
+                    continue;
+                }
+            }
+            if !conditions.is_empty() && self.preserved.contains_key(*name) {
+                return Err(format!(
+                    "El filtro «{label}» ya tiene una condición que este formulario no muestra; no se puede cambiar aquí"
+                ));
+            }
             if conditions.is_empty() {
                 if self.array[index] {
                     return Err(format!(
@@ -1602,6 +1638,9 @@ pub struct AlarmRule {
     /// Notification channels of the rule (`[]` when it only logs).
     #[serde(default, deserialize_with = "null_to_empty_vec")]
     pub channels: Vec<ChannelRef>,
+    /// Conditions on top of the filter; absent when unset.
+    #[serde(flatten)]
+    pub conditions: RuleConditions,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -1651,6 +1690,8 @@ pub struct IncidentRule {
     pub silence_minutes: i64,
     #[serde(default)]
     pub notify_channel: String,
+    #[serde(flatten)]
+    pub conditions: RuleConditions,
 }
 
 /// Evaluated time range of an incident (RFC 3339).
@@ -3509,6 +3550,74 @@ pub fn update_rule(
 
 pub const PREVIEW_PATH: &str = "/api/alarm-rules/preview";
 
+pub const ALARM_TEMPLATES_PATH: &str = "/api/alarm-templates";
+
+fn template_action_path(key: &str, action: &str) -> String {
+    format!(
+        "{ALARM_TEMPLATES_PATH}/{}/{action}",
+        encode_query_value(key)
+    )
+}
+
+/// The recommended alarms; `None` when the server is older and has none.
+pub fn fetch_alarm_templates(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+) -> Result<Option<Vec<AlarmTemplate>>, String> {
+    match send_request(
+        base,
+        token,
+        tls,
+        "GET",
+        ALARM_TEMPLATES_PATH,
+        None,
+        ACTION_TIMEOUT,
+    ) {
+        Ok(bytes) => parse_templates(&bytes).map(Some),
+        Err(message) if message.contains("HTTP 404 ") => Ok(None),
+        Err(message) => Err(message),
+    }
+}
+
+/// How often a template would have fired on stored events.
+pub fn fetch_template_preview(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    key: &str,
+    body: &Value,
+) -> Result<AlarmPreview, String> {
+    let bytes = send_request(
+        base,
+        token,
+        tls,
+        "POST",
+        &template_action_path(key, "preview"),
+        Some(body),
+        ACTION_TIMEOUT,
+    )?;
+    parse_preview(base, &bytes)
+}
+
+/// Creates the rule of a template.
+pub fn activate_alarm_template(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    key: &str,
+    body: &Value,
+) -> Result<(), String> {
+    send_action(
+        base,
+        token,
+        tls,
+        "POST",
+        &template_action_path(key, "activate"),
+        Some(body),
+    )
+}
+
 pub fn saved_preview_path(id: &str, range: PreviewRange) -> String {
     let path = format!("/api/alarm-rules/{}/preview", encode_query_value(id));
     path_with_query(
@@ -4881,6 +4990,70 @@ pub fn delete_report_decision(
     id: &str,
 ) -> Result<(), String> {
     send_action(base, token, tls, "DELETE", &report_decision_path(id), None)
+}
+
+#[cfg(test)]
+mod alert_rule_tests {
+    use super::*;
+
+    const STORED: &str = r#"{
+        "object": {"in": ["a,b", "c"]},
+        "principal": {"eq": " sa "},
+        "statement": [{"contains": "login"}, {"contains_any": ["create", "alter"]},
+                      {"not_contains": " user "}],
+        "success": true
+    }"#;
+
+    #[test]
+    fn unmodified_conditions_are_sent_back_exactly_as_stored() {
+        let stored: Value = serde_json::from_str(STORED).unwrap();
+        let filter: RuleFilter = serde_json::from_value(stored.clone()).unwrap();
+        assert_eq!(
+            RuleFilterForm::from_filter(&filter).to_filter().unwrap(),
+            stored
+        );
+    }
+
+    #[test]
+    fn contains_any_is_an_editable_list_operator() {
+        let operator = FilterOperator::from_key("contains_any").expect("known operator");
+        assert_eq!(operator.label(), "contiene alguno de");
+        assert!(operator.uses_list());
+        let filter: RuleFilter =
+            serde_json::from_value(json!({"statement": {"contains_any": ["a", "b"]}})).unwrap();
+        assert_eq!(filter.summary(), "sentencia contiene alguno de a, b");
+    }
+
+    #[test]
+    fn a_condition_the_form_cannot_show_is_named_and_never_replaced() {
+        let filter: RuleFilter =
+            serde_json::from_value(json!({"action": {"regex": "x"}, "future": 1})).unwrap();
+        let mut form = RuleFilterForm::from_filter(&filter);
+        assert_eq!(form.unshown(), ["acción", "future"]);
+        let index = RULE_FILTER_KEYS
+            .iter()
+            .position(|(name, _)| *name == "action")
+            .unwrap();
+        *form.key_mut(index) = FilterKeyState {
+            operator: FilterOperator::Eq,
+            value: "y".into(),
+        };
+        assert!(form.to_filter().unwrap_err().contains("acción"));
+    }
+
+    #[test]
+    fn rules_and_incident_rules_keep_their_conditions() {
+        let value = json!({"id": "r", "name": "n",
+            "after_failures": {"count": 5, "window_seconds": 300}, "rows_over": 10});
+        let rule: AlarmRule = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(rule.conditions.rows_over, Some(json!(10)));
+        let incident: IncidentRule = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            incident.conditions.after_failures,
+            Some(json!({"count": 5, "window_seconds": 300}))
+        );
+        assert_eq!(incident.conditions.first_seen, None);
+    }
 }
 
 #[cfg(test)]

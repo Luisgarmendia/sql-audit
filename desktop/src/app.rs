@@ -12,6 +12,7 @@ use gpui::{
 };
 use serde_json::Value;
 
+use crate::alerts;
 use crate::api::{
     self, Agent, AlarmPreview, AlarmPreviewGroup, AlarmRule, DashRange, Dashboard, DashboardDelta,
     DashboardRecentIncident, DashboardTarget, DeltaTrend, Event, Filters, Incident, IncidentStatus,
@@ -45,6 +46,7 @@ mod ldap_view;
 mod logs_view;
 mod noise_view;
 mod notes_view;
+mod recommended_view;
 mod reports_view;
 mod scripts_view;
 pub mod sidebar;
@@ -118,6 +120,7 @@ pub enum View {
 enum AlarmPane {
     Incidents,
     Rules,
+    Recommended,
 }
 
 /// Keyboard-focusable lists of the Panel. Each keeps its own selected row.
@@ -653,6 +656,9 @@ struct TextForm {
     /// Filter keys loaded from an existing rule that the form does not edit;
     /// they are merged back when the draft is built.
     filter_base: api::RuleFilterForm,
+    /// Conditions of the edited rule beyond the filter: shown and previewed,
+    /// never edited (the update omits them, so the server keeps them).
+    conditions: alerts::RuleConditions,
     /// Filter key of every extra condition field pair, in field order.
     filter_extra_keys: Vec<usize>,
     /// Exact window in seconds of the edited rule and the minutes shown when
@@ -694,6 +700,7 @@ impl TextForm {
             editing_id: None,
             filter_base: api::RuleFilterForm::default(),
             filter_extra_keys: Vec::new(),
+            conditions: alerts::RuleConditions::default(),
             rule_window: None,
             channel_ids: Vec::new(),
             channel_options: Vec::new(),
@@ -740,6 +747,7 @@ impl TextForm {
             editing_id: Some(instance.id.clone()),
             filter_base: api::RuleFilterForm::default(),
             filter_extra_keys: Vec::new(),
+            conditions: alerts::RuleConditions::default(),
             rule_window: None,
             channel_ids: Vec::new(),
             channel_options: Vec::new(),
@@ -818,6 +826,7 @@ impl TextForm {
             editing_id: None,
             filter_base,
             filter_extra_keys,
+            conditions: alerts::RuleConditions::default(),
             rule_window: None,
             channel_ids: Vec::new(),
             channel_options: Vec::new(),
@@ -831,6 +840,7 @@ impl TextForm {
     fn edit_rule(rule: &api::AlarmRule) -> Self {
         let mut form = Self::new_rule_with_filter(&rule.filter);
         form.editing_id = Some(rule.id.clone());
+        form.conditions = rule.conditions.clone();
         form.fields[0].value = rule.name.clone();
         for (offset, field) in api::GROUP_BY_FIELDS.iter().enumerate() {
             form.fields[RULE_GROUP_BY_START + offset].value =
@@ -855,6 +865,13 @@ impl TextForm {
         form.fields[RULE_SILENCE_FIELD].value = rule.silence_minutes.to_string();
         form.fields[RULE_ENABLED_FIELD].value = if rule.enabled { "1" } else { "" }.to_string();
         form
+    }
+
+    /// Preview request of the form, with the conditions it keeps.
+    fn preview_body(&self, range: PreviewRange) -> Result<Value, String> {
+        let mut body = api::preview_body(&rule_draft_from_form(self), range)?;
+        self.conditions.merge_into(&mut body);
+        Ok(body)
     }
 
     fn rule_enabled(&self) -> bool {
@@ -981,7 +998,7 @@ impl TextForm {
         if self.mode == FormMode::NewRule {
             if let Some(operator) = self.field_filter_operator(index) {
                 return Some(match operator {
-                    api::FilterOperator::In | api::FilterOperator::NotIn => "a, b, c (máx. 20)",
+                    operator if operator.uses_list() => "a, b, c (máx. 20)",
                     operator if operator.is_negated() => "valor (solo si el campo existe)…",
                     _ => "valor…",
                 });
@@ -1357,6 +1374,8 @@ struct SavedPreviewState {
 enum PreviewKind {
     Form,
     Saved,
+    /// Activation panel of a recommended alarm.
+    Template,
 }
 
 enum PendingSave {
@@ -1816,6 +1835,7 @@ pub struct ControlPlane {
     dashboard_pane: DashboardPane,
     dashboard_selected: [usize; 5],
     alarm_pane: AlarmPane,
+    recommended: recommended_view::RecommendedState,
     /// Agentes view: instance filter (from the Panel health card) and the
     /// agent whose health detail is open.
     agents_filter: Option<String>,
@@ -1933,6 +1953,7 @@ impl ControlPlane {
             dashboard_pane: DashboardPane::default(),
             dashboard_selected: [0; 5],
             alarm_pane: AlarmPane::Incidents,
+            recommended: Default::default(),
             agents_filter: None,
             expanded_agent: None,
             coverage_uncovered_only: false,
@@ -2479,6 +2500,7 @@ impl ControlPlane {
         if self.view == View::Alarms {
             self.refresh_alarm_incidents(cx);
             self.load_incident_panel(cx);
+            self.refresh_templates(cx);
         }
         if self.view == View::Noise {
             self.refresh_noise(cx);
@@ -2745,6 +2767,8 @@ impl ControlPlane {
             View::Alarms => match self.alarm_pane {
                 AlarmPane::Incidents => self.incident_count(),
                 AlarmPane::Rules => snapshot.alarms.rules.len(),
+                // The pane keeps its own selection.
+                AlarmPane::Recommended => 0,
             },
         }
     }
@@ -3305,6 +3329,7 @@ impl ControlPlane {
             }
             if view == View::Alarms {
                 self.refresh_alarm_incidents(cx);
+                self.refresh_templates(cx);
             }
             if view == View::Noise {
                 self.refresh_noise(cx);
@@ -3904,6 +3929,10 @@ impl ControlPlane {
             self.on_form_key(event, cx);
             return;
         }
+        if self.activation_panel().is_some() {
+            self.activation_key(event, cx);
+            return;
+        }
         if self.view == View::Databases {
             if self.tables.follow_form.is_some() {
                 self.follow_form_key(event, cx);
@@ -4039,12 +4068,19 @@ impl ControlPlane {
             }
         }
         let alarms = self.view == View::Alarms;
+        if alarms
+            && self.alarm_pane == AlarmPane::Recommended
+            && self.recommended_list_key(pressed, cx)
+        {
+            return;
+        }
         match pressed {
             "/" => self.focus_search(cx),
             "tab" if alarms => {
                 self.alarm_pane = match self.alarm_pane {
                     AlarmPane::Incidents => AlarmPane::Rules,
-                    AlarmPane::Rules => AlarmPane::Incidents,
+                    AlarmPane::Rules if !self.recommended.unsupported => AlarmPane::Recommended,
+                    AlarmPane::Rules | AlarmPane::Recommended => AlarmPane::Incidents,
                 };
                 cx.notify();
             }
@@ -4316,7 +4352,7 @@ impl ControlPlane {
             .form
             .as_ref()
             .filter(|form| form.mode == FormMode::NewRule)?;
-        api::preview_body(&rule_draft_from_form(form), self.form_preview.range).ok()
+        form.preview_body(self.form_preview.range).ok()
     }
 
     fn schedule_rule_form_preview(&mut self, cx: &mut Context<Self>) {
@@ -6102,7 +6138,7 @@ impl ControlPlane {
     fn render_pane_tab(
         &self,
         id: &'static str,
-        label: &'static str,
+        label: impl Into<SharedString>,
         pane: AlarmPane,
         active: bool,
         cx: &mut Context<Self>,
@@ -6133,7 +6169,7 @@ impl ControlPlane {
                 FontWeight::NORMAL
             })
             .text_color(rgb(if active { theme().text } else { theme().muted }))
-            .child(label)
+            .child(label.into())
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.alarm_pane = pane;
                 this.confirm_delete = None;
@@ -6911,6 +6947,7 @@ impl ControlPlane {
         let sel_incident =
             self.selected[View::Alarms.index()].min(incidents.len().saturating_sub(1));
         let sel_rule = self.selected[6].min(alarms.rules.len().saturating_sub(1));
+        let recommended_tab = self.recommended_tab(cx);
         let actions_row = div()
             .flex()
             .flex_wrap()
@@ -6934,9 +6971,10 @@ impl ControlPlane {
                         "alarm-pane-rules",
                         "Reglas (Tab)",
                         AlarmPane::Rules,
-                        !in_incidents,
+                        self.alarm_pane == AlarmPane::Rules,
                         cx,
-                    )),
+                    ))
+                    .children(recommended_tab),
             )
             .child(
                 div()
@@ -7157,7 +7195,7 @@ impl ControlPlane {
                         11.0,
                     ))
                     .child(cell_text(
-                        &rule.filter.summary(),
+                        &rule_condition_summary(rule, &format::zone_label()),
                         theme().muted,
                         None,
                         false,
@@ -7257,6 +7295,9 @@ impl ControlPlane {
             .min_h_0()
             .child(header)
             .child(actions_row);
+        if self.alarm_pane == AlarmPane::Recommended {
+            return column.child(self.render_recommended(now, cx));
+        }
         if let Some(filters) = incident_filters {
             column = column.child(filters);
         }
@@ -7378,6 +7419,15 @@ impl ControlPlane {
                         .child(selected_rule_label),
                 ),
         );
+        if let Some(rule) = self.selected_rule() {
+            let conditions = rule.conditions.texts(&format::zone_label());
+            if !conditions.is_empty() {
+                column = column.child(note_line(
+                    format!("condición: {}", conditions.join(" · ")),
+                    theme().warn,
+                ));
+            }
+        }
         if let Some(saved) = &self.saved_preview {
             column = column.child(
                 div()
@@ -7883,7 +7933,7 @@ impl ControlPlane {
                 "clic o j/k seleccionar · Tab panel · x/Enter excluir · e alternar · d eliminar · n nueva regla · i ámbito · t rango · F2 tema · 1-9 · Ctrl+B panel · q salir"
             }
             View::Alarms => {
-                "clic o j/k · Tab panel · a reconocer · x resolver · s estado · v eventos · i incidentes · p vista previa · e alternar · d eliminar · n nueva regla · t plantilla · F2 tema · q salir"
+                "clic o j/k · Tab panel (incidencias, reglas, recomendadas) · f filtro · a reconocer · x resolver · s estado · v eventos · i incidentes · p vista previa · e alternar · d eliminar · n nueva regla · t plantilla · F2 tema · q salir"
             }
             View::Settings => {
                 "z zona horaria · e retención · c correo · l directorio · s guardar retención · b backup · g carpeta de logs · o abrir log · F2 tema · r actualizar · 1-9 vistas · Ctrl+B panel · q salir"
@@ -8377,6 +8427,7 @@ fn render_preview_panel(
     let id_prefix = match kind {
         PreviewKind::Form => "form-preview",
         PreviewKind::Saved => "saved-preview",
+        PreviewKind::Template => "template-preview",
     };
     let mut ranges = div().flex().items_center().gap(px(4.0));
     for range in PreviewRange::ALL {
@@ -8411,6 +8462,7 @@ fn render_preview_panel(
                 .on_click(cx.listener(move |this, _, _, cx| match kind {
                     PreviewKind::Form => this.set_form_preview_range(range, cx),
                     PreviewKind::Saved => this.set_saved_preview_range(range, cx),
+                    PreviewKind::Template => this.set_template_range(range, cx),
                 }))
                 .hover(|style| {
                     style
@@ -8458,6 +8510,7 @@ fn render_preview_panel(
             .on_click(cx.listener(move |this, _, _, cx| match kind {
                 PreviewKind::Form => this.refresh_form_preview(cx),
                 PreviewKind::Saved => this.refresh_saved_preview(cx),
+                PreviewKind::Template => this.refresh_template_preview(cx),
             })),
         );
     let mut body = div()
@@ -11115,6 +11168,13 @@ fn incident_status_label(status: &str) -> &str {
     }
 }
 
+/// Filter of a rule plus the conditions it has on top of it.
+fn rule_condition_summary(rule: &AlarmRule, zone: &str) -> String {
+    let mut parts = vec![rule.filter.summary()];
+    parts.extend(rule.conditions.texts(zone));
+    parts.join(" · ")
+}
+
 fn rule_channel_summary(rule: &AlarmRule) -> String {
     let channel = if rule.channels.is_empty() {
         "solo registro".to_string()
@@ -11801,6 +11861,28 @@ impl ControlPlane {
                     .track_scroll(&self.form_scroll)
                     .children(rows),
             );
+        if form.mode == FormMode::NewRule {
+            let conditions = form.conditions.texts(&format::zone_label());
+            if !conditions.is_empty() {
+                form_view = form_view.child(note_line(
+                    format!(
+                        "Condiciones adicionales (se conservan al guardar): {}",
+                        conditions.join(" · ")
+                    ),
+                    theme().warn,
+                ));
+            }
+            let unshown = form.filter_base.unshown();
+            if !unshown.is_empty() {
+                form_view = form_view.child(note_line(
+                    format!(
+                        "Además filtra por {}. Esta consola no puede editar esa condición; se conserva tal cual.",
+                        unshown.join(", ")
+                    ),
+                    theme().warn,
+                ));
+            }
+        }
         if !help.is_empty() {
             form_view = form_view.child(
                 div()
@@ -11843,6 +11925,17 @@ impl ControlPlane {
                     ),
             )
     }
+}
+
+/// A wrapping line of small text.
+fn note_line(text: impl Into<SharedString>, color: u32) -> Div {
+    div()
+        .flex_none()
+        .pt(px(4.0))
+        .text_size(px(11.0))
+        .text_color(rgb(color))
+        .whitespace_normal()
+        .child(text.into())
 }
 
 fn empty_state(title: &str, detail: &str) -> Div {
@@ -13312,6 +13405,60 @@ mod tests {
         form.toggle(RULE_ENABLED_FIELD);
         assert!(form.rule_enabled());
         assert_eq!(form.rule_update_body().unwrap()["enabled"], true);
+    }
+
+    #[test]
+    fn editing_a_rule_with_conditions_keeps_and_previews_them() {
+        let mut rule = sample_alarm_rule();
+        rule.filter = serde_json::from_value(serde_json::json!({
+            "object": {"in": ["a,b"]},
+            "statement": {"contains_any": ["grant", "deny"]}
+        }))
+        .unwrap();
+        rule.conditions = serde_json::from_value(serde_json::json!({
+            "after_failures": {"count": 5, "window_seconds": 300}, "rows_over": 100
+        }))
+        .unwrap();
+        let form = TextForm::edit_rule(&rule);
+        let statement = rule_filter_key("statement");
+        assert_eq!(
+            form.fields[RULE_FILTER_OP_START + statement].value,
+            "contiene alguno de"
+        );
+
+        // The update omits the conditions, so the server keeps them; the
+        // filter goes back exactly as stored.
+        let body = form.rule_update_body().unwrap();
+        assert_eq!(
+            body["filter"],
+            serde_json::to_value(&rule.filter.0).unwrap()
+        );
+        assert!(body.get("after_failures").is_none());
+        assert!(body.get("rows_over").is_none());
+
+        let preview = form.preview_body(PreviewRange::default()).unwrap();
+        assert_eq!(preview["after_failures"]["count"], 5);
+        assert_eq!(preview["rows_over"], 100);
+        let plain = TextForm::edit_rule(&sample_alarm_rule());
+        assert!(plain
+            .preview_body(PreviewRange::default())
+            .unwrap()
+            .get("rows_over")
+            .is_none());
+    }
+
+    #[test]
+    fn rule_list_names_the_conditions_next_to_the_filter() {
+        let mut rule = sample_alarm_rule();
+        let plain = rule_condition_summary(&rule, "UTC");
+        assert_eq!(plain, rule.filter.summary());
+        rule.conditions =
+            serde_json::from_value(serde_json::json!({"first_seen": {"learning_days": 7}}))
+                .unwrap();
+        assert_eq!(
+            rule_condition_summary(&rule, "UTC"),
+            format!("{plain} · solo el primer acceso de una cuenta desde un equipo (aprendizaje: 7 días)")
+        );
     }
 
     #[test]
