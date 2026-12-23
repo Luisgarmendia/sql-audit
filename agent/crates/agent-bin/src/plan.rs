@@ -274,6 +274,19 @@ pub fn icacls_args(dir: &str) -> Vec<String> {
     ]
 }
 
+/// `icacls` runs that make `dir` writable by SYSTEM and Administrators only.
+pub fn restrict_commands(dir: &str) -> Vec<Vec<String>> {
+    let dir = dir.trim_end_matches('\\');
+    let run = |args: &[&str]| args.iter().map(ToString::to_string).collect::<Vec<_>>();
+    // The owner can always rewrite the ACL, and a folder someone else made may carry
+    // entries of its own: take ownership and reset before granting.
+    vec![
+        run(&[dir, "/setowner", "*S-1-5-32-544"]),
+        run(&[dir, "/reset"]),
+        icacls_args(dir),
+    ]
+}
+
 /// `sc.exe create` arguments. `binPath=` and its value are separate arguments, as sc needs.
 pub fn sc_create_args(naming: &Naming, dir: &str) -> Vec<String> {
     vec![
@@ -408,7 +421,7 @@ fn normalize_path(p: &str) -> String {
 
 /// Executable path of a service command line (Windows binPath or systemd `ExecStart`):
 /// the quoted first token, else the first whitespace-delimited one. `None` when malformed.
-fn command_exe(command: &str) -> Option<&str> {
+pub fn command_exe(command: &str) -> Option<&str> {
     let command = command.trim();
     let (exe, rest) = match command.strip_prefix('"') {
         Some(quoted) => quoted.split_once('"')?,
@@ -601,6 +614,22 @@ mod tests {
         assert_eq!(a[1], "/inheritance:r");
         let grants: Vec<_> = a.iter().filter(|x| x.starts_with('*')).collect();
         assert_eq!(grants, ["*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"]);
+    }
+
+    #[test]
+    fn restricting_takes_ownership_and_drops_planted_entries_first() {
+        let runs = restrict_commands(r"D:\Agents\a\");
+        assert_eq!(
+            runs,
+            [
+                vec![r"D:\Agents\a", "/setowner", "*S-1-5-32-544"],
+                vec![r"D:\Agents\a", "/reset"],
+                icacls_args(r"D:\Agents\a")
+                    .iter()
+                    .map(String::as_str)
+                    .collect(),
+            ]
+        );
     }
 
     #[test]

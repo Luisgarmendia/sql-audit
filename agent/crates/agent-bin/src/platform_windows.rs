@@ -1,5 +1,6 @@
 //! Windows side of install/uninstall/status: SCM, Add/Remove Programs, ACLs.
 
+use crate::command;
 use crate::install::run_checked;
 use crate::plan::{self, Naming, RegValue};
 use anyhow::{bail, Context, Result};
@@ -12,7 +13,7 @@ use windows_service::service::{
     ServiceFailureResetPeriod, ServiceState,
 };
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
-use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE};
+use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_EXPAND_SZ, REG_SZ};
 use winreg::RegKey;
 
 const ERROR_ACCESS_DENIED: i32 = 5;
@@ -93,9 +94,12 @@ fn wait_for(svc: &Service, want: ServiceState) -> Result<bool> {
 
 /// Restricts `dir` to SYSTEM and Administrators, inheritance removed.
 pub fn restrict_dir(dir: &Path) -> Result<()> {
-    run_checked("icacls.exe", &plan::icacls_args(&dir.to_string_lossy()))
-        .with_context(|| format!("restricting access to {}", dir.display()))?;
-    Ok(())
+    for args in plan::restrict_commands(&dir.to_string_lossy()) {
+        run_checked("icacls.exe", &args)
+            .with_context(|| format!("restricting access to {}", dir.display()))?;
+    }
+    // Restricting the folder is not enough when a parent lets others replace it.
+    crate::winacl::require_admin_only(dir, None)
 }
 
 /// Files inherit the restricted directory ACL, except the host key of the encrypted SQL
@@ -289,6 +293,114 @@ pub fn delete_running_exe(exe: &Path, dir: &Path) -> Result<()> {
         .spawn()
         .context("scheduling removal of the running executable")?;
     Ok(())
+}
+
+/// Name and command line of every registered agent service.
+pub fn agent_services() -> Result<Vec<(String, String)>> {
+    let services = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(r"SYSTEM\CurrentControlSet\Services", KEY_READ)
+        .context("listing the services")?;
+    let mut out = Vec::new();
+    for name in services.enum_keys() {
+        let name = name.context("listing the services")?;
+        if !command::is_agent_service(&name) {
+            continue;
+        }
+        // A service without a command line is not one of ours to run.
+        let image = services
+            .open_subkey_with_flags(&name, KEY_READ)
+            .and_then(|k| k.get_value::<String, _>("ImagePath"));
+        if let Ok(image) = image {
+            out.push((name, image));
+        }
+    }
+    Ok(out)
+}
+
+fn env_dir(name: &str) -> Result<PathBuf> {
+    std::env::var_os(name)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .with_context(|| format!("the {name} environment variable is not set"))
+}
+
+/// `%ProgramFiles%\SQL Audit Platform\bin` (inherits the administrators-only write access
+/// of Program Files) plus the all-users Start menu entry.
+pub fn command_layout() -> Result<command::Layout> {
+    let dir = env_dir("ProgramFiles")?
+        .join("SQL Audit Platform")
+        .join("bin");
+    Ok(command::Layout {
+        exe: dir.join(format!("{}.exe", command::NAME)),
+        own_dir: Some(dir),
+        shortcut: Some(
+            env_dir("ProgramData")?
+                .join(r"Microsoft\Windows\Start Menu\Programs")
+                .join(command::SHORTCUT_FILE),
+        ),
+    })
+}
+
+fn powershell(script: &str) -> Result<()> {
+    let exe = env_dir("SystemRoot")?.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let args = ["-NoProfile", "-NonInteractive", "-Command", script].map(String::from);
+    run_checked(&exe.to_string_lossy(), &args).map(|_| ())
+}
+
+/// Rewrites the machine `Path` value with `edit` (same value type), then tells running
+/// programs so new terminals see it.
+fn edit_machine_path(edit: impl Fn(&[u8]) -> Option<Vec<u8>>) -> Result<()> {
+    let key = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(
+            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+            KEY_READ | KEY_WRITE,
+        )
+        .context("opening the machine environment")?;
+    let mut value = key
+        .get_raw_value("Path")
+        .context("reading the machine Path")?;
+    if !matches!(value.vtype, REG_SZ | REG_EXPAND_SZ) {
+        bail!("the machine Path is not a string value; it was not changed");
+    }
+    let Some(data) = edit(&value.bytes) else {
+        return Ok(());
+    };
+    value.bytes = data.into();
+    key.set_raw_value("Path", &value)
+        .context("writing the machine Path")?;
+    // Removing a variable that does not exist only broadcasts WM_SETTINGCHANGE, which
+    // needs no unsafe code this way.
+    if let Err(e) =
+        powershell("[Environment]::SetEnvironmentVariable('SQLAUDIT_PATH_REFRESH',$null,'Machine')")
+    {
+        eprintln!("warning: sign out and in to see the new PATH: {e:#}");
+    }
+    Ok(())
+}
+
+/// The real machine changes behind the `sqlaudit-agent` command.
+pub struct CommandHost;
+
+impl command::Host for CommandHost {
+    fn add_to_path(&self, dir: &str) -> Result<()> {
+        crate::winacl::require_admin_only(Path::new(dir), None)?;
+        edit_machine_path(|data| crate::path_entry::path_with(data, dir))
+    }
+    fn remove_from_path(&self, dir: &str) -> Result<()> {
+        edit_machine_path(|data| crate::path_entry::path_without(data, dir))
+    }
+    fn create_shortcut(&self, lnk: &Path, target: &Path) -> Result<()> {
+        let cmd = env_dir("SystemRoot")?.join(r"System32\cmd.exe");
+        powershell(&command::shortcut_script(
+            lnk,
+            &cmd.to_string_lossy(),
+            target,
+        ))?;
+        command::mark_run_as_admin(lnk)
+    }
+    fn delete_running(&self, exe: &Path, dir: &Path) -> Result<()> {
+        delete_running_exe(exe, dir)
+    }
 }
 
 /// Binary path (command line) the service is registered with, if the service exists.

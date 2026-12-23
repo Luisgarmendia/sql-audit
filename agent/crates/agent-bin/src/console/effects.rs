@@ -5,11 +5,13 @@
 
 use super::ansi::strip_ansi;
 use super::app::{Action, Effect, HealthLine, Level, Msg, PathEntry, StatusInfo};
+use crate::command;
 use crate::confedit;
 use crate::config::{self, Config, SourceKind};
 use crate::install;
 use crate::plan::{self, Naming};
 use crate::platform;
+use crate::safefs::{self, Snapshot};
 use anyhow::{Context, Result};
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader};
@@ -32,8 +34,25 @@ impl Ctx {
             .unwrap_or_else(|| Path::new("."))
     }
 
+    /// Running as the `sqlaudit-agent` command on Linux: root, over files the service
+    /// account can write.
+    fn guarded(&self) -> bool {
+        cfg!(unix) && command::is_launcher(&self.exe)
+    }
+
+    /// The config file to hand to code that opens the paths it names, and the private copy
+    /// that must outlive that use.
+    fn loadable_conf(&self) -> Result<(String, Option<Snapshot>)> {
+        let copy = self
+            .guarded()
+            .then(|| Snapshot::take(&self.conf_path))
+            .transpose()?;
+        let path = copy.as_ref().map_or(&self.conf_path, |c| &c.conf);
+        Ok((path.to_string_lossy().into_owned(), copy))
+    }
+
     fn instance_id(&self) -> Result<String> {
-        let text = std::fs::read_to_string(&self.conf_path)
+        let text = safefs::read_plain_text(&self.conf_path)
             .with_context(|| format!("no se pudo leer {}", self.conf_path.display()))?;
         plan::conf_instance_id(&text).with_context(|| {
             format!(
@@ -58,7 +77,7 @@ fn run(effect: Effect, ctx: &Ctx, tx: &Sender<Msg>) {
     match effect {
         Effect::LoadStatus => send(Msg::Status(status_info(ctx).map_err(text))),
         Effect::LoadConfig => send(Msg::ConfigText(
-            std::fs::read_to_string(&ctx.conf_path)
+            safefs::read_plain_text(&ctx.conf_path)
                 .with_context(|| format!("no se pudo leer {}", ctx.conf_path.display()))
                 .map_err(text),
         )),
@@ -172,10 +191,11 @@ fn pump(
 }
 
 fn discover(ctx: &Ctx) -> Result<Vec<PathEntry>> {
+    let (conf, _copy) = ctx.loadable_conf()?;
     let inv = config::load(
         [
             "--config".to_string(),
-            path_arg(ctx),
+            conf,
             "--discover-audits".to_string(),
         ],
         |k| std::env::var(k).ok(),
@@ -218,12 +238,16 @@ fn load_logs(ctx: &Ctx) -> Result<String> {
 fn status_info(ctx: &Ctx) -> Result<StatusInfo> {
     let id = ctx.instance_id()?;
     let report = install::status_report(Some(&id))?;
-    let loaded = config::load(["--config".to_string(), path_arg(ctx)], |_| None, None);
-    let needs_host_key = std::fs::read_to_string(&ctx.conf_path).is_ok_and(|t| {
+    let copy = ctx.loadable_conf();
+    let loaded = match &copy {
+        Ok((conf, _)) => config::load(["--config".to_string(), conf.clone()], |_| None, None),
+        Err(e) => Err(anyhow::anyhow!("{e:#}")),
+    };
+    let needs_host_key = safefs::read_plain_text(&ctx.conf_path).is_ok_and(|t| {
         t.lines()
             .any(|l| l.trim_start().starts_with(crate::secret::ENC_KEY))
     });
-    let health = health_lines(
+    let mut health = health_lines(
         loaded
             .as_ref()
             .map(|i| &i.config)
@@ -233,6 +257,15 @@ fn status_info(ctx: &Ctx) -> Result<StatusInfo> {
         report.running,
         &|p| p.exists(),
     );
+    if ctx.guarded() {
+        let installed = command::installed_version(&ctx.conf_dir().join(plan::exe_name()));
+        if let Some(text) = command::version_notice(&id, installed.as_deref()) {
+            health.push(HealthLine {
+                level: Level::Warn,
+                text,
+            });
+        }
+    }
     Ok(StatusInfo {
         service: report.service,
         installed: report.installed,

@@ -2,9 +2,11 @@
 //! `platform_*`; the layout decisions in `plan`.
 
 use crate::check;
+use crate::command;
 use crate::config;
 use crate::plan::{self, LegacyInstall, Naming, Sources};
 use crate::platform;
+use crate::safefs;
 use crate::secret;
 use anyhow::{bail, Context, Result};
 use std::fs;
@@ -189,7 +191,7 @@ fn find_legacy(instance_id: &str) -> Result<Vec<LegacyMatch>> {
         let mut dirs = install.dirs.clone();
         dirs.extend(platform::registered_install_dir(&install.naming));
         for dir in dirs {
-            let Ok(text) = fs::read_to_string(dir.join(plan::CONF_NAME)) else {
+            let Ok(text) = safefs::read_plain_text(&dir.join(plan::CONF_NAME)) else {
                 continue;
             };
             let runs_here = service_dir
@@ -220,27 +222,25 @@ fn find_legacy(instance_id: &str) -> Result<Vec<LegacyMatch>> {
 
 /// Name of the buffer file `dir/agent.conf` configures (`BUFFER_PATH`), else the default.
 fn buffer_file_name(dir: &Path) -> String {
-    config::load(
-        [
-            "--config".to_string(),
-            dir.join(plan::CONF_NAME).to_string_lossy().into_owned(),
-        ],
-        |_| None,
-        None,
-    )
-    .ok()
-    .and_then(|i| {
-        i.config
-            .buffer_path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-    })
-    .unwrap_or_else(|| "audit-buffer.dat".to_string())
+    safefs::read_plain_text(&dir.join(plan::CONF_NAME))
+        .ok()
+        .and_then(|text| config::parse_conf(&text).ok())
+        .and_then(|(values, _)| {
+            Path::new(values.get("BUFFER_PATH")?)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|| "audit-buffer.dat".to_string())
+}
+
+/// Whether `path` itself (not a link to one) is a directory.
+fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
 }
 
 /// Whether `path` is the install directory of another instance (it holds an `agent.conf`).
 fn is_instance_dir(path: &Path) -> bool {
-    path.is_dir() && path.join(plan::CONF_NAME).is_file()
+    is_real_dir(path) && path.join(plan::CONF_NAME).is_file()
 }
 
 /// Copies `from` to `to`, creating only what is missing: an existing file is never
@@ -248,7 +248,13 @@ fn is_instance_dir(path: &Path) -> bool {
 /// file was kept instead.
 fn copy_missing(from: &Path, to: &Path) -> Result<bool> {
     let ctx = || format!("copying {} to {}", from.display(), to.display());
-    if from.is_dir() {
+    // Both directories belong to a service account, and this runs as root: links are
+    // neither read nor written through, and whatever is skipped stays where it was.
+    let source = fs::symlink_metadata(from).with_context(ctx)?;
+    if source.is_dir() {
+        if fs::symlink_metadata(to).is_ok_and(|m| !m.is_dir()) {
+            return Ok(true);
+        }
         fs::create_dir_all(to).with_context(ctx)?;
         let mut kept = false;
         for entry in fs::read_dir(from).with_context(ctx)? {
@@ -256,10 +262,19 @@ fn copy_missing(from: &Path, to: &Path) -> Result<bool> {
             kept |= copy_missing(&entry.path(), &to.join(entry.file_name()))?;
         }
         Ok(kept)
-    } else if to.exists() {
+    } else if !source.is_file() || fs::symlink_metadata(to).is_ok() {
         Ok(true)
     } else {
-        fs::copy(from, to).with_context(ctx)?;
+        let mut input = safefs::open_plain(from)?;
+        let mut output = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(to)
+            .with_context(ctx)?;
+        std::io::copy(&mut input, &mut output).with_context(ctx)?;
+        output
+            .set_permissions(input.metadata().with_context(ctx)?.permissions())
+            .with_context(ctx)?;
         Ok(false)
     }
 }
@@ -428,13 +443,13 @@ fn seed_key(staging: &Path, from_dirs: &[PathBuf]) -> Result<()> {
     let Some(key) = from_dirs
         .iter()
         .map(|d| d.join(agent_core::KEY_FILE_NAME))
-        .find(|k| k.is_file())
+        .find(|k| fs::symlink_metadata(k).is_ok())
     else {
         return Ok(());
     };
     let to = staging.join(agent_core::KEY_FILE_NAME);
-    fs::copy(&key, &to).with_context(|| format!("copying the key file to {}", to.display()))?;
-    Ok(())
+    safefs::create_private(&to, &safefs::read_plain(&key)?)
+        .with_context(|| format!("copying the key file to {}", to.display()))
 }
 
 /// Moves the staged host key (when staging made or received one) into the install dir.
@@ -515,10 +530,18 @@ pub fn install(args: &[String]) -> Result<ExitCode> {
     platform::require_privileges()?;
 
     // Validate everything that can be validated before touching the system.
-    let conf_path = absolute(&args.config)?;
-    if !conf_path.is_file() {
-        bail!("config file {} not found", conf_path.display());
+    let given = absolute(&args.config)?;
+    if !given.is_file() {
+        bail!("config file {} not found", given.display());
     }
+    // A config in a folder others can write (the console's update reads the instance's)
+    // is used through a verified private copy.
+    let snapshot = given
+        .parent()
+        .is_some_and(safefs::untrusted_dir)
+        .then(|| safefs::Snapshot::take(&given))
+        .transpose()?;
+    let conf_path = snapshot.as_ref().map_or(given.clone(), |s| s.conf.clone());
     let source_cfg = config::load(
         [
             "--config".to_string(),
@@ -552,6 +575,7 @@ pub fn install(args: &[String]) -> Result<ExitCode> {
         tls_ca: &source_cfg.tls_ca,
     };
     let install_plan = plan::plan_install(&dir, &sources);
+    command::refuse_downgrade(&dir.join(plan::exe_name()), agent_core::VERSION)?;
 
     // Stage and verify the new files first: a failure here leaves any existing
     // installation untouched.
@@ -602,10 +626,23 @@ pub fn install(args: &[String]) -> Result<ExitCode> {
     println!("  directory: {}", dir.display());
     println!("  config:    {}", install_plan.installed_conf.display());
     println!("  version:   {}", agent_core::VERSION);
-    println!(
-        "  uninstall: {} uninstall",
-        dir.join(plan::exe_name()).display()
-    );
+    if cfg!(unix) {
+        println!(
+            "  uninstall: sudo {} --instance {instance_id} uninstall",
+            command::NAME
+        );
+    } else {
+        println!(
+            "  uninstall: {} uninstall",
+            dir.join(plan::exe_name()).display()
+        );
+    }
+    // Never fails the install; copied from the running binary, not the service's folder.
+    let warnings = command::install_system(&exe);
+    if warnings.is_empty() {
+        println!("  console:   {} console", command::NAME);
+    }
+    let _ = command::report(&warnings);
     Ok(ExitCode::SUCCESS)
 }
 
@@ -625,7 +662,7 @@ fn resolve_target(explicit: Option<&str>) -> Result<Target> {
         None => {
             let exe = std::env::current_exe().context("locating the running executable")?;
             let dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
-            let id = fs::read_to_string(dir.join(plan::CONF_NAME))
+            let id = safefs::read_plain_text(&dir.join(plan::CONF_NAME))
                 .ok()
                 .and_then(|text| plan::conf_instance_id(&text))
                 .context(
@@ -700,32 +737,17 @@ pub fn uninstall(args: &[String]) -> Result<ExitCode> {
             "No installation found in {}; nothing else to remove",
             dir.display()
         ));
+        let _ = command::report(&command::cleanup_system());
         return Ok(ExitCode::SUCCESS);
     }
     let running_inside = exe.parent().is_some_and(|p| same_file(p, &dir));
     let defer_exe = cfg!(windows) && running_inside;
-    let mut left_other_instances = false;
-    for entry in fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))? {
-        let entry = entry.with_context(|| format!("reading {}", dir.display()))?;
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if is_instance_dir(&path) {
-            // An old shared directory is the parent of the per-instance ones.
-            left_other_instances = true;
-            continue;
-        }
-        if (args.keep_data && plan::is_data_file(&name, &buffer_file))
-            || (defer_exe && same_file(&path, &exe))
-        {
-            continue;
-        }
-        if path.is_dir() {
-            fs::remove_dir_all(&path)
-        } else {
-            fs::remove_file(&path)
-        }
-        .with_context(|| format!("removing {}", path.display()))?;
-    }
+    let left_other_instances = remove_install_files(
+        &dir,
+        args.keep_data,
+        &buffer_file,
+        defer_exe.then_some(exe.as_path()),
+    )?;
     if defer_exe {
         platform::delete_running_exe(&exe, &dir)?;
         say("The agent executable is removed a few seconds after this command exits".to_string());
@@ -737,8 +759,47 @@ pub fn uninstall(args: &[String]) -> Result<ExitCode> {
     if args.keep_data {
         say(format!("Kept buffer and cursor files in {}", dir.display()));
     }
+    let _ = command::report(&command::cleanup_system());
     say("SQL Audit Agent uninstalled".to_string());
     Ok(ExitCode::SUCCESS)
+}
+
+/// Deletes what an install directory holds, keeping the buffer files with `keep_data`,
+/// `keep_exe` and other instances' directories. Returns whether such a directory is left.
+fn remove_install_files(
+    dir: &Path,
+    keep_data: bool,
+    buffer_file: &str,
+    keep_exe: Option<&Path>,
+) -> Result<bool> {
+    if !is_real_dir(dir) {
+        bail!("{} is not a directory; nothing was removed", dir.display());
+    }
+    let mut left_other_instances = false;
+    for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+        let entry = entry.with_context(|| format!("reading {}", dir.display()))?;
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if is_instance_dir(&path) {
+            // An old shared directory is the parent of the per-instance ones.
+            left_other_instances = true;
+            continue;
+        }
+        if (keep_data && plan::is_data_file(&name, buffer_file))
+            || keep_exe.is_some_and(|exe| same_file(&path, exe))
+        {
+            continue;
+        }
+        // A link is removed itself, never what it points to (remove_dir_all does not
+        // follow links either).
+        if is_real_dir(&path) {
+            fs::remove_dir_all(&path)
+        } else {
+            fs::remove_file(&path).or_else(|_| fs::remove_dir(&path))
+        }
+        .with_context(|| format!("removing {}", path.display()))?;
+    }
+    Ok(left_other_instances)
 }
 
 /// What `status` reports (also shown by the console).
@@ -1169,6 +1230,61 @@ mod tests {
         for d in [from, staging, none, empty] {
             fs::remove_dir_all(&d).unwrap();
         }
+    }
+
+    #[test]
+    fn uninstall_removes_planted_links_and_never_what_they_point_to() {
+        let root = scratch("planted");
+        let (dir, victim, other) = (root.join("a"), root.join("victim"), root.join("other"));
+        for d in [&dir, &victim, &other] {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::write(victim.join("keep"), "x").unwrap();
+        fs::write(other.join("agent.conf"), "x").unwrap();
+        fs::write(dir.join("agent.conf"), "x").unwrap();
+        crate::safefs::link_dir(&dir.join("logs"), &victim);
+        crate::safefs::link_dir(&dir.join("looks-like-an-instance"), &other);
+        assert!(!remove_install_files(&dir, false, "audit-buffer.dat", None).unwrap());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        assert!(victim.join("keep").is_file() && other.join("agent.conf").is_file());
+        // A linked install directory is refused outright.
+        let linked = root.join("linked");
+        crate::safefs::link_dir(&linked, &victim);
+        assert!(remove_install_files(&linked, false, "audit-buffer.dat", None).is_err());
+        assert!(victim.join("keep").is_file());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn migration_never_follows_links_in_either_directory() {
+        let root = scratch("migrate-links");
+        let (old, new, secret) = (root.join("old"), root.join("new"), root.join("secret"));
+        for d in [&old, &new, &secret] {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::write(secret.join("shadow"), "root only").unwrap();
+        crate::safefs::link_dir(&old.join("logs"), &secret);
+        fs::write(old.join("audit-buffer.dat"), "b").unwrap();
+        copy_legacy_state(&old, &new, "audit-buffer.dat").unwrap();
+        assert!(
+            !new.join("logs").join("shadow").exists(),
+            "source link followed"
+        );
+        assert!(new.join("audit-buffer.dat").is_file());
+
+        // A directory link: `remove_dir` on Windows, `remove_file` on unix.
+        fs::remove_dir(old.join("logs"))
+            .or_else(|_| fs::remove_file(old.join("logs")))
+            .unwrap();
+        fs::create_dir_all(old.join("logs")).unwrap();
+        fs::write(old.join("logs").join("planted"), "data").unwrap();
+        crate::safefs::link_dir(&new.join("logs"), &secret);
+        copy_legacy_state(&old, &new, "audit-buffer.dat").unwrap();
+        assert!(
+            !secret.join("planted").exists(),
+            "destination link followed"
+        );
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

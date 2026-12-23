@@ -24,6 +24,7 @@ pub const ADMIN_TOKEN_NAME: &str = "admin.token";
 pub const AGENT_BIN_DIR: &str = "agent-bin";
 pub const APP_DIR_NAME: &str = "SQL Audit Platform";
 pub const SHORTCUT_NAME: &str = "SQL Audit Platform.lnk";
+pub const TUI_SHORTCUT_NAME: &str = "SQL Audit - Consola TUI.lnk";
 pub const REG_SUBKEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Uninstall\SqlAuditPlatform";
 pub const SERVICE_STATE_STOPPED: u32 = 1;
@@ -453,6 +454,10 @@ pub fn start_menu_shortcut_path_in(appdata: &Path) -> PathBuf {
         .join("Start Menu")
         .join("Programs")
         .join(SHORTCUT_NAME)
+}
+
+pub fn tui_shortcut_path_in(appdata: &Path) -> PathBuf {
+    start_menu_shortcut_path_in(appdata).with_file_name(TUI_SHORTCUT_NAME)
 }
 
 #[cfg(test)]

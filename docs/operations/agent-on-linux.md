@@ -19,8 +19,13 @@ sudo ./agent-bin install --config ./agent.conf        # add --skip-check to skip
 3. hands the directory and everything in it to `sqlaudit:sqlaudit` (the executable stays `root`, mode 0755);
 4. writes `/etc/systemd/system/<unit>.service`, enables it and restarts it, failing unless it becomes active.
 
-Check with `systemctl status <unit>` or `agent-bin status`; logs are in `journalctl -u <unit>`.
-Remove with `sudo <install dir>/agent-bin uninstall [--keep-data]`.
+Check with `systemctl status <unit>` or `sudo sqlaudit-agent status`; logs are in `journalctl -u <unit>`.
+Remove with `sudo sqlaudit-agent uninstall [--keep-data]` (add `--instance <id>` when the host has
+several).
+
+Manage the installed agent only with `sudo sqlaudit-agent ...`, never `sudo <install dir>/agent-bin`:
+the install directory is writable by the `sqlaudit` account, so that would run as root a file the
+service account can replace. See [agent-console.md](agent-console.md).
 
 ## The service user and hardening
 
@@ -59,8 +64,8 @@ Windows-only. The password is never kept in plain text:
 
 ## Upgrade from a root-run install
 
-An install made by an older agent ran as root with a root-owned folder. Run the new `agent-bin install --config
-<installed agent.conf or a new one>` again (same instance):
+An install made by an older agent ran as root with a root-owned folder. From the new release package run
+`sudo ./agent-bin install --config <installed agent.conf or a new one>` again (same instance):
 
 - the service is stopped, the files replaced, the account created and the whole directory (buffer, cursor, config,
   keys) re-owned by `sqlaudit` **before** the unit is rewritten and restarted, so the service can read and write them;
