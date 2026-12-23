@@ -47,10 +47,13 @@ not measured), `reported_at` (UTC, when the control plane received it).
 | Lag > 60 min, agent online | `lag` | critical |
 | Disk free < 2 GB | `disk_low` | warn |
 | Disk free < 512 MB | `disk_low` | critical |
+| Last heartbeat older than 5 min (not revoked, at least one heartbeat) | `agent_offline` ("Agente sin reportar desde hace N min", N whole minutes) | critical |
 | No report ever | `no_data` ("sin datos de salud") | unknown |
 
 Thresholds are strict (`>` / `<`) and fixed in code (configurable later). Lag is
-ignored while the agent is offline. The percentage free is added to the disk
+ignored while the agent is offline (no heartbeat within 2 minutes, `health.OnlineWindow`, the UI
+"en línea" flag). The 5-minute silence threshold is the constant `health.OfflineThreshold` (configurable
+later); an agent that never sent a heartbeat stays `unknown`. The percentage free is added to the disk
 message only when `disk_total_bytes` is known (SQL Server reports free space
 only today). The agent status is the worst reason; reasons are listed worst
 first, each with a stable `code`, a Spanish `message` and the audit `path`.
@@ -69,8 +72,9 @@ stored in `agent_health_state` (migration `0018_agent_health_state.sql`: `agent_
 `changed_at`, `notified_at`). One message is sent per change to `warn` or `critical` and one on
 recovery to `ok`; nothing is repeated while the status is unchanged, also across restarts.
 A first `ok` report is only a baseline and `unknown` never notifies. An agent that is offline
-(no heartbeat within 2 minutes) is skipped and keeps its state, so going offline never reads as a
-recovery; evaluation resumes when it is back. The notification channels come from
+for 2 to 5 minutes is skipped and keeps its state, so lag being ignored never reads as a
+recovery. Past 5 minutes without a heartbeat it is `critical` (`agent_offline`) and notified once on
+the transition; when heartbeats resume it is evaluated normally (recovery is sent if `ok`). The notification channels come from
 `GET/PUT /api/settings/health` (`{"channel_ids": [...]}`, several allowed; see
 `docs/features/notification-channels/README.md`); each enabled channel gets the message, a
 disabled one is skipped and recorded as `suppressed`, and with no channels the state is still

@@ -360,7 +360,8 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   values are `null`) and `reported_at`. An agent that never reported (older agent)
   is `unknown` with the single reason `no_data` ("sin datos de salud"), empty
   `audits` and `reported_at` null. Reason codes: `audit_disabled`,
-  `audit_stopped`, `read_error`, `lag`, `disk_low`, `no_data`. Rules and
+  `audit_stopped`, `read_error`, `lag`, `disk_low`, `agent_offline` (critical: last heartbeat
+  older than 5 minutes, "Agente sin reportar desde hace N min"), `no_data`. Rules and
   thresholds: `docs/features/agents/README.md`.
 - **Agent update target.** `POST /api/agents/{id}/update` (admin; `{id}` is the
   agent `id` of `GET /api/agents`) sets the agent's update target to the version of the

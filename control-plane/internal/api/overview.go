@@ -46,7 +46,7 @@ type agentsHealthSummary struct {
 
 // agentHealth evaluates one agent's reported audits at the given time.
 func agentHealth(a store.Agent, audits []store.AuditHealth, now time.Time) agentHealthResponse {
-	res := health.Evaluate(audits, isAgentOnline(a.LastSeenAt, now))
+	res := health.Evaluate(audits, a.LastSeenAt, now)
 	out := agentHealthResponse{
 		Status:  res.Status,
 		Reasons: make([]healthReasonResponse, 0, len(res.Reasons)),

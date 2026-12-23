@@ -88,8 +88,10 @@ func TestAgentsHealth(t *testing.T) {
 	if s := hl("stopped"); s["status"] != "critical" || s["reasons"].([]any)[0].(map[string]any)["code"] != "audit_stopped" {
 		t.Fatalf("stopped health = %#v", s)
 	}
-	if s := hl("stale"); s["status"] != "ok" {
-		t.Fatalf("offline agent lag must be ignored: %#v", s)
+	stale := hl("stale")
+	sr := stale["reasons"].([]any)[0].(map[string]any)
+	if stale["status"] != "critical" || sr["code"] != "agent_offline" || sr["message"] != "Agente sin reportar desde hace 60 min" {
+		t.Fatalf("silent agent health = %#v", stale)
 	}
 
 	// The overview exposes how many agents need attention.
@@ -99,7 +101,7 @@ func TestAgentsHealth(t *testing.T) {
 		t.Fatal(err)
 	}
 	sum, ok := body["agents_health"].(map[string]any)
-	if !ok || sum["warn"] != float64(1) || sum["critical"] != float64(1) {
+	if !ok || sum["warn"] != float64(1) || sum["critical"] != float64(2) {
 		t.Fatalf("agents_health = %#v", body["agents_health"])
 	}
 }
