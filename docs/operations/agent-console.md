@@ -50,11 +50,21 @@ never runs, loads or follows anything in that folder. It runs `console`, `status
 
 **Windows.** The command runs the instance's own `agent-bin.exe`, after checking that only
 administrators and SYSTEM can write it and its folder, and that nobody else can replace it
-through a parent folder; otherwise it refuses and lists who can. `install` applies the same
-rule: it takes ownership of the install folder, removes other permission entries and refuses
-(changing no service) when a parent folder lets others replace it. With `--install-dir` use a
-folder under Program Files, or one directly on a drive root such as `D:\SqlAuditAgent`; a folder
-inside an ordinary data folder (`D:\Agents\sql-01`) is refused until the parent is restricted.
+through a parent folder; otherwise it refuses, lists who can and prints the `icacls` commands
+that fix it. A file or folder owned by a single account, even an administrator's, counts:
+`icacls "<path>" /setowner *S-1-5-32-544`.
+
+What an install does with such a location:
+
+| Case | Result |
+|---|---|
+| Brand-new install into it | refused with the explanation; no service is created |
+| Update of an installed agent (`install`, the setup) | continues; the folder and files are handed to Administrators where possible; what is still unsafe is printed as a warning |
+| Self-update | continues; the restarted service hardens its folder where possible and logs a warning |
+
+With `--install-dir` use a folder under Program Files, or one directly on a drive root such as
+`D:\SqlAuditAgent`; a folder inside an ordinary data folder (`D:\Agents\sql-01`) is unsafe until
+the parent is restricted or the agent is moved.
 Without a subcommand `sqlaudit-agent` runs the agent in the foreground: do not do that while the
 service is running.
 
@@ -74,8 +84,12 @@ sudo ./sqlaudit-agent-X.Y.Z-linux-amd64/agent-bin command install
 (The release's signed `latest.json` lists the same SHA-256; see [release.md](release.md).) The
 installers refresh it too. `command install` refuses to copy a binary from an instance folder.
 
-`install` (and the console's update) never replaces a newer agent with an older one: it says both
-versions and stops. Install from the newer release package instead.
+`install` (and the console's update), `install-systemd.sh` and `install-windows.ps1` never replace
+a newer agent with an older one: they stop and change nothing. The installed version is read from
+the file, without running it. Install from the newer release package instead.
+
+`status` and the console's log view show the service's lines with terminal control characters
+removed or escaped.
 
 ### Which installs add it
 

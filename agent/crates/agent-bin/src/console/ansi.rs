@@ -42,6 +42,51 @@ pub fn strip_ansi(input: &str) -> String {
     out
 }
 
+/// Text safe to print: what a service wrote cannot drive the terminal. Colour sequences
+/// are removed; every other control character but the line break is shown escaped.
+pub fn printable(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (i, line) in text.replace("\r\n", "\n").split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        // `strip_ansi` drops what a carriage return would overwrite; a log hides nothing.
+        for (j, part) in line.split('\r').enumerate() {
+            if j > 0 {
+                out.push_str("\\r");
+            }
+            for c in strip_ansi(part).chars() {
+                match c {
+                    '\t' => out.push(' '),
+                    c if c.is_control() => out.extend(c.escape_default()),
+                    c => out.push(c),
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod printable_tests {
+    use super::printable;
+
+    #[test]
+    fn control_characters_never_reach_the_terminal() {
+        let hostile = "a\x1b]0;owned\x07b\x1b[2Jc\rd\u{9b}31me\x08f\x7f\ng\th";
+        let shown = printable(hostile);
+        assert!(
+            shown.chars().all(|c| c == '\n' || !c.is_control()),
+            "{shown:?}"
+        );
+        assert_eq!(shown.lines().count(), 2);
+        for kept in ["a", "b", "c", "d", "f", "g h"] {
+            assert!(shown.contains(kept), "{kept} in {shown:?}");
+        }
+        assert_eq!(printable("ordinary línea ✓"), "ordinary línea ✓");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::strip_ansi;

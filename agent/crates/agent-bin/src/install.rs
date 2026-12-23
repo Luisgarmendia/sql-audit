@@ -4,10 +4,12 @@
 use crate::check;
 use crate::command;
 use crate::config;
+use crate::console::ansi::printable;
 use crate::plan::{self, LegacyInstall, Naming, Sources};
 use crate::platform;
 use crate::safefs;
 use crate::secret;
+use crate::winacl;
 use anyhow::{bail, Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -589,7 +591,25 @@ pub fn install(args: &[String]) -> Result<ExitCode> {
         .into_iter()
         .chain([dir.clone()])
         .collect();
-    let verified = stage_and_check(&staged_plan, args.skip_check, &key_dirs);
+    // An installed agent is always updated; only a brand-new one is refused for where it
+    // would live (the staging directory shares every parent with it).
+    let existing = replacing || !legacy.is_empty() || dir.join(plan::CONF_NAME).is_file();
+    let verified = stage_and_check(&staged_plan, args.skip_check, &key_dirs).and_then(|()| {
+        if existing {
+            return Ok(());
+        }
+        match platform::location_findings(&staging, None) {
+            Ok(found) => match winacl::verdict(false, &found) {
+                Err(why) => bail!("{why}\nNo se instaló nada."),
+                Ok(_) => Ok(()),
+            },
+            // Not knowing blocks nobody; the elevated command checks again.
+            Err(e) => {
+                eprintln!("warning: no se pudieron comprobar los permisos: {e:#}");
+                Ok(())
+            }
+        }
+    });
     if let Err(e) = verified {
         let _ = fs::remove_dir_all(&staging);
         return Err(e);
@@ -636,6 +656,11 @@ pub fn install(args: &[String]) -> Result<ExitCode> {
             "  uninstall: {} uninstall",
             dir.join(plan::exe_name()).display()
         );
+    }
+    let installed_exe = dir.join(plan::exe_name());
+    let looked = platform::location_findings(&dir, Some(&installed_exe));
+    if let Some(warning) = winacl::location_warning(looked) {
+        eprintln!("warning: {warning}");
     }
     // Never fails the install; copied from the running binary, not the service's folder.
     let warnings = command::install_system(&exe);
@@ -802,6 +827,11 @@ fn remove_install_files(
     Ok(left_other_instances)
 }
 
+/// The last heartbeat line of the service's log, as `status` shows it.
+fn heartbeat_line(log: &str) -> Option<String> {
+    plan::last_heartbeat(log).map(printable)
+}
+
 /// What `status` reports (also shown by the console).
 pub struct StatusReport {
     pub service: String,
@@ -834,8 +864,7 @@ pub fn status_report(explicit: Option<&str>) -> Result<StatusReport> {
             .dir_hint
             .or_else(|| platform::registered_install_dir(&naming))
             .unwrap_or_default();
-        heartbeat = platform::recent_log(&naming, &d)
-            .and_then(|log| plan::last_heartbeat(&log).map(str::to_string));
+        heartbeat = platform::recent_log(&naming, &d).and_then(|log| heartbeat_line(&log));
         dir = Some(d);
     }
     Ok(StatusReport {
@@ -1285,6 +1314,13 @@ mod tests {
             "destination link followed"
         );
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_heartbeat_line_of_the_service_carries_no_control_characters() {
+        let line = heartbeat_line("x\n1 connected to controld \x1b]0;x\x07\u{9b}2J\n").unwrap();
+        assert!(!line.chars().any(char::is_control), "{line:?}");
+        assert!(line.starts_with("1 connected to controld"));
     }
 
     #[test]

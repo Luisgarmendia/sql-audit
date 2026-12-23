@@ -177,6 +177,9 @@ mod windows {
             for warning in crate::command::install_system(&exe) {
                 tracing::warn!("{warning}");
             }
+            if let Some(warning) = crate::platform::harden_install(&exe) {
+                tracing::warn!("{warning}");
+            }
         });
 
         let invocation = config::load(args, |k| std::env::var(k).ok(), Some(&exe_dir))
