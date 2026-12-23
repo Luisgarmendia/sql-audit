@@ -5,6 +5,7 @@ export const LOG_LEVELS = ["error", "warn", "info", "debug", "trace"];
 export const LOG_PAGE_SIZES = [50, 100, 200, 500];
 export const DEFAULT_LOG_LIMIT = 100;
 export const MAX_LOG_LIMIT = 500;
+export const MAX_LOG_SEARCH = 200;
 
 function asText(value) {
   if (typeof value === "string") return value;
@@ -40,6 +41,7 @@ export function normalizeLogLimit(value) {
 export function buildLogsQuery({
   instanceId = "",
   level = "",
+  search = "",
   limit = DEFAULT_LOG_LIMIT,
   before = "",
 } = {}) {
@@ -48,6 +50,8 @@ export function buildLogsQuery({
   if (instance) params.set("instance_id", instance);
   const normalized = normalizeLevel(level);
   if (normalized) params.set("level", normalized);
+  const q = asText(search).trim();
+  if (q) params.set("q", q);
   params.set("limit", String(normalizeLogLimit(limit)));
   const cursor = asText(before).trim();
   if (cursor) params.set("before", cursor);
@@ -78,6 +82,51 @@ export function parseLogsResponse(raw) {
   const items = Array.isArray(src.items) ? src.items.map(parseLogItem) : [];
   const total = asNumber(src.total);
   return { items, total: total === null ? items.length : Math.max(0, Math.floor(total)) };
+}
+
+// searchIgnored reports that a search was asked for and the response does not
+// echo it: an older server returns every line instead of rejecting `q`.
+export function searchIgnored(raw, search) {
+  return asText(search).trim() !== "" && typeof raw?.q !== "string";
+}
+
+// Lower case one code point at a time, as the server does.
+function foldChar(char) {
+  return String.fromCodePoint(char.toLowerCase().codePointAt(0));
+}
+
+// highlightParts splits text into { text, match } runs, one match per literal
+// case-insensitive occurrence of the search.
+export function highlightParts(text, search) {
+  const source = asText(text);
+  if (!source) return [];
+  const needle = Array.from(asText(search).trim(), foldChar).join("");
+  // Folding may change lengths, so keep the source offset of every unit.
+  let folded = "";
+  const offsets = [];
+  let offset = 0;
+  for (const char of source) {
+    const lower = foldChar(char);
+    for (let i = 0; i < lower.length; i++) offsets.push(offset);
+    folded += lower;
+    offset += char.length;
+  }
+  offsets.push(offset);
+  const parts = [];
+  let done = 0;
+  let from = 0;
+  while (needle) {
+    const at = folded.indexOf(needle, from);
+    if (at < 0) break;
+    const start = offsets[at];
+    const end = offsets[at + needle.length];
+    if (start > done) parts.push({ text: source.slice(done, start), match: false });
+    parts.push({ text: source.slice(start, end), match: true });
+    done = end;
+    from = at + needle.length;
+  }
+  if (done < source.length) parts.push({ text: source.slice(done), match: false });
+  return parts;
 }
 
 function compareLogItems(a, b) {

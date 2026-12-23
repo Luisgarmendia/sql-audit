@@ -346,7 +346,11 @@ mod tests {
     }
 
     fn page(items: Vec<AgentLogEntry>, total: i64) -> LogsResponse {
-        LogsResponse { items, total }
+        LogsResponse {
+            items,
+            total,
+            q: None,
+        }
     }
 
     fn loaded() -> LogsState {

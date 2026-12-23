@@ -26,6 +26,8 @@ use crate::theme::theme;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldId {
     Search,
+    /// Search box of the Logs view.
+    LogSearch,
     Retention,
     Login(usize),
     Backup(usize),

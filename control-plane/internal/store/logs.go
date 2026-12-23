@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -39,11 +40,13 @@ type AgentLog struct {
 }
 
 // LogFilter selects agent log lines for the read view. Empty strings apply no
-// filter. Before is the ID of the last line of the previous page (exclusive).
+// filter. Search keeps the lines whose message or target contains it as literal
+// text, ignoring case (non-ASCII letters too). Before is the ID of the last line of the previous page (exclusive).
 // Limit <= 0 uses DefaultLogLimit; values above MaxLogLimit are clamped.
 type LogFilter struct {
 	InstanceID string
 	Level      string
+	Search     string
 	Before     string
 	Limit      int
 }
@@ -129,6 +132,17 @@ func (s *Store) QueryLogs(ctx context.Context, f LogFilter) ([]AgentLog, int, er
 	if f.Level != "" {
 		conds = append(conds, "level = ?")
 		args = append(args, strings.ToLower(f.Level))
+	}
+	if f.Search != "" {
+		// LIKE ignores ASCII case by itself; the Go fold, several times
+		// slower per row, is only needed for other letters.
+		message, target := "message", "target"
+		if strings.IndexFunc(f.Search, func(r rune) bool { return r >= utf8.RuneSelf }) >= 0 {
+			message, target = unicodeFoldExpr(message), unicodeFoldExpr(target)
+		}
+		conds = append(conds, "("+message+` LIKE ? ESCAPE '\' OR `+target+` LIKE ? ESCAPE '\')`)
+		pattern := "%" + escapeLike(strings.ToLower(f.Search)) + "%"
+		args = append(args, pattern, pattern)
 	}
 	where := ""
 	if len(conds) > 0 {
