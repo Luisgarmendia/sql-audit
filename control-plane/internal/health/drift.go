@@ -14,6 +14,8 @@ const (
 	CodeAuditDrift      = "audit_drift"
 	CodeAuditDriftExtra = "audit_drift_extra"
 	CodeDriftUnknown    = "drift_unknown"
+	// CodeScriptOutdated is informative: it does not raise the status.
+	CodeScriptOutdated = "audit_script_outdated"
 )
 
 // SpecInput is what drift is computed from: the audit specifications an agent
@@ -56,6 +58,14 @@ func isXPCmdshellDetail(d store.SpecDetail) bool {
 	return strings.EqualFold(d.Class, "OBJECT") && strings.EqualFold(d.Schema, "sys") && strings.EqualFold(d.Object, "xp_cmdshell")
 }
 
+// seenBefore reports whether the control plane remembers this instance having
+// reported group (see store.RememberedGroupsSpec).
+func seenBefore(specs []store.ServerSpec, group string) bool {
+	return slices.ContainsFunc(specs, func(s store.ServerSpec) bool {
+		return s.Name == store.RememberedGroupsSpec && slices.Contains(s.ActionGroups, group)
+	})
+}
+
 // reportedPlatformSpecs names the platform database specifications an agent did
 // report, at most five, for the missing-xp_cmdshell diagnostic.
 func reportedPlatformSpecs(specs []store.DatabaseSpec) string {
@@ -85,7 +95,9 @@ func reportedPlatformSpecs(specs []store.DatabaseSpec) string {
 // then partial, so nothing is compared); so does an empty report while the audit
 // exists (audited: no visibility permission returns zero rows). A truncated
 // report proves no absence, so "missing" findings are skipped; disabled and
-// extra ones stay.
+// extra ones stay. The password change group is missing from every installation
+// scripted before it existed: never seen it is an outdated script
+// (informative), seen before it was removed (critical).
 func driftFindings(in SpecInput, audited bool) []finding {
 	st := in.State
 	unreadable := st.ConfigErrorCode != nil || (st.ConfigErrorMessage != nil && *st.ConfigErrorMessage != "")
@@ -113,9 +125,15 @@ func driftFindings(in SpecInput, audited bool) []finding {
 		}
 		want := factory.ExpectedServerGroups(in.Categories, in.ServerMajor)
 		for _, g := range want.Required {
-			if !st.Truncated && !slices.ContainsFunc(server.ActionGroups, func(a string) bool { return strings.EqualFold(a, g) }) {
-				crit(fmt.Sprintf("Falta el grupo %s en la especificación del servidor", g))
+			if st.Truncated || slices.ContainsFunc(server.ActionGroups, func(a string) bool { return strings.EqualFold(a, g) }) {
+				continue
 			}
+			if g == factory.PasswordChangeGroup && !seenBefore(st.ServerSpecs, g) {
+				out = append(out, finding{StatusOK, Reason{Code: CodeScriptOutdated,
+					Message: "El script de auditoría está desactualizado: los cambios de contraseña y los desbloqueos de cuentas no se auditan hasta volver a aplicar el script server-spec"}})
+				continue
+			}
+			crit(fmt.Sprintf("Falta el grupo %s en la especificación del servidor", g))
 		}
 		extra := slices.Clone(server.ActionGroups)
 		slices.Sort(extra)

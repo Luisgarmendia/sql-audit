@@ -1,6 +1,7 @@
 package health_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -211,5 +212,65 @@ func TestNewSpecInputNilWhenInstanceUnknown(t *testing.T) {
 	}
 	if in := health.NewSpecInput(states, map[string]string{"gone": ""}, a); in == nil {
 		t.Fatal("instance with empty categories must still be evaluated")
+	}
+}
+
+func TestDriftPasswordChangeGroup(t *testing.T) {
+	const group = "LOGIN_CHANGE_PASSWORD_GROUP"
+	const outdated = "El script de auditoría está desactualizado: los cambios de contraseña y los desbloqueos de cuentas no se auditan hasta volver a aplicar el script server-spec"
+	missing := "Falta el grupo " + group + " en la especificación del servidor"
+	// What ingest appends once the instance has reported the group.
+	remembered := store.ServerSpec{Name: store.RememberedGroupsSpec, ActionGroups: []string{group}}
+	without := func(s *store.SpecState, name string) {
+		s.ServerSpecs[0].ActionGroups = slices.DeleteFunc(s.ServerSpecs[0].ActionGroups, func(g string) bool { return g == name })
+	}
+
+	for _, tc := range []struct {
+		name     string
+		cats     string
+		mutate   func(s *store.SpecState)
+		status   string
+		messages []string
+	}{
+		{"configured before the group existed", "login,permission", func(s *store.SpecState) { without(s, group) },
+			health.StatusOK, []string{outdated}},
+		{"present, not yet remembered", "permission", func(*store.SpecState) {},
+			health.StatusOK, nil},
+		{"present and remembered", "permission", func(s *store.SpecState) {
+			s.ServerSpecs = append(s.ServerSpecs, remembered)
+		}, health.StatusOK, nil},
+		{"seen, then removed", "permission", func(s *store.SpecState) {
+			s.ServerSpecs = append(s.ServerSpecs, remembered)
+			without(s, group)
+		}, health.StatusCritical, []string{missing}},
+		{"outdated, and another group removed", "permission", func(s *store.SpecState) {
+			without(s, group)
+			without(s, "SERVER_ROLE_MEMBER_CHANGE_GROUP")
+		}, health.StatusCritical, []string{"Falta el grupo SERVER_ROLE_MEMBER_CHANGE_GROUP en la especificación del servidor", outdated}},
+		{"category without the group", "login", func(*store.SpecState) {}, health.StatusOK, nil},
+		{"truncated report proves nothing", "permission", func(s *store.SpecState) {
+			without(s, group)
+			s.Truncated = true
+		}, health.StatusOK, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := fullState(tc.cats)
+			tc.mutate(&s)
+			r := evalDrift(&health.SpecInput{Categories: tc.cats, State: s})
+			var got []string
+			for _, reason := range r.Reasons {
+				got = append(got, reason.Message)
+				want := "audit_drift"
+				if reason.Message == outdated {
+					want = "audit_script_outdated"
+				}
+				if reason.Code != want {
+					t.Errorf("code = %s, want %s", reason.Code, want)
+				}
+			}
+			if r.Status != tc.status || !slices.Equal(got, tc.messages) {
+				t.Fatalf("status = %s, messages = %q; want %s %q", r.Status, got, tc.status, tc.messages)
+			}
+		})
 	}
 }
