@@ -12,3 +12,5 @@ For the version after 0.1.43.
 - L1 User, with a screenshot of a SELECT showing 0 rows: "mira eso de filas afectadas y filas devueltas no me sale en ninguna consulta"
 - L2 Finding (live, SQL Server 2022): access events always carry 0; BATCH_COMPLETED carries the real counts and works in a database audit specification.
 - L3 User: "ok pero para el Batch_complete ejecute deberia de estar ligado a la misma secion o ventana o secuencia o algo asi"
+- L4 Live evidence (SQL Server 2022, 446 access events): `sequence_number` and `sequence_group_id` do not link events. Same `connection_id`, next batch in file order, and access time >= batch end - duration - 10 ms linked 444 of 446 and correctly rejected the other 2. Residual risk: a batch from another database followed within milliseconds by one in the audited database on the same connection.
+- L5 The agent does not collect `connection_id`; the default categories do not include `admin` (BATCH_COMPLETED) nor `dml` (RPC_COMPLETED, data access). Adding the group to an existing specification did not take effect at once in the test: find out why before shipping a script.
