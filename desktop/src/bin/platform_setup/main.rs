@@ -9,6 +9,9 @@ mod elevate;
 mod handoff;
 #[path = "../common/log.rs"]
 mod log;
+#[cfg(windows)]
+#[path = "../../../../agent/crates/agent-bin/src/path_entry.rs"]
+mod path_entry;
 mod payload;
 mod plan;
 mod quiet;

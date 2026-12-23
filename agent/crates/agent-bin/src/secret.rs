@@ -61,9 +61,11 @@ pub fn rewrite_conf_text(text: &str, conf_dir: &Path) -> Result<String> {
     Ok(out)
 }
 
-/// Writes `text` to a new file that is private (0600 on unix) from the start and on disk
-/// (`sync_all`) before the caller renames it into place.
-fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+/// Writes `text` to a new file that is private (0600 on unix) from the start, gives it the
+/// owner and permissions `target` must keep, and has it on disk (`sync_all`) before the
+/// caller renames it into place. Everything goes through the open file: a link planted
+/// under either name is never followed.
+fn write_private(path: &Path, text: &str, target: &Path) -> std::io::Result<()> {
     let _ = fs::remove_file(path); // a stale temp from an interrupted run
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -71,6 +73,16 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut file = options.open(path)?;
     file.write_all(text.as_bytes())?;
+    #[cfg(unix)]
+    if let Some((uid, gid)) = owner_of(target) {
+        ignore_refusal(std::os::unix::fs::fchown(&file, Some(uid), Some(gid)))?;
+    }
+    if let Some(m) = fs::symlink_metadata(target)
+        .ok()
+        .filter(fs::Metadata::is_file)
+    {
+        file.set_permissions(m.permissions())?;
+    }
     file.sync_all()
 }
 
@@ -84,22 +96,24 @@ pub fn owner_to_apply(
     existing.or(parent)
 }
 
-/// Gives `file` the owner chosen by [`owner_to_apply`] for `target`. A writer that is not
-/// root cannot give files away: that refusal is not an error (the file is its own).
+/// The owner chosen by [`owner_to_apply`] for `target`.
 #[cfg(unix)]
-fn apply_owner(file: &Path, target: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::{chown, MetadataExt};
+fn owner_of(target: &Path) -> Option<(u32, u32)> {
+    use std::os::unix::fs::MetadataExt;
     let owner = |m: fs::Metadata| (m.uid(), m.gid());
     let dir = target
         .parent()
         .filter(|d| !d.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let existing = fs::metadata(target).ok().map(owner);
+    let existing = fs::symlink_metadata(target).ok().map(owner);
     let parent = fs::metadata(dir).ok().map(owner);
-    let Some((uid, gid)) = owner_to_apply(existing, parent) else {
-        return Ok(());
-    };
-    match chown(file, Some(uid), Some(gid)) {
+    owner_to_apply(existing, parent)
+}
+
+/// A writer that is not root cannot give files away: that refusal is not an error.
+#[cfg(unix)]
+fn ignore_refusal(result: std::io::Result<()>) -> std::io::Result<()> {
+    match result {
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Ok(()),
         other => other,
     }
@@ -110,18 +124,14 @@ fn apply_owner(file: &Path, target: &Path) -> std::io::Result<()> {
 /// file is left as it was.
 pub fn write_conf_text(path: &Path, text: &str) -> Result<()> {
     let tmp = path.with_extension("conf.tmp");
-    write_private(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
-    let done = (|| {
-        #[cfg(unix)]
-        apply_owner(&tmp, path)?;
-        if let Ok(m) = fs::metadata(path) {
-            fs::set_permissions(&tmp, m.permissions())?;
-        }
-        fs::rename(&tmp, path)
-    })();
+    let done = write_private(&tmp, text, path)
+        .with_context(|| format!("writing {}", tmp.display()))
+        .and_then(|()| {
+            fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))
+        });
     if let Err(e) = done {
         let _ = fs::remove_file(&tmp);
-        return Err(e).with_context(|| format!("replacing {}", path.display()));
+        return Err(e);
     }
     #[cfg(unix)]
     {
@@ -130,9 +140,12 @@ pub fn write_conf_text(path: &Path, text: &str) -> Result<()> {
             .filter(|d| !d.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."))
             .join(KEY_FILE_NAME);
-        if key.is_file() {
-            apply_owner(&key, path)
-                .with_context(|| format!("setting the owner of {}", key.display()))?;
+        if fs::symlink_metadata(&key).is_ok_and(|m| m.is_file()) {
+            if let Some((uid, gid)) = owner_of(path) {
+                // lchown: a link swapped in meanwhile is re-owned itself, not its target.
+                ignore_refusal(std::os::unix::fs::lchown(&key, Some(uid), Some(gid)))
+                    .with_context(|| format!("setting the owner of {}", key.display()))?;
+            }
         }
     }
     Ok(())

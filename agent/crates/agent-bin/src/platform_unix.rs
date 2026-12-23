@@ -1,5 +1,6 @@
 //! Linux (systemd) side of install/uninstall/status.
 
+use crate::command;
 use crate::install::run_checked;
 use crate::plan::{self, Naming};
 use anyhow::{bail, Context, Result};
@@ -201,6 +202,52 @@ pub fn recent_log(naming: &Naming, _dir: &Path) -> Option<String> {
 /// Never needed on unix: a running executable can be unlinked.
 pub fn delete_running_exe(_exe: &Path, _dir: &Path) -> Result<()> {
     Ok(())
+}
+
+/// Name and command line of every installed agent unit.
+pub fn agent_services() -> Result<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(UNIT_DIR).context("listing the systemd units")? {
+        let name = entry.context("listing the systemd units")?.file_name();
+        let name = name.to_string_lossy().into_owned();
+        if !command::is_agent_service(&name) {
+            continue;
+        }
+        let unit = fs::read_to_string(Path::new(UNIT_DIR).join(&name))
+            .with_context(|| format!("reading the unit {name}"))?;
+        if let Some(exec) = unit.lines().find_map(|l| l.strip_prefix("ExecStart=")) {
+            out.push((name, exec.to_string()));
+        }
+    }
+    Ok(out)
+}
+
+/// `/usr/bin`: root-only, and in `sudo`'s `secure_path` on every distribution
+/// (`/usr/local/bin` is not on RHEL).
+pub fn command_layout() -> Result<command::Layout> {
+    Ok(command::Layout {
+        exe: Path::new("/usr/bin").join(command::NAME),
+        own_dir: None,
+        shortcut: None,
+    })
+}
+
+/// Linux needs no PATH entry or shortcut: the layout never asks for them.
+pub struct CommandHost;
+
+impl command::Host for CommandHost {
+    fn add_to_path(&self, _dir: &str) -> Result<()> {
+        Ok(())
+    }
+    fn remove_from_path(&self, _dir: &str) -> Result<()> {
+        Ok(())
+    }
+    fn create_shortcut(&self, _lnk: &Path, _command: &Path) -> Result<()> {
+        Ok(())
+    }
+    fn delete_running(&self, exe: &Path, dir: &Path) -> Result<()> {
+        delete_running_exe(exe, dir)
+    }
 }
 
 /// `ExecStart` command line of the installed unit, if the unit exists.
