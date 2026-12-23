@@ -3,6 +3,7 @@
 //! check and install/uninstall run as child processes of this executable (their output is
 //! streamed to the screen, and nothing writes to the terminal the UI owns).
 
+use super::ansi::strip_ansi;
 use super::app::{Action, Effect, HealthLine, Level, Msg, PathEntry, StatusInfo};
 use crate::confedit;
 use crate::config::{self, Config, SourceKind};
@@ -10,6 +11,7 @@ use crate::install;
 use crate::plan::{self, Naming};
 use crate::platform;
 use anyhow::{Context, Result};
+use std::ffi::OsStr;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -65,13 +67,14 @@ fn run(effect: Effect, ctx: &Ctx, tx: &Sender<Msg>) {
         )),
         Effect::RunCheck => {
             let args = ["--check".to_string(), "--config".to_string(), path_arg(ctx)];
-            let ok = child(ctx, &args, |l| send(Msg::CheckLine(l)));
+            let env = check_log_filter(std::env::var_os("RUST_LOG").as_deref());
+            let ok = child(ctx, &args, env, |l| send(Msg::CheckLine(l)));
             send(Msg::CheckDone(ok));
         }
         Effect::Discover => send(Msg::Discovered(discover(ctx).map_err(text))),
         Effect::RunAction(action) => {
             let ok = match action_args(action, ctx) {
-                Ok(args) => child(ctx, &args, |l| send(Msg::ActionLine(l))),
+                Ok(args) => child(ctx, &args, None, |l| send(Msg::ActionLine(l))),
                 Err(e) => {
                     send(Msg::ActionLine(text(e)));
                     false
@@ -103,15 +106,23 @@ fn action_args(action: Action, ctx: &Ctx) -> Result<Vec<String>> {
     })
 }
 
-/// Runs this executable with `args`, passing each output line (stdout and stderr) to `line`;
-/// true when it exits 0.
-fn child(ctx: &Ctx, args: &[String], mut line: impl FnMut(String)) -> bool {
-    let spawned = Command::new(&ctx.exe)
-        .args(args)
+/// Runs this executable with `args` and optional environment overrides, passing each output
+/// line (stdout and stderr, ANSI stripped) to `line`; true when it exits 0.
+fn child(
+    ctx: &Ctx,
+    args: &[String],
+    env: Option<(&str, &str)>,
+    mut line: impl FnMut(String),
+) -> bool {
+    let mut cmd = Command::new(&ctx.exe);
+    cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
+        .stderr(Stdio::piped());
+    if let Some((key, value)) = env {
+        cmd.env(key, value);
+    }
+    let spawned = cmd.spawn();
     let mut child = match spawned {
         Ok(c) => c,
         Err(e) => {
@@ -137,6 +148,13 @@ fn child(ctx: &Ctx, args: &[String], mut line: impl FnMut(String)) -> bool {
     child.wait().is_ok_and(|s| s.success())
 }
 
+/// Log filter for the check child: dependency crates log INFO noise (tiberius, rustls…), so
+/// the console asks for WARN and above unless the user already chose a filter. The check's
+/// own `[OK]`/`[INFO]`/`[WARN]`/`[FAIL]` lines go through println, not tracing, so they stay.
+fn check_log_filter(rust_log: Option<&OsStr>) -> Option<(&'static str, &'static str)> {
+    rust_log.is_none().then_some(("RUST_LOG", "warn"))
+}
+
 fn pump(
     stream: impl std::io::Read + Send + 'static,
     tx: Sender<String>,
@@ -146,7 +164,7 @@ fn pump(
             .lines()
             .map_while(std::result::Result::ok)
         {
-            if tx.send(l).is_err() {
+            if tx.send(strip_ansi(&l)).is_err() {
                 break;
             }
         }
@@ -330,6 +348,13 @@ mod tests {
             vec!["agent.conf no es válido: boom"]
         );
         assert_eq!(lines.len(), 2);
+    }
+
+    #[test]
+    fn the_check_child_is_quiet_unless_rust_log_already_asks_for_more() {
+        assert_eq!(check_log_filter(None), Some(("RUST_LOG", "warn")));
+        assert_eq!(check_log_filter(Some(OsStr::new("info"))), None);
+        assert_eq!(check_log_filter(Some(OsStr::new(""))), None);
     }
 
     #[test]
