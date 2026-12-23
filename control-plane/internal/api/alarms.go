@@ -6,9 +6,11 @@ import (
 	"errors"
 	"mime"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/sqlaudit/control-plane/internal/rules"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
 
@@ -20,6 +22,8 @@ type AlarmStore interface {
 	GetRule(ctx context.Context, id string) (store.AlarmRule, error)
 	SetRuleEnabled(ctx context.Context, id string, enabled bool) error
 	SetRuleSilenceMinutes(ctx context.Context, id string, minutes int) error
+	SetRuleChannels(ctx context.Context, ruleID string, channelIDs []string) error
+	ListRuleChannelRefs(ctx context.Context) (map[string][]store.ChannelRef, error)
 	DeleteRule(ctx context.Context, id string) error
 	ListIncidents(ctx context.Context, ruleID string, statuses ...string) ([]store.Incident, error)
 	GetIncident(ctx context.Context, id string) (store.Incident, error)
@@ -52,21 +56,50 @@ type alarmRuleResponse struct {
 	SilenceMinutes int             `json:"silence_minutes"`
 	NotifyChannel  string          `json:"notify_channel"`
 	NotifyTarget   string          `json:"notify_target"`
+	Channels       []channelRef    `json:"channels"`
 	Enabled        bool            `json:"enabled"`
 	CreatedAt      string          `json:"created_at"`
 }
 
-func toAlarmRuleResponse(r store.AlarmRule) alarmRuleResponse {
+// channelRef is a notification channel as listed in a rule response.
+type channelRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Type string `json:"type"`
+}
+
+// toAlarmRuleResponse builds the rule answer. notify_channel and notify_target
+// are the legacy fields kept for one version: the target is never returned for
+// webhook-type channels, whose URL carries a secret token.
+func toAlarmRuleResponse(r store.AlarmRule, refs []store.ChannelRef) alarmRuleResponse {
 	gb := r.GroupBy
 	if gb == nil {
 		gb = []string{}
 	}
+	target := r.NotifyTarget
+	switch r.NotifyChannel {
+	case store.ChannelWebhook, store.ChannelSlack, store.ChannelTeams:
+		target = ""
+	}
+	channels := make([]channelRef, 0, len(refs))
+	for _, c := range refs {
+		channels = append(channels, channelRef{ID: c.ID, Name: c.Name, Type: c.Type})
+	}
 	return alarmRuleResponse{
 		ID: r.ID, Name: r.Name, Filter: alarmFilterJSON(r.Filter), GroupBy: gb,
 		Threshold: r.Threshold, WindowSeconds: r.WindowSeconds, SilenceMinutes: r.SilenceMinutes,
-		NotifyChannel: r.NotifyChannel, NotifyTarget: r.NotifyTarget, Enabled: r.Enabled,
+		NotifyChannel: r.NotifyChannel, NotifyTarget: target, Channels: channels, Enabled: r.Enabled,
 		CreatedAt: formatTime(r.CreatedAt),
 	}
+}
+
+// ruleResponse is toAlarmRuleResponse with the rule's channels loaded.
+func (s *server) ruleResponse(ctx context.Context, r store.AlarmRule) (alarmRuleResponse, error) {
+	refs, err := s.store.ListRuleChannelRefs(ctx)
+	if err != nil {
+		return alarmRuleResponse{}, err
+	}
+	return toAlarmRuleResponse(r, refs[r.ID]), nil
 }
 
 type createAlarmRuleRequest struct {
@@ -76,8 +109,11 @@ type createAlarmRuleRequest struct {
 	Threshold      int             `json:"threshold"`
 	WindowSeconds  int             `json:"window_seconds"`
 	SilenceMinutes int             `json:"silence_minutes"`
-	NotifyChannel  string          `json:"notify_channel"`
-	NotifyTarget   string          `json:"notify_target"`
+	// ChannelIDs are the notification channels of the rule. NotifyChannel and
+	// NotifyTarget are legacy, accepted for one version and converted to a channel.
+	ChannelIDs    []string `json:"channel_ids"`
+	NotifyChannel string   `json:"notify_channel"`
+	NotifyTarget  string   `json:"notify_target"`
 }
 
 type updateAlarmRuleRequest struct {
@@ -87,6 +123,7 @@ type updateAlarmRuleRequest struct {
 	Threshold      int             `json:"threshold"`
 	WindowSeconds  int             `json:"window_seconds"`
 	SilenceMinutes *int            `json:"silence_minutes"`
+	ChannelIDs     []string        `json:"channel_ids"`
 	NotifyChannel  string          `json:"notify_channel"`
 	NotifyTarget   string          `json:"notify_target"`
 	Enabled        *bool           `json:"enabled"`
@@ -230,9 +267,14 @@ func (s *server) handleAlarmRules(w http.ResponseWriter, r *http.Request) {
 			s.internalError(w, "list alarm rules failed", err)
 			return
 		}
+		refs, err := s.store.ListRuleChannelRefs(r.Context())
+		if err != nil {
+			s.internalError(w, "list rule channels failed", err)
+			return
+		}
 		out := make([]alarmRuleResponse, 0, len(rs))
 		for _, x := range rs {
-			out = append(out, toAlarmRuleResponse(x))
+			out = append(out, toAlarmRuleResponse(x, refs[x.ID]))
 		}
 		writeJSON(w, http.StatusOK, out)
 	case http.MethodPost:
@@ -279,27 +321,109 @@ func validEmailAddress(addr string) bool {
 	return at > 0 && at == strings.LastIndexByte(addr, '@') && at < len(addr)-1
 }
 
+const maxRuleChannels = 50
+
+// ruleNotifyPlan is the validated notification part of a rule write.
+type ruleNotifyPlan struct {
+	channelIDs []string // explicit channel_ids
+	// column and target are stored in the legacy columns: never a URL.
+	column, target string
+	// legacyType and legacyTarget, when set, are converted to a channel once the
+	// rule itself is stored.
+	legacyType, legacyTarget string
+}
+
+// planRuleNotify validates channel_ids and the legacy notify_channel and
+// notify_target of a rule write, changing nothing; it writes the 400 itself.
+// Legacy fields are converted to a channel only when they carry a target, or
+// when channel_ids is absent; otherwise they are ignored.
+func (s *server) planRuleNotify(w http.ResponseWriter, r *http.Request, channel, target string, ids []string) (ruleNotifyPlan, bool) {
+	plan := ruleNotifyPlan{column: "log"}
+	switch channel {
+	case "", "log", "webhook", "slack", "email":
+	default:
+		writeError(w, http.StatusBadRequest, "notify_channel must be log, webhook, email or slack")
+		return plan, false
+	}
+	if len(ids) > maxRuleChannels {
+		writeError(w, http.StatusBadRequest, "channel_ids must list at most 50 channels")
+		return plan, false
+	}
+	for _, id := range ids {
+		if _, err := s.store.GetNotificationChannel(r.Context(), id); err != nil {
+			if errors.Is(err, store.ErrChannelNotFound) {
+				writeError(w, http.StatusBadRequest, "channel_ids must reference existing notification channels")
+			} else {
+				s.internalError(w, "get notification channel failed", err, "channel_id", id)
+			}
+			return plan, false
+		}
+	}
+	plan.channelIDs = ids
+	if channel == "" && ids != nil || channel == "log" || ids != nil && target == "" {
+		return plan, true
+	}
+	if msg := validNotify(channel, target); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return plan, false
+	}
+	if channel != "email" && rules.ValidateHTTPURL(target) != nil {
+		writeError(w, http.StatusBadRequest, "notify_target must be an http or https URL with a host for "+channel)
+		return plan, false
+	}
+	if channel == "email" && !s.smtpHostConfigured() {
+		writeError(w, http.StatusBadRequest, "email notifications require SMTP configuration (Settings > SMTP)")
+		return plan, false
+	}
+	plan.column, plan.legacyType, plan.legacyTarget = channel, channel, target
+	if channel == "email" {
+		plan.target = target
+	}
+	return plan, true
+}
+
+// applyRuleChannels links the rule to the explicit channels plus the one made
+// from a legacy target, through the same dedupe as the startup migration. It
+// reports false after writing the error.
+func (s *server) applyRuleChannels(ctx context.Context, w http.ResponseWriter, ruleID string, plan ruleNotifyPlan, replace bool) bool {
+	ids := slices.Clone(plan.channelIDs)
+	if plan.legacyType != "" {
+		ch, _, err := s.store.EnsureNotificationChannel(ctx, s.smtpKey, plan.legacyType, plan.legacyTarget, s.now())
+		if err != nil {
+			s.channelErr(w, err, "convert legacy notification target failed", "")
+			return false
+		}
+		if !slices.Contains(ids, ch.ID) {
+			ids = append(ids, ch.ID)
+		}
+	}
+	if len(ids) == 0 && !replace {
+		return true
+	}
+	if err := s.store.SetRuleChannels(ctx, ruleID, ids); err != nil {
+		s.channelErr(w, err, "set rule channels failed", "")
+		return false
+	}
+	return true
+}
+
 func (s *server) handleCreateAlarmRule(w http.ResponseWriter, r *http.Request) {
 	var req createAlarmRuleRequest
 	if !decodeJSONBody(w, r, &req) {
-		return
-	}
-	if msg := validNotify(req.NotifyChannel, req.NotifyTarget); msg != "" {
-		writeError(w, http.StatusBadRequest, msg)
-		return
-	}
-	if req.NotifyChannel == "email" && !s.smtpHostConfigured() {
-		writeError(w, http.StatusBadRequest, "email notifications require SMTP configuration (Settings > SMTP)")
 		return
 	}
 	if req.SilenceMinutes < 0 {
 		writeError(w, http.StatusBadRequest, "silence_minutes must be non-negative")
 		return
 	}
+	plan, ok := s.planRuleNotify(w, r, req.NotifyChannel, req.NotifyTarget, req.ChannelIDs)
+	if !ok {
+		return
+	}
 	rule, err := s.store.CreateRule(r.Context(), store.AlarmRule{
 		Name: req.Name, Filter: store.AlarmFilter(req.Filter), GroupBy: req.GroupBy,
 		Threshold: req.Threshold, WindowSeconds: req.WindowSeconds, SilenceMinutes: req.SilenceMinutes,
-		NotifyChannel: req.NotifyChannel, NotifyTarget: req.NotifyTarget, Enabled: true,
+		NotifyChannel: plan.column, NotifyTarget: plan.target, Enabled: true,
 	}, time.Now())
 	switch {
 	case errors.Is(err, store.ErrInvalidAlarmRule):
@@ -309,8 +433,20 @@ func (s *server) handleCreateAlarmRule(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "create alarm rule failed", err)
 		return
 	}
+	if !s.applyRuleChannels(r.Context(), w, rule.ID, plan, false) {
+		// the response is already written; do not leave a rule without its channels
+		if err := s.store.DeleteRule(r.Context(), rule.ID); err != nil {
+			s.log.Error("remove alarm rule after channel failure failed", "rule_id", rule.ID, "error", err)
+		}
+		return
+	}
+	resp, err := s.ruleResponse(r.Context(), rule)
+	if err != nil {
+		s.internalError(w, "list rule channels failed", err)
+		return
+	}
 	s.log.Info("alarm rule created", "rule_id", rule.ID)
-	writeJSON(w, http.StatusCreated, toAlarmRuleResponse(rule))
+	writeJSON(w, http.StatusCreated, resp)
 }
 
 func toAlarmPreviewResponse(r store.AlarmRule, p store.AlarmPreview) alarmPreviewResponse {
@@ -441,8 +577,11 @@ func (s *server) handleAlarmRuleByID(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			var rule store.AlarmRule
 			if rule, err = s.store.GetRule(r.Context(), id); err == nil {
-				writeJSON(w, http.StatusOK, toAlarmRuleResponse(rule))
-				return
+				var resp alarmRuleResponse
+				if resp, err = s.ruleResponse(r.Context(), rule); err == nil {
+					writeJSON(w, http.StatusOK, resp)
+					return
+				}
 			}
 		}
 		s.alarmErr(w, err, "alarm rule not found", "update alarm rule failed", "rule_id", id)
@@ -462,17 +601,19 @@ func (s *server) handleUpdateAlarmRule(w http.ResponseWriter, r *http.Request, i
 	if !decodeJSONBody(w, r, &req) {
 		return
 	}
-	if msg := validNotify(req.NotifyChannel, req.NotifyTarget); msg != "" {
-		writeError(w, http.StatusBadRequest, msg)
-		return
-	}
-	if req.NotifyChannel == "email" && !s.smtpHostConfigured() {
-		writeError(w, http.StatusBadRequest, "email notifications require SMTP configuration (Settings > SMTP)")
-		return
-	}
 	if req.SilenceMinutes != nil && *req.SilenceMinutes < 0 {
 		writeError(w, http.StatusBadRequest, "silence_minutes must be non-negative")
 		return
+	}
+	// A PUT that says nothing about notifications (an older client) keeps the
+	// rule's channels and legacy columns as they are.
+	keepNotify := req.ChannelIDs == nil && req.NotifyChannel == "" && req.NotifyTarget == ""
+	var plan ruleNotifyPlan
+	if !keepNotify {
+		var ok bool
+		if plan, ok = s.planRuleNotify(w, r, req.NotifyChannel, req.NotifyTarget, req.ChannelIDs); !ok {
+			return
+		}
 	}
 	rule, err := s.store.GetRule(r.Context(), id)
 	if err != nil {
@@ -484,8 +625,10 @@ func (s *server) handleUpdateAlarmRule(w http.ResponseWriter, r *http.Request, i
 	rule.GroupBy = req.GroupBy
 	rule.Threshold = req.Threshold
 	rule.WindowSeconds = req.WindowSeconds
-	rule.NotifyChannel = req.NotifyChannel
-	rule.NotifyTarget = req.NotifyTarget
+	if !keepNotify {
+		rule.NotifyChannel = plan.column
+		rule.NotifyTarget = plan.target
+	}
 	if req.Enabled != nil {
 		rule.Enabled = *req.Enabled
 	}
@@ -504,8 +647,16 @@ func (s *server) handleUpdateAlarmRule(w http.ResponseWriter, r *http.Request, i
 		s.internalError(w, "update alarm rule failed", err, "rule_id", id)
 		return
 	}
+	if !keepNotify && !s.applyRuleChannels(r.Context(), w, rule.ID, plan, true) {
+		return
+	}
+	resp, err := s.ruleResponse(r.Context(), rule)
+	if err != nil {
+		s.internalError(w, "list rule channels failed", err)
+		return
+	}
 	s.log.Info("alarm rule updated", "rule_id", rule.ID)
-	writeJSON(w, http.StatusOK, toAlarmRuleResponse(rule))
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // alarmErr maps ErrAlarmNotFound to 404 and anything else to 500.

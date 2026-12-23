@@ -95,7 +95,7 @@ flowchart TB
 | Settings | Key/value rows for retention (`storage.go`), SMTP (`settings.go`) and LDAP (`ldap.go`) | `control-plane/internal/store/storage.go:92`, `control-plane/internal/store/settings.go:11`, `control-plane/internal/store/ldap.go:12` |
 | Storage operations | Statistics (event count, database/WAL bytes, oldest/newest event), batched deletes, `VACUUM INTO` snapshots and WAL checkpoint | `control-plane/internal/store/storage.go:24`, `:138`, `:174`, `:185` |
 | Secret sealing | AES-256-GCM under the master key for stored passwords | `control-plane/internal/store/seal.go:30` `SealSecret` |
-| Retention loop | Reads `retention_days`, deletes old events in batches, checkpoints and logs | `control-plane/cmd/controld/retention.go:15` `runRetentionOnce`, `:38` `runRetentionLoop` |
+| Retention loop | First purges notification deliveries older than 30 days (fixed, independent of `retention_days`, also when `retention_days` is 0), then reads `retention_days`, deletes old events in batches, checkpoints and logs | `control-plane/cmd/controld/retention.go:15` `runRetentionOnce`, `:38` `runRetentionLoop` |
 | Session purge loop | Deletes expired `auth_sessions` rows every 10 minutes (the session lifecycle belongs to access control) | `control-plane/cmd/controld/sessions.go:11`, `:14` |
 | Storage API | `GET`/`PATCH /api/storage` and `POST /api/backup` | `control-plane/internal/api/storage.go:72` `handleStorage`, `:146` `handleBackup` |
 | Backup crypto | `.sqlbackup` format: argon2id key derivation, then AES-256-GCM | `control-plane/internal/backup/crypt.go:101` `Encrypt`, `:133` `Decrypt` |

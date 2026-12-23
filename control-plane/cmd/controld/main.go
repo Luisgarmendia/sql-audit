@@ -22,6 +22,7 @@ import (
 	"github.com/sqlaudit/control-plane/internal/api"
 	"github.com/sqlaudit/control-plane/internal/ca"
 	"github.com/sqlaudit/control-plane/internal/config"
+	"github.com/sqlaudit/control-plane/internal/health"
 	"github.com/sqlaudit/control-plane/internal/ingest"
 	pb "github.com/sqlaudit/control-plane/internal/pb/audit/v1"
 	"github.com/sqlaudit/control-plane/internal/rules"
@@ -239,6 +240,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	if err := migrateNotificationTargets(ctx, st, masterKey, time.Now(), log); err != nil {
+		return err
+	}
 
 	lis, err := net.Listen("tcp", cfg.GRPCAddr)
 	if err != nil {
@@ -316,9 +320,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		}, adminToken, api.WithAllowedHTTPHosts(cfg.HTTPHostList()...), api.WithDataDir(cfg.DataDir), api.WithSMTPSettings(smtpLive, masterKey), api.WithUpdateStatus(updateCache.Status), api.WithUpdateRefresh(updateCache.CheckNow), api.WithUpdateApplier(updateApplier), api.WithServedVersion(ingestSrv.ServedAgentVersion)),
 		httpTLSConfig, defaultHTTPTimeouts)
 	errC := make(chan error, 3)
-	notifiers := rules.DefaultNotifiers()
-	notifiers["email"] = rules.NewLiveEmailNotifier(smtpLive)
-	engine := rules.NewEngine(st, notifiers)
+	router := &rules.Router{Store: st, Deliverer: rules.NewDeliverer(smtpLive), MasterKey: masterKey, Logger: log}
+	engine := rules.NewEngine(st, router)
 	engine.Logger = log
 	engine.PublicURL = cfg.PublicURL
 	engineCtx, stopEngine := context.WithCancel(ctx)
@@ -328,6 +331,14 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		if err := engine.Run(engineCtx, cfg.RulesInterval); !errors.Is(err, context.Canceled) {
 			errC <- fmt.Errorf("rules engine: %w", err)
 		}
+	}()
+	healthMonitor := &health.Monitor{Store: st, Router: router, PublicURL: cfg.PublicURL, Logger: log}
+	healthCtx, stopHealth := context.WithCancel(ctx)
+	healthDone := make(chan struct{})
+	defer func() { stopHealth(); <-healthDone }()
+	go func() {
+		defer close(healthDone)
+		healthMonitor.Run(healthCtx, health.DefaultInterval)
 	}()
 	retentionCtx, stopRetention := context.WithCancel(ctx)
 	retentionDone := make(chan struct{})

@@ -480,6 +480,10 @@
     </div>
   {/if}
 
+  {#if (rules || []).some((rule) => rule.server_side)}
+    <p class="noise-help" role="note">{t("noise.serverSideNote")}</p>
+  {/if}
+
   <div class="section-head">
     <h2 class="section-title">{t("noise.rulesTitle", { count: rules ? fmtNumber(rules.length) : "…" })}</h2>
     <span class="section-tools">
@@ -619,7 +623,12 @@
                   />
                 </td>
               {:else}
-                <td class="c-action mono">{rule.pattern}</td>
+                <td class="c-action mono">
+                  {rule.pattern}
+                  {#if rule.server_side}
+                    <span class="chip" title={t("noise.serverSideNote")}>{t("noise.serverSide")}</span>
+                  {/if}
+                </td>
                 <td class="c-dim">{rule.note || "—"}</td>
               {/if}
               <td>

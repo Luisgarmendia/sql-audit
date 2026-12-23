@@ -1,0 +1,419 @@
+package health_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sqlaudit/control-plane/internal/health"
+	"github.com/sqlaudit/control-plane/internal/rules"
+	"github.com/sqlaudit/control-plane/internal/store"
+)
+
+// hookPayload is the part of the webhook body the tests read.
+type hookPayload struct {
+	Rule        string   `json:"rule"`
+	Subject     string   `json:"subject"`
+	Lines       []string `json:"lines"`
+	IncidentURL string   `json:"incident_url"`
+}
+
+// fakeHook is a webhook endpoint recording what the monitor delivers.
+type fakeHook struct {
+	mu   sync.Mutex
+	sent []hookPayload
+	fail bool
+	srv  *httptest.Server
+}
+
+func newFakeHook(t *testing.T) *fakeHook {
+	t.Helper()
+	f := &fakeHook{}
+	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.fail {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		var p hookPayload
+		_ = json.NewDecoder(r.Body).Decode(&p)
+		f.sent = append(f.sent, p)
+	}))
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+func (f *fakeHook) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.sent)
+}
+
+func (f *fakeHook) setFail(v bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.fail = v
+}
+
+var testKey = bytes.Repeat([]byte{3}, 32)
+
+type monitorEnv struct {
+	t    *testing.T
+	st   *store.Store
+	now  time.Time
+	fake *fakeHook
+}
+
+func newMonitorEnv(t *testing.T) *monitorEnv {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "m.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	e := &monitorEnv{t: t, st: st, now: time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC), fake: newFakeHook(t)}
+	if err := st.UpsertAgent(context.Background(), "ag1", "inst-1", "1.0", e.now); err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+func (e *monitorEnv) monitor(publicURL string) *health.Monitor {
+	d := rules.NewDeliverer(nil)
+	d.Backoff = []time.Duration{time.Millisecond}
+	return &health.Monitor{
+		Store:     e.st,
+		Router:    &rules.Router{Store: e.st, Deliverer: d, MasterKey: testKey, Now: func() time.Time { return e.now }},
+		PublicURL: publicURL,
+		Now:       func() time.Time { return e.now },
+	}
+}
+
+// newChannel creates a webhook channel pointing at url.
+func (e *monitorEnv) newChannel(name, url string) store.NotificationChannel {
+	e.t.Helper()
+	ch, err := e.st.CreateNotificationChannel(context.Background(), testKey,
+		store.NotificationChannel{Name: name, Type: store.ChannelWebhook, URL: url}, e.now)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return ch
+}
+
+// channel makes the fake webhook the only health notification channel.
+func (e *monitorEnv) channel() store.NotificationChannel {
+	e.t.Helper()
+	ch := e.newChannel("Health hook", e.fake.srv.URL)
+	if err := e.st.SaveHealthChannelIDs(context.Background(), []string{ch.ID}); err != nil {
+		e.t.Fatal(err)
+	}
+	return ch
+}
+
+func (e *monitorEnv) deliveries() []store.NotificationDelivery {
+	e.t.Helper()
+	got, _, err := e.st.ListNotificationDeliveries(context.Background(), store.DeliveryFilter{Limit: 500})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return got
+}
+
+// report stores a health report for ag1 and keeps the agent online.
+func (e *monitorEnv) report(items ...store.AuditHealth) {
+	e.t.Helper()
+	ctx := context.Background()
+	if err := e.st.TouchAgent(ctx, "ag1", "inst-1", e.now); err != nil {
+		e.t.Fatal(err)
+	}
+	if err := e.st.ReplaceAgentAuditHealth(ctx, "ag1", items, e.now); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *monitorEnv) advance() { e.now = e.now.Add(time.Minute) }
+
+func okAudit() store.AuditHealth { return started() }
+
+func warnAudit() store.AuditHealth {
+	return with(func(a *store.AuditHealth) { a.DiskFreeBytes = ptr(gb) })
+}
+
+func critAudit() store.AuditHealth {
+	return with(func(a *store.AuditHealth) { a.Enabled = ptr(false) })
+}
+
+func TestMonitorTransitions(t *testing.T) {
+	ctx := context.Background()
+	e := newMonitorEnv(t)
+	e.channel()
+	m := e.monitor("https://audit.example.com/")
+	steps := []struct {
+		name     string
+		audits   []store.AuditHealth
+		wantSent int // cumulative
+	}{
+		{"first ok report is only a baseline", []store.AuditHealth{okAudit()}, 0},
+		{"ok to warn sends", []store.AuditHealth{warnAudit()}, 1},
+		{"warn to warn does not repeat", []store.AuditHealth{warnAudit()}, 1},
+		{"warn to critical sends", []store.AuditHealth{critAudit()}, 2},
+		{"critical to critical does not repeat", []store.AuditHealth{critAudit()}, 2},
+		{"critical to ok sends a recovery", []store.AuditHealth{okAudit()}, 3},
+		{"ok to ok does not repeat", []store.AuditHealth{okAudit()}, 3},
+		{"no data is unknown and never sends", nil, 3},
+	}
+	for _, s := range steps {
+		e.advance()
+		e.report(s.audits...)
+		if err := m.Check(ctx); err != nil {
+			t.Fatalf("%s: %v", s.name, err)
+		}
+		if got := e.fake.count(); got != s.wantSent {
+			t.Fatalf("%s: sent = %d, want %d", s.name, got, s.wantSent)
+		}
+	}
+	// unknown must not disturb the baseline: ok again stays silent.
+	e.advance()
+	e.report(okAudit())
+	if err := m.Check(ctx); err != nil || e.fake.count() != 3 {
+		t.Fatalf("ok after unknown: sent = %d, err %v", e.fake.count(), err)
+	}
+}
+
+func TestMonitorMessageContent(t *testing.T) {
+	ctx := context.Background()
+	e := newMonitorEnv(t)
+	e.channel()
+	m := e.monitor("https://audit.example.com/")
+	e.report(okAudit())
+	if err := m.Check(ctx); err != nil {
+		t.Fatal(err)
+	}
+	e.advance()
+	e.report(critAudit())
+	if err := m.Check(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if e.fake.count() != 1 {
+		t.Fatalf("sent = %d", e.fake.count())
+	}
+	n := e.fake.sent[0]
+	text := n.Subject + "\n" + strings.Join(n.Lines, "\n")
+	for _, want := range []string{"inst-1", "critical", "deshabilitada"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("message lacks %q: %s", want, text)
+		}
+	}
+	if n.Rule != "audit_health" {
+		t.Errorf("rule = %q", n.Rule)
+	}
+	if n.IncidentURL != "https://audit.example.com/?view=agents" {
+		t.Errorf("link = %q", n.IncidentURL)
+	}
+	e.advance()
+	e.report(okAudit())
+	if err := m.Check(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rec := e.fake.sent[1]
+	if text := rec.Subject + "\n" + strings.Join(rec.Lines, "\n"); !strings.Contains(text, "inst-1") || !strings.Contains(text, "ok") {
+		t.Errorf("recovery message = %s", text)
+	}
+	// Without a public URL there is no link.
+	e2 := newMonitorEnv(t)
+	e2.channel()
+	m2 := e2.monitor("")
+	e2.report(critAudit())
+	if err := m2.Check(ctx); err != nil || e2.fake.count() != 1 || e2.fake.sent[0].IncidentURL != "" {
+		t.Fatalf("no public url: sent %d err %v", e2.fake.count(), err)
+	}
+}
+
+func TestMonitorRestartDoesNotResend(t *testing.T) {
+	ctx := context.Background()
+	e := newMonitorEnv(t)
+	e.channel()
+	e.report(critAudit())
+	if err := e.monitor("").Check(ctx); err != nil || e.fake.count() != 1 {
+		t.Fatalf("first run: sent %d err %v", e.fake.count(), err)
+	}
+	// A new Monitor over the same store is a restarted daemon.
+	e.advance()
+	e.report(critAudit())
+	if err := e.monitor("").Check(ctx); err != nil || e.fake.count() != 1 {
+		t.Fatalf("after restart: sent %d err %v", e.fake.count(), err)
+	}
+}
+
+func TestMonitorChannelNoneUpdatesStateWithoutSending(t *testing.T) {
+	ctx := context.Background()
+	e := newMonitorEnv(t)
+	m := e.monitor("")
+	e.report(critAudit())
+	if err := m.Check(ctx); err != nil || e.fake.count() != 0 {
+		t.Fatalf("none: sent %d err %v", e.fake.count(), err)
+	}
+	state, err := e.st.ListAgentHealthState(ctx)
+	if err != nil || state["ag1"].Status != health.StatusCritical || state["ag1"].NotifiedAt != nil {
+		t.Fatalf("state = %+v, %v", state, err)
+	}
+	// Enabling a channel later does not announce the already recorded status.
+	e.channel()
+	e.advance()
+	e.report(critAudit())
+	if err := m.Check(ctx); err != nil || e.fake.count() != 0 {
+		t.Fatalf("after enabling: sent %d err %v", e.fake.count(), err)
+	}
+}
+
+func TestMonitorFailedSendIsRetried(t *testing.T) {
+	ctx := context.Background()
+	e := newMonitorEnv(t)
+	e.channel()
+	m := e.monitor("")
+	e.report(critAudit())
+	e.fake.setFail(true)
+	if err := m.Check(ctx); err == nil {
+		t.Fatal("expected the delivery error")
+	}
+	if state, _ := e.st.ListAgentHealthState(ctx); len(state) != 0 {
+		t.Fatalf("failed send recorded state %+v", state)
+	}
+	e.fake.setFail(false)
+	e.advance()
+	e.report(critAudit())
+	if err := m.Check(ctx); err != nil || e.fake.count() != 1 {
+		t.Fatalf("retry: sent %d err %v", e.fake.count(), err)
+	}
+}
+
+func TestMonitorSkipsRevokedAgents(t *testing.T) {
+	ctx := context.Background()
+	e := newMonitorEnv(t)
+	e.channel()
+	e.report(critAudit())
+	if err := e.st.RevokeInstance(ctx, "inst-1", "test", e.now); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.monitor("").Check(ctx); err != nil || e.fake.count() != 0 {
+		t.Fatalf("revoked: sent %d err %v", e.fake.count(), err)
+	}
+}
+
+func TestMonitorOfflineAgentKeepsState(t *testing.T) {
+	ctx := context.Background()
+	e := newMonitorEnv(t)
+	e.channel()
+	m := e.monitor("")
+	lagging := with(func(a *store.AuditHealth) { a.LagSeconds = ptr(int64(20 * 60)) })
+	steps := []struct {
+		name     string
+		run      func()
+		wantSent int // cumulative
+		want     string
+	}{
+		{"lag while online warns", func() { e.advance(); e.report(lagging) }, 1, health.StatusWarn},
+		{"offline: lag is ignored but nothing is sent", func() { e.now = e.now.Add(health.OnlineWindow + time.Minute) }, 1, health.StatusWarn},
+		{"still offline later", func() { e.advance() }, 1, health.StatusWarn},
+		{"back online still lagging does not repeat", func() { e.advance(); e.report(lagging) }, 1, health.StatusWarn},
+		{"offline again", func() { e.now = e.now.Add(health.OnlineWindow + time.Minute) }, 1, health.StatusWarn},
+		{"back online healthy recovers", func() { e.advance(); e.report(okAudit()) }, 2, health.StatusOK},
+	}
+	for _, s := range steps {
+		s.run()
+		if err := m.Check(ctx); err != nil {
+			t.Fatalf("%s: %v", s.name, err)
+		}
+		if got := e.fake.count(); got != s.wantSent {
+			t.Fatalf("%s: sent = %d, want %d", s.name, got, s.wantSent)
+		}
+		if st, _ := e.st.ListAgentHealthState(ctx); st["ag1"].Status != s.want {
+			t.Fatalf("%s: state = %q, want %q", s.name, st["ag1"].Status, s.want)
+		}
+	}
+}
+
+func TestMonitorDeliversToEveryChannelAndRecordsHealthDeliveries(t *testing.T) {
+	ctx := context.Background()
+	e := newMonitorEnv(t)
+	second := newFakeHook(t)
+	a := e.newChannel("A", e.fake.srv.URL)
+	b := e.newChannel("B", second.srv.URL)
+	off := e.newChannel("Off", e.fake.srv.URL+"/off")
+	if _, err := e.st.SetNotificationChannelEnabled(ctx, off.ID, false, e.now); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.SaveHealthChannelIDs(ctx, []string{a.ID, b.ID, off.ID}); err != nil {
+		t.Fatal(err)
+	}
+	e.report(critAudit())
+	if err := e.monitor("").Check(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if e.fake.count() != 1 || second.count() != 1 {
+		t.Fatalf("sent a=%d b=%d, want 1 and 1 (disabled channel skipped)", e.fake.count(), second.count())
+	}
+	byChannel := map[string]store.NotificationDelivery{}
+	for _, d := range e.deliveries() {
+		if d.Source != "health" || d.SourceID != "ag1" {
+			t.Fatalf("delivery source = %+v, want health/ag1", d)
+		}
+		byChannel[d.ChannelID] = d
+	}
+	if len(byChannel) != 3 || byChannel[a.ID].Status != "sent" || byChannel[b.ID].Status != "sent" || byChannel[off.ID].Status != "suppressed" {
+		t.Fatalf("deliveries = %+v", byChannel)
+	}
+	if st, _ := e.st.ListAgentHealthState(ctx); st["ag1"].NotifiedAt == nil {
+		t.Fatalf("state not marked notified: %+v", st)
+	}
+}
+
+func TestMonitorFailureIsRecordedWithoutLeakingTheURL(t *testing.T) {
+	ctx := context.Background()
+	e := newMonitorEnv(t)
+	e.fake.setFail(true)
+	ch := e.newChannel("Hook", e.fake.srv.URL+"/SECRETTOKEN")
+	if err := e.st.SaveHealthChannelIDs(ctx, []string{ch.ID}); err != nil {
+		t.Fatal(err)
+	}
+	e.report(critAudit())
+	err := e.monitor("").Check(ctx)
+	if err == nil || strings.Contains(err.Error(), "SECRETTOKEN") {
+		t.Fatalf("check err = %v, want a failure without the token", err)
+	}
+	ds := e.deliveries()
+	if len(ds) != 1 || ds[0].Status != "failed" || ds[0].Category != "http_5xx" || ds[0].Attempts != 3 ||
+		strings.Contains(ds[0].Message, "SECRETTOKEN") {
+		t.Fatalf("deliveries = %+v", ds)
+	}
+}
+
+func TestMonitorOnlyDisabledChannelsAreSuppressedAndNotRetried(t *testing.T) {
+	ctx := context.Background()
+	e := newMonitorEnv(t)
+	ch := e.channel()
+	if _, err := e.st.SetNotificationChannelEnabled(ctx, ch.ID, false, e.now); err != nil {
+		t.Fatal(err)
+	}
+	m := e.monitor("")
+	e.report(critAudit())
+	if err := m.Check(ctx); err != nil || e.fake.count() != 0 {
+		t.Fatalf("check: sent %d err %v", e.fake.count(), err)
+	}
+	e.advance()
+	e.report(critAudit())
+	if err := m.Check(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ds := e.deliveries(); len(ds) != 1 || ds[0].Status != "suppressed" {
+		t.Fatalf("deliveries = %+v, want one suppressed (no resend every minute)", ds)
+	}
+}

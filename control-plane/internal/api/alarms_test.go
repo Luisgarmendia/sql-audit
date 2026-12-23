@@ -199,7 +199,7 @@ func TestAlarmRuleCreateRejections(t *testing.T) {
 			}
 		})
 	}
-	h, _ := newTestHandler(t)
+	h, _ := newTestHandler(t, withChannelKey())
 	w := alarmReq(h, "POST", "/api/alarm-rules", strings.Replace(ok(`,"notify_target":"https://hook.example/x"`), `"log"`, `"webhook"`, 1))
 	if w.Code != 201 {
 		t.Fatalf("webhook with https target = %d %s", w.Code, w.Body)
@@ -263,7 +263,8 @@ func TestAlarmFullFlow(t *testing.T) {
 	if l := decode[[]incidentJSON](t, alarmReq(h, "GET", "/api/incidents", "")); len(l) != 0 {
 		t.Fatalf("incidents before evaluate = %+v", l)
 	}
-	eng := rules.NewEngine(st, map[string]rules.Notifier{"log": rules.LogNotifier{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}})
+	eng := rules.NewEngine(st, nil)
+	eng.LogNotifier = rules.LogNotifier{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	if err := eng.Evaluate(ctx, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
@@ -557,7 +558,7 @@ func TestAlarmRuleNotificationValidation(t *testing.T) {
 	}
 	for _, tt := range rejections {
 		t.Run(tt.name, func(t *testing.T) {
-			h, _ := newTestHandlerWithOptions(t, api.WithSMTPSettings(rules.NewSMTPSettings(rules.SMTPConfig{Host: "smtp.example.com"}), nil))
+			h, _ := newTestHandlerWithOptions(t, api.WithSMTPSettings(rules.NewSMTPSettings(rules.SMTPConfig{Host: "smtp.example.com"}), channelMasterKey))
 			w := alarmReq(h, "POST", "/api/alarm-rules", tt.body)
 			if w.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, want 400: %s", w.Code, w.Body)
@@ -578,7 +579,7 @@ func TestAlarmRuleNotificationValidation(t *testing.T) {
 	}
 	for _, tt := range valid {
 		t.Run(tt.name, func(t *testing.T) {
-			h, _ := newTestHandlerWithOptions(t, api.WithSMTPSettings(rules.NewSMTPSettings(rules.SMTPConfig{Host: "smtp.example.com"}), nil))
+			h, _ := newTestHandlerWithOptions(t, api.WithSMTPSettings(rules.NewSMTPSettings(rules.SMTPConfig{Host: "smtp.example.com"}), channelMasterKey))
 			w := alarmReq(h, "POST", "/api/alarm-rules", notifyRuleBody(tt.channel, tt.target, ""))
 			if w.Code != http.StatusCreated {
 				t.Fatalf("status = %d, want 201: %s", w.Code, w.Body)
@@ -587,7 +588,11 @@ func TestAlarmRuleNotificationValidation(t *testing.T) {
 				NotifyChannel string `json:"notify_channel"`
 				NotifyTarget  string `json:"notify_target"`
 			}](t, w)
-			if got.NotifyChannel != tt.channel || got.NotifyTarget != tt.target {
+			wantTarget := tt.target
+			if tt.channel != "email" {
+				wantTarget = "" // URL targets are never returned
+			}
+			if got.NotifyChannel != tt.channel || got.NotifyTarget != wantTarget {
 				t.Fatalf("response = %+v", got)
 			}
 		})
@@ -1069,7 +1074,7 @@ type alarmRuleJSON struct {
 }
 
 func TestAlarmRuleUpdate(t *testing.T) {
-	h, _ := newTestHandler(t)
+	h, _ := newTestHandler(t, withChannelKey())
 	w := alarmReq(h, "POST", "/api/alarm-rules", strings.TrimSuffix(s5Rule, "}")+`,"silence_minutes":15}`)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("create = %d %s", w.Code, w.Body)
@@ -1088,7 +1093,7 @@ func TestAlarmRuleUpdate(t *testing.T) {
 	}
 	got := decode[alarmRuleJSON](t, w)
 	if got.ID != created.ID || got.Name != "edited rule" || got.Threshold != 9 || got.WindowSeconds != 900 ||
-		got.NotifyChannel != "webhook" || got.NotifyTarget != "https://hook.example/x" || got.Enabled ||
+		got.NotifyChannel != "webhook" || got.NotifyTarget != "" || got.Enabled ||
 		strings.Join(got.GroupBy, ",") != "principal,database_name" {
 		t.Fatalf("updated rule = %+v", got)
 	}
@@ -1164,4 +1169,9 @@ func TestAlarmRuleUpdate(t *testing.T) {
 	if w := alarmReq(h, "DELETE", "/api/alarm-rules/"+created.ID, ""); w.Code != http.StatusNoContent {
 		t.Fatalf("delete after update = %d %s", w.Code, w.Body)
 	}
+}
+
+// withChannelKey gives a handler the master key that sealing channel URLs needs.
+func withChannelKey() api.Option {
+	return api.WithSMTPSettings(rules.NewSMTPSettings(rules.SMTPConfig{}), channelMasterKey)
 }

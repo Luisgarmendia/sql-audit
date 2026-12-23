@@ -4,10 +4,10 @@
 use crate::config::{Config, SourceKind};
 use agent_core::{
     staging_dir, AgentUpdater, Applier, ApplyOutcome, ApplyRequest, ApplyStep, AsyncBuffer,
-    AuditPathSetting, BufferError, ClientConfig, Clock, DiskBuffer, FileRuleStore,
-    HeartbeatObserver, LogBuffer, MockSource, MultiPathConfig, MultiPathSource, RealFs, Reporter,
-    SharedCategories, SharedExclusions, Source, SqlServerConfig, StartupAction, SystemClock,
-    TlsConfig, HEARTBEAT_INTERVAL,
+    AuditHealthCollector, AuditPathSetting, BufferError, ClientConfig, Clock, DiskBuffer,
+    FileRuleStore, HeartbeatObserver, LogBuffer, MockSource, MultiPathConfig, MultiPathSource,
+    RealFs, Reporter, SharedCategories, SharedExclusions, SharedPollHealth, Source,
+    SqlServerConfig, StartupAction, SystemClock, TlsConfig, HEARTBEAT_INTERVAL,
 };
 use anyhow::{Context, Result};
 use std::future::Future;
@@ -317,9 +317,15 @@ async fn run_pipeline(
         }
         None => reporter,
     };
+    // The SQL source publishes poll results here; the heartbeat reads them.
+    let poll_health = SharedPollHealth::default();
     let reporter = if cfg.source == SourceKind::SqlServer {
         match cfg.sql.clone() {
-            Some(connection) => reporter.with_inventory(connection),
+            Some(connection) => reporter
+                .with_audit_health(
+                    AuditHealthCollector::new(connection.clone(), poll_health.clone()).provider(),
+                )
+                .with_inventory(connection),
             None => anyhow::bail!("sqlserver source needs SQL connection settings"),
         }
     } else {
@@ -364,7 +370,8 @@ async fn run_pipeline(
             let source = MultiPathSource::new(multi_path_config(cfg)?)
                 .context("opening SQL Server source")?
                 .with_exclusions(exclusions)
-                .with_categories(categories);
+                .with_categories(categories)
+                .with_health(poll_health);
             tokio::spawn(collect(source, buffer, stop_rx))
         }
     };

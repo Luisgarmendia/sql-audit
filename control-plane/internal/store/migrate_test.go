@@ -47,14 +47,18 @@ func TestIncidentActivityMigration(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		last := ms[len(ms)-1]
-		if last.name != "0016_incident_activity.sql" {
-			t.Fatalf("latest migration = %s, want 0016_incident_activity.sql", last.name)
-		}
-		for _, m := range ms[:len(ms)-1] {
+		applied := 0
+		for _, m := range ms {
+			if m.name > "0016_incident_activity.sql" {
+				break
+			}
 			if err := applyMigration(ctx, db, m); err != nil {
 				t.Fatal(err)
 			}
+			applied++
+		}
+		if applied == 0 || ms[applied-1].name != "0016_incident_activity.sql" {
+			t.Fatal("migrations must include 0016_incident_activity.sql as a prefix")
 		}
 		ts := "2026-01-02T03:04:05.000000000Z"
 		if _, err := db.ExecContext(ctx, `INSERT INTO alarm_rules
@@ -85,6 +89,130 @@ func TestIncidentActivityMigration(t *testing.T) {
 		notes, err := s.ListIncidentNotes(ctx, "inc")
 		if err != nil || len(notes) != 0 {
 			t.Fatalf("legacy notes = %+v, %v", notes, err)
+		}
+	})
+}
+
+func TestAgentAuditHealthMigration(t *testing.T) {
+	ctx := context.Background()
+	t.Run("fresh schema has the table", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "fresh.db")
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		got, err := s.ListAgentAuditHealth(ctx)
+		if err != nil || len(got) != 0 {
+			t.Fatalf("fresh health = %+v, %v", got, err)
+		}
+	})
+	t.Run("database at the previous version keeps agents with unknown health", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "legacy.db")
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, `CREATE TABLE schema_migrations (
+			version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)`); err != nil {
+			t.Fatal(err)
+		}
+		ms, err := loadMigrations()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range ms {
+			if m.name >= "0017" {
+				break
+			}
+			if err := applyMigration(ctx, db, m); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ts := "2026-01-02T03:04:05.000000000Z"
+		if _, err := db.ExecContext(ctx, `INSERT INTO instances (id, name, engine, host, port, created_at)
+			VALUES ('i1', 'i1', 'sqlserver', '', 0, ?)`, ts); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO agents (id, instance_id, version, status, last_seen_at, created_at)
+			VALUES ('ag1', 'i1', '1.0', 'online', ?, ?)`, ts, ts); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		agents, err := s.ListAgents(ctx)
+		if err != nil || len(agents) != 1 || agents[0].ID != "ag1" {
+			t.Fatalf("agents = %+v, %v", agents, err)
+		}
+		got, err := s.ListAgentAuditHealth(ctx)
+		if err != nil || len(got["ag1"]) != 0 {
+			t.Fatalf("legacy health = %+v, %v", got, err)
+		}
+	})
+}
+
+func TestAgentHealthStateMigration(t *testing.T) {
+	ctx := context.Background()
+	t.Run("fresh schema has the table", func(t *testing.T) {
+		s, err := Open(filepath.Join(t.TempDir(), "fresh.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		if got, err := s.ListAgentHealthState(ctx); err != nil || len(got) != 0 {
+			t.Fatalf("fresh state = %+v, %v", got, err)
+		}
+	})
+	t.Run("database at 0017 gains the table and keeps its agents", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "legacy.db")
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, `CREATE TABLE schema_migrations (
+			version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)`); err != nil {
+			t.Fatal(err)
+		}
+		ms, err := loadMigrations()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range ms {
+			if m.name >= "0018" {
+				break
+			}
+			if err := applyMigration(ctx, db, m); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ts := "2026-01-02T03:04:05.000000000Z"
+		if _, err := db.ExecContext(ctx, `INSERT INTO instances (id, name, engine, host, port, created_at)
+			VALUES ('i1', 'i1', 'sqlserver', '', 0, ?)`, ts); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO agents (id, instance_id, version, status, last_seen_at, created_at)
+			VALUES ('ag1', 'i1', '1.0', 'online', ?, ?)`, ts, ts); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		if agents, err := s.ListAgents(ctx); err != nil || len(agents) != 1 {
+			t.Fatalf("agents = %+v, %v", agents, err)
+		}
+		if got, err := s.ListAgentHealthState(ctx); err != nil || len(got) != 0 {
+			t.Fatalf("legacy state = %+v, %v", got, err)
 		}
 	})
 }

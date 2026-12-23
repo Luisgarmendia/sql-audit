@@ -34,6 +34,7 @@ pub enum FieldId {
     Noise(usize),
     Script(usize),
     Smtp(usize),
+    Channel(usize),
     Ldap(usize),
     DatabaseSearch,
     TableSearch,

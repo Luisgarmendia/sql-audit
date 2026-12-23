@@ -19,6 +19,8 @@
   import { CATEGORIES, GROUP_BY_FIELDS, categoryLabel } from "./constants.js";
   import { t } from "./i18n.svelte.js";
   import AlarmPreview from "./AlarmPreview.svelte";
+  import ChannelForm from "./ChannelForm.svelte";
+  import ChannelPicker from "./ChannelPicker.svelte";
 
   let { instances = [], now = Date.now(), onClose, onCreated, onSaved, onOpenSettings, rule = null } = $props();
 
@@ -40,6 +42,7 @@
       silence: 0,
       channel: "log",
       target: "",
+      channelIds: [],
       enabled: true,
     };
   });
@@ -52,8 +55,10 @@
   let threshold = $state(initial.threshold);
   let windowMin = $state(initial.windowMin);
   let silence = $state(initial.silence);
-  let channel = $state(initial.channel);
-  let target = $state(initial.target);
+  let channelIds = $state(initial.channelIds);
+  let channelList = $state([]);
+  let channelsError = $state("");
+  let channelFormOpen = $state(false);
   let enabled = $state(initial.enabled);
   let submitting = $state(false);
   let errors = $state({});
@@ -69,20 +74,29 @@
   let previewSeq = 0;
   let previewTimer = null;
 
-  let targetLabel = $derived(
-    channel === "email"
-      ? t("ruleForm.emailRecipients")
-      : channel === "slack"
-        ? t("ruleForm.slackUrl")
-        : t("ruleForm.webhookUrl")
+  // Legacy single-target rules (not yet converted to channels) are shown for reference only.
+  let legacyText = $derived(
+    rule && initial.channelIds.length === 0 && initial.channel !== "log"
+      ? t("picker.legacy", { channel: initial.channel, target: initial.target ? " · " + initial.target : "" })
+      : ""
   );
-  let targetPlaceholder = $derived(
-    channel === "email"
-      ? t("ruleForm.emailPlaceholder")
-      : channel === "slack"
-        ? t("ruleForm.slackPlaceholder")
-        : t("ruleForm.webhookPlaceholder")
-  );
+
+  async function loadChannels() {
+    channelsError = "";
+    try {
+      channelList = (await apiJSON("/api/notification-channels")) || [];
+    } catch (err) {
+      channelsError = t("picker.loadFailed") + ": " + (err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  function channelCreated(created) {
+    channelFormOpen = false;
+    if (created?.id) {
+      channelList = [...channelList.filter((item) => item.id !== created.id), created];
+      channelIds = [...new Set([...channelIds, created.id])];
+    }
+  }
 
   function applyTemplate() {
     name = t("ruleForm.templateName");
@@ -177,27 +191,6 @@
     if (!Number.isFinite(w) || w <= 0) next.window = t("ruleForm.windowInvalid");
     const s = silence === "" || silence === null || silence === undefined ? NaN : Number(silence);
     if (!Number.isInteger(s) || s < 0) next.silence = t("ruleForm.silenceInvalid");
-    const channelTarget = target.trim();
-    if (channel !== "log") {
-      if (!channelTarget) {
-        next.target = t("ruleForm.targetRequired");
-      } else if (channel === "webhook" && !/^https?:\/\/\S+$/i.test(channelTarget)) {
-        next.target = t("ruleForm.webhookInvalid");
-      } else if (channel === "slack" && !/^https?:\/\/\S+$/i.test(channelTarget)) {
-        next.target = t("ruleForm.slackInvalid");
-      } else if (channel === "email") {
-        const emails = channelTarget
-          .split(",")
-          .map((item) => item.trim())
-          .filter(Boolean);
-        if (
-          emails.length === 0 ||
-          emails.some((email) => !/^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/.test(email))
-        ) {
-          next.target = t("ruleForm.emailInvalid");
-        }
-      }
-    }
     return next;
   }
 
@@ -222,11 +215,8 @@
       threshold: "threshold",
       window: "window",
       silence: "silence",
-      notify: "target",
-      channel: "target",
-      webhook: "target",
-      slack: "target",
-      email: "target",
+      notify: "channels",
+      channel: "channels",
     };
     for (const [word, field] of Object.entries(map)) {
       if (lower.includes(word)) {
@@ -336,8 +326,7 @@
       threshold,
       windowMin,
       silence,
-      channel,
-      target,
+      channelIds,
     };
     const body = rule
       ? ruleUpdateBodyFromForm({ ...fields, enabled })
@@ -376,6 +365,7 @@
   }
 
   onMount(() => {
+    loadChannels();
     returnFocus = document.activeElement;
     firstEl?.focus();
   });
@@ -399,6 +389,9 @@
       <button type="button" class="copy-btn" onclick={onClose}>{t("common.close")} <kbd>esc</kbd></button>
     </span>
   </header>
+  {#if channelFormOpen}
+    <ChannelForm onClose={() => (channelFormOpen = false)} onSaved={channelCreated} />
+  {/if}
   <form class="form-grid" onsubmit={submit} novalidate>
     <label class="fld">
       <span>{t("ruleForm.name")}</span>
@@ -545,27 +538,16 @@
       <small id="rule-silence-help">{t("ruleForm.silenceHelp")}</small>
       {#if errors.silence}<em class="fld-err">{errors.silence}</em>{/if}
     </label>
-    <label class="fld">
-      <span>{t("ruleForm.channel")}</span>
-      <select bind:value={channel}>
-        <option value="log">{t("channel.log")}</option>
-        <option value="webhook">{t("channel.webhook")}</option>
-        <option value="email">{t("channel.email")}</option>
-        <option value="slack">{t("channel.slack")}</option>
-      </select>
-    </label>
-    {#if channel !== "log"}
-      <label class="fld">
-        <span>{targetLabel}</span>
-        <input
-          type={channel === "email" ? "text" : "url"}
-          bind:value={target}
-          placeholder={targetPlaceholder}
-          aria-invalid={errors.target ? "true" : undefined}
-        />
-        {#if errors.target}<em class="fld-err">{errors.target}</em>{/if}
-      </label>
-    {/if}
+    <ChannelPicker
+      channels={channelList}
+      selected={channelIds}
+      idPrefix="rule-channels"
+      legend={t("ruleForm.channel")}
+      error={errors.channels || channelsError}
+      legacy={legacyText}
+      onChange={(ids) => (channelIds = ids)}
+      onCreate={() => (channelFormOpen = true)}
+    />
     {#if rule}
       <label class="check wide">
         <input type="checkbox" bind:checked={enabled} />

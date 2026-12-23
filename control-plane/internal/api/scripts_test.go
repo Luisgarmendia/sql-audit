@@ -1,7 +1,9 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json"
+	"github.com/sqlaudit/control-plane/internal/store"
 	"io"
 	"log/slog"
 	"net/http"
@@ -9,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sqlaudit/control-plane/internal/api"
 )
@@ -152,4 +155,46 @@ func TestScriptsRequireAuthAndLoopbackHost(t *testing.T) {
 			t.Errorf("%s bad host = %d", target, w.Code)
 		}
 	}
+}
+
+func TestScriptsServerAuditUsesStoredExclusions(t *testing.T) {
+	e := scriptsEnv(t)
+	ctx := context.Background()
+	inst := "sql-01"
+	for _, r := range []store.ExclusionRule{
+		{Scope: "global", Field: "principal", Pattern: "svc_*", Enabled: true},
+		{Scope: "instance", InstanceID: &inst, Field: "database", Pattern: "tempdb", Enabled: true},
+		{Scope: "global", Field: "principal", Pattern: "disabled*", Enabled: false},
+		{Scope: "global", Field: "action", Pattern: "SELECT", Enabled: true},
+	} {
+		if _, err := e.st.CreateExclusion(ctx, r, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := e.do("GET", "/api/instances/sql-01/scripts/server-audit?exclude_principals=NT+SERVICE%5C*", "", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", w.Code, w.Body)
+	}
+	want := `WHERE server_principal_name NOT LIKE 'NT SERVICE\%' AND server_principal_name NOT LIKE 'svc[_]%' AND database_name NOT LIKE 'tempdb';`
+	body := w.Body.String()
+	if !strings.Contains(body, want) || !strings.Contains(body, "ALTER SERVER AUDIT [SqlAuditPlatform]") {
+		t.Errorf("predicate missing:\n%s", body)
+	}
+	if strings.Contains(stripSQLComments(body), "disabled") || strings.Contains(stripSQLComments(body), "SELECT'") {
+		t.Errorf("disabled or agent-side rule leaked into the predicate:\n%s", body)
+	}
+	// Other scripts are unchanged by exclusions.
+	if w := e.do("GET", "/api/instances/sql-01/scripts/verify", "", ""); w.Code != http.StatusOK || strings.Contains(w.Body.String(), "svc[_]") {
+		t.Errorf("verify status=%d body=%s", w.Code, w.Body)
+	}
+}
+
+func stripSQLComments(s string) string {
+	var b strings.Builder
+	for _, l := range strings.Split(s, "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(l), "--") {
+			b.WriteString(l + "\n")
+		}
+	}
+	return b.String()
 }

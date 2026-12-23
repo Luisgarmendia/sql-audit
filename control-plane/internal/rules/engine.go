@@ -21,13 +21,18 @@ type Engine struct {
 	// PublicURL is the optional public console base URL; when set, new-incident
 	// notifications link to the incident.
 	PublicURL string
-	store     *store.Store
-	notifiers map[string]Notifier // by rule notify_channel
+	// LogNotifier handles the rules that have no channels, which only log.
+	// Defaults to a LogNotifier on Logger.
+	LogNotifier Notifier
+	store       *store.Store
+	router      *Router
 }
 
-// NewEngine returns an engine that notifies through notifiers, keyed by channel.
-func NewEngine(s *store.Store, notifiers map[string]Notifier) *Engine {
-	return &Engine{Clock: time.Now, Logger: slog.Default(), store: s, notifiers: notifiers}
+// NewEngine returns an engine that delivers through router to the channels
+// linked to each rule (rule_channels). The legacy notify_channel and
+// notify_target columns of a rule are not read.
+func NewEngine(s *store.Store, router *Router) *Engine {
+	return &Engine{Clock: time.Now, Logger: slog.Default(), store: s, router: router}
 }
 
 // Evaluate runs every enabled rule at now. For each group with at least
@@ -119,19 +124,33 @@ func (e *Engine) incidentURL(id string) string {
 	return base + "/?view=alarms&incident=" + url.QueryEscape(id)
 }
 
-// notify delivers a notification, reporting whether it succeeded; failures are
-// logged and never returned.
+// notify delivers a notification to every channel of the rule, reporting
+// whether it reached at least one (a rule without channels only logs and counts
+// as notified); failures are recorded in the delivery history and logged, never
+// returned. Channels are served one after another, so a slow channel delays the
+// evaluation by its delivery budget.
 func (e *Engine) notify(ctx context.Context, n Notification) bool {
-	nt, ok := e.notifiers[n.Rule.NotifyChannel]
-	if !ok {
-		e.Logger.WarnContext(ctx, "no notifier for channel", "rule", n.Rule.Name, "channel", n.Rule.NotifyChannel)
+	ids, err := e.store.RuleChannelIDs(ctx, n.Rule.ID)
+	if err != nil {
+		e.Logger.ErrorContext(ctx, "list rule channels failed", "rule", n.Rule.Name, "err", err)
 		return false
 	}
-	if err := nt.Notify(ctx, n); err != nil {
-		e.Logger.ErrorContext(ctx, "notify failed", "rule", n.Rule.Name, "channel", n.Rule.NotifyChannel, "err", err)
+	if len(ids) == 0 {
+		var nt Notifier = LogNotifier{Logger: e.Logger}
+		if e.LogNotifier != nil {
+			nt = e.LogNotifier
+		}
+		if err := nt.Notify(ctx, n); err != nil {
+			e.Logger.ErrorContext(ctx, "notify failed", "rule", n.Rule.Name, "err", err)
+			return false
+		}
+		return true
+	}
+	if e.router == nil {
+		e.Logger.WarnContext(ctx, "no router for notification channels", "rule", n.Rule.Name)
 		return false
 	}
-	return true
+	return e.router.Send(ctx, SourceAlarm, n.IncidentID, ids, n).Sent > 0
 }
 
 // Run evaluates every interval until ctx is cancelled, returning ctx.Err().

@@ -142,3 +142,25 @@ func TestLoadSMTPCorruptErrorsNameRowNotValue(t *testing.T) {
 		})
 	}
 }
+
+func TestHealthNotifySettings(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openStorageTemp(t)
+	got, err := s.LoadHealthNotify(ctx)
+	if err != nil || got != (HealthNotify{Channel: "none"}) {
+		t.Fatalf("default = %+v, %v", got, err)
+	}
+	want := HealthNotify{Channel: "webhook", Target: "https://hooks.example.com/x"}
+	if err := s.SaveHealthNotify(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.LoadHealthNotify(ctx); err != nil || got != want {
+		t.Fatalf("load = %+v, %v", got, err)
+	}
+	if err := s.SaveHealthNotify(ctx, HealthNotify{Channel: "none"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.LoadHealthNotify(ctx); err != nil || got != (HealthNotify{Channel: "none"}) {
+		t.Fatalf("cleared = %+v, %v", got, err)
+	}
+}

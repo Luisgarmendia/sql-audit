@@ -94,7 +94,7 @@
               <kbd class="side-n" aria-hidden="true">{index + 1}</kbd>
             {/if}
             {#if badges[item.id] > 0}
-              <span class="side-badge" class:rail aria-label={t("nav.openBadge", { count: badges[item.id] })}>{badges[item.id] > 99 ? "99+" : badges[item.id]}</span>
+              <span class="side-badge" class:rail aria-label={t(item.id === "agents" ? "health.badgeAria" : "nav.openBadge", { count: badges[item.id] })}>{badges[item.id] > 99 ? "99+" : badges[item.id]}</span>
             {/if}
           </button>
         </li>

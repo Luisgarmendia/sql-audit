@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sqlaudit/control-plane/internal/auth"
+	"github.com/sqlaudit/control-plane/internal/health"
 	"github.com/sqlaudit/control-plane/internal/rules"
 	"github.com/sqlaudit/control-plane/internal/store"
 	"github.com/sqlaudit/control-plane/internal/update"
@@ -32,6 +33,7 @@ type Store interface {
 	ListInstances(ctx context.Context) ([]store.Instance, error)
 	ListDatabases(ctx context.Context, instanceID string) ([]store.Database, error)
 	ListAgents(ctx context.Context) ([]store.Agent, error)
+	ListAgentAuditHealth(ctx context.Context) (map[string][]store.AuditHealth, error)
 	GetAgent(ctx context.Context, agentID string) (store.Agent, error)
 	SetAgentUpdateTarget(ctx context.Context, agentID, target string) error
 	ClearAgentUpdateTarget(ctx context.Context, agentID string) error
@@ -40,6 +42,8 @@ type Store interface {
 	ExclusionStore
 	StorageStore
 	SMTPStore
+	HealthNotifyStore
+	NotificationChannelStore
 	SessionStore
 	LDAPStore
 	InventoryStore
@@ -55,6 +59,8 @@ type server struct {
 	smtp    *rules.SMTPSettings
 	smtpKey []byte
 	smtpMu  sync.Mutex // serialises smtp settings writes
+
+	router *rules.Router // notification channel delivery and its history (test endpoint)
 
 	updateStatus     func() update.Status
 	updateRefresh    func(context.Context) update.Status
@@ -78,7 +84,7 @@ var validCategories = map[string]bool{
 	"admin":      true,
 }
 
-const agentOnlineWindow = 2 * time.Minute
+const agentOnlineWindow = health.OnlineWindow
 
 // Option configures optional HTTP handler behavior.
 type Option func(*handlerOptions)
@@ -88,6 +94,7 @@ type handlerOptions struct {
 	dataDir          string
 	smtp             *rules.SMTPSettings
 	smtpKey          []byte
+	deliverer        *rules.Deliverer
 	dir              auth.Directory
 	now              func() time.Time
 	loginDelay       time.Duration
@@ -174,6 +181,13 @@ func WithSMTPSettings(live *rules.SMTPSettings, masterKey []byte) Option {
 	}
 }
 
+// WithDeliverer replaces the notification channel deliverer behind
+// POST /api/notification-channels/{id}/test (the default sends through the live
+// SMTP settings and a 5s HTTP client).
+func WithDeliverer(d *rules.Deliverer) Option {
+	return func(o *handlerOptions) { o.deliverer = d }
+}
+
 // NewHandler returns the HTTP handler exposing the JSON read API under /api/
 // and the embedded web UI at /. Every request must carry an allowed Host
 // header (loopback plus configured hosts) and every /api route requires
@@ -205,6 +219,9 @@ func newHandler(st Store, log *slog.Logger, deps *FactoryDeps, adminToken string
 	if len(o.smtpKey) == 0 && deps != nil {
 		o.smtpKey = deps.MasterKey
 	}
+	if o.deliverer == nil {
+		o.deliverer = rules.NewDeliverer(o.smtp)
+	}
 	if o.dir == nil {
 		o.dir = auth.NewLDAP()
 	}
@@ -215,6 +232,7 @@ func newHandler(st Store, log *slog.Logger, deps *FactoryDeps, adminToken string
 		o.loginDelay = defaultLoginFailureDelay
 	}
 	s := &server{store: st, log: log, factory: deps, version: version.Current(), dataDir: o.dataDir, smtp: o.smtp, smtpKey: o.smtpKey,
+		router:       &rules.Router{Store: st, Deliverer: o.deliverer, MasterKey: o.smtpKey, Logger: log, Now: o.now},
 		updateStatus: o.updateStatus, updateRefresh: o.updateRefresh, servedVersion: o.servedVersion, updateApplier: o.updateApplier, updateDownloader: o.updateDownloader,
 		dir: o.dir, now: o.now, throttle: auth.NewThrottle(), ipThrottle: auth.NewThrottleWithLimit(auth.ThrottleIPMaxFailures), loginDelay: o.loginDelay}
 	mux, policies := s.newMux()
@@ -265,6 +283,10 @@ func (s *server) routes() []route {
 		{"/api/backup", s.handleBackup, accessAdmin},
 		{"/api/settings/smtp", s.handleSMTPSettings, accessAdmin},
 		{"/api/settings/smtp/test", s.handleSMTPTest, accessAdmin},
+		{"/api/settings/health", s.handleHealthSettings, accessAdmin},
+		{"/api/notification-channels", s.handleNotificationChannels, accessAdmin},
+		{"/api/notification-channels/", s.handleNotificationChannelByID, accessAdmin},
+		{"/api/notification-deliveries", s.handleNotificationDeliveries, accessAdmin},
 		{"/api/settings/ldap", s.handleLDAPSettings, accessAdmin},
 		{"/api/settings/ldap/test", s.handleLDAPTest, accessAdmin},
 		{"/api/settings/ldap/groups", s.handleLDAPGroups, accessAdmin},
@@ -625,17 +647,18 @@ func (s *server) handleDatabases(w http.ResponseWriter, r *http.Request) {
 }
 
 type agentResponse struct {
-	ID              string  `json:"id"`
-	InstanceID      string  `json:"instance_id"`
-	Version         string  `json:"version"`
-	Status          string  `json:"status"`
-	Online          bool    `json:"online"`
-	LastSeenAt      *string `json:"last_seen_at"`
-	LatestVersion   string  `json:"latest_version"`
-	UpdateAvailable bool    `json:"update_available"`
-	Revoked         bool    `json:"revoked"`
-	RevokedAt       *string `json:"revoked_at"`
-	UpdateTarget    string  `json:"update_target"`
+	ID              string              `json:"id"`
+	InstanceID      string              `json:"instance_id"`
+	Version         string              `json:"version"`
+	Status          string              `json:"status"`
+	Online          bool                `json:"online"`
+	LastSeenAt      *string             `json:"last_seen_at"`
+	LatestVersion   string              `json:"latest_version"`
+	UpdateAvailable bool                `json:"update_available"`
+	Revoked         bool                `json:"revoked"`
+	RevokedAt       *string             `json:"revoked_at"`
+	UpdateTarget    string              `json:"update_target"`
+	Health          agentHealthResponse `json:"health"`
 }
 
 func isAgentOnline(lastSeen, now time.Time) bool {
@@ -655,6 +678,12 @@ func (s *server) handleAgents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
+	audits, err := s.store.ListAgentAuditHealth(r.Context())
+	if err != nil {
+		s.log.Error("list agent audit health failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
 	now := time.Now().UTC()
 	out := make([]agentResponse, 0, len(agents))
 	for _, a := range agents {
@@ -664,17 +693,19 @@ func (s *server) handleAgents(w http.ResponseWriter, r *http.Request) {
 			LatestVersion: s.version, UpdateAvailable: version.UpdateAvailable(a.Version, s.version),
 			Revoked: !a.RevokedAt.IsZero(), RevokedAt: formatTimePtr(a.RevokedAt),
 			UpdateTarget: a.UpdateTarget,
+			Health:       agentHealth(a, audits[a.ID], now),
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
 type overviewResponse struct {
-	EventCount       int64            `json:"event_count"`
-	EventsByCategory map[string]int64 `json:"events_by_category"`
-	AgentsOnline     int              `json:"agents_online"`
-	LastEventAt      *string          `json:"last_event_at"`
-	Version          string           `json:"version"`
+	EventCount       int64               `json:"event_count"`
+	EventsByCategory map[string]int64    `json:"events_by_category"`
+	AgentsOnline     int                 `json:"agents_online"`
+	AgentsHealth     agentsHealthSummary `json:"agents_health"`
+	LastEventAt      *string             `json:"last_event_at"`
+	Version          string              `json:"version"`
 }
 
 func (s *server) handleOverview(w http.ResponseWriter, r *http.Request) {
@@ -718,7 +749,7 @@ func (s *server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC()
-	online := 0
+	var allowed map[string]bool
 	if f.DatabaseName != "" {
 		dbs, err := s.store.ListDatabases(r.Context(), f.InstanceID)
 		if err != nil {
@@ -726,28 +757,39 @@ func (s *server) handleOverview(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "internal server error")
 			return
 		}
-		allowed := make(map[string]bool)
+		allowed = make(map[string]bool)
 		for _, d := range dbs {
 			if d.DatabaseName == f.DatabaseName {
 				allowed[d.InstanceID] = true
 			}
 		}
-		for _, a := range agents {
-			if allowed[a.InstanceID] && isAgentOnline(a.LastSeenAt, now) {
-				online++
-			}
+	}
+	audits, err := s.store.ListAgentAuditHealth(r.Context())
+	if err != nil {
+		s.log.Error("list agent audit health failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	online := 0
+	var healthSummary agentsHealthSummary
+	for _, a := range agents {
+		inScope := true
+		if allowed != nil {
+			inScope = allowed[a.InstanceID]
+		} else if f.InstanceID != "" {
+			inScope = a.InstanceID == f.InstanceID
 		}
-	} else if f.InstanceID != "" {
-		for _, a := range agents {
-			if a.InstanceID == f.InstanceID && isAgentOnline(a.LastSeenAt, now) {
-				online++
-			}
+		if !inScope {
+			continue
 		}
-	} else {
-		for _, a := range agents {
-			if isAgentOnline(a.LastSeenAt, now) {
-				online++
-			}
+		if isAgentOnline(a.LastSeenAt, now) {
+			online++
+		}
+		switch agentHealth(a, audits[a.ID], now).Status {
+		case health.StatusWarn:
+			healthSummary.Warn++
+		case health.StatusCritical:
+			healthSummary.Critical++
 		}
 	}
 	var last *string
@@ -755,7 +797,7 @@ func (s *server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		last = formatTimePtr(*lastEventAt)
 	}
 	writeJSON(w, http.StatusOK, overviewResponse{
-		EventCount: total, EventsByCategory: byCategory, AgentsOnline: online, LastEventAt: last,
+		EventCount: total, EventsByCategory: byCategory, AgentsOnline: online, AgentsHealth: healthSummary, LastEventAt: last,
 		Version: s.version,
 	})
 }

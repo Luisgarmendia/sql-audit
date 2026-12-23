@@ -211,6 +211,42 @@ func GlobToLike(pattern string) string {
 	return b.String()
 }
 
+// GlobToAuditLike translates a glob pattern (see GlobMatch) to a T-SQL LIKE
+// pattern for a SQL Server audit WHERE predicate, which has no ESCAPE clause:
+// '*' becomes '%', '?' becomes '_', and literal '%', '_' and '[' are written
+// "[%]", "[_]" and "[[]". Quotes are not doubled here; the caller does that
+// when it embeds the pattern in a string literal.
+func GlobToAuditLike(pattern string) string {
+	var b strings.Builder
+	for _, t := range parseGlob(pattern) {
+		switch {
+		case t.kind == '*':
+			b.WriteByte('%')
+		case t.kind == '?':
+			b.WriteByte('_')
+		case t.lit == '%' || t.lit == '_' || t.lit == '[':
+			b.WriteByte('[')
+			b.WriteRune(t.lit)
+			b.WriteByte(']')
+		default:
+			b.WriteRune(t.lit)
+		}
+	}
+	return b.String()
+}
+
+// ServerSideExclusionField reports whether rules on field can be pushed into
+// the SQL Server audit WHERE predicate. client_host and action stay in the
+// agent: host_name is not reliably populated for every event and action is
+// matched against the agent's own canonical action names.
+func ServerSideExclusionField(field string) bool {
+	switch field {
+	case "principal", "database", "application", "object":
+		return true
+	}
+	return false
+}
+
 func validateExclusionField(field string) error {
 	if _, ok := exclusionColumns[field]; !ok {
 		return invalidExclusion("field must be one of %s", strings.Join(ExclusionFields, ", "))

@@ -2,14 +2,42 @@
   import { fmtExact, fmtRelative } from "./format.js";
   import { t } from "./i18n.svelte.js";
   import { auth } from "./auth.svelte.js";
+  import { fmtBytes } from "./format.js";
+  import { filterAgentsByInstance, healthStatus, reasonDescriptor } from "./agentHealth.js";
+  import HealthChip from "./HealthChip.svelte";
 
   let ro = $derived(auth.role === "viewer");
 
-  let { rows, loading, now, onUpdate, onRevoke, onCerts } = $props();
+  let { rows, loading, now, onUpdate, onRevoke, onCerts, instanceFilter = "", onClearFilter } = $props();
+
+  let shown = $derived(filterAgentsByInstance(rows, instanceFilter));
+  let expanded = $state({});
+
+  function toggleExpanded(id) {
+    expanded = { ...expanded, [id]: !expanded[id] };
+  }
+
+  function reasonText(reason, audits) {
+    const d = reasonDescriptor(reason, audits);
+    if (d.key === null) return d.text;
+    return t(d.key, { ...d.vars, size: d.bytes === null ? "" : fmtBytes(d.bytes) });
+  }
+
+  function lagText(seconds) {
+    return typeof seconds === "number"
+      ? t("health.audit.minutes", { minutes: Math.round(seconds / 60) })
+      : t("health.audit.unmeasured");
+  }
 
   const skeletonRows = Array.from({ length: 5 });
 </script>
 
+{#if instanceFilter}
+  <p class="agents-filter" role="status">
+    {t("health.filteredBy", { id: instanceFilter })}
+    <button type="button" class="copy-btn" onclick={() => onClearFilter?.()}>{t("health.clearFilter")}</button>
+  </p>
+{/if}
 <div class="table-wrap">
   <table class="deck agents-deck" aria-busy={loading}>
     <caption class="sr-only">{t("agents.caption")}</caption>
@@ -20,6 +48,7 @@
         <th>{t("agents.thStatus")}</th>
         <th>{t("agents.thLastSeen")}</th>
         <th>{t("agents.thVersion")}</th>
+        <th>{t("health.column")}</th>
         <th>{t("agents.thState")}</th>
         <th class="col-actions">{t("agents.thActions")}</th>
       </tr>
@@ -28,27 +57,30 @@
       {#if rows === null && loading}
         {#each skeletonRows as _, index (index)}
           <tr class="skeleton-row" aria-hidden="true">
-            {#each Array.from({ length: 7 }) as _, cell (cell)}
+            {#each Array.from({ length: 8 }) as _, cell (cell)}
               <td><span class="skeleton-bar short"></span></td>
             {/each}
           </tr>
         {/each}
       {:else if rows === null}
         <tr class="empty-row">
-          <td colspan="7">
+          <td colspan="8">
             <p>{t("agents.unable")}</p>
             <p>{t("common.retryHint")}</p>
           </td>
         </tr>
-      {:else if rows.length === 0}
+      {:else if shown.length === 0}
         <tr class="empty-row">
-          <td colspan="7">
+          <td colspan="8">
             <p>{t("agents.none")}</p>
             <p>{t("agents.noneHint")}</p>
           </td>
         </tr>
       {:else}
-        {#each rows as agent (agent.id)}
+        {#each shown as agent (agent.id)}
+          {@const hs = healthStatus(agent)}
+          {@const audits = Array.isArray(agent.health?.audits) ? agent.health.audits : []}
+          {@const reasons = Array.isArray(agent.health?.reasons) ? agent.health.reasons : []}
           <tr>
             <td class="c-action">{agent.id}</td>
             <td class="c-dim">{agent.instance_id || "—"}</td>
@@ -80,6 +112,19 @@
                   </span>
                 {/if}
               </span>
+            </td>
+            <td>
+              <HealthChip status={hs} />
+              <button
+                type="button"
+                class="copy-btn health-toggle"
+                aria-expanded={Boolean(expanded[agent.id])}
+                aria-controls={"health-" + agent.id}
+                onclick={() => toggleExpanded(agent.id)}
+              >{expanded[agent.id] ? t("health.hide") : t("health.details")}</button>
+              {#if reasons.length > 0}
+                <span class="c-faint health-main">{reasonText(reasons[0], audits)}</span>
+              {/if}
             </td>
             <td class="c-dim">{agent.status || "—"}</td>
             <td class="col-actions">
@@ -120,8 +165,89 @@
               </span>
             </td>
           </tr>
+          {#if expanded[agent.id]}
+            <tr class="health-detail" id={"health-" + agent.id}>
+              <td colspan="8">
+                <p>
+                  <b>{t("health.reportedAt")}:</b>
+                  {#if agent.health?.reported_at}
+                    <time datetime={agent.health.reported_at} title={fmtExact(agent.health.reported_at)}>{fmtRelative(agent.health.reported_at, now)}</time>
+                  {:else}
+                    {t("health.neverReported")}
+                  {/if}
+                </p>
+                {#if reasons.length > 0}
+                  <p><b>{t("health.reasons")}:</b></p>
+                  <ul>
+                    {#each reasons as reason, index (index)}
+                      <li>{reasonText(reason, audits)}{reason.path ? " · " + reason.path : ""}</li>
+                    {/each}
+                  </ul>
+                {/if}
+                <p><b>{t("health.audits")}:</b></p>
+                {#if audits.length === 0}
+                  <p class="c-faint">{t("health.noAudits")}</p>
+                {:else}
+                  <table class="deck health-audits">
+                    <thead>
+                      <tr>
+                        <th>{t("health.audit.path")}</th>
+                        <th>{t("health.audit.name")}</th>
+                        <th>{t("health.audit.enabled")}</th>
+                        <th>{t("health.audit.status")}</th>
+                        <th>{t("health.audit.lag")}</th>
+                        <th>{t("health.audit.disk")}</th>
+                        <th>{t("health.audit.lastError")}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {#each audits as audit, index (index)}
+                        <tr>
+                          <td class="mono">{audit.path || "—"}</td>
+                          <td>{audit.audit_name || "—"}</td>
+                          <td>{audit.enabled === true ? t("health.audit.yes") : audit.enabled === false ? t("health.audit.no") : t("health.audit.unmeasured")}</td>
+                          <td>{audit.status_desc || t("health.audit.unmeasured")}</td>
+                          <td>{lagText(audit.lag_seconds)}</td>
+                          <td>{typeof audit.disk_free_bytes === "number" ? fmtBytes(audit.disk_free_bytes) : t("health.audit.unmeasured")}</td>
+                          <td>{audit.last_error ? (audit.last_error.code ? audit.last_error.code + ": " : "") + (audit.last_error.message || "") : t("health.audit.unmeasured")}</td>
+                        </tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                {/if}
+              </td>
+            </tr>
+          {/if}
         {/each}
       {/if}
     </tbody>
   </table>
 </div>
+
+<style>
+  .agents-filter {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0 0 6px;
+    font-size: 11px;
+  }
+  .health-toggle {
+    margin-left: 6px;
+  }
+  .health-main {
+    display: block;
+    font-size: 10.5px;
+  }
+  .health-detail td {
+    background: var(--bg-3);
+    font-size: 11px;
+  }
+  .health-detail p {
+    margin: 2px 0;
+  }
+  .health-detail ul {
+    margin: 2px 0 6px;
+    padding-left: 18px;
+  }
+</style>
