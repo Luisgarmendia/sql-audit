@@ -220,6 +220,31 @@ pub struct Event {
     pub raw: String,
 }
 
+/// One audit record of a split statement, as `GET /api/events/{id}` returns it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct EventPart {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub sequence_no: u64,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub statement: String,
+    #[serde(default)]
+    pub is_this: bool,
+}
+
+/// `GET /api/events/{id}`: the event plus the statement reconstructed from
+/// every contiguous part of the same `occurred_at` and `session_id`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct EventDetail {
+    #[serde(flatten)]
+    pub event: Event,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub parts: Vec<EventPart>,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub joined_statement: String,
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct Overview {
     #[serde(default)]
@@ -1631,6 +1656,14 @@ pub struct IncidentDetail {
     pub activity: Vec<IncidentActivity>,
     #[serde(default, deserialize_with = "null_to_empty_vec")]
     pub notes: Vec<IncidentNote>,
+    /// Distinct statements among the related events (audit parts sharing
+    /// `occurred_at` and `session_id` count once).
+    #[serde(default)]
+    pub distinct_statements: i64,
+    #[serde(default)]
+    pub acknowledged_at: Option<String>,
+    #[serde(default)]
+    pub resolved_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1679,6 +1712,8 @@ pub struct IncidentBreakdown {
     #[serde(default)]
     pub total: i64,
     #[serde(default)]
+    pub distinct_statements: i64,
+    #[serde(default)]
     pub tops: IncidentTops,
     #[serde(default)]
     pub series: IncidentSeries,
@@ -1689,6 +1724,15 @@ where
     D: Deserializer<'de>,
 {
     Option::<BTreeMap<String, String>>::deserialize(deserializer).map(Option::unwrap_or_default)
+}
+
+pub fn event_detail_path(id: &str) -> String {
+    format!("/api/events/{}", encode_query_value(id))
+}
+
+pub fn parse_event_detail(body: &[u8]) -> Result<EventDetail, String> {
+    serde_json::from_slice(body)
+        .map_err(|err| format!("Respuesta de detalle de evento no válida: {err}"))
 }
 
 pub fn parse_incident_detail(body: &[u8]) -> Result<IncidentDetail, String> {
@@ -3075,6 +3119,21 @@ pub fn fetch_events(
     let agent = tls.agent(Duration::from_secs(3));
     let now = Utc::now();
     get_json(&agent, base, token, &events_path(filters, now, offset))
+}
+
+const EVENT_READ_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// `GET /api/events/{id}`: the event plus the statement reconstructed from
+/// its contiguous audit parts.
+pub fn fetch_event_detail(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    id: &str,
+) -> Result<EventDetail, String> {
+    let path = event_detail_path(id);
+    let bytes = send_request(base, token, tls, "GET", &path, None, EVENT_READ_TIMEOUT)?;
+    parse_event_detail(&bytes)
 }
 
 /// Fetches one page of agent logs. `path` comes from the Logs view query
@@ -6223,6 +6282,34 @@ mod tests {
     }
 
     #[test]
+    fn event_detail_parses_parts_and_joined_statement() {
+        let body = br#"{"id":"p2","occurred_at":"t","received_at":"t","instance_id":"i","engine":"e","category":"c","action":"a","principal":"p","success":true,"severity":"s","session_id":"s","sequence_no":2,"raw":"{}","parts":[{"id":"p1","sequence_no":1,"statement":"A","is_this":false},{"id":"p2","sequence_no":2,"statement":"B","is_this":true}],"joined_statement":"A\nB"}"#;
+        let detail = parse_event_detail(body).unwrap();
+        assert_eq!(detail.event.id, "p2");
+        assert_eq!(detail.parts.len(), 2);
+        assert!(!detail.parts[0].is_this);
+        assert!(detail.parts[1].is_this);
+        assert_eq!(detail.parts[1].sequence_no, 2);
+        assert_eq!(detail.joined_statement, "A\nB");
+    }
+
+    #[test]
+    fn event_detail_tolerates_null_parts_and_rejects_garbage() {
+        let body = br#"{"id":"p1","occurred_at":"t","received_at":"t","instance_id":"i","engine":"e","category":"c","action":"a","principal":"p","success":true,"severity":"s","session_id":"s","sequence_no":1,"raw":"{}","parts":null,"joined_statement":null}"#;
+        let detail = parse_event_detail(body).unwrap();
+        assert!(detail.parts.is_empty());
+        assert_eq!(detail.joined_statement, "");
+        let err = parse_event_detail(b"nope").unwrap_err();
+        assert!(err.contains("detalle de evento"), "{err}");
+    }
+
+    #[test]
+    fn event_detail_path_encodes_the_id() {
+        assert_eq!(event_detail_path("a b/c"), "/api/events/a%20b%2Fc");
+        assert_eq!(event_detail_path("evt-1"), "/api/events/evt-1");
+    }
+
+    #[test]
     fn overview_version_is_optional_and_tolerant() {
         let overview: Overview =
             serde_json::from_str(r#"{"event_count":1,"version":"0.1.6"}"#).unwrap();
@@ -7155,6 +7242,8 @@ mod incident_detail_tests {
         "group":{"principal":"ZAMORANO\\x","client_host":"172.16.1.9"},
         "range":{"from":"2026-03-05T09:50:00Z","to":"2026-03-05T10:20:00Z"},
         "notified_at":"2026-03-05T10:01:00Z",
+        "acknowledged_at":"2026-03-05T10:05:00Z","resolved_at":null,
+        "distinct_statements":4,
         "activity":[{"type":"opened","by":"sistema","at":"2026-03-05T10:00:00Z"},
                     {"type":"acknowledged","by":null,"at":"2026-03-05T10:05:00Z"}],
         "notes":[{"id":"n1","author":"ana","text":"revisando","created_at":"2026-03-05T10:06:00Z"}]
@@ -7184,6 +7273,12 @@ mod incident_detail_tests {
         assert_eq!(detail.activity[0].by.as_deref(), Some("sistema"));
         assert_eq!(detail.notes[0].author, "ana");
         assert_eq!(detail.notes[0].text, "revisando");
+        assert_eq!(detail.distinct_statements, 4);
+        assert_eq!(
+            detail.acknowledged_at.as_deref(),
+            Some("2026-03-05T10:05:00Z")
+        );
+        assert_eq!(detail.resolved_at, None);
     }
 
     #[test]
@@ -7203,7 +7298,7 @@ mod incident_detail_tests {
     #[test]
     fn breakdown_parses_tops_and_series() {
         let breakdown = parse_incident_breakdown(
-            br#"{"range":{"from":"a","to":"b"},"total":9,
+            br#"{"range":{"from":"a","to":"b"},"total":9,"distinct_statements":6,
                 "tops":{"actions":[{"value":"LOGIN_FAILED","count":9}],"objects":null,
                         "databases":[],"client_hosts":[{"value":"h","count":4}],"principals":[]},
                 "series":{"bucket_seconds":60,"threshold":5,
@@ -7211,6 +7306,7 @@ mod incident_detail_tests {
         )
         .unwrap();
         assert_eq!(breakdown.total, 9);
+        assert_eq!(breakdown.distinct_statements, 6);
         assert_eq!(breakdown.tops.actions[0].value, "LOGIN_FAILED");
         assert_eq!(breakdown.tops.client_hosts[0].count, 4);
         assert!(breakdown.tops.objects.is_empty());
