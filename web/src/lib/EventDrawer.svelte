@@ -1,5 +1,7 @@
 <script>
   import { onDestroy } from "svelte";
+  import { auth } from "./auth.svelte.js";
+  import ExclusionBuilder from "./ExclusionBuilder.svelte";
   import { categoryLabel } from "./constants.js";
   import { displayZone, fmtDateTime, fmtIso, fmtRelative, prettyJSON } from "./format.js";
   import { t } from "./i18n.svelte.js";
@@ -12,6 +14,8 @@
   let copied = $state("");
   let copyTimer = null;
   let showJoined = $state(false);
+  let excluding = $state(false);
+  let excluded = $state("");
 
   let prettyRaw = $derived.by(() => prettyJSON(event?.raw));
   let outcomeOk = $derived(Boolean(event?.success));
@@ -135,6 +139,21 @@
           </div>
         {/each}
       </dl>
+
+      <div class="excl-event">
+        {#if excluding}
+          <ExclusionBuilder {event} range="7d" onSaved={(rule) => { excluded = rule; excluding = false; }} onCancel={() => (excluding = false)} />
+        {:else}
+          <button
+            type="button"
+            class="copy-btn"
+            disabled={auth.role === "viewer" || loading}
+            title={auth.role === "viewer" ? t("auth.needsAdmin") : undefined}
+            onclick={() => { excluded = ""; excluding = true; }}
+          >{t("excl.open")}</button>
+          {#if excluded}<span class="form-ok" role="status">{t("excl.saved", { rule: excluded })}</span>{/if}
+        {/if}
+      </div>
 
       <div class="raw-block">
         <div class="raw-head">

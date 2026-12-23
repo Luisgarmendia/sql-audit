@@ -3155,3 +3155,18 @@ tr.inc-row:focus-visible td.col-actions {
   line-height: 14px;
   padding: 0 3px;
 }
+
+/* ---------- Combined exclusion rules ---------- */
+.excl-builder { padding: 8px 12px; font-size: 11.5px; }
+.excl-builder p, .excl-builder ul { margin: 6px 0; }
+.excl-rows, .excl-conds { list-style: none; margin: 0; padding: 0; }
+.excl-row { display: grid; grid-template-columns: minmax(110px, 180px) minmax(0, 1fr) auto; gap: 8px; margin-bottom: 4px; }
+.excl-choices { display: flex; flex-direction: column; gap: 4px; border: 1px solid var(--line-2); }
+.excl-name { display: inline-block; min-width: 90px; color: var(--muted); }
+.excl-readback, .excl-choices .mono { overflow-wrap: anywhere; }
+.excl-conds { display: flex; flex-wrap: wrap; gap: 2px 8px; max-width: 70ch; }
+.excl-cond { overflow-wrap: anywhere; }
+.excl-who span, .excl-line { display: block; }
+.excl-warn { color: var(--fail); }
+.excl-events { list-style: none; padding: 0; }
+.excl-event { grid-column: 1 / -1; }
