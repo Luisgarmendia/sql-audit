@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// maxAlarmInValues caps the values of an in or not_in operator in an alarm filter.
+// maxAlarmInValues caps the values of a list operator in an alarm filter.
 const maxAlarmInValues = 20
 
 // maxAlarmConditions caps the operator array of one text filter value.
@@ -16,7 +16,7 @@ const maxAlarmConditions = 8
 
 // alarmTextOperatorNames lists the text operators in canonical order.
 var alarmTextOperatorNames = []string{"eq", "contains", "prefix", "suffix", "ne", "in",
-	"not_contains", "not_prefix", "not_suffix", "not_in"}
+	"not_contains", "not_prefix", "not_suffix", "not_in", "contains_any"}
 
 // AlarmTextOp is one operator object of a text filter value. Exactly one
 // field is set.
@@ -31,6 +31,8 @@ type AlarmTextOp struct {
 	NotPrefix   *string  `json:"not_prefix,omitempty"`
 	NotSuffix   *string  `json:"not_suffix,omitempty"`
 	NotIn       []string `json:"not_in,omitempty"`
+	// ContainsAny matches text containing at least one of the values.
+	ContainsAny []string `json:"contains_any,omitempty"`
 }
 
 // operators returns the names of the set operator fields, in canonical order.
@@ -49,6 +51,7 @@ func (o AlarmTextOp) operators() []string {
 		{"not_prefix", o.NotPrefix != nil},
 		{"not_suffix", o.NotSuffix != nil},
 		{"not_in", o.NotIn != nil},
+		{"contains_any", o.ContainsAny != nil},
 	}
 	var names []string
 	for _, x := range set {
@@ -163,7 +166,7 @@ func parseAlarmTextOp(raw map[string]json.RawMessage) (AlarmTextOp, error) {
 			case "not_suffix":
 				op.NotSuffix = &v
 			}
-		case "in", "not_in":
+		case "in", "not_in", "contains_any":
 			if string(bytes.TrimSpace(val)) == "null" {
 				return AlarmTextOp{}, fmt.Errorf("operator %q must be an array of strings", name)
 			}
@@ -171,10 +174,13 @@ func parseAlarmTextOp(raw map[string]json.RawMessage) (AlarmTextOp, error) {
 			if err := json.Unmarshal(val, &vs); err != nil {
 				return AlarmTextOp{}, fmt.Errorf("operator %q must be an array of strings", name)
 			}
-			if name == "in" {
+			switch name {
+			case "in":
 				op.In = vs
-			} else {
+			case "not_in":
 				op.NotIn = vs
+			default:
+				op.ContainsAny = vs
 			}
 		default:
 			return AlarmTextOp{}, fmt.Errorf("unknown operator %q", name)
@@ -411,12 +417,16 @@ func validateAlarmTextMatch(key string, m *AlarmTextMatch) error {
 			if err := validateAlarmInValues(key, name, op.NotIn); err != nil {
 				return err
 			}
+		case "contains_any":
+			if err := validateAlarmInValues(key, name, op.ContainsAny); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
-// validateAlarmInValues checks the list of an in or not_in operator.
+// validateAlarmInValues checks the list of an in, not_in or contains_any operator.
 func validateAlarmInValues(key, name string, values []string) error {
 	if len(values) == 0 {
 		return fmt.Errorf("%w: filter key %q: %s needs at least one value", ErrInvalidAlarmRule, key, name)
@@ -495,6 +505,14 @@ func addAlarmTextOpCondition(conds []string, args []any, col string, op AlarmTex
 	case op.In != nil:
 		ph, vs := alarmTextPlaceholders(op.In)
 		add(col+" IN ("+ph+")", vs...)
+	case op.ContainsAny != nil:
+		likes := make([]string, len(op.ContainsAny))
+		vs := make([]any, len(op.ContainsAny))
+		for i, v := range op.ContainsAny {
+			likes[i] = like
+			vs[i] = "%" + escapeLike(strings.ToLower(v)) + "%"
+		}
+		add("("+strings.Join(likes, " OR ")+")", vs...)
 	case op.Ne != nil:
 		negated(col+" <> ?", strings.ToLower(*op.Ne))
 	case op.NotContains != nil:

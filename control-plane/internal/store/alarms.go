@@ -27,6 +27,9 @@ var (
 	ErrIncidentActive = errors.New("incident already active for rule and group key")
 	// ErrInvalidAlarmRule is wrapped by every alarm rule validation failure.
 	ErrInvalidAlarmRule = errors.New("invalid alarm rule")
+	// ErrTemplateActive is returned by CreateRule when a rule of that catalog
+	// template already exists.
+	ErrTemplateActive = errors.New("alarm template already active")
 	// ErrInvalidAlarmRange is returned by PreviewAlarmRule for an unknown range.
 	ErrInvalidAlarmRange = errors.New("invalid alarm range")
 )
@@ -59,6 +62,9 @@ type AlarmRule struct {
 	NotifyTarget   string
 	Enabled        bool
 	CreatedAt      time.Time
+	// TemplateID is the catalog template the rule was activated from, or "".
+	// It is set on create only; UpdateRule keeps the stored value.
+	TemplateID string
 }
 
 // Incident is an alarm occurrence for one rule and group key.
@@ -181,10 +187,14 @@ func (s *Store) CreateRule(ctx context.Context, r AlarmRule, now time.Time) (Ala
 	}
 	r.ID, r.CreatedAt = id, now.UTC()
 	_, err = s.db.ExecContext(ctx, `INSERT INTO alarm_rules (id, name, filter, group_by, threshold,
-		window_seconds, silence_minutes, notify_channel, notify_target, enabled, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		window_seconds, silence_minutes, notify_channel, notify_target, enabled, created_at, template_key)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.ID, r.Name, string(filter), string(groupBy), r.Threshold, r.WindowSeconds, r.SilenceMinutes,
-		r.NotifyChannel, r.NotifyTarget, r.Enabled, r.CreatedAt.Format(timeLayout))
+		r.NotifyChannel, r.NotifyTarget, r.Enabled, r.CreatedAt.Format(timeLayout), nullIfEmpty(r.TemplateID))
+	// ids are random, so only the template index can be violated
+	if r.TemplateID != "" && isUniqueViolation(err) {
+		return AlarmRule{}, fmt.Errorf("create alarm rule from template %s: %w", r.TemplateID, ErrTemplateActive)
+	}
 	if err != nil {
 		return AlarmRule{}, fmt.Errorf("create alarm rule %s: %w", r.Name, err)
 	}
@@ -235,7 +245,7 @@ func (s *Store) GetRule(ctx context.Context, id string) (AlarmRule, error) {
 
 func (s *Store) queryRules(ctx context.Context, where string, args ...any) ([]AlarmRule, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, name, filter, group_by, threshold, window_seconds,
-		silence_minutes, notify_channel, notify_target, enabled, created_at FROM alarm_rules `+where+` ORDER BY created_at, id`, args...)
+		silence_minutes, notify_channel, notify_target, enabled, created_at, COALESCE(template_key, '') FROM alarm_rules `+where+` ORDER BY created_at, id`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list alarm rules: %w", err)
 	}
@@ -245,7 +255,7 @@ func (s *Store) queryRules(ctx context.Context, where string, args ...any) ([]Al
 		var r AlarmRule
 		var filter, groupBy, created string
 		if err := rows.Scan(&r.ID, &r.Name, &filter, &groupBy, &r.Threshold, &r.WindowSeconds,
-			&r.SilenceMinutes, &r.NotifyChannel, &r.NotifyTarget, &r.Enabled, &created); err != nil {
+			&r.SilenceMinutes, &r.NotifyChannel, &r.NotifyTarget, &r.Enabled, &created, &r.TemplateID); err != nil {
 			return nil, fmt.Errorf("scan alarm rule: %w", err)
 		}
 		if err := json.Unmarshal([]byte(filter), &r.Filter); err != nil {

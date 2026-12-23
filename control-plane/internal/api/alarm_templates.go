@@ -1,0 +1,153 @@
+package api
+
+import (
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sqlaudit/control-plane/internal/rules"
+	"github.com/sqlaudit/control-plane/internal/store"
+)
+
+type alarmTemplateResponse struct {
+	Key           string                `json:"key"`
+	Name          rules.Localized       `json:"name"`
+	Explanation   rules.Localized       `json:"explanation"`
+	Severity      string                `json:"severity"`
+	Filter        alarmFilterJSON       `json:"filter"`
+	GroupBy       []string              `json:"group_by"`
+	Threshold     int                   `json:"threshold"`
+	WindowSeconds int                   `json:"window_seconds"`
+	Categories    []string              `json:"categories"`
+	Inputs        []rules.TemplateInput `json:"inputs"`
+	Active        bool                  `json:"active"`
+	RuleID        *string               `json:"rule_id"`
+	RuleEnabled   *bool                 `json:"rule_enabled"`
+	CoverageGaps  []coverageGapResponse `json:"coverage_gaps"`
+}
+
+// coverageGapResponse is an instance that does not collect every category a
+// template needs, so the alarm would miss its events.
+type coverageGapResponse struct {
+	InstanceID        string   `json:"instance_id"`
+	MissingCategories []string `json:"missing_categories"`
+}
+
+type templateRequest struct {
+	rules.TemplateInputs
+	ChannelIDs []string `json:"channel_ids"`
+	// Range applies to preview only.
+	Range string `json:"range"`
+}
+
+func (s *server) handleAlarmTemplates(w http.ResponseWriter, r *http.Request) {
+	if !requireGET(w, r) {
+		return
+	}
+	stored, err := s.store.ListRules(r.Context())
+	if err != nil {
+		s.internalError(w, "list alarm rules failed", err)
+		return
+	}
+	categories, err := s.store.ListInstanceCategories(r.Context())
+	if err != nil {
+		s.internalError(w, "list instance categories failed", err)
+		return
+	}
+	active := make(map[string]store.AlarmRule, len(stored))
+	for _, x := range stored {
+		if x.TemplateID != "" {
+			active[x.TemplateID] = x
+		}
+	}
+	catalog := rules.Catalog()
+	out := make([]alarmTemplateResponse, 0, len(catalog))
+	for _, t := range catalog {
+		resp := alarmTemplateResponse{
+			Key: t.ID, Name: t.Name, Explanation: t.Explanation, Severity: t.Severity,
+			Filter: t.Filter, GroupBy: t.GroupBy, Threshold: t.Threshold, WindowSeconds: t.WindowSeconds,
+			Categories: t.Categories, Inputs: t.Inputs(), CoverageGaps: coverageGaps(t.Categories, categories),
+		}
+		if x, ok := active[t.ID]; ok {
+			resp.Active, resp.RuleID, resp.RuleEnabled = true, &x.ID, &x.Enabled
+		}
+		out = append(out, resp)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// coverageGaps compares the categories a template needs with those each
+// instance is configured to collect. As for the agent, a list without any
+// known category collects all of them.
+func coverageGaps(needed []string, instances map[string]string) []coverageGapResponse {
+	out := []coverageGapResponse{}
+	for _, id := range slices.Sorted(maps.Keys(instances)) {
+		var collected []string
+		for _, part := range strings.Split(instances[id], ",") {
+			if name := strings.TrimSpace(part); validCategories[name] {
+				collected = append(collected, name)
+			}
+		}
+		if len(collected) == 0 {
+			continue
+		}
+		var missing []string
+		for _, c := range needed {
+			if !slices.Contains(collected, c) {
+				missing = append(missing, c)
+			}
+		}
+		if len(missing) > 0 {
+			out = append(out, coverageGapResponse{InstanceID: id, MissingCategories: missing})
+		}
+	}
+	return out
+}
+
+// handleAlarmTemplateAction serves POST /api/alarm-templates/{key}/preview and
+// /activate.
+func (s *server) handleAlarmTemplateAction(w http.ResponseWriter, r *http.Request) {
+	id, action, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/api/alarm-templates/"), "/")
+	if action != "preview" && action != "activate" {
+		s.handleNotFound(w, r)
+		return
+	}
+	if r.Method != http.MethodPost {
+		methodNotAllowed(w, http.MethodPost)
+		return
+	}
+	t, ok := rules.FindTemplate(id)
+	if !ok {
+		writeError(w, http.StatusNotFound, "alarm template not found")
+		return
+	}
+	var req templateRequest
+	if !decodeJSONBody(w, r, &req) {
+		return
+	}
+	if req.SilenceMinutes < 0 {
+		writeError(w, http.StatusBadRequest, "silence_minutes must be non-negative")
+		return
+	}
+	rule, err := t.Rule(req.TemplateInputs)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if action == "preview" {
+		p, err := s.store.PreviewAlarmRule(r.Context(), rule, req.Range, time.Now())
+		if err != nil {
+			s.alarmPreviewErr(w, err, "preview alarm template failed")
+			return
+		}
+		writeJSON(w, http.StatusOK, toAlarmPreviewResponse(rule, p))
+		return
+	}
+	plan, ok := s.planRuleNotify(w, r, "log", "", req.ChannelIDs)
+	if !ok {
+		return
+	}
+	s.createRule(w, r, rule, plan)
+}

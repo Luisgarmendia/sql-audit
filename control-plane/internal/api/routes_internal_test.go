@@ -41,6 +41,8 @@ var routePolicy = map[string]struct{ public, viewerGET, viewerPOST bool }{
 	"/api/reports/decisions/":          {},
 	"/api/alarm-rules":                 {viewerGET: true},
 	"/api/alarm-rules/":                {viewerGET: true},
+	"/api/alarm-templates":             {viewerGET: true},
+	"/api/alarm-templates/":            {viewerGET: true},
 	"/api/incidents":                   {viewerGET: true},
 	"/api/incidents/":                  {viewerGET: true},
 	"/api/exclusions":                  {viewerGET: true},
