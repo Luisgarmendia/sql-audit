@@ -15,7 +15,7 @@
 
   let prettyRaw = $derived.by(() => prettyJSON(event?.raw));
   let outcomeOk = $derived(Boolean(event?.success));
-  let extraFacts = $derived(rawFacts(event?.raw, event?.principal));
+  let extraFacts = $derived(rawFacts(event?.raw, event?.principal, event?.action));
   let statement = $derived(statementInfo(event?.statement));
   let parts = $derived(partsSummary(event));
 
@@ -131,7 +131,7 @@
         {#each extraFacts as fact (fact.id)}
           <div>
             <dt>{t("event.facts." + fact.id)}</dt>
-            <dd>{fact.value}</dd>
+            <dd>{fact.key ? t(fact.key) : fact.value}</dd>
           </div>
         {/each}
       </dl>
