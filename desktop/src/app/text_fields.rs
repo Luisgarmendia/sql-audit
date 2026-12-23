@@ -139,6 +139,21 @@ macro_rules! field_slot {
                     &$($m)? $this.reports.custom_to_edit,
                     EditOpts::default(),
                 )),
+                reports_view::FIELD_TIMEZONE => Some((
+                    &$($m)? $this.reports.timezone_draft,
+                    &$($m)? $this.reports.timezone_edit,
+                    EditOpts::default(),
+                )),
+                reports_view::FIELD_DBA => Some((
+                    &$($m)? $this.reports.dba_draft,
+                    &$($m)? $this.reports.dba_edit,
+                    EditOpts::default(),
+                )),
+                reports_view::FIELD_SUBJECT => Some((
+                    &$($m)? $this.reports.subject_draft,
+                    &$($m)? $this.reports.subject_edit,
+                    EditOpts::default(),
+                )),
                 _ => None,
             },
             FieldId::ReportComment => $this.reports.decision_form.$as().map(|form| {

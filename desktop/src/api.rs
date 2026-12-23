@@ -4349,12 +4349,16 @@ impl ReportFormat {
     }
 }
 
-/// Filters shared by the report endpoints. `from`/`to` are the range bar and
-/// `instance` its instance filter; the rest belongs to one report kind.
+/// Filters shared by the report endpoints. `range` (or `from`/`to`),
+/// `instance` and `timezone` come from the range bar; the rest belongs to one
+/// report kind.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReportQuery {
     pub from: String,
     pub to: String,
+    /// Named range (`today`, `7d`, `30d`); the server resolves it and rejects
+    /// it together with `from`/`to`.
+    pub range: Option<String>,
     pub instance: Option<String>,
     pub principal: Option<String>,
     pub preset: Option<String>,
@@ -4364,9 +4368,14 @@ pub struct ReportQuery {
 
 impl ReportQuery {
     fn range_params(&self, query: &mut Vec<String>) {
-        push_param(query, "from", Some(self.from.as_str()));
-        push_param(query, "to", Some(self.to.as_str()));
+        if self.range.is_some() {
+            push_param(query, "range", self.range.as_deref());
+        } else {
+            push_param(query, "from", Some(self.from.as_str()));
+            push_param(query, "to", Some(self.to.as_str()));
+        }
         push_param(query, "instance", self.instance.as_deref());
+        push_param(query, "timezone", self.timezone.as_deref());
     }
 
     pub fn principal_path(&self) -> String {
@@ -4386,7 +4395,6 @@ impl ReportQuery {
         let mut query = Vec::new();
         push_param(&mut query, "preset", self.preset.as_deref());
         self.range_params(&mut query);
-        push_param(&mut query, "timezone", self.timezone.as_deref());
         push_param(&mut query, "dba", self.dba.as_deref());
         path_with_query("/api/reports/risk", query)
     }
@@ -4406,7 +4414,6 @@ impl ReportQuery {
         }
         self.range_params(&mut query);
         if kind == ReportKind::Risk {
-            push_param(&mut query, "timezone", self.timezone.as_deref());
             push_param(&mut query, "dba", self.dba.as_deref());
         }
         path_with_query("/api/reports/export", query)
@@ -4420,6 +4427,7 @@ pub struct ReportRange {
     pub to: String,
     pub previous_from: String,
     pub previous_to: String,
+    pub timezone: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
@@ -4451,6 +4459,8 @@ pub struct ReportTop {
 #[serde(default)]
 pub struct ReportSeriesPoint {
     pub t: String,
+    /// End of the bucket `[t, end)`, with the zone offset like `t`.
+    pub end: String,
     pub total: i64,
     #[serde(default)]
     pub by_category: BTreeMap<String, i64>,
@@ -4538,6 +4548,9 @@ pub struct PrincipalReport {
     pub top_client_hosts: Vec<ReportTop>,
     #[serde(default)]
     pub by_instance: Vec<ReportInstanceRow>,
+    /// Instances with events; `by_instance` is cut at 100.
+    pub by_instance_total: i64,
+    pub by_instance_truncated: bool,
     #[serde(default)]
     pub trends: ReportTrends,
     #[serde(default)]
