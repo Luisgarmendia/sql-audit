@@ -77,3 +77,12 @@ test("legacy object and filter URLs roundtrip and default label to empty", () =>
   assert.equal(parsed.page, 2);
   assert.equal(buildQuery({ view: parsed.view, filters: parsed.filters, page: parsed.page }), legacy);
 });
+
+test("statement_q filter defaults empty and roundtrips through the URL", () => {
+  assert.equal(DEFAULT_FILTERS.statement_q, "");
+  const filters = { ...DEFAULT_FILTERS, statement_q: "drop table & x" };
+  const query = buildQuery({ view: "audit", filters, page: 1 });
+  assert.match(query, /statement_q=/);
+  assert.equal(parseUrlState(query).filters.statement_q, "drop table & x");
+  assert.equal(buildQuery({ view: "audit", filters: DEFAULT_FILTERS, page: 1 }), "?view=audit");
+});

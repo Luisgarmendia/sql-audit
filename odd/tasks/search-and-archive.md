@@ -13,7 +13,7 @@ Keep the embedded SQLite fast as audit volume grows: full-text search over event
 - A1 S2 FTS5 index + background build + q search via MATCH with fallback — done (7d3ec08)
 - A2 S3,S4 archive settings, signing key, retention-job export/verify/delete, late segments — done (this commit; re-verified: delete by exported ids, verify before resume, crash-safe key)
 - A3 S5 archive listing/verify/consult API + verify-archive command — done (this commit; verifier: S5 met, should-fix applied)
-- A4 S2–S5 web + desktop UI (Almacenamiento index status, Archivo section, retention field validation) — pending (after A3)
+- A4 S2–S5 web + desktop UI — web done (this commit), desktop pending
 
 ## Log
 - L1 "veamos el 3 si es posible, ver como se gestiona" (+ decisions above)
