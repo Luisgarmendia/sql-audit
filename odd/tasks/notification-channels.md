@@ -17,7 +17,7 @@ One place to manage where SQL Audit notifies: named reusable channels (email, we
 ## Tasks
 - C1 S2,S4,S5,S6 control plane: channels store (sealed URL tokens) + CRUD/test API + Teams notifier + retries — done (this commit; verifier: no blockers)
 - C2 S3,S7,S8,S9,S10 control plane: deliveries log + retention, rule_channels, routing, data migration, API contract changes — done (this commit; verifier: no blockers; plaintext target cleanup deferred to next release)
-- C3 S11 web UI (with stage-2 T5) — pending (after C2)
+- C3 S11 web UI (with stage-2 T5) — done (this commit; build + 108 tests, not seen in a browser)
 - C4 S11 desktop UI (with stage-2 T6) — pending (after C2)
 
 ## Log

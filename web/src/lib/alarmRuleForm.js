@@ -32,8 +32,12 @@ export function formStateFromRule(rule, nextId = () => "") {
         ? String(windowSeconds / 60)
         : DEFAULT_WINDOW_MIN,
     silence: Number.isInteger(silence) && silence >= 0 ? silence : 0,
+    // Legacy fields are kept for display only; they are never sent back.
     channel: text(source.notify_channel, DEFAULT_CHANNEL) || DEFAULT_CHANNEL,
     target: text(source.notify_target),
+    channelIds: Array.isArray(source.channels)
+      ? source.channels.map((item) => item?.id).filter((id) => typeof id === "string" && id)
+      : [],
     enabled: source.enabled !== false,
   };
 }
@@ -48,9 +52,8 @@ export function ruleBodyFromForm(state) {
     threshold: Number(form.threshold),
     window_seconds: Math.round(Number(form.windowMin) * 60),
     silence_minutes: Number(form.silence),
-    notify_channel: form.channel,
+    channel_ids: [...new Set((Array.isArray(form.channelIds) ? form.channelIds : []).filter(Boolean))],
   };
-  if (body.notify_channel !== "log") body.notify_target = String(form.target ?? "").trim();
   return body;
 }
 

@@ -15,7 +15,7 @@ Detect when SQL Server stops auditing (stopped audit, missing files, lag, low di
 - T2 S3,S4 control plane: store health (migration 0017), status rules, /api/agents, /api/overview agents_health — done (this commit; verifier: S3/S4 met, should-fix applied)
 - T3 S5 control plane: health notifications + settings API — done (this commit; verifier: S5 met, should-fix applied)
 - T4 S7 factory: server-side WHERE from exclusions, ALTER path, VIEW SERVER STATE grant — done (this commit; re-verified: never broader than the agent)
-- T5 S5,S6,S7 web UI — pending (after T2–T4)
+- T5 S5,S6,S7 web UI — done (with C3)
 - T6 S5,S6,S7 desktop UI — pending (after T2–T4)
 
 ## Log

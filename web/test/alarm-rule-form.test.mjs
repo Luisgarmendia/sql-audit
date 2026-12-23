@@ -27,6 +27,10 @@ const storedRule = {
   notify_channel: "slack",
   notify_target: "https://hooks.slack.com/x",
   enabled: false,
+  channels: [
+    { id: "ch-1", name: "Ops", type: "email" },
+    { id: "ch-2", name: "Slack", type: "slack" },
+  ],
   created_at: "2026-12-17T10:00:00Z",
 };
 
@@ -39,6 +43,7 @@ test("a stored rule loads into form state with every editable field", () => {
   assert.equal(state.silence, 15);
   assert.equal(state.channel, "slack");
   assert.equal(state.target, "https://hooks.slack.com/x");
+  assert.deepEqual(state.channelIds, ["ch-1", "ch-2"]);
   assert.equal(state.enabled, false);
   assert.deepEqual(state.preserved, { legacy_key: { any: "thing" } });
   assert.deepEqual(
@@ -65,6 +70,7 @@ test("a rule with missing fields loads safe defaults and keeps malformed filters
   assert.equal(state.silence, 0);
   assert.equal(state.channel, "log");
   assert.equal(state.target, "");
+  assert.deepEqual(state.channelIds, []);
   assert.equal(state.enabled, true);
   assert.deepEqual(state.preserved, { object: { unknown: "x" }, principal: ["sa"] });
   assert.deepEqual(state.rows, []);
@@ -80,15 +86,14 @@ test("the update body sends the loaded form and enabled, preserving unknown keys
     threshold: 7,
     window_seconds: 900,
     silence_minutes: 15,
-    notify_channel: "slack",
-    notify_target: "https://hooks.slack.com/x",
+    channel_ids: ["ch-1", "ch-2"],
     enabled: false,
   });
 });
 
 test("the create body keeps the POST shape without enabled or created_at", () => {
   const state = formStateFromRule(
-    { ...storedRule, notify_channel: "log", notify_target: "" },
+    { ...storedRule, channels: [], notify_channel: "log", notify_target: "" },
     ids()
   );
   const body = ruleBodyFromForm(state);
@@ -96,6 +101,8 @@ test("the create body keeps the POST shape without enabled or created_at", () =>
   assert.equal("created_at" in body, false);
   assert.equal("id" in body, false);
   assert.equal("notify_target" in body, false);
+  assert.equal("notify_channel" in body, false);
+  assert.deepEqual(body.channel_ids, []);
   assert.equal(ruleUpdateBodyFromForm(state).enabled, false);
 });
 
@@ -110,6 +117,7 @@ test("bodies trim the name and the target and round the window in seconds", () =
     silence: "0",
     channel: "webhook",
     target: " https://hook.example/x ",
+    channelIds: ["c1", "c1", "c2", ""],
     enabled: true,
   };
   assert.deepEqual(ruleBodyFromForm(state), {
@@ -119,8 +127,7 @@ test("bodies trim the name and the target and round the window in seconds", () =
     threshold: 2,
     window_seconds: 90,
     silence_minutes: 0,
-    notify_channel: "webhook",
-    notify_target: "https://hook.example/x",
+    channel_ids: ["c1", "c2"],
   });
   assert.equal(ruleUpdateBodyFromForm(state).enabled, true);
 });
