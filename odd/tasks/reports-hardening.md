@@ -21,7 +21,7 @@ Extends `odd/tasks/management-reports.md`; where they differ, this document wins
 - [x] T4 S9 web (after T1) - worker - commit:
 - [x] T5 S10 desktop (after T1) - worker - commit:
 - [x] T7 agent log search (see L6) - worker - commit:
-- [ ] T6 release
+- [x] T6 release (v0.1.42)
 
 ## Log
 - L1 User request: "mira revisa bien el la gestion de repotes y mira que en la web como devuelve un vinario no me descarga el pdf"

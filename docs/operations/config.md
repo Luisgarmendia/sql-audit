@@ -120,6 +120,12 @@ set, an "Abrir en la consola" button. Subjects name the severity: incidents
 `[SQL Audit] ADVERTENCIA · <instance>` (or `RECUPERADO`/`CRÍTICO`/`INFO`). Every interpolated
 value is HTML-escaped and subjects and addresses are stripped of CR/LF.
 
+Times in message texts (email `Opened at`, `Abierto` and `Reportado`, the Slack summary, the
+Teams `Time` fact and the "sigue en brecha desde el cierre" line) use the platform time zone
+(`GET/PUT /api/settings/timezone`, default `America/Tegucigalpa`) and name it:
+`2026-03-01 06:00:00 America/Tegucigalpa (UTC-06:00)`. The webhook `opened_at` and the
+`opened_at` log attribute stay UTC RFC 3339.
+
 Audit health notifications (`GET/PUT /api/settings/health`) go through the notification channels
 (`docs/features/notification-channels/README.md`) and the same SMTP settings; with `--public-url`
 set their link is `<url>/?view=agents`. They add `subject` and `lines` to the webhook body (instead

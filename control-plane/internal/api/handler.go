@@ -54,6 +54,7 @@ type Store interface {
 	ArchiveStore
 	ArchiveUnitStore
 	HealthNotifyStore
+	TimeZoneStore
 	NotificationChannelStore
 	SessionStore
 	LDAPStore
@@ -329,6 +330,8 @@ func (s *server) routes() []route {
 		{"/api/settings/smtp", s.handleSMTPSettings, accessAdmin},
 		{"/api/settings/smtp/test", s.handleSMTPTest, accessAdmin},
 		{"/api/settings/health", s.handleHealthSettings, accessAdmin},
+		{"/api/settings/timezone", s.handleTimezone, accessReadOnly},
+		{"/api/timezones", s.handleTimezones, accessReadOnly},
 		{"/api/notification-channels", s.handleNotificationChannels, accessAdmin},
 		{"/api/notification-channels/", s.handleNotificationChannelByID, accessAdmin},
 		{"/api/notification-deliveries", s.handleNotificationDeliveries, accessAdmin},

@@ -1,6 +1,6 @@
 <script>
   import { categoryLabel } from "./constants.js";
-  import { fmtExact, fmtRelative, timeOf } from "./format.js";
+  import { fmtClock, fmtExact, fmtRelative } from "./format.js";
   import { t } from "./i18n.svelte.js";
   import { isSplitPart } from "./statementParts.js";
   import EventDetailRow from "./EventDrawer.svelte";
@@ -108,7 +108,7 @@
                 datetime={item.occurred_at}
                 title={fmtExact(item.occurred_at) + " · " + fmtRelative(item.occurred_at, now)}
               >
-                {timeOf(item.occurred_at)}
+                {fmtClock(item.occurred_at)}
               </time>
             </td>
             <td>

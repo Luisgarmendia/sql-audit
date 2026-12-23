@@ -497,3 +497,32 @@ func TestMonitorNotifiesDriftTransitionOnce(t *testing.T) {
 		t.Fatalf("lines = %v", got)
 	}
 }
+
+// Health notifications show their time in the platform zone and name it.
+func TestMonitorNotificationUsesThePlatformZone(t *testing.T) {
+	ctx := context.Background()
+	e := newMonitorEnv(t)
+	if err := e.st.SaveTimeZone(ctx, "Asia/Kolkata"); err != nil {
+		t.Fatal(err)
+	}
+	var card bytes.Buffer
+	hook := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = card.ReadFrom(r.Body)
+	}))
+	defer hook.Close()
+	ch, err := e.st.CreateNotificationChannel(ctx, testKey,
+		store.NotificationChannel{Name: "teams", Type: store.ChannelTeams, URL: hook.URL}, e.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.SaveHealthChannelIDs(ctx, []string{ch.ID}); err != nil {
+		t.Fatal(err)
+	}
+	e.report(warnAudit())
+	if err := e.monitor("").Check(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if want := "2026-05-01 17:30:00 Asia/Kolkata (UTC+05:30)"; !strings.Contains(card.String(), want) {
+		t.Fatalf("notification = %s, want time %q", card.String(), want)
+	}
+}
