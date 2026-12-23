@@ -19,6 +19,10 @@ path = "src/bin/setup/main.rs"
 name = "sqlaudit-platform-setup"
 path = "src/bin/platform_setup/main.rs"
 
+[[bin]]
+name = "sqlaudit-tui"
+path = "src/bin/tui/main.rs"
+
 [dependencies]
 gpui = "0.3"
 gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
@@ -31,6 +35,9 @@ webpki-roots = "0.26"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 ring = "0.17"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+# Terminal UI binary (`sqlaudit-tui`). Same versions as the agent console.
+crossterm = "0.29.0"
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 
 [dev-dependencies]
 rcgen = "0.13"
