@@ -56,6 +56,29 @@ func isXPCmdshellDetail(d store.SpecDetail) bool {
 	return strings.EqualFold(d.Class, "OBJECT") && strings.EqualFold(d.Schema, "sys") && strings.EqualFold(d.Object, "xp_cmdshell")
 }
 
+// reportedPlatformSpecs names the platform database specifications an agent did
+// report, at most five, for the missing-xp_cmdshell diagnostic.
+func reportedPlatformSpecs(specs []store.DatabaseSpec) string {
+	var names []string
+	for _, d := range specs {
+		if isPlatformSpec(d.Name) {
+			names = append(names, fmt.Sprintf("%s en %s", d.Name, d.Database))
+		}
+	}
+	if len(names) == 0 {
+		return "ninguna"
+	}
+	more := len(names) > 5
+	if more {
+		names = names[:5]
+	}
+	out := strings.Join(names, ", ")
+	if more {
+		out += ", …"
+	}
+	return out
+}
+
 // driftFindings compares the reported configuration with the expected one.
 // Missing or disabled parts are critical, extra server groups are warnings; a
 // catalog the agent could not read yields only drift_unknown (the specs are
@@ -103,20 +126,27 @@ func driftFindings(in SpecInput, audited bool) []finding {
 			}
 		}
 	}
-	xp := false
+	masterSpec, xp := false, false
 	for _, d := range st.DatabaseSpecs {
 		if !isPlatformSpec(d.Name) {
 			continue
 		}
-		if strings.EqualFold(d.Database, "master") && slices.ContainsFunc(d.Details, isXPCmdshellDetail) {
-			xp = true
+		if strings.EqualFold(d.Database, "master") {
+			masterSpec = true
+			if slices.ContainsFunc(d.Details, isXPCmdshellDetail) {
+				xp = true
+			}
 		}
 		if !d.Enabled {
 			crit(fmt.Sprintf("La especificación %s está deshabilitada en %s", d.Name, d.Database))
 		}
 	}
 	if !xp && !st.Truncated {
-		crit("Falta la especificación de xp_cmdshell en master")
+		if masterSpec {
+			crit("La especificación de xp_cmdshell en master no reporta EXECUTE sobre sys.xp_cmdshell")
+		} else {
+			crit(fmt.Sprintf("Falta la especificación de xp_cmdshell en master (especificaciones reportadas: %s)", reportedPlatformSpecs(st.DatabaseSpecs)))
+		}
 	}
 	return out
 }

@@ -161,6 +161,8 @@ fn bracket(name: &str) -> String {
     format!("[{}]", name.replace(']', "]]"))
 }
 
+// sys.all_objects, not sys.objects: the latter hides system objects such as
+// sys.xp_cmdshell, whose EXECUTE detail would lose its schema and object.
 fn database_specs_sql(database: &str) -> String {
     let db = bracket(database);
     format!(
@@ -173,7 +175,7 @@ fn database_specs_sql(database: &str) -> String {
          FROM {db}.sys.database_audit_specifications s \
          LEFT JOIN {db}.sys.database_audit_specification_details d \
          ON d.database_specification_id = s.database_specification_id \
-         LEFT JOIN {db}.sys.objects o ON d.class = 1 AND o.object_id = d.major_id \
+         LEFT JOIN {db}.sys.all_objects o ON d.class = 1 AND o.object_id = d.major_id \
          LEFT JOIN {db}.sys.schemas sc \
          ON sc.schema_id = CASE WHEN d.class = 3 THEN d.major_id ELSE o.schema_id END \
          WHERE s.name LIKE N'{PLATFORM_SPEC_PREFIX}%' \
@@ -374,6 +376,33 @@ mod tests {
     }
 
     #[test]
+    fn database_specs_keep_system_object_details() {
+        // sys.xp_cmdshell is a system object: the catalog read must not drop it.
+        let rows = vec![db_row(
+            "SqlAuditPlatform_DB",
+            true,
+            "EXECUTE",
+            1,
+            "sys",
+            "xp_cmdshell",
+        )];
+        let specs = build_database_specs("master", &rows);
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0].database, "master");
+        let d = &specs[0].details;
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].audit_action_name, "EXECUTE");
+        assert_eq!(
+            (
+                d[0].class.as_str(),
+                d[0].schema.as_str(),
+                d[0].object.as_str()
+            ),
+            ("OBJECT", "sys", "xp_cmdshell")
+        );
+    }
+
+    #[test]
     fn state_skips_inaccessible_databases_and_has_no_error() {
         let state = build_spec_state(
             Ok(vec![row("S", true, Some("AUDIT_CHANGE_GROUP"))]),
@@ -501,6 +530,12 @@ mod tests {
     fn database_sql_quotes_the_database_name() {
         let sql = database_specs_sql("we]ird");
         assert!(sql.contains("[we]]ird].sys.database_audit_specifications"));
+    }
+
+    #[test]
+    fn database_sql_reads_all_objects_including_system_ones() {
+        // sys.objects hides system objects such as sys.xp_cmdshell.
+        assert!(database_specs_sql("master").contains("sys.all_objects"));
     }
 
     #[tokio::test]

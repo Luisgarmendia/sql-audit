@@ -59,7 +59,13 @@ func TestDrift(t *testing.T) {
 		{name: "server spec missing", mutate: func(s *store.SpecState) { s.ServerSpecs = nil },
 			status: health.StatusCritical, code: "audit_drift", message: "Falta la especificación SqlAuditPlatform_Server"},
 		{name: "xp_cmdshell spec missing", mutate: func(s *store.SpecState) { s.DatabaseSpecs = nil },
-			status: health.StatusCritical, code: "audit_drift", message: "Falta la especificación de xp_cmdshell en master"},
+			status: health.StatusCritical, code: "audit_drift", message: "Falta la especificación de xp_cmdshell en master (especificaciones reportadas: ninguna)"},
+		{name: "xp_cmdshell spec missing lists reported platform specs", mutate: func(s *store.SpecState) {
+			s.DatabaseSpecs = []store.DatabaseSpec{{Database: "evodb", Name: "SqlAuditPlatform_DB", Enabled: true}}
+		}, status: health.StatusCritical, code: "audit_drift", message: "Falta la especificación de xp_cmdshell en master (especificaciones reportadas: SqlAuditPlatform_DB en evodb)"},
+		{name: "xp_cmdshell detail missing from master spec", mutate: func(s *store.SpecState) {
+			s.DatabaseSpecs[0].Details = []store.SpecDetail{{ActionName: "SELECT", Class: "OBJECT", Schema: "dbo", Object: "orders"}}
+		}, status: health.StatusCritical, code: "audit_drift", message: "La especificación de xp_cmdshell en master no reporta EXECUTE sobre sys.xp_cmdshell"},
 		{name: "db spec disabled", mutate: func(s *store.SpecState) {
 			s.DatabaseSpecs = append(s.DatabaseSpecs, store.DatabaseSpec{Database: "evodb", Name: "SqlAuditPlatform_DB", Enabled: false})
 		}, status: health.StatusCritical, code: "audit_drift", message: "La especificación SqlAuditPlatform_DB está deshabilitada en evodb"},
@@ -98,6 +104,22 @@ func TestDrift(t *testing.T) {
 				t.Fatalf("reasons = %+v, want one %s %q", r.Reasons, tc.code, tc.message)
 			}
 		})
+	}
+}
+
+func TestDriftXPCmdshellMissingListsAtMostFiveSpecs(t *testing.T) {
+	s := fullState("login,admin")
+	s.DatabaseSpecs = nil
+	for i := 0; i < 7; i++ {
+		s.DatabaseSpecs = append(s.DatabaseSpecs, store.DatabaseSpec{Database: "db" + string(rune('0'+i)), Name: "SqlAuditPlatform_DB", Enabled: true})
+	}
+	r := evalDrift(&health.SpecInput{Categories: "login,admin", State: s})
+	want := "Falta la especificación de xp_cmdshell en master (especificaciones reportadas: " + strings.Join([]string{
+		"SqlAuditPlatform_DB en db0", "SqlAuditPlatform_DB en db1", "SqlAuditPlatform_DB en db2",
+		"SqlAuditPlatform_DB en db3", "SqlAuditPlatform_DB en db4", "…",
+	}, ", ") + ")"
+	if len(r.Reasons) != 1 || r.Reasons[0].Message != want {
+		t.Fatalf("reasons = %+v, want %q", r.Reasons, want)
 	}
 }
 
