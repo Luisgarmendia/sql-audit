@@ -36,6 +36,8 @@ type Descriptor struct {
 	Installer string `json:"installer"`
 	SHA256    string `json:"sha256"`
 	Manifest  string `json:"manifest"`
+	// Assets is additive (absent in releases before multi-platform).
+	Assets []Asset `json:"assets,omitempty"`
 }
 
 // Status is the outcome of one update check. LatestVersion and the installer
@@ -47,8 +49,10 @@ type Status struct {
 	Installer       string
 	InstallerSHA256 string
 	InstallerURL    string
-	CheckedAt       time.Time
-	Err             string
+	// Assets are the valid per-OS/arch files of the release, with URLs.
+	Assets    []Asset
+	CheckedAt time.Time
+	Err       string
 }
 
 // Checker fetches latest.json and latest.json.sig, verifies the signature
@@ -116,11 +120,23 @@ func (c Checker) Check(ctx context.Context) Status {
 	if d.Version == "" {
 		return fail(errors.New("latest.json: version is empty"))
 	}
+	var assets []Asset
+	for _, a := range d.Assets {
+		a.SHA256 = strings.ToLower(strings.TrimSpace(a.SHA256))
+		if !validAsset(a) {
+			continue
+		}
+		if a.URL = installerURL(url, a.Name); a.URL == "" {
+			continue
+		}
+		assets = append(assets, a)
+	}
 	return Status{
 		LatestVersion:   d.Version,
 		Installer:       strings.TrimSpace(d.Installer),
 		InstallerSHA256: strings.ToLower(strings.TrimSpace(d.SHA256)),
 		InstallerURL:    installerURL(url, d.Installer),
+		Assets:          assets,
 		CheckedAt:       now,
 	}
 }

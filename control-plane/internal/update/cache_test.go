@@ -2,6 +2,7 @@ package update
 
 import (
 	"context"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -18,17 +19,17 @@ func TestCacheCheckNowCooldown(t *testing.T) {
 	c.now = func() time.Time { return now }
 
 	first := c.CheckNow(context.Background())
-	if calls.Load() != 1 || first.LatestVersion != "0.1.1" || c.Status() != first {
+	if calls.Load() != 1 || first.LatestVersion != "0.1.1" || !reflect.DeepEqual(c.Status(), first) {
 		t.Fatalf("first check: calls=%d status=%+v stored=%+v", calls.Load(), first, c.Status())
 	}
 
 	now = now.Add(CheckCooldown - time.Second)
-	if got := c.CheckNow(context.Background()); calls.Load() != 1 || got != first {
+	if got := c.CheckNow(context.Background()); calls.Load() != 1 || !reflect.DeepEqual(got, first) {
 		t.Fatalf("within cooldown: calls=%d status=%+v, want cached %+v", calls.Load(), got, first)
 	}
 
 	now = now.Add(time.Second)
-	if got := c.CheckNow(context.Background()); calls.Load() != 2 || got.LatestVersion != "0.1.2" || c.Status() != got {
+	if got := c.CheckNow(context.Background()); calls.Load() != 2 || got.LatestVersion != "0.1.2" || !reflect.DeepEqual(c.Status(), got) {
 		t.Fatalf("after cooldown: calls=%d status=%+v", calls.Load(), got)
 	}
 }

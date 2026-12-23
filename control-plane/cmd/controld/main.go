@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -265,13 +266,15 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if exeErr != nil {
 		log.Warn("cannot resolve the controld executable path; agent updates use the configured agent binary directory", "error", exeErr)
 	}
-	agentBinary := resolveAgentBinary(cfg.AgentBinaryDir, agentExe)
-	log.Info("serving agent binary for updates", "path", agentBinary)
+	resolveAgent := func(goos, goarch string) string {
+		return resolveAgentBinaryForAbs(cfg.AgentBinaryDir, agentExe, goos, goarch)
+	}
+	log.Info("serving agent binaries for updates", "dir", cfg.AgentBinaryDir, "host_binary", resolveAgent(runtime.GOOS, runtime.GOARCH))
 	var (
 		srvOpts   = grpcServerOptions()
 		ingestOpt = []ingest.Option{
 			ingest.WithRenewalSigner(authority.IssueClientCertFromCSR),
-			ingest.WithAgentBinary(agentBinary),
+			ingest.WithAgentBinaryResolver(resolveAgent),
 		}
 	)
 	if cfg.Insecure {

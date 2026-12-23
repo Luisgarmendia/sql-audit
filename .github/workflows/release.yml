@@ -4,6 +4,25 @@ on:
   push:
     tags:
       - 'v*'
+  # Pull requests touching the release path run the same non-publishing dry run.
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - 'Makefile'
+      - 'control-plane/internal/packhost/**'
+      - 'control-plane/cmd/packhost/**'
+      - 'agent/**'
+      - 'control-plane/**'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Build both platforms and verify the assets without signing or publishing (the only mode a manual run supports)'
+        type: boolean
+        default: true
+
+env:
+  # Tag pushes release the tag; a pull request or manual dispatch is a dry run of version 0.0.0-dryrun.
+  VERSION_TAG: ${{ github.event_name == 'push' && github.ref_name || 'v0.0.0-dryrun' }}
 
 permissions:
   contents: write
@@ -13,10 +32,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: Publish ${{ github.ref_name }}
+  windows:
+    name: Build Windows ${{ github.ref_name }}
     runs-on: windows-latest
-    environment: release
     steps:
       - name: Check out
         uses: actions/checkout@v5
@@ -40,25 +58,12 @@ jobs:
 
       - name: Build release artifacts
         shell: bash
-        run: make release VERSION="${GITHUB_REF_NAME#v}"
-
-      - name: Sign and verify update descriptor
-        shell: bash
-        env:
-          SQLAUDIT_UPDATE_SIGNING_KEY: ${{ secrets.SQLAUDIT_UPDATE_SIGNING_KEY }}
-        run: |
-          if [ -z "${SQLAUDIT_UPDATE_SIGNING_KEY:-}" ]; then
-            echo "SQLAUDIT_UPDATE_SIGNING_KEY is not set; refusing to publish an unsigned update descriptor" >&2
-            exit 1
-          fi
-          cd control-plane
-          go run ./cmd/releasesign -latest ../dist/latest.json
-          go run ./cmd/releasesign -latest ../dist/latest.json -verify
+        run: make release VERSION="${VERSION_TAG#v}"
 
       - name: Verify release artifacts
         shell: pwsh
         run: |
-          $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          $version = $env:VERSION_TAG -replace '^v', ''
           $latestPath = 'dist/latest.json'
           if (-not (Test-Path $latestPath)) { throw "missing $latestPath" }
           $latest = Get-Content $latestPath -Raw | ConvertFrom-Json
@@ -79,27 +84,221 @@ jobs:
           if ($sha -ne $latest.sha256) {
             throw "installer sha256 '$sha' does not match latest.json sha256 '$($latest.sha256)'"
           }
-          foreach ($asset in @($installerName, "$installerName.sha256", $manifestName, 'latest.json', 'latest.json.sig')) {
+          foreach ($asset in @($installerName, "$installerName.sha256", $manifestName, 'latest.json')) {
             if (-not (Test-Path (Join-Path 'dist' $asset))) { throw "missing release asset $asset" }
           }
 
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          if-no-files-found: error
+          path: |
+            dist/sqlaudit-platform-setup-*.exe
+            dist/sqlaudit-platform-setup-*.exe.sha256
+            dist/sqlaudit-platform-setup-*.manifest.json
+            dist/latest.json
+
+  linux:
+    name: Build Linux ${{ github.ref_name }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v5
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: control-plane/go.mod
+          cache-dependency-path: control-plane/go.sum
+
+      - name: Add the musl target and tools
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Install web dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Build Linux tarballs
+        run: make release-linux VERSION="${VERSION_TAG#v}"
+
+      - name: Verify Linux tarballs
+        run: |
+          version="${VERSION_TAG#v}"
+          cd dist
+          for product in agent controld; do
+            name="sqlaudit-$product-$version-linux-amd64.tar.gz"
+            test -s "$name" || { echo "missing $name" >&2; exit 1; }
+            sha256sum -c "$name.sha256"
+            tar -tzf "$name" | grep -q "/LICENSE$"
+            tar -tzf "$name" | grep -q "/README.md$"
+          done
+          tar -tzf "sqlaudit-agent-$version-linux-amd64.tar.gz" | grep -q "/agent-bin$"
+          tar -tzf "sqlaudit-controld-$version-linux-amd64.tar.gz" | grep -q "/controld$"
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          if-no-files-found: error
+          path: |
+            dist/sqlaudit-agent-*-linux-amd64.tar.gz
+            dist/sqlaudit-agent-*-linux-amd64.tar.gz.sha256
+            dist/sqlaudit-controld-*-linux-amd64.tar.gz
+            dist/sqlaudit-controld-*-linux-amd64.tar.gz.sha256
+
+  publish:
+    name: Publish ${{ github.ref_name }}
+    needs: [windows, linux]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - name: Check out
+        uses: actions/checkout@v5
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: control-plane/go.mod
+          cache-dependency-path: control-plane/go.sum
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+
+      - name: Add Linux assets to latest.json
+        run: |
+          version="${VERSION_TAG#v}"
+          cd control-plane
+          go run ./cmd/packhost -append-assets -latest ../dist/latest.json \
+            -asset "linux/amd64/agent=../dist/sqlaudit-agent-$version-linux-amd64.tar.gz" \
+            -asset "linux/amd64/controld=../dist/sqlaudit-controld-$version-linux-amd64.tar.gz"
+
+      - name: Sign and verify update descriptor
+        env:
+          SQLAUDIT_UPDATE_SIGNING_KEY: ${{ secrets.SQLAUDIT_UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "${SQLAUDIT_UPDATE_SIGNING_KEY:-}" ]; then
+            echo "SQLAUDIT_UPDATE_SIGNING_KEY is not set; refusing to publish an unsigned update descriptor" >&2
+            exit 1
+          fi
+          cd control-plane
+          go run ./cmd/releasesign -latest ../dist/latest.json
+          go run ./cmd/releasesign -latest ../dist/latest.json -verify
+
+      - name: Verify release assets
+        run: |
+          version="${VERSION_TAG#v}"
+          latest=dist/latest.json
+          [ "$(jq -r .version "$latest")" = "$version" ] || { echo "latest.json version does not match $version" >&2; exit 1; }
+          for kind in agent controld; do
+            name="sqlaudit-$kind-$version-linux-amd64.tar.gz"
+            [ "$(jq -r --arg k "$kind" '.assets[] | select(.os=="linux" and .arch=="amd64" and .kind==$k) | .name' "$latest")" = "$name" ] \
+              || { echo "latest.json has no linux/amd64 $kind asset named $name" >&2; exit 1; }
+            want="$(jq -r --arg k "$kind" '.assets[] | select(.os=="linux" and .arch=="amd64" and .kind==$k) | .sha256' "$latest")"
+            got="$(sha256sum "dist/$name" | cut -d' ' -f1)"
+            [ "$want" = "$got" ] || { echo "$name sha256 $got does not match latest.json $want" >&2; exit 1; }
+          done
+          installer="sqlaudit-platform-setup-$version.exe"
+          [ "$(jq -r .installer "$latest")" = "$installer" ] || { echo "latest.json installer is not $installer" >&2; exit 1; }
+          [ "$(jq -r .sha256 "$latest")" = "$(sha256sum "dist/$installer" | cut -d' ' -f1)" ] || { echo "installer sha256 does not match latest.json" >&2; exit 1; }
+          for asset in "$installer" "$installer.sha256" "sqlaudit-platform-setup-$version.manifest.json" \
+            "sqlaudit-agent-$version-linux-amd64.tar.gz" "sqlaudit-agent-$version-linux-amd64.tar.gz.sha256" \
+            "sqlaudit-controld-$version-linux-amd64.tar.gz" "sqlaudit-controld-$version-linux-amd64.tar.gz.sha256" \
+            latest.json latest.json.sig; do
+            [ -f "dist/$asset" ] || { echo "missing release asset $asset" >&2; exit 1; }
+          done
+
       - name: Publish GitHub Release
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version="${GITHUB_REF_NAME#v}"
+          version="${VERSION_TAG#v}"
           assets=(
             "dist/sqlaudit-platform-setup-$version.exe"
             "dist/sqlaudit-platform-setup-$version.exe.sha256"
             "dist/sqlaudit-platform-setup-$version.manifest.json"
+            "dist/sqlaudit-agent-$version-linux-amd64.tar.gz"
+            "dist/sqlaudit-agent-$version-linux-amd64.tar.gz.sha256"
+            "dist/sqlaudit-controld-$version-linux-amd64.tar.gz"
+            "dist/sqlaudit-controld-$version-linux-amd64.tar.gz.sha256"
             "dist/latest.json"
             "dist/latest.json.sig"
           )
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+          if gh release view "$VERSION_TAG" >/dev/null 2>&1; then
+            gh release upload "$VERSION_TAG" "${assets[@]}" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" "${assets[@]}" \
-              --title "$GITHUB_REF_NAME" \
+            gh release create "$VERSION_TAG" "${assets[@]}" \
+              --title "$VERSION_TAG" \
               --generate-notes
           fi
+
+  # Pull request and manual runs never sign (no signing key is referenced here), never create a
+  # release and never use the release environment: they only prove that both
+  # platforms build and that the descriptor and hashes are consistent.
+  dry-run:
+    name: Dry run (no signing, no release)
+    needs: [windows, linux]
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Only dry runs are supported manually
+        if: ${{ github.event_name == 'workflow_dispatch' && !inputs.dry_run }}
+        run: |
+          echo "a manual run can only be a dry run; publish by pushing a v* tag" >&2
+          exit 1
+
+      - name: Check out
+        uses: actions/checkout@v5
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: control-plane/go.mod
+          cache-dependency-path: control-plane/go.sum
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+
+      - name: Add Linux assets to latest.json
+        run: |
+          version="${VERSION_TAG#v}"
+          cd control-plane
+          go run ./cmd/packhost -append-assets -latest ../dist/latest.json \
+            -asset "linux/amd64/agent=../dist/sqlaudit-agent-$version-linux-amd64.tar.gz" \
+            -asset "linux/amd64/controld=../dist/sqlaudit-controld-$version-linux-amd64.tar.gz"
+
+      - name: Verify assets and hashes
+        run: |
+          version="${VERSION_TAG#v}"
+          latest=dist/latest.json
+          [ "$(jq -r .version "$latest")" = "$version" ] || { echo "latest.json version does not match $version" >&2; exit 1; }
+          for kind in agent controld; do
+            name="sqlaudit-$kind-$version-linux-amd64.tar.gz"
+            [ "$(jq -r --arg k "$kind" '.assets[] | select(.os=="linux" and .arch=="amd64" and .kind==$k) | .name' "$latest")" = "$name" ] \
+              || { echo "latest.json has no linux/amd64 $kind asset named $name" >&2; exit 1; }
+            want="$(jq -r --arg k "$kind" '.assets[] | select(.os=="linux" and .arch=="amd64" and .kind==$k) | .sha256' "$latest")"
+            got="$(sha256sum "dist/$name" | cut -d' ' -f1)"
+            [ "$want" = "$got" ] || { echo "$name sha256 $got does not match latest.json $want" >&2; exit 1; }
+          done
+          installer="sqlaudit-platform-setup-$version.exe"
+          [ "$(jq -r .installer "$latest")" = "$installer" ] || { echo "latest.json installer is not $installer" >&2; exit 1; }
+          [ "$(jq -r .sha256 "$latest")" = "$(sha256sum "dist/$installer" | cut -d' ' -f1)" ] || { echo "installer sha256 does not match latest.json" >&2; exit 1; }
+          for asset in "$installer" "$installer.sha256" "sqlaudit-platform-setup-$version.manifest.json" \
+            "sqlaudit-agent-$version-linux-amd64.tar.gz" "sqlaudit-agent-$version-linux-amd64.tar.gz.sha256" \
+            "sqlaudit-controld-$version-linux-amd64.tar.gz" "sqlaudit-controld-$version-linux-amd64.tar.gz.sha256" latest.json; do
+            [ -f "dist/$asset" ] || { echo "missing release asset $asset" >&2; exit 1; }
+          done
+          echo "dry run ok: $version"

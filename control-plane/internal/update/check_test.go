@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -189,7 +190,7 @@ func TestCacheKeepsLastStatus(t *testing.T) {
 		calls++
 		return Status{LatestVersion: "1.0.0", CheckedAt: checkNow}
 	})
-	if got := c.Status(); got != (Status{}) {
+	if got := c.Status(); !reflect.DeepEqual(got, Status{}) {
 		t.Fatalf("initial Status = %+v, want zero", got)
 	}
 	if got := c.Refresh(context.Background()); got.LatestVersion != "1.0.0" {

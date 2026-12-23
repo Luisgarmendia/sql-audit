@@ -6,6 +6,43 @@ agent update RPCs; this page covers what happens once a binary is staged.
 The apply is dormant until the control plane names a version in the heartbeat
 response: `HeartbeatResponse.apply_update_version` is empty today.
 
+## Which binary the agent gets (per OS and architecture)
+
+Both update RPCs (`GetAgentUpdateInfo`, `DownloadAgentUpdate`) carry the gRPC metadata
+`x-agent-os` and `x-agent-arch` with the agent's own platform in Go spelling (`windows` /
+`linux` / `darwin`, `amd64` / `arm64`). controld serves the matching binary from
+`--agent-binary-dir` (default `<data-dir>/agent-bin`), looking in this order, first in the
+configured directory and then in `agent-bin/` next to the controld executable:
+
+1. `<dir>/<os>-<arch>/<name>` - for example `linux-amd64/agent-bin`,
+   `windows-amd64/agent-bin.exe` (`agent-bin.exe` on Windows, `agent-bin` elsewhere);
+2. `<dir>/<name>` - the original flat layout, **only for the architecture controld itself
+   runs on**, because a flat file carries no architecture. Existing Windows installations
+   keep working unchanged.
+
+An agent that sends no metadata (an older agent) gets controld's own platform, as before.
+Malformed metadata (anything other than lowercase letters, digits and `_`, or only one of
+the two keys) is rejected with `InvalidArgument`. A platform with no binary answers
+`Unavailable` naming the file it looked for, and the agent keeps running its current version.
+
+The version announced for a binary of another platform than controld's cannot be learned by
+running it, so controld announces its own product version (a release builds every binary
+from the same version). The agent still runs the downloaded file with `--version` before
+staging and before applying (see below), so a wrong announcement is rejected, not applied.
+The sha256 and size are always those of the exact served bytes.
+
+To serve Linux agents from a Windows host (or the reverse), extract the agent tarball of the
+release into the per-platform directory, for example:
+
+```sh
+mkdir -p <agent-binary-dir>/linux-amd64
+tar -xzf sqlaudit-agent-X.Y.Z-linux-amd64.tar.gz --strip-components=1 -C <agent-binary-dir>/linux-amd64 \
+  sqlaudit-agent-X.Y.Z-linux-amd64/agent-bin
+```
+
+The agent downloads from the control plane over mTLS and never from GitHub; a new version
+reaches agents once the matching binary is in the directory controld serves.
+
 ## Files
 
 All state sits in `agent-update/` under the agent data directory (the parent

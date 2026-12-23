@@ -5,8 +5,10 @@ import (
 	"errors"
 	"io"
 	"os"
+	"runtime"
 
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	pb "github.com/sqlaudit/control-plane/internal/pb/audit/v1"
@@ -16,11 +18,31 @@ import (
 // agentUpdateChunkSize caps one DownloadAgentUpdate chunk at 1 MiB.
 const agentUpdateChunkSize = 1 << 20
 
+// Metadata keys an agent sends to name its own platform (Go GOOS/GOARCH
+// spelling: linux, windows, darwin; amd64, arm64). Agents that send neither get
+// the control plane's own platform, as before.
+const (
+	agentOSKey   = "x-agent-os"
+	agentArchKey = "x-agent-arch"
+)
+
+// AgentBinaryResolver returns the agent binary path for a platform. cmd/controld
+// resolves it from the agent-binary-dir layout.
+type AgentBinaryResolver func(goos, goarch string) string
+
 // WithAgentBinary sets the agent binary served by GetAgentUpdateInfo and
-// DownloadAgentUpdate. cmd/controld resolves the path from the host
-// installation; tests point it at a fixture.
+// DownloadAgentUpdate for every platform. Tests point it at a fixture.
 func WithAgentBinary(path string) Option {
-	return func(s *Server) { s.agentBinary = path; s.served = nil }
+	return func(s *Server) { s.agentBinary = path; s.agentResolver = nil; s.served = nil }
+}
+
+// WithAgentBinaryResolver serves the agent binary of the platform each agent
+// asks for. The binary of another platform cannot be run here, so its version
+// is reported as the control plane's own product version (the release builds
+// both from one version); the agent still checks the downloaded file with
+// --version before applying it.
+func WithAgentBinaryResolver(resolve AgentBinaryResolver) Option {
+	return func(s *Server) { s.agentResolver = resolve; s.served = nil }
 }
 
 // WithAgentVersionRunner replaces how the served binary is run with --version.
@@ -29,22 +51,82 @@ func WithAgentVersionRunner(run version.Runner) Option {
 	return func(s *Server) { s.versionRunner = run; s.served = nil }
 }
 
+// agentTarget is the binary one request is served: its path and whether it can
+// be run on this host to learn its version.
+type agentTarget struct {
+	path    string
+	foreign bool
+}
+
+// validPlatformToken accepts the lowercase letters, digits and underscores of
+// GOOS/GOARCH names, so a value can never steer the resolver out of the layout.
+func validPlatformToken(v string) bool {
+	if v == "" || len(v) > 32 {
+		return false
+	}
+	for _, r := range v {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+// agentTargetFor resolves the binary for the platform named in ctx's metadata,
+// or the control plane's own platform when the agent names none.
+func (s *Server) agentTargetFor(ctx context.Context) (agentTarget, error) {
+	if s.agentResolver == nil {
+		return agentTarget{path: s.agentBinary}, nil
+	}
+	goos, goarch := runtime.GOOS, runtime.GOARCH
+	md, _ := metadata.FromIncomingContext(ctx)
+	osVals, archVals := md.Get(agentOSKey), md.Get(agentArchKey)
+	if len(osVals) > 0 || len(archVals) > 0 {
+		if len(osVals) != 1 || len(archVals) != 1 || !validPlatformToken(osVals[0]) || !validPlatformToken(archVals[0]) {
+			return agentTarget{}, status.Error(codes.InvalidArgument, "x-agent-os and x-agent-arch must both be set to a GOOS/GOARCH name")
+		}
+		goos, goarch = osVals[0], archVals[0]
+	}
+	return agentTarget{
+		path:    s.agentResolver(goos, goarch),
+		foreign: goos != runtime.GOOS || goarch != runtime.GOARCH,
+	}, nil
+}
+
 // servedBinary returns the probe of the served binary, built on first use.
-func (s *Server) servedBinary() *version.Served {
+func (s *Server) servedBinary(t agentTarget) *version.Served {
 	s.servedMu.Lock()
 	defer s.servedMu.Unlock()
 	if s.served == nil {
-		s.served = version.NewServed(s.agentBinary, s.versionRunner)
+		s.served = map[string]*version.Served{}
 	}
-	return s.served
+	key := t.path
+	if t.foreign {
+		key = "foreign:" + t.path
+	}
+	if v, ok := s.served[key]; ok {
+		return v
+	}
+	run := s.versionRunner
+	if t.foreign {
+		run = func(context.Context, string) (string, error) { return version.Current(), nil }
+	}
+	v := version.NewServed(t.path, run)
+	s.served[key] = v
+	return v
 }
 
-// ServedAgentVersion returns the version of the served agent binary, or "" when
-// it cannot be obtained (the reason is logged).
+// ServedAgentVersion returns the version of the agent binary served for the
+// control plane's own platform, or "" when it cannot be obtained (the reason is
+// logged).
 func (s *Server) ServedAgentVersion(ctx context.Context) string {
-	v, err := s.servedBinary().Version(ctx)
+	t, err := s.agentTargetFor(context.Background())
 	if err != nil {
-		s.log.Warn("served agent version unknown", "path", s.agentBinary, "error", err)
+		return ""
+	}
+	v, err := s.servedBinary(t).Version(ctx)
+	if err != nil {
+		s.log.Warn("served agent version unknown", "path", t.path, "error", err)
 		return ""
 	}
 	return v
@@ -56,14 +138,14 @@ func agentBinaryError(path string, err error) error {
 	return status.Errorf(codes.Unavailable, "agent binary unavailable: %s: %v", path, err)
 }
 
-// openAgentBinary opens the served agent binary.
-func (s *Server) openAgentBinary() (*os.File, error) {
-	if s.agentBinary == "" {
+// openAgentBinary opens the agent binary of t.
+func openAgentBinary(t agentTarget) (*os.File, error) {
+	if t.path == "" {
 		return nil, status.Error(codes.Unavailable, "agent binary is not configured")
 	}
-	f, err := os.Open(s.agentBinary)
+	f, err := os.Open(t.path)
 	if err != nil {
-		return nil, agentBinaryError(s.agentBinary, err)
+		return nil, agentBinaryError(t.path, err)
 	}
 	return f, nil
 }
@@ -75,16 +157,20 @@ func (s *Server) GetAgentUpdateInfo(ctx context.Context, _ *pb.GetAgentUpdateInf
 	if _, err := s.identify(ctx); err != nil {
 		return nil, err
 	}
-	if s.agentBinary == "" {
+	t, err := s.agentTargetFor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if t.path == "" {
 		return nil, status.Error(codes.Unavailable, "agent binary is not configured")
 	}
-	info, err := s.servedBinary().Info(ctx)
+	info, err := s.servedBinary(t).Info(ctx)
 	if err != nil && info.Sha256 == "" {
-		s.log.Error("read agent binary failed", "path", s.agentBinary, "error", err)
-		return nil, agentBinaryError(s.agentBinary, err)
+		s.log.Error("read agent binary failed", "path", t.path, "error", err)
+		return nil, agentBinaryError(t.path, err)
 	}
 	if err != nil {
-		s.log.Warn("served agent version unknown", "path", s.agentBinary, "error", err)
+		s.log.Warn("served agent version unknown", "path", t.path, "error", err)
 		return &pb.GetAgentUpdateInfoResponse{Available: false}, nil
 	}
 	return &pb.GetAgentUpdateInfoResponse{
@@ -100,7 +186,11 @@ func (s *Server) DownloadAgentUpdate(_ *pb.DownloadAgentUpdateRequest, stream pb
 	if _, err := s.identify(stream.Context()); err != nil {
 		return err
 	}
-	f, err := s.openAgentBinary()
+	t, err := s.agentTargetFor(stream.Context())
+	if err != nil {
+		return err
+	}
+	f, err := openAgentBinary(t)
 	if err != nil {
 		return err
 	}
@@ -119,10 +209,10 @@ func (s *Server) DownloadAgentUpdate(_ *pb.DownloadAgentUpdateRequest, stream pb
 			break
 		}
 		if readErr != nil {
-			s.log.Error("read agent binary failed", "path", s.agentBinary, "error", readErr)
-			return agentBinaryError(s.agentBinary, readErr)
+			s.log.Error("read agent binary failed", "path", t.path, "error", readErr)
+			return agentBinaryError(t.path, readErr)
 		}
 	}
-	s.log.Info("agent update downloaded", "path", s.agentBinary, "bytes", sent)
+	s.log.Info("agent update downloaded", "path", t.path, "bytes", sent)
 	return nil
 }

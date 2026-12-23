@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -281,11 +282,8 @@ func (s *server) handleInstanceSub(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
-	binPath := filepath.Join(s.factory.AgentBinaryDir, binName)
-	binary, err := os.ReadFile(binPath)
-	if err != nil {
-		s.log.Error("read agent binary failed", "instance_id", id, "path", binPath, "error", err)
-		writeError(w, http.StatusServiceUnavailable, "agent binary not available: expected "+binPath)
+	binary, ok := s.readAgentBinary(w, id, osName, binName)
+	if !ok {
 		return
 	}
 	// Build the whole bundle first so a failure yields a clean JSON error
@@ -407,6 +405,42 @@ func (s *server) handleCertificates(w http.ResponseWriter, r *http.Request, id s
 
 const setupStubName = "sqlaudit-agent-setup.exe"
 
+// agentBinaryPath returns where the agent binary for osName (amd64) is read
+// from under dir. The per-platform layout <dir>/<os>-amd64/<name> wins. The
+// original flat layout <dir>/<name> is still used for Windows, and for Linux
+// only when controld itself runs on linux/amd64 (a flat file carries no
+// platform of its own). When neither exists the per-platform path is returned
+// so the error names the file an operator should provide.
+func agentBinaryPath(dir, osName, binName string) string {
+	perPlatform := filepath.Join(dir, osName+"-amd64", binName)
+	if fileExists(perPlatform) {
+		return perPlatform
+	}
+	flat := filepath.Join(dir, binName)
+	if (osName == factory.OSWindows || (runtime.GOOS == "linux" && runtime.GOARCH == "amd64")) && fileExists(flat) {
+		return flat
+	}
+	return perPlatform
+}
+
+func fileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
+// readAgentBinary loads the agent binary for osName or writes the 503 that
+// names the platform and the expected file.
+func (s *server) readAgentBinary(w http.ResponseWriter, id, osName, binName string) ([]byte, bool) {
+	binPath := agentBinaryPath(s.factory.AgentBinaryDir, osName, binName)
+	binary, err := os.ReadFile(binPath)
+	if err != nil {
+		s.log.Error("read agent binary failed", "instance_id", id, "path", binPath, "error", err)
+		writeError(w, http.StatusServiceUnavailable, "agent binary for "+osName+"/amd64 not available: expected "+binPath)
+		return nil, false
+	}
+	return binary, true
+}
+
 // serveInstaller streams the per-instance installer: the setup stub plus a ZIP
 // payload on Windows, a self-extracting .run script on Linux.
 func (s *server) serveInstaller(w http.ResponseWriter, r *http.Request, id string) {
@@ -442,11 +476,8 @@ func (s *server) serveInstaller(w http.ResponseWriter, r *http.Request, id strin
 			return
 		}
 	}
-	binPath := filepath.Join(s.factory.AgentBinaryDir, binName)
-	binary, err := os.ReadFile(binPath)
-	if err != nil {
-		s.log.Error("read agent binary failed", "instance_id", id, "path", binPath, "error", err)
-		writeError(w, http.StatusServiceUnavailable, "agent binary not available: expected "+binPath)
+	binary, ok := s.readAgentBinary(w, id, osName, binName)
+	if !ok {
 		return
 	}
 	var buf bytes.Buffer

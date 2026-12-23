@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
+	"strings"
 	"time"
 )
 
@@ -190,23 +192,97 @@ func (m Manifest) JSON() ([]byte, error) {
 	return append(raw, '\n'), nil
 }
 
-// Latest is the update descriptor published next to the installer. Its
-// installer and manifest names are release assets.
-type Latest struct {
-	Version   string `json:"version"`
-	Installer string `json:"installer"`
-	SHA256    string `json:"sha256"`
-	Manifest  string `json:"manifest"`
+// Asset kinds in latest.json. They are the same strings the update checker
+// (internal/update) accepts.
+const (
+	KindPlatformInstaller = "platform-installer"
+	KindAgent             = "agent"
+	KindControld          = "controld"
+)
+
+// Asset is one per-OS/arch release file listed in latest.json. Name is a plain
+// release asset file name; clients resolve it next to latest.json.
+type Asset struct {
+	OS     string `json:"os"`
+	Arch   string `json:"arch"`
+	Kind   string `json:"kind"`
+	Name   string `json:"name"`
+	SHA256 string `json:"sha256"`
 }
 
-// NewLatest builds the update descriptor for an assembled installer.
+// NewAsset describes the release file name whose bytes are data.
+func NewAsset(goos, goarch, kind, name string, data []byte) Asset {
+	return Asset{OS: goos, Arch: goarch, Kind: kind, Name: name, SHA256: SHA256Hex(data)}
+}
+
+// validate checks the fields a client relies on to select and fetch the asset.
+func (a Asset) validate() error {
+	switch a.Kind {
+	case KindPlatformInstaller, KindAgent, KindControld:
+	default:
+		return fmt.Errorf("asset %q: unknown kind %q", a.Name, a.Kind)
+	}
+	if a.OS == "" || a.Arch == "" || a.OS != strings.ToLower(a.OS) || a.Arch != strings.ToLower(a.Arch) {
+		return fmt.Errorf("asset %q: os and arch must be non-empty and lowercase", a.Name)
+	}
+	if a.Name == "" || a.Name == "." || a.Name == ".." || path.Base(a.Name) != a.Name || strings.ContainsAny(a.Name, `/\`) {
+		return fmt.Errorf("asset %q: name must be a plain file name", a.Name)
+	}
+	if len(a.SHA256) != sha256.Size*2 {
+		return fmt.Errorf("asset %q: sha256 must be %d hex digits", a.Name, sha256.Size*2)
+	}
+	return nil
+}
+
+// Latest is the update descriptor published next to the installer. Its
+// installer and manifest names are release assets. The first four fields are
+// the original (Windows installer) schema that old clients read; Assets is
+// additive and lists every per-OS/arch file.
+type Latest struct {
+	Version   string  `json:"version"`
+	Installer string  `json:"installer"`
+	SHA256    string  `json:"sha256"`
+	Manifest  string  `json:"manifest"`
+	Assets    []Asset `json:"assets,omitempty"`
+}
+
+// NewLatest builds the update descriptor for an assembled installer. The
+// Windows installer is also listed as a platform-installer asset.
 func NewLatest(version string, installer []byte, installerName, manifestName string) Latest {
 	return Latest{
 		Version:   version,
 		Installer: installerName,
 		SHA256:    SHA256Hex(installer),
 		Manifest:  manifestName,
+		Assets:    []Asset{NewAsset("windows", "amd64", KindPlatformInstaller, installerName, installer)},
 	}
+}
+
+// AppendAssets adds assets to an existing latest.json and returns the new
+// compact JSON. Every asset must be valid and each (os, arch, kind) may appear
+// once; on any error nothing is returned.
+func AppendAssets(latestJSON []byte, assets []Asset) ([]byte, error) {
+	var l Latest
+	if err := json.Unmarshal(latestJSON, &l); err != nil {
+		return nil, fmt.Errorf("parse latest.json: %w", err)
+	}
+	type slot struct{ os, arch, kind string }
+	taken := map[slot]bool{}
+	for _, a := range l.Assets {
+		taken[slot{a.OS, a.Arch, a.Kind}] = true
+	}
+	for _, a := range assets {
+		if err := a.validate(); err != nil {
+			return nil, err
+		}
+		s := slot{a.OS, a.Arch, a.Kind}
+		if taken[s] {
+			return nil, fmt.Errorf("asset %s/%s/%s is already listed", a.OS, a.Arch, a.Kind)
+		}
+		taken[s] = true
+		l.Assets = append(l.Assets, a)
+	}
+	return l.JSON()
 }
 
 // JSON renders the update descriptor as compact JSON.
