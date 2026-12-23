@@ -45,6 +45,7 @@ type Store interface {
 	ExclusionStore
 	StorageStore
 	SMTPStore
+	ArchiveStore
 	HealthNotifyStore
 	NotificationChannelStore
 	SessionStore
@@ -290,6 +291,8 @@ func (s *server) routes() []route {
 		{"/api/notification-channels", s.handleNotificationChannels, accessAdmin},
 		{"/api/notification-channels/", s.handleNotificationChannelByID, accessAdmin},
 		{"/api/notification-deliveries", s.handleNotificationDeliveries, accessAdmin},
+		{"/api/settings/archive", s.handleArchiveSettings, accessAdmin},
+		{"/api/settings/archive/public-key", s.handleArchivePublicKey, accessAdmin},
 		{"/api/settings/ldap", s.handleLDAPSettings, accessAdmin},
 		{"/api/settings/ldap/test", s.handleLDAPTest, accessAdmin},
 		{"/api/settings/ldap/groups", s.handleLDAPGroups, accessAdmin},

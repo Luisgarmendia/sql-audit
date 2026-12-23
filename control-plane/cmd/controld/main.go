@@ -233,6 +233,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if !cfg.Insecure && !hotReload {
 		log.Warn("custom server certificate paths: automatic renewal does not apply to them; replace the files and restart controld", "tls_cert", cfg.TLSCert)
 	}
+	// The archive signing key is generated once and sealed in the data
+	// directory; restoring an older backup without it creates a new one here.
+	ensureArchiveKey(cfg.DataDir, masterKey, log)
 	if err := st.SeedRetentionDays(ctx, cfg.RetentionDays); err != nil {
 		return fmt.Errorf("seed retention days: %w", err)
 	}
@@ -345,7 +348,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	defer func() { stopRetention(); <-retentionDone }()
 	go func() {
 		defer close(retentionDone)
-		runRetentionLoop(retentionCtx, st, cfg.RetentionInterval, log)
+		runRetentionLoop(retentionCtx, st, &archiver{DataDir: cfg.DataDir, MasterKey: masterKey}, cfg.RetentionInterval, log)
 	}()
 	searchIndexCtx, stopSearchIndex := context.WithCancel(ctx)
 	searchIndexDone := make(chan struct{})

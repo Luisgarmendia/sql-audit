@@ -10,8 +10,8 @@ Keep the embedded SQLite fast as audit volume grows: full-text search over event
 - S6 Docs: operations (where files go, permissions for SMB, how to verify, how to restore), security (signing key handling), storage-and-retention.
 
 ## Tasks
-- A1 S2 FTS5 index + background build + q search via MATCH with fallback — pending
-- A2 S3,S4 archive settings, signing key, retention-job export/verify/delete — pending (after A1; Risk: item 1 irreversible deletion, item 2 signing key)
+- A1 S2 FTS5 index + background build + q search via MATCH with fallback — done (7d3ec08)
+- A2 S3,S4 archive settings, signing key, retention-job export/verify/delete, late segments — done (this commit; re-verified: delete by exported ids, verify before resume, crash-safe key)
 - A3 S5 archive listing/verify/consult API + verify-archive command — pending (after A2)
 - A4 S2–S5 web + desktop UI (Almacenamiento index status, Archivo section, retention field validation) — pending (after A3)
 
@@ -19,3 +19,5 @@ Keep the embedded SQLite fast as audit volume grows: full-text search over event
 - L1 "veamos el 3 si es posible, ver como se gestiona" (+ decisions above)
 - L2 Investigation: modernc.org/sqlite v1.64.0 (pure Go; FTS5 to verify), events q = LOWER(col) LIKE '%…%' over six columns (scan) in store/query.go:118-186; retention job cmd/controld/retention.go deletes hourly in 5000 batches; backups VACUUM INTO + Argon2id/AES-GCM; no zstd dependency (use stdlib gzip).
 - L3 Verifier A1: S2 UNMET — blocker: builder and reset use deferred BeginTx (read then write) → SQLITE_BUSY under concurrent ingest aborts the build until restart (probe: 67–101 collisions). Should-fix: ingest ~6x slower with triggers (statement indexed) — keep statement indexed because searching statements (e.g. DROP TABLE) is a goal, expose FTS for the statement filter too, document cost; migration 0022 uses COUNT(*) (use EXISTS); a DB with 0022 opened without FTS5 breaks every insert (no such module) — drop/recreate triggers by availability at Open; state "unavailable" never recovers when FTS5 becomes available. Add TestBuilderSurvivesConcurrentIngest.
+- L4 Verifier A2: S3 met; S4 partly met. BLOCKER: resume of a verified day deletes with rowid <= max_rowid, but audit_events uses an implicit reusable rowid (id TEXT PK, no AUTOINCREMENT) — after a crash mid-delete a late event can reuse a deleted rowid and be deleted unarchived (reproduced). Fix: delete only the ids exported in the verified file (or an unreusable guard). Should-fix: late events for an archived day stay forever unarchived (archive them in a supplemental signed segment YYYY-MM-DD.late-<n>.jsonl.gz with manifest/signature, then delete; count shown in storage); re-run archive.VerifyDay before resuming deletion of a verified day; signing-key creation must be crash-safe (temp + link) and must not abort controld startup when archiving is disabled; restore-backup warns when the backup has no signing key. Regression tests listed by the verifier.
+- L5 Re-verification A2: S4 met. Advisory: a verified day whose files later go missing/corrupt stays failed (rows kept in SQLite, later days continue); operator restores the files — document in operations guide (A3/A4 docs).
