@@ -17,12 +17,12 @@ An array, in catalog order:
 | `name`, `explanation` | `{"es": "...", "en": "..."}` |
 | `severity` | `medium`, `high` or `critical`; catalog information only, alarm rules have no severity |
 | `filter`, `group_by`, `threshold`, `window_seconds` | the rule the template makes, without the values from `inputs` |
-| `after_failures`, `outside_schedule` | the template's [rule condition](#rule-conditions); absent on the other templates |
+| `after_failures`, `outside_schedule`, `first_seen`, `rows_over` | the template's [rule condition](#rule-conditions); absent on the other templates |
 | `categories` | audit categories an instance must collect (may be `[]`) |
 | `inputs` | `[{"name": "...", "required": false}]`; names are body fields below |
 | `active` | a rule made from this template exists, enabled or not |
 | `rule_id`, `rule_enabled` | that rule, or `null` |
-| `coverage_gaps` | `[{"instance_id": "...", "missing_categories": ["ddl"]}]`, `[]` when covered |
+| `coverage_gaps` | `[{"instance_id": "...", "missing_categories": ["ddl"], "missing_data": ["row_counts"]}]`, `[]` when covered. `missing_categories` may be `[]`; `missing_data` is present only for [`massread`](#row-counts) |
 
 Coverage compares the categories configured for each instance with the ones the
 template needs. It does not inspect the audit specifications SQL Server really
@@ -43,6 +43,8 @@ unknown fields rejected):
 | `exclude_principals` | up to 20 principals to leave out; only where `inputs` lists it |
 | `after_failures` | only `bfok`: replaces the whole object `{"count": 5, "window_seconds": 300}` |
 | `outside_schedule` | only `offhours`: replaces the whole object `{"days": [...], "from": "08:00", "to": "18:00"}` |
+| `first_seen` | only `newhost`: `{"learning_days": 7}` |
+| `rows_over` | only `massread`: a number, default 10000 |
 | `range` | preview only: `1h`, `24h` (default), `7d`, `30d`, `all` |
 
 `preview` stores nothing and answers the same shape as
@@ -63,7 +65,7 @@ it and activate again, or create a custom rule.
 
 ## Templates
 
-All windows are 600 s, except `bfok` and `offhours`: 3600 s (see
+All windows are 600 s, except `bfok`, `offhours`, `newhost` and `massread`: 3600 s (see
 [late events](#late-events)).
 
 | Key | Condition | Group by | Threshold | Categories |
@@ -84,6 +86,8 @@ All windows are 600 s, except `bfok` and `offhours`: 3600 s (see
 | `ssms` | `LOGIN_SUCCEEDED`, principal in `accounts`, application contains `Management Studio` | principal, client host | 1 | login |
 | `bfok` | successful `LOGIN_SUCCEEDED` with `after_failures` 5 in 300 s | principal, client host | 1 | login |
 | `offhours` | successful events of category `permission` with `outside_schedule` Monday to Friday 08:00-18:00 | principal, instance | 1 | permission |
+| `newhost` | successful `LOGIN_SUCCEEDED` with `first_seen` 7 days | principal, client host | 1 | login |
+| `massread` | successful statements with `rows_over` 10000 | principal, instance | 1 | dml |
 
 ## Rule conditions
 
@@ -123,6 +127,68 @@ The `off_hours_permission_change` report uses the same default schedule, but
 also counts category `admin` and failed changes; the template counts
 successful `permission` events only.
 
+### `first_seen`: `{"learning_days": 7}`
+
+An event counts only when it is the first successful login of its principal
+from its client host that the rule knows of, after the learning period. Logins
+without a client host are ignored. `learning_days` is 1 to 365; errors say
+`first_seen learning_days must be 1 to 365`.
+
+- **Pairs are global, not per instance:** (principal, client host), so adding
+  an instance does not raise one alert per account already using those hosts.
+  The rule's filter limits which events teach and alert, so a rule filtered to
+  one instance keeps its own pairs. Names are compared ignoring ASCII case.
+- **Activation:** at the first evaluation the rule learns every stored login
+  and the period starts. During it, pairs are recorded without alerting.
+  Disabled rules do not learn.
+- **Late events:** before alerting, the stored events of that principal are
+  checked for an earlier login of the pair, so a login delivered too late to be
+  evaluated still counts as seen. A pair alerts at most once.
+- **Memory:** table `alarm_first_seen`, one row per pair, in the database, so
+  retention, restarts and backup/restore keep it. At most 100,000 pairs per
+  rule (about 33 MB); past that the ones not used for longest are dropped, and
+  alert again only if no stored event shows them. Deleting the rule deletes it.
+  Editing the rule keeps it.
+- **Preview:** reads the stored events and writes nothing: the first login of
+  each pair that falls in the range and is at least `learning_days` after the
+  first stored login. With less history than that it shows 0.
+- **Not covered:** a pair whose only earlier login arrived too late to be
+  evaluated and was removed by retention before the next one looks new. A
+  client host is the address SQL Server reports, so a DHCP change is a new host.
+
+### `rows_over`: `10000`
+
+An event counts only when its statement affected or returned **more** than
+`rows_over` rows: the larger of `affected_rows` and `response_rows` in `raw`.
+Range 1 to 1000000000; errors say `rows_over must be 1 to 1000000000`. The
+default 10000 is far above what a transactional statement touches, and catches
+bulk reads and changes; lower it for small sensitive tables. An event without
+counts never matches.
+
+#### Row counts
+
+The agent reads `affected_rows` and `response_rows` when `sys.all_columns`
+lists them for `sys.fn_get_audit_file` (`sqlserver.rs`), for every action, and
+writes them into `raw` when not NULL. Microsoft's column documentation
+([sys.fn_get_audit_file](https://learn.microsoft.com/sql/relational-databases/system-functions/sys-fn-get-audit-file-transact-sql),
+[audit records](https://learn.microsoft.com/sql/relational-databases/security/auditing/sql-server-audit-records))
+gives:
+
+| Column | Documented for |
+|---|---|
+| `affected_rows` | Azure SQL Database only |
+| `response_rows` | Azure SQL Database and SQL Managed Instance |
+
+No boxed SQL Server version is documented to fill them, and the documentation
+does not say which actions carry them. **Not confirmed on a live server**: what
+2019 and 2022 return. So the catalog reports `missing_data: ["row_counts"]` for
+every instance that has never sent a count above zero, including new ones.
+Consoles must show it as not covered.
+
+Storage: two partial indexes holding only events with a count above zero, so
+they stay empty on a server that sends none; `raw` is parsed only when it names
+a `_rows` key.
+
 ### Late events
 
 Agents deliver in batches and after outages. Every evaluation recomputes over
@@ -135,12 +201,21 @@ alert**; the reports still show it. A control plane that is stopped longer
 misses them the same way. A longer window allows more delay and also keeps
 incidents active longer.
 
-What was alerted is kept in the incidents, so restarts and later ticks do not
-repeat it. Resolving an incident of a rule with a condition does not reopen it
-for the same events (other rules keep their behaviour). As for every rule,
-further matches of the same group, until it is quiet for a whole window, are
-recorded on the resolved incident without a new notification (one "sigue
-ocurriendo" after 24 h).
+### After an incident is resolved (rules with a condition)
+
+Every incident records the events it was evaluated over (table
+`alarm_incident_events`, only the latest incident of each rule and group).
+Those events never alert again, after a restart or a wider window either. Any
+other matching event of the group, stored while the group is at or above
+`threshold`, opens a new incident at the next evaluation, even if it happened
+earlier than the covered ones (late delivery) or minutes after the resolve.
+`silence_minutes` then only holds back the notification, as configured. There is
+no "still happening" reminder for these rules: nothing is added to a resolved
+incident. Rules without a condition keep the sticky resolution of
+[incident reopen](../../../odd/tasks/incident-reopen.md).
+
+Storage: one row (two ids) per event of the latest incident of each group,
+deleted with the rule or when the group gets a new incident.
 
 ## Evidence
 
@@ -205,6 +280,6 @@ What the capture showed beyond the names:
 - `denied` only sees failures of the categories the instance collects.
 - A control plane older than this release cannot evaluate a rule that uses
   `contains_any`.
-- A control plane older than this release ignores `after_failures` and
-  `outside_schedule`: `bfok` would fire on every successful login and
-  `offhours` on every permission change. Disable them before a downgrade.
+- A control plane older than this release ignores `after_failures`,
+  `outside_schedule`, `first_seen` and `rows_over`: those templates would fire
+  on every event of their filter. Disable them before a downgrade.

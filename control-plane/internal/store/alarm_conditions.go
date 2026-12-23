@@ -13,6 +13,14 @@ import (
 	"modernc.org/sqlite"
 )
 
+// maxRowsOver is the largest rows_over.
+const maxRowsOver = 1_000_000_000
+
+// eventRowsSQL is the rows a statement affected or returned, 0 when the event
+// carries no count. The agent writes them only into raw. It must stay identical
+// to the expression of the idx_audit_events_rows indexes.
+const eventRowsSQL = `(CASE WHEN instr(raw, '_rows"') = 0 THEN 0 WHEN json_valid(raw) THEN max(CAST(coalesce(json_extract(raw, '$.affected_rows'), 0) AS INTEGER), CAST(coalesce(json_extract(raw, '$.response_rows'), 0) AS INTEGER)) ELSE 0 END)`
+
 // maxAfterFailuresSeconds is the longest look-back for earlier failures.
 const maxAfterFailuresSeconds = 86400
 
@@ -22,6 +30,12 @@ const maxAfterFailuresSeconds = 86400
 type AlarmFailures struct {
 	Count         int `json:"count"`
 	WindowSeconds int `json:"window_seconds"`
+}
+
+// AlarmFirstSeen restricts a rule to the first successful login of a principal
+// from a client host, after a learning period.
+type AlarmFirstSeen struct {
+	LearningDays int `json:"learning_days"`
 }
 
 // AlarmSchedule is a weekly schedule; a rule with one counts only the events
@@ -233,6 +247,17 @@ func (s *Store) ruleConditions(ctx context.Context, r AlarmRule, from, to time.T
 		conds = append(conds, outsideScheduleFunc+"(occurred_at, ?, ?, ?, ?) = 1")
 		args = append(args, r.TimeZone.String(), p.days, p.from, p.to)
 	}
+	if r.RowsOver != nil {
+		// INDEXED BY: raw is never parsed over the table
+		conds = append(conds, `rowid IN (SELECT rowid FROM audit_events INDEXED BY idx_audit_events_rows
+			WHERE occurred_at >= ? AND occurred_at < ? AND `+eventRowsSQL+` > 0 AND `+eventRowsSQL+` > ?)`)
+		args = append(args, from.UTC().Format(timeLayout), to.UTC().Format(timeLayout), *r.RowsOver)
+	}
+	if r.FirstSeen != nil {
+		cond, condArgs := firstSeenCondition(r, from, to)
+		conds = append(conds, cond)
+		args = append(args, condArgs...)
+	}
 	if r.AfterFailures != nil {
 		ids, err := s.successesAfterFailures(ctx, r, from, to)
 		if err != nil {
@@ -248,6 +273,27 @@ func (s *Store) ruleConditions(ctx context.Context, r AlarmRule, from, to time.T
 	return conds, args, nil
 }
 
+// InstancesWithRowCounts returns the instances that have sent at least one
+// row count above zero.
+func (s *Store) InstancesWithRowCounts(ctx context.Context) (map[string]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM instances WHERE EXISTS (
+		SELECT 1 FROM audit_events INDEXED BY idx_audit_events_rows_instance
+		WHERE instance_id = instances.id AND `+eventRowsSQL+` > 0)`)
+	if err != nil {
+		return nil, fmt.Errorf("instances with row counts: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("instances with row counts: %w", err)
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
+
 func validateRuleConditions(r AlarmRule) error {
 	if f := r.AfterFailures; f != nil {
 		if f.Count <= 0 {
@@ -257,6 +303,13 @@ func validateRuleConditions(r AlarmRule) error {
 			return fmt.Errorf("%w: after_failures window_seconds must be 1 to %d, got %d",
 				ErrInvalidAlarmRule, maxAfterFailuresSeconds, f.WindowSeconds)
 		}
+	}
+	if f := r.FirstSeen; f != nil && (f.LearningDays <= 0 || f.LearningDays > maxFirstSeenLearningDays) {
+		return fmt.Errorf("%w: first_seen learning_days must be 1 to %d, got %d",
+			ErrInvalidAlarmRule, maxFirstSeenLearningDays, f.LearningDays)
+	}
+	if n := r.RowsOver; n != nil && (*n <= 0 || *n > maxRowsOver) {
+		return fmt.Errorf("%w: rows_over must be 1 to %d, got %d", ErrInvalidAlarmRule, maxRowsOver, *n)
 	}
 	if r.OutsideSchedule != nil {
 		if _, err := r.OutsideSchedule.period(); err != nil {
@@ -273,4 +326,65 @@ func optionalJSON[T any](v *T) (any, error) {
 	}
 	b, err := json.Marshal(v)
 	return string(b), err
+}
+
+// Conditional reports whether the rule has a condition on top of its filter.
+// Such a rule alerts each event once: see CoverIncident.
+func (r AlarmRule) Conditional() bool {
+	return r.AfterFailures != nil || r.OutsideSchedule != nil || r.FirstSeen != nil || r.RowsOver != nil
+}
+
+// groupConditions are ruleConditions limited to the events of one group.
+func (s *Store) groupConditions(ctx context.Context, r AlarmRule, groupKey string, from, to time.Time) ([]string, []any, error) {
+	var values map[string]string
+	if err := json.Unmarshal([]byte(groupKey), &values); err != nil {
+		return nil, nil, fmt.Errorf("decode group key %s: %w", groupKey, err)
+	}
+	conds, args, err := s.ruleConditions(ctx, r, from, to)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, field := range r.GroupBy {
+		conds = append(conds, "COALESCE("+groupColumns[field]+", '') = ?")
+		args = append(args, values[field])
+	}
+	return conds, args, nil
+}
+
+// CoverIncident records the events of the group in [from, to) as covered by the
+// incident, and forgets what earlier incidents of the group covered: only the
+// latest one is asked.
+func (s *Store) CoverIncident(ctx context.Context, r AlarmRule, incidentID, groupKey string, from, to time.Time) error {
+	conds, args, err := s.groupConditions(ctx, r, groupKey, from, to)
+	if err != nil {
+		return fmt.Errorf("cover incident %s: %w", incidentID, err)
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO alarm_incident_events (incident_id, event_id)
+		SELECT ?, id FROM audit_events WHERE `+strings.Join(conds, " AND "),
+		append([]any{incidentID}, args...)...); err != nil {
+		return fmt.Errorf("cover incident %s: %w", incidentID, err)
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM alarm_incident_events WHERE incident_id IN
+		(SELECT id FROM alarm_incidents WHERE rule_id = ? AND group_key = ? AND id <> ?)`,
+		r.ID, groupKey, incidentID); err != nil {
+		return fmt.Errorf("forget covered events of rule %s: %w", r.ID, err)
+	}
+	return nil
+}
+
+// HasUncoveredEvent reports whether the group has an event in [from, to) that
+// the incident does not cover. It goes by the stored events, not their times,
+// so an event that arrives late counts.
+func (s *Store) HasUncoveredEvent(ctx context.Context, r AlarmRule, incidentID, groupKey string, from, to time.Time) (bool, error) {
+	conds, args, err := s.groupConditions(ctx, r, groupKey, from, to)
+	if err != nil {
+		return false, fmt.Errorf("uncovered events of incident %s: %w", incidentID, err)
+	}
+	conds = append(conds, "id NOT IN (SELECT event_id FROM alarm_incident_events WHERE incident_id = ?)")
+	var found bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM audit_events WHERE `+
+		strings.Join(conds, " AND ")+`)`, append(args, incidentID)...).Scan(&found); err != nil {
+		return false, fmt.Errorf("uncovered events of incident %s: %w", incidentID, err)
+	}
+	return found, nil
 }

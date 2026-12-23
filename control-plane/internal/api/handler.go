@@ -42,6 +42,7 @@ type Store interface {
 	ListAgentAuditHealth(ctx context.Context) (map[string][]store.AuditHealth, error)
 	ListAgentSpecState(ctx context.Context) (map[string]store.SpecState, error)
 	ListInstanceCategories(ctx context.Context) (map[string]string, error)
+	InstancesWithRowCounts(ctx context.Context) (map[string]bool, error)
 	ListFollowedTableKeys(ctx context.Context) ([]store.FollowedTable, error)
 	GetAgent(ctx context.Context, agentID string) (store.Agent, error)
 	SetAgentUpdateTarget(ctx context.Context, agentID, target string) error

@@ -48,6 +48,8 @@ type Template struct {
 	// template has no such condition.
 	AfterFailures   *store.AlarmFailures
 	OutsideSchedule *store.AlarmSchedule
+	FirstSeen       *store.AlarmFirstSeen
+	RowsOver        *int
 }
 
 // TemplateInputs are the adjustments made to a template. Nil and empty fields
@@ -60,8 +62,10 @@ type TemplateInputs struct {
 	Accounts          []string `json:"accounts"`
 	ExcludePrincipals []string `json:"exclude_principals"`
 	// AfterFailures and OutsideSchedule replace the template's whole object.
-	AfterFailures   *store.AlarmFailures `json:"after_failures"`
-	OutsideSchedule *store.AlarmSchedule `json:"outside_schedule"`
+	AfterFailures   *store.AlarmFailures  `json:"after_failures"`
+	OutsideSchedule *store.AlarmSchedule  `json:"outside_schedule"`
+	FirstSeen       *store.AlarmFirstSeen `json:"first_seen"`
+	RowsOver        *int                  `json:"rows_over"`
 }
 
 // excludable reports whether the template takes principals to leave out: only
@@ -81,6 +85,12 @@ func (t Template) Inputs() []TemplateInput {
 	}
 	if t.OutsideSchedule != nil {
 		out = append(out, TemplateInput{Name: "outside_schedule"})
+	}
+	if t.FirstSeen != nil {
+		out = append(out, TemplateInput{Name: "first_seen"})
+	}
+	if t.RowsOver != nil {
+		out = append(out, TemplateInput{Name: "rows_over"})
 	}
 	if t.excludable() {
 		out = append(out, TemplateInput{Name: "exclude_principals"})
@@ -113,12 +123,17 @@ func (t Template) Rule(in TemplateInputs) (store.AlarmRule, error) {
 		return invalid("template %s does not take after_failures", t.ID)
 	case t.OutsideSchedule == nil && in.OutsideSchedule != nil:
 		return invalid("template %s does not take outside_schedule", t.ID)
+	case t.FirstSeen == nil && in.FirstSeen != nil:
+		return invalid("template %s does not take first_seen", t.ID)
+	case t.RowsOver == nil && in.RowsOver != nil:
+		return invalid("template %s does not take rows_over", t.ID)
 	}
 	r := store.AlarmRule{
 		Name: strings.TrimSpace(in.Name), Filter: t.Filter, GroupBy: slices.Clone(t.GroupBy),
 		Threshold: t.Threshold, WindowSeconds: t.WindowSeconds, SilenceMinutes: in.SilenceMinutes,
 		Enabled: true, TemplateID: t.ID,
 		AfterFailures: t.AfterFailures, OutsideSchedule: t.OutsideSchedule,
+		FirstSeen: t.FirstSeen, RowsOver: t.RowsOver,
 	}
 	if r.Name == "" {
 		r.Name = t.Name.ES
@@ -134,6 +149,12 @@ func (t Template) Rule(in TemplateInputs) (store.AlarmRule, error) {
 	}
 	if in.OutsideSchedule != nil {
 		r.OutsideSchedule = in.OutsideSchedule
+	}
+	if in.FirstSeen != nil {
+		r.FirstSeen = in.FirstSeen
+	}
+	if in.RowsOver != nil {
+		r.RowsOver = in.RowsOver
 	}
 	switch {
 	case t.accounts == accountsOnly:
@@ -188,6 +209,7 @@ func Catalog() []Template {
 	failed, succeeded := false, true
 	by := func(fields ...string) []string { return fields }
 	workingHours := store.WorkingHours()
+	massRows := 10000
 	// lateWindow is long so that events an agent delivers late are still seen.
 	const window, lateWindow = 600, 3600
 	return []Template{
@@ -418,6 +440,32 @@ func Catalog() []Template {
 			Filter:     store.AlarmFilter{Category: "permission", Success: &succeeded},
 			GroupBy:    by("principal", "instance_id"), Threshold: 1, WindowSeconds: lateWindow,
 			OutsideSchedule: &workingHours,
+		},
+		{
+			ID:       "newhost",
+			Name:     Localized{"Primer acceso de una cuenta desde un equipo", "First login of an account from a host"},
+			Severity: "medium",
+			Explanation: Localized{
+				"Una cuenta inició sesión desde un equipo desde el que nunca se la había visto. Al activarla aprende de los eventos guardados y, durante el periodo de aprendizaje, registra sin alertar. Las parejas cuenta y equipo valen para todas las instancias de la regla.",
+				"An account logged in from a host it had never been seen on. On activation it learns from the stored events and, during the learning period, records without alerting. Account and host pairs are shared by every instance of the rule.",
+			},
+			Categories: by("login"),
+			Filter:     store.AlarmFilter{Category: "login", Action: "LOGIN_SUCCEEDED", Success: &succeeded},
+			GroupBy:    by("principal", "client_host"), Threshold: 1, WindowSeconds: lateWindow,
+			FirstSeen: &store.AlarmFirstSeen{LearningDays: 7},
+		},
+		{
+			ID:       "massread",
+			Name:     Localized{"Lectura o cambio masivo de filas", "Mass read or change of rows"},
+			Severity: "high",
+			Explanation: Localized{
+				"Una sola sentencia afectó o devolvió más filas que el límite. El conteo de filas lo da la auditoría; Microsoft solo lo documenta para Azure SQL Database y SQL Managed Instance, así que en SQL Server la alerta puede no dispararse nunca. El catálogo marca las instancias que no han enviado conteos.",
+				"One statement affected or returned more rows than the limit. The row count comes from the audit; Microsoft documents it only for Azure SQL Database and SQL Managed Instance, so on SQL Server the alert may never fire. The catalog marks the instances that have sent no counts.",
+			},
+			Categories: by("dml"),
+			Filter:     store.AlarmFilter{Success: &succeeded},
+			GroupBy:    by("principal", "instance_id"), Threshold: 1, WindowSeconds: lateWindow,
+			RowsOver: &massRows,
 		},
 	}
 }
