@@ -523,6 +523,7 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
 | Method | Path | Access | Handler |
 |---|---|---|---|
 | GET, PUT | `/api/settings/timezone` | read-only (viewer GET; PUT is admin-only) | `handler.go` → `timezone.go` `handleTimezone` |
+| GET | `/api/timezones` | read-only | `handler.go` → `timezone.go` `handleTimezones` |
 | GET, PUT | `/api/settings/archive` | admin | `handler.go` → `archive_settings.go` `handleArchiveSettings` |
 | GET | `/api/settings/archive/public-key` | admin | `handler.go` → `archive_settings.go` `handleArchivePublicKey` |
 | GET | `/api/archive/days` | admin | `handler.go` → `archive_days.go` `handleArchiveDays` |
@@ -568,6 +569,12 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   `wall - offset_seconds` and keep those that fall inside that period: with two
   (a repeated time) use the earlier; with none (a skipped time) use the `from`
   of the period that skips it, which matches the server's local day bounds.
+- **Time zone list.** `GET /api/timezones` answers
+  `[{"name": "America/Tegucigalpa", "offset_seconds": -21600}, ...]` sorted by
+  name, each offset (local minus UTC) as of the request. It lists the
+  region/city names of IANA `zone.tab` plus `UTC`, without deprecated aliases or
+  `Etc/` entries; a saved valid name outside that list is added. Another method
+  is 405 for an admin and 403 for a viewer.
 - **SMTP.** `GET` returns `host`, `port`, `user`, `password_set`, `from`,
   `tls` and, only on load failure, `load_error` (`smtpResponse`,
   `settings.go:27`). `PUT` accepts any of `host`, `port`, `user`, `password`,

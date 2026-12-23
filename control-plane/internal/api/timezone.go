@@ -93,3 +93,34 @@ func (s *server) requestZone(ctx context.Context, name string) (*time.Location, 
 	}
 	return reports.PlatformLocation(ctx, s.store, s.log)
 }
+
+type timezoneListItem struct {
+	Name          string `json:"name"`
+	OffsetSeconds int    `json:"offset_seconds"`
+}
+
+// handleTimezones lists the zones the platform setting can be picked from, with
+// their offset now.
+func (s *server) handleTimezones(w http.ResponseWriter, r *http.Request) {
+	if !requireGET(w, r) {
+		return
+	}
+	_, current, err := reports.PlatformLocation(r.Context(), s.store, s.log)
+	if err != nil {
+		s.internalError(w, "load platform time zone failed", err)
+		return
+	}
+	now := s.now()
+	names := reports.TimeZoneNames(current)
+	out := make([]timezoneListItem, 0, len(names))
+	for _, name := range names {
+		loc, err := time.LoadLocation(name)
+		if err != nil {
+			s.internalError(w, "load listed time zone failed", err)
+			return
+		}
+		_, offset := now.In(loc).Zone()
+		out = append(out, timezoneListItem{Name: name, OffsetSeconds: offset})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
