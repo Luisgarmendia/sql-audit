@@ -14,6 +14,7 @@ const KNOWN_CODES = [
   "audit_drift",
   "audit_drift_extra",
   "drift_unknown",
+  "audit_script_outdated",
 ];
 // Codes whose server message carries the specific items (what is missing,
 // disabled or extra); the UI shows it next to the localized title.
@@ -30,6 +31,7 @@ const SEVERITY = {
   disk_low: "warn",
   audit_drift_extra: "warn",
   drift_unknown: "warn",
+  audit_script_outdated: "info",
 };
 
 export function reasonSeverity(code) {
@@ -85,7 +87,7 @@ export function mainReason(health) {
   const reasons = Array.isArray(health?.reasons) ? health.reasons : [];
   if (reasons.length === 0) return null;
   // Most severe first (critical, warn, unknown); the server order breaks ties.
-  const rank = { critical: 0, warn: 1, unknown: 2 };
+  const rank = { critical: 0, warn: 1, unknown: 2, info: 3 };
   let best = reasons[0];
   for (const reason of reasons) {
     if (rank[reasonSeverity(reason?.code)] < rank[reasonSeverity(best?.code)]) best = reason;

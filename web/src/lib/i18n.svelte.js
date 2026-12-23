@@ -4,6 +4,7 @@
 
 import { notifyEn, notifyEs } from "./i18n.notify.js";
 import { archiveEn, archiveEs } from "./i18n.archive.js";
+import { alertsEn, alertsEs } from "./i18n.alerts.js";
 
 const STORAGE_KEY = "sqlaudit.lang";
 
@@ -46,6 +47,9 @@ export const en = {
   "theme.light": "Light mode",
   "theme.dark": "Dark mode",
 
+  "notes.show": "See what's new",
+  "notes.pendingTitle": "New since your version",
+  "notes.installedTitle": "What's new in v{version}",
   "update.region": "Update status",
   "update.current": "Running version {version}",
   "update.check": "Check for update",
@@ -1306,6 +1310,7 @@ export const en = {
   "reports.preset.xp_cmdshell_use": "xp_cmdshell use",
 
   ...notifyEn,
+  ...alertsEn,
   ...archiveEn,
 };
 
@@ -1348,6 +1353,9 @@ export const es = {
   "theme.light": "Tema claro",
   "theme.dark": "Modo oscuro",
 
+  "notes.show": "Ver novedades",
+  "notes.pendingTitle": "Novedades antes de actualizar",
+  "notes.installedTitle": "Novedades de la v{version}",
   "update.region": "Estado de actualización",
   "update.current": "Versión en ejecución {version}",
   "update.check": "Buscar actualización",
@@ -2608,6 +2616,7 @@ export const es = {
   "reports.preset.xp_cmdshell_use": "Uso de xp_cmdshell",
 
   ...notifyEs,
+  ...alertsEs,
   ...archiveEs,
 };
 

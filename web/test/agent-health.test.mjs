@@ -221,3 +221,12 @@ test("named instance hint requires an explicit port for HOST\\INSTANCE", () => {
   assert.deepEqual(namedInstanceHint("srv", ""), { named: false, portMissing: false });
   assert.deepEqual(namedInstanceHint(undefined, ""), { named: false, portMissing: false });
 });
+
+test("an outdated audit script is an informative reason with its own label", async () => {
+  const { reasonDescriptor, reasonSeverity, mainReason } = await import(new URL("../src/lib/agentHealth.js", import.meta.url));
+  assert.equal(reasonSeverity("audit_script_outdated"), "info");
+  const described = reasonDescriptor({ code: "audit_script_outdated", message: "m" });
+  assert.equal(described["key"], "health.reason.audit_script_outdated");
+  const main = mainReason({ reasons: [{ code: "audit_script_outdated" }, { code: "audit_drift_extra", message: "x" }] });
+  assert.equal(main["key"], "health.reason.audit_drift_extra");
+});

@@ -69,8 +69,11 @@ impl ControlPlane {
         self.channels.focused = false;
         self.retention_focused = false;
         self.smtp.focus(smtp::HOST);
-        self.scroll[View::Settings.index()]
-            .scroll_to_item(SECTION_CHILD + usize::from(self.storage_error.is_some()));
+        self.scroll[View::Settings.index()].scroll_to_item(
+            SECTION_CHILD
+                + usize::from(self.storage_error.is_some())
+                + usize::from(format::zone_name().is_some()),
+        );
         cx.notify();
     }
 

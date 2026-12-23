@@ -221,6 +221,12 @@ A search reads every line in scope (no text index): the agent's lines when
 | GET | `/api/overview` | read-only | `handler.go:204` → `handler.go:623` `handleOverview` |
 | GET | `/api/dashboard` | read-only | `handler.go:205` → `dashboard.go:143` `handleDashboard` |
 
+Dashboard buckets of a day or longer start at local midnight in the platform
+time zone, and 6-hour buckets at 00:00, 06:00, 12:00 and 18:00 local. Each
+`series` item has `t` and `end` (UTC, end exclusive). Use `end`:
+`bucket_seconds` is nominal, and buckets are shorter or longer across DST
+changes.
+
 - **Overview.** Query: `instance`, `database`, `from`, `to` (RFC3339; invalid
   values are 400 `from must be RFC3339` / `to must be RFC3339`). Response:
   `event_count`, `events_by_category`, `agents_online`, `last_event_at`,
@@ -420,6 +426,24 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
 | POST | `/api/update/check` | admin | `handler.go` → `update.go` `handleUpdateCheck` |
 | GET | `/api/databases` | read-only | `handler.go:197` → `handler.go:552` `handleDatabases` |
 
+- **Release notes.** `GET /api/update` and `POST /api/update/check` also answer:
+
+  ```json
+  {"notes":[{"version":"0.1.43","date":"2026-05-02",
+             "groups":[{"title":"Mejoras","items":["Texto con **negrita** y `código`."]}]}],
+   "current_notes":{"version":"0.1.42","date":"2026-04-01",
+             "groups":[{"title":"Correcciones","items":["..."]}]}}
+  ```
+
+  `notes` is always an array, newest first, with every version strictly newer than
+  `current_version` that the verified `latest.json` publishes (it holds recent versions, up to
+  64 KiB). It is empty when up to date, when the check failed, on `dev` builds and when the
+  release publishes no usable notes; it does not depend on `update_available`.
+  `current_notes` is the same object for the running version, built into the binary (no
+  internet needed); the field is omitted when there is none. `date` is `YYYY-MM-DD`. Group
+  titles are `Novedades`, `Mejoras`, `Correcciones` or `Antes de actualizar`, but clients
+  must show any title. Items are plain text that may contain `**bold**` and `` `code` ``
+  marks: render them as text and simple lists, never as HTML.
 - **Instance list.** `GET` returns an array of `instanceResponse`: `id`,
   `name`, `engine`, `host`, `port`, `environment`, `categories`,
   `event_count`, `last_event_at`, `agent_status`, `agent_last_seen_at`,

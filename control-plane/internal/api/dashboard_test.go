@@ -186,9 +186,10 @@ func TestDashboardAllRange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("range.to: %v", err)
 	}
-	wantFrom := old.UTC().Truncate(24 * time.Hour)
-	if !from.Equal(wantFrom) || to.Hour() != 0 || to.Minute() != 0 || to.Second() != 0 || to.Nanosecond() != 0 {
-		t.Errorf("range = %v..%v, want from %v and UTC midnight to", from, to, wantFrom)
+	// Days are local days of the default platform zone, UTC-6 all year.
+	wantFrom := old.Add(-6 * time.Hour).Truncate(24 * time.Hour).Add(6 * time.Hour)
+	if !from.Equal(wantFrom) || to.Hour() != 6 || to.Minute() != 0 || to.Second() != 0 || to.Nanosecond() != 0 {
+		t.Errorf("range = %v..%v, want from %v and local midnight to", from, to, wantFrom)
 	}
 	if body.Range.BucketSeconds != 86400 {
 		t.Errorf("bucket_seconds = %d, want 86400", body.Range.BucketSeconds)

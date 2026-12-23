@@ -62,6 +62,11 @@ macro_rules! field_slot {
                     ..EditOpts::default()
                 },
             )),
+            FieldId::ZoneSearch => Some((
+                &$($m)? $this.zone.search,
+                &$($m)? $this.zone.search_edit,
+                EditOpts::default(),
+            )),
             FieldId::Login(i) => $mini(&$($m)? $this.login.form, i),
             FieldId::Backup(i) => $this
                 .backup_form
@@ -164,6 +169,11 @@ macro_rules! field_slot {
                 )),
                 _ => None,
             },
+            FieldId::Template(i) => $this
+                .recommended
+                .panel
+                .$as()
+                .and_then(|panel| $mini(&$($m)? panel.form.fields, i)),
             FieldId::ReportComment => $this.reports.decision_form.$as().map(|form| {
                 let opts = EditOpts {
                     max_chars: Some(crate::api::MAX_REPORT_DECISION_COMMENT_CHARS),
@@ -214,7 +224,7 @@ impl ControlPlane {
     /// `None` when that part has no text field active (choices, busy forms,
     /// an open dropdown...).
     pub(super) fn focused_field(&self) -> Option<FieldId> {
-        if self.dropdown.is_open() {
+        if self.dropdown.is_open() || self.notes_panel.is_some() {
             return None;
         }
         let editable = |form: &MiniForm| {
@@ -249,6 +259,10 @@ impl ControlPlane {
         if let Some(form) = &self.form {
             return (!form.submitting && form.field_type(form.active) == FieldType::Text)
                 .then_some(FieldId::Form(form.active));
+        }
+        if let Some(panel) = self.activation_panel() {
+            return (!panel.submitting && matches!(panel.focus, crate::alerts::Focus::Text(_)))
+                .then_some(FieldId::Template(panel.form.fields.active));
         }
         if self.view == View::Databases {
             if let Some(form) = &self.tables.follow_form {
@@ -319,6 +333,9 @@ impl ControlPlane {
                 .get(form.active)
                 .is_some_and(|field| !field.is_choice())
                 .then_some(FieldId::Archive(form.active));
+        }
+        if self.view == View::Settings && self.zone.focused {
+            return Some(FieldId::ZoneSearch);
         }
         if self.view == View::Settings && self.retention_focused {
             return Some(FieldId::Retention);
@@ -497,6 +514,7 @@ impl ControlPlane {
             | FieldId::Retention
             | FieldId::AuditLabel
             | FieldId::StatementSearch => {}
+            FieldId::ZoneSearch => self.zone_searched(),
             FieldId::Archive(_) => self.archive_edited(),
             FieldId::Login(_) => self.login.edited(),
             FieldId::Backup(_) => {
@@ -540,6 +558,7 @@ impl ControlPlane {
             }
             FieldId::IncidentNote => self.clear_incident_note_error(),
             FieldId::Report(_) => {}
+            FieldId::Template(_) => self.activation_edited(cx),
             FieldId::ReportComment => {
                 if let Some(form) = self.reports.decision_form.as_mut() {
                     form.error = None;

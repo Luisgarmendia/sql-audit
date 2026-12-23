@@ -46,3 +46,14 @@ func localHourBounds(t time.Time, loc *time.Location) (time.Time, time.Time) {
 	}
 	return start, end
 }
+
+// localSlotStart is where the local clock reads hour on a calendar day; hour may
+// lie outside 0-23, as in time.Date. A slot at midnight starts at StartOfDay.
+func localSlotStart(year int, month time.Month, day, hour int, loc *time.Location) time.Time {
+	wall := time.Date(year, month, day, hour, 0, 0, 0, time.UTC)
+	year, month, day = wall.Date()
+	if wall.Hour() == 0 {
+		return StartOfDay(year, month, day, loc)
+	}
+	return time.Date(year, month, day, wall.Hour(), 0, 0, 0, loc)
+}

@@ -597,10 +597,10 @@
     const filter = (rule && rule.filter) || {};
     const next = {
       q: typeof filter.action === "string" ? filter.action.trim() : "",
-      category: filter.category || "",
+      category: typeof filter.category === "string" ? filter.category : "",
       outcome: typeof filter.success === "boolean" ? (filter.success ? "success" : "failed") : "any",
-      instance: filter.instance || "",
-      database: filter.database || "",
+      instance: typeof filter.instance === "string" ? filter.instance : "",
+      database: typeof filter.database === "string" ? filter.database : "",
       range: "24h",
     };
     commitFilters(next, { reset: true });

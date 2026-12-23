@@ -25,6 +25,11 @@ type updateResponse struct {
 	// LastApply is the host installer's last recorded result; omitted when
 	// there is none.
 	LastApply *update.LastApply `json:"last_apply,omitempty"`
+	// Notes are the published notes of every version newer than the running
+	// one, newest first; always an array.
+	Notes []update.Release `json:"notes"`
+	// CurrentNotes are the notes built into this binary for its own version.
+	CurrentNotes *update.Release `json:"current_notes,omitempty"`
 }
 
 // handleUpdate serves GET /api/update.
@@ -71,6 +76,13 @@ func (s *server) writeUpdateStatus(w http.ResponseWriter, st update.Status) {
 		CheckedAt:       checkedAt,
 		Error:           st.Err,
 		LastApply:       update.ReadLastApply(s.dataDir, nil),
+		Notes:           []update.Release{},
+		CurrentNotes:    update.InstalledNotes(s.version),
+	}
+	for _, r := range st.Notes {
+		if version.StrictlyNewer(r.Version, s.version) {
+			resp.Notes = append(resp.Notes, r)
+		}
 	}
 	if hasAsset && resp.UpdateAvailable {
 		resp.Asset = asset.Name

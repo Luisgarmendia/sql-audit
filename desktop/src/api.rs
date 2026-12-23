@@ -11,8 +11,11 @@ use rustls::pki_types::CertificateDer;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Map, Value};
+
+use crate::alerts::{parse_templates, AlarmTemplate, RuleConditions};
 use ureq::rustls;
 
+use crate::format;
 use crate::logging;
 
 pub const DEFAULT_API_BASE: &str = "http://127.0.0.1:8080";
@@ -781,6 +784,32 @@ pub struct UpdateStatus {
     /// Last result recorded by the host installer; absent when unknown.
     #[serde(default)]
     pub last_apply: Option<LastApply>,
+    /// Notes of every version newer than the running one, newest first.
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub notes: Vec<ReleaseNotes>,
+    /// Notes of the running version; omitted when it has none.
+    #[serde(default)]
+    pub current_notes: Option<ReleaseNotes>,
+}
+
+/// Published notes of one version. Items keep their `**bold**` and `` `code` ``
+/// marks; `date` is a calendar day (`YYYY-MM-DD`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct ReleaseNotes {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub version: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub date: String,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub groups: Vec<NoteGroup>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct NoteGroup {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub title: String,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub items: Vec<String>,
 }
 
 /// `last_apply` of `GET /api/update`: the host installer's last result.
@@ -827,6 +856,20 @@ impl UpdateStatus {
         }
         let latest = self.latest_version.trim();
         (!latest.is_empty()).then_some(latest)
+    }
+
+    /// Notes to read before updating; `None` when there is no update or the
+    /// server sent no notes.
+    pub fn pending_notes(&self) -> Option<&[ReleaseNotes]> {
+        self.offered_latest()?;
+        (!self.notes.is_empty()).then_some(&self.notes[..])
+    }
+
+    /// Notes of the running version, `None` when it has none.
+    pub fn installed_notes(&self) -> Option<&ReleaseNotes> {
+        self.current_notes
+            .as_ref()
+            .filter(|notes| !notes.groups.is_empty())
     }
 
     /// Compact sidebar notice, only while an update is offered.
@@ -1181,10 +1224,11 @@ pub enum FilterOperator {
     NotSuffix,
     In,
     NotIn,
+    ContainsAny,
 }
 
 impl FilterOperator {
-    pub const ALL: [FilterOperator; 11] = [
+    pub const ALL: [FilterOperator; 12] = [
         FilterOperator::None,
         FilterOperator::Eq,
         FilterOperator::Contains,
@@ -1196,6 +1240,7 @@ impl FilterOperator {
         FilterOperator::NotSuffix,
         FilterOperator::In,
         FilterOperator::NotIn,
+        FilterOperator::ContainsAny,
     ];
 
     pub fn label(self) -> &'static str {
@@ -1211,6 +1256,7 @@ impl FilterOperator {
             FilterOperator::NotSuffix => "no termina con",
             FilterOperator::In => "en lista",
             FilterOperator::NotIn => "no en lista",
+            FilterOperator::ContainsAny => "contiene alguno de",
         }
     }
 
@@ -1234,6 +1280,7 @@ impl FilterOperator {
             FilterOperator::NotSuffix => Some("not_suffix"),
             FilterOperator::In => Some("in"),
             FilterOperator::NotIn => Some("not_in"),
+            FilterOperator::ContainsAny => Some("contains_any"),
         }
     }
 
@@ -1261,7 +1308,10 @@ impl FilterOperator {
 
     /// Operators whose value is a comma-separated list.
     pub fn uses_list(self) -> bool {
-        matches!(self, FilterOperator::In | FilterOperator::NotIn)
+        matches!(
+            self,
+            FilterOperator::In | FilterOperator::NotIn | FilterOperator::ContainsAny
+        )
     }
 }
 
@@ -1289,6 +1339,9 @@ pub struct RuleFilterForm {
     array: [bool; RULE_FILTER_KEYS.len()],
     success: Option<bool>,
     preserved: Map<String, Value>,
+    /// Conditions and stored JSON of each loaded key: an untouched key goes
+    /// back exactly as stored.
+    loaded: [Option<(Vec<FilterCondition>, Value)>; RULE_FILTER_KEYS.len()],
 }
 
 impl Default for RuleFilterForm {
@@ -1299,6 +1352,7 @@ impl Default for RuleFilterForm {
             array: [false; RULE_FILTER_KEYS.len()],
             success: None,
             preserved: Map::new(),
+            loaded: std::array::from_fn(|_| None),
         }
     }
 }
@@ -1320,6 +1374,10 @@ impl RuleFilterForm {
                     conditions.drain(..conditions.len().min(1));
                     form.extra[index] = conditions;
                     form.array[index] = matches!(value, Value::Array(_));
+                    let loaded = form.conditions(index);
+                    if !loaded.is_empty() {
+                        form.loaded[index] = Some((loaded, value.clone()));
+                    }
                     continue;
                 }
             }
@@ -1393,12 +1451,31 @@ impl RuleFilterForm {
         conditions
     }
 
+    /// Keys of conditions the form keeps but cannot show.
+    pub fn unshown(&self) -> Vec<String> {
+        self.preserved
+            .keys()
+            .map(|key| filter_key_label(key).to_string())
+            .collect()
+    }
+
     /// Validates the editable keys and builds the filter JSON object, merging
     /// the preserved keys back in.
     pub fn to_filter(&self) -> Result<Value, String> {
         let mut map = self.preserved.clone();
         for (index, (name, label)) in RULE_FILTER_KEYS.iter().enumerate() {
             let conditions = self.conditions(index);
+            if let Some((loaded, stored)) = &self.loaded[index] {
+                if *loaded == conditions {
+                    map.insert((*name).to_string(), stored.clone());
+                    continue;
+                }
+            }
+            if !conditions.is_empty() && self.preserved.contains_key(*name) {
+                return Err(format!(
+                    "El filtro «{label}» ya tiene una condición que este formulario no muestra; no se puede cambiar aquí"
+                ));
+            }
             if conditions.is_empty() {
                 if self.array[index] {
                     return Err(format!(
@@ -1561,6 +1638,9 @@ pub struct AlarmRule {
     /// Notification channels of the rule (`[]` when it only logs).
     #[serde(default, deserialize_with = "null_to_empty_vec")]
     pub channels: Vec<ChannelRef>,
+    /// Conditions on top of the filter; absent when unset.
+    #[serde(flatten)]
+    pub conditions: RuleConditions,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -1610,6 +1690,8 @@ pub struct IncidentRule {
     pub silence_minutes: i64,
     #[serde(default)]
     pub notify_channel: String,
+    #[serde(flatten)]
+    pub conditions: RuleConditions,
 }
 
 /// Evaluated time range of an incident (RFC 3339).
@@ -2013,6 +2095,9 @@ pub struct DashboardCategories {
 pub struct DashboardPoint {
     #[serde(default)]
     pub t: String,
+    /// Exclusive end of the bucket; empty from a server that does not send it.
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub end: String,
     #[serde(default)]
     pub login: i64,
     #[serde(default)]
@@ -2296,6 +2381,7 @@ pub struct Dashboard {
 pub enum DashboardTarget {
     Bucket {
         t: String,
+        end: String,
     },
     Events,
     Failed,
@@ -2313,10 +2399,10 @@ pub enum DashboardTarget {
     Change(Box<Event>),
 }
 
-/// `[t, t + bucket_seconds)` as RFC3339 bounds, `None` when `t` is not a time.
-pub fn bucket_window(t: &str, bucket_seconds: i64) -> Option<(String, String)> {
+/// `[t, end)` of a bucket as RFC3339 bounds, `None` when `t` is not a time.
+pub fn bucket_window(t: &str, end: &str, bucket_seconds: i64) -> Option<(String, String)> {
     let start = DateTime::parse_from_rfc3339(t).ok()?.with_timezone(&Utc);
-    let end = start + ChronoDuration::seconds(bucket_seconds.max(1));
+    let end = crate::format::bucket_end(start, end, bucket_seconds);
     Some((
         start.to_rfc3339_opts(SecondsFormat::Secs, true),
         end.to_rfc3339_opts(SecondsFormat::Secs, true),
@@ -2368,8 +2454,8 @@ pub fn dashboard_filters(
         ..Filters::default()
     };
     match target {
-        DashboardTarget::Bucket { t } => {
-            if let Some(window) = bucket_window(t, range.bucket_seconds) {
+        DashboardTarget::Bucket { t, end } => {
+            if let Some(window) = bucket_window(t, end, range.bucket_seconds) {
                 filters.window = Some(window);
             }
         }
@@ -3464,6 +3550,74 @@ pub fn update_rule(
 
 pub const PREVIEW_PATH: &str = "/api/alarm-rules/preview";
 
+pub const ALARM_TEMPLATES_PATH: &str = "/api/alarm-templates";
+
+fn template_action_path(key: &str, action: &str) -> String {
+    format!(
+        "{ALARM_TEMPLATES_PATH}/{}/{action}",
+        encode_query_value(key)
+    )
+}
+
+/// The recommended alarms; `None` when the server is older and has none.
+pub fn fetch_alarm_templates(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+) -> Result<Option<Vec<AlarmTemplate>>, String> {
+    match send_request(
+        base,
+        token,
+        tls,
+        "GET",
+        ALARM_TEMPLATES_PATH,
+        None,
+        ACTION_TIMEOUT,
+    ) {
+        Ok(bytes) => parse_templates(&bytes).map(Some),
+        Err(message) if message.contains("HTTP 404 ") => Ok(None),
+        Err(message) => Err(message),
+    }
+}
+
+/// How often a template would have fired on stored events.
+pub fn fetch_template_preview(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    key: &str,
+    body: &Value,
+) -> Result<AlarmPreview, String> {
+    let bytes = send_request(
+        base,
+        token,
+        tls,
+        "POST",
+        &template_action_path(key, "preview"),
+        Some(body),
+        ACTION_TIMEOUT,
+    )?;
+    parse_preview(base, &bytes)
+}
+
+/// Creates the rule of a template.
+pub fn activate_alarm_template(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    key: &str,
+    body: &Value,
+) -> Result<(), String> {
+    send_action(
+        base,
+        token,
+        tls,
+        "POST",
+        &template_action_path(key, "activate"),
+        Some(body),
+    )
+}
+
 pub fn saved_preview_path(id: &str, range: PreviewRange) -> String {
     let path = format!("/api/alarm-rules/{}/preview", encode_query_value(id));
     path_with_query(
@@ -4193,6 +4347,86 @@ pub fn fetch_storage(base: &str, token: &str, tls: &TlsConfig) -> Result<Storage
     get_json(&agent, base, token, storage_path())
 }
 
+const TIMEZONE_SETTING_PATH: &str = "/api/settings/timezone";
+
+/// `GET`/`PUT /api/settings/timezone`.
+#[derive(Deserialize)]
+struct ZoneAnswer {
+    timezone: String,
+    periods: Vec<ZonePeriod>,
+}
+
+#[derive(Deserialize)]
+struct ZonePeriod {
+    from: String,
+    offset_seconds: i64,
+}
+
+impl ZoneAnswer {
+    fn zone(self) -> Result<format::Zone, String> {
+        let periods = self
+            .periods
+            .iter()
+            .map(|period| Some((format::parse_time(&period.from)?, period.offset_seconds)))
+            .collect::<Option<Vec<_>>>();
+        periods
+            .and_then(|periods| format::Zone::new(self.timezone, periods))
+            .ok_or_else(|| "Respuesta no válida de la zona horaria".to_string())
+    }
+}
+
+/// The platform zone; `None` from a server without the setting (404).
+pub fn fetch_platform_zone(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+) -> Result<Option<format::Zone>, FetchError> {
+    let agent = tls.agent(Duration::from_secs(8));
+    match request_json::<ZoneAnswer>("GET", &agent, base, token, TIMEZONE_SETTING_PATH) {
+        Ok(answer) => answer.zone().map(Some).map_err(FetchError::Other),
+        Err((_, Some(404))) => Ok(None),
+        Err((error, _)) => Err(error),
+    }
+}
+
+/// Saves the platform zone (admin only) and returns it.
+pub fn update_platform_zone(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    name: &str,
+) -> Result<format::Zone, String> {
+    let body = json!({ "timezone": name });
+    let bytes = send_request(
+        base,
+        token,
+        tls,
+        "PUT",
+        TIMEZONE_SETTING_PATH,
+        Some(&body),
+        ACTION_TIMEOUT,
+    )?;
+    serde_json::from_slice::<ZoneAnswer>(&bytes)
+        .map_err(|err| format!("Respuesta no válida de la zona horaria: {err}"))?
+        .zone()
+}
+
+/// One zone of `GET /api/timezones`, with its offset at that moment.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ZoneOption {
+    pub name: String,
+    pub offset_seconds: i64,
+}
+
+pub fn fetch_time_zones(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+) -> Result<Vec<ZoneOption>, FetchError> {
+    let agent = tls.agent(Duration::from_secs(8));
+    get_json(&agent, base, token, "/api/timezones")
+}
+
 /// Largest "días en caliente" value the control plane accepts.
 pub const MAX_RETENTION_DAYS: i64 = 3650;
 
@@ -4756,6 +4990,70 @@ pub fn delete_report_decision(
     id: &str,
 ) -> Result<(), String> {
     send_action(base, token, tls, "DELETE", &report_decision_path(id), None)
+}
+
+#[cfg(test)]
+mod alert_rule_tests {
+    use super::*;
+
+    const STORED: &str = r#"{
+        "object": {"in": ["a,b", "c"]},
+        "principal": {"eq": " sa "},
+        "statement": [{"contains": "login"}, {"contains_any": ["create", "alter"]},
+                      {"not_contains": " user "}],
+        "success": true
+    }"#;
+
+    #[test]
+    fn unmodified_conditions_are_sent_back_exactly_as_stored() {
+        let stored: Value = serde_json::from_str(STORED).unwrap();
+        let filter: RuleFilter = serde_json::from_value(stored.clone()).unwrap();
+        assert_eq!(
+            RuleFilterForm::from_filter(&filter).to_filter().unwrap(),
+            stored
+        );
+    }
+
+    #[test]
+    fn contains_any_is_an_editable_list_operator() {
+        let operator = FilterOperator::from_key("contains_any").expect("known operator");
+        assert_eq!(operator.label(), "contiene alguno de");
+        assert!(operator.uses_list());
+        let filter: RuleFilter =
+            serde_json::from_value(json!({"statement": {"contains_any": ["a", "b"]}})).unwrap();
+        assert_eq!(filter.summary(), "sentencia contiene alguno de a, b");
+    }
+
+    #[test]
+    fn a_condition_the_form_cannot_show_is_named_and_never_replaced() {
+        let filter: RuleFilter =
+            serde_json::from_value(json!({"action": {"regex": "x"}, "future": 1})).unwrap();
+        let mut form = RuleFilterForm::from_filter(&filter);
+        assert_eq!(form.unshown(), ["acción", "future"]);
+        let index = RULE_FILTER_KEYS
+            .iter()
+            .position(|(name, _)| *name == "action")
+            .unwrap();
+        *form.key_mut(index) = FilterKeyState {
+            operator: FilterOperator::Eq,
+            value: "y".into(),
+        };
+        assert!(form.to_filter().unwrap_err().contains("acción"));
+    }
+
+    #[test]
+    fn rules_and_incident_rules_keep_their_conditions() {
+        let value = json!({"id": "r", "name": "n",
+            "after_failures": {"count": 5, "window_seconds": 300}, "rows_over": 10});
+        let rule: AlarmRule = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(rule.conditions.rows_over, Some(json!(10)));
+        let incident: IncidentRule = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            incident.conditions.after_failures,
+            Some(json!({"count": 5, "window_seconds": 300}))
+        );
+        assert_eq!(incident.conditions.first_seen, None);
+    }
 }
 
 #[cfg(test)]
@@ -7274,6 +7572,7 @@ mod dashboard_tests {
         let bucket = dashboard_filters(
             &DashboardTarget::Bucket {
                 t: "2026-03-04T16:00:00Z".to_string(),
+                end: String::new(),
             },
             &d.range,
             Some("sql-01"),
@@ -7859,6 +8158,22 @@ mod update_check_tests {
     use std::io::{Read, Write};
 
     /// Serves one canned answer per connection and returns each request line.
+    fn request_complete(request: &[u8]) -> bool {
+        let text = String::from_utf8_lossy(request);
+        let Some((head, body)) = text.split_once("\r\n\r\n") else {
+            return false;
+        };
+        let length = head
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())?
+            })
+            .unwrap_or(0);
+        body.len() >= length
+    }
+
     fn serve(answers: Vec<(u16, &'static str)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -7870,7 +8185,16 @@ mod update_check_tests {
                     .set_read_timeout(Some(Duration::from_secs(5)))
                     .unwrap();
                 let mut buf = [0u8; 4096];
-                let n = stream.read(&mut buf).unwrap();
+                // The whole request, body included: closing with unread
+                // bytes resets the connection.
+                let mut n = stream.read(&mut buf).unwrap();
+                while !request_complete(&buf[..n]) {
+                    let more = stream.read(&mut buf[n..]).unwrap();
+                    if more == 0 {
+                        break;
+                    }
+                    n += more;
+                }
                 let text = String::from_utf8_lossy(&buf[..n]).to_string();
                 lines.push(text.lines().next().unwrap_or("").to_string());
                 let response = format!(
@@ -7916,6 +8240,56 @@ Connection: close
                 "GET /api/update HTTP/1.1"
             ]
         );
+    }
+
+    #[test]
+    fn the_platform_zone_is_read_saved_and_absent_on_an_older_server() {
+        const ZONE: &str = r#"{"timezone":"America/Tegucigalpa","offsets_from":"2000-01-01T00:00:00Z","offsets_to":"2029-01-01T00:00:00Z","periods":[{"from":"2000-01-01T00:00:00Z","offset_seconds":-21600,"abbreviation":"CST"}]}"#;
+        let tls = TlsConfig::default();
+        let expected = format::Zone::new(
+            "America/Tegucigalpa",
+            vec![(format::parse_time("2000-01-01T00:00:00Z").unwrap(), -21600)],
+        )
+        .unwrap();
+        let (base, server) = serve(vec![(200, ZONE)]);
+        assert_eq!(
+            fetch_platform_zone(&base, "tok", &tls).unwrap(),
+            Some(expected.clone())
+        );
+        assert_eq!(
+            server.join().unwrap(),
+            vec!["GET /api/settings/timezone HTTP/1.1"]
+        );
+        let (base, _server) = serve(vec![(404, r#"{"error":"not found"}"#)]);
+        assert_eq!(fetch_platform_zone(&base, "tok", &tls).unwrap(), None);
+        let (base, _server) = serve(vec![(500, r#"{"error":"boom"}"#)]);
+        assert!(fetch_platform_zone(&base, "tok", &tls).is_err());
+
+        let (base, server) = serve(vec![(200, ZONE)]);
+        assert_eq!(
+            update_platform_zone(&base, "tok", &tls, "America/Tegucigalpa"),
+            Ok(expected)
+        );
+        assert_eq!(
+            server.join().unwrap(),
+            vec!["PUT /api/settings/timezone HTTP/1.1"]
+        );
+        let (base, _server) = serve(vec![(
+            400,
+            r#"{"error":"timezone must be a valid IANA time zone"}"#,
+        )]);
+        let error = update_platform_zone(&base, "tok", &tls, "Nope").unwrap_err();
+        assert!(error.contains("valid IANA time zone"), "{error}");
+
+        let (base, server) = serve(vec![(200, r#"[{"name":"UTC","offset_seconds":0}]"#)]);
+        assert_eq!(
+            fetch_time_zones(&base, "tok", &tls).unwrap(),
+            vec![ZoneOption {
+                name: "UTC".to_string(),
+                offset_seconds: 0
+            }]
+        );
+        assert_eq!(server.join().unwrap(), vec!["GET /api/timezones HTTP/1.1"]);
     }
 
     #[test]
@@ -8075,5 +8449,100 @@ mod search_archive_api_tests {
             ..Filters::default()
         };
         assert!(only_session.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod release_notes_tests {
+    use super::*;
+
+    const NOTES: &str = r#"[{"version":"0.1.43","date":"2026-12-24","groups":[{"title":"Novedades","items":["a **b**"]}]}]"#;
+
+    fn status(json: &str) -> UpdateStatus {
+        serde_json::from_str(json).unwrap()
+    }
+
+    fn offered(extra: &str) -> UpdateStatus {
+        status(&format!(
+            r#"{{"current_version":"0.1.42","latest_version":"0.1.43","update_available":true{extra}}}"#
+        ))
+    }
+
+    #[test]
+    fn pending_notes_need_an_offered_update_and_notes() {
+        let with = offered(&format!(r#","notes":{NOTES}"#));
+        let notes = with.pending_notes().expect("notes are offered");
+        assert_eq!(notes[0].version, "0.1.43");
+        assert_eq!(notes[0].date, "2026-12-24");
+        assert_eq!(notes[0].groups[0].title, "Novedades");
+        assert_eq!(notes[0].groups[0].items, ["a **b**"]);
+        // An older server, an empty list and a null offer nothing.
+        for extra in ["", r#","notes":[]"#, r#","notes":null"#] {
+            assert_eq!(offered(extra).pending_notes(), None, "{extra}");
+        }
+        // A failed check never offers the update, nor its notes.
+        let failed = offered(&format!(r#","error":"sin red","notes":{NOTES}"#));
+        assert_eq!(failed.pending_notes(), None);
+        let current = status(&format!(r#"{{"update_available":false,"notes":{NOTES}}}"#));
+        assert_eq!(current.pending_notes(), None);
+    }
+
+    #[test]
+    fn installed_notes_only_when_the_server_sends_some() {
+        let one = &NOTES[1..NOTES.len() - 1];
+        let with = status(&format!(r#"{{"current_notes":{one}}}"#));
+        assert_eq!(with.installed_notes().unwrap().version, "0.1.43");
+        for json in [
+            "{}",
+            r#"{"current_notes":null}"#,
+            r#"{"current_notes":{"version":"0.1.42","date":"2026-12-23","groups":null}}"#,
+        ] {
+            assert_eq!(status(json).installed_notes(), None, "{json}");
+        }
+    }
+
+    #[test]
+    fn a_bucket_ends_where_the_server_says() {
+        // A 23-hour day: the zone skips an hour.
+        assert_eq!(
+            bucket_window("2026-03-08T05:00:00Z", "2026-03-09T04:00:00Z", 86_400),
+            Some((
+                "2026-03-08T05:00:00Z".to_string(),
+                "2026-03-09T04:00:00Z".to_string()
+            ))
+        );
+        let fallback = Some((
+            "2026-03-08T05:00:00Z".to_string(),
+            "2026-03-09T05:00:00Z".to_string(),
+        ));
+        for end in ["", "nope", "2026-03-08T05:00:00Z"] {
+            assert_eq!(
+                bucket_window("2026-03-08T05:00:00Z", end, 86_400),
+                fallback,
+                "{end}"
+            );
+        }
+        assert_eq!(bucket_window("nope", "2026-03-09T04:00:00Z", 3600), None);
+    }
+
+    #[test]
+    fn a_bar_click_uses_the_end_of_the_bucket() {
+        let d: Dashboard = serde_json::from_str(
+            r#"{"range":{"from":"a","to":"b","bucket_seconds":86400},
+                "series":[{"t":"2026-03-08T05:00:00Z","end":"2026-03-09T04:00:00Z"},
+                          {"t":"2026-03-09T04:00:00Z","end":null}]}"#,
+        )
+        .unwrap();
+        assert_eq!(d.series[1].end, "");
+        let point = &d.series[0];
+        let filters = dashboard_filters(
+            &DashboardTarget::Bucket {
+                t: point.t.clone(),
+                end: point.end.clone(),
+            },
+            &d.range,
+            None,
+        );
+        assert_eq!(filters.window.unwrap().1, "2026-03-09T04:00:00Z");
     }
 }
