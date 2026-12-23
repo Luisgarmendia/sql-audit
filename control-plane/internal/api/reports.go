@@ -154,6 +154,8 @@ type riskRowResponse struct {
 	Reason     string `json:"reason"`
 
 	OccurredAtLocal string `json:"occurred_at_local"`
+	// ReasonES is Reason in Spanish, as the PDF prints it.
+	ReasonES string `json:"reason_es"`
 }
 
 type riskReportResponse struct {
@@ -417,6 +419,7 @@ func (s *server) loadRiskReport(ctx context.Context, q url.Values) (riskReportRe
 			EventID: row.EventID, OccurredAt: formatTime(row.OccurredAt), InstanceID: row.InstanceID,
 			Principal: row.Principal, ClientHost: row.ClientHost, ObjectName: row.ObjectName,
 			Action: row.Action, Reason: row.Reason, OccurredAtLocal: localTime(row.OccurredAt, win.Location),
+			ReasonES: reports.ReasonLabel(row.Reason),
 		})
 	}
 	return riskReportResponse{

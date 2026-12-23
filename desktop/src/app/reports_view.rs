@@ -857,6 +857,48 @@ pub(super) fn decision_days(decision: &api::ReportDecision) -> Option<(String, S
     Some((from, to))
 }
 
+/// Reason of a risk row in Spanish; an older server only sends `reason`.
+pub(super) fn reason_text(row: &api::RiskRow) -> &str {
+    if row.reason_es.is_empty() {
+        &row.reason
+    } else {
+        &row.reason_es
+    }
+}
+
+pub(super) fn risk_count_text(total: i64, shown: usize, limit: i64) -> String {
+    let matches = if total == 1 {
+        "coincidencia"
+    } else {
+        "coincidencias"
+    };
+    let rows = if shown == 1 { "mostrada" } else { "mostradas" };
+    format!(
+        "{} {matches} · {shown} {rows} (límite {limit})",
+        format::format_count(total)
+    )
+}
+
+impl ReportsState {
+    /// The decision Delete acts on, if the list has one.
+    pub(super) fn selected_decision(&self) -> Option<&api::ReportDecision> {
+        self.decisions
+            .as_ref()
+            .and_then(|page| page.items.get(self.decision_selected))
+    }
+
+    /// Presets whose count neither is known nor comes with the selected
+    /// report.
+    pub(super) fn missing_risk_presets(&self) -> Vec<RiskPreset> {
+        RiskPreset::ALL
+            .into_iter()
+            .filter(|preset| {
+                *preset != self.risk_preset && !self.risk_counts.contains_key(preset.key())
+            })
+            .collect()
+    }
+}
+
 // ---- small UI helpers ----------------------------------------------------
 
 fn chip(text: impl Into<SharedString>, color: u32) -> Div {
@@ -1290,6 +1332,31 @@ impl ControlPlane {
             }
             ReportTab::Risk => {
                 let preset = self.reports.risk_preset;
+                // One request per missing count, apart from the selected
+                // report so that it never waits for them.
+                for other in self.reports.missing_risk_presets() {
+                    let (api_base, token, tls) = (api_base.clone(), token.clone(), tls.clone());
+                    let mut query = query.clone();
+                    query.preset = Some(other.key().to_string());
+                    cx.spawn(async move |this, cx| {
+                        let executor = cx.background_executor().clone();
+                        let result = executor
+                            .spawn(async move {
+                                api::fetch_risk_report(&api_base, &token, &tls, &query)
+                            })
+                            .await;
+                        let _ = this.update(cx, |this, cx| {
+                            if this.reports.generation != generation {
+                                return;
+                            }
+                            if let Ok(report) = result {
+                                this.reports.risk_counts.insert(other.key(), report.total);
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
+                }
                 let job: ReportJob<api::RiskReport> =
                     Box::new(move || api::fetch_risk_report(&api_base, &token, &tls, &query));
                 self.spawn_report_fetch(generation, cx, job, move |this, result| match result {
@@ -1316,6 +1383,12 @@ impl ControlPlane {
                 });
             }
         }
+    }
+
+    /// Refresh asked by the user: the preset counts are read again too.
+    fn reload_reports(&mut self, cx: &mut Context<Self>) {
+        self.reports.risk_counts.clear();
+        self.refresh_reports(cx);
     }
 
     fn report_query_or_notice(&mut self, cx: &mut Context<Self>) -> Option<api::ReportQuery> {
@@ -1817,7 +1890,7 @@ impl ControlPlane {
             "j" | "down" => self.reports_move_selection(1, cx),
             "k" | "up" => self.reports_move_selection(-1, cx),
             "enter" if !event.is_held => self.activate_report_row(cx),
-            "r" => self.refresh_reports(cx),
+            "r" => self.reload_reports(cx),
             "c" => self.export_report(api::ReportFormat::Csv, cx),
             "p" => self.export_report(api::ReportFormat::Pdf, cx),
             "n" if self.reports.tab == ReportTab::Decisions => self.open_decision_form(cx),
@@ -1937,19 +2010,20 @@ impl ControlPlane {
             .child(content)
     }
 
-    /// A text field of the view that takes focus on click; Enter applies it
-    /// and Esc clears it.
+    /// A text field of the view in the console's input box; a click anywhere on
+    /// it focuses it, Enter applies it and Esc clears it.
     fn report_field(
         &self,
         slot: usize,
         id: &'static str,
+        label: &'static str,
         placeholder: &'static str,
-        width: f32,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        self.text_field(FieldId::Report(slot), placeholder, cx)
-            .w(px(width))
-            .id(id)
+        let focused = self.reports.focused == Some(slot);
+        let field = self.text_field(FieldId::Report(slot), placeholder, cx);
+        input_box(id, label, focused, field)
+            .cursor_text()
             .on_click(cx.listener(move |this, _, window, cx| {
                 window.focus(&this.focus_handle, cx);
                 this.reports.focused = Some(slot);
@@ -1957,19 +2031,12 @@ impl ControlPlane {
             }))
     }
 
-    fn labelled_field(label: &'static str, field: Stateful<Div>, help: &'static str) -> Div {
+    fn field_with_help(field: Stateful<Div>, help: &'static str) -> Div {
         div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(px(6.0))
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(10.5))
-                    .text_color(rgb(theme().text))
-                    .child(label),
-            )
             .child(field)
             .child(
                 div()
@@ -2049,18 +2116,24 @@ impl ControlPlane {
                         .text_color(rgb(theme().text))
                         .child(format!("Días en {}", self.reports.timezone)),
                 )
-                .child(self.report_field(FIELD_FROM, "report-from", "desde AAAA-MM-DD", 170.0, cx))
-                .child(self.report_field(FIELD_TO, "report-to", "hasta AAAA-MM-DD", 170.0, cx));
+                .child(
+                    self.report_field(FIELD_FROM, "report-from", "Desde", "AAAA-MM-DD", cx)
+                        .w(px(150.0)),
+                )
+                .child(
+                    self.report_field(FIELD_TO, "report-to", "Hasta", "AAAA-MM-DD", cx)
+                        .w(px(150.0)),
+                );
         }
-        row = row.child(Self::labelled_field(
-            "Zona horaria",
+        row = row.child(Self::field_with_help(
             self.report_field(
                 FIELD_TIMEZONE,
                 "report-timezone",
+                "Zona horaria",
                 "ej. America/Tegucigalpa",
-                190.0,
                 cx,
-            ),
+            )
+            .w(px(250.0)),
             "Enter aplica · Esc restablece",
         ));
         row.child(
@@ -2078,7 +2151,7 @@ impl ControlPlane {
         )
         .child(
             action_button("report-refresh", "Actualizar", theme().text)
-                .on_click(cx.listener(|this, _, _, cx| this.refresh_reports(cx))),
+                .on_click(cx.listener(|this, _, _, cx| this.reload_reports(cx))),
         )
         .child(
             div()
@@ -2236,25 +2309,15 @@ impl ControlPlane {
                     .items_center()
                     .gap(px(6.0))
                     .child(
-                        div()
-                            .flex_none()
-                            .w(px(64.0))
-                            .text_size(px(10.5))
-                            .text_color(rgb(theme().text))
-                            .child("Usuario"),
-                    )
-                    .child(
-                        self.text_field(
-                            FieldId::Report(FIELD_PRINCIPAL),
+                        self.report_field(
+                            FIELD_PRINCIPAL,
+                            "report-principal",
+                            "Usuario",
                             PRINCIPAL_PLACEHOLDER,
                             cx,
                         )
-                        .id("report-principal")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            window.focus(&this.focus_handle, cx);
-                            this.reports.focused = Some(FIELD_PRINCIPAL);
-                            cx.notify();
-                        })),
+                        .flex_1()
+                        .min_w_0(),
                     )
                     .child(
                         action_button("report-principal-run", "Buscar", theme().text).on_click(
@@ -2461,9 +2524,15 @@ impl ControlPlane {
         }
         let mut column = div().flex().flex_col().gap(px(4.0)).child(presets);
         if self.reports.risk_preset == RiskPreset::DdlByNonDba {
-            column = column.child(Self::labelled_field(
-                "Usuarios DBA permitidos",
-                self.report_field(FIELD_DBA, "report-dba", "ej. sa, dbo", 220.0, cx),
+            column = column.child(Self::field_with_help(
+                self.report_field(
+                    FIELD_DBA,
+                    "report-dba",
+                    "Usuarios DBA permitidos",
+                    "ej. sa, dbo",
+                    cx,
+                )
+                .w(px(340.0)),
                 "Separados por coma · vacío muestra todo el DDL · Enter aplica · Esc limpia",
             ));
         }
@@ -2481,11 +2550,10 @@ impl ControlPlane {
                     div()
                         .text_size(px(10.5))
                         .text_color(rgb(theme().muted))
-                        .child(format!(
-                            "{} coincidencias · {} mostradas (límite {})",
-                            format::format_count(report.total),
+                        .child(risk_count_text(
+                            report.total,
                             report.rows.len(),
-                            report.limit
+                            report.limit,
                         )),
                 );
             if report.rows.is_empty() {
@@ -2562,7 +2630,7 @@ impl ControlPlane {
                     .text_color(rgb(theme().muted))
                     .child(field("equipo", &row.client_host))
                     .child(field("objeto", &row.object_name))
-                    .child(field("motivo", &row.reason)),
+                    .child(field("motivo", reason_text(row))),
             )
             .into_any_element()
     }
@@ -2682,22 +2750,22 @@ impl ControlPlane {
                 action_button("decision-new", "Nueva decisión (n)", theme().accent)
                     .on_click(cx.listener(|this, _, _, cx| this.open_decision_form(cx))),
             );
-            if self.reports.decisions.is_some() {
+            if self.reports.selected_decision().is_some() {
                 filters = filters.child(
                     action_button("decision-delete", "Eliminar (d)", theme().danger)
                         .on_click(cx.listener(|this, _, _, cx| this.delete_selected_decision(cx))),
                 );
             }
         }
-        let subject = Self::labelled_field(
-            "Sujeto",
+        let subject = Self::field_with_help(
             self.report_field(
                 FIELD_SUBJECT,
                 "report-subject",
+                "Sujeto",
                 "usuario, instancia o preset",
-                230.0,
                 cx,
-            ),
+            )
+            .w(px(300.0)),
             "Enter aplica · Esc limpia",
         );
         let mut column = div()
@@ -3179,6 +3247,61 @@ mod tests {
         assert_eq!(
             default_custom_days(now),
             ("2026-05-14".to_string(), "2026-05-20".to_string())
+        );
+    }
+
+    #[test]
+    fn risk_reasons_and_counts_are_in_spanish() {
+        let row: api::RiskRow = serde_json::from_str(
+            r#"{"reason":"xp_cmdshell action","reason_es":"Acción xp_cmdshell"}"#,
+        )
+        .unwrap();
+        assert_eq!(reason_text(&row), "Acción xp_cmdshell");
+        let older: api::RiskRow =
+            serde_json::from_str(r#"{"reason":"xp_cmdshell action"}"#).unwrap();
+        assert_eq!(reason_text(&older), "xp_cmdshell action");
+        assert_eq!(
+            risk_count_text(1, 1, 500),
+            "1 coincidencia · 1 mostrada (límite 500)"
+        );
+        assert_eq!(
+            risk_count_text(0, 0, 500),
+            "0 coincidencias · 0 mostradas (límite 500)"
+        );
+        assert_eq!(
+            risk_count_text(600, 500, 500),
+            "600 coincidencias · 500 mostradas (límite 500)"
+        );
+    }
+
+    #[test]
+    fn delete_needs_a_selected_decision() {
+        let mut state = ReportsState::new();
+        assert!(state.selected_decision().is_none());
+        state.decisions = Some(api::DecisionsPage::default());
+        assert!(state.selected_decision().is_none());
+        state.decisions = Some(api::DecisionsPage {
+            items: vec![api::ReportDecision {
+                id: "d1".to_string(),
+                ..api::ReportDecision::default()
+            }],
+            ..api::DecisionsPage::default()
+        });
+        assert_eq!(state.selected_decision().map(|d| d.id.as_str()), Some("d1"));
+    }
+
+    #[test]
+    fn counts_of_the_other_presets_are_loaded_once() {
+        let mut state = ReportsState::new();
+        state.risk_preset = RiskPreset::DdlByNonDba;
+        state.risk_counts.insert("xp_cmdshell_use", 2);
+        assert_eq!(
+            state.missing_risk_presets(),
+            vec![
+                RiskPreset::BruteForceSuccess,
+                RiskPreset::OffHoursPermissionChange,
+                RiskPreset::FirstAccessSensitive,
+            ]
         );
     }
 

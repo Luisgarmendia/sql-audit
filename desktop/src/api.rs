@@ -4605,6 +4605,8 @@ pub struct RiskRow {
     #[serde(default)]
     pub reason: String,
     pub occurred_at_local: String,
+    /// `reason` in Spanish; empty from a server that does not send it.
+    pub reason_es: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]

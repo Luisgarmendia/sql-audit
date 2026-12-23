@@ -5812,114 +5812,38 @@ impl ControlPlane {
     }
 
     fn render_search_box(&self, cx: &mut Context<Self>) -> AnyElement {
-        let focused = self.search_focused;
-        let box_div = div()
-            .id("audit-search")
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .h(px(26.0))
+        let field = self.text_field(FieldId::Search, "buscar acción, principal, host…", cx);
+        input_box("audit-search", "/", self.search_focused, field)
             .w(px(280.0))
-            .px(px(8.0))
-            .border_1()
-            .border_color(rgb(if focused {
-                theme().sel_bar
-            } else {
-                theme().line2
-            }))
-            .rounded_sm()
-            .bg(rgb(if focused {
-                theme().selection
-            } else {
-                theme().bg2
-            }))
-            .cursor_pointer()
             .on_click(cx.listener(|this, _, window, cx| {
                 window.focus(&this.focus_handle, cx);
                 this.search_focused = true;
                 this.label_focused = false;
                 this.statement_focused = false;
-                this.statement_focused = false;
                 this.dropdown.close();
                 cx.notify();
             }))
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(10.5))
-                    .text_color(rgb(if focused {
-                        theme().accent
-                    } else {
-                        theme().faint
-                    }))
-                    .child("/"),
-            )
-            .child(
-                self.text_field(FieldId::Search, "buscar acción, principal, host…", cx)
-                    .text_size(px(11.0))
-                    .text_color(rgb(theme().text)),
-            )
-            .hover(|style| {
-                style
-                    .border_color(rgb(theme().sel_bar))
-                    .bg(rgb(theme().bg3))
-            });
-        box_div.into_any_element()
+            .into_any_element()
     }
 
     fn render_statement_box(&self, cx: &mut Context<Self>) -> AnyElement {
-        let focused = self.statement_focused;
-        div()
-            .id("audit-statement")
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .h(px(26.0))
-            .w(px(250.0))
-            .px(px(8.0))
-            .border_1()
-            .border_color(rgb(if focused {
-                theme().sel_bar
-            } else {
-                theme().line2
-            }))
-            .rounded_sm()
-            .bg(rgb(if focused {
-                theme().selection
-            } else {
-                theme().bg2
-            }))
-            .cursor_pointer()
-            .on_click(cx.listener(|this, _, window, cx| {
-                window.focus(&this.focus_handle, cx);
-                this.search_focused = false;
-                this.label_focused = false;
-                this.statement_focused = true;
-                this.dropdown.close();
-                cx.notify();
-            }))
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(10.0))
-                    .text_color(rgb(if focused {
-                        theme().accent
-                    } else {
-                        theme().faint
-                    }))
-                    .child("Sentencia"),
-            )
-            .child(
-                self.text_field(FieldId::StatementSearch, "buscar en la sentencia…", cx)
-                    .text_size(px(11.0))
-                    .text_color(rgb(theme().text)),
-            )
-            .hover(|style| {
-                style
-                    .border_color(rgb(theme().sel_bar))
-                    .bg(rgb(theme().bg3))
-            })
-            .into_any_element()
+        let field = self.text_field(FieldId::StatementSearch, "buscar en la sentencia…", cx);
+        input_box(
+            "audit-statement",
+            "Sentencia",
+            self.statement_focused,
+            field,
+        )
+        .w(px(250.0))
+        .on_click(cx.listener(|this, _, window, cx| {
+            window.focus(&this.focus_handle, cx);
+            this.search_focused = false;
+            this.label_focused = false;
+            this.statement_focused = true;
+            this.dropdown.close();
+            cx.notify();
+        }))
+        .into_any_element()
     }
 
     fn submit_statement(&mut self, cx: &mut Context<Self>) {
@@ -5944,28 +5868,9 @@ impl ControlPlane {
     }
 
     fn render_label_box(&self, cx: &mut Context<Self>) -> AnyElement {
-        let focused = self.label_focused;
-        let box_div = div()
-            .id("audit-label")
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .h(px(26.0))
+        let field = self.text_field(FieldId::AuditLabel, "etiqueta de tabla…", cx);
+        input_box("audit-label", "Etiqueta", self.label_focused, field)
             .w(px(230.0))
-            .px(px(8.0))
-            .border_1()
-            .border_color(rgb(if focused {
-                theme().sel_bar
-            } else {
-                theme().line2
-            }))
-            .rounded_sm()
-            .bg(rgb(if focused {
-                theme().selection
-            } else {
-                theme().bg2
-            }))
-            .cursor_pointer()
             .on_click(cx.listener(|this, _, window, cx| {
                 window.focus(&this.focus_handle, cx);
                 this.search_focused = false;
@@ -5974,28 +5879,7 @@ impl ControlPlane {
                 this.dropdown.close();
                 cx.notify();
             }))
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(10.0))
-                    .text_color(rgb(if focused {
-                        theme().accent
-                    } else {
-                        theme().faint
-                    }))
-                    .child("Etiqueta"),
-            )
-            .child(
-                self.text_field(FieldId::AuditLabel, "etiqueta de tabla…", cx)
-                    .text_size(px(11.0))
-                    .text_color(rgb(theme().text)),
-            )
-            .hover(|style| {
-                style
-                    .border_color(rgb(theme().sel_bar))
-                    .bg(rgb(theme().bg3))
-            });
-        box_div.into_any_element()
+            .into_any_element()
     }
 
     fn render_filter_control(
@@ -8964,6 +8848,54 @@ fn header_cell(label: &str, width: Option<f32>) -> Div {
         .text_color(rgb(theme().faint))
         .child(label.to_string());
     sized_cell(cell, width)
+}
+
+/// The console's text input: a bordered box with its prefix (`/` on a search
+/// box, else a short label) in front of the field. The caller gives it a width
+/// and the click that focuses it.
+fn input_box(
+    id: impl Into<SharedString>,
+    prefix: &'static str,
+    focused: bool,
+    field: Div,
+) -> Stateful<Div> {
+    div()
+        .id(id.into())
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .h(px(26.0))
+        .px(px(8.0))
+        .border_1()
+        .border_color(rgb(if focused {
+            theme().sel_bar
+        } else {
+            theme().line2
+        }))
+        .rounded_sm()
+        .bg(rgb(if focused {
+            theme().selection
+        } else {
+            theme().bg2
+        }))
+        .cursor_pointer()
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(if prefix == "/" { 10.5 } else { 10.0 }))
+                .text_color(rgb(if focused {
+                    theme().accent
+                } else {
+                    theme().faint
+                }))
+                .child(prefix),
+        )
+        .child(field.text_size(px(11.0)).text_color(rgb(theme().text)))
+        .hover(|style| {
+            style
+                .border_color(rgb(theme().sel_bar))
+                .bg(rgb(theme().bg3))
+        })
 }
 
 fn table_head(columns: &[(&str, Option<f32>)]) -> Div {

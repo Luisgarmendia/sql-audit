@@ -878,7 +878,8 @@ Off-hours is evaluated in the report zone.
 `dba` is a comma-separated DBA principal allowlist for `ddl_by_non_dba`
 (default empty, matched case-insensitively). Response: `preset`, `range`,
 `instance`, `rows` (`event_id`, `occurred_at`, `instance_id`, `principal`,
-`client_host`, `object_name`, `action`, `reason`), `total`, `limit` (500) and
+`client_host`, `object_name`, `action`, `reason`, and `reason_es`: the reason in Spanish as the
+PDF prints it), `total`, `limit` (500) and
 `latest_decision`. `total` counts every match; `rows` keeps at most 500.
 - **Decisions (S6).** `POST` body: `{scope, subject, status, comment,
 range_from, range_to}` (`reportDecisionRequest`). `scope` is `principal`,
