@@ -52,6 +52,12 @@ function baseParams(bounds) {
   return params;
 }
 
+// Value of the principal filter a typed draft applies: trimmed, and empty
+// means "no filter" so the URL drops the parameter.
+export function principalFilter(value) {
+  return String(value ?? "").trim();
+}
+
 // Path of one report endpoint with the filters it accepts.
 export function reportPath(kind, filters = {}, bounds = {}) {
   const params = baseParams(bounds);

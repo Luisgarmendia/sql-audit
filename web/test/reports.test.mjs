@@ -11,6 +11,7 @@ const {
   decisionsPath,
   exportPath,
   presetLabelKey,
+  principalFilter,
   rangeLabelKey,
   reportBounds,
   reportPath,
@@ -72,6 +73,15 @@ test("custom bounds pass through and an unknown range falls back to hoy", () => 
   });
   assert.deepEqual(reportBounds("custom", "", "", NOW), { from: "", to: "" });
   assert.deepEqual(reportBounds("nope", "", "", NOW), reportBounds("today", "", "", NOW));
+});
+
+test("the applied principal is trimmed and an empty value means no filter", () => {
+  assert.equal(principalFilter("  dbo  "), "dbo");
+  assert.equal(principalFilter("User_Dev_*"), "User_Dev_*");
+  assert.equal(principalFilter(""), "");
+  assert.equal(principalFilter("   "), "");
+  assert.equal(principalFilter(undefined), "");
+  assert.equal(principalFilter(null), "");
 });
 
 test("principal report path carries its own filters", () => {
