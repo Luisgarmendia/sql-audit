@@ -54,7 +54,11 @@ conf_instance_id() {
 # are never overwritten (SKIPPED=1 records that one was kept) and directories merge.
 SKIPPED=0
 copy_missing() {
-    if [ -d "$1" ] && [ ! -L "$1" ]; then
+    if [ -L "$1" ] || [ -L "$2" ]; then
+        SKIPPED=1
+        return 0
+    fi
+    if [ -d "$1" ]; then
         mkdir -p "$2"
         chown "$SERVICE_USER:$SERVICE_USER" "$2"
         for child in "$1"/* "$1"/.[!.]*; do
@@ -214,6 +218,13 @@ if [ "$MIGRATE" -eq 1 ]; then
         echo "note: some legacy state was kept because the new instance already had it; see $LEGACY_INSTALL_DIR"
     fi
 fi
+
+# The sqlaudit-agent command (sudo sqlaudit-agent console). Run from the bundle copy,
+# which the service account cannot write. A failure never fails the installation.
+chmod +x "$BUNDLE_DIR/$BINARY_NAME" || true
+if ! "$BUNDLE_DIR/$BINARY_NAME" command install; then
+    echo "warning: the sqlaudit-agent command was not created" >&2
+fi
 echo "SQL Audit agent installed and started as $SERVICE_NAME.service."
 `
 
@@ -282,6 +293,11 @@ if [ -n "$legacy_instance" ] && [ "$legacy_instance" = "$INSTANCE_ID" ]; then
         systemctl daemon-reload
     fi
     remove_dir "$LEGACY_INSTALL_DIR"
+fi
+
+# The command removes itself when no other agent is installed.
+if [ -x /usr/bin/sqlaudit-agent ]; then
+    /usr/bin/sqlaudit-agent command cleanup || echo "warning: the sqlaudit-agent command was not removed" >&2
 fi
 echo "SQL Audit agent of instance @ID@ removed ($SERVICE_NAME)."
 `
@@ -435,6 +451,15 @@ if ($migrate) {
         Write-Warning "Some legacy state was kept because the new instance already had it; see $LegacyInstallDir"
     }
 }
+
+# The sqlaudit-agent command (sqlaudit-agent console, and its Start menu entry). A
+# failure never fails the installation.
+try {
+    & $InstallBinary command install
+    if ($LASTEXITCODE -ne 0) { Write-Warning 'the sqlaudit-agent command was not fully created' }
+} catch {
+    Write-Warning "the sqlaudit-agent command was not created: $_"
+}
 Write-Host "SQL Audit agent installed and started as service $ServiceName."
 `
 
@@ -490,6 +515,17 @@ if ($legacyInstance -and ($legacyInstance -ceq $InstanceId)) {
         Start-Sleep -Seconds 2
     }
     Remove-InstanceDir $LegacyInstallDir
+}
+
+# The command removes itself when no other agent is installed.
+$AgentCommand = Join-Path $env:ProgramFiles 'SQL Audit Platform\bin\sqlaudit-agent.exe'
+if (Test-Path -LiteralPath $AgentCommand) {
+    try {
+        & $AgentCommand command cleanup
+        if ($LASTEXITCODE -ne 0) { Write-Warning 'the sqlaudit-agent command was not fully removed' }
+    } catch {
+        Write-Warning "the sqlaudit-agent command was not removed: $_"
+    }
 }
 Write-Host "SQL Audit agent of instance @ID@ removed ($ServiceName)."
 `

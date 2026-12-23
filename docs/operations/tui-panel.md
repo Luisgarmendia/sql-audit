@@ -11,6 +11,17 @@ On Windows, `sqlaudit-tui.exe` ships with the SQL Audit Platform installer: it
 is installed next to `sql-audit-desktop.exe` in the install directory, replaced
 on upgrade and removed on uninstall.
 
+The installer also adds the Start menu entry **SQL Audit - Consola TUI** for the installing
+user, opening elevated (as administrator). Uninstalling removes it. If it cannot be created the
+installer logs a warning and continues.
+
+`sqlaudit-tui` also works from any new terminal: the installer copies it to
+`%ProgramFiles%\SQL Audit Platform\bin`, writable only by administrators, and appends that folder to
+the machine `Path`. The folder is shared with the agent's `sqlaudit-agent`: uninstalling one of the
+two keeps the folder and the `Path` entry, uninstalling both removes them.
+
+To manage an **agent** instead, see [Agent console](agent-console.md) (`sqlaudit-agent console`).
+
 On Linux there is no desktop installer artifact yet, so build it from source.
 The binary is a target of the desktop Rust package (`desktop/Cargo.toml`, source
 in `desktop/src/bin/tui/`):

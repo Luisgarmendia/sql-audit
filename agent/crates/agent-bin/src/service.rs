@@ -168,6 +168,17 @@ mod windows {
             }
         }
 
+        // An agent updated from a version without the `sqlaudit-agent` command gains it
+        // here (this runs as SYSTEM). Off the startup path: it never blocks or fails it.
+        std::thread::spawn(|| {
+            let Ok(exe) = std::env::current_exe() else {
+                return;
+            };
+            for warning in crate::command::install_system(&exe) {
+                tracing::warn!("{warning}");
+            }
+        });
+
         let invocation = config::load(args, |k| std::env::var(k).ok(), Some(&exe_dir))
             .context("invalid configuration")?;
         for w in &invocation.warnings {

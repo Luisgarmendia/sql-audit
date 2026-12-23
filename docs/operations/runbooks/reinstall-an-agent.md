@@ -189,6 +189,9 @@ Run each instance's installer or bundle; they do not replace each other.
 - **Install or reinstall one.** Never stops, deletes or overwrites another instance's
   service or directory. A service of the same name that does not run from this
   instance's directories is refused (`ensure_owned`).
+- **On an installed host use `sqlaudit-agent`** (`sudo sqlaudit-agent ...` on Linux) in place of
+  `agent-bin` for status and uninstall. On Linux never `sudo` the binary inside the install
+  directory: the service account can replace it ([agent console](../agent-console.md)).
 - **Uninstall one.** `agent-bin uninstall [--instance <id>]` (implied when run from the
   install directory), the Add/Remove Programs entry of that instance, or the bundle
   scripts `uninstall-windows.ps1 [-KeepData]` / `sh uninstall-systemd.sh [--keep-data]`.

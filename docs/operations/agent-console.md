@@ -5,6 +5,94 @@
 only, fits 80×24 and honors `NO_COLOR` (colors off; meaning is carried by text, bold and
 reverse video). The UI text is Spanish, like the desktop app.
 
+## Open it: `sqlaudit-agent console`
+
+Installing an agent adds the command `sqlaudit-agent` to the host:
+
+- **Windows:** open a **new** terminal *as administrator* and run `sqlaudit-agent console`, or use
+  the Start menu entry **SQL Audit - Consola del agente** (it asks for elevation and leaves the
+  command prompt open after the console closes).
+- **Linux:** `sudo sqlaudit-agent console`.
+
+Every subcommand passes through unchanged (`sqlaudit-agent status`, `sqlaudit-agent config show`).
+Without a subcommand it runs the agent in the foreground, like `agent-bin`: do not do that while
+the service is running. Without administrator/root it only says that it needs them.
+
+With several instances on the host, name one; otherwise the command lists them and does nothing:
+
+```
+sqlaudit-agent --instance sql-prod-01 console
+```
+
+| | Windows | Linux |
+|---|---|---|
+| Command | `%ProgramFiles%\SQL Audit Platform\bin\sqlaudit-agent.exe` | `/usr/bin/sqlaudit-agent` |
+| Also | that folder appended to the machine `Path`; all-users Start menu entry | — |
+
+The command is a copy of the agent in a folder only administrators/root can write. It holds no
+configuration or secret: it reads the registered agent services (older single-instance installs
+included) and picks the instance.
+
+### Why use it, and what it runs
+
+**Linux.** The instance folder belongs to the `sqlaudit` service account (self-update needs it),
+so anything in it, `agent-bin` included, can be replaced by that account. **Do not run
+`sudo <instance dir>/agent-bin ...`**: it would run that file as root. `sudo sqlaudit-agent`
+never runs, loads or follows anything in that folder. It runs `console`, `status`, `check`,
+`discover`, `config`, `install` and `uninstall` itself:
+
+- files are read only when they are plain files (no symbolic or hard link, device or pipe);
+- `check`, `discover`, the console and `install` work on a private, verified copy of
+  `agent.conf`, the TLS files and the password key. `TLS_CERT`, `TLS_KEY` and `TLS_CA` must name
+  files in the same folder as that `agent.conf`;
+- writes never go through a link, and `uninstall` removes a planted link, not its target;
+- running the agent itself (`service`, no subcommand, `--peek`) is refused: the service does that.
+
+**Windows.** The command runs the instance's own `agent-bin.exe`, after checking that only
+administrators and SYSTEM can write it and its folder, and that nobody else can replace it
+through a parent folder; otherwise it refuses and lists who can. `install` applies the same
+rule: it takes ownership of the install folder, removes other permission entries and refuses
+(changing no service) when a parent folder lets others replace it. With `--install-dir` use a
+folder under Program Files, or one directly on a drive root such as `D:\SqlAuditAgent`; a folder
+inside an ordinary data folder (`D:\Agents\sql-01`) is refused until the parent is restricted.
+Without a subcommand `sqlaudit-agent` runs the agent in the foreground: do not do that while the
+service is running.
+
+### Version difference (Linux)
+
+A self-update replaces the instance's agent but cannot update `/usr/bin/sqlaudit-agent`. The
+command then prints both versions on every run (and the console shows a warning on **Estado**).
+It is never refreshed from the instance folder: the updater's hash record lives there too, so it
+proves nothing to root. Refresh it from the release package of the agent's version:
+
+```sh
+sha256sum -c sqlaudit-agent-X.Y.Z-linux-amd64.tar.gz.sha256
+tar -xzf sqlaudit-agent-X.Y.Z-linux-amd64.tar.gz
+sudo ./sqlaudit-agent-X.Y.Z-linux-amd64/agent-bin command install
+```
+
+(The release's signed `latest.json` lists the same SHA-256; see [release.md](release.md).) The
+installers refresh it too. `command install` refuses to copy a binary from an instance folder.
+
+`install` (and the console's update) never replaces a newer agent with an older one: it says both
+versions and stops. Install from the newer release package instead.
+
+### Which installs add it
+
+| Install path | Command |
+|---|---|
+| Windows agent setup, `agent-bin install` (Windows and Linux) | added |
+| Generated bundle `install-systemd.sh` / `install-windows.ps1` | added |
+| Self-update of an older Windows agent | added when the updated service starts; sign out and in (or restart) if a new terminal does not see it |
+| Self-update of an older Linux agent | **not added**: run `command install` once from the downloaded release package (above) |
+
+A failure to create it is printed as a warning and never fails the install; `command install`
+(as administrator/root) retries it. Uninstalling the last agent removes the command and the
+Start menu entry; uninstalling one of several keeps them. On Windows the `bin` folder and its
+`Path` entry are shared with `sqlaudit-tui`, and stay while either is installed.
+
+## Run it from the agent binary
+
 ```
 agent-bin console [--config <agent.conf>]
 ```
@@ -37,6 +125,8 @@ of the current screen.
 
 ## Non-interactive subcommands
 
+With the agent installed, use `sqlaudit-agent` in place of `agent-bin` below (on Linux always).
+
 All of them can be scripted; errors go to stderr with a non-zero exit code. `--config <file>`
 selects the config file (default: `agent.conf` next to the executable).
 
@@ -47,7 +137,7 @@ selects the config file (default: `agent.conf` next to the executable).
 | `agent-bin discover [flags]` | Same as `--discover-audits`: the SQL Server audits as JSON on stdout. |
 | `agent-bin config show` | Prints `agent.conf` with `SQL_PASSWORD` / `SQL_PASSWORD_ENC` values masked (`********`). Secrets are never printed. |
 | `agent-bin config set KEY=VALUE` | Validates the value (same rules as the agent) and sets it, keeping comments and order. Nothing is written when validation fails. Refuses `INSTANCE_ID` and the password keys. Warns on stderr when the whole file is still incomplete. Needs admin/root. |
-| `agent-bin config set-password` | Reads the SQL password from the terminal without echo (or one line from stdin when piped) and stores it only as `SQL_PASSWORD_ENC`. Needs admin/root. Example: `printf '%s\n' "$PW" \| sudo agent-bin config set-password`. |
+| `agent-bin config set-password` | Reads the SQL password from the terminal without echo (or one line from stdin when piped) and stores it only as `SQL_PASSWORD_ENC`. Needs admin/root. Example: `printf '%s\n' "$PW" \| sudo sqlaudit-agent config set-password`. |
 | `agent-bin install --answers <file> [--install-dir <dir>] [--skip-check]` | Unattended install. The answers file uses the `agent.conf` syntax (`--answers` and `--config` are the same input; use only one). A plain `SQL_PASSWORD` in it is stored encrypted in the installed `agent.conf`. Needs admin/root. |
 
 Example answers file:

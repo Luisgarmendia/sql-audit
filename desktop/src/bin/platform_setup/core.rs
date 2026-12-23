@@ -562,6 +562,91 @@ fn payload_items(
     (items, agent_bins)
 }
 
+/// Marks a `.lnk` as "run as administrator" (`SLDF_RUNAS_USER`, byte 0x15 bit 0x20).
+fn mark_run_as_admin(lnk: &Path) -> Result<(), String> {
+    let mut bytes =
+        std::fs::read(lnk).map_err(|e| format!("cannot read {}: {e}", lnk.display()))?;
+    let flags = bytes
+        .get_mut(0x15)
+        .ok_or_else(|| format!("{} is not a shortcut", lnk.display()))?;
+    *flags |= 0x20;
+    std::fs::write(lnk, bytes).map_err(|e| format!("cannot write {}: {e}", lnk.display()))
+}
+
+/// Start Menu entry of the terminal panel, opening elevated. A failure is reported and
+/// never fails the installation.
+fn add_tui_shortcut(
+    appdata: &Path,
+    tui_exe: &Path,
+    create: impl FnOnce(&Path, &Path) -> Result<(), String>,
+    on_line: &mut dyn FnMut(String),
+) {
+    let lnk = plan::tui_shortcut_path_in(appdata);
+    match create(&lnk, tui_exe).and_then(|()| mark_run_as_admin(&lnk)) {
+        Ok(()) => on_line(format!(
+            "[OK] Start Menu shortcut created at {}",
+            lnk.display()
+        )),
+        Err(e) => on_line(format!("[WARN] terminal panel shortcut not created: {e}")),
+    }
+}
+
+/// The folder of the platform's commands on the machine PATH, shared with the agent's
+/// `sqlaudit-agent` (same place as `agent-bin` uses). Under Program Files, so only
+/// administrators can write it.
+fn command_dir() -> Option<PathBuf> {
+    std::env::var_os("ProgramFiles")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .map(|p| p.join("SQL Audit Platform").join("bin"))
+}
+
+/// Puts `sqlaudit-tui` in the shared command folder and on PATH. A failure is reported
+/// and never fails the installation.
+fn add_tui_command(
+    bin_dir: &Path,
+    tui_exe: &Path,
+    add_path: impl FnOnce(&str) -> Result<(), String>,
+    on_line: &mut dyn FnMut(String),
+) {
+    let result = std::fs::create_dir_all(bin_dir)
+        .and_then(|()| std::fs::copy(tui_exe, bin_dir.join(TUI_EXE_NAME)))
+        .map_err(|e| e.to_string())
+        .and_then(|_| add_path(&bin_dir.to_string_lossy()));
+    match result {
+        Ok(()) => on_line("[OK] sqlaudit-tui is available from new terminals".to_string()),
+        Err(e) => on_line(format!("[WARN] sqlaudit-tui command not added: {e}")),
+    }
+}
+
+/// Removes it; the folder and the PATH entry go only when nothing else (the agent's
+/// command) is left in the folder.
+fn remove_tui_command(
+    bin_dir: &Path,
+    remove_path: impl FnOnce(&str) -> Result<(), String>,
+    on_line: &mut dyn FnMut(String),
+) {
+    if let Err(e) = remove_file_if_exists(&bin_dir.join(TUI_EXE_NAME)) {
+        on_line(format!("[WARN] {e}"));
+        return;
+    }
+    let used = std::fs::read_dir(bin_dir).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|e| !e.file_name().to_string_lossy().starts_with('.'))
+    });
+    if used {
+        on_line("[INFO] the command folder is still used; PATH is unchanged".to_string());
+        return;
+    }
+    match remove_path(&bin_dir.to_string_lossy()) {
+        Ok(()) => {
+            let _ = std::fs::remove_dir(bin_dir);
+        }
+        Err(e) => on_line(format!("[WARN] PATH entry not removed: {e}")),
+    }
+}
+
 /// Copies payload files, runs controld install-service, then provisions the token,
 /// shortcut, uninstaller copy and Add/Remove Programs entry.
 pub fn install(
@@ -668,6 +753,20 @@ pub fn install(
         "[OK] Start Menu shortcut created at {}",
         lnk.display()
     ));
+    add_tui_shortcut(
+        &appdata,
+        &cfg.install_dir.join(TUI_EXE_NAME),
+        sys::create_shortcut,
+        on_line,
+    );
+    if let Some(bin) = command_dir().filter(|_| !no_elevate()) {
+        add_tui_command(
+            &bin,
+            &cfg.install_dir.join(TUI_EXE_NAME),
+            sys::add_to_machine_path,
+            on_line,
+        );
+    }
 
     let current =
         std::env::current_exe().map_err(|e| format!("cannot locate this setup executable: {e}"))?;
@@ -875,6 +974,18 @@ pub fn uninstall(cfg: &UninstallConfig, on_line: &mut dyn FnMut(String)) -> Resu
             lnk.display()
         ));
     }
+    let tui_lnk = plan::tui_shortcut_path_in(&appdata);
+    match remove_file_if_exists(&tui_lnk) {
+        Ok(true) => on_line(format!(
+            "[OK] removed Start Menu shortcut {}",
+            tui_lnk.display()
+        )),
+        Ok(false) => {}
+        Err(e) => on_line(format!("[WARN] {e}")),
+    }
+    if let Some(bin) = command_dir().filter(|_| !no_elevate()) {
+        remove_tui_command(&bin, sys::remove_from_machine_path, on_line);
+    }
     let token = plan::user_token_path_in(&appdata);
     if remove_file_if_exists(&token)? {
         on_line(format!("[OK] removed admin token {}", token.display()));
@@ -952,6 +1063,94 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn tui_shortcut_is_an_elevated_start_menu_entry() {
+        let root = temp_root("tui-lnk");
+        let exe = root.join("sqlaudit-tui.exe");
+        let lines = std::cell::RefCell::new(Vec::new());
+        let mut on_line = |l: String| lines.borrow_mut().push(l);
+        add_tui_shortcut(
+            &root,
+            &exe,
+            |lnk, target| {
+                assert_eq!(target, exe);
+                std::fs::create_dir_all(lnk.parent().unwrap()).unwrap();
+                std::fs::write(lnk, [0u8; 0x4c]).map_err(|e| e.to_string())
+            },
+            &mut on_line,
+        );
+        let lnk = plan::tui_shortcut_path_in(&root);
+        assert_eq!(
+            lnk.file_name().unwrap().to_str(),
+            Some("SQL Audit - Consola TUI.lnk")
+        );
+        let bytes = std::fs::read(&lnk).unwrap();
+        assert_eq!(bytes[0x15], 0x20, "run as administrator");
+        assert_eq!(bytes.iter().filter(|b| **b != 0).count(), 1);
+        assert!(lines.borrow()[0].starts_with("[OK]"), "{lines:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_tui_shortcut_failure_is_only_reported() {
+        let root = temp_root("tui-lnk-fail");
+        let mut lines = Vec::new();
+        add_tui_shortcut(
+            &root,
+            &root.join("sqlaudit-tui.exe"),
+            |_, _| Err("denied".to_string()),
+            &mut |l| lines.push(l),
+        );
+        assert_eq!(lines.len(), 1);
+        assert!(
+            lines[0].starts_with("[WARN]") && lines[0].contains("denied"),
+            "{lines:?}"
+        );
+        assert!(!plan::tui_shortcut_path_in(&root).exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn tui_command_shares_the_folder_and_path_entry_with_the_agent() {
+        for agent_installed in [false, true] {
+            let root = temp_root("tui-cmd");
+            let bin = root.join("bin");
+            let source = root.join("sqlaudit-tui.exe");
+            std::fs::write(&source, "tui").unwrap();
+            let paths = std::cell::RefCell::new(Vec::new());
+            let mut lines = Vec::new();
+            add_tui_command(
+                &bin,
+                &source,
+                |d| {
+                    paths.borrow_mut().push(format!("add {d}"));
+                    Ok(())
+                },
+                &mut |l| lines.push(l),
+            );
+            assert_eq!(std::fs::read(bin.join("sqlaudit-tui.exe")).unwrap(), b"tui");
+            if agent_installed {
+                std::fs::write(bin.join("sqlaudit-agent.exe"), "agent").unwrap();
+            }
+            remove_tui_command(
+                &bin,
+                |d| {
+                    paths.borrow_mut().push(format!("remove {d}"));
+                    Ok(())
+                },
+                &mut |l| lines.push(l),
+            );
+            assert!(!bin.join("sqlaudit-tui.exe").exists());
+            assert_eq!(bin.is_dir(), agent_installed);
+            let mut want = vec![format!("add {}", bin.display())];
+            if !agent_installed {
+                want.push(format!("remove {}", bin.display()));
+            }
+            assert_eq!(*paths.borrow(), want);
+            let _ = std::fs::remove_dir_all(&root);
+        }
     }
 
     #[test]
