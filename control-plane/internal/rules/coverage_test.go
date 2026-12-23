@@ -3,6 +3,7 @@ package rules
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -204,4 +205,55 @@ func TestNewIncidentLeavesOutCoveredEvents(t *testing.T) {
 			t.Errorf("second incident lists %v", got)
 		}
 	})
+}
+
+func TestWidenedWindowAfterTwoResolvedIncidents(t *testing.T) {
+	f := newFixture(t)
+	r, rec := f.activate("offhours", TemplateInputs{}), &recorder{}
+	f.change(now.Add(-time.Minute))
+	f.tick(rec, now)
+	f.resolveActive(r, now.Add(time.Second))
+	f.change(now.Add(2 * time.Hour))
+	f.tick(rec, now.Add(2*time.Hour))
+	f.resolveActive(r, now.Add(2*time.Hour+time.Second))
+	r.WindowSeconds = 86400
+	if _, err := f.s.UpdateRule(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	f.tick(rec, now.Add(3*time.Hour))
+	f.expect(r, rec, 2, 2, "widened window")
+}
+
+// Cleaning up old coverage never lets a resolved event alert again, with the
+// events kept forever and the window as wide as it can be.
+func TestCoverageCleanupNeverRealerts(t *testing.T) {
+	ctx := context.Background()
+	const day = 24 * time.Hour
+	f := newFixture(t)
+	r, rec := f.activate("offhours", TemplateInputs{}), &recorder{}
+	f.change(now.Add(-time.Minute))
+	f.tick(rec, now)
+	f.resolveActive(r, now.Add(time.Second))
+	widen := func() {
+		t.Helper()
+		r.WindowSeconds = 7 * 86400
+		if _, err := f.s.UpdateRule(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	widen()
+	e := engine(f, rec)
+	// around the age at which coverage goes: before, at and after it
+	for _, at := range []time.Duration{day, 7*day - 2*time.Minute, 7*day - time.Minute, 7*day + time.Minute, 30 * day} {
+		for range 3 {
+			if err := e.Evaluate(ctx, now.Add(at)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.expect(r, rec, 1, 1, at.String())
+	}
+	r.WindowSeconds = 7*86400 + 1
+	if _, err := f.s.UpdateRule(ctx, r); err == nil || !strings.Contains(err.Error(), "at most 604800") {
+		t.Errorf("wider than the cleanup allows: %v", err)
+	}
 }

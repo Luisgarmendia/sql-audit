@@ -27,6 +27,8 @@ type Engine struct {
 	LogNotifier Notifier
 	store       *store.Store
 	router      *Router
+	// pruneAt is where the next cleanup step of covered events starts.
+	pruneAt store.CoverageCursor
 }
 
 const (
@@ -35,6 +37,8 @@ const (
 	ContinuingEscalation = 24 * time.Hour
 	// latestIncidentScan bounds the resolved incidents examined per rule and tick.
 	latestIncidentScan = 500
+	// pruneStep bounds the covered events examined per tick.
+	pruneStep = 100
 )
 
 // NewEngine returns an engine that delivers through router to the channels
@@ -61,6 +65,11 @@ func (e *Engine) Evaluate(ctx context.Context, now time.Time) error {
 	}
 	var errs []error
 	var zone *time.Location
+	next, err := e.store.PruneCoveredEvents(ctx, e.pruneAt, pruneStep, now)
+	if err != nil {
+		errs = append(errs, err)
+	}
+	e.pruneAt = next
 	for _, r := range rules {
 		if !r.Enabled {
 			continue

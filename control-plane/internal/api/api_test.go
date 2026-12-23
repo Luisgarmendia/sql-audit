@@ -1241,20 +1241,23 @@ func TestRootServesAppShellAndStaticAssets(t *testing.T) {
 func TestEventDetailPartsAndListMarker(t *testing.T) {
 	h, st := newTestHandler(t)
 	at := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
-	insert := func(id, session string, seq uint64, at time.Time, stmt *string) {
+	insert := func(id, session string, seq uint64, at time.Time, stmt *string, raw ...string) {
 		t.Helper()
 		e := store.Event{
 			ID: id, OccurredAt: at, ReceivedAt: at, InstanceID: "i1", Engine: "sql_server",
 			Category: "dml", Action: "SELECT", Principal: "p", Success: true, Severity: "info",
 			SessionID: session, SequenceNo: seq, Raw: "{}", Statement: stmt,
 		}
+		if len(raw) > 0 {
+			e.Raw = raw[0]
+		}
 		if err := st.Insert(context.Background(), e); err != nil {
 			t.Fatalf("insert %s: %v", id, err)
 		}
 	}
-	insert("p1", "s1", 1, at, strPtr("SELECT *"))
-	insert("p2", "s1", 2, at, strPtr("FROM t"))
-	insert("p3", "s1", 3, at, strPtr("WHERE x = 1"))
+	insert("p1", "s1", 1, at, strPtr("SELECT *"), `{"sequence_group_id":"0a","sequence_number":1}`)
+	insert("p2", "s1", 2, at, strPtr("FROM t"), `{"sequence_group_id":"0a","sequence_number":2}`)
+	insert("p3", "s1", 3, at, strPtr("WHERE x = 1"), `{"sequence_group_id":"0a","sequence_number":3}`)
 	insert("solo", "s2", 4, at, strPtr("single statement"))
 
 	var detail struct {

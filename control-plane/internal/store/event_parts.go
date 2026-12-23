@@ -3,7 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -31,38 +31,13 @@ type EventParts struct {
 	JoinedStatement string
 }
 
-// EventParts returns the statement parts of e. SQL Server writes one long
-// statement as several audit events sharing occurred_at and session_id, with
-// contiguous sequence numbers (no other event of that session between them).
+// EventParts returns the statement parts of e: the audit events of one record
+// that did not fit in one, or e alone. See statementRuns.
 func (s *Store) EventParts(ctx context.Context, e Event) (EventParts, error) {
-	around, err := s.sessionEventsAround(ctx, e)
+	run, target, err := s.statementOf(ctx, e)
 	if err != nil {
 		return EventParts{}, err
 	}
-	idx := -1
-	for i := range around {
-		if around[i].ID == e.ID {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		return EventParts{}, fmt.Errorf("event parts %s: event missing from its session window", e.ID)
-	}
-	occurred := e.OccurredAt.UTC().Format(timeLayout)
-	sameRun := func(a, b Event) bool {
-		return a.OccurredAt.UTC().Format(timeLayout) == occurred && b.OccurredAt.UTC().Format(timeLayout) == occurred
-	}
-	lo, hi := idx, idx
-	for lo > 0 && sameRun(around[lo-1], around[lo]) {
-		lo--
-	}
-	for hi+1 < len(around) && sameRun(around[hi], around[hi+1]) {
-		hi++
-	}
-
-	run := around[lo : hi+1]
-	target := idx - lo
 	if len(run) > MaxStatementParts {
 		start := target - MaxStatementParts/2
 		if start < 0 {
@@ -116,67 +91,68 @@ func joinedPartsLen(events []Event) int {
 	return n
 }
 
-// sessionEventsAround loads the events of e's session just before and after
-// it, ordered by sequence number then id. Two bounded queries keep a long
-// session from loading whole.
-func (s *Store) sessionEventsAround(ctx context.Context, e Event) ([]Event, error) {
-	const limit = MaxStatementParts + 1
-	seq := int64(e.SequenceNo)
-	queries := []struct {
-		where string
-		order string
-		arg   int64
-	}{
-		{"sequence_no <= ?", "DESC", seq},
-		{"sequence_no >= ?", "ASC", seq},
+// statementOf returns the events of the statement e is a part of, in order, and
+// where e is among them. A statement longer than what EventParts shows is read
+// only around e.
+func (s *Store) statementOf(ctx context.Context, e Event) ([]Event, int, error) {
+	records, err := s.partRecords(ctx, `WHERE instance_id = ? AND occurred_at = ? AND session_id = ?`,
+		[]any{e.InstanceID, e.OccurredAt.UTC().Format(timeLayout), e.SessionID})
+	if err != nil {
+		return nil, 0, fmt.Errorf("event parts %s: %w", e.ID, err)
 	}
-	byID := map[string]Event{}
-	for _, q := range queries {
-		rows, err := s.db.QueryContext(ctx, `SELECT `+eventColumns+` FROM audit_events
-			WHERE session_id = ? AND `+q.where+`
-			ORDER BY sequence_no `+q.order+`, id `+q.order+` LIMIT ?`, e.SessionID, q.arg, limit)
+	for _, run := range statementRuns(records) {
+		at := slices.IndexFunc(run, func(p partRecord) bool { return p.id == e.ID })
+		if at < 0 {
+			continue
+		}
+		first := max(0, at-MaxStatementParts)
+		run = run[first:min(len(run), at+MaxStatementParts+1)]
+		ids := make([]any, len(run))
+		for i, p := range run {
+			ids[i] = p.id
+		}
+		events, err := s.eventsByID(ctx, ids)
 		if err != nil {
-			return nil, fmt.Errorf("load session events of %s: %w", e.ID, err)
+			return nil, 0, fmt.Errorf("event parts %s: %w", e.ID, err)
 		}
-		for rows.Next() {
-			ev, err := scanEvent(rows)
-			if err != nil {
-				rows.Close()
-				return nil, fmt.Errorf("scan session event of %s: %w", e.ID, err)
-			}
-			byID[ev.ID] = ev
+		out := make([]Event, len(run))
+		for i, p := range run {
+			out[i] = events[p.id]
 		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("iterate session events of %s: %w", e.ID, err)
-		}
-		rows.Close()
+		return out, at - first, nil
 	}
-	out := make([]Event, 0, len(byID))
-	for _, ev := range byID {
-		out = append(out, ev)
+	return nil, 0, fmt.Errorf("event parts %s: event not stored", e.ID)
+}
+
+func (s *Store) eventsByID(ctx context.Context, ids []any) (map[string]Event, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+eventColumns+` FROM audit_events WHERE id IN (?`+
+		strings.Repeat(", ?", len(ids)-1)+`)`, ids...)
+	if err != nil {
+		return nil, err
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].SequenceNo != out[j].SequenceNo {
-			return out[i].SequenceNo < out[j].SequenceNo
+	defer rows.Close()
+	out := map[string]Event{}
+	for rows.Next() {
+		ev, err := scanEvent(rows)
+		if err != nil {
+			return nil, err
 		}
-		return out[i].ID < out[j].ID
-	})
-	return out, nil
+		out[ev.ID] = ev
+	}
+	return out, rows.Err()
 }
 
 // SplitPartIDs returns the ids of the given events that belong to a statement
-// written as more than one audit event (same occurred_at and session_id). It
-// runs one grouped query for the whole page; an event id is present only when
-// its statement is split.
+// written as more than one audit event (see statementRuns). It runs one query
+// for the whole page; an event id is present only when its statement is split.
 func (s *Store) SplitPartIDs(ctx context.Context, events []Event) (map[string]bool, error) {
 	out := map[string]bool{}
 	if len(events) == 0 {
 		return out, nil
 	}
-	type key struct{ occurred, session string }
+	type key struct{ instance, occurred, session string }
 	keyOf := func(e Event) key {
-		return key{e.OccurredAt.UTC().Format(timeLayout), e.SessionID}
+		return key{e.InstanceID, e.OccurredAt.UTC().Format(timeLayout), e.SessionID}
 	}
 	seen := map[key]bool{}
 	keys := make([]key, 0, len(events))
@@ -188,30 +164,23 @@ func (s *Store) SplitPartIDs(ctx context.Context, events []Event) (map[string]bo
 		}
 	}
 	conds := make([]string, len(keys))
-	args := make([]any, 0, 2*len(keys))
+	args := make([]any, 0, 3*len(keys))
 	for i, k := range keys {
-		conds[i] = "(occurred_at = ? AND session_id = ?)"
-		args = append(args, k.occurred, k.session)
+		conds[i] = "(instance_id = ? AND occurred_at = ? AND session_id = ?)"
+		args = append(args, k.instance, k.occurred, k.session)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT occurred_at, session_id FROM audit_events WHERE `+
-		strings.Join(conds, " OR ")+` GROUP BY occurred_at, session_id HAVING COUNT(*) > 1`, args...)
+	records, err := s.partRecords(ctx, `WHERE `+strings.Join(conds, " OR "), args)
 	if err != nil {
-		return nil, fmt.Errorf("group split statement parts: %w", err)
+		return nil, err
 	}
-	defer rows.Close()
-	split := map[key]bool{}
-	for rows.Next() {
-		var k key
-		if err := rows.Scan(&k.occurred, &k.session); err != nil {
-			return nil, fmt.Errorf("scan split statement part: %w", err)
+	split := map[string]bool{}
+	for _, run := range statementRuns(records) {
+		for _, p := range run {
+			split[p.id] = len(run) > 1
 		}
-		split[k] = true
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate split statement parts: %w", err)
 	}
 	for _, e := range events {
-		if split[keyOf(e)] {
+		if split[e.ID] {
 			out[e.ID] = true
 		}
 	}
