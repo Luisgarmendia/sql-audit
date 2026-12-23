@@ -17,9 +17,10 @@ Extends `odd/tasks/management-reports.md`; where they differ, this document wins
 ## Tasks
 - [x] T1 S1-S6 server calculations and API, CSV safety - worker - commit:
 - [x] T2 S7 PDF content (after T1) - worker - commit:
-- [ ] T3 S8 queries and index migration (after T2) - worker + verifier - commit:
+- [x] T3 S8 queries and index migration (after T2) - worker + verifier - commit:
 - [x] T4 S9 web (after T1) - worker - commit:
 - [ ] T5 S10 desktop (after T1) - worker - commit:
+- [ ] T7 agent log search (see L6) - worker - commit:
 - [ ] T6 release
 
 ## Log
@@ -28,3 +29,4 @@ Extends `odd/tasks/management-reports.md`; where they differ, this document wins
 - L3 User selected all proposed blocks: "Cálculos y CSV seguro, PDF para gerencia, Rendimiento, Igualar escritorio y web"; time zone: "Hora local configurable (recomendado)" ("Hoy", las tendencias, fuera de horario y el PDF usan una misma zona, por defecto America/Mexico_City).
 - L4 Decision (agent): the server resolves named ranges so web and desktop cannot differ; the zone is a per-request parameter like today's `timezone`.
 - L5 User correction: "esto hay que ver porque deberia de ser de tegucigalpa". Default zone is America/Tegucigalpa everywhere (server, web, desktop, docs), replacing America/Mexico_City. T1 (7c120a8) shipped the old default; the server constant is corrected in its own commit.
+- L6 User (desktop inputs and agent logs): "en destop ponle el diseño de tipo input como el de busqueda, y en los log de los agentes pon un buscador". The log search is T7: one search box on web and desktop, matching message and component, case-insensitive, across all stored logs (server side), combined with the instance and level filters.

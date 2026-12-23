@@ -441,6 +441,9 @@ type RiskReport struct {
 type reportScope struct {
 	InstanceID string
 	Principal  string
+	// exact is the literal principal to search in the principal index, or ""
+	// when Principal has to be matched by LIKE alone.
+	exact string
 }
 
 func (sc reportScope) conds(from, to time.Time) (string, []any) {
@@ -452,12 +455,53 @@ func (sc reportScope) conds(from, to time.Time) (string, []any) {
 	}
 	conds = append(conds, "occurred_at >= ?", "occurred_at < ?")
 	args = append(args, from.UTC().Format(timeLayout), to.UTC().Format(timeLayout))
+	if sc.exact != "" {
+		// lower() folds ASCII only, like LIKE; the LIKE below stays the filter.
+		conds = append(conds, "lower(principal) = lower(?)")
+		args = append(args, sc.exact)
+	}
 	if sc.Principal != "" {
 		conds = append(conds, `principal LIKE ? ESCAPE '\'`)
 		args = append(args, GlobToLike(sc.Principal))
 	}
 	return "WHERE " + strings.Join(conds, " AND "), args
 }
+
+// globLiteral returns the only text a pattern without wildcards stands for. It
+// reports false for wildcards and for NUL or U+FFFD, where LIKE matches more
+// than equal text.
+func globLiteral(pattern string) (string, bool) {
+	var b strings.Builder
+	for _, t := range parseGlob(pattern) {
+		if t.kind != 'l' || t.lit == 0 || t.lit == utf8.RuneError {
+			return "", false
+		}
+		b.WriteRune(t.lit)
+	}
+	return b.String(), true
+}
+
+// principalScope builds the filter of a principal report. LIKE stops at a NUL,
+// so a stored "name\x00..." matches "name" too; while such a row exists the
+// principal index cannot be used for that name.
+func (s *Store) principalScope(ctx context.Context, principal, instanceID string) (reportScope, error) {
+	sc := reportScope{InstanceID: instanceID, Principal: principal}
+	literal, ok := globLiteral(principal)
+	if !ok {
+		return sc, nil
+	}
+	var truncated bool
+	if err := s.db.QueryRowContext(ctx, nulSuffixedPrincipalSQL, literal+"\x00", literal+"\x01").Scan(&truncated); err != nil {
+		return reportScope{}, fmt.Errorf("report principal scope: %w", err)
+	}
+	if !truncated {
+		sc.exact = literal
+	}
+	return sc, nil
+}
+
+const nulSuffixedPrincipalSQL = `SELECT EXISTS (SELECT 1 FROM audit_events
+	WHERE lower(principal) >= lower(?) AND lower(principal) < lower(?))`
 
 func percentChange(previous, current int64) *float64 {
 	if previous == 0 {
@@ -483,14 +527,40 @@ func parseEventTime(v string) (time.Time, error) {
 	return t, nil
 }
 
-// reportSummary aggregates one window by category.
-func (s *Store) reportSummary(ctx context.Context, where string, args []any) (ReportSummary, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT category, COUNT(*),
+// The report queries over audit_events; where comes from reportScope.conds.
+func reportSummarySQL(where string) string {
+	return `SELECT category, COUNT(*),
 		COALESCE(SUM(CASE WHEN category = 'login' AND success = 1 THEN 1 ELSE 0 END), 0),
 		COALESCE(SUM(CASE WHEN category = 'login' AND success = 0 THEN 1 ELSE 0 END), 0),
 		COALESCE(SUM(CASE WHEN success = 0 THEN 1 ELSE 0 END), 0),
 		MIN(occurred_at), MAX(occurred_at)
-		FROM audit_events `+where+` GROUP BY category ORDER BY category`, args...)
+		FROM audit_events ` + where + ` GROUP BY category ORDER BY category`
+}
+
+func reportSeriesSQL(where string) string {
+	return `SELECT substr(occurred_at, 1, 14), CAST(substr(occurred_at, 15, 2) AS INTEGER) / 15, category, COUNT(*)
+		FROM audit_events ` + where + ` GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`
+}
+
+func reportTopSQL(where, column string) string {
+	return `SELECT ` + column + `, COUNT(*) c FROM audit_events ` + where + `
+		AND ` + column + ` IS NOT NULL AND ` + column + ` <> ''
+		GROUP BY ` + column + ` ORDER BY c DESC, ` + column + ` LIMIT ?`
+}
+
+func reportByInstanceSQL(where string) string {
+	return `SELECT instance_id, COUNT(*),
+		COALESCE(SUM(CASE WHEN success = 0 THEN 1 ELSE 0 END), 0), MIN(occurred_at), MAX(occurred_at)
+		FROM audit_events ` + where + ` GROUP BY instance_id ORDER BY 2 DESC, instance_id LIMIT ?`
+}
+
+func reportInstanceCountSQL(where string) string {
+	return `SELECT COUNT(DISTINCT instance_id) FROM audit_events ` + where
+}
+
+// reportSummary aggregates one window by category.
+func (s *Store) reportSummary(ctx context.Context, where string, args []any) (ReportSummary, error) {
+	rows, err := s.db.QueryContext(ctx, reportSummarySQL(where), args...)
 	if err != nil {
 		return ReportSummary{}, fmt.Errorf("report summary: %w", err)
 	}
@@ -539,8 +609,7 @@ func (s *Store) reportSummary(ctx context.Context, where string, args []any) (Re
 // reportSeries groups a window into the local days and hours of loc. SQL
 // groups by UTC quarter hour, the finest step of any current zone offset.
 func (s *Store) reportSeries(ctx context.Context, where string, args []any, loc *time.Location) (day, hour []ReportSeriesPoint, err error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT substr(occurred_at, 1, 14), CAST(substr(occurred_at, 15, 2) AS INTEGER) / 15, category, COUNT(*)
-		FROM audit_events `+where+` GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`, args...)
+	rows, err := s.db.QueryContext(ctx, reportSeriesSQL(where), args...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("report series: %w", err)
 	}
@@ -577,8 +646,9 @@ func (s *Store) reportSeries(ctx context.Context, where string, args []any, loc 
 	return day, hour, nil
 }
 
-// reportTrends computes the day/hour series and the previous window.
-func (s *Store) reportTrends(ctx context.Context, sc reportScope, from, to, prevFrom, prevTo time.Time, loc *time.Location) (ReportTrends, error) {
+// reportTrends computes the day/hour series and compares current, the summary
+// of [from, to), with the previous window.
+func (s *Store) reportTrends(ctx context.Context, sc reportScope, current ReportSummary, from, to, prevFrom, prevTo time.Time, loc *time.Location) (ReportTrends, error) {
 	if loc == nil {
 		loc = time.UTC
 	}
@@ -596,29 +666,16 @@ func (s *Store) reportTrends(ctx context.Context, sc reportScope, from, to, prev
 		return ReportTrends{}, err
 	}
 	out := ReportTrends{Day: day, Hour: hour, Previous: ReportPrevious{Total: prev.Total, ByCategory: prev.ByCategory}, ChangePercent: map[string]*float64{}}
-	var current map[string]int64
-	if len(day) > 0 || len(hour) > 0 {
-		cur, err := s.reportSummary(ctx, where, args)
-		if err != nil {
-			return ReportTrends{}, err
-		}
-		current = cur.ByCategory
-		out.ChangePercent["total"] = percentChange(prev.Total, cur.Total)
-	} else {
-		current = zeroCategories()
-		out.ChangePercent["total"] = percentChange(prev.Total, 0)
-	}
+	out.ChangePercent["total"] = percentChange(prev.Total, current.Total)
 	for _, c := range reportCategories {
-		out.ChangePercent[c] = percentChange(prev.ByCategory[c], current[c])
+		out.ChangePercent[c] = percentChange(prev.ByCategory[c], current.ByCategory[c])
 	}
 	return out, nil
 }
 
 // reportTop lists the most frequent non-empty values of column.
 func (s *Store) reportTop(ctx context.Context, where string, args []any, column string) ([]ReportTop, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+column+`, COUNT(*) c FROM audit_events `+where+`
-		AND `+column+` IS NOT NULL AND `+column+` <> ''
-		GROUP BY `+column+` ORDER BY c DESC, `+column+` LIMIT ?`, append(args, ReportTopLimit)...)
+	rows, err := s.db.QueryContext(ctx, reportTopSQL(where, column), append(args, ReportTopLimit)...)
 	if err != nil {
 		return nil, fmt.Errorf("report top %s: %w", column, err)
 	}
@@ -643,10 +700,12 @@ func (s *Store) ReportPrincipal(ctx context.Context, p ReportPrincipalParams) (R
 	if strings.TrimSpace(p.Principal) == "" {
 		return ReportPrincipal{}, fmt.Errorf("report principal: principal is required")
 	}
-	sc := reportScope{InstanceID: p.InstanceID, Principal: p.Principal}
+	sc, err := s.principalScope(ctx, p.Principal, p.InstanceID)
+	if err != nil {
+		return ReportPrincipal{}, err
+	}
 	where, args := sc.conds(p.From, p.To)
 	out := ReportPrincipal{Principal: p.Principal, InstanceID: p.InstanceID, From: p.From, To: p.To}
-	var err error
 	if out.Summary, err = s.reportSummary(ctx, where, args); err != nil {
 		return ReportPrincipal{}, err
 	}
@@ -668,11 +727,11 @@ func (s *Store) ReportPrincipal(ctx context.Context, p ReportPrincipalParams) (R
 	}
 	out.ByInstanceTotal = len(out.ByInstance)
 	if out.ByInstanceTotal == ReportByInstanceLimit {
-		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT instance_id) FROM audit_events `+where, args...).Scan(&out.ByInstanceTotal); err != nil {
+		if err := s.db.QueryRowContext(ctx, reportInstanceCountSQL(where), args...).Scan(&out.ByInstanceTotal); err != nil {
 			return ReportPrincipal{}, fmt.Errorf("count report instances: %w", err)
 		}
 	}
-	if out.Trends, err = s.reportTrends(ctx, sc, p.From, p.To, p.PreviousFrom, p.PreviousTo, p.Location); err != nil {
+	if out.Trends, err = s.reportTrends(ctx, sc, out.Summary, p.From, p.To, p.PreviousFrom, p.PreviousTo, p.Location); err != nil {
 		return ReportPrincipal{}, err
 	}
 	if out.LatestDecision, err = s.LatestReportDecision(ctx, ReportDecisionScopePrincipal, p.Principal); err != nil {
@@ -682,9 +741,7 @@ func (s *Store) ReportPrincipal(ctx context.Context, p ReportPrincipalParams) (R
 }
 
 func (s *Store) reportByInstance(ctx context.Context, where string, args []any) ([]ReportInstanceRow, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT instance_id, COUNT(*),
-		COALESCE(SUM(CASE WHEN success = 0 THEN 1 ELSE 0 END), 0), MIN(occurred_at), MAX(occurred_at)
-		FROM audit_events `+where+` GROUP BY instance_id ORDER BY 2 DESC, instance_id LIMIT ?`, append(args, ReportByInstanceLimit)...)
+	rows, err := s.db.QueryContext(ctx, reportByInstanceSQL(where), append(args, ReportByInstanceLimit)...)
 	if err != nil {
 		return nil, fmt.Errorf("report by instance: %w", err)
 	}
@@ -732,7 +789,7 @@ func (s *Store) ReportInstance(ctx context.Context, p ReportInstanceParams) (Rep
 	if out.TopFailedActions, err = s.reportTop(ctx, failedWhere, args, "action"); err != nil {
 		return ReportInstance{}, err
 	}
-	if out.Trends, err = s.reportTrends(ctx, sc, p.From, p.To, p.PreviousFrom, p.PreviousTo, p.Location); err != nil {
+	if out.Trends, err = s.reportTrends(ctx, sc, out.Summary, p.From, p.To, p.PreviousFrom, p.PreviousTo, p.Location); err != nil {
 		return ReportInstance{}, err
 	}
 	subject := p.InstanceID

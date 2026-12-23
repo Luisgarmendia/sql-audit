@@ -134,6 +134,20 @@ the data directory in place (`core.rs:prepare_existing_install`, `core.rs:instal
 embedded SQLite schema is migrated when `controld` next opens the database
 (`control-plane/internal/store/store.go:Open` runs `migrate`).
 
+### First start after an upgrade: index build
+
+Migrations run before `controld` listens. Migration
+`0027_report_principal_index.sql` builds an index over every stored event, so on a
+large database the first start blocks for as long as that takes: the Windows service
+already shows as running, but the web console, API and agent ingest do not answer
+yet. Agents buffer events on disk meanwhile, up to their buffer limit (64 MiB by
+default). Do not kill the process to
+hurry it; an interrupted migration is rolled back and starts again on the next start.
+
+On a development PC, 627k events (624 MiB) took about 2-3 s and grew the file by
+28 MiB. This depends on disk, CPU and data; expect longer on a larger database or a
+slower disk, and check for free disk space (the index and the write-ahead log need it).
+
 The binary replacement is all or nothing (`desktop/src/bin/platform_setup/upgrade.rs`):
 
 1. After terminating a running `sql-audit-desktop.exe` the installer waits for it to exit
