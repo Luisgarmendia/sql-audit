@@ -7,6 +7,11 @@ log, Alarmas and Agentes, plus the agent logs view opened from Agentes.
 
 ## Install
 
+On Windows, `sqlaudit-tui.exe` ships with the SQL Audit Platform installer: it
+is installed next to `sql-audit-desktop.exe` in the install directory, replaced
+on upgrade and removed on uninstall.
+
+On Linux there is no desktop installer artifact yet, so build it from source.
 The binary is a target of the desktop Rust package (`desktop/Cargo.toml`, source
 in `desktop/src/bin/tui/`):
 
@@ -16,8 +21,7 @@ cargo build --release --bin sqlaudit-tui
 ```
 
 The result is `desktop/target/release/sqlaudit-tui` (`sqlaudit-tui.exe` on
-Windows). Copy it anywhere on `PATH`. It is **not** part of the Windows platform
-installer payload or the published release assets today; build it from source.
+Windows). Copy it anywhere on `PATH`.
 
 It needs an interactive terminal (80x24 minimum). `NO_COLOR` disables colors.
 
