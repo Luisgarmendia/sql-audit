@@ -28,8 +28,31 @@ export function requestOrder(fetchJSON, agentId, action) {
   return fetchJSON(path(agentId), { method: "POST", body: { action } });
 }
 
-export function blockReasonKey(code) {
-  return BLOCK_CODES.includes(code) ? "orders.block." + code : "";
+// restart_not_supported covers several reasons that only its message, sent in
+// English, tells apart. Known ones are translated; another is shown as sent.
+const RESTART_REASONS = [
+  ["does not run as a service", "restart_not_supported"],
+  ["recovery settings missing", "recovery_not_configured"],
+  ["could not verify", "recovery_unverified"],
+];
+
+export function blockReason(code, message = "") {
+  if (code === "restart_not_supported" && message) {
+    const known = RESTART_REASONS.find(([words]) => message.includes(words));
+    return known ? { reasonKey: "orders.block." + known[1], reasonText: "" } : { reasonKey: "", reasonText: message };
+  }
+  return BLOCK_CODES.includes(code)
+    ? { reasonKey: "orders.block." + code, reasonText: "" }
+    : { reasonKey: "", reasonText: message || code || "" };
+}
+
+const isPending = (order) => order.state === "requested" || order.state === "received";
+
+const UPDATE_BLOCKERS = ["not_a_service", "recovery_not_configured", "recovery_unverified"];
+
+// The words for `update_blocked` of an agent: why its update waits.
+export function updateBlockedKey(reason) {
+  return "orders.update." + (UPDATE_BLOCKERS.includes(reason) ? reason : "unknown");
 }
 
 // What a user sees of the answer: viewers get the history only.
@@ -39,19 +62,16 @@ export function actionsView(data, viewer) {
     ? []
     : ORDER_ACTIONS.map((action) => {
         const state = data.actions?.[action] ?? {};
-        const reasonKey = state.available ? "" : blockReasonKey(state.code);
-        return {
-          action,
-          available: state.available === true,
-          reasonKey,
-          reasonText: state.available || reasonKey ? "" : state.message || state.code || "",
-        };
+        const available = state.available === true;
+        const reason = available ? { reasonKey: "", reasonText: "" } : blockReason(state.code, state.message);
+        return { action, available, ...reason };
       });
   const blocked = buttons.some((button) => !button.available);
   return {
     buttons,
     commands: blocked ? data.manual_commands ?? [] : [],
     history: data.orders ?? [],
+    replacesRead: (data.orders ?? []).some((order) => order.action === "read_inventory" && isPending(order)),
   };
 }
 
@@ -64,12 +84,15 @@ export function orderText(order) {
   if (order.state === "expired") {
     return { key: "orders.state." + (order.received_at ? "expiredReceived" : "expired"), at: "", tone: "expired" };
   }
-  return { key: "orders.state." + order.state, at: "", tone: "pending" };
+  if (order.state === "not_possible") return { key: "orders.state.not_possible", at: "", tone: "expired" };
+  if (order.state === "cancelled") return { key: "orders.state.cancelled", at: "", tone: "neutral" };
+  if (isPending(order)) return { key: "orders.state." + order.state, at: "", tone: "pending" };
+  return { key: "orders.state.unknown", at: "", tone: "neutral", state: order.state };
 }
 
 // Milliseconds until the answer is worth reading again; 0 = not on its own.
 export function pollDelay(data) {
   if (!data) return 0;
-  if ((data.orders ?? []).some((o) => o.state === "requested" || o.state === "received")) return 5000;
+  if ((data.orders ?? []).some(isPending)) return 5000;
   return data.actions?.restart?.code === "restart_too_soon" ? 15000 : 0;
 }

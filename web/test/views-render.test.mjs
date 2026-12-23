@@ -154,6 +154,38 @@ test("agents view on an older server has no remote actions", async () => {
   lacks(html, "agent-actions", "Reiniciar agente");
 });
 
+test("agents view shows the newer states, a replaced read and the restart reason", async () => {
+  const blocked = answer("restart_not_supported", [
+    order({ state: "not_possible" }),
+    order({ state: "cancelled", action: "read_inventory" }),
+    order({ state: "paused" }),
+  ]);
+  blocked.actions.restart.message = "the agent could not verify that its service manager would start it again: restart it on its server";
+  const html = await renderView("AgentsTable.svelte", { orders: { a1: blocked } }, agents);
+  has(html, "No fue posible", "Cancelado: un reinicio", "Estado no reconocido (paused)", "no pudo comprobar", "sudo systemctl restart");
+  lacks(html, "could not verify", "orders.state");
+
+  const pending = answer("", [order({ action: "read_inventory" })]);
+  has(await renderView("AgentsTable.svelte", { orders: { a1: pending }, confirming: "restart" }, agents), "reemplaza la lectura");
+  lacks(await renderView("AgentsTable.svelte", { orders: { a1: answer("", []) }, confirming: "restart" }, agents), "reemplaza la lectura");
+});
+
+test("agents view says why a waiting update waits, to every role", async () => {
+  const cases = {
+    not_a_service: "no se ejecuta como servicio",
+    recovery_not_configured: "Reiniciar el servicio",
+    recovery_unverified: "no pudo leer",
+    something_new: "something_new",
+  };
+  for (const [update_blocked, words] of Object.entries(cases)) {
+    for (const role of ["admin", "viewer"]) {
+      const html = await renderView("AgentsTable.svelte", {}, { ...agents, rows: [agent("a1", { update_blocked })] }, role);
+      has(html, "La actualización espera", words);
+    }
+  }
+  lacks(await renderView("AgentsTable.svelte", {}, agents), "La actualización espera");
+});
+
 const template = (key, extra = {}) => ({
   key, name: { es: "Alarma " + key }, explanation: { es: "Explica " + key }, severity: "high", inputs: [], ...extra,
 });

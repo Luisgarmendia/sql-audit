@@ -5,6 +5,7 @@
   import { fmtBytes } from "./format.js";
   import { filterAgentsByInstance, followedCoverage, healthStatus, reasonDescriptor, reasonSeverity } from "./agentHealth.js";
   import AgentActions from "./AgentActions.svelte";
+  import { updateBlockedKey } from "./agentOrders.js";
   import HealthChip from "./HealthChip.svelte";
 
   let ro = $derived(auth.role === "viewer");
@@ -175,6 +176,11 @@
               </span>
             </td>
           </tr>
+          {#if agent.update_blocked}
+            <tr class="update-blocked">
+              <td colspan="8"><p>▲ {t(updateBlockedKey(agent.update_blocked), { reason: agent.update_blocked })}</p></td>
+            </tr>
+          {/if}
           <AgentActions {agent} {refreshToken} />
           {#if expanded[agent.id]}
             <tr class="health-detail" id={"health-" + agent.id}>
@@ -295,6 +301,13 @@
     gap: 8px;
     margin: 0 0 6px;
     font-size: 11px;
+  }
+  .update-blocked p {
+    max-width: min(760px, 90vw);
+    margin: 0;
+    font-size: 11px;
+    white-space: normal;
+    color: var(--warn);
   }
   .health-toggle {
     margin-left: 6px;
