@@ -1,0 +1,358 @@
+package rules
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/sqlaudit/control-plane/internal/store"
+)
+
+// Localized is a text in the two console languages.
+type Localized struct {
+	ES string `json:"es"`
+	EN string `json:"en"`
+}
+
+// TemplateInput is a value a template accepts on preview and activation.
+type TemplateInput struct {
+	Name     string `json:"name"`
+	Required bool   `json:"required"`
+}
+
+// How a template uses its account list.
+const (
+	accountsNone   = iota
+	accountsOnly   // the rule watches the listed accounts
+	accountsExcept // the rule watches every account but the listed ones
+)
+
+// Template is one recommended alarm. The catalog is code, versioned with the
+// release: nothing is activated by itself, and an upgrade never changes the
+// rules made from it.
+type Template struct {
+	ID          string
+	Name        Localized
+	Explanation Localized
+	// Severity is catalog information; alarm rules have no severity.
+	Severity string
+	// Categories are the audit categories an instance must collect for the
+	// template to see its events.
+	Categories    []string
+	Filter        store.AlarmFilter
+	GroupBy       []string
+	Threshold     int
+	WindowSeconds int
+	accounts      int
+}
+
+// TemplateInputs are the adjustments made to a template. Nil and empty fields
+// keep the template's value.
+type TemplateInputs struct {
+	Name              string   `json:"name"`
+	Threshold         *int     `json:"threshold"`
+	WindowSeconds     *int     `json:"window_seconds"`
+	SilenceMinutes    int      `json:"silence_minutes"`
+	Accounts          []string `json:"accounts"`
+	ExcludePrincipals []string `json:"exclude_principals"`
+}
+
+// excludable reports whether the template takes principals to leave out: only
+// when its filter does not already select or exclude principals.
+func (t Template) excludable() bool {
+	return t.Filter.Principal == nil && t.accounts == accountsNone
+}
+
+// Inputs lists what the template accepts.
+func (t Template) Inputs() []TemplateInput {
+	out := []TemplateInput{{Name: "threshold"}, {Name: "window_seconds"}, {Name: "silence_minutes"}, {Name: "channel_ids"}}
+	if t.accounts != accountsNone {
+		out = append(out, TemplateInput{Name: "accounts", Required: true})
+	}
+	if t.excludable() {
+		out = append(out, TemplateInput{Name: "exclude_principals"})
+	}
+	return out
+}
+
+// Rule builds the alarm rule of the template with in applied. Failures wrap
+// store.ErrInvalidAlarmRule; the store validates the rest of the rule.
+func (t Template) Rule(in TemplateInputs) (store.AlarmRule, error) {
+	invalid := func(format string, args ...any) (store.AlarmRule, error) {
+		return store.AlarmRule{}, fmt.Errorf("%w: "+format, append([]any{store.ErrInvalidAlarmRule}, args...)...)
+	}
+	accounts, ok := trimmed(in.Accounts)
+	if !ok {
+		return invalid("accounts values must not be empty")
+	}
+	excluded, ok := trimmed(in.ExcludePrincipals)
+	if !ok {
+		return invalid("exclude_principals values must not be empty")
+	}
+	switch {
+	case t.accounts != accountsNone && len(accounts) == 0:
+		return invalid("accounts is required for template %s", t.ID)
+	case t.accounts == accountsNone && len(accounts) > 0:
+		return invalid("template %s does not take accounts", t.ID)
+	case !t.excludable() && len(excluded) > 0:
+		return invalid("template %s does not take exclude_principals", t.ID)
+	}
+	r := store.AlarmRule{
+		Name: strings.TrimSpace(in.Name), Filter: t.Filter, GroupBy: slices.Clone(t.GroupBy),
+		Threshold: t.Threshold, WindowSeconds: t.WindowSeconds, SilenceMinutes: in.SilenceMinutes,
+		Enabled: true, TemplateID: t.ID,
+	}
+	if r.Name == "" {
+		r.Name = t.Name.ES
+	}
+	if in.Threshold != nil {
+		r.Threshold = *in.Threshold
+	}
+	if in.WindowSeconds != nil {
+		r.WindowSeconds = *in.WindowSeconds
+	}
+	switch {
+	case t.accounts == accountsOnly:
+		r.Filter.Principal = textOp(store.AlarmTextOp{In: accounts})
+	case t.accounts == accountsExcept:
+		r.Filter.Principal = textOp(store.AlarmTextOp{NotIn: accounts})
+	case len(excluded) > 0:
+		r.Filter.Principal = textOp(store.AlarmTextOp{NotIn: excluded})
+	}
+	return r, nil
+}
+
+func trimmed(values []string) ([]string, bool) {
+	out := make([]string, 0, len(values))
+	for _, v := range values {
+		if v = strings.TrimSpace(v); v == "" {
+			return nil, false
+		}
+		out = append(out, v)
+	}
+	return out, true
+}
+
+func textOp(op store.AlarmTextOp) *store.AlarmTextMatch {
+	return &store.AlarmTextMatch{Ops: []store.AlarmTextOp{op}}
+}
+
+func oneOf(values ...string) *store.AlarmTextMatch {
+	return textOp(store.AlarmTextOp{In: values})
+}
+
+func containsAny(values ...string) *store.AlarmTextMatch {
+	return textOp(store.AlarmTextOp{ContainsAny: values})
+}
+
+// FindTemplate returns the template with id.
+func FindTemplate(id string) (Template, bool) {
+	for _, t := range Catalog() {
+		if t.ID == id {
+			return t, true
+		}
+	}
+	return Template{}, false
+}
+
+// Catalog returns the recommended alarms. Every call builds a new copy.
+//
+// Actions and categories are the agent's (agent-core sqlserver_map.rs): the
+// category comes from action_id, not from the audit group that captured it, so
+// a template may need two categories (the group's and the event's).
+func Catalog() []Template {
+	failed, succeeded := false, true
+	by := func(fields ...string) []string { return fields }
+	const window = 600
+	return []Template{
+		{
+			ID:       "brute",
+			Name:     Localized{"Fuerza bruta contra una cuenta", "Brute force against an account"},
+			Severity: "high",
+			Explanation: Localized{
+				"Varios inicios de sesión fallidos de una misma cuenta en poco tiempo.",
+				"Several failed logins of the same account in a short time.",
+			},
+			Categories: by("login"),
+			Filter:     store.AlarmFilter{Action: "LOGIN_FAILED"},
+			GroupBy:    by("principal"), Threshold: 5, WindowSeconds: window,
+		},
+		{
+			ID:       "spray",
+			Name:     Localized{"Intentos fallidos desde un mismo equipo", "Failed logins from one host"},
+			Severity: "high",
+			Explanation: Localized{
+				"Muchos inicios de sesión fallidos desde un mismo equipo (password spraying). Cuenta intentos fallidos, no usuarios distintos.",
+				"Many failed logins from one client host (password spraying). It counts failures, not distinct users.",
+			},
+			Categories: by("login"),
+			Filter:     store.AlarmFilter{Action: "LOGIN_FAILED"},
+			GroupBy:    by("client_host"), Threshold: 10, WindowSeconds: window,
+		},
+		{
+			ID:       "sa",
+			Name:     Localized{"Inicio de sesión con sa", "Login as sa"},
+			Severity: "high",
+			Explanation: Localized{
+				"Alguien inició sesión con la cuenta sa.",
+				"Someone logged in with the sa account.",
+			},
+			Categories: by("login"),
+			Filter: store.AlarmFilter{Action: "LOGIN_SUCCEEDED", Success: &succeeded,
+				Principal: &store.AlarmTextMatch{Value: "sa"}},
+			GroupBy: by("instance_id", "client_host"), Threshold: 1, WindowSeconds: window,
+		},
+		{
+			ID:       "xp",
+			Name:     Localized{"Ejecución de xp_cmdshell", "xp_cmdshell execution"},
+			Severity: "critical",
+			Explanation: Localized{
+				"Se ejecutó xp_cmdshell: comandos del sistema operativo desde SQL Server. Requiere la especificación de xp_cmdshell en master.",
+				"xp_cmdshell was executed: operating system commands from SQL Server. Needs the xp_cmdshell audit specification in master.",
+			},
+			// EXECUTE is classified as dml
+			Categories: by("dml"),
+			Filter: store.AlarmFilter{Action: "EXECUTE",
+				Object: textOp(store.AlarmTextOp{Suffix: ptr("xp_cmdshell")})},
+			GroupBy: by("principal", "instance_id"), Threshold: 1, WindowSeconds: window,
+		},
+		{
+			ID:       "sysadmin",
+			Name:     Localized{"Alta en un rol privilegiado", "Member added to a privileged role"},
+			Severity: "critical",
+			Explanation: Localized{
+				"Se agregó un miembro a sysadmin, securityadmin o db_owner.",
+				"A member was added to sysadmin, securityadmin or db_owner.",
+			},
+			Categories: by("permission"),
+			Filter: store.AlarmFilter{Action: "ADD_MEMBER",
+				Object: oneOf("sysadmin", "securityadmin", "db_owner")},
+			GroupBy: by("principal", "instance_id"), Threshold: 1, WindowSeconds: window,
+		},
+		{
+			ID:       "login",
+			Name:     Localized{"Creación o cambio de un login", "Login created or altered"},
+			Severity: "medium",
+			Explanation: Localized{
+				"Se ejecutó CREATE LOGIN o ALTER LOGIN.",
+				"CREATE LOGIN or ALTER LOGIN was executed.",
+			},
+			Categories: by("permission", "ddl"),
+			Filter: store.AlarmFilter{
+				// the class type of a login leaves its CREATE/ALTER name open
+				ActionMatch: oneOf("CREATE_LOGIN", "CREATE_OBJECT", "ALTER_LOGIN", "ALTER_OBJECT",
+					"CHANGE_PASSWORD", "CHANGE_OWN_PASSWORD", "RESET_PASSWORD", "RESET_OWN_PASSWORD",
+					"DISABLE_LOGIN", "ENABLE_LOGIN", "LOGIN_NAME_CHANGE", "CHANGE_DEFAULT_DATABASE",
+					"CHANGE_DEFAULT_LANGUAGE", "PASSWORD_POLICY", "PASSWORD_EXPIRATION",
+					"MUST_CHANGE_PASSWORD", "UNLOCK_ACCOUNT"),
+				Statement: containsAny("create login", "alter login"),
+			},
+			GroupBy: by("principal", "instance_id"), Threshold: 1, WindowSeconds: window,
+		},
+		{
+			ID:       "audit",
+			Name:     Localized{"Cambio en la auditoría", "Audit altered or dropped"},
+			Severity: "critical",
+			Explanation: Localized{
+				"Se modificó o eliminó una auditoría o su especificación.",
+				"An audit or an audit specification was altered or dropped.",
+			},
+			Categories: by("admin", "ddl"),
+			Filter: store.AlarmFilter{
+				ActionMatch: oneOf("ALTER_OBJECT", "DROP_OBJECT"),
+				Statement:   containsAny("server audit", "database audit specification"),
+			},
+			GroupBy: by("principal", "instance_id"), Threshold: 1, WindowSeconds: window,
+		},
+		{
+			ID:       "drop",
+			Name:     Localized{"Eliminación de tabla o base de datos", "Table or database dropped"},
+			Severity: "high",
+			Explanation: Localized{
+				"Se ejecutó DROP TABLE o DROP DATABASE.",
+				"DROP TABLE or DROP DATABASE was executed.",
+			},
+			Categories: by("ddl"),
+			Filter:     store.AlarmFilter{ActionMatch: oneOf("DROP_TABLE", "DROP_DATABASE")},
+			GroupBy:    by("principal", "instance_id"), Threshold: 1, WindowSeconds: window,
+		},
+		{
+			ID:       "ddl",
+			Name:     Localized{"Ráfaga de cambios de estructura", "Burst of schema changes"},
+			Severity: "medium",
+			Explanation: Localized{
+				"Muchas operaciones DDL de una misma cuenta en poco tiempo.",
+				"Many DDL operations by the same account in a short time.",
+			},
+			Categories: by("ddl"),
+			Filter:     store.AlarmFilter{Category: "ddl"},
+			GroupBy:    by("principal"), Threshold: 20, WindowSeconds: window,
+		},
+		{
+			ID:       "config",
+			Name:     Localized{"Cambio de configuración del servidor", "Server configuration change"},
+			Severity: "high",
+			Explanation: Localized{
+				"Se ejecutó sp_configure o RECONFIGURE.",
+				"sp_configure or RECONFIGURE was executed.",
+			},
+			Categories: by("admin"),
+			Filter:     store.AlarmFilter{Category: "admin", Statement: containsAny("sp_configure", "reconfigure")},
+			GroupBy:    by("principal", "instance_id"), Threshold: 1, WindowSeconds: window,
+		},
+		{
+			ID:       "restore",
+			Name:     Localized{"Respaldo o restauración no autorizados", "Unauthorized backup or restore"},
+			Severity: "high",
+			Explanation: Localized{
+				"Un respaldo o restauración hecho por una cuenta que no está en su lista de cuentas autorizadas.",
+				"A backup or restore by an account outside your authorized list.",
+			},
+			Categories: by("admin"),
+			Filter:     store.AlarmFilter{ActionMatch: oneOf("BACKUP", "BACKUP_LOG", "RESTORE")},
+			GroupBy:    by("principal", "instance_id"), Threshold: 1, WindowSeconds: window,
+			accounts: accountsExcept,
+		},
+		{
+			ID:       "linked",
+			Name:     Localized{"Servidor vinculado creado", "Linked server created"},
+			Severity: "medium",
+			Explanation: Localized{
+				"Se creó un servidor vinculado con sp_addlinkedserver.",
+				"A linked server was created with sp_addlinkedserver.",
+			},
+			Categories: by("admin", "ddl"),
+			Filter: store.AlarmFilter{CategoryMatch: oneOf("ddl", "admin"),
+				Statement: textOp(store.AlarmTextOp{Contains: ptr("sp_addlinkedserver")})},
+			GroupBy: by("principal", "instance_id"), Threshold: 1, WindowSeconds: window,
+		},
+		{
+			ID:       "denied",
+			Name:     Localized{"Muchas operaciones fallidas", "Many failed operations"},
+			Severity: "medium",
+			Explanation: Localized{
+				"Muchas operaciones fallidas de una misma cuenta, incluidos inicios de sesión, en poco tiempo.",
+				"Many failed operations by the same account, logins included, in a short time.",
+			},
+			Categories: []string{},
+			Filter:     store.AlarmFilter{Success: &failed},
+			GroupBy:    by("principal"), Threshold: 20, WindowSeconds: window,
+		},
+		{
+			ID:       "ssms",
+			Name:     Localized{"Cuenta de aplicación usando SSMS", "Application account using SSMS"},
+			Severity: "medium",
+			Explanation: Localized{
+				"Una cuenta de aplicación de su lista inició sesión desde SQL Server Management Studio.",
+				"An application account from your list logged in from SQL Server Management Studio.",
+			},
+			Categories: by("login"),
+			Filter: store.AlarmFilter{Action: "LOGIN_SUCCEEDED",
+				Application: textOp(store.AlarmTextOp{Contains: ptr("Management Studio")})},
+			GroupBy: by("principal", "client_host"), Threshold: 1, WindowSeconds: window,
+			accounts: accountsOnly,
+		},
+	}
+}
+
+func ptr(s string) *string { return &s }

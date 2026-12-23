@@ -59,6 +59,8 @@ type alarmRuleResponse struct {
 	Channels       []channelRef    `json:"channels"`
 	Enabled        bool            `json:"enabled"`
 	CreatedAt      string          `json:"created_at"`
+	// TemplateKey is present only on rules activated from the catalog.
+	TemplateKey string `json:"template_key,omitempty"`
 }
 
 // channelRef is a notification channel as listed in a rule response.
@@ -89,7 +91,7 @@ func toAlarmRuleResponse(r store.AlarmRule, refs []store.ChannelRef) alarmRuleRe
 		ID: r.ID, Name: r.Name, Filter: alarmFilterJSON(r.Filter), GroupBy: gb,
 		Threshold: r.Threshold, WindowSeconds: r.WindowSeconds, SilenceMinutes: r.SilenceMinutes,
 		NotifyChannel: r.NotifyChannel, NotifyTarget: target, Channels: channels, Enabled: r.Enabled,
-		CreatedAt: formatTime(r.CreatedAt),
+		CreatedAt: formatTime(r.CreatedAt), TemplateKey: r.TemplateID,
 	}
 }
 
@@ -420,14 +422,24 @@ func (s *server) handleCreateAlarmRule(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	rule, err := s.store.CreateRule(r.Context(), store.AlarmRule{
+	s.createRule(w, r, store.AlarmRule{
 		Name: req.Name, Filter: store.AlarmFilter(req.Filter), GroupBy: req.GroupBy,
 		Threshold: req.Threshold, WindowSeconds: req.WindowSeconds, SilenceMinutes: req.SilenceMinutes,
-		NotifyChannel: plan.column, NotifyTarget: plan.target, Enabled: true,
-	}, time.Now())
+		Enabled: true,
+	}, plan)
+}
+
+// createRule stores a new rule with its planned notification channels and
+// writes the response.
+func (s *server) createRule(w http.ResponseWriter, r *http.Request, rule store.AlarmRule, plan ruleNotifyPlan) {
+	rule.NotifyChannel, rule.NotifyTarget = plan.column, plan.target
+	rule, err := s.store.CreateRule(r.Context(), rule, time.Now())
 	switch {
 	case errors.Is(err, store.ErrInvalidAlarmRule):
 		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	case errors.Is(err, store.ErrTemplateActive):
+		writeError(w, http.StatusConflict, store.ErrTemplateActive.Error())
 		return
 	case err != nil:
 		s.internalError(w, "create alarm rule failed", err)

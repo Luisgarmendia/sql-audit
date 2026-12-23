@@ -318,6 +318,8 @@ func (s *server) routes() []route {
 		{"/api/reports/decisions/", s.handleReportDecisionByID, accessAdmin},
 		{"/api/alarm-rules", s.handleAlarmRules, accessReadOnly},
 		{"/api/alarm-rules/", s.handleAlarmRuleByID, accessReadOnly},
+		{"/api/alarm-templates", s.handleAlarmTemplates, accessReadOnly},
+		{"/api/alarm-templates/", s.handleAlarmTemplateAction, accessReadOnly},
 		{"/api/incidents", s.handleIncidents, accessReadOnly},
 		{"/api/incidents/", s.handleIncidentSub, accessReadOnly},
 		{"/api/exclusions", s.handleExclusions, accessReadOnly},

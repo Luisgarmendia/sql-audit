@@ -247,6 +247,8 @@ A search reads every line in scope (no text index): the agent's lines when
 |---|---|---|---|
 | GET, POST | `/api/alarm-rules` | read-only | `handler.go:206` → `alarms.go:189` `handleAlarmRules` |
 | GET, POST, PUT, PATCH, DELETE | `/api/alarm-rules/preview`, `/api/alarm-rules/{id}`, `/api/alarm-rules/{id}/preview` | read-only | `handler.go:207` → `alarms.go:360` `handleAlarmRuleByID` |
+| GET | `/api/alarm-templates` | read-only | `handler.go` → `alarm_templates.go` `handleAlarmTemplates` |
+| POST | `/api/alarm-templates/{key}/preview`, `/api/alarm-templates/{key}/activate` | admin only (viewers get 403) | `handler.go` → `alarm_templates.go` `handleAlarmTemplateAction` |
 | GET | `/api/incidents` | read-only | `handler.go:208` → `alarms.go:484` `handleIncidents` |
 | GET | `/api/incidents/{id}`, `/api/incidents/{id}/events`, `/api/incidents/{id}/breakdown` | read-only | `handler.go:209` → `incident_detail.go` `handleIncidentDetail`, `handleIncidentEvents`, `handleIncidentBreakdown` (dispatched from `handleIncidentSub`) |
 | POST | `/api/incidents/{id}/ack`, `/api/incidents/{id}/resolve` | read-only | `handler.go:209` → `alarms.go:526` `handleIncidentSub` |
@@ -261,9 +263,21 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
 | PATCH, DELETE | `/api/alarm-rules/{id}` | `alarms.go:handleAlarmRuleByID` (PATCH at `alarms.go:382`, DELETE at `alarms.go:413`); patches `enabled` / `silence_minutes`, or deletes |
 | GET | `/api/alarm-rules/{id}/preview` | `alarms.go:371` → `alarms.go:334` `handleSavedAlarmPreview` |
 
+- **Filter operators.** A text filter key takes a string (case-insensitive
+  equality), one operator object, or an array of 1 to 8 operator objects
+  combined with AND: `eq`, `contains`, `prefix`, `suffix`, `ne`, `in`,
+  `not_contains`, `not_prefix`, `not_suffix`, `not_in` and `contains_any`
+  (the text contains at least one of 1 to 20 non-empty values, matched
+  case-insensitively).
+- **Recommended alarms** (alert-catalog S1-S5). `GET /api/alarm-templates`
+  lists the templates and their activation and coverage state; preview and
+  activate build a rule from a template and the adjustments in the body. Full
+  contract: [alert catalog](../features/alert-catalog/README.md).
 - **Rule shape.** `alarmRuleResponse`: `id`, `name`, `filter`, `group_by`,
   `threshold`, `window_seconds`, `silence_minutes`, `notify_channel`,
-  `notify_target`, `channels`, `enabled`, `created_at`. `channels` is the list
+  `notify_target`, `channels`, `enabled`, `created_at`, and `template_key`
+  (only on rules activated from a template; `PUT` and `PATCH` keep it and
+  reject it in the body). `channels` is the list
   of notification channels of the rule, `[{id, name, type}]` ordered by name
   (`[]` when the rule only logs). `notify_target` is returned only for
   `email`; it is `""` for webhook, Slack and Teams because those URLs carry a
