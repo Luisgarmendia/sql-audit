@@ -1,5 +1,5 @@
 <script>
-  import { fmtExact, fmtNumber, fmtRelative } from "./format.js";
+  import { fmtDateTime, fmtExact, fmtNumber, fmtRelative, fmtUtc } from "./format.js";
   import { t } from "./i18n.svelte.js";
 
   let {
@@ -10,10 +10,15 @@
     query = "",
     onOpen,
     onEvents,
+    showState = false,
+    filtered = false,
+    onScripts,
+    onReadNow,
   } = $props();
 
+  let columns = $derived(showState ? 9 : 8);
+
   const skeletonRows = Array.from({ length: 6 });
-  const skeletonCells = Array.from({ length: 8 });
 
   function rowKeydown(event, row) {
     if (event.target !== event.currentTarget) return;
@@ -33,6 +38,7 @@
       <tr>
         <th>{t("databases.thInstance")}</th>
         <th>{t("databases.thDatabase")}</th>
+        {#if showState}<th>{t("databases.thState")}</th>{/if}
         <th class="num">{t("databases.thTables")}</th>
         <th class="num">{t("databases.thColumns")}</th>
         <th>{t("databases.thUpdated")}</th>
@@ -45,22 +51,22 @@
       {#if rows === null && loading}
         {#each skeletonRows as _, index (index)}
           <tr class="skeleton-row" aria-hidden="true">
-            {#each skeletonCells as _, cell (cell)}
+            {#each Array.from({ length: columns }) as _, cell (cell)}
               <td><span class="skeleton-bar short"></span></td>
             {/each}
           </tr>
         {/each}
       {:else if rows === null}
         <tr class="empty-row">
-          <td colspan="8">
+          <td colspan={columns}>
             <p>{t("databases.unable")}</p>
             <p>{t("common.retryHint")}</p>
           </td>
         </tr>
       {:else if rows.length === 0}
         <tr class="empty-row">
-          <td colspan="8">
-            {#if query.trim()}
+          <td colspan={columns}>
+            {#if query.trim() || filtered}
               <p>{t("databases.noMatch")}</p>
               <p>{t("databases.noMatchHint")}</p>
             {:else}
@@ -89,10 +95,30 @@
             <td class="c-action">{row.instance_id || "—"}</td>
             <td class="c-principal">
               {row.database_name || "—"}
-              {#if !row.hasInventory}
+              {#if !row.hasInventory && !showState}
                 <span class="no-inventory-badge">{t("databases.noInventory")}</span>
               {/if}
             </td>
+            {#if showState}
+              <td class="state-cell">
+                {#if row.status}
+                  <span class={"followed-badge " + (row.status === "read" ? "covered" : row.status === "system" || row.status === "not_listed" || row.status === "unknown" ? "none" : "pending")}>
+                    {t("databases.state." + row.status)}
+                  </span>
+                  {#if row.status !== "read"}
+                    <span class="advice">{t("databases.advice." + row.status)}</span>
+                  {/if}
+                  {#if row.status === "no_permission" && onScripts}
+                    <button type="button" class="copy-btn" onclick={() => onScripts(row.instance_id)}>{t("databases.permScript")}</button>
+                  {/if}
+                  {#if (row.status === "no_permission" || row.status === "offline" || row.status === "error") && onReadNow}
+                    <button type="button" class="copy-btn" onclick={() => onReadNow(row.instance_id)}>{t("databases.readNow")}</button>
+                  {/if}
+                {:else}
+                  <span class="c-faint">—</span>
+                {/if}
+              </td>
+            {/if}
             <td class="num c-faint">
               {row.hasInventory ? fmtNumber(row.tables || 0) : "—"}
             </td>
@@ -100,7 +126,11 @@
               {row.hasInventory ? fmtNumber(row.columns || 0) : "—"}
             </td>
             <td>
-              {#if row.hasInventory && row.updated_at}
+              {#if row.stale}
+                <time class="stale" datetime={row.updated_at} title={fmtExact(row.updated_at)}>
+                  {t("databases.stale", { date: fmtDateTime(row.updated_at, fmtUtc) })}
+                </time>
+              {:else if row.hasInventory}
                 <time datetime={row.updated_at} title={fmtExact(row.updated_at)}>
                   {fmtRelative(row.updated_at, now)}
                 </time>
@@ -144,3 +174,20 @@
     </tbody>
   </table>
 </div>
+
+<style>
+  .state-cell {
+    min-width: 220px;
+    max-width: 320px;
+    white-space: normal;
+  }
+  .advice {
+    display: block;
+    margin: 2px 0;
+    font-size: 10.5px;
+    color: var(--muted);
+  }
+  .stale {
+    color: var(--warn);
+  }
+</style>
