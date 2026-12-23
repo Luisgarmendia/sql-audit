@@ -30,6 +30,10 @@ type reportRangeResponse struct {
 	To           string `json:"to"`
 	PreviousFrom string `json:"previous_from"`
 	PreviousTo   string `json:"previous_to"`
+	Timezone     string `json:"timezone"`
+
+	// window carries the zone and preset to the export.
+	window reports.Window
 }
 
 type reportSummaryResponse struct {
@@ -52,6 +56,7 @@ type reportTopResponse struct {
 
 type reportSeriesPointResponse struct {
 	T          string           `json:"t"`
+	End        string           `json:"end"`
 	Total      int64            `json:"total"`
 	ByCategory map[string]int64 `json:"by_category"`
 }
@@ -96,17 +101,19 @@ type reportDecisionsResponse struct {
 }
 
 type reportPrincipalResponse struct {
-	Range          reportRangeResponse         `json:"range"`
-	Principal      string                      `json:"principal"`
-	Instance       string                      `json:"instance,omitempty"`
-	Summary        reportSummaryResponse       `json:"summary"`
-	TopActions     []reportTopResponse         `json:"top_actions"`
-	TopObjects     []reportTopResponse         `json:"top_objects"`
-	TopDatabases   []reportTopResponse         `json:"top_databases"`
-	TopClientHosts []reportTopResponse         `json:"top_client_hosts"`
-	ByInstance     []reportInstanceRowResponse `json:"by_instance"`
-	Trends         reportTrendsResponse        `json:"trends"`
-	LatestDecision *reportDecisionResponse     `json:"latest_decision"`
+	Range               reportRangeResponse         `json:"range"`
+	Principal           string                      `json:"principal"`
+	Instance            string                      `json:"instance,omitempty"`
+	Summary             reportSummaryResponse       `json:"summary"`
+	TopActions          []reportTopResponse         `json:"top_actions"`
+	TopObjects          []reportTopResponse         `json:"top_objects"`
+	TopDatabases        []reportTopResponse         `json:"top_databases"`
+	TopClientHosts      []reportTopResponse         `json:"top_client_hosts"`
+	ByInstance          []reportInstanceRowResponse `json:"by_instance"`
+	ByInstanceTotal     int                         `json:"by_instance_total"`
+	ByInstanceTruncated bool                        `json:"by_instance_truncated"`
+	Trends              reportTrendsResponse        `json:"trends"`
+	LatestDecision      *reportDecisionResponse     `json:"latest_decision"`
 }
 
 type reportInstanceResponse struct {
@@ -150,12 +157,17 @@ func categories(m map[string]int64) map[string]int64 {
 	return out
 }
 
-func rangeResponse(from, to time.Time) reportRangeResponse {
-	prev := from.Add(-to.Sub(from))
+func rangeResponse(w reports.Window) reportRangeResponse {
 	return reportRangeResponse{
-		From: formatTime(from), To: formatTime(to),
-		PreviousFrom: formatTime(prev), PreviousTo: formatTime(from),
+		From: formatTime(w.Current.From), To: formatTime(w.Current.To),
+		PreviousFrom: formatTime(w.Previous.From), PreviousTo: formatTime(w.Previous.To),
+		Timezone: w.Zone, window: w,
 	}
+}
+
+// reportWindow resolves the period parameters shared by the report endpoints.
+func (s *server) reportWindow(q url.Values) (reports.Window, error) {
+	return reports.ResolveWindow(q.Get("range"), q.Get("from"), q.Get("to"), q.Get("timezone"), s.now)
 }
 
 func summaryResponse(sm store.ReportSummary) reportSummaryResponse {
@@ -179,7 +191,9 @@ func trendsResponse(tr store.ReportTrends) reportTrendsResponse {
 	points := func(in []store.ReportSeriesPoint) []reportSeriesPointResponse {
 		out := make([]reportSeriesPointResponse, 0, len(in))
 		for _, p := range in {
-			out = append(out, reportSeriesPointResponse{T: formatTime(p.Start), Total: p.Total, ByCategory: categories(p.ByCategory)})
+			// Bucket bounds keep the zone offset, so a repeated hour stays distinct.
+			out = append(out, reportSeriesPointResponse{T: p.Start.Format(time.RFC3339), End: p.End.Format(time.RFC3339),
+				Total: p.Total, ByCategory: categories(p.ByCategory)})
 		}
 		return out
 	}
@@ -252,28 +266,30 @@ func (s *server) writeReportError(w http.ResponseWriter, err error, logMsg strin
 
 // loadPrincipalReport validates the S2 filters and loads the principal report.
 func (s *server) loadPrincipalReport(ctx context.Context, q url.Values) (reportPrincipalResponse, error) {
-	if err := reports.RejectUnknown(q, "principal", "from", "to", "instance"); err != nil {
+	if err := reports.RejectUnknown(q, "principal", "from", "to", "range", "timezone", "instance"); err != nil {
 		return reportPrincipalResponse{}, reportInput(err)
 	}
 	principal := strings.TrimSpace(q.Get("principal"))
 	if err := reports.ValidatePrincipal(principal); err != nil {
 		return reportPrincipalResponse{}, reportInput(err)
 	}
-	rng, err := reports.ParseRange(q.Get("from"), q.Get("to"))
+	win, err := s.reportWindow(q)
 	if err != nil {
 		return reportPrincipalResponse{}, reportInput(err)
 	}
 	rep, err := s.store.ReportPrincipal(ctx, store.ReportPrincipalParams{
-		Principal: principal, InstanceID: strings.TrimSpace(q.Get("instance")), From: rng.From, To: rng.To,
+		Principal: principal, InstanceID: strings.TrimSpace(q.Get("instance")), From: win.Current.From, To: win.Current.To,
+		Location: win.Location, PreviousFrom: win.Previous.From, PreviousTo: win.Previous.To,
 	})
 	if err != nil {
 		return reportPrincipalResponse{}, err
 	}
 	return reportPrincipalResponse{
-		Range: rangeResponse(rep.From, rep.To), Principal: rep.Principal, Instance: rep.InstanceID,
+		Range: rangeResponse(win), Principal: rep.Principal, Instance: rep.InstanceID,
 		Summary: summaryResponse(rep.Summary), TopActions: topResponses(rep.TopActions),
 		TopObjects: topResponses(rep.TopObjects), TopDatabases: topResponses(rep.TopDatabases),
 		TopClientHosts: topResponses(rep.TopClientHosts), ByInstance: instanceRows(rep.ByInstance),
+		ByInstanceTotal: rep.ByInstanceTotal, ByInstanceTruncated: rep.ByInstanceTotal > len(rep.ByInstance),
 		Trends: trendsResponse(rep.Trends), LatestDecision: decisionResponse(rep.LatestDecision),
 	}, nil
 }
@@ -292,21 +308,22 @@ func (s *server) handleReportPrincipal(w http.ResponseWriter, r *http.Request) {
 
 // loadInstanceReport validates the S3 filters and loads the instance report.
 func (s *server) loadInstanceReport(ctx context.Context, q url.Values) (reportInstanceResponse, error) {
-	if err := reports.RejectUnknown(q, "instance", "from", "to"); err != nil {
+	if err := reports.RejectUnknown(q, "instance", "from", "to", "range", "timezone"); err != nil {
 		return reportInstanceResponse{}, reportInput(err)
 	}
-	rng, err := reports.ParseRange(q.Get("from"), q.Get("to"))
+	win, err := s.reportWindow(q)
 	if err != nil {
 		return reportInstanceResponse{}, reportInput(err)
 	}
 	rep, err := s.store.ReportInstance(ctx, store.ReportInstanceParams{
-		InstanceID: strings.TrimSpace(q.Get("instance")), From: rng.From, To: rng.To,
+		InstanceID: strings.TrimSpace(q.Get("instance")), From: win.Current.From, To: win.Current.To,
+		Location: win.Location, PreviousFrom: win.Previous.From, PreviousTo: win.Previous.To,
 	})
 	if err != nil {
 		return reportInstanceResponse{}, err
 	}
 	return reportInstanceResponse{
-		Range: rangeResponse(rep.From, rep.To), Instance: rep.InstanceID, Summary: summaryResponse(rep.Summary),
+		Range: rangeResponse(win), Instance: rep.InstanceID, Summary: summaryResponse(rep.Summary),
 		TopPrincipals: topResponses(rep.TopPrincipals), TopObjects: topResponses(rep.TopObjects),
 		TopFailedPrincipals: topResponses(rep.TopFailedPrincipals), TopFailedActions: topResponses(rep.TopFailedActions),
 		Trends: trendsResponse(rep.Trends), LatestDecision: decisionResponse(rep.LatestDecision),
@@ -327,24 +344,20 @@ func (s *server) handleReportInstance(w http.ResponseWriter, r *http.Request) {
 
 // loadRiskReport validates the S4 filters and runs the prepared risk query.
 func (s *server) loadRiskReport(ctx context.Context, q url.Values) (riskReportResponse, error) {
-	if err := reports.RejectUnknown(q, "preset", "from", "to", "instance", "timezone", "dba"); err != nil {
+	if err := reports.RejectUnknown(q, "preset", "from", "to", "range", "instance", "timezone", "dba"); err != nil {
 		return riskReportResponse{}, reportInput(err)
 	}
 	preset := strings.TrimSpace(q.Get("preset"))
 	if err := reports.ValidatePreset(preset); err != nil {
 		return riskReportResponse{}, reportInput(err)
 	}
-	rng, err := reports.ParseRange(q.Get("from"), q.Get("to"))
-	if err != nil {
-		return riskReportResponse{}, reportInput(err)
-	}
-	loc, _, err := reports.Location(q.Get("timezone"))
+	win, err := s.reportWindow(q)
 	if err != nil {
 		return riskReportResponse{}, reportInput(err)
 	}
 	rep, err := s.store.ReportRisk(ctx, store.ReportRiskParams{
-		Preset: preset, InstanceID: strings.TrimSpace(q.Get("instance")), From: rng.From, To: rng.To,
-		Location: loc, DBAPrincipals: reports.DBAPrincipals(q.Get("dba")),
+		Preset: preset, InstanceID: strings.TrimSpace(q.Get("instance")), From: win.Current.From, To: win.Current.To,
+		Location: win.Location, DBAPrincipals: reports.DBAPrincipals(q.Get("dba")),
 	})
 	if err != nil {
 		return riskReportResponse{}, err
@@ -358,7 +371,7 @@ func (s *server) loadRiskReport(ctx context.Context, q url.Values) (riskReportRe
 		})
 	}
 	return riskReportResponse{
-		Preset: rep.Preset, Range: rangeResponse(rep.From, rep.To), Instance: rep.InstanceID,
+		Preset: rep.Preset, Range: rangeResponse(win), Instance: rep.InstanceID,
 		Rows: rows, Total: rep.Total, Limit: rep.Limit, LatestDecision: decisionResponse(rep.LatestDecision),
 	}, nil
 }

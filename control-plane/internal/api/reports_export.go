@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/sqlaudit/control-plane/internal/reports"
 )
@@ -35,8 +36,28 @@ func oneOf(v string, allowed []string) bool {
 	return false
 }
 
-// datePart is the UTC day of an RFC3339 report bound, used in file names.
-func datePart(v string) string {
+// local renders an RFC3339 value of a report response in the report zone.
+func (r reportRangeResponse) local(v string) string {
+	t, err := time.Parse(time.RFC3339Nano, v)
+	if err != nil {
+		return v
+	}
+	return t.In(r.window.Location).Format(time.RFC3339Nano)
+}
+
+func (r reportRangeResponse) localPtr(v *string) string {
+	if v == nil {
+		return ""
+	}
+	return r.local(*v)
+}
+
+// fileDay is the day of a bound in file names: the local day for a range
+// preset, the UTC day for from and to.
+func (r reportRangeResponse) fileDay(v string) string {
+	if r.window.Preset != "" {
+		v = r.local(v)
+	}
 	const day = "2006-01-02"
 	if len(v) >= len(day) {
 		return v[:len(day)]
@@ -46,8 +67,8 @@ func datePart(v string) string {
 
 func (d exportDocument) rangeLines() []string {
 	return []string{
-		"Rango: " + d.rng.From + " - " + d.rng.To + " (UTC)",
-		"Periodo anterior: " + d.rng.PreviousFrom + " - " + d.rng.PreviousTo,
+		"Rango: " + d.rng.local(d.rng.From) + " - " + d.rng.local(d.rng.To) + " (" + d.rng.Timezone + ")",
+		"Periodo anterior: " + d.rng.local(d.rng.PreviousFrom) + " - " + d.rng.local(d.rng.PreviousTo),
 	}
 }
 
@@ -104,7 +125,7 @@ func (s *server) handleReportExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-%s-%s.%s"`, kind, datePart(doc.rng.From), datePart(doc.rng.To), format))
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-%s-%s.%s"`, kind, doc.rng.fileDay(doc.rng.From), doc.rng.fileDay(doc.rng.To), format))
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(buf.Bytes())
@@ -126,18 +147,18 @@ func (s *server) buildExport(ctx context.Context, kind string, q url.Values) (ex
 		doc := exportDocument{kind: kind, rng: rep.Range, filters: filters}
 		doc.sections = append(doc.sections,
 			metaSection(kind, rep.Range, filters),
-			summarySection(rep.Summary),
+			summarySection(rep.Range, rep.Summary),
 			categorySection(rep.Summary.ByCategory),
-			topSection("Acciones principales", "Acción", rep.TopActions),
-			topSection("Objetos principales", "Objeto", rep.TopObjects),
-			topSection("Bases de datos principales", "Base de datos", rep.TopDatabases),
-			topSection("Hosts de cliente principales", "Host", rep.TopClientHosts),
-			instanceSection(rep.ByInstance),
+			topSection("Acciones principales (Top 10)", "Acción", rep.TopActions),
+			topSection("Objetos principales (Top 10)", "Objeto", rep.TopObjects),
+			topSection("Bases de datos principales (Top 10)", "Base de datos", rep.TopDatabases),
+			topSection("Hosts de cliente principales (Top 10)", "Host", rep.TopClientHosts),
+			instanceSection(rep),
 			seriesSection("Tendencias por día", "Fecha", rep.Trends.Day),
 			seriesSection("Tendencias por hora", "Hora", rep.Trends.Hour),
 			previousSection(rep.Trends.Previous),
 		)
-		if dec := decisionSection(rep.LatestDecision); dec != nil {
+		if dec := decisionSection(rep.Range, rep.LatestDecision); dec != nil {
 			doc.sections = append(doc.sections, *dec)
 		}
 		return doc, nil
@@ -153,17 +174,17 @@ func (s *server) buildExport(ctx context.Context, kind string, q url.Values) (ex
 		doc := exportDocument{kind: kind, rng: rep.Range, filters: filters}
 		doc.sections = append(doc.sections,
 			metaSection(kind, rep.Range, filters),
-			summarySection(rep.Summary),
+			summarySection(rep.Range, rep.Summary),
 			categorySection(rep.Summary.ByCategory),
-			topSection("Principales usuarios", "Usuario", rep.TopPrincipals),
-			topSection("Objetos principales", "Objeto", rep.TopObjects),
-			topSection("Fallos por usuario", "Usuario", rep.TopFailedPrincipals),
-			topSection("Fallos por acción", "Acción", rep.TopFailedActions),
+			topSection("Principales usuarios (Top 10)", "Usuario", rep.TopPrincipals),
+			topSection("Objetos principales (Top 10)", "Objeto", rep.TopObjects),
+			topSection("Fallos por usuario (Top 10)", "Usuario", rep.TopFailedPrincipals),
+			topSection("Fallos por acción (Top 10)", "Acción", rep.TopFailedActions),
 			seriesSection("Tendencias por día", "Fecha", rep.Trends.Day),
 			seriesSection("Tendencias por hora", "Hora", rep.Trends.Hour),
 			previousSection(rep.Trends.Previous),
 		)
-		if dec := decisionSection(rep.LatestDecision); dec != nil {
+		if dec := decisionSection(rep.Range, rep.LatestDecision); dec != nil {
 			doc.sections = append(doc.sections, *dec)
 		}
 		return doc, nil
@@ -186,9 +207,9 @@ func (s *server) buildExport(ctx context.Context, kind string, q url.Values) (ex
 		doc.sections = append(doc.sections,
 			metaSection(kind, rep.Range, filters),
 			riskSummarySection(rep.Total, rep.Limit, len(rep.Rows)),
-			riskRowsSection(rep.Rows),
+			riskRowsSection(rep.Range, rep.Rows),
 		)
-		if dec := decisionSection(rep.LatestDecision); dec != nil {
+		if dec := decisionSection(rep.Range, rep.LatestDecision); dec != nil {
 			doc.sections = append(doc.sections, *dec)
 		}
 		return doc, nil
@@ -216,10 +237,11 @@ func (s *server) buildExport(ctx context.Context, kind string, q url.Values) (ex
 func metaSection(kind string, rng reportRangeResponse, filters []string) reports.Section {
 	sec := reports.Section{Name: "Informe", Header: []string{"Campo", "Valor"}, Rows: [][]string{
 		{"tipo", kind},
-		{"desde", rng.From},
-		{"hasta", rng.To},
-		{"periodo_anterior_desde", rng.PreviousFrom},
-		{"periodo_anterior_hasta", rng.PreviousTo},
+		{"desde", rng.local(rng.From)},
+		{"hasta", rng.local(rng.To)},
+		{"periodo_anterior_desde", rng.local(rng.PreviousFrom)},
+		{"periodo_anterior_hasta", rng.local(rng.PreviousTo)},
+		{"zona_horaria", rng.Timezone},
 	}}
 	for _, f := range filters {
 		sec.Rows = append(sec.Rows, []string{"filtro", f})
@@ -227,14 +249,7 @@ func metaSection(kind string, rng reportRangeResponse, filters []string) reports
 	return sec
 }
 
-func orDash(v *string) string {
-	if v == nil {
-		return ""
-	}
-	return *v
-}
-
-func summarySection(sm reportSummaryResponse) reports.Section {
+func summarySection(rng reportRangeResponse, sm reportSummaryResponse) reports.Section {
 	return reports.Section{Name: "Resumen", Header: []string{"Métrica", "Valor"}, Rows: [][]string{
 		{"Total de eventos", reports.Int(sm.Total)},
 		{"Fallidos", reports.Int(sm.Failed)},
@@ -243,8 +258,8 @@ func summarySection(sm reportSummaryResponse) reports.Section {
 		{"DDL", reports.Int(sm.DDL)},
 		{"Permisos", reports.Int(sm.Permission)},
 		{"Administración", reports.Int(sm.Admin)},
-		{"Primer evento", orDash(sm.FirstSeen)},
-		{"Último evento", orDash(sm.LastSeen)},
+		{"Primer evento", rng.localPtr(sm.FirstSeen)},
+		{"Último evento", rng.localPtr(sm.LastSeen)},
 	}}
 }
 
@@ -264,10 +279,14 @@ func topSection(name, label string, rows []reportTopResponse) reports.Section {
 	return sec
 }
 
-func instanceSection(rows []reportInstanceRowResponse) reports.Section {
-	sec := reports.Section{Name: "Por instancia", Header: []string{"Instancia", "Eventos", "Fallidos", "Primero", "Último"}}
-	for _, row := range rows {
-		sec.Rows = append(sec.Rows, []string{row.InstanceID, reports.Int(row.Events), reports.Int(row.Failed), orDash(row.FirstSeen), orDash(row.LastSeen)})
+func instanceSection(rep reportPrincipalResponse) reports.Section {
+	name := "Por instancia"
+	if rep.ByInstanceTruncated {
+		name = fmt.Sprintf("%s (truncado: %d de %d)", name, len(rep.ByInstance), rep.ByInstanceTotal)
+	}
+	sec := reports.Section{Name: name, Header: []string{"Instancia", "Eventos", "Fallidos", "Primero", "Último"}}
+	for _, row := range rep.ByInstance {
+		sec.Rows = append(sec.Rows, []string{row.InstanceID, reports.Int(row.Events), reports.Int(row.Failed), rep.Range.localPtr(row.FirstSeen), rep.Range.localPtr(row.LastSeen)})
 	}
 	return sec
 }
@@ -302,15 +321,15 @@ func riskSummarySection(total, limit, rows int) reports.Section {
 	}}
 }
 
-func riskRowsSection(rows []riskRowResponse) reports.Section {
+func riskRowsSection(rng reportRangeResponse, rows []riskRowResponse) reports.Section {
 	sec := reports.Section{Name: "Filas de riesgo", Header: []string{"ID", "Fecha", "Instancia", "Usuario", "Host", "Objeto", "Acción", "Motivo"}}
 	for _, row := range rows {
-		sec.Rows = append(sec.Rows, []string{row.EventID, row.OccurredAt, row.InstanceID, row.Principal, row.ClientHost, row.ObjectName, row.Action, row.Reason})
+		sec.Rows = append(sec.Rows, []string{row.EventID, rng.local(row.OccurredAt), row.InstanceID, row.Principal, row.ClientHost, row.ObjectName, row.Action, row.Reason})
 	}
 	return sec
 }
 
-func decisionSection(d *reportDecisionResponse) *reports.Section {
+func decisionSection(rng reportRangeResponse, d *reportDecisionResponse) *reports.Section {
 	if d == nil {
 		return nil
 	}
@@ -318,6 +337,6 @@ func decisionSection(d *reportDecisionResponse) *reports.Section {
 		{"estado", d.Status},
 		{"comentario", d.Comment},
 		{"autor", d.Author},
-		{"creada", d.CreatedAt},
+		{"creada", rng.local(d.CreatedAt)},
 	}}
 }

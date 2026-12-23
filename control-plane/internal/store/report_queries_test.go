@@ -285,3 +285,28 @@ func TestReportsIncludeLatestDecision(t *testing.T) {
 		t.Fatalf("instance latest = %+v, %v", inst.LatestDecision, err)
 	}
 }
+
+func TestReportBruteForceSuccessUsesUpFailures(t *testing.T) {
+	s, _ := openTemp(t)
+	t0 := time.Date(2026, 2, 2, 10, 0, 0, 0, time.UTC)
+	login := func(id string, after time.Duration, ok bool) {
+		action := "LOGIN_FAILED"
+		if ok {
+			action = "LOGIN_SUCCESS"
+		}
+		reportEvent(t, s, id, t0.Add(after), "i1", "victim", "login", action, ok, "", "", "h", "")
+	}
+	login("f1", 0, false)
+	login("ok1", time.Minute, true)
+	login("ok2", 2*time.Minute, true)
+	login("f2", 3*time.Minute, false)
+	login("ok3", 4*time.Minute, true)
+	rep, err := s.ReportRisk(context.Background(), store.ReportRiskParams{Preset: "brute_force_success", From: t0, To: t0.Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Total != 2 || len(rep.Rows) != 2 || rep.Rows[0].EventID != "ok3" || rep.Rows[1].EventID != "ok1" ||
+		rep.Rows[0].Reason != "1 failed login(s) within 5 minutes before" {
+		t.Fatalf("rows = %+v (total %d)", rep.Rows, rep.Total)
+	}
+}

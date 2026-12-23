@@ -3,7 +3,9 @@ title: Management reports
 owner: TBD
 sources:
   - control-plane/internal/reports/reports.go
+  - control-plane/internal/reports/window.go
   - control-plane/internal/store/report_decisions.go
+  - control-plane/internal/store/report_zone.go
   - control-plane/internal/store/migrations/0026_report_decisions.sql
   - control-plane/internal/api/reports.go
   - control-plane/internal/api/reports_export.go
@@ -38,10 +40,19 @@ Exact request and response shapes are in
 | GET, POST | `/api/reports/decisions` | list decisions / save a decision (admin) |
 | DELETE | `/api/reports/decisions/{id}` | delete a decision (admin) |
 
-Common parameters are `from` and `to` (required, RFC3339 or `YYYY-MM-DD`, at
-most 366 days) and `instance` (optional). A date-only `from` starts at 00:00
-UTC; a date-only `to` covers that whole day. Unknown parameters are rejected
-with 400.
+Common parameters are `range` (`today`, `7d`, `30d`) or `from` and `to`
+(RFC3339 or `YYYY-MM-DD`, at most 366 days), `timezone` (IANA name, default
+`America/Mexico_City`) and `instance` (optional). Unknown parameters are
+rejected with 400.
+
+## Time
+
+One zone per request drives the range presets, day and hour buckets, off-hours
+and exported dates. A preset starts at local midnight and ends now, and is
+compared with the same local clock window 1, 7 or 30 days earlier. `from`/`to`
+keep their meaning (a date-only value is a UTC day) and compare with the same
+length immediately before. Zone data is embedded (`time/tzdata`), so Windows
+hosts need no Go installation.
 
 ## Data
 
@@ -70,11 +81,13 @@ the preset name.
 accepts the same filters as the matching report (`trends` uses the instance
 filters) and builds the export from the same response the screen shows, so
 they never disagree. The response is an attachment named
-`<kind>-<from>-<to>.<ext>`:
+`<kind>-<from>-<to>.<ext>` (local days with `range`, UTC days with
+`from`/`to`):
 
 - **CSV** is UTF-8 with CRLF records and RFC 4180 quoting. Each table starts
   with a `# <section>` line and a header row, sections are separated by a
-  blank line, and numbers have no grouping separators.
+  blank line, and numbers have no grouping separators. Text a spreadsheet would
+  run as a formula is prefixed with `'`.
 - **PDF** is generated server-side by a small self-contained writer
   (`internal/reports/pdf.go`, no new dependency): A4 portrait, Helvetica and
   Helvetica-Bold with WinAnsi encoding (accented letters and `€` are kept,
@@ -94,14 +107,12 @@ two happened.
 
 | Preset | Match |
 |---|---|
-| `brute_force_success` | successful login with failed logins for the same principal and client host in the previous 5 minutes |
-| `off_hours_permission_change` | `permission`/`admin` event outside Mon-Fri 08:00-18:00 server local time |
+| `brute_force_success` | successful login with failed logins for the same principal and client host in the previous 5 minutes and since their last success |
+| `off_hours_permission_change` | `permission`/`admin` event outside Mon-Fri 08:00-18:00 in the report zone |
 | `ddl_by_non_dba` | DDL by a principal not in the DBA allowlist |
 | `first_access_sensitive` | first event of a principal on a table with a sensitivity label in the inventory |
 | `xp_cmdshell_use` | action or statement mentioning `xp_cmdshell` |
 
-The off-hours timezone is the optional `timezone` parameter (IANA name; default
-`America/Mexico_City`, falling back to the host zone when it cannot be loaded).
 The DBA allowlist is the optional comma-separated `dba` parameter (default
 empty, matched case-insensitively). Risk rows are capped at 500; `total` counts
 every match.

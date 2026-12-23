@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -315,14 +314,16 @@ type ReportTop struct {
 	Count int64
 }
 
-// ReportSeriesPoint is one day or hour bucket of a report.
+// ReportSeriesPoint is one local day or hour bucket of a report, half-open
+// [Start, End) with both bounds in the report zone.
 type ReportSeriesPoint struct {
 	Start      time.Time
+	End        time.Time
 	Total      int64
 	ByCategory map[string]int64
 }
 
-// ReportPrevious is the same-length window immediately before the report.
+// ReportPrevious is the window the report is compared with.
 type ReportPrevious struct {
 	Total      int64
 	ByCategory map[string]int64
@@ -348,11 +349,16 @@ type ReportInstanceRow struct {
 }
 
 // ReportPrincipalParams selects the S2 report. Principal is a Noise glob;
-// InstanceID "" covers every instance.
+// InstanceID "" covers every instance. Location is the zone of the day and
+// hour buckets (nil means UTC). PreviousFrom and PreviousTo bound the compared
+// window; when both are zero it is the same length immediately before From.
 type ReportPrincipalParams struct {
-	Principal  string
-	InstanceID string
-	From, To   time.Time
+	Principal    string
+	InstanceID   string
+	From, To     time.Time
+	Location     *time.Location
+	PreviousFrom time.Time
+	PreviousTo   time.Time
 }
 
 // ReportPrincipal is the S2 report.
@@ -366,15 +372,21 @@ type ReportPrincipal struct {
 	TopDatabases   []ReportTop
 	TopClientHosts []ReportTop
 	ByInstance     []ReportInstanceRow
-	Trends         ReportTrends
-	LatestDecision *ReportDecision
+	// ByInstanceTotal counts every instance, including those ByInstance cuts.
+	ByInstanceTotal int
+	Trends          ReportTrends
+	LatestDecision  *ReportDecision
 }
 
 // ReportInstanceParams selects the S3 report. InstanceID "" covers every
-// instance.
+// instance. Location, PreviousFrom and PreviousTo are as in
+// ReportPrincipalParams.
 type ReportInstanceParams struct {
-	InstanceID string
-	From, To   time.Time
+	InstanceID   string
+	From, To     time.Time
+	Location     *time.Location
+	PreviousFrom time.Time
+	PreviousTo   time.Time
 }
 
 // ReportInstance is the S3 report.
@@ -524,55 +536,61 @@ func (s *Store) reportSummary(ctx context.Context, where string, args []any) (Re
 	return out, nil
 }
 
-// reportSeries groups a window by day (substr 10) or hour (substr 13).
-func (s *Store) reportSeries(ctx context.Context, where string, args []any, width int) ([]ReportSeriesPoint, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT substr(occurred_at, 1, `+strconv.Itoa(width)+`), category, COUNT(*)
-		FROM audit_events `+where+` GROUP BY 1, 2 ORDER BY 1, 2`, args...)
+// reportSeries groups a window into the local days and hours of loc. SQL
+// groups by UTC quarter hour, the finest step of any current zone offset.
+func (s *Store) reportSeries(ctx context.Context, where string, args []any, loc *time.Location) (day, hour []ReportSeriesPoint, err error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT substr(occurred_at, 1, 14), CAST(substr(occurred_at, 15, 2) AS INTEGER) / 15, category, COUNT(*)
+		FROM audit_events `+where+` GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`, args...)
 	if err != nil {
-		return nil, fmt.Errorf("report series: %w", err)
+		return nil, nil, fmt.Errorf("report series: %w", err)
 	}
 	defer rows.Close()
-	var out []ReportSeriesPoint
-	layout := "2006-01-02"
-	if width == 13 {
-		layout = "2006-01-02T15"
-	}
-	for rows.Next() {
-		var bucket, category string
-		var n int64
-		if err := rows.Scan(&bucket, &category, &n); err != nil {
-			return nil, fmt.Errorf("scan report series: %w", err)
-		}
-		if len(out) == 0 || out[len(out)-1].Start.Format(layout) != bucket {
-			start, err := time.Parse(layout, bucket)
-			if err != nil {
-				return nil, fmt.Errorf("parse report bucket %q: %w", bucket, err)
-			}
-			out = append(out, ReportSeriesPoint{Start: start, ByCategory: zeroCategories()})
+	add := func(out []ReportSeriesPoint, start, end time.Time, category string, n int64) []ReportSeriesPoint {
+		if len(out) == 0 || !out[len(out)-1].Start.Equal(start) {
+			out = append(out, ReportSeriesPoint{Start: start.In(loc), End: end.In(loc), ByCategory: zeroCategories()})
 		}
 		pt := &out[len(out)-1]
 		pt.Total += n
-		pt.ByCategory[category] = n
+		pt.ByCategory[category] += n
+		return out
+	}
+	for rows.Next() {
+		var prefix, category string
+		var quarter int
+		var n int64
+		if err := rows.Scan(&prefix, &quarter, &category, &n); err != nil {
+			return nil, nil, fmt.Errorf("scan report series: %w", err)
+		}
+		at, err := time.Parse("2006-01-02T15:", prefix)
+		if err != nil {
+			return nil, nil, fmt.Errorf("parse report bucket %q: %w", prefix, err)
+		}
+		at = at.Add(time.Duration(quarter) * 15 * time.Minute)
+		start, end := localDayBounds(at, loc)
+		day = add(day, start, end, category, n)
+		start, end = localHourBounds(at, loc)
+		hour = add(hour, start, end, category, n)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate report series: %w", err)
+		return nil, nil, fmt.Errorf("iterate report series: %w", err)
 	}
-	return out, nil
+	return day, hour, nil
 }
 
 // reportTrends computes the day/hour series and the previous window.
-func (s *Store) reportTrends(ctx context.Context, sc reportScope, from, to time.Time) (ReportTrends, error) {
+func (s *Store) reportTrends(ctx context.Context, sc reportScope, from, to, prevFrom, prevTo time.Time, loc *time.Location) (ReportTrends, error) {
+	if loc == nil {
+		loc = time.UTC
+	}
+	if prevFrom.IsZero() && prevTo.IsZero() {
+		prevFrom, prevTo = from.Add(-to.Sub(from)), from
+	}
 	where, args := sc.conds(from, to)
-	day, err := s.reportSeries(ctx, where, args, 10)
+	day, hour, err := s.reportSeries(ctx, where, args, loc)
 	if err != nil {
 		return ReportTrends{}, err
 	}
-	hour, err := s.reportSeries(ctx, where, args, 13)
-	if err != nil {
-		return ReportTrends{}, err
-	}
-	prevFrom := from.Add(-to.Sub(from))
-	prevWhere, prevArgs := sc.conds(prevFrom, from)
+	prevWhere, prevArgs := sc.conds(prevFrom, prevTo)
 	prev, err := s.reportSummary(ctx, prevWhere, prevArgs)
 	if err != nil {
 		return ReportTrends{}, err
@@ -648,7 +666,13 @@ func (s *Store) ReportPrincipal(ctx context.Context, p ReportPrincipalParams) (R
 	if out.ByInstance, err = s.reportByInstance(ctx, where, args); err != nil {
 		return ReportPrincipal{}, err
 	}
-	if out.Trends, err = s.reportTrends(ctx, sc, p.From, p.To); err != nil {
+	out.ByInstanceTotal = len(out.ByInstance)
+	if out.ByInstanceTotal == ReportByInstanceLimit {
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT instance_id) FROM audit_events `+where, args...).Scan(&out.ByInstanceTotal); err != nil {
+			return ReportPrincipal{}, fmt.Errorf("count report instances: %w", err)
+		}
+	}
+	if out.Trends, err = s.reportTrends(ctx, sc, p.From, p.To, p.PreviousFrom, p.PreviousTo, p.Location); err != nil {
 		return ReportPrincipal{}, err
 	}
 	if out.LatestDecision, err = s.LatestReportDecision(ctx, ReportDecisionScopePrincipal, p.Principal); err != nil {
@@ -708,7 +732,7 @@ func (s *Store) ReportInstance(ctx context.Context, p ReportInstanceParams) (Rep
 	if out.TopFailedActions, err = s.reportTop(ctx, failedWhere, args, "action"); err != nil {
 		return ReportInstance{}, err
 	}
-	if out.Trends, err = s.reportTrends(ctx, sc, p.From, p.To); err != nil {
+	if out.Trends, err = s.reportTrends(ctx, sc, p.From, p.To, p.PreviousFrom, p.PreviousTo, p.Location); err != nil {
 		return ReportInstance{}, err
 	}
 	subject := p.InstanceID
@@ -800,7 +824,8 @@ func (r *riskRing) newestFirst() []RiskRow {
 }
 
 // riskBruteForce pairs a successful login with one or more failed logins of
-// the same principal and client host in the previous five minutes.
+// the same principal and client host in the previous five minutes, counted
+// since their last success.
 func (s *Store) riskBruteForce(ctx context.Context, where string, args []any) ([]RiskRow, int, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, occurred_at, instance_id, principal,
 		COALESCE(client_host, ''), COALESCE(object_name, ''), action, success
@@ -829,7 +854,11 @@ func (s *Store) riskBruteForce(ctx context.Context, where string, args []any) ([
 			total++
 			r.Reason = fmt.Sprintf("%d failed login(s) within 5 minutes before", len(failures[key]))
 			ring.add(r)
-		} else if !success {
+		}
+		if success {
+			// A success uses up the failures before it.
+			delete(failures, key)
+		} else {
 			failures[key] = append(failures[key], r.OccurredAt)
 		}
 	}
