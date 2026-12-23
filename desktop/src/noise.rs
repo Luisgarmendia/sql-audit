@@ -113,6 +113,34 @@ pub struct ExclusionRule {
     pub enabled: bool,
     #[serde(default)]
     pub note: String,
+    /// The control plane pushes this exclusion into the server audit WHERE.
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub server_side: bool,
+}
+
+fn null_as_false<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<bool>::deserialize(deserializer)?.unwrap_or(false))
+}
+
+pub const SERVER_SIDE_REMINDER: &str = "Las exclusiones marcadas «servidor» se aplican en el WHERE de la auditoría de SQL Server: regenera y ejecuta el script de auditoría de la instancia (Instancias → s) para que surtan efecto.";
+
+/// Where an exclusion is applied: the SQL Server audit or the agent.
+pub fn applied_label(rule: &ExclusionRule) -> &'static str {
+    if rule.server_side {
+        "servidor"
+    } else {
+        "agente"
+    }
+}
+
+pub fn server_side_reminder(rules: &[ExclusionRule]) -> Option<&'static str> {
+    rules
+        .iter()
+        .any(|rule| rule.server_side)
+        .then_some(SERVER_SIDE_REMINDER)
 }
 
 impl ExclusionRule {
@@ -582,5 +610,24 @@ mod layout_tests {
         assert_eq!(suggestion_child_index(&counts, 1), 2);
         // header A(0) a0(1) a1(2) header B(3) empty(4) header C(5) c0(6)
         assert_eq!(suggestion_child_index(&counts, 2), 6);
+    }
+
+    #[test]
+    fn server_side_rules_are_marked_and_remind_to_regenerate_the_script() {
+        let rules = parse_rules(
+            br#"[{"id":"1","scope":"global","field":"principal","pattern":"svc_*","enabled":true,"server_side":true},
+            {"id":"2","scope":"global","field":"client_host","pattern":"10.*","enabled":true},
+            {"id":"3","scope":"global","field":"action","pattern":"X","enabled":true,"server_side":null}]"#,
+        )
+        .unwrap();
+        assert!(rules[0].server_side);
+        assert!(!rules[1].server_side);
+        assert!(!rules[2].server_side);
+        assert_eq!(applied_label(&rules[0]), "servidor");
+        assert_eq!(applied_label(&rules[1]), "agente");
+        assert_eq!(server_side_reminder(&rules), Some(SERVER_SIDE_REMINDER));
+        assert_eq!(server_side_reminder(&rules[1..]), None);
+        assert_eq!(server_side_reminder(&[]), None);
+        assert!(SERVER_SIDE_REMINDER.contains("script"));
     }
 }

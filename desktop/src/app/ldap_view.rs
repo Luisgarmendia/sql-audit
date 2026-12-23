@@ -7,7 +7,7 @@ use crate::ldap::KeyAction;
 
 /// Position of the directory section among the children of the Settings
 /// scroll body (theme, storage, retention and SMTP come first).
-const SECTION_CHILD: usize = 4;
+const SECTION_CHILD: usize = 7;
 const INPUT_WIDTH: f32 = 420.0;
 const TEST_WIDTH: f32 = 190.0;
 const CA_MAX_LINES: usize = 8;
@@ -56,6 +56,7 @@ impl ControlPlane {
         }
         self.retention_focused = false;
         self.smtp.blur();
+        self.channels.focused = false;
         self.ldap.focus(ldap::ENABLED);
         self.scroll[View::Settings.index()]
             .scroll_to_item(SECTION_CHILD + usize::from(self.storage_error.is_some()));
@@ -65,6 +66,7 @@ impl ControlPlane {
     fn ldap_click_field(&mut self, index: usize, cx: &mut Context<Self>) {
         self.retention_focused = false;
         self.smtp.blur();
+        self.channels.focused = false;
         self.ldap.click(index);
         cx.notify();
     }
