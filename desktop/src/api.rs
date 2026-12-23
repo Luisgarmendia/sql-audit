@@ -647,6 +647,9 @@ pub struct Agent {
     /// Version the operator asked this agent to update to; empty when none.
     #[serde(default, deserialize_with = "null_as_empty_string")]
     pub update_target: String,
+    /// Why the agent is not applying that target; empty when it is not held.
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub update_blocked: String,
     /// Audit health of the last heartbeat; absent on older control planes.
     #[serde(default)]
     pub health: Option<AgentHealth>,
@@ -7802,6 +7805,22 @@ mod table_tracking_api_tests {
             table_summary_path("sql-01", "Sales", "dbo", "Clientes", TableRange::Last1h),
             "/api/followed-tables/summary?instance_id=sql-01&database_name=Sales&schema_name=dbo&table_name=Clientes&range=1h"
         );
+    }
+
+    #[test]
+    fn agents_keep_why_their_update_waits() {
+        let agent = |extra: &str| -> Agent {
+            serde_json::from_str(&format!(
+                r#"{{"id":"1","instance_id":"a","version":"1","status":"","online":true{extra}}}"#
+            ))
+            .unwrap()
+        };
+        assert_eq!(
+            agent(r#","update_blocked":"not_a_service""#).update_blocked,
+            "not_a_service"
+        );
+        assert_eq!(agent("").update_blocked, "");
+        assert_eq!(agent(r#","update_blocked":null"#).update_blocked, "");
     }
 
     #[test]

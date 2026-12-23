@@ -46,7 +46,7 @@ test("available actions show buttons and no manual command", () => {
 });
 
 test("a blocked action says why and offers the manual command", () => {
-  for (const code of ["agent_offline", "agent_unsupported", "restart_not_supported", "order_pending", "restart_too_soon", "agent_revoked", "inventory_not_supported"]) {
+  for (const code of ["agent_offline", "agent_unsupported", "order_pending", "restart_too_soon", "agent_revoked", "inventory_not_supported"]) {
     const view = actionsView(data(code), false);
     assert.equal(view.buttons[0].available, false);
     assert.equal(view.buttons[0].reasonKey, "orders.block." + code);
@@ -70,6 +70,35 @@ test("progress follows the server's state only", () => {
   assert.deepEqual(orderText(order({ state: "done", action: "read_inventory", completed_at: at, agent_started_at: "2026-01-01T00:00:00Z" })), { key: "orders.state.done.read_inventory", at, tone: "ok" });
   assert.equal(orderText(order({ state: "expired" })).key, "orders.state.expired");
   assert.equal(orderText(order({ state: "expired", received_at: at })).key, "orders.state.expiredReceived");
+});
+
+test("the newer final states and an unknown one are told apart from progress", () => {
+  const at = "2026-05-01T10:01:00Z";
+  assert.deepEqual(orderText(order({ state: "not_possible", completed_at: at })), { key: "orders.state.not_possible", at: "", tone: "expired" });
+  assert.deepEqual(orderText(order({ state: "cancelled", action: "read_inventory", completed_at: at })), { key: "orders.state.cancelled", at: "", tone: "neutral" });
+  assert.deepEqual(orderText(order({ state: "paused" })), { key: "orders.state.unknown", at: "", tone: "neutral", state: "paused" });
+  for (const state of ["not_possible", "cancelled", "paused"]) assert.equal(pollDelay(data("", "", [order({ state })])), 0, state);
+});
+
+test("a restart says when it replaces a pending database read", () => {
+  const read = (state) => actionsView(data("", "order_pending", [order({ action: "read_inventory", state })]), false).replacesRead;
+  assert.deepEqual(["requested", "received", "done", "cancelled"].map(read), [true, true, false, false]);
+  assert.equal(actionsView(data("", "", [order()]), false).replacesRead, false);
+});
+
+test("restart_not_supported shows the server's reason, translated when known", () => {
+  const reason = (message) => {
+    const answer = data("restart_not_supported");
+    answer.actions.restart.message = message;
+    const button = actionsView(answer, false).buttons[0];
+    assert.deepEqual(actionsView(answer, false).commands, commands);
+    return [button.reasonKey, button.reasonText];
+  };
+  assert.deepEqual(reason("the agent does not run as a service: restart it on its server"), ["orders.block.restart_not_supported", ""]);
+  assert.deepEqual(reason("the service manager would not start the agent again (recovery settings missing or incomplete): fix them or restart it on its server"), ["orders.block.recovery_not_configured", ""]);
+  assert.deepEqual(reason("the agent could not verify that its service manager would start it again: restart it on its server"), ["orders.block.recovery_unverified", ""]);
+  assert.deepEqual(reason("another reason"), ["", "another reason"]);
+  assert.deepEqual(reason(""), ["orders.block.restart_not_supported", ""]);
 });
 
 test("the console keeps asking only while something can change", () => {

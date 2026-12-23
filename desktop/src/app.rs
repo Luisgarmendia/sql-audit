@@ -6935,7 +6935,7 @@ impl ControlPlane {
                     .get(&agent.id)
                     .cloned()
                     .unwrap_or_default();
-                rows.push(agent_row(
+                let row = agent_row(
                     agent,
                     &update_state,
                     index,
@@ -6943,7 +6943,28 @@ impl ControlPlane {
                     now,
                     self.can_mutate(),
                     cx,
-                ));
+                );
+                // One scroll child per agent: keyboard selection counts them.
+                rows.push(match remote_view::update_wait_line(agent) {
+                    Some(wait) => div()
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .child(row)
+                        .child(
+                            div()
+                                .px(px(34.0))
+                                .py(px(4.0))
+                                .border_b_1()
+                                .border_color(rgb(theme().line))
+                                .text_size(px(10.5))
+                                .text_color(rgb(theme().warn))
+                                .whitespace_normal()
+                                .child(wait),
+                        )
+                        .into_any_element(),
+                    None => row,
+                });
                 if self.expanded_agent.as_deref() == Some(agent.id.as_str()) {
                     rows.push(
                         health_view::render_agent_detail(
@@ -13034,6 +13055,7 @@ mod tests {
             revoked: false,
             revoked_at: None,
             update_target: String::new(),
+            update_blocked: String::new(),
             health: None,
         }
     }
