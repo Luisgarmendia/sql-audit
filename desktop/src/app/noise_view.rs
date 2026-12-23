@@ -1115,12 +1115,22 @@ impl ControlPlane {
             .flex_col()
             .flex_1()
             .min_h_0()
+            .children(noise::server_side_reminder(rules).map(|text| {
+                div()
+                    .px(px(10.0))
+                    .py(px(4.0))
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme().warn))
+                    .whitespace_normal()
+                    .child(text)
+            }))
             .child(table_head_actions(
                 &[
                     ("ÁMBITO", Some(130.0)),
                     ("CAMPO", Some(100.0)),
                     ("PATRÓN", None),
-                    ("NOTA", Some(200.0)),
+                    ("APLICA EN", Some(78.0)),
+                    ("NOTA", Some(160.0)),
                 ],
                 &[
                     ("ESTADO", actions_width(&["○ deshabilitada"])),
@@ -1186,9 +1196,20 @@ impl ControlPlane {
             ))
             .child(cell_text(&rule.pattern, text_color, None, true, 11.0))
             .child(cell_text(
+                noise::applied_label(rule),
+                if rule.server_side {
+                    theme().accent
+                } else {
+                    theme().faint
+                },
+                Some(78.0),
+                rule.server_side,
+                10.5,
+            ))
+            .child(cell_text(
                 &rule.note,
                 theme().faint,
-                Some(200.0),
+                Some(160.0),
                 false,
                 10.5,
             ));

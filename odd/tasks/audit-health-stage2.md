@@ -16,7 +16,7 @@ Detect when SQL Server stops auditing (stopped audit, missing files, lag, low di
 - T3 S5 control plane: health notifications + settings API — done (this commit; verifier: S5 met, should-fix applied)
 - T4 S7 factory: server-side WHERE from exclusions, ALTER path, VIEW SERVER STATE grant — done (this commit; re-verified: never broader than the agent)
 - T5 S5,S6,S7 web UI — done (with C3)
-- T6 S5,S6,S7 desktop UI — pending (after T2–T4)
+- T6 S5,S6,S7 desktop UI — done (with C4)
 
 ## Log
 - L1 "dale la etapa 2 pero mira tengo una consulta los eventos no guadan los parametros…" — parameter values: SQL Server Audit does not record RPC parameter values; capturing them needs an Extended Events rpc_completed session (separate, optional, privacy-sensitive) — not in stage 2 unless the user decides.

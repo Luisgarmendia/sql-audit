@@ -33,6 +33,9 @@ use crate::titlebar;
 
 mod auth_view;
 mod certificates_view;
+mod channels_model;
+mod channels_view;
+mod health_view;
 mod incident_view;
 mod ldap_view;
 mod logs_view;
@@ -116,14 +119,16 @@ enum DashboardPane {
     Objects,
     Applications,
     Incidents,
+    Health,
 }
 
 impl DashboardPane {
-    const ALL: [DashboardPane; 4] = [
+    const ALL: [DashboardPane; 5] = [
         DashboardPane::Databases,
         DashboardPane::Objects,
         DashboardPane::Applications,
         DashboardPane::Incidents,
+        DashboardPane::Health,
     ];
 
     fn index(self) -> usize {
@@ -132,6 +137,7 @@ impl DashboardPane {
             DashboardPane::Objects => 1,
             DashboardPane::Applications => 2,
             DashboardPane::Incidents => 3,
+            DashboardPane::Health => 4,
         }
     }
 
@@ -140,7 +146,8 @@ impl DashboardPane {
             DashboardPane::Databases => DashboardPane::Objects,
             DashboardPane::Objects => DashboardPane::Applications,
             DashboardPane::Applications => DashboardPane::Incidents,
-            DashboardPane::Incidents => DashboardPane::Databases,
+            DashboardPane::Incidents => DashboardPane::Health,
+            DashboardPane::Health => DashboardPane::Databases,
         }
     }
 
@@ -150,6 +157,7 @@ impl DashboardPane {
             DashboardPane::Objects => "top objetos",
             DashboardPane::Applications => "top aplicaciones",
             DashboardPane::Incidents => "incidencias",
+            DashboardPane::Health => "salud",
         }
     }
 }
@@ -179,7 +187,14 @@ fn dashboard_key_action(key: &str) -> Option<DashboardKey> {
 #[derive(Clone)]
 enum DashboardRowAction {
     Drill(DashboardTarget),
-    Incident { rule_id: String, rule_name: String },
+    Incident {
+        rule_id: String,
+        rule_name: String,
+    },
+    /// Open Agentes filtered by one instance.
+    Agents {
+        instance_id: String,
+    },
     None,
 }
 
@@ -390,8 +405,7 @@ const RULE_GROUP_BY_START: usize = RULE_SUCCESS_FIELD + 1;
 const RULE_THRESHOLD_FIELD: usize = RULE_GROUP_BY_START + api::GROUP_BY_FIELDS.len();
 const RULE_WINDOW_FIELD: usize = RULE_THRESHOLD_FIELD + 1;
 const RULE_CHANNEL_FIELD: usize = RULE_WINDOW_FIELD + 1;
-const RULE_TARGET_FIELD: usize = RULE_CHANNEL_FIELD + 1;
-const RULE_SILENCE_FIELD: usize = RULE_TARGET_FIELD + 1;
+const RULE_SILENCE_FIELD: usize = RULE_CHANNEL_FIELD + 1;
 const RULE_ENABLED_FIELD: usize = RULE_SILENCE_FIELD + 1;
 const RULE_FILTER_EXTRA_START: usize = RULE_ENABLED_FIELD + 1;
 
@@ -424,6 +438,9 @@ enum FieldKind {
     /// Five category toggles stored as a comma list in `value`; unknown
     /// values loaded from the API are kept in the list.
     Categories,
+    /// Multi-select of notification channels; the selection lives in
+    /// `TextForm::channel_ids`.
+    Channels,
     Static,
 }
 
@@ -433,6 +450,7 @@ enum FieldType {
     Choice,
     Toggle,
     Categories,
+    Channels,
     Static,
 }
 
@@ -451,6 +469,7 @@ impl FormField {
             FieldKind::Choice { .. } => FieldType::Choice,
             FieldKind::Toggle => FieldType::Toggle,
             FieldKind::Categories => FieldType::Categories,
+            FieldKind::Channels => FieldType::Channels,
             FieldKind::Static => FieldType::Static,
         }
     }
@@ -576,6 +595,15 @@ fn categories_field(value: impl Into<String>) -> FormField {
     }
 }
 
+fn channels_field() -> FormField {
+    FormField {
+        label: "Canales".into(),
+        value: String::new(),
+        kind: FieldKind::Channels,
+        edit: EditState::default(),
+    }
+}
+
 fn toggle_field(label: impl Into<String>, on: bool) -> FormField {
     FormField {
         label: label.into(),
@@ -618,6 +646,13 @@ struct TextForm {
     /// Exact window in seconds of the edited rule and the minutes shown when
     /// it was loaded; the exact value is kept while the field is unchanged.
     rule_window: Option<(String, i64)>,
+    /// Notification channels selected for the rule, the choices offered and
+    /// the one with keyboard focus.
+    channel_ids: Vec<String>,
+    channel_options: Vec<channels_model::ChannelOption>,
+    channel_focus: usize,
+    /// Channels the rule had when loaded (their names stay shown).
+    rule_channels: Vec<api::ChannelRef>,
 }
 
 impl TextForm {
@@ -648,6 +683,10 @@ impl TextForm {
             filter_base: api::RuleFilterForm::default(),
             filter_extra_keys: Vec::new(),
             rule_window: None,
+            channel_ids: Vec::new(),
+            channel_options: Vec::new(),
+            channel_focus: 0,
+            rule_channels: Vec::new(),
         }
     }
 
@@ -690,6 +729,10 @@ impl TextForm {
             filter_base: api::RuleFilterForm::default(),
             filter_extra_keys: Vec::new(),
             rule_window: None,
+            channel_ids: Vec::new(),
+            channel_options: Vec::new(),
+            channel_focus: 0,
+            rule_channels: Vec::new(),
         }
     }
 
@@ -732,15 +775,10 @@ impl TextForm {
             toggle_field("Agrupar por: acción", false),
             text_field("Umbral (eventos, >= 1)", "5"),
             text_field("Ventana (minutos, >= 1)", "10"),
-            choice_field("Canal", "log", &["log", "webhook", "email", "slack"]),
-            text_field("Destino", ""),
+            channels_field(),
             text_field("Silencio (minutos)", "0"),
             toggle_field("Habilitada", true),
         ]);
-        fields[RULE_TARGET_FIELD].kind = FieldKind::Text {
-            secret: false,
-            placeholder: Some("https://..."),
-        };
         let mut filter_extra_keys = Vec::new();
         for key in 0..api::RULE_FILTER_KEYS.len() {
             for condition in filter_base.extra(key) {
@@ -769,6 +807,10 @@ impl TextForm {
             filter_base,
             filter_extra_keys,
             rule_window: None,
+            channel_ids: Vec::new(),
+            channel_options: Vec::new(),
+            channel_focus: 0,
+            rule_channels: Vec::new(),
         }
     }
 
@@ -791,8 +833,13 @@ impl TextForm {
         let minutes = (rule.window_seconds / 60).max(1).to_string();
         form.fields[RULE_WINDOW_FIELD].value = minutes.clone();
         form.rule_window = Some((minutes, rule.window_seconds));
-        form.fields[RULE_CHANNEL_FIELD].value = rule.notify_channel.clone();
-        form.fields[RULE_TARGET_FIELD].value = rule.notify_target.clone().unwrap_or_default();
+        form.channel_ids = rule
+            .channels
+            .iter()
+            .map(|channel| channel.id.clone())
+            .collect();
+        form.channel_options = channels_model::channel_options(&[], &rule.channels);
+        form.rule_channels = rule.channels.clone();
         form.fields[RULE_SILENCE_FIELD].value = rule.silence_minutes.to_string();
         form.fields[RULE_ENABLED_FIELD].value = if rule.enabled { "1" } else { "" }.to_string();
         form
@@ -820,10 +867,6 @@ impl TextForm {
                 .field_filter_operator(index)
                 .is_some_and(api::FilterOperator::needs_value),
             FormMode::NewRule if index == RULE_ENABLED_FIELD => self.editing_id.is_some(),
-            FormMode::NewRule if index == RULE_TARGET_FIELD => matches!(
-                self.fields[RULE_CHANNEL_FIELD].value.as_str(),
-                "webhook" | "email" | "slack"
-            ),
             _ => true,
         }
     }
@@ -922,14 +965,6 @@ impl TextForm {
             .count()
     }
 
-    fn target_placeholder(&self) -> &'static str {
-        match self.fields[RULE_CHANNEL_FIELD].value.as_str() {
-            "email" => "correos separados por coma",
-            "slack" => "URL del webhook de Slack",
-            _ => "https://...",
-        }
-    }
-
     fn text_placeholder(&self, index: usize) -> Option<&'static str> {
         if self.mode == FormMode::NewRule {
             if let Some(operator) = self.field_filter_operator(index) {
@@ -938,9 +973,6 @@ impl TextForm {
                     operator if operator.is_negated() => "valor (solo si el campo existe)…",
                     _ => "valor…",
                 });
-            }
-            if index == RULE_TARGET_FIELD {
-                return Some(self.target_placeholder());
             }
         }
         match &self.fields[index].kind {
@@ -989,6 +1021,12 @@ impl TextForm {
                 FieldType::Categories => {
                     if ch == ' ' {
                         self.toggle_category(self.category_focus);
+                        changed = true;
+                    }
+                }
+                FieldType::Channels => {
+                    if ch == ' ' {
+                        self.toggle_channel(self.channel_focus);
                         changed = true;
                     }
                 }
@@ -1147,6 +1185,50 @@ impl TextForm {
         let on = self.fields[index].value == "1";
         self.fields[index].value = if on { "" } else { "1" }.to_string();
         self.error = None;
+    }
+
+    /// Refreshes the channels offered (list loaded or reloaded), keeping the
+    /// ones the rule already has.
+    fn set_channel_options(
+        &mut self,
+        loaded: &[channels_model::Channel],
+        existing: &[api::ChannelRef],
+    ) {
+        let mut known: Vec<api::ChannelRef> = existing.to_vec();
+        for id in &self.channel_ids {
+            if !loaded.iter().any(|channel| &channel.id == id)
+                && !known.iter().any(|channel| &channel.id == id)
+            {
+                known.push(api::ChannelRef {
+                    id: id.clone(),
+                    name: id.clone(),
+                    kind: String::new(),
+                });
+            }
+        }
+        self.channel_options = channels_model::channel_options(loaded, &known);
+        self.channel_focus = self
+            .channel_focus
+            .min(self.channel_options.len().saturating_sub(1));
+    }
+
+    fn rule_channels(&self) -> Vec<api::ChannelRef> {
+        self.rule_channels.clone()
+    }
+
+    fn toggle_channel(&mut self, option: usize) {
+        let Some(id) = self.channel_options.get(option).map(|o| o.id.clone()) else {
+            return;
+        };
+        channels_model::toggle_id(&mut self.channel_ids, &id);
+        self.error = None;
+    }
+
+    fn move_channel_focus(&mut self, delta: isize) {
+        let len = self.channel_options.len() as isize;
+        if len > 0 {
+            self.channel_focus = (self.channel_focus as isize + delta).clamp(0, len - 1) as usize;
+        }
     }
 
     fn category_selection(&self) -> CategorySelection {
@@ -1669,8 +1751,12 @@ pub struct ControlPlane {
     dashboard_generation: u64,
     hover_bucket: Option<usize>,
     dashboard_pane: DashboardPane,
-    dashboard_selected: [usize; 4],
+    dashboard_selected: [usize; 5],
     alarm_pane: AlarmPane,
+    /// Agentes view: instance filter (from the Panel health card) and the
+    /// agent whose health detail is open.
+    agents_filter: Option<String>,
+    expanded_agent: Option<String>,
     notice: Option<Notice>,
     notice_generation: u64,
     pending_prepare: Option<String>,
@@ -1706,6 +1792,7 @@ pub struct ControlPlane {
     retention_edit: EditState,
     retention_focused: bool,
     smtp: smtp::SmtpForm,
+    channels: channels_model::ChannelsState,
     ldap: ldap::LdapForm,
     backup_form: Option<backup::BackupForm>,
     /// Who the token belongs to; `None` until `/api/auth/me` answers.
@@ -1771,8 +1858,10 @@ impl ControlPlane {
             dashboard_generation: 0,
             hover_bucket: None,
             dashboard_pane: DashboardPane::default(),
-            dashboard_selected: [0; 4],
+            dashboard_selected: [0; 5],
             alarm_pane: AlarmPane::Incidents,
+            agents_filter: None,
+            expanded_agent: None,
             notice: None,
             notice_generation: 0,
             pending_prepare: None,
@@ -1808,6 +1897,7 @@ impl ControlPlane {
             retention_edit: EditState::default(),
             retention_focused: false,
             smtp: smtp::SmtpForm::default(),
+            channels: channels_model::ChannelsState::default(),
             ldap: ldap::LdapForm::default(),
             backup_form: None,
             session: None,
@@ -2267,6 +2357,7 @@ impl ControlPlane {
             self.refresh_storage(cx);
             self.refresh_smtp(cx);
             self.refresh_ldap(cx);
+            self.refresh_notifications(cx);
         }
         if self.view == View::Logs {
             self.fetch_logs(logs_view::LogsFetch::Latest, cx);
@@ -2461,7 +2552,7 @@ impl ControlPlane {
                 snapshot.events.items.len(),
                 snapshot.instances.len(),
                 snapshot.databases.len(),
-                snapshot.agents.len(),
+                health_view::filter_agents(&snapshot.agents, self.agents_filter.as_deref()).len(),
                 incident_count,
                 snapshot.alarms.rules.len(),
                 0,
@@ -2505,7 +2596,9 @@ impl ControlPlane {
             View::Audit => snapshot.events.items.len(),
             View::Instances => snapshot.instances.len(),
             View::Databases => self.tables.visible_row_count(&snapshot.databases),
-            View::Agents => snapshot.agents.len(),
+            View::Agents => {
+                health_view::filter_agents(&snapshot.agents, self.agents_filter.as_deref()).len()
+            }
             View::Alarms => match self.alarm_pane {
                 AlarmPane::Incidents => self.incident_count(),
                 AlarmPane::Rules => snapshot.alarms.rules.len(),
@@ -2687,12 +2780,17 @@ impl ControlPlane {
             View::Alarms if self.alarm_pane == AlarmPane::Incidents => {
                 self.toggle_incident_detail(cx)
             }
-            View::Dashboard
-            | View::Agents
-            | View::Alarms
-            | View::Noise
-            | View::Settings
-            | View::Logs => {}
+            View::Agents => {
+                let visible = self.visible_agents();
+                let Some(id) = visible
+                    .get(self.selected_index().min(visible.len().saturating_sub(1)))
+                    .map(|agent| agent.id.clone())
+                else {
+                    return;
+                };
+                self.toggle_agent_detail(id, cx);
+            }
+            View::Dashboard | View::Alarms | View::Noise | View::Settings | View::Logs => {}
         }
     }
 
@@ -2738,6 +2836,7 @@ impl ControlPlane {
             DashboardPane::Objects => dashboard.top_objects.len(),
             DashboardPane::Applications => dashboard.top_applications.len(),
             DashboardPane::Incidents => dashboard_incident_rows(dashboard).len(),
+            DashboardPane::Health => self.dashboard_health_rows().len(),
         }
     }
 
@@ -2782,32 +2881,38 @@ impl ControlPlane {
     }
 
     fn dashboard_activate(&mut self, cx: &mut Context<Self>) {
-        let action = {
-            let Some(dashboard) = &self.dashboard else {
-                return;
-            };
-            let index = self.dashboard_selected[self.dashboard_pane.index()];
-            match self.dashboard_pane {
-                DashboardPane::Databases => dashboard.by_database.get(index).map(|row| {
-                    DashboardRowAction::Drill(DashboardTarget::Database {
-                        instance_id: row.instance_id.clone(),
-                        database_name: row.database_name.clone(),
-                    })
-                }),
-                DashboardPane::Objects => dashboard.top_objects.get(index).map(|row| {
-                    DashboardRowAction::Drill(DashboardTarget::Object(row.object_name.clone()))
-                }),
-                DashboardPane::Applications => None,
-                DashboardPane::Incidents => {
-                    let rows = dashboard_incident_rows(dashboard);
-                    rows.get(index)
-                        .map(|incident| DashboardRowAction::Incident {
-                            rule_id: incident.rule_id.clone(),
-                            rule_name: incident.rule_name.clone(),
+        let action =
+            {
+                let Some(dashboard) = &self.dashboard else {
+                    return;
+                };
+                let index = self.dashboard_selected[self.dashboard_pane.index()];
+                match self.dashboard_pane {
+                    DashboardPane::Databases => dashboard.by_database.get(index).map(|row| {
+                        DashboardRowAction::Drill(DashboardTarget::Database {
+                            instance_id: row.instance_id.clone(),
+                            database_name: row.database_name.clone(),
                         })
+                    }),
+                    DashboardPane::Objects => dashboard.top_objects.get(index).map(|row| {
+                        DashboardRowAction::Drill(DashboardTarget::Object(row.object_name.clone()))
+                    }),
+                    DashboardPane::Applications => None,
+                    DashboardPane::Health => self.dashboard_health_rows().get(index).map(|row| {
+                        DashboardRowAction::Agents {
+                            instance_id: row.instance_id.clone(),
+                        }
+                    }),
+                    DashboardPane::Incidents => {
+                        let rows = dashboard_incident_rows(dashboard);
+                        rows.get(index)
+                            .map(|incident| DashboardRowAction::Incident {
+                                rule_id: incident.rule_id.clone(),
+                                rule_name: incident.rule_name.clone(),
+                            })
+                    }
                 }
-            }
-        };
+            };
         if let Some(action) = action {
             self.dashboard_row_action(action, cx);
         }
@@ -2819,8 +2924,55 @@ impl ControlPlane {
             DashboardRowAction::Incident { rule_id, rule_name } => {
                 self.open_alarm_for_rule(rule_id, rule_name, cx)
             }
+            DashboardRowAction::Agents { instance_id } => {
+                self.open_agents_for_instance(instance_id, cx)
+            }
             DashboardRowAction::None => {}
         }
+    }
+
+    /// Health rows the Panel card lists (none while everything is ok).
+    fn dashboard_health_rows(&self) -> Vec<health_view::HealthRow> {
+        let Some(snapshot) = &self.snapshot else {
+            return Vec::new();
+        };
+        let rows = health_view::health_rows(&snapshot.agents, self.dashboard_instance.as_deref());
+        health_view::visible_rows(&rows).to_vec()
+    }
+
+    /// Opens Agentes showing only the agents of one instance.
+    fn open_agents_for_instance(&mut self, instance_id: String, cx: &mut Context<Self>) {
+        self.set_view(View::Agents, cx);
+        self.agents_filter = Some(instance_id);
+        self.expanded_agent = None;
+        self.selected[View::Agents.index()] = 0;
+        cx.notify();
+    }
+
+    /// Enter on an agent row: shows or hides its audit health detail.
+    fn toggle_agent_detail(&mut self, agent_id: String, cx: &mut Context<Self>) {
+        self.expanded_agent = if self.expanded_agent.as_deref() == Some(agent_id.as_str()) {
+            None
+        } else {
+            Some(agent_id)
+        };
+        cx.notify();
+    }
+
+    fn visible_agents(&self) -> Vec<&Agent> {
+        match &self.snapshot {
+            Some(snapshot) => {
+                health_view::filter_agents(&snapshot.agents, self.agents_filter.as_deref())
+            }
+            None => Vec::new(),
+        }
+    }
+
+    fn health_counts(&self) -> health_view::HealthCounts {
+        self.snapshot
+            .as_ref()
+            .map(|snapshot| health_view::attention_counts(&snapshot.agents))
+            .unwrap_or_default()
     }
 
     /// Opens Alarmas focused on one rule: selects its row and filters its
@@ -2901,6 +3053,12 @@ impl ControlPlane {
             cx.notify();
             return;
         }
+        if self.view == View::Agents
+            && (self.expanded_agent.take().is_some() | self.agents_filter.take().is_some())
+        {
+            cx.notify();
+            return;
+        }
         if self.incident_panel_open() {
             self.close_incident_detail(cx);
             return;
@@ -2951,8 +3109,15 @@ impl ControlPlane {
             self.certificate_panel = None;
             self.retention_focused = false;
             self.backup_form = None;
+            if previous == View::Agents {
+                self.agents_filter = None;
+                self.expanded_agent = None;
+            }
             self.smtp.close();
             self.ldap.close();
+            self.channels.close_form();
+            self.channels.confirm_delete = None;
+            self.channels.message = None;
             self.noise.reset_transient();
             if previous == View::Databases || view == View::Databases {
                 self.tables.reset_view();
@@ -2970,6 +3135,7 @@ impl ControlPlane {
                 self.refresh_storage(cx);
                 self.refresh_smtp(cx);
                 self.refresh_ldap(cx);
+                self.refresh_notifications(cx);
             }
             if view == View::Databases {
                 self.refresh_databases_view(cx);
@@ -3558,6 +3724,10 @@ impl ControlPlane {
         }
         if self.view == View::Instances && self.scripts_open() {
             self.scripts_key(event, cx);
+            return;
+        }
+        if self.view == View::Settings && self.channels.focused && !self.unauthorized {
+            self.channel_key(event, cx);
             return;
         }
         if self.view == View::Settings && self.smtp.focused && !self.unauthorized {
@@ -4261,6 +4431,7 @@ impl ControlPlane {
             return;
         }
         self.form = Some(TextForm::new_rule());
+        self.prepare_rule_channels(cx);
         self.form_scroll = ScrollHandle::new();
         self.reset_form_preview();
         self.notice = None;
@@ -4276,11 +4447,22 @@ impl ControlPlane {
             return;
         };
         self.form = Some(TextForm::edit_rule(&rule));
+        self.prepare_rule_channels(cx);
         self.form_scroll = ScrollHandle::new();
         self.reset_form_preview();
         self.notice = None;
         self.dropdown.close();
         cx.notify();
+    }
+
+    /// Offers the notification channels in the rule form just opened.
+    pub(super) fn prepare_rule_channels(&mut self, cx: &mut Context<Self>) {
+        let loaded: Vec<channels_model::Channel> = self.channels.channels().to_vec();
+        if let Some(form) = self.form.as_mut() {
+            let existing = form.rule_channels();
+            form.set_channel_options(&loaded, &existing);
+        }
+        self.refresh_channels(cx);
     }
 
     fn edit_selected_instance(&mut self, cx: &mut Context<Self>) {
@@ -4365,15 +4547,9 @@ impl ControlPlane {
     }
 
     fn update_selected_agent(&mut self, cx: &mut Context<Self>) {
-        let Some((agent_id, instance_id, update_available)) = self
-            .snapshot
-            .as_ref()
-            .and_then(|snapshot| {
-                snapshot.agents.get(
-                    self.selected[View::Agents.index()]
-                        .min(snapshot.agents.len().saturating_sub(1)),
-                )
-            })
+        let visible = self.visible_agents();
+        let Some((agent_id, instance_id, update_available)) = visible
+            .get(self.selected[View::Agents.index()].min(visible.len().saturating_sub(1)))
             .map(|agent| {
                 (
                     agent.id.clone(),
@@ -4421,6 +4597,7 @@ impl ControlPlane {
         self.tables.blur_search();
         self.retention_focused = false;
         self.smtp.blur();
+        self.channels.focused = false;
         self.dropdown.close();
         self.notice = None;
         let folder = save_dialog::current_initial_folder(self.last_save_folder.as_deref());
@@ -4603,6 +4780,7 @@ impl ControlPlane {
         }
         self.retention_focused = false;
         self.smtp.blur();
+        self.channels.focused = false;
         self.search_focused = false;
         self.dropdown.close();
         self.notice = None;
@@ -4849,6 +5027,8 @@ impl ControlPlane {
             "tab" if modifiers.shift => form.move_active(-1),
             "tab" | "down" => form.move_active(1),
             "up" => form.move_active(-1),
+            "right" if form.field_type(index) == FieldType::Channels => form.move_channel_focus(1),
+            "left" if form.field_type(index) == FieldType::Channels => form.move_channel_focus(-1),
             "right" => form.cycle_choice(index, 1),
             "left" => form.cycle_choice(index, -1),
             // Text fields get their characters from the shared text input.
@@ -4858,6 +5038,10 @@ impl ControlPlane {
                 FieldType::Categories => {
                     let focus = form.category_focus;
                     form.toggle_category(focus);
+                }
+                FieldType::Channels => {
+                    let focus = form.channel_focus;
+                    form.toggle_channel(focus);
                 }
                 FieldType::Text | FieldType::Static => return,
             },
@@ -4986,8 +5170,23 @@ impl ControlPlane {
         let open_badge = self.snapshot.as_ref().and_then(|snapshot| {
             sidebar::badge_text(sidebar::open_incident_count(&snapshot.alarms.incidents))
         });
+        let health_counts = self.health_counts();
+        let health_badge = sidebar::health_badge(&health_counts);
         for view in View::ALL {
-            let badge = open_badge.clone().filter(|_| view == View::Alarms);
+            let badge: Option<(String, u32)> = match view {
+                View::Alarms => open_badge.clone().map(|count| (count, theme().danger)),
+                View::Agents => health_badge.clone().map(|(count, critical)| {
+                    (
+                        count,
+                        if critical {
+                            theme().danger
+                        } else {
+                            theme().warn
+                        },
+                    )
+                }),
+                _ => None,
+            };
             let active = self.view == view;
             let color = if active { theme().accent } else { theme().text };
             let mut item = div()
@@ -5008,15 +5207,19 @@ impl ControlPlane {
                 }))
                 .child(sidebar::icon(sidebar::view_icon(view), 16.0, color));
             if collapsed {
-                item = item
-                    .relative()
-                    .justify_center()
-                    .tooltip(sidebar::tooltip(match &badge {
-                        Some(count) => format!("{} · {count} abiertas", sidebar::nav_tip(view)),
-                        None => sidebar::nav_tip(view),
-                    }));
-                if let Some(count) = badge {
-                    item = item.child(sidebar::badge(count, true));
+                item = item.relative().justify_center().tooltip(sidebar::tooltip(
+                    match (&badge, view) {
+                        (Some((count, _)), View::Alarms) => {
+                            format!("{} · {count} abiertas", sidebar::nav_tip(view))
+                        }
+                        (Some(_), View::Agents) => {
+                            sidebar::health_tip(sidebar::nav_tip(view), &health_counts)
+                        }
+                        _ => sidebar::nav_tip(view),
+                    },
+                ));
+                if let Some((count, color)) = badge {
+                    item = item.child(sidebar::badge_colored(count, true, color));
                 }
             } else {
                 item = item
@@ -5041,7 +5244,9 @@ impl ControlPlane {
                             })
                             .child(view.label()),
                     )
-                    .children(badge.map(|count| sidebar::badge(count, false)))
+                    .children(
+                        badge.map(|(count, color)| sidebar::badge_colored(count, false, color)),
+                    )
                     .child(
                         div()
                             .text_size(px(10.0))
@@ -6310,7 +6515,7 @@ impl ControlPlane {
         now: DateTime<Utc>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let agents = &snapshot.agents;
+        let agents = health_view::filter_agents(&snapshot.agents, self.agents_filter.as_deref());
         let online = agents.iter().filter(|agent| agent.online).count();
         let updates = agents.iter().filter(|agent| agent.update_available).count();
         let subtitle = if updates > 0 {
@@ -6322,10 +6527,14 @@ impl ControlPlane {
         } else {
             format!("{} registrados · {online} en línea", agents.len())
         };
+        let subtitle = match &self.agents_filter {
+            Some(instance) => format!("instancia {instance} · {subtitle}"),
+            None => subtitle,
+        };
         let header = view_header(
             "AGENTES",
             subtitle,
-            "u actualiza el agente seleccionado · clic en Actualizar · c certificados · v revocar · Esc limpia el filtro",
+            "Enter o clic en salud: detalle · u actualiza · c certificados · v revocar · Esc quita filtro/detalle",
         );
         let actions = div()
             .flex()
@@ -6355,6 +6564,7 @@ impl ControlPlane {
                 ("AGENTE", None),
                 ("INSTANCIA", None),
                 ("ESTADO", Some(88.0)),
+                ("SALUD", Some(W_HEALTH)),
                 ("ÚLTIMA SEÑAL", Some(96.0)),
                 ("VERSIÓN", Some(78.0)),
                 ("REVOCADO", Some(W_REVOKED)),
@@ -6388,6 +6598,9 @@ impl ControlPlane {
                     self.can_mutate(),
                     cx,
                 ));
+                if self.expanded_agent.as_deref() == Some(agent.id.as_str()) {
+                    rows.push(health_view::render_agent_detail(agent, now).into_any_element());
+                }
             }
         }
         let scroll = div()
@@ -7133,6 +7346,7 @@ impl ControlPlane {
                     return;
                 }
                 this.smtp.blur();
+                this.channels.focused = false;
                 this.ldap.blur();
                 this.retention_focused = true;
                 cx.notify();
@@ -7250,6 +7464,9 @@ impl ControlPlane {
             // Keep in step with `SECTION_CHILD` in `smtp_view.rs` and
             // `ldap_view.rs`.
             body.child(self.render_smtp_section(cx))
+                .child(self.render_channels_section(cx))
+                .child(self.render_deliveries_section(now, cx))
+                .child(self.render_health_channels_section(cx))
                 .child(self.render_ldap_section(cx))
                 .child(backup_section),
         )
@@ -7338,6 +7555,9 @@ impl ControlPlane {
         }
         if self.view == View::Instances && self.scripts_open() {
             return "j/k script · Tab opciones · Enter generar · c copiar · s guardar .sql · Esc cerrar · Ctrl+C/S en opciones · F2 tema";
+        }
+        if self.view == View::Settings && self.channels.focused {
+            return "escribe/clic editar · Tab/↑↓ campo · ←/→/Espacio tipo · Enter guardar · Esc cancelar · F2 tema";
         }
         if self.view == View::Settings && self.smtp.focused {
             return "escribe/clic editar · Tab/↑↓ campo · ←/→/Espacio seguridad · Enter guardar (en «Para»: probar envío) · Esc descartar · F2 tema";
@@ -7500,6 +7720,7 @@ impl ControlPlane {
                     .items_center()
                     .gap(px(8.0))
                     .text_color(rgb(theme().muted))
+                    .children(self.render_health_status(cx))
                     .child(format::format_freshness(self.last_updated, now))
                     .child(
                         action_button("status-refresh", "↻ r", theme().text)
@@ -7561,8 +7782,9 @@ impl Render for ControlPlane {
                         this.tables.blur_search();
                         cx.notify();
                     }
-                    if this.smtp.focused || this.ldap.focused {
+                    if this.smtp.focused || this.ldap.focused || this.channels.focused {
                         this.smtp.blur();
+                        this.channels.focused = false;
                         this.ldap.blur();
                         cx.notify();
                     }
@@ -9410,6 +9632,7 @@ impl ControlPlane {
                     )),
             );
         }
+        body = body.child(self.render_health_card(cx));
         body = body.child(self.render_activity(d, cx));
 
         let totals = &d.totals;
@@ -10157,6 +10380,7 @@ impl ControlPlane {
 
 /// Width of the agents table's update column.
 const AGENT_UPDATE_WIDTH: f32 = 470.0;
+const W_HEALTH: f32 = 112.0;
 
 fn agent_row(
     agent: &Agent,
@@ -10281,6 +10505,7 @@ fn agent_row(
             },
             Some(88.0),
         ))
+        .child(health_view::health_cell(agent, cx))
         .child(cell_text(
             &relative_or_dash(agent.last_seen_at.as_deref(), now),
             theme().muted,
@@ -10391,11 +10616,19 @@ fn incident_status_label(status: &str) -> &str {
 }
 
 fn rule_channel_summary(rule: &AlarmRule) -> String {
-    let channel = non_empty(&rule.notify_channel);
+    let channel = if rule.channels.is_empty() {
+        "solo registro".to_string()
+    } else {
+        rule.channels
+            .iter()
+            .map(|channel| channel.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     if rule.silence_minutes > 0 {
         format!("{channel} · silencio {}m", rule.silence_minutes)
     } else {
-        channel.to_string()
+        channel
     }
 }
 
@@ -10594,8 +10827,7 @@ fn rule_draft_from_form(form: &TextForm) -> api::RuleDraft {
         group_by,
         threshold: form.fields[RULE_THRESHOLD_FIELD].value.clone(),
         window_minutes: form.fields[RULE_WINDOW_FIELD].value.clone(),
-        channel: form.fields[RULE_CHANNEL_FIELD].value.clone(),
-        target: form.fields[RULE_TARGET_FIELD].value.clone(),
+        channel_ids: form.channel_ids.clone(),
         silence_minutes: form.fields[RULE_SILENCE_FIELD].value.clone(),
     }
 }
@@ -10619,6 +10851,7 @@ impl ControlPlane {
             let cursor = if active { "▏" } else { "" };
             let is_choice = matches!(field.kind, FieldKind::Choice { .. });
             let is_categories = matches!(field.kind, FieldKind::Categories);
+            let is_channels = matches!(field.kind, FieldKind::Channels);
             let picker = Picker::FormChoice(index);
             let open = is_choice && self.dropdown.is_open_for(picker);
             let mut row = div()
@@ -10632,7 +10865,7 @@ impl ControlPlane {
                 } else {
                     theme().bg
                 }));
-            row = if is_categories {
+            row = if is_categories || is_channels {
                 row.min_h(px(30.0)).py(px(3.0))
             } else {
                 row.h(px(30.0))
@@ -10654,7 +10887,9 @@ impl ControlPlane {
                         .text_color(rgb(if active { theme().text } else { theme().muted }))
                         .child(field.label.to_string()),
                 );
-            if is_categories {
+            if is_channels {
+                row = row.child(self.render_rule_channels(form, active, cx));
+            } else if is_categories {
                 let selection = CategorySelection::parse(&field.value);
                 let mut chips = div()
                     .flex()
@@ -10898,7 +11133,7 @@ impl ControlPlane {
                             if on { theme().success } else { theme().muted },
                         ))
                     }
-                    FieldKind::Categories => None,
+                    FieldKind::Categories | FieldKind::Channels => None,
                     FieldKind::Static => Some((field.value.clone(), theme().muted)),
                 };
                 if let Some((value, value_color)) = static_value {
@@ -10936,7 +11171,10 @@ impl ControlPlane {
                         };
                         match field_type {
                             FieldType::Choice => this.toggle_picker(Picker::FormChoice(index), cx),
-                            FieldType::Text | FieldType::Toggle | FieldType::Categories => {
+                            FieldType::Text
+                            | FieldType::Toggle
+                            | FieldType::Categories
+                            | FieldType::Channels => {
                                 this.schedule_rule_form_preview(cx);
                                 cx.notify();
                             }
@@ -10988,12 +11226,7 @@ impl ControlPlane {
         };
         let help = match form.mode {
             FormMode::NewRule => {
-                let target_help = match form.fields[RULE_CHANNEL_FIELD].value.as_str() {
-                    "webhook" => "Destino: URL del webhook (http:// o https://)",
-                    "email" => "Destino: correos separados por coma",
-                    "slack" => "Destino: URL del webhook de Slack",
-                    _ => "",
-                };
+                let target_help = "Canales: clic o Espacio (←/→ elige) alterna; sin canales la regla solo registra";
                 let silence_help = "Silencio (minutos): no volver a notificar la misma regla+grupo en esta ventana; 0 = notificar siempre";
                 let enabled_help = if editing_rule {
                     "Habilitada: solo evalúa y notifica mientras esté activada · "
@@ -11002,11 +11235,7 @@ impl ControlPlane {
                 };
                 let filter_help = "Filtros: sin filtro = sin restricción; «en lista»/«no en lista» = valores separados por coma (máx. 20); + condición (Ctrl+Enter) añade otra condición al mismo campo";
                 let negation_help = api::FILTER_NEGATION_HELP;
-                if target_help.is_empty() {
-                    format!("{enabled_help}{filter_help} · {negation_help} · {silence_help}")
-                } else {
-                    format!("{enabled_help}{target_help} · {filter_help} · {negation_help} · {silence_help}")
-                }
+                format!("{enabled_help}{target_help} · {filter_help} · {negation_help} · {silence_help}")
             }
             FormMode::AddServer | FormMode::EditServer => {
                 let selection = form.category_selection();
@@ -11698,14 +11927,18 @@ mod tests {
 
     #[test]
     fn rule_channel_summary_shows_silence_only_when_positive() {
-        let with_silence: AlarmRule = serde_json::from_str(
-            r#"{"id":"r1","name":"R","notify_channel":"log","silence_minutes":60}"#,
+        let with_silence: AlarmRule =
+            serde_json::from_str(r#"{"id":"r1","name":"R","channels":[],"silence_minutes":60}"#)
+                .unwrap();
+        assert_eq!(
+            rule_channel_summary(&with_silence),
+            "solo registro · silencio 60m"
+        );
+        let without_silence: AlarmRule = serde_json::from_str(
+            r#"{"id":"r2","name":"R","channels":[{"id":"a","name":"Ops","type":"slack"},{"id":"b","name":"Mail","type":"email"}]}"#,
         )
         .unwrap();
-        assert_eq!(rule_channel_summary(&with_silence), "log · silencio 60m");
-        let without_silence: AlarmRule =
-            serde_json::from_str(r#"{"id":"r2","name":"R","notify_channel":"email"}"#).unwrap();
-        assert_eq!(rule_channel_summary(&without_silence), "email");
+        assert_eq!(rule_channel_summary(&without_silence), "Ops, Mail");
     }
 
     #[test]
@@ -12013,6 +12246,7 @@ mod tests {
             revoked: false,
             revoked_at: None,
             update_target: String::new(),
+            health: None,
         }
     }
 
@@ -12131,9 +12365,8 @@ mod tests {
     }
 
     #[test]
-    fn new_rule_form_reveals_target_for_webhook_and_collects_payload() {
+    fn new_rule_form_collects_payload_with_the_selected_channel_ids() {
         let mut form = TextForm::new_rule();
-        assert!(!form.is_visible(RULE_TARGET_FIELD));
         assert!(!form.is_visible(RULE_FILTER_VALUE_START));
         form.fields[0].value = "Burst".to_string();
         form.fields[RULE_FILTER_OP_START].value = "contiene".to_string();
@@ -12150,9 +12383,7 @@ mod tests {
         form.fields[RULE_SUCCESS_FIELD].value = "fallido".to_string();
         form.toggle(RULE_GROUP_BY_START);
         form.toggle(RULE_GROUP_BY_START + 1);
-        form.fields[RULE_CHANNEL_FIELD].value = "webhook".to_string();
-        assert!(form.is_visible(RULE_TARGET_FIELD));
-        form.fields[RULE_TARGET_FIELD].value = "https://hook.example/x".to_string();
+        form.channel_ids = vec!["c1".to_string(), "c2".to_string()];
         let body = api::rule_body(&rule_draft_from_form(&form)).unwrap();
         assert_eq!(body["name"], "Burst");
         assert_eq!(
@@ -12169,8 +12400,8 @@ mod tests {
             serde_json::json!(["principal", "instance_id"])
         );
         assert_eq!(body["window_seconds"], 600);
-        assert_eq!(body["notify_channel"], "webhook");
-        assert_eq!(body["notify_target"], "https://hook.example/x");
+        assert_eq!(body["channel_ids"], serde_json::json!(["c1", "c2"]));
+        assert!(body.get("notify_target").is_none());
         assert_eq!(body["silence_minutes"], 0);
     }
 
@@ -12326,16 +12557,15 @@ mod tests {
     }
 
     #[test]
-    fn altgr_at_sign_is_typed_into_the_rule_form_target() {
+    fn altgr_at_sign_is_typed_into_the_rule_form_name() {
         let mut form = TextForm::new_rule();
-        form.fields[RULE_CHANNEL_FIELD].value = "email".to_string();
-        form.active = RULE_TARGET_FIELD;
+        form.active = 0;
         // AltGr+2 on a Spanish layout: Ctrl+Alt with key_char "@".
         assert_eq!(
             key_modifiers(&keystroke("2", Some("@"), true, true)),
             (false, false)
         );
-        let field = &mut form.fields[RULE_TARGET_FIELD];
+        let field = &mut form.fields[0];
         let opts = crate::text_edit::EditOpts::default();
         for text in ["ops", "@", "empresa.com"] {
             assert!(
@@ -12414,10 +12644,14 @@ mod tests {
                 DashboardPane::Objects,
                 DashboardPane::Applications,
                 DashboardPane::Incidents,
+                DashboardPane::Health,
                 DashboardPane::Databases,
             ]
         );
-        assert_eq!(DashboardPane::ALL.map(DashboardPane::index), [0, 1, 2, 3]);
+        assert_eq!(
+            DashboardPane::ALL.map(DashboardPane::index),
+            [0, 1, 2, 3, 4]
+        );
     }
 
     fn sample_alarm_rule() -> api::AlarmRule {
@@ -12434,7 +12668,8 @@ mod tests {
             "threshold":7,
             "window_seconds":600,
             "notify_channel":"slack",
-            "notify_target":"https://hooks.example/x",
+            "notify_target":"",
+            "channels":[{"id":"c1","name":"Ops Slack","type":"slack"}],
             "silence_minutes":15,
             "enabled":false
         }))
@@ -12472,11 +12707,9 @@ mod tests {
         assert_eq!(form.fields[RULE_GROUP_BY_START + 2].value, "");
         assert_eq!(form.fields[RULE_THRESHOLD_FIELD].value, "7");
         assert_eq!(form.fields[RULE_WINDOW_FIELD].value, "10");
-        assert_eq!(form.fields[RULE_CHANNEL_FIELD].value, "slack");
-        assert_eq!(
-            form.fields[RULE_TARGET_FIELD].value,
-            "https://hooks.example/x"
-        );
+        assert_eq!(form.channel_ids, ["c1"]);
+        assert_eq!(form.channel_options[0].name, "Ops Slack");
+        assert_eq!(form.field_type(RULE_CHANNEL_FIELD), FieldType::Channels);
         assert_eq!(form.fields[RULE_SILENCE_FIELD].value, "15");
         assert!(!form.rule_enabled());
         assert!(form.is_visible(RULE_ENABLED_FIELD));
@@ -12532,40 +12765,44 @@ mod tests {
     }
 
     #[test]
-    fn new_rule_form_supports_email_slack_and_silence() {
+    fn new_rule_form_selects_channels_with_keys_and_builds_ids_and_silence() {
         let mut form = TextForm::new_rule();
         assert_eq!(form.fields[RULE_SILENCE_FIELD].value, "0");
-        form.fields[RULE_CHANNEL_FIELD].value = "email".to_string();
-        assert!(form.is_visible(RULE_TARGET_FIELD));
-        assert_eq!(
-            form.text_placeholder(RULE_TARGET_FIELD),
-            Some("correos separados por coma")
+        assert!(
+            form.channel_ids.is_empty(),
+            "no channel: the rule only logs"
         );
-        form.fields[RULE_TARGET_FIELD].value = "ops@example.com, dba@example.com".to_string();
+        let loaded: Vec<channels_model::Channel> = serde_json::from_str(
+            r#"[{"id":"c2","name":"Slack","type":"slack","enabled":true},{"id":"c1","name":"Mail","type":"email","enabled":false}]"#,
+        )
+        .unwrap();
+        form.set_channel_options(&loaded, &[]);
+        let names: Vec<&str> = form
+            .channel_options
+            .iter()
+            .map(|o| o.name.as_str())
+            .collect();
+        assert_eq!(names, ["Mail", "Slack"]);
+        form.active = RULE_CHANNEL_FIELD;
+        assert!(form.type_text(" "), "Espacio toggles the focused channel");
+        assert_eq!(form.channel_ids, ["c1"]);
+        form.move_channel_focus(1);
+        form.move_channel_focus(5);
+        assert_eq!(form.channel_focus, 1, "focus stays inside the list");
+        form.toggle_channel(form.channel_focus);
+        assert_eq!(form.channel_ids, ["c1", "c2"]);
+        form.toggle_channel(0);
+        assert_eq!(form.channel_ids, ["c2"]);
         form.fields[RULE_SILENCE_FIELD].value = "60".to_string();
         form.fields[0].value = "Mail rule".to_string();
         form.toggle(RULE_GROUP_BY_START);
         let body = api::rule_body(&rule_draft_from_form(&form)).unwrap();
-        assert_eq!(body["notify_channel"], "email");
-        assert_eq!(body["notify_target"], "ops@example.com, dba@example.com");
+        assert_eq!(body["channel_ids"], serde_json::json!(["c2"]));
         assert_eq!(body["silence_minutes"], 60);
-
-        form.fields[RULE_CHANNEL_FIELD].value = "slack".to_string();
-        assert!(form.is_visible(RULE_TARGET_FIELD));
-        assert_eq!(
-            form.text_placeholder(RULE_TARGET_FIELD),
-            Some("URL del webhook de Slack")
-        );
-        form.fields[RULE_TARGET_FIELD].value = "https://hooks.slack.com/services/T/B/X".to_string();
-        let body = api::rule_body(&rule_draft_from_form(&form)).unwrap();
-        assert_eq!(body["notify_channel"], "slack");
-        assert_eq!(
-            body["notify_target"],
-            "https://hooks.slack.com/services/T/B/X"
-        );
-
-        form.fields[RULE_CHANNEL_FIELD].value = "log".to_string();
-        assert!(!form.is_visible(RULE_TARGET_FIELD));
+        // A reload keeps the selected channel visible even if it vanished.
+        form.set_channel_options(&[], &[]);
+        assert_eq!(form.channel_options.len(), 1);
+        assert_eq!(form.channel_options[0].id, "c2");
     }
 
     #[test]
@@ -12575,13 +12812,10 @@ mod tests {
         form.move_active(1);
         assert_eq!(
             form.active, RULE_SILENCE_FIELD,
-            "hidden target is skipped to the next visible field"
+            "the channels field is followed by the silence field"
         );
         form.move_active(-1);
         assert_eq!(form.active, RULE_CHANNEL_FIELD);
-        form.fields[RULE_CHANNEL_FIELD].value = "webhook".to_string();
-        form.move_active(1);
-        assert_eq!(form.active, RULE_TARGET_FIELD);
 
         form.active = RULE_FILTER_OP_START + api::RULE_FILTER_KEYS.len() - 1;
         form.move_active(1);

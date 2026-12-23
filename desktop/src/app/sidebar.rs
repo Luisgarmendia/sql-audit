@@ -9,6 +9,7 @@ use gpui::{
     Svg, Window,
 };
 
+use super::health_view::HealthCounts;
 use super::View;
 use crate::api::Incident;
 use crate::theme::{self, theme};
@@ -92,13 +93,27 @@ pub fn badge_text(count: usize) -> Option<String> {
     }
 }
 
-/// Red count pill; on the collapsed rail it sits on the icon's corner.
-pub fn badge(text: String, overlay: bool) -> Div {
+/// Count pill of the Agentes item (warn + critical agents); red only when one
+/// of them is critical.
+pub fn health_badge(counts: &HealthCounts) -> Option<(String, bool)> {
+    badge_text(counts.total()).map(|text| (text, counts.critical > 0))
+}
+
+pub fn health_tip(tip: String, counts: &HealthCounts) -> String {
+    if counts.total() == 0 {
+        tip
+    } else {
+        format!("{tip} · {}", counts.summary())
+    }
+}
+
+/// Count pill; on the collapsed rail it sits on the icon's corner.
+pub fn badge_colored(text: String, overlay: bool, color: u32) -> Div {
     let pill = div()
         .flex_none()
         .px(px(5.0))
         .rounded_full()
-        .bg(rgb(theme().danger))
+        .bg(rgb(color))
         .text_size(px(9.5))
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(rgb(0xffffff))
@@ -264,5 +279,46 @@ mod tests {
         std::fs::write(&path, "garbage").unwrap();
         assert!(!load_collapsed(&path));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn agents_badge_counts_unhealthy_agents_and_is_red_only_with_critical() {
+        use super::super::health_view::HealthCounts;
+        assert_eq!(health_badge(&HealthCounts::default()), None);
+        assert_eq!(
+            health_badge(&HealthCounts {
+                warn: 2,
+                critical: 0
+            }),
+            Some(("2".to_string(), false))
+        );
+        assert_eq!(
+            health_badge(&HealthCounts {
+                warn: 1,
+                critical: 1
+            }),
+            Some(("2".to_string(), true))
+        );
+        assert_eq!(
+            health_badge(&HealthCounts {
+                warn: 120,
+                critical: 0
+            }),
+            Some(("99+".to_string(), false))
+        );
+        assert_eq!(
+            health_tip(
+                "Agentes (5)".to_string(),
+                &HealthCounts {
+                    warn: 1,
+                    critical: 1
+                }
+            ),
+            "Agentes (5) · 1 crítico · 1 advertencia"
+        );
+        assert_eq!(
+            health_tip("Agentes (5)".to_string(), &HealthCounts::default()),
+            "Agentes (5)"
+        );
     }
 }
