@@ -5,6 +5,7 @@
 //!
 //! Modules that depend on GPUI stay in the binary targets.
 
+pub mod alerts;
 pub mod api;
 pub mod auth;
 pub mod backup;

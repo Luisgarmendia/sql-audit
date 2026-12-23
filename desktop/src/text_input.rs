@@ -51,6 +51,8 @@ pub enum FieldId {
     Report(usize),
     /// Comment field of the decision form.
     ReportComment,
+    /// Field of the recommended-alarm activation panel.
+    Template(usize),
 }
 
 /// What [`TextField`] needs to draw a field. Offsets are into `shown`, which

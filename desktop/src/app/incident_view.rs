@@ -764,6 +764,8 @@ impl ControlPlane {
         } else {
             String::new()
         };
+        let mut rule_text = vec![format!("filtro: {}", detail.rule.filter.summary())];
+        rule_text.extend(detail.rule.conditions.texts(&format::zone_label()));
         let notified = match detail.notified_at.as_deref() {
             Some(at) => format!(
                 "notificada por {} · {}{silence}",
@@ -833,6 +835,7 @@ impl ControlPlane {
                 header.child(muted_line(&since_line))
             })
             .child(muted_line(&format!("{peak} · {window}")))
+            .child(muted_line(&rule_text.join(" · ")))
             .child(muted_line(&notified))
     }
 

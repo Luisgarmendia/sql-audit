@@ -169,6 +169,11 @@ macro_rules! field_slot {
                 )),
                 _ => None,
             },
+            FieldId::Template(i) => $this
+                .recommended
+                .panel
+                .$as()
+                .and_then(|panel| $mini(&$($m)? panel.form.fields, i)),
             FieldId::ReportComment => $this.reports.decision_form.$as().map(|form| {
                 let opts = EditOpts {
                     max_chars: Some(crate::api::MAX_REPORT_DECISION_COMMENT_CHARS),
@@ -254,6 +259,10 @@ impl ControlPlane {
         if let Some(form) = &self.form {
             return (!form.submitting && form.field_type(form.active) == FieldType::Text)
                 .then_some(FieldId::Form(form.active));
+        }
+        if let Some(panel) = self.activation_panel() {
+            return (!panel.submitting && matches!(panel.focus, crate::alerts::Focus::Text(_)))
+                .then_some(FieldId::Template(panel.form.fields.active));
         }
         if self.view == View::Databases {
             if let Some(form) = &self.tables.follow_form {
@@ -549,6 +558,7 @@ impl ControlPlane {
             }
             FieldId::IncidentNote => self.clear_incident_note_error(),
             FieldId::Report(_) => {}
+            FieldId::Template(_) => self.activation_edited(cx),
             FieldId::ReportComment => {
                 if let Some(form) = self.reports.decision_form.as_mut() {
                     form.error = None;
