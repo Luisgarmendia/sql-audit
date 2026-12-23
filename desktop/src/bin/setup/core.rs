@@ -8,13 +8,16 @@ use std::sync::mpsc;
 use crate::args::Args;
 use crate::conf::Conf;
 use crate::discovery::AgentOutput;
+use crate::instance_suffix;
 use crate::log;
 use crate::payload;
 
+/// Common root of the per-instance install directories (`<root>\<suffix>`); the agent
+/// (`agent-bin install`) uses the same layout when no directory is given.
 #[cfg(windows)]
-pub const DEFAULT_INSTALL_DIR: &str = r"C:\Program Files\SQL Audit Platform\agent";
+pub const DEFAULT_INSTALL_ROOT: &str = r"C:\Program Files\SQL Audit Platform\agent";
 #[cfg(not(windows))]
-pub const DEFAULT_INSTALL_DIR: &str = "/opt/sql-audit-platform/agent";
+pub const DEFAULT_INSTALL_ROOT: &str = "/opt/sql-audit-platform/agent";
 
 pub const AGENT_BIN: &str = if cfg!(windows) {
     "agent-bin.exe"
@@ -53,10 +56,28 @@ impl Session {
     }
 }
 
-pub fn install_dir_from_args(args: &Args) -> PathBuf {
-    args.install_dir
-        .clone()
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_INSTALL_DIR))
+/// Install directory: `/installdir` when given, else the one of `instance_id` under the
+/// common root, so installing another instance never reuses (or replaces) this one.
+pub fn install_dir_from_args(args: &Args, instance_id: Option<&str>) -> PathBuf {
+    if let Some(dir) = &args.install_dir {
+        return dir.clone();
+    }
+    match instance_id.and_then(instance_suffix::service_suffix) {
+        Some(suffix) => Path::new(DEFAULT_INSTALL_ROOT).join(suffix),
+        None => PathBuf::from(DEFAULT_INSTALL_ROOT),
+    }
+}
+
+/// Windows service name shown to the user (`SqlAuditAgent$<suffix>`).
+pub fn service_label(instance_id: Option<&str>) -> String {
+    instance_id
+        .and_then(instance_suffix::windows_service_name)
+        .unwrap_or_else(|| format!("{}<instance>", instance_suffix::SERVICE_PREFIX))
+}
+
+/// `INSTANCE_ID` of the (edited) agent.conf.
+pub fn instance_id_of(conf: &Conf) -> Option<String> {
+    conf.get("INSTANCE_ID").filter(|id| !id.trim().is_empty())
 }
 
 /// Copies the run log to `<INSTALL_DIR>\logs\agent-setup.log` (never fails the install).
@@ -269,4 +290,67 @@ pub fn install_args(session: &Session, install_dir: Option<&Path>) -> Vec<String
         args.push(dir.display().to_string());
     }
     args
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args_with_dir(dir: Option<&str>) -> Args {
+        let mut argv = vec!["/quiet".to_string()];
+        if let Some(d) = dir {
+            argv.push(format!("/installdir={d}"));
+        }
+        crate::args::parse(&argv).unwrap()
+    }
+
+    #[test]
+    fn default_install_dir_is_per_instance_under_the_common_root() {
+        let a = install_dir_from_args(&args_with_dir(None), Some("sql-01"));
+        let b = install_dir_from_args(&args_with_dir(None), Some("sql-02"));
+        assert_eq!(a, Path::new(DEFAULT_INSTALL_ROOT).join("sql-01"));
+        assert_ne!(a, b);
+        // Unsafe characters never reach the path.
+        let odd = install_dir_from_args(&args_with_dir(None), Some("Sql.01\\x"));
+        assert!(odd.starts_with(DEFAULT_INSTALL_ROOT));
+        let leaf = odd.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(leaf
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-' || c == b'_'));
+    }
+
+    #[test]
+    fn an_explicit_install_dir_wins_and_no_instance_falls_back_to_the_root() {
+        let args = args_with_dir(Some("D:/custom"));
+        assert_eq!(
+            install_dir_from_args(&args, Some("sql-01")),
+            PathBuf::from("D:/custom")
+        );
+        assert_eq!(
+            install_dir_from_args(&args_with_dir(None), None),
+            PathBuf::from(DEFAULT_INSTALL_ROOT)
+        );
+        assert_eq!(
+            install_dir_from_args(&args_with_dir(None), Some("")),
+            PathBuf::from(DEFAULT_INSTALL_ROOT)
+        );
+    }
+
+    #[test]
+    fn service_label_names_the_per_instance_service() {
+        assert_eq!(service_label(Some("sql-01")), "SqlAuditAgent$sql-01");
+        assert_eq!(service_label(None), "SqlAuditAgent$<instance>");
+    }
+
+    #[test]
+    fn install_args_pass_the_directory_only_when_given() {
+        let session = Session {
+            dir: PathBuf::from("/tmp/x"),
+        };
+        let a = install_args(&session, None);
+        assert_eq!(a[0], "install");
+        assert!(!a.contains(&"--install-dir".to_string()));
+        let b = install_args(&session, Some(Path::new("/opt/a/sql-01")));
+        assert_eq!(b[b.len() - 2..], ["--install-dir", "/opt/a/sql-01"]);
+    }
 }

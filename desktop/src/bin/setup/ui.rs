@@ -12,7 +12,7 @@ use gpui::{
 use gpui_platform::application;
 
 use crate::conf::Conf;
-use crate::core::{self, Session, DEFAULT_INSTALL_DIR};
+use crate::core::{self, Session};
 use crate::discovery::{self, Discovery};
 use crate::log;
 use crate::titlebar;
@@ -823,7 +823,9 @@ impl Wizard {
             .gap(px(10.0))
             .child(heading("Welcome"))
             .child(div().text_color(rgb(MUTED)).child(format!(
-                "This wizard installs the SQL Audit Platform Agent as the SqlAuditPlatformAgent Windows service in {DEFAULT_INSTALL_DIR}.",
+                "This wizard installs the SQL Audit Platform Agent of this instance as its own Windows service ({}) in {}. Other instances on this host keep their own service and directory.",
+                core::service_label(core::instance_id_of(&self.conf).as_deref()),
+                self.install_dir.display(),
             )))
             .child(kv("Instance id", get("INSTANCE_ID")))
             .child(kv("Control plane", get("CONTROLD_ADDR")))
@@ -1113,11 +1115,15 @@ impl Wizard {
             .gap(px(10.0))
             .child(heading("Done"))
             .child(div().text_color(rgb(OK)).child("The SQL Audit agent is installed and running."))
-            .child(kv("Service name", "SqlAuditPlatformAgent".into()))
+            .child(kv(
+                "Service name",
+                core::service_label(core::instance_id_of(&self.conf).as_deref()),
+            ))
             .child(kv("Installed to", self.install_dir.display().to_string()))
             .child(self.log_row(cx))
             .child(div().text_color(rgb(MUTED)).child(format!(
-                "To uninstall, open Settings → Apps → Installed apps (Add/Remove Programs) and remove \"SQL Audit Platform Agent\" from {}.",
+                "To uninstall, open Settings → Apps → Installed apps (Add/Remove Programs) and remove \"SQL Audit Platform Agent ({})\" from {}.",
+                core::instance_id_of(&self.conf).unwrap_or_default(),
                 self.install_dir.display()
             )))
     }
@@ -1340,15 +1346,15 @@ mod tests {
     }
 
     #[test]
-    fn default_install_dir_matches_service_layout() {
+    fn default_install_root_matches_service_layout() {
         #[cfg(windows)]
         assert_eq!(
-            crate::core::DEFAULT_INSTALL_DIR,
+            crate::core::DEFAULT_INSTALL_ROOT,
             r"C:\Program Files\SQL Audit Platform\agent"
         );
         #[cfg(not(windows))]
         assert_eq!(
-            crate::core::DEFAULT_INSTALL_DIR,
+            crate::core::DEFAULT_INSTALL_ROOT,
             "/opt/sql-audit-platform/agent"
         );
     }

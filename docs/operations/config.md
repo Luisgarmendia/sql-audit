@@ -138,8 +138,8 @@ Config file location (`agent/crates/agent-bin/src/config.rs:load`): `--config`, 
 | `BUFFER_PATH` | `audit-buffer.dat` | on-disk buffer of unreported events | `agent/crates/agent-bin/src/config.rs:Config::build` |
 | `BUFFER_MAX_MB` | `64` MiB (`BUFFER_MAX_BYTES` default `64 * 1024 * 1024`) | buffer size cap in MiB; the flag/env-only `BUFFER_MAX_BYTES` sets it in bytes and wins | `agent/crates/agent-bin/src/config.rs:Config::build` |
 | `SOURCE` | `mock` | audit source: `mock` or `sqlserver` | `agent/crates/agent-bin/src/config.rs:Config::build` |
-| `SQL_HOST` | `localhost` | SQL Server host | `agent/crates/agent-bin/src/config.rs:build_sql` |
-| `SQL_PORT` | `1433` | SQL Server port; must not be 0 | `agent/crates/agent-bin/src/config.rs:build_sql` |
+| `SQL_HOST` | `localhost` | SQL Server host, or `HOST\INSTANCE` for a named instance (then `SQL_PORT` is required: the SQL Browser is not used and the agent connects to `HOST:<SQL_PORT>`) | `agent/crates/agent-bin/src/config.rs:build_sql` |
+| `SQL_PORT` | `1433` | SQL Server port; must not be 0; mandatory (no default) when `SQL_HOST` is `HOST\INSTANCE` | `agent/crates/agent-bin/src/config.rs:build_sql` |
 | `SQL_AUTH` | `windows` | SQL authentication: `windows` (Windows only) or `sql` | `agent/crates/agent-bin/src/config.rs:build_sql` |
 | `SQL_USER` | unset | SQL login; required with `SQL_AUTH=sql` | `agent/crates/agent-bin/src/config.rs:build_sql` |
 | `SQL_PASSWORD` | unset | SQL password; required with `SQL_AUTH=sql` | `agent/crates/agent-bin/src/config.rs:build_sql` |

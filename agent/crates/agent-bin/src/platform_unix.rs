@@ -1,7 +1,7 @@
 //! Linux (systemd) side of install/uninstall/status.
 
 use crate::install::run_checked;
-use crate::plan;
+use crate::plan::{self, Naming};
 use anyhow::{bail, Context, Result};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -19,8 +19,8 @@ pub struct ServiceInfo {
     pub text: String,
 }
 
-fn unit_path() -> PathBuf {
-    Path::new(UNIT_DIR).join(plan::UNIT_NAME)
+fn unit_path(naming: &Naming) -> PathBuf {
+    Path::new(UNIT_DIR).join(&naming.unit)
 }
 
 fn systemctl(args: &[&str]) -> Result<String> {
@@ -51,35 +51,49 @@ pub fn harden_file(path: &Path, executable: bool) -> Result<()> {
 }
 
 /// Stops and disables the unit when it exists. Returns whether one was present.
-pub fn remove_existing_service() -> Result<bool> {
-    if !unit_path().exists() {
+pub fn remove_existing_service(naming: &Naming) -> Result<bool> {
+    if !unit_path(naming).exists() {
         return Ok(false);
     }
     // A unit that is not running or not enabled is not an error here.
-    let _ = systemctl(&["stop", plan::UNIT_NAME]);
-    let _ = systemctl(&["disable", plan::UNIT_NAME]);
+    let _ = systemctl(&["stop", naming.unit.as_str()]);
+    let _ = systemctl(&["disable", naming.unit.as_str()]);
     Ok(true)
 }
 
+/// Stops the unit (it stays installed) when it exists. Returns whether one was found.
+pub fn stop_service(naming: &Naming) -> Result<bool> {
+    if !unit_path(naming).exists() {
+        return Ok(false);
+    }
+    systemctl(&["stop", naming.unit.as_str()])?;
+    Ok(true)
+}
+
+/// Starts an installed unit.
+pub fn start_service(naming: &Naming) -> Result<()> {
+    systemctl(&["start", naming.unit.as_str()]).map(|_| ())
+}
+
 /// Writes the unit, enables and (re)starts it. Fails unless the service becomes active.
-pub fn register_and_start(dir: &Path) -> Result<()> {
-    let unit = unit_path();
-    fs::write(&unit, plan::systemd_unit(&dir.to_string_lossy()))
+pub fn register_and_start(naming: &Naming, dir: &Path) -> Result<()> {
+    let unit = unit_path(naming);
+    fs::write(&unit, plan::systemd_unit(naming, &dir.to_string_lossy()))
         .with_context(|| format!("writing {}", unit.display()))?;
     fs::set_permissions(&unit, fs::Permissions::from_mode(0o644))
         .with_context(|| format!("setting permissions of {}", unit.display()))?;
     systemctl(&["daemon-reload"])?;
-    systemctl(&["enable", plan::UNIT_NAME])?;
-    systemctl(&["restart", plan::UNIT_NAME])?;
+    systemctl(&["enable", naming.unit.as_str()])?;
+    systemctl(&["restart", naming.unit.as_str()])?;
     let start = Instant::now();
     loop {
-        if service_state()?.running {
+        if service_state(naming)?.running {
             return Ok(());
         }
         if start.elapsed() > WAIT {
             bail!(
                 "the service did not become active; see `journalctl -u {}`",
-                plan::UNIT_NAME
+                naming.unit
             );
         }
         std::thread::sleep(Duration::from_millis(500));
@@ -87,8 +101,8 @@ pub fn register_and_start(dir: &Path) -> Result<()> {
 }
 
 /// Removes the unit file (absent is fine).
-pub fn unregister() -> Result<()> {
-    match fs::remove_file(unit_path()) {
+pub fn unregister(naming: &Naming) -> Result<()> {
+    match fs::remove_file(unit_path(naming)) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e).context("removing the systemd unit"),
@@ -98,12 +112,12 @@ pub fn unregister() -> Result<()> {
 }
 
 /// Install directory recorded in the unit, if any.
-pub fn registered_install_dir() -> Option<PathBuf> {
-    plan::unit_install_dir(&fs::read_to_string(unit_path()).ok()?)
+pub fn registered_install_dir(naming: &Naming) -> Option<PathBuf> {
+    plan::unit_install_dir(&fs::read_to_string(unit_path(naming)).ok()?)
 }
 
-pub fn service_state() -> Result<ServiceInfo> {
-    if !unit_path().exists() {
+pub fn service_state(naming: &Naming) -> Result<ServiceInfo> {
+    if !unit_path(naming).exists() {
         return Ok(ServiceInfo {
             installed: false,
             running: false,
@@ -111,7 +125,7 @@ pub fn service_state() -> Result<ServiceInfo> {
         });
     }
     let out = Command::new("systemctl")
-        .args(["is-active", plan::UNIT_NAME])
+        .args(["is-active", naming.unit.as_str()])
         .output()
         .context("running systemctl")?;
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -123,11 +137,11 @@ pub fn service_state() -> Result<ServiceInfo> {
 }
 
 /// Text to search for the last heartbeat: the recent journal of the unit.
-pub fn recent_log(_dir: &Path) -> Option<String> {
+pub fn recent_log(naming: &Naming, _dir: &Path) -> Option<String> {
     let out = Command::new("journalctl")
         .args([
             "-u",
-            plan::UNIT_NAME,
+            naming.unit.as_str(),
             "-n",
             "300",
             "--no-pager",
@@ -145,8 +159,8 @@ pub fn delete_running_exe(_exe: &Path, _dir: &Path) -> Result<()> {
 }
 
 /// `ExecStart` command line of the installed unit, if the unit exists.
-pub fn existing_binary_path() -> Result<Option<String>> {
-    let unit = match fs::read_to_string(unit_path()) {
+pub fn existing_binary_path(naming: &Naming) -> Result<Option<String>> {
+    let unit = match fs::read_to_string(unit_path(naming)) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e).context("reading the systemd unit"),

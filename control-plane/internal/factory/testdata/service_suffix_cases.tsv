@@ -1,0 +1,17 @@
+# instance id <TAB> expected service suffix. Shared with the Rust agent
+# (agent/crates/agent-bin/src/instance_suffix.rs): both must agree on every row.
+sql-01	sql-01
+inst-01	inst-01
+SQL-01	sql-01-aca38e79
+Sql-01	sql-01-d232b3f9
+sql_01	sql_01
+default	default
+a.b	a_b-108bf50c
+a_b	a_b
+srv.corp.local	srv_corp_local-e1af09ad
+SQLPROD01_INST2	sqlprod01_inst2-4b11bb78
+123456789012345678901234567890ab	123456789012345678901234567890ab
+123456789012345678901234567890abc	12345678901234567890123-42505ab4
+this-is-a-very-long-instance-identifier-0001	this-is-a-very-long-ins-6a819ce2
+this-is-a-very-long-instance-identifier-0002	this-is-a-very-long-ins-69819b4f
+ñandú-1	_and_-1-0091b119

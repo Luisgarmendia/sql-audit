@@ -9,7 +9,7 @@ Allow auditing several SQL Server instances (default + named, e.g. HOST\INST1, H
 - S5 Docs: operations guide explains one service per instance, how to list them (`sc query type= service | findstr SqlAuditAgent`), and upgrade behaviour.
 
 ## Tasks
-- M1 S2,S3,S4,S5 factory install scripts + agent bundle paths + desktop setup + self-update — pending
+- M1 S2,S3,S4,S5 factory install scripts + agent bundle paths + desktop setup + self-update — done (this commit; re-verified: safe migration order, rollback, no overwrite; Windows SCM / systemd not run for real, platform_unix.rs not compiled)
 
 ## Log
 - L1 (S1 question verbatim above)

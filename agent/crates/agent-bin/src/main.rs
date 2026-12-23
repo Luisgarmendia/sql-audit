@@ -10,6 +10,7 @@ mod check;
 mod config;
 mod discover;
 mod install;
+mod instance_suffix;
 mod logfile;
 mod peek;
 mod plan;
@@ -35,6 +36,10 @@ SQL Audit agent
 USAGE:
     agent-bin [FLAGS]                 run in the foreground (until ctrl-c)
     agent-bin service|install|uninstall|status ...
+    agent-bin install --config <file> [--install-dir <dir>] [--skip-check]
+                                      one service per instance: SqlAuditAgent$<suffix>
+    agent-bin uninstall|status [--instance <id>] [--quiet] [--keep-data]
+                                      default: the instance of this install directory
 
 FLAGS:
     --check        diagnose the setup (SQL Server, audit path, controld) and exit
@@ -45,6 +50,7 @@ FLAGS:
     --peek <n>     connect to SQL Server, show the current cursor (or what START_FROM
                    would initialise) and print the next <n> mapped events. Read-only:
                    the cursor is neither advanced nor saved and controld is not contacted
+    --sql-host accepts HOST or HOST\\INSTANCE (named instance: --sql-port is then required)
     --config <file>, --source <mock|sqlserver>, --sql-host, --sql-port, --sql-auth,
     --sql-user, --sql-conn, --sql-trust-cert, --audit-path, --audit-exclude, --poll-seconds,
     --start-from <now|beginning>, --categories, --controld-addr, --instance-id,
