@@ -748,6 +748,92 @@ non-negative integer`). Rows older than 30 days are purged by the retention job.
   the generated T-SQL is served as `text/plain; charset=utf-8` with
   `Cache-Control: no-store` (`tables.go:handleFollowedTablesScript`).
 
+### Management reports
+
+| Method | Path | Access | Handler |
+|---|---|---|---|
+| GET | `/api/reports/principal` | read-only | `handler.go` → `reports.go` `handleReportPrincipal` |
+| GET | `/api/reports/instance` | read-only | `handler.go` → `reports.go` `handleReportInstance` |
+| GET | `/api/reports/risk` | read-only | `handler.go` → `reports.go` `handleReportRisk` |
+| GET | `/api/reports/export` | read-only | `handler.go` → `reports_export.go` `handleReportExport` |
+| GET, POST | `/api/reports/decisions` | read-only (viewer GET; POST is admin-only) | `handler.go` → `reports.go` `handleReportDecisions` |
+| DELETE | `/api/reports/decisions/{id}` | admin | `handler.go` → `reports.go` `handleReportDecisionByID` |
+
+All four report shapes share `from`/`to` (required) and `instance`
+(optional). `from`/`to` accept RFC3339 or `YYYY-MM-DD`; a date-only `from` is
+00:00 UTC and a date-only `to` covers that whole day. The range must be at
+most 366 days and `to` must be after `from`. Unknown query parameters are 400
+`unknown parameter: <name>` (`reports.RejectUnknown`). Every report response
+is `{range, ..., latest_decision}` where `range` has `from`, `to`,
+`previous_from` and `previous_to` (the same-length window immediately before
+`from`) and `latest_decision` is the newest saved decision for the subject or
+`null`.
+
+- **Export (S7).** Query: `kind` (`principal`, `instance`, `risk`,
+`trends`) and `format` (`csv`, `pdf`), plus the same filters as the matching
+report: `principal` for the principal report; `instance` for every kind;
+`preset`, `timezone` and `dba` for the risk report. `trends` uses the instance
+report filters and exports its day/hour series and previous period. A bad or
+missing `kind` is 400 `kind must be one of principal, instance, risk, trends`;
+a bad or missing `format` is 400 `format must be csv or pdf`; the report filter
+errors apply unchanged and unknown parameters are rejected. The response is an
+attachment with `Content-Type` `text/csv; charset=utf-8` or `application/pdf`,
+`Cache-Control: no-store` and
+`Content-Disposition: attachment; filename="<kind>-<from>-<to>.<ext>"` (the UTC
+day of each parsed bound). CSV is UTF-8 with CRLF records and RFC 4180
+quoting: every table starts with a `# <section>` line and a header row, and
+sections are separated by a blank line. Numbers have no grouping separators.
+PDF is A4 portrait, uses Helvetica/Helvetica-Bold with WinAnsi encoding, and
+shows the title `SQL Audit · Informe <kind>`, the range, the filters, the same
+tables with wrapped cells and page breaks, and a `Página N de M` footer.
+
+- **Principal (S2).** Query: `principal` (required; exact value or a Noise
+glob, escaped with the same rules as an exclusion pattern), `from`, `to`,
+`instance`. Errors: 400 `principal is required`, 400
+`principal must be a valid glob pattern`, plus the range errors `from is
+required`, `to is required`, `from must be RFC3339 or YYYY-MM-DD`, `to must be
+RFC3339 or YYYY-MM-DD`, `to must be after from` and `range must be at most 366
+days`. Response: `summary` (`total`, `by_category`, `failed`,
+`successful_logins`, `failed_logins`, `ddl`, `permission`, `admin`,
+`first_seen`, `last_seen`), `top_actions`, `top_objects`, `top_databases`,
+`top_client_hosts`, `by_instance` (`instance_id`, `events`, `failed`,
+`first_seen`, `last_seen`), `trends` and `latest_decision`.
+- **Instance (S3).** Query: `instance` (optional; empty means the whole
+fleet), `from`, `to`. Response: `summary`, `top_principals`, `top_objects`,
+`top_failed_principals`, `top_failed_actions`, `trends`, `latest_decision`
+(subject is the instance id, or `*` when no instance is filtered).
+- **Trends (S5).** `trends` is `{day, hour, previous}`. `day`/`hour` are sparse
+buckets `{t, total, by_category}` in ascending order. `previous` is
+`{total, by_category, change_percent}` for the same-length window before
+`from`; `change_percent` has a `total` key and one key per category, and a
+`null` value means the previous count was zero.
+- **Risk (S4).** Query: `preset` (required), `from`, `to`, `instance`,
+`timezone`, `dba`. `preset` is one of `brute_force_success`,
+`off_hours_permission_change`, `ddl_by_non_dba`, `first_access_sensitive`,
+`xp_cmdshell_use`; a bad or missing preset is 400 `preset must be one of
+brute_force_success, off_hours_permission_change, ddl_by_non_dba,
+first_access_sensitive, xp_cmdshell_use`. `timezone` is an IANA name for the
+off-hours preset (default `America/Mexico_City`, or the host zone when it
+cannot be loaded); a bad one is 400 `timezone must be a valid IANA time zone`.
+`dba` is a comma-separated DBA principal allowlist for `ddl_by_non_dba`
+(default empty, matched case-insensitively). Response: `preset`, `range`,
+`instance`, `rows` (`event_id`, `occurred_at`, `instance_id`, `principal`,
+`client_host`, `object_name`, `action`, `reason`), `total`, `limit` (500) and
+`latest_decision`. `total` counts every match; `rows` keeps at most 500.
+- **Decisions (S6).** `POST` body: `{scope, subject, status, comment,
+range_from, range_to}` (`reportDecisionRequest`). `scope` is `principal`,
+`instance` or `risk`; `status` is `revisado`, `justificado` or
+`requiere_accion`; `subject` is required; `comment` is trimmed and at most 2000
+characters; `range_from`/`range_to` are optional but must be sent together.
+The author is the session display name (or the admin-token label) and
+`created_at` comes from the server clock. `GET` filters by `scope`, `subject`,
+`status`, `pending`, `limit` (default 50, max 200) and `offset`; `pending=true`
+keeps only the latest decision of each subject when it is still
+`requiere_accion` and cannot be combined with `status`. The response is
+`{items, total, limit, offset}`. Validation errors are 400 and leave the stored
+decisions unchanged; `DELETE /api/reports/decisions/{id}` answers 204 or 404
+`report decision not found`.
+
 ### Catch-all
 
 | Method | Path | Access | Handler |
