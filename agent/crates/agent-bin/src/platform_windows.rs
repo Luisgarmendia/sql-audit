@@ -228,7 +228,7 @@ pub fn register_and_start(naming: &Naming, dir: &Path) -> Result<()> {
         .context("setting the service description")?;
     let restart = ServiceAction {
         action_type: ServiceActionType::Restart,
-        delay: Duration::from_secs(60),
+        delay: plan::RECOVERY_DELAY,
     };
     svc.update_failure_actions(ServiceFailureActions {
         reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(24 * 60 * 60)),

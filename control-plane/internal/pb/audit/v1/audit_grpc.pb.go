@@ -25,6 +25,7 @@ const (
 	AuditService_ReportInventory_FullMethodName     = "/audit.v1.AuditService/ReportInventory"
 	AuditService_ReportLogs_FullMethodName          = "/audit.v1.AuditService/ReportLogs"
 	AuditService_FetchConfig_FullMethodName         = "/audit.v1.AuditService/FetchConfig"
+	AuditService_ReportDatabases_FullMethodName     = "/audit.v1.AuditService/ReportDatabases"
 	AuditService_Heartbeat_FullMethodName           = "/audit.v1.AuditService/Heartbeat"
 	AuditService_RenewCertificate_FullMethodName    = "/audit.v1.AuditService/RenewCertificate"
 	AuditService_GetAgentUpdateInfo_FullMethodName  = "/audit.v1.AuditService/GetAgentUpdateInfo"
@@ -49,6 +50,8 @@ type AuditServiceClient interface {
 	ReportLogs(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[ReportLogsBatch, ReportLogsSummary], error)
 	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
 	FetchConfig(ctx context.Context, in *FetchConfigRequest, opts ...grpc.CallOption) (*AuditConfig, error)
+	// Sent after the inventory snapshots of one cycle.
+	ReportDatabases(ctx context.Context, in *ReportDatabasesRequest, opts ...grpc.CallOption) (*ReportDatabasesResponse, error)
 	Heartbeat(ctx context.Context, in *HeartbeatRequest, opts ...grpc.CallOption) (*HeartbeatResponse, error)
 	RenewCertificate(ctx context.Context, in *RenewCertificateRequest, opts ...grpc.CallOption) (*RenewCertificateResponse, error)
 	// Agent self-update: describe and stream the agent binary this control plane
@@ -108,6 +111,16 @@ func (c *auditServiceClient) FetchConfig(ctx context.Context, in *FetchConfigReq
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(AuditConfig)
 	err := c.cc.Invoke(ctx, AuditService_FetchConfig_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *auditServiceClient) ReportDatabases(ctx context.Context, in *ReportDatabasesRequest, opts ...grpc.CallOption) (*ReportDatabasesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReportDatabasesResponse)
+	err := c.cc.Invoke(ctx, AuditService_ReportDatabases_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -181,6 +194,8 @@ type AuditServiceServer interface {
 	ReportLogs(grpc.ClientStreamingServer[ReportLogsBatch, ReportLogsSummary]) error
 	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
 	FetchConfig(context.Context, *FetchConfigRequest) (*AuditConfig, error)
+	// Sent after the inventory snapshots of one cycle.
+	ReportDatabases(context.Context, *ReportDatabasesRequest) (*ReportDatabasesResponse, error)
 	Heartbeat(context.Context, *HeartbeatRequest) (*HeartbeatResponse, error)
 	RenewCertificate(context.Context, *RenewCertificateRequest) (*RenewCertificateResponse, error)
 	// Agent self-update: describe and stream the agent binary this control plane
@@ -208,6 +223,9 @@ func (UnimplementedAuditServiceServer) ReportLogs(grpc.ClientStreamingServer[Rep
 }
 func (UnimplementedAuditServiceServer) FetchConfig(context.Context, *FetchConfigRequest) (*AuditConfig, error) {
 	return nil, status.Error(codes.Unimplemented, "method FetchConfig not implemented")
+}
+func (UnimplementedAuditServiceServer) ReportDatabases(context.Context, *ReportDatabasesRequest) (*ReportDatabasesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReportDatabases not implemented")
 }
 func (UnimplementedAuditServiceServer) Heartbeat(context.Context, *HeartbeatRequest) (*HeartbeatResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Heartbeat not implemented")
@@ -277,6 +295,24 @@ func _AuditService_FetchConfig_Handler(srv interface{}, ctx context.Context, dec
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(AuditServiceServer).FetchConfig(ctx, req.(*FetchConfigRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuditService_ReportDatabases_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReportDatabasesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuditServiceServer).ReportDatabases(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuditService_ReportDatabases_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuditServiceServer).ReportDatabases(ctx, req.(*ReportDatabasesRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -356,6 +392,10 @@ var AuditService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "FetchConfig",
 			Handler:    _AuditService_FetchConfig_Handler,
+		},
+		{
+			MethodName: "ReportDatabases",
+			Handler:    _AuditService_ReportDatabases_Handler,
 		},
 		{
 			MethodName: "Heartbeat",

@@ -156,6 +156,42 @@ message HeartbeatRequest {
   // collection (the agent refreshes it every few minutes and re-sends the cached
   // value in between); absent from older agents and before the first collection.
   AuditSpecState audit_spec_state = 4;
+  // Remote actions this agent can carry out. Empty from agents that predate
+  // them; RESTART is absent when the agent does not run as a service.
+  repeated AgentAction supported_actions = 5;
+  // What happened to the last order this agent handled; absent before any.
+  AgentOrderReport order_report = 6;
+  // Start of the agent process, UTC Unix milliseconds, by the agent's clock.
+  int64 started_unix_ms = 7;
+  // Operating system of the agent's host: "windows" or "linux".
+  string os = 8;
+}
+
+// AgentAction is the closed set of actions controld may order. There is no
+// free-form command.
+enum AgentAction {
+  AGENT_ACTION_UNSPECIFIED = 0;
+  AGENT_ACTION_RESTART = 1;
+  AGENT_ACTION_READ_INVENTORY = 2;
+}
+
+// AgentOrderState is the agent's view of an order.
+enum AgentOrderState {
+  AGENT_ORDER_STATE_UNSPECIFIED = 0;
+  AGENT_ORDER_STATE_RECEIVED = 1;
+  AGENT_ORDER_STATE_DONE = 2;
+}
+
+// AgentOrder is one pending order for the authenticated agent. The id is unique;
+// an agent runs an id at most once.
+message AgentOrder {
+  string id = 1;
+  AgentAction action = 2;
+}
+
+message AgentOrderReport {
+  string id = 1;
+  AgentOrderState state = 2;
 }
 
 // AuditSpecState is the audit configuration SQL Server actually has: the server
@@ -234,6 +270,36 @@ message HeartbeatResponse {
   bool config_changed = 1;
   // Version the agent should apply from its staged update; empty when none.
   string apply_update_version = 2;
+  // Pending, unexpired order for this agent; absent when there is none.
+  AgentOrder order = 3;
+}
+
+// DatabaseState says whether the agent could read a database. It carries no
+// SQL Server error text.
+enum DatabaseState {
+  DATABASE_STATE_UNSPECIFIED = 0;
+  DATABASE_STATE_READ = 1;
+  DATABASE_STATE_NO_PERMISSION = 2;
+  DATABASE_STATE_OFFLINE = 3;
+  // master, tempdb, model and msdb: listed, never read.
+  DATABASE_STATE_SYSTEM = 4;
+  DATABASE_STATE_ERROR = 5;
+}
+
+message DatabaseStatus {
+  string database_name = 1;
+  DatabaseState state = 2;
+}
+
+// ReportDatabasesRequest is the complete list of databases in sys.databases
+// after one inventory cycle; it replaces the previous list of the instance.
+message ReportDatabasesRequest {
+  string instance_id = 1;
+  repeated DatabaseStatus databases = 2;
+}
+
+message ReportDatabasesResponse {
+  uint64 databases = 1;
 }
 
 // RenewCertificateRequest carries a CSR signed by a locally generated agent key.
@@ -288,6 +354,8 @@ service AuditService {
   rpc ReportLogs(stream ReportLogsBatch) returns (ReportLogsSummary);
   // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
   rpc FetchConfig(FetchConfigRequest) returns (AuditConfig);
+  // Sent after the inventory snapshots of one cycle.
+  rpc ReportDatabases(ReportDatabasesRequest) returns (ReportDatabasesResponse);
   rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
   rpc RenewCertificate(RenewCertificateRequest) returns (RenewCertificateResponse);
   // Agent self-update: describe and stream the agent binary this control plane

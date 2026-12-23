@@ -97,6 +97,13 @@ impl AuditService for Mock {
         Err(Status::unimplemented("not used"))
     }
 
+    async fn report_databases(
+        &self,
+        _request: Request<agent_core::pb::ReportDatabasesRequest>,
+    ) -> Result<Response<agent_core::pb::ReportDatabasesResponse>, Status> {
+        Ok(Response::new(Default::default()))
+    }
+
     async fn report_logs(
         &self,
         _: Request<Streaming<ReportLogsBatch>>,

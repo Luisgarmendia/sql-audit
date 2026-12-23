@@ -312,6 +312,11 @@ pub fn sc_create_args(naming: &Naming, dir: &str) -> Vec<String> {
 /// Service account of the Linux unit; also the factory template's (`install-systemd.sh`).
 pub const SERVICE_USER: &str = "sqlaudit";
 
+/// Wait before the Windows service manager starts a stopped agent again, the
+/// same as the systemd unit's `RestartSec` and the factory install script.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const RECOVERY_DELAY: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// systemd unit of an install in `dir`. Its `[Service]` hardening is the factory
 /// template's (pinned by `systemd_unit_test.go`); only `ExecStart` differs because the
 /// installed binary is started through its `service` subcommand.
@@ -510,6 +515,11 @@ pub fn is_root_status(status: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn windows_recovery_waits_as_long_as_systemd() {
+        assert_eq!(super::RECOVERY_DELAY.as_secs(), 5);
+    }
+
     use super::*;
 
     #[test]

@@ -31,6 +31,32 @@ const (
 	defaultSvcAccount = `NT AUTHORITY\SYSTEM`
 )
 
+// ManualCommand is what an operator runs on the agent's server.
+type ManualCommand struct {
+	OS      string `json:"os"`
+	Command string `json:"command"`
+}
+
+// RestartCommands returns the command that restarts the agent of instanceID by
+// hand (elevated PowerShell on Windows, a shell on Linux): the one for os, or
+// both when os is unknown.
+func RestartCommands(instanceID, os string) []ManualCommand {
+	suffix, err := ServiceSuffix(instanceID)
+	if err != nil {
+		return []ManualCommand{}
+	}
+	all := []ManualCommand{
+		{OSWindows, "Restart-Service -Name '" + windowsServicePrefix + suffix + "'"},
+		{OSLinux, "sudo systemctl restart " + linuxServicePrefix + suffix},
+	}
+	for _, c := range all {
+		if c.OS == os {
+			return []ManualCommand{c}
+		}
+	}
+	return all
+}
+
 // ErrUnknownScript is returned by GenerateScript for a script name that does
 // not exist. Invalid option values return a *ValidationError instead.
 var ErrUnknownScript = errors.New("unknown script")
@@ -569,6 +595,8 @@ func genAgentPermissions(g *scriptGen) error {
 	}
 	g.w("-- Permission: VIEW SERVER SECURITY AUDIT on SQL Server 2022 (major version 16) and\n")
 	g.w("-- later; CONTROL SERVER on older versions (they have no narrower permission).\n")
+	g.w("-- Table inventory: CONNECT ANY DATABASE and VIEW ANY DEFINITION on 2022 and later\n")
+	g.w("-- (CONTROL SERVER already covers both on older versions).\n")
 	if sqlAuth {
 		g.w("-- The password below is a placeholder: the stored password is never written here.\n")
 		g.w("-- Replace it with a strong password, then set the same one in agent.conf (SQL_PASSWORD).\n")
@@ -599,7 +627,17 @@ func genAgentPermissions(g *scriptGen) error {
 	g.w("IF NOT EXISTS (SELECT 1 FROM sys.server_permissions AS p\n")
 	g.w("    JOIN sys.server_principals AS sp ON sp.principal_id = p.grantee_principal_id\n")
 	g.w("    WHERE sp.name = @login AND p.permission_name IN (N'VIEW SERVER STATE', N'CONTROL SERVER') AND p.state IN ('G', 'W'))\n")
-	g.w("BEGIN\n    SET @sql = N'GRANT VIEW SERVER STATE TO ' + QUOTENAME(@login) + N';';\n    EXEC (@sql);\nEND\nGO\n")
+	g.w("BEGIN\n    SET @sql = N'GRANT VIEW SERVER STATE TO ' + QUOTENAME(@login) + N';';\n    EXEC (@sql);\nEND\n\n")
+	g.section("Section 4: table inventory of every database")
+	g.w("-- CONNECT ANY DATABASE lets the agent enter each database, including new ones.\n")
+	g.w("-- VIEW ANY DEFINITION exposes metadata of the whole server: table, column and\n")
+	g.w("-- classification names, and also the source code of views, stored procedures,\n")
+	g.w("-- functions and triggers, and the definitions of logins, linked servers and other\n")
+	g.w("-- server objects (not passwords). It does not grant reading table data.\n")
+	g.w("IF @major >= 16\nBEGIN\n")
+	g.w("    SET @sql = N'GRANT CONNECT ANY DATABASE TO ' + QUOTENAME(@login) + N';';\n    EXEC (@sql);\n")
+	g.w("    SET @sql = N'GRANT VIEW ANY DEFINITION TO ' + QUOTENAME(@login) + N';';\n    EXEC (@sql);\n")
+	g.w("END\nGO\n")
 	return nil
 }
 

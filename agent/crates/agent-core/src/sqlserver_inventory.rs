@@ -1,8 +1,9 @@
 //! Read-only SQL Server table inventory: pure row mapping/batching plus the
-//! queries that enumerate online user databases, tables, columns and native
-//! sensitivity classifications.
+//! queries that enumerate databases, tables, columns and native sensitivity
+//! classifications.
 
-use crate::pb::{InventoryBatch, InventoryColumn, InventoryTable};
+use crate::orders::{empty_inventory_state, failed_read_state, listed_state};
+use crate::pb::{DatabaseState, InventoryBatch, InventoryColumn, InventoryTable};
 use crate::sqlserver::{open, run_query, text, SqlConnection};
 use prost::Message;
 use std::collections::{BTreeMap, HashMap};
@@ -21,8 +22,13 @@ const INVENTORY_BATCH_BYTES: usize = 4 * 1024 * 1024;
 /// Bound for the inventory SQL connection and inventory RPC calls.
 pub const INVENTORY_TIMEOUT: Duration = Duration::from_secs(30);
 
-const USER_DATABASES_SQL: &str = "SELECT CAST(name AS nvarchar(128)) AS name \
-    FROM sys.databases WHERE database_id > 4 AND state = 0 ORDER BY name";
+// Every database the login can see in sys.databases (all of them unless VIEW ANY
+// DATABASE was revoked from it).
+const DATABASES_SQL: &str = "SELECT CAST(name AS nvarchar(128)) AS name, \
+    CAST(database_id AS int) AS database_id, CAST(state AS int) AS state, \
+    CAST(ISNULL(HAS_DBACCESS(name), 0) AS int) AS has_access, \
+    CAST(ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(name), 'DATABASE', 'VIEW DEFINITION'), 0) AS int) \
+    AS can_view FROM sys.databases ORDER BY name";
 
 /// One row of the column inventory query for one database.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -282,15 +288,22 @@ async fn read_database_tables(
     Ok(map_inventory(&columns, &classifications))
 }
 
-/// Result of reading one online user database during an inventory cycle.
+/// One database of the instance after an inventory cycle: its tables, or why
+/// there are none to send.
 pub(crate) struct DatabaseInventory {
     pub database_name: String,
-    pub tables: Result<Vec<InventoryTable>, String>,
+    pub tables: Result<Vec<InventoryTable>, DatabaseState>,
 }
 
-/// Connects read-only to SQL Server and reads the inventory of every online
-/// user database. A database query failure is returned per database so the
-/// caller can log it and keep processing the others.
+fn int(row: &Row, column: &str) -> Result<i32, String> {
+    row.try_get::<i32, _>(column)
+        .map_err(|e| format!("column {column}: {e}"))?
+        .ok_or_else(|| format!("column {column} is null"))
+}
+
+/// Connects read-only to SQL Server, lists every database and reads the
+/// inventory of each readable one. A database that cannot be read carries its
+/// state so the others are still processed.
 pub(crate) async fn read_all_inventories(
     conn: &SqlConnection,
     instance_id: &str,
@@ -301,20 +314,45 @@ pub(crate) async fn read_all_inventories(
         .await
         .map_err(|_| "connect timed out".to_string())?
         .map_err(|error| conn.redact(&error))?;
-    let rows = run_query(&mut client, Query::new(USER_DATABASES_SQL))
+    let rows = run_query(&mut client, Query::new(DATABASES_SQL))
         .await
         .map_err(|error| conn.redact(&error))?;
-    let databases = rows
-        .iter()
-        .map(|row| text(row, "name").map(|name| name.unwrap_or_default()))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| conn.redact(&error))?;
-    let mut out = Vec::with_capacity(databases.len());
-    for database in databases {
-        let tables =
-            read_database_tables(&mut client, &database, instance_id, classification_warned)
-                .await
-                .map_err(|error| conn.redact(&error));
+    let mut out = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let database = text(row, "name")?.unwrap_or_default();
+        let listed = listed_state(
+            int(row, "database_id")?,
+            int(row, "state")?,
+            int(row, "has_access")? == 1,
+        );
+        let tables = match listed {
+            Some(state) => Err(state),
+            None => match read_database_tables(
+                &mut client,
+                &database,
+                instance_id,
+                classification_warned,
+            )
+            .await
+            {
+                Ok(tables) if tables.is_empty() => {
+                    match empty_inventory_state(int(row, "can_view")? == 1) {
+                        DatabaseState::Read => Ok(tables),
+                        state => Err(state),
+                    }
+                }
+                Ok(tables) => Ok(tables),
+                Err(error) => {
+                    tracing::warn!(
+                        instance_id = %instance_id,
+                        database = %database,
+                        error = %conn.redact(&error),
+                        "inventory read failed for database; will retry next cycle"
+                    );
+                    Err(failed_read_state(&error))
+                }
+            },
+        };
         out.push(DatabaseInventory {
             database_name: database,
             tables,

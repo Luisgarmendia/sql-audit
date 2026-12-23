@@ -126,3 +126,12 @@ updated but nothing is sent. Every send is recorded in the delivery history (sou
 source id = agent id). The change is retried on the next check only when every channel failed. The
 message carries the instance id, status, reasons
 (Spanish) and, when `--public-url` is set, a link `<public-url>/?view=agents`.
+
+## Remote actions
+
+The console orders `restart` or `read_inventory`; the order travels in the heartbeat
+reply to the agent identified by its certificate. Storage: `agent_orders` (who, when,
+received, done; migration `0033_agent_orders.sql`) and `agents.supported_actions`, `os`,
+`started_at`. The agent records the order id in `remote-order.json` beside its buffer
+before acting, so one id runs once. Operator view:
+`docs/operations/remote-agent-actions.md`.

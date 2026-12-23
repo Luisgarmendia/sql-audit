@@ -10,7 +10,7 @@
 - **S7 Permissions script**: grants what the inventory needs on SQL Server 2022 and later (CONNECT ANY DATABASE, VIEW ANY DEFINITION), explained, idempotent; it never grants reading table data.
 
 ## Tasks
-- [ ] T1 S1-S7 proto, server and agent - worker + verifier - commit:
+- [x] T1 S1-S7 proto, server and agent - worker + verifier - commit:
 - [ ] T2 web - worker - commit:
 - [ ] T3 desktop - worker - commit:
 

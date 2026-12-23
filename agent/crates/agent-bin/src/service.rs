@@ -192,7 +192,7 @@ mod windows {
             .build()
             .context("starting the async runtime")?;
         let handle = *handle;
-        runtime.block_on(runner::run(invocation.config, logs, async move {
+        let stopped = async move {
             handle
                 .set_service_status(status(ServiceState::Running, ServiceExitCode::Win32(0)))
                 .context("reporting Running")?;
@@ -205,7 +205,8 @@ mod windows {
                 .set_service_status(status(ServiceState::StopPending, ServiceExitCode::Win32(0)))
                 .context("reporting StopPending")?;
             Ok(())
-        }))
+        };
+        runtime.block_on(runner::run(invocation.config, logs, stopped, true))
     }
 }
 

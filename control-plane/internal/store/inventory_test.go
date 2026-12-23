@@ -206,9 +206,9 @@ func TestReplaceInventorySnapshotCountsAndReplacement(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := []InventoryDatabase{
-			{InstanceID: "inst1", DatabaseName: "orders", Tables: 2, Columns: 3, UpdatedAt: at1},
-			{InstanceID: "inst1", DatabaseName: "sales", Tables: 1, Columns: 1, UpdatedAt: at2},
-			{InstanceID: "inst2", DatabaseName: "db1", Tables: 1, Columns: 1, UpdatedAt: at2},
+			{InstanceID: "inst1", DatabaseName: "orders", Tables: 2, Columns: 3, UpdatedAt: at1, Status: DatabaseUnknown},
+			{InstanceID: "inst1", DatabaseName: "sales", Tables: 1, Columns: 1, UpdatedAt: at2, Status: DatabaseUnknown},
+			{InstanceID: "inst2", DatabaseName: "db1", Tables: 1, Columns: 1, UpdatedAt: at2, Status: DatabaseUnknown},
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("summaries = %+v, want %+v", got, want)
