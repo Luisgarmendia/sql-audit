@@ -2,7 +2,11 @@ package rules
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -77,141 +81,140 @@ func incidentsFor(t *testing.T, id string, in TemplateInputs, events []shape) in
 	return len(incs)
 }
 
-func TestCatalogTemplatesFireOnRealEventShapes(t *testing.T) {
-	failed := func(principal, host string, n int) shape {
-		return shape{category: "login", action: "LOGIN_FAILED", principal: principal, host: host, failed: true, n: n}
+// observed is a capture of a real SQL Server 2022 audit, read through the
+// agent's mapping (see docs/features/alert-catalog): one entry per user action.
+func observed(t *testing.T) map[string][]shape {
+	t.Helper()
+	data, err := os.ReadFile("testdata/sqlserver2022_observed.json")
+	if err != nil {
+		t.Fatal(err)
 	}
-	login := func(principal, app string) shape {
-		return shape{category: "login", action: "LOGIN_SUCCEEDED", principal: principal, host: "10.0.0.5", app: app}
-	}
-	stmt := func(category, action, statement string) shape {
-		return shape{category: category, action: action, principal: "bob", statement: statement}
-	}
-	member := func(action, role, statement string) shape {
-		return shape{category: "permission", action: action, principal: "bob", object: role, statement: statement}
-	}
-	ssms := "Microsoft SQL Server Management Studio - Query"
-	cases := []struct {
-		id       string
-		accounts []string
-		positive []shape
-		negative []shape
-	}{
-		{id: "brute", positive: []shape{failed("eve", "h1", 5)},
-			negative: []shape{failed("eve", "h1", 4), login("eve", "")}},
-		{id: "spray", positive: []shape{failed("a", "10.0.0.9", 5), failed("b", "10.0.0.9", 5)},
-			negative: []shape{failed("a", "10.0.0.9", 9), failed("b", "10.0.0.8", 1)}},
-		{id: "sa", positive: []shape{login("SA", "")},
-			negative: []shape{login("sa_reports", ""), failed("sa", "h1", 1)}},
-		{id: "xp",
-			positive: []shape{{category: "dml", action: "EXECUTE", principal: "bob", object: "sys.xp_cmdshell", statement: "EXEC xp_cmdshell 'dir'"}},
-			negative: []shape{
-				stmt("admin", "ALTER_SETTINGS", "EXEC sp_configure 'xp_cmdshell', 1"),
-				{category: "dml", action: "EXECUTE", principal: "bob", object: "sys.sp_xp_cmdshell_proxy_account"},
-			}},
-		{id: "sysadmin",
-			positive: []shape{member("ADD_MEMBER", "sysadmin", "ALTER SERVER ROLE [sysadmin] ADD MEMBER [eve]")},
-			negative: []shape{
-				member("ADD_MEMBER", "db_datareader", "ALTER ROLE [db_datareader] ADD MEMBER [sysadmin_ops]"),
-				member("DROP_MEMBER", "sysadmin", "ALTER SERVER ROLE [sysadmin] DROP MEMBER [eve]"),
-			}},
-		{id: "login",
-			positive: []shape{stmt("ddl", "CREATE_OBJECT", "CREATE LOGIN [eve] WITH PASSWORD = '******'")},
-			negative: []shape{
-				stmt("ddl", "CREATE_USER", "CREATE USER [eve] FOR LOGIN [eve]"),
-				stmt("dml", "SELECT", "SELECT 'create login'"),
-				stmt("ddl", "CREATE_PROCEDURE", "CREATE PROCEDURE p AS CREATE LOGIN x WITH PASSWORD = '******'"),
-			}},
-		{id: "audit",
-			positive: []shape{stmt("ddl", "ALTER_OBJECT", "ALTER SERVER AUDIT [SqlAuditPlatform] WITH (STATE = OFF)")},
-			negative: []shape{
-				stmt("ddl", "ALTER_OBJECT", "ALTER SERVER ROLE [auditors] ADD MEMBER [eve]"),
-				stmt("dml", "SELECT", "SELECT * FROM sys.server_audits -- server audit"),
-			}},
-		{id: "drop",
-			positive: []shape{stmt("ddl", "DROP_TABLE", "DROP TABLE dbo.t")},
-			negative: []shape{
-				stmt("ddl", "DROP_VIEW", "DROP VIEW dbo.drop_table"),
-				stmt("ddl", "ALTER_TABLE", "ALTER TABLE dbo.t DROP COLUMN c"),
-			}},
-		{id: "ddl", positive: []shape{{category: "ddl", action: "CREATE_TABLE", principal: "bob", n: 20}},
-			negative: []shape{
-				{category: "ddl", action: "CREATE_TABLE", principal: "bob", n: 19},
-				stmt("dml", "SELECT", "SELECT 1"),
-			}},
-		{id: "config",
-			positive: []shape{stmt("admin", "ALTER_SERVER_STATE", "RECONFIGURE WITH OVERRIDE")},
-			negative: []shape{
-				stmt("dml", "SELECT", "SELECT 'sp_configure'"),
-				stmt("admin", "DBCC", "DBCC CHECKDB"),
-			}},
-		{id: "restore", accounts: []string{`DOM\backup`},
-			positive: []shape{{category: "admin", action: "BACKUP", principal: "eve"}},
-			negative: []shape{
-				{category: "admin", action: "BACKUP", principal: `dom\BACKUP`},
-				{category: "admin", action: "CHECKPOINT", principal: "eve"},
-			}},
-		{id: "linked",
-			positive: []shape{stmt("ddl", "CREATE_OBJECT", "EXEC master.dbo.sp_addlinkedserver @server = N'X'")},
-			negative: []shape{
-				stmt("ddl", "DROP_OBJECT", "EXEC sp_dropserver 'X'"),
-				stmt("dml", "SELECT", "SELECT 'sp_addlinkedserver'"),
-			}},
-		{id: "denied", positive: []shape{{category: "dml", action: "SELECT", principal: "bob", failed: true, n: 20}},
-			negative: []shape{
-				{category: "dml", action: "SELECT", principal: "bob", failed: true, n: 19},
-				stmt("dml", "SELECT", "SELECT 1"),
-			}},
-		{id: "ssms", accounts: []string{"app_web"},
-			positive: []shape{login("App_Web", ssms)},
-			negative: []shape{login("app_web", ".Net SqlClient Data Provider"), login("dba", ssms)}},
-	}
-	var ids []string
-	for _, c := range cases {
-		ids = append(ids, c.id)
-		t.Run(c.id, func(t *testing.T) {
-			in := TemplateInputs{Accounts: c.accounts}
-			if got := incidentsFor(t, c.id, in, c.positive); got != 1 {
-				t.Errorf("positive: %d incidents, want 1", got)
+	var file struct {
+		Variants []struct {
+			Name   string
+			Events []struct {
+				Category, Action, Principal, Object, Application, Statement string
+				ClientHost                                                  string `json:"client_host"`
+				Success                                                     bool
 			}
-			if got := incidentsFor(t, c.id, in, c.negative); got != 0 {
-				t.Errorf("near miss: %d incidents, want 0", got)
+		}
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatal(err)
+	}
+	out := map[string][]shape{}
+	for _, v := range file.Variants {
+		events := []shape{}
+		for _, e := range v.Events {
+			events = append(events, shape{category: e.Category, action: e.Action, principal: e.Principal,
+				host: e.ClientHost, object: e.Object, app: e.Application, statement: e.Statement, failed: !e.Success})
+		}
+		out[v.Name] = events
+	}
+	return out
+}
+
+// Every captured action runs against all the single-event templates at once:
+// each one must open exactly the expected incident and no other.
+func TestCatalogTemplatesOnObservedEvents(t *testing.T) {
+	expected := map[string]string{}
+	want := func(id string, variants ...string) {
+		for _, v := range variants {
+			expected[v] = id
+		}
+	}
+	want("sysadmin", "sys.alter_server_role", "sys.sp_addsrvrolemember", "sys.sp_addsrvrolemember_named",
+		"sys.lower_spaces", "sys.alter_role_dbowner", "sys.sp_addrolemember")
+	want("login", "login.create", "login.create_lower_spaces", "login.create_comment", "login.sp_addlogin",
+		"login.disable", "login.enable", "login.check_policy", "login.default_db", "login.default_language",
+		"login.sp_defaultdb", "login.rename", "login.password_and_unlock", "login.alter_name_spaces",
+		// these four need LOGIN_CHANGE_PASSWORD_GROUP in the audit
+		"pwd.reset", "pwd.own", "pwd.sp_password", "pwd.lower_unlock")
+	want("audit", "audit.alter_audit_on", "audit.alter_audit_off", "audit.alter_audit_lower",
+		"audit.alter_server_spec_on", "audit.alter_server_spec_off", "audit.alter_server_spec_add",
+		"audit.alter_db_spec_on", "audit.alter_db_spec_off", "audit.drop_db_spec", "audit.drop_server_spec",
+		"audit.drop_audit", "audit.platform_spec_off", "audit.platform_audit_off")
+	want("config", "config.reconfigure", "config.reconfigure_override", "config.sys_sp_configure")
+	// SQL Server records the duplicate linked server as a successful CREATE
+	want("linked", "linked.full", "linked.short", "linked.failed_dup")
+	want("ssms", "ssms.plain", "ssms.query")
+	want("sa", "sa.login")
+	want("xp", "xp.exec")
+	want("drop", "drop.table", "drop.table_two", "drop.database")
+	want("restore", "restore.backup_db", "restore.backup_log", "restore.restore", "restore.verifyonly",
+		"restore.near.headeronly")
+
+	captured := observed(t)
+	for v := range expected {
+		if len(captured[v]) == 0 {
+			t.Errorf("%s: no captured events", v)
+		}
+	}
+	accounts := map[string][]string{"restore": {"backup_svc"}, "ssms": {"probe_app"}}
+	for _, variant := range slices.Sorted(maps.Keys(captured)) {
+		t.Run(variant, func(t *testing.T) {
+			f := newFixture(t)
+			ids := map[string]string{}
+			for _, id := range []string{"sa", "xp", "sysadmin", "login", "audit", "drop", "config", "restore", "linked", "ssms"} {
+				rule, err := templateByID(t, id).Rule(TemplateInputs{Accounts: accounts[id]})
+				if err != nil {
+					t.Fatal(err)
+				}
+				created, err := f.s.CreateRule(context.Background(), rule, now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ids[id] = created.ID
+			}
+			f.shapes(captured[variant])
+			if err := engine(f, &recorder{}).Evaluate(context.Background(), now); err != nil {
+				t.Fatal(err)
+			}
+			var fired []string
+			for id, ruleID := range ids {
+				incs, err := f.s.ListIncidents(context.Background(), ruleID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for range incs {
+					fired = append(fired, id)
+				}
+			}
+			slices.Sort(fired)
+			if got := strings.Join(fired, ","); got != expected[variant] {
+				t.Errorf("incidents = %q, want %q", got, expected[variant])
 			}
 		})
 	}
-	var catalog []string
-	for _, tpl := range Catalog() {
-		catalog = append(catalog, tpl.ID)
-	}
-	if !slices.Equal(catalog, ids) {
-		t.Errorf("catalog = %v, want %v", catalog, ids)
-	}
 }
 
-func TestCatalogVariants(t *testing.T) {
-	ev := func(category, action, statement string) []shape {
-		return []shape{{category: category, action: action, principal: "bob", statement: statement}}
+// The counting templates, with one captured action repeated.
+func TestCatalogThresholdsOnObservedEvents(t *testing.T) {
+	captured := observed(t)
+	times := func(variant string, n int) []shape {
+		var out []shape
+		for range n {
+			out = append(out, captured[variant]...)
+		}
+		return out
 	}
-	for name, c := range map[string]struct {
-		id     string
-		events []shape
+	for _, c := range []struct {
+		id, variant string
+		n, want     int
 	}{
-		"drop database":   {"drop", ev("ddl", "DROP_DATABASE", "DROP DATABASE x")},
-		"alter login":     {"login", ev("permission", "CHANGE_PASSWORD", "ALTER LOGIN [a] WITH PASSWORD = '******'")},
-		"drop audit spec": {"audit", ev("ddl", "DROP_OBJECT", "DROP DATABASE AUDIT SPECIFICATION [s]")},
-		"sp_configure":    {"config", ev("admin", "ALTER_SETTINGS", "EXEC sp_configure 'clr enabled', 1")},
-		"restore":         {"restore", ev("admin", "RESTORE", "RESTORE DATABASE x")},
-		"log backup":      {"restore", ev("admin", "BACKUP_LOG", "BACKUP LOG x")},
-		"db_owner":        {"sysadmin", []shape{{category: "permission", action: "ADD_MEMBER", object: "db_owner"}}},
-		"securityadmin":   {"sysadmin", []shape{{category: "permission", action: "ADD_MEMBER", object: "securityadmin"}}},
+		{"brute", "brute.bad_password", 4, 0},
+		{"brute", "brute.bad_password", 5, 1},
+		{"spray", "brute.unknown_login", 9, 0},
+		{"spray", "brute.unknown_login", 10, 1},
+		{"denied", "denied.select", 19, 0},
+		{"denied", "denied.select", 20, 1},
+		// one CREATE TABLE also records ALTER_SCHEMA: it counts once
+		{"ddl", "ddl.create_table", 19, 0},
+		{"ddl", "ddl.create_table", 20, 1},
 	} {
-		t.Run(name, func(t *testing.T) {
-			var in TemplateInputs
-			if c.id == "restore" {
-				in.Accounts = []string{"svc"}
-			}
-			if got := incidentsFor(t, c.id, in, c.events); got != 1 {
-				t.Errorf("%d incidents, want 1", got)
+		t.Run(fmt.Sprintf("%s x%d", c.id, c.n), func(t *testing.T) {
+			if got := incidentsFor(t, c.id, TemplateInputs{}, times(c.variant, c.n)); got != c.want {
+				t.Errorf("%d incidents, want %d", got, c.want)
 			}
 		})
 	}

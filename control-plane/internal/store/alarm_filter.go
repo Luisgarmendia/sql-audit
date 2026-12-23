@@ -73,6 +73,12 @@ type AlarmTextMatch struct {
 	list  bool // the value was an operator array
 }
 
+// AllAlarmText matches text that satisfies every operator, the array form of a
+// filter value. Each operator may appear once.
+func AllAlarmText(ops ...AlarmTextOp) *AlarmTextMatch {
+	return &AlarmTextMatch{Ops: ops, list: true}
+}
+
 // MarshalJSON encodes the match as its plain string, operator object or array.
 func (m AlarmTextMatch) MarshalJSON() ([]byte, error) {
 	switch {

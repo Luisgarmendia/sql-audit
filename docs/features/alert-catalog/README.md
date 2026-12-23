@@ -68,26 +68,72 @@ All windows are 600 s.
 | `spray` | action `LOGIN_FAILED` (counts failures, not distinct users) | client host | 10 | login |
 | `sa` | `LOGIN_SUCCEEDED`, principal `sa` (any case) | instance, client host | 1 | login |
 | `xp` | action `EXECUTE`, object ending in `xp_cmdshell` | principal, instance | 1 | dml |
-| `sysadmin` | `ADD_MEMBER`, object `sysadmin`, `securityadmin` or `db_owner` | principal, instance | 1 | permission |
-| `login` | login create/alter actions, statement contains `create login` or `alter login` | principal, instance | 1 | permission, ddl |
-| `audit` | `ALTER_OBJECT`/`DROP_OBJECT`, statement contains `server audit` or `database audit specification` | principal, instance | 1 | admin, ddl |
-| `drop` | `DROP_TABLE` or `DROP_DATABASE` | principal, instance | 1 | ddl |
-| `ddl` | category `ddl` | principal | 20 | ddl |
-| `config` | category `admin`, statement contains `sp_configure` or `reconfigure` | principal, instance | 1 | admin |
+| `sysadmin` | successful `ADD_MEMBER`, object `sysadmin`, `securityadmin` or `db_owner` | principal, instance | 1 | permission |
+| `login` | successful login create/alter actions; statement contains `login` and `create` or `alter`, not ` user `, and does not start with `create server` | principal, instance | 1 | permission, ddl |
+| `audit` | successful `ALTER_OBJECT`/`DROP_OBJECT`; statement contains `audit` and `server` or `database`, not `server role` | principal, instance | 1 | admin, ddl |
+| `drop` | successful `DROP_TABLE` or `DROP_DATABASE` | principal, instance | 1 | ddl |
+| `ddl` | category `ddl`, action not `ALTER_SCHEMA` | principal | 20 | ddl |
+| `config` | successful, category `admin`, statement contains `sp_configure` or `reconfigure` | principal, instance | 1 | admin |
 | `restore` | `BACKUP`, `BACKUP_LOG` or `RESTORE`, principal not in `accounts` | principal, instance | 1 | admin |
-| `linked` | category `ddl`/`admin`, statement contains `sp_addlinkedserver` | principal, instance | 1 | admin, ddl |
+| `linked` | successful, category `ddl`/`admin`, statement contains `sp_addlinkedserver` | principal, instance | 1 | admin, ddl |
 | `denied` | failed operations, logins included | principal | 20 | none |
 | `ssms` | `LOGIN_SUCCEEDED`, principal in `accounts`, application contains `Management Studio` | principal, client host | 1 | login |
 
+## Evidence
+
+Captured from Microsoft SQL Server 2022 (RTM-CU28) 16.0.4325.4,
+Developer Edition on Linux (the `2022-latest` image). The audit was created
+with the generated `server-audit` and `server-spec` scripts, all categories
+and a Linux `audit_path`; the only extra step was creating the audit folder.
+Rows were read with the agent's `SqlServerSource`, so they went through
+`sqlserver_map.rs`. The events are in
+`control-plane/internal/rules/testdata/sqlserver2022_observed.json` and
+`catalog_test.go` runs them through the engine.
+
+| Action | Arrives as (`action_id`/`class_type`) | Audit group (category) |
+|---|---|---|
+| `ALTER SERVER ROLE ... ADD MEMBER`, `sp_addsrvrolemember` | permission `ADD_MEMBER` `APRL/SG`, object = role | `SERVER_ROLE_MEMBER_CHANGE_GROUP` (permission) |
+| `ALTER ROLE ... ADD MEMBER`, `sp_addrolemember` | permission `ADD_MEMBER` `APRL/RL`, object = role | `DATABASE_ROLE_MEMBER_CHANGE_GROUP` (permission) |
+| `CREATE LOGIN`, `sp_addlogin` | ddl `CREATE_OBJECT` `CR/SL` | `SERVER_PRINCIPAL_CHANGE_GROUP` (permission) |
+| `ALTER LOGIN` disable, enable, policy, defaults, rename | permission, one action per kind (`LGDA`, `LGEA`, `PWPL`, `LGDB`, `LGLG`, `LGNM`) | `SERVER_PRINCIPAL_CHANGE_GROUP` (permission) |
+| password reset, own change, unlock, `sp_password` | permission `PWR`, `PWCS`, `PWU` | `LOGIN_CHANGE_PASSWORD_GROUP` (**not generated**) |
+| `ALTER`/`DROP` audit and audit specifications | ddl `ALTER_OBJECT`/`DROP_OBJECT` `AL`,`DR` / `A`,`SA`,`DA` | `AUDIT_CHANGE_GROUP` (admin) |
+| `RECONFIGURE` | admin `ALTER_SETTINGS` `ALST/SR` | `SERVER_OPERATION_GROUP` (admin) |
+| `sp_configure` | dml `EXECUTE` on `sys.sp_configure`, also when it only reads | `SCHEMA_OBJECT_ACCESS_GROUP` (dml) |
+| `sp_addlinkedserver` | ddl `CREATE_OBJECT` `CR/SR`, plus dml `EXECUTE` rows | `SERVER_OBJECT_CHANGE_GROUP` (admin) |
+| SSMS connection | login `LOGIN_SUCCEEDED`, application name as sent | `SUCCESSFUL_LOGIN_GROUP` (login) |
+
+What the capture showed beyond the names:
+
+- SQL Server masks passwords in `CREATE`/`ALTER LOGIN` as `'******'` and
+  records only the procedure name for `sp_addlogin`, `sp_password` and
+  `sp_addlinkedsrvlogin`.
+- `CREATE USER` and `CREATE SERVER ROLE` also arrive as `CREATE_OBJECT`.
+- A denied statement usually arrives with `success = false`; a denied
+  `sp_configure` still shows a successful `EXECUTE`, and a duplicate
+  `sp_addlinkedserver` a successful `CREATE_OBJECT`.
+- `RESTORE VERIFYONLY` and `HEADERONLY` arrive as `RESTORE`, so `restore`
+  counts them.
+- Temporary tables and table variables produce no event.
+
 ## Limits
 
-- The event shapes of `sysadmin` (role in the object name), `login`, `audit`,
-  `config`, `linked` (statement text) and `ssms` (application name) follow the
-  agent's mapping and SQL Server's documented behaviour, but have not been
-  confirmed against events captured from a real server.
-- Statement conditions match the text as written: extra spaces or comments
-  between words (`CREATE  LOGIN`) are not matched, and `sp_addlogin` is not
-  matched unless SQL Server records it as `CREATE LOGIN`.
+- **Password changes are not audited by the generated scripts**: they need
+  `LOGIN_CHANGE_PASSWORD_GROUP`, which `server-spec` does not add. `login`
+  matches them only when the audit has that group, and the coverage warning
+  cannot tell.
+- Not confirmed: other SQL Server versions and SQL Server on Windows, Windows
+  logins, a real SSMS client (the application names were set by a test client),
+  and `xp` on Windows. On Linux `xp_cmdshell` cannot be enabled; a blocked
+  call was still recorded as `EXECUTE` with `success = true`, so `xp` is
+  unchanged.
+- `login` and `audit` match words in the statement. `login` misses a login
+  whose name or statement contains ` user `; an object whose name contains
+  these words (for example a linked server dropped with `sp_dropserver` and
+  named `audit`) can match by mistake.
+- `sp_configure` without `RECONFIGURE` changes nothing and is not matched.
+- `ddl` does not count `ALTER SCHEMA ... TRANSFER` (its transfer is a
+  permission event).
 - A linked server created with `CREATE SERVER` or from another tool that does
   not call `sp_addlinkedserver` is not matched.
 - `xp` needs the `dml` category because SQL Server Audit reports the execution

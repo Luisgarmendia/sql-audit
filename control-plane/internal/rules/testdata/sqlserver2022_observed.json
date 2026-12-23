@@ -1,0 +1,343 @@
+{"server": "Microsoft SQL Server 2022 (RTM-CU28) 16.0.4325.4 Developer Edition on Linux",
+"variants": [
+ {"name": "sys.alter_server_role", "events": [
+  {"category":"permission","action":"ADD_MEMBER","class_type":"SG","principal":"sa","client_host":"172.17.0.1","object":"sysadmin","application":"probe-app","statement":"ALTER SERVER ROLE [sysadmin] ADD MEMBER [probe_u1]","success":true}]},
+ {"name": "sys.sp_addsrvrolemember", "events": [
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_addsrvrolemember","application":"probe-app","statement":"EXEC sp_addsrvrolemember 'probe_u2', 'sysadmin'","success":true},
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_validname","application":"probe-app","statement":"exec @ret = sys.sp_validname @rolename","success":true},
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_validname","application":"probe-app","statement":"exec @ret = sys.sp_validname @loginame","success":true},
+  {"category":"permission","action":"ADD_MEMBER","class_type":"SG","principal":"sa","client_host":"172.17.0.1","object":"sysadmin","application":"probe-app","statement":"alter server role [sysadmin] add member [probe_u2]","success":true}]},
+ {"name": "sys.sp_addsrvrolemember_named", "events": [
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_addsrvrolemember","application":"probe-app","statement":"EXEC master.sys.sp_addsrvrolemember @loginame = N'probe_u3', @rolename = N'securityadmin'","success":true},
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_validname","application":"probe-app","statement":"exec @ret = sys.sp_validname @rolename","success":true},
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_validname","application":"probe-app","statement":"exec @ret = sys.sp_validname @loginame","success":true},
+  {"category":"permission","action":"ADD_MEMBER","class_type":"SG","principal":"sa","client_host":"172.17.0.1","object":"securityadmin","application":"probe-app","statement":"alter server role [securityadmin] add member [probe_u3]","success":true}]},
+ {"name": "sys.lower_spaces", "events": [
+  {"category":"permission","action":"ADD_MEMBER","class_type":"SG","principal":"sa","client_host":"172.17.0.1","object":"securityadmin","application":"probe-app","statement":"alter   server   role  securityadmin\n add   member  probe_u4","success":true}]},
+ {"name": "sys.alter_role_dbowner", "events": [
+  {"category":"permission","action":"ADD_MEMBER","class_type":"RL","principal":"sa","client_host":"172.17.0.1","object":"db_owner","application":"probe-app","statement":"ALTER ROLE [db_owner] ADD MEMBER [probe_dbu]","success":true}]},
+ {"name": "sys.sp_addrolemember", "events": [
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_addrolemember","application":"probe-app","statement":"EXEC sp_addrolemember 'db_owner', 'probe_dbu2'","success":true},
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_validname","application":"probe-app","statement":"exec @ret = sys.sp_validname @rolename","success":true},
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_validname","application":"probe-app","statement":"exec @ret = sys.sp_validname @membername","success":true},
+  {"category":"permission","action":"ADD_MEMBER","class_type":"RL","principal":"sa","client_host":"172.17.0.1","object":"db_owner","application":"probe-app","statement":"alter role [db_owner] add member [probe_dbu2]","success":true}]},
+ {"name": "sys.near.drop_member", "events": [
+  {"category":"permission","action":"DROP_MEMBER","class_type":"SG","principal":"sa","client_host":"172.17.0.1","object":"sysadmin","application":"probe-app","statement":"ALTER SERVER ROLE [sysadmin] DROP MEMBER [probe_u1]","success":true}]},
+ {"name": "sys.near.sp_dropsrvrolemember", "events": [
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_dropsrvrolemember","application":"probe-app","statement":"EXEC sp_dropsrvrolemember 'probe_u2', 'sysadmin'","success":true},
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_validname","application":"probe-app","statement":"exec @ret = sys.sp_validname @rolename","success":true},
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_validname","application":"probe-app","statement":"exec @ret = sys.sp_validname @loginame","success":true},
+  {"category":"permission","action":"DROP_MEMBER","class_type":"SG","principal":"sa","client_host":"172.17.0.1","object":"sysadmin","application":"probe-app","statement":"alter server role [sysadmin] drop member [probe_u2]","success":true}]},
+ {"name": "sys.near.db_datareader", "events": [
+  {"category":"permission","action":"ADD_MEMBER","class_type":"RL","principal":"sa","client_host":"172.17.0.1","object":"db_datareader","application":"probe-app","statement":"ALTER ROLE [db_datareader] ADD MEMBER [probe_dbu]","success":true}]},
+ {"name": "sys.near.custom_server_role", "events": [
+  {"category":"permission","action":"ADD_MEMBER","class_type":"SG","principal":"sa","client_host":"172.17.0.1","object":"probe_auditors","application":"probe-app","statement":"ALTER SERVER ROLE [probe_auditors] ADD MEMBER [probe_u3]","success":true}]},
+ {"name": "sys.near.literal", "events": []},
+ {"name": "sys.failed", "events": [
+  {"category":"permission","action":"ADD_MEMBER","class_type":"SG","principal":"probe_low","client_host":"172.17.0.1","object":"sysadmin","application":"probe-app","statement":"ALTER SERVER ROLE [sysadmin] ADD MEMBER [probe_low]","success":false}]},
+ {"name": "sys.failed_sp", "events": [
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"probe_low","client_host":"172.17.0.1","object":"sys.sp_addsrvrolemember","application":"probe-app","statement":"EXEC sp_addsrvrolemember 'probe_low', 'sysadmin'","success":true},
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"probe_low","client_host":"172.17.0.1","object":"sys.sp_validname","application":"probe-app","statement":"exec @ret = sys.sp_validname @rolename","success":true},
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"probe_low","client_host":"172.17.0.1","object":"sys.sp_validname","application":"probe-app","statement":"exec @ret = sys.sp_validname @loginame","success":true},
+  {"category":"permission","action":"ADD_MEMBER","class_type":"SG","principal":"probe_low","client_host":"172.17.0.1","object":"sysadmin","application":"probe-app","statement":"alter server role [sysadmin] add member [probe_low]","success":false}]},
+ {"name": "login.create", "events": [
+  {"category":"ddl","action":"CREATE_OBJECT","class_type":"SL","principal":"sa","client_host":"172.17.0.1","object":"probe_new1","application":"probe-app","statement":"CREATE LOGIN [probe_new1] WITH PASSWORD = '******'","success":true}]},
+ {"name": "login.create_lower_spaces", "events": [
+  {"category":"ddl","action":"CREATE_OBJECT","class_type":"SL","principal":"sa","client_host":"172.17.0.1","object":"probe_new2","application":"probe-app","statement":"create    login\n  probe_new2   with password = '******'","success":true}]},
+ {"name": "login.create_comment", "events": [
+  {"category":"ddl","action":"CREATE_OBJECT","class_type":"SL","principal":"sa","client_host":"172.17.0.1","object":"probe_new3","application":"probe-app","statement":"CREATE /* x */ LOGIN probe_new3 WITH PASSWORD = '******'","success":true}]},
+ {"name": "login.sp_addlogin", "events": [
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_addlogin","application":"probe-app","statement":"sp_addlogin","success":true},
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_validname","application":"probe-app","statement":"execute @ret = sys.sp_validname @loginame","success":true},
+  {"category":"ddl","action":"CREATE_OBJECT","class_type":"SL","principal":"sa","client_host":"172.17.0.1","object":"probe_new4","application":"probe-app","statement":"create login [probe_new4] with password = '******', default_database = [master]","success":true}]},
+ {"name": "login.alter_password", "events": []},
+ {"name": "login.own_password", "events": []},
+ {"name": "login.sp_password", "events": [
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_password","application":"probe-app","statement":"sp_password","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.syslogins","application":"probe-app","statement":"if not exists (select * from master.dbo.syslogins where\r\n                   loginname = @loginame and isntname = 0)","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.server_role_members","application":"probe-app","statement":"if not exists (select * from master.dbo.syslogins where\r\n                   loginname = @loginame and isntname = 0)","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.server_principals","application":"probe-app","statement":"if not exists (select * from master.dbo.syslogins where\r\n                   loginname = @loginame and isntname = 0)","success":true},
+  {"category":"dml","action":"SELECT","class_type":"U","principal":"sa","client_host":"172.17.0.1","object":"sys.syspalnames","application":"probe-app","statement":"if not exists (select * from master.dbo.syslogins where\r\n                   loginname = @loginame and isntname = 0)","success":true}]},
+ {"name": "login.disable", "events": [
+  {"category":"permission","action":"DISABLE_LOGIN","class_type":"SL","principal":"sa","client_host":"172.17.0.1","object":"probe_new1","application":"probe-app","statement":"ALTER LOGIN [probe_new1] DISABLE","success":true}]},
+ {"name": "login.enable", "events": [
+  {"category":"permission","action":"ENABLE_LOGIN","class_type":"SL","principal":"sa","client_host":"172.17.0.1","object":"probe_new1","application":"probe-app","statement":"alter  login probe_new1  enable","success":true}]},
+ {"name": "login.check_policy", "events": [
+  {"category":"permission","action":"PASSWORD_POLICY","class_type":"SL","principal":"sa","client_host":"172.17.0.1","object":"probe_new1","application":"probe-app","statement":"ALTER LOGIN [probe_new1] WITH CHECK_POLICY = OFF","success":true}]},
+ {"name": "login.default_db", "events": [
+  {"category":"permission","action":"CHANGE_DEFAULT_DATABASE","class_type":"SL","principal":"sa","client_host":"172.17.0.1","object":"probe_new1","application":"probe-app","statement":"ALTER LOGIN [probe_new1] WITH DEFAULT_DATABASE = probe_db","success":true}]},
+ {"name": "login.default_language", "events": [
+  {"category":"permission","action":"CHANGE_DEFAULT_LANGUAGE","class_type":"SL","principal":"sa","client_host":"172.17.0.1","object":"probe_new1","application":"probe-app","statement":"ALTER LOGIN [probe_new1] WITH DEFAULT_LANGUAGE = us_english","success":true}]},
+ {"name": "login.sp_defaultdb", "events": [
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_defaultdb","application":"probe-app","statement":"EXEC sp_defaultdb 'probe_new4', 'probe_db'","success":true},
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_validname","application":"probe-app","statement":"execute @ret = sys.sp_validname @loginame","success":true},
+  {"category":"permission","action":"CHANGE_DEFAULT_DATABASE","class_type":"SL","principal":"sa","client_host":"172.17.0.1","object":"probe_new4","application":"probe-app","statement":"alter login [probe_new4] with default_database = [probe_db]","success":true}]},
+ {"name": "login.rename", "events": [
+  {"category":"permission","action":"LOGIN_NAME_CHANGE","class_type":"SL","principal":"sa","client_host":"172.17.0.1","object":"probe_new3","application":"probe-app","statement":"ALTER LOGIN [probe_new3] WITH NAME = [probe_new3b]","success":true}]},
+ {"name": "login.password_and_unlock", "events": [
+  {"category":"permission","action":"PASSWORD_POLICY","class_type":"SL","principal":"sa","client_host":"172.17.0.1","object":"probe_new1","application":"probe-app","statement":"ALTER LOGIN [probe_new1] WITH CHECK_POLICY = ON;","success":true}]},
+ {"name": "login.near.drop", "events": [
+  {"category":"ddl","action":"DROP_OBJECT","class_type":"SL","principal":"sa","client_host":"172.17.0.1","object":"probe_new2","application":"probe-app","statement":"DROP LOGIN [probe_new2]","success":true}]},
+ {"name": "login.near.sp_droplogin", "events": [
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_droplogin","application":"probe-app","statement":"EXEC sp_droplogin 'probe_new4'","success":true},
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_validname","application":"probe-app","statement":"execute @ret = sys.sp_validname @loginame","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.syslogins","application":"probe-app","statement":"if (not exists (select * from master.dbo.syslogins where\r\n\t\t\t\t\tloginname = @loginame and isntname = 0))","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.server_role_members","application":"probe-app","statement":"if (not exists (select * from master.dbo.syslogins where\r\n\t\t\t\t\tloginname = @loginame and isntname = 0))","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.server_principals","application":"probe-app","statement":"if (not exists (select * from master.dbo.syslogins where\r\n\t\t\t\t\tloginname = @loginame and isntname = 0))","success":true},
+  {"category":"dml","action":"SELECT","class_type":"U","principal":"sa","client_host":"172.17.0.1","object":"sys.syspalnames","application":"probe-app","statement":"if (not exists (select * from master.dbo.syslogins where\r\n\t\t\t\t\tloginname = @loginame and isntname = 0))","success":true},
+  {"category":"ddl","action":"DROP_OBJECT","class_type":"SL","principal":"sa","client_host":"172.17.0.1","object":"probe_new4","application":"probe-app","statement":"drop login [probe_new4]","success":true}]},
+ {"name": "login.near.create_user", "events": [
+  {"category":"ddl","action":"CREATE_OBJECT","class_type":"SU","principal":"sa","client_host":"172.17.0.1","object":"probe_new1","application":"probe-app","statement":"CREATE USER [probe_new1] FOR LOGIN [probe_new1]","success":true}]},
+ {"name": "login.near.literal", "events": [
+  {"category":"dml","action":"SELECT","class_type":"U","principal":"sa","client_host":"172.17.0.1","object":"dbo.probe_t1","application":"probe-app","statement":"SELECT 'ALTER LOGIN x' AS t FROM dbo.probe_t1","success":true}]},
+ {"name": "login.failed_create", "events": [
+  {"category":"ddl","action":"CREATE_OBJECT","class_type":"SL","principal":"probe_low","client_host":"172.17.0.1","object":"","application":"probe-app","statement":"CREATE LOGIN [probe_evil] WITH PASSWORD = '******'","success":false}]},
+ {"name": "login.failed_alter", "events": []},
+ {"name": "config.sp_configure_adv", "events": [
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_configure","application":"probe-app","statement":"EXEC sp_configure 'show advanced options', 1","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations","application":"probe-app","statement":"if (select value_in_use from sys.configurations where configuration_id = 518) = 1","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations$","application":"probe-app","statement":"if (select value_in_use from sys.configurations where configuration_id = 518) = 1","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations","application":"probe-app","statement":"select @configcount = count(*)\r\n\tfrom sys.configurations\r\n\twhere lower(name collate Latin1_General_CI_AS) like '%' + @configname + '%'\r\n\t\tand (is_advanced = 0 or @show_advance = 1)","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations$","application":"probe-app","statement":"select @configcount = count(*)\r\n\tfrom sys.configurations\r\n\twhere lower(name collate Latin1_General_CI_AS) like '%' + @configname + '%'\r\n\t\tand (is_advanced = 0 or @show_advance = 1)","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations","application":"probe-app","statement":"select @configname = name\r\n\t\tfrom sys.configurations\r\n\t\twhere lower(name collate Latin1_General_CI_AS) like '%' + @configname + '%'\r\n\t\t\tand (is_advanced = 0 or @show_advance = 1)","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations$","application":"probe-app","statement":"select @configname = name\r\n\t\tfrom sys.configurations\r\n\t\twhere lower(name collate Latin1_General_CI_AS) like '%' + @configname + '%'\r\n\t\t\tand (is_advanced = 0 or @show_advance = 1)","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations","application":"probe-app","statement":"select @confignum = configuration_id, @prevvalue = convert(int, isnull(value, value_in_use))\r\n\tfrom  sys.configurations\r\n\twhere (@configvalue = 0 or convert(sql_variant, @configvalue) between minimum ","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations$","application":"probe-app","statement":"select @confignum = configuration_id, @prevvalue = convert(int, isnull(value, value_in_use))\r\n\tfrom  sys.configurations\r\n\twhere (@configvalue = 0 or convert(sql_variant, @configvalue) between minimum ","success":true}]},
+ {"name": "config.reconfigure", "events": [
+  {"category":"admin","action":"ALTER_SETTINGS","class_type":"SR","principal":"sa","client_host":"172.17.0.1","object":"","application":"probe-app","statement":"RECONFIGURE","success":true}]},
+ {"name": "config.reconfigure_override", "events": [
+  {"category":"admin","action":"ALTER_SETTINGS","class_type":"SR","principal":"sa","client_host":"172.17.0.1","object":"","application":"probe-app","statement":"reconfigure   with override","success":true}]},
+ {"name": "config.sys_sp_configure", "events": [
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_configure","application":"probe-app","statement":"EXEC sys.sp_configure N'clr enabled', 1","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations","application":"probe-app","statement":"if (select value_in_use from sys.configurations where configuration_id = 518) = 1","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations$","application":"probe-app","statement":"if (select value_in_use from sys.configurations where configuration_id = 518) = 1","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations","application":"probe-app","statement":"select @configcount = count(*)\r\n\tfrom sys.configurations\r\n\twhere lower(name collate Latin1_General_CI_AS) like '%' + @configname + '%'\r\n\t\tand (is_advanced = 0 or @show_advance = 1)","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations$","application":"probe-app","statement":"select @configcount = count(*)\r\n\tfrom sys.configurations\r\n\twhere lower(name collate Latin1_General_CI_AS) like '%' + @configname + '%'\r\n\t\tand (is_advanced = 0 or @show_advance = 1)","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations","application":"probe-app","statement":"select @configname = name\r\n\t\tfrom sys.configurations\r\n\t\twhere lower(name collate Latin1_General_CI_AS) like '%' + @configname + '%'\r\n\t\t\tand (is_advanced = 0 or @show_advance = 1)","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations$","application":"probe-app","statement":"select @configname = name\r\n\t\tfrom sys.configurations\r\n\t\twhere lower(name collate Latin1_General_CI_AS) like '%' + @configname + '%'\r\n\t\t\tand (is_advanced = 0 or @show_advance = 1)","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations","application":"probe-app","statement":"select @confignum = configuration_id, @prevvalue = convert(int, isnull(value, value_in_use))\r\n\tfrom  sys.configurations\r\n\twhere (@configvalue = 0 or convert(sql_variant, @configvalue) between minimum ","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations$","application":"probe-app","statement":"select @confignum = configuration_id, @prevvalue = convert(int, isnull(value, value_in_use))\r\n\tfrom  sys.configurations\r\n\twhere (@configvalue = 0 or convert(sql_variant, @configvalue) between minimum ","success":true},
+  {"category":"admin","action":"ALTER_SETTINGS","class_type":"SR","principal":"sa","client_host":"172.17.0.1","object":"","application":"probe-app","statement":"RECONFIGURE","success":true}]},
+ {"name": "config.sp_configure_xp", "events": [
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_configure","application":"probe-app","statement":"sp_configure 'xp_cmdshell', 1","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations","application":"probe-app","statement":"if (select value_in_use from sys.configurations where configuration_id = 518) = 1","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations$","application":"probe-app","statement":"if (select value_in_use from sys.configurations where configuration_id = 518) = 1","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations","application":"probe-app","statement":"select @configcount = count(*)\r\n\tfrom sys.configurations\r\n\twhere lower(name collate Latin1_General_CI_AS) like '%' + @configname + '%'\r\n\t\tand (is_advanced = 0 or @show_advance = 1)","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations$","application":"probe-app","statement":"select @configcount = count(*)\r\n\tfrom sys.configurations\r\n\twhere lower(name collate Latin1_General_CI_AS) like '%' + @configname + '%'\r\n\t\tand (is_advanced = 0 or @show_advance = 1)","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations","application":"probe-app","statement":"select @configname = name\r\n\t\tfrom sys.configurations\r\n\t\twhere lower(name collate Latin1_General_CI_AS) like '%' + @configname + '%'\r\n\t\t\tand (is_advanced = 0 or @show_advance = 1)","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations$","application":"probe-app","statement":"select @configname = name\r\n\t\tfrom sys.configurations\r\n\t\twhere lower(name collate Latin1_General_CI_AS) like '%' + @configname + '%'\r\n\t\t\tand (is_advanced = 0 or @show_advance = 1)","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations","application":"probe-app","statement":"select @confignum = configuration_id, @prevvalue = convert(int, isnull(value, value_in_use))\r\n\tfrom  sys.configurations\r\n\twhere (@configvalue = 0 or convert(sql_variant, @configvalue) between minimum ","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations$","application":"probe-app","statement":"select @confignum = configuration_id, @prevvalue = convert(int, isnull(value, value_in_use))\r\n\tfrom  sys.configurations\r\n\twhere (@configvalue = 0 or convert(sql_variant, @configvalue) between minimum ","success":true}]},
+ {"name": "config.near.sp_configure_show", "events": [
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_configure","application":"probe-app","statement":"EXEC sp_configure","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations","application":"probe-app","statement":"if (select value_in_use from sys.configurations where configuration_id = 518) = 1","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations$","application":"probe-app","statement":"if (select value_in_use from sys.configurations where configuration_id = 518) = 1","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations","application":"probe-app","statement":"select name,\r\n\t\t\tconvert(int, minimum) as minimum,\r\n\t\t\tconvert(int, maximum) as maximum,\r\n\t\t\tconvert(int, isnull(value, value_in_use)) as config_value,\r\n\t\t\tconvert(int, value_in_use) as run_value\r\n\t\tf","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations$","application":"probe-app","statement":"select name,\r\n\t\t\tconvert(int, minimum) as minimum,\r\n\t\t\tconvert(int, maximum) as maximum,\r\n\t\t\tconvert(int, isnull(value, value_in_use)) as config_value,\r\n\t\t\tconvert(int, value_in_use) as run_value\r\n\t\tf","success":true}]},
+ {"name": "config.near.sp_configure_read_one", "events": [
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_configure","application":"probe-app","statement":"EXEC sp_configure 'clr enabled'","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations","application":"probe-app","statement":"if (select value_in_use from sys.configurations where configuration_id = 518) = 1","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations$","application":"probe-app","statement":"if (select value_in_use from sys.configurations where configuration_id = 518) = 1","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations","application":"probe-app","statement":"select @configcount = count(*)\r\n\tfrom sys.configurations\r\n\twhere lower(name collate Latin1_General_CI_AS) like '%' + @configname + '%'\r\n\t\tand (is_advanced = 0 or @show_advance = 1)","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations$","application":"probe-app","statement":"select @configcount = count(*)\r\n\tfrom sys.configurations\r\n\twhere lower(name collate Latin1_General_CI_AS) like '%' + @configname + '%'\r\n\t\tand (is_advanced = 0 or @show_advance = 1)","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations","application":"probe-app","statement":"select @configname = name\r\n\t\tfrom sys.configurations\r\n\t\twhere lower(name collate Latin1_General_CI_AS) like '%' + @configname + '%'\r\n\t\t\tand (is_advanced = 0 or @show_advance = 1)","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations$","application":"probe-app","statement":"select @configname = name\r\n\t\tfrom sys.configurations\r\n\t\twhere lower(name collate Latin1_General_CI_AS) like '%' + @configname + '%'\r\n\t\t\tand (is_advanced = 0 or @show_advance = 1)","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations","application":"probe-app","statement":"select name,\r\n\t\t\tconvert(int, minimum) as minimum,\r\n\t\t\tconvert(int, maximum) as maximum,\r\n\t\t\tconvert(int, isnull(value, value_in_use)) as config_value,\r\n\t\t\tconvert(int, value_in_use) as run_value\r\n\t\tf","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.configurations$","application":"probe-app","statement":"select name,\r\n\t\t\tconvert(int, minimum) as minimum,\r\n\t\t\tconvert(int, maximum) as maximum,\r\n\t\t\tconvert(int, isnull(value, value_in_use)) as config_value,\r\n\t\t\tconvert(int, value_in_use) as run_value\r\n\t\tf","success":true}]},
+ {"name": "config.near.literal", "events": [
+  {"category":"dml","action":"SELECT","class_type":"U","principal":"sa","client_host":"172.17.0.1","object":"dbo.probe_t1","application":"probe-app","statement":"SELECT 'sp_configure RECONFIGURE' AS t FROM dbo.probe_t1","success":true}]},
+ {"name": "config.failed_sp", "events": [
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"probe_low","client_host":"172.17.0.1","object":"sys.sp_configure","application":"probe-app","statement":"EXEC sp_configure 'clr enabled', 0","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"probe_low","client_host":"172.17.0.1","object":"sys.configurations","application":"probe-app","statement":"if (select value_in_use from sys.configurations where configuration_id = 518) = 1","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"probe_low","client_host":"172.17.0.1","object":"sys.configurations$","application":"probe-app","statement":"if (select value_in_use from sys.configurations where configuration_id = 518) = 1","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"probe_low","client_host":"172.17.0.1","object":"sys.configurations","application":"probe-app","statement":"select @configcount = count(*)\r\n\tfrom sys.configurations\r\n\twhere lower(name collate Latin1_General_CI_AS) like '%' + @configname + '%'\r\n\t\tand (is_advanced = 0 or @show_advance = 1)","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"probe_low","client_host":"172.17.0.1","object":"sys.configurations$","application":"probe-app","statement":"select @configcount = count(*)\r\n\tfrom sys.configurations\r\n\twhere lower(name collate Latin1_General_CI_AS) like '%' + @configname + '%'\r\n\t\tand (is_advanced = 0 or @show_advance = 1)","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"probe_low","client_host":"172.17.0.1","object":"sys.configurations","application":"probe-app","statement":"select @configname = name\r\n\t\tfrom sys.configurations\r\n\t\twhere lower(name collate Latin1_General_CI_AS) like '%' + @configname + '%'\r\n\t\t\tand (is_advanced = 0 or @show_advance = 1)","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"probe_low","client_host":"172.17.0.1","object":"sys.configurations$","application":"probe-app","statement":"select @configname = name\r\n\t\tfrom sys.configurations\r\n\t\twhere lower(name collate Latin1_General_CI_AS) like '%' + @configname + '%'\r\n\t\t\tand (is_advanced = 0 or @show_advance = 1)","success":true}]},
+ {"name": "config.failed_reconfigure", "events": [
+  {"category":"admin","action":"ALTER_SETTINGS","class_type":"SR","principal":"probe_low","client_host":"172.17.0.1","object":"","application":"probe-app","statement":"RECONFIGURE","success":false}]},
+ {"name": "linked.full", "events": [
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_addlinkedserver","application":"probe-app","statement":"EXEC master.dbo.sp_addlinkedserver @server = N'PROBE_LS1', @srvproduct = N'', @provider = N'MSOLEDBSQL', @datasrc = N'127.0.0.1,1'","success":true},
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_MSaddserver_internal","application":"probe-app","statement":"EXEC @retcode = sys.sp_MSaddserver_internal @server,\r\n\t\t\t\t@srvproduct, @provider, @datasrc, @location, @provstr, @catalog,\r\n\t\t\t\t@linkedstyle, 0","success":true},
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_validname","application":"probe-app","statement":"EXEC @retcode = sys.sp_validname @server","success":true},
+  {"category":"ddl","action":"CREATE_OBJECT","class_type":"SR","principal":"sa","client_host":"172.17.0.1","object":"","application":"probe-app","statement":"EXEC master.dbo.sp_addlinkedserver @server = N'PROBE_LS1', @srvproduct = N'', @provider = N'MSOLEDBSQL', @datasrc = N'127.0.0.1,1'","success":true}]},
+ {"name": "linked.short", "events": [
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_addlinkedserver","application":"probe-app","statement":"exec   sp_addlinkedserver 'PROBE_LS2'","success":true},
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_MSaddserver_internal","application":"probe-app","statement":"EXEC @retcode = sys.sp_MSaddserver_internal @server,\r\n\t\t\t\t@srvproduct, @provider, @datasrc, @location, @provstr, @catalog,\r\n\t\t\t\t@linkedstyle, 0","success":true},
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_validname","application":"probe-app","statement":"EXEC @retcode = sys.sp_validname @server","success":true},
+  {"category":"ddl","action":"CREATE_OBJECT","class_type":"SR","principal":"sa","client_host":"172.17.0.1","object":"","application":"probe-app","statement":"exec   sp_addlinkedserver 'PROBE_LS2'","success":true}]},
+ {"name": "linked.near.addsrvlogin", "events": [
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_addlinkedsrvlogin","application":"probe-app","statement":"sp_addlinkedsrvlogin","success":true},
+  {"category":"ddl","action":"CREATE_OBJECT","class_type":"SL","principal":"sa","client_host":"172.17.0.1","object":"remote_u","application":"probe-app","statement":"sp_addlinkedsrvlogin","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.servers","application":"probe-app","statement":"IF EXISTS (SELECT * FROM sys.linked_logins WHERE\r\n\t\t\tserver_id IN (SELECT server_id FROM sys.servers where name = @rmtsrvname)\r\n\t\t\tAND local_principal_id = @localid)","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.linked_logins","application":"probe-app","statement":"IF EXISTS (SELECT * FROM sys.linked_logins WHERE\r\n\t\t\tserver_id IN (SELECT server_id FROM sys.servers where name = @rmtsrvname)\r\n\t\t\tAND local_principal_id = @localid)","success":true}]},
+ {"name": "linked.near.dropserver", "events": [
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_dropserver","application":"probe-app","statement":"EXEC sp_dropserver 'PROBE_LS2', 'droplogins'","success":true},
+  {"category":"ddl","action":"DROP_OBJECT","class_type":"SR","principal":"sa","client_host":"172.17.0.1","object":"","application":"probe-app","statement":"EXEC sp_dropserver 'PROBE_LS2', 'droplogins'","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.sysoledbusers","application":"probe-app","statement":"if @droplogins is null AND exists (\r\n\t\tSELECT * FROM master.dbo.sysservers s WHERE s.srvname = @server AND\r\n\t\t\t(\texists (select * from master.dbo.sysremotelogins WHERE remoteserverid = s.srvid)\r\n\t\t\tOR","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.linked_logins","application":"probe-app","statement":"if @droplogins is null AND exists (\r\n\t\tSELECT * FROM master.dbo.sysservers s WHERE s.srvname = @server AND\r\n\t\t\t(\texists (select * from master.dbo.sysremotelogins WHERE remoteserverid = s.srvid)\r\n\t\t\tOR","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.sysremotelogins","application":"probe-app","statement":"if @droplogins is null AND exists (\r\n\t\tSELECT * FROM master.dbo.sysservers s WHERE s.srvname = @server AND\r\n\t\t\t(\texists (select * from master.dbo.sysremotelogins WHERE remoteserverid = s.srvid)\r\n\t\t\tOR","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.server_principals","application":"probe-app","statement":"if @droplogins is null AND exists (\r\n\t\tSELECT * FROM master.dbo.sysservers s WHERE s.srvname = @server AND\r\n\t\t\t(\texists (select * from master.dbo.sysremotelogins WHERE remoteserverid = s.srvid)\r\n\t\t\tOR","success":true},
+  {"category":"dml","action":"SELECT","class_type":"U","principal":"sa","client_host":"172.17.0.1","object":"sys.syspalnames","application":"probe-app","statement":"if @droplogins is null AND exists (\r\n\t\tSELECT * FROM master.dbo.sysservers s WHERE s.srvname = @server AND\r\n\t\t\t(\texists (select * from master.dbo.sysremotelogins WHERE remoteserverid = s.srvid)\r\n\t\t\tOR","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.remote_logins","application":"probe-app","statement":"if @droplogins is null AND exists (\r\n\t\tSELECT * FROM master.dbo.sysservers s WHERE s.srvname = @server AND\r\n\t\t\t(\texists (select * from master.dbo.sysremotelogins WHERE remoteserverid = s.srvid)\r\n\t\t\tOR","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.sysservers","application":"probe-app","statement":"if @droplogins is null AND exists (\r\n\t\tSELECT * FROM master.dbo.sysservers s WHERE s.srvname = @server AND\r\n\t\t\t(\texists (select * from master.dbo.sysremotelogins WHERE remoteserverid = s.srvid)\r\n\t\t\tOR","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.servers","application":"probe-app","statement":"if @droplogins is null AND exists (\r\n\t\tSELECT * FROM master.dbo.sysservers s WHERE s.srvname = @server AND\r\n\t\t\t(\texists (select * from master.dbo.sysremotelogins WHERE remoteserverid = s.srvid)\r\n\t\t\tOR","success":true},
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_MSrepl_check_server","application":"probe-app","statement":"EXEC @ret = sp_MSrepl_check_server @server","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.sysservers","application":"probe-app","statement":"if exists (select * from master.dbo.sysservers where UPPER(srvname) = UPPER(@srvname) collate database_default and\r\n            srvstatus & @distributor_bit <> 0)","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.servers","application":"probe-app","statement":"if exists (select * from master.dbo.sysservers where UPPER(srvname) = UPPER(@srvname) collate database_default and\r\n            srvstatus & @distributor_bit <> 0)","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.servers","application":"probe-app","statement":"select @is_linked = is_linked, @server_id = server_id from sys.servers where name = @server","success":true}]},
+ {"name": "linked.near.serveroption", "events": [
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_serveroption","application":"probe-app","statement":"EXEC sp_serveroption 'PROBE_LS1', 'rpc out', 'true'","success":true},
+  {"category":"ddl","action":"ALTER_OBJECT","class_type":"SR","principal":"sa","client_host":"172.17.0.1","object":"","application":"probe-app","statement":"EXEC sp_serveroption 'PROBE_LS1', 'rpc out', 'true'","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.servers","application":"probe-app","statement":"select @is_linked = is_linked from sys.servers where name = @server","success":true}]},
+ {"name": "linked.near.literal", "events": [
+  {"category":"dml","action":"SELECT","class_type":"U","principal":"sa","client_host":"172.17.0.1","object":"dbo.probe_t1","application":"probe-app","statement":"SELECT 'sp_addlinkedserver' AS t FROM dbo.probe_t1","success":true}]},
+ {"name": "linked.failed_dup", "events": [
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_addlinkedserver","application":"probe-app","statement":"EXEC sp_addlinkedserver 'PROBE_LS1'","success":true},
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_MSaddserver_internal","application":"probe-app","statement":"EXEC @retcode = sys.sp_MSaddserver_internal @server,\r\n\t\t\t\t@srvproduct, @provider, @datasrc, @location, @provstr, @catalog,\r\n\t\t\t\t@linkedstyle, 0","success":true},
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_validname","application":"probe-app","statement":"EXEC @retcode = sys.sp_validname @server","success":true},
+  {"category":"ddl","action":"CREATE_OBJECT","class_type":"SR","principal":"sa","client_host":"172.17.0.1","object":"","application":"probe-app","statement":"EXEC sp_addlinkedserver 'PROBE_LS1'","success":true}]},
+ {"name": "linked.failed_perm", "events": [
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"probe_low","client_host":"172.17.0.1","object":"sys.sp_addlinkedserver","application":"probe-app","statement":"EXEC sp_addlinkedserver 'PROBE_LS3'","success":true},
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"probe_low","client_host":"172.17.0.1","object":"sys.sp_MSaddserver_internal","application":"probe-app","statement":"EXEC @retcode = sys.sp_MSaddserver_internal @server,\r\n\t\t\t\t@srvproduct, @provider, @datasrc, @location, @provstr, @catalog,\r\n\t\t\t\t@linkedstyle, 0","success":true},
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"probe_low","client_host":"172.17.0.1","object":"sys.sp_validname","application":"probe-app","statement":"EXEC @retcode = sys.sp_validname @server","success":true},
+  {"category":"ddl","action":"CREATE_OBJECT","class_type":"SR","principal":"probe_low","client_host":"172.17.0.1","object":"","application":"probe-app","statement":"EXEC sp_addlinkedserver 'PROBE_LS3'","success":false}]},
+ {"name": "ssms.plain", "events": [
+  {"category":"login","action":"LOGIN_SUCCEEDED","class_type":"LX","principal":"probe_app","client_host":"172.17.0.1","object":"","application":"Microsoft SQL Server Management Studio","statement":"-- network protocol: TCP/IP","success":true}]},
+ {"name": "ssms.query", "events": [
+  {"category":"login","action":"LOGIN_SUCCEEDED","class_type":"LX","principal":"probe_app","client_host":"172.17.0.1","object":"","application":"Microsoft SQL Server Management Studio - Query","statement":"-- network protocol: TCP/IP","success":true}]},
+ {"name": "ssms.near.other_app", "events": [
+  {"category":"login","action":"LOGIN_SUCCEEDED","class_type":"LX","principal":"probe_app","client_host":"172.17.0.1","object":"","application":".Net SqlClient Data Provider","statement":"-- network protocol: TCP/IP","success":true}]},
+ {"name": "ssms.near.failed", "events": [
+  {"category":"login","action":"LOGIN_FAILED","class_type":"LX","principal":"probe_app","client_host":"172.17.0.1","object":"","application":"Microsoft SQL Server Management Studio","statement":"Login failed for user 'probe_app'. Reason: Password did not match that for the login provided. [CLIENT: 172.17.0.1]","success":false}]},
+ {"name": "brute.bad_password", "events": [
+  {"category":"login","action":"LOGIN_FAILED","class_type":"LX","principal":"probe_u1","client_host":"172.17.0.1","object":"","application":"probe-app","statement":"Login failed for user 'probe_u1'. Reason: Password did not match that for the login provided. [CLIENT: 172.17.0.1]","success":false}]},
+ {"name": "brute.unknown_login", "events": [
+  {"category":"login","action":"LOGIN_FAILED","class_type":"LX","principal":"probe_ghost","client_host":"172.17.0.1","object":"","application":"probe-app","statement":"Login failed for user 'probe_ghost'. Reason: Could not find a login matching the name provided. [CLIENT: 172.17.0.1]","success":false}]},
+ {"name": "sa.login", "events": [
+  {"category":"login","action":"LOGIN_SUCCEEDED","class_type":"LX","principal":"sa","client_host":"172.17.0.1","object":"","application":"probe-app","statement":"-- network protocol: TCP/IP","success":true}]},
+ {"name": "xp.exec", "events": [
+  {"category":"dml","action":"EXECUTE","class_type":"X","principal":"sa","client_host":"172.17.0.1","object":"sys.xp_cmdshell","application":"probe-app","statement":"EXEC xp_cmdshell 'id'","success":true}]},
+ {"name": "drop.table", "events": [
+  {"category":"ddl","action":"DROP_TABLE","class_type":"U","principal":"sa","client_host":"172.17.0.1","object":"dbo.probe_t1","application":"probe-app","statement":"DROP TABLE dbo.probe_t1","success":true}]},
+ {"name": "drop.table_two", "events": [
+  {"category":"ddl","action":"DROP_TABLE","class_type":"U","principal":"sa","client_host":"172.17.0.1","object":"dbo.probe_t2","application":"probe-app","statement":"drop   table if exists dbo.probe_t2, dbo.probe_t3","success":true},
+  {"category":"ddl","action":"DROP_TABLE","class_type":"U","principal":"sa","client_host":"172.17.0.1","object":"dbo.probe_t3","application":"probe-app","statement":"drop   table if exists dbo.probe_t2, dbo.probe_t3","success":true}]},
+ {"name": "drop.temp", "events": []},
+ {"name": "drop.temp_implicit", "events": []},
+ {"name": "drop.table_variable", "events": []},
+ {"name": "drop.near.view", "events": [
+  {"category":"ddl","action":"DROP_VIEW","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"dbo.probe_v","application":"probe-app","statement":"DROP VIEW dbo.probe_v","success":true}]},
+ {"name": "drop.near.failed_table", "events": [
+  {"category":"ddl","action":"DROP_TABLE","class_type":"U","principal":"probe_low","client_host":"172.17.0.1","object":"dbo.probe_secret","application":"probe-app","statement":"DROP TABLE dbo.probe_secret","success":false}]},
+ {"name": "drop.database", "events": [
+  {"category":"ddl","action":"DROP_DATABASE","class_type":"DB","principal":"sa","client_host":"172.17.0.1","object":"probe_drop_db","application":"probe-app","statement":"DROP DATABASE probe_drop_db","success":true}]},
+ {"name": "ddl.create_table", "events": [
+  {"category":"ddl","action":"ALTER_SCHEMA","class_type":"SC","principal":"sa","client_host":"172.17.0.1","object":"dbo","application":"probe-app","statement":"CREATE TABLE dbo.probe_new_t(a int)","success":true},
+  {"category":"ddl","action":"CREATE_TABLE","class_type":"U","principal":"sa","client_host":"172.17.0.1","object":"dbo.probe_new_t","application":"probe-app","statement":"CREATE TABLE dbo.probe_new_t(a int)","success":true}]},
+ {"name": "ddl.near.alter_column", "events": [
+  {"category":"ddl","action":"ALTER_TABLE","class_type":"U","principal":"sa","client_host":"172.17.0.1","object":"dbo.probe_new_t","application":"probe-app","statement":"ALTER TABLE dbo.probe_new_t ADD b int","success":true},
+  {"category":"ddl","action":"ALTER_TABLE","class_type":"U","principal":"sa","client_host":"172.17.0.1","object":"dbo.probe_new_t","application":"probe-app","statement":"ALTER TABLE dbo.probe_new_t DROP COLUMN b","success":true}]},
+ {"name": "restore.backup_db", "events": [
+  {"category":"admin","action":"BACKUP","class_type":"DB","principal":"sa","client_host":"172.17.0.1","object":"probe_db","application":"probe-app","statement":"BACKUP DATABASE probe_db TO DISK = '/var/opt/mssql/data/probe.bak' WITH INIT","success":true}]},
+ {"name": "restore.backup_log", "events": [
+  {"category":"admin","action":"BACKUP_LOG","class_type":"DB","principal":"sa","client_host":"172.17.0.1","object":"probe_db","application":"probe-app","statement":"BACKUP LOG probe_db TO DISK = '/var/opt/mssql/data/probe.trn' WITH INIT","success":true}]},
+ {"name": "restore.restore", "events": [
+  {"category":"admin","action":"RESTORE","class_type":"DB","principal":"sa","client_host":"172.17.0.1","object":"","application":"probe-app","statement":"RESTORE DATABASE probe_restored FROM DISK = '/var/opt/mssql/data/probe.bak' WITH MOVE 'probe_db' TO '/var/opt/mssql/data/probe_r.mdf', MOVE 'probe_db_log' TO '/var/opt/mssql/data/probe_r.ldf'","success":true},
+  {"category":"ddl","action":"CREATE_DATABASE","class_type":"DB","principal":"sa","client_host":"172.17.0.1","object":"","application":"probe-app","statement":"RESTORE DATABASE probe_restored FROM DISK = '/var/opt/mssql/data/probe.bak' WITH MOVE 'probe_db' TO '/var/opt/mssql/data/probe_r.mdf', MOVE 'probe_db_log' TO '/var/opt/mssql/data/probe_r.ldf'","success":true}]},
+ {"name": "restore.verifyonly", "events": [
+  {"category":"admin","action":"RESTORE","class_type":"DB","principal":"sa","client_host":"172.17.0.1","object":"master","application":"probe-app","statement":"RESTORE VERIFYONLY FROM DISK = '/var/opt/mssql/data/probe.bak'","success":true},
+  {"category":"ddl","action":"CREATE_DATABASE","class_type":"DB","principal":"sa","client_host":"172.17.0.1","object":"","application":"probe-app","statement":"RESTORE VERIFYONLY FROM DISK = '/var/opt/mssql/data/probe.bak'","success":true}]},
+ {"name": "restore.near.headeronly", "events": [
+  {"category":"admin","action":"RESTORE","class_type":"DB","principal":"sa","client_host":"172.17.0.1","object":"master","application":"probe-app","statement":"RESTORE HEADERONLY FROM DISK = '/var/opt/mssql/data/probe.bak'","success":true},
+  {"category":"ddl","action":"CREATE_DATABASE","class_type":"DB","principal":"sa","client_host":"172.17.0.1","object":"","application":"probe-app","statement":"RESTORE HEADERONLY FROM DISK = '/var/opt/mssql/data/probe.bak'","success":true}]},
+ {"name": "denied.select", "events": [
+  {"category":"dml","action":"SELECT","class_type":"U","principal":"probe_low","client_host":"172.17.0.1","object":"dbo.probe_secret","application":"probe-app","statement":"SELECT * FROM dbo.probe_secret","success":false}]},
+ {"name": "audit.near.create", "events": [
+  {"category":"ddl","action":"CREATE_OBJECT","class_type":"A","principal":"sa","client_host":"172.17.0.1","object":"probe_audit2","application":"probe-app","statement":"CREATE SERVER AUDIT probe_audit2 TO FILE (FILEPATH = '/var/opt/mssql/data/')","success":true}]},
+ {"name": "audit.near.create_specs", "events": [
+  {"category":"ddl","action":"CREATE_OBJECT","class_type":"SA","principal":"sa","client_host":"172.17.0.1","object":"probe_sspec","application":"probe-app","statement":"CREATE SERVER AUDIT SPECIFICATION probe_sspec FOR SERVER AUDIT probe_audit2 ADD (BACKUP_RESTORE_GROUP)","success":true},
+  {"category":"ddl","action":"CREATE_OBJECT","class_type":"DA","principal":"sa","client_host":"172.17.0.1","object":"probe_dspec","application":"probe-app","statement":"CREATE DATABASE AUDIT SPECIFICATION probe_dspec FOR SERVER AUDIT probe_audit2 ADD (SELECT ON dbo.probe_secret BY public)","success":true}]},
+ {"name": "audit.alter_audit_on", "events": [
+  {"category":"ddl","action":"ALTER_OBJECT","class_type":"A","principal":"sa","client_host":"172.17.0.1","object":"probe_audit2","application":"probe-app","statement":"ALTER SERVER AUDIT probe_audit2 WITH (STATE = ON)","success":true}]},
+ {"name": "audit.alter_audit_off", "events": [
+  {"category":"ddl","action":"ALTER_OBJECT","class_type":"A","principal":"sa","client_host":"172.17.0.1","object":"probe_audit2","application":"probe-app","statement":"ALTER SERVER AUDIT probe_audit2 WITH (STATE = OFF)","success":true}]},
+ {"name": "audit.alter_audit_lower", "events": [
+  {"category":"ddl","action":"ALTER_OBJECT","class_type":"A","principal":"sa","client_host":"172.17.0.1","object":"probe_audit2","application":"probe-app","statement":"alter   server\n audit probe_audit2   with (queue_delay = 2000)","success":true}]},
+ {"name": "audit.alter_server_spec_on", "events": [
+  {"category":"ddl","action":"ALTER_OBJECT","class_type":"SA","principal":"sa","client_host":"172.17.0.1","object":"probe_sspec","application":"probe-app","statement":"ALTER SERVER AUDIT SPECIFICATION probe_sspec WITH (STATE = ON)","success":true}]},
+ {"name": "audit.alter_server_spec_off", "events": [
+  {"category":"ddl","action":"ALTER_OBJECT","class_type":"SA","principal":"sa","client_host":"172.17.0.1","object":"probe_sspec","application":"probe-app","statement":"ALTER SERVER AUDIT SPECIFICATION probe_sspec WITH (STATE = OFF)","success":true}]},
+ {"name": "audit.alter_server_spec_add", "events": [
+  {"category":"ddl","action":"ALTER_OBJECT","class_type":"SA","principal":"sa","client_host":"172.17.0.1","object":"probe_sspec","application":"probe-app","statement":"ALTER SERVER AUDIT SPECIFICATION probe_sspec ADD (DBCC_GROUP)","success":true}]},
+ {"name": "audit.alter_db_spec_on", "events": [
+  {"category":"ddl","action":"ALTER_OBJECT","class_type":"DA","principal":"sa","client_host":"172.17.0.1","object":"probe_dspec","application":"probe-app","statement":"ALTER DATABASE AUDIT SPECIFICATION probe_dspec WITH (STATE = ON)","success":true}]},
+ {"name": "audit.alter_db_spec_off", "events": [
+  {"category":"ddl","action":"ALTER_OBJECT","class_type":"DA","principal":"sa","client_host":"172.17.0.1","object":"probe_dspec","application":"probe-app","statement":"ALTER DATABASE AUDIT SPECIFICATION probe_dspec WITH (STATE = OFF)","success":true}]},
+ {"name": "audit.drop_db_spec", "events": [
+  {"category":"ddl","action":"DROP_OBJECT","class_type":"DA","principal":"sa","client_host":"172.17.0.1","object":"probe_dspec","application":"probe-app","statement":"DROP DATABASE AUDIT SPECIFICATION probe_dspec","success":true}]},
+ {"name": "audit.drop_server_spec", "events": [
+  {"category":"ddl","action":"DROP_OBJECT","class_type":"SA","principal":"sa","client_host":"172.17.0.1","object":"probe_sspec","application":"probe-app","statement":"DROP SERVER AUDIT SPECIFICATION probe_sspec","success":true}]},
+ {"name": "audit.drop_audit", "events": [
+  {"category":"ddl","action":"DROP_OBJECT","class_type":"A","principal":"sa","client_host":"172.17.0.1","object":"probe_audit2","application":"probe-app","statement":"DROP SERVER AUDIT probe_audit2","success":true}]},
+ {"name": "audit.platform_spec_off", "events": [
+  {"category":"ddl","action":"ALTER_OBJECT","class_type":"SA","principal":"sa","client_host":"172.17.0.1","object":"SqlAuditPlatform_Server","application":"probe-app","statement":"ALTER SERVER AUDIT SPECIFICATION SqlAuditPlatform_Server WITH (STATE = OFF)","success":true}]},
+ {"name": "audit.platform_spec_on", "events": []},
+ {"name": "audit.platform_audit_off", "events": [
+  {"category":"ddl","action":"ALTER_OBJECT","class_type":"A","principal":"sa","client_host":"172.17.0.1","object":"SqlAuditPlatform","application":"probe-app","statement":"ALTER SERVER AUDIT SqlAuditPlatform WITH (STATE = OFF)","success":true},
+  {"category":"admin","action":"AUDIT_SESSION_CHANGED","class_type":"A","principal":"sa","client_host":"172.17.0.1","object":"","application":"probe-app","statement":"","success":true}]},
+ {"name": "audit.platform_audit_on", "events": [
+  {"category":"admin","action":"AUDIT_SESSION_CHANGED","class_type":"A","principal":"sa","client_host":"172.17.0.1","object":"","application":"probe-app","statement":"","success":true}]},
+ {"name": "audit.near.select", "events": [
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.server_audits","application":"probe-app","statement":"SELECT name AS server_audit FROM sys.server_audits","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.server_audits$","application":"probe-app","statement":"SELECT name AS server_audit FROM sys.server_audits","success":true},
+  {"category":"dml","action":"SELECT","class_type":"U","principal":"sa","client_host":"172.17.0.1","object":"sys.syspalvalues","application":"probe-app","statement":"SELECT name AS server_audit FROM sys.server_audits","success":true},
+  {"category":"dml","action":"SELECT","class_type":"U","principal":"sa","client_host":"172.17.0.1","object":"sys.syspalnames","application":"probe-app","statement":"SELECT name AS server_audit FROM sys.server_audits","success":true}]},
+ {"name": "audit.near.server_role", "events": [
+  {"category":"permission","action":"ADD_MEMBER","class_type":"SG","principal":"sa","client_host":"172.17.0.1","object":"probe_auditors","application":"probe-app","statement":"ALTER SERVER ROLE [probe_auditors] ADD MEMBER [probe_u4]","success":true}]},
+ {"name": "audit.near.literal_in_ddl", "events": [
+  {"category":"ddl","action":"ALTER_SCHEMA","class_type":"SC","principal":"sa","client_host":"172.17.0.1","object":"dbo","application":"probe-app","statement":"CREATE PROCEDURE dbo.probe_p AS SELECT 'alter server audit'","success":true},
+  {"category":"ddl","action":"CREATE_PROCEDURE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"dbo.probe_p","application":"probe-app","statement":"CREATE PROCEDURE dbo.probe_p AS SELECT 'alter server audit'","success":true}]},
+ {"name": "audit.failed", "events": [
+  {"category":"ddl","action":"ALTER_OBJECT","class_type":"A","principal":"probe_low","client_host":"172.17.0.1","object":"SqlAuditPlatform","application":"probe-app","statement":"ALTER SERVER AUDIT SqlAuditPlatform WITH (STATE = OFF)","success":false}]},
+ {"name": "pwd.reset", "events": [
+  {"category":"permission","action":"RESET_PASSWORD","class_type":"SL","principal":"sa","client_host":"172.17.0.1","object":"probe_pw","application":"probe-app","statement":"ALTER LOGIN [probe_pw] WITH PASSWORD = '******'","success":true}]},
+ {"name": "pwd.own", "events": [
+  {"category":"permission","action":"CHANGE_OWN_PASSWORD","class_type":"SL","principal":"probe_pw","client_host":"172.17.0.1","object":"probe_pw","application":"probe-app","statement":"ALTER LOGIN [probe_pw] WITH PASSWORD = '******' OLD_PASSWORD = '******'","success":true}]},
+ {"name": "pwd.sp_password", "events": [
+  {"category":"dml","action":"EXECUTE","class_type":"P","principal":"sa","client_host":"172.17.0.1","object":"sys.sp_password","application":"probe-app","statement":"sp_password","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.syslogins","application":"probe-app","statement":"if not exists (select * from master.dbo.syslogins where\r\n                   loginname = @loginame and isntname = 0)","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.server_role_members","application":"probe-app","statement":"if not exists (select * from master.dbo.syslogins where\r\n                   loginname = @loginame and isntname = 0)","success":true},
+  {"category":"dml","action":"SELECT","class_type":"V","principal":"sa","client_host":"172.17.0.1","object":"sys.server_principals","application":"probe-app","statement":"if not exists (select * from master.dbo.syslogins where\r\n                   loginname = @loginame and isntname = 0)","success":true},
+  {"category":"dml","action":"SELECT","class_type":"U","principal":"sa","client_host":"172.17.0.1","object":"sys.syspalnames","application":"probe-app","statement":"if not exists (select * from master.dbo.syslogins where\r\n                   loginname = @loginame and isntname = 0)","success":true},
+  {"category":"permission","action":"RESET_PASSWORD","class_type":"SL","principal":"sa","client_host":"172.17.0.1","object":"probe_pw","application":"probe-app","statement":"alter login [probe_pw] with password = '******'","success":true}]},
+ {"name": "pwd.lower_unlock", "events": [
+  {"category":"permission","action":"UNLOCK_ACCOUNT","class_type":"SL","principal":"sa","client_host":"172.17.0.1","object":"probe_pw","application":"probe-app","statement":"alter   login  probe_pw with password = '******' unlock","success":true}]},
+ {"name": "pwd.failed", "events": [
+  {"category":"login","action":"LOGIN_FAILED","class_type":"LX","principal":"probe_app_x","client_host":"172.17.0.1","object":"","application":"probe-app","statement":"Login failed for user 'probe_app_x'. Reason: Could not find a login matching the name provided. [CLIENT: 172.17.0.1]","success":false}]},
+ {"name": "pwd.failed_perm", "events": [
+  {"category":"permission","action":"RESET_PASSWORD","class_type":"SL","principal":"probe_pw","client_host":"172.17.0.1","object":"probe_u1","application":"probe-app","statement":"ALTER LOGIN [probe_u1] WITH PASSWORD = '******'","success":false}]},
+ {"name": "near.user_without_login", "events": [
+  {"category":"ddl","action":"CREATE_OBJECT","class_type":"SU","principal":"sa","client_host":"172.17.0.1","object":"probe_nologin","application":"probe-app","statement":"CREATE USER probe_nologin WITHOUT LOGIN","success":true}]},
+ {"name": "near.user_for_login", "events": [
+  {"category":"ddl","action":"CREATE_OBJECT","class_type":"SU","principal":"sa","client_host":"172.17.0.1","object":"probe_appu","application":"probe-app","statement":"create   user probe_appu   for login probe_app","success":true}]},
+ {"name": "near.alter_user_login", "events": [
+  {"category":"ddl","action":"ALTER_OBJECT","class_type":"SU","principal":"sa","client_host":"172.17.0.1","object":"probe_appu","application":"probe-app","statement":"ALTER USER probe_appu WITH LOGIN = probe_u4","success":true}]},
+ {"name": "near.drop_user", "events": [
+  {"category":"ddl","action":"DROP_OBJECT","class_type":"SU","principal":"sa","client_host":"172.17.0.1","object":"probe_appu","application":"probe-app","statement":"DROP USER probe_appu","success":true}]},
+ {"name": "near.server_role_create", "events": [
+  {"category":"ddl","action":"CREATE_OBJECT","class_type":"SG","principal":"sa","client_host":"172.17.0.1","object":"probe_loginaudit","application":"probe-app","statement":"CREATE SERVER ROLE probe_loginaudit","success":true}]},
+ {"name": "near.server_role_drop", "events": [
+  {"category":"ddl","action":"DROP_OBJECT","class_type":"SG","principal":"sa","client_host":"172.17.0.1","object":"probe_loginaudit","application":"probe-app","statement":"DROP SERVER ROLE probe_loginaudit","success":true}]},
+ {"name": "ddl.create_schema", "events": [
+  {"category":"permission","action":"IMPERSONATE","class_type":"SU","principal":"sa","client_host":"172.17.0.1","object":"dbo","application":"probe-app","statement":"CREATE SCHEMA probe_s","success":true},
+  {"category":"ddl","action":"CREATE_SCHEMA","class_type":"SC","principal":"sa","client_host":"172.17.0.1","object":"probe_s","application":"probe-app","statement":"CREATE SCHEMA probe_s","success":true}]},
+ {"name": "ddl.schema_transfer", "events": [
+  {"category":"ddl","action":"ALTER_SCHEMA","class_type":"SC","principal":"sa","client_host":"172.17.0.1","object":"probe_s","application":"probe-app","statement":"ALTER SCHEMA probe_s TRANSFER dbo.probe_new_t","success":true},
+  {"category":"permission","action":"TRANSFER","class_type":"U","principal":"sa","client_host":"172.17.0.1","object":"dbo.probe_new_t","application":"probe-app","statement":"ALTER SCHEMA probe_s TRANSFER dbo.probe_new_t","success":true}]},
+ {"name": "ddl.schema_authorization", "events": [
+  {"category":"permission","action":"TAKE_OWNERSHIP","class_type":"SC","principal":"sa","client_host":"172.17.0.1","object":"probe_s","application":"probe-app","statement":"ALTER AUTHORIZATION ON SCHEMA::probe_s TO probe_dbu","success":true},
+  {"category":"permission","action":"IMPERSONATE","class_type":"SU","principal":"sa","client_host":"172.17.0.1","object":"probe_dbu","application":"probe-app","statement":"ALTER AUTHORIZATION ON SCHEMA::probe_s TO probe_dbu","success":true}]},
+ {"name": "login.alter_name_spaces", "events": [
+  {"category":"permission","action":"LOGIN_NAME_CHANGE","class_type":"SL","principal":"sa","client_host":"172.17.0.1","object":"probe_u4","application":"probe-app","statement":"alter\n   login   probe_u4   with name = probe_u4b","success":true}]}
+]}

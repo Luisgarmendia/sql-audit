@@ -225,7 +225,7 @@ func Catalog() []Template {
 				"A member was added to sysadmin, securityadmin or db_owner.",
 			},
 			Categories: by("permission"),
-			Filter: store.AlarmFilter{Action: "ADD_MEMBER",
+			Filter: store.AlarmFilter{Action: "ADD_MEMBER", Success: &succeeded,
 				Object: oneOf("sysadmin", "securityadmin", "db_owner")},
 			GroupBy: by("principal", "instance_id"), Threshold: 1, WindowSeconds: window,
 		},
@@ -234,18 +234,26 @@ func Catalog() []Template {
 			Name:     Localized{"Creación o cambio de un login", "Login created or altered"},
 			Severity: "medium",
 			Explanation: Localized{
-				"Se ejecutó CREATE LOGIN o ALTER LOGIN.",
-				"CREATE LOGIN or ALTER LOGIN was executed.",
+				"Se ejecutó CREATE LOGIN o ALTER LOGIN. Los cambios de contraseña solo se ven si la auditoría incluye LOGIN_CHANGE_PASSWORD_GROUP, que el script generado no agrega.",
+				"CREATE LOGIN or ALTER LOGIN was executed. Password changes are only seen when the audit includes LOGIN_CHANGE_PASSWORD_GROUP, which the generated script does not add.",
 			},
 			Categories: by("permission", "ddl"),
 			Filter: store.AlarmFilter{
-				// the class type of a login leaves its CREATE/ALTER name open
+				Success: &succeeded,
+				// SQL logins arrive as CREATE_OBJECT, like users and server roles
 				ActionMatch: oneOf("CREATE_LOGIN", "CREATE_OBJECT", "ALTER_LOGIN", "ALTER_OBJECT",
 					"CHANGE_PASSWORD", "CHANGE_OWN_PASSWORD", "RESET_PASSWORD", "RESET_OWN_PASSWORD",
 					"DISABLE_LOGIN", "ENABLE_LOGIN", "LOGIN_NAME_CHANGE", "CHANGE_DEFAULT_DATABASE",
 					"CHANGE_DEFAULT_LANGUAGE", "PASSWORD_POLICY", "PASSWORD_EXPIRATION",
 					"MUST_CHANGE_PASSWORD", "UNLOCK_ACCOUNT"),
-				Statement: containsAny("create login", "alter login"),
+				// no fixed phrase: the statement keeps the spaces and comments as
+				// typed. CREATE/ALTER USER and SERVER ROLE also mention logins.
+				Statement: store.AllAlarmText(
+					store.AlarmTextOp{Contains: ptr("login")},
+					store.AlarmTextOp{ContainsAny: []string{"create", "alter"}},
+					store.AlarmTextOp{NotContains: ptr(" user ")},
+					store.AlarmTextOp{NotPrefix: ptr("create server")},
+				),
 			},
 			GroupBy: by("principal", "instance_id"), Threshold: 1, WindowSeconds: window,
 		},
@@ -259,8 +267,12 @@ func Catalog() []Template {
 			},
 			Categories: by("admin", "ddl"),
 			Filter: store.AlarmFilter{
-				ActionMatch: oneOf("ALTER_OBJECT", "DROP_OBJECT"),
-				Statement:   containsAny("server audit", "database audit specification"),
+				ActionMatch: oneOf("ALTER_OBJECT", "DROP_OBJECT"), Success: &succeeded,
+				Statement: store.AllAlarmText(
+					store.AlarmTextOp{Contains: ptr("audit")},
+					store.AlarmTextOp{ContainsAny: []string{"server", "database"}},
+					store.AlarmTextOp{NotContains: ptr("server role")},
+				),
 			},
 			GroupBy: by("principal", "instance_id"), Threshold: 1, WindowSeconds: window,
 		},
@@ -273,7 +285,7 @@ func Catalog() []Template {
 				"DROP TABLE or DROP DATABASE was executed.",
 			},
 			Categories: by("ddl"),
-			Filter:     store.AlarmFilter{ActionMatch: oneOf("DROP_TABLE", "DROP_DATABASE")},
+			Filter:     store.AlarmFilter{ActionMatch: oneOf("DROP_TABLE", "DROP_DATABASE"), Success: &succeeded},
 			GroupBy:    by("principal", "instance_id"), Threshold: 1, WindowSeconds: window,
 		},
 		{
@@ -285,8 +297,10 @@ func Catalog() []Template {
 				"Many DDL operations by the same account in a short time.",
 			},
 			Categories: by("ddl"),
-			Filter:     store.AlarmFilter{Category: "ddl"},
-			GroupBy:    by("principal"), Threshold: 20, WindowSeconds: window,
+			// creating an object in a schema also records ALTER_SCHEMA
+			Filter: store.AlarmFilter{Category: "ddl",
+				ActionMatch: textOp(store.AlarmTextOp{NotIn: []string{"ALTER_SCHEMA"}})},
+			GroupBy: by("principal"), Threshold: 20, WindowSeconds: window,
 		},
 		{
 			ID:       "config",
@@ -297,8 +311,9 @@ func Catalog() []Template {
 				"sp_configure or RECONFIGURE was executed.",
 			},
 			Categories: by("admin"),
-			Filter:     store.AlarmFilter{Category: "admin", Statement: containsAny("sp_configure", "reconfigure")},
-			GroupBy:    by("principal", "instance_id"), Threshold: 1, WindowSeconds: window,
+			Filter: store.AlarmFilter{Category: "admin", Success: &succeeded,
+				Statement: containsAny("sp_configure", "reconfigure")},
+			GroupBy: by("principal", "instance_id"), Threshold: 1, WindowSeconds: window,
 		},
 		{
 			ID:       "restore",
@@ -322,7 +337,7 @@ func Catalog() []Template {
 				"A linked server was created with sp_addlinkedserver.",
 			},
 			Categories: by("admin", "ddl"),
-			Filter: store.AlarmFilter{CategoryMatch: oneOf("ddl", "admin"),
+			Filter: store.AlarmFilter{CategoryMatch: oneOf("ddl", "admin"), Success: &succeeded,
 				Statement: textOp(store.AlarmTextOp{Contains: ptr("sp_addlinkedserver")})},
 			GroupBy: by("principal", "instance_id"), Threshold: 1, WindowSeconds: window,
 		},
