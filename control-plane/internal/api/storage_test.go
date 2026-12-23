@@ -61,6 +61,9 @@ type storageJSON struct {
 	OldestEventAt *string `json:"oldest_event_at"`
 	NewestEventAt *string `json:"newest_event_at"`
 	RetentionDays int     `json:"retention_days"`
+
+	SearchIndexState   string `json:"search_index_state"`
+	SearchIndexPercent int    `json:"search_index_percent"`
 }
 
 func decodeStorage(t *testing.T, w *httptest.ResponseRecorder) storageJSON {
@@ -113,10 +116,13 @@ func TestStorageGet(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil {
 		t.Fatal(err)
 	}
-	if len(raw) != 6 {
-		t.Fatalf("storage keys = %d %v, want 6", len(raw), raw)
+	if len(raw) != 8 {
+		t.Fatalf("storage keys = %d %v, want 8", len(raw), raw)
 	}
 	empty := decodeStorage(t, w)
+	if empty.SearchIndexState != store.SearchIndexReady || empty.SearchIndexPercent != 100 {
+		t.Fatalf("fresh search index = %q %d%%, want ready 100%%", empty.SearchIndexState, empty.SearchIndexPercent)
+	}
 	if empty.Events != 0 || empty.OldestEventAt != nil || empty.NewestEventAt != nil || empty.RetentionDays != store.DefaultRetentionDays {
 		t.Fatalf("empty storage = %+v", empty)
 	}
@@ -611,5 +617,32 @@ func TestBackupTooLarge(t *testing.T) {
 	}
 	if got := stagingDirs(t, dataDir); len(got) != 0 {
 		t.Fatalf("staging dirs = %v, want none (no snapshot taken)", got)
+	}
+}
+
+func TestEventsStatementQParam(t *testing.T) {
+	h, st := newStorageEnv(t, "")
+	ctx := context.Background()
+	at := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+	for i, stmt := range []string{"DROP TABLE dbo.orders", "select 1"} {
+		s := stmt
+		e := store.Event{
+			ID: "st" + itoa(i), OccurredAt: at, ReceivedAt: at, InstanceID: "i1", Engine: "sqlserver",
+			Category: "ddl", Action: "EXEC", Principal: "sa", Success: true, Severity: "info",
+			SessionID: "s", SequenceNo: uint64(i + 1), Raw: "{}", Statement: &s,
+		}
+		if err := st.Insert(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := storageReq(h, "GET", "/api/events?statement_q=drop+table", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d %s", w.Code, w.Body)
+	}
+	var got struct {
+		Total int `json:"total"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.Total != 1 {
+		t.Fatalf("statement_q total = %d, %v (%s)", got.Total, err, w.Body)
 	}
 }

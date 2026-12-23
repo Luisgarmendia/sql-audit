@@ -453,3 +453,47 @@ func TestMonitorOnlyDisabledChannelsAreSuppressedAndNotRetried(t *testing.T) {
 		t.Fatalf("deliveries = %+v, want one suppressed (no resend every minute)", ds)
 	}
 }
+
+func TestMonitorNotifiesDriftTransitionOnce(t *testing.T) {
+	ctx := context.Background()
+	e := newMonitorEnv(t)
+	e.channel()
+	m := e.monitor("")
+	cats, err := e.st.ListInstanceCategories(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	good := fullState(cats["inst-1"])
+	bad := fullState(cats["inst-1"])
+	bad.ServerSpecs[0].Enabled = false
+	steps := []struct {
+		name     string
+		state    store.SpecState
+		wantSent int // cumulative
+		want     string
+	}{
+		{"baseline ok", good, 0, health.StatusOK},
+		{"drift is critical and notified", bad, 1, health.StatusCritical},
+		{"drift persisting is not repeated", bad, 1, health.StatusCritical},
+		{"fixed drift recovers", good, 2, health.StatusOK},
+	}
+	for _, s := range steps {
+		e.advance()
+		e.report(okAudit())
+		if err := e.st.ReplaceAgentSpecState(ctx, "ag1", s.state, e.now); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.Check(ctx); err != nil {
+			t.Fatalf("%s: %v", s.name, err)
+		}
+		if got := e.fake.count(); got != s.wantSent {
+			t.Fatalf("%s: sent = %d, want %d", s.name, got, s.wantSent)
+		}
+		if st, _ := e.st.ListAgentHealthState(ctx); st["ag1"].Status != s.want {
+			t.Fatalf("%s: state = %q, want %q", s.name, st["ag1"].Status, s.want)
+		}
+	}
+	if got := e.fake.sent[0].Lines; !strings.Contains(strings.Join(got, "\n"), "La especificación SqlAuditPlatform_Server está deshabilitada") {
+		t.Fatalf("lines = %v", got)
+	}
+}

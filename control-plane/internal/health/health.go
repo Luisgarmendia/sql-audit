@@ -65,9 +65,10 @@ type Result struct {
 // its last heartbeat (zero when it never sent one). Lag is only judged while
 // the agent is online (within OnlineWindow: an offline agent cannot have fresh
 // data). A heartbeat older than OfflineThreshold is critical (agent_offline,
-// listed first). No audits and no heartbeat means the agent never reported:
+// listed first). spec, when not nil, adds the configuration drift reasons (nil:
+// the agent never sent its audit specifications, no drift reason). No audits and no heartbeat means the agent never reported:
 // unknown.
-func Evaluate(audits []store.AuditHealth, lastSeen, now time.Time) Result {
+func Evaluate(audits []store.AuditHealth, lastSeen, now time.Time, spec *SpecInput) Result {
 	online := !lastSeen.IsZero() && now.Sub(lastSeen) <= OnlineWindow
 	silent := !lastSeen.IsZero() && now.Sub(lastSeen) > OfflineThreshold
 	if len(audits) == 0 && !silent {
@@ -112,6 +113,11 @@ func Evaluate(audits []store.AuditHealth, lastSeen, now time.Time) Result {
 				st = StatusCritical
 			}
 			add(st, Reason{CodeDiskLow, "Poco espacio en disco: " + diskDetail(a), a.Path})
+		}
+	}
+	if spec != nil {
+		for _, f := range driftFindings(*spec) {
+			add(f.status, f.reason)
 		}
 	}
 	// Worst first; audit order is kept among equals.

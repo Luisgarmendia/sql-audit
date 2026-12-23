@@ -347,6 +347,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		defer close(retentionDone)
 		runRetentionLoop(retentionCtx, st, cfg.RetentionInterval, log)
 	}()
+	searchIndexCtx, stopSearchIndex := context.WithCancel(ctx)
+	searchIndexDone := make(chan struct{})
+	defer func() { stopSearchIndex(); <-searchIndexDone }()
+	go func() {
+		defer close(searchIndexDone)
+		runSearchIndexBuilder(searchIndexCtx, st, store.ProbeFTS5, searchIndexBatch, searchIndexPause, log)
+	}()
 	sessionsCtx, stopSessions := context.WithCancel(ctx)
 	sessionsDone := make(chan struct{})
 	defer func() { stopSessions(); <-sessionsDone }()

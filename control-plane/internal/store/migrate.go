@@ -67,6 +67,11 @@ func migrate(ctx context.Context, db *sql.DB) error {
 		if n > 0 {
 			continue
 		}
+		// Without FTS5 the search index migration is skipped (not recorded)
+		// and the LIKE search stays in use.
+		if m.name == ftsMigrationName && ftsProbe() != nil {
+			continue
+		}
 		if err := applyMigration(ctx, db, m); err != nil {
 			return err
 		}

@@ -40,6 +40,15 @@ type storageResponse struct {
 	OldestEventAt *string `json:"oldest_event_at"`
 	NewestEventAt *string `json:"newest_event_at"`
 	RetentionDays int     `json:"retention_days"`
+	// SearchIndexState is building, ready or unavailable; SearchIndexPercent is
+	// the 0-100 build progress. Both are omitted by stores without a search index.
+	SearchIndexState   string `json:"search_index_state,omitempty"`
+	SearchIndexPercent *int   `json:"search_index_percent,omitempty"`
+}
+
+// searchIndexReporter is implemented by stores that maintain the full-text index.
+type searchIndexReporter interface {
+	SearchIndexStatus(ctx context.Context) (store.SearchIndexStatus, error)
 }
 
 type retentionResponse struct {
@@ -82,11 +91,21 @@ func (s *server) handleStorage(w http.ResponseWriter, r *http.Request) {
 			s.internalError(w, "read retention days failed", err)
 			return
 		}
-		writeJSON(w, http.StatusOK, storageResponse{
+		resp := storageResponse{
 			Events: events, DBBytes: dbBytes, WALBytes: walBytes,
 			OldestEventAt: formatStorageTime(oldest), NewestEventAt: formatStorageTime(newest),
 			RetentionDays: days,
-		})
+		}
+		if rep, ok := s.store.(searchIndexReporter); ok {
+			st, err := rep.SearchIndexStatus(r.Context())
+			if err != nil {
+				s.internalError(w, "read search index status failed", err)
+				return
+			}
+			resp.SearchIndexState = st.State
+			resp.SearchIndexPercent = &st.Percent
+		}
+		writeJSON(w, http.StatusOK, resp)
 	case http.MethodPatch:
 		days, ok := decodeRetentionPatch(w, r)
 		if !ok {

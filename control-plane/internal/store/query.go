@@ -70,8 +70,14 @@ type EventFilter struct {
 	To           time.Time
 	Success      *bool
 	Query        string
-	Limit        int
-	Offset       int
+	// ftsMatch, when set by QueryEvents, replaces the LIKE search of Query
+	// with an FTS5 MATCH expression.
+	ftsMatch          string
+	ftsStatementMatch string
+	// StatementQuery matches words of the statement text.
+	StatementQuery string
+	Limit          int
+	Offset         int
 }
 
 const eventColumns = `id, occurred_at, received_at, instance_id, database_name,
@@ -163,7 +169,17 @@ func eventConditions(f EventFilter, scopeOnly bool) (string, []any) {
 			conds = append(conds, "success = ?")
 			args = append(args, success)
 		}
-		if f.Query != "" {
+		if f.ftsStatementMatch != "" {
+			conds = append(conds, `audit_events.rowid IN (SELECT rowid FROM audit_events_fts WHERE audit_events_fts MATCH ?)`)
+			args = append(args, f.ftsStatementMatch)
+		} else if f.StatementQuery != "" {
+			conds = append(conds, `LOWER(COALESCE(statement, '')) LIKE ? ESCAPE '\'`)
+			args = append(args, "%"+escapeLike(strings.ToLower(f.StatementQuery))+"%")
+		}
+		if f.ftsMatch != "" {
+			conds = append(conds, `audit_events.rowid IN (SELECT rowid FROM audit_events_fts WHERE audit_events_fts MATCH ?)`)
+			args = append(args, f.ftsMatch)
+		} else if f.Query != "" {
 			pattern := "%" + escapeLike(strings.ToLower(f.Query)) + "%"
 			conds = append(conds, `(LOWER(principal) LIKE ? ESCAPE '\' OR LOWER(action) LIKE ? ESCAPE '\' OR LOWER(COALESCE(client_host, '')) LIKE ? ESCAPE '\' OR LOWER(COALESCE(object_name, '')) LIKE ? ESCAPE '\' OR LOWER(COALESCE(database_name, '')) LIKE ? ESCAPE '\' OR LOWER(COALESCE(application_name, '')) LIKE ? ESCAPE '\')`)
 			args = append(args, pattern, pattern, pattern, pattern, pattern, pattern)
@@ -196,6 +212,8 @@ func (s *Store) QueryEvents(ctx context.Context, f EventFilter) ([]Event, int, e
 	if limit > MaxEventLimit {
 		limit = MaxEventLimit
 	}
+	f.ftsMatch = s.searchMatch(ctx, f.Query)
+	f.ftsStatementMatch = s.searchMatchCols(ctx, f.StatementQuery, ftsStatementColumns)
 	where, args := eventConditions(f, false)
 	return s.queryEventPage(ctx, where, args, limit, f.Offset)
 }
