@@ -623,6 +623,17 @@ mod tests {
     }
 
     #[test]
+    fn audit_path_accepts_posix_patterns_for_sql_server_on_linux() {
+        assert_eq!(
+            parse_audit_path(" /var/opt/mssql/audit/*.sqlaudit ; /data/a/*.sqlaudit", "").unwrap(),
+            AuditPathSetting::Patterns(vec![
+                "/var/opt/mssql/audit/*.sqlaudit".into(),
+                "/data/a/*.sqlaudit".into()
+            ])
+        );
+    }
+
+    #[test]
     fn audit_path_configures_single_list_auto_and_exclude() {
         let base = ["--source", "sqlserver", "--sql-conn", "Server=h"];
         let with = |extra: &[&str]| {

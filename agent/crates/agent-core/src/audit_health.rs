@@ -5,8 +5,8 @@
 //! runtime status, free disk as seen by SQL Server) and builds [`AuditHealth`] messages.
 //! Collection never touches the poll's connection or cursor.
 
-use crate::audit_paths::audit_pattern;
 use crate::audit_spec::{read_audit_specs, AuditSpecProvider, SPEC_EVERY_HEARTBEATS};
+use crate::host_os::HostOs;
 use crate::pb::{AuditHealth, AuditSpecState};
 use crate::sqlserver::{open, run_query, text, SqlConnection};
 use chrono::NaiveDateTime;
@@ -124,11 +124,44 @@ pub struct SqlHealth {
     pub audits: Vec<CatalogAudit>,
     /// Empty when the DMV is unavailable or denied.
     pub drives: Vec<FixedDrive>,
+    /// OS of the SQL Server host; decides how audit paths are joined and matched.
+    pub host_os: HostOs,
 }
 
-/// Free bytes of the drive that holds the audit folder of `pattern`. `None` for UNC
-/// paths, paths without a drive letter, and drives SQL Server did not list.
-fn free_bytes(pattern: &str, drives: &[FixedDrive]) -> Option<i64> {
+/// Free bytes of the volume that holds the audit folder of `pattern`, as listed by
+/// SQL Server. Windows: the drive letter (`None` for UNC paths). Linux: the longest
+/// listed mount point that is a path prefix of the folder; `None` when the DMV lists
+/// no such mount (it may return nothing or only drive-like paths), and for any
+/// volume SQL Server did not list.
+fn free_bytes(pattern: &str, os: HostOs, drives: &[FixedDrive]) -> Option<i64> {
+    match os {
+        HostOs::Windows => windows_free_bytes(pattern, drives),
+        HostOs::Linux => posix_free_bytes(pattern, drives),
+    }
+}
+
+fn posix_free_bytes(pattern: &str, drives: &[FixedDrive]) -> Option<i64> {
+    let folder = pattern.trim();
+    let folder = folder.rfind('/').map_or(folder, |i| &folder[..i]);
+    drives
+        .iter()
+        .filter_map(|d| {
+            let mount = d.path.trim();
+            if !mount.starts_with('/') {
+                return None;
+            }
+            let mount = mount.trim_end_matches('/');
+            let covers = folder == mount
+                || folder
+                    .strip_prefix(mount)
+                    .is_some_and(|rest| rest.starts_with('/'));
+            covers.then_some((mount.len(), d.free_bytes))
+        })
+        .max_by_key(|(len, _)| *len)
+        .map(|(_, free)| free)
+}
+
+fn windows_free_bytes(pattern: &str, drives: &[FixedDrive]) -> Option<i64> {
     let mut chars = pattern.trim().chars();
     let letter = chars.next().filter(char::is_ascii_alphabetic)?;
     if chars.next() != Some(':') {
@@ -166,16 +199,16 @@ pub fn build_health(
             match sql {
                 Ok(sql) => {
                     let audit = sql.audits.iter().find(|a| {
-                        a.log_file_path
-                            .as_deref()
-                            .is_some_and(|p| audit_pattern(p).eq_ignore_ascii_case(path))
+                        a.log_file_path.as_deref().is_some_and(|p| {
+                            sql.host_os.audit_pattern(p).eq_ignore_ascii_case(path)
+                        })
                     });
                     if let Some(audit) = audit {
                         health.audit_name = audit.name.clone();
                         health.enabled = Some(audit.enabled);
                         health.status_desc = audit.status_desc.clone();
                     }
-                    health.disk_free_bytes = free_bytes(path, &sql.drives);
+                    health.disk_free_bytes = free_bytes(path, sql.host_os, &sql.drives);
                 }
                 Err(reason) => {
                     error = error.or_else(|| Some((None, truncate(reason))));
@@ -190,7 +223,10 @@ pub fn build_health(
         .collect()
 }
 
-async fn read_sql_health(client: &mut Client<Compat<TcpStream>>) -> Result<SqlHealth, String> {
+async fn read_sql_health(
+    client: &mut Client<Compat<TcpStream>>,
+    host_os: HostOs,
+) -> Result<SqlHealth, String> {
     let rows = run_query(client, Query::new(AUDITS_SQL)).await?;
     let mut audits = Vec::with_capacity(rows.len());
     for row in &rows {
@@ -228,7 +264,35 @@ async fn read_sql_health(client: &mut Client<Compat<TcpStream>>) -> Result<SqlHe
             drives.push(FixedDrive { path, free_bytes });
         }
     }
-    Ok(SqlHealth { audits, drives })
+    Ok(SqlHealth {
+        audits,
+        drives,
+        host_os,
+    })
+}
+
+/// The collector's connection and the host OS asked once on it.
+struct HealthConn {
+    client: Client<Compat<TcpStream>>,
+    host_os: Option<HostOs>,
+}
+
+impl HealthConn {
+    async fn open(connection: &SqlConnection) -> Result<Self, String> {
+        let tds = connection.tds().map_err(|e| e.to_string())?;
+        Ok(Self {
+            client: open(&tds).await?,
+            host_os: None,
+        })
+    }
+
+    async fn read(&mut self) -> Result<SqlHealth, String> {
+        let host_os = match self.host_os {
+            Some(os) => os,
+            None => *self.host_os.insert(HostOs::detect(&mut self.client).await),
+        };
+        read_sql_health(&mut self.client, host_os).await
+    }
 }
 
 /// Reads the catalog health over its own connection (never the poll's).
@@ -236,7 +300,7 @@ async fn read_sql_health(client: &mut Client<Compat<TcpStream>>) -> Result<SqlHe
 pub struct AuditHealthCollector {
     connection: SqlConnection,
     poll: SharedPollHealth,
-    client: Arc<tokio::sync::Mutex<Option<Client<Compat<TcpStream>>>>>,
+    client: Arc<tokio::sync::Mutex<Option<HealthConn>>>,
 }
 
 impl AuditHealthCollector {
@@ -252,10 +316,10 @@ impl AuditHealthCollector {
         let mut slot = self.client.lock().await;
         let result = async {
             if slot.is_none() {
-                *slot = Some(open(&self.connection.tds().map_err(|e| e.to_string())?).await?);
+                *slot = Some(HealthConn::open(&self.connection).await?);
             }
             match slot.as_mut() {
-                Some(client) => read_sql_health(client).await,
+                Some(conn) => conn.read().await,
                 None => Err("no connection".into()),
             }
         }
@@ -273,10 +337,10 @@ impl AuditHealthCollector {
         let mut slot = self.client.lock().await;
         let result = tokio::time::timeout(SPEC_COLLECT_TIMEOUT, async {
             if slot.is_none() {
-                *slot = Some(open(&self.connection.tds().map_err(|e| e.to_string())?).await?);
+                *slot = Some(HealthConn::open(&self.connection).await?);
             }
             match slot.as_mut() {
-                Some(client) => Ok(read_audit_specs(client).await),
+                Some(conn) => Ok(read_audit_specs(&mut conn.client).await),
                 None => Err("no connection".to_string()),
             }
         })
@@ -397,6 +461,56 @@ mod tests {
                     free_bytes: 5_000,
                 },
             ],
+            host_os: HostOs::Windows,
+        }
+    }
+
+    fn linux_catalog(drives: &[(&str, i64)]) -> SqlHealth {
+        SqlHealth {
+            audits: vec![CatalogAudit {
+                name: "SQLAudit".into(),
+                enabled: true,
+                log_file_path: Some("/var/opt/mssql/audit".into()),
+                status_desc: Some("STARTED".into()),
+            }],
+            drives: drives
+                .iter()
+                .map(|(path, free_bytes)| FixedDrive {
+                    path: (*path).into(),
+                    free_bytes: *free_bytes,
+                })
+                .collect(),
+            host_os: HostOs::Linux,
+        }
+    }
+
+    const LINUX_PATH: &str = "/var/opt/mssql/audit/*.sqlaudit";
+
+    #[test]
+    fn linux_health_matches_the_pattern_and_the_longest_mount_prefix() {
+        let obs = BTreeMap::from([(LINUX_PATH.to_string(), PathObservation::default())]);
+        let sql = linux_catalog(&[
+            ("/", 1),
+            ("/var/opt/mssql/", 99),
+            ("/var/opt/mssqlx", 7),
+            ("/var", 5),
+        ]);
+        let health = build_health(&obs, &Ok(sql), at(10, 0, 0));
+        assert_eq!(health[0].audit_name, "SQLAudit");
+        assert_eq!(health[0].status_desc.as_deref(), Some("STARTED"));
+        assert_eq!(health[0].disk_free_bytes, Some(99));
+    }
+
+    #[test]
+    fn linux_health_uses_root_and_omits_disk_without_a_posix_mount() {
+        let obs = BTreeMap::from([(LINUX_PATH.to_string(), PathObservation::default())]);
+        let root_only = build_health(&obs, &Ok(linux_catalog(&[("/", 42)])), at(10, 0, 0));
+        assert_eq!(root_only[0].disk_free_bytes, Some(42));
+        // Only drive letters, a sibling directory, or nothing at all: no disk, no error.
+        for drives in [vec![("C:\\", 1)], vec![("/var/opt/mssqlx", 7)], Vec::new()] {
+            let health = build_health(&obs, &Ok(linux_catalog(&drives)), at(10, 0, 0));
+            assert_eq!(health[0].disk_free_bytes, None, "{drives:?}");
+            assert_eq!(health[0].last_error_message, None);
         }
     }
 

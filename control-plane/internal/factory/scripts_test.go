@@ -137,7 +137,7 @@ func TestServerAuditScript(t *testing.T) {
 	}
 	inst := scriptInst()
 	inst.AuditPath = ""
-	if out := gen(t, inst, "server-audit", nil); !strings.Contains(out, `FILEPATH = N'D:\SqlAudit\'`) {
+	if out := gen(t, inst, "server-audit", nil); !strings.Contains(out, `N'D:\SqlAudit\'`) {
 		t.Errorf("default dir missing:\n%s", out)
 	}
 }

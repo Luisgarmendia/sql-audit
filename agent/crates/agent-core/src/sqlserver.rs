@@ -3,6 +3,7 @@
 use crate::audit_health::SharedPollHealth;
 use crate::categories::SharedCategories;
 use crate::exclusions::{build_predicates, SharedExclusions, SELF_APPLICATION};
+use crate::host_os::HostOs;
 use crate::pb::{AuditEvent, Category, ExclusionRule};
 use crate::source::{Source, SourceError};
 use crate::sqlserver_cursor::{initial_cursor, Cursor, Position, StartFrom};
@@ -475,6 +476,8 @@ pub struct SqlServerSource {
     /// Columns of `fn_get_audit_file` on the connected server; detected once per
     /// connection (`None` until then, and again after a reconnect).
     columns: Option<AuditColumns>,
+    /// OS of the SQL Server host on this connection; detected on first use.
+    host_os: Option<HostOs>,
     /// Where each poll publishes the newest record time and the last error (heartbeat health).
     health: Option<SharedPollHealth>,
 }
@@ -569,6 +572,7 @@ impl SqlServerSource {
             gate_first_poll: false,
             rules_wait: RULES_WAIT,
             columns: None,
+            host_os: None,
             health: None,
         })
     }
@@ -658,8 +662,20 @@ impl SqlServerSource {
                 .map_err(|_| "connect timed out".to_string())??;
             self.client = Some(c);
             self.columns = None;
+            self.host_os = None;
         }
         Ok(())
+    }
+
+    /// OS of the SQL Server host, asked once per connection (Windows without one).
+    async fn host_os(&mut self) -> HostOs {
+        if let Some(os) = self.host_os {
+            return os;
+        }
+        let Some(client) = self.client.as_mut() else {
+            return HostOs::default();
+        };
+        *self.host_os.insert(HostOs::detect(client).await)
     }
 
     /// The cursor a source without state file starts from (not persisted here).
@@ -906,7 +922,7 @@ fn is_pattern_no_files_error(message: &str) -> bool {
             .contains("did not return any files")
 }
 
-fn suggest_pattern(path: &str) -> String {
+fn suggest_pattern(path: &str, os: HostOs) -> String {
     let trimmed = path.trim();
     if trimmed.contains('*') {
         return trimmed.to_string();
@@ -920,7 +936,7 @@ fn suggest_pattern(path: &str) -> String {
     if trimmed.ends_with('\\') || trimmed.ends_with('/') {
         format!("{trimmed}*.sqlaudit")
     } else {
-        format!("{trimmed}\\*.sqlaudit")
+        format!("{trimmed}{}*.sqlaudit", os.separator())
     }
 }
 
@@ -928,6 +944,7 @@ fn format_audit_path_failure(
     audit_path: &str,
     error: &str,
     audits: Option<&[ServerAudit]>,
+    os: HostOs,
 ) -> String {
     if !is_pattern_no_files_error(error) {
         return error.to_string();
@@ -963,7 +980,7 @@ fn format_audit_path_failure(
                         .file_path
                         .as_deref()
                         .filter(|path| !path.trim().is_empty())
-                        .map(suggest_pattern)
+                        .map(|path| suggest_pattern(path, os))
                 })
                 .collect();
             if !patterns.is_empty() {
@@ -981,7 +998,7 @@ fn format_audit_path_failure(
     if !audit_path.contains('*') {
         out.push_str(&format!(
             " Configured path has no wildcard; use pattern {}.",
-            suggest_pattern(audit_path)
+            suggest_pattern(audit_path, os)
         ));
     }
     out
@@ -1034,7 +1051,8 @@ pub async fn check_sql_server(
         Err(message) => {
             let message = if is_pattern_no_files_error(&message) {
                 let audits = query_server_audits(&mut client).await.ok();
-                format_audit_path_failure(audit_path, &message, audits.as_deref())
+                let os = HostOs::detect(&mut client).await;
+                format_audit_path_failure(audit_path, &message, audits.as_deref(), os)
             } else {
                 message
             };
@@ -1310,10 +1328,12 @@ impl Source for SqlServerSource {
                             Some(client) => query_server_audits(client).await.ok(),
                             None => None,
                         };
+                        let os = self.host_os().await;
                         let error = self.redact(&format_audit_path_failure(
                             &self.cfg.audit_path,
                             &msg,
                             audits.as_deref(),
+                            os,
                         ));
                         tracing::warn!(
                             instance_id = %self.cfg.instance_id,
@@ -1930,10 +1950,31 @@ mod tests {
             file_path: Some("F:\\SQLAudit\\".into()),
             spec_count: 1,
         }];
-        let msg = format_audit_path_failure("D:\\SqlAudit\\", ERR_33224, Some(&audits));
+        let msg =
+            format_audit_path_failure("D:\\SqlAudit\\", ERR_33224, Some(&audits), HostOs::Windows);
         assert_eq!(
             msg,
             "no .sqlaudit files match. SQL Server audits configured: TEST (running=1) -> F:\\SQLAudit\\. Use pattern F:\\SQLAudit\\*.sqlaudit. Configured path has no wildcard; use pattern D:\\SqlAudit\\*.sqlaudit."
+        );
+    }
+
+    #[test]
+    fn audit_path_failure_on_linux_suggests_posix_patterns() {
+        let audits = [ServerAudit {
+            name: "TEST".into(),
+            running: true,
+            file_path: Some("/var/opt/mssql/audit/".into()),
+            spec_count: 1,
+        }];
+        let msg = format_audit_path_failure(
+            "/var/opt/mssql/audit",
+            ERR_33224,
+            Some(&audits),
+            HostOs::Linux,
+        );
+        assert_eq!(
+            msg,
+            "no .sqlaudit files match. SQL Server audits configured: TEST (running=1) -> /var/opt/mssql/audit/. Use pattern /var/opt/mssql/audit/*.sqlaudit. Configured path has no wildcard; use pattern /var/opt/mssql/audit/*.sqlaudit."
         );
     }
 
@@ -1945,7 +1986,12 @@ mod tests {
             file_path: Some("F:\\SQLAudit\\".into()),
             spec_count: 1,
         }];
-        let msg = format_audit_path_failure("F:\\SQLAudit\\*.sqlaudit", ERR_33224, Some(&audits));
+        let msg = format_audit_path_failure(
+            "F:\\SQLAudit\\*.sqlaudit",
+            ERR_33224,
+            Some(&audits),
+            HostOs::Windows,
+        );
         assert_eq!(
             msg,
             "no .sqlaudit files match. SQL Server audits configured: TEST (running=0) -> F:\\SQLAudit\\. Use pattern F:\\SQLAudit\\*.sqlaudit."
@@ -1954,7 +2000,8 @@ mod tests {
 
     #[test]
     fn audit_path_failure_reports_no_configured_audit() {
-        let msg = format_audit_path_failure("D:\\SqlAudit\\", ERR_33224, Some(&[]));
+        let msg =
+            format_audit_path_failure("D:\\SqlAudit\\", ERR_33224, Some(&[]), HostOs::Windows);
         assert_eq!(
             msg,
             "no .sqlaudit files match. no server audit is configured — run setup-sql-audit.sql as sysadmin. Configured path has no wildcard; use pattern D:\\SqlAudit\\*.sqlaudit."
@@ -1969,7 +2016,12 @@ mod tests {
             file_path: Some("F:\\SQLAudit\\".into()),
             spec_count: 0,
         }];
-        let msg = format_audit_path_failure("F:\\SQLAudit\\*.sqlaudit", ERR_33224, Some(&audits));
+        let msg = format_audit_path_failure(
+            "F:\\SQLAudit\\*.sqlaudit",
+            ERR_33224,
+            Some(&audits),
+            HostOs::Windows,
+        );
         assert_eq!(
             msg,
             "no .sqlaudit files match. SQL Server audits configured: TEST (running=1) -> F:\\SQLAudit\\. Use pattern F:\\SQLAudit\\*.sqlaudit. No server audit specification is configured; run setup-sql-audit.sql as sysadmin."
@@ -1979,11 +2031,11 @@ mod tests {
     #[test]
     fn audit_path_failure_preserves_unrelated_errors() {
         assert_eq!(
-            format_audit_path_failure("D:\\SqlAudit\\", "login failed", Some(&[])),
+            format_audit_path_failure("D:\\SqlAudit\\", "login failed", Some(&[]), HostOs::Windows),
             "login failed"
         );
         assert_eq!(
-            format_audit_path_failure("D:\\SqlAudit\\", "connection reset", None),
+            format_audit_path_failure("D:\\SqlAudit\\", "connection reset", None, HostOs::Windows),
             "connection reset"
         );
     }

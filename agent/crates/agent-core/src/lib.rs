@@ -10,6 +10,7 @@ mod buffer;
 mod categories;
 mod client;
 mod exclusions;
+mod host_os;
 mod logs;
 mod mock;
 mod renewal;
@@ -30,10 +31,9 @@ pub use audit_health::{
     FixedDrive, PathObservation, SharedPollHealth, SqlHealth,
 };
 pub use audit_paths::{
-    audit_entries, audit_pattern, discover_audits, discovery_json, discovery_report,
-    path_state_path, selected_paths, AuditCatalogRow, AuditDiscovery, AuditEntry, AuditPathSetting,
-    MultiPathConfig, MultiPathSource, PathChange, PathSet, SqlServerDiscovery,
-    REDISCOVERY_INTERVAL,
+    audit_entries, discover_audits, discovery_json, discovery_report, path_state_path,
+    selected_paths, AuditCatalogRow, AuditDiscovery, AuditEntry, AuditPathSetting, MultiPathConfig,
+    MultiPathSource, PathChange, PathSet, SqlServerDiscovery, REDISCOVERY_INTERVAL,
 };
 pub use audit_spec::{
     build_database_specs, build_server_specs, build_spec_state, AuditSpecProvider, SpecRow,
@@ -49,6 +49,7 @@ pub use exclusions::{
     build_predicates, clamp_refresh, glob_to_like, FileRuleStore, Predicates, RuleSource,
     RuleStore, SharedExclusions, SELF_APPLICATION,
 };
+pub use host_os::HostOs;
 pub use logs::{
     now_unix_ms, redact, truncate_utf8, LogBuffer, LogEntry, LOG_BATCH_ENTRIES, LOG_FLUSH_ENTRIES,
     MAX_LOG_BYTES, MAX_LOG_ENTRIES, MAX_LOG_MESSAGE_BYTES, MAX_SPOOL_BYTES,
