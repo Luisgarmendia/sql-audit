@@ -73,8 +73,15 @@ func (l *pdfLayout) renderDocument() {
 		}
 	}
 	l.y -= 8
-	for _, sec := range l.doc.Sections {
-		l.breakBefore(24)
+	for i, sec := range l.doc.Sections {
+		if i == 0 {
+			l.breakBefore(24)
+		} else {
+			// One page per section: every section after the first starts
+			// on a new page, while a section longer than a page keeps
+			// continuing on the following ones.
+			l.newPage()
+		}
 		l.writeLine(sec.Name, 11, true)
 		l.y -= 15
 		l.writeTable(sec)

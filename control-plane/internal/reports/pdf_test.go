@@ -123,8 +123,8 @@ func TestWritePDFStructure(t *testing.T) {
 	}
 	pdf := writeTestPDF(t, doc)
 	objs := parsePDF(t, pdf)
-	if got := pageObjects(objs); got != 1 {
-		t.Fatalf("page objects = %d, want 1", got)
+	if got := pageObjects(objs); got != 2 {
+		t.Fatalf("page objects = %d, want 2 (one per section)", got)
 	}
 	var pages int
 	for _, obj := range objs {
@@ -134,8 +134,8 @@ func TestWritePDFStructure(t *testing.T) {
 			}
 		}
 	}
-	if pages != 1 {
-		t.Fatalf("pages /Count = %d, want 1", pages)
+	if pages != 2 {
+		t.Fatalf("pages /Count = %d, want 2", pages)
 	}
 	if !bytes.Contains(pdf, winAnsi("SQL Audit · Informe principal")) {
 		t.Fatal("PDF does not contain the title")
@@ -146,7 +146,7 @@ func TestWritePDFStructure(t *testing.T) {
 	if !bytes.Contains(pdf, []byte(`a\(b\)c\\d`)) {
 		t.Fatal("PDF does not escape parentheses and backslashes")
 	}
-	if !bytes.Contains(pdf, winAnsi("Página 1 de 1")) {
+	if !bytes.Contains(pdf, winAnsi("Página 1 de 2")) {
 		t.Fatal("PDF does not contain the page number")
 	}
 }
@@ -175,6 +175,28 @@ func TestWritePDFMultiPage(t *testing.T) {
 	// The table header is repeated after every page break.
 	if got := bytes.Count(pdf, winAnsi("Acción")); got < pages {
 		t.Fatalf("header repeated %d times for %d pages", got, pages)
+	}
+}
+
+func TestWritePDFSectionStartsOnNewPage(t *testing.T) {
+	doc := PDFDocument{
+		Title:    "SQL Audit · Informe principal",
+		Subtitle: []string{"Rango: 2026-02-01 - 2026-02-02"},
+		Sections: []Section{
+			{Name: "Resumen", Header: []string{"Métrica", "Valor"}, Rows: [][]string{{"Total", "1"}}},
+			{Name: "Acciones", Header: []string{"Acción"}, Rows: [][]string{{"una acción"}}},
+			{Name: "Comentarios", Header: []string{"Texto"}, Rows: [][]string{{"un comentario"}}},
+		},
+	}
+	pdf := writeTestPDF(t, doc)
+	objs := parsePDF(t, pdf)
+	if got := pageObjects(objs); got != 3 {
+		t.Fatalf("page objects = %d, want 3 (one per section)", got)
+	}
+	for i := 1; i <= 3; i++ {
+		if !bytes.Contains(pdf, winAnsi(fmt.Sprintf("Página %d de 3", i))) {
+			t.Fatalf("PDF has no page number %d of 3", i)
+		}
 	}
 }
 
