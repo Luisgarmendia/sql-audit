@@ -324,6 +324,114 @@ mod registry {
     }
 }
 
+/// Rewrites the machine `Path` value with `edit` (same value type) and tells running
+/// programs, so new terminals see it.
+#[cfg(windows)]
+fn edit_machine_path(edit: impl Fn(&[u8]) -> Option<Vec<u8>>) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_LOCAL_MACHINE,
+        KEY_READ, KEY_WRITE, REG_EXPAND_SZ, REG_SZ,
+    };
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain([0]).collect() };
+    let subkey = wide(r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment");
+    let name = wide("Path");
+    let mut key: HKEY = std::ptr::null_mut();
+    // SAFETY: NUL-terminated strings and a local out pointer.
+    let rc = unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            subkey.as_ptr(),
+            0,
+            KEY_READ | KEY_WRITE,
+            &mut key,
+        )
+    };
+    if rc != ERROR_SUCCESS {
+        return Err(format!(
+            "cannot open the machine environment (Windows error {rc})"
+        ));
+    }
+    let result = (|| {
+        let (mut kind, mut len) = (0u32, 0u32);
+        // SAFETY: a null buffer asks for the size only.
+        let rc = unsafe {
+            RegQueryValueExW(
+                key,
+                name.as_ptr(),
+                std::ptr::null(),
+                &mut kind,
+                std::ptr::null_mut(),
+                &mut len,
+            )
+        };
+        if rc != ERROR_SUCCESS || (kind != REG_SZ && kind != REG_EXPAND_SZ) {
+            return Err(format!(
+                "cannot read the machine Path (Windows error {rc}, type {kind})"
+            ));
+        }
+        let mut data = vec![0u8; len as usize];
+        // SAFETY: the buffer holds len bytes.
+        let rc = unsafe {
+            RegQueryValueExW(
+                key,
+                name.as_ptr(),
+                std::ptr::null(),
+                &mut kind,
+                data.as_mut_ptr(),
+                &mut len,
+            )
+        };
+        if rc != ERROR_SUCCESS {
+            return Err(format!("cannot read the machine Path (Windows error {rc})"));
+        }
+        let Some(new) = edit(&data[..len as usize]) else {
+            return Ok(false);
+        };
+        // SAFETY: the buffer is valid for its length.
+        let rc =
+            unsafe { RegSetValueExW(key, name.as_ptr(), 0, kind, new.as_ptr(), new.len() as u32) };
+        if rc != ERROR_SUCCESS {
+            return Err(format!(
+                "cannot write the machine Path (Windows error {rc})"
+            ));
+        }
+        Ok(true)
+    })();
+    // SAFETY: key was returned by RegOpenKeyExW.
+    unsafe {
+        RegCloseKey(key);
+    }
+    if result? {
+        // Removing a variable that does not exist only broadcasts WM_SETTINGCHANGE.
+        let script =
+            "[Environment]::SetEnvironmentVariable('SQLAUDIT_PATH_REFRESH',$null,'Machine')";
+        let args = ["-NoProfile", "-NonInteractive", "-Command", script].map(String::from);
+        let _ = run_capture("powershell.exe", &args);
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn add_to_machine_path(dir: &str) -> Result<(), String> {
+    edit_machine_path(|data| crate::path_entry::path_with(data, dir))
+}
+
+#[cfg(windows)]
+pub fn remove_from_machine_path(dir: &str) -> Result<(), String> {
+    edit_machine_path(|data| crate::path_entry::path_without(data, dir))
+}
+
+#[cfg(not(windows))]
+pub fn add_to_machine_path(_dir: &str) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn remove_from_machine_path(_dir: &str) -> Result<(), String> {
+    Ok(())
+}
+
 #[cfg(windows)]
 pub fn register_uninstall_entry(install_dir: &Path) -> Result<(), String> {
     let result = registry::register_uninstall_entry(install_dir);

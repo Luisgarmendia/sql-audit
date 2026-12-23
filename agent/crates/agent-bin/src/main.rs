@@ -7,6 +7,7 @@
 
 mod capture;
 mod check;
+mod command;
 mod confedit;
 mod config;
 mod console;
@@ -14,11 +15,14 @@ mod discover;
 mod install;
 mod instance_suffix;
 mod logfile;
+mod path_entry;
 mod peek;
 mod plan;
 mod runner;
+mod safefs;
 mod secret;
 mod service;
+mod winacl;
 
 #[cfg(unix)]
 #[path = "platform_unix.rs"]
@@ -56,6 +60,15 @@ USAGE:
                                       stdin and store it encrypted (needs admin/root)
     agent-bin uninstall|status [--instance <id>] [--quiet] [--keep-data]
                                       default: the instance of this install directory
+    agent-bin command install|cleanup
+                                      create the sqlaudit-agent command, or remove it when
+                                      no agent is installed (needs admin/root)
+
+INSTALLED COMMAND (administrator terminal on Windows, sudo on Linux):
+    sqlaudit-agent [--instance <id>] <any of the above>
+                                      manages the installed agent; --instance is required
+                                      when the host has several (Linux: not the agent's
+                                      foreground run, which the service does)
 
 FLAGS:
     --check        diagnose the setup (SQL Server, audit path, controld) and exit
@@ -77,7 +90,12 @@ FLAGS:
 ";
 
 fn main() -> Result<ExitCode> {
+    // Keeps the version mark `install` looks for in installed binaries.
+    std::hint::black_box(&command::VERSION_TAG);
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if std::env::current_exe().is_ok_and(|exe| command::is_launcher(&exe)) {
+        return command::launch(&args);
+    }
     match args.first().map(String::as_str) {
         Some("--help" | "-h") => {
             print!("{HELP}");
@@ -88,6 +106,7 @@ fn main() -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Some("console") => console::run(&args[1..]),
+        Some("command") => command::run(&args[1..]),
         Some("config") => confedit::run(&args[1..]),
         Some(sub @ ("check" | "discover")) => run_foreground(flag_form(sub, &args[1..])),
         Some("service") => service::run(args[1..].to_vec()),

@@ -7,6 +7,7 @@
 use crate::config;
 use crate::plan;
 use crate::platform;
+use crate::safefs;
 use crate::secret;
 use anyhow::{bail, Context, Result};
 use std::io::{BufRead, IsTerminal, Write};
@@ -139,12 +140,22 @@ pub fn save_edits(
         }
         config::validate_field(key, value).with_context(|| key.clone())?;
     }
-    let text =
-        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    let dir = conf_dir(path);
-    let out = apply_edits(&text, edits, password, dir)?;
+    let text = safefs::read_plain_text(path)?;
+    // The folder may be writable by the service account and this may run as root: the
+    // host key is used (or created) in a private folder, never through its name there.
+    let staging = safefs::PrivateDir::new()?;
+    let key = conf_dir(path).join(agent_core::KEY_FILE_NAME);
+    let private_key = staging.0.join(agent_core::KEY_FILE_NAME);
+    let has_key = std::fs::symlink_metadata(&key).is_ok();
+    if has_key {
+        safefs::create_private(&private_key, &safefs::read_plain(&key)?)?;
+    }
+    let out = apply_edits(&text, edits, password, &staging.0)?;
+    if !has_key && private_key.is_file() {
+        safefs::create_private(&key, &safefs::read_plain(&private_key)?)?;
+    }
     secret::write_conf_text(path, &out)?;
-    Ok(config::validate_conf_text(&out, dir)
+    Ok(config::validate_conf_text(&out, &staging.0)
         .err()
         .map(|e| format!("{e:#}")))
 }
@@ -286,8 +297,7 @@ pub fn run(args: &[String]) -> Result<ExitCode> {
     let path = conf_path(args.config)?;
     match args.cmd {
         ConfigCmd::Show => {
-            let text = std::fs::read_to_string(&path)
-                .with_context(|| format!("reading {}", path.display()))?;
+            let text = safefs::read_plain_text(&path)?;
             print!("{}", mask_secrets(&text));
         }
         ConfigCmd::Set { key, value } => {
