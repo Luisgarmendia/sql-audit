@@ -3,7 +3,7 @@
   import { bucketFullLabel, bucketTickLabel, fmtNumber } from "./format.js";
   import { t } from "./i18n.svelte.js";
 
-  let { series, bucketSeconds, onBucket } = $props();
+  let { series, bucketSeconds, onBucket, showFailed = true } = $props();
 
   const HEIGHT = 190;
   const ML = 40;
@@ -28,7 +28,7 @@
 
   let maxVal = $derived.by(() => {
     let max = 0;
-    for (const b of series) max = Math.max(max, total(b), b.failed || 0);
+    for (const b of series) max = Math.max(max, total(b), showFailed ? b.failed || 0 : 0);
     if (max <= 4) return Math.max(1, max);
     const pow = Math.pow(10, Math.floor(Math.log10(max)));
     const step = [1, 2, 5, 10].map((m) => m * pow).find((s) => max / s <= 4) || pow * 10;
@@ -79,7 +79,7 @@
     return t("chart.summary", {
       bucket: bucketFullLabel(b.t, bucketSeconds),
       total: fmtNumber(total(b)),
-      failed: fmtNumber(b.failed || 0),
+      failed: showFailed ? fmtNumber(b.failed || 0) : "",
       cats: CATEGORIES.map((c) => categoryLabel(c.value) + " " + (b[c.value] || 0)).join(", "),
     });
   }
@@ -139,16 +139,17 @@
       {/each}
     {/each}
 
-    <polyline class="failed-line" points={failedPoints} />
-    {#each series as b, i (i)}
-      {#if b.failed > 0}
-        <path
-          class="failed-mark"
-          d={"M" + cx(i) + " " + (y(b.failed) - 4) + " l4 4 l-4 4 l-4 -4 z"}
-        />
-      {/if}
-    {/each}
-
+    {#if showFailed}
+      <polyline class="failed-line" points={failedPoints} />
+      {#each series as b, i (i)}
+        {#if b.failed > 0}
+          <path
+            class="failed-mark"
+            d={"M" + cx(i) + " " + (y(b.failed) - 4) + " l4 4 l-4 4 l-4 -4 z"}
+          />
+        {/if}
+      {/each}
+    {/if}
     {#each ticks as tick (tick.i)}
       <text class="axis" x={cx(tick.i)} y={HEIGHT - 6} text-anchor="middle">{tick.label}</text>
     {/each}
@@ -177,7 +178,9 @@
           <span class="cat-tag">{categoryLabel(c.value)}</span><b>{fmtNumber(active[c.value] || 0)}</b>
         </div>
       {/each}
-      <div class="tip-row tip-failed"><span>{t("chart.failed")}</span><b>{fmtNumber(active.failed || 0)}</b></div>
+      {#if showFailed}
+        <div class="tip-row tip-failed"><span>{t("chart.failed")}</span><b>{fmtNumber(active.failed || 0)}</b></div>
+      {/if}
     </div>
   {/if}
 
@@ -187,7 +190,9 @@
     {#each CATEGORIES as c (c.value)}
       <li class={"cat-" + c.value}><span class="cat-tag">{categoryLabel(c.value)}</span></li>
     {/each}
-    <li class="legend-failed"><svg width="18" height="10" aria-hidden="true"><path d="M0 5 H18" class="failed-line" /><path d="M9 1 l4 4 l-4 4 l-4 -4 z" class="failed-mark" /></svg> {t("chart.legendFailed")}</li>
+    {#if showFailed}
+      <li class="legend-failed"><svg width="18" height="10" aria-hidden="true"><path d="M0 5 H18" class="failed-line" /><path d="M9 1 l4 4 l-4 4 l-4 -4 z" class="failed-mark" /></svg> {t("chart.legendFailed")}</li>
+    {/if}
   </ul>
 </div>
 
