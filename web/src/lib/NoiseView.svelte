@@ -1,9 +1,11 @@
 <script>
-  import { onDestroy, tick, untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import { apiJSON } from "./api.js";
+  import ExclusionBuilder from "./ExclusionBuilder.svelte";
   import { exactPattern } from "./exclusionPattern.js";
+  import { conditionText, limitText, readBack, warningText } from "./exclusionRule.js";
   import { NOISE_RANGES } from "./constants.js";
-  import { fmtNumber } from "./format.js";
+  import { fmtDateTime, fmtExact, fmtNumber } from "./format.js";
   import { t } from "./i18n.svelte.js";
   import { auth } from "./auth.svelte.js";
 
@@ -12,7 +14,7 @@
   let { instances = [], instance = "", range = "24h", refreshToken = 0, onChange } = $props();
 
   // Suggestion groups: API field keys.
-  const FIELDS = ["principal", "action", "application", "database", "client_host", "object"];
+  const FIELDS = ["principal", "action", "application", "database", "host_name", "client_host", "object"];
 
   function fieldLabel(key) {
     return t("noiseField." + key);
@@ -31,31 +33,16 @@
   let creating = $state(false);
   let confirmBtn = $state();
 
-  let editId = $state(null);
-  let editPattern = $state("");
-  let editNote = $state("");
-  let editError = $state("");
   let confirmDeleteId = $state(null);
   let busyId = $state(null);
 
-  let formOpen = $state(false);
-  let formField = $state("principal");
-  let formPattern = $state("");
-  let formScope = $state("");
-  let formNote = $state("");
-  let formError = $state("");
-  let formSaving = $state(false);
-  let preview = $state(null);
-  let previewLoading = $state(false);
-  let previewError = $state("");
+  let form = $state(null); // { key, rule, initial } while the rule editor is open
+  let formKey = 0;
   let newBtn = $state();
-  let patternEl = $state();
 
   let sugSeq = 0;
   let rulesSeq = 0;
-  let previewSeq = 0;
   let pendingSeq = 0;
-  let previewTimer = null;
   let lastToken = untrack(() => refreshToken);
 
   function instanceLabel(inst) {
@@ -127,8 +114,6 @@
     pending = null;
     untrack(() => {
       loadSuggestions();
-      if (!formOpen) formScope = instance;
-      schedulePreview(0);
     });
   });
   $effect(() => {
@@ -140,10 +125,6 @@
       lastToken = refreshToken;
       untrack(reloadAll);
     }
-  });
-
-  onDestroy(() => {
-    if (previewTimer) clearTimeout(previewTimer);
   });
 
   function pct(count) {
@@ -166,7 +147,7 @@
       if (instance) body.instance_id = instance;
       const res = await apiJSON("/api/exclusions/preview", { method: "POST", body });
       if (seq !== pendingSeq || !pending) return;
-      pending = { ...pending, loading: false, matched: res.matched, total: res.total };
+      pending = { ...pending, loading: false, matched: res.matched, total: res.total, warnings: res.warnings, alarm_rules: res.alarm_rules };
     } catch (err) {
       if (seq !== pendingSeq || !pending) return;
       pending = { ...pending, loading: false, error: t("noise.previewFailed") + ": " + errMsg(err) };
@@ -195,7 +176,7 @@
       pending = null;
       reloadAll();
     } catch (err) {
-      actionError = t("noise.excludeFailed") + ": " + errMsg(err);
+      actionError = t("noise.excludeFailed") + ": " + limitText(errMsg(err));
     } finally {
       creating = false;
     }
@@ -209,7 +190,7 @@
       await apiJSON(path, options);
       return true;
     } catch (err) {
-      actionError = t(failKey) + ": " + errMsg(err);
+      actionError = t(failKey) + ": " + limitText(errMsg(err));
       return false;
     }
   }
@@ -230,129 +211,28 @@
     reloadAll();
   }
 
-  function startEdit(rule) {
-    editId = rule.id;
-    editPattern = rule.pattern;
-    editNote = rule.note || "";
-    editError = "";
-  }
-
-  async function saveEdit(rule) {
-    if (!editPattern.trim()) {
-      editError = t("noise.patternRequired");
-      return;
-    }
-    busyId = rule.id;
-    editError = "";
-    try {
-      await apiJSON("/api/exclusions/" + encodeURIComponent(rule.id), {
-        method: "PATCH",
-        body: { pattern: editPattern.trim(), note: editNote.trim() },
-      });
-      editId = null;
-      reloadAll();
-    } catch (err) {
-      editError = errMsg(err);
-    } finally {
-      busyId = null;
-    }
-  }
-
-  function editKeydown(event, rule) {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      editId = null;
-    } else if (event.key === "Enter") {
-      event.preventDefault();
-      saveEdit(rule);
-    }
-  }
-
-  // ---- new rule form with live preview ----
-  function schedulePreview(delay = 350) {
-    if (previewTimer) clearTimeout(previewTimer);
-    previewTimer = null;
-    if (!formOpen || !formPattern.trim()) {
-      previewSeq++;
-      preview = null;
-      previewError = "";
-      previewLoading = false;
-      return;
-    }
-    previewLoading = true;
-    previewTimer = setTimeout(runPreview, delay);
-  }
-
-  async function runPreview() {
-    previewTimer = null;
-    const seq = ++previewSeq;
-    try {
-      const body = { field: formField, pattern: formPattern.trim(), range };
-      if (formScope) body.instance_id = formScope;
-      const res = await apiJSON("/api/exclusions/preview", { method: "POST", body });
-      if (seq !== previewSeq) return;
-      preview = res && { ...res, samples: res.samples ?? [] };
-      previewError = "";
-    } catch (err) {
-      if (seq !== previewSeq) return;
-      preview = null;
-      previewError = errMsg(err);
-    } finally {
-      if (seq === previewSeq) previewLoading = false;
-    }
-  }
-
-  async function openForm() {
-    formOpen = true;
-    formScope = instance;
-    formError = "";
-    await tick();
-    patternEl?.focus();
+  // ---- rule editor ----
+  function openForm(rule = null, initial = null) {
+    form = { key: ++formKey, rule, initial };
+    notice = "";
   }
 
   function closeForm() {
-    formOpen = false;
-    formPattern = "";
-    formNote = "";
-    formError = "";
-    schedulePreview(0);
+    form = null;
     tick().then(() => newBtn?.focus());
   }
 
-  async function submitForm(event) {
-    event.preventDefault();
-    formError = "";
-    if (!formPattern.trim()) {
-      formError = t("noise.patternRequired");
-      return;
-    }
-    const body = {
-      scope: formScope ? "instance" : "global",
-      field: formField,
-      pattern: formPattern.trim(),
-      note: formNote.trim(),
-    };
-    if (formScope) body.instance_id = formScope;
-    formSaving = true;
-    try {
-      await apiJSON("/api/exclusions", { method: "POST", body });
-      notice = t("noise.ruleCreatedNotice", {
-        field: fieldLabel(formField),
-        pattern: body.pattern,
-      });
-      closeForm();
-      reloadAll();
-    } catch (err) {
-      formError = errMsg(err);
-    } finally {
-      formSaving = false;
-    }
+  function saved(text) {
+    notice = t("excl.saved", { rule: text });
+    pending = null;
+    closeForm();
+    reloadAll();
   }
 
-  function focusOnMount(node) {
-    node.focus();
-    node.select?.();
+  function addCriteria() {
+    const { field, pattern } = pending;
+    cancelExclude();
+    openForm(null, [{ field, pattern }]);
   }
 
   function scopeText(rule) {
@@ -361,12 +241,6 @@
       : t("noise.allInstances");
   }
 
-  function rangeText(r) {
-    if (r === "24h") return t("noise.range24h");
-    if (r === "7d") return t("noise.range7d");
-    if (r === "30d") return t("noise.range30d");
-    return r;
-  }
 </script>
 
 <section class="content noise" aria-busy={sugLoading || rulesLoading}>
@@ -428,11 +302,18 @@
         {:else}
           {t("noise.matchesPrefix")} <b>{fmtNumber(pending.matched)}</b> {t("noise.matchesMid")} <b>{fmtNumber(pending.total)}</b> {t("noise.matchesSuffix", { range })}
         {/if}
+        {#each pending.warnings ?? [] as w (w.code)}<span class="excl-warn excl-line">{warningText(w)}</span>{/each}
+        {#if pending.alarm_rules?.length}
+          <span class="excl-warn excl-line">{t("excl.alarms")}: {pending.alarm_rules.map((a) => t("excl.alarmLoses", { name: a.name, count: fmtNumber(a.events) })).join("; ")}</span>
+        {/if}
+        {#if pending.field === "host_name"}<span class="excl-warn excl-line">{t("excl.forge")}</span>{/if}
+        <span class="c-faint excl-line">{t("excl.irreversible")}</span>
       </span>
       <span class="row-actions">
         <button type="button" class="copy-btn primary" bind:this={confirmBtn} disabled={pending.loading || creating} onclick={confirmExclude}>
-          {creating ? t("noise.excluding") : t("noise.confirmExclude")}
+          {creating ? t("noise.excluding") : pending.warnings?.length || pending.alarm_rules?.length ? t("excl.excludeAnyway") : t("noise.confirmExclude")}
         </button>
+        <button type="button" class="copy-btn" onclick={addCriteria}>{t("excl.moreCriteria")}</button>
         <button type="button" class="copy-btn" onclick={cancelExclude}>{t("common.cancel")}</button>
       </span>
     </div>
@@ -487,84 +368,22 @@
   <div class="section-head">
     <h2 class="section-title">{t("noise.rulesTitle", { count: rules ? fmtNumber(rules.length) : "…" })}</h2>
     <span class="section-tools">
-      <button type="button" class="copy-btn primary" bind:this={newBtn} aria-expanded={formOpen} disabled={ro} title={ro ? t("auth.needsAdmin") : undefined} onclick={openForm}>
+      <button type="button" class="copy-btn primary" bind:this={newBtn} aria-expanded={form !== null} disabled={ro} title={ro ? t("auth.needsAdmin") : undefined} onclick={() => openForm()}>
         {t("noise.newRule")}
       </button>
     </span>
   </div>
 
-  {#if formOpen}
-    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <section
-      class="panel"
-      aria-labelledby="noise-form-title"
-      onkeydown={(e) => {
-        if (e.key === "Escape") {
-          e.preventDefault();
-          e.stopPropagation();
-          closeForm();
-        }
-      }}
-    >
-      <header class="panel-head">
-        <h2 id="noise-form-title">{t("noise.newRuleTitle")}</h2>
-        <button type="button" class="copy-btn" onclick={closeForm}>{t("common.close")} <kbd>esc</kbd></button>
-      </header>
-      <form class="form-grid" onsubmit={submitForm} novalidate autocomplete="off">
-        <label class="fld">
-          <span>{t("noise.fieldLabel")}</span>
-          <select bind:value={formField} onchange={() => schedulePreview()}>
-            {#each FIELDS as key (key)}<option value={key}>{fieldLabel(key)}</option>{/each}
-          </select>
-        </label>
-        <label class="fld">
-          <span>{t("noise.patternLabel")}</span>
-          <input
-            bind:this={patternEl}
-            bind:value={formPattern}
-            oninput={() => schedulePreview()}
-            required
-            aria-describedby="noise-pattern-help"
-            aria-invalid={formError && !formPattern.trim() ? "true" : undefined}
-          />
-          <small id="noise-pattern-help"><code>*</code> {t("noise.patternHelpAny")}, <code>?</code> {t("noise.patternHelpOne")}, {t("noise.patternHelpCase")}</small>
-        </label>
-        <label class="fld">
-          <span>{t("noise.scope")}</span>
-          <select bind:value={formScope} onchange={() => schedulePreview()}>
-            <option value="">{t("noise.allInstances")}</option>
-            {#each scopeOptions as o (o.value)}<option value={o.value}>{o.label}</option>{/each}
-          </select>
-        </label>
-        <label class="fld">
-          <span>{t("noise.note")}</span>
-          <input bind:value={formNote} placeholder={t("noise.notePlaceholder")} />
-        </label>
-        <div class="wide noise-preview" role="status" aria-live="polite">
-          {#if !formPattern.trim()}
-            <span class="c-faint">{t("noise.previewPrompt")}</span>
-          {:else if previewError}
-            <span class="fld-err">{t("noise.previewFailed")}: {previewError}</span>
-          {:else if preview && !previewLoading}
-            {t("noise.matchesPrefix")} <b>{fmtNumber(preview.matched)}</b> {t("noise.matchesMid")} <b>{fmtNumber(preview.total)}</b> {t("noise.matchesSuffix", { range: rangeText(preview.range || range) })}
-            {#if (preview.samples ?? []).length > 0}
-              <ul class="noise-samples">
-                {#each preview.samples ?? [] as s (s.value)}
-                  <li><span class="mono">{s.value || t("noise.emptyValue")}</span> <span class="c-faint">×{fmtNumber(s.count)}</span></li>
-                {/each}
-              </ul>
-            {/if}
-          {:else}
-            <span class="c-faint">{t("noise.checking")}</span>
-          {/if}
-        </div>
-        {#if formError}<p class="form-error wide" role="alert">{formError}</p>{/if}
-        <div class="form-actions wide">
-          <button type="submit" class="copy-btn primary" disabled={formSaving}>{formSaving ? t("noise.saving") : t("noise.createRule")}</button>
-          <button type="button" class="copy-btn" onclick={closeForm}>{t("common.cancel")}</button>
-        </div>
-      </form>
-    </section>
+  {#if form}
+    {#key form.key}
+      <section class="panel" aria-labelledby="noise-form-title">
+        <header class="panel-head">
+          <h2 id="noise-form-title">{t(form.rule ? "excl.editTitle" : "noise.newRuleTitle")}</h2>
+          <button type="button" class="copy-btn" onclick={closeForm}>{t("common.close")} <kbd>esc</kbd></button>
+        </header>
+        <ExclusionBuilder rule={form.rule} initial={form.initial} instanceId={instance} {scopeOptions} {range} onSaved={saved} onCancel={closeForm} />
+      </section>
+    {/key}
   {/if}
 
   {#if rulesError}
@@ -579,7 +398,7 @@
       <caption class="sr-only">{t("noise.captionRules")}</caption>
       <thead>
         <tr>
-          <th>{t("noise.thScope")}</th><th>{t("noise.thField")}</th><th>{t("noise.thPattern")}</th><th>{t("noise.thNote")}</th><th>{t("noise.thEnabled")}</th><th class="col-actions">{t("noise.thActions")}</th>
+          <th>{t("noise.thScope")}</th><th>{t("excl.thConditions")}</th><th>{t("noise.thNote")}</th><th>{t("excl.thWho")}</th><th>{t("noise.thEnabled")}</th><th class="col-actions">{t("noise.thActions")}</th>
         </tr>
       </thead>
       <tbody>
@@ -602,42 +421,31 @@
           {#each rules as rule (rule.id)}
             <tr class:c-faint={!rule.enabled}>
               <td class="c-dim">{scopeText(rule)}</td>
-              <td>{fieldLabel(rule.field)}</td>
-              {#if editId === rule.id}
-                <td>
-                  <input
-                    class="noise-inline"
-                    aria-label={t("noise.patternAria", { id: rule.id })}
-                    bind:value={editPattern}
-                    onkeydown={(e) => editKeydown(e, rule)}
-                    use:focusOnMount
-                  />
-                  {#if editError}<em class="fld-err" role="alert">{editError}</em>{/if}
-                </td>
-                <td>
-                  <input
-                    class="noise-inline"
-                    aria-label={t("noise.noteAria", { id: rule.id })}
-                    bind:value={editNote}
-                    onkeydown={(e) => editKeydown(e, rule)}
-                  />
-                </td>
-              {:else}
-                <td class="c-action mono">
-                  {rule.pattern}
-                  {#if rule.server_side}
-                    <span class="chip" title={t("noise.serverSideNote")}>{t("noise.serverSide")}</span>
-                  {/if}
-                </td>
-                <td class="c-dim">{rule.note || "—"}</td>
-              {/if}
+              <td class="c-action">
+                {#if rule.conditions.length > 1}<span class="c-faint">{t("excl.count", { n: rule.conditions.length })}</span>{/if}
+                <ul class="excl-conds">
+                  {#each rule.conditions as c, i (i)}
+                    <li class="excl-cond">{i > 0 ? t("excl.and") + " " : ""}{conditionText(c)}</li>
+                  {/each}
+                </ul>
+                {#if rule.server_side}
+                  <span class="chip" title={t("noise.serverSideNote")}>{t("noise.serverSide")}</span>
+                {/if}
+              </td>
+              <td class="c-dim">{rule.note || "—"}</td>
+              <td class="c-dim excl-who">
+                <span title={fmtExact(rule.created_at)}>{t("excl.createdBy", { user: rule.created_by || "—" })} · {fmtDateTime(rule.created_at)}</span>
+                {#if rule.updated_at !== rule.created_at}
+                  <span title={fmtExact(rule.updated_at)}>{t("excl.changedBy", { user: rule.updated_by || "—" })} · {fmtDateTime(rule.updated_at)}</span>
+                {/if}
+              </td>
               <td>
                 <button
                   type="button"
                   class={"toggle " + (rule.enabled ? "on" : "off")}
                   role="switch"
                   aria-checked={rule.enabled}
-                  aria-label={t("noise.toggleAria", { field: fieldLabel(rule.field), pattern: rule.pattern })}
+                  aria-label={t("excl.toggle", { rule: readBack(rule.conditions) })}
                   disabled={ro || busyId === rule.id}
                   title={ro ? t("auth.needsAdmin") : undefined}
                   onclick={() => toggleRule(rule)}
@@ -645,15 +453,12 @@
               </td>
               <td class="col-actions">
                 <span class="row-actions">
-                  {#if editId === rule.id}
-                    <button type="button" class="copy-btn primary" disabled={busyId === rule.id} onclick={() => saveEdit(rule)}>{t("common.save")}</button>
-                    <button type="button" class="copy-btn" onclick={() => (editId = null)}>{t("common.cancel")}</button>
-                  {:else if confirmDeleteId === rule.id}
-                    <span role="alert">{t("noise.deleteConfirm", { pattern: rule.pattern })}</span>
+                  {#if confirmDeleteId === rule.id}
+                    <span role="alert">{t("excl.deleteConfirm")}</span>
                     <button type="button" class="copy-btn danger" onclick={() => deleteRule(rule)}>{t("common.confirm")}</button>
                     <button type="button" class="copy-btn" onclick={() => (confirmDeleteId = null)}>{t("common.cancel")}</button>
                   {:else}
-                    <button type="button" class="copy-btn" disabled={ro} title={ro ? t("auth.needsAdmin") : undefined} onclick={() => startEdit(rule)}>{t("common.edit")}</button>
+                    <button type="button" class="copy-btn" disabled={ro} title={ro ? t("auth.needsAdmin") : undefined} onclick={() => openForm(rule)}>{t("common.edit")}</button>
                     <button type="button" class="copy-btn" disabled={ro} title={ro ? t("auth.needsAdmin") : undefined} onclick={() => (confirmDeleteId = rule.id)}>{t("common.delete")}</button>
                   {/if}
                 </span>

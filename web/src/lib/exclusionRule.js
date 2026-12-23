@@ -1,0 +1,100 @@
+// Combined exclusion rules: every condition of a rule must match.
+import { exactPattern } from "./exclusionPattern.js";
+import { fmtNumber } from "./format.js";
+import { t } from "./i18n.svelte.js";
+
+export const RULE_FIELDS = ["principal", "database", "host_name", "client_host", "application", "action", "object"];
+
+export const fieldName = (field) => t("excl.name." + field);
+
+function hostName(raw) {
+  try {
+    return (typeof raw === "string" ? JSON.parse(raw) : raw)?.host_name;
+  } catch {
+    return undefined;
+  }
+}
+
+// The values an event has, as conditions that match them literally.
+export function eventConditions(event) {
+  const values = {
+    principal: event.principal,
+    database: event.database_name,
+    host_name: hostName(event.raw),
+    client_host: event.client_host,
+    application: event.application_name,
+    action: event.action,
+    object: event.object_name,
+  };
+  return RULE_FIELDS.filter((field) => typeof values[field] === "string" && values[field] !== "").map((field) => ({
+    field,
+    value: values[field],
+    pattern: exactPattern(values[field]),
+    preselected: field === "principal" || field === "database",
+  }));
+}
+
+export function conditionText({ field, pattern }) {
+  // Literal when no wildcard is left once the escaped tokens are taken out.
+  const literal = !/[*?]/.test(pattern.replace(/\[[*?[]\]/g, ""));
+  const value = literal ? pattern.replace(/\[([*?[])\]/g, "$1") : pattern;
+  return fieldName(field) + " " + t(literal ? "excl.is" : "excl.matches") + " " + value;
+}
+
+export function readBack(conditions) {
+  return conditions.map(conditionText).join(" " + t("excl.and") + " ");
+}
+
+const LIMIT = /(\d+) of (\d+) are already used by the enabled rules, (\d+) available, this rule needs (\d+)/;
+
+// The server's limit error in plain words; any other message is returned as is.
+export function limitText(message) {
+  const m = LIMIT.exec(message);
+  if (!m) return message;
+  const [used, max, free, needs] = m.slice(1);
+  return t("excl.limit", { used, max, free, needs });
+}
+
+export function warningText(warning) {
+  const key = "excl.warn." + warning.code;
+  const vars = {
+    code: warning.code,
+    count: fmtNumber(warning.count ?? 0),
+    accounts: (warning.accounts ?? []).join(", "),
+    fields: (warning.fields ?? []).map(fieldName).join(", "),
+  };
+  const text = t(key, vars);
+  return text === key ? t("excl.warn.other", vars) : text;
+}
+
+export function needsConfirm(preview) {
+  if (preview.status === "error") return true;
+  return Boolean(preview.result?.warnings?.length || preview.result?.alarm_rules?.length);
+}
+
+// Debounced preview that only publishes the answer to the latest request.
+export function createPreview(send, publish, delay = 350) {
+  let seq = 0;
+  let timer = null;
+  const stop = () => {
+    seq++;
+    clearTimeout(timer);
+  };
+  return {
+    stop,
+    update(body) {
+      stop();
+      const mine = seq;
+      if (!body) return publish({ status: "idle" });
+      publish({ status: "loading" });
+      timer = setTimeout(async () => {
+        try {
+          const result = await send(body);
+          if (mine === seq) publish({ status: "ok", result });
+        } catch (error) {
+          if (mine === seq) publish({ status: "error", error });
+        }
+      }, delay);
+    },
+  };
+}

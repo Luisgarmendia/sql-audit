@@ -11,6 +11,9 @@ const load = (name) => import(new URL(name, lib));
 // The views fetch after mounting, which a server render never does. The test
 // puts that fetched state in place of its initial value.
 const SEEDS = {
+  "NoiseView.svelte": { rules: "rules", rulesLoading: "loading", pending: "pending" },
+  "ExclusionBuilder.svelte": { preview: "preview", confirming: "confirming", saveError: "saveError" },
+  "EventDrawer.svelte": { excluding: "excluding" },
   "DatabasesView.svelte": { inventoryDatabases: "inventory", inventoryLoading: "loading", selectedDb: "selected", tables: "tables" },
   "AgentActions.svelte": { data: "orders?.[agent.id]", confirming: "confirming", loadError: "loadError" },
   "RecommendedAlerts.svelte": { templates: "templates", supported: "supported" },
@@ -206,4 +209,67 @@ test("recommended alerts: loading, empty and an older server", async () => {
   has(await renderView("RecommendedAlerts.svelte", {}), "cargando…");
   has(await renderView("RecommendedAlerts.svelte", { templates: [] }), "No hay alarmas recomendadas");
   lacks(await renderView("RecommendedAlerts.svelte", { supported: false }), "alarms-recommended");
+});
+
+const conds = (n) => [
+  { field: "principal", pattern: "ana" }, { field: "database", pattern: "ventas" }, { field: "host_name", pattern: "PC-01" },
+  ...Array.from({ length: 17 }, (_, i) => ({ field: "object", pattern: "tabla" + i })),
+].slice(0, n);
+const rule = (n, extra = {}) => ({
+  id: "r" + n, scope: "global", instance_id: null, conditions: conds(n), field: n === 1 ? "principal" : "",
+  pattern: n === 1 ? "ana" : "", enabled: true, note: "nota", created_at: "2026-05-01T10:00:00Z", updated_at: "2026-05-02T11:00:00Z",
+  created_by: "luis", updated_by: "marta", ...extra,
+});
+const count = (html, part) => html.split(part).length - 1;
+
+test("exclusion rules list every condition and who changed them", async () => {
+  for (const n of [1, 3, 20]) {
+    const html = await renderView("NoiseView.svelte", { rules: [rule(n)], loading: false });
+    assert.equal(count(html, 'class="excl-cond"'), n);
+    has(html, "Usuario", "ana", "luis", "marta", "2026", "no se guardan", "no se pueden recuperar");
+    if (n > 1) has(html, "Máquina", "PC-01", "ventas");
+  }
+  const viewer = await renderView("NoiseView.svelte", { rules: [rule(3)], loading: false }, {}, "viewer");
+  has(viewer, "PC-01");
+  assert.match(viewer, /<button[^>]*disabled[^>]*>editar/i);
+});
+
+test("the one-click panel warns and offers more criteria", async () => {
+  const pending = { field: "principal", value: "sa", pattern: "sa", loading: false, matched: 3, total: 9, warnings: [{ code: "failed_logins", count: 2 }], alarm_rules: [{ id: "a", name: "Fuerza bruta", events: 2 }] };
+  const html = await renderView("NoiseView.svelte", { rules: [], loading: false, pending });
+  has(html, "Añadir más criterios", "excluir de todos modos", "2 inicios de sesión fallidos", "Fuerza bruta", "no se pueden recuperar");
+  has(await renderView("NoiseView.svelte", { rules: [], loading: false, pending: { ...pending, warnings: [], alarm_rules: [] } }), "confirmar exclusión");
+});
+
+test("the rule editor shows 1, 3 and 20 conditions", async () => {
+  for (const n of [1, 3, 20]) {
+    const html = await renderView("ExclusionBuilder.svelte", {}, { initial: conds(n) });
+    assert.equal(count(html, 'class="excl-row"'), n);
+    has(html, "Se excluye solo si se cumplen TODOS los criterios", "Usuario es ana", "no se pueden recuperar", "Dirección IP", "Máquina");
+    if (n > 1) has(html, "Usuario es ana y Base es ventas y Máquina es PC-01", "se puede falsificar");
+    else lacks(html, "se puede falsificar");
+  }
+});
+
+test("the rule editor previews counts, warnings, alarms and asks to confirm", async () => {
+  const preview = { status: "ok", result: {
+    matched: 2, total: 50, range: "24h", samples: [],
+    conditions: conds(3).map((c, i) => ({ ...c, matched: 30 - i })),
+    events: [{ id: "e1", occurred_at: "2026-05-01T10:00:00Z", action: "LOGIN", principal: "ana", database_name: "ventas", client_host: "10.0.0.9", host_name: "PC-01", success: false }],
+    warnings: [{ code: "audit_changes", count: 1 }], alarm_rules: [{ id: "a", name: "Cambios", events: 1 }],
+  } };
+  const html = await renderView("ExclusionBuilder.svelte", { preview, confirming: true }, { initial: conds(3) });
+  has(html, "30", "29", "28", "Todos a la vez", "10.0.0.9", "auditoría", "Cambios", "Guardar de todos modos");
+});
+
+test("an event offers its own values with user and database preselected", async () => {
+  const event = { id: "e1", instance_id: "i1", principal: "ana", database_name: "ventas", action: "SELECT", client_host: "10.0.0.5", success: true, raw: { host_name: "PC-01" }, occurred_at: "2026-05-01T10:00:00Z" };
+  const html = await renderView("ExclusionBuilder.svelte", {}, { event });
+  assert.equal(count(html, 'type="checkbox"'), 5);
+  assert.equal((html.match(/<input[^>]*checked/g) || []).length, 2);
+  has(html, "Usuario es ana y Base es ventas");
+  lacks(html, "Aplicación", "Objeto");
+  has(await renderView("EventDrawer.svelte", {}, { event, now: 0 }), "Excluir…");
+  has(await renderView("EventDrawer.svelte", { excluding: true }, { event, now: 0 }), 'type="checkbox"');
+  assert.match(await renderView("EventDrawer.svelte", {}, { event, now: 0 }, "viewer"), /<button[^>]*disabled[^>]*>Excluir…/);
 });
