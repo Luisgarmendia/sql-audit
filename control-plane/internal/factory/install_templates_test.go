@@ -2,6 +2,7 @@ package factory
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -46,6 +47,84 @@ func TestSystemdMigrationNeverCopiesThroughALink(t *testing.T) {
 	}
 	if h.exists(filepath.Join(h.newDir, "planted")) {
 		t.Fatal("a planted link was followed")
+	}
+}
+
+func mark(version string) string { return "\x00sqlaudit-agent-version=" + version + ";\x00" }
+
+// Version cases shared by both installers; "" is a binary without a version mark.
+var downgradeCases = []struct {
+	installed, bundled string
+	refused            bool
+}{
+	{"0.2.1", "0.2.0", true},
+	{"0.10.0", "0.9.0", true},
+	{"1.0.0", "1.0.0-rc.1", true},
+	{"0.2.0", "", true},
+	{"0.2.0", "0.2.0", false},
+	{"0.2.0-rc.1", "0.2.0", false},
+	{"0.1.9", "v0.2.0", false},
+	{"", "0.2.0", false},
+}
+
+func binaryWith(version string) string {
+	if version == "" {
+		return "old agent"
+	}
+	// The bare prefix also sits in a real binary.
+	return "ELF sqlaudit-agent-version=\x00" + mark(version) + "tail"
+}
+
+func TestSystemdInstallNeverDowngrades(t *testing.T) {
+	sh, _, _ := scriptsFor(t, "inst-01")
+	for _, c := range downgradeCases {
+		t.Run(c.installed+" over "+c.bundled, func(t *testing.T) {
+			h := newSHHarness(t)
+			installed := filepath.Join(h.newDir, "agent-bin")
+			h.write(installed, binaryWith(c.installed))
+			h.write(filepath.Join(h.root, "bundle", "agent-bin"), binaryWith(c.bundled))
+			err, log := h.run(sh)
+			if (err != nil) != c.refused {
+				t.Fatalf("refused=%v want %v", err != nil, c.refused)
+			}
+			if c.refused && (h.read(installed) != binaryWith(c.installed) || strings.Contains(log, "systemctl")) {
+				t.Fatalf("a refused install changed the host:\n%s", log)
+			}
+		})
+	}
+}
+
+func TestWindowsInstallNeverDowngrades(t *testing.T) {
+	powershell, err := exec.LookPath("powershell.exe")
+	if err != nil {
+		t.Skip("Windows PowerShell not available")
+	}
+	_, ps, _ := scriptsFor(t, "inst-01")
+	from := strings.Index(ps, "function Get-AgentVersion")
+	to := strings.Index(ps, "# end of the version guard")
+	stop := strings.Index(ps, "Stop-Service")
+	if from < 0 || to < from || stop < to {
+		t.Fatal("install-windows.ps1 must guard the version before it touches the service")
+	}
+	for _, c := range downgradeCases {
+		t.Run(c.installed+" over "+c.bundled, func(t *testing.T) {
+			dir := t.TempDir()
+			write := func(name, body string) {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("installed.exe", binaryWith(c.installed))
+			write("agent-bin", binaryWith(c.bundled))
+			script := "$ErrorActionPreference = 'Stop'\n$BundleDir = '" + dir + "'\n$BinaryName = 'agent-bin'\n" +
+				"$InstallBinary = Join-Path $BundleDir 'installed.exe'\n" + ps[from:to]
+			write("guard.ps1", script)
+			out, err := exec.Command(powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+				"-File", filepath.Join(dir, "guard.ps1")).CombinedOutput()
+			if (err != nil) != c.refused {
+				t.Fatalf("refused=%v want %v: %s", err != nil, c.refused, out)
+			}
+		})
 	}
 }
 

@@ -3,7 +3,7 @@
 //! check and install/uninstall run as child processes of this executable (their output is
 //! streamed to the screen, and nothing writes to the terminal the UI owns).
 
-use super::ansi::strip_ansi;
+use super::ansi::{printable, strip_ansi};
 use super::app::{Action, Effect, HealthLine, Level, Msg, PathEntry, StatusInfo};
 use crate::command;
 use crate::confedit;
@@ -230,9 +230,11 @@ fn load_logs(ctx: &Ctx) -> Result<String> {
         .ok()
         .and_then(|s| s.dir)
         .unwrap_or_else(|| ctx.conf_dir().to_path_buf());
-    platform::recent_log(&naming, &dir).context(
-        "no hay log disponible (¿el servicio está instalado? en Linux se lee con journalctl)",
-    )
+    platform::recent_log(&naming, &dir)
+        .map(|log| printable(&log))
+        .context(
+            "no hay log disponible (¿el servicio está instalado? en Linux se lee con journalctl)",
+        )
 }
 
 fn status_info(ctx: &Ctx) -> Result<StatusInfo> {

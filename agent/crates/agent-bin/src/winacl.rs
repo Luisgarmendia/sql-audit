@@ -21,14 +21,37 @@ const REPLACE_CHILD: u32 = 0x40 | 0x000D_0000 | 0x1000_0000;
 /// The same on a volume root (`R`), which cannot itself be deleted or renamed.
 const REPLACE_IN_ROOT: u32 = 0x40 | 0x000C_0000 | 0x1000_0000;
 
+/// One way someone other than administrators can change what the command would run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    /// `F` the folder or file itself, `P` a parent, `R` the volume root.
+    pub level: char,
+    pub path: String,
+    pub sid: String,
+    /// The finding is the ownership, not a permission entry.
+    pub owner: bool,
+}
+
 /// The findings of a report of `O|level|path|owner` and `A|level|path|sid|rights` lines.
 /// A line that cannot be read counts as a finding.
-pub fn untrusted_writers(report: &str) -> Vec<String> {
-    let finding = |line: &str| -> Option<String> {
+pub fn untrusted_writers(report: &str) -> Vec<Finding> {
+    let unreadable = |line: &str| Finding {
+        level: '?',
+        path: line.to_string(),
+        sid: String::new(),
+        owner: false,
+    };
+    let finding = |line: &str| -> Option<Finding> {
         let trusted = |sid: &str| TRUSTED.contains(&sid);
+        let found = |level: &str, path: &str, sid: &str, owner| Finding {
+            level: level.chars().next().unwrap_or('?'),
+            path: path.to_string(),
+            sid: sid.to_string(),
+            owner,
+        };
         match line.split('|').collect::<Vec<_>>()[..] {
-            ["O", "F" | "P" | "R", path, sid] => {
-                (!trusted(sid)).then(|| format!("{sid} es propietario de {path}"))
+            ["O", level @ ("F" | "P" | "R"), path, sid] => {
+                (!trusted(sid)).then(|| found(level, path, sid, true))
             }
             ["A", level @ ("F" | "P" | "R"), path, sid, rights] => {
                 let mask = match level {
@@ -38,11 +61,11 @@ pub fn untrusted_writers(report: &str) -> Vec<String> {
                 };
                 match rights.parse::<u32>() {
                     Ok(rights) => (!trusted(sid) && rights & mask != 0)
-                        .then(|| format!("{sid} puede modificar {path}")),
-                    Err(_) => Some(format!("permisos ilegibles: {line}")),
+                        .then(|| found(level, path, sid, false)),
+                    Err(_) => Some(unreadable(line)),
                 }
             }
-            _ => Some(format!("permisos ilegibles: {line}")),
+            _ => Some(unreadable(line)),
         }
     };
     let lines: Vec<&str> = report
@@ -51,9 +74,73 @@ pub fn untrusted_writers(report: &str) -> Vec<String> {
         .filter(|l| !l.is_empty())
         .collect();
     if lines.is_empty() {
-        return vec!["no se obtuvieron permisos".to_string()];
+        return vec![unreadable("sin permisos que leer")];
     }
     lines.into_iter().filter_map(finding).collect()
+}
+
+/// What is unsafe and the exact commands that fix it, in plain Spanish.
+pub fn explain(findings: &[Finding]) -> String {
+    let mut problems = String::new();
+    let mut fixes: Vec<String> = Vec::new();
+    for f in findings {
+        let (path, sid) = (&f.path, &f.sid);
+        let commands = if f.level == '?' {
+            problems.push_str(&format!("\n  - permisos ilegibles: {path}"));
+            Vec::new()
+        } else if f.owner {
+            problems.push_str(&format!("\n  - {sid} es propietario de {path}"));
+            vec![format!("icacls \"{path}\" /setowner *S-1-5-32-544")]
+        } else {
+            problems.push_str(&format!("\n  - {sid} puede modificar {path}"));
+            let read = if path.to_ascii_lowercase().ends_with(".exe") {
+                "RX"
+            } else {
+                "(OI)(CI)RX"
+            };
+            vec![
+                format!("icacls \"{path}\" /inheritance:d"),
+                format!("icacls \"{path}\" /remove:g *{sid}"),
+                format!("icacls \"{path}\" /grant \"*{sid}:{read}\""),
+            ]
+        };
+        for command in commands {
+            if !fixes.contains(&command) {
+                fixes.push(command);
+            }
+        }
+    }
+    format!(
+        "la ubicación del agente no es segura: además de Administradores y SYSTEM, otros \
+         pueden cambiar lo que se ejecuta:{problems}\nPara arreglarlo, mueva el agente a una \
+         carpeta bajo %ProgramFiles% (guarde agent.conf y los certificados, desinstale con \
+         --keep-data e instale de nuevo) o ejecute como administrador:\n  {}",
+        fixes.join("\n  ")
+    )
+}
+
+/// Whether an install goes on: an `existing` agent is always updated, with a warning, so
+/// nobody is left unable to update; a new one is refused with the explanation.
+pub fn verdict(existing: bool, findings: &[Finding]) -> Result<Option<String>, String> {
+    if findings.is_empty() {
+        Ok(None)
+    } else if existing {
+        Ok(Some(format!(
+            "{}\nLa actualización continúa, pero mientras no lo arregle el comando \
+             sqlaudit-agent (administrador) no ejecutará nada desde ahí.",
+            explain(findings)
+        )))
+    } else {
+        Err(explain(findings))
+    }
+}
+
+/// The warning for an installed agent, given the result of looking at its folder.
+pub fn location_warning(looked: anyhow::Result<Vec<Finding>>) -> Option<String> {
+    match looked {
+        Ok(findings) => verdict(true, &findings).ok().flatten(),
+        Err(e) => Some(format!("no se pudieron comprobar los permisos: {e:#}")),
+    }
 }
 
 /// PowerShell (no `"`, no module to load) printing the owner and the effective allow
@@ -78,11 +165,11 @@ fn acl_script(items: &[(char, &Path)]) -> String {
     )
 }
 
-/// Fails unless only administrators and SYSTEM can write `dir` (and `file` in it) and
-/// nobody else can replace it through a parent folder. Read-only.
+/// Who else can write `dir` (and `file` in it) or replace it through a parent folder.
+/// Read-only.
 #[cfg(windows)]
-pub fn require_admin_only(dir: &Path, file: Option<&Path>) -> anyhow::Result<()> {
-    use anyhow::{bail, Context};
+pub fn findings(dir: &Path, file: Option<&Path>) -> anyhow::Result<Vec<Finding>> {
+    use anyhow::Context;
     let mut items: Vec<(char, &Path)> = file.map(|f| ('F', f)).into_iter().collect();
     items.push(('F', dir));
     let mut parents = dir.ancestors().skip(1).peekable();
@@ -101,14 +188,15 @@ pub fn require_admin_only(dir: &Path, file: Option<&Path>) -> anyhow::Result<()>
     .map(String::from);
     let report = crate::install::run_checked(&exe.to_string_lossy(), &args)
         .context("no se pudieron comprobar los permisos")?;
-    let findings = untrusted_writers(&report);
-    if !findings.is_empty() {
-        bail!(
-            "{} no está protegida (solo administradores y SYSTEM deben poder escribir en ella \
-             y en sus carpetas superiores):\n  {}",
-            dir.display(),
-            findings.join("\n  ")
-        );
+    Ok(untrusted_writers(&report))
+}
+
+/// Fails, explaining, unless only administrators and SYSTEM can change what is there.
+#[cfg(windows)]
+pub fn require_admin_only(dir: &Path, file: Option<&Path>) -> anyhow::Result<()> {
+    let found = findings(dir, file)?;
+    if !found.is_empty() {
+        anyhow::bail!("{}", explain(&found));
     }
     Ok(())
 }
@@ -146,7 +234,46 @@ mod tests {
              O|P|p|{INSTALLER}\nA|P|p|{USERS}|{APPEND}\nO|R|c|{INSTALLER}\nA|R|c|{USERS}|{APPEND}\n",
             0x001F_01FF_u32, 0x1000_0000_u32
         );
-        assert_eq!(untrusted_writers(&report), Vec::<String>::new());
+        assert_eq!(untrusted_writers(&report), Vec::new());
+    }
+
+    const PERSON: &str = "S-1-5-21-1-2-3-1001";
+
+    /// A file owned by one member of Administrators: the elevated command refuses it and
+    /// says how to fix it; an upgrade goes on with that warning; a new install does not.
+    #[test]
+    fn a_file_owned_by_an_individual_administrator_never_blocks_an_upgrade() {
+        let found = untrusted_writers(&format!("O|F|C:\\a b\\agent-bin.exe|{PERSON}"));
+        assert_eq!(found.len(), 1);
+        let text = explain(&found);
+        assert!(
+            text.contains("icacls \"C:\\a b\\agent-bin.exe\" /setowner *S-1-5-32-544"),
+            "{text}"
+        );
+        let warning = verdict(true, &found).unwrap().unwrap();
+        assert!(
+            warning.contains("/setowner") && warning.contains("sqlaudit-agent"),
+            "{warning}"
+        );
+        assert!(verdict(false, &found).unwrap_err().contains("/setowner"));
+        for existing in [true, false] {
+            assert_eq!(verdict(existing, &[]), Ok(None));
+        }
+    }
+
+    #[test]
+    fn a_parent_users_can_modify_is_explained_with_the_exact_commands() {
+        let found = untrusted_writers(&format!("A|P|D:\\Agents|{USERS}|{MODIFY}"));
+        assert!(verdict(true, &found).unwrap().is_some());
+        let text = verdict(false, &found).unwrap_err();
+        for part in [
+            "mueva",
+            "icacls \"D:\\Agents\" /inheritance:d",
+            "icacls \"D:\\Agents\" /remove:g *S-1-5-11",
+            "icacls \"D:\\Agents\" /grant \"*S-1-5-11:(OI)(CI)RX\"",
+        ] {
+            assert!(text.contains(part), "{part} in {text}");
+        }
     }
 
     #[test]
