@@ -77,7 +77,7 @@
 
   function summary(b) {
     return t("chart.summary", {
-      bucket: bucketFullLabel(b.t, bucketSeconds),
+      bucket: bucketFullLabel(b.t, bucketSeconds, b.end),
       total: fmtNumber(total(b)),
       failed: showFailed ? fmtNumber(b.failed || 0) : "",
       cats: CATEGORIES.map((c) => categoryLabel(c.value) + " " + (b[c.value] || 0)).join(", "),
@@ -171,7 +171,7 @@
 
   {#if active}
     <div class="tip" style={"left:" + tipLeft + "px"} aria-hidden="true">
-      <div class="tip-head">{bucketFullLabel(active.t, bucketSeconds)}</div>
+      <div class="tip-head">{bucketFullLabel(active.t, bucketSeconds, active.end)}</div>
       <div class="tip-row"><span>{t("chart.total")}</span><b>{fmtNumber(total(active))}</b></div>
       {#each CATEGORIES as c (c.value)}
         <div class={"tip-row cat-" + c.value}>

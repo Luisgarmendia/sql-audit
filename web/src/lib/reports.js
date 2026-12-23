@@ -1,4 +1,4 @@
-// Pure helpers for the management reports ("Informes") view: range bounds,
+// Pure helpers for the management reports ("Informes") view: period parameters,
 // report/export URLs, decision form validation and the small value adapters
 // the screen and its tests share. They never touch the DOM or i18n state.
 
@@ -21,34 +21,32 @@ export const DECISION_COMMENT_MAX = 2000;
 // Categories of an audit event, in the order the console shows them.
 export const REPORT_CATEGORIES = ["login", "ddl", "dml", "permission", "admin"];
 
+// Zone of report requests when the URL names none. It is always sent.
+export const DEFAULT_TIMEZONE = "America/Tegucigalpa";
+
+// Local days a named range covers, today included.
+const RANGE_DAYS = { today: 1, "7d": 7, "30d": 30 };
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-function iso(ms) {
-  return new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
-}
-
-// Range bounds for the report API (RFC3339). "today" is the UTC day of `now`
-// up to `now`; 7d/30d end at `now`; custom passes the URL bounds through.
-export function reportBounds(range, from = "", to = "", now = Date.now()) {
-  if (range === "custom") return { from: from || "", to: to || "" };
-  const days = range === "30d" ? 30 : range === "7d" ? 7 : 0;
-  const start = days ? now - days * DAY_MS : Date.UTC(...utcDay(now));
-  return { from: iso(start), to: iso(now) };
-}
-
-function utcDay(ms) {
-  const d = new Date(ms);
-  return [d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()];
+export function reportZone(value) {
+  return String(value ?? "").trim() || DEFAULT_TIMEZONE;
 }
 
 export function rangeLabelKey(range) {
   return REPORT_RANGES.includes(range) ? "range." + range : "range.today";
 }
 
-function baseParams(bounds) {
+// Period parameters. The server resolves a named range; only a custom one
+// sends from and to. `window` is { range, from, to, timezone }.
+function periodParams(window) {
   const params = new URLSearchParams();
-  if (bounds?.from) params.set("from", bounds.from);
-  if (bounds?.to) params.set("to", bounds.to);
+  if (window?.range === "custom") {
+    if (window.from) params.set("from", window.from);
+    if (window.to) params.set("to", window.to);
+  } else {
+    params.set("range", RANGE_DAYS[window?.range] ? window.range : "today");
+  }
+  params.set("timezone", reportZone(window?.timezone));
   return params;
 }
 
@@ -59,42 +57,87 @@ export function principalFilter(value) {
 }
 
 // Path of one report endpoint with the filters it accepts.
-export function reportPath(kind, filters = {}, bounds = {}) {
-  const params = baseParams(bounds);
+export function reportPath(kind, filters = {}, window = {}) {
+  const params = periodParams(window);
   if (filters.instance) params.set("instance", filters.instance);
   if (kind === "principal" && filters.principal) params.set("principal", filters.principal);
   if (kind === "risk") {
     if (filters.preset) params.set("preset", filters.preset);
-    if (filters.timezone) params.set("timezone", filters.timezone);
     if (filters.dba) params.set("dba", filters.dba);
   } else if (kind !== "principal" && kind !== "instance") {
     throw new Error("unknown report kind: " + kind);
   }
-  const qs = params.toString();
-  return "/api/reports/" + kind + (qs ? "?" + qs : "");
+  return "/api/reports/" + kind + "?" + params.toString();
 }
 
 // Path of the CSV/PDF export of a report, with the same filters as the screen.
-export function exportPath(kind, format, filters = {}, bounds = {}) {
+export function exportPath(kind, format, filters = {}, window = {}) {
   const params = new URLSearchParams();
   params.set("kind", kind);
   params.set("format", format);
-  for (const [key, value] of baseParams(bounds)) params.set(key, value);
+  for (const [key, value] of periodParams(window)) params.set(key, value);
   if (filters.instance) params.set("instance", filters.instance);
   if (kind === "principal" && filters.principal) params.set("principal", filters.principal);
   if (kind === "risk") {
     if (filters.preset) params.set("preset", filters.preset);
-    if (filters.timezone) params.set("timezone", filters.timezone);
     if (filters.dba) params.set("dba", filters.dba);
   }
   return "/api/reports/export?" + params.toString();
 }
 
-// Name of an exported report, the same the server sends as attachment: the UTC
-// day of each bound.
-export function reportFileName(kind, format, bounds = {}) {
-  const day = (value) => new Date(value).toISOString().slice(0, 10);
-  return kind + "-" + day(bounds.from) + "-" + day(bounds.to) + "." + format;
+// Calendar day of an instant in a zone, as the UTC midnight of that date. A
+// zone the browser does not know falls back to UTC: the server rejects it.
+function zoneDay(ms, zone) {
+  let parts;
+  try {
+    parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: zone,
+      year: "numeric",
+      month: "numeric",
+      day: "numeric",
+    }).formatToParts(ms);
+  } catch {
+    return ms;
+  }
+  const part = (type) => Number(parts.find((item) => item.type === type).value);
+  return Date.UTC(part("year"), part("month") - 1, part("day"));
+}
+
+// Name of an exported report, the same the server sends as attachment: local
+// days in the zone for a named range, the UTC day of each bound for a custom
+// one. It is needed before the request, to open the save picker on the click.
+export function reportFileName(kind, format, window = {}, now = Date.now()) {
+  const day = (ms) => new Date(ms).toISOString().slice(0, 10);
+  let from;
+  let to;
+  if (window.range === "custom") {
+    from = Date.parse(window.from);
+    // The server reads a date-only "to" as the end of that day.
+    to = Date.parse(window.to) + (/^\d{4}-\d{2}-\d{2}$/.test(window.to) ? DAY_MS : 0);
+  } else {
+    to = zoneDay(now, reportZone(window.timezone));
+    from = to - ((RANGE_DAYS[window.range] || 1) - 1) * DAY_MS;
+  }
+  return kind + "-" + day(from) + "-" + day(to) + "." + format;
+}
+
+// Audit filters for the window a report response resolved.
+export function drillRange(range) {
+  return { range: "custom", from: range?.from || "", to: range?.to || "" };
+}
+
+// Audit filters for one trend bucket [t, end), cut to the report window so the
+// audit view lists the events the bar counts.
+export function bucketWindow(bucket, range) {
+  const later = (a, b) => (Date.parse(b) > Date.parse(a) ? b : a);
+  const earlier = (a, b) => (Date.parse(b) < Date.parse(a) ? b : a);
+  return { range: "custom", from: later(bucket.t, range?.from), to: earlier(bucket.end, range?.to) };
+}
+
+// The per-instance breakdown when the server cut it, else null.
+export function instanceTruncation(report) {
+  if (!report?.by_instance_truncated) return null;
+  return { shown: report.by_instance?.length || 0, total: report.by_instance_total || 0 };
 }
 
 // Subject a decision is saved against for the active report.
@@ -196,7 +239,7 @@ export function trendSeries(points) {
   if (!Array.isArray(points)) return [];
   return points.map((point) => {
     const by_category = point?.by_category || {};
-    const row = { t: point?.t, total: point?.total || 0, failed: 0 };
+    const row = { t: point?.t, end: point?.end, total: point?.total || 0, failed: 0 };
     for (const category of REPORT_CATEGORIES) row[category] = by_category[category] || 0;
     row.by_category = by_category;
     return row;

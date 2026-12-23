@@ -13,7 +13,11 @@ const {
   presetLabelKey,
   principalFilter,
   rangeLabelKey,
-  reportBounds,
+  bucketWindow,
+  drillRange,
+  instanceTruncation,
+  reportZone,
+  DEFAULT_TIMEZONE,
   reportFileName,
   reportPath,
   statusLabelKey,
@@ -24,8 +28,14 @@ const {
   RISK_PRESETS,
 } = await import(new URL("../src/lib/reports.js", import.meta.url));
 
-const NOW = Date.parse("2024-05-10T12:34:56Z");
-const BOUNDS = { from: "2024-05-01T00:00:00Z", to: "2024-05-10T00:00:00Z" };
+// Stubs for the modules that hold reactive state.
+globalThis.$state = (value) => value;
+const { bucketFullLabel, bucketTickLabel, fmtZoned } = await import(
+  new URL("../src/lib/format.js", import.meta.url)
+);
+
+const BOUNDS = { range: "custom", from: "2024-05-01T00:00:00Z", to: "2024-05-10T00:00:00Z" };
+const ZONE = "timezone=America%2FTegucigalpa";
 
 test("report ranges are hoy, 7 d, 30 d and custom", () => {
   assert.deepEqual(REPORT_RANGES, ["today", "7d", "30d", "custom"]);
@@ -49,33 +59,6 @@ test("range labels reuse the shared range keys", () => {
   assert.equal(rangeLabelKey("nope"), "range.today");
 });
 
-test("bounds for hoy start at UTC midnight of the current day", () => {
-  assert.deepEqual(reportBounds("today", "", "", NOW), {
-    from: "2024-05-10T00:00:00Z",
-    to: "2024-05-10T12:34:56Z",
-  });
-});
-
-test("bounds for 7 d and 30 d end now and start the same length before", () => {
-  assert.deepEqual(reportBounds("7d", "", "", NOW), {
-    from: "2024-05-03T12:34:56Z",
-    to: "2024-05-10T12:34:56Z",
-  });
-  assert.deepEqual(reportBounds("30d", "", "", NOW), {
-    from: "2024-04-10T12:34:56Z",
-    to: "2024-05-10T12:34:56Z",
-  });
-});
-
-test("custom bounds pass through and an unknown range falls back to hoy", () => {
-  assert.deepEqual(reportBounds("custom", "2024-01-01", "2024-01-31", NOW), {
-    from: "2024-01-01",
-    to: "2024-01-31",
-  });
-  assert.deepEqual(reportBounds("custom", "", "", NOW), { from: "", to: "" });
-  assert.deepEqual(reportBounds("nope", "", "", NOW), reportBounds("today", "", "", NOW));
-});
-
 test("the applied principal is trimmed and an empty value means no filter", () => {
   assert.equal(principalFilter("  dbo  "), "dbo");
   assert.equal(principalFilter("User_Dev_*"), "User_Dev_*");
@@ -88,14 +71,14 @@ test("the applied principal is trimmed and an empty value means no filter", () =
 test("principal report path carries its own filters", () => {
   assert.equal(
     reportPath("principal", { principal: "dbo*", instance: "sql1" }, BOUNDS),
-    "/api/reports/principal?from=2024-05-01T00%3A00%3A00Z&to=2024-05-10T00%3A00%3A00Z&instance=sql1&principal=dbo*"
+    "/api/reports/principal?from=2024-05-01T00%3A00%3A00Z&to=2024-05-10T00%3A00%3A00Z&timezone=America%2FTegucigalpa&instance=sql1&principal=dbo*"
   );
 });
 
 test("instance report path never sends a principal", () => {
   assert.equal(
     reportPath("instance", { principal: "dbo", instance: "" }, BOUNDS),
-    "/api/reports/instance?from=2024-05-01T00%3A00%3A00Z&to=2024-05-10T00%3A00%3A00Z"
+    "/api/reports/instance?from=2024-05-01T00%3A00%3A00Z&to=2024-05-10T00%3A00%3A00Z&" + ZONE
   );
 });
 
@@ -106,12 +89,11 @@ test("risk report path carries preset, timezone and dba", () => {
       {
         instance: "sql1",
         preset: "off_hours_permission_change",
-        timezone: "UTC",
         dba: "sa, dbo",
       },
-      BOUNDS
+      { ...BOUNDS, timezone: "UTC" }
     ),
-    "/api/reports/risk?from=2024-05-01T00%3A00%3A00Z&to=2024-05-10T00%3A00%3A00Z&instance=sql1&preset=off_hours_permission_change&timezone=UTC&dba=sa%2C+dbo"
+    "/api/reports/risk?from=2024-05-01T00%3A00%3A00Z&to=2024-05-10T00%3A00%3A00Z&timezone=UTC&instance=sql1&preset=off_hours_permission_change&dba=sa%2C+dbo"
   );
 });
 
@@ -122,11 +104,11 @@ test("unknown report kinds are rejected", () => {
 test("export path keeps the filters of the matching report", () => {
   assert.equal(
     exportPath("principal", "csv", { principal: "dbo", instance: "sql1" }, BOUNDS),
-    "/api/reports/export?kind=principal&format=csv&from=2024-05-01T00%3A00%3A00Z&to=2024-05-10T00%3A00%3A00Z&instance=sql1&principal=dbo"
+    "/api/reports/export?kind=principal&format=csv&from=2024-05-01T00%3A00%3A00Z&to=2024-05-10T00%3A00%3A00Z&timezone=America%2FTegucigalpa&instance=sql1&principal=dbo"
   );
   assert.equal(
     exportPath("trends", "pdf", { principal: "dbo", instance: "sql1", preset: "xp_cmdshell_use" }, BOUNDS),
-    "/api/reports/export?kind=trends&format=pdf&from=2024-05-01T00%3A00%3A00Z&to=2024-05-10T00%3A00%3A00Z&instance=sql1"
+    "/api/reports/export?kind=trends&format=pdf&from=2024-05-01T00%3A00%3A00Z&to=2024-05-10T00%3A00%3A00Z&timezone=America%2FTegucigalpa&instance=sql1"
   );
 });
 
@@ -252,11 +234,12 @@ test("comparison rows cover the total and every category", () => {
 
 test("trend buckets become chart series with every category key", () => {
   const series = trendSeries([
-    { t: "2024-05-01", total: 5, by_category: { login: 2, ddl: 1 } },
+    { t: "2024-05-01", end: "2024-05-02", total: 5, by_category: { login: 2, ddl: 1 } },
     { t: "2024-05-02", total: 0, by_category: {} },
   ]);
   assert.deepEqual(series[0], {
     t: "2024-05-01",
+    end: "2024-05-02",
     total: 5,
     failed: 0,
     login: 2,
@@ -285,9 +268,107 @@ test("decision status chips map to the three visual states", () => {
   assert.equal(decisionStatusClass("nope"), "");
 });
 
-test("report file name matches the server attachment name", () => {
+test("the default zone is America/Tegucigalpa and a named zone is kept", () => {
+  assert.equal(DEFAULT_TIMEZONE, "America/Tegucigalpa");
+  assert.equal(reportZone(""), "America/Tegucigalpa");
+  assert.equal(reportZone(undefined), "America/Tegucigalpa");
+  assert.equal(reportZone("America/Mexico_City"), "America/Mexico_City");
+  assert.equal(reportZone(" UTC "), "UTC");
+});
+
+test("named ranges send range and timezone, never from or to", () => {
+  const window = { range: "7d", from: "2024-05-01T00:00:00Z", to: "2024-05-10T00:00:00Z", timezone: "" };
+  assert.equal(reportPath("instance", {}, window), "/api/reports/instance?range=7d&" + ZONE);
+  assert.equal(
+    exportPath("instance", "csv", {}, { range: "today", timezone: "America/Mexico_City" }),
+    "/api/reports/export?kind=instance&format=csv&range=today&timezone=America%2FMexico_City"
+  );
+  assert.equal(reportPath("instance", {}, { range: "nope" }), "/api/reports/instance?range=today&" + ZONE);
+});
+
+test("file name of a named range uses the local days of the zone", () => {
+  // 03:00 UTC on May 10 is still May 9 in Tegucigalpa.
+  const now = Date.parse("2024-05-10T03:00:00Z");
+  assert.equal(reportFileName("risk", "pdf", { range: "today" }, now), "risk-2024-05-09-2024-05-09.pdf");
+  assert.equal(reportFileName("risk", "csv", { range: "7d" }, now), "risk-2024-05-03-2024-05-09.csv");
+  assert.equal(reportFileName("trends", "csv", { range: "30d" }, now), "trends-2024-04-10-2024-05-09.csv");
+  assert.equal(
+    reportFileName("instance", "csv", { range: "today", timezone: "UTC" }, now),
+    "instance-2024-05-10-2024-05-10.csv"
+  );
+  // The server rejects the zone; naming the file must not throw first.
+  assert.equal(
+    reportFileName("instance", "csv", { range: "today", timezone: "No/Zone" }, now),
+    "instance-2024-05-10-2024-05-10.csv"
+  );
+});
+
+test("file name of a custom range uses the UTC day of each bound", () => {
   assert.equal(reportFileName("risk", "pdf", BOUNDS), "risk-2024-05-01-2024-05-10.pdf");
-  // The server names files with the UTC day of each bound.
-  const offset = { from: "2024-05-01T22:00:00-06:00", to: "2024-05-10T00:00:00Z" };
+  const offset = { range: "custom", from: "2024-05-01T22:00:00-06:00", to: "2024-05-10T00:00:00Z" };
   assert.equal(reportFileName("trends", "csv", offset), "trends-2024-05-02-2024-05-10.csv");
+  // The server reads a date-only "to" as the end of that day.
+  const days = { range: "custom", from: "2024-05-01", to: "2024-05-31" };
+  assert.equal(reportFileName("trends", "csv", days), "trends-2024-05-01-2024-06-01.csv");
+});
+
+const RANGE = {
+  from: "2024-05-01T16:00:00Z",
+  to: "2024-05-10T18:30:00Z",
+  timezone: "America/Tegucigalpa",
+};
+
+test("a drill-down opens the window the server resolved", () => {
+  assert.deepEqual(drillRange(RANGE), { range: "custom", from: RANGE.from, to: RANGE.to });
+});
+
+test("a bucket drill-down ends at the bucket end, inside the report window", () => {
+  // A 25 hour day: the end comes from the bucket, not from t + 86400.
+  const long = { t: "2024-05-03T00:00:00-04:00", end: "2024-05-04T00:00:00-05:00" };
+  assert.deepEqual(bucketWindow(long, RANGE), { range: "custom", from: long.t, to: long.end });
+  const first = { t: "2024-05-01T00:00:00-06:00", end: "2024-05-02T00:00:00-06:00" };
+  assert.deepEqual(bucketWindow(first, RANGE), { range: "custom", from: RANGE.from, to: first.end });
+  const last = { t: "2024-05-10T00:00:00-06:00", end: "2024-05-11T00:00:00-06:00" };
+  assert.deepEqual(bucketWindow(last, RANGE), { range: "custom", from: last.t, to: RANGE.to });
+});
+
+test("server bounds are shown in the report zone", () => {
+  assert.match(fmtZoned("2024-05-10T03:00:00Z", "America/Tegucigalpa"), /09.*21:00:00/);
+  assert.equal(fmtZoned("2024-05-10T03:00:00Z", "No/Zone"), "2024-05-10T03:00:00Z");
+  assert.equal(fmtZoned("", "UTC"), "\u2014");
+});
+
+test("chart labels follow the offset of the bucket, not the browser", () => {
+  const start = "2024-05-01T23:00:00+05:30";
+  assert.equal(bucketTickLabel(start, 3600), "23:00");
+  assert.match(bucketTickLabel("2024-05-02T00:00:00+05:30", 86400), /2/);
+  assert.match(bucketFullLabel(start, 3600, "2024-05-02T00:00:00+05:30"), /01.*23:00\u201300:00 UTC\+05:30$/);
+  // A repeated hour keeps both offsets apart and takes its end from the bucket.
+  assert.match(
+    bucketFullLabel("2024-11-03T01:00:00-05:00", 3600, "2024-11-03T01:00:00-06:00"),
+    /01:00\u201301:00 UTC-05:00$/
+  );
+  // UTC buckets of other views read as before.
+  assert.match(bucketFullLabel("2024-05-01T10:00:00Z", 3600), /10:00\u201311:00 UTC$/);
+});
+
+test("the per-instance breakdown reports its cut", () => {
+  const by_instance = Array.from({ length: 100 }, (_, i) => ({ instance_id: "s" + i }));
+  assert.deepEqual(
+    instanceTruncation({ by_instance, by_instance_total: 130, by_instance_truncated: true }),
+    { shown: 100, total: 130 }
+  );
+  assert.equal(instanceTruncation({ by_instance, by_instance_total: 100, by_instance_truncated: false }), null);
+  assert.equal(instanceTruncation(null), null);
+});
+
+test("top lists say Top 10 and the truncation notice exists in ES and EN", async () => {
+  const { t, setLocale } = await import(new URL("../src/lib/i18n.svelte.js", import.meta.url));
+  const tops = ["Actions", "Objects", "Databases", "Hosts", "Principals", "FailedPrincipals", "FailedActions"];
+  for (const locale of ["es", "en"]) {
+    setLocale(locale);
+    for (const top of tops) assert.match(t("reports.top" + top), /Top 10/, locale + " " + top);
+    const notice = t("reports.byInstanceTruncated", { shown: 100, total: 130 });
+    assert.match(notice, locale === "es" ? /100 de 130/ : /100 of 130/);
+  }
 });
