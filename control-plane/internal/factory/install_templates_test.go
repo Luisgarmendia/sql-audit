@@ -1,9 +1,16 @@
 package factory
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -149,5 +156,189 @@ func TestSystemdInstallRunsCommandInstallAndSurvivesItsFailure(t *testing.T) {
 				t.Fatal("a command failure must not roll the install back")
 			}
 		})
+	}
+}
+
+// A copy of this test binary stands in for sc.exe and agent-bin.exe: with
+// FACTORY_STUB_LOG set it only records its name and arguments, as Windows parsed them.
+func init() {
+	log := os.Getenv("FACTORY_STUB_LOG")
+	if log == "" {
+		return
+	}
+	f, err := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		os.Exit(99)
+	}
+	name := "agent"
+	if strings.EqualFold(filepath.Base(os.Args[0]), "sc.exe") {
+		name = "sc"
+	}
+	args, _ := json.Marshal(os.Args[1:])
+	fmt.Fprintf(f, "%s %s\n", name, args)
+	_ = f.Close()
+	if name == "sc" && len(os.Args) > 1 && os.Args[1] == os.Getenv("FACTORY_STUB_FAIL") {
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+// Replaces every command of install-windows.ps1 that reaches the service manager, so
+// no real service is read or changed. sc.exe is an alias to the stub by full path.
+const windowsStubs = `$ErrorActionPreference = 'Stop'
+$env:ProgramFiles = '@ROOT@\Program Files'
+Set-Alias -Name 'sc.exe' -Value '@ROOT@\stub\sc.exe'
+if ((Get-Command 'sc.exe').CommandType -ne 'Alias') { throw 'sc.exe is not stubbed' }
+function Write-Call([string]$Line) { Add-Content -LiteralPath $env:FACTORY_STUB_LOG -Value $Line -Encoding Ascii }
+function Get-Service {
+    [CmdletBinding()] param([string]$Name)
+    if ($PSBoundParameters.ContainsKey('ErrorAction')) {
+        if (($env:FACTORY_STUB_EXISTING -split ',') -contains $Name) { [pscustomobject]@{ Status = 'Stopped' } }
+    } else {
+        [pscustomobject]@{ Status = $env:FACTORY_STUB_STATUS }
+    }
+}
+function Stop-Service { [CmdletBinding()] param([string]$Name, [switch]$Force) Write-Call "Stop-Service $Name" }
+function Start-Service { [CmdletBinding()] param([string]$Name) Write-Call "Start-Service $Name" }
+function Start-Sleep { param($Seconds) }
+function icacls { $global:LASTEXITCODE = 0 }
+& '@ROOT@\bundle dir\install-windows.ps1'
+`
+
+// Runs the generated installer on every PowerShell of this host and compares the
+// calls that would reach the service manager.
+func TestWindowsInstallServiceCalls(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("needs Windows PowerShell")
+	}
+	st := newFactoryStore(t)
+	registerTestInstance(t, st, "inst-01")
+	var buf bytes.Buffer
+	if _, err := PrepareAgent(context.Background(), st, newTestCA(t), Options{
+		GRPCAdvertiseAddr: "https://controld.example:9443",
+		AgentBinary:       fakeAgentBinary,
+		AgentBinaryName:   "agent-bin.exe",
+		MasterKey:         prepKey,
+	}, "inst-01", &buf); err != nil {
+		t.Fatal(err)
+	}
+	ps := string(readZip(t, buf.Bytes())["install-windows.ps1"])
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const svc, legacy = "SqlAuditAgent$inst-01", "SqlAuditAgent"
+	sc := func(args ...string) string {
+		b, _ := json.Marshal(args)
+		return "sc " + string(b)
+	}
+	for _, shell := range []string{"powershell.exe", "pwsh.exe"} {
+		for _, c := range []struct {
+			name, existing, status, fail string
+			legacy, failed               bool
+		}{
+			{name: "fresh install", status: "Running"},
+			{name: "re-run repairs an existing service", existing: svc, status: "Running"},
+			{name: "start fails", status: "Running", fail: "start", failed: true},
+			{name: "never Running restores legacy", existing: legacy, status: "Stopped", legacy: true, failed: true},
+		} {
+			t.Run(shell+" "+c.name, func(t *testing.T) {
+				path, err := exec.LookPath(shell)
+				if err != nil {
+					t.Skip(shell + " not available")
+				}
+				root := t.TempDir()
+				write := func(name, body string) {
+					p := filepath.Join(root, name)
+					if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				write(`bundle dir\install-windows.ps1`, ps)
+				for _, n := range []string{"agent.conf", "client.crt", "client.key", "ca.crt"} {
+					write(`bundle dir\`+n, "INSTANCE_ID=inst-01\n")
+				}
+				copyFile(t, self, filepath.Join(root, "bundle dir", "agent-bin.exe"))
+				copyFile(t, self, filepath.Join(root, "stub", "sc.exe"))
+				legacyConf := filepath.Join(root, "Program Files", "SQLAuditAgent", "agent.conf")
+				if c.legacy {
+					write(`Program Files\SQLAuditAgent\agent.conf`, "INSTANCE_ID=inst-01\n")
+				}
+				write("run.ps1", strings.ReplaceAll(windowsStubs, "@ROOT@", root))
+
+				log := filepath.Join(root, "calls.log")
+				cmd := exec.Command(path, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+					"-File", filepath.Join(root, "run.ps1"))
+				cmd.Env = append(os.Environ(), "FACTORY_STUB_LOG="+log, "FACTORY_STUB_EXISTING="+c.existing,
+					"FACTORY_STUB_STATUS="+c.status, "FACTORY_STUB_FAIL="+c.fail)
+				out, err := cmd.CombinedOutput()
+				if (err != nil) != c.failed {
+					t.Fatalf("failed=%v want %v: %s", err != nil, c.failed, out)
+				}
+
+				dir := filepath.Join(root, "Program Files", "SQL Audit Platform", "agent", "inst-01")
+				var want []string
+				if c.existing == svc {
+					want = append(want, "Stop-Service "+svc, sc("delete", svc))
+				}
+				if c.legacy {
+					want = append(want, "Stop-Service "+legacy)
+				}
+				// The command line and recovery of `agent-bin install` (plan.rs, platform_windows.rs).
+				want = append(want,
+					sc("create", svc, "binPath=", `"`+dir+`\agent-bin.exe" service --config "`+dir+`\agent.conf"`,
+						"start=", "auto", "DisplayName=", "SQL Audit Agent (inst-01)"),
+					sc("failure", svc, "reset=", "86400", "actions=", "restart/5000/restart/5000/restart/5000"),
+					sc("failureflag", svc, "1"),
+					sc("start", svc))
+				if c.failed {
+					want = append(want, "Stop-Service "+svc, sc("delete", svc))
+					if c.legacy {
+						want = append(want, "Start-Service "+legacy)
+					}
+				} else {
+					want = append(want, `agent ["command","install"]`)
+				}
+				calls, err := os.ReadFile(log)
+				if err != nil {
+					t.Fatalf("no calls recorded: %v: %s", err, out)
+				}
+				got := strings.Split(strings.TrimSpace(strings.ReplaceAll(string(calls), "\r\n", "\n")), "\n")
+				if !slices.Equal(got, want) {
+					t.Errorf("calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+				}
+				if _, err := os.Stat(dir); (err == nil) == c.failed {
+					t.Errorf("install dir present=%v after failed=%v", err == nil, c.failed)
+				}
+				if c.legacy {
+					if _, err := os.Stat(legacyConf); err != nil {
+						t.Error("legacy install was removed by a failed migration")
+					}
+				}
+			})
+		}
+	}
+}
+
+func copyFile(t *testing.T, from, to string) {
+	t.Helper()
+	in, err := os.Open(from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.OpenFile(to, os.O_CREATE|os.O_WRONLY, 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	if _, err := io.Copy(out, in); err != nil {
+		t.Fatal(err)
 	}
 }
