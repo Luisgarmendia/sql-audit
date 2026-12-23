@@ -221,6 +221,12 @@ A search reads every line in scope (no text index): the agent's lines when
 | GET | `/api/overview` | read-only | `handler.go:204` → `handler.go:623` `handleOverview` |
 | GET | `/api/dashboard` | read-only | `handler.go:205` → `dashboard.go:143` `handleDashboard` |
 
+Dashboard buckets of a day or longer start at local midnight in the platform
+time zone, and 6-hour buckets at 00:00, 06:00, 12:00 and 18:00 local. Each
+`series` item has `t` and `end` (UTC, end exclusive). Use `end`:
+`bucket_seconds` is nominal, and buckets are shorter or longer across DST
+changes.
+
 - **Overview.** Query: `instance`, `database`, `from`, `to` (RFC3339; invalid
   values are 400 `from must be RFC3339` / `to must be RFC3339`). Response:
   `event_count`, `events_by_category`, `agents_online`, `last_event_at`,
