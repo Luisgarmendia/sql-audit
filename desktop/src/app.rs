@@ -2985,6 +2985,19 @@ impl ControlPlane {
         cx.notify();
     }
 
+    /// Left click on an agent row: selects it and opens its detail; a click on
+    /// the already-selected row whose detail is open closes it.
+    fn click_agent_row(&mut self, index: usize, agent_id: String, cx: &mut Context<Self>) {
+        if self.view != View::Agents {
+            return;
+        }
+        let was_selected = self.selected_index() == index;
+        self.select_row(View::Agents, index, cx);
+        self.expanded_agent =
+            clicked_agent_expansion(was_selected, self.expanded_agent.as_deref(), &agent_id);
+        cx.notify();
+    }
+
     fn visible_agents(&self) -> Vec<&Agent> {
         match &self.snapshot {
             Some(snapshot) => {
@@ -6670,7 +6683,7 @@ impl ControlPlane {
         let header = view_header(
             "AGENTES",
             subtitle,
-            "Enter o clic en salud: detalle · u actualiza · c certificados · v revocar · Esc quita filtro/detalle",
+            "Enter o clic en la fila: detalle · u actualiza · c certificados · v revocar · Esc quita filtro/detalle",
         );
         let actions = div()
             .flex()
@@ -8072,6 +8085,20 @@ fn filters_summary_text(filters: &Filters) -> String {
 
 fn toggled_event_expansion(current: Option<&str>, target: &str) -> Option<String> {
     if current == Some(target) {
+        None
+    } else {
+        Some(target.to_string())
+    }
+}
+
+/// Expansion after a left click on an agent row: opens the clicked row's
+/// detail, or closes it when that row was already selected and its detail open.
+fn clicked_agent_expansion(
+    was_selected: bool,
+    current: Option<&str>,
+    target: &str,
+) -> Option<String> {
+    if was_selected && current == Some(target) {
         None
     } else {
         Some(target.to_string())
@@ -10604,6 +10631,7 @@ fn agent_row(
                         theme().text,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
                         this.select_row(View::Agents, index, cx);
                         this.ask_prepare_os_for(instance_id.clone(), cx);
                     })),
@@ -10619,6 +10647,7 @@ fn agent_row(
                             theme().text,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
                             this.select_row(View::Agents, index, cx);
                             this.agent_update_click(agent_id.clone(), cx);
                         })),
@@ -10635,6 +10664,8 @@ fn agent_row(
                         theme().muted,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.select_row(View::Agents, index, cx);
                         this.agent_update_cancel(&agent_id, cx);
                     })),
                 )
@@ -10653,9 +10684,10 @@ fn agent_row(
             AGENT_UPDATE_WIDTH,
         ),
     };
+    let row_agent_id = agent.id.clone();
     selectable_row(format!("agent-row-{}", agent.id), is_selected)
         .on_click(cx.listener(move |this, _, _, cx| {
-            this.select_row(View::Agents, index, cx);
+            this.click_agent_row(index, row_agent_id.clone(), cx);
         }))
         .child(row_bar(is_selected))
         .child(row_gutter(is_selected))
@@ -12130,6 +12162,30 @@ mod tests {
             Some("b".to_string())
         );
         assert_eq!(toggled_event_expansion(Some("a"), "a"), None);
+    }
+
+    #[test]
+    fn clicked_agent_expansion_opens_and_only_closes_the_selected_open_row() {
+        // A click on another row opens its detail, even when it was already open.
+        assert_eq!(
+            clicked_agent_expansion(false, None, "a"),
+            Some("a".to_string())
+        );
+        assert_eq!(
+            clicked_agent_expansion(false, Some("a"), "a"),
+            Some("a".to_string())
+        );
+        // A click on the selected row opens a closed detail or switches it.
+        assert_eq!(
+            clicked_agent_expansion(true, None, "a"),
+            Some("a".to_string())
+        );
+        assert_eq!(
+            clicked_agent_expansion(true, Some("b"), "a"),
+            Some("a".to_string())
+        );
+        // A click on the selected row with its detail open closes it.
+        assert_eq!(clicked_agent_expansion(true, Some("a"), "a"), None);
     }
 
     #[test]
