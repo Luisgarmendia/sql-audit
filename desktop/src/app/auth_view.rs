@@ -82,6 +82,8 @@ impl ControlPlane {
         self.form = None;
         self.revoke_form = None;
         self.certificate_panel = None;
+        self.remote_panel = None;
+        self.remote_supported = None;
         self.scripts = None;
         self.backup_form = None;
         self.pending_prepare = None;

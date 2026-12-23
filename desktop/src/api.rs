@@ -469,6 +469,13 @@ pub struct InventoryDatabase {
     pub columns: i64,
     #[serde(default, deserialize_with = "null_as_empty_string")]
     pub updated_at: String,
+    /// `read`, `no_permission`, `offline`, `system`, `error` or `unknown`
+    /// (old agent); empty from a control plane that predates the field.
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub status: String,
+    /// When the agent reported its database list.
+    #[serde(default)]
+    pub reported_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -1060,6 +1067,97 @@ pub fn update_agent(
     )?;
     serde_json::from_slice(&body)
         .map_err(|err| format!("Respuesta no válida del plano de control en {base}: {err}"))
+}
+
+/// Whether one remote action can be ordered now, and why not.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct ActionAvailability {
+    pub available: bool,
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct OrderActions {
+    pub restart: ActionAvailability,
+    pub read_inventory: ActionAvailability,
+}
+
+/// Command an administrator runs on the agent's server instead.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct ManualCommand {
+    pub os: String,
+    pub command: String,
+}
+
+/// One remote order and its state (`requested`, `received`, `done`, `expired`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct AgentOrder {
+    pub id: String,
+    pub action: String,
+    pub state: String,
+    pub requested_by: String,
+    pub requested_at: String,
+    pub expires_at: String,
+    pub received_at: Option<String>,
+    pub completed_at: Option<String>,
+    pub agent_started_at: Option<String>,
+}
+
+/// `GET /api/agents/{id}/orders`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct AgentOrders {
+    pub agent_id: String,
+    pub started_at: Option<String>,
+    pub actions: OrderActions,
+    #[serde(deserialize_with = "null_to_empty_vec")]
+    pub manual_commands: Vec<ManualCommand>,
+    #[serde(deserialize_with = "null_to_empty_vec")]
+    pub orders: Vec<AgentOrder>,
+}
+
+pub fn agent_orders_path(agent_id: &str) -> String {
+    format!("/api/agents/{}/orders", encode_query_value(agent_id))
+}
+
+/// `None` when the control plane predates remote actions.
+pub fn fetch_agent_orders(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    agent_id: &str,
+) -> Result<Option<AgentOrders>, FetchError> {
+    let agent = tls.agent(Duration::from_secs(8));
+    match request_json("GET", &agent, base, token, &agent_orders_path(agent_id)) {
+        Ok(orders) => Ok(Some(orders)),
+        Err((_, Some(404 | 405))) => Ok(None),
+        Err((error, _)) => Err(error),
+    }
+}
+
+pub fn request_agent_order(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    agent_id: &str,
+    action: &str,
+) -> Result<AgentOrder, ApiError> {
+    let body = send_request_coded(
+        base,
+        token,
+        tls,
+        "POST",
+        &agent_orders_path(agent_id),
+        Some(&json!({ "action": action })),
+        ACTION_TIMEOUT,
+    )?;
+    serde_json::from_slice(&body)
+        .map_err(|err| format!("Respuesta no válida del plano de control en {base}: {err}").into())
 }
 
 /// Event filter of an alarm rule: a JSON object. It keeps every key it was
@@ -7707,6 +7805,23 @@ mod table_tracking_api_tests {
     }
 
     #[test]
+    fn inventory_databases_keep_the_state_and_report_time() {
+        let response: InventoryDatabasesResponse = serde_json::from_str(
+            r#"{"items":[{"instance_id":"a","database_name":"hr","tables":0,"columns":0,
+                "updated_at":"","status":"no_permission","reported_at":"2026-05-01T10:00:00Z"},
+                {"instance_id":"a","database_name":"old","status":null,"reported_at":null}]}"#,
+        )
+        .unwrap();
+        assert_eq!(response.items[0].status, "no_permission");
+        assert_eq!(
+            response.items[0].reported_at.as_deref(),
+            Some("2026-05-01T10:00:00Z")
+        );
+        assert_eq!(response.items[1].status, "");
+        assert_eq!(response.items[1].reported_at, None);
+    }
+
+    #[test]
     fn inventory_databases_payload_tolerates_nulls_and_empty_arrays() {
         let response: InventoryDatabasesResponse = serde_json::from_str(
             r#"{"items":[{"instance_id":"sql-01","database_name":"Sales","tables":3,"columns":9,"updated_at":"2026-03-05T14:00:00Z"}]}"#,
@@ -8174,6 +8289,53 @@ mod update_check_tests {
         body.len() >= length
     }
 
+    #[test]
+    fn agent_orders_are_read_and_an_older_server_hides_them() {
+        let (base, seen) = serve(vec![
+            (
+                200,
+                r#"{"agent_id":"a 1","started_at":null,"actions":{"restart":{"available":false,"code":"agent_offline","message":"m"},"read_inventory":{"available":true,"code":"","message":""}},"manual_commands":[{"os":"linux","command":"sudo x"}],"orders":[{"id":"1","action":"restart","state":"done","requested_by":"ana","requested_at":"2026-05-01T10:00:00Z","agent_started_at":"2026-05-01T10:00:40Z","received_at":null}]}"#,
+            ),
+            (404, r#"{"error":"not found"}"#),
+        ]);
+        let tls = TlsConfig::default();
+        let orders = fetch_agent_orders(&base, "tok", &tls, "a 1")
+            .ok()
+            .flatten()
+            .expect("orders");
+        assert_eq!(orders.actions.restart.code, "agent_offline");
+        assert!(orders.actions.read_inventory.available);
+        assert_eq!(orders.manual_commands[0].command, "sudo x");
+        assert_eq!(orders.orders[0].requested_by, "ana");
+        assert!(matches!(
+            fetch_agent_orders(&base, "tok", &tls, "a 1"),
+            Ok(None)
+        ));
+        let requests = seen.join().unwrap();
+        assert!(requests[0].starts_with("GET /api/agents/a%201/orders "));
+    }
+
+    #[test]
+    fn agent_order_is_posted_and_a_refusal_keeps_its_code() {
+        let (base, seen) = serve(vec![
+            (202, r#"{"id":"9","action":"restart","state":"requested"}"#),
+            (429, r#"{"error":"too soon","code":"restart_too_soon"}"#),
+        ]);
+        let tls = TlsConfig::default();
+        let order = request_agent_order(&base, "tok", &tls, "a1", "restart")
+            .ok()
+            .expect("accepted");
+        assert_eq!(order.state, "requested");
+        let refused = request_agent_order(&base, "tok", &tls, "a1", "restart").err();
+        assert_eq!(
+            refused.and_then(|error| error.code).as_deref(),
+            Some("restart_too_soon")
+        );
+        let requests = seen.join().unwrap();
+        assert!(requests[0].starts_with("POST /api/agents/a1/orders "));
+        assert!(requests[0].contains(r#"{"action":"restart"}"#));
+    }
+
     fn serve(answers: Vec<(u16, &'static str)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -8196,7 +8358,15 @@ mod update_check_tests {
                     n += more;
                 }
                 let text = String::from_utf8_lossy(&buf[..n]).to_string();
-                lines.push(text.lines().next().unwrap_or("").to_string());
+                let mut line = text.lines().next().unwrap_or("").to_string();
+                // The orders test also checks what was sent.
+                if let Some((_, body)) = text
+                    .split_once("\r\n\r\n")
+                    .filter(|_| line.contains("/orders "))
+                {
+                    line = format!("{line} {body}");
+                }
+                lines.push(line);
                 let response = format!(
                     "HTTP/1.1 {code} X
 Content-Type: application/json
