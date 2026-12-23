@@ -5,7 +5,7 @@
   import { isViewer } from "./auth.svelte.js";
   import { CATEGORIES, categoryLabel } from "./constants.js";
   import { fmtExact, fmtNumber, fmtZoned, isoToZoneInput, knownZone, zoneInputToISO } from "./format.js";
-  import { t } from "./i18n.svelte.js";
+  import { getLocale, t } from "./i18n.svelte.js";
   import {
     bucketWindow,
     changeInfo,
@@ -22,6 +22,8 @@
     exportPath,
     instanceTruncation,
     presetLabelKey,
+    reasonText,
+    riskCountKey,
     reportFileName,
     principalFilter,
     rangeLabelKey,
@@ -909,7 +911,7 @@
         <p class="note" role="status">{t("reports.loading")}</p>
       {:else if riskRows}
         <p class="form-hint">
-          {t("reports.riskCount", { total: fmtNumber(riskRows.total), shown: fmtNumber(riskRows.rows?.length || 0), limit: fmtNumber(riskRows.limit || 0) })}
+          {t(riskCountKey(riskRows.total), { total: fmtNumber(riskRows.total), shown: fmtNumber(riskRows.rows?.length || 0), limit: fmtNumber(riskRows.limit || 0) })}
         </p>
         {#if riskRows.rows?.length}
           <div class="table-wrap">
@@ -938,7 +940,7 @@
                     <td>{row.client_host || "—"}</td>
                     <td>{row.object_name || "—"}</td>
                     <td>{row.action || "—"}</td>
-                    <td class="report-reason">{row.reason || "—"}</td>
+                    <td class="report-reason">{reasonText(row, getLocale()) || "—"}</td>
                   </tr>
                 {/each}
               </tbody>

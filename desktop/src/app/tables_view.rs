@@ -1418,31 +1418,14 @@ impl ControlPlane {
         } else {
             "buscar instancia o base de datos…"
         };
-        div()
-            .id(if table_mode {
-                "tables-search"
-            } else {
-                "databases-search"
-            })
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .h(px(26.0))
+        let id = if table_mode {
+            "tables-search"
+        } else {
+            "databases-search"
+        };
+        let field = self.text_field(field_id, placeholder, cx);
+        input_box(id, "/", focused, field)
             .w(px(320.0))
-            .px(px(8.0))
-            .border_1()
-            .border_color(rgb(if focused {
-                theme().sel_bar
-            } else {
-                theme().line2
-            }))
-            .rounded_sm()
-            .bg(rgb(if focused {
-                theme().selection
-            } else {
-                theme().bg2
-            }))
-            .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| {
                 window.focus(&this.focus_handle, cx);
                 this.search_focused = false;
@@ -1455,27 +1438,6 @@ impl ControlPlane {
                 }
                 cx.notify();
             }))
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(10.5))
-                    .text_color(rgb(if focused {
-                        theme().accent
-                    } else {
-                        theme().faint
-                    }))
-                    .child("/"),
-            )
-            .child(
-                self.text_field(field_id, placeholder, cx)
-                    .text_size(px(11.0))
-                    .text_color(rgb(theme().text)),
-            )
-            .hover(|style| {
-                style
-                    .border_color(rgb(theme().sel_bar))
-                    .bg(rgb(theme().bg3))
-            })
             .into_any_element()
     }
 

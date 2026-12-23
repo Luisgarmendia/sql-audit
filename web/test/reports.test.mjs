@@ -372,3 +372,24 @@ test("top lists say Top 10 and the truncation notice exists in ES and EN", async
     assert.match(notice, locale === "es" ? /100 de 130/ : /100 of 130/);
   }
 });
+
+test("risk reasons are Spanish only in the Spanish UI", async () => {
+  const { reasonText } = await import(new URL("../src/lib/reports.js", import.meta.url));
+  const row = { reason: "xp_cmdshell action", reason_es: "Acción xp_cmdshell" };
+  assert.equal(reasonText(row, "es"), "Acción xp_cmdshell");
+  assert.equal(reasonText(row, "en"), "xp_cmdshell action");
+  assert.equal(reasonText({ reason: "xp_cmdshell action" }, "es"), "xp_cmdshell action");
+});
+
+test("the risk count names the limit and uses the singular for one match", async () => {
+  const { riskCountKey } = await import(new URL("../src/lib/reports.js", import.meta.url));
+  const { t, setLocale } = await import(new URL("../src/lib/i18n.svelte.js", import.meta.url));
+  const text = (total, shown) => t(riskCountKey(total), { total, shown, limit: 500 });
+  setLocale("es");
+  assert.equal(text(1, 1), "1 coincidencia · 1 mostrada (límite 500)");
+  assert.equal(text(0, 0), "0 coincidencias · 0 mostradas (límite 500)");
+  assert.equal(text(600, 500), "600 coincidencias · 500 mostradas (límite 500)");
+  setLocale("en");
+  assert.equal(text(1, 1), "1 match · 1 shown (limit 500)");
+  assert.equal(text(2, 2), "2 matches · 2 shown (limit 500)");
+});

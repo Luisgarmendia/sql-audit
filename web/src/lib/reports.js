@@ -246,6 +246,17 @@ export function trendSeries(points) {
   });
 }
 
+// Text of the risk count line; one match takes the singular.
+export function riskCountKey(total) {
+  return total === 1 ? "reports.riskCountOne" : "reports.riskCount";
+}
+
+// Reason of a risk row in the UI language. The server sends the Spanish text
+// in reason_es; an older one does not.
+export function reasonText(row, language) {
+  return (language === "es" && row?.reason_es) || row?.reason || "";
+}
+
 export function presetLabelKey(preset) {
   return RISK_PRESETS.includes(preset) ? "reports.preset." + preset : "";
 }

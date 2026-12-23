@@ -186,3 +186,15 @@ func exportRequestTo(h http.HandlerFunc, target string) *httptest.ResponseRecord
 	h(w, httptest.NewRequest(http.MethodGet, target, nil))
 	return w
 }
+
+func TestReportRiskReasonInSpanish(t *testing.T) {
+	s, st := zoneServer(t)
+	zoneEvent(t, st, "x", "i1", time.Date(2026, 3, 9, 14, 0, 0, 0, time.UTC))
+	rep := zoneGet(t, s, s.handleReportRisk, "/api/reports/risk?preset=xp_cmdshell_use&range=today")
+	if got := pick(t, rep, "rows", 0, "reason"); got != "xp_cmdshell action" {
+		t.Errorf("reason = %v, want it unchanged", got)
+	}
+	if got := pick(t, rep, "rows", 0, "reason_es"); got != "Acción xp_cmdshell" {
+		t.Errorf("reason_es = %v", got)
+	}
+}
