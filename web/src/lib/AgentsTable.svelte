@@ -1,5 +1,5 @@
 <script>
-  import { fmtExact, fmtRelative } from "./format.js";
+  import { fmtDateTime, fmtExact, fmtIso, fmtRelative } from "./format.js";
   import { t } from "./i18n.svelte.js";
   import { auth } from "./auth.svelte.js";
   import { fmtBytes } from "./format.js";
@@ -100,7 +100,7 @@
               </span>
               {#if agent.revoked}
                 <span class="revoked-badge">{t("certs.revoked")}</span>
-                <time class="c-faint" datetime={agent.revoked_at} title={fmtExact(agent.revoked_at)}>{fmtExact(agent.revoked_at)}</time>
+                <time class="c-faint" datetime={agent.revoked_at} title={fmtExact(agent.revoked_at)}>{fmtDateTime(agent.revoked_at, fmtIso)}</time>
               {/if}
             </td>
             <td>

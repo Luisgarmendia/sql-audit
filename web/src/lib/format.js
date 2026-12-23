@@ -1,5 +1,8 @@
 import { AGENT_ONLINE_WINDOW_MS } from "./constants.js";
 import { getLocale, localeTag } from "./i18n.svelte.js";
+import { platformZone } from "./platformZone.svelte.js";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 function pad2(value) {
   return String(value).padStart(2, "0");
@@ -56,9 +59,17 @@ function offsetName(value) {
   return offset ? "UTC" + offset[0] : "UTC";
 }
 
-export function bucketTickLabel(value, bucketSeconds, bucketCount = 1) {
-  const d = wallClock(value);
+function hourMinute(d) {
+  return pad2(d.getUTCHours()) + ":" + pad2(d.getUTCMinutes());
+}
+
+// `zone` is for buckets sent as UTC instants (dashboard). Without it a bucket is
+// read with the offset written in it (reports).
+export function bucketTickLabel(value, bucketSeconds, bucketCount = 1, zone = "") {
+  let d = wallClock(value);
   if (Number.isNaN(d.getTime())) return "";
+  // A UTC day is named after the local day that holds most of it.
+  if (zone) d = new Date(zoneClock(d.getTime() + (bucketSeconds >= 86400 ? DAY_MS / 2 : 0), zone));
   if (bucketSeconds >= 86400) {
     return new Intl.DateTimeFormat(intlLocale(), {
       timeZone: "UTC",
@@ -74,14 +85,24 @@ export function bucketTickLabel(value, bucketSeconds, bucketCount = 1) {
     }).format(d);
     return day + " " + pad2(d.getUTCHours()) + "h";
   }
-  return pad2(d.getUTCHours()) + ":" + pad2(d.getUTCMinutes());
+  return hourMinute(d);
 }
 
 // `endValue` is the bucket's own end when the server sends one.
-export function bucketFullLabel(value, bucketSeconds, endValue) {
-  const d = wallClock(value);
+export function bucketFullLabel(value, bucketSeconds, endValue, zone = "") {
+  let d = wallClock(value);
   if (Number.isNaN(d.getTime())) return String(value);
+  let zonedEnd = null;
+  if (zone) {
+    const end = d.getTime() + bucketSeconds * 1000;
+    d = new Date(zoneClock(d.getTime(), zone));
+    zonedEnd = new Date(zoneClock(end, zone));
+  }
   const day = utcDay(d);
+  // Local bounds of a UTC bucket of days, which need not start at midnight.
+  if (zonedEnd && bucketSeconds >= 86400 && hourMinute(d) !== "00:00") {
+    return day + " " + hourMinute(d) + " – " + utcDay(zonedEnd) + " " + hourMinute(zonedEnd);
+  }
   if (bucketSeconds >= 86400) {
     if (bucketSeconds > 86400) {
       const end = new Date(d.getTime() + bucketSeconds * 1000 - 1000);
@@ -90,9 +111,9 @@ export function bucketFullLabel(value, bucketSeconds, endValue) {
     }
     return day;
   }
-  const end = endValue ? wallClock(endValue) : new Date(d.getTime() + bucketSeconds * 1000);
-  const hm = (x) => pad2(x.getUTCHours()) + ":" + pad2(x.getUTCMinutes());
-  return day + " " + hm(d) + "–" + hm(end) + " " + offsetName(value);
+  const end = zonedEnd || (endValue ? wallClock(endValue) : new Date(d.getTime() + bucketSeconds * 1000));
+  const span = day + " " + hourMinute(d) + "–" + hourMinute(end);
+  return zone ? span : span + " " + offsetName(value);
 }
 
 // Date and time of an instant in an IANA zone; the zone name is shown apart.
@@ -114,7 +135,29 @@ export function fmtZoned(value, zone) {
   }
 }
 
+// The zone times are shown in. UTC while the setting could not be read; "" when
+// the server has none, and then every function below answers as the console did
+// before it.
+export function displayZone() {
+  if (platformZone.zone) return knownZone(platformZone.zone);
+  return platformZone.status === "unknown" ? "UTC" : "";
+}
+
+// A date and time in a row or a fact. The zone is named once per view, not here.
+export function fmtDateTime(value, legacy = fmtUtc) {
+  const zone = displayZone();
+  return zone ? fmtZoned(value, zone) : legacy(value);
+}
+
+// Tooltip of an instant: the zoned date and time with the zone.
 export function fmtExact(value) {
+  const zone = displayZone();
+  if (!zone || !value || Number.isNaN(Date.parse(value))) return fmtIso(value);
+  return fmtZoned(value, zone) + " (" + zone + ")";
+}
+
+// The exact UTC value.
+export function fmtIso(value) {
   if (!value) return "—";
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return String(value);
@@ -139,8 +182,14 @@ export function fmtUtc(value) {
   );
 }
 
-export function timeOf(value) {
+// Time of day of an instant.
+export function fmtClock(value) {
   if (!value) return "—";
+  const zone = displayZone();
+  if (zone) {
+    const ms = new Date(value).getTime();
+    return Number.isNaN(ms) ? String(value) : new Date(zoneClock(ms, zone)).toISOString().slice(11, 19);
+  }
   if (typeof value === "string") {
     const t = value.indexOf("T");
     if (t !== -1 && value.length >= t + 9) return value.slice(t + 1, t + 9);
@@ -175,6 +224,7 @@ export function fmtRelative(value, now = Date.now()) {
     return days + "d ago";
   }
   return new Intl.DateTimeFormat(intlLocale(), {
+    timeZone: displayZone() || undefined,
     month: "short",
     day: "numeric",
     year: "numeric",
@@ -205,7 +255,19 @@ export function rangeBounds(filters, now = Date.now()) {
   return { from: "", to: "" };
 }
 
-export function isoToLocalInput(value) {
+// datetime-local value of an instant, and the instant of a typed one, in the
+// platform zone (the browser's when there is no setting).
+export function isoToInput(value) {
+  const zone = displayZone();
+  return zone ? isoToZoneInput(value, zone) : isoToLocalInput(value);
+}
+
+export function inputToISO(value) {
+  const zone = displayZone();
+  return zone ? zoneInputToISO(value, zone) : localInputToISO(value);
+}
+
+function isoToLocalInput(value) {
   if (!value) return "";
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return "";
@@ -222,7 +284,7 @@ export function isoToLocalInput(value) {
   );
 }
 
-export function localInputToISO(value) {
+function localInputToISO(value) {
   if (!value) return "";
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return "";
@@ -268,9 +330,8 @@ export function isoToZoneInput(value, zone) {
 export function zoneInputToISO(value, zone) {
   const wall = Date.parse((value || "") + "Z");
   if (Number.isNaN(wall)) return "";
-  const day = 24 * 60 * 60 * 1000;
   // Offsets on both sides of any change near that time.
-  const [before, after] = [wall - day, wall + day].map((ms) => zoneClock(ms, zone) - ms);
+  const [before, after] = [wall - DAY_MS, wall + DAY_MS].map((ms) => zoneClock(ms, zone) - ms);
   const matches = [wall - before, wall - after].filter((ms) => zoneClock(ms, zone) === wall);
   const instant = matches.length ? Math.min(...matches) : wall - before;
   return new Date(instant).toISOString().replace(/\.\d+Z$/, "Z");

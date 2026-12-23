@@ -1,7 +1,7 @@
 <script>
   import { onDestroy } from "svelte";
   import { categoryLabel } from "./constants.js";
-  import { fmtRelative, fmtUtc, prettyJSON } from "./format.js";
+  import { displayZone, fmtDateTime, fmtIso, fmtRelative, prettyJSON } from "./format.js";
   import { t } from "./i18n.svelte.js";
   import { rawFacts } from "./rawFacts.js";
   import { statementInfo } from "./statement.js";
@@ -70,11 +70,11 @@
         </div>
         <div>
           <dt>{t("event.facts.occurred_at")}</dt>
-          <dd>{fmtUtc(event.occurred_at)} · {fmtRelative(event.occurred_at, now)}</dd>
+          <dd>{fmtDateTime(event.occurred_at)} · {fmtRelative(event.occurred_at, now)}{#if displayZone()} · UTC {fmtIso(event.occurred_at)}{/if}</dd>
         </div>
         <div>
           <dt>{t("event.facts.received_at")}</dt>
-          <dd>{fmtUtc(event.received_at)}</dd>
+          <dd>{fmtDateTime(event.received_at)}{#if displayZone()} · UTC {fmtIso(event.received_at)}{/if}</dd>
         </div>
         <div>
           <dt>{t("event.facts.instance_id")}</dt>

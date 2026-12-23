@@ -4,8 +4,9 @@
   import { apiDownload, apiJSON, saveReport } from "./api.js";
   import { isViewer } from "./auth.svelte.js";
   import { CATEGORIES, categoryLabel } from "./constants.js";
-  import { fmtExact, fmtNumber, fmtZoned, isoToZoneInput, knownZone, zoneInputToISO } from "./format.js";
+  import { fmtIso, fmtNumber, fmtZoned, isoToZoneInput, knownZone, zoneInputToISO } from "./format.js";
   import { getLocale, t } from "./i18n.svelte.js";
+  import { platformZone } from "./platformZone.svelte.js";
   import {
     bucketWindow,
     changeInfo,
@@ -43,7 +44,9 @@
 
   let tab = $state("principal");
   let viewer = $derived(isViewer());
-  let period = $derived({ range: filters.range, from: filters.from, to: filters.to, timezone: filters.timezone });
+  // The URL's zone, else the platform setting.
+  let chosenZone = $derived(reportZone(filters.timezone, platformZone.zone));
+  let period = $derived({ range: filters.range, from: filters.from, to: filters.to, timezone: chosenZone });
   let rangeReady = $derived(filters.range !== "custom" || Boolean(filters.from && filters.to));
   let selectedPreset = $derived(RISK_PRESETS.includes(filters.preset) ? filters.preset : RISK_PRESETS[0]);
   let trendGranularity = $state("day");
@@ -112,8 +115,8 @@
 
   // Zone every time of this view is shown in: the one of the report on screen,
   // else the chosen one.
-  let zone = $derived(knownZone(shownRange?.timezone || reportZone(filters.timezone)));
-  let inputZone = $derived(knownZone(reportZone(filters.timezone)));
+  let zone = $derived(knownZone(shownRange?.timezone || chosenZone));
+  let inputZone = $derived(knownZone(chosenZone));
 
   function boundsText(from, to) {
     return fmtZoned(from, zone) + " → " + fmtZoned(to, zone);
@@ -254,7 +257,7 @@
     void filters.to;
     void filters.instance;
     void filters.principal;
-    void filters.timezone;
+    void chosenZone;
     void refreshToken;
     void loadTick;
     if (tab !== "principal" || !rangeReady) return;
@@ -267,7 +270,7 @@
     void filters.from;
     void filters.to;
     void filters.instance;
-    void filters.timezone;
+    void chosenZone;
     void refreshToken;
     void loadTick;
     if ((tab !== "instance" && tab !== "trends") || !rangeReady) return;
@@ -280,7 +283,7 @@
     void filters.from;
     void filters.to;
     void filters.instance;
-    void filters.timezone;
+    void chosenZone;
     void filters.dba;
     void refreshToken;
     void loadTick;
@@ -295,7 +298,7 @@
     void filters.from;
     void filters.to;
     void filters.instance;
-    void filters.timezone;
+    void chosenZone;
     void filters.dba;
     void refreshToken;
     void loadTick;
@@ -725,11 +728,11 @@
       <span class="f-label">{t("reports.timezone")}</span>
       <input
         type="text"
-        value={reportZone(filters.timezone)}
+        value={chosenZone}
         aria-label={t("reports.timezone")}
         onchange={(event) => {
           const typed = event.currentTarget.value.trim();
-          event.currentTarget.value = reportZone(typed);
+          event.currentTarget.value = reportZone(typed, platformZone.zone);
           onChange({ timezone: typed });
         }}
       />
@@ -845,8 +848,8 @@
                       </td>
                       <td>{fmtNumber(row.events)}</td>
                       <td>{fmtNumber(row.failed)}</td>
-                      <td title={fmtExact(row.first_seen)}>{fmtZoned(row.first_seen, zone)}</td>
-                      <td title={fmtExact(row.last_seen)}>{fmtZoned(row.last_seen, zone)}</td>
+                      <td title={fmtIso(row.first_seen)}>{fmtZoned(row.first_seen, zone)}</td>
+                      <td title={fmtIso(row.last_seen)}>{fmtZoned(row.last_seen, zone)}</td>
                     </tr>
                   {/each}
                 </tbody>

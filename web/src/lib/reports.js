@@ -21,15 +21,17 @@ export const DECISION_COMMENT_MAX = 2000;
 // Categories of an audit event, in the order the console shows them.
 export const REPORT_CATEGORIES = ["login", "ddl", "dml", "permission", "admin"];
 
-// Zone of report requests when the URL names none. It is always sent.
+// Zone of report requests when neither the URL nor the platform setting names
+// one (older server). A zone is always sent.
 export const DEFAULT_TIMEZONE = "America/Tegucigalpa";
 
 // Local days a named range covers, today included.
 const RANGE_DAYS = { today: 1, "7d": 7, "30d": 30 };
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-export function reportZone(value) {
-  return String(value ?? "").trim() || DEFAULT_TIMEZONE;
+// The URL's zone, else the platform one.
+export function reportZone(value, platform = "") {
+  return String(value ?? "").trim() || platform || DEFAULT_TIMEZONE;
 }
 
 export function rangeLabelKey(range) {

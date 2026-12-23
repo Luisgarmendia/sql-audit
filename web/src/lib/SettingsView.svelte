@@ -1,7 +1,7 @@
 <script>
   import { onMount, tick, untrack } from "svelte";
   import { ApiError, apiDownload, apiJSON, downloadBlob } from "./api.js";
-  import { fmtBytes, fmtExact, fmtNumber, fmtRelative, fmtUtc } from "./format.js";
+  import { fmtBytes, fmtDateTime, fmtExact, fmtNumber, fmtRelative, isoToInput } from "./format.js";
   import { t } from "./i18n.svelte.js";
   import UpdateNotice from "./UpdateNotice.svelte";
   import { updateState } from "./updateState.svelte.js";
@@ -11,6 +11,7 @@
   import DeliveriesSettings from "./DeliveriesSettings.svelte";
   import HealthSettings from "./HealthSettings.svelte";
   import ArchiveSettings from "./ArchiveSettings.svelte";
+  import ZoneSettings from "./ZoneSettings.svelte";
   import { indexStatus, lateRowsStatus, validateHotDays } from "./storageSettings.js";
 
   let { refreshToken = 0, onConsult } = $props();
@@ -113,19 +114,10 @@
   }
 
   function fallbackBackupName() {
-    const d = new Date();
-    const pad = (n) => String(n).padStart(2, "0");
-    return (
-      "sqlaudit-backup-" +
-      d.getFullYear() +
-      pad(d.getMonth() + 1) +
-      pad(d.getDate()) +
-      "-" +
-      pad(d.getHours()) +
-      pad(d.getMinutes()) +
-      pad(d.getSeconds()) +
-      ".sqlbackup"
-    );
+    const now = new Date();
+    // Date and minute in the platform zone; seconds are the same in every zone.
+    const stamp = isoToInput(now.toISOString()).replace(/[-:]/g, "").replace("T", "-");
+    return "sqlaudit-backup-" + stamp + String(now.getUTCSeconds()).padStart(2, "0") + ".sqlbackup";
   }
 
   function clearPass() {
@@ -203,7 +195,7 @@
       <dd>
         {#if updateState.checkedAt}
           {@const iso = new Date(updateState.checkedAt).toISOString()}
-          <time datetime={iso} title={fmtExact(iso)}>{fmtRelative(iso, nowTick)} · {fmtUtc(iso)}</time>
+          <time datetime={iso} title={fmtExact(iso)}>{fmtRelative(iso, nowTick)} · {fmtDateTime(iso)}</time>
         {:else}—{/if}
       </dd>
       <dt>{t("settings.cpApiBase")}</dt>
@@ -246,7 +238,7 @@
         {#if storage.oldest_event_at}
           <p class="setting-value setting-date">
             <time datetime={storage.oldest_event_at} title={fmtExact(storage.oldest_event_at)}
-              >{fmtUtc(storage.oldest_event_at)}</time
+              >{fmtDateTime(storage.oldest_event_at)}</time
             >
           </p>
           <p class="c-faint setting-note">{fmtRelative(storage.oldest_event_at, Date.now())}</p>
@@ -260,7 +252,7 @@
         {#if storage.newest_event_at}
           <p class="setting-value setting-date">
             <time datetime={storage.newest_event_at} title={fmtExact(storage.newest_event_at)}
-              >{fmtUtc(storage.newest_event_at)}</time
+              >{fmtDateTime(storage.newest_event_at)}</time
             >
           </p>
           <p class="c-faint setting-note">{fmtRelative(storage.newest_event_at, Date.now())}</p>
@@ -382,6 +374,8 @@
       {#if backupNotice}<p class="form-ok" role="status">{backupNotice}</p>{/if}
     </section>
   {/if}
+
+  <ZoneSettings />
 
   <ArchiveSettings {refreshToken} {onConsult} />
 
