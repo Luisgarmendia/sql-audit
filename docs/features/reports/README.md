@@ -10,6 +10,7 @@ sources:
   - control-plane/internal/api/reports.go
   - control-plane/internal/api/reports_export.go
   - control-plane/internal/reports/export.go
+  - control-plane/internal/reports/spanish.go
   - control-plane/internal/reports/pdf.go
   - control-plane/internal/api/handler.go
 verified: working-tree
@@ -42,7 +43,7 @@ Exact request and response shapes are in
 
 Common parameters are `range` (`today`, `7d`, `30d`) or `from` and `to`
 (RFC3339 or `YYYY-MM-DD`, at most 366 days), `timezone` (IANA name, default
-`America/Mexico_City`) and `instance` (optional). Unknown parameters are
+`America/Tegucigalpa`) and `instance` (optional). Unknown parameters are
 rejected with 400.
 
 ## Time
@@ -87,13 +88,16 @@ they never disagree. The response is an attachment named
 - **CSV** is UTF-8 with CRLF records and RFC 4180 quoting. Each table starts
   with a `# <section>` line and a header row, sections are separated by a
   blank line, and numbers have no grouping separators. Text a spreadsheet would
-  run as a formula is prefixed with `'`.
+  run as a formula is prefixed with `'`. It keeps API values, RFC3339 dates
+  and a `# Informe` metadata section.
 - **PDF** is generated server-side by a small self-contained writer
   (`internal/reports/pdf.go`, no new dependency): A4 portrait, Helvetica and
   Helvetica-Bold with WinAnsi encoding (accented letters and `€` are kept,
-  unsupported runes become `?`, `(`, `)` and `\` are escaped), title
-  `SQL Audit · Informe <kind>`, range and filters, wrapped table cells with
-  `…` truncation, automatic page breaks and `Página N de M` footers.
+  unsupported runes become `?`, `(`, `)` and `\` are escaped). It is written for
+  managers: Spanish titles and labels, period, zone and filters in the header
+  box, local `2026-12-23 12:09:57` dates, grouped counts, wrapped table cells
+  that are never cut, automatic page breaks and `Página N de M` footers. The
+  exact rules are in the HTTP API reference.
 
 In the web console the save dialog opens on the click, before the report is
 requested, with the same `<kind>-<from>-<to>.<ext>` name, so the path can

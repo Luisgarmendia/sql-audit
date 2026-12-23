@@ -16,7 +16,7 @@ Extends `odd/tasks/management-reports.md`; where they differ, this document wins
 
 ## Tasks
 - [x] T1 S1-S6 server calculations and API, CSV safety - worker - commit:
-- [ ] T2 S7 PDF content (after T1) - worker - commit:
+- [x] T2 S7 PDF content (after T1) - worker - commit:
 - [ ] T3 S8 queries and index migration (after T2) - worker + verifier - commit:
 - [x] T4 S9 web (after T1) - worker - commit:
 - [ ] T5 S10 desktop (after T1) - worker - commit:
