@@ -42,6 +42,7 @@ type Store interface {
 	SetAgentRuntime(ctx context.Context, agentID string, r store.AgentRuntime) error
 	ListAgentOrders(ctx context.Context, agentID string, limit int) ([]store.AgentOrder, error)
 	MarkOrderReceived(ctx context.Context, agentID, orderID string, now time.Time) error
+	MarkOrderRefused(ctx context.Context, agentID, orderID string, now time.Time) error
 	MarkOrderDone(ctx context.Context, agentID, orderID string, agentStartedAt, now time.Time) error
 	InsertAgentLogs(ctx context.Context, instanceID string, entries []store.AgentLog, receivedAt time.Time) (int, error)
 	PruneAgentLogs(ctx context.Context, now time.Time, maxAge time.Duration, maxPerInstance int) (int64, error)
@@ -787,6 +788,12 @@ func (s *Server) Heartbeat(ctx context.Context, req *pb.HeartbeatRequest) (*pb.H
 	return &pb.HeartbeatResponse{ApplyUpdateVersion: target, Order: order}, nil
 }
 
+var restartBlockerNames = map[pb.RestartBlocker]string{
+	pb.RestartBlocker_RESTART_BLOCKER_NOT_A_SERVICE:           store.BlockerNotAService,
+	pb.RestartBlocker_RESTART_BLOCKER_RECOVERY_NOT_CONFIGURED: store.BlockerNotConfigured,
+	pb.RestartBlocker_RESTART_BLOCKER_RECOVERY_UNVERIFIED:     store.BlockerUnverified,
+}
+
 var actionNames = map[pb.AgentAction]string{
 	pb.AgentAction_AGENT_ACTION_RESTART:        store.ActionRestart,
 	pb.AgentAction_AGENT_ACTION_READ_INVENTORY: store.ActionReadInventory,
@@ -797,7 +804,7 @@ var actionNames = map[pb.AgentAction]string{
 // the server's clock and still supported by the agent. agent is the
 // authenticated identity, so an order only reaches the agent it was made for.
 func (s *Server) exchangeOrder(ctx context.Context, agent string, req *pb.HeartbeatRequest) (*pb.AgentOrder, error) {
-	rt := store.AgentRuntime{}
+	rt := store.AgentRuntime{RestartBlocker: restartBlockerNames[req.GetRestartBlocker()]}
 	for _, a := range []pb.AgentAction{pb.AgentAction_AGENT_ACTION_RESTART, pb.AgentAction_AGENT_ACTION_READ_INVENTORY} {
 		if slices.Contains(req.GetSupportedActions(), a) {
 			rt.SupportedActions = append(rt.SupportedActions, actionNames[a])
@@ -818,6 +825,8 @@ func (s *Server) exchangeOrder(ctx context.Context, agent string, req *pb.Heartb
 		switch report.GetState() {
 		case pb.AgentOrderState_AGENT_ORDER_STATE_RECEIVED:
 			err = s.store.MarkOrderReceived(ctx, agent, report.GetId(), now)
+		case pb.AgentOrderState_AGENT_ORDER_STATE_REFUSED:
+			err = s.store.MarkOrderRefused(ctx, agent, report.GetId(), now)
 		case pb.AgentOrderState_AGENT_ORDER_STATE_DONE:
 			err = s.store.MarkOrderDone(ctx, agent, report.GetId(), rt.StartedAt, now)
 		}

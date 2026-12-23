@@ -59,6 +59,7 @@ pub use logs::{
 pub use mock::MockSource;
 pub use orders::{
     empty_inventory_state, failed_read_state, listed_state, OrderLedger, RemoteActions,
+    RestartGuard,
 };
 pub use renewal::{
     generate_csr, install_renewal, parse_client_certificate, renewal_check_delay, renewal_needed,

@@ -3,11 +3,15 @@
 use crate::command;
 use crate::install::run_checked;
 use crate::plan::{self, Naming};
+use crate::recovery;
+use agent_core::pb::RestartBlocker;
+use agent_core::RestartGuard;
 use anyhow::{bail, Context, Result};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const UNIT_DIR: &str = "/etc/systemd/system";
@@ -27,6 +31,19 @@ fn unit_path(naming: &Naming) -> PathBuf {
 fn systemctl(args: &[&str]) -> Result<String> {
     let args: Vec<String> = args.iter().map(ToString::to_string).collect();
     run_checked("systemctl", &args)
+}
+
+/// Asks systemd about the unit this process belongs to, on every call: its
+/// `Restart` setting as loaded, and that this process is its main one.
+pub fn foreground_guard() -> RestartGuard {
+    Arc::new(|| {
+        let cgroup = fs::read_to_string("/proc/self/cgroup")
+            .map_err(|_| RestartBlocker::RecoveryUnverified)?;
+        let unit = recovery::own_unit(&cgroup).ok_or(RestartBlocker::NotAService)?;
+        let shown = systemctl(&["show", unit, "--property=MainPID", "--property=Restart"])
+            .map_err(|_| RestartBlocker::RecoveryUnverified)?;
+        recovery::check_systemd(&shown, std::process::id())
+    })
 }
 
 /// Fails with a clear message unless running as root.

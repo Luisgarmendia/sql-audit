@@ -15,12 +15,22 @@ const (
 	ActionReadInventory = "read_inventory"
 )
 
+// Why an agent will not exit for a restart or an update.
+const (
+	BlockerNotAService   = "not_a_service"
+	BlockerNotConfigured = "recovery_not_configured"
+	BlockerUnverified    = "recovery_unverified"
+)
+
 // Order states, derived from the stored timestamps.
 const (
 	OrderRequested = "requested"
 	OrderReceived  = "received"
 	OrderDone      = "done"
 	OrderExpired   = "expired"
+	// Final states of an order that was not carried out.
+	OrderNotPossible = "not_possible"
+	OrderCancelled   = "cancelled"
 )
 
 var (
@@ -42,6 +52,15 @@ type AgentOrder struct {
 	ReceivedAt     time.Time
 	DoneAt         time.Time
 	AgentStartedAt time.Time
+	// ClosedState is OrderNotPossible or OrderCancelled, with ClosedAt.
+	ClosedState string
+	ClosedAt    time.Time
+}
+
+// Pending reports whether the order is still waiting to be carried out at now.
+func (o AgentOrder) Pending(now time.Time) bool {
+	st := o.State(now)
+	return st == OrderRequested || st == OrderReceived
 }
 
 // State is the order state at now.
@@ -49,6 +68,8 @@ func (o AgentOrder) State(now time.Time) string {
 	switch {
 	case !o.DoneAt.IsZero():
 		return OrderDone
+	case o.ClosedState != "":
+		return o.ClosedState
 	case !now.Before(o.ExpiresAt):
 		return OrderExpired
 	case !o.ReceivedAt.IsZero():
@@ -63,6 +84,9 @@ type AgentRuntime struct {
 	SupportedActions []string
 	OS               string
 	StartedAt        time.Time
+	// RestartBlocker is why the agent will not exit for a restart or an update;
+	// empty when it will, or when it does not say (older agent).
+	RestartBlocker string
 }
 
 // SetAgentRuntime replaces the runtime facts of an agent.
@@ -71,8 +95,9 @@ func (s *Store) SetAgentRuntime(ctx context.Context, agentID string, r AgentRunt
 	if !r.StartedAt.IsZero() {
 		started = r.StartedAt.UTC().Format(timeLayout)
 	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE agents SET supported_actions = ?, os = ?, started_at = ? WHERE id = ?`,
-		strings.Join(r.SupportedActions, ","), r.OS, started, agentID); err != nil {
+	if _, err := s.db.ExecContext(ctx, `UPDATE agents SET supported_actions = ?, os = ?, started_at = ?,
+		restart_blocker = ? WHERE id = ?`,
+		strings.Join(r.SupportedActions, ","), r.OS, started, r.RestartBlocker, agentID); err != nil {
 		return fmt.Errorf("set runtime of agent %s: %w", agentID, err)
 	}
 	return nil
@@ -83,8 +108,8 @@ func (s *Store) GetAgentRuntime(ctx context.Context, agentID string) (AgentRunti
 	var r AgentRuntime
 	var actions string
 	var started sql.NullString
-	if err := s.db.QueryRowContext(ctx, `SELECT supported_actions, os, started_at FROM agents WHERE id = ?`,
-		agentID).Scan(&actions, &r.OS, &started); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT supported_actions, os, started_at, restart_blocker
+		FROM agents WHERE id = ?`, agentID).Scan(&actions, &r.OS, &started, &r.RestartBlocker); err != nil {
 		return AgentRuntime{}, fmt.Errorf("get runtime of agent %s: %w", agentID, err)
 	}
 	if actions != "" {
@@ -106,36 +131,57 @@ func parseOptionalTime(v sql.NullString) (time.Time, error) {
 
 // CreateAgentOrder stores o unless the agent has a pending order at o.CreatedAt
 // (ErrOrderPending) or, for a restart, one was requested within restartCooldown
-// (ErrRestartTooSoon). Both conditions are part of the insert, so concurrent
-// requests cannot both pass.
+// (ErrRestartTooSoon). A restart cancels a pending inventory read instead of
+// waiting for it. Cancel and insert are one transaction, and the conditions are
+// part of the insert, so concurrent requests cannot both pass.
 func (s *Store) CreateAgentOrder(ctx context.Context, o AgentOrder, restartCooldown time.Duration) error {
 	now := o.CreatedAt.UTC().Format(timeLayout)
 	since := o.CreatedAt.Add(-restartCooldown).UTC().Format(timeLayout)
-	res, err := s.db.ExecContext(ctx, `INSERT INTO agent_orders (id, agent_id, action, requested_by, created_at, expires_at)
+	fail := func(err error) error { return fmt.Errorf("create order for agent %s: %w", o.AgentID, err) }
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fail(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if o.Action == ActionRestart {
+		if _, err := tx.ExecContext(ctx, `UPDATE agent_orders SET closed_state = ?, closed_at = ?
+			WHERE agent_id = ? AND action = ? AND done_at IS NULL AND closed_at IS NULL AND expires_at > ?`,
+			OrderCancelled, now, o.AgentID, ActionReadInventory, now); err != nil {
+			return fail(err)
+		}
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO agent_orders (id, agent_id, action, requested_by, created_at, expires_at)
 		SELECT ?, ?, ?, ?, ?, ?
-		WHERE NOT EXISTS (SELECT 1 FROM agent_orders WHERE agent_id = ? AND done_at IS NULL AND expires_at > ?)
+		WHERE NOT EXISTS (SELECT 1 FROM agent_orders
+			WHERE agent_id = ? AND done_at IS NULL AND closed_at IS NULL AND expires_at > ?)
 		AND (? <> ? OR NOT EXISTS (SELECT 1 FROM agent_orders WHERE agent_id = ? AND action = ? AND created_at > ?))`,
 		o.ID, o.AgentID, o.Action, o.RequestedBy, now, o.ExpiresAt.UTC().Format(timeLayout),
 		o.AgentID, now,
 		o.Action, ActionRestart, o.AgentID, ActionRestart, since)
 	if err != nil {
-		return fmt.Errorf("create order for agent %s: %w", o.AgentID, err)
+		return fail(err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return fmt.Errorf("create order for agent %s: %w", o.AgentID, err)
+		return fail(err)
 	}
 	if n == 1 {
+		if err := tx.Commit(); err != nil {
+			return fail(err)
+		}
 		return nil
+	}
+	// Refused: the rollback also undoes the cancellation.
+	if err := tx.Rollback(); err != nil {
+		return fail(err)
 	}
 	orders, err := s.ListAgentOrders(ctx, o.AgentID, 1)
 	if err != nil {
 		return err
 	}
-	if len(orders) == 1 {
-		if st := orders[0].State(o.CreatedAt); st == OrderRequested || st == OrderReceived {
-			return ErrOrderPending
-		}
+	if len(orders) == 1 && orders[0].Pending(o.CreatedAt) &&
+		(o.Action != ActionRestart || orders[0].Action != ActionReadInventory) {
+		return ErrOrderPending
 	}
 	return ErrRestartTooSoon
 }
@@ -143,8 +189,8 @@ func (s *Store) CreateAgentOrder(ctx context.Context, o AgentOrder, restartCoold
 // ListAgentOrders returns the agent's newest orders first.
 func (s *Store) ListAgentOrders(ctx context.Context, agentID string, limit int) ([]AgentOrder, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, agent_id, action, requested_by, created_at, expires_at,
-		received_at, done_at, agent_started_at FROM agent_orders
-		WHERE agent_id = ? ORDER BY created_at DESC, id LIMIT ?`, agentID, limit)
+		received_at, done_at, agent_started_at, closed_state, closed_at FROM agent_orders
+		WHERE agent_id = ? ORDER BY created_at DESC, closed_state = ? , id LIMIT ?`, agentID, OrderCancelled, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list orders of agent %s: %w", agentID, err)
 	}
@@ -152,15 +198,15 @@ func (s *Store) ListAgentOrders(ctx context.Context, agentID string, limit int) 
 	var out []AgentOrder
 	for rows.Next() {
 		var o AgentOrder
-		var created, expires, received, done, started sql.NullString
+		var created, expires, received, done, started, closed sql.NullString
 		if err := rows.Scan(&o.ID, &o.AgentID, &o.Action, &o.RequestedBy, &created, &expires,
-			&received, &done, &started); err != nil {
+			&received, &done, &started, &o.ClosedState, &closed); err != nil {
 			return nil, fmt.Errorf("scan order of agent %s: %w", agentID, err)
 		}
 		for _, f := range []struct {
 			to   *time.Time
 			from sql.NullString
-		}{{&o.CreatedAt, created}, {&o.ExpiresAt, expires}, {&o.ReceivedAt, received}, {&o.DoneAt, done}, {&o.AgentStartedAt, started}} {
+		}{{&o.CreatedAt, created}, {&o.ExpiresAt, expires}, {&o.ReceivedAt, received}, {&o.DoneAt, done}, {&o.AgentStartedAt, started}, {&o.ClosedAt, closed}} {
 			if *f.to, err = parseOptionalTime(f.from); err != nil {
 				return nil, fmt.Errorf("parse order %s: %w", o.ID, err)
 			}
@@ -180,6 +226,17 @@ func (s *Store) MarkOrderReceived(ctx context.Context, agentID, orderID string, 
 		WHERE id = ? AND agent_id = ? AND received_at IS NULL`,
 		now.UTC().Format(timeLayout), orderID, agentID); err != nil {
 		return fmt.Errorf("mark order %s received: %w", orderID, err)
+	}
+	return nil
+}
+
+// MarkOrderRefused records that the agent took the order and stayed running.
+func (s *Store) MarkOrderRefused(ctx context.Context, agentID, orderID string, now time.Time) error {
+	ts := now.UTC().Format(timeLayout)
+	if _, err := s.db.ExecContext(ctx, `UPDATE agent_orders SET received_at = COALESCE(received_at, ?),
+		closed_state = ?, closed_at = ? WHERE id = ? AND agent_id = ? AND done_at IS NULL AND closed_at IS NULL`,
+		ts, OrderNotPossible, ts, orderID, agentID); err != nil {
+		return fmt.Errorf("mark order %s not possible: %w", orderID, err)
 	}
 	return nil
 }

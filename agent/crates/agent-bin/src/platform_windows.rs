@@ -3,11 +3,16 @@
 use crate::command;
 use crate::install::run_checked;
 use crate::plan::{self, Naming, RegValue};
+use crate::recovery::{self, FailureAction, FailureSettings, OwnService};
 use crate::winacl;
+use agent_core::pb::RestartBlocker;
+use agent_core::RestartGuard;
 use anyhow::{bail, Context, Result};
+use std::ffi::OsString;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows_service::service::{
     Service, ServiceAccess, ServiceAction, ServiceActionType, ServiceFailureActions,
@@ -215,6 +220,99 @@ pub fn remove_existing_service(naming: &Naming) -> Result<bool> {
     Ok(true)
 }
 
+/// Restart after every failure, the count reset daily.
+fn restart_actions() -> ServiceFailureActions {
+    let restart = ServiceAction {
+        action_type: ServiceActionType::Restart,
+        delay: plan::RECOVERY_DELAY,
+    };
+    ServiceFailureActions {
+        reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(24 * 60 * 60)),
+        reboot_msg: None,
+        command: None,
+        actions: Some(vec![restart.clone(), restart.clone(), restart]),
+    }
+}
+
+/// The service this process runs as, by the name the SCM started it with. It is
+/// only used when the SCM also says that this process is the one running it, so
+/// no other service is ever read or changed.
+struct RunningService(OsString);
+
+impl RunningService {
+    fn open(&self, access: ServiceAccess) -> Result<Service> {
+        let service = manager(ServiceManagerAccess::CONNECT)?
+            .open_service(&self.0, access | ServiceAccess::QUERY_STATUS)
+            .context("opening the agent's own service")?;
+        let process = service
+            .query_status()
+            .context("querying the service")?
+            .process_id;
+        if process != Some(std::process::id()) {
+            bail!("the service is not run by this process");
+        }
+        Ok(service)
+    }
+}
+
+impl OwnService for RunningService {
+    fn settings(&self) -> Result<FailureSettings> {
+        let service = self.open(ServiceAccess::QUERY_CONFIG)?;
+        let actions = service
+            .get_failure_actions()
+            .context("reading the recovery actions")?
+            .actions
+            .unwrap_or_default();
+        Ok(FailureSettings {
+            non_crash_flag: service
+                .get_failure_actions_on_non_crash_failures()
+                .context("reading the recovery flag")?,
+            actions: actions
+                .iter()
+                .map(|action| match action.action_type {
+                    ServiceActionType::Restart => FailureAction::Restart,
+                    ServiceActionType::None => FailureAction::Nothing,
+                    ServiceActionType::Reboot | ServiceActionType::RunCommand => {
+                        FailureAction::Other
+                    }
+                })
+                .collect(),
+        })
+    }
+
+    fn enable_non_crash_flag(&self) -> Result<()> {
+        self.open(ServiceAccess::CHANGE_CONFIG)?
+            .set_failure_actions_on_non_crash_failures(true)
+            .context("enabling recovery on non-zero exit codes")
+    }
+
+    fn set_restart_actions(&self) -> Result<()> {
+        // Setting a restart action also needs the right to start the service.
+        self.open(ServiceAccess::CHANGE_CONFIG | ServiceAccess::START)?
+            .update_failure_actions(restart_actions())
+            .context("setting the recovery actions")
+    }
+}
+
+/// A process run from a console has nothing that starts it again.
+pub fn foreground_guard() -> RestartGuard {
+    Arc::new(|| Err(RestartBlocker::NotAService))
+}
+
+/// Repairs the missing recovery settings of the running service `name` and
+/// returns the check of them, which reads them again on every call.
+pub fn service_guard(name: OsString) -> RestartGuard {
+    let service = RunningService(name);
+    recovery::repair_windows(&service);
+    if let Err(blocker) = recovery::check_windows(&service) {
+        tracing::warn!(
+            blocker = ?blocker,
+            "restart and self-update are off: the service manager is not verified to start the agent again"
+        );
+    }
+    Arc::new(move || recovery::check_windows(&service))
+}
+
 /// Creates the service, sets recovery, registers Add/Remove Programs and starts it.
 /// Fails unless the service reaches Running.
 pub fn register_and_start(naming: &Naming, dir: &Path) -> Result<()> {
@@ -226,17 +324,8 @@ pub fn register_and_start(naming: &Naming, dir: &Path) -> Result<()> {
     let svc = open(naming, access)?.context("the service vanished right after being created")?;
     svc.set_description(plan::DESCRIPTION)
         .context("setting the service description")?;
-    let restart = ServiceAction {
-        action_type: ServiceActionType::Restart,
-        delay: plan::RECOVERY_DELAY,
-    };
-    svc.update_failure_actions(ServiceFailureActions {
-        reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(24 * 60 * 60)),
-        reboot_msg: None,
-        command: None,
-        actions: Some(vec![restart.clone(), restart.clone(), restart]),
-    })
-    .context("setting the recovery actions")?;
+    svc.update_failure_actions(restart_actions())
+        .context("setting the recovery actions")?;
     svc.set_failure_actions_on_non_crash_failures(true)
         .context("enabling recovery on non-zero exit codes")?;
 

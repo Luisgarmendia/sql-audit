@@ -177,7 +177,7 @@ func TestMigrationAddsUpdateTargetColumnOnly(t *testing.T) {
 		cols = append(cols, name)
 	}
 	want := []string{"id", "instance_id", "version", "cert_serial", "status", "last_seen_at", "created_at", "update_target",
-		"supported_actions", "os", "started_at"}
+		"supported_actions", "os", "started_at", "restart_blocker"}
 	if fmt.Sprint(cols) != fmt.Sprint(want) {
 		t.Fatalf("agents columns = %v, want %v", cols, want)
 	}

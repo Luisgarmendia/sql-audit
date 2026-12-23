@@ -165,6 +165,18 @@ message HeartbeatRequest {
   int64 started_unix_ms = 7;
   // Operating system of the agent's host: "windows" or "linux".
   string os = 8;
+  // Why the agent will not exit for a restart or an update: it has not verified
+  // that its service manager would start it again. Unspecified when it has.
+  RestartBlocker restart_blocker = 9;
+}
+
+enum RestartBlocker {
+  RESTART_BLOCKER_UNSPECIFIED = 0;
+  RESTART_BLOCKER_NOT_A_SERVICE = 1;
+  // The settings were read and would not start the agent again.
+  RESTART_BLOCKER_RECOVERY_NOT_CONFIGURED = 2;
+  // The settings could not be read.
+  RESTART_BLOCKER_RECOVERY_UNVERIFIED = 3;
 }
 
 // AgentAction is the closed set of actions controld may order. There is no
@@ -180,6 +192,8 @@ enum AgentOrderState {
   AGENT_ORDER_STATE_UNSPECIFIED = 0;
   AGENT_ORDER_STATE_RECEIVED = 1;
   AGENT_ORDER_STATE_DONE = 2;
+  // The agent took the order and did not carry it out: it stayed running.
+  AGENT_ORDER_STATE_REFUSED = 3;
 }
 
 // AgentOrder is one pending order for the authenticated agent. The id is unique;

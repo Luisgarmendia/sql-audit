@@ -78,9 +78,11 @@ mod windows {
         }
     }
 
-    fn service_main(_scm_args: Vec<OsString>) {
+    fn service_main(scm_args: Vec<OsString>) {
+        // The first argument of ServiceMain is the name of the started service.
+        let name = scm_args.into_iter().next().unwrap_or_default();
         // Nothing to report to: the process exit code is the only channel left.
-        if run_service().is_err() {
+        if run_service(name).is_err() {
             std::process::exit(1);
         }
     }
@@ -105,7 +107,7 @@ mod windows {
         }
     }
 
-    fn run_service() -> Result<()> {
+    fn run_service(name: OsString) -> Result<()> {
         let (stop_tx, mut stop_rx) = watch::channel(false);
         let handle = service_control_handler::register(SERVICE_PREFIX, move |event| match event {
             ServiceControl::Stop | ServiceControl::Shutdown => {
@@ -123,7 +125,7 @@ mod windows {
             ))
             .context("reporting StartPending")?;
 
-        let outcome = serve(&handle, &mut stop_rx);
+        let outcome = serve(&handle, &mut stop_rx, name);
 
         let exit = match &outcome {
             Ok(()) => ServiceExitCode::Win32(0),
@@ -139,6 +141,7 @@ mod windows {
     fn serve(
         handle: &service_control_handler::ServiceStatusHandle,
         stop_rx: &mut watch::Receiver<bool>,
+        name: OsString,
     ) -> Result<()> {
         let args = ARGS.get().cloned().unwrap_or_default();
         let exe_dir = std::env::current_exe()
@@ -206,7 +209,9 @@ mod windows {
                 .context("reporting StopPending")?;
             Ok(())
         };
-        runtime.block_on(runner::run(invocation.config, logs, stopped, true))
+        // Before the pipeline: an update rollback at startup needs the recovery too.
+        let guard = crate::platform::service_guard(name);
+        runtime.block_on(runner::run(invocation.config, logs, stopped, guard))
     }
 }
 
