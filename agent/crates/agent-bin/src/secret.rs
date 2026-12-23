@@ -319,6 +319,10 @@ mod owner_tests {
     #[test]
     fn writing_keeps_the_owner_of_the_conf_and_gives_a_new_key_the_same_owner() {
         if !is_root() {
+            assert!(
+                std::env::var_os("SQLAUDIT_REQUIRE_ROOT_TESTS").is_none(),
+                "SQLAUDIT_REQUIRE_ROOT_TESTS is set but the test is not running as root"
+            );
             eprintln!("skipped: needs root to chown");
             return;
         }
