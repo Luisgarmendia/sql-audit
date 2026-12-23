@@ -82,22 +82,27 @@ length as u64 little-endian + `SQLAUPT1`). The version comes from `VERSION` in t
 make host-installer
 ```
 
-This builds `controld.exe`, the desktop console, the platform setup stub, the agent setup
-stub and the agent release binary, then runs `packhost` to write:
+This builds `controld.exe`, the desktop console, the TUI panel, the platform setup stub,
+the agent setup stub and the agent release binary, then runs `packhost` to write:
 
 - `dist/sqlaudit-platform-setup-<version>.exe` — the installer
 - `dist/sqlaudit-platform-setup-<version>.exe.sha256` — `sha256sum`-compatible checksum
 - `dist/sqlaudit-platform-setup-<version>.manifest.json` — name, version, payload entry
   hashes and installer SHA-256
 
-The payload ZIP contains `controld.exe`, `sql-audit-desktop.exe`,
-`agent-bin/agent-bin.exe` and `agent-bin/sqlaudit-agent-setup.exe`. `packhost` can also be
-run directly from `control-plane/`:
+The payload ZIP contains `controld.exe`, `sql-audit-desktop.exe`, `sqlaudit-tui.exe`,
+`agent-bin/agent-bin.exe` and `agent-bin/sqlaudit-agent-setup.exe`. `sqlaudit-tui.exe` is
+the keyboard-only terminal triage panel for the console API
+([docs/operations/tui-panel.md](docs/operations/tui-panel.md)). It is installed in the install
+directory next to `sql-audit-desktop.exe`, so a running `sqlaudit-tui.exe` can block uninstall
+of that directory: close it first. `packhost` can also be run directly from
+`control-plane/`:
 
 ```sh
 cd control-plane
 go run ./cmd/packhost -setup <stub.exe> -out <out.exe> [-version <v>] \
-  [-controld <exe>] [-desktop <exe>] [-agent <exe>] [-agent-setup <exe>] [-manifest <file>]
+  [-controld <exe>] [-desktop <exe>] [-tui <exe>] [-agent <exe>] [-agent-setup <exe>] \
+  [-manifest <file>]
 ```
 
 To verify a built installer without installing anything, extract its payload (the
