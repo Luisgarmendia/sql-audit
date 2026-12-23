@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sqlaudit/control-plane/internal/reports"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
 
@@ -31,6 +32,7 @@ type dashboardByCategory struct {
 
 type dashboardPoint struct {
 	T          string `json:"t"`
+	End        string `json:"end"`
 	Login      int64  `json:"login"`
 	DDL        int64  `json:"ddl"`
 	DML        int64  `json:"dml"`
@@ -153,9 +155,15 @@ func (s *server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "range must be 1h, 24h, 7d, 30d or all")
 		return
 	}
+	// Read once, so the whole response uses one zone.
+	loc, _, err := reports.PlatformLocation(r.Context(), s.store, s.log)
+	if err != nil {
+		s.internalError(w, "load platform time zone failed", err)
+		return
+	}
 	d, err := s.store.Dashboard(r.Context(), store.DashboardParams{
 		Range: rng, InstanceID: q.Get("instance"), DatabaseName: q.Get("database"),
-		Now: time.Now(), OnlineWindow: agentOnlineWindow,
+		Now: s.now(), OnlineWindow: agentOnlineWindow, Location: loc,
 	})
 	if err != nil {
 		s.internalError(w, "dashboard failed", err)
@@ -216,7 +224,7 @@ func toDashboardResponse(d store.Dashboard, ruleNames map[string]string) dashboa
 	}
 	for _, p := range d.Series {
 		out.Series = append(out.Series, dashboardPoint{
-			T: p.Start.UTC().Format(time.RFC3339), Login: p.Categories["login"], DDL: p.Categories["ddl"],
+			T: p.Start.UTC().Format(time.RFC3339), End: p.End.UTC().Format(time.RFC3339), Login: p.Categories["login"], DDL: p.Categories["ddl"],
 			DML: p.Categories["dml"], Permission: p.Categories["permission"], Admin: p.Categories["admin"],
 			Failed: p.Failed,
 		})

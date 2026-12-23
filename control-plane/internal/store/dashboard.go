@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
+	"sort"
 	"time"
 )
 
@@ -64,6 +66,8 @@ type DashboardParams struct {
 	DatabaseName string
 	Now          time.Time
 	OnlineWindow time.Duration
+	// Location is the platform time zone; nil means UTC.
+	Location *time.Location
 }
 
 // DashboardTotals are the headline counts of the range.
@@ -110,9 +114,10 @@ type DashboardInstanceRef struct {
 	Name string
 }
 
-// DashboardPoint is one zero-filled time bucket.
+// DashboardPoint is one zero-filled time bucket, [Start, End).
 type DashboardPoint struct {
 	Start      time.Time
+	End        time.Time
 	Categories map[string]int64
 	Failed     int64
 }
@@ -177,30 +182,36 @@ type Dashboard struct {
 }
 
 // Dashboard aggregates events, fleet and incidents for the management view.
-// The window is [From, To) with To = Now truncated to the bucket size plus one
-// bucket for fixed ranges; the all range spans from the earliest matching
-// event's UTC day to the end of the current UTC day. Series holds every bucket
-// in ascending order, zero-filled. Events are aggregated in SQL, never loaded
-// wholesale.
+// The window is [From, To), aligned in p.Location: see dashboardBuckets and
+// dashboardAllBuckets. Series holds every bucket in ascending order,
+// zero-filled; the buckets tile the window. BucketSeconds is the nominal width:
+// a bucket is longer or shorter around a DST change. Instants are returned in
+// UTC. Events are aggregated in SQL, never loaded wholesale.
 func (s *Store) Dashboard(ctx context.Context, p DashboardParams) (Dashboard, error) {
 	if !ValidDashboardRange(p.Range) {
 		return Dashboard{}, fmt.Errorf("dashboard range %q: %w", p.Range, ErrInvalidDashboardRange)
 	}
 	now := p.Now.UTC()
-	var from, to time.Time
+	loc := p.Location
+	if loc == nil {
+		loc = time.UTC
+	}
+	var edges []time.Time
+	var prevFrom time.Time
 	var bucket time.Duration
 	if p.Range == DashboardRangeAll {
 		var err error
-		from, to, bucket, err = s.dashboardAllWindow(ctx, EventFilter{InstanceID: p.InstanceID, DatabaseName: p.DatabaseName}, now)
+		edges, bucket, err = s.dashboardAllBuckets(ctx, EventFilter{InstanceID: p.InstanceID, DatabaseName: p.DatabaseName}, now, loc)
 		if err != nil {
 			return Dashboard{}, err
 		}
 	} else {
 		spec := dashboardRanges[p.Range]
 		bucket = spec.bucket
-		to = now.Truncate(bucket).Add(bucket)
-		from = to.Add(-spec.span)
+		edges, prevFrom = dashboardBuckets(spec, now, loc)
 	}
+	n := len(edges) - 1
+	from, to := edges[0].UTC(), edges[n].UTC()
 	d := Dashboard{
 		From: from, To: to, BucketSeconds: int(bucket / time.Second),
 		ByCategory: make(map[string]int64, len(dashboardCategories)),
@@ -208,16 +219,9 @@ func (s *Store) Dashboard(ctx context.Context, p DashboardParams) (Dashboard, er
 	for _, c := range dashboardCategories {
 		d.ByCategory[c] = 0
 	}
-	n := int((to.Sub(from) + bucket - 1) / bucket)
-	if n > dashboardAllMaxBuckets {
-		n = dashboardAllMaxBuckets
-	}
-	if n < 1 {
-		n = 1
-	}
 	d.Series = make([]DashboardPoint, n)
 	for i := range d.Series {
-		pt := DashboardPoint{Start: from.Add(time.Duration(i) * bucket), Categories: make(map[string]int64, len(dashboardCategories))}
+		pt := DashboardPoint{Start: edges[i].UTC(), End: edges[i+1].UTC(), Categories: make(map[string]int64, len(dashboardCategories))}
 		for _, c := range dashboardCategories {
 			pt.Categories[c] = 0
 		}
@@ -230,7 +234,7 @@ func (s *Store) Dashboard(ctx context.Context, p DashboardParams) (Dashboard, er
 	var err error
 	if p.Range != DashboardRangeAll {
 		var previous DashboardPrevious
-		if previous, err = s.dashboardPrevious(ctx, scope); err != nil {
+		if previous, err = s.dashboardPrevious(ctx, scope, prevFrom); err != nil {
 			return Dashboard{}, err
 		}
 		d.Previous = &previous
@@ -272,29 +276,56 @@ func (s *Store) Dashboard(ctx context.Context, p DashboardParams) (Dashboard, er
 	return d, nil
 }
 
-// dashboardAllWindow resolves the all range: from the UTC midnight of the
-// earliest matching event (or today when there are none) to the end of the
-// current UTC day, with a whole-day bucket sized to cap the series near 200
-// points.
-func (s *Store) dashboardAllWindow(ctx context.Context, scope EventFilter, now time.Time) (time.Time, time.Time, time.Duration, error) {
+// dashboardBuckets returns the bucket edges of a fixed range, the last one
+// being the end of the bucket holding now, and the start of the previous window
+// of as many buckets. Day buckets are local days and six-hour buckets start at
+// 00, 06, 12 and 18 local time, so either may be shorter or longer around a DST
+// change. Shorter buckets are fixed durations aligned in UTC.
+func dashboardBuckets(spec dashboardRangeSpec, now time.Time, loc *time.Location) ([]time.Time, time.Time) {
+	n := int(spec.span / spec.bucket)
+	local := now.In(loc)
+	year, month, day := local.Date()
+	// edge(i) is the start of bucket i; bucket n-1 holds now.
+	var edge func(i int) time.Time
+	switch {
+	case spec.bucket >= 24*time.Hour:
+		edge = func(i int) time.Time { return StartOfDay(year, month, day+1-n+i, loc) }
+	case spec.bucket > time.Hour:
+		hours := int(spec.bucket / time.Hour)
+		next := local.Hour()/hours + 1
+		edge = func(i int) time.Time { return localSlotStart(year, month, day, (next-n+i)*hours, loc) }
+	default:
+		to := now.Truncate(spec.bucket).Add(spec.bucket)
+		edge = func(i int) time.Time { return to.Add(time.Duration(i-n) * spec.bucket) }
+	}
+	edges := make([]time.Time, n+1)
+	for i := range edges {
+		edges[i] = edge(i)
+	}
+	return edges, edge(-n)
+}
+
+// dashboardAllBuckets returns the bucket edges of the all range: from the local
+// midnight of the earliest matching event (or today when there are none) to the
+// end of the current local day, in buckets of whole local days sized to cap the
+// series near 200 points. The last bucket ends with the window.
+func (s *Store) dashboardAllBuckets(ctx context.Context, scope EventFilter, now time.Time, loc *time.Location) ([]time.Time, time.Duration, error) {
 	where, args := eventConditions(scope, true)
 	var minAt sql.NullString
 	if err := s.db.QueryRowContext(ctx, "SELECT MIN(occurred_at) FROM audit_events "+where, args...).Scan(&minAt); err != nil {
-		return time.Time{}, time.Time{}, 0, fmt.Errorf("dashboard earliest event: %w", err)
+		return nil, 0, fmt.Errorf("dashboard earliest event: %w", err)
 	}
 	earliest := now
 	if minAt.Valid && minAt.String != "" {
 		t, err := time.Parse(timeLayout, minAt.String)
 		if err != nil {
-			return time.Time{}, time.Time{}, 0, fmt.Errorf("parse dashboard earliest occurred_at: %w", err)
+			return nil, 0, fmt.Errorf("parse dashboard earliest occurred_at: %w", err)
 		}
 		earliest = t.UTC()
 		if earliest.After(now) {
 			earliest = now
 		}
 	}
-	to := now.Truncate(24 * time.Hour).Add(24 * time.Hour)
-	from := earliest.Truncate(24 * time.Hour)
 	bucketDays := 1
 	if span := now.Sub(earliest); span > 0 {
 		const target = dashboardAllMaxBuckets * 24 * time.Hour
@@ -303,20 +334,35 @@ func (s *Store) dashboardAllWindow(ctx context.Context, scope EventFilter, now t
 			bucketDays = 1
 		}
 	}
-	return from, to, time.Duration(bucketDays) * 24 * time.Hour, nil
+	year, month, day := earliest.In(loc).Date()
+	lastYear, lastMonth, lastDay := now.In(loc).Date()
+	// Calendar days are counted in UTC, where each one lasts 24 hours.
+	days := int(time.Date(lastYear, lastMonth, lastDay, 0, 0, 0, 0, time.UTC).
+		Sub(time.Date(year, month, day, 0, 0, 0, 0, time.UTC))/(24*time.Hour)) + 1
+	n := min((days+bucketDays-1)/bucketDays, dashboardAllMaxBuckets)
+	edges := make([]time.Time, n+1)
+	for i := range n {
+		edges[i] = StartOfDay(year, month, day+i*bucketDays, loc)
+	}
+	edges[n] = StartOfDay(lastYear, lastMonth, lastDay+1, loc)
+	return edges, time.Duration(bucketDays) * 24 * time.Hour, nil
 }
 
-// dashboardSeries groups events by hour, category and outcome in SQL (the
-// stored text is fixed-width, so substr yields the hour) and folds the hourly
-// groups into the range's buckets in Go.
+// dashboardSeries groups events by time, category and outcome in SQL (the
+// stored text is fixed-width, so substr yields the group start) and folds the
+// groups into the series buckets in Go.
 func (s *Store) dashboardSeries(ctx context.Context, d *Dashboard, scope EventFilter, bucket time.Duration) error {
 	where, args := eventConditions(scope, true)
-	// The stored text is fixed-width RFC 3339, so substr yields the group
-	// start. Sub-hour buckets need minute groups; hourly and larger buckets
-	// use hour groups.
+	// Sub-hour buckets need minute groups and the others hour groups, unless a
+	// local bucket edge falls within a UTC hour (zones such as +05:30): then
+	// the group is the hour followed by the quarter digit, as in reports.
+	quarters := bucket >= time.Hour && slices.ContainsFunc(d.Series, func(p DashboardPoint) bool { return p.Start.Minute() != 0 || p.End.Minute() != 0 })
 	groupExpr, groupLayout := "substr(occurred_at, 1, 13)", "2006-01-02T15"
-	if bucket < time.Hour {
+	switch {
+	case bucket < time.Hour:
 		groupExpr, groupLayout = "substr(occurred_at, 1, 16)", "2006-01-02T15:04"
+	case quarters:
+		groupExpr, groupLayout = "substr(occurred_at, 1, 14) || (CAST(substr(occurred_at, 15, 2) AS INTEGER) / 15)", "2006-01-02T15:04"
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT `+groupExpr+`, category, success, COUNT(*)
 		FROM audit_events `+where+` GROUP BY 1, 2, 3`, args...)
@@ -331,17 +377,17 @@ func (s *Store) dashboardSeries(ctx context.Context, d *Dashboard, scope EventFi
 		if err := rows.Scan(&hour, &category, &success, &count); err != nil {
 			return fmt.Errorf("scan dashboard series: %w", err)
 		}
+		if quarters {
+			last := len(hour) - 1
+			hour = hour[:last] + [...]string{"00", "15", "30", "45"}[hour[last]-'0']
+		}
 		t, err := time.Parse(groupLayout, hour)
 		if err != nil {
 			return fmt.Errorf("parse dashboard hour %q: %w", hour, err)
 		}
-		idx := int(t.Sub(d.From) / bucket)
-		if idx < 0 || len(d.Series) == 0 {
-			continue
-		}
-		if idx >= len(d.Series) {
-			idx = len(d.Series) - 1
-		}
+		// The query is limited to the window, so only the first bucket ending
+		// after the group can hold it.
+		idx := min(sort.Search(len(d.Series), func(i int) bool { return d.Series[i].End.After(t) }), len(d.Series)-1)
 		pt := &d.Series[idx]
 		d.Totals.Events += count
 		if _, known := pt.Categories[category]; known {
@@ -540,12 +586,12 @@ func (s *Store) dashboardIncidents(ctx context.Context) (DashboardIncidents, err
 	return out, nil
 }
 
-// dashboardPrevious aggregates the headline counters of the equal-length
-// window immediately before scope's window.
-func (s *Store) dashboardPrevious(ctx context.Context, scope EventFilter) (DashboardPrevious, error) {
+// dashboardPrevious aggregates the headline counters of [from, scope.From), the
+// window of as many buckets immediately before scope's window.
+func (s *Store) dashboardPrevious(ctx context.Context, scope EventFilter, from time.Time) (DashboardPrevious, error) {
 	prev := scope
 	prev.To = scope.From
-	prev.From = scope.From.Add(-scope.To.Sub(scope.From))
+	prev.From = from
 	where, args := eventConditions(prev, true)
 	var out DashboardPrevious
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*),
