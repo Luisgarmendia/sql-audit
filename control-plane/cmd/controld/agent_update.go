@@ -54,7 +54,7 @@ func absPath(path string) string {
 //
 // Inside either directory the per-platform layout <goos>-<goarch>/<name>
 // (linux-amd64/agent-bin, windows-amd64/agent-bin.exe) is preferred. The
-// original flat layout <name> is still served, but only for the architecture
+// original flat layout <name> is still served, but only for the OS and architecture
 // controld itself runs on: a flat file carries no architecture of its own.
 // When nothing exists, the path an operator should fill is returned so the RPC
 // error names it: the flat file for the host's own platform (as before), the
@@ -65,7 +65,7 @@ func resolveAgentBinaryFor(configuredDir, exePath, goos, goarch string) string {
 	if exePath != "" {
 		dirs = append(dirs, filepath.Join(filepath.Dir(exePath), "agent-bin"))
 	}
-	flatOK := goarch == runtime.GOARCH
+	flatOK := goos == runtime.GOOS && goarch == runtime.GOARCH
 	for _, dir := range dirs {
 		perPlatform := filepath.Join(dir, goos+"-"+goarch, name)
 		if fileExists(perPlatform) {

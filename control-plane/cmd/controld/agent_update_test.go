@@ -107,11 +107,13 @@ func TestResolveAgentBinaryForFlatLayoutBackwardCompatible(t *testing.T) {
 	flatLinux := filepath.Join(configuredDir, "agent-bin")
 	writeFile(t, flatWindows)
 	writeFile(t, flatLinux)
-	if got := resolveAgentBinaryFor(configuredDir, "", "windows", runtime.GOARCH); got != flatWindows {
-		t.Fatalf("flat windows = %q, want %q", got, flatWindows)
+	// The flat file serves the OS controld itself runs on (the original layout).
+	flat := flatLinux
+	if runtime.GOOS == "windows" {
+		flat = flatWindows
 	}
-	if got := resolveAgentBinaryFor(configuredDir, "", "linux", runtime.GOARCH); got != flatLinux {
-		t.Fatalf("flat linux = %q, want %q", got, flatLinux)
+	if got := resolveAgentBinaryFor(configuredDir, "", runtime.GOOS, runtime.GOARCH); got != flat {
+		t.Fatalf("flat host binary = %q, want %q", got, flat)
 	}
 
 	// The portable layout next to the executable gets the same per-OS lookup.
@@ -120,5 +122,21 @@ func TestResolveAgentBinaryForFlatLayoutBackwardCompatible(t *testing.T) {
 	writeFile(t, adjacent)
 	if got := resolveAgentBinaryFor(filepath.Join(dir, "empty"), exePath, "linux", "amd64"); got != adjacent {
 		t.Fatalf("portable per-OS = %q, want %q", got, adjacent)
+	}
+}
+
+func TestResolveAgentBinaryForOtherOSNeverGetsTheFlatFile(t *testing.T) {
+	dir := t.TempDir()
+	configuredDir := filepath.Join(dir, "agent-bin")
+	// Flat files for every OS name exist, with the host's own architecture.
+	writeFile(t, filepath.Join(configuredDir, "agent-bin"))
+	writeFile(t, filepath.Join(configuredDir, "agent-bin.exe"))
+	other := "darwin"
+	if runtime.GOOS == other {
+		other = "freebsd"
+	}
+	want := filepath.Join(configuredDir, other+"-"+runtime.GOARCH, "agent-bin")
+	if got := resolveAgentBinaryFor(configuredDir, "", other, runtime.GOARCH); got != want {
+		t.Fatalf("%s/%s = %q, want %q", other, runtime.GOARCH, got, want)
 	}
 }

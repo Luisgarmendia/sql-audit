@@ -279,3 +279,7 @@ do not change SQL Server by themselves. After upgrading the control plane, on
 `SENSITIVITY_CLASSIFICATION_CHANGE_GROUP` is added only on SQL Server 2019 or
 later; older servers print a "skipped" message. See
 [server audit specification groups](../features/instances-and-certificates/flows.md#server-audit-specification-groups).
+
+## Upgrade note: per-platform agent binaries
+
+controld now serves agent binaries (agent self-update and the agent bundle/installer downloads) from `<agent-binary-dir>/<os>-<arch>/<name>`, for example `linux-amd64/agent-bin` and `windows-amd64/agent-bin.exe`. The original flat layout still works, but only for the **same OS and architecture controld itself runs on**. A flat Linux `agent-bin` kept in the agent binary directory of a **Windows** controld is no longer served: move it to `linux-amd64/agent-bin` before upgrading, or Linux agent bundles answer 503 naming the expected path. See [agent self-update](agent-update.md#which-binary-the-agent-gets-per-os-and-architecture).

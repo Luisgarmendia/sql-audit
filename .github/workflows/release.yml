@@ -25,7 +25,7 @@ env:
   VERSION_TAG: ${{ github.event_name == 'push' && github.ref_name || 'v0.0.0-dryrun' }}
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -35,6 +35,8 @@ jobs:
   windows:
     name: Build Windows ${{ github.ref_name }}
     runs-on: windows-latest
+    permissions:
+      contents: read
     steps:
       - name: Check out
         uses: actions/checkout@v5
@@ -102,6 +104,8 @@ jobs:
   linux:
     name: Build Linux ${{ github.ref_name }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Check out
         uses: actions/checkout@v5
@@ -155,6 +159,8 @@ jobs:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     environment: release
+    permissions:
+      contents: write
     steps:
       - name: Check out
         uses: actions/checkout@v5
