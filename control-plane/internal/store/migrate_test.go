@@ -347,3 +347,75 @@ func TestIncidentContinuationMigration(t *testing.T) {
 		}
 	})
 }
+
+func TestReportDecisionsMigration(t *testing.T) {
+	ctx := context.Background()
+	t.Run("fresh schema has the decisions table", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "fresh.db")
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		for _, col := range []string{"id", "scope", "subject", "range_from", "range_to", "status", "comment", "author", "created_at"} {
+			if found, _, _ := tableHasColumn(t, db, "report_decisions", col); !found {
+				t.Fatalf("report_decisions.%s missing", col)
+			}
+		}
+	})
+
+	t.Run("database at 0025 keeps its data and gains the table", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "legacy.db")
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, `CREATE TABLE schema_migrations (
+			version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)`); err != nil {
+			t.Fatal(err)
+		}
+		ms, err := loadMigrations()
+		if err != nil {
+			t.Fatal(err)
+		}
+		applied := 0
+		for _, m := range ms {
+			if m.name > "0025_incident_continuation.sql" {
+				break
+			}
+			if err := applyMigration(ctx, db, m); err != nil {
+				t.Fatal(err)
+			}
+			applied++
+		}
+		if applied == 0 || ms[applied-1].name != "0025_incident_continuation.sql" {
+			t.Fatal("migrations must include 0025_incident_continuation.sql as a prefix")
+		}
+		ts := "2026-01-02T03:04:05.000000000Z"
+		if _, err := db.ExecContext(ctx, `INSERT INTO audit_events
+			(id, occurred_at, received_at, instance_id, engine, category, action, principal, success, severity, session_id, sequence_no, raw)
+			VALUES ('e1', ?, ?, 'i1', 'sql_server', 'login', 'LOGIN_SUCCESS', 'alice', 1, 'info', 's1', 1, '{}')`, ts, ts); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		if _, total, err := s.ListReportDecisions(ctx, ReportDecisionFilter{}); err != nil || total != 0 {
+			t.Fatalf("new decisions = %d, %v, want empty", total, err)
+		}
+		ev, err := s.EventByID(ctx, "e1")
+		if err != nil || ev.Principal != "alice" {
+			t.Fatalf("legacy event = %+v, %v", ev, err)
+		}
+	})
+}

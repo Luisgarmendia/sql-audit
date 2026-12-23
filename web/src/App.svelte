@@ -34,6 +34,7 @@
   import LogsView from "./lib/LogsView.svelte";
   import NavPanel from "./lib/NavPanel.svelte";
   import NoiseView from "./lib/NoiseView.svelte";
+  import ReportsView from "./lib/ReportsView.svelte";
   import SqlScripts from "./lib/SqlScripts.svelte";
   import SettingsView from "./lib/SettingsView.svelte";
   import Overview from "./lib/Overview.svelte";
@@ -180,6 +181,7 @@
   });
 
   let rangeLabel = $derived.by(() => {
+    if (filters.range === "today") return t("range.today");
     const range = RANGES.find((item) => item.value === filters.range);
     return range ? t("range." + range.value) : filters.range;
   });
@@ -238,6 +240,7 @@
     if (view === "logs") return t("listTitle.logs");
     if (view === "alarms") return t("listTitle.alarms");
     if (view === "noise") return t("listTitle.noise", { range: filters.range });
+    if (view === "reports") return t("reports.title");
     if (view === "settings") return t("listTitle.settings");
     return view;
   });
@@ -539,6 +542,12 @@
   }
 
   function setNoise(patch) {
+    filters = { ...filters, ...patch };
+    clearError();
+    writeUrl();
+  }
+
+  function setReports(patch) {
     filters = { ...filters, ...patch };
     clearError();
     writeUrl();
@@ -1088,7 +1097,11 @@
     view = nextView;
     filters = {
       ...DEFAULT_FILTERS,
-      ...(nextView === "dashboard" || nextView === "noise" ? { range: "24h" } : {}),
+      ...(nextView === "dashboard" || nextView === "noise"
+        ? { range: "24h" }
+        : nextView === "reports"
+          ? { range: "today" }
+          : {}),
     };
     page = 1;
     incidentId = "";
@@ -1458,7 +1471,7 @@
       <span class="list-title">{listTitle}</span>
       {#if view === "dashboard"}
         <span class="list-hint">
-          {t("hint.dashboardClick")} <b>1</b>–<b>{NAV_ITEMS.length}</b> {t("hint.switchViews")}
+          {t("hint.dashboardClick")} <b>1</b>–<b>{Math.min(NAV_ITEMS.length, 9)}</b> {t("hint.switchViews")}
         </span>
       {:else if view === "audit"}
         <span class="list-hint">
@@ -1735,6 +1748,16 @@
       <section class="content">
         <LogsView instances={instances || []} refreshToken={alarmsTick} />
       </section>
+    {:else if view === "reports"}
+      <section class="content">
+        <ReportsView
+          instances={instances || []}
+          {filters}
+          onChange={setReports}
+          onOpenAudit={(patch) => commitFilters(patch, { reset: true })}
+          refreshToken={alarmsTick}
+        />
+      </section>
     {/if}
   </main>
 
@@ -1788,6 +1811,9 @@
         > {t("status.online")} · <b>{agentOfflineCount}</b> {t("status.offline")}
       {:else if view === "logs"}
         {t("status.view")} <b>{t("status.view.logs")}</b>
+      {:else if view === "reports"}
+        {t("status.view")} <b>{t("status.view.reports")}</b> · {t("status.window")} <b>{rangeLabel}</b> · {t("status.scope")}
+        <b>{filters.instance || t("status.allInstances")}</b>
       {:else if view === "noise"}
         {t("status.view")} <b>{t("status.view.noise")}</b> · {t("status.scope")} <b>{filters.instance || t("status.allInstances")}</b> · {t("status.window")}
         <b>{t("status.windowLast", { range: filters.range })}</b>
@@ -1799,7 +1825,7 @@
       {/if}
     </div>
     <div class="status-right" aria-label={t("statusbar.shortcutsAria")}>
-      <kbd>1</kbd>–<kbd>{NAV_ITEMS.length}</kbd> {t("statusbar.views")} · <kbd>j</kbd>/<kbd>k</kbd> {t("statusbar.move")} · <kbd>⏎</kbd> {t("statusbar.expand")} · <kbd>/</kbd> {t("statusbar.filter")} · <kbd>⌘K</kbd> {t("statusbar.palette")}
+      <kbd>1</kbd>–<kbd>{Math.min(NAV_ITEMS.length, 9)}</kbd> {t("statusbar.views")} · <kbd>j</kbd>/<kbd>k</kbd> {t("statusbar.move")} · <kbd>⏎</kbd> {t("statusbar.expand")} · <kbd>/</kbd> {t("statusbar.filter")} · <kbd>⌘K</kbd> {t("statusbar.palette")}
     </div>
   </footer>
   </div>

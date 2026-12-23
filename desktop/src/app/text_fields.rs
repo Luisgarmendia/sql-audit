@@ -123,6 +123,31 @@ macro_rules! field_slot {
                 };
                 (&$($m)? panel.note, &$($m)? panel.note_edit, opts)
             }),
+            FieldId::Report(index) => match index {
+                reports_view::FIELD_PRINCIPAL => Some((
+                    &$($m)? $this.reports.principal,
+                    &$($m)? $this.reports.principal_edit,
+                    EditOpts::default(),
+                )),
+                reports_view::FIELD_FROM => Some((
+                    &$($m)? $this.reports.custom_from,
+                    &$($m)? $this.reports.custom_from_edit,
+                    EditOpts::default(),
+                )),
+                reports_view::FIELD_TO => Some((
+                    &$($m)? $this.reports.custom_to,
+                    &$($m)? $this.reports.custom_to_edit,
+                    EditOpts::default(),
+                )),
+                _ => None,
+            },
+            FieldId::ReportComment => $this.reports.decision_form.$as().map(|form| {
+                let opts = EditOpts {
+                    max_chars: Some(crate::api::MAX_REPORT_DECISION_COMMENT_CHARS),
+                    ..EditOpts::default()
+                };
+                (&$($m)? form.comment, &$($m)? form.comment_edit, opts)
+            }),
         }
     };
 }
@@ -271,6 +296,14 @@ impl ControlPlane {
         }
         if self.view == View::Settings && self.retention_focused {
             return Some(FieldId::Retention);
+        }
+        if self.view == View::Reports {
+            if let Some(form) = &self.reports.decision_form {
+                if form.active == reports_view::DecisionField::Comment {
+                    return Some(FieldId::ReportComment);
+                }
+            }
+            return self.reports.focused.map(FieldId::Report);
         }
         None
     }
@@ -479,6 +512,12 @@ impl ControlPlane {
                 }
             }
             FieldId::IncidentNote => self.clear_incident_note_error(),
+            FieldId::Report(_) => {}
+            FieldId::ReportComment => {
+                if let Some(form) = self.reports.decision_form.as_mut() {
+                    form.error = None;
+                }
+            }
         }
         cx.notify();
     }

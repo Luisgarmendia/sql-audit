@@ -27,6 +27,15 @@ macro_rules! icon_files {
     };
 }
 
+/// Chart icon of the Informes view, embedded here because only `src/` is an
+/// editable surface for this view (same Lucide style, ISC).
+const CHART_COLUMN_ICON: &str = concat!(
+    r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">"#,
+    r#"<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg>"#
+);
+
+const EXTRA_ICONS: &[(&str, &str)] = &[("icons/chart-column.svg", CHART_COLUMN_ICON)];
+
 const ICONS: &[(&str, &str)] = icon_files![
     "layout-dashboard",
     "scroll-text",
@@ -49,6 +58,7 @@ impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
         Ok(ICONS
             .iter()
+            .chain(EXTRA_ICONS)
             .find(|(name, _)| *name == path)
             .map(|(_, body)| Cow::Borrowed(body.as_bytes())))
     }
@@ -56,6 +66,7 @@ impl AssetSource for Assets {
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
         Ok(ICONS
             .iter()
+            .chain(EXTRA_ICONS)
             .filter(|(name, _)| name.starts_with(path))
             .map(|(name, _)| SharedString::from(*name))
             .collect())
@@ -73,6 +84,7 @@ pub fn view_icon(view: View) -> &'static str {
         View::Alarms => "icons/bell.svg",
         View::Noise => "icons/filter-x.svg",
         View::Settings => "icons/settings.svg",
+        View::Reports => "icons/chart-column.svg",
     }
 }
 
@@ -171,9 +183,15 @@ pub fn tooltip(text: String) -> impl Fn(&mut Window, &mut App) -> AnyView + 'sta
     }
 }
 
-/// Tooltip text of a rail item: the label and its number key.
+/// Tooltip text of a rail item: the label and its number key, when it has
+/// one (the views past the ninth do not).
 pub fn nav_tip(view: View) -> String {
-    format!("{} ({})", view.label(), view.shortcut())
+    let shortcut = view.shortcut();
+    if shortcut.is_empty() {
+        view.label().to_string()
+    } else {
+        format!("{} ({})", view.label(), shortcut)
+    }
 }
 
 fn parse_collapsed(text: &str) -> Option<bool> {

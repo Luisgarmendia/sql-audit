@@ -29,6 +29,7 @@ export const NAV_ITEMS = [
   { id: "alarms", label: "Alarms" },
   { id: "noise", label: "Noise" },
   { id: "settings", label: "Settings" },
+  { id: "reports", label: "Reports" },
 ];
 
 export const ALARM_STATUSES = [
