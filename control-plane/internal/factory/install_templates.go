@@ -451,13 +451,20 @@ try {
     icacls (Join-Path $InstallDir 'agent.conf') /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "icacls on agent.conf failed with exit code $LASTEXITCODE" }
 
-    $binPath = '"' + $InstallBinary + '" --config "' + $InstallConf + '"'
+    # Same command line as "agent-bin install": the service subcommand connects to the service manager.
+    # The inner quotes are escaped for sc.exe; Legacy passing (the only mode of Windows
+    # PowerShell) makes PowerShell 7 hand them over the same way.
+    $PSNativeCommandArgumentPassing = 'Legacy'
+    $binPath = '\"' + $InstallBinary + '\" service --config \"' + $InstallConf + '\"'
 
     $newServiceCreated = $true
     sc.exe create $ServiceName binPath= $binPath start= auto DisplayName= $DisplayName | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "sc.exe create failed with exit code $LASTEXITCODE" }
     sc.exe failure $ServiceName reset= 86400 actions= restart/5000/restart/5000/restart/5000 | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "sc.exe failure failed with exit code $LASTEXITCODE" }
+    # Also restart an agent that exits with an error on purpose (self-update, restart order).
+    sc.exe failureflag $ServiceName 1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "sc.exe failureflag failed with exit code $LASTEXITCODE" }
     sc.exe start $ServiceName | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "sc.exe start failed with exit code $LASTEXITCODE" }
     for ($i = 0; $i -lt 30; $i++) {

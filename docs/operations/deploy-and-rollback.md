@@ -287,6 +287,11 @@ agent-bin uninstall [--instance <id>] [--quiet] [--keep-data]
 agent binary) and run it again, or re-run `agent-bin install` against an owned installation;
 `install` replaces the service only when it belongs to this agent (`install.rs:ensure_owned`).
 
+The manual bundle's `install-windows.ps1` registers the service with the same command line (`agent-bin.exe service
+--config <agent.conf>`) and recovery actions, including restart after an exit with an error. A service registered by
+an older script lacks the `service` subcommand and does not start: run the `install-windows.ps1` of a fresh bundle
+again, which deletes and recreates that instance's service.
+
 ## Rollback
 
 ### 1. Keep a backup before upgrading

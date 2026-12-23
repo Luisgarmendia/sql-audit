@@ -31,6 +31,7 @@ service account can replace. See [agent-console.md](agent-console.md).
 
 The unit is the one the factory template writes (`control-plane/internal/factory/systemd_unit_test.go` pins it;
 `plan.rs` has the same list and a test that compares them). Only `ExecStart` differs: it starts `agent-bin service`.
+On Linux both forms run the same foreground agent, so the unit of `install-systemd.sh` restarts it the same way.
 
 | Setting | Value |
 |---|---|
