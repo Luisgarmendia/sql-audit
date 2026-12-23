@@ -93,3 +93,24 @@ func TestIntAndPercent(t *testing.T) {
 		t.Fatalf("Percent = %q, want 12.5%%", got)
 	}
 }
+
+func TestWriteCSVNeutralisesFormulas(t *testing.T) {
+	for in, want := range map[string]string{
+		"=1+1": "'=1+1", "+cmd": "'+cmd", "-cmd": "'-cmd", "@SUM(A1)": "'@SUM(A1)",
+		"\tx": "'\tx", "\rx": "'x", "-5.9%": "-5.9%", "+12%": "+12%", "-3": "-3", "+4.5": "+4.5",
+		"-5.9%x": "'-5.9%x", "-": "'-", "a=b": "a=b", "": "",
+	} {
+		var buf bytes.Buffer
+		if err := WriteCSV(&buf, []Section{{Name: "s", Rows: [][]string{{in, "z"}}}}); err != nil {
+			t.Fatal(err)
+		}
+		got := buf.String()
+		got = got[len("# s\r\n") : len(got)-len(",z\r\n")]
+		if len(got) >= 2 && got[0] == '"' {
+			got = got[1 : len(got)-1]
+		}
+		if got != want {
+			t.Errorf("cell %q written as %q, want %q", in, got, want)
+		}
+	}
+}

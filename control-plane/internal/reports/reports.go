@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	_ "time/tzdata" // IANA zones on hosts without a zone database (Windows)
 
 	"github.com/sqlaudit/control-plane/internal/store"
 )
@@ -20,9 +21,7 @@ const (
 	MaxRangeDays = 366
 	// RiskLimit caps the risk rows returned by one query.
 	RiskLimit = 500
-	// DefaultTimezone is the server-local zone of the off-hours preset when
-	// none is configured. When the zone database cannot load it the host zone
-	// is used instead.
+	// DefaultTimezone is the report zone when the request names none.
 	DefaultTimezone = "America/Mexico_City"
 	// TopLimit caps each top list of a report.
 	TopLimit = 10
@@ -120,20 +119,15 @@ func ValidatePreset(p string) error {
 	return fmt.Errorf("preset must be one of %s", strings.Join(RiskPresets, ", "))
 }
 
-// Location resolves a timezone. Empty means DefaultTimezone; when that zone
-// cannot be loaded the host zone is used. It returns the location and its
-// canonical name.
+// Location resolves an IANA time zone. Empty means DefaultTimezone. It returns
+// the location and its name. "Local", the host zone, is rejected.
 func Location(tz string) (*time.Location, string, error) {
 	tz = strings.TrimSpace(tz)
 	if tz == "" {
-		loc, err := time.LoadLocation(DefaultTimezone)
-		if err != nil {
-			return time.Local, time.Local.String(), nil
-		}
-		return loc, DefaultTimezone, nil
+		tz = DefaultTimezone
 	}
 	loc, err := time.LoadLocation(tz)
-	if err != nil {
+	if err != nil || tz == "Local" {
 		return nil, "", errors.New("timezone must be a valid IANA time zone")
 	}
 	return loc, tz, nil

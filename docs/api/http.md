@@ -759,28 +759,49 @@ non-negative integer`). Rows older than 30 days are purged by the retention job.
 | GET, POST | `/api/reports/decisions` | read-only (viewer GET; POST is admin-only) | `handler.go` → `reports.go` `handleReportDecisions` |
 | DELETE | `/api/reports/decisions/{id}` | admin | `handler.go` → `reports.go` `handleReportDecisionByID` |
 
-All four report shapes share `from`/`to` (required) and `instance`
-(optional). `from`/`to` accept RFC3339 or `YYYY-MM-DD`; a date-only `from` is
-00:00 UTC and a date-only `to` covers that whole day. The range must be at
-most 366 days and `to` must be after `from`. Unknown query parameters are 400
-`unknown parameter: <name>` (`reports.RejectUnknown`). Every report response
-is `{range, ..., latest_decision}` where `range` has `from`, `to`,
-`previous_from` and `previous_to` (the same-length window immediately before
-`from`) and `latest_decision` is the newest saved decision for the subject or
-`null`.
+The principal, instance and risk reports, and the export, share the period
+parameters and `instance` (optional).
+
+- `timezone`: IANA zone name, default `America/Mexico_City`. A bad name (or
+  `Local`) is 400 `timezone must be a valid IANA time zone`. The zone
+  database is embedded in the server. The zone drives the day and hour buckets,
+  off-hours, the range presets and the exported dates.
+- `range`: `today`, `7d` or `30d`; any other value is 400
+  `range must be one of today, 7d, 30d`. The server resolves it: from local
+  midnight 0, 6 or 29 days ago up to now.
+- `from`/`to`: the alternative to `range`; sending either with `range` is 400
+  `range cannot be combined with from or to`. Without `range` both are
+  required. They accept RFC3339 or `YYYY-MM-DD`; a date-only `from` is 00:00 UTC
+  and a date-only `to` covers that whole UTC day, whatever the zone. The range
+  must be at most 366 days and `to` must be after `from`.
+
+Unknown query parameters are 400 `unknown parameter: <name>`
+(`reports.RejectUnknown`). Every report response is
+`{range, ..., latest_decision}`. `range` has `from`, `to`, `previous_from`,
+`previous_to` (RFC3339 UTC, the resolved half-open bounds) and `timezone`.
+With `range` the previous period is the same local clock window 1, 7 or 30
+days earlier (`today` 00:00-12:00 compares with yesterday 00:00-12:00); with
+`from`/`to` it is the same length immediately before `from`.
+`latest_decision` is the newest saved decision for the subject or `null`.
 
 - **Export (S7).** Query: `kind` (`principal`, `instance`, `risk`,
 `trends`) and `format` (`csv`, `pdf`), plus the same filters as the matching
-report: `principal` for the principal report; `instance` for every kind;
-`preset`, `timezone` and `dba` for the risk report. `trends` uses the instance
+report: `principal` for the principal report; `instance`, `range` or
+`from`/`to`, and `timezone` for every kind; `preset` and `dba` for the risk
+report. `trends` uses the instance
 report filters and exports its day/hour series and previous period. A bad or
 missing `kind` is 400 `kind must be one of principal, instance, risk, trends`;
 a bad or missing `format` is 400 `format must be csv or pdf`; the report filter
 errors apply unchanged and unknown parameters are rejected. The response is an
 attachment with `Content-Type` `text/csv; charset=utf-8` or `application/pdf`,
 `Cache-Control: no-store` and
-`Content-Disposition: attachment; filename="<kind>-<from>-<to>.<ext>"` (the UTC
-day of each parsed bound). CSV is UTF-8 with CRLF records and RFC 4180
+`Content-Disposition: attachment; filename="<kind>-<from>-<to>.<ext>"` (the day
+of each bound: local with `range`, UTC with `from`/`to`). Dates inside the
+export are RFC3339 with the offset of the report zone, and the metadata names
+it (`zona_horaria`). Top list sections end in `(Top 10)`; a cut per-instance
+section is named `Por instancia (truncado: 100 de N)`. In CSV, a cell starting
+with `=`, `+`, `-`, `@`, tab or CR is prefixed with `'`, except plain numbers
+and percentages (`-5.9%`). CSV is UTF-8 with CRLF records and RFC 4180
 quoting: every table starts with a `# <section>` line and a header row, and
 sections are separated by a blank line. Numbers have no grouping separators.
 PDF is A4 portrait, uses Helvetica/Helvetica-Bold with WinAnsi encoding, and
@@ -789,7 +810,7 @@ tables with wrapped cells and page breaks, and a `Página N de M` footer.
 
 - **Principal (S2).** Query: `principal` (required; exact value or a Noise
 glob, escaped with the same rules as an exclusion pattern), `from`, `to`,
-`instance`. Errors: 400 `principal is required`, 400
+`instance`, `range`, `timezone`. Errors: 400 `principal is required`, 400
 `principal must be a valid glob pattern`, plus the range errors `from is
 required`, `to is required`, `from must be RFC3339 or YYYY-MM-DD`, `to must be
 RFC3339 or YYYY-MM-DD`, `to must be after from` and `range must be at most 366
@@ -797,24 +818,31 @@ days`. Response: `summary` (`total`, `by_category`, `failed`,
 `successful_logins`, `failed_logins`, `ddl`, `permission`, `admin`,
 `first_seen`, `last_seen`), `top_actions`, `top_objects`, `top_databases`,
 `top_client_hosts`, `by_instance` (`instance_id`, `events`, `failed`,
-`first_seen`, `last_seen`), `trends` and `latest_decision`.
+`first_seen`, `last_seen`), `by_instance_total` (every matching instance),
+`by_instance_truncated` (`by_instance` keeps only 100), `trends` and
+`latest_decision`. Each `top_*` list holds at most 10 values.
 - **Instance (S3).** Query: `instance` (optional; empty means the whole
-fleet), `from`, `to`. Response: `summary`, `top_principals`, `top_objects`,
+fleet), `from`, `to`, `range`, `timezone`. Response: `summary`, `top_principals`, `top_objects`,
 `top_failed_principals`, `top_failed_actions`, `trends`, `latest_decision`
 (subject is the instance id, or `*` when no instance is filtered).
 - **Trends (S5).** `trends` is `{day, hour, previous}`. `day`/`hour` are sparse
-buckets `{t, total, by_category}` in ascending order. `previous` is
-`{total, by_category, change_percent}` for the same-length window before
-`from`; `change_percent` has a `total` key and one key per category, and a
+buckets `{t, end, total, by_category}` in ascending order: the local days and
+hours of the report zone. `t` and `end` are RFC3339 with the zone offset
+(`Z` for UTC) and bound the bucket half-open `[t, end)`, so
+`/api/events?from=t&to=end` selects the whole bucket. A DST day lasts 23 or 25
+hours and a repeated hour gives two buckets with different offsets. A bucket at
+the edge of the range keeps its full bounds but counts only events inside the
+range. `previous` is `{total, by_category, change_percent}` for the previous
+period described above; `change_percent` has a `total` key and one key per category, and a
 `null` value means the previous count was zero.
 - **Risk (S4).** Query: `preset` (required), `from`, `to`, `instance`,
-`timezone`, `dba`. `preset` is one of `brute_force_success`,
+`range`, `timezone`, `dba`. `preset` is one of `brute_force_success`,
 `off_hours_permission_change`, `ddl_by_non_dba`, `first_access_sensitive`,
 `xp_cmdshell_use`; a bad or missing preset is 400 `preset must be one of
 brute_force_success, off_hours_permission_change, ddl_by_non_dba,
-first_access_sensitive, xp_cmdshell_use`. `timezone` is an IANA name for the
-off-hours preset (default `America/Mexico_City`, or the host zone when it
-cannot be loaded); a bad one is 400 `timezone must be a valid IANA time zone`.
+first_access_sensitive, xp_cmdshell_use`. `brute_force_success` counts the
+failures of the previous 5 minutes; a successful login uses them up.
+Off-hours is evaluated in the report zone.
 `dba` is a comma-separated DBA principal allowlist for `ddl_by_non_dba`
 (default empty, matched case-insensitively). Response: `preset`, `range`,
 `instance`, `rows` (`event_id`, `occurred_at`, `instance_id`, `principal`,

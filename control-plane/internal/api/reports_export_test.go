@@ -134,7 +134,7 @@ func TestReportExportCSVEqualsScreen(t *testing.T) {
 	if got := sectionValue(t, sections["Por categoría"], "login"); got != strconv.FormatInt(rep.Summary.ByCategory["login"], 10) {
 		t.Fatalf("CSV login = %q, screen = %d", got, rep.Summary.ByCategory["login"])
 	}
-	actions := sections["Acciones principales"]
+	actions := sections["Acciones principales (Top 10)"]
 	if len(actions) != len(rep.TopActions)+1 {
 		t.Fatalf("CSV actions = %v, screen = %v", actions, rep.TopActions)
 	}
