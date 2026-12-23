@@ -50,9 +50,9 @@ stateDiagram-v2
 | `open` | `resolved` | engine tick | group not breaching and `now - last_event_at >= window` | `ResolveIncident` from `evaluateRule` (`engine.go:95-99`) |
 | `acknowledged` | `resolved` | engine tick | same | `ResolveIncident` from `evaluateRule` |
 | `open` (`notified_at` NULL) | `open` (`notified_at` set) | notification delivered | a notifier exists for the channel and `Notify` returns nil | `MarkIncidentNotified` (`alarms.go:588`) from `engine.go:90` |
-| `resolved` | `resolved` (continuation) | engine tick sees the same group still breaching | it is the latest incident of the group and `cleared_at` is NULL | `ContinueIncident` from `evaluateRule` |
+| `resolved` | `resolved` (continuation) | engine tick sees the same group still breaching | it is the latest incident of the group, `cleared_at` is NULL, and the group has an event before `closed_at + window` | `ContinueIncident` from `evaluateRule` |
 | `resolved` | `resolved` (escalation) | same, and `now - closed_at > 24 h` (`ContinuingEscalation`) | `escalated_at` is NULL | notification (subject `sigue ocurriendo`) then `MarkIncidentEscalated` |
-| `resolved` | `resolved` (cleared) | engine tick does not see the group | latest incident of the group, resolved, `cleared_at` NULL | `MarkIncidentCleared` from `evaluateRule` |
+| `resolved` | `resolved` (cleared) | engine tick does not see the group, or its earliest event since the close is at/after `closed_at + window` | latest incident of the group, resolved, `cleared_at` NULL | `MarkIncidentCleared` from `evaluateRule` |
 | `resolved` | `open` (new incident) | engine tick sees the group breaching again | latest incident is resolved and `cleared_at` is set | `OpenIncident` from `evaluateRule` |
 
 Enum values in use:

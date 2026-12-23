@@ -153,6 +153,11 @@ sequenceDiagram
   The first evaluation where the group is absent sets `cleared_at`
   (`ListLatestResolvedIncidents` is bounded by `latestIncidentScan`), and only
   a breach after that opens a new incident.
+- A full quiet window between two evaluations also clears: when the earliest
+  event of the group since `closed_at` is at or after `closed_at + window`
+  (`FirstGroupEvent`, a bounded `MIN(occurred_at)`), no event could have
+  continued the breach for a whole window, so `cleared_at` is recorded even
+  though the group is breaching again, and that breach opens a new incident.
 - `ContinuingEscalation` (24 h, `rules.ContinuingEscalation`) sends exactly one
   `sigue ocurriendo` notification while the group keeps breaching after
   resolution, tracked by `escalated_at`.

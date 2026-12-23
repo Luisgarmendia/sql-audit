@@ -867,3 +867,41 @@ func TestCountGroupsFromMinCount(t *testing.T) {
 		t.Fatalf("min-count groups = %+v, want alice 3 and bob 5", seen)
 	}
 }
+
+func TestFirstGroupEvent(t *testing.T) {
+	ctx := context.Background()
+	s := openAlarmStore(t)
+	now := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+	var seq uint64
+	add := func(princ string, n int, end time.Time) {
+		for i := 0; i < n; i++ {
+			seq++
+			seedPreviewAlarmEvent(t, s, fmt.Sprintf("c%d", seq), seq, end.Add(-time.Duration(i)*time.Minute),
+				"i1", "login", "LOGIN_FAILED", princ)
+		}
+	}
+	add("alice", 2, now.Add(-30*time.Minute))
+	add("alice", 2, now.Add(-5*time.Minute))
+	add("bob", 2, now.Add(-20*time.Minute))
+	rule := AlarmRule{Name: "r", Filter: AlarmFilter{Category: "login", Action: "LOGIN_FAILED"},
+		GroupBy: []string{"principal"}, Threshold: 5, WindowSeconds: 600}
+
+	first, err := s.FirstGroupEvent(ctx, rule, `{"principal":"alice"}`, now.Add(-time.Hour), now)
+	if err != nil || !first.Equal(now.Add(-31*time.Minute)) {
+		t.Fatalf("alice first = %v, %v, want %v", first, err, now.Add(-31*time.Minute))
+	}
+	// The range is half-open: events at or after from are included.
+	first, err = s.FirstGroupEvent(ctx, rule, `{"principal":"alice"}`, now.Add(-29*time.Minute), now)
+	if err != nil || !first.Equal(now.Add(-6*time.Minute)) {
+		t.Fatalf("alice in range = %v, %v, want %v", first, err, now.Add(-6*time.Minute))
+	}
+	// No matching event of the group in range: zero time, no error.
+	first, err = s.FirstGroupEvent(ctx, rule, `{"principal":"carol"}`, now.Add(-time.Hour), now)
+	if err != nil || !first.IsZero() {
+		t.Fatalf("carol first = %v, %v, want zero", first, err)
+	}
+	// A malformed group key is an error, not a silent empty result.
+	if _, err := s.FirstGroupEvent(ctx, rule, `not json`, now.Add(-time.Hour), now); err == nil {
+		t.Fatal("expected an error for a malformed group key")
+	}
+}

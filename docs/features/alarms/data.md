@@ -116,7 +116,7 @@ Nano (`formatTime`, `control-plane/internal/api/handler.go:469`).
 | `alarm_incidents.acknowledged_at` | TEXT | when acknowledged | `NULL` as above; `timeLayout` | `AckIncidentBy` |
 | `alarm_incidents.resolved_by` | TEXT | who resolved | `NULL` until resolved and for incidents resolved before migration 0016; otherwise the session display name, `token de administrador` or `sistema` (engine auto-resolve) | `ResolveIncidentBy` |
 | `alarm_incidents.resolved_at` | TEXT | when resolved | `NULL` as above; equals `closed_at` when set | `ResolveIncidentBy` |
-| `alarm_incidents.cleared_at` | TEXT | first evaluation after resolution where the group was no longer breaching; a later breach may reopen | `NULL` while the group keeps breaching and for incidents that predate migration 0025; `timeLayout`; never overwritten | `MarkIncidentCleared` |
+| `alarm_incidents.cleared_at` | TEXT | first time the group was proven clear after resolution: an evaluation without it, or a full window with no event since the close; a later breach may reopen | `NULL` while the group keeps breaching and for incidents that predate migration 0025; `timeLayout`; never overwritten | `MarkIncidentCleared` |
 | `alarm_incidents.escalated_at` | TEXT | when the one "sigue ocurriendo" notification was sent | `NULL` until sent and for incidents that predate migration 0025; `timeLayout`; never overwritten | `MarkIncidentEscalated` |
 
 ### `incident_notes`

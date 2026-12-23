@@ -381,6 +381,41 @@ func (s *Store) CountGroupsFrom(ctx context.Context, r AlarmRule, from, to time.
 	return out, nil
 }
 
+// FirstGroupEvent returns the earliest matching event of the group in [from, to),
+// or the zero time when there is none. The engine uses it to prove whether a
+// rule window after an incident was closed had no event at all.
+func (s *Store) FirstGroupEvent(ctx context.Context, r AlarmRule, groupKey string, from, to time.Time) (time.Time, error) {
+	if err := validateRule(r); err != nil {
+		return time.Time{}, fmt.Errorf("first group event: %w", err)
+	}
+	var values map[string]string
+	if err := json.Unmarshal([]byte(groupKey), &values); err != nil {
+		return time.Time{}, fmt.Errorf("decode group key %s: %w", groupKey, err)
+	}
+	conds := []string{"occurred_at >= ?", "occurred_at < ?"}
+	args := []any{from.UTC().Format(timeLayout), to.UTC().Format(timeLayout)}
+	filterConds, filterArgs := alarmFilterConditions(r.Filter)
+	conds = append(conds, filterConds...)
+	args = append(args, filterArgs...)
+	for _, field := range r.GroupBy {
+		conds = append(conds, "COALESCE("+groupColumns[field]+", '') = ?")
+		args = append(args, values[field])
+	}
+	var first sql.NullString
+	if err := s.db.QueryRowContext(ctx, "SELECT MIN(occurred_at) FROM audit_events WHERE "+
+		strings.Join(conds, " AND "), args...).Scan(&first); err != nil {
+		return time.Time{}, fmt.Errorf("first group event of rule %s: %w", r.ID, err)
+	}
+	if !first.Valid {
+		return time.Time{}, nil
+	}
+	t, err := time.Parse(timeLayout, first.String)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("parse first group event of rule %s: %w", r.ID, err)
+	}
+	return t, nil
+}
+
 var alarmPreviewRanges = map[string]time.Duration{
 	"1h":  time.Hour,
 	"24h": 24 * time.Hour,

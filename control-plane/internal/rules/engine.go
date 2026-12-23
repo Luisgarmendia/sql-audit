@@ -105,16 +105,42 @@ func (e *Engine) evaluateRule(ctx context.Context, r store.AlarmRule, now time.T
 			continue
 		}
 		if latest != nil && latest.Status == store.IncidentResolved && latest.ClearedAt == nil {
-			// Sticky resolution: the group never stopped breaching, so keep
-			// recording it on the resolved incident instead of reopening.
-			if err := e.store.ContinueIncident(ctx, latest.ID, g.Count, g.LastEventAt); err != nil {
-				errs = append(errs, err)
+			closed := latest.ClosedAt
+			if closed == nil {
+				closed = latest.ResolvedAt
+			}
+			// A whole window between evaluations is proven quiet when the group
+			// had no event during [closed_at, closed_at+window): the condition
+			// cleared for a full window after the close. Record the clear and let
+			// this breach reopen instead of continuing the old incident. The
+			// check spans from the close (not just the current window) so a long
+			// evaluation interval cannot mistake a continuous breach for a clear.
+			provenClear := false
+			if closed != nil {
+				first, err := e.store.FirstGroupEvent(ctx, r, g.Key, *closed, now)
+				if err != nil {
+					errs = append(errs, err)
+					continue
+				}
+				provenClear = first.IsZero() || !first.Before(closed.Add(window))
+			}
+			if provenClear {
+				if err := e.store.MarkIncidentCleared(ctx, latest.ID, now); err != nil {
+					errs = append(errs, err)
+					continue
+				}
+			} else {
+				// Sticky resolution: the group never stopped breaching, so keep
+				// recording it on the resolved incident instead of reopening.
+				if err := e.store.ContinueIncident(ctx, latest.ID, g.Count, g.LastEventAt); err != nil {
+					errs = append(errs, err)
+					continue
+				}
+				if err := e.escalateContinuing(ctx, r, g, *latest, now); err != nil {
+					errs = append(errs, err)
+				}
 				continue
 			}
-			if err := e.escalateContinuing(ctx, r, g, *latest, now); err != nil {
-				errs = append(errs, err)
-			}
-			continue
 		}
 		inc, err := e.store.OpenIncident(ctx, r.ID, g.Key, g.Count, now, g.LastEventAt)
 		if err != nil {
