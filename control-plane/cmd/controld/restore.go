@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/sqlaudit/control-plane/internal/archive"
 	"github.com/sqlaudit/control-plane/internal/backup"
 	"github.com/sqlaudit/control-plane/internal/config"
 )
@@ -27,18 +28,22 @@ const (
 	backupCAEntry        = "ca.crt"
 	backupCAKeyEntry     = "ca.key.enc"
 	backupMasterKeyEntry = "master.key"
-	backupManifestEntry  = "manifest.json"
+	// backupArchiveKeyEntry is optional: backups made before the cold archive
+	// existed do not have it and controld generates the key on next start.
+	backupArchiveKeyEntry = archive.KeyFileName
+	backupManifestEntry   = "manifest.json"
 )
 
 // installRestoredMasterKey is replaced in tests to simulate a protector failure.
 var installRestoredMasterKey = config.InstallMasterKeyAt
 
 var backupAllowedEntries = map[string]struct{}{
-	backupDBEntry:        {},
-	backupCAEntry:        {},
-	backupCAKeyEntry:     {},
-	backupMasterKeyEntry: {},
-	backupManifestEntry:  {},
+	backupDBEntry:         {},
+	backupCAEntry:         {},
+	backupCAKeyEntry:      {},
+	backupMasterKeyEntry:  {},
+	backupArchiveKeyEntry: {},
+	backupManifestEntry:   {},
 }
 
 type backupManifest struct {
@@ -371,6 +376,9 @@ func restoreBackupCommand(args []string, out io.Writer) error {
 		return err
 	}
 	resetRestoredSearchIndex(*dataDir, out)
+	if _, ok := entries[backupArchiveKeyEntry]; !ok {
+		fmt.Fprintln(out, "warning: this backup has no archive signing key; a new key is generated at the next start, so days already archived must be verified with the old public key (keep a copy of it)")
+	}
 	if moved != "" {
 		fmt.Fprintf(out, "previous data directory moved to %s\n", moved)
 	}

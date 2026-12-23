@@ -116,8 +116,8 @@ func TestStorageGet(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil {
 		t.Fatal(err)
 	}
-	if len(raw) != 8 {
-		t.Fatalf("storage keys = %d %v, want 8", len(raw), raw)
+	if len(raw) != 9 {
+		t.Fatalf("storage keys = %d %v, want 9", len(raw), raw)
 	}
 	empty := decodeStorage(t, w)
 	if empty.SearchIndexState != store.SearchIndexReady || empty.SearchIndexPercent != 100 {
@@ -173,7 +173,7 @@ func TestStoragePatchRetentionDays(t *testing.T) {
 		}
 	}
 	checkGet(90)
-	for _, days := range []int{30, 0, 365} {
+	for _, days := range []int{30, 0, 365, 1, 3650} {
 		w := storageReq(h, "PATCH", "/api/storage", `{"retention_days":`+itoa(days)+`}`)
 		if w.Code != http.StatusOK {
 			t.Fatalf("PATCH %d = %d %s", days, w.Code, w.Body)
@@ -198,6 +198,8 @@ func TestStoragePatchRetentionDays(t *testing.T) {
 		mention    bool
 	}{
 		{"negative", `{"retention_days":-1}`, true},
+		{"above max", `{"retention_days":3651}`, true},
+		{"overflow", `{"retention_days":99999999999999999999}`, true},
 		{"non-integer string", `{"retention_days":"30"}`, true},
 		{"non-integer float", `{"retention_days":1.5}`, true},
 		{"non-integer bool", `{"retention_days":true}`, true},
@@ -644,5 +646,95 @@ func TestEventsStatementQParam(t *testing.T) {
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.Total != 1 {
 		t.Fatalf("statement_q total = %d, %v (%s)", got.Total, err, w.Body)
+	}
+}
+
+func TestStoragePatchRetentionErrorsAreClear(t *testing.T) {
+	h, _ := newStorageEnv(t, "")
+	for body, want := range map[string]string{
+		`{"retention_days":3651}`: "between 0 and 3650",
+		`{"retention_days":-1}`:   "between 0 and 3650",
+		`{"retention_days":1.5}`:  "must be an integer",
+	} {
+		w := storageReq(h, "PATCH", "/api/storage", body)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), want) {
+			t.Fatalf("%s = %d %s, want 400 containing %q", body, w.Code, w.Body, want)
+		}
+	}
+}
+
+func TestBackupIncludesArchiveSigningKeyWhenPresent(t *testing.T) {
+	dataDir := writeBackupFixtureDir(t, false)
+	h, _ := newStorageEnv(t, dataDir)
+	entryNames := func() map[string][]byte {
+		w := storageReq(h, "POST", "/api/backup", backupBody)
+		if w.Code != http.StatusOK {
+			t.Fatalf("backup = %d %s", w.Code, w.Body)
+		}
+		zipData, err := backup.Decrypt(w.Body.Bytes(), backupPass)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zr, err := zip.NewReader(bytes.NewReader(zipData), int64(len(zipData)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string][]byte{}
+		for _, f := range zr.File {
+			rc, _ := f.Open()
+			out[f.Name], _ = io.ReadAll(rc)
+			_ = rc.Close()
+		}
+		return out
+	}
+	if _, ok := entryNames()["archive-signing.key.enc"]; ok {
+		t.Fatal("backup lists a signing key that does not exist")
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "archive-signing.key.enc"), []byte("SEALED-SIGNING-KEY"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	entries := entryNames()
+	if string(entries["archive-signing.key.enc"]) != "SEALED-SIGNING-KEY" {
+		t.Fatalf("backup entries = %v, want the sealed signing key", len(entries))
+	}
+	var m manifestJSON
+	if err := json.Unmarshal(entries["manifest.json"], &m); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("SEALED-SIGNING-KEY"))
+	if m.Files["archive-signing.key.enc"].SHA256 != hex.EncodeToString(sum[:]) {
+		t.Fatalf("manifest = %+v, want the signing key listed with its hash", m.Files)
+	}
+}
+
+func TestStorageReportsPendingLateArchiveRows(t *testing.T) {
+	h, st := newStorageEnv(t, "")
+	pending := func() int {
+		t.Helper()
+		w := storageReq(h, "GET", "/api/storage", "")
+		var got struct {
+			Late *int `json:"archive_late_rows"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.Late == nil {
+			t.Fatalf("GET storage = %s (%v), want archive_late_rows", w.Body, err)
+		}
+		return *got.Late
+	}
+	if n := pending(); n != 0 {
+		t.Fatalf("pending = %d, want 0", n)
+	}
+	ctx := context.Background()
+	if err := st.PutArchivedDay(ctx, store.ArchivedDay{Day: "2026-02-01", Status: store.ArchiveStatusArchived}); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 2, 1, 10, 0, 0, 0, time.UTC)
+	if _, _, _, err := st.InsertBatch(ctx, []store.Event{{
+		ID: "late", OccurredAt: at, ReceivedAt: at, InstanceID: "i1", Engine: "sqlserver", Category: "dml",
+		Action: "SELECT", Principal: "p", Success: true, Severity: "info", SessionID: "s", SequenceNo: 1, Raw: "{}",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := pending(); n != 1 {
+		t.Fatalf("pending = %d, want 1", n)
 	}
 }

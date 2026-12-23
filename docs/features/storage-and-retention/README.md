@@ -194,3 +194,59 @@ migration only creates the table, the triggers and three settings; it never inde
   verifier measured about 6x slower inserts with all seven columns (including `statement`) indexed.
   The cost is the price of fast search and of statement search; the builder and the triggers never
   hold the write lock for more than one short transaction.
+
+## Cold archive
+
+Instead of deleting days that leave the hot window, controld can write them to a signed archive.
+Settings: `archive.enabled` and `archive.destination` (a local absolute folder or a UNC share),
+set with `PUT /api/settings/archive` ([HTTP API § Cold archive settings](../../api/http.md#cold-archive-settings)).
+
+- **Hot days (días en caliente).** `retention_days` (`PATCH /api/storage`, integer `0`-`3650`,
+  default `90`, `0` keeps everything). With archiving disabled the retention job deletes events older
+  than now minus that many days, as before. With archiving enabled it never deletes an unarchived
+  event: only **whole UTC days** that end at or before the start of the cutoff day are archived and
+  removed, so the day that contains the cutoff instant leaves SQLite once it is complete.
+- **Layout.** For each day: `<dest>/<YYYY>/<YYYY-MM-DD>.jsonl.gz` (gzip, one JSON object per event,
+  fixed field order: `id, occurred_at, received_at, instance_id, database_name, engine, category,
+  action, principal, client_host, object_name, success, severity, session_id, sequence_no, raw,
+  application_name, statement`; absent values are `null`), `<YYYY-MM-DD>.manifest.json` (`day,
+  row_count, first_event_id, last_event_id, sha256` of the `.gz`, `created_at, controld_version,
+  key_id`) and `<YYYY-MM-DD>.manifest.sig` (detached Ed25519 signature over the exact manifest
+  bytes). The first/last id are in time order.
+- **Job.** Each hourly run, oldest day first: stream the day from SQLite row by row (bounded
+  memory) into `*.tmp` files, re-read the `.gz` (SHA-256 and row count), rename the files into place
+  (signature last), verify the final files again (signature, key id, hash, rows) and compare the row
+  count with the database. Only then record the day as `verified` in `archived_days` and delete its
+  exactly the events whose ids are listed in the verified file, in batches of 5000 and only within that UTC day (never by rowid: rowids are reused after deletes). The FTS triggers remove the index entries; then the day is marked `archived`.
+  A day already `verified`/`archived` is never exported again. A `verified` day left by a crash is
+  verified again from its files (signature, hash, rows, and the hash recorded in `archived_days`) and
+  only then finished. If the files are missing or invalid nothing is deleted and the day is marked
+  `failed`; it is not re-exported from a partly deleted table, and each run checks it again so it
+  completes once the files are restored.
+- **Failure.** Any error (unreachable or unwritable folder, corrupted write, mismatch) deletes
+  nothing for that day, records `status = failed` with a reason of at most 500 bytes, logs
+  `archive: day failed, nothing deleted` with the cause and stops the run; the next run retries the
+  day, overwriting only its temporary and previous partial files.
+- **Late events.** Events that arrive after their day was archived (for example buffered by an
+  agent) are archived by the next run in a supplemental segment `<YYYY>/<YYYY-MM-DD>.late-<n>.jsonl.gz`
+  with its own `.late-<n>.manifest.json` (`segment` = n) and `.late-<n>.manifest.sig`, verified the
+  same way, recorded in `archived_segments` and then deleted by id. The day file is never rewritten.
+  `GET /api/storage` reports `archive_late_rows`, the events still waiting for that.
+- **Signing key.** An Ed25519 key generated once at first start in `<data-dir>/archive-signing.key.enc`
+  (seed sealed with the master key, mode `0600`, written to a temporary file, fsynced and linked into
+  place so a crash never leaves a partial key and an existing key is never overwritten), included in backups (optional entry: restoring an
+  older backup without it generates a new key at next start, which cannot verify days signed by the
+  lost one; `controld restore-backup` prints a warning in that case). An unreadable key does not stop
+  controld: it is logged at start, `GET /api/settings/archive` returns `key_error`, enabling archiving fails
+  with the cause, and the retention job keeps deleting nothing. The public key is exported with `GET /api/settings/archive/public-key`.
+- **Verify by hand.** Check `sha256sum <day>.jsonl.gz` equals the manifest `sha256`, and
+  verify `<day>.manifest.sig` over `<day>.manifest.json` with the exported public key (Ed25519,
+  for example `openssl pkeyutl -verify -pubin -inkey pub.pem -rawin -in <day>.manifest.json -sigfile
+  <day>.manifest.sig`).
+- **SMB permissions.** The archive folder is written by the account the controld service runs as
+  (on a network share a `LocalSystem` service authenticates as the *computer account* `DOMAIN\HOST$`). Grant that account **Modify** on the share **and** the NTFS folder (create files,
+  rename, delete); `Settings → Archivo` runs the write/read/delete probe and reports
+  `the service account cannot write to ...` when it lacks that. Mapped drive letters are not visible
+  to a service: use a UNC path. The folder must exist; controld creates only the `YYYY` sub-folders.
+- **Not encrypted.** Archive files are plain gzip (integrity, not confidentiality): protect the
+  folder with share permissions ([Data classification](../../security/data-classification.md)).

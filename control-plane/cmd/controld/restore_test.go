@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sqlaudit/control-plane/internal/archive"
 	"github.com/sqlaudit/control-plane/internal/backup"
 	"github.com/sqlaudit/control-plane/internal/config"
 	"github.com/sqlaudit/control-plane/internal/store"
@@ -73,7 +74,7 @@ func writeTestZip(t *testing.T, entries map[string][]byte, manifest backupManife
 }
 
 func TestBackupAllowListAndZipSlip(t *testing.T) {
-	allowed := []string{"controld.db", "ca.crt", "ca.key.enc", "master.key", "manifest.json"}
+	allowed := []string{"controld.db", "ca.crt", "ca.key.enc", "master.key", "archive-signing.key.enc", "manifest.json"}
 	for _, name := range allowed {
 		if !isAllowedBackupEntry(name) {
 			t.Errorf("isAllowedBackupEntry(%q) = false, want true", name)
@@ -422,9 +423,10 @@ func TestRestoreBackupCommandPrintsNextSteps(t *testing.T) {
 
 func TestRestoreBackupCommandEncrypted(t *testing.T) {
 	files := map[string][]byte{
-		"controld.db": realDBBytes(t),
-		"ca.crt":      []byte("CA"),
-		"ca.key.enc":  []byte("KEY"),
+		"controld.db":             realDBBytes(t),
+		"ca.crt":                  []byte("CA"),
+		"ca.key.enc":              []byte("KEY"),
+		"archive-signing.key.enc": []byte("SEALED"),
 	}
 	zipPath := writeTestZip(t, files, testManifestFor(files))
 	zipBytes, err := os.ReadFile(zipPath)
@@ -625,4 +627,59 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 	restore()
 	os.Exit(code)
+}
+
+func TestRestoreArchiveSigningKeyOptional(t *testing.T) {
+	master := bytes.Repeat([]byte{5}, 32)
+	srcDir := t.TempDir()
+	key, err := archive.EnsureKey(srcDir, master)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := os.ReadFile(filepath.Join(srcDir, archive.KeyFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	withKey := filepath.Join(t.TempDir(), "with")
+	if _, err := restoreEntries(map[string][]byte{"controld.db": []byte("db"), archive.KeyFileName: sealed}, withKey, false); err != nil {
+		t.Fatalf("restore with signing key: %v", err)
+	}
+	got, err := archive.EnsureKey(withKey, master)
+	if err != nil || got.ID != key.ID {
+		t.Fatalf("restored key = %v, %v; want the original key %s", got, err, key.ID)
+	}
+
+	// An older backup has no signing key: it restores, and the key is
+	// generated on the next start (EnsureKey).
+	without := filepath.Join(t.TempDir(), "without")
+	if _, err := restoreEntries(map[string][]byte{"controld.db": []byte("db")}, without, false); err != nil {
+		t.Fatalf("restore without signing key: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(without, archive.KeyFileName)); !os.IsNotExist(err) {
+		t.Fatalf("signing key present after restoring an old backup: %v", err)
+	}
+	fresh, err := archive.EnsureKey(without, master)
+	if err != nil || fresh.ID == "" || fresh.ID == key.ID {
+		t.Fatalf("generated key = %v, %v", fresh, err)
+	}
+}
+
+func TestRestoreBackupCommandWarnsWhenNoArchiveSigningKey(t *testing.T) {
+	run := func(files map[string][]byte) string {
+		zipPath := writeTestZip(t, files, testManifestFor(files))
+		var out bytes.Buffer
+		if err := restoreBackupCommand([]string{zipPath, "--data-dir", filepath.Join(t.TempDir(), "r")}, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	without := run(map[string][]byte{"controld.db": []byte("DB"), "ca.crt": []byte("CA"), "ca.key.enc": []byte("KEY")})
+	if !strings.Contains(without, "no archive signing key") || !strings.Contains(without, "old public key") {
+		t.Fatalf("missing signing key warning: %q", without)
+	}
+	with := run(map[string][]byte{"controld.db": []byte("DB"), "ca.crt": []byte("CA"), "ca.key.enc": []byte("KEY"), "archive-signing.key.enc": []byte("SEALED")})
+	if strings.Contains(with, "no archive signing key") {
+		t.Fatalf("warned although the key was restored: %q", with)
+	}
 }
