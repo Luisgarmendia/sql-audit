@@ -782,6 +782,32 @@ pub struct UpdateStatus {
     /// Last result recorded by the host installer; absent when unknown.
     #[serde(default)]
     pub last_apply: Option<LastApply>,
+    /// Notes of every version newer than the running one, newest first.
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub notes: Vec<ReleaseNotes>,
+    /// Notes of the running version; omitted when it has none.
+    #[serde(default)]
+    pub current_notes: Option<ReleaseNotes>,
+}
+
+/// Published notes of one version. Items keep their `**bold**` and `` `code` ``
+/// marks; `date` is a calendar day (`YYYY-MM-DD`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct ReleaseNotes {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub version: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub date: String,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub groups: Vec<NoteGroup>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct NoteGroup {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub title: String,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub items: Vec<String>,
 }
 
 /// `last_apply` of `GET /api/update`: the host installer's last result.
@@ -828,6 +854,20 @@ impl UpdateStatus {
         }
         let latest = self.latest_version.trim();
         (!latest.is_empty()).then_some(latest)
+    }
+
+    /// Notes to read before updating; `None` when there is no update or the
+    /// server sent no notes.
+    pub fn pending_notes(&self) -> Option<&[ReleaseNotes]> {
+        self.offered_latest()?;
+        (!self.notes.is_empty()).then_some(&self.notes[..])
+    }
+
+    /// Notes of the running version, `None` when it has none.
+    pub fn installed_notes(&self) -> Option<&ReleaseNotes> {
+        self.current_notes
+            .as_ref()
+            .filter(|notes| !notes.groups.is_empty())
     }
 
     /// Compact sidebar notice, only while an update is offered.
@@ -2014,6 +2054,9 @@ pub struct DashboardCategories {
 pub struct DashboardPoint {
     #[serde(default)]
     pub t: String,
+    /// Exclusive end of the bucket; empty from a server that does not send it.
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub end: String,
     #[serde(default)]
     pub login: i64,
     #[serde(default)]
@@ -2297,6 +2340,7 @@ pub struct Dashboard {
 pub enum DashboardTarget {
     Bucket {
         t: String,
+        end: String,
     },
     Events,
     Failed,
@@ -2314,10 +2358,10 @@ pub enum DashboardTarget {
     Change(Box<Event>),
 }
 
-/// `[t, t + bucket_seconds)` as RFC3339 bounds, `None` when `t` is not a time.
-pub fn bucket_window(t: &str, bucket_seconds: i64) -> Option<(String, String)> {
+/// `[t, end)` of a bucket as RFC3339 bounds, `None` when `t` is not a time.
+pub fn bucket_window(t: &str, end: &str, bucket_seconds: i64) -> Option<(String, String)> {
     let start = DateTime::parse_from_rfc3339(t).ok()?.with_timezone(&Utc);
-    let end = start + ChronoDuration::seconds(bucket_seconds.max(1));
+    let end = crate::format::bucket_end(start, end, bucket_seconds);
     Some((
         start.to_rfc3339_opts(SecondsFormat::Secs, true),
         end.to_rfc3339_opts(SecondsFormat::Secs, true),
@@ -2369,8 +2413,8 @@ pub fn dashboard_filters(
         ..Filters::default()
     };
     match target {
-        DashboardTarget::Bucket { t } => {
-            if let Some(window) = bucket_window(t, range.bucket_seconds) {
+        DashboardTarget::Bucket { t, end } => {
+            if let Some(window) = bucket_window(t, end, range.bucket_seconds) {
                 filters.window = Some(window);
             }
         }
@@ -7355,6 +7399,7 @@ mod dashboard_tests {
         let bucket = dashboard_filters(
             &DashboardTarget::Bucket {
                 t: "2026-03-04T16:00:00Z".to_string(),
+                end: String::new(),
             },
             &d.range,
             Some("sql-01"),
@@ -8231,5 +8276,100 @@ mod search_archive_api_tests {
             ..Filters::default()
         };
         assert!(only_session.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod release_notes_tests {
+    use super::*;
+
+    const NOTES: &str = r#"[{"version":"0.1.43","date":"2026-12-24","groups":[{"title":"Novedades","items":["a **b**"]}]}]"#;
+
+    fn status(json: &str) -> UpdateStatus {
+        serde_json::from_str(json).unwrap()
+    }
+
+    fn offered(extra: &str) -> UpdateStatus {
+        status(&format!(
+            r#"{{"current_version":"0.1.42","latest_version":"0.1.43","update_available":true{extra}}}"#
+        ))
+    }
+
+    #[test]
+    fn pending_notes_need_an_offered_update_and_notes() {
+        let with = offered(&format!(r#","notes":{NOTES}"#));
+        let notes = with.pending_notes().expect("notes are offered");
+        assert_eq!(notes[0].version, "0.1.43");
+        assert_eq!(notes[0].date, "2026-12-24");
+        assert_eq!(notes[0].groups[0].title, "Novedades");
+        assert_eq!(notes[0].groups[0].items, ["a **b**"]);
+        // An older server, an empty list and a null offer nothing.
+        for extra in ["", r#","notes":[]"#, r#","notes":null"#] {
+            assert_eq!(offered(extra).pending_notes(), None, "{extra}");
+        }
+        // A failed check never offers the update, nor its notes.
+        let failed = offered(&format!(r#","error":"sin red","notes":{NOTES}"#));
+        assert_eq!(failed.pending_notes(), None);
+        let current = status(&format!(r#"{{"update_available":false,"notes":{NOTES}}}"#));
+        assert_eq!(current.pending_notes(), None);
+    }
+
+    #[test]
+    fn installed_notes_only_when_the_server_sends_some() {
+        let one = &NOTES[1..NOTES.len() - 1];
+        let with = status(&format!(r#"{{"current_notes":{one}}}"#));
+        assert_eq!(with.installed_notes().unwrap().version, "0.1.43");
+        for json in [
+            "{}",
+            r#"{"current_notes":null}"#,
+            r#"{"current_notes":{"version":"0.1.42","date":"2026-12-23","groups":null}}"#,
+        ] {
+            assert_eq!(status(json).installed_notes(), None, "{json}");
+        }
+    }
+
+    #[test]
+    fn a_bucket_ends_where_the_server_says() {
+        // A 23-hour day: the zone skips an hour.
+        assert_eq!(
+            bucket_window("2026-03-08T05:00:00Z", "2026-03-09T04:00:00Z", 86_400),
+            Some((
+                "2026-03-08T05:00:00Z".to_string(),
+                "2026-03-09T04:00:00Z".to_string()
+            ))
+        );
+        let fallback = Some((
+            "2026-03-08T05:00:00Z".to_string(),
+            "2026-03-09T05:00:00Z".to_string(),
+        ));
+        for end in ["", "nope", "2026-03-08T05:00:00Z"] {
+            assert_eq!(
+                bucket_window("2026-03-08T05:00:00Z", end, 86_400),
+                fallback,
+                "{end}"
+            );
+        }
+        assert_eq!(bucket_window("nope", "2026-03-09T04:00:00Z", 3600), None);
+    }
+
+    #[test]
+    fn a_bar_click_uses_the_end_of_the_bucket() {
+        let d: Dashboard = serde_json::from_str(
+            r#"{"range":{"from":"a","to":"b","bucket_seconds":86400},
+                "series":[{"t":"2026-03-08T05:00:00Z","end":"2026-03-09T04:00:00Z"},
+                          {"t":"2026-03-09T04:00:00Z","end":null}]}"#,
+        )
+        .unwrap();
+        assert_eq!(d.series[1].end, "");
+        let point = &d.series[0];
+        let filters = dashboard_filters(
+            &DashboardTarget::Bucket {
+                t: point.t.clone(),
+                end: point.end.clone(),
+            },
+            &d.range,
+            None,
+        );
+        assert_eq!(filters.window.unwrap().1, "2026-03-09T04:00:00Z");
     }
 }

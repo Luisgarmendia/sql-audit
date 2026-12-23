@@ -217,17 +217,25 @@ pub fn format_bucket_label(t: &str, bucket_seconds: i64) -> String {
     }
 }
 
+/// Exclusive end of the bucket starting at `start`: the one the server sent,
+/// else the nominal width (a local day lasts 23 to 25 hours across DST).
+pub fn bucket_end(start: DateTime<Utc>, end: &str, bucket_seconds: i64) -> DateTime<Utc> {
+    parse_time(end)
+        .filter(|end| *end > start)
+        .unwrap_or_else(|| start + ChronoDuration::seconds(bucket_seconds.max(1)))
+}
+
 /// Hover label of a dashboard bucket: a date for daily buckets, a start–end
 /// date range for multi-day buckets, and the exact start for sub-day buckets.
-pub fn format_bucket_tooltip(t: &str, bucket_seconds: i64) -> String {
+pub fn format_bucket_tooltip(t: &str, end: &str, bucket_seconds: i64) -> String {
     let Some(time) = parse_time(t) else {
         return t.to_string();
     };
     if bucket_seconds >= 86_400 {
         let start = local_time(time);
+        let end = bucket_end(time, end, bucket_seconds);
         // A day cut elsewhere than at platform midnight: give both ends.
         if zone_name().is_some() && start.time() != NaiveTime::MIN {
-            let end = time + ChronoDuration::seconds(bucket_seconds);
             return format!(
                 "{} – {}",
                 start.format("%Y-%m-%d %H:%M"),
@@ -237,10 +245,8 @@ pub fn format_bucket_tooltip(t: &str, bucket_seconds: i64) -> String {
         let start_day = start.format("%Y-%m-%d").to_string();
         if bucket_seconds > 86_400 {
             // Noon of the last day, so a DST hour does not move the date.
-            let end = time
-                .checked_add_signed(ChronoDuration::seconds(bucket_seconds - 43_200))
-                .unwrap_or(time);
-            let end_day = local_time(end).format("%Y-%m-%d").to_string();
+            let last = end - ChronoDuration::seconds(43_200);
+            let end_day = local_time(last).format("%Y-%m-%d").to_string();
             if end_day != start_day {
                 return format!("{start_day} – {end_day}");
             }
@@ -248,6 +254,19 @@ pub fn format_bucket_tooltip(t: &str, bucket_seconds: i64) -> String {
         return start_day;
     }
     format_exact(t)
+}
+
+/// A `YYYY-MM-DD` calendar day, as written: no zone applies to it.
+pub fn format_calendar_day(day: &str) -> String {
+    match chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d") {
+        Ok(date) => format!(
+            "{:02} {} {}",
+            date.day(),
+            spanish_month_abbr(date.month()),
+            date.year()
+        ),
+        Err(_) => day.to_string(),
+    }
 }
 
 /// Indexes of the buckets that carry an axis label (about six per chart).
@@ -490,30 +509,30 @@ mod zone_tests {
         let hour = "2026-05-02T03:00:00Z";
         assert_eq!(format_bucket_label(hour, 900), "21:00");
         assert_eq!(format_bucket_label(hour, 3600), "01 21:00");
-        assert_eq!(format_bucket_tooltip(hour, 3600), "2026-05-01 21:00:00");
+        assert_eq!(format_bucket_tooltip(hour, "", 3600), "2026-05-01 21:00:00");
         // A UTC day is named after the platform day holding most of it, and
         // its tooltip gives the platform bounds.
         let day = "2026-05-02T00:00:00Z";
         assert_eq!(format_bucket_label(day, 86_400), "02 may");
         assert_eq!(
-            format_bucket_tooltip(day, 86_400),
+            format_bucket_tooltip(day, "", 86_400),
             "2026-05-01 18:00 – 2026-05-02 18:00"
         );
         assert_eq!(
-            format_bucket_tooltip(day, 2 * 86_400),
+            format_bucket_tooltip(day, "", 2 * 86_400),
             "2026-05-01 18:00 – 2026-05-03 18:00"
         );
         // A day cut at platform midnight is just that date.
         set_zone(Some(tegucigalpa()));
         let local_day = "2026-05-02T06:00:00Z";
         assert_eq!(format_bucket_label(local_day, 86_400), "02 may");
-        assert_eq!(format_bucket_tooltip(local_day, 86_400), "2026-05-02");
+        assert_eq!(format_bucket_tooltip(local_day, "", 86_400), "2026-05-02");
         assert_eq!(
-            format_bucket_tooltip(local_day, 2 * 86_400),
+            format_bucket_tooltip(local_day, "", 2 * 86_400),
             "2026-05-02 – 2026-05-03"
         );
         set_zone(Zone::new("UTC", vec![(at("2000-01-01T00:00:00Z"), 0)]));
-        assert_eq!(format_bucket_tooltip(day, 86_400), "2026-05-02");
+        assert_eq!(format_bucket_tooltip(day, "", 86_400), "2026-05-02");
         set_zone(None);
     }
 }
@@ -540,18 +559,18 @@ mod bucket_tests {
     #[test]
     fn bucket_tooltip_shows_day_and_multi_day_ranges() {
         assert_eq!(
-            format_bucket_tooltip("2026-12-16T00:00:00Z", 86_400),
+            format_bucket_tooltip("2026-12-16T00:00:00Z", "", 86_400),
             "2026-12-16"
         );
         assert_eq!(
-            format_bucket_tooltip("2026-12-16T00:00:00Z", 2 * 86_400),
+            format_bucket_tooltip("2026-12-16T00:00:00Z", "", 2 * 86_400),
             "2026-12-16 – 2026-12-17"
         );
         assert_eq!(
-            format_bucket_tooltip("2026-12-15T17:14:22.123Z", 3600),
+            format_bucket_tooltip("2026-12-15T17:14:22.123Z", "", 3600),
             "2026-12-15 17:14:22 UTC"
         );
-        assert_eq!(format_bucket_tooltip("nope", 86_400), "nope");
+        assert_eq!(format_bucket_tooltip("nope", "", 86_400), "nope");
     }
 
     #[test]
@@ -705,5 +724,51 @@ mod tests {
         assert!(!is_online(Some("2026-12-15T17:13:29Z"), now()));
         assert!(!is_online(None, now()));
         assert!(!is_online(Some("not-a-time"), now()));
+    }
+}
+
+#[cfg(test)]
+mod day_bucket_tests {
+    use super::*;
+
+    fn at(text: &str) -> DateTime<Utc> {
+        parse_time(text).unwrap()
+    }
+
+    #[test]
+    fn day_buckets_end_where_the_server_says() {
+        // New York skips an hour on 2026-03-08, a day of 23 hours.
+        set_zone(Zone::new(
+            "America/New_York",
+            vec![
+                (at("2025-11-02T06:00:00Z"), -18_000),
+                (at("2026-03-08T07:00:00Z"), -14_400),
+            ],
+        ));
+        let (start, end) = ("2026-03-08T05:00:00Z", "2026-03-09T04:00:00Z");
+        assert_eq!(format_bucket_label(start, 86_400), "08 mar");
+        assert_eq!(format_bucket_tooltip(start, end, 86_400), "2026-03-08");
+        // A day cut elsewhere gives both real ends.
+        assert_eq!(
+            format_bucket_tooltip("2026-03-08T06:00:00Z", end, 86_400),
+            "2026-03-08 01:00 – 2026-03-09 00:00"
+        );
+        // Without an end the nominal width is all there is.
+        assert_eq!(
+            format_bucket_tooltip("2026-03-08T06:00:00Z", "", 86_400),
+            "2026-03-08 01:00 – 2026-03-09 02:00"
+        );
+        // The last bucket of the whole range may hold fewer days than the rest.
+        assert_eq!(format_bucket_tooltip(start, end, 2 * 86_400), "2026-03-08");
+        set_zone(None);
+    }
+
+    #[test]
+    fn calendar_days_are_not_shifted_by_the_zone() {
+        set_zone(Zone::new("X", vec![(at("2000-01-01T00:00:00Z"), -43_200)]));
+        assert_eq!(format_calendar_day("2026-12-01"), "01 dic 2026");
+        assert_eq!(format_calendar_day("pronto"), "pronto");
+        assert_eq!(format_calendar_day(""), "");
+        set_zone(None);
     }
 }

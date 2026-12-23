@@ -34,6 +34,23 @@ impl ZoneState {
     }
 }
 
+/// What the Settings section shows where the zone list goes.
+#[derive(Debug, PartialEq)]
+pub(super) enum ListState<'a> {
+    Loading,
+    Failed(&'a str),
+    /// The list, with the error of a later reload if it failed.
+    Ready(Option<&'a str>),
+}
+
+pub(super) fn list_state(count: usize, error: Option<&str>) -> ListState<'_> {
+    match error {
+        _ if count > 0 => ListState::Ready(error),
+        Some(error) => ListState::Failed(error),
+        None => ListState::Loading,
+    }
+}
+
 /// Zones whose name holds every word typed; `_` reads as a space.
 pub(super) fn matching<'a>(options: &'a [ZoneOption], search: &str) -> Vec<&'a ZoneOption> {
     let plain = |text: &str| text.to_lowercase().replace('_', " ");
@@ -135,6 +152,9 @@ impl ControlPlane {
         let Some(token) = self.token.clone() else {
             return;
         };
+        // A retry is loading again, not failed.
+        self.zone.options_error = None;
+        cx.notify();
         let api_base = self.api_base.clone();
         let tls = self.tls.clone();
         cx.spawn(async move |this, cx| {
@@ -195,6 +215,9 @@ impl ControlPlane {
         self.archive.blur();
         self.channels.focused = false;
         self.zone.focused = true;
+        if self.zone.options.is_empty() {
+            self.refresh_zone_options(cx);
+        }
         cx.notify();
     }
 
@@ -344,21 +367,31 @@ impl ControlPlane {
                         })),
                 );
             }
-            if let Some(error) = &self.zone.options_error {
-                section = section.child(line(
-                    format!("No se pudo cargar la lista: {error} · r reintenta"),
-                    theme().danger,
-                ));
+            let state = list_state(self.zone.options.len(), self.zone.options_error.as_deref());
+            if let ListState::Failed(error) | ListState::Ready(Some(error)) = state {
+                section = section
+                    .child(line(
+                        format!("No se pudo cargar la lista: {error}"),
+                        theme().danger,
+                    ))
+                    .child(
+                        div().flex().child(
+                            action_button("settings-zone-retry", "Reintentar (r)", theme().text)
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.refresh_zone_options(cx)),
+                                ),
+                        ),
+                    );
             }
-            section = if matches.is_empty() {
-                let text = if self.zone.options.is_empty() {
-                    "Cargando zonas…"
-                } else {
-                    "Ninguna zona coincide."
-                };
-                section.child(line(text.to_string(), theme().faint))
-            } else {
-                section.child(list)
+            section = match state {
+                ListState::Loading => {
+                    section.child(line("Cargando zonas…".to_string(), theme().faint))
+                }
+                ListState::Failed(_) => section,
+                ListState::Ready(_) if matches.is_empty() => {
+                    section.child(line("Ninguna zona coincide.".to_string(), theme().faint))
+                }
+                ListState::Ready(_) => section.child(list),
             };
         }
         section = section.child(line(
@@ -457,6 +490,14 @@ mod tests {
         assert_eq!(step_zone(&matches, "Asia/Kolkata", 1), Some(2));
         assert_eq!(step_zone(&matches, "UTC", 1), Some(0));
         assert_eq!(step_zone(&[], "UTC", 1), None);
+    }
+
+    #[test]
+    fn a_failed_list_is_not_shown_as_loading() {
+        assert_eq!(list_state(0, None), ListState::Loading);
+        assert_eq!(list_state(0, Some("boom")), ListState::Failed("boom"));
+        assert_eq!(list_state(3, None), ListState::Ready(None));
+        assert_eq!(list_state(3, Some("boom")), ListState::Ready(Some("boom")));
     }
 
     #[test]

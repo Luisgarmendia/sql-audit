@@ -11,7 +11,7 @@ Published releases show no improvements: `--generate-notes` only lists pull requ
 ## Tasks
 - [x] T1 S1, S2, S3, S5 changelog, workflow, manifest and API - worker + verifier - commit:
 - [x] T2 S4 web - worker - commit:
-- [ ] T3 S4 desktop - worker - commit:
+- [x] T3 S4 desktop - worker - commit:
 
 ## Log
 - L1 User request: "lo que veo que en las release no se ven los cambios al momento de publicar o las mejoras como podemos mejorar eso"
