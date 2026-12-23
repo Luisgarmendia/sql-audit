@@ -2,15 +2,16 @@ mod common;
 
 use agent_core::pb::audit_service_server::{AuditService, AuditServiceServer};
 use agent_core::pb::{
-    AgentLogEntry, AuditConfig, AuditEvent, AuditHealth, Category, DownloadAgentUpdateRequest,
-    DownloadAgentUpdateResponse, ExclusionRule, FetchConfigRequest, GetAgentUpdateInfoRequest,
-    GetAgentUpdateInfoResponse, HeartbeatRequest, HeartbeatResponse, InventoryBatch,
-    RenewCertificateRequest, RenewCertificateResponse, ReportInventorySummary, ReportLogsBatch,
-    ReportLogsSummary, ReportSummary,
+    AgentLogEntry, AuditConfig, AuditEvent, AuditHealth, AuditSpecState, Category,
+    DownloadAgentUpdateRequest, DownloadAgentUpdateResponse, ExclusionRule, FetchConfigRequest,
+    GetAgentUpdateInfoRequest, GetAgentUpdateInfoResponse, HeartbeatRequest, HeartbeatResponse,
+    InventoryBatch, RenewCertificateRequest, RenewCertificateResponse, ReportInventorySummary,
+    ReportLogsBatch, ReportLogsSummary, ReportSummary,
 };
 use agent_core::{
-    AsyncBuffer, AuditHealthProvider, ClientConfig, DiskBuffer, HeartbeatObserver, LogBuffer,
-    LogEntry, MockSource, Reporter, SharedCategories, SharedExclusions, Source, TlsConfig,
+    AsyncBuffer, AuditHealthProvider, AuditSpecProvider, ClientConfig, DiskBuffer,
+    HeartbeatObserver, LogBuffer, LogEntry, MockSource, Reporter, SharedCategories,
+    SharedExclusions, Source, TlsConfig,
 };
 use common::Pki;
 use std::net::SocketAddr;
@@ -481,4 +482,43 @@ async fn heartbeat_without_a_provider_sends_no_health() {
     let _client = reporter.connect().await.unwrap();
 
     assert!(state.heartbeats.lock().unwrap()[0].audit_health.is_empty());
+}
+
+#[tokio::test]
+async fn heartbeat_carries_the_audit_spec_state_only_with_a_provider() {
+    let (addr, state, tls, _keep) = start_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let buffer = AsyncBuffer::new(DiskBuffer::open(dir.path().join("b"), 1 << 20).unwrap());
+    let plain = Reporter::new(cfg(addr, tls.clone()), buffer.clone());
+    let _c = plain.connect().await.unwrap();
+    assert_eq!(state.heartbeats.lock().unwrap()[0].audit_spec_state, None);
+
+    let reporter =
+        Reporter::new(cfg(addr, tls), buffer).with_audit_spec(AuditSpecProvider::new(|| async {
+            Some(AuditSpecState {
+                config_error_code: Some(229),
+                ..Default::default()
+            })
+        }));
+    let _client = reporter.connect().await.unwrap();
+
+    let hb = state.heartbeats.lock().unwrap();
+    assert_eq!(hb.len(), 2);
+    assert_eq!(
+        hb[1].audit_spec_state.as_ref().unwrap().config_error_code,
+        Some(229)
+    );
+}
+
+#[tokio::test]
+async fn heartbeat_omits_the_audit_spec_state_when_nothing_was_collected() {
+    let (addr, state, tls, _keep) = start_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let buffer = AsyncBuffer::new(DiskBuffer::open(dir.path().join("b"), 1 << 20).unwrap());
+    let reporter = Reporter::new(cfg(addr, tls), buffer)
+        .with_audit_spec(AuditSpecProvider::new(|| async { None }));
+
+    let _client = reporter.connect().await.unwrap();
+
+    assert_eq!(state.heartbeats.lock().unwrap()[0].audit_spec_state, None);
 }
