@@ -1,4 +1,5 @@
 import { ALARM_STATUS_VALUES, CATEGORY_VALUES, DASHBOARD_RANGE_VALUES, NOISE_RANGE_VALUES, OUTCOME_VALUES, RANGE_VALUES, VIEW_IDS } from "./constants.js";
+import { REPORT_RANGES } from "./reports.js";
 
 export const DEFAULT_FILTERS = {
   q: "",
@@ -16,6 +17,9 @@ export const DEFAULT_FILTERS = {
   rule: "",
   principal: "",
   client_host: "",
+  preset: "",
+  timezone: "",
+  dba: "",
 };
 
 export function parseUrlState(search) {
@@ -34,7 +38,9 @@ export function parseUrlState(search) {
   const parsedPage = Number.parseInt(params.get("page") || "1", 10);
 
   let range;
-  if (RANGE_VALUES.includes(rangeParam)) range = rangeParam;
+  if (view === "reports") {
+    range = REPORT_RANGES.includes(rangeParam) ? rangeParam : "today";
+  } else if (RANGE_VALUES.includes(rangeParam)) range = rangeParam;
   else if (from || to) range = "custom";
   else range = DEFAULT_FILTERS.range;
 
@@ -61,6 +67,9 @@ export function parseUrlState(search) {
       rule,
       principal: params.get("principal") || "",
       client_host: params.get("client_host") || "",
+      preset: params.get("preset") || "",
+      timezone: params.get("timezone") || "",
+      dba: params.get("dba") || "",
     },
     incident: view === "alarms" ? params.get("incident") || "" : "",
     page: Number.isFinite(parsedPage) && parsedPage > 1 ? parsedPage : 1,
@@ -91,6 +100,10 @@ export function buildQuery({ view, filters, page, incident = "" }) {
   if (view === "alarms" && filters.rule) params.set("rule", filters.rule);
   if (view === "alarms" && incident) params.set("incident", incident);
   if (view === "audit" && filters.principal) params.set("principal", filters.principal);
+  if (view === "reports" && filters.principal) params.set("principal", filters.principal);
+  if (view === "reports" && filters.preset) params.set("preset", filters.preset);
+  if (view === "reports" && filters.timezone) params.set("timezone", filters.timezone);
+  if (view === "reports" && filters.dba) params.set("dba", filters.dba);
   if (view === "audit" && filters.client_host) params.set("client_host", filters.client_host);
   if (page > 1) params.set("page", String(page));
   const query = params.toString();
