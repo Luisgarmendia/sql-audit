@@ -24,9 +24,12 @@ const CRASH = '0.9.1';
 const controld = path.join(work, 'bin', exe('controld'));
 const oldAgent = path.join(work, 'bin', 'old', exe('agent-bin'));
 const crashAgent = path.join(work, 'bin', 'crash', exe('agent-bin'));
-const serveDir = path.join(work, 'serve');
-const dataDir = path.join(work, 'data');
-const controldLog = path.join(work, 'controld.log');
+// Where the test writes. On Linux it runs as root after an unprivileged build, so
+// it keeps its files out of the runner's directories (set by test()).
+let stateDir;
+let serveDir;
+let dataDir;
+let controldLog;
 const token = randomBytes(32).toString('hex');
 const api = 'http://127.0.0.1:8080';
 const installed = [];
@@ -134,7 +137,14 @@ async function startControld() {
       '--http-addr', '127.0.0.1:8080', '--agent-binary-dir', serveDir, '--advertise-addr', 'https://localhost:9443'],
     { env: controldEnv(), stdio: ['ignore', log, log] },
   );
-  await waitFor('controld', 60, async () => (await request('GET', '/api/agents')).status === 200);
+  try {
+    await waitFor('controld', 60, async () => (await request('GET', '/api/agents')).status === 200);
+  } catch (error) {
+    // A controld left running would keep this process, and the job, alive.
+    child.kill();
+    console.error(redact(fs.readFileSync(controldLog, 'utf8')));
+    throw error;
+  }
   return child;
 }
 
@@ -206,7 +216,7 @@ function service(id) {
 
 async function installAgent(id) {
   await createInstance(id);
-  const conf = path.join(work, 'conf', id);
+  const conf = path.join(stateDir, 'conf', id);
   fs.mkdirSync(conf, { recursive: true });
   run(controld, ['issue-agent', '--instance-id', id, '--out', conf, '--data-dir', dataDir, '--db-path', path.join(dataDir, 'controld.db')], { env: controldEnv() });
   writeConf(conf, id);
@@ -353,9 +363,9 @@ async function linuxFactoryUnit() {
   await createInstance(id);
   const bundle = await request('GET', `/api/instances/${id}/agent-bundle?os=linux`);
   assert(bundle.status === 200, `bundle: ${bundle.status}`);
-  const dir = path.join(work, 'bundle');
+  const dir = path.join(stateDir, 'bundle');
   fs.mkdirSync(dir, { recursive: true });
-  const zip = path.join(work, 'bundle.zip');
+  const zip = path.join(stateDir, 'bundle.zip');
   fs.writeFileSync(zip, bundle.bytes, { mode: 0o600 });
   run('unzip', ['-o', '-q', zip, '-d', dir]);
   const script = fs.readdirSync(dir, { recursive: true }).find((f) => path.basename(String(f)) === 'install-systemd.sh');
@@ -402,6 +412,13 @@ async function crashingUpdateRollsBack() {
 }
 
 async function test() {
+  for (const binary of [controld, oldAgent, crashAgent]) {
+    assert(fs.existsSync(binary), `${binary} is missing: run "build" first with the same RUNNER_TEMP`);
+  }
+  stateDir = windows ? work : fs.mkdtempSync(path.join(os.tmpdir(), 'agent-ci-state-'));
+  serveDir = path.join(stateDir, 'serve');
+  dataDir = path.join(stateDir, 'data');
+  controldLog = path.join(stateDir, 'controld.log');
   const server = await startControld();
   const scenarios = windows
     ? [installedByAgentBin, windowsOldScriptSettings, windowsRebootActions, windowsDisabled, crashingUpdateRollsBack]
