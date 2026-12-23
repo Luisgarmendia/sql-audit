@@ -10,7 +10,7 @@ use crate::log;
 use crate::payload;
 use crate::plan::{
     self, InstallConfig, UninstallConfig, ADMIN_TOKEN_NAME, AGENT_BIN_DIR, CONTROLD_EXE_NAME,
-    DESKTOP_EXE_NAME, INSTALLER_EXE_NAME,
+    DESKTOP_EXE_NAME, INSTALLER_EXE_NAME, TUI_EXE_NAME,
 };
 use crate::sys;
 use crate::upgrade::{self, Item, Ops, RealOps};
@@ -101,7 +101,7 @@ pub fn prepare() -> Result<Session, String> {
         session.cleanup();
         return Err(e);
     }
-    for required in [CONTROLD_EXE_NAME, DESKTOP_EXE_NAME] {
+    for required in [CONTROLD_EXE_NAME, DESKTOP_EXE_NAME, TUI_EXE_NAME] {
         if !session.dir.join(required).is_file() {
             let msg = format!("payload is missing {required}");
             log::fail(&msg);
@@ -526,6 +526,42 @@ fn migrate_legacy_data(data_dir: &Path, on_line: &mut dyn FnMut(String)) -> bool
     true
 }
 
+/// Payload files to copy into the install tree, in replace order, and how many
+/// agent factory binaries the payload provides.
+fn payload_items(
+    payload_dir: &Path,
+    install_dir: &Path,
+    agent_bin_dir: &Path,
+) -> (Vec<Item>, usize) {
+    let mut items = vec![
+        Item {
+            src: payload_dir.join(CONTROLD_EXE_NAME),
+            dst: install_dir.join(CONTROLD_EXE_NAME),
+        },
+        Item {
+            src: payload_dir.join(DESKTOP_EXE_NAME),
+            dst: install_dir.join(DESKTOP_EXE_NAME),
+        },
+        Item {
+            src: payload_dir.join(TUI_EXE_NAME),
+            dst: install_dir.join(TUI_EXE_NAME),
+        },
+    ];
+    let payload_agent_dir = payload_dir.join(AGENT_BIN_DIR);
+    let mut agent_bins = 0;
+    for name in ["agent-bin.exe", "sqlaudit-agent-setup.exe", "agent-bin"] {
+        let src = payload_agent_dir.join(name);
+        if src.is_file() {
+            items.push(Item {
+                src,
+                dst: agent_bin_dir.join(name),
+            });
+            agent_bins += 1;
+        }
+    }
+    (items, agent_bins)
+}
+
 /// Copies payload files, runs controld install-service, then provisions the token,
 /// shortcut, uninstaller copy and Add/Remove Programs entry.
 pub fn install(
@@ -556,31 +592,10 @@ pub fn install(
     let agent_bin_dir = cfg.agent_bin_dir();
     std::fs::create_dir_all(&agent_bin_dir)
         .map_err(|e| format!("cannot create {}: {e}", agent_bin_dir.display()))?;
-    let mut items = vec![
-        Item {
-            src: session.dir.join(CONTROLD_EXE_NAME),
-            dst: cfg.install_dir.join(CONTROLD_EXE_NAME),
-        },
-        Item {
-            src: session.dir.join(DESKTOP_EXE_NAME),
-            dst: cfg.install_dir.join(DESKTOP_EXE_NAME),
-        },
-    ];
-    let payload_agent_dir = session.dir.join(AGENT_BIN_DIR);
-    let mut agent_bins = 0;
-    for name in ["agent-bin.exe", "sqlaudit-agent-setup.exe", "agent-bin"] {
-        let src = payload_agent_dir.join(name);
-        if src.is_file() {
-            items.push(Item {
-                src,
-                dst: agent_bin_dir.join(name),
-            });
-            agent_bins += 1;
-        }
-    }
+    let (items, agent_bins) = payload_items(&session.dir, &cfg.install_dir, &agent_bin_dir);
     upgrade::replace_all(&mut ops, &items, prepared.service_was_running, on_line)?;
     on_line(format!(
-        "[OK] copied controld.exe and sql-audit-desktop.exe to {}",
+        "[OK] copied controld.exe, sql-audit-desktop.exe and sqlaudit-tui.exe to {}",
         cfg.install_dir.display()
     ));
     if agent_bins == 0 {
@@ -937,6 +952,33 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn payload_items_copies_tui_next_to_desktop() {
+        let root = temp_root("payload-items");
+        let payload = root.join("payload");
+        let install = root.join("install");
+        let agent_bin = root.join("data").join(AGENT_BIN_DIR);
+        std::fs::create_dir_all(payload.join(AGENT_BIN_DIR)).unwrap();
+        std::fs::create_dir_all(&install).unwrap();
+        for name in [CONTROLD_EXE_NAME, DESKTOP_EXE_NAME, "sqlaudit-tui.exe"] {
+            std::fs::write(payload.join(name), name.as_bytes()).unwrap();
+        }
+        std::fs::write(payload.join(AGENT_BIN_DIR).join("agent-bin.exe"), b"agent").unwrap();
+        let (items, agent_bins) = payload_items(&payload, &install, &agent_bin);
+        let _ = std::fs::remove_dir_all(&root);
+        let dsts: Vec<PathBuf> = items.iter().map(|i| i.dst.clone()).collect();
+        assert_eq!(
+            dsts,
+            vec![
+                install.join(CONTROLD_EXE_NAME),
+                install.join(DESKTOP_EXE_NAME),
+                install.join("sqlaudit-tui.exe"),
+                agent_bin.join("agent-bin.exe"),
+            ]
+        );
+        assert_eq!(agent_bins, 1);
     }
 
     #[test]

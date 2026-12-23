@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -15,8 +16,22 @@ func sampleFiles() []File {
 	return []File{
 		{Name: EntryNames[0], Data: []byte("controld-binary")},
 		{Name: EntryNames[1], Data: []byte("desktop-binary")},
-		{Name: EntryNames[2], Data: []byte("agent-binary")},
-		{Name: EntryNames[3], Data: []byte("agent-setup-binary")},
+		{Name: EntryNames[2], Data: []byte("tui-binary")},
+		{Name: EntryNames[3], Data: []byte("agent-binary")},
+		{Name: EntryNames[4], Data: []byte("agent-setup-binary")},
+	}
+}
+
+func TestEntryNamesFixedPayloadOrder(t *testing.T) {
+	want := []string{
+		"controld.exe",
+		"sql-audit-desktop.exe",
+		"sqlaudit-tui.exe",
+		"agent-bin/agent-bin.exe",
+		"agent-bin/sqlaudit-agent-setup.exe",
+	}
+	if !slices.Equal(EntryNames, want) {
+		t.Fatalf("EntryNames = %v, want %v", EntryNames, want)
 	}
 }
 
@@ -93,7 +108,7 @@ func TestBuildZipEntryNamesOrderAndDeterminism(t *testing.T) {
 func TestBuildZipRejectsBadEntries(t *testing.T) {
 	valid := sampleFiles()
 
-	missing := valid[:3]
+	missing := valid[:4]
 	if _, err := BuildZip(missing); err == nil {
 		t.Error("BuildZip accepted a missing entry")
 	}
@@ -111,7 +126,7 @@ func TestBuildZipRejectsBadEntries(t *testing.T) {
 	}
 
 	renamed := sampleFiles()
-	renamed[2].Name = "agent-bin.exe"
+	renamed[3].Name = "agent-bin.exe"
 	if _, err := BuildZip(renamed); err == nil {
 		t.Error("BuildZip accepted a renamed entry")
 	}
@@ -122,14 +137,15 @@ func TestCollectRejectsMissingInputs(t *testing.T) {
 	src := Sources{
 		ControlD:   writeFile(t, dir, "controld.exe", "c"),
 		Desktop:    writeFile(t, dir, "desktop.exe", "d"),
+		TUI:        filepath.Join(dir, "does-not-exist-tui.exe"),
 		Agent:      writeFile(t, dir, "agent.exe", "a"),
-		AgentSetup: filepath.Join(dir, "does-not-exist.exe"),
+		AgentSetup: writeFile(t, dir, "agent-setup.exe", "s"),
 	}
 	if _, err := Collect(src); err == nil {
 		t.Fatal("Collect accepted a missing input")
 	}
 
-	src.AgentSetup = writeFile(t, dir, "agent-setup.exe", "s")
+	src.TUI = writeFile(t, dir, "sqlaudit-tui.exe", "t")
 	files, err := Collect(src)
 	if err != nil {
 		t.Fatalf("Collect valid inputs: %v", err)
@@ -141,13 +157,13 @@ func TestCollectRejectsMissingInputs(t *testing.T) {
 	}
 
 	// A directory is not a usable input.
-	src.AgentSetup = dir
+	src.TUI = dir
 	if _, err := Collect(src); err == nil {
 		t.Error("Collect accepted a directory as an input")
 	}
 
 	// Empty files are rejected.
-	src.AgentSetup = writeFile(t, dir, "empty.exe", "")
+	src.TUI = writeFile(t, dir, "empty.exe", "")
 	if _, err := Collect(src); err == nil {
 		t.Error("Collect accepted an empty input")
 	}
