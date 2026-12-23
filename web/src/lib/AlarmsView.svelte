@@ -5,12 +5,15 @@
   import { ALARM_STATUSES, GROUP_BY_FIELDS } from "./constants.js";
   import { fmtExact, fmtNumber, fmtRelative } from "./format.js";
   import { t } from "./i18n.svelte.js";
+  import { platformZone } from "./platformZone.svelte.js";
+  import { conditionTexts } from "./ruleConditions.js";
   import { auth } from "./auth.svelte.js";
 
   let ro = $derived(auth.role === "viewer");
   import AlarmPreview from "./AlarmPreview.svelte";
   import RuleForm from "./RuleForm.svelte";
   import IncidentDetail from "./IncidentDetail.svelte";
+  import RecommendedAlerts from "./RecommendedAlerts.svelte";
 
   const GROUP_BY_VALUES = new Set(GROUP_BY_FIELDS.map((field) => field.value));
   const CHANNEL_VALUES = ["log", "webhook", "email", "slack"];
@@ -362,6 +365,18 @@
     }
   }
 
+  async function showRule(ruleId) {
+    await tick();
+    const row = document.getElementById("rule-row-" + ruleId);
+    row?.scrollIntoView({ block: "center" });
+    row?.focus();
+  }
+
+  function templateActivated(saved, name) {
+    notice = t("rec.done", { name: saved?.name || name });
+    loadRules();
+  }
+
   function closeRuleForm() {
     ruleFormOpen = false;
     editingRule = null;
@@ -604,9 +619,12 @@
           </tr>
         {:else}
           {#each rules as rule (rule.id)}
-            <tr>
+            <tr id={"rule-row-" + rule.id} tabindex="-1">
               <td class="c-action">{rule.name}</td>
-              <td class="c-dim">{filterSummary(rule.filter)}</td>
+              <td class="c-dim">
+                {filterSummary(rule.filter)}
+                {#each conditionTexts(rule, t, platformZone.zone) as text (text)}<div class="c-faint">{text}</div>{/each}
+              </td>
               <td class="c-dim">{rule.group_by && rule.group_by.length ? rule.group_by.map(groupByLabel).join(", ") : "—"}</td>
               <td>
                 {t("alarms.thresholdIn", { threshold: rule.threshold, window: fmtWindow(rule.window_seconds) })}
@@ -653,4 +671,6 @@
       </tbody>
     </table>
   </div>
+
+  <RecommendedAlerts {rules} {instances} {ro} {now} onShowRule={showRule} onActivated={templateActivated} />
 </section>

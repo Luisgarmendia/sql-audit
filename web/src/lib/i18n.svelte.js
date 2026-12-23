@@ -4,6 +4,7 @@
 
 import { notifyEn, notifyEs } from "./i18n.notify.js";
 import { archiveEn, archiveEs } from "./i18n.archive.js";
+import { alertsEn, alertsEs } from "./i18n.alerts.js";
 
 const STORAGE_KEY = "sqlaudit.lang";
 
@@ -1309,6 +1310,7 @@ export const en = {
   "reports.preset.xp_cmdshell_use": "xp_cmdshell use",
 
   ...notifyEn,
+  ...alertsEn,
   ...archiveEn,
 };
 
@@ -2614,6 +2616,7 @@ export const es = {
   "reports.preset.xp_cmdshell_use": "Uso de xp_cmdshell",
 
   ...notifyEs,
+  ...alertsEs,
   ...archiveEs,
 };
 

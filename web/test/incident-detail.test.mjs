@@ -136,3 +136,12 @@ test("principal and client_host filters roundtrip through the audit url", () => 
   assert.deepEqual(parseUrlState(query).filters, filters);
   assert.equal(parseUrlState("?view=audit").filters.principal, "");
 });
+
+test("audit links ignore filter operators they cannot express", async () => {
+  const { auditLinkFilters } = await import(new URL("../src/lib/incidentDetail.js", import.meta.url));
+  const link = auditLinkFilters({ rule: { filter: { category: { in: ["ddl", "admin"] }, instance: { ne: "x" }, database: [{ eq: "a" }] } } });
+  assert.equal(link.category, "");
+  assert.equal(link.instance, "");
+  assert.equal(link.database, "");
+  assert.equal(auditLinkFilters({ rule: { filter: { category: "ddl" } } }).category, "ddl");
+});

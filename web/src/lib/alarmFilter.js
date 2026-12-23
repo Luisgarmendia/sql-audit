@@ -26,6 +26,7 @@ export const FILTER_OPERATORS = [
   "not_suffix",
   "in",
   "not_in",
+  "contains_any",
 ];
 
 // Negations only match when the event field exists (non-empty after trim).
@@ -47,6 +48,7 @@ const DEFAULT_OPERATOR_LABELS = {
   not_suffix: "does not end with",
   in: "in",
   not_in: "not in",
+  contains_any: "contains any of",
 };
 
 function defaultOperatorLabel(op) {
@@ -58,7 +60,7 @@ function isPlainObject(value) {
 }
 
 export function isListOperator(op) {
-  return op === "in" || op === "not_in";
+  return op === "in" || op === "not_in" || op === "contains_any";
 }
 
 export function isNegatedOperator(op) {
@@ -148,6 +150,18 @@ export function validateFilterRows(rows) {
   return errors;
 }
 
+// The operand a loaded row came with while it is unedited: the display text
+// loses spaces and splits values that hold commas.
+function storedOperand(row, op) {
+  const stored = row.stored;
+  return stored && stored.key === row.key && stored.op === op && stored.value === row.value ? stored : null;
+}
+
+// The fields that already have a condition, shown as rows or preserved.
+export function usedFilterKeys(rows, preserved = {}) {
+  return new Set([...(rows || []).map((row) => row.key), ...Object.keys(preserved || {})]);
+}
+
 export function rowToFilterValue(row) {
   if (!row || !FILTER_KEYS.includes(row.key)) return undefined;
   if (row.key === "success") {
@@ -156,6 +170,8 @@ export function rowToFilterValue(row) {
     return undefined;
   }
   const op = FILTER_OPERATORS.includes(row.op) ? row.op : "eq";
+  const stored = storedOperand(row, op);
+  if (stored) return op === "eq" ? stored.operand : { [op]: stored.operand };
   if (isListOperator(op)) {
     const values = splitInList(row.value);
     if (values.length === 0) return undefined;
@@ -169,6 +185,8 @@ export function rowToFilterValue(row) {
 // One condition as the operator object used inside an array value.
 function conditionToFilterObject(row) {
   const op = FILTER_OPERATORS.includes(row.op) ? row.op : "eq";
+  const stored = storedOperand(row, op);
+  if (stored) return { [op]: stored.operand };
   if (isListOperator(op)) return { [op]: splitInList(row.value) };
   return { [op]: typeof row.value === "string" ? row.value.trim() : "" };
 }
@@ -245,15 +263,22 @@ function parseStoredCondition(item) {
     if (!Array.isArray(operand) || !operand.every((value) => typeof value === "string")) {
       return null;
     }
-    return { op, value: operand.join(", ") };
+    return { op, value: operand.join(", "), operand };
   }
   if (typeof operand !== "string") return null;
-  return { op, value: operand };
+  return { op, value: operand, operand };
 }
 
 // Splits a stored filter into editable rows plus keys to preserve verbatim.
 // Values it cannot represent (unknown operators, wrong types) are preserved.
 export function rowsFromFilter(filter, nextId = () => "") {
+  const loaded = (key, { op, value, operand }) => ({
+    id: nextId(),
+    key,
+    op,
+    value,
+    stored: { key, op, value, operand },
+  });
   const source = isPlainObject(filter) ? filter : {};
   const rows = [];
   const preserved = {};
@@ -271,7 +296,7 @@ export function rowsFromFilter(filter, nextId = () => "") {
       continue;
     }
     if (typeof value === "string") {
-      rows.push(makeFilterRow(key, value, nextId()));
+      rows.push(loaded(key, { op: "eq", value, operand: value }));
       continue;
     }
     if (Array.isArray(value)) {
@@ -285,14 +310,14 @@ export function rowsFromFilter(filter, nextId = () => "") {
         continue;
       }
       for (const condition of conditions) {
-        rows.push({ id: nextId(), key, op: condition.op, value: condition.value, array: true });
+        rows.push({ ...loaded(key, condition), array: true });
       }
       continue;
     }
     if (isPlainObject(value)) {
       const condition = parseStoredCondition(value);
       if (condition) {
-        rows.push({ id: nextId(), key, op: condition.op, value: condition.value });
+        rows.push(loaded(key, condition));
       } else {
         preserved[key] = value;
       }
@@ -343,9 +368,8 @@ export function filterSummaryParts(filter, opLabel = defaultOperatorLabel, andLa
       if (entries.length === 1) {
         const [op, operand] = entries[0];
         if (isListOperator(op) && Array.isArray(operand)) {
-          parts.push(
-            key + (op === "in" ? " in (" : " not in (") + operand.map((item) => String(item)).join(", ") + ")"
-          );
+          const label = op === "in" ? "in" : op === "not_in" ? "not in" : opLabel(op);
+          parts.push(key + " " + label + " (" + operand.map((item) => String(item)).join(", ") + ")");
           continue;
         }
         if (typeof operand === "string") {
