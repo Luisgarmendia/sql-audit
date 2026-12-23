@@ -42,6 +42,10 @@ type serverWhere struct {
 // documented N” form, so patterns with non-ASCII characters stay agent-side
 // rather than risk a code-page conversion widening the filter.
 func auditClause(r store.ExclusionRule) (clause, reason string, ok bool) {
+	// One condition of several would hide more than the rule does.
+	if len(r.Conditions) > 1 {
+		return "", "combined rules are filtered by the agent", false
+	}
 	if !store.ServerSideExclusionField(r.Field) {
 		return "", r.Field + " is filtered by the agent", false
 	}
@@ -76,6 +80,16 @@ func auditClause(r store.ExclusionRule) (clause, reason string, ok bool) {
 		return "", "malformed schema.object pattern", false
 	}
 	return "(schema_name = '' OR object_name = '' OR " + like("schema_name", schema) + " OR " + like("object_name", object) + ")", "", true
+}
+
+// exclusionLabel names a rule in the script comments.
+func exclusionLabel(r store.ExclusionRule) string {
+	conds := r.AllConditions()
+	parts := make([]string, len(conds))
+	for i, c := range conds {
+		parts[i] = c.Field + " " + c.Pattern
+	}
+	return strings.Join(parts, " AND ")
 }
 
 // buildServerWhere merges the per-request exclude_principals (first, always
@@ -115,7 +129,7 @@ func buildServerWhere(inst Instance, excludePrincipals string, rules []store.Exc
 		if !r.Enabled || (r.InstanceID != nil && *r.InstanceID != inst.ID) {
 			continue
 		}
-		label := r.Field + " " + r.Pattern
+		label := exclusionLabel(r)
 		clause, reason, ok := auditClause(r)
 		if ok && !add(clause, label) {
 			ok, reason = false, "the predicate would exceed the "+fmt.Sprint(maxAuditPredicateLen)+" character limit"

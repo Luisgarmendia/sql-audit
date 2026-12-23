@@ -522,6 +522,7 @@ impl Reporter {
                         instance_id = %self.cfg.instance_id,
                         field = %rule.field,
                         pattern = %rule.pattern,
+                        conditions = ?rule.conditions,
                         "exclusion rule"
                     );
                 }

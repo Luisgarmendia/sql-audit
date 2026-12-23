@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -18,6 +20,11 @@ const (
 
 	// MaxExclusionPatternLen is the maximum pattern length in characters.
 	MaxExclusionPatternLen = 256
+	// MaxExclusionParams is the number of conditions the enabled rules one
+	// instance receives may add up to. The agent binds one SQL parameter per
+	// condition and SQL Server allows 2100 per query; the rest is left to the
+	// poll itself. The agent applies the same number.
+	MaxExclusionParams = 2000
 	// ExclusionPreviewSamples caps the samples returned by PreviewExclusion.
 	ExclusionPreviewSamples = 5
 )
@@ -33,7 +40,7 @@ var (
 
 // ExclusionFields lists the fields a rule can match, in the order suggestions
 // are reported.
-var ExclusionFields = []string{"principal", "database", "action", "object", "client_host", "application"}
+var ExclusionFields = []string{"principal", "database", "action", "object", "client_host", "application", "host_name"}
 
 // exclusionColumns maps a rule field to its audit_events column.
 var exclusionColumns = map[string]string{
@@ -43,26 +50,49 @@ var exclusionColumns = map[string]string{
 	"object":      "object_name",
 	"client_host": "client_host",
 	"application": "application_name",
+	"host_name":   "host_name",
 }
 
-// ExclusionRule is one noise-exclusion rule. InstanceID is nil for global rules.
+// ExclusionCondition is one field and glob pattern.
+type ExclusionCondition struct {
+	Field   string `json:"field"`
+	Pattern string `json:"pattern"`
+}
+
+// ExclusionRule is one noise-exclusion rule. InstanceID is nil for global
+// rules. An event is excluded when every condition matches. A rule with one
+// condition also carries it in Field and Pattern; with more, both are empty.
 type ExclusionRule struct {
 	ID         string
 	Scope      string
 	InstanceID *string
 	Field      string
 	Pattern    string
+	Conditions []ExclusionCondition
 	Enabled    bool
 	Note       string
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
+	CreatedBy  string
+	UpdatedBy  string
 }
 
-// ExclusionPatch holds the optional changes UpdateExclusion applies.
+// AllConditions returns the rule's conditions, whichever form it was built in.
+func (r ExclusionRule) AllConditions() []ExclusionCondition {
+	if len(r.Conditions) > 0 {
+		return r.Conditions
+	}
+	return []ExclusionCondition{{Field: r.Field, Pattern: r.Pattern}}
+}
+
+// ExclusionPatch holds the optional changes UpdateExclusion applies. Actor is
+// who makes them.
 type ExclusionPatch struct {
-	Pattern *string
-	Enabled *bool
-	Note    *string
+	Pattern    *string
+	Conditions *[]ExclusionCondition
+	Enabled    *bool
+	Note       *string
+	Actor      string
 }
 
 // ExclusionSample is one matching value of a previewed field with its event count.
@@ -71,12 +101,54 @@ type ExclusionSample struct {
 	Count int64
 }
 
-// ExclusionPreview is the effect a pattern would have over stored events.
-type ExclusionPreview struct {
+// ExclusionConditionCount is how many events one condition matches on its own.
+type ExclusionConditionCount struct {
+	Field   string
+	Pattern string
 	Matched int64
-	Total   int64
-	Range   string
-	Samples []ExclusionSample
+}
+
+// Warning codes of an ExclusionPreview.
+const (
+	ExclusionWarnFailedLogins      = "failed_logins"
+	ExclusionWarnPermissionChanges = "permission_changes"
+	ExclusionWarnAuditChanges      = "audit_changes"
+	// ExclusionWarnAdminAccount: every event of an account that has
+	// administrative (admin or permission) events would be hidden.
+	ExclusionWarnAdminAccount = "admin_account"
+	// ExclusionWarnMatchesAnyValue: a condition's pattern matches anything,
+	// empty values included ("*").
+	ExclusionWarnMatchesAnyValue = "matches_any_value"
+)
+
+// ExclusionWarning says what a rule would hide that needs attention. Accounts
+// is set for ExclusionWarnAdminAccount, Fields for
+// ExclusionWarnMatchesAnyValue.
+type ExclusionWarning struct {
+	Code     string
+	Count    int64
+	Accounts []string
+	Fields   []string
+}
+
+// ExclusionAlarmRule is an enabled alarm rule that would lose Events events.
+type ExclusionAlarmRule struct {
+	ID     string
+	Name   string
+	Events int64
+}
+
+// ExclusionPreview is the effect a rule would have over stored events. Samples
+// are the matched values of a one-condition rule; Events are the newest matched.
+type ExclusionPreview struct {
+	Matched    int64
+	Total      int64
+	Range      string
+	Samples    []ExclusionSample
+	Conditions []ExclusionConditionCount
+	Events     []Event
+	Warnings   []ExclusionWarning
+	AlarmRules []ExclusionAlarmRule
 }
 
 // ExclusionSuggestion is one noisy value; Excluded is true when an enabled
@@ -236,9 +308,9 @@ func GlobToAuditLike(pattern string) string {
 }
 
 // ServerSideExclusionField reports whether rules on field can be pushed into
-// the SQL Server audit WHERE predicate. client_host and action stay in the
-// agent: host_name is not reliably populated for every event and action is
-// matched against the agent's own canonical action names.
+// the SQL Server audit WHERE predicate. client_host, host_name and action stay
+// in the agent: host_name is not reliably populated for every event and action
+// is matched against the agent's own canonical action names.
 func ServerSideExclusionField(field string) bool {
 	switch field {
 	case "principal", "database", "application", "object":
@@ -254,7 +326,43 @@ func validateExclusionField(field string) error {
 	return nil
 }
 
-func validateExclusionRule(r ExclusionRule) error {
+// normalizeExclusion validates the conditions of r, given either as Field and
+// Pattern or as Conditions, and returns r in the form ExclusionRule documents.
+func normalizeExclusion(r ExclusionRule) (ExclusionRule, error) {
+	if len(r.Conditions) > 0 && (r.Field != "" || r.Pattern != "") {
+		return r, invalidExclusion("use either field and pattern or conditions")
+	}
+	conds := r.AllConditions()
+	if len(conds) > MaxExclusionParams {
+		return r, invalidExclusion("a rule may hold at most %d conditions (SQL Server query parameters), this one has %d", MaxExclusionParams, len(conds))
+	}
+	seen := make(map[ExclusionCondition]bool, len(conds))
+	for i, c := range conds {
+		err := validateExclusionField(c.Field)
+		if err == nil {
+			err = ValidateExclusionPattern(c.Pattern)
+		}
+		if err != nil {
+			if len(conds) > 1 {
+				return r, fmt.Errorf("condition %d: %w", i+1, err)
+			}
+			return r, err
+		}
+		key := ExclusionCondition{c.Field, strings.TrimSpace(c.Pattern)}
+		if seen[key] {
+			return r, invalidExclusion("condition %d repeats %s %s", i+1, c.Field, c.Pattern)
+		}
+		seen[key] = true
+	}
+	r.Conditions = conds
+	r.Field, r.Pattern = "", ""
+	if len(conds) == 1 {
+		r.Field, r.Pattern = conds[0].Field, conds[0].Pattern
+	}
+	return r, nil
+}
+
+func validateExclusionScope(r ExclusionRule) error {
 	switch r.Scope {
 	case ExclusionScopeGlobal:
 		if r.InstanceID != nil {
@@ -267,18 +375,82 @@ func validateExclusionRule(r ExclusionRule) error {
 	default:
 		return invalidExclusion("scope must be global or instance")
 	}
-	if err := validateExclusionField(r.Field); err != nil {
-		return err
-	}
-	return ValidateExclusionPattern(r.Pattern)
+	return nil
 }
 
-const exclusionCols = `id, scope, instance_id, field, pattern, enabled, note, created_at, updated_at`
+// A condition on a value the event does not have never matches, with one
+// exception kept from before conditions existed: a one-condition rule on any
+// field but host_name reads an absent value as empty text, so "*" matches it.
+// An action is never absent. Values and patterns are compared trimmed, as the
+// agent does.
+func exclusionNeedsValue(field string, combined bool) bool {
+	return field != "action" && (combined || field == "host_name")
+}
+
+func exclusionConditionMatches(c ExclusionCondition, value string, combined bool) bool {
+	v, p := strings.Trim(value, " "), strings.TrimSpace(c.Pattern)
+	if v == "" && exclusionNeedsValue(c.Field, combined) {
+		return false
+	}
+	if GlobMatch(p, v) {
+		return true
+	}
+	// The agent also tests the bare name of "schema.object".
+	for i := 0; c.Field == "object" && i < len(v); i++ {
+		if v[i] == '.' && GlobMatch(p, v[i+1:]) {
+			return true
+		}
+	}
+	return false
+}
+
+// excludesValue reports whether r hides every event whose field is value,
+// which needs all of its conditions to be on that field.
+func (r ExclusionRule) excludesValue(field, value string) bool {
+	conds := r.AllConditions()
+	for _, c := range conds {
+		if c.Field != field || !exclusionConditionMatches(c, value, len(conds) > 1) {
+			return false
+		}
+	}
+	return true
+}
+
+// exclusionConditionSQL is exclusionConditionMatches over audit_events. The
+// column comes from exclusionColumns, never from user input.
+func exclusionConditionSQL(c ExclusionCondition, combined bool) (string, []any) {
+	col := "TRIM(COALESCE(" + exclusionColumns[c.Field] + ", ''))"
+	like := GlobToLike(strings.TrimSpace(c.Pattern))
+	test, args := col+` LIKE ? ESCAPE '\'`, []any{like}
+	if c.Field == "object" {
+		test, args = "("+test+" OR "+test+")", []any{like, "%." + like}
+	}
+	if exclusionNeedsValue(c.Field, combined) {
+		test = "(" + col + " <> '' AND " + test + ")"
+	}
+	return test, args
+}
+
+// joinAnd ANDs parts as a balanced tree: a flat chain of 1000 terms exceeds
+// SQLite's expression depth limit.
+func joinAnd(parts []string) string {
+	if len(parts) == 1 {
+		return parts[0]
+	}
+	return "(" + joinAnd(parts[:len(parts)/2]) + " AND " + joinAnd(parts[len(parts)/2:]) + ")"
+}
+
+const exclusionCols = `id, scope, instance_id, field, pattern, enabled, note, created_at, updated_at, conditions, created_by, updated_by`
 
 // CreateExclusion validates and stores r (ID and timestamps are assigned) and
-// returns the stored rule. An unknown instance yields ErrExclusionInstanceNotFound.
+// returns the stored rule. r.CreatedBy is who creates it. An unknown instance
+// yields ErrExclusionInstanceNotFound.
 func (s *Store) CreateExclusion(ctx context.Context, r ExclusionRule, now time.Time) (ExclusionRule, error) {
-	if err := validateExclusionRule(r); err != nil {
+	if err := validateExclusionScope(r); err != nil {
+		return ExclusionRule{}, err
+	}
+	r, err := normalizeExclusion(r)
+	if err != nil {
 		return ExclusionRule{}, err
 	}
 	if r.Scope == ExclusionScopeInstance {
@@ -296,27 +468,142 @@ func (s *Store) CreateExclusion(ctx context.Context, r ExclusionRule, now time.T
 	}
 	r.ID = id
 	r.CreatedAt, r.UpdatedAt = now.UTC(), now.UTC()
-	ts := r.CreatedAt.Format(timeLayout)
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO exclusion_rules (`+exclusionCols+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.ID, r.Scope, r.InstanceID, r.Field, r.Pattern, r.Enabled, r.Note, ts, ts); err != nil {
+	r.UpdatedBy = r.CreatedBy
+	err = s.changeExclusion(ctx, "create", r, r.CreatedBy, r.UpdatedAt, func(tx *sql.Tx) error {
+		if r.Enabled {
+			if err := checkExclusionBudget(ctx, tx, r); err != nil {
+				return err
+			}
+		}
+		stored, err := storedConditions(r)
+		if err != nil {
+			return err
+		}
+		ts := r.CreatedAt.Format(timeLayout)
+		_, err = tx.ExecContext(ctx, `INSERT INTO exclusion_rules (`+exclusionCols+`)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			r.ID, r.Scope, r.InstanceID, r.Field, r.Pattern, r.Enabled, r.Note, ts, ts, stored, r.CreatedBy, r.UpdatedBy)
+		return err
+	})
+	if err != nil {
 		return ExclusionRule{}, fmt.Errorf("create exclusion %s: %w", r.ID, err)
 	}
 	return r, nil
 }
 
+// storedConditions is the conditions column: empty for a one-condition rule,
+// which lives in field and pattern.
+func storedConditions(r ExclusionRule) (string, error) {
+	if len(r.Conditions) < 2 {
+		return "", nil
+	}
+	b, err := json.Marshal(r.Conditions)
+	if err != nil {
+		return "", fmt.Errorf("encode conditions of exclusion %s: %w", r.ID, err)
+	}
+	return string(b), nil
+}
+
+// changeExclusion runs write and records who made the change, atomically.
+func (s *Store) changeExclusion(ctx context.Context, action string, r ExclusionRule, actor string, at time.Time, write func(*sql.Tx) error) error {
+	snapshot, err := json.Marshal(struct {
+		Scope      string               `json:"scope"`
+		InstanceID *string              `json:"instance_id"`
+		Conditions []ExclusionCondition `json:"conditions"`
+		Enabled    bool                 `json:"enabled"`
+		Note       string               `json:"note"`
+	}{r.Scope, r.InstanceID, r.AllConditions(), r.Enabled, r.Note})
+	if err != nil {
+		return fmt.Errorf("encode exclusion %s: %w", r.ID, err)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := write(tx); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO exclusion_rule_changes (rule_id, action, actor, at, rule) VALUES (?, ?, ?, ?, ?)`,
+		r.ID, action, actor, at.UTC().Format(timeLayout), string(snapshot)); err != nil {
+		return fmt.Errorf("record change: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit: %w", err)
+	}
+	return nil
+}
+
+// checkExclusionBudget rejects enabling r when an instance would then receive
+// more than MaxExclusionParams conditions. A global rule reaches every
+// instance, so it is counted against the fullest one.
+func checkExclusionBudget(ctx context.Context, tx *sql.Tx, r ExclusionRule) error {
+	rows, err := tx.QueryContext(ctx, `SELECT instance_id, conditions FROM exclusion_rules WHERE enabled = 1 AND id <> ?`, r.ID)
+	if err != nil {
+		return fmt.Errorf("count exclusion conditions: %w", err)
+	}
+	defer rows.Close()
+	global, per := 0, map[string]int{}
+	for rows.Next() {
+		var (
+			inst   sql.NullString
+			stored string
+		)
+		if err := rows.Scan(&inst, &stored); err != nil {
+			return fmt.Errorf("count exclusion conditions: %w", err)
+		}
+		n := 1
+		if stored != "" {
+			var conds []ExclusionCondition
+			if err := json.Unmarshal([]byte(stored), &conds); err != nil {
+				return fmt.Errorf("decode exclusion conditions: %w", err)
+			}
+			n = len(conds)
+		}
+		if inst.Valid {
+			per[inst.String] += n
+		} else {
+			global += n
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("count exclusion conditions: %w", err)
+	}
+	used := global
+	if r.InstanceID != nil {
+		used += per[*r.InstanceID]
+	} else {
+		most := 0
+		for _, n := range per {
+			most = max(most, n)
+		}
+		used += most
+	}
+	if need := len(r.AllConditions()); used+need > MaxExclusionParams {
+		return invalidExclusion("too many exclusion conditions for one SQL Server query: %d of %d are already used by the enabled rules, %d available, this rule needs %d",
+			used, MaxExclusionParams, max(MaxExclusionParams-used, 0), need)
+	}
+	return nil
+}
+
 func scanExclusion(sc interface{ Scan(...any) error }) (ExclusionRule, error) {
 	var (
-		r        ExclusionRule
-		inst     sql.NullString
-		cre, upd string
+		r                ExclusionRule
+		inst             sql.NullString
+		cre, upd, stored string
 	)
-	if err := sc.Scan(&r.ID, &r.Scope, &inst, &r.Field, &r.Pattern, &r.Enabled, &r.Note, &cre, &upd); err != nil {
+	if err := sc.Scan(&r.ID, &r.Scope, &inst, &r.Field, &r.Pattern, &r.Enabled, &r.Note, &cre, &upd,
+		&stored, &r.CreatedBy, &r.UpdatedBy); err != nil {
 		return ExclusionRule{}, err
 	}
 	if inst.Valid {
 		v := inst.String
 		r.InstanceID = &v
+	}
+	if stored == "" {
+		r.Conditions = r.AllConditions()
+	} else if err := json.Unmarshal([]byte(stored), &r.Conditions); err != nil {
+		return ExclusionRule{}, fmt.Errorf("decode conditions of exclusion %s: %w", r.ID, err)
 	}
 	var err error
 	if r.CreatedAt, err = time.Parse(timeLayout, cre); err != nil {
@@ -376,17 +663,34 @@ func (s *Store) GetExclusion(ctx context.Context, id string) (ExclusionRule, err
 }
 
 // UpdateExclusion applies the non-nil fields of p to the rule and returns it.
-// Scope, instance and field are immutable. An invalid pattern leaves the rule unchanged.
+// Scope and instance are immutable; Pattern is for one-condition rules, while
+// Conditions replaces them all. A rejected change leaves the rule unchanged.
 func (s *Store) UpdateExclusion(ctx context.Context, id string, p ExclusionPatch, now time.Time) (ExclusionRule, error) {
 	r, err := s.GetExclusion(ctx, id)
 	if err != nil {
 		return ExclusionRule{}, err
 	}
-	if p.Pattern != nil {
+	wasEnabled, had := r.Enabled, len(r.Conditions)
+	switch {
+	case p.Pattern != nil && p.Conditions != nil:
+		return ExclusionRule{}, invalidExclusion("use either pattern or conditions")
+	case p.Pattern != nil:
+		if had > 1 {
+			return ExclusionRule{}, invalidExclusion("this rule has several conditions; change them with conditions")
+		}
 		if err := ValidateExclusionPattern(*p.Pattern); err != nil {
 			return ExclusionRule{}, err
 		}
 		r.Pattern = *p.Pattern
+		r.Conditions = []ExclusionCondition{{Field: r.Field, Pattern: r.Pattern}}
+	case p.Conditions != nil:
+		if len(*p.Conditions) == 0 {
+			return ExclusionRule{}, invalidExclusion("conditions must not be empty")
+		}
+		r.Field, r.Pattern, r.Conditions = "", "", *p.Conditions
+		if r, err = normalizeExclusion(r); err != nil {
+			return ExclusionRule{}, err
+		}
 	}
 	if p.Enabled != nil {
 		r.Enabled = *p.Enabled
@@ -394,19 +698,38 @@ func (s *Store) UpdateExclusion(ctx context.Context, id string, p ExclusionPatch
 	if p.Note != nil {
 		r.Note = *p.Note
 	}
-	r.UpdatedAt = now.UTC()
-	res, err := s.db.ExecContext(ctx, `UPDATE exclusion_rules SET pattern = ?, enabled = ?, note = ?, updated_at = ? WHERE id = ?`,
-		r.Pattern, r.Enabled, r.Note, r.UpdatedAt.Format(timeLayout), id)
-	if err := requireExclusionRow(res, err, "update exclusion "+id); err != nil {
+	r.UpdatedAt, r.UpdatedBy = now.UTC(), p.Actor
+	err = s.changeExclusion(ctx, "update", r, p.Actor, r.UpdatedAt, func(tx *sql.Tx) error {
+		if r.Enabled && (!wasEnabled || len(r.Conditions) > had) {
+			if err := checkExclusionBudget(ctx, tx, r); err != nil {
+				return err
+			}
+		}
+		stored, err := storedConditions(r)
+		if err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE exclusion_rules SET field = ?, pattern = ?, conditions = ?, enabled = ?, note = ?, updated_at = ?, updated_by = ? WHERE id = ?`,
+			r.Field, r.Pattern, stored, r.Enabled, r.Note, r.UpdatedAt.Format(timeLayout), r.UpdatedBy, id)
+		return requireExclusionRow(res, err, "update exclusion "+id)
+	})
+	if err != nil {
 		return ExclusionRule{}, err
 	}
 	return r, nil
 }
 
-// DeleteExclusion removes the rule with id, or returns ErrExclusionNotFound.
-func (s *Store) DeleteExclusion(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM exclusion_rules WHERE id = ?`, id)
-	return requireExclusionRow(res, err, "delete exclusion "+id)
+// DeleteExclusion removes the rule with id on behalf of actor, or returns
+// ErrExclusionNotFound.
+func (s *Store) DeleteExclusion(ctx context.Context, id, actor string, now time.Time) error {
+	r, err := s.GetExclusion(ctx, id)
+	if err != nil {
+		return err
+	}
+	return s.changeExclusion(ctx, "delete", r, actor, now, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `DELETE FROM exclusion_rules WHERE id = ?`, id)
+		return requireExclusionRow(res, err, "delete exclusion "+id)
+	})
 }
 
 func requireExclusionRow(res sql.Result, err error, what string) error {
@@ -474,15 +797,15 @@ func (s *Store) topValues(ctx context.Context, column, where string, args []any,
 	return out, nil
 }
 
-// PreviewExclusion counts the stored events of the range (scoped to
-// instanceID when non-empty) whose field matches pattern, with up to
-// ExclusionPreviewSamples matching values and their counts. The match runs in
-// SQL (LIKE ... ESCAPE) so events are never loaded.
-func (s *Store) PreviewExclusion(ctx context.Context, field, pattern, instanceID, rng string, now time.Time) (ExclusionPreview, error) {
-	if err := validateExclusionField(field); err != nil {
-		return ExclusionPreview{}, err
-	}
-	if err := ValidateExclusionPattern(pattern); err != nil {
+// exclusionCountBatch is how many conditions one counting query evaluates.
+const exclusionCountBatch = 200
+
+// PreviewExclusion reports what a rule (Field and Pattern, or Conditions)
+// would hide among the stored events of the range, scoped to instanceID when
+// non-empty. Matching runs in SQL so events are never loaded.
+func (s *Store) PreviewExclusion(ctx context.Context, rule ExclusionRule, instanceID, rng string, now time.Time) (ExclusionPreview, error) {
+	rule, err := normalizeExclusion(rule)
+	if err != nil {
 		return ExclusionPreview{}, err
 	}
 	rng, where, args, err := exclusionWindow(rng, instanceID, now)
@@ -493,18 +816,190 @@ func (s *Store) PreviewExclusion(ctx context.Context, field, pattern, instanceID
 	if err != nil {
 		return ExclusionPreview{}, err
 	}
-	col := exclusionColumns[field]
-	matchWhere := where + ` AND ` + col + ` LIKE ? ESCAPE '\'`
-	matchArgs := append(append([]any{}, args...), GlobToLike(pattern))
-	matched, err := s.countEvents(ctx, matchWhere, matchArgs)
-	if err != nil {
+	combined := len(rule.Conditions) > 1
+	parts := make([]string, len(rule.Conditions))
+	partArgs := make([][]any, len(rule.Conditions))
+	var matchArgs []any
+	for i, c := range rule.Conditions {
+		parts[i], partArgs[i] = exclusionConditionSQL(c, combined)
+		matchArgs = append(matchArgs, partArgs[i]...)
+	}
+	match := joinAnd(parts)
+	out := ExclusionPreview{Total: total, Range: rng, Samples: []ExclusionSample{}}
+	matchWhere := where + ` AND ` + match
+	whereArgs := append(append([]any{}, args...), matchArgs...)
+	if out.Matched, err = s.countEvents(ctx, matchWhere, whereArgs); err != nil {
 		return ExclusionPreview{}, err
 	}
-	samples, err := s.topValues(ctx, col, matchWhere, matchArgs, ExclusionPreviewSamples)
-	if err != nil {
+	if out.Conditions, err = s.countExclusionConditions(ctx, rule.Conditions, parts, partArgs, where, args); err != nil {
 		return ExclusionPreview{}, err
 	}
-	return ExclusionPreview{Matched: matched, Total: total, Range: rng, Samples: samples}, nil
+	if !combined {
+		col := exclusionColumns[rule.Field]
+		if out.Samples, err = s.topValues(ctx, col, matchWhere, whereArgs, ExclusionPreviewSamples); err != nil {
+			return ExclusionPreview{}, err
+		}
+	}
+	if out.Events, err = s.exclusionEvents(ctx, matchWhere, whereArgs); err != nil {
+		return ExclusionPreview{}, err
+	}
+	if out.Warnings, err = s.exclusionWarnings(ctx, match, matchArgs, where, args); err != nil {
+		return ExclusionPreview{}, err
+	}
+	wide := ExclusionWarning{Code: ExclusionWarnMatchesAnyValue, Count: out.Matched}
+	for _, c := range rule.Conditions {
+		if GlobMatch(strings.TrimSpace(c.Pattern), "") && !slices.Contains(wide.Fields, c.Field) {
+			wide.Fields = append(wide.Fields, c.Field)
+		}
+	}
+	if len(wide.Fields) > 0 {
+		out.Warnings = append(out.Warnings, wide)
+	}
+	if out.AlarmRules, err = s.exclusionAlarmRules(ctx, rng, match, matchArgs, instanceID, now); err != nil {
+		return ExclusionPreview{}, err
+	}
+	return out, nil
+}
+
+// countExclusionConditions counts each condition on its own, several per pass
+// over the range.
+func (s *Store) countExclusionConditions(ctx context.Context, conds []ExclusionCondition, parts []string, partArgs [][]any, where string, args []any) ([]ExclusionConditionCount, error) {
+	out := make([]ExclusionConditionCount, len(conds))
+	for from := 0; from < len(conds); from += exclusionCountBatch {
+		to := min(from+exclusionCountBatch, len(conds))
+		var (
+			columns []string
+			qargs   []any
+			dest    []any
+		)
+		for i := from; i < to; i++ {
+			out[i] = ExclusionConditionCount{Field: conds[i].Field, Pattern: conds[i].Pattern}
+			columns = append(columns, "COALESCE(SUM("+parts[i]+"), 0)")
+			qargs = append(qargs, partArgs[i]...)
+			dest = append(dest, &out[i].Matched)
+		}
+		if err := s.db.QueryRowContext(ctx, `SELECT `+strings.Join(columns, ", ")+` FROM audit_events WHERE `+where,
+			append(qargs, args...)...).Scan(dest...); err != nil {
+			return nil, fmt.Errorf("count exclusion conditions: %w", err)
+		}
+	}
+	return out, nil
+}
+
+func (s *Store) exclusionEvents(ctx context.Context, where string, args []any) ([]Event, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+eventColumns+` FROM audit_events WHERE `+where+
+		` ORDER BY occurred_at DESC, sequence_no DESC LIMIT ?`, append(append([]any{}, args...), ExclusionPreviewSamples)...)
+	if err != nil {
+		return nil, fmt.Errorf("sample excluded events: %w", err)
+	}
+	defer rows.Close()
+	out := []Event{}
+	for rows.Next() {
+		e, err := scanEvent(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan excluded event: %w", err)
+		}
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate excluded events: %w", err)
+	}
+	return out, nil
+}
+
+func (s *Store) exclusionWarnings(ctx context.Context, match string, matchArgs []any, where string, args []any) ([]ExclusionWarning, error) {
+	var failed, permission, audit int64
+	if err := s.db.QueryRowContext(ctx, `SELECT
+		COALESCE(SUM(action = 'LOGIN_FAILED' OR (category = 'login' AND success = 0)), 0),
+		COALESCE(SUM(category = 'permission'), 0),
+		COALESCE(SUM(action LIKE '%AUDIT%' AND action <> 'USER_DEFINED_AUDIT'), 0)
+		FROM audit_events WHERE `+where+` AND `+match,
+		append(append([]any{}, args...), matchArgs...)...).Scan(&failed, &permission, &audit); err != nil {
+		return nil, fmt.Errorf("count hidden sensitive events: %w", err)
+	}
+	out := []ExclusionWarning{}
+	for _, w := range []ExclusionWarning{
+		{Code: ExclusionWarnFailedLogins, Count: failed},
+		{Code: ExclusionWarnPermissionChanges, Count: permission},
+		{Code: ExclusionWarnAuditChanges, Count: audit},
+	} {
+		if w.Count > 0 {
+			out = append(out, w)
+		}
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT principal, COUNT(*) FROM audit_events WHERE `+where+
+		` AND principal <> '' GROUP BY principal HAVING SUM(`+match+`) = COUNT(*)
+		AND SUM(category IN ('admin', 'permission')) > 0 ORDER BY principal`,
+		append(append([]any{}, args...), matchArgs...)...)
+	if err != nil {
+		return nil, fmt.Errorf("find hidden administrators: %w", err)
+	}
+	defer rows.Close()
+	admin := ExclusionWarning{Code: ExclusionWarnAdminAccount}
+	for rows.Next() {
+		var (
+			name string
+			n    int64
+		)
+		if err := rows.Scan(&name, &n); err != nil {
+			return nil, fmt.Errorf("scan hidden administrator: %w", err)
+		}
+		admin.Accounts = append(admin.Accounts, name)
+		admin.Count += n
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate hidden administrators: %w", err)
+	}
+	if len(admin.Accounts) > 0 {
+		out = append(out, admin)
+	}
+	return out, nil
+}
+
+// exclusionAlarmRules lists the enabled alarm rules that count events of the
+// range which the exclusion would hide.
+func (s *Store) exclusionAlarmRules(ctx context.Context, rng, match string, matchArgs []any, instanceID string, now time.Time) ([]ExclusionAlarmRule, error) {
+	rules, err := s.ListRules(ctx)
+	if err != nil {
+		return nil, err
+	}
+	zoneName, err := s.LoadTimeZone(ctx)
+	if err != nil {
+		return nil, err
+	}
+	zone, err := time.LoadLocation(zoneName)
+	if err != nil {
+		return nil, fmt.Errorf("load time zone %q: %w", zoneName, err)
+	}
+	from := now.UTC().Add(-dashboardRanges[rng].span)
+	out := []ExclusionAlarmRule{}
+	for _, r := range rules {
+		if !r.Enabled {
+			continue
+		}
+		r.TimeZone = zone
+		if r.FirstSeen != nil {
+			if r.history, err = s.firstSeenHistory(ctx, r); err != nil {
+				return nil, fmt.Errorf("alarm rule %s: %w", r.ID, err)
+			}
+		}
+		// The upper bound is exclusive; include an event at now, as the totals do.
+		conds, args, err := s.ruleConditions(ctx, r, from, now.UTC().Add(time.Nanosecond))
+		if err != nil {
+			return nil, fmt.Errorf("alarm rule %s: %w", r.ID, err)
+		}
+		if instanceID != "" {
+			conds, args = append(conds, "instance_id = ?"), append(args, instanceID)
+		}
+		n, err := s.countEvents(ctx, strings.Join(conds, " AND ")+" AND "+match, append(args, matchArgs...))
+		if err != nil {
+			return nil, fmt.Errorf("alarm rule %s: %w", r.ID, err)
+		}
+		if n > 0 {
+			out = append(out, ExclusionAlarmRule{ID: r.ID, Name: r.Name, Events: n})
+		}
+	}
+	return out, nil
 }
 
 // SuggestExclusions returns, per field, the DashboardTopLimit noisiest values
@@ -533,7 +1028,7 @@ func (s *Store) SuggestExclusions(ctx context.Context, instanceID, rng string, n
 		for _, v := range vals {
 			sg := ExclusionSuggestion{Value: v.Value, Count: v.Count}
 			for _, r := range rules {
-				if r.Field == field && GlobMatch(r.Pattern, v.Value) {
+				if r.excludesValue(field, v.Value) {
 					sg.Excluded = true
 					break
 				}

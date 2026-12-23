@@ -10,7 +10,7 @@ For the version after 0.1.43.
 - **S6 Safety**: excluded events never leave SQL Server, so they cannot be recovered. Who created or changed a rule and when is recorded. Alerts whose events a rule would hide are named before saving.
 
 ## Tasks
-- [ ] T1 S1-S4, S6 proto, server and agent - worker + verifier - commit:
+- [x] T1 S1-S4, S6 proto, server and agent - worker + verifier - commit:
 - [ ] T2 S4-S5 web - worker - commit:
 - [ ] T3 S4-S5 desktop - worker - commit:
 

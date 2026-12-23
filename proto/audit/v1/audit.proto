@@ -137,10 +137,21 @@ message AuditConfig {
 // ExclusionRule drops matching events at the agent.
 message ExclusionRule {
   string id = 1;
-  // One of principal|database|action|object|client_host|application.
+  // One of principal|database|action|object|client_host|application|host_name.
+  // Empty, like pattern, when conditions is set.
   string field = 2;
   // Case-insensitive glob: * matches any run of characters, ? exactly one.
   string pattern = 3;
+  // Set for a rule with two or more conditions: an event is excluded only when
+  // every one matches, and a condition on a value the event does not have never
+  // matches. A field may repeat.
+  repeated ExclusionCondition conditions = 4;
+}
+
+// ExclusionCondition is one test of a combined exclusion rule.
+message ExclusionCondition {
+  string field = 1;
+  string pattern = 2;
 }
 
 message FetchConfigRequest {

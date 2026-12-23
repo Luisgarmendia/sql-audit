@@ -30,6 +30,7 @@ fn parse_test_exclusions(spec: &str) -> Vec<ExclusionRule> {
             id: format!("test-{i}"),
             field: field.trim().to_string(),
             pattern: pattern.trim().to_string(),
+            conditions: Vec::new(),
         })
         .collect()
 }

@@ -1,8 +1,12 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"mime"
 	"net/http"
 	"time"
 
@@ -14,8 +18,8 @@ type ExclusionStore interface {
 	CreateExclusion(ctx context.Context, r store.ExclusionRule, now time.Time) (store.ExclusionRule, error)
 	ListExclusions(ctx context.Context, instanceID string) ([]store.ExclusionRule, error)
 	UpdateExclusion(ctx context.Context, id string, p store.ExclusionPatch, now time.Time) (store.ExclusionRule, error)
-	DeleteExclusion(ctx context.Context, id string) error
-	PreviewExclusion(ctx context.Context, field, pattern, instanceID, rng string, now time.Time) (store.ExclusionPreview, error)
+	DeleteExclusion(ctx context.Context, id, actor string, now time.Time) error
+	PreviewExclusion(ctx context.Context, rule store.ExclusionRule, instanceID, rng string, now time.Time) (store.ExclusionPreview, error)
 	SuggestExclusions(ctx context.Context, instanceID, rng string, now time.Time) (store.ExclusionSuggestions, error)
 }
 
@@ -32,6 +36,11 @@ type exclusionResponse struct {
 	// ServerSide is true when the server-audit script can apply the rule in
 	// the SQL Server audit WHERE predicate.
 	ServerSide bool `json:"server_side"`
+	// Conditions always lists every condition; field and pattern are empty
+	// when there are several.
+	Conditions []store.ExclusionCondition `json:"conditions"`
+	CreatedBy  string                     `json:"created_by"`
+	UpdatedBy  string                     `json:"updated_by"`
 }
 
 func toExclusionResponse(r store.ExclusionRule) exclusionResponse {
@@ -39,6 +48,7 @@ func toExclusionResponse(r store.ExclusionRule) exclusionResponse {
 		ID: r.ID, Scope: r.Scope, InstanceID: r.InstanceID, Field: r.Field, Pattern: r.Pattern,
 		Enabled: r.Enabled, Note: r.Note, CreatedAt: formatTime(r.CreatedAt), UpdatedAt: formatTime(r.UpdatedAt),
 		ServerSide: store.ServerSideExclusionField(r.Field),
+		Conditions: r.AllConditions(), CreatedBy: r.CreatedBy, UpdatedBy: r.UpdatedBy,
 	}
 }
 
@@ -49,12 +59,16 @@ type createExclusionRequest struct {
 	Pattern    string  `json:"pattern"`
 	Enabled    *bool   `json:"enabled"`
 	Note       string  `json:"note"`
+	// Conditions replaces field and pattern.
+	Conditions []store.ExclusionCondition `json:"conditions"`
 }
 
 type patchExclusionRequest struct {
 	Pattern *string `json:"pattern"`
 	Enabled *bool   `json:"enabled"`
 	Note    *string `json:"note"`
+
+	Conditions *[]store.ExclusionCondition `json:"conditions"`
 }
 
 type previewExclusionRequest struct {
@@ -62,6 +76,42 @@ type previewExclusionRequest struct {
 	Pattern    string `json:"pattern"`
 	InstanceID string `json:"instance_id"`
 	Range      string `json:"range"`
+
+	Conditions []store.ExclusionCondition `json:"conditions"`
+}
+
+type exclusionConditionCountResponse struct {
+	Field   string `json:"field"`
+	Pattern string `json:"pattern"`
+	Matched int64  `json:"matched"`
+}
+
+type exclusionEventResponse struct {
+	ID              string  `json:"id"`
+	OccurredAt      string  `json:"occurred_at"`
+	InstanceID      string  `json:"instance_id"`
+	Category        string  `json:"category"`
+	Action          string  `json:"action"`
+	Success         bool    `json:"success"`
+	Principal       string  `json:"principal"`
+	DatabaseName    *string `json:"database_name"`
+	ObjectName      *string `json:"object_name"`
+	ClientHost      *string `json:"client_host"`
+	ApplicationName *string `json:"application_name"`
+	HostName        *string `json:"host_name"`
+}
+
+type exclusionWarningResponse struct {
+	Code     string   `json:"code"`
+	Count    int64    `json:"count"`
+	Accounts []string `json:"accounts,omitempty"`
+	Fields   []string `json:"fields,omitempty"`
+}
+
+type exclusionAlarmRuleResponse struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Events int64  `json:"events"`
 }
 
 type exclusionSampleResponse struct {
@@ -74,6 +124,11 @@ type previewExclusionResponse struct {
 	Total   int64                     `json:"total"`
 	Range   string                    `json:"range"`
 	Samples []exclusionSampleResponse `json:"samples"`
+
+	Conditions []exclusionConditionCountResponse `json:"conditions"`
+	Events     []exclusionEventResponse          `json:"events"`
+	Warnings   []exclusionWarningResponse        `json:"warnings"`
+	AlarmRules []exclusionAlarmRuleResponse      `json:"alarm_rules"`
 }
 
 type exclusionSuggestionResponse struct {
@@ -105,6 +160,46 @@ func (s *server) exclusionErr(w http.ResponseWriter, err error, logMsg string, a
 	}
 }
 
+// Bodies over maxCreateBodyBytes are accepted only for a list of conditions.
+// maxExclusionBodyBytes fits a rule with store.MaxExclusionParams conditions
+// of the longest pattern.
+const maxExclusionBodyBytes = 4 << 20
+
+// decodeExclusionBody is decodeJSONBody with room for long condition lists;
+// hasConditions reports whether v ended up with one.
+func decodeExclusionBody(w http.ResponseWriter, r *http.Request, v any, hasConditions func() bool) bool {
+	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mt != "application/json" {
+		writeError(w, http.StatusUnsupportedMediaType, "content type must be application/json")
+		return false
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxExclusionBodyBytes))
+	if err == nil {
+		dec := json.NewDecoder(bytes.NewReader(body))
+		dec.DisallowUnknownFields()
+		err = dec.Decode(v)
+	}
+	if err == nil && len(body) > maxCreateBodyBytes && !hasConditions() {
+		err = &http.MaxBytesError{Limit: maxCreateBodyBytes}
+	}
+	if err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
+			return false
+		}
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return false
+	}
+	return true
+}
+
+// actor names the authenticated caller, for the record of rule changes.
+func actor(r *http.Request) string {
+	p, _ := principalFrom(r)
+	return p.user.Username
+}
+
 func (s *server) handleExclusions(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -127,7 +222,7 @@ func (s *server) handleExclusions(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleCreateExclusion(w http.ResponseWriter, r *http.Request) {
 	var req createExclusionRequest
-	if !decodeJSONBody(w, r, &req) {
+	if !decodeExclusionBody(w, r, &req, func() bool { return len(req.Conditions) > 0 }) {
 		return
 	}
 	enabled := true
@@ -136,13 +231,13 @@ func (s *server) handleCreateExclusion(w http.ResponseWriter, r *http.Request) {
 	}
 	rule, err := s.store.CreateExclusion(r.Context(), store.ExclusionRule{
 		Scope: req.Scope, InstanceID: req.InstanceID, Field: req.Field, Pattern: req.Pattern,
-		Enabled: enabled, Note: req.Note,
+		Conditions: req.Conditions, Enabled: enabled, Note: req.Note, CreatedBy: actor(r),
 	}, time.Now())
 	if err != nil {
 		s.exclusionErr(w, err, "create exclusion failed")
 		return
 	}
-	s.log.Info("exclusion rule created", "rule_id", rule.ID)
+	s.log.Info("exclusion rule created", "rule_id", rule.ID, "user", actor(r))
 	writeJSON(w, http.StatusCreated, toExclusionResponse(rule))
 }
 
@@ -164,26 +259,28 @@ func (s *server) handleExclusionByID(w http.ResponseWriter, r *http.Request, id 
 	switch r.Method {
 	case http.MethodPatch:
 		var req patchExclusionRequest
-		if !decodeJSONBody(w, r, &req) {
+		if !decodeExclusionBody(w, r, &req, func() bool { return req.Conditions != nil }) {
 			return
 		}
-		if req.Pattern == nil && req.Enabled == nil && req.Note == nil {
-			writeError(w, http.StatusBadRequest, "pattern, enabled or note is required")
+		if req.Pattern == nil && req.Conditions == nil && req.Enabled == nil && req.Note == nil {
+			writeError(w, http.StatusBadRequest, "pattern, conditions, enabled or note is required")
 			return
 		}
 		rule, err := s.store.UpdateExclusion(r.Context(), id, store.ExclusionPatch{
-			Pattern: req.Pattern, Enabled: req.Enabled, Note: req.Note,
+			Pattern: req.Pattern, Conditions: req.Conditions, Enabled: req.Enabled, Note: req.Note, Actor: actor(r),
 		}, time.Now())
 		if err != nil {
 			s.exclusionErr(w, err, "update exclusion failed", "rule_id", id)
 			return
 		}
+		s.log.Info("exclusion rule updated", "rule_id", id, "user", actor(r))
 		writeJSON(w, http.StatusOK, toExclusionResponse(rule))
 	case http.MethodDelete:
-		if err := s.store.DeleteExclusion(r.Context(), id); err != nil {
+		if err := s.store.DeleteExclusion(r.Context(), id, actor(r), time.Now()); err != nil {
 			s.exclusionErr(w, err, "delete exclusion failed", "rule_id", id)
 			return
 		}
+		s.log.Info("exclusion rule deleted", "rule_id", id, "user", actor(r))
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		methodNotAllowed(w, "PATCH, DELETE")
@@ -196,10 +293,11 @@ func (s *server) handleExclusionPreview(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var req previewExclusionRequest
-	if !decodeJSONBody(w, r, &req) {
+	if !decodeExclusionBody(w, r, &req, func() bool { return len(req.Conditions) > 0 }) {
 		return
 	}
-	p, err := s.store.PreviewExclusion(r.Context(), req.Field, req.Pattern, req.InstanceID, req.Range, time.Now())
+	p, err := s.store.PreviewExclusion(r.Context(), store.ExclusionRule{Field: req.Field, Pattern: req.Pattern, Conditions: req.Conditions},
+		req.InstanceID, req.Range, time.Now())
 	if err != nil {
 		s.exclusionErr(w, err, "preview exclusion failed")
 		return
@@ -208,7 +306,34 @@ func (s *server) handleExclusionPreview(w http.ResponseWriter, r *http.Request) 
 	for _, x := range p.Samples {
 		samples = append(samples, exclusionSampleResponse{Value: x.Value, Count: x.Count})
 	}
-	writeJSON(w, http.StatusOK, previewExclusionResponse{Matched: p.Matched, Total: p.Total, Range: p.Range, Samples: samples})
+	out := previewExclusionResponse{
+		Matched: p.Matched, Total: p.Total, Range: p.Range, Samples: samples,
+		Conditions: make([]exclusionConditionCountResponse, 0, len(p.Conditions)),
+		Events:     make([]exclusionEventResponse, 0, len(p.Events)),
+		Warnings:   make([]exclusionWarningResponse, 0, len(p.Warnings)),
+		AlarmRules: make([]exclusionAlarmRuleResponse, 0, len(p.AlarmRules)),
+	}
+	for _, x := range p.Conditions {
+		out.Conditions = append(out.Conditions, exclusionConditionCountResponse(x))
+	}
+	for _, e := range p.Events {
+		var raw struct {
+			HostName *string `json:"host_name"`
+		}
+		_ = json.Unmarshal([]byte(e.Raw), &raw) // no machine name when raw is not an object
+		out.Events = append(out.Events, exclusionEventResponse{
+			ID: e.ID, OccurredAt: formatTime(e.OccurredAt), InstanceID: e.InstanceID, Category: e.Category,
+			Action: e.Action, Success: e.Success, Principal: e.Principal, DatabaseName: e.DatabaseName,
+			ObjectName: e.ObjectName, ClientHost: e.ClientHost, ApplicationName: e.ApplicationName, HostName: raw.HostName,
+		})
+	}
+	for _, x := range p.Warnings {
+		out.Warnings = append(out.Warnings, exclusionWarningResponse(x))
+	}
+	for _, x := range p.AlarmRules {
+		out.AlarmRules = append(out.AlarmRules, exclusionAlarmRuleResponse(x))
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *server) handleExclusionSuggestions(w http.ResponseWriter, r *http.Request) {

@@ -222,11 +222,19 @@ Rules:
 |---|---|---|---|---|
 | `AuditConfig.instance_id` | `string` | Echo of the request | The authenticated instance | `FetchConfig` |
 | `AuditConfig.categories` | repeated `Category` | Categories to audit | Today fixed to `CATEGORY_LOGIN`, `CATEGORY_PERMISSION`, `CATEGORY_DDL` in that order | `FetchConfig` |
-| `AuditConfig.exclusions` | repeated `ExclusionRule` | Effective rules (enabled global plus instance) | At most 500 rules, plus the always-on self-exclusion | `store.EffectiveExclusions` |
+| `AuditConfig.exclusions` | repeated `ExclusionRule` | Effective rules (enabled global plus instance) | At most 2000 conditions in total (one SQL parameter each), plus the always-on self-exclusion | `store.EffectiveExclusions` |
 | `AuditConfig.config_refresh_seconds` | `int32` | Refresh interval | `60` from the server; the agent clamps to at least 10 s | `FetchConfig`, `clamp_refresh` |
 | `ExclusionRule.id` | `string` | Rule identifier | Store id | `FetchConfig` |
-| `ExclusionRule.field` | `string` | Column family to test | `principal`, `database`, `action`, `object`, `client_host`, `application` | `FetchConfig` |
+| `ExclusionRule.field` | `string` | Column family to test; empty when `conditions` is set | `principal`, `database`, `action`, `object`, `client_host`, `application`, `host_name` | `FetchConfig` |
 | `ExclusionRule.pattern` | `string` | Case-insensitive glob | `*` any run, `?` one character; `[*]`, `[?]`, `[[]` are literals; backslash is literal; max 512 characters | Operator setting, stored by the control plane |
+| `ExclusionRule.conditions` | repeated `ExclusionCondition` (`field`, `pattern`) | Set for a rule with two or more conditions; all must match | Any number up to the total above; a field may repeat | Operator setting, stored by the control plane |
+
+A condition on a value the row does not have (NULL or blank) never matches.
+The exception, unchanged from before conditions existed, is a rule with one
+condition on any field but `host_name`: it reads the value as empty text, so
+`*` matches it. An action is never absent. A rule with any invalid condition is
+ignored whole, and a `host_name` rule is ignored where `fn_get_audit_file` has
+no `host_name` column.
 
 The agent translates rules to SQL predicates (`build_predicates`): an
 `action` rule also expands canonical names to their `(action_id, class_type)`

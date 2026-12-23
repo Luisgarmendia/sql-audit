@@ -1,9 +1,17 @@
 //! Central exclusion rules: translated to SQL so excluded rows never leave SQL Server.
 //! No I/O; the source binds the produced parameters.
 //!
-//! Rule fields and the columns they test (all case-insensitive, NULL treated as ''):
+//! A rule has one condition (`field`, `pattern`) or several (`conditions`); a row is
+//! excluded only when every condition of one rule matches it. A condition on a value the
+//! row does not have (NULL or blank) never matches, except in a one-condition rule on any
+//! field but `host_name`, which reads it as '' (so `*` matches it). An action is never
+//! absent.
+//!
+//! Rule fields and the columns they test (all case-insensitive; NULL never reaches a
+//! comparison, so the negation is two-valued):
 //! - `principal`: `server_principal_name`; `database`: `database_name`;
-//!   `client_host`: `client_ip`; `application`: `application_name`.
+//!   `client_host`: `client_ip`; `application`: `application_name`; `host_name`:
+//!   `host_name` (the caller drops these rules when the server lacks the column).
 //! - `object`: the canonical object name (`schema.object`, as emitted) or the bare
 //!   `object_name`.
 //! - `action`: the raw `action_id` (e.g. `CR`) or the canonical action name (e.g.
@@ -18,10 +26,11 @@
 //! Without wildcards the rule compares with `=`; otherwise `LIKE ... ESCAPE '\'`, with
 //! literal `%`, `_`, `[` and `\` escaped. Patterns are always bound parameters.
 //!
-//! Unknown fields, empty or oversized patterns and rules beyond [`MAX_RULES`] are ignored.
+//! A rule with an unknown field or an empty or oversized pattern, or whose parameters do
+//! not fit in [`MAX_PARAMS`], is ignored whole, never in part.
 //! The agent's own polling application is always excluded, whatever the rules say.
 
-use crate::pb::ExclusionRule;
+use crate::pb::{ExclusionCondition, ExclusionRule};
 use crate::sqlserver_map::{action_names, known_class_types, ClassTypes};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
@@ -33,8 +42,9 @@ pub const SELF_APPLICATION: &str = "SQL Audit Agent";
 pub const DEFAULT_REFRESH: Duration = Duration::from_secs(60);
 /// Smallest refresh interval honoured.
 pub const MIN_REFRESH: Duration = Duration::from_secs(10);
-/// Rules applied at most (each uses one SQL parameter; the server limit is 2100).
-pub const MAX_RULES: usize = 500;
+/// SQL parameters the rules may use, one per condition (SQL Server allows 2100 per query).
+/// The control plane refuses to save more.
+pub const MAX_PARAMS: usize = 2000;
 const MAX_PATTERN_CHARS: usize = 512;
 const CI: &str = "COLLATE Latin1_General_CI_AS";
 
@@ -58,6 +68,14 @@ pub trait RuleStore: Send + Sync + std::fmt::Debug {
 #[derive(serde::Serialize, serde::Deserialize)]
 struct StoredRule {
     id: String,
+    field: String,
+    pattern: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    conditions: Vec<StoredCondition>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredCondition {
     field: String,
     pattern: String,
 }
@@ -96,6 +114,14 @@ impl RuleStore for FileRuleStore {
                     id: r.id,
                     field: r.field,
                     pattern: r.pattern,
+                    conditions: r
+                        .conditions
+                        .into_iter()
+                        .map(|c| ExclusionCondition {
+                            field: c.field,
+                            pattern: c.pattern,
+                        })
+                        .collect(),
                 })
                 .collect(),
         ))
@@ -109,6 +135,14 @@ impl RuleStore for FileRuleStore {
                     id: r.id.clone(),
                     field: r.field.clone(),
                     pattern: r.pattern.clone(),
+                    conditions: r
+                        .conditions
+                        .iter()
+                        .map(|c| StoredCondition {
+                            field: c.field.clone(),
+                            pattern: c.pattern.clone(),
+                        })
+                        .collect(),
                 })
                 .collect(),
         };
@@ -416,6 +450,70 @@ fn action_terms(pattern: &str) -> Vec<String> {
     terms
 }
 
+/// True when a condition of `rule` tests the machine name.
+pub(crate) fn uses_host_name(rule: &ExclusionRule) -> bool {
+    conditions(rule)
+        .iter()
+        .any(|(field, _)| field.trim().eq_ignore_ascii_case("host_name"))
+}
+
+/// The `(field, pattern)` conditions of a rule, in either form.
+fn conditions(rule: &ExclusionRule) -> Vec<(&str, &str)> {
+    if rule.conditions.is_empty() {
+        vec![(&rule.field, &rule.pattern)]
+    } else {
+        rule.conditions
+            .iter()
+            .map(|c| (c.field.as_str(), c.pattern.as_str()))
+            .collect()
+    }
+}
+
+/// One condition as SQL bound to `@P<n>`: the test, its parameter and whether the test
+/// also requires the value to be present. `None` when the condition is invalid.
+fn condition_sql(
+    field: &str,
+    pattern: &str,
+    n: usize,
+    combined: bool,
+) -> Option<(String, String, bool)> {
+    let pattern = pattern.trim();
+    if pattern.is_empty() || pattern.chars().count() > MAX_PATTERN_CHARS {
+        return None;
+    }
+    let (operand, is_like) = glob_operand(pattern);
+    let like = |e: &str| test(e, n, is_like);
+    let field = field.trim().to_ascii_lowercase();
+    let column = match field.as_str() {
+        "principal" => "server_principal_name",
+        "database" => "database_name",
+        "client_host" => "client_ip",
+        "application" => "application_name",
+        "host_name" => "host_name",
+        "object" => "object_name",
+        "action" => {
+            let mut t = vec![like(&trimmed("action_id"))];
+            t.extend(action_terms(pattern));
+            return Some((t.join(" OR "), operand, false));
+        }
+        _ => return None,
+    };
+    let (value, tests) = if field == "object" {
+        let full = object_expr();
+        let tests = format!("{} OR {}", like(&full), like(&trimmed(column)));
+        (full, tests)
+    } else {
+        let value = trimmed(column);
+        let tests = like(&value);
+        (value, tests)
+    };
+    Some(if combined || field == "host_name" {
+        (format!("{value} <> '' AND ({tests})"), operand, true)
+    } else {
+        (tests, operand, false)
+    })
+}
+
 /// Builds the predicates for `rules` plus the always-on self-exclusion (first), numbering
 /// the parameters from `@P<first_param>`. Patterns only ever travel as bound parameters.
 pub fn build_predicates(rules: &[ExclusionRule], first_param: usize) -> Predicates {
@@ -424,35 +522,35 @@ pub fn build_predicates(rules: &[ExclusionRule], first_param: usize) -> Predicat
         id: "self".into(),
         field: "application".into(),
         pattern: SELF_APPLICATION.into(),
+        conditions: Vec::new(),
     };
     for rule in std::iter::once(&own).chain(rules.iter()) {
-        let pattern = rule.pattern.trim();
-        let valid = !pattern.is_empty() && pattern.chars().count() <= MAX_PATTERN_CHARS;
-        if !valid || out.params.len() > MAX_RULES {
+        let conditions = conditions(rule);
+        // The self-exclusion's parameter is on top of the rules' budget.
+        if out.params.len() + conditions.len() > MAX_PARAMS + 1 {
             out.skipped += 1;
             continue;
         }
-        let n = first_param + out.params.len();
-        let (operand, is_like) = glob_operand(pattern);
-        let like = |e: &str, n: usize| test(e, n, is_like);
-        let tests: Vec<String> = match rule.field.trim().to_ascii_lowercase().as_str() {
-            "principal" => vec![like(&trimmed("server_principal_name"), n)],
-            "database" => vec![like(&trimmed("database_name"), n)],
-            "client_host" => vec![like(&trimmed("client_ip"), n)],
-            "application" => vec![like(&trimmed("application_name"), n)],
-            "object" => vec![like(&object_expr(), n), like(&trimmed("object_name"), n)],
-            "action" => {
-                let mut t = vec![like(&trimmed("action_id"), n)];
-                t.extend(action_terms(pattern));
-                t
-            }
-            _ => {
-                out.skipped += 1;
-                continue;
-            }
+        let combined = conditions.len() > 1;
+        let first = first_param + out.params.len();
+        let built: Option<Vec<_>> = conditions
+            .iter()
+            .enumerate()
+            .map(|(i, (field, pattern))| condition_sql(field, pattern, first + i, combined))
+            .collect();
+        let Some(built) = built else {
+            out.skipped += 1;
+            continue;
         };
-        out.sql.push(format!("NOT ({})", tests.join(" OR ")));
-        out.params.push(operand);
+        out.sql.push(match built.as_slice() {
+            [(tests, _, false)] => format!("NOT ({tests})"),
+            _ => {
+                let all: Vec<String> = built.iter().map(|(t, _, _)| format!("({t})")).collect();
+                format!("NOT ({})", all.join(" AND "))
+            }
+        });
+        out.params
+            .extend(built.into_iter().map(|(_, operand, _)| operand));
     }
     out
 }
@@ -466,6 +564,7 @@ mod tests {
             id: "r".into(),
             field: field.into(),
             pattern: pattern.into(),
+            conditions: Vec::new(),
         }
     }
 
@@ -775,9 +874,11 @@ mod tests {
 
     #[test]
     fn rules_over_the_cap_are_skipped() {
-        let rules: Vec<_> = (0..MAX_RULES + 3).map(|_| rule("principal", "x")).collect();
+        let rules: Vec<_> = (0..MAX_PARAMS + 3)
+            .map(|_| rule("principal", "x"))
+            .collect();
         let p = build_predicates(&rules, 3);
-        assert_eq!(p.params.len(), MAX_RULES + 1);
+        assert_eq!(p.params.len(), MAX_PARAMS + 1);
         assert_eq!(p.skipped, 3);
     }
 
