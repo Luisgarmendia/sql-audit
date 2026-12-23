@@ -13,6 +13,7 @@ mod exclusions;
 mod host_os;
 mod logs;
 mod mock;
+mod orders;
 mod renewal;
 mod secret;
 mod source;
@@ -56,6 +57,9 @@ pub use logs::{
     MAX_LOG_BYTES, MAX_LOG_ENTRIES, MAX_LOG_MESSAGE_BYTES, MAX_SPOOL_BYTES,
 };
 pub use mock::MockSource;
+pub use orders::{
+    empty_inventory_state, failed_read_state, listed_state, OrderLedger, RemoteActions,
+};
 pub use renewal::{
     generate_csr, install_renewal, parse_client_certificate, renewal_check_delay, renewal_needed,
     validate_renewal_response, ClientCertificate, NewKey, RenewalError, ValidatedRenewal,

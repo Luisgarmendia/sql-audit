@@ -50,6 +50,10 @@ var (
 	// accessAnyRole is for endpoints every authenticated role may call
 	// (own identity, own logout) and for the 404 catch-alls.
 	accessAnyRole = access{viewer: func(*http.Request) bool { return true }}
+	// accessAgentSub lets a viewer read the order state of an agent only.
+	accessAgentSub = access{viewer: func(r *http.Request) bool {
+		return r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/orders")
+	}}
 	// accessInstances: viewers may read instance metadata and the script
 	// catalogue, never installers, bundles or generated scripts.
 	accessInstances = access{viewer: func(r *http.Request) bool {

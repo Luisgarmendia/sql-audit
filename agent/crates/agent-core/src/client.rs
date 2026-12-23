@@ -9,10 +9,11 @@ use crate::buffer::{AsyncBuffer, BufferError};
 use crate::categories::{from_proto, SharedCategories};
 use crate::exclusions::{clamp_refresh, SharedExclusions, DEFAULT_REFRESH};
 use crate::logs::{LogBuffer, LOG_BATCH_ENTRIES, LOG_FLUSH_ENTRIES};
+use crate::orders::RemoteActions;
 use crate::pb::audit_service_client::AuditServiceClient;
-use crate::pb::AuditEvent;
 use crate::pb::{
-    AuditConfig, FetchConfigRequest, HeartbeatRequest, RenewCertificateRequest, ReportLogsBatch,
+    AgentAction, AuditConfig, AuditEvent, DatabaseState, DatabaseStatus, FetchConfigRequest,
+    HeartbeatRequest, RenewCertificateRequest, ReportDatabasesRequest, ReportLogsBatch,
 };
 use crate::renewal::{
     generate_csr, install_renewal, parse_client_certificate, renewal_check_delay, renewal_needed,
@@ -377,6 +378,7 @@ pub struct Reporter {
     audit_health: Option<AuditHealthProvider>,
     audit_spec: Option<AuditSpecProvider>,
     logs: Option<LogBuffer>,
+    actions: Option<RemoteActions>,
 }
 
 /// Callback run after every successful heartbeat with the `apply_update_version`
@@ -409,6 +411,7 @@ impl Reporter {
             audit_health: None,
             audit_spec: None,
             logs: None,
+            actions: None,
         }
     }
 
@@ -439,6 +442,28 @@ impl Reporter {
     pub fn with_heartbeat_observer(mut self, observer: HeartbeatObserver) -> Self {
         self.heartbeat_observer = Some(observer);
         self
+    }
+
+    /// Advertises and runs controld's remote orders.
+    #[must_use]
+    pub fn with_remote_actions(mut self, actions: RemoteActions) -> Self {
+        self.actions = Some(actions);
+        self
+    }
+
+    /// The actions this reporter can carry out.
+    fn supported_actions(&self) -> Vec<AgentAction> {
+        let Some(actions) = &self.actions else {
+            return Vec::new();
+        };
+        let mut supported = Vec::new();
+        if actions.can_restart() {
+            supported.push(AgentAction::Restart);
+        }
+        if self.inventory.is_some() {
+            supported.push(AgentAction::ReadInventory);
+        }
+        supported
     }
 
     /// Publishes the exclusion rules fetched from controld into `exclusions`.
@@ -522,8 +547,9 @@ impl Reporter {
         }
     }
 
-    /// Reads and sends the inventory snapshot of every online user database. A
-    /// failure is logged without payloads and retried on the next cycle; an
+    /// Reads and sends the inventory snapshot of every readable user database,
+    /// then the list of all databases with what could be read. A failure is
+    /// logged without payloads and retried on the next cycle; an
     /// `Unimplemented` control plane is logged once at info and skipped.
     async fn report_inventory(&self, client: &mut AuditServiceClient<Channel>) {
         let Some(inventory) = self.inventory.as_ref() else {
@@ -546,16 +572,17 @@ impl Reporter {
                 return;
             }
         };
+        let mut statuses = Vec::with_capacity(snapshots.len());
         for snapshot in snapshots {
+            let mut status = DatabaseStatus {
+                database_name: snapshot.database_name.clone(),
+                state: DatabaseState::Error as i32,
+            };
             let tables = match snapshot.tables {
                 Ok(tables) => tables,
-                Err(error) => {
-                    tracing::warn!(
-                        instance_id = %self.cfg.instance_id,
-                        database = %snapshot.database_name,
-                        error = %error,
-                        "inventory read failed for database; will retry next cycle"
-                    );
+                Err(skipped) => {
+                    status.state = skipped as i32;
+                    statuses.push(status);
                     continue;
                 }
             };
@@ -573,6 +600,7 @@ impl Reporter {
                         error = %error,
                         "inventory snapshot not sent; will retry next cycle"
                     );
+                    statuses.push(status);
                     continue;
                 }
             };
@@ -584,6 +612,7 @@ impl Reporter {
             match response {
                 Ok(Ok(summary)) => {
                     let summary = summary.into_inner();
+                    status.state = DatabaseState::Read as i32;
                     tracing::debug!(
                         instance_id = %self.cfg.instance_id,
                         database = %snapshot.database_name,
@@ -621,6 +650,34 @@ impl Reporter {
                     );
                 }
             }
+            statuses.push(status);
+        }
+        let request = ReportDatabasesRequest {
+            instance_id: self.cfg.instance_id.clone(),
+            databases: statuses,
+        };
+        match tokio::time::timeout(INVENTORY_TIMEOUT, client.report_databases(request)).await {
+            Ok(Ok(_)) => {}
+            // An older controld has no database list; the snapshots were sent.
+            Ok(Err(status)) if status.code() == tonic::Code::Unimplemented => {}
+            Ok(Err(status)) => {
+                tracing::warn!(
+                    instance_id = %self.cfg.instance_id,
+                    error = %status.message(),
+                    "database list report failed; will retry next cycle"
+                );
+                return;
+            }
+            Err(_) => {
+                tracing::warn!(
+                    instance_id = %self.cfg.instance_id,
+                    "database list report timed out; will retry next cycle"
+                );
+                return;
+            }
+        }
+        if let Some(actions) = &self.actions {
+            actions.inventory_done();
         }
     }
 
@@ -800,17 +857,46 @@ impl Reporter {
             Some(provider) => provider.collect().await,
             None => None,
         };
-        let resp = client
-            .heartbeat(HeartbeatRequest {
-                instance_id: self.cfg.instance_id.clone(),
-                agent_version: crate::VERSION.to_string(),
-                audit_health,
-                audit_spec_state,
-            })
-            .await?
-            .into_inner();
+        let supported = self.supported_actions();
+        let request = HeartbeatRequest {
+            instance_id: self.cfg.instance_id.clone(),
+            agent_version: crate::VERSION.to_string(),
+            audit_health,
+            audit_spec_state,
+            supported_actions: supported.iter().map(|a| *a as i32).collect(),
+            order_report: self.actions.as_ref().and_then(RemoteActions::report),
+            started_unix_ms: self
+                .actions
+                .as_ref()
+                .map_or(0, RemoteActions::started_unix_ms),
+            os: std::env::consts::OS.to_string(),
+        };
+        let resp = client.heartbeat(request.clone()).await?.into_inner();
         if let Some(observer) = &self.heartbeat_observer {
             (observer.0)(&resp.apply_update_version);
+        }
+        if let (Some(actions), Some(order)) = (&self.actions, &resp.order) {
+            // Recorded on disk first: a crash from here on cannot run it twice.
+            if let Some(action) = actions.accept(order, &supported) {
+                tracing::info!(
+                    instance_id = %self.cfg.instance_id,
+                    order_id = %order.id,
+                    action = ?action,
+                    "remote order received"
+                );
+                let ack = HeartbeatRequest {
+                    order_report: actions.report(),
+                    ..request
+                };
+                if let Err(status) = client.heartbeat(ack).await {
+                    tracing::warn!(
+                        instance_id = %self.cfg.instance_id,
+                        error = %status.message(),
+                        "acknowledging the remote order failed"
+                    );
+                }
+                actions.run(action);
+            }
         }
         Ok(resp.config_changed)
     }
@@ -953,9 +1039,13 @@ impl Reporter {
                 last_refresh = tokio::time::Instant::now();
             }
             if self.inventory.is_some() {
+                let ordered = self
+                    .actions
+                    .as_ref()
+                    .is_some_and(RemoteActions::take_read_request);
                 let due = match last_inventory.as_ref() {
                     None => true,
-                    Some(at) => at.elapsed() >= INVENTORY_INTERVAL,
+                    Some(at) => ordered || at.elapsed() >= INVENTORY_INTERVAL,
                 };
                 if due {
                     *last_inventory = Some(tokio::time::Instant::now());

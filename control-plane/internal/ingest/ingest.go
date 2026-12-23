@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,6 +38,11 @@ type Store interface {
 	CertificateStatus(ctx context.Context, serial, identity string) (store.CertStatus, error)
 	RecordRenewedClientCert(ctx context.Context, c store.IssuedCert) error
 	ReplaceInventory(ctx context.Context, instanceID, databaseName string, tables []store.InventoryTable, updatedAt time.Time) error
+	ReplaceDatabaseStatus(ctx context.Context, instanceID string, dbs []store.DatabaseStatus, reportedAt time.Time) error
+	SetAgentRuntime(ctx context.Context, agentID string, r store.AgentRuntime) error
+	ListAgentOrders(ctx context.Context, agentID string, limit int) ([]store.AgentOrder, error)
+	MarkOrderReceived(ctx context.Context, agentID, orderID string, now time.Time) error
+	MarkOrderDone(ctx context.Context, agentID, orderID string, agentStartedAt, now time.Time) error
 	InsertAgentLogs(ctx context.Context, instanceID string, entries []store.AgentLog, receivedAt time.Time) (int, error)
 	PruneAgentLogs(ctx context.Context, now time.Time, maxAge time.Duration, maxPerInstance int) (int64, error)
 	AuditGroupMemory(ctx context.Context, instanceID string) (string, error)
@@ -772,6 +778,110 @@ func (s *Server) Heartbeat(ctx context.Context, req *pb.HeartbeatRequest) (*pb.H
 		// file changed) is never sent: the agent would reject the mismatch.
 		target = ""
 	}
+	order, err := s.exchangeOrder(ctx, agent, req)
+	if err != nil {
+		s.log.Error("agent order exchange failed", "instance_id", id, "agent_id", agent, "error", err)
+		return nil, status.Error(codes.Internal, "record heartbeat failed")
+	}
 	s.log.Info("heartbeat", "instance_id", id, "agent_id", agent, "agent_version", req.GetAgentVersion(), "apply_update_version", target)
-	return &pb.HeartbeatResponse{ApplyUpdateVersion: target}, nil
+	return &pb.HeartbeatResponse{ApplyUpdateVersion: target, Order: order}, nil
+}
+
+var actionNames = map[pb.AgentAction]string{
+	pb.AgentAction_AGENT_ACTION_RESTART:        store.ActionRestart,
+	pb.AgentAction_AGENT_ACTION_READ_INVENTORY: store.ActionReadInventory,
+}
+
+// exchangeOrder records what the agent says about itself and its last order,
+// and returns the order to deliver: pending, not yet received, not expired by
+// the server's clock and still supported by the agent. agent is the
+// authenticated identity, so an order only reaches the agent it was made for.
+func (s *Server) exchangeOrder(ctx context.Context, agent string, req *pb.HeartbeatRequest) (*pb.AgentOrder, error) {
+	rt := store.AgentRuntime{}
+	for _, a := range []pb.AgentAction{pb.AgentAction_AGENT_ACTION_RESTART, pb.AgentAction_AGENT_ACTION_READ_INVENTORY} {
+		if slices.Contains(req.GetSupportedActions(), a) {
+			rt.SupportedActions = append(rt.SupportedActions, actionNames[a])
+		}
+	}
+	if os := req.GetOs(); os == factory.OSWindows || os == factory.OSLinux {
+		rt.OS = os
+	}
+	if ms := req.GetStartedUnixMs(); ms > 0 {
+		rt.StartedAt = time.UnixMilli(ms).UTC()
+	}
+	if err := s.store.SetAgentRuntime(ctx, agent, rt); err != nil {
+		return nil, err
+	}
+	now := s.now().UTC()
+	if report := req.GetOrderReport(); report.GetId() != "" {
+		var err error
+		switch report.GetState() {
+		case pb.AgentOrderState_AGENT_ORDER_STATE_RECEIVED:
+			err = s.store.MarkOrderReceived(ctx, agent, report.GetId(), now)
+		case pb.AgentOrderState_AGENT_ORDER_STATE_DONE:
+			err = s.store.MarkOrderDone(ctx, agent, report.GetId(), rt.StartedAt, now)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	// Only the newest order can be pending: a new one is refused while one is.
+	orders, err := s.store.ListAgentOrders(ctx, agent, 1)
+	if err != nil || len(orders) == 0 || orders[0].State(now) != store.OrderRequested ||
+		!slices.Contains(rt.SupportedActions, orders[0].Action) {
+		return nil, err
+	}
+	for action, name := range actionNames {
+		if name == orders[0].Action {
+			return &pb.AgentOrder{Id: orders[0].ID, Action: action}, nil
+		}
+	}
+	return nil, nil
+}
+
+// Caps for one untrusted database list.
+const (
+	maxReportedDatabases = 10_000
+	maxDatabaseNameBytes = 512
+)
+
+var databaseStateNames = map[pb.DatabaseState]string{
+	pb.DatabaseState_DATABASE_STATE_READ:          store.DatabaseRead,
+	pb.DatabaseState_DATABASE_STATE_NO_PERMISSION: store.DatabaseNoPermission,
+	pb.DatabaseState_DATABASE_STATE_OFFLINE:       store.DatabaseOffline,
+	pb.DatabaseState_DATABASE_STATE_SYSTEM:        store.DatabaseSystem,
+	pb.DatabaseState_DATABASE_STATE_ERROR:         store.DatabaseError,
+}
+
+// ReportDatabases replaces the database list of the authenticated agent's
+// instance. An invalid report is rejected whole and changes nothing.
+func (s *Server) ReportDatabases(ctx context.Context, req *pb.ReportDatabasesRequest) (*pb.ReportDatabasesResponse, error) {
+	id := req.GetInstanceId()
+	if id == "" {
+		return nil, status.Error(codes.InvalidArgument, "instance_id is required")
+	}
+	identity, err := s.identify(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if checkClaim(identity, id) != nil {
+		return nil, s.denyClaim(identity, id)
+	}
+	in := req.GetDatabases()
+	if len(in) == 0 || len(in) > maxReportedDatabases {
+		return nil, status.Error(codes.InvalidArgument, "database list is empty or too long")
+	}
+	dbs := make([]store.DatabaseStatus, 0, len(in))
+	for _, d := range in {
+		state, ok := databaseStateNames[d.GetState()]
+		if name := d.GetDatabaseName(); name == "" || len(name) > maxDatabaseNameBytes || !ok {
+			return nil, status.Error(codes.InvalidArgument, "invalid database entry")
+		}
+		dbs = append(dbs, store.DatabaseStatus{Name: d.GetDatabaseName(), Status: state})
+	}
+	if err := s.store.ReplaceDatabaseStatus(ctx, id, dbs, s.now().UTC()); err != nil {
+		s.log.Error("replace database status failed", "instance_id", id, "agent_id", agentID(identity, id), "error", err)
+		return nil, status.Error(codes.Internal, "store database list failed")
+	}
+	return &pb.ReportDatabasesResponse{Databases: uint64(len(dbs))}, nil
 }

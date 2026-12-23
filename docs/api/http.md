@@ -421,6 +421,7 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
 | GET | `/api/instances/{id}/agent-bundle` | instances (admin only) | `factory.go:251` → `factory.go:220` `handleInstanceSub` |
 | GET | `/api/instances/{id}/agent-installer` | instances (admin only) | `factory.go:251` → `factory.go:412` `serveInstaller` |
 | GET | `/api/agents` | read-only | `handler.go:203` → `handler.go:592` `handleAgents` |
+| GET, POST | `/api/agents/{id}/orders` | GET read-only, POST admin | `agent_orders.go` `handleAgentOrders` |
 | POST, DELETE | `/api/agents/{id}/update` | admin | `handler.go` → `agent_update.go` `handleAgentSub` |
 | GET | `/api/update` | read-only | `handler.go:215` → `update.go:22` `handleUpdate` |
 | POST | `/api/update/check` | admin | `handler.go` → `update.go` `handleUpdateCheck` |
@@ -479,6 +480,23 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   specification audits the table (OBJECT) or its schema (SCHEMA); empty while the agent has
   not reported its specifications. Drift counts in `GET /api/overview` `agents_health` too.
   Rules and thresholds: `docs/features/agents/README.md`.
+- **Remote actions.** `POST /api/agents/{id}/orders` (admin) with
+  `{"action":"restart"}` or `{"action":"read_inventory"}` (no other value, no free
+  commands) returns `202` with the order:
+  `{"id","action","state","requested_by","requested_at","expires_at","received_at","completed_at","agent_started_at"}`
+  (the last three are `null` until reported). `state` is `requested`, `received`, `done`
+  or `expired` (10 minutes after the request, by the server's clock; an expired order is
+  never delivered). `GET /api/agents/{id}/orders` (any role) returns
+  `{"agent_id","started_at","actions":{"restart":{"available","code","message"},"read_inventory":{...}},"manual_commands":[{"os","command"}],"orders":[...]}`,
+  newest order first, at most 10. `code` and `message` are `""` when available.
+  Errors: `400 invalid_action`; `404` `agent not found`; `401` anonymous; `403` viewer
+  POST. A refused order is `409` (`429` for `restart_too_soon`)
+  `{"error","code","manual_commands"}` with `code` one of `agent_revoked`,
+  `agent_offline`, `agent_unsupported` (update the agent first),
+  `restart_not_supported` (not running as a service), `inventory_not_supported`,
+  `order_pending`, `restart_too_soon` (one restart per 5 minutes).
+  `manual_commands` holds the command for the agent's OS, or both when it never
+  reported one. See `docs/operations/remote-agent-actions.md`.
 - **Agent update target.** `POST /api/agents/{id}/update` (admin; `{id}` is the
   agent `id` of `GET /api/agents`) sets the agent's update target to the version of the
   agent binary the control plane currently serves (the version that binary
@@ -845,8 +863,12 @@ non-negative integer`). Rows older than 30 days are purged by the retention job.
 | GET | `/api/followed-tables/script` | admin | `handler.go:202` → `tables.go:339` `handleFollowedTablesScript` |
 
 - **Inventories.** `GET /api/inventories/databases` returns
-  `{"items": [{"instance_id", "database_name", "tables", "columns", "updated_at"}]}`
-  (`tables.go:41`). `GET /api/inventories/tables?instance_id=<id>&database_name=<name>`
+  `{"items": [{"instance_id", "database_name", "tables", "columns", "updated_at", "status", "reported_at"}]}`
+  (`tables.go`). `status` is `read`, `no_permission`, `offline`, `system`, `error`, or
+  `unknown` when the instance's agent never reported its database list (older agent);
+  `reported_at` is then `null`. A database without a snapshot has `tables: 0` and
+  `updated_at: ""`; one that stopped being readable keeps its last counts. With a
+  reported list, only the databases in the latest one are listed. `GET /api/inventories/tables?instance_id=<id>&database_name=<name>`
   requires both parameters (400
   `instance_id and database_name are required`) and returns
   `{"items": [{"schema_name", "table_name", "columns", "followed"}], "total": n}`

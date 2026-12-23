@@ -36,6 +36,9 @@ type inventoryDatabaseResponse struct {
 	Tables       int    `json:"tables"`
 	Columns      int    `json:"columns"`
 	UpdatedAt    string `json:"updated_at"`
+	// Status is read, no_permission, offline, system, error or unknown.
+	Status     string  `json:"status"`
+	ReportedAt *string `json:"reported_at"`
 }
 
 type inventoryDatabasesResponse struct {
@@ -143,9 +146,15 @@ func (s *server) handleInventoryDatabases(w http.ResponseWriter, r *http.Request
 	}
 	out := make([]inventoryDatabaseResponse, 0, len(dbs))
 	for _, d := range dbs {
+		// updated_at stays a string for older clients: "" without a snapshot.
+		updated := ""
+		if !d.UpdatedAt.IsZero() {
+			updated = formatTime(d.UpdatedAt)
+		}
 		out = append(out, inventoryDatabaseResponse{
 			InstanceID: d.InstanceID, DatabaseName: d.DatabaseName,
-			Tables: d.Tables, Columns: d.Columns, UpdatedAt: formatTime(d.UpdatedAt),
+			Tables: d.Tables, Columns: d.Columns, UpdatedAt: updated,
+			Status: d.Status, ReportedAt: formatTimePtr(d.ReportedAt),
 		})
 	}
 	writeJSON(w, http.StatusOK, inventoryDatabasesResponse{Items: out})

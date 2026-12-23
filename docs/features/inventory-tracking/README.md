@@ -92,6 +92,22 @@ Who uses it:
 | Admin | Follows or unfollows a table and downloads the table audit script | `control-plane/internal/api/tables.go` |
 | DBA | Runs the generated script against SQL Server | `control-plane/internal/factory/table_script.go` |
 
+## Every database is listed
+
+After each inventory cycle the agent sends `ReportDatabases` with every row of
+`sys.databases` and one state per database: `read`, `no_permission` (cannot enter it,
+permission error, or no visible table without `VIEW DEFINITION`), `offline` (not in the
+`ONLINE` state), `system` (`database_id <= 4`, never read) or `error`. No SQL Server
+error text is sent. `controld` replaces `database_status` for the instance.
+
+- A database that becomes unreadable sends no snapshot, so its last one stays.
+- A dropped database is the one missing from the latest list: it stops being listed.
+  Its snapshot rows are kept and reappear if the name comes back.
+- A login without `VIEW ANY DATABASE` (granted to `public` by default) does not see
+  other databases in `sys.databases`; they are then not listed.
+- What to do: `no_permission`: run the `agent-permissions` script; `offline`: bring the
+  database online; `error`: see the agent log.
+
 ## Components (C4 level 3)
 
 ```mermaid

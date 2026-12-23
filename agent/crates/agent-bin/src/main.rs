@@ -174,10 +174,36 @@ pub fn run_foreground(args: Vec<String>) -> Result<ExitCode> {
     for w in &invocation.warnings {
         tracing::warn!("{w}");
     }
-    runtime.block_on(runner::run(invocation.config, logs, async {
-        tokio::signal::ctrl_c().await.context("waiting for ctrl-c")
-    }))?;
+    let ctrl_c = async { tokio::signal::ctrl_c().await.context("waiting for ctrl-c") };
+    runtime.block_on(runner::run(
+        invocation.config,
+        logs,
+        ctrl_c,
+        under_systemd(),
+    ))?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Whether systemd started this process as a service and so restarts it. The
+/// parent check excludes a run by hand from a shell that inherited the variable.
+/// (The Windows service does not pass through here.)
+fn under_systemd() -> bool {
+    #[cfg(unix)]
+    {
+        systemd_service(
+            std::env::var_os("INVOCATION_ID").is_some(),
+            std::os::unix::process::parent_id(),
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
+fn systemd_service(invocation_id: bool, parent_pid: u32) -> bool {
+    invocation_id && parent_pid == 1
 }
 
 /// Opens the agent-log buffer beside the audit buffer; a failure only disables
@@ -247,6 +273,13 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_process_systemd_started_counts_as_a_service() {
+        assert!(super::systemd_service(true, 1));
+        assert!(!super::systemd_service(true, 4321));
+        assert!(!super::systemd_service(false, 1));
+    }
+
     use super::{flag_form, log_stream, LogStream};
 
     #[test]

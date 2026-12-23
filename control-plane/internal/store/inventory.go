@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"time"
 )
@@ -90,19 +91,75 @@ type InventoryDatabase struct {
 	DatabaseName string
 	Tables       int
 	Columns      int
-	UpdatedAt    time.Time
+	// UpdatedAt is zero for a listed database without a stored snapshot.
+	UpdatedAt time.Time
+	// Status is one of the DatabaseStatus values; DatabaseUnknown until the
+	// instance's agent reports its database list.
+	Status     string
+	ReportedAt time.Time
 }
 
-// ListInventoryDatabases returns every database with a stored inventory
-// snapshot and its table/column counts, ordered by instance and database.
+// What the agent could do with a database.
+const (
+	DatabaseRead         = "read"
+	DatabaseNoPermission = "no_permission"
+	DatabaseOffline      = "offline"
+	DatabaseSystem       = "system"
+	DatabaseError        = "error"
+	DatabaseUnknown      = "unknown"
+)
+
+// DatabaseStatus is one database of an instance's sys.databases.
+type DatabaseStatus struct {
+	Name   string
+	Status string
+}
+
+// ReplaceDatabaseStatus replaces the database list of an instance. Inventory
+// snapshots are never touched: a database missing from the list is only hidden.
+func (s *Store) ReplaceDatabaseStatus(ctx context.Context, instanceID string, dbs []DatabaseStatus, reportedAt time.Time) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("replace database status %s: %w", instanceID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM database_status WHERE instance_id = ?`, instanceID); err != nil {
+		return fmt.Errorf("clear database status %s: %w", instanceID, err)
+	}
+	ts := reportedAt.UTC().Format(timeLayout)
+	for _, d := range dbs {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO database_status (instance_id, database_name, status, reported_at)
+			VALUES (?, ?, ?, ?) ON CONFLICT (instance_id, database_name) DO UPDATE SET status = excluded.status`,
+			instanceID, d.Name, d.Status, ts); err != nil {
+			return fmt.Errorf("insert database status %s/%s: %w", instanceID, d.Name, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("replace database status %s: %w", instanceID, err)
+	}
+	return nil
+}
+
+// ListInventoryDatabases returns the databases of every instance, ordered by
+// instance and database, with their table/column counts. An instance with a
+// reported database list shows exactly that list (a dropped database is no
+// longer in it); otherwise it shows the databases with a stored snapshot.
 func (s *Store) ListInventoryDatabases(ctx context.Context) ([]InventoryDatabase, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT t.instance_id, t.database_name, COUNT(*),
-		(SELECT COUNT(*) FROM inventory_columns c
-		 WHERE c.instance_id = t.instance_id AND c.database_name = t.database_name),
-		MAX(t.updated_at)
-		FROM inventory_tables t
-		GROUP BY t.instance_id, t.database_name
-		ORDER BY t.instance_id, t.database_name`)
+	rows, err := s.db.QueryContext(ctx, `WITH snapshots AS (
+			SELECT t.instance_id, t.database_name, COUNT(*) AS tables,
+			(SELECT COUNT(*) FROM inventory_columns c
+			 WHERE c.instance_id = t.instance_id AND c.database_name = t.database_name) AS columns,
+			MAX(t.updated_at) AS updated_at
+			FROM inventory_tables t GROUP BY t.instance_id, t.database_name)
+		SELECT d.instance_id, d.database_name, COALESCE(i.tables, 0), COALESCE(i.columns, 0),
+			i.updated_at, d.status, d.reported_at
+		FROM database_status d LEFT JOIN snapshots i
+			ON i.instance_id = d.instance_id AND i.database_name = d.database_name
+		UNION ALL
+		SELECT i.instance_id, i.database_name, i.tables, i.columns, i.updated_at, ?, NULL
+		FROM snapshots i
+		WHERE NOT EXISTS (SELECT 1 FROM database_status d WHERE d.instance_id = i.instance_id)
+		ORDER BY 1, 2`, DatabaseUnknown)
 	if err != nil {
 		return nil, fmt.Errorf("list inventory databases: %w", err)
 	}
@@ -110,12 +167,15 @@ func (s *Store) ListInventoryDatabases(ctx context.Context) ([]InventoryDatabase
 	var out []InventoryDatabase
 	for rows.Next() {
 		var d InventoryDatabase
-		var updated string
-		if err := rows.Scan(&d.InstanceID, &d.DatabaseName, &d.Tables, &d.Columns, &updated); err != nil {
+		var updated, reported sql.NullString
+		if err := rows.Scan(&d.InstanceID, &d.DatabaseName, &d.Tables, &d.Columns, &updated, &d.Status, &reported); err != nil {
 			return nil, fmt.Errorf("scan inventory database: %w", err)
 		}
-		if d.UpdatedAt, err = time.Parse(timeLayout, updated); err != nil {
+		if d.UpdatedAt, err = parseOptionalTime(updated); err != nil {
 			return nil, fmt.Errorf("parse inventory updated_at of %s/%s: %w", d.InstanceID, d.DatabaseName, err)
+		}
+		if d.ReportedAt, err = parseOptionalTime(reported); err != nil {
+			return nil, fmt.Errorf("parse database reported_at of %s/%s: %w", d.InstanceID, d.DatabaseName, err)
 		}
 		out = append(out, d)
 	}

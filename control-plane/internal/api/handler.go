@@ -61,6 +61,7 @@ type Store interface {
 	LDAPStore
 	InventoryStore
 	LogStore
+	OrderStore
 	ReportStore
 }
 
@@ -304,7 +305,7 @@ func (s *server) routes() []route {
 		{"/api/followed-tables/summary", s.handleFollowedTablesSummary, accessReadOnly},
 		{"/api/followed-tables/script", s.handleFollowedTablesScript, accessAdmin},
 		{"/api/agents", s.handleAgents, accessReadOnly},
-		{"/api/agents/", s.handleAgentSub, accessAdmin},
+		{"/api/agents/", s.handleAgentSub, accessAgentSub},
 		{"/api/logs", s.handleLogs, accessReadOnly},
 		{"/api/update", s.handleUpdate, accessReadOnly},
 		{"/api/update/check", s.handleUpdateCheck, accessAdmin},

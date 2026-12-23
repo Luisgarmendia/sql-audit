@@ -435,6 +435,21 @@ func TestOptionValidation(t *testing.T) {
 	}
 }
 
+func TestAgentPermissionsScriptGrantsInventoryOnSQL2022(t *testing.T) {
+	out := gen(t, scriptInst(), "agent-permissions", nil)
+	for _, want := range []string{"IF @major >= 16\nBEGIN", "GRANT CONNECT ANY DATABASE TO ' + QUOTENAME(@login)",
+		"GRANT VIEW ANY DEFINITION TO ' + QUOTENAME(@login)", "stored procedures", "does not grant reading table data"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q\n%s", want, out)
+		}
+	}
+	for _, never := range []string{"SELECT ALL USER SECURABLES", "db_datareader", "GRANT SELECT"} {
+		if strings.Contains(out, never) {
+			t.Errorf("grants data access: %q", never)
+		}
+	}
+}
+
 func TestDatabaseNameQuotedAndLiteralEscaped(t *testing.T) {
 	out := gen(t, scriptInst(), "database-spec", map[string]string{"databases": "O'Neil db"})
 	for _, want := range []string{"USE [O'Neil db];", "DB_ID(N'O''Neil db')"} {

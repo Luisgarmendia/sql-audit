@@ -15,10 +15,15 @@ type agentUpdateResponse struct {
 	TargetVersion string `json:"target_version"`
 }
 
-// handleAgentSub serves POST and DELETE /api/agents/{id}/update: it sets or
-// clears the update target the agent receives on its next heartbeat.
+// handleAgentSub serves /api/agents/{id}/orders (see agent_orders.go) and POST
+// and DELETE /api/agents/{id}/update: it sets or clears the update target the
+// agent receives on its next heartbeat.
 func (s *server) handleAgentSub(w http.ResponseWriter, r *http.Request) {
 	id, action, ok := strings.Cut(strings.TrimPrefix(r.URL.Path, "/api/agents/"), "/")
+	if ok && id != "" && action == "orders" {
+		s.handleAgentOrders(w, r, id)
+		return
+	}
 	if !ok || id == "" || action != "update" {
 		s.handleNotFound(w, r)
 		return

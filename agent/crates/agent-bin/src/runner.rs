@@ -6,8 +6,9 @@ use agent_core::{
     staging_dir, AgentUpdater, Applier, ApplyOutcome, ApplyRequest, ApplyStep, AsyncBuffer,
     AuditHealthCollector, AuditPathSetting, BufferError, ClientConfig, Clock, DiskBuffer,
     FileRuleStore, HeartbeatObserver, LogBuffer, MockSource, MultiPathConfig, MultiPathSource,
-    RealFs, Reporter, SharedCategories, SharedExclusions, SharedPollHealth, Source,
-    SqlServerConfig, StartupAction, SystemClock, TlsConfig, HEARTBEAT_INTERVAL,
+    OrderLedger, RealFs, RemoteActions, Reporter, SharedCategories, SharedExclusions,
+    SharedPollHealth, Source, SqlServerConfig, StartupAction, SystemClock, TlsConfig,
+    HEARTBEAT_INTERVAL,
 };
 use anyhow::{Context, Result};
 use std::future::Future;
@@ -27,6 +28,8 @@ enum Trigger {
     Apply(String),
     /// The new binary ran 10 minutes without a successful heartbeat.
     Rollback,
+    /// The console ordered a restart (running as a service only).
+    Restart,
 }
 
 /// How one pipeline run ended.
@@ -38,6 +41,8 @@ enum Ended {
 /// Events per gRPC report.
 /// Persisted exclusion rules, in the agent data directory.
 const EXCLUSIONS_FILE: &str = "exclusions.json";
+/// Last handled remote order, in the agent data directory.
+const ORDER_FILE: &str = "remote-order.json";
 const BATCH_SIZE: usize = 100;
 /// Audit rows read per SQL poll (bounded; a full page is followed by an immediate re-poll).
 const SQL_BATCH_SIZE: usize = 1000;
@@ -93,13 +98,16 @@ pub fn multi_path_config(cfg: &Config) -> Result<MultiPathConfig> {
 /// Runs the pipeline until `shutdown` resolves, then stops the collector and the
 /// reporter gracefully (buffered events stay on disk).
 ///
-/// An update apply or rollback also stops the pipeline through the same path and
-/// then ends with an error, so the process exits non-zero and the service
-/// recovery restarts the swapped binary. The service is never touched here.
+/// An update apply or rollback, or a restart ordered from the console, also stops
+/// the pipeline through the same path and then ends with an error, so the process
+/// exits non-zero and the service recovery restarts it. The service is never
+/// touched here. `as_service` says that a service manager will do that; without
+/// it restart orders are neither advertised nor run.
 pub async fn run(
     cfg: Config,
     logs: Option<LogBuffer>,
     shutdown: impl Future<Output = Result<()>>,
+    as_service: bool,
 ) -> Result<()> {
     let data_dir = data_dir(&cfg);
     let applier = match std::env::current_exe() {
@@ -123,6 +131,16 @@ pub async fn run(
     }
     let (trigger_tx, mut trigger_rx) = mpsc::unbounded_channel();
     let mut shutdown = std::pin::pin!(shutdown);
+    let mut actions = RemoteActions::new(
+        OrderLedger::open(data_dir.join(ORDER_FILE)),
+        agent_core::now_unix_ms(),
+    );
+    if as_service {
+        let trigger_tx = trigger_tx.clone();
+        actions = actions.with_restart(move || {
+            let _ = trigger_tx.send(Trigger::Restart);
+        });
+    }
     loop {
         let ended = run_pipeline(
             &cfg,
@@ -131,13 +149,17 @@ pub async fn run(
             &trigger_tx,
             &mut trigger_rx,
             logs.clone(),
+            actions.clone(),
         )
         .await?;
-        let (Some(applier), Ended::Trigger(trigger)) = (&applier, ended) else {
+        let Ended::Trigger(trigger) = ended else {
             return Ok(());
         };
-        match trigger {
-            Trigger::Apply(version) => match applier.apply(&version) {
+        match (trigger, &applier) {
+            (Trigger::Restart, _) => anyhow::bail!(
+                "restart ordered from the console; exiting so service recovery restarts it"
+            ),
+            (Trigger::Apply(version), Some(applier)) => match applier.apply(&version) {
                 Ok(()) => {
                     tracing::info!(
                         version = %version,
@@ -151,7 +173,9 @@ pub async fn run(
                     tracing::error!(%error, "agent update not applied; keeping the current version");
                 }
             },
-            Trigger::Rollback => return finish_rollback(applier),
+            (Trigger::Rollback, Some(applier)) => return finish_rollback(applier),
+            // Only an applier sends the update triggers.
+            (_, None) => return Ok(()),
         }
     }
 }
@@ -180,6 +204,7 @@ async fn run_pipeline(
     trigger_tx: &mpsc::UnboundedSender<Trigger>,
     trigger_rx: &mut mpsc::UnboundedReceiver<Trigger>,
     logs: Option<LogBuffer>,
+    actions: RemoteActions,
 ) -> Result<Ended> {
     tracing::info!(
         instance_id = %cfg.instance_id,
@@ -232,7 +257,8 @@ async fn run_pipeline(
         buffer.clone(),
     )
     .with_exclusions(exclusions.clone())
-    .with_categories(categories.clone());
+    .with_categories(categories.clone())
+    .with_remote_actions(actions);
     let reporter = match logs {
         Some(logs) => reporter.with_logs(logs),
         None => reporter,
@@ -385,7 +411,7 @@ async fn run_pipeline(
             Ended::Shutdown
         }
         Some(trigger) = trigger_rx.recv() => {
-            tracing::info!("stopping the pipeline for an agent update step");
+            tracing::info!("stopping the pipeline for an update step or a restart order");
             Ended::Trigger(trigger)
         }
     };

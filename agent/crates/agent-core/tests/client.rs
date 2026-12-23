@@ -2,16 +2,17 @@ mod common;
 
 use agent_core::pb::audit_service_server::{AuditService, AuditServiceServer};
 use agent_core::pb::{
-    AgentLogEntry, AuditConfig, AuditEvent, AuditHealth, AuditSpecState, Category,
-    DownloadAgentUpdateRequest, DownloadAgentUpdateResponse, ExclusionRule, FetchConfigRequest,
-    GetAgentUpdateInfoRequest, GetAgentUpdateInfoResponse, HeartbeatRequest, HeartbeatResponse,
-    InventoryBatch, RenewCertificateRequest, RenewCertificateResponse, ReportInventorySummary,
-    ReportLogsBatch, ReportLogsSummary, ReportSummary,
+    AgentAction, AgentLogEntry, AgentOrder, AgentOrderState, AuditConfig, AuditEvent, AuditHealth,
+    AuditSpecState, Category, DownloadAgentUpdateRequest, DownloadAgentUpdateResponse,
+    ExclusionRule, FetchConfigRequest, GetAgentUpdateInfoRequest, GetAgentUpdateInfoResponse,
+    HeartbeatRequest, HeartbeatResponse, InventoryBatch, RenewCertificateRequest,
+    RenewCertificateResponse, ReportInventorySummary, ReportLogsBatch, ReportLogsSummary,
+    ReportSummary,
 };
 use agent_core::{
     AsyncBuffer, AuditHealthProvider, AuditSpecProvider, ClientConfig, DiskBuffer,
-    HeartbeatObserver, LogBuffer, LogEntry, MockSource, Reporter, SharedCategories,
-    SharedExclusions, Source, TlsConfig,
+    HeartbeatObserver, LogBuffer, LogEntry, MockSource, OrderLedger, RemoteActions, Reporter,
+    SharedCategories, SharedExclusions, Source, TlsConfig,
 };
 use common::Pki;
 use std::net::SocketAddr;
@@ -34,6 +35,7 @@ struct State {
     fail_config: AtomicBool,
     fetches: AtomicUsize,
     config_changed: AtomicBool,
+    order: Mutex<Option<agent_core::pb::AgentOrder>>,
 }
 
 struct Mock(Arc<State>);
@@ -65,6 +67,13 @@ impl AuditService for Mock {
         _: Request<Streaming<InventoryBatch>>,
     ) -> Result<Response<ReportInventorySummary>, Status> {
         Err(Status::unimplemented("not used"))
+    }
+
+    async fn report_databases(
+        &self,
+        _request: Request<agent_core::pb::ReportDatabasesRequest>,
+    ) -> Result<Response<agent_core::pb::ReportDatabasesResponse>, Status> {
+        Ok(Response::new(Default::default()))
     }
 
     async fn report_logs(
@@ -111,6 +120,7 @@ impl AuditService for Mock {
         Ok(Response::new(HeartbeatResponse {
             config_changed: self.0.config_changed.swap(false, Ordering::SeqCst),
             apply_update_version: self.0.apply_version.lock().unwrap().clone(),
+            order: self.0.order.lock().unwrap().clone(),
         }))
     }
 
@@ -521,4 +531,85 @@ async fn heartbeat_omits_the_audit_spec_state_when_nothing_was_collected() {
     let _client = reporter.connect().await.unwrap();
 
     assert_eq!(state.heartbeats.lock().unwrap()[0].audit_spec_state, None);
+}
+
+fn reports(state: &State) -> Vec<(String, AgentOrderState)> {
+    let heartbeats = state.heartbeats.lock().unwrap();
+    heartbeats
+        .iter()
+        .filter_map(|hb| hb.order_report.as_ref())
+        .map(|report| (report.id.clone(), report.state()))
+        .collect()
+}
+
+fn order(id: &str, action: AgentAction) -> Option<AgentOrder> {
+    Some(AgentOrder {
+        id: id.into(),
+        action: action as i32,
+    })
+}
+
+#[tokio::test]
+async fn restart_order_is_acknowledged_then_run_once_across_processes() {
+    let (addr, state, tls, _keep) = start_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (buffer, _) = filled_buffer(&dir, 2).await;
+    let ledger = dir.path().join("order.json");
+    let restarts = Arc::new(AtomicUsize::new(0));
+    let start = |started| {
+        let count = restarts.clone();
+        Reporter::new(cfg(addr, tls.clone()), buffer.clone()).with_remote_actions(
+            RemoteActions::new(OrderLedger::open(&ledger), started).with_restart(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+            }),
+        )
+    };
+    *state.order.lock().unwrap() = order("o-1", AgentAction::Restart);
+    let first = start(1_000);
+    let mut client = first.connect().await.unwrap();
+    first.heartbeat(&mut client).await.unwrap();
+
+    assert_eq!(restarts.load(Ordering::SeqCst), 1);
+    {
+        let heartbeats = state.heartbeats.lock().unwrap();
+        assert_eq!(
+            heartbeats[0].supported_actions().collect::<Vec<_>>(),
+            vec![AgentAction::Restart]
+        );
+        assert_eq!(heartbeats[0].started_unix_ms, 1_000);
+        assert_eq!(heartbeats[0].os, std::env::consts::OS);
+    }
+    assert!(reports(&state).contains(&("o-1".into(), AgentOrderState::Received)));
+    assert!(!reports(&state).contains(&("o-1".into(), AgentOrderState::Done)));
+    // Buffered events are untouched by the order.
+    assert_eq!(buffer.len().await.unwrap(), 2);
+
+    // The next process reports it done and never runs the same id again.
+    let second = start(2_000);
+    let mut client = second.connect().await.unwrap();
+    second.heartbeat(&mut client).await.unwrap();
+    assert_eq!(restarts.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        reports(&state).last(),
+        Some(&("o-1".into(), AgentOrderState::Done))
+    );
+}
+
+#[tokio::test]
+async fn an_agent_not_running_as_a_service_never_restarts() {
+    let (addr, state, tls, _keep) = start_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (buffer, _) = filled_buffer(&dir, 1).await;
+    let reporter = Reporter::new(cfg(addr, tls), buffer).with_remote_actions(RemoteActions::new(
+        OrderLedger::open(dir.path().join("order.json")),
+        1,
+    ));
+    *state.order.lock().unwrap() = order("o-1", AgentAction::Restart);
+    let mut client = reporter.connect().await.unwrap();
+    reporter.heartbeat(&mut client).await.unwrap();
+
+    assert!(state.heartbeats.lock().unwrap()[0]
+        .supported_actions
+        .is_empty());
+    assert!(reports(&state).is_empty());
 }
