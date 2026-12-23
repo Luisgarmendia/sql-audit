@@ -49,6 +49,7 @@ func TestApplierStagesVerifiedInstallerAndLaunchesOnce(t *testing.T) {
 	dataDir := t.TempDir()
 	var launched []string
 	a := &Applier{
+		GOOS:    "windows",
 		Status:  func() Status { return offeredStatus(srv, sha256Of(body)) },
 		DataDir: dataDir,
 		Client:  srv.Client(),
@@ -99,6 +100,7 @@ func TestApplierRejectsInstallerSHA256Mismatch(t *testing.T) {
 	dataDir := t.TempDir()
 	launched := 0
 	a := &Applier{
+		GOOS:    "windows",
 		Status:  func() Status { return offeredStatus(srv, sha256Of([]byte("expected installer"))) },
 		DataDir: dataDir,
 		Client:  srv.Client(),
@@ -162,6 +164,7 @@ func TestApplierRejectsStatusWithoutOfferedUpdate(t *testing.T) {
 			}
 			launched := 0
 			a := &Applier{
+				GOOS:    "windows",
 				Status:  func() Status { return tc.status },
 				DataDir: t.TempDir(),
 				Client:  srv.Client(),
@@ -184,6 +187,7 @@ func TestApplierAllowsOnlyOneApply(t *testing.T) {
 	body := []byte("installer")
 	srv := installerServer(t, body)
 	a := &Applier{
+		GOOS:    "windows",
 		Status:  func() Status { return offeredStatus(srv, sha256Of(body)) },
 		DataDir: t.TempDir(),
 		Client:  srv.Client(),
@@ -206,6 +210,7 @@ func TestApplierLaunchFailureCanRetry(t *testing.T) {
 	srv := installerServer(t, body)
 	fail := true
 	a := &Applier{
+		GOOS:    "windows",
 		Status:  func() Status { return offeredStatus(srv, sha256Of(body)) },
 		DataDir: t.TempDir(),
 		Client:  srv.Client(),
@@ -270,6 +275,7 @@ func TestApplierBoundsInstallerDownload(t *testing.T) {
 			srv := stallServer(t, tc.trickle)
 			dataDir := t.TempDir()
 			a := &Applier{
+				GOOS:         "windows",
 				Status:       func() Status { return offeredStatus(srv, sha256Of([]byte("x"))) },
 				DataDir:      dataDir,
 				Client:       srv.Client(),

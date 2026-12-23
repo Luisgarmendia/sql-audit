@@ -142,12 +142,23 @@ Config file location (`agent/crates/agent-bin/src/config.rs:load`): `--config`, 
 | `SQL_PORT` | `1433` | SQL Server port; must not be 0; mandatory (no default) when `SQL_HOST` is `HOST\INSTANCE` | `agent/crates/agent-bin/src/config.rs:build_sql` |
 | `SQL_AUTH` | `windows` | SQL authentication: `windows` (Windows only) or `sql` | `agent/crates/agent-bin/src/config.rs:build_sql` |
 | `SQL_USER` | unset | SQL login; required with `SQL_AUTH=sql` | `agent/crates/agent-bin/src/config.rs:build_sql` |
-| `SQL_PASSWORD` | unset | SQL password; required with `SQL_AUTH=sql` | `agent/crates/agent-bin/src/config.rs:build_sql` |
+| `SQL_PASSWORD_ENC` | unset | SQL password encrypted at rest: `v1:<base64 nonce\|\|ciphertext>` (AES-256-GCM, AAD = `INSTANCE_ID`), decrypted at load with the host key file `agent.key.secret` next to `agent.conf`; wins over a plain `SQL_PASSWORD` in the file | `agent/crates/agent-bin/src/config.rs:Layers::sql_password` |
+| `SQL_PASSWORD` | unset | plain SQL password; required with `SQL_AUTH=sql` unless `SQL_PASSWORD_ENC` is set. Still read for compatibility, but install and the console replace it by `SQL_PASSWORD_ENC` | `agent/crates/agent-bin/src/config.rs:Layers::sql_password` |
 | `SQL_TRUST_CERT` | `false` | trust the SQL Server certificate without verifying it (`true`/`false`) | `agent/crates/agent-bin/src/config.rs:build_sql` |
-| `AUDIT_PATH` | unset | `sys.fn_get_audit_file` file pattern, e.g. `C:\SQLAudit\*.sqlaudit`; required for `SOURCE=sqlserver` | `agent/crates/agent-bin/src/config.rs:Config::build` |
+| `AUDIT_PATH` | unset | `sys.fn_get_audit_file` file pattern, e.g. `C:\SQLAudit\*.sqlaudit` or, for SQL Server on Linux, `/var/opt/mssql/audit/*.sqlaudit` (see [SQL Server on Linux](sql-server-on-linux.md)); required for `SOURCE=sqlserver` | `agent/crates/agent-bin/src/config.rs:Config::build` |
 | `POLL_SECONDS` | `5` | seconds between source polls; must be greater than zero | `agent/crates/agent-bin/src/config.rs:Config::build` |
 | `START_FROM` | `now` | where to start reading: `now` or `beginning` | `agent/crates/agent-bin/src/config.rs:Config::build` |
 | `CATEGORIES` | empty (all categories) | comma-separated `login`, `ddl`, `dml`, `permission`, `admin`; an explicit empty flag value clears a file value | `agent/crates/agent-bin/src/config.rs:parse_categories` |
+
+### SQL password at rest
+
+`SQL_PASSWORD_ENC=v1:<base64>` holds the SQL password encrypted with AES-256-GCM (`ring`) on Windows and Linux. The key is 32 random bytes in `agent.key.secret`, next to `agent.conf`; it is created once (exclusive create, never overwritten, safe under concurrent creation) the first time a plain password is converted. The `INSTANCE_ID` is the authenticated data, so a value copied to another instance's config does not decrypt. Flags and env (`SQLAUDIT_SQL_PASSWORD`) still win over the file and need no key.
+
+- Linux: key file mode `0600`, owned by the user the service runs as. The agent refuses a key with group/other permission bits or another owner (root may read any) and says to run `chmod 600` / `chown`.
+- Windows: the installer gives the key file its own ACL (SYSTEM and Administrators only, inheritance removed) via `icacls`. A hand-made config outside the install directory must be restricted the same way.
+- The password and the key are never logged or printed; `Debug` output and errors redact them. A wrong key, a changed `INSTANCE_ID` or a damaged value fails the load with `cannot decrypt the value ...`.
+- Rotation: delete `agent.key.secret` and the `SQL_PASSWORD_ENC` line, then put the password again as plain `SQL_PASSWORD=` (or enter it in the console); the next conversion creates a new key and writes a new `SQL_PASSWORD_ENC`. Back up the key with the config: without it the password must be re-entered.
+- Conversion: `secret::rewrite_conf_file` replaces the plain line by `SQL_PASSWORD_ENC`, leaves exactly one `SQL_PASSWORD_ENC` line (older ones and duplicate plain lines are dropped) and keeps every other line. Wiring it into install and the console is tracked in `odd/tasks/linux-and-console.md` (L3b, L4); until then a plain `SQL_PASSWORD` keeps working.
 
 Keys that exist only as flag/environment overrides, never in the file
 (`agent/crates/agent-bin/src/config.rs:EXTRA_KEYS`):
