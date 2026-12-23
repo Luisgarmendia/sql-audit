@@ -79,3 +79,17 @@ fn every_database_gets_a_state() {
         assert_eq!(failed_read_state(error), want, "{error}");
     }
 }
+
+#[test]
+fn a_refused_restart_is_never_reported_done_nor_run_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("order.json");
+    let mut ledger = OrderLedger::open(&path);
+    let restart = order("r", AgentAction::Restart);
+    assert_eq!(ledger.accept(&restart), Some(AgentAction::Restart));
+    ledger.refuse_restart();
+    assert_eq!(state(&ledger), Some(("r".into(), AgentOrderState::Refused)));
+    let mut ledger = OrderLedger::open(&path);
+    assert_eq!(state(&ledger), Some(("r".into(), AgentOrderState::Refused)));
+    assert_eq!(ledger.accept(&restart), None);
+}

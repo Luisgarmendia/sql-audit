@@ -484,8 +484,9 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   `{"action":"restart"}` or `{"action":"read_inventory"}` (no other value, no free
   commands) returns `202` with the order:
   `{"id","action","state","requested_by","requested_at","expires_at","received_at","completed_at","agent_started_at"}`
-  (the last three are `null` until reported). `state` is `requested`, `received`, `done`
-  or `expired` (10 minutes after the request, by the server's clock; an expired order is
+  (the last three are `null` until reported; `completed_at` is also set for `not_possible`
+  and `cancelled`). `state` is `requested`, `received`, `done`, `not_possible` (the agent
+  stayed running), `cancelled` (a restart replaced this inventory read) or `expired` (10 minutes after the request, by the server's clock; an expired order is
   never delivered). `GET /api/agents/{id}/orders` (any role) returns
   `{"agent_id","started_at","actions":{"restart":{"available","code","message"},"read_inventory":{...}},"manual_commands":[{"os","command"}],"orders":[...]}`,
   newest order first, at most 10. `code` and `message` are `""` when available.
@@ -493,8 +494,12 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   POST. A refused order is `409` (`429` for `restart_too_soon`)
   `{"error","code","manual_commands"}` with `code` one of `agent_revoked`,
   `agent_offline`, `agent_unsupported` (update the agent first),
-  `restart_not_supported` (not running as a service), `inventory_not_supported`,
-  `order_pending`, `restart_too_soon` (one restart per 5 minutes).
+  `restart_not_supported` (`error` says why: not a service, recovery not configured, or
+  not verified), `inventory_not_supported`,
+  `order_pending` (a restart is not blocked by a pending inventory read: it cancels it),
+  `restart_too_soon` (one restart per 5 minutes). `GET /api/agents` items carry
+  `update_blocked` (`not_a_service`, `recovery_not_configured`, `recovery_unverified`)
+  only while an update target is waiting for that reason.
   `manual_commands` holds the command for the agent's OS, or both when it never
   reported one. See `docs/operations/remote-agent-actions.md`.
 - **Agent update target.** `POST /api/agents/{id}/update` (admin; `{id}` is the

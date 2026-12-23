@@ -3,7 +3,9 @@
 //! database.
 
 use crate::audit_health::parse_error_code;
-use crate::pb::{AgentAction, AgentOrder, AgentOrderReport, AgentOrderState, DatabaseState};
+use crate::pb::{
+    AgentAction, AgentOrder, AgentOrderReport, AgentOrderState, DatabaseState, RestartBlocker,
+};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,6 +16,9 @@ struct Record {
     id: String,
     action: i32,
     done: bool,
+    /// The restart was not carried out: the service manager would not undo it.
+    #[serde(default)]
+    refused: bool,
 }
 
 /// The last handled order, persisted beside the buffer.
@@ -33,7 +38,7 @@ impl OrderLedger {
             .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok());
         let mut ledger = Self { path, last };
         if let Some(record) = ledger.last.clone() {
-            if record.action == AgentAction::Restart as i32 && !record.done {
+            if record.action == AgentAction::Restart as i32 && !record.done && !record.refused {
                 ledger.finish(record);
             }
         }
@@ -54,6 +59,7 @@ impl OrderLedger {
             id: order.id.clone(),
             action: order.action,
             done: false,
+            refused: false,
         };
         if let Err(error) = self.save(&record) {
             tracing::warn!(%error, "cannot record the remote order; not running it");
@@ -69,6 +75,8 @@ impl OrderLedger {
             id: record.id.clone(),
             state: if record.done {
                 AgentOrderState::Done
+            } else if record.refused {
+                AgentOrderState::Refused
             } else {
                 AgentOrderState::Received
             } as i32,
@@ -81,6 +89,21 @@ impl OrderLedger {
             if record.action == AgentAction::ReadInventory as i32 && !record.done {
                 self.finish(record);
             }
+        }
+    }
+
+    /// Marks a pending restart order as not carried out: the process stays.
+    pub fn refuse_restart(&mut self) {
+        let Some(record) = self.last.as_mut() else {
+            return;
+        };
+        if record.action != AgentAction::Restart as i32 || record.done {
+            return;
+        }
+        record.refused = true;
+        let record = record.clone();
+        if let Err(error) = self.save(&record) {
+            tracing::warn!(%error, "cannot record the refused remote order");
         }
     }
 
@@ -102,6 +125,9 @@ impl OrderLedger {
     }
 }
 
+/// Whether the service manager would start this process again if it exited now.
+pub type RestartGuard = Arc<dyn Fn() -> Result<(), RestartBlocker> + Send + Sync>;
+
 type RestartHandler = Arc<dyn Fn() + Send + Sync>;
 
 /// What a reporter needs to run remote orders.
@@ -109,7 +135,7 @@ type RestartHandler = Arc<dyn Fn() + Send + Sync>;
 pub struct RemoteActions {
     ledger: Arc<Mutex<OrderLedger>>,
     started_unix_ms: i64,
-    restart: Option<RestartHandler>,
+    restart: Option<(RestartGuard, RestartHandler)>,
     read_requested: Arc<AtomicBool>,
 }
 
@@ -130,11 +156,15 @@ impl RemoteActions {
         }
     }
 
-    /// Enables restart orders; `restart` must stop the process so that its
-    /// service manager starts it again. Set it only when running as a service.
+    /// Enables restart orders while `guard` verifies that the service manager
+    /// would start the process again; `restart` must stop it.
     #[must_use]
-    pub fn with_restart(mut self, restart: impl Fn() + Send + Sync + 'static) -> Self {
-        self.restart = Some(Arc::new(restart));
+    pub fn with_restart(
+        mut self,
+        guard: RestartGuard,
+        restart: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        self.restart = Some((guard, Arc::new(restart)));
         self
     }
 
@@ -146,11 +176,22 @@ impl RemoteActions {
         self.started_unix_ms
     }
 
-    pub(crate) fn can_restart(&self) -> bool {
-        self.restart.is_some()
+    /// Why a restart is not possible now; `Unspecified` when it is. Blocks while
+    /// the service manager is asked.
+    pub(crate) fn restart_blocker(&self) -> RestartBlocker {
+        match &self.restart {
+            Some((guard, _)) => guard().err().unwrap_or(RestartBlocker::Unspecified),
+            None => RestartBlocker::NotAService,
+        }
     }
 
-    pub(crate) fn report(&self) -> Option<AgentOrderReport> {
+    /// See [`OrderLedger::refuse_restart`].
+    pub fn refuse_restart(&self) {
+        self.ledger().refuse_restart();
+    }
+
+    /// What to tell controld about the last order.
+    pub fn report(&self) -> Option<AgentOrderReport> {
         self.ledger().report()
     }
 
@@ -172,7 +213,7 @@ impl RemoteActions {
     pub(crate) fn run(&self, action: AgentAction) {
         match action {
             AgentAction::Restart => {
-                if let Some(restart) = &self.restart {
+                if let Some((_, restart)) = &self.restart {
                     restart();
                 }
             }

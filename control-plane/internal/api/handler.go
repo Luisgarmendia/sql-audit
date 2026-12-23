@@ -753,18 +753,21 @@ func (s *server) handleDatabases(w http.ResponseWriter, r *http.Request) {
 }
 
 type agentResponse struct {
-	ID              string              `json:"id"`
-	InstanceID      string              `json:"instance_id"`
-	Version         string              `json:"version"`
-	Status          string              `json:"status"`
-	Online          bool                `json:"online"`
-	LastSeenAt      *string             `json:"last_seen_at"`
-	LatestVersion   string              `json:"latest_version"`
-	UpdateAvailable bool                `json:"update_available"`
-	Revoked         bool                `json:"revoked"`
-	RevokedAt       *string             `json:"revoked_at"`
-	UpdateTarget    string              `json:"update_target"`
-	Health          agentHealthResponse `json:"health"`
+	ID              string  `json:"id"`
+	InstanceID      string  `json:"instance_id"`
+	Version         string  `json:"version"`
+	Status          string  `json:"status"`
+	Online          bool    `json:"online"`
+	LastSeenAt      *string `json:"last_seen_at"`
+	LatestVersion   string  `json:"latest_version"`
+	UpdateAvailable bool    `json:"update_available"`
+	Revoked         bool    `json:"revoked"`
+	RevokedAt       *string `json:"revoked_at"`
+	UpdateTarget    string  `json:"update_target"`
+	// UpdateBlocked is why the agent is not applying its update target; absent
+	// otherwise.
+	UpdateBlocked string              `json:"update_blocked,omitempty"`
+	Health        agentHealthResponse `json:"health"`
 }
 
 func isAgentOnline(lastSeen, now time.Time) bool {
@@ -799,13 +802,22 @@ func (s *server) handleAgents(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC()
 	out := make([]agentResponse, 0, len(agents))
 	for _, a := range agents {
+		blocked := ""
+		if a.UpdateTarget != "" {
+			rt, err := s.store.GetAgentRuntime(r.Context(), a.ID)
+			if err != nil {
+				s.internalError(w, "get agent runtime failed", err, "agent_id", a.ID)
+				return
+			}
+			blocked = rt.RestartBlocker
+		}
 		out = append(out, agentResponse{
 			ID: a.ID, InstanceID: a.InstanceID, Version: a.Version, Status: a.Status,
 			Online: isAgentOnline(a.LastSeenAt, now), LastSeenAt: formatTimePtr(a.LastSeenAt),
 			LatestVersion: s.version, UpdateAvailable: version.UpdateAvailable(a.Version, s.version),
 			Revoked: !a.RevokedAt.IsZero(), RevokedAt: formatTimePtr(a.RevokedAt),
-			UpdateTarget: a.UpdateTarget,
-			Health:       agentHealth(a, audits[a.ID], now, in),
+			UpdateTarget: a.UpdateTarget, UpdateBlocked: blocked,
+			Health: agentHealth(a, audits[a.ID], now, in),
 		})
 	}
 	writeJSON(w, http.StatusOK, out)

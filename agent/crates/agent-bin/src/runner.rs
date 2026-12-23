@@ -3,12 +3,12 @@
 
 use crate::config::{Config, SourceKind};
 use agent_core::{
-    staging_dir, AgentUpdater, Applier, ApplyOutcome, ApplyRequest, ApplyStep, AsyncBuffer,
-    AuditHealthCollector, AuditPathSetting, BufferError, ClientConfig, Clock, DiskBuffer,
-    FileRuleStore, HeartbeatObserver, LogBuffer, MockSource, MultiPathConfig, MultiPathSource,
-    OrderLedger, RealFs, RemoteActions, Reporter, SharedCategories, SharedExclusions,
-    SharedPollHealth, Source, SqlServerConfig, StartupAction, SystemClock, TlsConfig,
-    HEARTBEAT_INTERVAL,
+    staging_dir, AgentUpdater, Applier, ApplyError, ApplyOutcome, ApplyRequest, ApplyStep,
+    AsyncBuffer, AuditHealthCollector, AuditPathSetting, BufferError, ClientConfig, Clock,
+    DiskBuffer, FileRuleStore, HeartbeatObserver, LogBuffer, MockSource, MultiPathConfig,
+    MultiPathSource, OrderLedger, RealFs, RemoteActions, Reporter, RestartGuard, SharedCategories,
+    SharedExclusions, SharedPollHealth, Source, SqlServerConfig, StartupAction, SystemClock,
+    TlsConfig, HEARTBEAT_INTERVAL,
 };
 use anyhow::{Context, Result};
 use std::future::Future;
@@ -101,13 +101,13 @@ pub fn multi_path_config(cfg: &Config) -> Result<MultiPathConfig> {
 /// An update apply or rollback, or a restart ordered from the console, also stops
 /// the pipeline through the same path and then ends with an error, so the process
 /// exits non-zero and the service recovery restarts it. The service is never
-/// touched here. `as_service` says that a service manager will do that; without
-/// it restart orders are neither advertised nor run.
+/// touched here. Every such exit first asks `guard` whether the service manager
+/// would really start the process again; if not, the agent stays running.
 pub async fn run(
     cfg: Config,
     logs: Option<LogBuffer>,
     shutdown: impl Future<Output = Result<()>>,
-    as_service: bool,
+    guard: RestartGuard,
 ) -> Result<()> {
     let data_dir = data_dir(&cfg);
     let applier = match std::env::current_exe() {
@@ -125,22 +125,29 @@ pub async fn run(
     };
     if let Some(applier) = &applier {
         if let StartupAction::Rollback { attempts } = applier.on_start() {
-            tracing::error!(attempts, "agent update did not start cleanly; rolling back");
-            return finish_rollback(applier);
+            match guard() {
+                Ok(()) => {
+                    tracing::error!(attempts, "agent update did not start cleanly; rolling back");
+                    return finish_rollback(applier);
+                }
+                Err(blocker) => tracing::error!(
+                    attempts,
+                    blocker = ?blocker,
+                    "agent update did not start cleanly; not rolling back because nothing would start the agent again"
+                ),
+            }
         }
     }
     let (trigger_tx, mut trigger_rx) = mpsc::unbounded_channel();
     let mut shutdown = std::pin::pin!(shutdown);
-    let mut actions = RemoteActions::new(
+    let restart_tx = trigger_tx.clone();
+    let actions = RemoteActions::new(
         OrderLedger::open(data_dir.join(ORDER_FILE)),
         agent_core::now_unix_ms(),
-    );
-    if as_service {
-        let trigger_tx = trigger_tx.clone();
-        actions = actions.with_restart(move || {
-            let _ = trigger_tx.send(Trigger::Restart);
-        });
-    }
+    )
+    .with_restart(guard.clone(), move || {
+        let _ = restart_tx.send(Trigger::Restart);
+    });
     loop {
         let ended = run_pipeline(
             &cfg,
@@ -149,34 +156,68 @@ pub async fn run(
             &trigger_tx,
             &mut trigger_rx,
             logs.clone(),
-            actions.clone(),
+            (actions.clone(), guard.clone()),
         )
         .await?;
         let Ended::Trigger(trigger) = ended else {
             return Ok(());
         };
-        match (trigger, &applier) {
-            (Trigger::Restart, _) => anyhow::bail!(
-                "restart ordered from the console; exiting so service recovery restarts it"
-            ),
-            (Trigger::Apply(version), Some(applier)) => match applier.apply(&version) {
-                Ok(()) => {
-                    tracing::info!(
-                        version = %version,
-                        "agent update applied; exiting so service recovery restarts it"
-                    );
-                    anyhow::bail!(
-                        "agent updated to {version}; exiting so service recovery restarts it"
-                    )
-                }
-                Err(error) => {
-                    tracing::error!(%error, "agent update not applied; keeping the current version");
-                }
+        let exit = on_trigger(
+            trigger,
+            &guard,
+            &actions,
+            |version| match &applier {
+                Some(applier) => applier.apply(version),
+                // Only an applier sends the update triggers.
+                None => Err(ApplyError::NotApplicable("self-update is disabled".into())),
             },
-            (Trigger::Rollback, Some(applier)) => return finish_rollback(applier),
-            // Only an applier sends the update triggers.
-            (_, None) => return Ok(()),
+            || applier.as_deref().map_or(Ok(()), finish_rollback),
+        );
+        if let Some(exit) = exit {
+            return exit;
         }
+    }
+}
+
+/// Acts on a pipeline trigger; `Some` ends the process. It only ends when `guard`
+/// verifies, right now, that the service manager will start it again.
+fn on_trigger(
+    trigger: Trigger,
+    guard: &RestartGuard,
+    actions: &RemoteActions,
+    apply: impl FnOnce(&str) -> Result<(), ApplyError>,
+    rollback: impl FnOnce() -> Result<()>,
+) -> Option<Result<()>> {
+    if let Err(blocker) = guard() {
+        if matches!(trigger, Trigger::Restart) {
+            actions.refuse_restart();
+        }
+        tracing::warn!(
+            blocker = ?blocker,
+            "not exiting: the service manager would not start the agent again"
+        );
+        return None;
+    }
+    match trigger {
+        Trigger::Restart => Some(Err(anyhow::anyhow!(
+            "restart ordered from the console; exiting so service recovery restarts it"
+        ))),
+        Trigger::Apply(version) => match apply(&version) {
+            Ok(()) => {
+                tracing::info!(
+                    version = %version,
+                    "agent update applied; exiting so service recovery restarts it"
+                );
+                Some(Err(anyhow::anyhow!(
+                    "agent updated to {version}; exiting so service recovery restarts it"
+                )))
+            }
+            Err(error) => {
+                tracing::error!(%error, "agent update not applied; keeping the current version");
+                None
+            }
+        },
+        Trigger::Rollback => Some(rollback()),
     }
 }
 
@@ -204,7 +245,7 @@ async fn run_pipeline(
     trigger_tx: &mpsc::UnboundedSender<Trigger>,
     trigger_rx: &mut mpsc::UnboundedReceiver<Trigger>,
     logs: Option<LogBuffer>,
-    actions: RemoteActions,
+    (actions, guard): (RemoteActions, RestartGuard),
 ) -> Result<Ended> {
     tracing::info!(
         instance_id = %cfg.instance_id,
@@ -270,6 +311,9 @@ async fn run_pipeline(
         Some(applier) => {
             let applier = applier.clone();
             let trigger_tx = trigger_tx.clone();
+            let guard = guard.clone();
+            // The version whose wait was already logged: one line, not one per heartbeat.
+            let waiting = Mutex::new(String::new());
             reporter.with_heartbeat_observer(HeartbeatObserver::new(move |named| {
                 applier.confirm();
                 if named.is_empty() {
@@ -293,6 +337,19 @@ async fn run_pipeline(
                 match step {
                     ApplyStep::Attempt => match applier.check_apply(named) {
                         Ok(()) => {
+                            if let Err(blocker) = guard() {
+                                if let Ok(mut logged) = waiting.lock() {
+                                    if *logged != named {
+                                        *logged = named.to_string();
+                                        tracing::warn!(
+                                            version = %named,
+                                            blocker = ?blocker,
+                                            "agent update waits: the service manager would not start the agent again"
+                                        );
+                                    }
+                                }
+                                return;
+                            }
                             if let Ok(mut request) = apply_request.lock() {
                                 request.succeeded();
                             }
@@ -373,12 +430,26 @@ async fn run_pipeline(
         .map(|applier| {
             let trigger_tx = trigger_tx.clone();
             let mut stop = stop_rx.clone();
+            let guard = guard.clone();
             tokio::spawn(async move {
+                let mut logged = false;
                 loop {
                     if applier.timed_out() {
-                        tracing::error!("agent update unconfirmed after 10 minutes");
-                        let _ = trigger_tx.send(Trigger::Rollback);
-                        return;
+                        match guard() {
+                            Ok(()) => {
+                                tracing::error!("agent update unconfirmed after 10 minutes");
+                                let _ = trigger_tx.send(Trigger::Rollback);
+                                return;
+                            }
+                            Err(blocker) if !logged => {
+                                logged = true;
+                                tracing::error!(
+                                    blocker = ?blocker,
+                                    "agent update unconfirmed; rollback waits because nothing would start the agent again"
+                                );
+                            }
+                            Err(_) => {}
+                        }
                     }
                     tokio::select! {
                         () = tokio::time::sleep(CONFIRMATION_POLL) => {}
@@ -454,5 +525,86 @@ async fn collect(
                 Err(e) => return Err(e).context("appending to buffer"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_core::pb::{AgentAction, AgentOrder, AgentOrderState, RestartBlocker};
+    use std::cell::Cell;
+
+    fn restart_ordered(dir: &Path) -> RemoteActions {
+        let mut ledger = OrderLedger::open(dir.join("order.json"));
+        ledger.accept(&AgentOrder {
+            id: "r".into(),
+            action: AgentAction::Restart as i32,
+        });
+        RemoteActions::new(ledger, 1)
+    }
+
+    fn state(actions: &RemoteActions) -> AgentOrderState {
+        actions.report().expect("an order").state()
+    }
+
+    #[test]
+    fn nothing_exits_when_the_service_manager_would_not_start_it_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let actions = restart_ordered(dir.path());
+        let blocked: RestartGuard = Arc::new(|| Err(RestartBlocker::RecoveryNotConfigured));
+        for trigger in [
+            Trigger::Apply("9.0.0".into()),
+            Trigger::Rollback,
+            Trigger::Restart,
+        ] {
+            let outcome = on_trigger(
+                trigger,
+                &blocked,
+                &actions,
+                |_| panic!("must not swap the binary"),
+                || panic!("must not roll back"),
+            );
+            assert!(outcome.is_none());
+        }
+        assert_eq!(state(&actions), AgentOrderState::Refused);
+    }
+
+    #[test]
+    fn a_verified_service_exits_for_restart_update_and_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let actions = restart_ordered(dir.path());
+        let verified: RestartGuard = Arc::new(|| Ok(()));
+        let applied = Cell::new(false);
+        let apply = |_: &str| {
+            applied.set(true);
+            Ok(())
+        };
+        let update = on_trigger(
+            Trigger::Apply("9.0.0".into()),
+            &verified,
+            &actions,
+            apply,
+            || Ok(()),
+        );
+        assert!(update.is_some_and(|r| r.is_err()) && applied.get());
+        let failed = on_trigger(
+            Trigger::Apply("9.0.0".into()),
+            &verified,
+            &actions,
+            |_| Err(ApplyError::Swap("locked".into())),
+            || Ok(()),
+        );
+        assert!(failed.is_none());
+        let rollback = on_trigger(
+            Trigger::Rollback,
+            &verified,
+            &actions,
+            |_| Ok(()),
+            || anyhow::bail!("rolled back"),
+        );
+        assert!(rollback.is_some_and(|r| r.is_err()));
+        let restart = on_trigger(Trigger::Restart, &verified, &actions, |_| Ok(()), || Ok(()));
+        assert!(restart.is_some_and(|r| r.is_err()));
+        assert_eq!(state(&actions), AgentOrderState::Received);
     }
 }

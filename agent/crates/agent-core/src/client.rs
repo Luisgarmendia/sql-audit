@@ -14,6 +14,7 @@ use crate::pb::audit_service_client::AuditServiceClient;
 use crate::pb::{
     AgentAction, AuditConfig, AuditEvent, DatabaseState, DatabaseStatus, FetchConfigRequest,
     HeartbeatRequest, RenewCertificateRequest, ReportDatabasesRequest, ReportLogsBatch,
+    RestartBlocker,
 };
 use crate::renewal::{
     generate_csr, install_renewal, parse_client_certificate, renewal_check_delay, renewal_needed,
@@ -451,19 +452,23 @@ impl Reporter {
         self
     }
 
-    /// The actions this reporter can carry out.
-    fn supported_actions(&self) -> Vec<AgentAction> {
+    /// The actions this reporter can carry out, and why it cannot restart.
+    async fn supported_actions(&self) -> (Vec<AgentAction>, RestartBlocker) {
         let Some(actions) = &self.actions else {
-            return Vec::new();
+            return (Vec::new(), RestartBlocker::Unspecified);
         };
+        let asked = actions.clone();
+        let blocker = tokio::task::spawn_blocking(move || asked.restart_blocker())
+            .await
+            .unwrap_or(RestartBlocker::RecoveryUnverified);
         let mut supported = Vec::new();
-        if actions.can_restart() {
+        if blocker == RestartBlocker::Unspecified {
             supported.push(AgentAction::Restart);
         }
         if self.inventory.is_some() {
             supported.push(AgentAction::ReadInventory);
         }
-        supported
+        (supported, blocker)
     }
 
     /// Publishes the exclusion rules fetched from controld into `exclusions`.
@@ -857,7 +862,7 @@ impl Reporter {
             Some(provider) => provider.collect().await,
             None => None,
         };
-        let supported = self.supported_actions();
+        let (supported, blocker) = self.supported_actions().await;
         let request = HeartbeatRequest {
             instance_id: self.cfg.instance_id.clone(),
             agent_version: crate::VERSION.to_string(),
@@ -870,6 +875,7 @@ impl Reporter {
                 .as_ref()
                 .map_or(0, RemoteActions::started_unix_ms),
             os: std::env::consts::OS.to_string(),
+            restart_blocker: blocker as i32,
         };
         let resp = client.heartbeat(request.clone()).await?.into_inner();
         if let Some(observer) = &self.heartbeat_observer {

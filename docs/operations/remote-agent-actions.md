@@ -7,14 +7,61 @@ inventory now**, without access to its server. API: `docs/api/http.md`.
 
 - The agent is online (heartbeat within 2 minutes) and new enough to support the
   actions. Otherwise update it first, or act on the server.
-- Restart needs the agent running as a service (Windows service, or a systemd unit).
-  A foreground agent does not offer it.
+- Restart needs the agent running as a service whose manager it has verified will
+  start it again (below). Otherwise the agent does not offer it, and the console
+  shows the reason and the manual command.
+
+## When the agent will exit
+
+The agent never exits for a restart order, a self-update or an update rollback unless
+it has verified that it will be started again. It asks on every heartbeat and again
+right before exiting.
+
+| Host | Verified when |
+| --- | --- |
+| Windows | Its own service has the non-crash failure flag (`sc failureflag 1`) and **every** recovery action is "Restart the service". A third action "Take no action" does not count. |
+| Linux | The agent is the main process of a systemd unit whose loaded `Restart` is `always` or `on-failure`. |
+
+| Reason | Meaning |
+| --- | --- |
+| `not_a_service` | Run by hand, not by a service manager. |
+| `recovery_not_configured` | The settings were read and would not start it again. |
+| `recovery_unverified` | The settings could not be read. |
+
+While blocked, a pending self-update waits: the agent logs why, and `GET /api/agents`
+returns the reason in `update_blocked`. It is applied once the settings are fixed.
+
+### Windows services installed by a script
+
+At each start the service repairs its own recovery settings when they are missing
+(restart actions, failure flag) and logs what it changed. It needs the rights to do
+so (LocalSystem has them), never touches another service, and keeps recovery actions
+an administrator set to something else.
+
+An agent **older than this repair** cannot do it. If its service has no failure flag,
+its self-update stops it and nothing starts it again. Before updating such an agent,
+run on its server (elevated prompt):
+
+```powershell
+sc.exe failureflag 'SqlAuditAgent$<suffix>' 1
+sc.exe failure 'SqlAuditAgent$<suffix>' reset= 86400 actions= restart/5000/restart/5000/restart/5000
+```
+
+Or run the `install-windows.ps1` of a fresh bundle, which also fixes services that an
+older script registered without the `service` subcommand (see
+`docs/operations/deploy-and-rollback.md`).
 
 ## States
 
 `requested` → `received` → `done`, or `expired` 10 minutes after the request. An
 expired order is never delivered. One order runs once, also across restarts. One
 pending order per agent; one restart per 5 minutes.
+
+- `not_possible`: the agent took a restart, found right before exiting that nothing
+  would start it again, and stayed running.
+- `cancelled`: a restart replaced a pending inventory read (a read that cannot finish,
+  for example with SQL Server down, never blocks a restart). The restarted agent reads
+  the inventory when it starts.
 
 `read_inventory` is `done` after the database list reached the control plane; if the
 read fails the order stays `received` until it expires.

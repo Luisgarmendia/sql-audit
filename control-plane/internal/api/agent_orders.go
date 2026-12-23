@@ -50,6 +50,21 @@ var blockMessages = map[string]string{
 	blockTooSoon:     "a restart was requested less than 5 minutes ago",
 }
 
+// restartBlockerMessages explain restart_not_supported by what the agent said.
+var restartBlockerMessages = map[string]string{
+	store.BlockerNotConfigured: "the service manager would not start the agent again (recovery settings missing or incomplete): fix them or restart it on its server",
+	store.BlockerUnverified:    "the agent could not verify that its service manager would start it again: restart it on its server",
+}
+
+func blockMessage(code string, rt store.AgentRuntime) string {
+	if code == blockNoService {
+		if msg, ok := restartBlockerMessages[rt.RestartBlocker]; ok {
+			return msg
+		}
+	}
+	return blockMessages[code]
+}
+
 type orderResponse struct {
 	ID             string  `json:"id"`
 	Action         string  `json:"action"`
@@ -80,9 +95,17 @@ func toOrderResponse(o store.AgentOrder, now time.Time) orderResponse {
 	return orderResponse{
 		ID: o.ID, Action: o.Action, State: o.State(now), RequestedBy: o.RequestedBy,
 		RequestedAt: formatTime(o.CreatedAt), ExpiresAt: formatTime(o.ExpiresAt),
-		ReceivedAt: formatTimePtr(o.ReceivedAt), CompletedAt: formatTimePtr(o.DoneAt),
+		ReceivedAt: formatTimePtr(o.ReceivedAt), CompletedAt: formatTimePtr(completedAt(o)),
 		AgentStartedAt: formatTimePtr(o.AgentStartedAt),
 	}
+}
+
+// completedAt is when the order ended: done, cancelled or found not possible.
+func completedAt(o store.AgentOrder) time.Time {
+	if !o.DoneAt.IsZero() {
+		return o.DoneAt
+	}
+	return o.ClosedAt
 }
 
 // orderBlock returns why action cannot be ordered now, or "".
@@ -92,7 +115,7 @@ func orderBlock(a store.Agent, rt store.AgentRuntime, orders []store.AgentOrder,
 		return blockRevoked
 	case !isAgentOnline(a.LastSeenAt, now):
 		return blockOffline
-	case len(rt.SupportedActions) == 0:
+	case len(rt.SupportedActions) == 0 && rt.RestartBlocker == "":
 		return blockUnsupported
 	case !slices.Contains(rt.SupportedActions, action):
 		if action == store.ActionRestart {
@@ -101,7 +124,8 @@ func orderBlock(a store.Agent, rt store.AgentRuntime, orders []store.AgentOrder,
 		return blockNoInventory
 	}
 	for _, o := range orders {
-		if st := o.State(now); st == store.OrderRequested || st == store.OrderReceived {
+		// A restart does not wait for an inventory read: it cancels it.
+		if o.Pending(now) && (action != store.ActionRestart || o.Action != store.ActionReadInventory) {
 			return blockPending
 		}
 		if action == store.ActionRestart && o.Action == action && now.Sub(o.CreatedAt) < restartCooldown {
@@ -111,12 +135,12 @@ func orderBlock(a store.Agent, rt store.AgentRuntime, orders []store.AgentOrder,
 	return ""
 }
 
-func writeOrderBlock(w http.ResponseWriter, code string, commands []factory.ManualCommand) {
+func writeOrderBlock(w http.ResponseWriter, code, message string, commands []factory.ManualCommand) {
 	status := http.StatusConflict
 	if code == blockTooSoon {
 		status = http.StatusTooManyRequests
 	}
-	writeJSON(w, status, map[string]any{"error": blockMessages[code], "code": code, "manual_commands": commands})
+	writeJSON(w, status, map[string]any{"error": message, "code": code, "manual_commands": commands})
 }
 
 // findAgent returns the agent with its revocation, which only ListAgents carries.
@@ -179,7 +203,7 @@ func (s *server) handleAgentOrders(w http.ResponseWriter, r *http.Request, id st
 			Actions: map[string]actionAvailability{}, ManualCommands: commands, Orders: []orderResponse{}}
 		for _, action := range []string{store.ActionRestart, store.ActionReadInventory} {
 			code := orderBlock(a, rt, orders, action, now)
-			resp.Actions[action] = actionAvailability{Available: code == "", Code: code, Message: blockMessages[code]}
+			resp.Actions[action] = actionAvailability{Available: code == "", Code: code, Message: blockMessage(code, rt)}
 		}
 		for _, o := range orders {
 			resp.Orders = append(resp.Orders, toOrderResponse(o, now))
@@ -188,7 +212,7 @@ func (s *server) handleAgentOrders(w http.ResponseWriter, r *http.Request, id st
 		return
 	}
 	if code := orderBlock(a, rt, orders, req.Action, now); code != "" {
-		writeOrderBlock(w, code, commands)
+		writeOrderBlock(w, code, blockMessage(code, rt), commands)
 		return
 	}
 	random := make([]byte, 16)
@@ -200,9 +224,9 @@ func (s *server) handleAgentOrders(w http.ResponseWriter, r *http.Request, id st
 		RequestedBy: actorName(r), CreatedAt: now, ExpiresAt: now.Add(orderTTL)}
 	switch err := s.store.CreateAgentOrder(ctx, o, restartCooldown); {
 	case errors.Is(err, store.ErrOrderPending):
-		writeOrderBlock(w, blockPending, commands)
+		writeOrderBlock(w, blockPending, blockMessages[blockPending], commands)
 	case errors.Is(err, store.ErrRestartTooSoon):
-		writeOrderBlock(w, blockTooSoon, commands)
+		writeOrderBlock(w, blockTooSoon, blockMessages[blockTooSoon], commands)
 	case err != nil:
 		s.internalError(w, "create agent order failed", err, "agent_id", id)
 	default:

@@ -131,7 +131,8 @@ message carries the instance id, status, reasons
 
 The console orders `restart` or `read_inventory`; the order travels in the heartbeat
 reply to the agent identified by its certificate. Storage: `agent_orders` (who, when,
-received, done; migration `0033_agent_orders.sql`) and `agents.supported_actions`, `os`,
+received, done, not possible or cancelled; migrations `0033_agent_orders.sql`,
+`0034_agent_order_outcomes.sql`) and `agents.supported_actions`, `os`,
 `started_at`. The agent records the order id in `remote-order.json` beside its buffer
 before acting, so one id runs once. Operator view:
 `docs/operations/remote-agent-actions.md`.

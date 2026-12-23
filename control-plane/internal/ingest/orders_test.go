@@ -151,7 +151,7 @@ func TestRestartOrderIsDeliveredOnceAndConfirmed(t *testing.T) {
 	}
 	*e.now = now.Add(6 * time.Minute)
 	e.beat(t, serviceBeat("sql-01"))
-	if code, body = e.order(t, "sql-01", "restart"); code != 409 || body["code"] != "order_pending" {
+	if code, body = e.order(t, "sql-01", "read_inventory"); code != 409 || body["code"] != "order_pending" {
 		t.Fatalf("pending inventory = %d %v", code, body)
 	}
 }
@@ -288,5 +288,92 @@ func TestReportDatabasesListsEveryDatabase(t *testing.T) {
 	}
 	if got := list(); got != want {
 		t.Fatalf("rejected reports changed the list: %s", got)
+	}
+}
+
+func TestRefusedRestartAndBlockedUpdateAreShownHonestly(t *testing.T) {
+	e := newConsole(t)
+	e.beat(t, serviceBeat("sql-01"))
+	if code, body := e.order(t, "sql-01", "restart"); code != 202 {
+		t.Fatalf("create = %d %v", code, body)
+	}
+	order := e.beat(t, serviceBeat("sql-01")).GetOrder()
+
+	blocked := serviceBeat("sql-01")
+	blocked.SupportedActions = []pb.AgentAction{pb.AgentAction_AGENT_ACTION_READ_INVENTORY}
+	blocked.RestartBlocker = pb.RestartBlocker_RESTART_BLOCKER_RECOVERY_NOT_CONFIGURED
+	blocked.OrderReport = &pb.AgentOrderReport{Id: order.GetId(), State: pb.AgentOrderState_AGENT_ORDER_STATE_REFUSED}
+	e.beat(t, blocked)
+	if got := e.latestOrder(t, "sql-01"); got["state"] != "not_possible" || got["completed_at"] == nil {
+		t.Fatalf("refused order = %v", got)
+	}
+	*e.now = now.Add(6 * time.Minute)
+	e.beat(t, blocked)
+	code, body := e.order(t, "sql-01", "restart")
+	if code != 409 || body["code"] != "restart_not_supported" || !strings.Contains(body["error"].(string), "recovery settings") {
+		t.Fatalf("blocked restart = %d %v", code, body)
+	}
+	// A blocked agent with no other action is not an old agent.
+	blocked.SupportedActions = nil
+	e.beat(t, blocked)
+	if _, body = e.order(t, "sql-01", "restart"); body["code"] != "restart_not_supported" {
+		t.Fatalf("blocked, no actions = %v", body)
+	}
+
+	blockedUpdate := func() any {
+		req := httptest.NewRequest("GET", "/api/agents", nil)
+		req.Host = "localhost"
+		req.Header.Set("Authorization", "Bearer admintoken")
+		rec := httptest.NewRecorder()
+		e.http.ServeHTTP(rec, req)
+		var agents []map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &agents); err != nil || len(agents) != 1 {
+			t.Fatalf("agents = %d %s", rec.Code, rec.Body)
+		}
+		return agents[0]["update_blocked"]
+	}
+	if got := blockedUpdate(); got != nil {
+		t.Fatalf("without a target: %v", got)
+	}
+	if err := e.st.SetAgentUpdateTarget(context.Background(), "sql-01", "9.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	if got := blockedUpdate(); got != "recovery_not_configured" {
+		t.Fatalf("with a target: %v", got)
+	}
+}
+
+func TestRestartReplacesAPendingInventoryRead(t *testing.T) {
+	for _, received := range []bool{false, true} {
+		e := newConsole(t)
+		e.beat(t, serviceBeat("sql-01"))
+		if code, body := e.order(t, "sql-01", "read_inventory"); code != 202 {
+			t.Fatalf("read = %d %v", code, body)
+		}
+		if received {
+			read := e.beat(t, serviceBeat("sql-01")).GetOrder()
+			ack := serviceBeat("sql-01")
+			ack.OrderReport = &pb.AgentOrderReport{Id: read.GetId(), State: pb.AgentOrderState_AGENT_ORDER_STATE_RECEIVED}
+			e.beat(t, ack)
+		}
+		_, state := e.call(t, "GET", "/api/agents/sql-01/orders", "admintoken", "")
+		if a := state["actions"].(map[string]any)["restart"].(map[string]any); a["available"] != true {
+			t.Fatalf("received=%v: restart unavailable: %v", received, a)
+		}
+		*e.now = now.Add(time.Minute)
+		if code, body := e.order(t, "sql-01", "restart"); code != 202 {
+			t.Fatalf("received=%v: restart = %d %v", received, code, body)
+		}
+		if o := e.beat(t, serviceBeat("sql-01")).GetOrder(); o.GetAction() != pb.AgentAction_AGENT_ACTION_RESTART {
+			t.Fatalf("received=%v: delivered %v", received, o)
+		}
+		_, state = e.call(t, "GET", "/api/agents/sql-01/orders", "admintoken", "")
+		orders := state["orders"].([]any)
+		if old := orders[1].(map[string]any); old["action"] != "read_inventory" || old["state"] != "cancelled" {
+			t.Fatalf("received=%v: replaced order = %v", received, old)
+		}
+		if code, body := e.order(t, "sql-01", "read_inventory"); code != 409 || body["code"] != "order_pending" {
+			t.Fatalf("received=%v: read over a restart = %d %v", received, code, body)
+		}
 	}
 }

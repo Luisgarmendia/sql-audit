@@ -7,7 +7,7 @@ use agent_core::pb::{
     ExclusionRule, FetchConfigRequest, GetAgentUpdateInfoRequest, GetAgentUpdateInfoResponse,
     HeartbeatRequest, HeartbeatResponse, InventoryBatch, RenewCertificateRequest,
     RenewCertificateResponse, ReportInventorySummary, ReportLogsBatch, ReportLogsSummary,
-    ReportSummary,
+    ReportSummary, RestartBlocker,
 };
 use agent_core::{
     AsyncBuffer, AuditHealthProvider, AuditSpecProvider, ClientConfig, DiskBuffer,
@@ -559,9 +559,12 @@ async fn restart_order_is_acknowledged_then_run_once_across_processes() {
     let start = |started| {
         let count = restarts.clone();
         Reporter::new(cfg(addr, tls.clone()), buffer.clone()).with_remote_actions(
-            RemoteActions::new(OrderLedger::open(&ledger), started).with_restart(move || {
-                count.fetch_add(1, Ordering::SeqCst);
-            }),
+            RemoteActions::new(OrderLedger::open(&ledger), started).with_restart(
+                Arc::new(|| Ok(())),
+                move || {
+                    count.fetch_add(1, Ordering::SeqCst);
+                },
+            ),
         )
     };
     *state.order.lock().unwrap() = order("o-1", AgentAction::Restart);
@@ -612,4 +615,28 @@ async fn an_agent_not_running_as_a_service_never_restarts() {
         .supported_actions
         .is_empty());
     assert!(reports(&state).is_empty());
+}
+
+#[tokio::test]
+async fn an_unverified_service_manager_is_not_offered_a_restart() {
+    let (addr, state, tls, _keep) = start_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (buffer, _) = filled_buffer(&dir, 1).await;
+    let reporter = Reporter::new(cfg(addr, tls), buffer).with_remote_actions(
+        RemoteActions::new(OrderLedger::open(dir.path().join("order.json")), 1).with_restart(
+            Arc::new(|| Err(RestartBlocker::RecoveryNotConfigured)),
+            || panic!("must not restart"),
+        ),
+    );
+    *state.order.lock().unwrap() = order("o-1", AgentAction::Restart);
+    let mut client = reporter.connect().await.unwrap();
+    reporter.heartbeat(&mut client).await.unwrap();
+
+    let heartbeats = state.heartbeats.lock().unwrap();
+    assert!(heartbeats[0].supported_actions.is_empty());
+    assert_eq!(
+        heartbeats[0].restart_blocker(),
+        RestartBlocker::RecoveryNotConfigured
+    );
+    assert!(heartbeats.iter().all(|hb| hb.order_report.is_none()));
 }
