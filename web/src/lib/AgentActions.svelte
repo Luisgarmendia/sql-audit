@@ -1,7 +1,7 @@
 <script>
   import { onDestroy, tick, untrack } from "svelte";
   import { apiJSON } from "./api.js";
-  import { actionsView, blockReasonKey, loadAgentOrders, orderText, pollDelay, requestOrder } from "./agentOrders.js";
+  import { actionsView, blockReason, loadAgentOrders, orderText, pollDelay, requestOrder } from "./agentOrders.js";
   import { auth } from "./auth.svelte.js";
   import { fmtDateTime, fmtExact, fmtUtc } from "./format.js";
   import { t } from "./i18n.svelte.js";
@@ -65,8 +65,8 @@
     try {
       await requestOrder(apiJSON, agent.id, action);
     } catch (err) {
-      const key = blockReasonKey(err?.code);
-      actionError = t("orders.requestFailed") + ": " + (key ? t(key) : errMsg(err));
+      const { reasonKey, reasonText } = blockReason(err?.code, errMsg(err));
+      actionError = t("orders.requestFailed") + ": " + (reasonKey ? t(reasonKey) : reasonText);
     } finally {
       // The server's answer, not the click, says what happened.
       await load();
@@ -100,7 +100,7 @@
 {#snippet orderLine(order)}
   {@const text = orderText(order)}
   <span class={"order-" + text.tone}>
-    <b>{t("orders.action." + order.action)}</b> · {t(text.key, { time: text.at ? fmtDateTime(text.at, fmtUtc) : "—" })}
+    <b>{t("orders.action." + order.action)}</b> · {t(text.key, { time: text.at ? fmtDateTime(text.at, fmtUtc) : "—", state: text.state })}
   </span>
   <span class="c-faint" title={fmtExact(order.requested_at)}>
     ({t("orders.by", { who: order.requested_by || "—", when: fmtDateTime(order.requested_at, fmtUtc) })})
@@ -132,7 +132,10 @@
                 }
               }}
             >
-              <span class="confirm">{t("orders.confirm." + confirming)}</span>
+              <span class="confirm">
+                {t("orders.confirm." + confirming)}
+                {#if confirming === "restart" && view.replacesRead}<b>{t("orders.confirm.replacesRead")}</b>{/if}
+              </span>
               <button type="button" class="copy-btn primary" disabled={sending} onclick={send}>
                 {sending ? t("orders.sending") : t("common.confirm")}
               </button>
@@ -234,5 +237,8 @@
   }
   .order-expired {
     color: var(--fail);
+  }
+  .order-neutral {
+    color: var(--muted);
   }
 </style>
