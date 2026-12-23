@@ -38,6 +38,8 @@ type Descriptor struct {
 	Manifest  string `json:"manifest"`
 	// Assets is additive (absent in releases before multi-platform).
 	Assets []Asset `json:"assets,omitempty"`
+	// Notes is additive too, decoded apart so bad notes never fail the check.
+	Notes json.RawMessage `json:"notes,omitempty"`
 }
 
 // Status is the outcome of one update check. LatestVersion and the installer
@@ -50,7 +52,9 @@ type Status struct {
 	InstallerSHA256 string
 	InstallerURL    string
 	// Assets are the valid per-OS/arch files of the release, with URLs.
-	Assets    []Asset
+	Assets []Asset
+	// Notes are the release notes of the recent versions, newest first.
+	Notes     []Release
 	CheckedAt time.Time
 	Err       string
 }
@@ -137,6 +141,7 @@ func (c Checker) Check(ctx context.Context) Status {
 		InstallerSHA256: strings.ToLower(strings.TrimSpace(d.SHA256)),
 		InstallerURL:    installerURL(url, d.Installer),
 		Assets:          assets,
+		Notes:           decodeNotes(d.Notes),
 		CheckedAt:       now,
 	}
 }

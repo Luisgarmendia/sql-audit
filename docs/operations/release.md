@@ -20,7 +20,8 @@ For version `X.Y.Z` a release contains exactly nine assets:
    "assets":[
     {"os":"windows","arch":"amd64","kind":"platform-installer","name":"sqlaudit-platform-setup-X.Y.Z.exe","sha256":"<sha256>"},
     {"os":"linux","arch":"amd64","kind":"agent","name":"sqlaudit-agent-X.Y.Z-linux-amd64.tar.gz","sha256":"<sha256>"},
-    {"os":"linux","arch":"amd64","kind":"controld","name":"sqlaudit-controld-X.Y.Z-linux-amd64.tar.gz","sha256":"<sha256>"}]}
+    {"os":"linux","arch":"amd64","kind":"controld","name":"sqlaudit-controld-X.Y.Z-linux-amd64.tar.gz","sha256":"<sha256>"}],
+   "notes":[{"version":"X.Y.Z","date":"YYYY-MM-DD","groups":[{"title":"Mejoras","items":["..."]}]}]}
   ```
 
   (shown on several lines; the file itself is compact JSON). `os` and `arch` use Go
@@ -42,9 +43,40 @@ Clients verify `latest.json.sig` against the release public key embedded in
 public key is not secret; the private key exists only as the `release`
 environment secret `SQLAUDIT_UPDATE_SIGNING_KEY`.
 
+## Release notes
+
+`CHANGELOG.md` at the repository root is what users read, in Spanish, newest first:
+
+```markdown
+## [Sin publicar]
+
+## [X.Y.Z] - YYYY-MM-DD
+
+### Novedades
+- One short point; **bold** and `code` are allowed.
+```
+
+The groups are `Novedades`, `Mejoras`, `Correcciones` and `Antes de actualizar`; each section
+needs at least one. Write for administrators, without commit hashes or internal names, and only
+what ships in that version. The format is strict (no nested lists, no other text in a section;
+indent continuation lines with two spaces). The binary embeds a copy, so after editing:
+
+```sh
+cp CHANGELOG.md control-plane/internal/update/CHANGELOG.md
+cd control-plane
+go run ./cmd/releasesign -changelog ../CHANGELOG.md -version X.Y.Z
+```
+
+The workflow uses the same parser: the `notes` job fails on a bad format, a stale copy or (on a
+tag) a missing or empty section. The `publish` job writes the section plus the compare link as
+the release body (also on a re-run) and adds `notes` to `latest.json` before signing, so the
+signature covers them. `notes` holds the released version and as many older ones as fit in
+64 KiB. Shipped clients ignore the field, and a missing or invalid `notes` never blocks an
+update.
+
 ## Cut a release
 
-1. Make sure `main` is green and the version is the one you intend to ship.
+1. Make sure `main` is green and the version is the one you intend to ship. The change that bumps the version also adds its [release notes](#release-notes); a tag without them fails before anything is built.
 2. Optionally build and inspect the artifacts locally (this never contacts
    GitHub, and `VERSION` must be on the command line):
 
@@ -64,7 +96,8 @@ environment secret `SQLAUDIT_UPDATE_SIGNING_KEY`.
    git push origin vX.Y.Z
    ```
 4. Watch the `Release` workflow. It runs for `v*` tags (and by hand as a dry run, below), with
-   `contents: write` and a per-tag concurrency group, in three jobs:
+   `contents: write` and a per-tag concurrency group, in three jobs after `notes` (which checks
+   the [release notes](#release-notes)):
    - `windows` (`windows-latest`): `make release`, unchanged, then the same
      installer/`latest.json` consistency checks; uploads the installer, checksum,
      manifest and the unsigned `latest.json` as the `release-windows` artifact.
@@ -76,7 +109,7 @@ environment secret `SQLAUDIT_UPDATE_SIGNING_KEY`.
    - `publish` (`ubuntu-latest`, `release` environment, after both): downloads the
      artifacts, adds the Linux assets to `latest.json`, signs it, verifies the
      signature and every asset hash, and uploads all assets. Only this job sees the
-     signing key. Re-running it for an existing tag re-uploads the assets with
+     signing key. Re-running it for an existing tag updates the release body and re-uploads the assets with
      `gh release upload --clobber`.
    It uses `actions/checkout`, `actions/setup-go` (Go version from
    `control-plane/go.mod`) and the runner's preinstalled Rust, Node, `jq` and `gh`.
