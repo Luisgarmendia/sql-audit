@@ -13,11 +13,14 @@
     isNegatedOperator,
     makeFilterRow,
     removeCondition,
+    usedFilterKeys,
     validateFilterRows,
   } from "./alarmFilter.js";
   import { formStateFromRule, ruleBodyFromForm, ruleUpdateBodyFromForm } from "./alarmRuleForm.js";
   import { CATEGORIES, GROUP_BY_FIELDS, categoryLabel } from "./constants.js";
   import { t } from "./i18n.svelte.js";
+  import { platformZone } from "./platformZone.svelte.js";
+  import { conditionTexts } from "./ruleConditions.js";
   import AlarmPreview from "./AlarmPreview.svelte";
   import ChannelForm from "./ChannelForm.svelte";
   import ChannelPicker from "./ChannelPicker.svelte";
@@ -116,7 +119,10 @@
     formError = "";
   }
 
-  let usedKeys = $derived(new Set(rows.map((row) => row.key)));
+  // Includes fields whose stored condition has no row, so none replaces it.
+  let usedKeys = $derived(usedFilterKeys(rows, preservedFilter));
+  let freeKey = $derived(FILTER_KEYS.find((candidate) => !usedKeys.has(candidate)));
+  let preservedKeys = $derived(Object.keys(preservedFilter));
 
   function filterKeyLabel(key) {
     return t("ruleForm.filterKey." + key);
@@ -155,7 +161,7 @@
   }
 
   function addRow() {
-    const key = FILTER_KEYS.find((candidate) => !usedKeys.has(candidate));
+    const key = freeKey;
     if (!key) return;
     rows = [...rows, makeFilterRow(key, key === "success" ? "any" : "", nextRowId())];
   }
@@ -245,6 +251,7 @@
       group_by: [...groupBy],
       threshold: thresholdValue,
       window_seconds: Math.round(w * 60),
+      ...initial.conditions,
     };
   });
 
@@ -383,9 +390,11 @@
   <header class="panel-head">
     <h2 id="rule-panel-title">{rule ? t("ruleForm.editTitle") : t("ruleForm.title")}</h2>
     <span class="panel-actions">
-      <button type="button" class="copy-btn" onclick={applyTemplate}>
-        {t("ruleForm.templateButton", { name: t("ruleForm.templateName") })}
-      </button>
+      {#if !rule}
+        <button type="button" class="copy-btn" onclick={applyTemplate}>
+          {t("ruleForm.templateButton", { name: t("ruleForm.templateName") })}
+        </button>
+      {/if}
       <button type="button" class="copy-btn" onclick={onClose}>{t("common.close")} <kbd>esc</kbd></button>
     </span>
   </header>
@@ -508,12 +517,23 @@
         </div>
       {/each}
       <div class="filter-actions">
-        <button type="button" class="copy-btn" onclick={addRow} disabled={usedKeys.size >= FILTER_KEYS.length}>
+        <button type="button" class="copy-btn" onclick={addRow} disabled={!freeKey}>
           {t("ruleForm.addFilter")}
         </button>
         <small>{t("ruleForm.filtersHelp")}</small>
       </div>
+      {#if preservedKeys.length}
+        <p class="c-faint">{t("ruleForm.preserved", { fields: preservedKeys.join(", ") })}</p>
+      {/if}
     </fieldset>
+    {#if rule && conditionTexts(rule, t).length}
+      <fieldset class="fld-group wide">
+        <legend>{t("ruleForm.conditionsLegend")}</legend>
+        {#each conditionTexts(rule, t, platformZone.zone) as text (text)}
+          <span>{text}</span>
+        {/each}
+      </fieldset>
+    {/if}
     <label class="fld">
       <span>{t("ruleForm.threshold")}</span>
       <input bind:value={threshold} inputmode="numeric" aria-invalid={errors.threshold ? "true" : undefined} />

@@ -29,6 +29,8 @@ pub enum FieldId {
     /// Search box of the Logs view.
     LogSearch,
     Retention,
+    /// Search box of the time zone list in Ajustes.
+    ZoneSearch,
     Login(usize),
     Backup(usize),
     Form(usize),
@@ -49,6 +51,8 @@ pub enum FieldId {
     Report(usize),
     /// Comment field of the decision form.
     ReportComment,
+    /// Field of the recommended-alarm activation panel.
+    Template(usize),
 }
 
 /// What [`TextField`] needs to draw a field. Offsets are into `shown`, which

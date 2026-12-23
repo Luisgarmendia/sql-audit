@@ -13,6 +13,7 @@ const {
   removeCondition,
   rowsFromFilter,
   splitInList,
+  usedFilterKeys,
   validateFilterRow,
   validateFilterRows,
 } = await import(new URL("../src/lib/alarmFilter.js", import.meta.url));
@@ -400,4 +401,37 @@ test("summary renders condition arrays readably", () => {
   assert.deepEqual(filterSummaryParts({ statement: [{ unknown: "x" }] }), [
     'statement=[{"unknown":"x"}]',
   ]);
+});
+
+test("contains_any loads as an editable condition and survives adding another statement condition", () => {
+  const next = ids();
+  const { rows, preserved } = rowsFromFilter({ statement: { contains_any: ["sp_configure", "reconfigure"] } }, next);
+  assert.deepEqual(preserved, {});
+  assert.deepEqual(validateFilterRows(rows), {});
+  const more = addCondition(rows, rows[0].id, next);
+  more[1] = { ...more[1], op: "contains", value: "x" };
+  assert.deepEqual(composeAlarmFilter(more, preserved), {
+    statement: [{ contains_any: ["sp_configure", "reconfigure"] }, { contains: "x" }],
+  });
+});
+
+test("untouched conditions are sent back verbatim, spaces and commas included", () => {
+  const filter = {
+    statement: [{ contains: "login" }, { contains_any: ["create", "a, b"] }, { not_contains: " user " }],
+    principal: { not_in: ["DOM, a"] },
+    object: " x ",
+  };
+  const { rows, preserved } = rowsFromFilter(filter, ids());
+  assert.deepEqual(composeAlarmFilter(rows, preserved), filter);
+  const edited = rows.map((row) => (row.op === "not_contains" ? { ...row, value: " role " } : row));
+  assert.deepEqual(composeAlarmFilter(edited, preserved).statement[2], { not_contains: "role" });
+});
+
+test("a field with a condition the form cannot show is not offered for new conditions", () => {
+  const { rows, preserved } = rowsFromFilter({ statement: { regex: "x" }, action: "a" }, ids());
+  assert.deepEqual([...usedFilterKeys(rows, preserved)].sort(), ["action", "statement"]);
+});
+
+test("contains_any is described in the rules table", () => {
+  assert.deepEqual(filterSummaryParts({ statement: { contains_any: ["a", "b"] } }), ["statement contains any of (a, b)"]);
 });

@@ -258,7 +258,9 @@ fn draw_main(frame: &mut Frame, area: Rect, state: &MainState, theme: UiTheme) {
             Block::default()
                 .borders(Borders::ALL)
                 .border_style(theme.title())
-                .title(Span::styled(" Navegación ", theme.title())),
+                .title(Span::styled(" Navegación ", theme.title()))
+                // The zone of every time on screen.
+                .title_bottom(format!(" {} ", sql_audit_desktop::format::zone_label())),
         );
         frame.render_widget(nav, columns[0]);
 

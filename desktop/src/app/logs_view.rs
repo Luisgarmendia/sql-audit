@@ -247,16 +247,7 @@ pub(super) fn level_color(level: &str) -> u32 {
 /// Timestamp of a line: the numeric millis when present, the RFC 3339 text
 /// otherwise, and a dash when the API sent neither.
 pub(super) fn entry_time_label(entry: &AgentLogEntry) -> String {
-    if entry.timestamp_unix_ms > 0 {
-        if let Some(time) = DateTime::<Utc>::from_timestamp_millis(entry.timestamp_unix_ms) {
-            return time.format("%m-%d %H:%M:%S").to_string();
-        }
-    }
-    if entry.timestamp.trim().is_empty() {
-        "—".to_string()
-    } else {
-        format::format_exact(&entry.timestamp)
-    }
+    format::format_log_time(entry.timestamp_unix_ms, &entry.timestamp)
 }
 
 /// Lower case one character at a time, as the server does.

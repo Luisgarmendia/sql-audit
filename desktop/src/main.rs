@@ -11,7 +11,9 @@ mod text_input;
 mod titlebar;
 
 // Shared with the TUI binary through the package library.
-pub use sql_audit_desktop::{api, auth, backup, format, inputs, ldap, logging, smtp, text_edit};
+pub use sql_audit_desktop::{
+    alerts, api, auth, backup, format, inputs, ldap, logging, smtp, text_edit,
+};
 pub use titlebar::theme;
 
 use gpui::{prelude::*, px, size, App, Bounds, WindowBounds, WindowDecorations, WindowOptions};

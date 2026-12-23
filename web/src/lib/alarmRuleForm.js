@@ -2,6 +2,7 @@
 // the create (POST) or update (PUT) request body.
 
 import { composeAlarmFilter, rowsFromFilter } from "./alarmFilter.js";
+import { ruleConditions } from "./ruleConditions.js";
 
 const DEFAULT_THRESHOLD = "5";
 const DEFAULT_WINDOW_MIN = "10";
@@ -23,6 +24,7 @@ export function formStateFromRule(rule, nextId = () => "") {
     name: text(source.name),
     rows,
     preserved,
+    conditions: ruleConditions(source),
     groupBy: Array.isArray(source.group_by)
       ? source.group_by.filter((item) => typeof item === "string")
       : [],

@@ -84,6 +84,7 @@ pub fn reason_text(agent: &Agent) -> String {
         "audit_disabled" => "auditoría deshabilitada".to_string(),
         "audit_stopped" => "auditoría detenida".to_string(),
         "read_error" => "error de lectura".to_string(),
+        "audit_script_outdated" => "script de auditoría desactualizado".to_string(),
         "lag" => match health.audits.iter().filter_map(|a| a.lag_seconds).max() {
             Some(lag) => format!("atraso {}", format_lag(lag)),
             None => reason.message.clone(),
@@ -399,9 +400,17 @@ pub(super) fn render_agent_detail(
         .iter()
         .partition(|reason| health_detail::is_drift(&reason.code));
     for reason in other {
+        let color = match health_detail::reason_severity(&reason.code) {
+            // Informative reasons are not painted as a result.
+            HealthStatus::Ok => theme().muted,
+            severity => status_color(severity),
+        };
         block = block.child(detail_line(
-            format!("• {}", reason.message),
-            status_color(health_detail::reason_severity(&reason.code)),
+            format!(
+                "• {}",
+                health_detail::reason_label(&reason.code, &reason.message)
+            ),
+            color,
             false,
         ));
     }

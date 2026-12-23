@@ -622,7 +622,7 @@ impl ControlPlane {
                 .text_size(px(10.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(theme().faint))
-                .child("DÍAS ARCHIVADOS"),
+                .child("DÍAS ARCHIVADOS (UTC)"),
         );
         if let Some(error) = &state.days_error {
             block = block.child(
@@ -796,7 +796,7 @@ impl ControlPlane {
                 .text_size(px(10.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(theme().faint))
-                .child("CONSULTAR DÍAS ARCHIVADOS"),
+                .child("CONSULTAR DÍAS ARCHIVADOS (UTC)"),
         );
         block = block.child(
             div()

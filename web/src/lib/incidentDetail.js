@@ -43,13 +43,15 @@ export function auditLinkFilters(detail) {
   const rule = detail?.rule?.filter || {};
   const group = detail?.group || {};
   const range = detail?.range || {};
-  const action = group.action || (typeof rule.action === "string" ? rule.action.trim() : "");
+  // Operator conditions have no audit-log filter.
+  const plain = (value) => (typeof value === "string" ? value : "");
+  const action = group.action || plain(rule.action).trim();
   return {
     q: action,
-    category: rule.category || "",
+    category: plain(rule.category),
     outcome: typeof rule.success === "boolean" ? (rule.success ? "success" : "failed") : "any",
-    instance: group.instance_id || rule.instance || "",
-    database: group.database_name || rule.database || "",
+    instance: group.instance_id || plain(rule.instance),
+    database: group.database_name || plain(rule.database),
     principal: group.principal || "",
     client_host: group.client_host || "",
     range: "custom",

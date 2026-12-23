@@ -32,8 +32,35 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Runs first so a tag without release notes fails before anything is built.
+  notes:
+    name: Check release notes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@v5
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: control-plane/go.mod
+          cache-dependency-path: control-plane/go.sum
+
+      - name: Check CHANGELOG.md
+        run: |
+          diff --strip-trailing-cr CHANGELOG.md control-plane/internal/update/CHANGELOG.md \
+            || { echo "copy CHANGELOG.md to control-plane/internal/update/CHANGELOG.md" >&2; exit 1; }
+          args=(-changelog ../CHANGELOG.md)
+          # Only a tag needs a section for its version; dry runs check the format.
+          if [ "$GITHUB_EVENT_NAME" = push ]; then args+=(-version "${VERSION_TAG#v}"); fi
+          cd control-plane
+          go run ./cmd/releasesign "${args[@]}"
+
   windows:
     name: Build Windows ${{ github.ref_name }}
+    needs: notes
     runs-on: windows-latest
     permissions:
       contents: read
@@ -103,6 +130,7 @@ jobs:
 
   linux:
     name: Build Linux ${{ github.ref_name }}
+    needs: notes
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -164,6 +192,9 @@ jobs:
     steps:
       - name: Check out
         uses: actions/checkout@v5
+        with:
+          # The compare link needs the previous tag.
+          fetch-depth: 0
 
       - name: Set up Go
         uses: actions/setup-go@v6
@@ -185,6 +216,14 @@ jobs:
           go run ./cmd/packhost -append-assets -latest ../dist/latest.json \
             -asset "linux/amd64/agent=../dist/sqlaudit-agent-$version-linux-amd64.tar.gz" \
             -asset "linux/amd64/controld=../dist/sqlaudit-controld-$version-linux-amd64.tar.gz"
+
+      - name: Add release notes to latest.json and write the release body
+        run: |
+          version="${VERSION_TAG#v}"
+          previous="$(git tag -l 'v[0-9]*' --sort=-v:refname | awk -v tag="$VERSION_TAG" 'found { print; exit } $0 == tag { found = 1 }')"
+          cd control-plane
+          go run ./cmd/releasesign -changelog ../CHANGELOG.md -latest ../dist/latest.json \
+            -version "$version" -previous "$previous" -body ../release-notes.md
 
       - name: Sign and verify update descriptor
         env:
@@ -239,10 +278,11 @@ jobs:
           )
           if gh release view "$VERSION_TAG" >/dev/null 2>&1; then
             gh release upload "$VERSION_TAG" "${assets[@]}" --clobber
+            gh release edit "$VERSION_TAG" --notes-file release-notes.md
           else
             gh release create "$VERSION_TAG" "${assets[@]}" \
               --title "$VERSION_TAG" \
-              --generate-notes
+              --notes-file release-notes.md
           fi
 
   # Pull request and manual runs never sign (no signing key is referenced here), never create a

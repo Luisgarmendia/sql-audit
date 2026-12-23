@@ -12,6 +12,7 @@ use gpui::{
 };
 use serde_json::Value;
 
+use crate::alerts;
 use crate::api::{
     self, Agent, AlarmPreview, AlarmPreviewGroup, AlarmRule, DashRange, Dashboard, DashboardDelta,
     DashboardRecentIncident, DashboardTarget, DeltaTrend, Event, Filters, Incident, IncidentStatus,
@@ -44,12 +45,15 @@ mod instance_help;
 mod ldap_view;
 mod logs_view;
 mod noise_view;
+mod notes_view;
+mod recommended_view;
 mod reports_view;
 mod scripts_view;
 pub mod sidebar;
 mod smtp_view;
 mod tables_view;
 mod text_fields;
+mod zone_view;
 
 #[cfg(target_os = "windows")]
 const MONO: &str = "Consolas";
@@ -116,6 +120,7 @@ pub enum View {
 enum AlarmPane {
     Incidents,
     Rules,
+    Recommended,
 }
 
 /// Keyboard-focusable lists of the Panel. Each keeps its own selected row.
@@ -651,6 +656,9 @@ struct TextForm {
     /// Filter keys loaded from an existing rule that the form does not edit;
     /// they are merged back when the draft is built.
     filter_base: api::RuleFilterForm,
+    /// Conditions of the edited rule beyond the filter: shown and previewed,
+    /// never edited (the update omits them, so the server keeps them).
+    conditions: alerts::RuleConditions,
     /// Filter key of every extra condition field pair, in field order.
     filter_extra_keys: Vec<usize>,
     /// Exact window in seconds of the edited rule and the minutes shown when
@@ -692,6 +700,7 @@ impl TextForm {
             editing_id: None,
             filter_base: api::RuleFilterForm::default(),
             filter_extra_keys: Vec::new(),
+            conditions: alerts::RuleConditions::default(),
             rule_window: None,
             channel_ids: Vec::new(),
             channel_options: Vec::new(),
@@ -738,6 +747,7 @@ impl TextForm {
             editing_id: Some(instance.id.clone()),
             filter_base: api::RuleFilterForm::default(),
             filter_extra_keys: Vec::new(),
+            conditions: alerts::RuleConditions::default(),
             rule_window: None,
             channel_ids: Vec::new(),
             channel_options: Vec::new(),
@@ -816,6 +826,7 @@ impl TextForm {
             editing_id: None,
             filter_base,
             filter_extra_keys,
+            conditions: alerts::RuleConditions::default(),
             rule_window: None,
             channel_ids: Vec::new(),
             channel_options: Vec::new(),
@@ -829,6 +840,7 @@ impl TextForm {
     fn edit_rule(rule: &api::AlarmRule) -> Self {
         let mut form = Self::new_rule_with_filter(&rule.filter);
         form.editing_id = Some(rule.id.clone());
+        form.conditions = rule.conditions.clone();
         form.fields[0].value = rule.name.clone();
         for (offset, field) in api::GROUP_BY_FIELDS.iter().enumerate() {
             form.fields[RULE_GROUP_BY_START + offset].value =
@@ -853,6 +865,13 @@ impl TextForm {
         form.fields[RULE_SILENCE_FIELD].value = rule.silence_minutes.to_string();
         form.fields[RULE_ENABLED_FIELD].value = if rule.enabled { "1" } else { "" }.to_string();
         form
+    }
+
+    /// Preview request of the form, with the conditions it keeps.
+    fn preview_body(&self, range: PreviewRange) -> Result<Value, String> {
+        let mut body = api::preview_body(&rule_draft_from_form(self), range)?;
+        self.conditions.merge_into(&mut body);
+        Ok(body)
     }
 
     fn rule_enabled(&self) -> bool {
@@ -979,7 +998,7 @@ impl TextForm {
         if self.mode == FormMode::NewRule {
             if let Some(operator) = self.field_filter_operator(index) {
                 return Some(match operator {
-                    api::FilterOperator::In | api::FilterOperator::NotIn => "a, b, c (máx. 20)",
+                    operator if operator.uses_list() => "a, b, c (máx. 20)",
                     operator if operator.is_negated() => "valor (solo si el campo existe)…",
                     _ => "valor…",
                 });
@@ -1355,6 +1374,8 @@ struct SavedPreviewState {
 enum PreviewKind {
     Form,
     Saved,
+    /// Activation panel of a recommended alarm.
+    Template,
 }
 
 enum PendingSave {
@@ -1778,6 +1799,8 @@ pub struct ControlPlane {
     update_error: Option<String>,
     update_generation: u64,
     update_apply: UpdateApplyState,
+    /// Open "Ver novedades" panel.
+    notes_panel: Option<notes_view::NotesPanel>,
     installer_save: InstallerSaveState,
     agent_updates: HashMap<String, AgentUpdateState>,
     selected: [usize; 11],
@@ -1812,6 +1835,7 @@ pub struct ControlPlane {
     dashboard_pane: DashboardPane,
     dashboard_selected: [usize; 5],
     alarm_pane: AlarmPane,
+    recommended: recommended_view::RecommendedState,
     /// Agentes view: instance filter (from the Panel health card) and the
     /// agent whose health detail is open.
     agents_filter: Option<String>,
@@ -1857,6 +1881,7 @@ pub struct ControlPlane {
     channels: channels_model::ChannelsState,
     ldap: ldap::LdapForm,
     backup_form: Option<backup::BackupForm>,
+    zone: zone_view::ZoneState,
     /// Who the token belongs to; `None` until `/api/auth/me` answers.
     session: Option<auth::Session>,
     login: auth::LoginForm,
@@ -1895,6 +1920,7 @@ impl ControlPlane {
             update_error: None,
             update_generation: 0,
             update_apply: UpdateApplyState::default(),
+            notes_panel: None,
             installer_save: InstallerSaveState::default(),
             agent_updates: HashMap::new(),
             selected: [0; 11],
@@ -1927,6 +1953,7 @@ impl ControlPlane {
             dashboard_pane: DashboardPane::default(),
             dashboard_selected: [0; 5],
             alarm_pane: AlarmPane::Incidents,
+            recommended: Default::default(),
             agents_filter: None,
             expanded_agent: None,
             coverage_uncovered_only: false,
@@ -1969,6 +1996,7 @@ impl ControlPlane {
             channels: channels_model::ChannelsState::default(),
             ldap: ldap::LdapForm::default(),
             backup_form: None,
+            zone: zone_view::ZoneState::default(),
             session: None,
             login: auth::LoginForm::default(),
             me_generation: 0,
@@ -2472,6 +2500,7 @@ impl ControlPlane {
         if self.view == View::Alarms {
             self.refresh_alarm_incidents(cx);
             self.load_incident_panel(cx);
+            self.refresh_templates(cx);
         }
         if self.view == View::Noise {
             self.refresh_noise(cx);
@@ -2511,6 +2540,7 @@ impl ControlPlane {
         if self.session.is_none() {
             self.refresh_me(cx);
         }
+        self.refresh_zone(cx);
 
         let api_base = self.api_base.clone();
         let filters = self.fetch_filters();
@@ -2737,6 +2767,8 @@ impl ControlPlane {
             View::Alarms => match self.alarm_pane {
                 AlarmPane::Incidents => self.incident_count(),
                 AlarmPane::Rules => snapshot.alarms.rules.len(),
+                // The pane keeps its own selection.
+                AlarmPane::Recommended => 0,
             },
         }
     }
@@ -3278,6 +3310,10 @@ impl ControlPlane {
                 self.reports.generation = self.reports.generation.wrapping_add(1);
                 self.reports.focused = None;
             }
+            self.zone.close();
+            if view == View::Settings {
+                self.refresh_zone_options(cx);
+            }
             self.smtp.close();
             self.ldap.close();
             self.archive.blur();
@@ -3293,6 +3329,7 @@ impl ControlPlane {
             }
             if view == View::Alarms {
                 self.refresh_alarm_incidents(cx);
+                self.refresh_templates(cx);
             }
             if view == View::Noise {
                 self.refresh_noise(cx);
@@ -3854,6 +3891,11 @@ impl ControlPlane {
             cx.quit();
             return;
         }
+        // The notes panel takes every other key: nothing behind it reacts.
+        if self.notes_panel.is_some() {
+            self.notes_key(event, cx);
+            return;
+        }
         if sidebar::is_toggle_key(pressed, primary, alt) && !event.is_held {
             self.toggle_sidebar(cx);
             return;
@@ -3885,6 +3927,10 @@ impl ControlPlane {
         }
         if self.form.is_some() {
             self.on_form_key(event, cx);
+            return;
+        }
+        if self.activation_panel().is_some() {
+            self.activation_key(event, cx);
             return;
         }
         if self.view == View::Databases {
@@ -3940,6 +3986,10 @@ impl ControlPlane {
         }
         if self.view == View::Settings && self.archive.focused && !self.unauthorized {
             self.archive_key(event, cx);
+            return;
+        }
+        if self.view == View::Settings && self.zone.focused {
+            self.zone_key(event, cx);
             return;
         }
         if self.view == View::Settings && self.retention_focused {
@@ -4018,12 +4068,19 @@ impl ControlPlane {
             }
         }
         let alarms = self.view == View::Alarms;
+        if alarms
+            && self.alarm_pane == AlarmPane::Recommended
+            && self.recommended_list_key(pressed, cx)
+        {
+            return;
+        }
         match pressed {
             "/" => self.focus_search(cx),
             "tab" if alarms => {
                 self.alarm_pane = match self.alarm_pane {
                     AlarmPane::Incidents => AlarmPane::Rules,
-                    AlarmPane::Rules => AlarmPane::Incidents,
+                    AlarmPane::Rules if !self.recommended.unsupported => AlarmPane::Recommended,
+                    AlarmPane::Rules | AlarmPane::Recommended => AlarmPane::Incidents,
                 };
                 cx.notify();
             }
@@ -4059,6 +4116,7 @@ impl ControlPlane {
             }
             "c" if self.view == View::Settings => self.focus_smtp(cx),
             "l" if self.view == View::Settings => self.focus_ldap(cx),
+            "z" if self.view == View::Settings => self.focus_zone(cx),
             "s" if self.view == View::Settings => self.submit_retention(cx),
             "b" if self.view == View::Settings => self.open_backup_form(cx),
             "g" if self.view == View::Settings => {
@@ -4294,7 +4352,7 @@ impl ControlPlane {
             .form
             .as_ref()
             .filter(|form| form.mode == FormMode::NewRule)?;
-        api::preview_body(&rule_draft_from_form(form), self.form_preview.range).ok()
+        form.preview_body(self.form_preview.range).ok()
     }
 
     fn schedule_rule_form_preview(&mut self, cx: &mut Context<Self>) {
@@ -5538,10 +5596,26 @@ impl ControlPlane {
                     .as_ref()
                     .and_then(|snapshot| snapshot.overview.version.as_deref())
             });
-        let mut block = div().flex().flex_col().gap(px(2.0)).child(footer_line(
-            api::control_plane_version_line(current),
-            theme().muted,
-        ));
+        let version_line = api::control_plane_version_line(current);
+        // The version number opens its own notes, when the server has them.
+        let has_notes = status
+            .and_then(api::UpdateStatus::installed_notes)
+            .is_some();
+        let version = if has_notes {
+            div().flex().child(
+                div()
+                    .id("settings-version-notes")
+                    .cursor_pointer()
+                    .underline()
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme().accent))
+                    .child(format!("{version_line} · ver sus novedades"))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_notes(false, cx))),
+            )
+        } else {
+            footer_line(version_line, theme().muted)
+        };
+        let mut block = div().flex().flex_col().gap(px(2.0)).child(version);
         let failure = self
             .update_error
             .as_deref()
@@ -5576,7 +5650,13 @@ impl ControlPlane {
                     },
                 ));
             }
-            let mut actions = div().flex().items_center().gap(px(4.0));
+            let mut actions = div().flex().flex_wrap().items_center().gap(px(4.0));
+            if status.and_then(api::UpdateStatus::pending_notes).is_some() {
+                actions = actions.child(
+                    action_button("update-notes", "Ver novedades", theme().accent)
+                        .on_click(cx.listener(|this, _, _, cx| this.open_notes(true, cx))),
+                );
+            }
             if let Some(label) = self.update_apply.button_label(Some(latest)) {
                 actions = actions.child(
                     gated_button(self.can_mutate(), "update-apply", label, theme().text)
@@ -5671,6 +5751,17 @@ impl ControlPlane {
             .border_color(rgb(theme().line))
             .children(self.render_user_menu(cx))
             .children(notice)
+            // The collapsed rail has no room: its icon leads to Settings.
+            .children(
+                self.update_status
+                    .as_ref()
+                    .and_then(api::UpdateStatus::pending_notes)
+                    .filter(|_| !self.sidebar_collapsed)
+                    .map(|_| {
+                        action_button("sidebar-notes", "Ver novedades", theme().accent)
+                            .on_click(cx.listener(|this, _, _, cx| this.open_notes(true, cx)))
+                    }),
+            )
     }
 
     fn render_main(&self, now: DateTime<Utc>, cx: &mut Context<Self>) -> Div {
@@ -6047,7 +6138,7 @@ impl ControlPlane {
     fn render_pane_tab(
         &self,
         id: &'static str,
-        label: &'static str,
+        label: impl Into<SharedString>,
         pane: AlarmPane,
         active: bool,
         cx: &mut Context<Self>,
@@ -6078,7 +6169,7 @@ impl ControlPlane {
                 FontWeight::NORMAL
             })
             .text_color(rgb(if active { theme().text } else { theme().muted }))
-            .child(label)
+            .child(label.into())
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.alarm_pane = pane;
                 this.confirm_delete = None;
@@ -6856,6 +6947,7 @@ impl ControlPlane {
         let sel_incident =
             self.selected[View::Alarms.index()].min(incidents.len().saturating_sub(1));
         let sel_rule = self.selected[6].min(alarms.rules.len().saturating_sub(1));
+        let recommended_tab = self.recommended_tab(cx);
         let actions_row = div()
             .flex()
             .flex_wrap()
@@ -6879,9 +6971,10 @@ impl ControlPlane {
                         "alarm-pane-rules",
                         "Reglas (Tab)",
                         AlarmPane::Rules,
-                        !in_incidents,
+                        self.alarm_pane == AlarmPane::Rules,
                         cx,
-                    )),
+                    ))
+                    .children(recommended_tab),
             )
             .child(
                 div()
@@ -7102,7 +7195,7 @@ impl ControlPlane {
                         11.0,
                     ))
                     .child(cell_text(
-                        &rule.filter.summary(),
+                        &rule_condition_summary(rule, &format::zone_label()),
                         theme().muted,
                         None,
                         false,
@@ -7202,6 +7295,9 @@ impl ControlPlane {
             .min_h_0()
             .child(header)
             .child(actions_row);
+        if self.alarm_pane == AlarmPane::Recommended {
+            return column.child(self.render_recommended(now, cx));
+        }
         if let Some(filters) = incident_filters {
             column = column.child(filters);
         }
@@ -7323,6 +7419,15 @@ impl ControlPlane {
                         .child(selected_rule_label),
                 ),
         );
+        if let Some(rule) = self.selected_rule() {
+            let conditions = rule.conditions.texts(&format::zone_label());
+            if !conditions.is_empty() {
+                column = column.child(note_line(
+                    format!("condición: {}", conditions.join(" · ")),
+                    theme().warn,
+                ));
+            }
+        }
         if let Some(saved) = &self.saved_preview {
             column = column.child(
                 div()
@@ -7420,7 +7525,7 @@ impl ControlPlane {
         let header = view_header(
             "AJUSTES",
             subtitle,
-            "e retención · c correo · l directorio · s guardar retención · b backup · g carpeta de logs · o abrir log · F2 tema · r actualizar · 1-9 vistas · Ctrl+B panel · q salir",
+            "z zona horaria · e retención · c correo · l directorio · s guardar retención · b backup · g carpeta de logs · o abrir log · F2 tema · r actualizar · 1-9 vistas · Ctrl+B panel · q salir",
         );
         let theme_section = self.render_theme_section(cx);
         let control_plane_section = dash_section(
@@ -7677,8 +7782,11 @@ impl ControlPlane {
                 .whitespace_normal()
                 .child("La copia va cifrada con la contraseña que elijas e incluye la clave CA y la clave maestra; guárdala en un lugar seguro. Se restaura con `controld restore-backup <archivo>`."),
         );
+        // Keep `focus_smtp` and `focus_ldap` in step: the zone section moves
+        // the ones below it.
         let body = body
             .child(theme_section)
+            .children(self.render_zone_section(now, cx))
             .child(control_plane_section)
             .child(storage_section)
             .child(retention_section)
@@ -7784,6 +7892,9 @@ impl ControlPlane {
         if self.view == View::Instances && self.scripts_open() {
             return "j/k script · Tab opciones · Enter generar · c copiar · s guardar .sql · Esc cerrar · Ctrl+C/S en opciones · F2 tema";
         }
+        if self.view == View::Settings && self.zone.focused {
+            return "escribe para buscar · ↑↓ zona · Enter guardar · Esc descartar · F2 tema";
+        }
         if self.view == View::Settings && self.channels.focused {
             return "escribe/clic editar · Tab/↑↓ campo · ←/→/Espacio tipo · Enter guardar · Esc cancelar · F2 tema";
         }
@@ -7822,10 +7933,10 @@ impl ControlPlane {
                 "clic o j/k seleccionar · Tab panel · x/Enter excluir · e alternar · d eliminar · n nueva regla · i ámbito · t rango · F2 tema · 1-9 · Ctrl+B panel · q salir"
             }
             View::Alarms => {
-                "clic o j/k · Tab panel · a reconocer · x resolver · s estado · v eventos · i incidentes · p vista previa · e alternar · d eliminar · n nueva regla · t plantilla · F2 tema · q salir"
+                "clic o j/k · Tab panel (incidencias, reglas, recomendadas) · f filtro · a reconocer · x resolver · s estado · v eventos · i incidentes · p vista previa · e alternar · d eliminar · n nueva regla · t plantilla · F2 tema · q salir"
             }
             View::Settings => {
-                "e retención · c correo · l directorio · s guardar retención · b backup · g carpeta de logs · o abrir log · F2 tema · r actualizar · 1-9 vistas · Ctrl+B panel · q salir"
+                "z zona horaria · e retención · c correo · l directorio · s guardar retención · b backup · g carpeta de logs · o abrir log · F2 tema · r actualizar · 1-9 vistas · Ctrl+B panel · q salir"
             }
             View::Logs => {
                 "j/k fila · g/G inicio/fin · RePág/AvPág página · r actualizar · Esc limpia filtros · F2 tema · 1-9 vistas · Ctrl+B panel · q salir"
@@ -7953,6 +8064,11 @@ impl ControlPlane {
                     .items_center()
                     .gap(px(8.0))
                     .text_color(rgb(theme().muted))
+                    // The zone of every time on screen; the reports name their
+                    // own.
+                    .when(self.view != View::Reports, |bar| {
+                        bar.child(format!("horas: {}", format::zone_label()))
+                    })
                     .children(self.render_health_status(cx))
                     .child(format::format_freshness(self.last_updated, now))
                     .child(
@@ -7993,6 +8109,8 @@ impl Render for ControlPlane {
             );
         if self.needs_login() {
             content = self.render_login_screen(cx);
+        } else {
+            content = content.children(self.render_notes(cx));
         }
         let mut body = div()
             .id("root")
@@ -8022,6 +8140,10 @@ impl Render for ControlPlane {
                     }
                     if this.tables.search_is_focused() {
                         this.tables.blur_search();
+                        cx.notify();
+                    }
+                    if this.zone.focused {
+                        this.zone.focused = false;
                         cx.notify();
                     }
                     if this.smtp.focused
@@ -8305,6 +8427,7 @@ fn render_preview_panel(
     let id_prefix = match kind {
         PreviewKind::Form => "form-preview",
         PreviewKind::Saved => "saved-preview",
+        PreviewKind::Template => "template-preview",
     };
     let mut ranges = div().flex().items_center().gap(px(4.0));
     for range in PreviewRange::ALL {
@@ -8339,6 +8462,7 @@ fn render_preview_panel(
                 .on_click(cx.listener(move |this, _, _, cx| match kind {
                     PreviewKind::Form => this.set_form_preview_range(range, cx),
                     PreviewKind::Saved => this.set_saved_preview_range(range, cx),
+                    PreviewKind::Template => this.set_template_range(range, cx),
                 }))
                 .hover(|style| {
                     style
@@ -8386,6 +8510,7 @@ fn render_preview_panel(
             .on_click(cx.listener(move |this, _, _, cx| match kind {
                 PreviewKind::Form => this.refresh_form_preview(cx),
                 PreviewKind::Saved => this.refresh_saved_preview(cx),
+                PreviewKind::Template => this.refresh_template_preview(cx),
             })),
         );
     let mut body = div()
@@ -9210,10 +9335,10 @@ fn event_field_display(event: &Event, field: &str, now: DateTime<Utc>) -> String
     match field {
         "occurred_at" => format!(
             "{} · {}",
-            format::format_exact(&event.occurred_at),
+            format::format_exact_detail(&event.occurred_at),
             format::format_relative(&event.occurred_at, now)
         ),
-        "received_at" => format::format_exact(&event.received_at),
+        "received_at" => format::format_exact_detail(&event.received_at),
         "database_name" if event.database_name.is_none() => "nivel de servidor".to_string(),
         "outcome" => if event.success { "éxito" } else { "fallido" }.to_string(),
         "client_host" | "application_name" | "object_name"
@@ -10213,7 +10338,7 @@ impl ControlPlane {
         let readout = match self.hover_bucket.and_then(|index| series.get(index)) {
             Some(point) => format!(
                 "{} · {} eventos · acceso {} · ddl {} · dml {} · permisos {} · administración {} · fallidos {}",
-                format::format_bucket_tooltip(&point.t, bucket_seconds),
+                format::format_bucket_tooltip(&point.t, &point.end, bucket_seconds),
                 format::format_count(point.total()),
                 point.login,
                 point.ddl,
@@ -10231,6 +10356,7 @@ impl ControlPlane {
         for (index, point) in series.iter().enumerate() {
             let hovered = self.hover_bucket == Some(index);
             let t = point.t.clone();
+            let end = point.end.clone();
             let mut column = div()
                 .id(SharedString::from(format!("bar-{index}")))
                 .flex()
@@ -10249,7 +10375,13 @@ impl ControlPlane {
                     cx.notify();
                 }))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.dashboard_click(DashboardTarget::Bucket { t: t.clone() }, cx);
+                    this.dashboard_click(
+                        DashboardTarget::Bucket {
+                            t: t.clone(),
+                            end: end.clone(),
+                        },
+                        cx,
+                    );
                 }));
             if hovered {
                 column = column.bg(rgb(theme().bg3));
@@ -11036,6 +11168,13 @@ fn incident_status_label(status: &str) -> &str {
     }
 }
 
+/// Filter of a rule plus the conditions it has on top of it.
+fn rule_condition_summary(rule: &AlarmRule, zone: &str) -> String {
+    let mut parts = vec![rule.filter.summary()];
+    parts.extend(rule.conditions.texts(zone));
+    parts.join(" · ")
+}
+
 fn rule_channel_summary(rule: &AlarmRule) -> String {
     let channel = if rule.channels.is_empty() {
         "solo registro".to_string()
@@ -11722,6 +11861,28 @@ impl ControlPlane {
                     .track_scroll(&self.form_scroll)
                     .children(rows),
             );
+        if form.mode == FormMode::NewRule {
+            let conditions = form.conditions.texts(&format::zone_label());
+            if !conditions.is_empty() {
+                form_view = form_view.child(note_line(
+                    format!(
+                        "Condiciones adicionales (se conservan al guardar): {}",
+                        conditions.join(" · ")
+                    ),
+                    theme().warn,
+                ));
+            }
+            let unshown = form.filter_base.unshown();
+            if !unshown.is_empty() {
+                form_view = form_view.child(note_line(
+                    format!(
+                        "Además filtra por {}. Esta consola no puede editar esa condición; se conserva tal cual.",
+                        unshown.join(", ")
+                    ),
+                    theme().warn,
+                ));
+            }
+        }
         if !help.is_empty() {
             form_view = form_view.child(
                 div()
@@ -11764,6 +11925,17 @@ impl ControlPlane {
                     ),
             )
     }
+}
+
+/// A wrapping line of small text.
+fn note_line(text: impl Into<SharedString>, color: u32) -> Div {
+    div()
+        .flex_none()
+        .pt(px(4.0))
+        .text_size(px(11.0))
+        .text_color(rgb(color))
+        .whitespace_normal()
+        .child(text.into())
 }
 
 fn empty_state(title: &str, detail: &str) -> Div {
@@ -13233,6 +13405,60 @@ mod tests {
         form.toggle(RULE_ENABLED_FIELD);
         assert!(form.rule_enabled());
         assert_eq!(form.rule_update_body().unwrap()["enabled"], true);
+    }
+
+    #[test]
+    fn editing_a_rule_with_conditions_keeps_and_previews_them() {
+        let mut rule = sample_alarm_rule();
+        rule.filter = serde_json::from_value(serde_json::json!({
+            "object": {"in": ["a,b"]},
+            "statement": {"contains_any": ["grant", "deny"]}
+        }))
+        .unwrap();
+        rule.conditions = serde_json::from_value(serde_json::json!({
+            "after_failures": {"count": 5, "window_seconds": 300}, "rows_over": 100
+        }))
+        .unwrap();
+        let form = TextForm::edit_rule(&rule);
+        let statement = rule_filter_key("statement");
+        assert_eq!(
+            form.fields[RULE_FILTER_OP_START + statement].value,
+            "contiene alguno de"
+        );
+
+        // The update omits the conditions, so the server keeps them; the
+        // filter goes back exactly as stored.
+        let body = form.rule_update_body().unwrap();
+        assert_eq!(
+            body["filter"],
+            serde_json::to_value(&rule.filter.0).unwrap()
+        );
+        assert!(body.get("after_failures").is_none());
+        assert!(body.get("rows_over").is_none());
+
+        let preview = form.preview_body(PreviewRange::default()).unwrap();
+        assert_eq!(preview["after_failures"]["count"], 5);
+        assert_eq!(preview["rows_over"], 100);
+        let plain = TextForm::edit_rule(&sample_alarm_rule());
+        assert!(plain
+            .preview_body(PreviewRange::default())
+            .unwrap()
+            .get("rows_over")
+            .is_none());
+    }
+
+    #[test]
+    fn rule_list_names_the_conditions_next_to_the_filter() {
+        let mut rule = sample_alarm_rule();
+        let plain = rule_condition_summary(&rule, "UTC");
+        assert_eq!(plain, rule.filter.summary());
+        rule.conditions =
+            serde_json::from_value(serde_json::json!({"first_seen": {"learning_days": 7}}))
+                .unwrap();
+        assert_eq!(
+            rule_condition_summary(&rule, "UTC"),
+            format!("{plain} · solo el primer acceso de una cuenta desde un equipo (aprendizaje: 7 días)")
+        );
     }
 
     #[test]

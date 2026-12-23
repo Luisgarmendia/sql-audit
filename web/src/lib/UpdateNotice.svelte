@@ -2,6 +2,7 @@
   import { apiDownload, downloadViaObjectUrl } from "./api.js";
   import { isViewer } from "./auth.svelte.js";
   import { t } from "./i18n.svelte.js";
+  import ReleaseNotes from "./ReleaseNotes.svelte";
   import {
     fallbackInstallerFilename,
     showInstallerButton,
@@ -15,6 +16,8 @@
   let downloading = $state(false);
   let downloadError = $state("");
   let downloadNotice = $state("");
+  let notesOpen = $state(false);
+  let notes = $derived(update?.notes ?? []);
 
   let current = $derived(update?.current_version || "");
   let latest = $derived(update?.latest_version || "");
@@ -63,6 +66,12 @@
     ↻ {checking ? t("update.checking") : t("update.check")}
   </button>
 
+  {#if notes.length}
+    <button type="button" class="copy-btn" aria-haspopup="dialog" onclick={() => (notesOpen = true)}>
+      {t("notes.show")}
+    </button>
+  {/if}
+
   {#if hasUpdate}
     <span class="update-available" role="status" aria-live="polite">
       {latest ? t("update.available", { version: latest }) : t("update.availableGeneric")}
@@ -93,6 +102,10 @@
     <span class="update-ok" role="status">{downloadNotice}</span>
   {/if}
 </div>
+
+{#if notesOpen && notes.length}
+  <ReleaseNotes title={t("notes.pendingTitle")} releases={notes} onClose={() => (notesOpen = false)} />
+{/if}
 
 <style>
   .update-notice {

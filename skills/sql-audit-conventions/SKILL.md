@@ -41,6 +41,7 @@ Testing (§8)
 Delivery (§10)
 - Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`, `test:`, `refactor:`).
 - Feature branches; no direct commits to main.
+- A version bump adds its section to `CHANGELOG.md` in the same change (Spanish, written for administrators, not commit messages) and copies the file to `control-plane/internal/update/CHANGELOG.md` (`docs/operations/release.md`).
 - Work-unit commits: one cohesive unit, ~400 changed lines, with its tests and docs.
 - English only: code, identifiers, comments, commits, repo docs.
 - CI gates must pass: gofmt, golangci-lint, rustfmt, clippy -D warnings, buf lint, buf breaking, tests.

@@ -760,8 +760,8 @@ fn optional(value: &Option<String>) -> String {
 pub fn event_detail_lines(event: &Event) -> Vec<Line<'static>> {
     let mut lines = vec![
         kv("Id", &event.id),
-        kv("Hora", format::format_exact(&event.occurred_at)),
-        kv("Recibido", format::format_exact(&event.received_at)),
+        kv("Hora", format::format_exact_detail(&event.occurred_at)),
+        kv("Recibido", format::format_exact_detail(&event.received_at)),
         kv("Categoría", &event.category),
         kv("Acción", &event.action),
         section("ATRIBUCIÓN"),

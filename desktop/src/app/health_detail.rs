@@ -13,7 +13,18 @@ pub fn reason_severity(code: &str) -> HealthStatus {
             HealthStatus::Critical
         }
         "no_data" => HealthStatus::Unknown,
+        "audit_script_outdated" => HealthStatus::Ok,
         _ => HealthStatus::Warn,
+    }
+}
+
+/// Text of one reason line. An outdated audit script is not a failure: it is
+/// said calmly, with what to do.
+pub fn reason_label<'a>(code: &str, message: &'a str) -> &'a str {
+    if code == "audit_script_outdated" {
+        "Informativo · El script de auditoría está desactualizado: los cambios de contraseña y desbloqueos de cuentas todavía no se auditan. Vuelva a generar el script server-spec y ejecútelo en ese SQL Server."
+    } else {
+        message
     }
 }
 
@@ -78,6 +89,15 @@ pub fn coverage_rows(coverage: &[FollowedCoverage], uncovered_only: bool) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_outdated_audit_script_is_calm_and_says_what_to_do() {
+        assert_eq!(reason_severity("audit_script_outdated"), HealthStatus::Ok);
+        let text = reason_label("audit_script_outdated", "mensaje del servidor");
+        assert!(text.starts_with("Informativo · "), "{text}");
+        assert!(text.contains("server-spec"), "{text}");
+        assert_eq!(reason_label("lag", "atraso"), "atraso");
+    }
     use crate::api::{Agent, FollowedCoverage};
     use crate::app::health_view::HealthStatus;
     use serde_json::json;
