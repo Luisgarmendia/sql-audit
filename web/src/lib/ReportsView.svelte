@@ -19,6 +19,7 @@
     DECISION_STATUSES,
     exportPath,
     presetLabelKey,
+    principalFilter,
     rangeLabelKey,
     reportBounds,
     reportPath,
@@ -330,9 +331,25 @@
     document.getElementById("report-tab-" + tab)?.focus();
   }
 
+  function applyPrincipal(value) {
+    const principal = principalFilter(value);
+    principalDraft = principal;
+    onChange({ principal });
+  }
+
   function submitPrincipal(event) {
     event.preventDefault();
-    onChange({ principal: principalDraft.trim() });
+    applyPrincipal(principalDraft);
+  }
+
+  function clearPrincipal() {
+    applyPrincipal("");
+  }
+
+  function onPrincipalKeydown(event) {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    clearPrincipal();
   }
 
   function openAudit(patch) {
@@ -721,21 +738,38 @@
 
     {#if tab === "principal"}
       <form class="report-search" onsubmit={submitPrincipal}>
-        <label class="f">
-          <span class="f-label">{t("reports.principal")}</span>
+        <label class="f" for="principal-input">
+          <span class="f-label">{t("reports.principalLabel")}</span>
           <input
-            type="search"
+            id="principal-input"
+            type="text"
+            autocomplete="off"
             bind:value={principalDraft}
-            placeholder={t("reports.principalPlaceholder")}
-            aria-label={t("reports.principal")}
+            placeholder={t("reports.principalExamplePlaceholder")}
             aria-describedby="principal-glob-help"
+            onkeydown={onPrincipalKeydown}
           />
         </label>
-        <button type="submit" class="copy-btn">{t("reports.search")}</button>
-        <span class="form-hint" id="principal-glob-help">{t("reports.globHelp")}</span>
+        <button type="submit" class="copy-btn primary">{t("reports.apply")}</button>
+        <span class="form-hint" id="principal-glob-help">{t("reports.globHelpShort")}</span>
       </form>
+      {#if filters.principal}
+        <p class="report-applied">
+          <span class="f-label">{t("reports.principalApplied")}:</span>
+          <span class="report-applied-chip">{filters.principal}</span>
+          <button
+            type="button"
+            class="report-link"
+            onclick={clearPrincipal}
+            aria-label={t("reports.principalClear")}
+            title={t("reports.principalClear")}
+          >
+            ×
+          </button>
+        </p>
+      {/if}
       {#if !filters.principal}
-        <p class="note">{t("reports.principalHint")}</p>
+        <p class="note">{t("reports.principalEmpty")}</p>
       {:else if principalError}
         <div class="error-banner" role="alert">{principalError}</div>
       {:else if principalLoading && !principalData}
@@ -1104,8 +1138,24 @@
     gap: 6px 12px;
     margin-bottom: 8px;
   }
-  .report-search input[type="search"] {
+  .report-search input[type="text"] {
     min-width: 240px;
+  }
+  .report-applied {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0 0 8px;
+    font-size: 11px;
+  }
+  .report-applied-chip {
+    padding: 1px 8px;
+    border: 1px solid var(--accent);
+    border-radius: 10px;
+    color: var(--accent);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
   }
   .report-metrics {
     display: grid;
@@ -1325,7 +1375,7 @@
     margin-top: 8px;
   }
   @media (max-width: 700px) {
-    .report-search input[type="search"] {
+    .report-search input[type="text"] {
       min-width: 0;
       width: 100%;
     }

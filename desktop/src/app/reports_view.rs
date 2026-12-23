@@ -15,6 +15,21 @@ pub(super) const FIELD_PRINCIPAL: usize = 0;
 pub(super) const FIELD_FROM: usize = 1;
 pub(super) const FIELD_TO: usize = 2;
 
+pub(super) const PRINCIPAL_PLACEHOLDER: &str = "ej. User_Dev_02 o User_Dev_*";
+pub(super) const PRINCIPAL_HELP: &str = "Coincidencia exacta o con comodines * y ?";
+pub(super) const PRINCIPAL_EMPTY_TITLE: &str = "Escribí un usuario y presioná Enter";
+
+/// Trimmed principal filter; empty input means no filter at all.
+pub(super) fn normalize_principal(text: &str) -> Option<String> {
+    let principal = text.trim();
+    (!principal.is_empty()).then(|| principal.to_string())
+}
+
+/// Text of the chip that shows the principal currently applied.
+pub(super) fn principal_chip_text(principal: &str) -> String {
+    format!("usuario: {principal}")
+}
+
 // ---- range bar -----------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -482,8 +497,10 @@ pub(super) struct ReportsState {
     pub(super) custom_to: String,
     pub(super) custom_to_edit: EditState,
     pub(super) instance: Option<String>,
+    /// Principal applied to the queries (the chip), not the typed draft.
     pub(super) principal: String,
-    pub(super) principal_edit: EditState,
+    pub(super) principal_draft: String,
+    pub(super) principal_draft_edit: EditState,
     /// Focused `FieldId::Report` slot, if any.
     pub(super) focused: Option<usize>,
     pub(super) risk_preset: RiskPreset,
@@ -515,7 +532,8 @@ impl ReportsState {
             custom_to_edit: EditState::default(),
             instance: None,
             principal: String::new(),
-            principal_edit: EditState::default(),
+            principal_draft: String::new(),
+            principal_draft_edit: EditState::default(),
             focused: None,
             risk_preset: RiskPreset::default(),
             risk_counts: HashMap::new(),
@@ -598,6 +616,27 @@ impl ReportsState {
         self.error = None;
         self.risk_selected = 0;
         self.decision_selected = 0;
+    }
+
+    /// Applies the typed principal (trimmed; empty means no filter).
+    pub(super) fn apply_principal(&mut self) {
+        let applied = normalize_principal(&self.principal_draft).unwrap_or_default();
+        self.principal_draft = applied.clone();
+        self.principal_draft_edit = EditState::default();
+        if self.principal != applied {
+            self.principal = applied;
+            self.invalidate();
+        }
+    }
+
+    /// Clears both the typed and the applied principal filter.
+    pub(super) fn clear_principal(&mut self) {
+        self.principal_draft.clear();
+        self.principal_draft_edit = EditState::default();
+        if !self.principal.is_empty() {
+            self.principal.clear();
+            self.invalidate();
+        }
     }
 }
 
@@ -1185,7 +1224,8 @@ impl ControlPlane {
             "principal" => {
                 self.reports.tab = ReportTab::User;
                 self.reports.principal = decision.subject.clone();
-                self.reports.principal_edit = EditState::default();
+                self.reports.principal_draft = decision.subject.clone();
+                self.reports.principal_draft_edit = EditState::default();
             }
             "instance" => {
                 self.reports.tab = ReportTab::Instance;
@@ -1478,12 +1518,25 @@ impl ControlPlane {
         if self.reports.focused.is_some() {
             match pressed {
                 "escape" => {
-                    self.reports.focused = None;
-                    cx.notify();
+                    if self.reports.focused == Some(FIELD_PRINCIPAL) {
+                        self.reports.clear_principal();
+                        self.reports.focused = None;
+                        self.refresh_reports(cx);
+                    } else {
+                        self.reports.focused = None;
+                        cx.notify();
+                    }
                 }
                 "enter" if !event.is_held => {
+                    if self.reports.focused == Some(FIELD_PRINCIPAL) {
+                        self.reports.apply_principal();
+                    }
                     self.reports.focused = None;
                     self.refresh_reports(cx);
+                }
+                "tab" => {
+                    self.reports.focused = None;
+                    self.set_report_tab(self.reports.tab.next(), cx);
                 }
                 _ => {}
             }
@@ -1492,6 +1545,10 @@ impl ControlPlane {
             return true;
         }
         match pressed {
+            "tab" if self.reports.tab == ReportTab::User => {
+                self.reports.focused = Some(FIELD_PRINCIPAL);
+                cx.notify();
+            }
             "tab" => self.set_report_tab(self.reports.tab.next(), cx),
             "t" => self.set_report_range(self.reports.range.next(), cx),
             "i" => self.toggle_picker(Picker::ReportInstance, cx),
@@ -1806,38 +1863,74 @@ impl ControlPlane {
     }
 
     fn render_principal_tab(&self, cx: &mut Context<Self>) -> Div {
-        let search = div()
+        let applied = normalize_principal(&self.reports.principal);
+        let mut help = div()
             .flex()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(8.0))
+            .child(
+                div()
+                    .text_size(px(9.5))
+                    .text_color(rgb(theme().faint))
+                    .child(PRINCIPAL_HELP),
+            )
+            .child(
+                div()
+                    .text_size(px(9.5))
+                    .text_color(rgb(theme().faint))
+                    .child("Enter aplica · Esc limpia"),
+            );
+        if let Some(applied) = applied.as_deref() {
+            help = help.child(chip(principal_chip_text(applied), theme().accent));
+        }
+        let search = div()
+            .flex()
+            .flex_col()
+            .gap(px(3.0))
             .py(px(6.0))
             .child(
-                self.text_field(
-                    FieldId::Report(FIELD_PRINCIPAL),
-                    "principal exacto o glob…",
-                    cx,
-                )
-                .id("report-principal")
-                .on_click(cx.listener(|this, _, window, cx| {
-                    window.focus(&this.focus_handle, cx);
-                    this.reports.focused = Some(FIELD_PRINCIPAL);
-                    cx.notify();
-                })),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(64.0))
+                            .text_size(px(10.5))
+                            .text_color(rgb(theme().text))
+                            .child("Usuario"),
+                    )
+                    .child(
+                        self.text_field(
+                            FieldId::Report(FIELD_PRINCIPAL),
+                            PRINCIPAL_PLACEHOLDER,
+                            cx,
+                        )
+                        .id("report-principal")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            window.focus(&this.focus_handle, cx);
+                            this.reports.focused = Some(FIELD_PRINCIPAL);
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        action_button("report-principal-run", "Buscar", theme().text).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.reports.apply_principal();
+                                this.refresh_reports(cx);
+                            }),
+                        ),
+                    )
+                    .child(
+                        action_button("report-principal-audit", "Ver en registro", theme().muted)
+                            .on_click(cx.listener(|this, _, _, cx| this.activate_report_row(cx))),
+                    ),
             )
-            .child(
-                action_button("report-principal-run", "Buscar", theme().text)
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh_reports(cx))),
-            )
-            .child(
-                action_button("report-principal-audit", "Ver en registro", theme().muted)
-                    .on_click(cx.listener(|this, _, _, cx| this.activate_report_row(cx))),
-            );
+            .child(help);
         let mut column = div().flex().flex_col().gap(px(6.0)).child(search);
-        if self.reports.principal.trim().is_empty() {
-            return column.child(empty_state(
-                "Busca un usuario",
-                "Escribe un principal exacto o un glob y pulsa Enter.",
-            ));
+        if applied.is_none() {
+            return column.child(empty_state(PRINCIPAL_EMPTY_TITLE, PRINCIPAL_HELP));
         }
         if let Some(report) = &self.reports.principal_report {
             let range = (report.range.from.as_str(), report.range.to.as_str());
@@ -2808,6 +2901,45 @@ mod tests {
         state.range = ReportRange::Custom;
         state.custom_from = "nope".to_string();
         assert!(state.query(now()).is_err());
+    }
+
+    #[test]
+    fn applying_principal_trims_and_empty_clears_the_filter() {
+        let mut state = ReportsState::new();
+        state.principal_draft = "  User_Dev_02 ".to_string();
+        state.apply_principal();
+        assert_eq!(state.principal, "User_Dev_02");
+        assert_eq!(state.principal_draft, "User_Dev_02");
+        state.principal_draft = "   ".to_string();
+        state.apply_principal();
+        assert_eq!(state.principal, "");
+        state.principal = "sa".to_string();
+        state.principal_draft = "sa".to_string();
+        state.clear_principal();
+        assert_eq!(state.principal, "");
+        assert_eq!(state.principal_draft, "");
+    }
+
+    #[test]
+    fn principal_filter_trims_and_treats_empty_as_no_filter() {
+        assert_eq!(
+            normalize_principal("  User_Dev_02  "),
+            Some("User_Dev_02".to_string())
+        );
+        assert_eq!(
+            normalize_principal("User_Dev_*"),
+            Some("User_Dev_*".to_string())
+        );
+        assert_eq!(normalize_principal("   "), None);
+        assert_eq!(normalize_principal(""), None);
+    }
+
+    #[test]
+    fn principal_chip_and_empty_state_show_the_expected_text() {
+        assert_eq!(principal_chip_text("User_Dev_*"), "usuario: User_Dev_*");
+        assert_eq!(PRINCIPAL_EMPTY_TITLE, "Escribí un usuario y presioná Enter");
+        assert_eq!(PRINCIPAL_HELP, "Coincidencia exacta o con comodines * y ?");
+        assert_eq!(PRINCIPAL_PLACEHOLDER, "ej. User_Dev_02 o User_Dev_*");
     }
 
     #[test]

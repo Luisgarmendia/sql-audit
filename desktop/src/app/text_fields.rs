@@ -125,8 +125,8 @@ macro_rules! field_slot {
             }),
             FieldId::Report(index) => match index {
                 reports_view::FIELD_PRINCIPAL => Some((
-                    &$($m)? $this.reports.principal,
-                    &$($m)? $this.reports.principal_edit,
+                    &$($m)? $this.reports.principal_draft,
+                    &$($m)? $this.reports.principal_draft_edit,
                     EditOpts::default(),
                 )),
                 reports_view::FIELD_FROM => Some((
