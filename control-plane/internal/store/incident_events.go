@@ -90,15 +90,16 @@ type ValueCount struct {
 
 // IncidentBreakdown summarizes an incident's events.
 type IncidentBreakdown struct {
-	Total        int
-	Actions      []ValueCount
-	Objects      []ValueCount
-	Databases    []ValueCount
-	ClientHosts  []ValueCount
-	Principals   []ValueCount
-	Bucket       time.Duration
-	SeriesStart  time.Time
-	SeriesCounts []int
+	Total              int
+	DistinctStatements int
+	Actions            []ValueCount
+	Objects            []ValueCount
+	Databases          []ValueCount
+	ClientHosts        []ValueCount
+	Principals         []ValueCount
+	Bucket             time.Duration
+	SeriesStart        time.Time
+	SeriesCounts       []int
 }
 
 // IncidentBreakdown returns the top values per field and the event counts per
@@ -112,6 +113,9 @@ func (s *Store) IncidentBreakdown(ctx context.Context, sc IncidentScope) (Incide
 	var b IncidentBreakdown
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events `+where, args...).Scan(&b.Total); err != nil {
 		return IncidentBreakdown{}, fmt.Errorf("incident breakdown total: %w", err)
+	}
+	if b.DistinctStatements, err = s.incidentDistinctStatements(ctx, where, args); err != nil {
+		return IncidentBreakdown{}, err
 	}
 	for _, t := range []struct {
 		column string
@@ -128,6 +132,25 @@ func (s *Store) IncidentBreakdown(ctx context.Context, sc IncidentScope) (Incide
 		return IncidentBreakdown{}, err
 	}
 	return b, nil
+}
+
+// IncidentDistinctStatements counts the distinct statements (occurred_at and
+// session_id pairs) among the incident's events, with the same conditions as
+// IncidentEvents.
+func (s *Store) IncidentDistinctStatements(ctx context.Context, sc IncidentScope) (int, error) {
+	where, args, err := sc.conditions()
+	if err != nil {
+		return 0, fmt.Errorf("incident distinct statements: %w", err)
+	}
+	return s.incidentDistinctStatements(ctx, where, args)
+}
+
+func (s *Store) incidentDistinctStatements(ctx context.Context, where string, args []any) (int, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT occurred_at || '|' || session_id) FROM audit_events `+where, args...).Scan(&n); err != nil {
+		return 0, fmt.Errorf("incident distinct statements: %w", err)
+	}
+	return n, nil
 }
 
 // incidentTop lists the most frequent non-empty values of column (an internal

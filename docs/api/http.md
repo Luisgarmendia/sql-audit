@@ -160,10 +160,24 @@ The response is `{"items": [...], "total": n, "limit": n, "offset": n}`
 (`eventsResponse`). Each item is an `eventResponse` with `id`, `occurred_at`,
 `received_at`, `instance_id`, `database_name`, `engine`, `category`, `action`,
 `principal`, `client_host`, `object_name`, `success`, `severity`, `session_id`,
-`sequence_no`, `raw`, `application_name` and `statement` (`handler.go:303`).
-Timestamps are UTC RFC3339Nano (`handler.go:469`).
+`sequence_no`, `raw`, `application_name`, `statement` and the additive
+`split_part` (`handler.go:303`). `split_part` is true when the event is one
+part of a statement written as several audit events: more than one event
+shares its `occurred_at` and `session_id` (SQL Server splits one long
+statement). It is computed at read time with one grouped query per page and
+is only populated on the event list endpoints (`GET /api/events` and
+`GET /api/incidents/{id}/events`); other `eventResponse` payloads carry
+`false`. Timestamps are UTC RFC3339Nano (`handler.go:469`).
 
-`GET /api/events/{id}` returns one `eventResponse`, 404
+`GET /api/events/{id}` returns one `eventDetailResponse`: the `eventResponse`
+fields plus the additive `parts` and `joined_statement`, reconstructed at read
+time from the stored events (`EventParts`, `control-plane/internal/store/event_parts.go`).
+`parts` is `[{id, sequence_no, statement, is_this}]` in sequence order: the
+events of the same `occurred_at` and `session_id` that are contiguous in that
+session's sequence order (no other event of the session between them), with
+`is_this` true for the requested event. `joined_statement` is their statements
+joined by `"\n"`, bounded to 64 parts and 256 KiB; a single-part statement
+returns one element and `joined_statement` equal to `statement`. It is 404
 `{"error":"event not found"}` when the ID is unknown (`handler.go:458`), and 404
 `{"error":"not found"}` for an empty or nested ID (`handler.go:451-455`).
 
@@ -287,7 +301,11 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   `window_seconds`, `silence_minutes`, `notify_channel`), `group` (the group key
   as an object, e.g. `{"principal":"EXAMPLE\\x","client_host":"172.16.1.9"}`),
   `range` (`from` = `opened_at` minus the rule window, `to` = `closed_at` or now,
-  half-open), `notified_at`, `activity` and `notes`. `activity` is the ordered history of
+  half-open), `notified_at`, `activity`, `notes` and the additive
+  `distinct_statements`: `COUNT(DISTINCT occurred_at || '|' || session_id)` over
+  the incident's related events (same conditions as the related-events list),
+  i.e. statements rather than audit parts. `event_count` keeps its stored value
+  and is not recomputed. `activity` is the ordered history of
   `{type,by,at}`: `opened` (`by` `sistema`, `at` = `opened_at`), `acknowledged`
   and `resolved`; `by` is null when the actor was not recorded (incidents
   resolved before attribution existed). `notes` lists
@@ -297,13 +315,16 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   events the engine counts for that rule filter, group values and `range`
   (same conditions as `CountGroups`), newest first, in the `/api/events` shape
   (`items`, `total`, `limit`, `offset`). Query: `limit` (default 50, max 500),
-  `offset`, `format=json|csv`. `format=csv` answers `text/csv` as an
+  `offset`, `format=json|csv`. Each JSON item also carries the additive
+  `split_part` marker described under `GET /api/events` (one grouped query per
+  page). `format=csv` answers `text/csv` as an
   attachment with the header `id,occurred_at,instance_id,database_name,category,action,principal,client_host,object_name,success,severity,application_name,statement`;
   `limit` defaults to and is capped at 10000 rows, and cells that start with
   `=`, `+`, `-` or `@` get a leading `'`. Bad values are 400 with the
   `/api/events` limit/offset messages or `format must be json or csv`.
 - **Incident breakdown.** `GET /api/incidents/{id}/breakdown` returns `range`,
-  `total`, `tops` (`actions`, `objects`, `databases`, `client_hosts`,
+  `total`, the additive `distinct_statements` (same count as the incident
+  detail), `tops` (`actions`, `objects`, `databases`, `client_hosts`,
   `principals`: up to 5 `{value,count}` each, empty values skipped) and
   `series` (`bucket_seconds`, `threshold`, `points` of `{at,count}`). The
   bucket is one minute and grows in whole minutes so a series never exceeds 240
