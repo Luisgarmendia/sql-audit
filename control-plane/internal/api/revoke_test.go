@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -33,7 +31,7 @@ type certsBody struct {
 
 func (e factoryEnv) seedInstanceWithBinary(t *testing.T) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(e.binDir, "agent-bin"), []byte(fakeBinary), 0o600); err != nil {
+	if err := writeAgentBinary(e.binDir, "linux-amd64", "agent-bin"); err != nil {
 		t.Fatal(err)
 	}
 	if w := e.do("POST", "/api/instances", "application/json", validBody); w.Code != http.StatusCreated {

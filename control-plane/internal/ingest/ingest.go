@@ -82,9 +82,10 @@ type Server struct {
 	allowInsecure bool
 	renewSigner   RenewalSigner
 	agentBinary   string
+	agentResolver AgentBinaryResolver
 	versionRunner version.Runner
 	servedMu      sync.Mutex
-	served        *version.Served
+	served        map[string]*version.Served
 
 	inventoryMaxTables  int
 	inventoryMaxColumns int

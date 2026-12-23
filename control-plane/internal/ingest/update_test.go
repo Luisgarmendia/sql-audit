@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
@@ -329,4 +331,121 @@ func setupLogged(t *testing.T, w io.Writer, extra ...ingest.Option) pb.AuditServ
 	}
 	t.Cleanup(func() { _ = conn.Close(); srv.Stop(); _ = st.Close() })
 	return pb.NewAuditServiceClient(conn)
+}
+
+// platformCtx is an agent call that names its own platform.
+func platformCtx(goos, goarch string) context.Context {
+	return metadata.AppendToOutgoingContext(context.Background(), "x-agent-os", goos, "x-agent-arch", goarch)
+}
+
+func downloadAll(t *testing.T, c pb.AuditServiceClient, ctx context.Context) []byte {
+	t.Helper()
+	stream, err := c.DownloadAgentUpdate(ctx, &pb.DownloadAgentUpdateRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []byte
+	for {
+		chunk, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			return got
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, chunk.GetData()...)
+	}
+}
+
+func TestAgentUpdateServesTheBinaryOfTheRequestedPlatform(t *testing.T) {
+	prev := version.Version
+	version.Version = "2.0.0"
+	t.Cleanup(func() { version.Version = prev })
+	hostOS, hostArch := runtime.GOOS, runtime.GOARCH
+	native, foreign := []byte("native agent"), []byte("foreign agent")
+	var asked [][2]string
+	var mu sync.Mutex
+	resolver := func(goos, goarch string) string {
+		mu.Lock()
+		asked = append(asked, [2]string{goos, goarch})
+		mu.Unlock()
+		dir := t.TempDir()
+		content := foreign
+		if goos == hostOS && goarch == hostArch {
+			content = native
+		}
+		path := filepath.Join(dir, "agent")
+		if goos == "nobinary" {
+			return filepath.Join(dir, "missing")
+		}
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	c, _ := setupWith(t, true, ingest.WithAgentBinaryResolver(resolver), ingest.WithAgentVersionRunner(fixedVersion))
+
+	// The host platform is probed with --version (runner reports 1.0.0).
+	ctx := platformCtx(hostOS, hostArch)
+	info, err := c.GetAgentUpdateInfo(ctx, &pb.GetAgentUpdateInfoRequest{})
+	if err != nil || info.GetVersion() != "1.0.0" || info.GetSha256() != sha256Hex(native) {
+		t.Fatalf("native info = %+v, %v", info, err)
+	}
+	if got := downloadAll(t, c, ctx); !bytes.Equal(got, native) {
+		t.Fatalf("native download = %q", got)
+	}
+
+	// Another platform's binary cannot be run here: it is served with the
+	// control plane's own product version, exact sha256 and bytes.
+	ctx = platformCtx("zzos", "zzarch")
+	info, err = c.GetAgentUpdateInfo(ctx, &pb.GetAgentUpdateInfoRequest{})
+	if err != nil || !info.GetAvailable() || info.GetVersion() != "2.0.0" || info.GetSha256() != sha256Hex(foreign) || info.GetSize() != uint64(len(foreign)) {
+		t.Fatalf("foreign info = %+v, %v", info, err)
+	}
+	if got := downloadAll(t, c, ctx); !bytes.Equal(got, foreign) {
+		t.Fatalf("foreign download = %q", got)
+	}
+
+	// No platform metadata (older agents): the control plane's own platform.
+	asked = nil
+	if got := downloadAll(t, c, context.Background()); !bytes.Equal(got, native) {
+		t.Fatalf("default download = %q", got)
+	}
+	if len(asked) != 1 || asked[0] != [2]string{hostOS, hostArch} {
+		t.Fatalf("resolver asked %v, want the host platform", asked)
+	}
+
+	// A platform with no binary names the file it looked for.
+	_, err = c.GetAgentUpdateInfo(platformCtx("nobinary", "amd64"), &pb.GetAgentUpdateInfoRequest{})
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("missing platform code = %v (%v), want Unavailable", status.Code(err), err)
+	}
+}
+
+func TestAgentUpdateRejectsMalformedPlatform(t *testing.T) {
+	called := false
+	c, _ := setupWith(t, true, ingest.WithAgentBinaryResolver(func(string, string) string { called = true; return "" }))
+	for name, ctx := range map[string]context.Context{
+		"path in os":    platformCtx("../etc", "amd64"),
+		"upper case":    platformCtx("Linux", "amd64"),
+		"empty arch":    platformCtx("linux", ""),
+		"only os given": metadata.AppendToOutgoingContext(context.Background(), "x-agent-os", "linux"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := c.GetAgentUpdateInfo(ctx, &pb.GetAgentUpdateInfoRequest{})
+			if status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("info code = %v (%v), want InvalidArgument", status.Code(err), err)
+			}
+			stream, err := c.DownloadAgentUpdate(ctx, &pb.DownloadAgentUpdateRequest{})
+			if err == nil {
+				_, err = stream.Recv()
+			}
+			if status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("download code = %v (%v), want InvalidArgument", status.Code(err), err)
+			}
+		})
+	}
+	if called {
+		t.Fatal("resolver ran for a malformed platform")
+	}
 }

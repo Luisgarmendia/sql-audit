@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/sqlaudit/control-plane/internal/packhost"
 )
@@ -31,8 +32,17 @@ func run(args []string, stdout, stderr io.Writer) error {
 	agentSetup := fs.String("agent-setup", "desktop/target/release/sqlaudit-agent-setup.exe", "agent setup stub executable")
 	manifestPath := fs.String("manifest", "", "manifest JSON path (default <out>.manifest.json)")
 	latestPath := fs.String("latest", "", "latest.json update descriptor path (optional)")
+	appendAssets := fs.Bool("append-assets", false, "add the -asset files to the existing -latest descriptor instead of building an installer")
+	var assetSpecs []string
+	fs.Func("asset", "with -append-assets: os/arch/kind=path of a release file (repeatable; kind is platform-installer, agent or controld)", func(v string) error {
+		assetSpecs = append(assetSpecs, v)
+		return nil
+	})
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *appendAssets {
+		return appendLatestAssets(*latestPath, assetSpecs, stdout)
 	}
 	if *setup == "" || *out == "" {
 		return fmt.Errorf("both -setup and -out are required")
@@ -113,6 +123,43 @@ func run(args []string, stdout, stderr io.Writer) error {
 	fmt.Fprintf(stdout, "checksum: %s\n", checksumPath)
 	if *latestPath != "" {
 		fmt.Fprintf(stdout, "latest: %s\n", *latestPath)
+	}
+	return nil
+}
+
+// appendLatestAssets adds the described release files to latest.json in
+// place. Every spec is checked and every file read before the descriptor is
+// rewritten, so a failure leaves it untouched.
+func appendLatestAssets(latestPath string, specs []string, stdout io.Writer) error {
+	if latestPath == "" || len(specs) == 0 {
+		return fmt.Errorf("-append-assets needs -latest and at least one -asset")
+	}
+	raw, err := os.ReadFile(latestPath)
+	if err != nil {
+		return fmt.Errorf("read latest descriptor: %w", err)
+	}
+	var assets []packhost.Asset
+	for _, spec := range specs {
+		slot, file, ok := strings.Cut(spec, "=")
+		parts := strings.Split(slot, "/")
+		if !ok || file == "" || len(parts) != 3 {
+			return fmt.Errorf("asset %q: want os/arch/kind=path", spec)
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return fmt.Errorf("asset %q: %w", spec, err)
+		}
+		assets = append(assets, packhost.NewAsset(parts[0], parts[1], parts[2], filepath.Base(file), data))
+	}
+	out, err := packhost.AppendAssets(raw, assets)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(latestPath, out, 0o644); err != nil {
+		return fmt.Errorf("write latest descriptor: %w", err)
+	}
+	for _, a := range assets {
+		fmt.Fprintf(stdout, "asset %s/%s/%s: %s sha256=%s\n", a.OS, a.Arch, a.Kind, a.Name, a.SHA256)
 	}
 	return nil
 }

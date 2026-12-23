@@ -60,6 +60,22 @@ struct State {
     served: Mutex<Served>,
     info_calls: AtomicUsize,
     download_calls: AtomicUsize,
+    /// (x-agent-os, x-agent-arch) metadata of every update RPC, in call order.
+    platforms: Mutex<Vec<(Option<String>, Option<String>)>>,
+}
+
+impl State {
+    fn record_platform(&self, metadata: &tonic::metadata::MetadataMap) {
+        let get = |key: &str| {
+            metadata
+                .get(key)
+                .map(|value| value.to_str().unwrap().to_string())
+        };
+        self.platforms
+            .lock()
+            .unwrap()
+            .push((get("x-agent-os"), get("x-agent-arch")));
+    }
 }
 
 #[derive(Clone)]
@@ -111,9 +127,10 @@ impl AuditService for Mock {
 
     async fn get_agent_update_info(
         &self,
-        _: Request<GetAgentUpdateInfoRequest>,
+        request: Request<GetAgentUpdateInfoRequest>,
     ) -> Result<Response<GetAgentUpdateInfoResponse>, Status> {
         self.0.info_calls.fetch_add(1, Ordering::SeqCst);
+        self.0.record_platform(request.metadata());
         let served = self.0.served.lock().unwrap();
         if let Some(code) = served.info_error {
             return Err(Status::new(code, "served info failed"));
@@ -129,9 +146,10 @@ impl AuditService for Mock {
     #[allow(clippy::result_large_err)]
     async fn download_agent_update(
         &self,
-        _: Request<DownloadAgentUpdateRequest>,
+        request: Request<DownloadAgentUpdateRequest>,
     ) -> Result<Response<Self::DownloadAgentUpdateStream>, Status> {
         self.0.download_calls.fetch_add(1, Ordering::SeqCst);
+        self.0.record_platform(request.metadata());
         let served = self.0.served.lock().unwrap();
         let limit = served
             .truncate
@@ -159,6 +177,7 @@ async fn start_server(served: Served) -> (SocketAddr, Arc<State>, TlsConfig, tem
         served: Mutex::new(served),
         info_calls: AtomicUsize::new(0),
         download_calls: AtomicUsize::new(0),
+        platforms: Mutex::new(Vec::new()),
     });
     let svc = AuditServiceServer::new(Mock(state.clone()));
     let server_tls = pki.server_tls();
@@ -280,6 +299,36 @@ async fn stages_newer_binary_and_verifies_bytes_size_and_sha() {
         assert_eq!(
             meta,
             serde_json::json!({"version":"0.2.0","sha256":BINARY_SHA256,"size":BINARY_LEN})
+        );
+    })
+    .await;
+}
+
+/// The agent names its own platform (Go GOOS/GOARCH spelling) on both update
+/// RPCs so controld serves the matching binary.
+#[tokio::test]
+async fn update_rpcs_name_the_agents_own_os_and_arch() {
+    bounded(async {
+        let (addr, state, tls, _keep) = start_server(Served::new("0.2.0")).await;
+        let staging = tempfile::tempdir().unwrap();
+        let updater = make_updater(addr, tls, "0.1.0", staging.path());
+
+        updater.check_and_stage().await.unwrap().expect("staged");
+
+        let os = match std::env::consts::OS {
+            "macos" => "darwin",
+            other => other,
+        };
+        let arch = match std::env::consts::ARCH {
+            "x86_64" => "amd64",
+            "aarch64" => "arm64",
+            other => other,
+        };
+        let expected = (Some(os.to_string()), Some(arch.to_string()));
+        assert_eq!(
+            *state.platforms.lock().unwrap(),
+            vec![expected.clone(), expected],
+            "info and download both carry the platform"
         );
     })
     .await;

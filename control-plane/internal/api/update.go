@@ -19,6 +19,9 @@ type updateResponse struct {
 	UpdateAvailable bool   `json:"update_available"`
 	CheckedAt       string `json:"checked_at"`
 	Error           string `json:"error"`
+	// Asset names the release file that updates this host when the release
+	// lists per-OS assets (the controld tarball on Linux); omitted otherwise.
+	Asset string `json:"asset,omitempty"`
 	// LastApply is the host installer's last recorded result; omitted when
 	// there is none.
 	LastApply *update.LastApply `json:"last_apply,omitempty"`
@@ -59,14 +62,20 @@ func (s *server) writeUpdateStatus(w http.ResponseWriter, st update.Status) {
 	if !st.CheckedAt.IsZero() {
 		checkedAt = st.CheckedAt.UTC().Format(time.RFC3339)
 	}
-	writeJSON(w, http.StatusOK, updateResponse{
+	goos, goarch := s.updateApplier.Platform()
+	asset, hasAsset := st.HostAsset(goos, goarch)
+	resp := updateResponse{
 		CurrentVersion:  s.version,
 		LatestVersion:   st.LatestVersion,
-		UpdateAvailable: st.Err == "" && version.StrictlyNewer(st.LatestVersion, s.version),
+		UpdateAvailable: st.Err == "" && version.StrictlyNewer(st.LatestVersion, s.version) && st.OffersHost(goos, goarch),
 		CheckedAt:       checkedAt,
 		Error:           st.Err,
 		LastApply:       update.ReadLastApply(s.dataDir, nil),
-	})
+	}
+	if hasAsset && resp.UpdateAvailable {
+		resp.Asset = asset.Name
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // handleUpdateInstaller serves GET /api/update/installer: it streams the
@@ -113,6 +122,8 @@ func (s *server) handleUpdateInstaller(w http.ResponseWriter, r *http.Request) {
 type updateApplyResponse struct {
 	TargetVersion string `json:"target_version"`
 	Status        string `json:"status"`
+	// StagedPath is the verified tarball of a manual (non-Windows) apply.
+	StagedPath string `json:"staged_path,omitempty"`
 }
 
 // handleUpdateApply serves POST /api/update/apply. It stages and verifies the
@@ -131,6 +142,15 @@ func (s *server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.log.Warn("update apply rejected", "error", err)
 		writeError(w, http.StatusConflict, "no update available")
+		return
+	}
+	if staged.Manual {
+		// Nothing restarts the host: report the verified file and stop.
+		writeJSON(w, http.StatusOK, updateApplyResponse{
+			TargetVersion: staged.TargetVersion,
+			Status:        "staged",
+			StagedPath:    staged.InstallerPath,
+		})
 		return
 	}
 	writeJSON(w, http.StatusAccepted, updateApplyResponse{

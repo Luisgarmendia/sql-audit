@@ -27,7 +27,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
-use tonic::Streaming;
+use tonic::metadata::MetadataValue;
+use tonic::{Request, Streaming};
 
 /// Cadence of the update check: once on startup, then at most once per hour.
 pub const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
@@ -259,7 +260,7 @@ impl AgentUpdater {
         let channel = open_channel(&self.endpoint, &self.tls).await?;
         let mut client = AuditServiceClient::new(channel);
         let info = client
-            .get_agent_update_info(GetAgentUpdateInfoRequest {})
+            .get_agent_update_info(with_platform(GetAgentUpdateInfoRequest {}))
             .await?
             .into_inner();
         if !info.available || !strictly_newer(&info.version, &self.current_version) {
@@ -279,7 +280,7 @@ impl AgentUpdater {
             return Ok(None);
         }
         let stream = client
-            .download_agent_update(DownloadAgentUpdateRequest {})
+            .download_agent_update(with_platform(DownloadAgentUpdateRequest {}))
             .await?
             .into_inner();
         self.stage(&info, stream).await.map(Some)
@@ -421,6 +422,34 @@ impl AgentUpdater {
         tracing::error!(%error, "downloaded agent update rejected and removed");
         Err(error)
     }
+}
+
+/// The agent's own platform in Go `GOOS`/`GOARCH` spelling, the names the
+/// control plane's per-platform agent-binary-dir layout uses.
+fn platform() -> (&'static str, &'static str) {
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        other => other,
+    };
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        other => other,
+    };
+    (os, arch)
+}
+
+/// Wraps an update RPC request with `x-agent-os` and `x-agent-arch` so controld
+/// serves the binary for this agent's platform. A control plane that predates
+/// the headers ignores them and serves its single binary as before.
+fn with_platform<T>(message: T) -> Request<T> {
+    let mut request = Request::new(message);
+    let (os, arch) = platform();
+    if let (Ok(os), Ok(arch)) = (MetadataValue::try_from(os), MetadataValue::try_from(arch)) {
+        request.metadata_mut().insert("x-agent-os", os);
+        request.metadata_mut().insert("x-agent-arch", arch);
+    }
+    request
 }
 
 async fn remove_partial(path: &Path) {

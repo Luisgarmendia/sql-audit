@@ -139,6 +139,25 @@ If the data dir is not the default one, pass the same `--data-dir` as before. Do
 
 To move to a new version, run the new binary's `install-service` with the same flags you installed with (including `--data-dir`, `--http-addr`, `--http-tls-*` or `--http-tls-self-signed`, `--http-hosts`). It replaces `/opt/sql-audit-platform/platform/controld`, rewrites the unit and restarts the service; data, the CA, keys and an existing self-signed pair are kept. Flags you omit fall back to defaults, so a forgotten `--http-tls-*` on a non-loopback address makes the command fail rather than expose plain HTTP. Take a backup first if you rely on it, and check `sudo controld status` afterwards. Edits made directly to the main unit file are overwritten; use a drop-in (`systemctl edit`) for extras.
 
+## Upgrade with the release tarball
+
+Every release publishes `sqlaudit-controld-X.Y.Z-linux-amd64.tar.gz` (static `controld`, `LICENSE`, this guide as `README.md`) and its `.sha256` next to a signed `latest.json` (see [release](release.md)).
+
+When the web console or `GET /api/update` reports an update, `POST /api/update/apply` (admin) downloads the host's tarball into `update-staging-*` under the data directory, verifies its sha256 against the signed `latest.json` and answers with `staged_path`. controld never replaces its own binary on Linux: apply the staged file yourself.
+
+```sh
+TAR=/var/lib/sql-audit-platform/platform/update-staging-NNN/sqlaudit-controld-X.Y.Z-linux-amd64.tar.gz   # staged_path, or download it from the release page
+sha256sum -c sqlaudit-controld-X.Y.Z-linux-amd64.tar.gz.sha256   # only when you downloaded it yourself
+sudo tar -xzf "$TAR" -C /tmp
+sudo /tmp/sqlaudit-controld-X.Y.Z-linux-amd64/controld install-service <the same flags as the original install>
+```
+
+`install-service` replaces the binary, rewrites the unit and restarts the service, exactly as in [Upgrade](#upgrade). Check `sudo controld status` and `GET /api/update` (`current_version`) afterwards, and remove the staging directory when done. Rollback is the same procedure with the previous release's tarball.
+
+## Serving agent updates from this host
+
+Controld serves the agent binary of each platform from `--agent-binary-dir` (default `<data-dir>/agent-bin`): put `linux-amd64/agent-bin` and, for Windows agents, `windows-amd64/agent-bin.exe` there; a flat `agent-bin` still works for this host's own architecture. See [agent self-update](agent-update.md#which-binary-the-agent-gets-per-os-and-architecture).
+
 ## Uninstall
 
 ```sh
