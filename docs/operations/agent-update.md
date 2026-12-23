@@ -73,7 +73,7 @@ tries that version again. This is not a rollback and does not exit.
 ## Restart through service recovery
 
 The agent exits as a service failure, so the Windows service
-`SqlAuditPlatformAgent` is restarted by its configured recovery action, after
+`SqlAuditAgent$<suffix>` (the service of that instance; `<suffix>` is derived from the instance id, see [one service per instance](runbooks/reinstall-an-agent.md#several-instances-on-one-host)) is restarted by its configured recovery action, after
 about 60 seconds. The Service Control Manager logs this as a service
 failure exit (service-specific code 1) in the System event log, and the agent
 log records `agent updated to <version>; exiting so service recovery restarts it`.
@@ -121,13 +121,13 @@ Failure behavior of the rollback:
 
 To go back to the previous version by hand, on the database server:
 
-1. Stop the service: `sc stop SqlAuditPlatformAgent`.
+1. Stop the service: `sc stop 'SqlAuditAgent$<suffix>'`.
 2. Rename the running `agent-bin.exe` to `agent-bin.exe.failed` and
    `agent-bin.exe.previous` to `agent-bin.exe`.
 3. Delete `agent-update\pending.json` if it exists, and add the bad version to
    `agent-update\rejected.json` (`{"versions":["X.Y.Z"]}`) so it is not
    applied again.
-4. Start the service: `sc start SqlAuditPlatformAgent`.
+4. Start the service: `sc start 'SqlAuditAgent$<suffix>'`.
 
 If an update misbehaves (agent restart loop, partial host upgrade, stale
 target), see [Update troubleshooting](update-troubleshooting.md).

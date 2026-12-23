@@ -375,14 +375,31 @@ fn build_sql(l: &Layers) -> Result<SqlConnection> {
         }
         Some(_) => bail!("SQL_AUTH must be windows or sql"),
     };
-    let port = l
-        .number::<u16>("SQL_PORT", "SQL_PORT must be a port number")?
-        .unwrap_or(DEFAULT_SQL_PORT);
+    let explicit_port = l.number::<u16>("SQL_PORT", "SQL_PORT must be a port number")?;
+    let port = explicit_port.unwrap_or(DEFAULT_SQL_PORT);
     if port == 0 {
         bail!("SQL_PORT must be a port number");
     }
+    let host = l.set("SQL_HOST").unwrap_or(DEFAULT_SQL_HOST);
+    let host = match host.split_once('\\') {
+        // HOST\INSTANCE: the agent does not use the SQL Browser (UDP), so the instance
+        // is reached by its own TCP port, which must be given.
+        Some((name, instance)) => {
+            if name.is_empty() || instance.is_empty() || instance.contains('\\') {
+                bail!("SQL_HOST must be HOST or HOST\\INSTANCE, got {host:?}");
+            }
+            if explicit_port.is_none() {
+                bail!(
+                    "SQL_HOST {host:?} is a named instance: set SQL_PORT to the TCP port of \
+                     that instance (the SQL Browser is not used)"
+                );
+            }
+            name
+        }
+        None => host,
+    };
     Ok(SqlConnection::Direct {
-        host: l.set("SQL_HOST").unwrap_or(DEFAULT_SQL_HOST).to_string(),
+        host: host.to_string(),
         port,
         auth,
         trust_cert: l.boolean("SQL_TRUST_CERT")?.unwrap_or(false),
@@ -858,6 +875,44 @@ mod tests {
         assert_eq!(c.start_from, StartFrom::Beginning);
         assert_eq!(c.categories, vec![Category::Login, Category::Ddl]);
         assert!(!format!("{c:?}").contains("hunter2"));
+    }
+
+    #[test]
+    fn named_instance_host_connects_by_its_explicit_port() {
+        let conf = |host: &str, port: &str| {
+            from_file(&format!(
+                "SOURCE=sqlserver\nSQL_HOST={host}\nSQL_PORT={port}\nSQL_AUTH=sql\nSQL_USER=u\nSQL_PASSWORD=p\nAUDIT_PATH=C:\\a\\*.sqlaudit\n"
+            ))
+        };
+        let c = conf("DB01\\INST1", "50123").unwrap();
+        match c.sql {
+            Some(SqlConnection::Direct { host, port, .. }) => {
+                assert_eq!((host.as_str(), port), ("DB01", 50123));
+            }
+            other => panic!("{other:?}"),
+        }
+        // The instance name is only a label without the SQL Browser: the port is required.
+        let e = from_file(
+            "SOURCE=sqlserver\nSQL_HOST=DB01\\INST1\nSQL_AUTH=sql\nSQL_USER=u\nSQL_PASSWORD=p\nAUDIT_PATH=C:\\a\\*.sqlaudit\n",
+        )
+        .unwrap_err();
+        assert!(
+            e.to_string().contains("named instance") && e.to_string().contains("SQL_PORT"),
+            "{e}"
+        );
+        for bad in ["\\INST1", "DB01\\", "DB01\\A\\B"] {
+            let e = conf(bad, "50123").unwrap_err().to_string();
+            assert!(e.contains("SQL_HOST"), "{bad}: {e}");
+        }
+        // A plain host keeps the default port and is unchanged.
+        let c = from_file(
+            "SOURCE=sqlserver\nSQL_HOST=db1\nSQL_AUTH=sql\nSQL_USER=u\nSQL_PASSWORD=p\nAUDIT_PATH=C:\\a\\*.sqlaudit\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            c.sql,
+            Some(SqlConnection::Direct { ref host, port: 1433, .. }) if host == "db1"
+        ));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Windows side of install/uninstall/status: SCM, Add/Remove Programs, ACLs.
 
 use crate::install::run_checked;
-use crate::plan::{self, RegValue};
+use crate::plan::{self, Naming, RegValue};
 use anyhow::{bail, Context, Result};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -65,9 +65,9 @@ pub fn require_privileges() -> Result<()> {
         })
 }
 
-fn open(access: ServiceAccess) -> Result<Option<Service>> {
+fn open(naming: &Naming, access: ServiceAccess) -> Result<Option<Service>> {
     let mgr = manager(ServiceManagerAccess::CONNECT)?;
-    match mgr.open_service(plan::SERVICE_NAME, access) {
+    match mgr.open_service(&naming.service, access) {
         Ok(s) => Ok(Some(s)),
         Err(e) if os_code(&e) == Some(ERROR_SERVICE_DOES_NOT_EXIST) => Ok(None),
         Err(e) => Err(e).context("opening the service"),
@@ -103,12 +103,8 @@ pub fn harden_file(_path: &Path, _executable: bool) -> Result<()> {
     Ok(())
 }
 
-/// Stops and deletes the service when it exists. Returns whether one was removed.
-pub fn remove_existing_service() -> Result<bool> {
-    let access = ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE;
-    let Some(svc) = open(access)? else {
-        return Ok(false);
-    };
+/// Stops `svc` when it is running and waits for it to be Stopped.
+fn stop_and_wait(svc: &Service) -> Result<()> {
     let state = svc
         .query_status()
         .context("querying the service")?
@@ -121,14 +117,44 @@ pub fn remove_existing_service() -> Result<bool> {
                 Err(e) => return Err(e).context("stopping the service"),
             }
         }
-        if !wait_for(&svc, ServiceState::Stopped)? {
+        if !wait_for(svc, ServiceState::Stopped)? {
             bail!("the service did not stop within {} seconds", WAIT.as_secs());
         }
     }
+    Ok(())
+}
+
+/// Stops the service (it stays registered) when it exists. Returns whether one was found.
+pub fn stop_service(naming: &Naming) -> Result<bool> {
+    let Some(svc) = open(naming, ServiceAccess::QUERY_STATUS | ServiceAccess::STOP)? else {
+        return Ok(false);
+    };
+    stop_and_wait(&svc)?;
+    Ok(true)
+}
+
+/// Starts a registered service and waits until it is Running.
+pub fn start_service(naming: &Naming) -> Result<()> {
+    let svc = open(naming, ServiceAccess::QUERY_STATUS | ServiceAccess::START)?
+        .context("the service is not registered")?;
+    svc.start::<&str>(&[]).context("starting the service")?;
+    if !wait_for(&svc, ServiceState::Running)? {
+        bail!("the service did not reach Running");
+    }
+    Ok(())
+}
+
+/// Stops and deletes the service when it exists. Returns whether one was removed.
+pub fn remove_existing_service(naming: &Naming) -> Result<bool> {
+    let access = ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE;
+    let Some(svc) = open(naming, access)? else {
+        return Ok(false);
+    };
+    stop_and_wait(&svc)?;
     svc.delete().context("deleting the service")?;
     drop(svc);
     let start = Instant::now();
-    while open(ServiceAccess::QUERY_STATUS)?.is_some() {
+    while open(naming, ServiceAccess::QUERY_STATUS)?.is_some() {
         if start.elapsed() > WAIT {
             bail!("the service is still marked for deletion; close tools that hold it open (services.msc) and retry");
         }
@@ -139,12 +165,13 @@ pub fn remove_existing_service() -> Result<bool> {
 
 /// Creates the service, sets recovery, registers Add/Remove Programs and starts it.
 /// Fails unless the service reaches Running.
-pub fn register_and_start(dir: &Path) -> Result<()> {
+pub fn register_and_start(naming: &Naming, dir: &Path) -> Result<()> {
     let dir_str = dir.to_string_lossy();
-    run_checked("sc.exe", &plan::sc_create_args(&dir_str)).context("creating the service")?;
+    run_checked("sc.exe", &plan::sc_create_args(naming, &dir_str))
+        .context("creating the service")?;
 
     let access = ServiceAccess::QUERY_STATUS | ServiceAccess::CHANGE_CONFIG | ServiceAccess::START;
-    let svc = open(access)?.context("the service vanished right after being created")?;
+    let svc = open(naming, access)?.context("the service vanished right after being created")?;
     svc.set_description(plan::DESCRIPTION)
         .context("setting the service description")?;
     let restart = ServiceAction {
@@ -161,7 +188,7 @@ pub fn register_and_start(dir: &Path) -> Result<()> {
     svc.set_failure_actions_on_non_crash_failures(true)
         .context("enabling recovery on non-zero exit codes")?;
 
-    register_uninstall_entry(&dir_str)?;
+    register_uninstall_entry(naming, &dir_str)?;
 
     svc.start::<&str>(&[]).context("starting the service")?;
     if !wait_for(&svc, ServiceState::Running)? {
@@ -173,11 +200,11 @@ pub fn register_and_start(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn register_uninstall_entry(dir: &str) -> Result<()> {
+fn register_uninstall_entry(naming: &Naming, dir: &str) -> Result<()> {
     let (key, _) = RegKey::predef(HKEY_LOCAL_MACHINE)
-        .create_subkey_with_flags(plan::uninstall_key(), KEY_WRITE)
+        .create_subkey_with_flags(naming.uninstall_key(), KEY_WRITE)
         .context("creating the Add/Remove Programs entry")?;
-    for (name, value) in plan::uninstall_values(dir, agent_core::VERSION) {
+    for (name, value) in plan::uninstall_values(naming, dir, agent_core::VERSION) {
         match value {
             RegValue::Str(s) => key.set_value(name, &s),
             RegValue::Dword(d) => key.set_value(name, &d),
@@ -188,9 +215,9 @@ fn register_uninstall_entry(dir: &str) -> Result<()> {
 }
 
 /// Removes the Add/Remove Programs entry (absent is fine).
-pub fn unregister() -> Result<()> {
+pub fn unregister(naming: &Naming) -> Result<()> {
     let root = RegKey::predef(HKEY_LOCAL_MACHINE);
-    match root.delete_subkey_all(plan::uninstall_key()) {
+    match root.delete_subkey_all(naming.uninstall_key()) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e).context("removing the Add/Remove Programs entry"),
@@ -198,16 +225,16 @@ pub fn unregister() -> Result<()> {
 }
 
 /// Install directory recorded by `install`, if any.
-pub fn registered_install_dir() -> Option<PathBuf> {
+pub fn registered_install_dir(naming: &Naming) -> Option<PathBuf> {
     let key = RegKey::predef(HKEY_LOCAL_MACHINE)
-        .open_subkey_with_flags(plan::uninstall_key(), KEY_READ)
+        .open_subkey_with_flags(naming.uninstall_key(), KEY_READ)
         .ok()?;
     let dir: String = key.get_value("InstallLocation").ok()?;
     Some(PathBuf::from(dir))
 }
 
-pub fn service_state() -> Result<ServiceInfo> {
-    let Some(svc) = open(ServiceAccess::QUERY_STATUS)? else {
+pub fn service_state(naming: &Naming) -> Result<ServiceInfo> {
+    let Some(svc) = open(naming, ServiceAccess::QUERY_STATUS)? else {
         return Ok(ServiceInfo {
             installed: false,
             running: false,
@@ -226,7 +253,7 @@ pub fn service_state() -> Result<ServiceInfo> {
 }
 
 /// Text to search for the last heartbeat: the tail of `<dir>\logs\agent.log`.
-pub fn recent_log(dir: &Path) -> Option<String> {
+pub fn recent_log(_naming: &Naming, dir: &Path) -> Option<String> {
     let bytes = std::fs::read(dir.join("logs").join("agent.log")).ok()?;
     let tail = &bytes[bytes.len().saturating_sub(256 * 1024)..];
     Some(String::from_utf8_lossy(tail).into_owned())
@@ -251,8 +278,8 @@ pub fn delete_running_exe(exe: &Path, dir: &Path) -> Result<()> {
 }
 
 /// Binary path (command line) the service is registered with, if the service exists.
-pub fn existing_binary_path() -> Result<Option<String>> {
-    let Some(svc) = open(ServiceAccess::QUERY_CONFIG)? else {
+pub fn existing_binary_path(naming: &Naming) -> Result<Option<String>> {
+    let Some(svc) = open(naming, ServiceAccess::QUERY_CONFIG)? else {
         return Ok(None);
     };
     let config = svc

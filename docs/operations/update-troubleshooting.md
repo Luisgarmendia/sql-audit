@@ -70,11 +70,11 @@ service. Replace `X` with the `to` version.
 ```powershell
 $u = 'C:\Program Files\SQL Audit Platform\agent\agent-update'
 $a = 'C:\Program Files\SQL Audit Platform\agent'
-Stop-Service SqlAuditPlatformAgent -Force
+Stop-Service 'SqlAuditAgent$<suffix>' -Force
 [IO.File]::WriteAllText("$u\rejected.json", '{"versions":["X"]}', (New-Object Text.ASCIIEncoding))   # ASCII, no BOM
 Remove-Item "$u\pending.json" -ErrorAction SilentlyContinue
 Remove-Item "$a\agent-bin.exe.staged" -ErrorAction SilentlyContinue
-Start-Service SqlAuditPlatformAgent
+Start-Service 'SqlAuditAgent$<suffix>'
 ```
 
 Do not use `Set-Content -Encoding UTF8` in Windows PowerShell 5.1: it writes a
@@ -85,7 +85,7 @@ BOM. If `rejected.json` already lists versions, keep them in the array.
 ```powershell
 Start-Sleep 120
 Select-String -Path "$a\logs\agent.log" -Pattern 'was rolled back and is rejected' | Select-Object -Last 2
-(Get-Service SqlAuditPlatformAgent).Status      # Running, with no new restart
+(Get-Service 'SqlAuditAgent$<suffix>').Status      # Running, with no new restart
 ```
 
 The log shows `version X was rolled back and is rejected` and
@@ -196,7 +196,7 @@ with `version=X` and `error=update not applied: no staged update`.
 service, so use:
 
 ```powershell
-Restart-Service SqlAuditPlatformAgent -Force
+Restart-Service 'SqlAuditAgent$<suffix>' -Force
 Start-Sleep 150
 ```
 
@@ -236,7 +236,7 @@ release has no update descriptor, so there is nothing to find (publish it, see
   data directories are readable only by SYSTEM and Administrators. Use an
   elevated PowerShell; from a normal one the files look missing.
 - A non-elevated `Get-Service` can be misleading; check
-  `(Get-Service SqlAuditPlatformAgent).Status` and `sc.exe query` elevated.
+  `(Get-Service 'SqlAuditAgent$<suffix>').Status` and `sc.exe query` elevated.
 - Agent log: `C:\Program Files\SQL Audit Platform\agent\logs\agent.log`.
   Host setup log: `C:\ProgramData\SQL Audit Platform\platform\logs\platform-setup.log`.
 - Version of an agent binary: `agent-bin.exe --version` prints it and exits.

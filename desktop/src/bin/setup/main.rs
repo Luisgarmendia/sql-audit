@@ -9,6 +9,8 @@ mod discovery;
 mod elevate;
 #[path = "../common/handoff.rs"]
 mod handoff;
+#[path = "../../../../agent/crates/agent-bin/src/instance_suffix.rs"]
+mod instance_suffix;
 #[path = "../common/log.rs"]
 mod log;
 mod payload;
@@ -43,7 +45,7 @@ fn main() {
                 std::process::exit(2);
             }
             log::fail(format!("invalid arguments: {e}"));
-            ui::run(Err(e), core::DEFAULT_INSTALL_DIR.into());
+            ui::run(Err(e), core::DEFAULT_INSTALL_ROOT.into());
             return;
         }
     };
@@ -68,8 +70,14 @@ fn main() {
     if args.quiet {
         std::process::exit(quiet::run(&args));
     }
-    let install_dir = core::install_dir_from_args(&args);
     let prepared = core::prepare();
+    // The per-instance directory depends on the INSTANCE_ID of the payload agent.conf.
+    let instance_id = prepared
+        .as_ref()
+        .ok()
+        .and_then(|s| s.load_conf().ok())
+        .and_then(|c| core::instance_id_of(&c));
+    let install_dir = core::install_dir_from_args(&args, instance_id.as_deref());
     if let Err(e) = &prepared {
         log::fail(e);
         core::persist_agent_log(&install_dir);
