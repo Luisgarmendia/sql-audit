@@ -6,7 +6,7 @@
 
   let ro = $derived(auth.role === "viewer");
 
-  let { instance, onClose } = $props();
+  let { instance, onClose, initial = "" } = $props();
 
   let scripts = $state(null);
   let loading = $state(true);
@@ -38,7 +38,7 @@
     try {
       const data = (await apiJSON(base)) || [];
       scripts = data.map((s) => ({ ...s, options: s.options ?? [] }));
-      if (scripts.length > 0 && !selected) select(scripts[0].name);
+      if (scripts.length > 0 && !selected) select((scripts.find((s) => s.name === initial) || scripts[0]).name);
     } catch (err) {
       loadError = t("scripts.loadFailed") + ": " + errMsg(err);
     } finally {

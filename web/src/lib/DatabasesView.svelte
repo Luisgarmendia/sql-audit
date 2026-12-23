@@ -3,6 +3,7 @@
   import { apiDownload, apiJSON, downloadBlob } from "./api.js";
   import { auth } from "./auth.svelte.js";
   import { FOLLOWED_ACTIONS } from "./constants.js";
+  import { filterDatabases, mergeDatabases, statusCounts, STATE_FILTERS } from "./databaseList.js";
   import { fmtNumber } from "./format.js";
   import { t } from "./i18n.svelte.js";
   import DatabasesTable from "./DatabasesTable.svelte";
@@ -17,6 +18,8 @@
     refreshToken = 0,
     onDrill,
     onCount,
+    onScripts,
+    onReadNow,
   } = $props();
 
   function dbKey(instanceId, databaseName) {
@@ -53,6 +56,7 @@
   let inventoryAbort = null;
 
   let dbSearch = $state("");
+  let stateFilter = $state("all");
   let selectedDb = $state(null);
 
   let tables = $state(null);
@@ -82,61 +86,6 @@
   let scriptSaved = $state("");
 
   let lastToken = untrack(() => refreshToken);
-
-  let mergedRows = $derived.by(() => {
-    const map = new Map();
-    for (const raw of Array.isArray(inventoryDatabases) ? inventoryDatabases : []) {
-      if (!raw || !raw.instance_id || !raw.database_name) continue;
-      const key = dbKey(raw.instance_id, raw.database_name);
-      map.set(key, {
-        key,
-        instance_id: raw.instance_id,
-        database_name: raw.database_name,
-        tables: asNumber(raw.tables, 0),
-        columns: asNumber(raw.columns, 0),
-        updated_at: raw.updated_at || "",
-        hasInventory: true,
-        event_count: null,
-        last_event_at: null,
-      });
-    }
-    for (const raw of Array.isArray(databases) ? databases : []) {
-      if (!raw || !raw.instance_id || !raw.database_name) continue;
-      const key = dbKey(raw.instance_id, raw.database_name);
-      const existing = map.get(key);
-      if (existing) {
-        existing.event_count = asNumber(raw.event_count, 0);
-        existing.last_event_at = raw.last_event_at || null;
-      } else {
-        map.set(key, {
-          key,
-          instance_id: raw.instance_id,
-          database_name: raw.database_name,
-          tables: null,
-          columns: null,
-          updated_at: "",
-          hasInventory: false,
-          event_count: asNumber(raw.event_count, 0),
-          last_event_at: raw.last_event_at || null,
-        });
-      }
-    }
-    return Array.from(map.values()).sort(
-      (a, b) =>
-        a.instance_id.localeCompare(b.instance_id) ||
-        a.database_name.localeCompare(b.database_name)
-    );
-  });
-
-  let filteredDatabases = $derived.by(() => {
-    const q = dbSearch.trim().toLowerCase();
-    if (!q) return mergedRows;
-    return mergedRows.filter(
-      (row) =>
-        row.instance_id.toLowerCase().includes(q) ||
-        row.database_name.toLowerCase().includes(q)
-    );
-  });
 
   let selectedDatabase = $derived(
     selectedDb ? mergedRows.find((row) => row.key === selectedDb.key) || selectedDb : null
@@ -522,7 +471,24 @@
           {t("filters.clear")}
         </button>
       {/if}
+      {#if counts}
+        <label class="f">
+          <span class="f-label">{t("databases.stateFilter")}</span>
+          <select aria-label={t("databases.stateFilter")} bind:value={stateFilter}>
+            {#each STATE_FILTERS as state (state)}
+              <option value={state}>
+                {t((state === "all" || state === "unreadable" ? "databases.filter." : "databases.state.") + state)}
+              </option>
+            {/each}
+          </select>
+        </label>
+      {/if}
     </span>
+    {#if counts}
+      <span role="status">
+        {t("databases.counts", counts)}{counts.unknown ? " · " + t("databases.countsUnknown", { count: counts.unknown }) : ""}
+      </span>
+    {/if}
   </div>
 
   <DatabasesTable
@@ -531,6 +497,10 @@
     {now}
     selectedKey={selectedDb?.key ?? null}
     query={dbSearch}
+    showState={counts !== null}
+    filtered={stateFilter !== "all"}
+    {onScripts}
+    onReadNow={ro ? undefined : onReadNow}
     onOpen={openDatabase}
     onEvents={(row) => onDrill?.(row.instance_id, row.database_name)}
   />
