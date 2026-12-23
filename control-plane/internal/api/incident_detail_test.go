@@ -117,12 +117,14 @@ func newTriageFixture(t *testing.T, opts ...func(*store.AlarmRule)) triageFixtur
 }
 
 type incidentDetailJSON struct {
-	ID       string `json:"id"`
-	RuleID   string `json:"rule_id"`
-	RuleName string `json:"rule_name"`
-	Status   string `json:"status"`
-	GroupKey string `json:"group_key"`
-	Rule     struct {
+	ID                 string `json:"id"`
+	RuleID             string `json:"rule_id"`
+	RuleName           string `json:"rule_name"`
+	Status             string `json:"status"`
+	GroupKey           string `json:"group_key"`
+	EventCount         int    `json:"event_count"`
+	DistinctStatements int    `json:"distinct_statements"`
+	Rule               struct {
 		Name           string          `json:"name"`
 		Filter         json.RawMessage `json:"filter"`
 		GroupBy        []string        `json:"group_by"`
@@ -221,6 +223,7 @@ type pageJSON struct {
 		ID         string  `json:"id"`
 		Principal  string  `json:"principal"`
 		ClientHost *string `json:"client_host"`
+		SplitPart  bool    `json:"split_part"`
 	} `json:"items"`
 	Total  int `json:"total"`
 	Limit  int `json:"limit"`
@@ -326,8 +329,9 @@ func TestIncidentEventsCSV(t *testing.T) {
 }
 
 type breakdownJSON struct {
-	Total int `json:"total"`
-	Tops  map[string][]struct {
+	Total              int `json:"total"`
+	DistinctStatements int `json:"distinct_statements"`
+	Tops               map[string][]struct {
 		Value string `json:"value"`
 		Count int    `json:"count"`
 	} `json:"tops"`
@@ -684,5 +688,45 @@ func TestIncidentDetailNotesOrder(t *testing.T) {
 	if len(d.Notes) != 2 || d.Notes[0].Text != "first" || d.Notes[0].Author != "Ana" || d.Notes[0].CreatedAt != "2026-03-01T10:01:00Z" ||
 		d.Notes[1].Text != "second" {
 		t.Fatalf("notes = %+v, want oldest first", d.Notes)
+	}
+}
+
+func TestIncidentDetailDistinctStatements(t *testing.T) {
+	f := newTriageFixture(t)
+	// Two events of one statement: they add one distinct statement key but
+	// keep the stored incident event_count untouched.
+	at := triageT0.Add(3 * time.Minute)
+	triageEvent(t, f.st, 100, at, "login", "LOGIN_FAILED", `ZAMORANO\x`, "172.16.1.9", "", "master")
+	triageEvent(t, f.st, 101, at, "login", "LOGIN_FAILED", `ZAMORANO\x`, "172.16.1.9", "", "master")
+
+	got := decode[incidentDetailJSON](t, alarmReq(f.h, "GET", "/api/incidents/"+f.incident.ID, ""))
+	// five keys of the fixture plus the shared key of the two added events
+	if got.DistinctStatements != 6 {
+		t.Fatalf("distinct_statements = %d, want 6", got.DistinctStatements)
+	}
+	if got.EventCount != 5 {
+		t.Fatalf("event_count = %d, want the stored 5", got.EventCount)
+	}
+	b := decode[breakdownJSON](t, alarmReq(f.h, "GET", "/api/incidents/"+f.incident.ID+"/breakdown", ""))
+	if b.Total != 7 || b.DistinctStatements != 6 {
+		t.Fatalf("breakdown total %d distinct %d, want 7 and 6", b.Total, b.DistinctStatements)
+	}
+}
+
+func TestIncidentEventsSplitPartMarker(t *testing.T) {
+	f := newTriageFixture(t)
+	at := triageT0.Add(3 * time.Minute)
+	first := triageEvent(t, f.st, 100, at, "login", "LOGIN_FAILED", `ZAMORANO\x`, "172.16.1.9", "", "master")
+	second := triageEvent(t, f.st, 101, at, "login", "LOGIN_FAILED", `ZAMORANO\x`, "172.16.1.9", "", "master")
+	page := decode[pageJSON](t, alarmReq(f.h, "GET", "/api/incidents/"+f.incident.ID+"/events", ""))
+	marks := map[string]bool{}
+	for _, item := range page.Items {
+		marks[item.ID] = item.SplitPart
+	}
+	if !marks[first] || !marks[second] {
+		t.Fatalf("split markers = %v, want the two events of %s at %s", marks, first, at)
+	}
+	if marks[f.inGroup[1]] {
+		t.Fatalf("event %s with its own occurred_at is marked as a split part", f.inGroup[1])
 	}
 }
