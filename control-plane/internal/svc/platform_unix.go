@@ -10,10 +10,40 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	osuser "os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 )
+
+// ensureServiceAccount creates the sqlaudit group and user when missing and
+// returns their numeric ids. Existing accounts are reused untouched.
+func ensureServiceAccount(ctx context.Context, log *slog.Logger) (uid, gid int, err error) {
+	_, userErr := osuser.Lookup(ServiceUser)
+	_, groupErr := osuser.LookupGroup(ServiceGroup)
+	for _, c := range AccountCommands(userErr == nil, groupErr == nil) {
+		if out, err := exec.CommandContext(ctx, c[0], c[1:]...).CombinedOutput(); err != nil {
+			return 0, 0, fmt.Errorf("%s failed: %w: %s", c[0], err, strings.TrimSpace(string(out)))
+		}
+		log.Info("created service account entry", "command", c[0], "name", ServiceUser)
+	}
+	u, err := osuser.Lookup(ServiceUser)
+	if err != nil {
+		return 0, 0, fmt.Errorf("look up user %s: %w", ServiceUser, err)
+	}
+	g, err := osuser.LookupGroup(ServiceGroup)
+	if err != nil {
+		return 0, 0, fmt.Errorf("look up group %s: %w", ServiceGroup, err)
+	}
+	if uid, err = strconv.Atoi(u.Uid); err != nil {
+		return 0, 0, fmt.Errorf("parse uid %q: %w", u.Uid, err)
+	}
+	if gid, err = strconv.Atoi(g.Gid); err != nil {
+		return 0, 0, fmt.Errorf("parse gid %q: %w", g.Gid, err)
+	}
+	return uid, gid, nil
+}
 
 func isWindows() bool { return false }
 
@@ -69,8 +99,23 @@ func installPlatform(ctx context.Context, opts InstallOptions, log *slog.Logger)
 	if err := copySelfTo(UnixExePath(opts.InstallDir), 0o755); err != nil {
 		return fmt.Errorf("install controld: %w", err)
 	}
-	if err := os.MkdirAll(opts.DataDir, 0o700); err != nil {
-		return fmt.Errorf("create data directory %s: %w", opts.DataDir, err)
+	uid, gid, err := ensureServiceAccount(ctx, log)
+	if err != nil {
+		return err
+	}
+	// The unit now runs as sqlaudit: hand it the state dirs, including the
+	// ones a previous root-run install created, before the service restarts.
+	for _, dir := range OwnedDirs(opts) {
+		// Parents stay traversable; only the state dir itself is private.
+		if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+			return fmt.Errorf("create parent of %s: %w", dir, err)
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("create state directory %s: %w", dir, err)
+		}
+		if err := chownTree(dir, uid, gid, os.Lchown); err != nil {
+			return fmt.Errorf("chown state directory %s to %s: %w", dir, ServiceUser, err)
+		}
 	}
 	if err := os.Chmod(opts.DataDir, 0o700); err != nil {
 		return fmt.Errorf("restrict data directory %s: %w", opts.DataDir, err)

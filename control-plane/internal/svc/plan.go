@@ -231,6 +231,7 @@ func SystemdUnit(opts InstallOptions) string {
 		"\n" +
 		"[Service]\n" +
 		"Type=simple\n" +
+		systemdServiceSecurity(opts) +
 		"ExecStart=" + strings.Join(args, " ") + "\n" +
 		"Restart=always\n" +
 		"\n" +
