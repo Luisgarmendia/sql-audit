@@ -40,6 +40,8 @@ pub enum FieldId {
     TableSearch,
     FollowLabel,
     AuditLabel,
+    StatementSearch,
+    Archive(usize),
     IncidentNote,
 }
 

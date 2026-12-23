@@ -9,11 +9,14 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/sqlaudit/control-plane/internal/archive"
 	"github.com/sqlaudit/control-plane/internal/auth"
 	"github.com/sqlaudit/control-plane/internal/health"
 	"github.com/sqlaudit/control-plane/internal/rules"
@@ -34,6 +37,9 @@ type Store interface {
 	ListDatabases(ctx context.Context, instanceID string) ([]store.Database, error)
 	ListAgents(ctx context.Context) ([]store.Agent, error)
 	ListAgentAuditHealth(ctx context.Context) (map[string][]store.AuditHealth, error)
+	ListAgentSpecState(ctx context.Context) (map[string]store.SpecState, error)
+	ListInstanceCategories(ctx context.Context) (map[string]string, error)
+	ListFollowedTableKeys(ctx context.Context) ([]store.FollowedTable, error)
 	GetAgent(ctx context.Context, agentID string) (store.Agent, error)
 	SetAgentUpdateTarget(ctx context.Context, agentID, target string) error
 	ClearAgentUpdateTarget(ctx context.Context, agentID string) error
@@ -42,6 +48,8 @@ type Store interface {
 	ExclusionStore
 	StorageStore
 	SMTPStore
+	ArchiveStore
+	ArchiveUnitStore
 	HealthNotifyStore
 	NotificationChannelStore
 	SessionStore
@@ -74,6 +82,8 @@ type server struct {
 	ipThrottle *auth.Throttle // per client IP, higher threshold (NAT/proxy)
 	loginDelay time.Duration
 	ldapMu     sync.Mutex // serialises directory settings writes
+
+	consult *archive.Manager // temporary archive consult databases; nil without a data directory
 }
 
 var validCategories = map[string]bool{
@@ -104,6 +114,7 @@ type handlerOptions struct {
 	updateApplier    *update.Applier
 	updateDownloader update.Downloader
 	servedVersion    func(context.Context) string
+	background       context.Context
 }
 
 // defaultLoginFailureDelay is the minimum duration of a failed login. It is
@@ -133,6 +144,13 @@ func WithAllowedHTTPHosts(hosts ...string) Option {
 	return func(o *handlerOptions) {
 		o.allowedHosts = append(o.allowedHosts, hosts...)
 	}
+}
+
+// WithBackgroundContext ties the handler's background work to ctx: the archive
+// consult sessions are expired every minute and all dropped when ctx is done
+// (controld shutdown). Without it they expire only when a consult request arrives.
+func WithBackgroundContext(ctx context.Context) Option {
+	return func(o *handlerOptions) { o.background = ctx }
 }
 
 // WithDataDir sets the control-plane data directory used by POST /api/backup.
@@ -235,9 +253,24 @@ func newHandler(st Store, log *slog.Logger, deps *FactoryDeps, adminToken string
 		router:       &rules.Router{Store: st, Deliverer: o.deliverer, MasterKey: o.smtpKey, Logger: log, Now: o.now},
 		updateStatus: o.updateStatus, updateRefresh: o.updateRefresh, servedVersion: o.servedVersion, updateApplier: o.updateApplier, updateDownloader: o.updateDownloader,
 		dir: o.dir, now: o.now, throttle: auth.NewThrottle(), ipThrottle: auth.NewThrottleWithLimit(auth.ThrottleIPMaxFailures), loginDelay: o.loginDelay}
+	if o.dataDir != "" {
+		// Creating the manager removes consult databases left by a previous run.
+		m, err := archive.NewManager(filepath.Join(o.dataDir, archive.ConsultDirName), archive.ManagerOptions{Now: o.now})
+		if err != nil {
+			log.Error("archive consult unavailable", "error", err)
+		} else {
+			s.consult = m
+			if o.background != nil {
+				go m.Run(o.background, consultSweepInterval)
+			}
+		}
+	}
 	mux, policies := s.newMux()
 	return withHSTS(requireAllowedHosts(o.allowedHosts, s.authenticate(adminToken, mux, policies)))
 }
+
+// consultSweepInterval is how often idle archive consult sessions are expired.
+const consultSweepInterval = time.Minute
 
 // route is one registered pattern with its mandatory access policy.
 type route struct {
@@ -287,6 +320,12 @@ func (s *server) routes() []route {
 		{"/api/notification-channels", s.handleNotificationChannels, accessAdmin},
 		{"/api/notification-channels/", s.handleNotificationChannelByID, accessAdmin},
 		{"/api/notification-deliveries", s.handleNotificationDeliveries, accessAdmin},
+		{"/api/settings/archive", s.handleArchiveSettings, accessAdmin},
+		{"/api/settings/archive/public-key", s.handleArchivePublicKey, accessAdmin},
+		{"/api/archive/days", s.handleArchiveDays, accessAdmin},
+		{"/api/archive/days/", s.handleArchiveDaySub, accessAdmin},
+		{"/api/archive/consult", s.handleArchiveConsult, accessAdmin},
+		{"/api/archive/consult/", s.handleArchiveConsultSub, accessAdmin},
 		{"/api/settings/ldap", s.handleLDAPSettings, accessAdmin},
 		{"/api/settings/ldap/test", s.handleLDAPTest, accessAdmin},
 		{"/api/settings/ldap/groups", s.handleLDAPGroups, accessAdmin},
@@ -439,22 +478,39 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if !requireGET(w, r) {
 		return
 	}
-	q := r.URL.Query()
-	f := store.EventFilter{
-		InstanceID:   q.Get("instance"),
-		DatabaseName: q.Get("database"),
-		Category:     q.Get("category"),
-		Action:       q.Get("action"),
-		Object:       q.Get("object"),
-		Statement:    q.Get("statement"),
-		Label:        strings.TrimSpace(q.Get("label")),
-		Principal:    q.Get("principal"),
-		ClientHost:   q.Get("client_host"),
-		Query:        q.Get("q"),
+	f, msg := parseEventFilter(r.URL.Query())
+	if msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+	evs, total, err := s.store.QueryEvents(r.Context(), f)
+	if err != nil {
+		s.log.Error("query events failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	writeJSON(w, http.StatusOK, newEventsResponse(evs, total, f))
+}
+
+// parseEventFilter builds the filter and page of an events request from its
+// query string; msg is the 400 error text, empty when the query is valid. It
+// is shared by /api/events and the archive consult events.
+func parseEventFilter(q url.Values) (f store.EventFilter, msg string) {
+	f = store.EventFilter{
+		InstanceID:     q.Get("instance"),
+		DatabaseName:   q.Get("database"),
+		Category:       q.Get("category"),
+		Action:         q.Get("action"),
+		Object:         q.Get("object"),
+		Statement:      q.Get("statement"),
+		Label:          strings.TrimSpace(q.Get("label")),
+		Principal:      q.Get("principal"),
+		ClientHost:     q.Get("client_host"),
+		Query:          q.Get("q"),
+		StatementQuery: q.Get("statement_q"),
 	}
 	if f.Category != "" && !validCategories[f.Category] {
-		writeError(w, http.StatusBadRequest, "unknown category")
-		return
+		return f, "unknown category"
 	}
 	if v := q.Get("success"); v != "" {
 		switch v {
@@ -465,60 +521,50 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 			b := false
 			f.Success = &b
 		default:
-			writeError(w, http.StatusBadRequest, "success must be true or false")
-			return
+			return f, "success must be true or false"
 		}
 	}
 	if v := q.Get("from"); v != "" {
 		t, err := time.Parse(time.RFC3339, v)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "from must be RFC3339")
-			return
+			return f, "from must be RFC3339"
 		}
 		f.From = t
 	}
 	if v := q.Get("to"); v != "" {
 		t, err := time.Parse(time.RFC3339, v)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "to must be RFC3339")
-			return
+			return f, "to must be RFC3339"
 		}
 		f.To = t
 	}
-	limit := store.DefaultEventLimit
+	f.Limit = store.DefaultEventLimit
 	if v := q.Get("limit"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n <= 0 {
-			writeError(w, http.StatusBadRequest, "limit must be a positive integer")
-			return
+			return f, "limit must be a positive integer"
 		}
 		if n > store.MaxEventLimit {
 			n = store.MaxEventLimit
 		}
-		limit = n
+		f.Limit = n
 	}
-	f.Limit = limit
 	if v := q.Get("offset"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 0 {
-			writeError(w, http.StatusBadRequest, "offset must be a non-negative integer")
-			return
+			return f, "offset must be a non-negative integer"
 		}
 		f.Offset = n
 	}
-	evs, total, err := s.store.QueryEvents(r.Context(), f)
-	if err != nil {
-		s.log.Error("query events failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal server error")
-		return
-	}
+	return f, ""
+}
+
+func newEventsResponse(evs []store.Event, total int, f store.EventFilter) eventsResponse {
 	out := make([]eventResponse, 0, len(evs))
 	for _, e := range evs {
 		out = append(out, toEventResponse(e))
 	}
-	writeJSON(w, http.StatusOK, eventsResponse{
-		Items: out, Total: total, Limit: limit, Offset: f.Offset,
-	})
+	return eventsResponse{Items: out, Total: total, Limit: f.Limit, Offset: f.Offset}
 }
 
 func (s *server) handleEventByID(w http.ResponseWriter, r *http.Request) {
@@ -684,6 +730,12 @@ func (s *server) handleAgents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
+	in, err := s.loadDriftInputs(r.Context(), true)
+	if err != nil {
+		s.log.Error("load drift inputs failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
 	now := time.Now().UTC()
 	out := make([]agentResponse, 0, len(agents))
 	for _, a := range agents {
@@ -693,7 +745,7 @@ func (s *server) handleAgents(w http.ResponseWriter, r *http.Request) {
 			LatestVersion: s.version, UpdateAvailable: version.UpdateAvailable(a.Version, s.version),
 			Revoked: !a.RevokedAt.IsZero(), RevokedAt: formatTimePtr(a.RevokedAt),
 			UpdateTarget: a.UpdateTarget,
-			Health:       agentHealth(a, audits[a.ID], now),
+			Health:       agentHealth(a, audits[a.ID], now, in),
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -770,6 +822,12 @@ func (s *server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
+	in, err := s.loadDriftInputs(r.Context(), false)
+	if err != nil {
+		s.log.Error("load drift inputs failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
 	online := 0
 	var healthSummary agentsHealthSummary
 	for _, a := range agents {
@@ -785,7 +843,7 @@ func (s *server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		if isAgentOnline(a.LastSeenAt, now) {
 			online++
 		}
-		switch agentHealth(a, audits[a.ID], now).Status {
+		switch agentHealth(a, audits[a.ID], now, in).Status {
 		case health.StatusWarn:
 			healthSummary.Warn++
 		case health.StatusCritical:

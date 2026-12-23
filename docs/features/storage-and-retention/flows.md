@@ -87,6 +87,8 @@ sequenceDiagram
 
 ## Retention pruning
 
+With the cold archive enabled the job exports, verifies and then deletes whole UTC days instead; see [README § Cold archive](README.md#cold-archive). The sequence below is the behaviour with archiving disabled.
+
 ```mermaid
 sequenceDiagram
     autonumber

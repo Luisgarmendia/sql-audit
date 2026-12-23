@@ -110,8 +110,8 @@ func (s *Store) RetentionDays(ctx context.Context) (int, error) {
 
 // SetRetentionDays stores the retention window in days (0 = keep forever).
 func (s *Store) SetRetentionDays(ctx context.Context, days int) error {
-	if days < 0 {
-		return fmt.Errorf("set retention_days: must be non-negative, got %d", days)
+	if days < 0 || days > MaxRetentionDays {
+		return fmt.Errorf("set retention_days: must be between 0 and %d, got %d", MaxRetentionDays, days)
 	}
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES (?, ?)
 		ON CONFLICT (key) DO UPDATE SET value = excluded.value`, retentionDaysKey, strconv.Itoa(days)); err != nil {

@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sqlaudit/control-plane/internal/archive"
 	"github.com/sqlaudit/control-plane/internal/backup"
 	"github.com/sqlaudit/control-plane/internal/config"
 	"github.com/sqlaudit/control-plane/internal/store"
@@ -40,6 +41,23 @@ type storageResponse struct {
 	OldestEventAt *string `json:"oldest_event_at"`
 	NewestEventAt *string `json:"newest_event_at"`
 	RetentionDays int     `json:"retention_days"`
+	// SearchIndexState is building, ready or unavailable; SearchIndexPercent is
+	// the 0-100 build progress. Both are omitted by stores without a search index.
+	SearchIndexState   string `json:"search_index_state,omitempty"`
+	SearchIndexPercent *int   `json:"search_index_percent,omitempty"`
+	// ArchiveLateRows counts events of already archived days still in SQLite,
+	// waiting for the next retention run to archive them in a late segment.
+	ArchiveLateRows *int64 `json:"archive_late_rows,omitempty"`
+}
+
+// archiveLateReporter is implemented by stores with the cold archive tables.
+type archiveLateReporter interface {
+	PendingLateRows(ctx context.Context) (int64, error)
+}
+
+// searchIndexReporter is implemented by stores that maintain the full-text index.
+type searchIndexReporter interface {
+	SearchIndexStatus(ctx context.Context) (store.SearchIndexStatus, error)
 }
 
 type retentionResponse struct {
@@ -82,11 +100,29 @@ func (s *server) handleStorage(w http.ResponseWriter, r *http.Request) {
 			s.internalError(w, "read retention days failed", err)
 			return
 		}
-		writeJSON(w, http.StatusOK, storageResponse{
+		resp := storageResponse{
 			Events: events, DBBytes: dbBytes, WALBytes: walBytes,
 			OldestEventAt: formatStorageTime(oldest), NewestEventAt: formatStorageTime(newest),
 			RetentionDays: days,
-		})
+		}
+		if rep, ok := s.store.(searchIndexReporter); ok {
+			st, err := rep.SearchIndexStatus(r.Context())
+			if err != nil {
+				s.internalError(w, "read search index status failed", err)
+				return
+			}
+			resp.SearchIndexState = st.State
+			resp.SearchIndexPercent = &st.Percent
+		}
+		if rep, ok := s.store.(archiveLateReporter); ok {
+			n, err := rep.PendingLateRows(r.Context())
+			if err != nil {
+				s.internalError(w, "read pending late archive rows failed", err)
+				return
+			}
+			resp.ArchiveLateRows = &n
+		}
+		writeJSON(w, http.StatusOK, resp)
 	case http.MethodPatch:
 		days, ok := decodeRetentionPatch(w, r)
 		if !ok {
@@ -129,11 +165,11 @@ func decodeRetentionPatch(w http.ResponseWriter, r *http.Request) (int, bool) {
 	}
 	var days int
 	if err := json.Unmarshal(req.RetentionDays, &days); err != nil {
-		writeError(w, http.StatusBadRequest, "retention_days must be an integer")
+		writeError(w, http.StatusBadRequest, "retention_days (hot days) must be an integer between 0 and "+strconv.Itoa(store.MaxRetentionDays))
 		return 0, false
 	}
-	if days < 0 {
-		writeError(w, http.StatusBadRequest, "retention_days must be 0 or a positive integer")
+	if days < 0 || days > store.MaxRetentionDays {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("retention_days (hot days) must be an integer between 0 and %d; 0 keeps everything", store.MaxRetentionDays))
 		return 0, false
 	}
 	return days, true
@@ -292,6 +328,13 @@ func (s *server) buildBackup(ctx context.Context) ([]byte, error) {
 		if err := addPath(name, filepath.Join(s.dataDir, name)); err != nil {
 			return nil, fmt.Errorf("add %s to backup: %w", name, err)
 		}
+	}
+	// The sealed archive signing key exists once archiving was set up or
+	// controld started with it; older data directories simply lack it.
+	switch err := addPath(archive.KeyFileName, filepath.Join(s.dataDir, archive.KeyFileName)); {
+	case err == nil, errors.Is(err, os.ErrNotExist):
+	default:
+		return nil, fmt.Errorf("add %s to backup: %w", archive.KeyFileName, err)
 	}
 	// The raw key goes inside the (passphrase-encrypted) backup so a restore
 	// on another machine works. It is read through config because on Windows

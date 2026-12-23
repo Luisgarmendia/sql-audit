@@ -229,8 +229,8 @@ Manual equivalent on the database server:
 
 ```text
 agent-bin install --config <agent.conf> [--install-dir <dir>] [--skip-check]
-agent-bin status
-agent-bin uninstall [--quiet] [--keep-data]
+agent-bin status [--instance <id>]
+agent-bin uninstall [--instance <id>] [--quiet] [--keep-data]
 ```
 
 - `install` requires privileges, checks that the TLS files named by `agent.conf` exist,
@@ -238,9 +238,11 @@ agent-bin uninstall [--quiet] [--keep-data]
   copy unless `--skip-check`, stops an owned service, moves the files into place, and
   registers and starts the service (`agent/crates/agent-bin/src/install.rs:install`). A
   failed check leaves the existing installation untouched.
-- Default install directories are `C:\Program Files\SQL Audit Platform\agent` on Windows
-  and `/opt/sql-audit-platform/agent` on Linux; the service is `SqlAuditPlatformAgent` or
-  `sqlaudit-platform-agent.service` (`agent/crates/agent-bin/src/plan.rs`).
+- Default install directories are per instance: `C:\Program Files\SQL Audit Platform\agent\<suffix>` on
+  Windows and `/opt/sql-audit-platform/agent/<suffix>` on Linux; the service is `SqlAuditAgent$<suffix>` or
+  `sqlaudit-agent-<suffix>.service`, so several instances can share one host
+  (`agent/crates/agent-bin/src/plan.rs`; see
+  [several instances on one host](runbooks/reinstall-an-agent.md#several-instances-on-one-host)).
 - `status` prints the service state and the last heartbeat line from the log.
 - `uninstall --keep-data` keeps only the buffer, its `.tmp` and the cursor files; without it
   the install directory (binary, `agent.conf`, certificates, logs) is removed

@@ -363,6 +363,17 @@ The agent treats a summary as valid only when `accepted + rejected` equals the n
 
 The catalog queries run on a separate agent connection with a 10 s limit and never touch the polling connection or cursor; a failure is reported in `last_error_*`, not as an RPC error. The audit enabled flag needs no extra permission; `status_desc` and `disk_free_bytes` need `VIEW SERVER STATE`.
 
+`HeartbeatRequest.audit_spec_state` (4, `AuditSpecState`): the audit configuration SQL Server actually has, for drift detection. The agent reads the catalogs on the first heartbeat and then every 10th (about 5 minutes) on the health connection and re-sends the cached value on the other heartbeats; absent from older agents, non-SQL sources and before the first collection. The control plane compares it with the expected configuration (drift), and older control planes skip the unknown field. The agent reports facts only.
+
+| Message | Fields |
+| --- | --- |
+| `AuditSpecState` | `server_specs` (1, `repeated ServerAuditSpec`), `database_specs` (2, `repeated DatabaseAuditSpec`), `config_error_code` (3, optional `int32`), `config_error_message` (4, optional `string`, redacted, at most 512 characters), `truncated` (5, `bool`: the report is incomplete, so a missing specification proves nothing; set when more than 200 databases exist or master/a database could not be read for a non-permission reason; controld also sets it when it cuts a list at its caps). |
+| `ServerAuditSpec` | `name` (1), `enabled` (2, `is_state_enabled`), `action_groups` (3, `audit_action_name` of each detail). Every server specification is listed, the `SqlAuditPlatform*` ones first. |
+| `DatabaseAuditSpec` | `database` (1), `name` (2), `enabled` (3), `details` (4, `repeated DatabaseAuditSpecDetail`). Only specifications named `SqlAuditPlatform*`, from every online database (excluding `tempdb`, at most 200 databases) the login can access. |
+| `DatabaseAuditSpecDetail` | `audit_action_name` (1), `class` (2, `OBJECT`, `SCHEMA` or `DATABASE`), `schema` (3, empty for `DATABASE`), `object` (4, empty unless `OBJECT`). |
+
+`config_error_*` is set when the server catalog cannot be read, or when reading a database failed with a permission error (SQL Server 229, 262, 297, 300 or 916); the specs are then empty or partial. Offline databases and other per-database failures are skipped and mark the state `truncated`. A collection is bounded at 60 s; failures never fail the heartbeat.
+
 `HeartbeatResponse` (audit.proto:129-132): `config_changed` (1, `bool`), true when the agent should call `FetchConfig` again (audit.proto:130-131). The server leaves it false today. `apply_update_version` (2, `string`): the version the agent should apply from its staged update, empty when none; set only when the reported `agent_version` is strictly older than the agent's update target (control-plane/internal/ingest/ingest.go `Heartbeat`).
 
 `RenewCertificateRequest` (audit.proto:134-137): `csr_pem` (1, `bytes`), a CSR signed by a locally generated agent key (audit.proto:134-136).

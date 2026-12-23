@@ -31,12 +31,16 @@ use crate::text_input::{FieldId, FieldLayout};
 use crate::theme::{self, theme};
 use crate::titlebar;
 
+mod archive_model;
+mod archive_view;
 mod auth_view;
 mod certificates_view;
 mod channels_model;
 mod channels_view;
+mod health_detail;
 mod health_view;
 mod incident_view;
+mod instance_help;
 mod ldap_view;
 mod logs_view;
 mod noise_view;
@@ -1359,6 +1363,7 @@ enum PendingSave {
         text: String,
     },
     Backup,
+    ArchiveKey,
     IncidentEvents {
         incident_id: String,
     },
@@ -1736,6 +1741,11 @@ pub struct ControlPlane {
     label_focused: bool,
     label_draft: String,
     label_edit: EditState,
+    /// "Buscar en sentencia" box of the audit log (`statement_q`).
+    statement_focused: bool,
+    statement_draft: String,
+    statement_edit: EditState,
+    archive: archive_view::ArchiveState,
     /// Layout of the focused text field, and the field a mouse drag selects in.
     field_layout: Option<(FieldId, Rc<FieldLayout>)>,
     field_drag: Option<FieldId>,
@@ -1757,6 +1767,8 @@ pub struct ControlPlane {
     /// agent whose health detail is open.
     agents_filter: Option<String>,
     expanded_agent: Option<String>,
+    /// Agents detail: list only followed tables without specification coverage.
+    coverage_uncovered_only: bool,
     notice: Option<Notice>,
     notice_generation: u64,
     pending_prepare: Option<String>,
@@ -1844,6 +1856,10 @@ impl ControlPlane {
             label_focused: false,
             label_draft: String::new(),
             label_edit: EditState::default(),
+            statement_focused: false,
+            statement_draft: String::new(),
+            statement_edit: EditState::default(),
+            archive: archive_view::ArchiveState::new(),
             field_layout: None,
             field_drag: None,
             dropdown: dropdown::Dropdown::new(),
@@ -1862,6 +1878,7 @@ impl ControlPlane {
             alarm_pane: AlarmPane::Incidents,
             agents_filter: None,
             expanded_agent: None,
+            coverage_uncovered_only: false,
             notice: None,
             notice_generation: 0,
             pending_prepare: None,
@@ -2356,6 +2373,7 @@ impl ControlPlane {
         if self.view == View::Settings {
             self.refresh_storage(cx);
             self.refresh_smtp(cx);
+            self.refresh_archive(cx);
             self.refresh_ldap(cx);
             self.refresh_notifications(cx);
         }
@@ -2386,7 +2404,7 @@ impl ControlPlane {
         }
 
         let api_base = self.api_base.clone();
-        let filters = self.filters.clone();
+        let filters = self.fetch_filters();
         let offset = self.event_offset;
         let fetch_offset = offset;
         let tls = self.tls.clone();
@@ -2434,6 +2452,9 @@ impl ControlPlane {
                         this.on_unauthorized();
                     }
                     Err(api::FetchError::Other(message)) => {
+                        if this.archive_session_lost(&message, cx) {
+                            return;
+                        }
                         this.error = Some(message);
                     }
                 }
@@ -2461,7 +2482,7 @@ impl ControlPlane {
         self.fetch_generation = self.fetch_generation.wrapping_add(1);
         let generation = self.fetch_generation;
         let api_base = self.api_base.clone();
-        let filters = self.filters.clone();
+        let filters = self.fetch_filters();
         let offset = self.event_offset;
         let tls = self.tls.clone();
         cx.spawn(async move |this, cx| {
@@ -2510,6 +2531,9 @@ impl ControlPlane {
                         this.on_unauthorized();
                     }
                     Err(api::FetchError::Other(message)) => {
+                        if this.archive_session_lost(&message, cx) {
+                            return;
+                        }
                         this.error = Some(message);
                     }
                 }
@@ -2800,10 +2824,12 @@ impl ControlPlane {
         self.retention_focused = false;
         self.tables.blur_search();
         self.set_search_draft(filters.q.clone());
+        self.set_statement_draft(filters.statement_q.clone());
         self.set_label_draft(filters.label.clone().unwrap_or_default());
         self.filters = filters;
         self.search_focused = false;
         self.label_focused = false;
+        self.statement_focused = false;
         self.dropdown.close();
         self.set_expanded_event(None);
         self.view = View::Audit;
@@ -3081,6 +3107,7 @@ impl ControlPlane {
             self.set_search_draft(String::new());
             self.set_label_draft(String::new());
             self.label_focused = false;
+            self.statement_focused = false;
             self.dropdown.close();
             self.selected = [0; 10];
             self.filters_changed(cx);
@@ -3099,6 +3126,7 @@ impl ControlPlane {
             self.close_saved_preview_state();
             self.search_focused = false;
             self.label_focused = false;
+            self.statement_focused = false;
             self.dropdown.close();
             self.instance_detail_generation = self.instance_detail_generation.wrapping_add(1);
             self.pending_prepare = None;
@@ -3115,6 +3143,7 @@ impl ControlPlane {
             }
             self.smtp.close();
             self.ldap.close();
+            self.archive.blur();
             self.channels.close_form();
             self.channels.confirm_delete = None;
             self.channels.message = None;
@@ -3134,6 +3163,7 @@ impl ControlPlane {
             if view == View::Settings {
                 self.refresh_storage(cx);
                 self.refresh_smtp(cx);
+                self.refresh_archive(cx);
                 self.refresh_ldap(cx);
                 self.refresh_notifications(cx);
             }
@@ -3356,6 +3386,7 @@ impl ControlPlane {
         self.dropdown.toggle(picker, current);
         self.search_focused = false;
         self.label_focused = false;
+        self.statement_focused = false;
         cx.notify();
     }
 
@@ -3567,9 +3598,11 @@ impl ControlPlane {
     fn clear_filters(&mut self, cx: &mut Context<Self>) {
         self.filters = Filters::cleared();
         self.set_search_draft(String::new());
+        self.set_statement_draft(String::new());
         self.set_label_draft(String::new());
         self.search_focused = false;
         self.label_focused = false;
+        self.statement_focused = false;
         self.dropdown.close();
         self.confirm_delete = None;
         self.filters_changed(cx);
@@ -3593,6 +3626,7 @@ impl ControlPlane {
         }
         self.search_focused = true;
         self.label_focused = false;
+        self.statement_focused = false;
         self.dropdown.close();
         cx.notify();
     }
@@ -3639,6 +3673,7 @@ impl ControlPlane {
             }
             LabelKeyAction::LeaveField => {
                 self.label_focused = false;
+                self.statement_focused = false;
                 cx.notify();
             }
             LabelKeyAction::Ignored => {}
@@ -3701,6 +3736,10 @@ impl ControlPlane {
                 return;
             }
         }
+        if self.statement_focused {
+            self.on_statement_key(event, cx);
+            return;
+        }
         if self.label_focused {
             self.on_label_key(event, cx);
             return;
@@ -3736,6 +3775,10 @@ impl ControlPlane {
         }
         if self.view == View::Settings && self.ldap.focused && !self.unauthorized {
             self.ldap_key(event, cx);
+            return;
+        }
+        if self.view == View::Settings && self.archive.focused && !self.unauthorized {
+            self.archive_key(event, cx);
             return;
         }
         if self.view == View::Settings && self.retention_focused {
@@ -3849,6 +3892,7 @@ impl ControlPlane {
             "e" if self.view == View::Settings => {
                 if !self.deny_viewer(cx) {
                     self.retention_focused = true;
+                    self.archive.blur();
                     cx.notify();
                 }
             }
@@ -4597,6 +4641,7 @@ impl ControlPlane {
         self.tables.blur_search();
         self.retention_focused = false;
         self.smtp.blur();
+        self.archive.blur();
         self.channels.focused = false;
         self.dropdown.close();
         self.notice = None;
@@ -4664,6 +4709,7 @@ impl ControlPlane {
                 self.start_installer_download(instance_id, os, path, cx);
             }
             PendingSave::Backup => self.start_backup_download(path, cx),
+            PendingSave::ArchiveKey => self.start_archive_key_save(path, cx),
             PendingSave::IncidentEvents { incident_id } => {
                 self.start_incident_export(incident_id, path, cx);
             }
@@ -4780,6 +4826,7 @@ impl ControlPlane {
         }
         self.retention_focused = false;
         self.smtp.blur();
+        self.archive.blur();
         self.channels.focused = false;
         self.search_focused = false;
         self.dropdown.close();
@@ -5526,8 +5573,14 @@ impl ControlPlane {
     ) -> AnyElement {
         let category_owned: Option<String> = category.map(str::to_string);
         let label = label.to_string();
-        let count_text = format::format_count(count);
-        let enabled = tab_enabled(count, active);
+        // Archived mode has no per-category counts (they come from live data).
+        let archived = self.archive.consult.session().is_some();
+        let count_text = if archived {
+            String::new()
+        } else {
+            format::format_count(count)
+        };
+        let enabled = archived || tab_enabled(count, active);
         if !enabled {
             // Muted, no hover and no click: same idea as a disabled pager button.
             return div()
@@ -5619,6 +5672,8 @@ impl ControlPlane {
                 window.focus(&this.focus_handle, cx);
                 this.search_focused = true;
                 this.label_focused = false;
+                this.statement_focused = false;
+                this.statement_focused = false;
                 this.dropdown.close();
                 cx.notify();
             }))
@@ -5644,6 +5699,82 @@ impl ControlPlane {
                     .bg(rgb(theme().bg3))
             });
         box_div.into_any_element()
+    }
+
+    fn render_statement_box(&self, cx: &mut Context<Self>) -> AnyElement {
+        let focused = self.statement_focused;
+        div()
+            .id("audit-statement")
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .h(px(26.0))
+            .w(px(250.0))
+            .px(px(8.0))
+            .border_1()
+            .border_color(rgb(if focused {
+                theme().sel_bar
+            } else {
+                theme().line2
+            }))
+            .rounded_sm()
+            .bg(rgb(if focused {
+                theme().selection
+            } else {
+                theme().bg2
+            }))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, window, cx| {
+                window.focus(&this.focus_handle, cx);
+                this.search_focused = false;
+                this.label_focused = false;
+                this.statement_focused = true;
+                this.dropdown.close();
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(10.0))
+                    .text_color(rgb(if focused {
+                        theme().accent
+                    } else {
+                        theme().faint
+                    }))
+                    .child("Sentencia"),
+            )
+            .child(
+                self.text_field(FieldId::StatementSearch, "buscar en la sentencia…", cx)
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme().text)),
+            )
+            .hover(|style| {
+                style
+                    .border_color(rgb(theme().sel_bar))
+                    .bg(rgb(theme().bg3))
+            })
+            .into_any_element()
+    }
+
+    fn submit_statement(&mut self, cx: &mut Context<Self>) {
+        let text = self.statement_draft.trim().to_string();
+        if self.filters.statement_q == text {
+            cx.notify();
+            return;
+        }
+        self.filters.statement_q = text;
+        self.filters_changed(cx);
+    }
+
+    fn on_statement_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        match event.keystroke.key.as_str() {
+            "escape" => {
+                self.statement_focused = false;
+                cx.notify();
+            }
+            "enter" if !event.is_held => self.submit_statement(cx),
+            _ => {}
+        }
     }
 
     fn render_label_box(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -5672,6 +5803,7 @@ impl ControlPlane {
             .on_click(cx.listener(|this, _, window, cx| {
                 window.focus(&this.focus_handle, cx);
                 this.search_focused = false;
+                this.statement_focused = false;
                 this.label_focused = true;
                 this.dropdown.close();
                 cx.notify();
@@ -6102,6 +6234,7 @@ impl ControlPlane {
                 cx,
             ))
             .child(self.render_label_box(cx))
+            .child(self.render_statement_box(cx))
             .child(self.render_filter_control(
                 "filter-outcome",
                 "resultado",
@@ -6127,7 +6260,7 @@ impl ControlPlane {
             .pb(px(4.0))
             .text_size(px(10.0))
             .text_color(rgb(theme().faint))
-            .child("Las etiquetas describen las tablas actuales, no el acceso a columnas.");
+            .child("Las etiquetas describen las tablas actuales, no el acceso a columnas. Búsqueda por prefijo de palabra: cada palabra debe iniciar una palabra del evento («dro tab» encuentra DROP TABLE); con símbolos o sin índice listo se busca por subcadena. «Sentencia» busca en el texto SQL con las mismas reglas.");
         let clear_button = action_button("clear-filters", "Limpiar filtros", theme().text)
             .on_click(cx.listener(|this, _, _, cx| this.clear_filters(cx)));
         let tabs_row = div()
@@ -6300,8 +6433,11 @@ impl ControlPlane {
             .flex_col()
             .flex_1()
             .min_h_0()
+            .children(self.render_archived_banner(cx))
             .child(header)
-            .child(overview_row)
+            .when(self.archive.consult.session().is_none(), |view| {
+                view.child(overview_row)
+            })
             .child(filter_row)
             .child(label_note)
             .child(tabs_row)
@@ -6599,7 +6735,15 @@ impl ControlPlane {
                     cx,
                 ));
                 if self.expanded_agent.as_deref() == Some(agent.id.as_str()) {
-                    rows.push(health_view::render_agent_detail(agent, now).into_any_element());
+                    rows.push(
+                        health_view::render_agent_detail(
+                            agent,
+                            now,
+                            self.coverage_uncovered_only,
+                            cx,
+                        )
+                        .into_any_element(),
+                    );
                 }
             }
         }
@@ -7315,7 +7459,19 @@ impl ControlPlane {
             .child(settings_row(
                 "Evento más reciente",
                 event_time_label(storage.newest_event_at.as_deref(), now),
+            ))
+            .child(settings_row(
+                "Índice de búsqueda",
+                archive_model::index_status(
+                    &storage.search_index_state,
+                    storage.search_index_percent,
+                )
+                .text,
             ));
+        if let Some(late) = archive_model::late_rows_text(storage.archive_late_rows) {
+            storage_section =
+                storage_section.child(settings_row("Pendiente de archivo tardío", late));
+        }
         let focused = self.retention_focused;
         let retention_field = div()
             .id("settings-retention-field")
@@ -7346,9 +7502,12 @@ impl ControlPlane {
                     return;
                 }
                 this.smtp.blur();
+                this.archive.blur();
                 this.channels.focused = false;
                 this.ldap.blur();
+                this.archive.blur();
                 this.retention_focused = true;
+                this.archive.blur();
                 cx.notify();
             }))
             .hover(|style| {
@@ -7357,8 +7516,8 @@ impl ControlPlane {
                     .bg(rgb(theme().bg3))
             });
         let retention_section = dash_section(
-            "RETENCIÓN",
-            "días de retención · la limpieza se ejecuta cada hora".to_string(),
+            "DÍAS EN CALIENTE",
+            "retención en SQLite · la limpieza se ejecuta cada hora".to_string(),
         )
         .child(
             div()
@@ -7369,7 +7528,7 @@ impl ControlPlane {
                     div()
                         .text_size(px(11.0))
                         .text_color(rgb(theme().muted))
-                        .child("Retención (días)"),
+                        .child("Días en caliente"),
                 )
                 .child(retention_field)
                 .child(
@@ -7388,7 +7547,7 @@ impl ControlPlane {
                 .text_size(px(10.5))
                 .text_color(rgb(theme().faint))
                 .whitespace_normal()
-                .child("0 = conservar siempre · la limpieza se ejecuta cada hora"),
+                .child("Entero de 0 a 3650 · 0 = conservar todo · con el archivo activado, los días anteriores se archivan antes de borrarse de SQLite · la limpieza se ejecuta cada hora"),
         );
         let log_section = dash_section(
             "REGISTRO",
@@ -7468,6 +7627,7 @@ impl ControlPlane {
                 .child(self.render_deliveries_section(now, cx))
                 .child(self.render_health_channels_section(cx))
                 .child(self.render_ldap_section(cx))
+                .child(self.render_archive_section(cx))
                 .child(backup_section),
         )
     }
@@ -7774,18 +7934,29 @@ impl Render for ControlPlane {
                         this.search_focused = false;
                         cx.notify();
                     }
+                    if this.statement_focused {
+                        this.statement_focused = false;
+                        cx.notify();
+                    }
                     if this.label_focused {
                         this.label_focused = false;
+                        this.statement_focused = false;
                         cx.notify();
                     }
                     if this.tables.search_is_focused() {
                         this.tables.blur_search();
                         cx.notify();
                     }
-                    if this.smtp.focused || this.ldap.focused || this.channels.focused {
+                    if this.smtp.focused
+                        || this.ldap.focused
+                        || this.channels.focused
+                        || this.archive.focused
+                    {
                         this.smtp.blur();
+                        this.archive.blur();
                         this.channels.focused = false;
                         this.ldap.blur();
+                        this.archive.blur();
                         cx.notify();
                     }
                 }),
@@ -7856,6 +8027,10 @@ fn filters_summary_text(filters: &Filters) -> String {
     let q = filters.q.trim();
     if !q.is_empty() {
         parts.push(format!("búsqueda=\"{q}\""));
+    }
+    let statement_q = filters.statement_q.trim();
+    if !statement_q.is_empty() {
+        parts.push(format!("sentencia=\"{statement_q}\""));
     }
     if let Some((from, to)) = &filters.window {
         parts.push(format!("ventana={from}→{to}"));
@@ -11241,8 +11416,14 @@ impl ControlPlane {
                 let selection = form.category_selection();
                 let unknown = selection.unknown();
                 let base = "Categorías: sin ninguna seleccionada = todas · Espacio o clic alterna · Tab cambia entre ellas";
+                let instance_id = form.fields.get(1).map_or("", |field| field.value.as_str());
+                let base = format!(
+                    "{base} · {} · {}",
+                    instance_help::NAMED_INSTANCE_HELP,
+                    instance_help::service_name_line(instance_id)
+                );
                 if unknown.is_empty() {
-                    base.to_string()
+                    base
                 } else {
                     format!(
                         "{base} · desconocidas (clic para quitar, el servidor no las acepta): {}",

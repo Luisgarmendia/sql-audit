@@ -198,19 +198,22 @@ Notes grounded in the code:
   (`agent/crates/agent-bin/src/install.rs:ensure_owned`):
 
   ```text
-  service SqlAuditPlatformAgent already exists but does not belong to this agent (its binary is `<path>`); refusing to modify it. Nothing was changed
+  service SqlAuditAgent$<suffix> already exists but does not belong to this agent (its binary is `<path>`); refusing to modify it. Nothing was changed
   ```
 - `agent-bin uninstall [--quiet] [--keep-data]` stops and removes the service,
   deletes the install directory and keeps buffer/cursor files with
   `--keep-data`; `agent-bin status` prints the service state and the last
   heartbeat line from the log.
-- The bundle's `install-windows.ps1`/`install-systemd.sh` are a separate path
-  from `agent-bin install`: they create a service named `SqlAuditAgent`
-  (Windows, `%ProgramFiles%\SQLAuditAgent`) or a unit `sqlaudit-agent`
-  (`/opt/sqlaudit-agent`, user `sqlaudit`), while the agent's own install uses
-  `SqlAuditPlatformAgent` and the platform directories in
-  `agent/crates/agent-bin/src/plan.rs:11-19`. See the open question in the
-  [feature overview](README.md#open-questions).
+- The bundle's `install-windows.ps1`/`install-systemd.sh` and `agent-bin install`
+  are two paths to the same layout: one service per instance
+  (`SqlAuditAgent$<suffix>` / `sqlaudit-agent-<suffix>.service`) in
+  `...\SQL Audit Platform\agent\<suffix>` (`/opt/sql-audit-platform/agent/<suffix>`;
+  the scripts run the unit as user `sqlaudit`). Installing or removing one instance
+  never touches another instance's service or directory. The bundle also carries
+  `uninstall-windows.ps1`/`uninstall-systemd.sh`, scoped to that instance. An older
+  shared install (`SqlAuditAgent`, `sqlaudit-agent`, `SqlAuditPlatformAgent`) is
+  migrated only when its `agent.conf` has the same `INSTANCE_ID`; see
+  [Reinstall or upgrade an agent](../../operations/runbooks/reinstall-an-agent.md#several-instances-on-one-host).
 - The ZIP bundle does not carry POSIX modes; the Linux scripts set
   `client.key` and `agent.conf` to 0600, and on Windows the installers restrict
   them to `SYSTEM` and `Administrators` with `icacls`

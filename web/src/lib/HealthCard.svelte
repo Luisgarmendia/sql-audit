@@ -12,7 +12,8 @@
   function reasonText(reason) {
     if (!reason) return "";
     if (reason.key === null) return reason.text;
-    return t(reason.key, { ...reason.vars, size: reason.bytes === null ? "" : fmtBytes(reason.bytes) });
+    const title = t(reason.key, { ...reason.vars, size: reason.bytes === null ? "" : fmtBytes(reason.bytes) });
+    return reason.detail ? title + ": " + reason.detail : title;
   }
 </script>
 

@@ -35,7 +35,7 @@ mod windows {
     use super::log_path;
     use crate::config;
     use crate::logfile::{SizeCappedLog, MAX_LOG_BYTES};
-    use crate::plan::SERVICE_NAME;
+    use crate::plan::SERVICE_PREFIX;
     use crate::runner;
     use anyhow::{Context, Result};
     use std::ffi::OsString;
@@ -55,13 +55,15 @@ mod windows {
     const NOT_STARTED_BY_SCM: i32 = 1063;
     const STOP_WAIT_HINT: Duration = Duration::from_secs(30);
 
+    // The SCM ignores the name of an own-process service, and the real one is per
+    // instance (`SqlAuditAgent$<suffix>`), so the shared prefix stands in for it.
     static ARGS: OnceLock<Vec<String>> = OnceLock::new();
 
     define_windows_service!(ffi_service_main, service_main);
 
     pub fn run(args: Vec<String>) -> Result<ExitCode> {
         let _ = ARGS.set(args);
-        match service_dispatcher::start(SERVICE_NAME, ffi_service_main) {
+        match service_dispatcher::start(SERVICE_PREFIX, ffi_service_main) {
             Ok(()) => Ok(ExitCode::SUCCESS),
             Err(windows_service::Error::Winapi(e))
                 if e.raw_os_error() == Some(NOT_STARTED_BY_SCM) =>
@@ -105,7 +107,7 @@ mod windows {
 
     fn run_service() -> Result<()> {
         let (stop_tx, mut stop_rx) = watch::channel(false);
-        let handle = service_control_handler::register(SERVICE_NAME, move |event| match event {
+        let handle = service_control_handler::register(SERVICE_PREFIX, move |event| match event {
             ServiceControl::Stop | ServiceControl::Shutdown => {
                 let _ = stop_tx.send(true);
                 ServiceControlHandlerResult::NoError

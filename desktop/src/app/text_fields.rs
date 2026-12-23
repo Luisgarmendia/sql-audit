@@ -110,6 +110,12 @@ macro_rules! field_slot {
                 &$($m)? $this.label_edit,
                 EditOpts::default(),
             )),
+            FieldId::StatementSearch => Some((
+                &$($m)? $this.statement_draft,
+                &$($m)? $this.statement_edit,
+                EditOpts::default(),
+            )),
+            FieldId::Archive(i) => $mini(&$($m)? $this.archive.form, i),
             FieldId::IncidentNote => $this.incident_panel.$as().map(|panel| {
                 let opts = EditOpts {
                     max_chars: Some(crate::api::MAX_INCIDENT_NOTE_CHARS),
@@ -121,8 +127,14 @@ macro_rules! field_slot {
     };
 }
 
-fn audit_focus_field(search_focused: bool, label_focused: bool) -> Option<FieldId> {
-    if label_focused {
+fn audit_focus_field(
+    search_focused: bool,
+    label_focused: bool,
+    statement_focused: bool,
+) -> Option<FieldId> {
+    if statement_focused {
+        Some(FieldId::StatementSearch)
+    } else if label_focused {
         Some(FieldId::AuditLabel)
     } else if search_focused {
         Some(FieldId::Search)
@@ -199,8 +211,12 @@ impl ControlPlane {
                 return Some(FieldId::DatabaseSearch);
             }
         }
-        if self.search_focused || self.label_focused {
-            return audit_focus_field(self.search_focused, self.label_focused);
+        if self.search_focused || self.label_focused || self.statement_focused {
+            return audit_focus_field(
+                self.search_focused,
+                self.label_focused,
+                self.statement_focused,
+            );
         }
         if self.view == View::Alarms
             && self
@@ -244,6 +260,14 @@ impl ControlPlane {
                 .then(|| editable(&self.ldap.form))
                 .flatten()
                 .map(FieldId::Ldap);
+        }
+        if self.view == View::Settings && self.archive.focused && !self.unauthorized {
+            let form = &self.archive.form;
+            return form
+                .fields
+                .get(form.active)
+                .is_some_and(|field| !field.is_choice())
+                .then_some(FieldId::Archive(form.active));
         }
         if self.view == View::Settings && self.retention_focused {
             return Some(FieldId::Retention);
@@ -409,7 +433,11 @@ impl ControlPlane {
     /// What each owner does when one of its fields changed.
     fn after_edit(&mut self, id: FieldId, cx: &mut Context<Self>) {
         match id {
-            FieldId::Search | FieldId::Retention | FieldId::AuditLabel => {}
+            FieldId::Search
+            | FieldId::Retention
+            | FieldId::AuditLabel
+            | FieldId::StatementSearch => {}
+            FieldId::Archive(_) => self.archive_edited(),
             FieldId::Login(_) => self.login.edited(),
             FieldId::Backup(_) => {
                 if let Some(backup) = self.backup_form.as_mut() {
@@ -465,6 +493,12 @@ impl ControlPlane {
     pub(super) fn set_label_draft(&mut self, text: impl Into<String>) {
         self.label_draft = text.into();
         self.label_edit.reset();
+    }
+
+    /// Replaces the audit statement-search text (loading filters, clearing).
+    pub(super) fn set_statement_draft(&mut self, text: impl Into<String>) {
+        self.statement_draft = text.into();
+        self.statement_edit.reset();
     }
 
     pub(super) fn set_retention_draft(&mut self, text: impl Into<String>) {
@@ -652,9 +686,19 @@ mod tests {
 
     #[test]
     fn audit_label_focus_owns_the_keyboard_over_search() {
-        assert_eq!(audit_focus_field(false, false), None);
-        assert_eq!(audit_focus_field(true, false), Some(FieldId::Search));
-        assert_eq!(audit_focus_field(false, true), Some(FieldId::AuditLabel));
-        assert_eq!(audit_focus_field(true, true), Some(FieldId::AuditLabel));
+        assert_eq!(audit_focus_field(false, false, false), None);
+        assert_eq!(audit_focus_field(true, false, false), Some(FieldId::Search));
+        assert_eq!(
+            audit_focus_field(false, true, false),
+            Some(FieldId::AuditLabel)
+        );
+        assert_eq!(
+            audit_focus_field(true, true, false),
+            Some(FieldId::AuditLabel)
+        );
+        assert_eq!(
+            audit_focus_field(true, true, true),
+            Some(FieldId::StatementSearch)
+        );
     }
 }

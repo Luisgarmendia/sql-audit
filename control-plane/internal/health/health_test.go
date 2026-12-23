@@ -3,6 +3,7 @@ package health_test
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sqlaudit/control-plane/internal/health"
 	"github.com/sqlaudit/control-plane/internal/store"
@@ -31,6 +32,40 @@ func codes(r health.Result) []string {
 		out = append(out, x.Code)
 	}
 	return out
+}
+
+var evalNow = time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+
+func TestEvaluateOffline(t *testing.T) {
+	lagging := []store.AuditHealth{with(func(a *store.AuditHealth) { a.LagSeconds = ptr(int64(99999)) })}
+	tests := []struct {
+		name     string
+		audits   []store.AuditHealth
+		lastSeen time.Time
+		status   string
+		codes    []string
+		message  string
+	}{
+		{"online ok", []store.AuditHealth{started()}, evalNow.Add(-time.Minute), health.StatusOK, nil, ""},
+		{"offline 4 min keeps previous logic", lagging, evalNow.Add(-4 * time.Minute), health.StatusOK, nil, ""},
+		{"exactly 5 min is not offline yet", lagging, evalNow.Add(-5 * time.Minute), health.StatusOK, nil, ""},
+		{"offline 6 min is critical", lagging, evalNow.Add(-6 * time.Minute), health.StatusCritical, []string{"agent_offline"}, "Agente sin reportar desde hace 6 min"},
+		{"offline 6.9 min truncates to whole minutes", lagging, evalNow.Add(-6*time.Minute - 59*time.Second), health.StatusCritical, []string{"agent_offline"}, "Agente sin reportar desde hace 6 min"},
+		{"offline without health report is still critical", nil, evalNow.Add(-10 * time.Minute), health.StatusCritical, []string{"agent_offline"}, "Agente sin reportar desde hace 10 min"},
+		{"offline keeps other critical reasons after offline", []store.AuditHealth{with(func(a *store.AuditHealth) { a.Enabled = ptr(false) })}, evalNow.Add(-6 * time.Minute), health.StatusCritical, []string{"agent_offline", "audit_disabled"}, "Agente sin reportar desde hace 6 min"},
+		{"never sent a heartbeat is unknown", nil, time.Time{}, health.StatusUnknown, []string{"no_data"}, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := health.Evaluate(tc.audits, tc.lastSeen, evalNow, nil)
+			if r.Status != tc.status || strings.Join(codes(r), ",") != strings.Join(tc.codes, ",") {
+				t.Fatalf("got %q %v, want %q %v", r.Status, codes(r), tc.status, tc.codes)
+			}
+			if tc.message != "" && r.Reasons[0].Message != tc.message {
+				t.Fatalf("message = %q, want %q", r.Reasons[0].Message, tc.message)
+			}
+		})
+	}
 }
 
 func TestEvaluate(t *testing.T) {
@@ -66,7 +101,11 @@ func TestEvaluate(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			r := health.Evaluate(tc.audits, tc.online)
+			lastSeen := evalNow
+			if !tc.online {
+				lastSeen = evalNow.Add(-3 * time.Minute)
+			}
+			r := health.Evaluate(tc.audits, lastSeen, evalNow, nil)
 			if r.Status != tc.status {
 				t.Fatalf("status = %q, want %q (%+v)", r.Status, tc.status, r.Reasons)
 			}
@@ -84,28 +123,28 @@ func TestEvaluate(t *testing.T) {
 }
 
 func TestEvaluateReasonDetails(t *testing.T) {
-	r := health.Evaluate([]store.AuditHealth{with(func(a *store.AuditHealth) { a.DiskFreeBytes = ptr(gb); a.DiskTotalBytes = ptr(4 * gb) })}, true)
+	r := health.Evaluate([]store.AuditHealth{with(func(a *store.AuditHealth) { a.DiskFreeBytes = ptr(gb); a.DiskTotalBytes = ptr(4 * gb) })}, evalNow, evalNow, nil)
 	if len(r.Reasons) != 1 || r.Reasons[0].Path != started().Path {
 		t.Fatalf("reasons = %+v, want one with the audit path", r.Reasons)
 	}
 	if !strings.Contains(r.Reasons[0].Message, "25 %") {
 		t.Fatalf("message %q lacks the percentage when the total is known", r.Reasons[0].Message)
 	}
-	r = health.Evaluate([]store.AuditHealth{with(func(a *store.AuditHealth) { a.DiskFreeBytes = ptr(gb) })}, true)
+	r = health.Evaluate([]store.AuditHealth{with(func(a *store.AuditHealth) { a.DiskFreeBytes = ptr(gb) })}, evalNow, evalNow, nil)
 	if strings.Contains(r.Reasons[0].Message, "%") {
 		t.Fatalf("message %q has a percentage without a total", r.Reasons[0].Message)
 	}
-	if u := health.Evaluate(nil, true); u.Reasons[0].Message != "sin datos de salud" {
+	if u := health.Evaluate(nil, evalNow, evalNow, nil); u.Reasons[0].Message != "sin datos de salud" {
 		t.Fatalf("unknown message = %q", u.Reasons[0].Message)
 	}
 }
 
 func TestEvaluateErrorCodeZeroWithoutMessageIsNoError(t *testing.T) {
-	r := health.Evaluate([]store.AuditHealth{with(func(a *store.AuditHealth) { a.LastErrorCode = ptr(int32(0)); a.LastErrorMessage = ptr("") })}, true)
+	r := health.Evaluate([]store.AuditHealth{with(func(a *store.AuditHealth) { a.LastErrorCode = ptr(int32(0)); a.LastErrorMessage = ptr("") })}, evalNow, evalNow, nil)
 	if r.Status != health.StatusOK {
 		t.Fatalf("status = %q, want ok (%+v)", r.Status, r.Reasons)
 	}
-	r = health.Evaluate([]store.AuditHealth{with(func(a *store.AuditHealth) { a.LastErrorCode = ptr(int32(0)); a.LastErrorMessage = ptr("boom") })}, true)
+	r = health.Evaluate([]store.AuditHealth{with(func(a *store.AuditHealth) { a.LastErrorCode = ptr(int32(0)); a.LastErrorMessage = ptr("boom") })}, evalNow, evalNow, nil)
 	if r.Status != health.StatusCritical {
 		t.Fatalf("code 0 with a message must stay critical, got %q", r.Status)
 	}

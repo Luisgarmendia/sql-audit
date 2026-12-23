@@ -137,3 +137,130 @@ carry a stored lifecycle state.
 - Who owns this feature document? `TBD (owner: project maintainer)`.
 - Where off-host backups are stored and how long they are kept: `TBD (owner: operations)`; the same
   gap is open in [Data classification](../../security/data-classification.md#open-questions).
+
+## Full-text search index
+
+Migration `0022_events_fts.sql` adds `audit_events_fts`, an external-content FTS5 index over
+`audit_events` (`principal`, `action`, `client_host`, `object_name`, `database_name`,
+`application_name`, `statement`; `unicode61` tokenizer, case-insensitive, diacritics kept). The
+document id is the implicit `rowid` of `audit_events` (its primary key is the TEXT `id`). Insert,
+delete and update triggers keep it in sync, so retention deletes remove index entries too. The
+migration only creates the table, the triggers and three settings; it never indexes existing rows.
+
+- **Availability.** At startup controld probes the embedded SQLite build for FTS5
+  (`store.ProbeFTS5`). `modernc.org/sqlite` v1.64.0 supports it. If a build ever does not, the
+  migration is skipped, controld logs one warning, sets `search.fts_state` to `unavailable` and the
+  events search keeps using `LIKE`.
+- **Background build.** Rows that existed when the migration ran are indexed by controld in
+  transactions of 2000 rowids with a 50 ms pause between them, so ingest is never blocked for long.
+  Progress is stored in `settings`: `search.fts_state` (`building`, `ready`, `unavailable`),
+  `search.fts_built_upto` (last indexed rowid) and `search.fts_build_target` (highest rowid at
+  migration time). It resumes after a restart. A row is indexed iff `rowid <= built_upto` or
+  `rowid > build_target` (the triggers apply the same test), so the index never receives a delete
+  for a row it does not hold. New databases start `ready`.
+- **Visibility.** `GET /api/storage` adds `search_index_state` and `search_index_percent`.
+- **Search semantics.** When the state is `ready` and `q` contains only letters, digits and
+  spaces, `q` is matched as tokens: each word is a case-insensitive prefix (`ali` finds `alice`),
+  words are ANDed, and only the six columns `q` always searched are matched (`statement` is indexed
+  but not searched by `q`). It does not match in the middle of a word (`lic` no longer finds
+  `alice`). Queries with any other character (`dbo.ord`, `10.0.0.`, `%`, `\`) and every query while
+  the index is `building` or `unavailable` use the previous case-insensitive substring `LIKE`
+  search. User input is never passed as FTS syntax: words are split out, quoted and starred.
+- **Caveat.** The index is keyed by `rowid`; `VACUUM` may renumber rowids of tables without an
+  integer primary key. controld never runs an in-place `VACUUM`; if one is run by hand, rebuild
+  with `INSERT INTO audit_events_fts(audit_events_fts) VALUES('rebuild')`.
+- **Restore and consistency.** Backups are made with `VACUUM INTO`, which may renumber `rowid`s and
+  so invalidate the index. `controld restore-backup` therefore resets the restored database's index
+  (clears it, `built_upto` 0, `build_target` = max rowid, state `building`) so controld rebuilds it
+  at next start. At every start controld also runs a cheap check (indexed document count equals the
+  number of covered rows, and the lowest and highest 10 covered rows are found in the index under
+  their own rowid); on a mismatch it logs `search index inconsistent` and does the same reset.
+  Searches use `LIKE` until the rebuild finishes.
+- **Statement search.** `statement` is indexed so statement text can be searched by words:
+  `GET /api/events?statement_q=drop table` (additive; the existing `statement` filter stays an exact
+  case-insensitive match). Same rules as `q`: word-prefix, ANDed, restricted to the statement column
+  via FTS5 when the index is `ready` and the text has only letters, digits and spaces; otherwise a
+  case-insensitive substring `LIKE`.
+- **Locking.** The database is opened with `_txlock=immediate`: every transaction takes the write
+  lock at `BEGIN`, so a transaction that already read can never fail with `SQLITE_BUSY` on upgrade
+  (ingest, the index builder and reset all rely on it; waiting is bounded by `busy_timeout`, 15 s).
+  If the builder still gets busy/locked it retries with exponential backoff (100 ms up to 5 s)
+  instead of stopping.
+- **Availability reconciliation.** At open: without FTS5 the four `audit_events_fts_*` triggers are
+  dropped (inserts must not fail with `no such module`) and the state is `unavailable`. With FTS5
+  and a state of `unavailable`, or missing triggers, the triggers are recreated and the index is
+  reset to `building`, in one transaction.
+- **Ingest cost.** Maintaining the index by trigger makes event inserts measurably slower: a
+  verifier measured about 6x slower inserts with all seven columns (including `statement`) indexed.
+  The cost is the price of fast search and of statement search; the builder and the triggers never
+  hold the write lock for more than one short transaction.
+
+## Cold archive
+
+Instead of deleting days that leave the hot window, controld can write them to a signed archive.
+Settings: `archive.enabled` and `archive.destination` (a local absolute folder or a UNC share),
+set with `PUT /api/settings/archive` ([HTTP API § Cold archive settings](../../api/http.md#cold-archive-settings)).
+
+- **Hot days (días en caliente).** `retention_days` (`PATCH /api/storage`, integer `0`-`3650`,
+  default `90`, `0` keeps everything). With archiving disabled the retention job deletes events older
+  than now minus that many days, as before. With archiving enabled it never deletes an unarchived
+  event: only **whole UTC days** that end at or before the start of the cutoff day are archived and
+  removed, so the day that contains the cutoff instant leaves SQLite once it is complete.
+- **Layout.** For each day: `<dest>/<YYYY>/<YYYY-MM-DD>.jsonl.gz` (gzip, one JSON object per event,
+  fixed field order: `id, occurred_at, received_at, instance_id, database_name, engine, category,
+  action, principal, client_host, object_name, success, severity, session_id, sequence_no, raw,
+  application_name, statement`; absent values are `null`), `<YYYY-MM-DD>.manifest.json` (`day,
+  row_count, first_event_id, last_event_id, sha256` of the `.gz`, `created_at, controld_version,
+  key_id`) and `<YYYY-MM-DD>.manifest.sig` (detached Ed25519 signature over the exact manifest
+  bytes). The first/last id are in time order.
+- **Job.** Each hourly run, oldest day first: stream the day from SQLite row by row (bounded
+  memory) into `*.tmp` files, re-read the `.gz` (SHA-256 and row count), rename the files into place
+  (signature last), verify the final files again (signature, key id, hash, rows) and compare the row
+  count with the database. Only then record the day as `verified` in `archived_days` and delete its
+  exactly the events whose ids are listed in the verified file, in batches of 5000 and only within that UTC day (never by rowid: rowids are reused after deletes). The FTS triggers remove the index entries; then the day is marked `archived`.
+  A day already `verified`/`archived` is never exported again. A `verified` day left by a crash is
+  verified again from its files (signature, hash, rows, and the hash recorded in `archived_days`) and
+  only then finished. If the files are missing or invalid nothing is deleted and the day is marked
+  `failed`; it is not re-exported from a partly deleted table, and each run checks it again so it
+  completes once the files are restored.
+- **Failure.** Any error (unreachable or unwritable folder, corrupted write, mismatch) deletes
+  nothing for that day, records `status = failed` with a reason of at most 500 bytes, logs
+  `archive: day failed, nothing deleted` with the cause and stops the run; the next run retries the
+  day, overwriting only its temporary and previous partial files.
+- **Late events.** Events that arrive after their day was archived (for example buffered by an
+  agent) are archived by the next run in a supplemental segment `<YYYY>/<YYYY-MM-DD>.late-<n>.jsonl.gz`
+  with its own `.late-<n>.manifest.json` (`segment` = n) and `.late-<n>.manifest.sig`, verified the
+  same way, recorded in `archived_segments` and then deleted by id. The day file is never rewritten.
+  `GET /api/storage` reports `archive_late_rows`, the events still waiting for that.
+- **Signing key.** An Ed25519 key generated once at first start in `<data-dir>/archive-signing.key.enc`
+  (seed sealed with the master key, mode `0600`, written to a temporary file, fsynced and linked into
+  place so a crash never leaves a partial key and an existing key is never overwritten), included in backups (optional entry: restoring an
+  older backup without it generates a new key at next start, which cannot verify days signed by the
+  lost one; `controld restore-backup` prints a warning in that case). An unreadable key does not stop
+  controld: it is logged at start, `GET /api/settings/archive` returns `key_error`, enabling archiving fails
+  with the cause, and the retention job keeps deleting nothing. The public key is exported with `GET /api/settings/archive/public-key`.
+- **Verify by hand.** Check `sha256sum <day>.jsonl.gz` equals the manifest `sha256`, and
+  verify `<day>.manifest.sig` over `<day>.manifest.json` with the exported public key (Ed25519,
+  for example `openssl pkeyutl -verify -pubin -inkey pub.pem -rawin -in <day>.manifest.json -sigfile
+  <day>.manifest.sig`).
+- **List, verify and consult (admin).** `GET /api/archive/days` lists archived days and late segments with
+  rows, bytes, status (`verified`, `archived`, `failed` + reason), `verified_at` and path. `POST
+  /api/archive/days/{day}/verify` re-checks the day and its late segments (signature, key id, hash, row count and the
+  recorded hash) and updates `verified_at`/`status`. `POST /api/archive/consult` loads up to 31 verified days into a
+  temporary SQLite database under `<data-dir>/archive-consult/` (at most 3 sessions, 1,000,000 events, 30 minutes idle,
+  expired every minute, dropped at shutdown and removed at startup) and `GET /api/archive/consult/{session}/events` answers like `/api/events`, labelled as archived
+  data; `q` is a substring search without the index. Nothing unverifiable is ever loaded. See [HTTP API](../../api/http.md#cold-archive-days-verification-and-consult).
+- **Offline verification.** `controld verify-archive <dir> --public-key <pem>` verifies every manifest, signature, hash and row
+  count under a copy of the archive without the database and exits non-zero on any failure or orphan file
+  ([runbook](../../operations/runbooks/archive.md)).
+- **Recovering a failed day.** A day whose files are missing or corrupt stays `failed` with its rows kept in SQLite. Restore its
+  files (`.jsonl.gz`, `.manifest.json`, `.manifest.sig`) from a copy of the share into the same folder and run
+  `POST /api/archive/days/{day}/verify` (or wait for the next retention run, which re-checks it): it returns to
+  `verified` and the job finishes removing the exported events.
+- **SMB permissions.** The archive folder is written by the account the controld service runs as
+  (on a network share a `LocalSystem` service authenticates as the *computer account* `DOMAIN\HOST$`). Grant that account **Modify** on the share **and** the NTFS folder (create files,
+  rename, delete); `Settings → Archivo` runs the write/read/delete probe and reports
+  `the service account cannot write to ...` when it lacks that. Mapped drive letters are not visible
+  to a service: use a UNC path. The folder must exist; controld creates only the `YYYY` sub-folders.
+- **Not encrypted.** Archive files are plain gzip (integrity, not confidentiality): protect the
+  folder with share permissions ([Data classification](../../security/data-classification.md)).

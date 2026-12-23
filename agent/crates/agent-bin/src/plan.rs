@@ -6,18 +6,28 @@
 #![allow(dead_code)]
 
 use crate::config;
+use crate::instance_suffix;
 use std::path::{Path, PathBuf};
 
-pub const SERVICE_NAME: &str = "SqlAuditPlatformAgent";
+pub use crate::instance_suffix::SERVICE_PREFIX;
+use crate::instance_suffix::UNIT_PREFIX;
 pub const DISPLAY_NAME: &str = "SQL Audit Platform Agent";
 pub const DESCRIPTION: &str =
     "Collects SQL Server audit events and reports them to the SQL Audit platform over mTLS.";
 pub const PUBLISHER: &str = "SQL Audit";
-pub const UNIT_NAME: &str = "sqlaudit-platform-agent.service";
 pub const WINDOWS_DEFAULT_DIR: &str = r"C:\Program Files\SQL Audit Platform\agent";
 pub const LEGACY_WINDOWS_DEFAULT_DIR: &str = r"C:\Program Files\SQL Audit Platform Agent";
 pub const UNIX_DEFAULT_DIR: &str = "/opt/sql-audit-platform/agent";
 pub const LEGACY_UNIX_DEFAULT_DIR: &str = "/opt/sqlaudit-platform-agent";
+/// Service, unit and directory of the shared single-instance install that factory
+/// bundles created before there was one service per instance.
+const BUNDLE_LEGACY_SERVICE: &str = "SqlAuditAgent";
+const BUNDLE_LEGACY_UNIT: &str = "sqlaudit-agent.service";
+const BUNDLE_LEGACY_WINDOWS_DIR: &str = r"C:\Program Files\SQLAuditAgent";
+const BUNDLE_LEGACY_UNIX_DIR: &str = "/opt/sqlaudit-agent";
+/// Top-level entries of an install directory that hold state worth keeping when an old
+/// shared install is upgraded into its per-instance directory (besides the buffer files).
+pub const STATE_ENTRIES: [&str; 3] = ["exclusions.json", "agent-logs.dat", "logs"];
 pub const CONF_NAME: &str = "agent.conf";
 pub const CERT_NAME: &str = "client.crt";
 pub const KEY_NAME: &str = "client.key";
@@ -25,18 +35,96 @@ pub const CA_NAME: &str = "ca.crt";
 /// Marker the heartbeat line carries in the agent log (see `Reporter::connect`).
 const HEARTBEAT_MARKER: &str = "connected to controld";
 
-/// Add/Remove Programs registry key (under HKLM), named after the service.
-pub fn uninstall_key() -> String {
-    format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{SERVICE_NAME}")
+/// The names one agent install registers: service, unit, Add/Remove Programs entry.
+/// Derived from the instance id, so each instance is an independent install.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Naming {
+    /// Windows service name.
+    pub service: String,
+    pub display: String,
+    /// systemd unit file name.
+    pub unit: String,
 }
 
-/// Default install directory of this platform.
+impl Naming {
+    /// Names of the install of `instance_id` (`None` for an empty id).
+    pub fn for_instance(instance_id: &str) -> Option<Self> {
+        let suffix = instance_suffix::service_suffix(instance_id)?;
+        Some(Self {
+            service: format!("{SERVICE_PREFIX}{suffix}"),
+            display: format!("{DISPLAY_NAME} ({instance_id})"),
+            unit: format!("{UNIT_PREFIX}{suffix}.service"),
+        })
+    }
+
+    /// Add/Remove Programs registry key (under HKLM), named after the service.
+    pub fn uninstall_key(&self) -> String {
+        format!(
+            r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{}",
+            self.service
+        )
+    }
+}
+
+/// An install made before there was one service per instance. It is only ever upgraded
+/// when its `agent.conf` carries the instance id being installed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegacyInstall {
+    pub naming: Naming,
+    /// Directories such an install may live in.
+    pub dirs: Vec<PathBuf>,
+}
+
+/// Every layout older versions installed: the platform agent (`SqlAuditPlatformAgent`)
+/// and the factory bundle scripts (`SqlAuditAgent`).
+pub fn legacy_installs() -> Vec<LegacyInstall> {
+    let platform = LegacyInstall {
+        naming: Naming {
+            service: "SqlAuditPlatformAgent".to_string(),
+            display: DISPLAY_NAME.to_string(),
+            unit: "sqlaudit-platform-agent.service".to_string(),
+        },
+        dirs: vec![default_install_dir(), legacy_default_install_dir()],
+    };
+    let bundle = LegacyInstall {
+        naming: Naming {
+            service: BUNDLE_LEGACY_SERVICE.to_string(),
+            display: "SQL Audit Agent".to_string(),
+            unit: BUNDLE_LEGACY_UNIT.to_string(),
+        },
+        dirs: vec![PathBuf::from(if cfg!(windows) {
+            BUNDLE_LEGACY_WINDOWS_DIR
+        } else {
+            BUNDLE_LEGACY_UNIX_DIR
+        })],
+    };
+    vec![platform, bundle]
+}
+
+/// Common root of the per-instance directories of this platform.
 pub fn default_install_dir() -> PathBuf {
     PathBuf::from(if cfg!(windows) {
         WINDOWS_DEFAULT_DIR
     } else {
         UNIX_DEFAULT_DIR
     })
+}
+
+/// Default install directory of `instance_id`: `<root>\<suffix>`.
+pub fn instance_install_dir(instance_id: &str) -> Option<PathBuf> {
+    Some(default_install_dir().join(instance_suffix::service_suffix(instance_id)?))
+}
+
+/// Instance id an `agent.conf` (text) declares, if any.
+pub fn conf_instance_id(text: &str) -> Option<String> {
+    let (values, _) = config::parse_conf(text).ok()?;
+    values.get("INSTANCE_ID").cloned().filter(|v| !v.is_empty())
+}
+
+/// Whether `name` (a top-level entry of an old install dir) is state the upgrade moves:
+/// buffer and cursor files plus [`STATE_ENTRIES`].
+pub fn is_state_entry(name: &str, buffer_file: &str) -> bool {
+    is_data_file(name, buffer_file) || STATE_ENTRIES.iter().any(|s| s.eq_ignore_ascii_case(name))
 }
 
 /// Default install directory used before the move under the common platform root.
@@ -149,10 +237,14 @@ pub enum RegValue {
 }
 
 /// Add/Remove Programs values of an install in `dir`.
-pub fn uninstall_values(dir: &str, version: &str) -> Vec<(&'static str, RegValue)> {
+pub fn uninstall_values(
+    naming: &Naming,
+    dir: &str,
+    version: &str,
+) -> Vec<(&'static str, RegValue)> {
     let uninstall = format!("\"{}\" uninstall", join(dir, '\\', "agent-bin.exe"));
     vec![
-        ("DisplayName", RegValue::Str(DISPLAY_NAME.to_string())),
+        ("DisplayName", RegValue::Str(naming.display.clone())),
         ("Publisher", RegValue::Str(PUBLISHER.to_string())),
         ("DisplayVersion", RegValue::Str(version.to_string())),
         (
@@ -183,26 +275,27 @@ pub fn icacls_args(dir: &str) -> Vec<String> {
 }
 
 /// `sc.exe create` arguments. `binPath=` and its value are separate arguments, as sc needs.
-pub fn sc_create_args(dir: &str) -> Vec<String> {
+pub fn sc_create_args(naming: &Naming, dir: &str) -> Vec<String> {
     vec![
         "create".to_string(),
-        SERVICE_NAME.to_string(),
+        naming.service.clone(),
         "binPath=".to_string(),
         windows_bin_path(dir),
         "start=".to_string(),
         "auto".to_string(),
         "DisplayName=".to_string(),
-        DISPLAY_NAME.to_string(),
+        naming.display.clone(),
     ]
 }
 
 /// systemd unit of an install in `dir`.
-pub fn systemd_unit(dir: &str) -> String {
+pub fn systemd_unit(naming: &Naming, dir: &str) -> String {
+    let display = &naming.display;
     let exe = join(dir, '/', "agent-bin");
     let conf = join(dir, '/', CONF_NAME);
     format!(
         "[Unit]\n\
-         Description={DISPLAY_NAME}\n\
+         Description={display}\n\
          After=network-online.target\n\
          Wants=network-online.target\n\
          \n\
@@ -241,31 +334,56 @@ fn normalize_path(p: &str) -> String {
     p.replace('/', "\\").to_lowercase()
 }
 
-/// Whether a service command line (Windows binPath or systemd `ExecStart`) starts our
-/// `agent-bin` inside one of `dirs`. Case-insensitive; the executable may be quoted.
-/// Anything else (another product, another directory) is not ours and must not be touched.
-pub fn owns_command(command: &str, dirs: &[PathBuf]) -> bool {
+/// Executable path of a service command line (Windows binPath or systemd `ExecStart`):
+/// the quoted first token, else the first whitespace-delimited one. `None` when malformed.
+fn command_exe(command: &str) -> Option<&str> {
     let command = command.trim();
     let (exe, rest) = match command.strip_prefix('"') {
-        Some(quoted) => match quoted.split_once('"') {
-            Some(parts) => parts,
-            None => return false,
-        },
+        Some(quoted) => quoted.split_once('"')?,
         None => {
             let end = command.find(char::is_whitespace).unwrap_or(command.len());
             command.split_at(end)
         }
     };
-    let exe = normalize_path(exe);
-    if !(rest.is_empty() || rest.starts_with(char::is_whitespace)) {
-        return false;
-    }
-    dirs.iter().any(|d| {
-        let d = normalize_path(&d.to_string_lossy());
-        ["agent-bin.exe", "agent-bin"]
-            .iter()
-            .any(|name| exe == format!("{}\\{name}", d.trim_end_matches('\\')))
-    })
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then_some(exe)
+}
+
+/// Directory of the executable a service command line starts, whatever it is called.
+pub fn command_dir(command: &str) -> Option<PathBuf> {
+    let exe = command_exe(command)?;
+    let end = exe.rfind(['\\', '/'])?;
+    Some(PathBuf::from(&exe[..end]))
+}
+
+/// Whether two directory paths are the same (case-insensitive, either separator,
+/// trailing separators ignored).
+pub fn same_dir(a: &Path, b: &Path) -> bool {
+    let norm = |p: &Path| {
+        normalize_path(&p.to_string_lossy())
+            .trim_end_matches('\\')
+            .to_string()
+    };
+    norm(a) == norm(b)
+}
+
+/// The directory among `dirs` whose `agent-bin` a service command line starts.
+/// Case-insensitive; the executable may be quoted. Anything else (another product,
+/// another directory) is not ours and must not be touched.
+pub fn owning_dir(command: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    let exe = normalize_path(command_exe(command)?);
+    dirs.iter()
+        .find(|d| {
+            let d = normalize_path(&d.to_string_lossy());
+            ["agent-bin.exe", "agent-bin"]
+                .iter()
+                .any(|name| exe == format!("{}\\{name}", d.trim_end_matches('\\')))
+        })
+        .cloned()
+}
+
+/// Whether a service command line starts our `agent-bin` inside one of `dirs`.
+pub fn owns_command(command: &str, dirs: &[PathBuf]) -> bool {
+    owning_dir(command, dirs).is_some()
 }
 
 /// Whether `name` (a top-level entry of the install dir) is buffer or cursor state that
@@ -357,23 +475,30 @@ mod tests {
 
     #[test]
     fn sc_create_separates_option_names_from_values() {
-        let args = sc_create_args(r"C:\a b");
-        assert_eq!(args[..3], ["create", "SqlAuditPlatformAgent", "binPath="]);
+        let n = Naming::for_instance("sql-01").unwrap();
+        let args = sc_create_args(&n, r"C:\a b");
+        assert_eq!(args[..3], ["create", "SqlAuditAgent$sql-01", "binPath="]);
         assert_eq!(args[3], windows_bin_path(r"C:\a b"));
         assert_eq!(
             args[4..],
-            ["start=", "auto", "DisplayName=", "SQL Audit Platform Agent"]
+            [
+                "start=",
+                "auto",
+                "DisplayName=",
+                "SQL Audit Platform Agent (sql-01)"
+            ]
         );
     }
 
     #[test]
     fn uninstall_values_match_the_contract() {
-        let v = uninstall_values(WINDOWS_DEFAULT_DIR, "1.2.3");
+        let n = Naming::for_instance("sql-01").unwrap();
+        let v = uninstall_values(&n, WINDOWS_DEFAULT_DIR, "1.2.3");
         let s = |k: &str| match v.iter().find(|(n, _)| *n == k).map(|(_, x)| x) {
             Some(RegValue::Str(s)) => s.clone(),
             other => panic!("{k}: {other:?}"),
         };
-        assert_eq!(s("DisplayName"), "SQL Audit Platform Agent");
+        assert_eq!(s("DisplayName"), "SQL Audit Platform Agent (sql-01)");
         assert_eq!(s("Publisher"), "SQL Audit");
         assert_eq!(s("DisplayVersion"), "1.2.3");
         assert_eq!(
@@ -392,8 +517,8 @@ mod tests {
         assert!(v.contains(&("NoRepair", RegValue::Dword(1))));
         assert_eq!(v.len(), 8);
         assert_eq!(
-            uninstall_key(),
-            r"Software\Microsoft\Windows\CurrentVersion\Uninstall\SqlAuditPlatformAgent"
+            n.uninstall_key(),
+            r"Software\Microsoft\Windows\CurrentVersion\Uninstall\SqlAuditAgent$sql-01"
         );
     }
 
@@ -422,12 +547,118 @@ mod tests {
 
     #[test]
     fn systemd_unit_runs_the_service_subcommand_and_restarts_always() {
-        let unit = systemd_unit(UNIX_DEFAULT_DIR);
+        let n = Naming::for_instance("sql-01").unwrap();
+        let unit = systemd_unit(&n, "/opt/sql-audit-platform/agent/sql-01");
         assert!(unit.contains(
-            "ExecStart=/opt/sql-audit-platform/agent/agent-bin service --config /opt/sql-audit-platform/agent/agent.conf\n"
+            "ExecStart=/opt/sql-audit-platform/agent/sql-01/agent-bin service --config /opt/sql-audit-platform/agent/sql-01/agent.conf\n"
         ));
+        assert!(unit.contains("Description=SQL Audit Platform Agent (sql-01)\n"));
         assert!(unit.contains("Restart=always\n"));
         assert!(unit.contains("WantedBy=multi-user.target\n"));
+    }
+
+    #[test]
+    fn each_instance_gets_its_own_service_unit_and_directory() {
+        let a = Naming::for_instance("sql-01").unwrap();
+        let b = Naming::for_instance("sql-02").unwrap();
+        assert_eq!(a.service, "SqlAuditAgent$sql-01");
+        assert_eq!(a.unit, "sqlaudit-agent-sql-01.service");
+        assert_ne!(a.service, b.service);
+        assert_ne!(a.unit, b.unit);
+        assert_ne!(a.uninstall_key(), b.uninstall_key());
+        assert_eq!(
+            instance_install_dir("sql-01"),
+            Some(default_install_dir().join("sql-01"))
+        );
+        assert_ne!(
+            instance_install_dir("sql-01"),
+            instance_install_dir("sql-02")
+        );
+        // An unsafe id is made safe and stays distinct from its sanitised twin.
+        let odd = Naming::for_instance("Sql.01").unwrap();
+        assert!(!odd.service.contains('.') && odd.service != "SqlAuditAgent$sql_01");
+        assert_eq!(Naming::for_instance(""), None);
+        assert_eq!(instance_install_dir(""), None);
+    }
+
+    #[test]
+    fn legacy_installs_cover_the_platform_and_bundle_layouts() {
+        let legacy = legacy_installs();
+        let names: Vec<_> = legacy.iter().map(|l| l.naming.service.as_str()).collect();
+        assert_eq!(names, ["SqlAuditPlatformAgent", "SqlAuditAgent"]);
+        assert_eq!(legacy[0].naming.unit, "sqlaudit-platform-agent.service");
+        assert_eq!(legacy[1].naming.unit, "sqlaudit-agent.service");
+        assert!(legacy[0].dirs.contains(&default_install_dir()));
+        // No per-instance name collides with a legacy one.
+        let n = Naming::for_instance("sql-01").unwrap();
+        assert!(legacy.iter().all(|l| l.naming.service != n.service));
+    }
+
+    #[test]
+    fn conf_instance_id_reads_the_declared_instance() {
+        assert_eq!(
+            conf_instance_id("# c\nINSTANCE_ID=sql-01 # x\nSOURCE=mock\n").as_deref(),
+            Some("sql-01")
+        );
+        assert_eq!(
+            conf_instance_id("INSTANCE_ID=\"sql-02\"\n").as_deref(),
+            Some("sql-02")
+        );
+        assert_eq!(conf_instance_id("SOURCE=mock\n"), None);
+        assert_eq!(conf_instance_id("INSTANCE_ID=\n"), None);
+    }
+
+    #[test]
+    fn state_entries_are_buffer_cursor_rules_and_logs_only() {
+        let b = "audit-buffer.dat";
+        for keep in [
+            "audit-buffer.dat",
+            "audit-buffer.dat.cursor",
+            "exclusions.json",
+            "agent-logs.dat",
+            "logs",
+            "Logs",
+        ] {
+            assert!(is_state_entry(keep, b), "{keep}");
+        }
+        for other in [
+            "agent.conf",
+            "client.key",
+            "agent-bin.exe",
+            "sql-02",
+            "ca.crt",
+        ] {
+            assert!(!is_state_entry(other, b), "{other}");
+        }
+    }
+
+    #[test]
+    fn command_dir_is_the_executable_directory_whatever_its_name() {
+        assert_eq!(
+            command_dir(r#""C:\Program Files\SQLAuditAgent\custom-agent.exe" --config "x""#),
+            Some(PathBuf::from(r"C:\Program Files\SQLAuditAgent"))
+        );
+        assert_eq!(
+            command_dir("/opt/sqlaudit-agent/my-agent --config /opt/x"),
+            Some(PathBuf::from("/opt/sqlaudit-agent"))
+        );
+        assert_eq!(command_dir(r#""C:\broken"#), None);
+        assert_eq!(command_dir("agent"), None);
+        assert!(same_dir(
+            Path::new(r"c:\PROGRAM Files\X\"),
+            Path::new("C:/Program Files/X")
+        ));
+        assert!(!same_dir(Path::new(r"C:\a"), Path::new(r"C:\b")));
+    }
+
+    #[test]
+    fn owning_dir_names_the_matching_directory() {
+        let dirs = [PathBuf::from(r"C:\one"), PathBuf::from(r"D:\two\")];
+        assert_eq!(
+            owning_dir(r#""d:\TWO\agent-bin.exe" service"#, &dirs),
+            Some(PathBuf::from(r"D:\two\"))
+        );
+        assert_eq!(owning_dir(r#""E:\x\agent-bin.exe""#, &dirs), None);
     }
 
     #[test]
@@ -440,7 +671,7 @@ mod tests {
 
     #[test]
     fn unit_install_dir_comes_from_exec_start() {
-        let unit = systemd_unit("/srv/agent");
+        let unit = systemd_unit(&Naming::for_instance("x").unwrap(), "/srv/agent");
         assert_eq!(unit_install_dir(&unit), Some(PathBuf::from("/srv/agent")));
         assert_eq!(unit_install_dir("[Unit]\n"), None);
     }

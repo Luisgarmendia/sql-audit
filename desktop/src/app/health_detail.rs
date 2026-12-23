@@ -1,0 +1,188 @@
+//! Evasion-detection details of the Agents health: severity of each reason
+//! code (offline, drift), the followed-table coverage list and its filter.
+//! Pure (no GPUI), unit tested; the rendering stays in `health_view`.
+
+use super::health_view::HealthStatus;
+use crate::api::{Agent, FollowedCoverage};
+
+/// Severity of one reason code. The control plane sorts reasons worst first
+/// and sends only the overall status, so the detail colours each line itself.
+pub fn reason_severity(code: &str) -> HealthStatus {
+    match code {
+        "agent_offline" | "audit_drift" | "audit_disabled" | "audit_stopped" | "read_error" => {
+            HealthStatus::Critical
+        }
+        "no_data" => HealthStatus::Unknown,
+        _ => HealthStatus::Warn,
+    }
+}
+
+/// Reason codes that come from the configuration-drift comparison.
+pub fn is_drift(code: &str) -> bool {
+    matches!(code, "audit_drift" | "audit_drift_extra" | "drift_unknown")
+}
+
+/// Whether the Agents view has something to expand: any reason other than
+/// "sin datos" (a silent agent has reasons but may carry no audits), audits
+/// or followed-table coverage.
+pub fn has_detail(agent: &Agent) -> bool {
+    agent.health.as_ref().is_some_and(|health| {
+        !health.audits.is_empty()
+            || !health.followed_coverage.is_empty()
+            || health.reasons.iter().any(|reason| reason.code != "no_data")
+    })
+}
+
+/// "Tablas seguidas: N cubierta(s) por especificación · M sin cubrir"; `None`
+/// while the agent has not reported its specifications.
+pub fn coverage_summary(coverage: &[FollowedCoverage]) -> Option<String> {
+    if coverage.is_empty() {
+        return None;
+    }
+    let covered = coverage.iter().filter(|item| item.covered_by_spec).count();
+    let uncovered = coverage.len() - covered;
+    let noun = if covered == 1 {
+        "cubierta"
+    } else {
+        "cubiertas"
+    };
+    Some(format!(
+        "Tablas seguidas: {covered} {noun} por especificación · {uncovered} sin cubrir"
+    ))
+}
+
+/// `(label, covered)` per followed table, optionally only the uncovered ones.
+pub fn coverage_rows(coverage: &[FollowedCoverage], uncovered_only: bool) -> Vec<(String, bool)> {
+    coverage
+        .iter()
+        .filter(|item| !uncovered_only || !item.covered_by_spec)
+        .map(|item| {
+            let name: Vec<&str> = [&item.database, &item.schema, &item.table]
+                .into_iter()
+                .map(String::as_str)
+                .filter(|part| !part.is_empty())
+                .collect();
+            let state = if item.covered_by_spec {
+                "cubierta por especificación"
+            } else {
+                "sin cubrir por especificación"
+            };
+            (
+                format!("{} — {state}", name.join(".")),
+                item.covered_by_spec,
+            )
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::{Agent, FollowedCoverage};
+    use crate::app::health_view::HealthStatus;
+    use serde_json::json;
+
+    fn agent(health: serde_json::Value) -> Agent {
+        serde_json::from_value(json!({
+            "id": "a", "instance_id": "i", "version": "1", "status": "ok",
+            "online": true, "last_seen_at": null, "health": health
+        }))
+        .unwrap()
+    }
+
+    fn cov(table: &str, covered: bool) -> FollowedCoverage {
+        FollowedCoverage {
+            instance: "i".into(),
+            database: "Sales".into(),
+            schema: "dbo".into(),
+            table: table.into(),
+            covered_by_spec: covered,
+        }
+    }
+
+    #[test]
+    fn reason_codes_have_a_severity() {
+        for code in [
+            "agent_offline",
+            "audit_drift",
+            "audit_disabled",
+            "audit_stopped",
+            "read_error",
+        ] {
+            assert_eq!(reason_severity(code), HealthStatus::Critical, "{code}");
+        }
+        for code in ["audit_drift_extra", "drift_unknown", "lag", "disk_low"] {
+            assert_eq!(reason_severity(code), HealthStatus::Warn, "{code}");
+        }
+        assert_eq!(reason_severity("no_data"), HealthStatus::Unknown);
+        assert_eq!(reason_severity("something_new"), HealthStatus::Warn);
+    }
+
+    #[test]
+    fn drift_reasons_are_recognised() {
+        assert!(is_drift("audit_drift"));
+        assert!(is_drift("audit_drift_extra"));
+        assert!(is_drift("drift_unknown"));
+        assert!(!is_drift("agent_offline"));
+        assert!(!is_drift("lag"));
+    }
+
+    #[test]
+    fn detail_is_shown_for_reasons_even_without_audits_but_not_for_no_data() {
+        let offline = agent(json!({"status":"critical","reasons":[
+            {"code":"agent_offline","message":"Agente sin reportar desde hace 12 min","path":""}],
+            "audits":[],"reported_at":null}));
+        assert!(has_detail(&offline));
+        let no_data = agent(json!({"status":"unknown","reasons":[
+            {"code":"no_data","message":"sin datos de salud","path":""}],"audits":[]}));
+        assert!(!has_detail(&no_data));
+        let audits_only = agent(json!({"status":"ok","reasons":[],"audits":[{"path":"D:/a"}]}));
+        assert!(has_detail(&audits_only));
+        let coverage_only = agent(json!({"status":"ok","reasons":[],"audits":[],
+            "followed_coverage":[{"instance":"i","database":"d","schema":"s","table":"t","covered_by_spec":true}]}));
+        assert!(has_detail(&coverage_only));
+    }
+
+    #[test]
+    fn coverage_summary_counts_covered_and_uncovered() {
+        assert_eq!(coverage_summary(&[]), None);
+        let list = [cov("A", true), cov("B", false), cov("C", false)];
+        assert_eq!(
+            coverage_summary(&list).as_deref(),
+            Some("Tablas seguidas: 1 cubierta por especificación · 2 sin cubrir")
+        );
+        assert_eq!(
+            coverage_summary(&[cov("A", true)]).as_deref(),
+            Some("Tablas seguidas: 1 cubierta por especificación · 0 sin cubrir")
+        );
+    }
+
+    #[test]
+    fn coverage_rows_can_be_filtered_to_the_uncovered_ones() {
+        let list = [cov("A", true), cov("B", false)];
+        let all = coverage_rows(&list, false);
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].0, "Sales.dbo.A — cubierta por especificación");
+        assert!(all[0].1);
+        assert_eq!(all[1].0, "Sales.dbo.B — sin cubrir por especificación");
+        assert!(!all[1].1);
+        let uncovered = coverage_rows(&list, true);
+        assert_eq!(uncovered.len(), 1);
+        assert_eq!(
+            uncovered[0].0,
+            "Sales.dbo.B — sin cubrir por especificación"
+        );
+        // Without schema or database the label stays readable.
+        let bare = FollowedCoverage {
+            instance: "i".into(),
+            database: String::new(),
+            schema: String::new(),
+            table: "T".into(),
+            covered_by_spec: false,
+        };
+        assert_eq!(
+            coverage_rows(&[bare], false)[0].0,
+            "T — sin cubrir por especificación"
+        );
+    }
+}

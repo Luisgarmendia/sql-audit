@@ -151,9 +151,28 @@ key to seal URLs, so it is Go code and not SQL):
   rule's target shares its channel. An existing `health.channel_ids` is kept.
 - a target that is invalid (for example a URL without a host) is skipped and
   logged with the rule id; it never blocks startup.
-- `alarm_rules.notify_channel` / `notify_target` and the legacy health settings
-  stay untouched for one version (they still hold the plaintext URL until the
-  rule is edited) and are never read for delivery.
+- the legacy columns and settings are never read for delivery. v0.1.33 left
+  them untouched; the cleanup below removes the plaintext URLs.
+
+### Cleanup of legacy plaintext targets
+
+Once `notify.channels_migrated` is set, `controld` runs
+`Store.ClearLegacyNotificationTargets` once at startup (marker setting
+`notify.legacy_targets_cleared`, written last, so an interrupted run repeats):
+
+- `alarm_rules.notify_target` is cleared for `webhook`, `slack` and `teams`
+  rules whose URL equals the URL (opened from its sealed form) of a channel of
+  the same type linked to that rule.
+- the `health.notify_target` setting is deleted when `health.channel_ids` is set
+  and one of those channels has the same type and URL.
+- email targets stay: they are shown and are not secrets.
+- a URL not represented by a linked channel is kept and logged with the rule id
+  only (or a generic health message). URLs are never logged.
+
+**Downgrade:** after this cleanup, downgrading below 0.1.33 loses the legacy rule
+targets (older versions read `notify_target`). Channels keep working on 0.1.33
+and later.
+
 
 `Store.EnsureNotificationChannel(type, target)` is the shared dedupe: the
 migration, legacy rule writes (`notify_channel` / `notify_target`) and the legacy
