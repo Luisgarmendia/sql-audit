@@ -22,7 +22,7 @@ const (
 	// RiskLimit caps the risk rows returned by one query.
 	RiskLimit = 500
 	// DefaultTimezone is the report zone when the request names none.
-	DefaultTimezone = "America/Mexico_City"
+	DefaultTimezone = "America/Tegucigalpa"
 	// TopLimit caps each top list of a report.
 	TopLimit = 10
 )

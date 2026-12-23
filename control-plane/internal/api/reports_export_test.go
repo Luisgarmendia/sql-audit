@@ -30,7 +30,8 @@ func exportServer(t *testing.T) (*server, *store.Store) {
 		t.Fatalf("open store: %v", err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	return &server{store: st, log: slog.New(slog.NewTextHandler(io.Discard, nil))}, st
+	now := func() time.Time { return time.Date(2026, 2, 3, 15, 4, 5, 0, time.UTC) }
+	return &server{store: st, log: slog.New(slog.NewTextHandler(io.Discard, nil)), now: now}, st
 }
 
 func exportStr(v string) *string { return &v }
@@ -193,11 +194,117 @@ func TestReportExportPDF(t *testing.T) {
 	if !bytes.HasPrefix(body, []byte("%PDF-1.4\n")) || !bytes.HasSuffix(body, []byte("%%EOF\n")) {
 		t.Fatalf("not a PDF 1.4 file: %q ... %q", body[:8], body[len(body)-8:])
 	}
-	if !bytes.Contains(body, []byte("SQL Audit \xB7 Informe principal")) {
+	if !bytes.Contains(body, []byte("SQL Audit \xB7 Informe de usuario")) {
 		t.Fatal("PDF does not contain the title")
 	}
-	if !bytes.Contains(body, []byte("Rango:")) || !bytes.Contains(body, []byte("Filtros: principal=alice")) {
+	if !bytes.Contains(body, []byte("Periodo:")) || !bytes.Contains(body, []byte("Filtros: Usuario: alice")) {
 		t.Fatal("PDF does not contain the range and filters line")
+	}
+}
+
+// pdfText is the text the PDF draws, one run per line, decoded from Latin-1.
+func pdfText(t *testing.T, s *server, query string) string {
+	t.Helper()
+	w := exportRequest(t, s, "/api/reports/export?format=pdf&"+query)
+	if w.Code != http.StatusOK {
+		t.Fatalf("export = %d %s", w.Code, w.Body)
+	}
+	var out strings.Builder
+	for _, line := range bytes.Split(w.Body.Bytes(), []byte("\n")) {
+		i := bytes.Index(line, []byte(" Tm ("))
+		if i < 0 || !bytes.HasSuffix(line, []byte(") Tj ET")) {
+			continue
+		}
+		for _, b := range line[i+len(" Tm (") : len(line)-len(") Tj ET")] {
+			if b != '\\' {
+				out.WriteRune(rune(b))
+			}
+		}
+		out.WriteByte('\n')
+	}
+	return out.String()
+}
+
+func assertText(t *testing.T, text string, want, unwanted []string) {
+	t.Helper()
+	for _, v := range want {
+		if !strings.Contains(text, v) {
+			t.Errorf("PDF text lacks %q", v)
+		}
+	}
+	for _, v := range unwanted {
+		if strings.Contains(text, v) {
+			t.Errorf("PDF text has %q", v)
+		}
+	}
+	if t.Failed() {
+		t.Log(text)
+	}
+}
+
+func TestReportExportPDFForManagers(t *testing.T) {
+	s, st := exportServer(t)
+	seedExportEvents(t, st)
+	if _, err := st.CreateReportDecision(context.Background(), store.ReportDecision{
+		Scope: "principal", Subject: "alice", Status: "requiere_accion", Comment: "revisar", Author: "ana",
+		CreatedAt: time.Date(2026, 2, 2, 18, 0, 0, 123456789, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	text := pdfText(t, s, "kind=principal&principal=alice&instance=i1&"+exportWindow)
+	assertText(t, text, []string{
+		"SQL Audit · Informe de usuario",
+		"Periodo: 2026-01-31 18:00:00 a 2026-02-01 18:00:00",
+		"Periodo anterior: 2026-01-30 18:00:00 a 2026-01-31 18:00:00",
+		"Zona horaria: America/Tegucigalpa",
+		"Filtros: Usuario: alice; Instancia: i1",
+		"generado 2026-02-03 09:04:05",
+		"SQL Audit · i1 · Página 1 de",
+		"2026-02-01 03:00:00", "Inicio de sesión", "Administración", "Permisos",
+		"Requiere acción", "2026-02-02 12:00:00", "nuevo",
+		"Sin datos en este periodo.",
+	}, []string{"Rango:", "tipo", "zona_horaria", "periodo_anterior", "requiere_accion", "T03:00", "-06:00", "UTC", "permission", "n/a"})
+}
+
+func TestReportExportRiskPDFForManagers(t *testing.T) {
+	s, st := exportServer(t)
+	seedExportEvents(t, st)
+	text := pdfText(t, s, "kind=risk&preset=xp_cmdshell_use&dba=sa&timezone=America/Tegucigalpa&"+exportWindow)
+	assertText(t, text, []string{
+		"SQL Audit · Informe de actividad para revisar",
+		"Consulta: Uso de xp_cmdshell", "Usuarios DBA permitidos: sa",
+		"Actividad para revisar", "2026-02-01 03:04:00", "La sentencia", "Equipo",
+	}, []string{"preset=", "xp_cmdshell_use", "timezone=", "referenced in statement", "ID\n", "e5\n"})
+}
+
+func TestReportExportPDFGroupsCounts(t *testing.T) {
+	s, st := exportServer(t)
+	for i := range 1001 {
+		zoneEvent(t, st, "n"+strconv.Itoa(i), "i1", time.Date(2026, 2, 1, 9, 0, 0, 0, time.UTC))
+	}
+	assertText(t, pdfText(t, s, "kind=instance&"+exportWindow), []string{"1,001", "Instancia: Todas las instancias"}, []string{"1001"})
+	csv := exportRequest(t, s, "/api/reports/export?kind=instance&format=csv&"+exportWindow)
+	if got := sectionValue(t, parseCSVSections(t, csv.Body.Bytes())["Resumen"], "Total de eventos"); got != "1001" {
+		t.Fatalf("CSV total = %q, want 1001", got)
+	}
+}
+
+// CSV keeps machine values and its metadata section.
+func TestReportExportCSVStaysMachineReadable(t *testing.T) {
+	s, st := exportServer(t)
+	seedExportEvents(t, st)
+	w := exportRequest(t, s, "/api/reports/export?kind=risk&format=csv&preset=xp_cmdshell_use&"+exportWindow)
+	sections := parseCSVSections(t, w.Body.Bytes())
+	for key, want := range map[string]string{
+		"tipo": "risk", "desde": "2026-01-31T18:00:00-06:00", "zona_horaria": "America/Tegucigalpa", "filtro": "preset=xp_cmdshell_use",
+	} {
+		if got := sectionValue(t, sections["Informe"], key); got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+	row := sections["Filas de riesgo"][1]
+	if row[1] != "2026-02-01T03:04:00-06:00" || row[7] != "xp_cmdshell referenced in statement" {
+		t.Fatalf("risk row = %v", row)
 	}
 }
 

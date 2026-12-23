@@ -19,7 +19,7 @@ func TestResolveWindowPresets(t *testing.T) {
 		name, preset, tz, now, from, to, prevFrom, prevTo, zone string
 	}{
 		{"default zone today", "today", "", "2026-03-09T16:00:00Z",
-			"2026-03-09T06:00:00Z", "2026-03-09T16:00:00Z", "2026-03-08T06:00:00Z", "2026-03-08T16:00:00Z", "America/Mexico_City"},
+			"2026-03-09T06:00:00Z", "2026-03-09T16:00:00Z", "2026-03-08T06:00:00Z", "2026-03-08T16:00:00Z", "America/Tegucigalpa"},
 		{"today after a spring forward day", "today", "America/New_York", "2026-03-09T16:00:00Z",
 			"2026-03-09T04:00:00Z", "2026-03-09T16:00:00Z", "2026-03-08T05:00:00Z", "2026-03-08T16:00:00Z", "America/New_York"},
 		{"7d across DST", "7d", "America/New_York", "2026-03-09T16:00:00Z",

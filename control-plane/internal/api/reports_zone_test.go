@@ -13,7 +13,7 @@ import (
 )
 
 // zoneServer is an export server with a fixed clock: 2026-03-09 12:00 in
-// New York, 10:00 in Mexico City.
+// New York, 10:00 in Tegucigalpa.
 func zoneServer(t *testing.T) (*server, *store.Store) {
 	t.Helper()
 	s, st := exportServer(t)
@@ -85,10 +85,10 @@ func TestReportRangeAndTimezone(t *testing.T) {
 			}
 		})
 	}
-	// from/to keep UTC bounds; only the zone is added, defaulting to Mexico City.
+	// from/to keep UTC bounds; only the zone is added, defaulting to Tegucigalpa.
 	rep := zoneGet(t, s, s.handleReportInstance, "/api/reports/instance?from=2026-03-09T00:00:00Z&to=2026-03-10T00:00:00Z")
 	rng := rep["range"].(map[string]any)
-	if rng["from"] != "2026-03-09T00:00:00Z" || rng["previous_from"] != "2026-03-08T00:00:00Z" || rng["timezone"] != "America/Mexico_City" {
+	if rng["from"] != "2026-03-09T00:00:00Z" || rng["previous_from"] != "2026-03-08T00:00:00Z" || rng["timezone"] != "America/Tegucigalpa" {
 		t.Fatalf("range = %v", rng)
 	}
 }

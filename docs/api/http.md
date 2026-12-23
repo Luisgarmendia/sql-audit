@@ -762,7 +762,7 @@ non-negative integer`). Rows older than 30 days are purged by the retention job.
 The principal, instance and risk reports, and the export, share the period
 parameters and `instance` (optional).
 
-- `timezone`: IANA zone name, default `America/Mexico_City`. A bad name (or
+- `timezone`: IANA zone name, default `America/Tegucigalpa`. A bad name (or
   `Local`) is 400 `timezone must be a valid IANA time zone`. The zone
   database is embedded in the server. The zone drives the day and hour buckets,
   off-hours, the range presets and the exported dates.
@@ -796,17 +796,30 @@ errors apply unchanged and unknown parameters are rejected. The response is an
 attachment with `Content-Type` `text/csv; charset=utf-8` or `application/pdf`,
 `Cache-Control: no-store` and
 `Content-Disposition: attachment; filename="<kind>-<from>-<to>.<ext>"` (the day
-of each bound: local with `range`, UTC with `from`/`to`). Dates inside the
-export are RFC3339 with the offset of the report zone, and the metadata names
-it (`zona_horaria`). Top list sections end in `(Top 10)`; a cut per-instance
-section is named `Por instancia (truncado: 100 de N)`. In CSV, a cell starting
-with `=`, `+`, `-`, `@`, tab or CR is prefixed with `'`, except plain numbers
-and percentages (`-5.9%`). CSV is UTF-8 with CRLF records and RFC 4180
-quoting: every table starts with a `# <section>` line and a header row, and
-sections are separated by a blank line. Numbers have no grouping separators.
-PDF is A4 portrait, uses Helvetica/Helvetica-Bold with WinAnsi encoding, and
-shows the title `SQL Audit · Informe <kind>`, the range, the filters, the same
-tables with wrapped cells and page breaks, and a `Página N de M` footer.
+of each bound: local with `range`, UTC with `from`/`to`). Top list sections end
+in `(Top 10)`; a cut per-instance section is named
+`Por instancia (truncado: 100 de N)`.
+CSV is machine readable: UTF-8 with CRLF records and RFC 4180 quoting, every
+table starts with a `# <section>` line and a header row, sections are separated
+by a blank line, and the first one (`# Informe`) holds the metadata, including
+the zone (`zona_horaria`). Dates are RFC3339 with the offset of the report
+zone, numbers have no grouping separators and categories, presets, reasons and
+decision states keep their API values. A cell starting with `=`, `+`, `-`,
+`@`, tab or CR is prefixed with `'`, except plain numbers and percentages
+(`-5.9%`).
+PDF is for reading: A4 portrait, Helvetica/Helvetica-Bold with WinAnsi
+encoding, in Spanish. The title is `SQL Audit · Informe de usuario` (or `de
+instancia`, `de actividad para revisar`, `de tendencias`) and the header box
+holds the period, the previous period, the zone and the filters; there is no
+`Informe` section. Dates are `2026-12-23 12:09:57` in that zone, including the
+generation stamp; an hour bucket in a repeated DST hour adds its offset
+(`(UTC-05:00)`). Counts have thousands separators; categories, presets, risk
+reasons, decision states and field labels are translated as in the web console,
+and unknown values print as they are. A change against an empty previous period
+is `nuevo`, or `—` when there are no events now either. A section without rows
+says `Sin datos en este periodo.`. Risk rows omit the event ID (it is in the
+CSV). Table cells wrap and are never cut; every page has a
+`Página N de M` footer with the filtered instance.
 
 - **Principal (S2).** Query: `principal` (required; exact value or a Noise
 glob, escaped with the same rules as an exclusion pattern), `from`, `to`,

@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // A4 portrait geometry in points and the typographic constants of the PDF
@@ -18,6 +20,8 @@ const (
 	pdfBodySize   = 8.5
 	pdfLineHeight = 11.0
 	pdfCellPad    = 4.0
+	// maxWordWidth is the longest word a column is widened for.
+	maxWordWidth = 110.0
 )
 
 // PDFDocument is an A4 portrait report: a title, the metadata lines shown in
@@ -26,8 +30,11 @@ type PDFDocument struct {
 	Title    string
 	Subtitle []string
 	Sections []Section
-	// Generated is the timestamp shown in the header and the footer. The zero
-	// value means the current UTC time.
+	// Instance is the instance named in the footer, empty for none.
+	Instance string
+	// Generated is the timestamp shown in the header and the footer, printed
+	// in its own zone, which the caller states in Subtitle. The zero value
+	// means the current UTC time.
 	Generated time.Time
 }
 
@@ -38,9 +45,8 @@ func WritePDF(w io.Writer, doc PDFDocument) error {
 	l := &pdfLayout{doc: doc, contentWidth: pdfPageWidth - 2*pdfMargin}
 	l.gen = doc.Generated
 	if l.gen.IsZero() {
-		l.gen = time.Now()
+		l.gen = time.Now().UTC()
 	}
-	l.gen = l.gen.UTC()
 	l.renderDocument()
 	_, err := w.Write(l.pdfBytes())
 	return err
@@ -153,27 +159,8 @@ func (l *pdfLayout) renderDocument() {
 	l.writeFooters()
 }
 
-// instance is the instance filter carried by the metadata lines, if any.
-func (d PDFDocument) instance() string {
-	for _, line := range d.Subtitle {
-		if !strings.HasPrefix(strings.TrimSpace(line), "Filtros:") {
-			continue
-		}
-		for _, part := range strings.Split(line, ";") {
-			part = strings.TrimSpace(part)
-			if i := strings.LastIndex(part, "Filtros:"); i >= 0 {
-				part = strings.TrimSpace(part[i+len("Filtros:"):])
-			}
-			if v, ok := strings.CutPrefix(part, "instancia="); ok {
-				return v
-			}
-		}
-	}
-	return ""
-}
-
 func (l *pdfLayout) generatedLabel() string {
-	return l.gen.Format("2006-01-02 15:04 UTC")
+	return l.gen.Format(dateTimeLayout)
 }
 
 func (l *pdfLayout) drawMasthead() {
@@ -198,7 +185,7 @@ func (l *pdfLayout) drawMetadata() {
 		lines = append(lines, wrapText(s, l.contentWidth-20, 8.5, false)...)
 	}
 	base := l.y
-	boxTop := base + 8
+	boxTop := base + 12
 	boxBottom := base - float64(len(lines)-1)*pdfLineHeight - 8
 	l.fillRect(pdfMargin, boxBottom, l.contentWidth, boxTop-boxBottom, colorBoxFill)
 	l.strokeRect(pdfMargin, boxBottom, l.contentWidth, boxTop-boxBottom, colorRule)
@@ -246,6 +233,12 @@ func (l *pdfLayout) writeTable(sec Section, widths []float64) {
 		x += widths[i]
 		right[i] = columnIsNumeric(sec, i)
 	}
+	if len(sec.Rows) == 0 {
+		l.breakBefore(pdfLineHeight)
+		l.textColorAt(pdfMargin+9, l.y, "Sin datos en este periodo.", pdfBodySize, false, colorMuted)
+		l.y -= pdfLineHeight
+		return
+	}
 	drawHeader := func() {
 		if l.y-pdfLineHeight < pdfBottom {
 			l.newPage()
@@ -263,12 +256,6 @@ func (l *pdfLayout) writeTable(sec Section, widths []float64) {
 		l.y -= 1
 	}
 	drawHeader()
-	if len(sec.Rows) == 0 {
-		l.breakBefore(pdfLineHeight)
-		l.textColorAt(pdfMargin+pdfCellPad, l.y, "(sin datos)", pdfBodySize, false, colorMuted)
-		l.y -= pdfLineHeight
-		return
-	}
 	for r, row := range sec.Rows {
 		cells := make([][]string, cols)
 		lines := 1
@@ -277,7 +264,7 @@ func (l *pdfLayout) writeTable(sec Section, widths []float64) {
 			if i < len(row) {
 				v = row[i]
 			}
-			cells[i] = wrapText(v, widths[i]-2*pdfCellPad, pdfBodySize, false)
+			cells[i] = wrapCell(v, widths[i]-2*pdfCellPad)
 			if len(cells[i]) > lines {
 				lines = len(cells[i])
 			}
@@ -317,8 +304,8 @@ func (l *pdfLayout) writeFooters() {
 	total := len(l.pages)
 	for i := range l.pages {
 		left := "SQL Audit"
-		if inst := l.doc.instance(); inst != "" {
-			left += " · " + inst
+		if l.doc.Instance != "" {
+			left += " · " + l.doc.Instance
 		}
 		line := fmt.Sprintf("%s · Página %d de %d · generado %s", left, i+1, total, l.generatedLabel())
 		var f bytes.Buffer
@@ -357,6 +344,14 @@ func computeWidths(sec Section, available float64) []float64 {
 		// Text columns may shrink to a readable minimum; numeric and date
 		// columns keep their content width so values are never truncated.
 		minWidth[i] = 34
+		for _, row := range sec.Rows {
+			if i >= len(row) {
+				continue
+			}
+			for _, word := range strings.Fields(row[i]) {
+				minWidth[i] = math.Max(minWidth[i], math.Min(textWidth(word, pdfBodySize, false)+2*pdfCellPad, maxWordWidth))
+			}
+		}
 		if columnIsNumeric(sec, i) || columnIsDate(sec, i) {
 			minWidth[i] = nat
 		}
@@ -454,7 +449,7 @@ func columnIsDate(sec Section, i int) bool {
 
 func isNumeric(v string) bool {
 	v = strings.TrimSpace(v)
-	if v == "" || v == "n/a" {
+	if v == "" || v == "n/a" || v == "nuevo" || v == "—" {
 		return true
 	}
 	if isDate(v) {
@@ -592,6 +587,34 @@ func wrapText(s string, max, size float64, bold bool) []string {
 		return []string{""}
 	}
 	return lines
+}
+
+// wrapCell is wrapText for table cells, where nothing may be lost: a word wider
+// than the column continues on the next line, after a separator when it has one.
+func wrapCell(s string, max float64) []string {
+	var words []string
+	for _, word := range strings.Fields(s) {
+		for textWidth(word, pdfBodySize, false) > max {
+			cut, sep := 0, 0
+			for i, r := range word {
+				end := i + utf8.RuneLen(r)
+				if cut > 0 && textWidth(word[:end], pdfBodySize, false) > max {
+					break
+				}
+				cut = end
+				if strings.ContainsRune(`._-\/`, r) {
+					sep = end
+				}
+			}
+			if sep > 0 {
+				cut = sep
+			}
+			words = append(words, word[:cut])
+			word = word[cut:]
+		}
+		words = append(words, word)
+	}
+	return wrapText(strings.Join(words, " "), max, pdfBodySize, false)
 }
 
 // truncateText shortens s to one line that fits max, with an ellipsis.

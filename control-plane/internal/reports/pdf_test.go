@@ -191,7 +191,8 @@ func findRun(runs []textRun, prefix string) (textRun, bool) {
 func TestWritePDFStructure(t *testing.T) {
 	doc := PDFDocument{
 		Title:    "SQL Audit · Informe principal",
-		Subtitle: []string{"Rango: 2026-02-01 - 2026-02-02", "Filtros: instancia=evodb; principal=alice"},
+		Instance: "evodb",
+		Subtitle: []string{"Rango: 2026-02-01 - 2026-02-02", "Filtros: Usuario: alice"},
 		Sections: []Section{
 			{Name: "Resumen", Header: []string{"Métrica", "Valor"}, Rows: [][]string{{"Total", "1000000"}}},
 			{Name: "Comentarios", Header: []string{"Texto"}, Rows: [][]string{{`a(b)c\d`}}},
@@ -215,7 +216,7 @@ func TestWritePDFStructure(t *testing.T) {
 	if !bytes.Contains(pdf, winAnsi("Rango:")) || !bytes.Contains(pdf, winAnsi("2026-02-01 - 2026-02-02")) {
 		t.Fatal("PDF does not contain the metadata range")
 	}
-	if !bytes.Contains(pdf, winAnsi("generado 2026-12-24 12:00 UTC")) {
+	if !bytes.Contains(pdf, winAnsi("generado 2026-12-24 12:00:00")) {
 		t.Fatal("PDF does not contain the generated timestamp")
 	}
 	if !bytes.Contains(pdf, []byte(`a\(b\)c\\d`)) {
@@ -284,11 +285,22 @@ func TestWritePDFEmptyReport(t *testing.T) {
 		Sections: []Section{{Name: "Resumen", Header: []string{"Métrica", "Valor"}}},
 	})
 	parsePDF(t, pdf)
-	if !bytes.Contains(pdf, []byte(`\(sin datos\)`)) {
-		t.Fatal("empty report does not say (sin datos)")
+	if !bytes.Contains(pdf, winAnsi("Sin datos en este periodo.")) {
+		t.Fatal("empty report does not say it has no data")
 	}
 	if !bytes.Contains(pdf, winAnsi("Página 1 de 1")) {
 		t.Fatal("empty report has no page number")
+	}
+	if bytes.Contains(pdf, winAnsi("Métrica")) {
+		t.Fatal("empty section still draws its table header")
+	}
+}
+
+// The generated stamp keeps the zone of Generated, which the header names.
+func TestWritePDFGeneratedZone(t *testing.T) {
+	pdf := writeTestPDF(t, PDFDocument{Title: "t", Generated: time.Date(2026, 12, 24, 6, 30, 5, 0, time.FixedZone("", -6*3600))})
+	if !bytes.Contains(pdf, winAnsi("generado 2026-12-24 06:30:05")) || bytes.Contains(pdf, []byte("UTC")) {
+		t.Fatal("generated stamp is not in the report zone")
 	}
 }
 
@@ -562,5 +574,35 @@ func TestGlyphWidths(t *testing.T) {
 	}
 	if got := textWidth("漢", 10, false); got != 5.56 {
 		t.Fatalf("width of CJK = %v, want the 556 default", got)
+	}
+}
+
+// A table never cuts a value: short words keep their column and a word wider
+// than its column continues on the next line.
+func TestTableCellsAreNotTruncated(t *testing.T) {
+	long := "Contabilidad.Tbl_" + strings.Repeat("MovimientosBancarios", 12)
+	row := []string{long, "SQLREPORTES-02", "CORP\\maria.fernandez", "GRANT", strings.Repeat("palabra ", 40)}
+	pdf := writeTestPDF(t, PDFDocument{Title: "t", Sections: []Section{{Name: "s", Header: []string{"a", "b", "c", "d", "e"}, Rows: [][]string{row}}}})
+	var drawn strings.Builder
+	var runs []textRun
+	for _, content := range contentStreams(parsePDF(t, pdf)) {
+		runs = append(runs, textRuns(content)...)
+	}
+	first, ok := findRun(runs, "Contab")
+	if !ok {
+		t.Fatal("first column not drawn")
+	}
+	for _, r := range runs {
+		if r.x == first.x && r.y <= first.y && r.y > 60 {
+			drawn.WriteString(r.text)
+		}
+	}
+	if drawn.String() != long {
+		t.Errorf("first column drew %q, want %q", drawn.String(), long)
+	}
+	for _, want := range row[1:4] {
+		if _, ok := findRun(runs, want); !ok {
+			t.Errorf("value %q is not drawn whole", want)
+		}
 	}
 }
