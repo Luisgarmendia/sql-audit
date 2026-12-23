@@ -62,6 +62,11 @@ macro_rules! field_slot {
                     ..EditOpts::default()
                 },
             )),
+            FieldId::ZoneSearch => Some((
+                &$($m)? $this.zone.search,
+                &$($m)? $this.zone.search_edit,
+                EditOpts::default(),
+            )),
             FieldId::Login(i) => $mini(&$($m)? $this.login.form, i),
             FieldId::Backup(i) => $this
                 .backup_form
@@ -320,6 +325,9 @@ impl ControlPlane {
                 .is_some_and(|field| !field.is_choice())
                 .then_some(FieldId::Archive(form.active));
         }
+        if self.view == View::Settings && self.zone.focused {
+            return Some(FieldId::ZoneSearch);
+        }
         if self.view == View::Settings && self.retention_focused {
             return Some(FieldId::Retention);
         }
@@ -497,6 +505,7 @@ impl ControlPlane {
             | FieldId::Retention
             | FieldId::AuditLabel
             | FieldId::StatementSearch => {}
+            FieldId::ZoneSearch => self.zone_searched(),
             FieldId::Archive(_) => self.archive_edited(),
             FieldId::Login(_) => self.login.edited(),
             FieldId::Backup(_) => {

@@ -1,13 +1,108 @@
 //! Formatting helpers for table cells, detail panes and freshness labels.
 
+use std::cell::RefCell;
 use std::time::SystemTime;
 
-use chrono::{DateTime, Datelike, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDateTime, NaiveTime, Utc};
 
 pub fn parse_time(value: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(value)
         .ok()
         .map(|time| time.with_timezone(&Utc))
+}
+
+/// The platform time zone as its UTC offset periods
+/// (`GET /api/settings/timezone`), so no time zone database is needed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Zone {
+    name: String,
+    /// `(from, offset in seconds)`, ordered by `from`.
+    periods: Vec<(DateTime<Utc>, i64)>,
+}
+
+impl Zone {
+    /// `None` without a name or a period.
+    pub fn new(name: impl Into<String>, periods: Vec<(DateTime<Utc>, i64)>) -> Option<Zone> {
+        let name = name.into();
+        (!name.is_empty() && !periods.is_empty()).then_some(Zone { name, periods })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Wall clock of `at`: the offset of the last period starting at or before
+    /// it, the first one before them all.
+    fn local(&self, at: DateTime<Utc>) -> NaiveDateTime {
+        let index = self.periods.partition_point(|(from, _)| *from <= at);
+        let (_, offset) = self.periods[index.saturating_sub(1)];
+        at.naive_utc() + ChronoDuration::seconds(offset)
+    }
+}
+
+thread_local! {
+    /// Zone every time is shown in; `None` (UTC, and labelled so) until the
+    /// server says otherwise. Per thread: only the interface thread sets it and
+    /// draws.
+    static ZONE: RefCell<Option<Zone>> = const { RefCell::new(None) };
+}
+
+/// Replaces the zone; true when it differs from the one in use.
+pub fn set_zone(zone: Option<Zone>) -> bool {
+    ZONE.with(|current| {
+        let changed = *current.borrow() != zone;
+        *current.borrow_mut() = zone;
+        changed
+    })
+}
+
+/// Name of the platform zone, when the server has told it.
+pub fn zone_name() -> Option<String> {
+    ZONE.with(|zone| zone.borrow().as_ref().map(|zone| zone.name.clone()))
+}
+
+/// Name to show once per view for the times in it.
+pub fn zone_label() -> String {
+    zone_name().unwrap_or_else(|| "UTC".to_string())
+}
+
+/// Wall clock of `at` in the platform zone (UTC while unknown).
+pub fn local_time(at: DateTime<Utc>) -> NaiveDateTime {
+    ZONE.with(|zone| match zone.borrow().as_ref() {
+        Some(zone) => zone.local(at),
+        None => at.naive_utc(),
+    })
+}
+
+/// The exact value in UTC, and says so.
+pub fn format_exact_utc(value: &str) -> String {
+    match parse_time(value) {
+        Some(time) => time.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
+        None => value.to_string(),
+    }
+}
+
+/// Event detail: the platform time and, once a zone is known, the UTC value.
+pub fn format_exact_detail(value: &str) -> String {
+    if zone_name().is_none() || parse_time(value).is_none() {
+        return format_exact_utc(value);
+    }
+    format!("{} · {}", format_exact(value), format_exact_utc(value))
+}
+
+/// Timestamp of an agent log line: the numeric millis when present, the
+/// RFC 3339 text otherwise, and a dash when the API sent neither.
+pub fn format_log_time(unix_ms: i64, timestamp: &str) -> String {
+    if unix_ms > 0 {
+        if let Some(time) = DateTime::<Utc>::from_timestamp_millis(unix_ms) {
+            return local_time(time).format("%m-%d %H:%M:%S").to_string();
+        }
+    }
+    if timestamp.trim().is_empty() {
+        "—".to_string()
+    } else {
+        format_exact(timestamp)
+    }
 }
 
 fn spanish_month_abbr(month: u32) -> &'static str {
@@ -48,20 +143,25 @@ pub fn format_relative(value: &str, now: DateTime<Utc>) -> String {
         } else if days < 30 {
             format!("hace {days} d")
         } else {
+            let date = local_time(time);
             format!(
                 "{} {} {}",
-                time.day(),
-                spanish_month_abbr(time.month()),
-                time.year()
+                date.day(),
+                spanish_month_abbr(date.month()),
+                date.year()
             )
         }
     }
 }
 
+/// Date and time in the platform zone, without its name: each view names it
+/// once. Until the zone is known it is UTC and says so.
 pub fn format_exact(value: &str) -> String {
     match parse_time(value) {
-        Some(time) => time.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
-        None => value.to_string(),
+        Some(time) if zone_name().is_some() => {
+            local_time(time).format("%Y-%m-%d %H:%M:%S").to_string()
+        }
+        _ => format_exact_utc(value),
     }
 }
 
@@ -106,11 +206,14 @@ pub fn format_bucket_label(t: &str, bucket_seconds: i64) -> String {
         return t.to_string();
     };
     if bucket_seconds >= 86_400 {
-        format!("{:02} {}", time.day(), spanish_month_abbr(time.month()))
+        // The server cuts days in UTC: name the platform day holding most.
+        let shift = ChronoDuration::hours(if zone_name().is_some() { 12 } else { 0 });
+        let day = local_time(time + shift);
+        format!("{:02} {}", day.day(), spanish_month_abbr(day.month()))
     } else if bucket_seconds >= 3600 {
-        time.format("%d %H:%M").to_string()
+        local_time(time).format("%d %H:%M").to_string()
     } else {
-        time.format("%H:%M").to_string()
+        local_time(time).format("%H:%M").to_string()
     }
 }
 
@@ -121,17 +224,28 @@ pub fn format_bucket_tooltip(t: &str, bucket_seconds: i64) -> String {
         return t.to_string();
     };
     if bucket_seconds >= 86_400 {
+        let start = local_time(time);
+        // A day cut elsewhere than at platform midnight: give both ends.
+        if zone_name().is_some() && start.time() != NaiveTime::MIN {
+            let end = time + ChronoDuration::seconds(bucket_seconds);
+            return format!(
+                "{} – {}",
+                start.format("%Y-%m-%d %H:%M"),
+                local_time(end).format("%Y-%m-%d %H:%M")
+            );
+        }
+        let start_day = start.format("%Y-%m-%d").to_string();
         if bucket_seconds > 86_400 {
+            // Noon of the last day, so a DST hour does not move the date.
             let end = time
-                .checked_add_signed(ChronoDuration::seconds(bucket_seconds - 1))
+                .checked_add_signed(ChronoDuration::seconds(bucket_seconds - 43_200))
                 .unwrap_or(time);
-            let start_day = time.format("%Y-%m-%d").to_string();
-            let end_day = end.format("%Y-%m-%d").to_string();
+            let end_day = local_time(end).format("%Y-%m-%d").to_string();
             if end_day != start_day {
                 return format!("{start_day} – {end_day}");
             }
         }
-        return time.format("%Y-%m-%d").to_string();
+        return start_day;
     }
     format_exact(t)
 }
@@ -259,6 +373,149 @@ pub fn is_online(last_seen_at: Option<&str>, now: DateTime<Utc>) -> bool {
         return false;
     };
     now.signed_duration_since(time).num_seconds() <= 120
+}
+
+#[cfg(test)]
+mod zone_tests {
+    use super::*;
+
+    fn at(text: &str) -> DateTime<Utc> {
+        parse_time(text).unwrap()
+    }
+
+    fn zone(name: &str, periods: &[(&str, i64)]) -> Zone {
+        Zone::new(
+            name,
+            periods
+                .iter()
+                .map(|(from, offset)| (at(from), *offset))
+                .collect(),
+        )
+        .unwrap()
+    }
+
+    fn tegucigalpa() -> Zone {
+        zone(
+            "America/Tegucigalpa",
+            &[
+                ("2000-01-01T00:00:00Z", -21600),
+                ("2006-05-07T06:00:00Z", -18000),
+                ("2006-08-07T05:00:00Z", -21600),
+            ],
+        )
+    }
+
+    fn new_york() -> Zone {
+        zone(
+            "America/New_York",
+            &[
+                ("2025-11-02T06:00:00Z", -18000),
+                ("2026-03-08T07:00:00Z", -14400),
+                ("2026-11-01T06:00:00Z", -18000),
+            ],
+        )
+    }
+
+    #[test]
+    fn a_zone_needs_a_name_and_a_period() {
+        assert_eq!(Zone::new("", vec![(at("2000-01-01T00:00:00Z"), 0)]), None);
+        assert_eq!(Zone::new("UTC", Vec::new()), None);
+    }
+
+    #[test]
+    fn times_stay_labelled_utc_until_the_zone_is_known() {
+        set_zone(None);
+        assert_eq!((zone_name(), zone_label()), (None, "UTC".to_string()));
+        let value = "2026-12-15T17:14:22Z";
+        assert_eq!(format_exact(value), "2026-12-15 17:14:22 UTC");
+        assert_eq!(format_exact_detail(value), "2026-12-15 17:14:22 UTC");
+        assert_eq!(format_log_time(1_765_818_862_000, ""), "12-15 17:14:22");
+    }
+
+    #[test]
+    fn tegucigalpa_times_are_six_hours_behind() {
+        assert!(set_zone(Some(tegucigalpa())));
+        assert!(!set_zone(Some(tegucigalpa())));
+        assert_eq!(zone_label(), "America/Tegucigalpa");
+        let value = "2026-12-15T17:14:22.5Z";
+        assert_eq!(format_exact(value), "2026-12-15 11:14:22");
+        assert_eq!(format_exact_utc(value), "2026-12-15 17:14:22 UTC");
+        assert_eq!(
+            format_exact_detail(value),
+            "2026-12-15 11:14:22 · 2026-12-15 17:14:22 UTC"
+        );
+        assert_eq!(format_exact("bogus"), "bogus");
+        assert_eq!(format_exact_detail("bogus"), "bogus");
+        // Agent logs: millis first, the text otherwise.
+        assert_eq!(format_log_time(1_765_818_862_000, ""), "12-15 11:14:22");
+        assert_eq!(
+            format_log_time(0, "2026-01-01T03:00:00Z"),
+            "2025-12-31 21:00:00"
+        );
+        assert_eq!(format_log_time(0, " "), "—");
+        // A past period, and the first one before the span.
+        assert_eq!(format_exact("2006-06-01T12:00:00Z"), "2006-06-01 07:00:00");
+        assert_eq!(format_exact("1999-01-01T12:00:00Z"), "1999-01-01 06:00:00");
+        // Old relative times are dates, of the platform day.
+        assert_eq!(
+            format_relative("2026-11-01T03:00:00Z", at("2026-12-15T00:00:00Z")),
+            "31 oct 2026"
+        );
+        set_zone(None);
+    }
+
+    #[test]
+    fn skipped_and_repeated_hours_follow_the_offset_periods() {
+        set_zone(Some(new_york()));
+        // 02:00-03:00 does not happen on 8 March.
+        assert_eq!(format_exact("2026-03-08T06:59:59Z"), "2026-03-08 01:59:59");
+        assert_eq!(format_exact("2026-03-08T07:00:00Z"), "2026-03-08 03:00:00");
+        // 01:00-02:00 happens twice on 1 November; UTC tells them apart.
+        assert_eq!(
+            format_exact_detail("2026-11-01T05:30:00Z"),
+            "2026-11-01 01:30:00 · 2026-11-01 05:30:00 UTC"
+        );
+        assert_eq!(
+            format_exact_detail("2026-11-01T06:30:00Z"),
+            "2026-11-01 01:30:00 · 2026-11-01 06:30:00 UTC"
+        );
+        // After the last period it keeps applying.
+        assert_eq!(format_exact("2030-07-01T12:00:00Z"), "2030-07-01 07:00:00");
+        set_zone(None);
+    }
+
+    #[test]
+    fn chart_labels_follow_the_zone() {
+        set_zone(Some(tegucigalpa()));
+        let hour = "2026-05-02T03:00:00Z";
+        assert_eq!(format_bucket_label(hour, 900), "21:00");
+        assert_eq!(format_bucket_label(hour, 3600), "01 21:00");
+        assert_eq!(format_bucket_tooltip(hour, 3600), "2026-05-01 21:00:00");
+        // A UTC day is named after the platform day holding most of it, and
+        // its tooltip gives the platform bounds.
+        let day = "2026-05-02T00:00:00Z";
+        assert_eq!(format_bucket_label(day, 86_400), "02 may");
+        assert_eq!(
+            format_bucket_tooltip(day, 86_400),
+            "2026-05-01 18:00 – 2026-05-02 18:00"
+        );
+        assert_eq!(
+            format_bucket_tooltip(day, 2 * 86_400),
+            "2026-05-01 18:00 – 2026-05-03 18:00"
+        );
+        // A day cut at platform midnight is just that date.
+        set_zone(Some(tegucigalpa()));
+        let local_day = "2026-05-02T06:00:00Z";
+        assert_eq!(format_bucket_label(local_day, 86_400), "02 may");
+        assert_eq!(format_bucket_tooltip(local_day, 86_400), "2026-05-02");
+        assert_eq!(
+            format_bucket_tooltip(local_day, 2 * 86_400),
+            "2026-05-02 – 2026-05-03"
+        );
+        set_zone(Zone::new("UTC", vec![(at("2000-01-01T00:00:00Z"), 0)]));
+        assert_eq!(format_bucket_tooltip(day, 86_400), "2026-05-02");
+        set_zone(None);
+    }
 }
 
 #[cfg(test)]

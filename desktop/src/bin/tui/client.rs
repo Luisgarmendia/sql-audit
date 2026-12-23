@@ -118,6 +118,11 @@ fn load_incident_link(
 
 /// Executes one load request against the control plane.
 pub fn load(base: &str, token: &str, tls: &TlsConfig, request: &LoadRequest) -> ScreenData {
+    // The platform zone, so that a change shows with the next refresh. An
+    // older server has none (UTC); a failed read keeps what is known.
+    if let Ok(zone) = api::fetch_platform_zone(base, token, tls) {
+        sql_audit_desktop::format::set_zone(zone);
+    }
     match request {
         LoadRequest::Panel => ScreenData::Panel(load_panel(base, token, tls)),
         LoadRequest::Audit { filters, offset } => ScreenData::Audit(
