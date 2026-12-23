@@ -437,6 +437,7 @@ mod tests {
             revoked: false,
             revoked_at: None,
             update_target: String::new(),
+            update_blocked: String::new(),
             health: Some(AgentHealth {
                 status: status.into(),
                 reasons: vec![HealthReason {
