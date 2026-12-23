@@ -11,6 +11,15 @@ use std::path::Path;
 /// Config key holding the encrypted password.
 pub const ENC_KEY: &str = "SQL_PASSWORD_ENC";
 const PLAIN_KEY: &str = "SQL_PASSWORD";
+const BOM: char = '\u{feff}';
+
+/// Key of a `KEY=VALUE` line (empty when there is no `=`), ignoring a leading UTF-8 BOM.
+pub fn bare_key(raw: &str) -> &str {
+    raw.strip_prefix(BOM)
+        .unwrap_or(raw)
+        .split_once('=')
+        .map_or("", |(k, _)| k.trim())
+}
 
 /// Decrypts `value` with the host key next to the config in `conf_dir`. The error says
 /// what to do and never contains the value or the key.
@@ -32,11 +41,7 @@ pub fn rewrite_conf_text(text: &str, conf_dir: &Path) -> Result<String> {
     let instance_id = config::file_instance_id(&values);
     let key = load_or_create_key(&conf_dir.join(KEY_FILE_NAME))?;
     let enc = encrypt_secret(&key, instance_id, password)?;
-    let key_of = |raw: &str| {
-        raw.split_once('=')
-            .map(|(k, _)| k.trim().to_string())
-            .unwrap_or_default()
-    };
+    let key_of = |raw: &str| bare_key(raw).to_string();
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let last_plain = lines.iter().rposition(|raw| key_of(raw) == PLAIN_KEY);
     let mut out = String::with_capacity(text.len() + enc.len());
@@ -44,6 +49,9 @@ pub fn rewrite_conf_text(text: &str, conf_dir: &Path) -> Result<String> {
         let key = key_of(raw);
         if Some(i) == last_plain {
             let body = raw.trim_end_matches(['\r', '\n']);
+            if raw.starts_with(BOM) {
+                out.push(BOM);
+            }
             out.push_str(&format!("{ENC_KEY}={enc}"));
             out.push_str(&raw[body.len()..]);
         } else if key != PLAIN_KEY && key != ENC_KEY {
@@ -66,17 +74,66 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     file.sync_all()
 }
 
-/// Replaces `path` by `text` (temp file + rename, same permissions as the file it replaces).
-/// On error the file is left as it was.
+/// uid/gid a rewritten file must keep: the owner of the file it replaces, else of its
+/// directory (the service account owns the install dir; the writer may be root).
+#[cfg_attr(not(unix), allow(dead_code))]
+pub fn owner_to_apply(
+    existing: Option<(u32, u32)>,
+    parent: Option<(u32, u32)>,
+) -> Option<(u32, u32)> {
+    existing.or(parent)
+}
+
+/// Gives `file` the owner chosen by [`owner_to_apply`] for `target`. A writer that is not
+/// root cannot give files away: that refusal is not an error (the file is its own).
+#[cfg(unix)]
+fn apply_owner(file: &Path, target: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{chown, MetadataExt};
+    let owner = |m: fs::Metadata| (m.uid(), m.gid());
+    let dir = target
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let existing = fs::metadata(target).ok().map(owner);
+    let parent = fs::metadata(dir).ok().map(owner);
+    let Some((uid, gid)) = owner_to_apply(existing, parent) else {
+        return Ok(());
+    };
+    match chown(file, Some(uid), Some(gid)) {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Ok(()),
+        other => other,
+    }
+}
+
+/// Replaces `path` by `text` (temp file + rename, same permissions and, on unix, same owner
+/// as the file it replaces; a host key created beside it gets that owner too). On error the
+/// file is left as it was.
 pub fn write_conf_text(path: &Path, text: &str) -> Result<()> {
     let tmp = path.with_extension("conf.tmp");
     write_private(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
-    let done = fs::metadata(path)
-        .and_then(|m| fs::set_permissions(&tmp, m.permissions()))
-        .and_then(|()| fs::rename(&tmp, path));
+    let done = (|| {
+        #[cfg(unix)]
+        apply_owner(&tmp, path)?;
+        if let Ok(m) = fs::metadata(path) {
+            fs::set_permissions(&tmp, m.permissions())?;
+        }
+        fs::rename(&tmp, path)
+    })();
     if let Err(e) = done {
         let _ = fs::remove_file(&tmp);
         return Err(e).with_context(|| format!("replacing {}", path.display()));
+    }
+    #[cfg(unix)]
+    {
+        let key = path
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .join(KEY_FILE_NAME);
+        if key.is_file() {
+            apply_owner(&key, path)
+                .with_context(|| format!("setting the owner of {}", key.display()))?;
+        }
     }
     Ok(())
 }
@@ -224,5 +281,68 @@ mod tests {
             let t = format!("{e:#}");
             assert!(!t.contains("hunter2") && !t.contains(enc));
         }
+    }
+}
+
+#[cfg(test)]
+mod bom_tests {
+    use super::*;
+
+    #[test]
+    fn a_first_line_password_after_a_utf8_bom_is_encrypted() {
+        let dir = tempfile::tempdir().unwrap();
+        let out =
+            rewrite_conf_text("\u{feff}SQL_PASSWORD=hunter2\nINSTANCE_ID=a\n", dir.path()).unwrap();
+        assert!(
+            !out.contains("hunter2") && !out.contains("SQL_PASSWORD="),
+            "{out:?}"
+        );
+        assert_eq!(out.matches("SQL_PASSWORD_ENC=v1:").count(), 1, "{out:?}");
+        let (values, _) = config::parse_conf(&out).unwrap();
+        assert_eq!(
+            decrypt_password(dir.path(), "a", &values[ENC_KEY]).unwrap(),
+            "hunter2"
+        );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod owner_tests {
+    use super::*;
+    use std::os::unix::fs::{chown, MetadataExt};
+
+    fn is_root() -> bool {
+        let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
+        crate::plan::is_root_status(&status)
+    }
+
+    #[test]
+    fn writing_keeps_the_owner_of_the_conf_and_gives_a_new_key_the_same_owner() {
+        if !is_root() {
+            eprintln!("skipped: needs root to chown");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let conf = dir.path().join("agent.conf");
+        fs::write(&conf, "INSTANCE_ID=a\n").unwrap();
+        chown(&conf, Some(12345), Some(23456)).unwrap();
+        let text = rewrite_conf_text("INSTANCE_ID=a\nSQL_PASSWORD=x\n", dir.path()).unwrap();
+        write_conf_text(&conf, &text).unwrap();
+        let meta = fs::metadata(&conf).unwrap();
+        assert_eq!((meta.uid(), meta.gid()), (12345, 23456));
+        let key = fs::metadata(dir.path().join(KEY_FILE_NAME)).unwrap();
+        assert_eq!((key.uid(), key.gid()), (12345, 23456));
+    }
+}
+
+#[cfg(test)]
+mod owner_decision_tests {
+    use super::owner_to_apply;
+
+    #[test]
+    fn owner_comes_from_the_replaced_file_else_the_parent_dir() {
+        assert_eq!(owner_to_apply(Some((1, 2)), Some((3, 4))), Some((1, 2)));
+        assert_eq!(owner_to_apply(None, Some((3, 4))), Some((3, 4)));
+        assert_eq!(owner_to_apply(None, None), None);
     }
 }

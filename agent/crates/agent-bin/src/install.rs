@@ -38,6 +38,7 @@ struct InstallArgs {
 
 fn parse_install_args(args: &[String]) -> Result<InstallArgs> {
     let (mut config, mut install_dir, mut skip_check) = (None, None, false);
+    let (mut by_config, mut answers) = (false, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -48,9 +49,11 @@ fn parse_install_args(args: &[String]) -> Result<InstallArgs> {
                     .with_context(|| format!("missing value for {a}"))?;
                 if a == "--install-dir" {
                     install_dir = Some(PathBuf::from(v));
-                } else if config.is_some() {
+                } else if (a == "--config" && answers) || (a == "--answers" && by_config) {
                     bail!("use only one of --config and --answers");
                 } else {
+                    by_config |= a == "--config";
+                    answers |= a == "--answers";
                     // An answers file is an agent.conf-style file (a plain SQL_PASSWORD in
                     // it is stored encrypted by the install, S5).
                     config = Some(PathBuf::from(v));
@@ -837,6 +840,13 @@ mod tests {
         );
         let e = parse_install_args(&s(&["--answers", "a", "--config", "b"])).unwrap_err();
         assert_eq!(e.to_string(), "use only one of --config and --answers");
+        let e = parse_install_args(&s(&["--config", "a", "--answers", "b"])).unwrap_err();
+        assert_eq!(e.to_string(), "use only one of --config and --answers");
+        // Repeating one flag keeps the last value (baseline behaviour).
+        for flag in ["--config", "--answers"] {
+            let last = parse_install_args(&s(&[flag, "a", flag, "b"])).unwrap();
+            assert_eq!(last.config, PathBuf::from("b"));
+        }
         let e = parse_install_args(&s(&["--answers"])).unwrap_err();
         assert_eq!(e.to_string(), "missing value for --answers");
         let e = parse_install_args(&s(&["--skip-check"])).unwrap_err();

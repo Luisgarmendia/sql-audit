@@ -67,3 +67,21 @@ AUDIT_PATH=/var/opt/mssql/audit/*.sqlaudit
 ```
 
 Relative TLS paths resolve against the answers file's directory.
+
+## After changing the configuration
+
+The service reads `agent.conf` only when it starts. After `config set`, `config set-password` or a
+save in the console, restart it:
+
+- Linux: `sudo systemctl restart sqlaudit-agent-<suffix>` (the unit is named after the instance).
+- Windows: `Restart-Service 'SqlAuditAgent$<suffix>'`.
+
+Writes keep the owner and permissions of `agent.conf` (and the host key file gets the same
+owner), so the service account can still read its configuration after a root/administrator edit.
+
+## Answers files and plain passwords
+
+`install --answers <file>` stores the password encrypted in the *installed* `agent.conf`, but the
+answers file itself is left untouched: if you put a plain `SQL_PASSWORD` in it, it stays there in
+clear text. Delete the answers file after the install (or keep the password out of it and run
+`config set-password` afterwards).

@@ -17,7 +17,7 @@ const PLAIN_KEY: &str = "SQL_PASSWORD";
 const MASK: &str = "********";
 
 fn key_of(raw: &str) -> &str {
-    raw.split_once('=').map_or("", |(k, _)| k.trim())
+    secret::bare_key(raw)
 }
 
 fn is_secret_key(key: &str) -> bool {
@@ -98,9 +98,15 @@ pub fn apply_edits(
 pub fn mask_secrets(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for raw in text.split_inclusive('\n') {
-        let key = key_of(raw);
+        // Commented-out passwords (`# SQL_PASSWORD=...`) are masked too.
+        let key = key_of(raw).trim_start_matches('#').trim();
         if is_secret_key(key) {
             let body = raw.trim_end_matches(['\r', '\n']);
+            let lead = raw.strip_prefix('\u{feff}').map_or("", |_| "\u{feff}");
+            let rest = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+            let at = rest.find(key).unwrap_or(0);
+            out.push_str(lead);
+            out.push_str(&rest[..at]);
             out.push_str(&format!("{key}={MASK}"));
             out.push_str(&raw[body.len()..]);
         } else {
@@ -166,6 +172,15 @@ pub fn read_line_from(reader: &mut impl BufRead) -> Result<String> {
     Ok(line.trim_end_matches(['\r', '\n']).to_string())
 }
 
+/// Leaves raw mode when dropped, also on panic or an early return.
+struct RawMode;
+
+impl Drop for RawMode {
+    fn drop(&mut self) {
+        let _ = crossterm::terminal::disable_raw_mode();
+    }
+}
+
 /// Reads the password from the terminal without echo (raw mode), or one line from a pipe.
 fn read_password() -> Result<String> {
     let stdin = std::io::stdin();
@@ -176,6 +191,7 @@ fn read_password() -> Result<String> {
     eprint!("SQL password: ");
     let _ = std::io::stderr().flush();
     crossterm::terminal::enable_raw_mode().context("reading from the terminal")?;
+    let _raw = RawMode;
     let mut password = String::new();
     let result = loop {
         match event::read() {
@@ -195,7 +211,7 @@ fn read_password() -> Result<String> {
             Err(e) => break Err(anyhow::Error::from(e).context("reading the password")),
         }
     };
-    let _ = crossterm::terminal::disable_raw_mode();
+    drop(_raw);
     eprintln!();
     result
 }
@@ -470,5 +486,27 @@ mod tests {
         );
         assert_eq!(read_line_from(&mut "s3cret".as_bytes()).unwrap(), "s3cret");
         assert!(read_line_from(&mut "".as_bytes()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+
+    #[test]
+    fn mask_secrets_handles_a_bom_and_commented_out_passwords() {
+        let text = "\u{feff}SQL_PASSWORD=hunter2\n# SQL_PASSWORD=old1\n#SQL_PASSWORD_ENC=v1:AAAA\n  ## SQL_PASSWORD = old2 # x\n# SQL_USER=u\n";
+        let out = mask_secrets(text);
+        for leak in ["hunter2", "old1", "old2", "AAAA"] {
+            assert!(!out.contains(leak), "{leak}: {out:?}");
+        }
+        assert!(out.contains("# SQL_USER=u\n"));
+        assert_eq!(out.lines().count(), 5);
+    }
+
+    #[test]
+    fn set_key_text_finds_a_key_on_the_bom_line() {
+        let out = set_key_text("\u{feff}POLL_SECONDS=5\n", "POLL_SECONDS", "9").unwrap();
+        assert_eq!(out.matches("POLL_SECONDS").count(), 1, "{out:?}");
     }
 }
