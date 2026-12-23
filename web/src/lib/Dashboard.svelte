@@ -4,6 +4,7 @@
   import { fmtExact, fmtNumber, fmtRelative, timeOf } from "./format.js";
   import { t } from "./i18n.svelte.js";
   import ActivityChart from "./ActivityChart.svelte";
+  import HealthCard from "./HealthCard.svelte";
 
   let {
     data,
@@ -23,6 +24,8 @@
     onNavigate,
     onFilterAudit,
     onOpenAlarms,
+    agents = null,
+    onOpenAgents,
   } = $props();
 
   const skeletons = Array.from({ length: 4 });
@@ -227,6 +230,8 @@
         </li>
       {/each}
     </ul>
+
+    <HealthCard {agents} {instance} {now} {onOpenAgents} />
 
     <div class="dash-panel">
       <h2 class="dash-title">{t("dashboard.activity")} <span>{t("dashboard.activitySub")}</span></h2>
