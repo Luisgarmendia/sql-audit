@@ -54,6 +54,8 @@ erDiagram
         TEXT acknowledged_at
         TEXT resolved_by
         TEXT resolved_at
+        TEXT cleared_at
+        TEXT escalated_at
     }
     incident_notes {
         TEXT id PK
@@ -105,15 +107,17 @@ Nano (`formatTime`, `control-plane/internal/api/handler.go:469`).
 | `alarm_incidents.rule_id` | TEXT NOT NULL REFERENCES `alarm_rules(id)` | owning rule | an existing rule id | `OpenIncident` |
 | `alarm_incidents.group_key` | TEXT NOT NULL | group identity as a JSON object of `group_by` field to value, in field order | e.g. `{"principal":"sa"}` (`GroupKey`, `alarms.go`) | `OpenIncident` |
 | `alarm_incidents.status` | TEXT NOT NULL | lifecycle state | `open`, `acknowledged`, `resolved` (`IncidentOpen`/`IncidentAcknowledged`/`IncidentResolved`, `alarms.go:17-19`; no DB check) | `OpenIncident` (`open`), `AckIncident`, `ResolveIncident` |
-| `alarm_incidents.event_count` | INTEGER NOT NULL | matching events of the group | >= threshold when opened, then the latest breach count | `OpenIncident`, `UpdateIncident` |
+| `alarm_incidents.event_count` | INTEGER NOT NULL | matching events of the group | >= threshold when opened, then the latest breach count (also refreshed on a resolved incident that keeps breaching) | `OpenIncident`, `UpdateIncident`, `ContinueIncident` |
 | `alarm_incidents.opened_at` | TEXT NOT NULL | when opened | `timeLayout` | `OpenIncident` |
-| `alarm_incidents.last_event_at` | TEXT NOT NULL | `MAX(occurred_at)` of the group at the latest breach | `timeLayout` | `OpenIncident`, `UpdateIncident` |
+| `alarm_incidents.last_event_at` | TEXT NOT NULL | `MAX(occurred_at)` of the group at the latest breach | `timeLayout` | `OpenIncident`, `UpdateIncident`, `ContinueIncident` |
 | `alarm_incidents.closed_at` | TEXT | when resolved | `NULL` until resolved | `ResolveIncident`, `ResolveIncidentBy` |
 | `alarm_incidents.notified_at` | TEXT | last successful notification | `NULL` until a notification succeeds | `MarkIncidentNotified` |
 | `alarm_incidents.acknowledged_by` | TEXT | who acknowledged | `NULL` until acknowledged and for incidents that predate migration 0016; otherwise the session display name or `token de administrador` | `AckIncidentBy` |
 | `alarm_incidents.acknowledged_at` | TEXT | when acknowledged | `NULL` as above; `timeLayout` | `AckIncidentBy` |
 | `alarm_incidents.resolved_by` | TEXT | who resolved | `NULL` until resolved and for incidents resolved before migration 0016; otherwise the session display name, `token de administrador` or `sistema` (engine auto-resolve) | `ResolveIncidentBy` |
 | `alarm_incidents.resolved_at` | TEXT | when resolved | `NULL` as above; equals `closed_at` when set | `ResolveIncidentBy` |
+| `alarm_incidents.cleared_at` | TEXT | first evaluation after resolution where the group was no longer breaching; a later breach may reopen | `NULL` while the group keeps breaching and for incidents that predate migration 0025; `timeLayout`; never overwritten | `MarkIncidentCleared` |
+| `alarm_incidents.escalated_at` | TEXT | when the one "sigue ocurriendo" notification was sent | `NULL` until sent and for incidents that predate migration 0025; `timeLayout`; never overwritten | `MarkIncidentEscalated` |
 
 ### `incident_notes`
 
@@ -128,6 +132,9 @@ Nano (`formatTime`, `control-plane/internal/api/handler.go:469`).
 Migration `0016_incident_activity.sql` is additive: existing incidents keep the
 new `alarm_incidents` columns `NULL`. Notes are listed oldest first using
 `idx_incident_notes_incident_id (incident_id, created_at)`.
+
+Migration `0025_incident_continuation.sql` is additive too: it adds
+`cleared_at` and `escalated_at`, both `NULL` for existing incidents.
 
 Only `idx_alarm_incidents_rule_id` exists (`0001_init.sql:74`). There is no
 unique index for an active incident; uniqueness of one active incident per

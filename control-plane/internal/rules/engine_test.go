@@ -706,7 +706,7 @@ func TestEmailNotifierFakeSMTP(t *testing.T) {
 	for _, want := range []string{
 		"From: alerts@example.com",
 		"To: ops@example.com, oncall@example.com",
-		`Subject: [SQL Audit] failed logins: {"principal":"alice"} (5 events)`,
+		`Subject: [SQL Audit] CRÍTICO · failed logins · {"principal":"alice"}`,
 		"Rule: failed logins",
 		`Group: {"principal":"alice"}`,
 		"Events: 5",
@@ -740,6 +740,137 @@ func TestDefaultNotifiersChannels(t *testing.T) {
 	}
 }
 
+func TestResolvedIncidentStaysStickyUntilCleared(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	f.rule("log", "", true)
+	f.failures("alice", "i1", 5, now.Add(-time.Second))
+	rec := &recorder{}
+	e := engine(f, rec)
+	if err := e.Evaluate(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	incs, err := f.s.ListIncidents(ctx, "")
+	if err != nil || len(incs) != 1 {
+		t.Fatalf("incidents = %+v, %v", incs, err)
+	}
+	resolveAt := now.Add(time.Minute)
+	if err := f.s.ResolveIncidentBy(ctx, incs[0].ID, "operator", resolveAt); err != nil {
+		t.Fatal(err)
+	}
+
+	// Still breaching after the resolution: no new incident, no notification,
+	// but the resolved incident keeps showing the ongoing events.
+	t1 := now.Add(2 * time.Minute)
+	last := t1.Add(-time.Second)
+	f.failures("alice", "i1", 2, last)
+	if err := e.Evaluate(ctx, t1); err != nil {
+		t.Fatal(err)
+	}
+	incs, _ = f.s.ListIncidents(ctx, "")
+	if len(incs) != 1 || rec.count() != 1 {
+		t.Fatalf("incidents = %d notifications = %d, want 1 and 1", len(incs), rec.count())
+	}
+	if incs[0].EventCount != 7 || !incs[0].LastEventAt.Equal(last) {
+		t.Fatalf("continuing incident = %+v, want event_count 7 last_event_at %v", incs[0], last)
+	}
+	if incs[0].ClearedAt != nil {
+		t.Fatalf("cleared_at = %v, want nil while still breaching", incs[0].ClearedAt)
+	}
+
+	// One evaluation without the group records the clear.
+	t2 := t1.Add(11 * time.Minute)
+	if err := e.Evaluate(ctx, t2); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.s.GetIncident(ctx, incs[0].ID)
+	if err != nil || got.ClearedAt == nil || !got.ClearedAt.Equal(t2) {
+		t.Fatalf("cleared_at = %v, %v, want %v", got.ClearedAt, err, t2)
+	}
+	if n, _ := f.s.ListIncidents(ctx, ""); len(n) != 1 || rec.count() != 1 {
+		t.Fatalf("clear opened something: incidents = %d notifications = %d", len(n), rec.count())
+	}
+
+	// A breach after the clear reopens exactly once.
+	t3 := t2.Add(time.Minute)
+	f.failures("alice", "i1", 5, t3.Add(-time.Second))
+	if err := e.Evaluate(ctx, t3); err != nil {
+		t.Fatal(err)
+	}
+	incs, _ = f.s.ListIncidents(ctx, "")
+	if len(incs) != 2 || rec.count() != 2 {
+		t.Fatalf("incidents = %d notifications = %d, want 2 and 2", len(incs), rec.count())
+	}
+}
+
+func TestAcknowledgedIncidentStaysSingle(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	f.rule("log", "", true)
+	f.failures("alice", "i1", 5, now.Add(-time.Second))
+	rec := &recorder{}
+	e := engine(f, rec)
+	if err := e.Evaluate(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	incs, _ := f.s.ListIncidents(ctx, "")
+	if err := f.s.AckIncidentBy(ctx, incs[0].ID, "operator", now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	t1 := now.Add(2 * time.Minute)
+	f.failures("alice", "i1", 2, t1.Add(-time.Second))
+	if err := e.Evaluate(ctx, t1); err != nil {
+		t.Fatal(err)
+	}
+	incs, _ = f.s.ListIncidents(ctx, "")
+	if len(incs) != 1 || incs[0].Status != store.IncidentAcknowledged || incs[0].EventCount != 7 || rec.count() != 1 {
+		t.Fatalf("incidents = %+v notifications = %d", incs, rec.count())
+	}
+}
+
+func TestContinuingBreachEscalatesOnce(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	f.rule("log", "", true)
+	f.failures("alice", "i1", 5, now.Add(-time.Second))
+	rec := &recorder{}
+	e := engine(f, rec)
+	if err := e.Evaluate(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	incs, _ := f.s.ListIncidents(ctx, "")
+	resolvedAt := now.Add(time.Minute)
+	if err := f.s.ResolveIncidentBy(ctx, incs[0].ID, "operator", resolvedAt); err != nil {
+		t.Fatal(err)
+	}
+	// Keep the group breaching at every evaluation.
+	for _, at := range []time.Time{now.Add(2 * time.Minute), now.Add(23 * time.Hour), now.Add(25 * time.Hour), now.Add(26 * time.Hour)} {
+		f.failures("alice", "i1", 5, at.Add(-time.Second))
+		if err := e.Evaluate(ctx, at); err != nil {
+			t.Fatal(err)
+		}
+		want := 1
+		if !at.Before(resolvedAt.Add(24 * time.Hour)) {
+			want = 2
+		}
+		if rec.count() != want {
+			t.Fatalf("at %v notifications = %d, want %d", at, rec.count(), want)
+		}
+	}
+	if incs, _ := f.s.ListIncidents(ctx, ""); len(incs) != 1 {
+		t.Fatalf("incidents = %d, want 1", len(incs))
+	}
+	got, _ := f.s.GetIncident(ctx, incs[0].ID)
+	if got.EscalatedAt == nil {
+		t.Fatal("escalated_at not recorded")
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if len(rec.ns) != 2 || !strings.Contains(rec.ns[1].Subject, "sigue ocurriendo") {
+		t.Fatalf("notifications = %+v, want one continuing escalation", rec.ns)
+	}
+}
+
 func TestAutoResolveRecordsSystemActor(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
@@ -758,5 +889,113 @@ func TestAutoResolveRecordsSystemActor(t *testing.T) {
 	if len(inc) != 1 || inc[0].ResolvedBy == nil || *inc[0].ResolvedBy != "sistema" ||
 		inc[0].ResolvedAt == nil || !inc[0].ResolvedAt.Equal(resolveAt) || inc[0].AcknowledgedBy != nil {
 		t.Fatalf("auto-resolved incident = %+v", inc)
+	}
+}
+
+func (f *fixture) ruleWithWindow(windowSeconds, threshold int) store.AlarmRule {
+	f.t.Helper()
+	r, err := f.s.CreateRule(context.Background(), store.AlarmRule{
+		Name: "failed logins", Filter: store.AlarmFilter{Category: "login", Action: "LOGIN_FAILED"},
+		GroupBy: []string{"principal", "instance_id"}, Threshold: threshold, WindowSeconds: windowSeconds,
+		NotifyChannel: "log", Enabled: true,
+	}, now)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return r
+}
+
+func TestBelowThresholdDipIsNotClear(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	f.rule("log", "", true) // window 600s, threshold 5
+	f.failures("alice", "i1", 5, now.Add(-time.Second))
+	rec := &recorder{}
+	e := engine(f, rec)
+	if err := e.Evaluate(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	incs, _ := f.s.ListIncidents(ctx, "")
+	if err := f.s.ResolveIncidentBy(ctx, incs[0].ID, "operator", now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	// The old burst left the window but one matching event remains: the group
+	// is below threshold yet the condition never cleared.
+	dip := now.Add(601 * time.Second)
+	f.failures("alice", "i1", 1, dip.Add(-time.Second))
+	if err := e.Evaluate(ctx, dip); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.s.GetIncident(ctx, incs[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ClearedAt != nil {
+		t.Fatalf("cleared_at = %v after a below-threshold dip, want nil", got.ClearedAt)
+	}
+	// Breaching again continues the same incident, with no notification.
+	next := dip.Add(time.Minute)
+	f.failures("alice", "i1", 5, next.Add(-time.Second))
+	if err := e.Evaluate(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	incs, _ = f.s.ListIncidents(ctx, "")
+	if len(incs) != 1 || rec.count() != 1 {
+		t.Fatalf("incidents = %d notifications = %d, want 1 and 1", len(incs), rec.count())
+	}
+}
+
+func TestReopenAfterClearBetweenEvaluations(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	f.ruleWithWindow(60, 5)
+	f.failures("alice", "i1", 5, now.Add(-time.Second))
+	rec := &recorder{}
+	e := engine(f, rec)
+	if err := e.Evaluate(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	incs, _ := f.s.ListIncidents(ctx, "")
+	if err := f.s.ResolveIncidentBy(ctx, incs[0].ID, "operator", now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	// 120s interval, 60s window: the whole clear window passed between two
+	// evaluations, so the next evaluation sees no event at all.
+	clearAt := now.Add(120 * time.Second)
+	if err := e.Evaluate(ctx, clearAt); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.s.GetIncident(ctx, incs[0].ID)
+	if err != nil || got.ClearedAt == nil || !got.ClearedAt.Equal(clearAt) {
+		t.Fatalf("cleared_at = %v, %v, want %v", got.ClearedAt, err, clearAt)
+	}
+	breachAt := now.Add(180 * time.Second)
+	f.failures("alice", "i1", 5, breachAt.Add(-time.Second))
+	if err := e.Evaluate(ctx, breachAt); err != nil {
+		t.Fatal(err)
+	}
+	incs, _ = f.s.ListIncidents(ctx, "")
+	if len(incs) != 2 || rec.count() != 2 {
+		t.Fatalf("incidents = %d notifications = %d, want 2 and 2", len(incs), rec.count())
+	}
+}
+
+func TestLogNotifierEscalationUsesSubject(t *testing.T) {
+	log, buf := captureLogs()
+	n := Notification{
+		Rule: store.AlarmRule{Name: "failed logins"}, GroupKey: `{"principal":"alice"}`,
+		EventCount: 7, OpenedAt: now, IncidentID: "inc1",
+		Subject: "sigue ocurriendo",
+		Lines:   []string{"still breaching since close"},
+	}
+	if err := (LogNotifier{Logger: log}).Notify(context.Background(), n); err != nil {
+		t.Fatal(err)
+	}
+	logs := buf.String()
+	if !strings.Contains(logs, "sigue ocurriendo") || !strings.Contains(logs, "still breaching since close") {
+		t.Fatalf("log missing the escalation text: %s", logs)
+	}
+	if strings.Contains(logs, "alarm incident opened") {
+		t.Fatalf("escalation logged as a new opening: %s", logs)
 	}
 }

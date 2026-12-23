@@ -104,11 +104,21 @@ with it:
 ### Alarm notification payloads
 
 Notifications for a newly opened incident include the incident id on every channel
-(`control-plane/internal/rules/notify.go`): email subject suffix `#<id>` and `Incident:` body
+(`control-plane/internal/rules/notify.go`): email subject suffix `#<id>`, email `Incident:` body
 line, Slack text, and the `incident_id` log attribute. The webhook JSON body keeps `rule`,
 `group_key`, `event_count`, `opened_at` and gains `incident_id` (always) and `incident_url`
 (only when `--public-url` is set). With `--public-url` set, email adds a `Link:` line, Slack
 appends the URL and the log gains `incident_url`.
+
+Email notifications are `multipart/alternative`: a plain-text part (the fallback) and an HTML
+part with inline styles only. The HTML card carries a severity stripe and badge (critical
+`#b42318`, warning `#b54708`, recovered `#067647`, info `#175cd3`), the rule name or
+`Salud de la auditoría · <instance>` as title, a facts table (instance, group/principal,
+events, opened/reported, state, threshold/window), the health reasons and, when a public URL is
+set, an "Abrir en la consola" button. Subjects name the severity: incidents
+`[SQL Audit] CRÍTICO · <rule> · <group> #<id>`, audit health
+`[SQL Audit] ADVERTENCIA · <instance>` (or `RECUPERADO`/`CRÍTICO`/`INFO`). Every interpolated
+value is HTML-escaped and subjects and addresses are stripped of CR/LF.
 
 Audit health notifications (`GET/PUT /api/settings/health`) go through the notification channels
 (`docs/features/notification-channels/README.md`) and the same SMTP settings; with `--public-url`
