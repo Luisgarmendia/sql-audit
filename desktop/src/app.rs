@@ -50,6 +50,7 @@ pub mod sidebar;
 mod smtp_view;
 mod tables_view;
 mod text_fields;
+mod zone_view;
 
 #[cfg(target_os = "windows")]
 const MONO: &str = "Consolas";
@@ -1857,6 +1858,7 @@ pub struct ControlPlane {
     channels: channels_model::ChannelsState,
     ldap: ldap::LdapForm,
     backup_form: Option<backup::BackupForm>,
+    zone: zone_view::ZoneState,
     /// Who the token belongs to; `None` until `/api/auth/me` answers.
     session: Option<auth::Session>,
     login: auth::LoginForm,
@@ -1969,6 +1971,7 @@ impl ControlPlane {
             channels: channels_model::ChannelsState::default(),
             ldap: ldap::LdapForm::default(),
             backup_form: None,
+            zone: zone_view::ZoneState::default(),
             session: None,
             login: auth::LoginForm::default(),
             me_generation: 0,
@@ -2511,6 +2514,7 @@ impl ControlPlane {
         if self.session.is_none() {
             self.refresh_me(cx);
         }
+        self.refresh_zone(cx);
 
         let api_base = self.api_base.clone();
         let filters = self.fetch_filters();
@@ -3278,6 +3282,7 @@ impl ControlPlane {
                 self.reports.generation = self.reports.generation.wrapping_add(1);
                 self.reports.focused = None;
             }
+            self.zone.close();
             self.smtp.close();
             self.ldap.close();
             self.archive.blur();
@@ -3942,6 +3947,10 @@ impl ControlPlane {
             self.archive_key(event, cx);
             return;
         }
+        if self.view == View::Settings && self.zone.focused {
+            self.zone_key(event, cx);
+            return;
+        }
         if self.view == View::Settings && self.retention_focused {
             self.on_retention_key(event, cx);
             return;
@@ -4059,6 +4068,7 @@ impl ControlPlane {
             }
             "c" if self.view == View::Settings => self.focus_smtp(cx),
             "l" if self.view == View::Settings => self.focus_ldap(cx),
+            "z" if self.view == View::Settings => self.focus_zone(cx),
             "s" if self.view == View::Settings => self.submit_retention(cx),
             "b" if self.view == View::Settings => self.open_backup_form(cx),
             "g" if self.view == View::Settings => {
@@ -7420,7 +7430,7 @@ impl ControlPlane {
         let header = view_header(
             "AJUSTES",
             subtitle,
-            "e retención · c correo · l directorio · s guardar retención · b backup · g carpeta de logs · o abrir log · F2 tema · r actualizar · 1-9 vistas · Ctrl+B panel · q salir",
+            "z zona horaria · e retención · c correo · l directorio · s guardar retención · b backup · g carpeta de logs · o abrir log · F2 tema · r actualizar · 1-9 vistas · Ctrl+B panel · q salir",
         );
         let theme_section = self.render_theme_section(cx);
         let control_plane_section = dash_section(
@@ -7677,8 +7687,11 @@ impl ControlPlane {
                 .whitespace_normal()
                 .child("La copia va cifrada con la contraseña que elijas e incluye la clave CA y la clave maestra; guárdala en un lugar seguro. Se restaura con `controld restore-backup <archivo>`."),
         );
+        // Keep `focus_smtp` and `focus_ldap` in step: the zone section moves
+        // the ones below it.
         let body = body
             .child(theme_section)
+            .children(self.render_zone_section(now, cx))
             .child(control_plane_section)
             .child(storage_section)
             .child(retention_section)
@@ -7784,6 +7797,9 @@ impl ControlPlane {
         if self.view == View::Instances && self.scripts_open() {
             return "j/k script · Tab opciones · Enter generar · c copiar · s guardar .sql · Esc cerrar · Ctrl+C/S en opciones · F2 tema";
         }
+        if self.view == View::Settings && self.zone.focused {
+            return "escribe para buscar · ↑↓ zona · Enter guardar · Esc descartar · F2 tema";
+        }
         if self.view == View::Settings && self.channels.focused {
             return "escribe/clic editar · Tab/↑↓ campo · ←/→/Espacio tipo · Enter guardar · Esc cancelar · F2 tema";
         }
@@ -7825,7 +7841,7 @@ impl ControlPlane {
                 "clic o j/k · Tab panel · a reconocer · x resolver · s estado · v eventos · i incidentes · p vista previa · e alternar · d eliminar · n nueva regla · t plantilla · F2 tema · q salir"
             }
             View::Settings => {
-                "e retención · c correo · l directorio · s guardar retención · b backup · g carpeta de logs · o abrir log · F2 tema · r actualizar · 1-9 vistas · Ctrl+B panel · q salir"
+                "z zona horaria · e retención · c correo · l directorio · s guardar retención · b backup · g carpeta de logs · o abrir log · F2 tema · r actualizar · 1-9 vistas · Ctrl+B panel · q salir"
             }
             View::Logs => {
                 "j/k fila · g/G inicio/fin · RePág/AvPág página · r actualizar · Esc limpia filtros · F2 tema · 1-9 vistas · Ctrl+B panel · q salir"
@@ -7953,6 +7969,11 @@ impl ControlPlane {
                     .items_center()
                     .gap(px(8.0))
                     .text_color(rgb(theme().muted))
+                    // The zone of every time on screen; the reports name their
+                    // own.
+                    .when(self.view != View::Reports, |bar| {
+                        bar.child(format!("horas: {}", format::zone_label()))
+                    })
                     .children(self.render_health_status(cx))
                     .child(format::format_freshness(self.last_updated, now))
                     .child(
@@ -8022,6 +8043,10 @@ impl Render for ControlPlane {
                     }
                     if this.tables.search_is_focused() {
                         this.tables.blur_search();
+                        cx.notify();
+                    }
+                    if this.zone.focused {
+                        this.zone.focused = false;
                         cx.notify();
                     }
                     if this.smtp.focused
@@ -9210,10 +9235,10 @@ fn event_field_display(event: &Event, field: &str, now: DateTime<Utc>) -> String
     match field {
         "occurred_at" => format!(
             "{} · {}",
-            format::format_exact(&event.occurred_at),
+            format::format_exact_detail(&event.occurred_at),
             format::format_relative(&event.occurred_at, now)
         ),
-        "received_at" => format::format_exact(&event.received_at),
+        "received_at" => format::format_exact_detail(&event.received_at),
         "database_name" if event.database_name.is_none() => "nivel de servidor".to_string(),
         "outcome" => if event.success { "éxito" } else { "fallido" }.to_string(),
         "client_host" | "application_name" | "object_name"

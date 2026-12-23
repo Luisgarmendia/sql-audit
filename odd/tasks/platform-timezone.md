@@ -13,7 +13,7 @@ Builds on `odd/tasks/reports-hardening.md` (reports already accept `timezone`).
 ## Tasks
 - [x] T1 S1-S3, S6 server - worker - commit:
 - [x] T2 S4 web - worker - commit:
-- [ ] T3 S5 desktop - worker - commit:
+- [x] T3 S5 desktop - worker - commit:
 - [ ] T4 visual check and release
 
 ## Log

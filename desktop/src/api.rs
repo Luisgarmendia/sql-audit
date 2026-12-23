@@ -13,6 +13,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{json, Map, Value};
 use ureq::rustls;
 
+use crate::format;
 use crate::logging;
 
 pub const DEFAULT_API_BASE: &str = "http://127.0.0.1:8080";
@@ -4193,6 +4194,86 @@ pub fn fetch_storage(base: &str, token: &str, tls: &TlsConfig) -> Result<Storage
     get_json(&agent, base, token, storage_path())
 }
 
+const TIMEZONE_SETTING_PATH: &str = "/api/settings/timezone";
+
+/// `GET`/`PUT /api/settings/timezone`.
+#[derive(Deserialize)]
+struct ZoneAnswer {
+    timezone: String,
+    periods: Vec<ZonePeriod>,
+}
+
+#[derive(Deserialize)]
+struct ZonePeriod {
+    from: String,
+    offset_seconds: i64,
+}
+
+impl ZoneAnswer {
+    fn zone(self) -> Result<format::Zone, String> {
+        let periods = self
+            .periods
+            .iter()
+            .map(|period| Some((format::parse_time(&period.from)?, period.offset_seconds)))
+            .collect::<Option<Vec<_>>>();
+        periods
+            .and_then(|periods| format::Zone::new(self.timezone, periods))
+            .ok_or_else(|| "Respuesta no válida de la zona horaria".to_string())
+    }
+}
+
+/// The platform zone; `None` from a server without the setting (404).
+pub fn fetch_platform_zone(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+) -> Result<Option<format::Zone>, FetchError> {
+    let agent = tls.agent(Duration::from_secs(8));
+    match request_json::<ZoneAnswer>("GET", &agent, base, token, TIMEZONE_SETTING_PATH) {
+        Ok(answer) => answer.zone().map(Some).map_err(FetchError::Other),
+        Err((_, Some(404))) => Ok(None),
+        Err((error, _)) => Err(error),
+    }
+}
+
+/// Saves the platform zone (admin only) and returns it.
+pub fn update_platform_zone(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    name: &str,
+) -> Result<format::Zone, String> {
+    let body = json!({ "timezone": name });
+    let bytes = send_request(
+        base,
+        token,
+        tls,
+        "PUT",
+        TIMEZONE_SETTING_PATH,
+        Some(&body),
+        ACTION_TIMEOUT,
+    )?;
+    serde_json::from_slice::<ZoneAnswer>(&bytes)
+        .map_err(|err| format!("Respuesta no válida de la zona horaria: {err}"))?
+        .zone()
+}
+
+/// One zone of `GET /api/timezones`, with its offset at that moment.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ZoneOption {
+    pub name: String,
+    pub offset_seconds: i64,
+}
+
+pub fn fetch_time_zones(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+) -> Result<Vec<ZoneOption>, FetchError> {
+    let agent = tls.agent(Duration::from_secs(8));
+    get_json(&agent, base, token, "/api/timezones")
+}
+
 /// Largest "días en caliente" value the control plane accepts.
 pub const MAX_RETENTION_DAYS: i64 = 3650;
 
@@ -7859,6 +7940,22 @@ mod update_check_tests {
     use std::io::{Read, Write};
 
     /// Serves one canned answer per connection and returns each request line.
+    fn request_complete(request: &[u8]) -> bool {
+        let text = String::from_utf8_lossy(request);
+        let Some((head, body)) = text.split_once("\r\n\r\n") else {
+            return false;
+        };
+        let length = head
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())?
+            })
+            .unwrap_or(0);
+        body.len() >= length
+    }
+
     fn serve(answers: Vec<(u16, &'static str)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -7870,7 +7967,16 @@ mod update_check_tests {
                     .set_read_timeout(Some(Duration::from_secs(5)))
                     .unwrap();
                 let mut buf = [0u8; 4096];
-                let n = stream.read(&mut buf).unwrap();
+                // The whole request, body included: closing with unread
+                // bytes resets the connection.
+                let mut n = stream.read(&mut buf).unwrap();
+                while !request_complete(&buf[..n]) {
+                    let more = stream.read(&mut buf[n..]).unwrap();
+                    if more == 0 {
+                        break;
+                    }
+                    n += more;
+                }
                 let text = String::from_utf8_lossy(&buf[..n]).to_string();
                 lines.push(text.lines().next().unwrap_or("").to_string());
                 let response = format!(
@@ -7916,6 +8022,56 @@ Connection: close
                 "GET /api/update HTTP/1.1"
             ]
         );
+    }
+
+    #[test]
+    fn the_platform_zone_is_read_saved_and_absent_on_an_older_server() {
+        const ZONE: &str = r#"{"timezone":"America/Tegucigalpa","offsets_from":"2000-01-01T00:00:00Z","offsets_to":"2029-01-01T00:00:00Z","periods":[{"from":"2000-01-01T00:00:00Z","offset_seconds":-21600,"abbreviation":"CST"}]}"#;
+        let tls = TlsConfig::default();
+        let expected = format::Zone::new(
+            "America/Tegucigalpa",
+            vec![(format::parse_time("2000-01-01T00:00:00Z").unwrap(), -21600)],
+        )
+        .unwrap();
+        let (base, server) = serve(vec![(200, ZONE)]);
+        assert_eq!(
+            fetch_platform_zone(&base, "tok", &tls).unwrap(),
+            Some(expected.clone())
+        );
+        assert_eq!(
+            server.join().unwrap(),
+            vec!["GET /api/settings/timezone HTTP/1.1"]
+        );
+        let (base, _server) = serve(vec![(404, r#"{"error":"not found"}"#)]);
+        assert_eq!(fetch_platform_zone(&base, "tok", &tls).unwrap(), None);
+        let (base, _server) = serve(vec![(500, r#"{"error":"boom"}"#)]);
+        assert!(fetch_platform_zone(&base, "tok", &tls).is_err());
+
+        let (base, server) = serve(vec![(200, ZONE)]);
+        assert_eq!(
+            update_platform_zone(&base, "tok", &tls, "America/Tegucigalpa"),
+            Ok(expected)
+        );
+        assert_eq!(
+            server.join().unwrap(),
+            vec!["PUT /api/settings/timezone HTTP/1.1"]
+        );
+        let (base, _server) = serve(vec![(
+            400,
+            r#"{"error":"timezone must be a valid IANA time zone"}"#,
+        )]);
+        let error = update_platform_zone(&base, "tok", &tls, "Nope").unwrap_err();
+        assert!(error.contains("valid IANA time zone"), "{error}");
+
+        let (base, server) = serve(vec![(200, r#"[{"name":"UTC","offset_seconds":0}]"#)]);
+        assert_eq!(
+            fetch_time_zones(&base, "tok", &tls).unwrap(),
+            vec![ZoneOption {
+                name: "UTC".to_string(),
+                offset_seconds: 0
+            }]
+        );
+        assert_eq!(server.join().unwrap(), vec!["GET /api/timezones HTTP/1.1"]);
     }
 
     #[test]

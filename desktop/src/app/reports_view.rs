@@ -18,7 +18,7 @@ pub(super) const FIELD_TIMEZONE: usize = 3;
 pub(super) const FIELD_DBA: usize = 4;
 pub(super) const FIELD_SUBJECT: usize = 5;
 
-/// Zone of report requests until the user types another; always sent.
+/// Zone of report requests with a server without the platform setting.
 pub(super) const DEFAULT_TIMEZONE: &str = "America/Tegucigalpa";
 
 pub(super) const PRINCIPAL_PLACEHOLDER: &str = "ej. User_Dev_02 o User_Dev_*";
@@ -490,6 +490,9 @@ pub(super) struct ReportsState {
     pub(super) principal_draft_edit: EditState,
     /// Focused `FieldId::Report` slot, if any.
     pub(super) focused: Option<usize>,
+    /// The platform zone, and the default custom days computed with it.
+    pub(super) platform_zone: String,
+    default_days: (String, String),
     /// Zone applied to the queries, and its typed draft.
     pub(super) timezone: String,
     pub(super) timezone_draft: String,
@@ -526,6 +529,8 @@ impl ReportsState {
         Self {
             tab: ReportTab::default(),
             range: ReportRange::default(),
+            platform_zone: DEFAULT_TIMEZONE.to_string(),
+            default_days: (custom_from.clone(), custom_to.clone()),
             custom_from,
             custom_from_edit: EditState::default(),
             custom_to,
@@ -561,6 +566,26 @@ impl ReportsState {
             error: None,
             generation: 0,
         }
+    }
+
+    /// Takes the platform zone as the default. A zone typed here and custom
+    /// days the user changed stay. True when the reports must be read again.
+    pub(super) fn follow_zone(&mut self, zone: &str, now: DateTime<Utc>) -> bool {
+        let previous = std::mem::replace(&mut self.platform_zone, zone.to_string());
+        let days = default_custom_days(now);
+        if (&self.custom_from, &self.custom_to) == (&self.default_days.0, &self.default_days.1) {
+            (self.custom_from, self.custom_to) = days.clone();
+        }
+        self.default_days = days;
+        if self.timezone != previous || previous == zone {
+            return false;
+        }
+        if self.timezone_draft == previous {
+            self.timezone_draft = zone.to_string();
+        }
+        self.timezone = zone.to_string();
+        self.invalidate();
+        true
     }
 
     /// Query of the active tab; errors are the custom range validation.
@@ -663,7 +688,7 @@ impl ReportsState {
             FIELD_FROM | FIELD_TO => self.invalidate(),
             FIELD_TIMEZONE => {
                 let applied = normalize_principal(&self.timezone_draft)
-                    .unwrap_or_else(|| DEFAULT_TIMEZONE.to_string());
+                    .unwrap_or_else(|| self.platform_zone.clone());
                 self.timezone_draft = applied.clone();
                 self.timezone_edit = EditState::default();
                 if self.timezone != applied {
@@ -831,10 +856,13 @@ pub(super) fn truncation_notice(report: &api::PrincipalReport) -> Option<String>
     })
 }
 
-/// The last seven days of the default zone, to start a custom range with.
-/// Tegucigalpa is always UTC-6, so no time zone database is needed for it.
+/// The last seven days of the platform zone, to start a custom range with.
+/// Before it is known, those of Tegucigalpa, which is always UTC-6.
 pub(super) fn default_custom_days(now: DateTime<Utc>) -> (String, String) {
-    let today = (now - chrono::Duration::hours(6)).date_naive();
+    let today = match format::zone_name() {
+        Some(_) => format::local_time(now).date(),
+        None => (now - chrono::Duration::hours(6)).date_naive(),
+    };
     (
         date_text(today - chrono::Duration::days(6)),
         date_text(today),
@@ -3248,6 +3276,34 @@ mod tests {
             default_custom_days(now),
             ("2026-05-14".to_string(), "2026-05-20".to_string())
         );
+    }
+
+    #[test]
+    fn reports_start_from_the_platform_zone_and_keep_a_typed_one() {
+        // 03:00 on May 21 in Madrid.
+        let now = format::parse_time("2026-05-21T01:00:00Z").unwrap();
+        let periods = vec![(format::parse_time("2026-03-29T01:00:00Z").unwrap(), 7200)];
+        format::set_zone(format::Zone::new("Europe/Madrid", periods));
+        let mut state = ReportsState::new();
+        assert!(state.follow_zone("Europe/Madrid", now));
+        assert_eq!(state.timezone, "Europe/Madrid");
+        assert_eq!(state.timezone_draft, "Europe/Madrid");
+        assert_eq!(
+            (state.custom_from.as_str(), state.custom_to.as_str()),
+            ("2026-05-15", "2026-05-21")
+        );
+        assert!(!state.follow_zone("Europe/Madrid", now));
+        // A typed zone and typed days outlive a change of the setting.
+        state.timezone_draft = "UTC".to_string();
+        state.apply_field(FIELD_TIMEZONE);
+        state.custom_from = "2026-01-01".to_string();
+        assert!(!state.follow_zone("America/New_York", now));
+        assert_eq!(state.timezone, "UTC");
+        assert_eq!(state.custom_from, "2026-01-01");
+        // Clearing the field goes back to the setting.
+        state.clear_field(FIELD_TIMEZONE);
+        assert_eq!(state.timezone, "America/New_York");
+        format::set_zone(None);
     }
 
     #[test]

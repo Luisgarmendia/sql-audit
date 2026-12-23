@@ -58,8 +58,11 @@ impl ControlPlane {
         self.smtp.blur();
         self.channels.focused = false;
         self.ldap.focus(ldap::ENABLED);
-        self.scroll[View::Settings.index()]
-            .scroll_to_item(SECTION_CHILD + usize::from(self.storage_error.is_some()));
+        self.scroll[View::Settings.index()].scroll_to_item(
+            SECTION_CHILD
+                + usize::from(self.storage_error.is_some())
+                + usize::from(format::zone_name().is_some()),
+        );
         cx.notify();
     }
 

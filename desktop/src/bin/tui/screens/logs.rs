@@ -44,18 +44,7 @@ pub fn logs_path(filter: &LogsFilter, before: Option<&str>) -> String {
 /// Timestamp of a line: the numeric millis when present, the RFC 3339 text
 /// otherwise, and a dash when the API sent neither.
 pub fn entry_time_label(entry: &AgentLogEntry) -> String {
-    if entry.timestamp_unix_ms > 0 {
-        if let Some(time) =
-            chrono::DateTime::<chrono::Utc>::from_timestamp_millis(entry.timestamp_unix_ms)
-        {
-            return time.format("%m-%d %H:%M:%S").to_string();
-        }
-    }
-    if entry.timestamp.trim().is_empty() {
-        "—".to_string()
-    } else {
-        format::format_exact(&entry.timestamp)
-    }
+    format::format_log_time(entry.timestamp_unix_ms, &entry.timestamp)
 }
 
 #[derive(Debug, Clone)]
@@ -213,7 +202,10 @@ pub fn render(frame: &mut Frame, area: Rect, state: &LogsState, theme: UiTheme) 
         .borders(Borders::ALL)
         .border_style(theme.title())
         .title(Span::styled(
-            format!(" Registros de agentes · {instance} "),
+            format!(
+                " Registros de agentes · {instance} · horas: {} ",
+                format::zone_label()
+            ),
             theme.title(),
         ));
     let inner = block.inner(area);
