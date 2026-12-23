@@ -82,6 +82,28 @@ if [ "$CHECK" -eq 1 ]; then
     fi
 fi
 
+# Never replace a newer installed agent with an older one. The version is read from the
+# binaries as data; neither is executed. A binary without the mark is older than any
+# that has it.
+agent_version() {
+    if [ -f "$1" ] && [ ! -L "$1" ]; then
+        LC_ALL=C grep -a -o 'sqlaudit-agent-version=v\{0,1\}[0-9][0-9A-Za-z.+-]*;' "$1" | head -n 1 | sed -e 's/^[^=]*=v\{0,1\}//' -e 's/[+;].*$//'
+    fi
+}
+# Succeeds when version $1 is newer than $2 (a prerelease is older than its release).
+is_newer() {
+    awk -v a="$1" -v b="$2" 'function key(v, k) { split(v, k, /[.-]/); k[4] = index(v, "-") ? 0 : 1 }
+        BEGIN { key(a, x); key(b, y); for (i = 1; i <= 4; i++) { if (x[i] + 0 > y[i] + 0) exit 0; if (x[i] + 0 < y[i] + 0) exit 1 } exit 1 }'
+}
+installed_version=$(agent_version "$INSTALL_DIR/$BINARY_NAME")
+if [ -n "$installed_version" ]; then
+    bundle_version=$(agent_version "$BUNDLE_DIR/$BINARY_NAME")
+    if [ -z "$bundle_version" ] || is_newer "$installed_version" "$bundle_version"; then
+        echo "the installed agent is version $installed_version, newer than this bundle (${bundle_version:-unknown}); nothing was changed" >&2
+        exit 1
+    fi
+fi
+
 if ! id -u "$SERVICE_USER" >/dev/null 2>&1; then
     useradd --system --home-dir "$INSTALL_DIR" --shell /usr/sbin/nologin "$SERVICE_USER"
 fi
@@ -356,6 +378,28 @@ if ($Check) {
     & (Join-Path $BundleDir $BinaryName) --config (Join-Path $BundleDir 'agent.conf') --check
     if ($LASTEXITCODE -ne 0) { throw "agent --check failed with exit code $LASTEXITCODE" }
 }
+
+# Never replace a newer installed agent with an older one. The version is read from the
+# binaries as data; neither is executed. A binary without the mark is older than any
+# that has it.
+function Get-AgentVersion([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+    $text = [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($Path))
+    $m = [regex]::Match($text, 'sqlaudit-agent-version=v?((\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?)(\+[0-9A-Za-z.-]+)?;')
+    if (-not $m.Success) { return $null }
+    $release = 1
+    if ($m.Groups[5].Success) { $release = 0 }
+    $key = [version]('{0}.{1}.{2}.{3}' -f $m.Groups[2].Value, $m.Groups[3].Value, $m.Groups[4].Value, $release)
+    return @{ Text = $m.Groups[1].Value; Key = $key }
+}
+$installed = Get-AgentVersion $InstallBinary
+if ($installed) {
+    $bundled = Get-AgentVersion (Join-Path $BundleDir $BinaryName)
+    if (-not $bundled -or $installed.Key -gt $bundled.Key) {
+        throw "the installed agent is version $($installed.Text), newer than this bundle; nothing was changed"
+    }
+}
+# end of the version guard
 
 # Stop and remove only THIS instance's previous service so the binary can be replaced.
 if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {

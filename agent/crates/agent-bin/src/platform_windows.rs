@@ -3,6 +3,7 @@
 use crate::command;
 use crate::install::run_checked;
 use crate::plan::{self, Naming, RegValue};
+use crate::winacl;
 use anyhow::{bail, Context, Result};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -94,17 +95,29 @@ fn wait_for(svc: &Service, want: ServiceState) -> Result<bool> {
 
 /// Restricts `dir` to SYSTEM and Administrators, inheritance removed.
 pub fn restrict_dir(dir: &Path) -> Result<()> {
-    for args in plan::restrict_commands(&dir.to_string_lossy()) {
-        run_checked("icacls.exe", &args)
-            .with_context(|| format!("restricting access to {}", dir.display()))?;
+    let runs = plan::restrict_commands(&dir.to_string_lossy());
+    let last = runs.len() - 1;
+    for (i, args) in runs.iter().enumerate() {
+        let run = run_checked("icacls.exe", args)
+            .with_context(|| format!("restricting access to {}", dir.display()));
+        match run {
+            // Taking ownership and resetting harden where possible; only the grant is
+            // required, so an existing agent can always be updated.
+            Err(e) if i < last => eprintln!("warning: {e:#}"),
+            other => {
+                other?;
+            }
+        }
     }
-    // Restricting the folder is not enough when a parent lets others replace it.
-    crate::winacl::require_admin_only(dir, None)
+    Ok(())
 }
 
 /// Files inherit the restricted directory ACL, except the host key of the encrypted SQL
 /// password (S5): it gets its own explicit ACL, SYSTEM and Administrators only, no inheritance.
 pub fn harden_file(path: &Path, _executable: bool) -> Result<()> {
+    if let Err(e) = run_checked("icacls.exe", &plan::owner_args(&path.to_string_lossy())) {
+        eprintln!("warning: {e:#}");
+    }
     if path.file_name() != Some(agent_core::KEY_FILE_NAME.as_ref()) {
         return Ok(());
     }
@@ -119,6 +132,27 @@ pub fn harden_file(path: &Path, _executable: bool) -> Result<()> {
     run_checked("icacls.exe", &args)
         .with_context(|| format!("restricting access to {}", path.display()))?;
     Ok(())
+}
+
+/// Who besides administrators can change the agent in `dir`. Read-only.
+pub fn location_findings(dir: &Path, exe: Option<&Path>) -> Result<Vec<winacl::Finding>> {
+    winacl::findings(dir, exe)
+}
+
+/// After a self-update (the service runs as SYSTEM): hardens the agent folder where
+/// possible and returns what is still unsafe. It never stops the agent.
+pub fn harden_install(exe: &Path) -> Option<String> {
+    let dir = exe.parent()?;
+    let looked = location_findings(dir, Some(exe));
+    if matches!(&looked, Ok(found) if found.is_empty()) || !dir.join(plan::CONF_NAME).is_file() {
+        return winacl::location_warning(looked);
+    }
+    for result in [restrict_dir(dir), harden_file(exe, true)] {
+        if let Err(e) = result {
+            eprintln!("warning: {e:#}");
+        }
+    }
+    winacl::location_warning(location_findings(dir, Some(exe)))
 }
 
 /// Stops `svc` when it is running and waits for it to be Stopped.
