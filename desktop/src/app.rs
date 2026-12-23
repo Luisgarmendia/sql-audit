@@ -44,6 +44,7 @@ mod instance_help;
 mod ldap_view;
 mod logs_view;
 mod noise_view;
+mod reports_view;
 mod scripts_view;
 pub mod sidebar;
 mod smtp_view;
@@ -107,6 +108,8 @@ pub enum View {
     /// Agent logs. Appended so the existing selection/scroll slots keep their
     /// index; the sidebar still shows it right under Agentes.
     Logs,
+    /// Management reports (S8). Appended for the same reason.
+    Reports,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -219,6 +222,7 @@ enum Picker {
     LogInstance,
     LogLevel,
     LogLimit,
+    ReportInstance,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -238,6 +242,7 @@ enum PickerValue {
     LogInstance(Option<String>),
     LogLevel(logs_view::LogLevelFilter),
     LogLimit(usize),
+    ReportInstance(Option<String>),
 }
 
 #[derive(Clone, Debug)]
@@ -276,6 +281,7 @@ fn picker_id(picker: Picker) -> String {
         Picker::LogInstance => "log-instance".to_string(),
         Picker::LogLevel => "log-level".to_string(),
         Picker::LogLimit => "log-limit".to_string(),
+        Picker::ReportInstance => "report-instance".to_string(),
     }
 }
 
@@ -1367,10 +1373,13 @@ enum PendingSave {
     IncidentEvents {
         incident_id: String,
     },
+    ReportExport {
+        path: String,
+    },
 }
 
 impl View {
-    pub const ALL: [View; 9] = [
+    pub const ALL: [View; 10] = [
         View::Dashboard,
         View::Audit,
         View::Instances,
@@ -1380,6 +1389,7 @@ impl View {
         View::Alarms,
         View::Noise,
         View::Settings,
+        View::Reports,
     ];
 
     pub fn index(self) -> usize {
@@ -1394,6 +1404,7 @@ impl View {
             View::Noise => 7,
             View::Settings => 8,
             View::Logs => 9,
+            View::Reports => 10,
         }
     }
 
@@ -1408,17 +1419,28 @@ impl View {
             View::Noise => "Ruido / Exclusiones",
             View::Settings => "Ajustes",
             View::Logs => "Registros de agentes",
+            View::Reports => "Informes",
         }
     }
 
-    /// Number key of this view: its 1-based position in `View::ALL`.
+    /// Number key of this view: its 1-based position in `View::ALL`. Only
+    /// single digits exist as keys, so a view past the ninth has none.
     pub fn shortcut(self) -> String {
-        let position = View::ALL.iter().position(|view| *view == self);
-        (position.unwrap_or(0) + 1).to_string()
+        let Some(position) = View::ALL.iter().position(|view| *view == self) else {
+            return String::new();
+        };
+        if position < 9 {
+            (position + 1).to_string()
+        } else {
+            String::new()
+        }
     }
 
     /// The view whose number key is `key`, using the `View::ALL` order.
     pub fn from_shortcut(key: &str) -> Option<View> {
+        if key.len() != 1 {
+            return None;
+        }
         let number: usize = key.parse().ok()?;
         View::ALL.get(number.checked_sub(1)?).copied()
     }
@@ -1758,7 +1780,7 @@ pub struct ControlPlane {
     update_apply: UpdateApplyState,
     installer_save: InstallerSaveState,
     agent_updates: HashMap<String, AgentUpdateState>,
-    selected: [usize; 10],
+    selected: [usize; 11],
     expanded_event: Option<String>,
     event_detail: Option<EventDetailState>,
     detail_scroll: ScrollHandle,
@@ -1778,7 +1800,7 @@ pub struct ControlPlane {
     field_drag: Option<FieldId>,
     dropdown: dropdown::Dropdown<Picker>,
     focus_handle: FocusHandle,
-    scroll: [ScrollHandle; 10],
+    scroll: [ScrollHandle; 11],
     fetch_generation: u64,
     dashboard: Option<Dashboard>,
     dashboard_range: DashRange,
@@ -1816,6 +1838,7 @@ pub struct ControlPlane {
     instance_detail_generation: u64,
     noise: noise_view::NoiseState,
     logs: logs_view::LogsState,
+    reports: reports_view::ReportsState,
     tables: tables_view::TablesState,
     scripts: Option<scripts_view::ScriptsState>,
     revoke_form: Option<certificates::RevokeForm>,
@@ -1874,7 +1897,7 @@ impl ControlPlane {
             update_apply: UpdateApplyState::default(),
             installer_save: InstallerSaveState::default(),
             agent_updates: HashMap::new(),
-            selected: [0; 10],
+            selected: [0; 11],
             expanded_event: None,
             event_detail: None,
             detail_scroll: ScrollHandle::new(),
@@ -1927,6 +1950,7 @@ impl ControlPlane {
             instance_detail_generation: 0,
             noise: noise_view::NoiseState::new(),
             logs: logs_view::LogsState::new(),
+            reports: reports_view::ReportsState::new(),
             tables: tables_view::TablesState::new(),
             scripts: None,
             revoke_form: None,
@@ -2462,6 +2486,9 @@ impl ControlPlane {
         if self.view == View::Logs {
             self.fetch_logs(logs_view::LogsFetch::Latest, cx);
         }
+        if self.view == View::Reports {
+            self.refresh_reports(cx);
+        }
         self.fetch_generation = self.fetch_generation.wrapping_add(1);
         let generation = self.fetch_generation;
         if let Some(error) = &self.startup_error {
@@ -2664,8 +2691,9 @@ impl ControlPlane {
                 0,
                 0,
                 self.logs.items().len(),
+                self.reports.row_count(),
             ],
-            None => [0; 10],
+            None => [0; 11],
         };
         for (slot, count) in self.selected.iter_mut().zip(counts) {
             *slot = (*slot).min(count.saturating_sub(1));
@@ -2699,6 +2727,7 @@ impl ControlPlane {
         };
         match self.view {
             View::Dashboard | View::Noise | View::Settings | View::Logs => 0,
+            View::Reports => self.reports.row_count(),
             View::Audit => snapshot.events.items.len(),
             View::Instances => snapshot.instances.len(),
             View::Databases => self.tables.visible_row_count(&snapshot.databases),
@@ -2825,7 +2854,8 @@ impl ControlPlane {
             | View::Alarms
             | View::Noise
             | View::Settings
-            | View::Logs => self.select_row(view, index, cx),
+            | View::Logs
+            | View::Reports => self.select_row(view, index, cx),
         }
     }
 
@@ -2899,6 +2929,7 @@ impl ControlPlane {
                 };
                 self.toggle_agent_detail(id, cx);
             }
+            View::Reports => self.activate_report_row(cx),
             View::Dashboard | View::Alarms | View::Noise | View::Settings | View::Logs => {}
         }
     }
@@ -3210,7 +3241,7 @@ impl ControlPlane {
             self.label_focused = false;
             self.statement_focused = false;
             self.dropdown.close();
-            self.selected = [0; 10];
+            self.selected = [0; 11];
             self.filters_changed(cx);
         }
     }
@@ -3241,6 +3272,11 @@ impl ControlPlane {
             if previous == View::Agents {
                 self.agents_filter = None;
                 self.expanded_agent = None;
+            }
+            if previous == View::Reports && view != View::Reports {
+                // Drop an in-flight report answer and the field focus.
+                self.reports.generation = self.reports.generation.wrapping_add(1);
+                self.reports.focused = None;
             }
             self.smtp.close();
             self.ldap.close();
@@ -3275,6 +3311,9 @@ impl ControlPlane {
                 self.open_logs(cx);
             } else if previous == View::Logs {
                 self.cancel_logs_auto_refresh();
+            }
+            if view == View::Reports {
+                self.refresh_reports(cx);
             }
             cx.notify();
         }
@@ -3376,6 +3415,18 @@ impl ControlPlane {
             }
             Picker::LogLevel => logs_view::level_picker_options(),
             Picker::LogLimit => logs_view::limit_picker_options(),
+            Picker::ReportInstance => {
+                let instances = self
+                    .snapshot
+                    .as_ref()
+                    .map(|snapshot| snapshot.instances.as_slice())
+                    .unwrap_or(&[]);
+                instance_picker_options(
+                    self.reports.instance.as_ref(),
+                    instances,
+                    PickerValue::ReportInstance,
+                )
+            }
         }
     }
 
@@ -3476,6 +3527,7 @@ impl ControlPlane {
             Picker::LogInstance => PickerValue::LogInstance(self.logs.filter.instance.clone()),
             Picker::LogLevel => PickerValue::LogLevel(self.logs.filter.level),
             Picker::LogLimit => PickerValue::LogLimit(self.logs.filter.limit),
+            Picker::ReportInstance => PickerValue::ReportInstance(self.reports.instance.clone()),
         }
     }
 
@@ -3662,6 +3714,10 @@ impl ControlPlane {
                 self.logs_filter_changed(cx);
                 return;
             }
+            (Picker::ReportInstance, PickerValue::ReportInstance(instance)) => {
+                self.set_report_instance(instance, cx);
+                return;
+            }
             _ => {
                 cx.notify();
                 return;
@@ -3809,6 +3865,9 @@ impl ControlPlane {
             return;
         }
         if self.view == View::Logs && self.logs_key(event, cx) {
+            return;
+        }
+        if self.view == View::Reports && self.reports_key(event, cx) {
             return;
         }
         if self.view == View::Settings && self.backup_form.is_some() {
@@ -4817,6 +4876,9 @@ impl ControlPlane {
             PendingSave::PlatformInstaller { bytes } => {
                 self.start_platform_installer_save(bytes, path, cx);
             }
+            PendingSave::ReportExport { path: report_path } => {
+                self.start_report_export(report_path, path, cx);
+            }
         }
     }
 
@@ -5643,6 +5705,8 @@ impl ControlPlane {
             container = container.child(self.render_settings(now, cx));
         } else if self.view == View::Logs {
             container = container.child(self.render_logs(now, cx));
+        } else if self.view == View::Reports {
+            container = container.child(self.render_reports(now, cx));
         } else if let Some(error) = &self.error {
             container = container.child(render_error_state(error));
         } else if let Some(snapshot) = &self.snapshot {
@@ -5656,6 +5720,7 @@ impl ControlPlane {
                 View::Noise => self.render_noise(now, cx),
                 View::Settings => self.render_settings(now, cx),
                 View::Logs => self.render_logs(now, cx),
+                View::Reports => self.render_reports(now, cx),
             });
         } else {
             container = container.child(render_loading_state(&self.api_base));
@@ -7880,6 +7945,9 @@ impl ControlPlane {
             View::Logs => {
                 "j/k fila · g/G inicio/fin · RePág/AvPág página · r actualizar · Esc limpia filtros · F2 tema · 1-9 vistas · Ctrl+B panel · q salir"
             }
+            View::Reports => {
+                "Tab pestaña · t rango · i instancia · j/k fila · Enter abrir registro · n nueva decisión · c CSV · p PDF · r actualizar · F2 tema · Ctrl+B panel · q salir"
+            }
         }
     }
 
@@ -7911,6 +7979,8 @@ impl ControlPlane {
             "vista: ajustes · almacenamiento".to_string()
         } else if self.view == View::Logs {
             format!("{} · {row}", self.logs.status_line())
+        } else if self.view == View::Reports {
+            format!("{} · {row}", self.reports.status_line())
         } else if self.view == View::Databases {
             format!(
                 "{} · {row}",
@@ -11888,9 +11958,10 @@ mod tests {
 
     #[test]
     fn key_hints_reference_the_full_view_range() {
-        // Build the strings so this test never matches itself.
-        let last = View::ALL.len();
-        assert_eq!(last, 9);
+        // Build the strings so this test never matches itself. Only single
+        // digits are keys, so the typable range ends at 9 even with more views.
+        let last = 9;
+        assert!(View::ALL.len() > last);
         let stale = format!("1-{}", last - 1);
         let source = include_str!("app.rs");
         let stale_hints: Vec<_> = source
@@ -11922,14 +11993,21 @@ mod tests {
     fn nav_shortcuts_follow_position_in_view_all() {
         for (position, view) in View::ALL.into_iter().enumerate() {
             let key = (position + 1).to_string();
-            assert_eq!(view.shortcut(), key);
-            assert_eq!(View::from_shortcut(&key), Some(view));
+            if position < 9 {
+                assert_eq!(view.shortcut(), key);
+                assert_eq!(View::from_shortcut(&key), Some(view));
+            } else {
+                // Past the ninth view there is no single-digit key.
+                assert_eq!(view.shortcut(), "");
+                assert_eq!(View::from_shortcut(&key), None);
+            }
         }
         assert_eq!(View::from_shortcut("0"), None);
         assert_eq!(View::from_shortcut("10"), None);
         assert_eq!(View::from_shortcut("x"), None);
         assert_eq!(View::from_shortcut("6"), Some(View::Logs));
         assert_eq!(View::from_shortcut("9"), Some(View::Settings));
+        assert_eq!(View::Reports.shortcut(), "");
     }
 
     #[test]
