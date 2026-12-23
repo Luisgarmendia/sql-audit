@@ -1237,3 +1237,71 @@ func TestRootServesAppShellAndStaticAssets(t *testing.T) {
 		}
 	}
 }
+
+func TestEventDetailPartsAndListMarker(t *testing.T) {
+	h, st := newTestHandler(t)
+	at := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
+	insert := func(id, session string, seq uint64, at time.Time, stmt *string) {
+		t.Helper()
+		e := store.Event{
+			ID: id, OccurredAt: at, ReceivedAt: at, InstanceID: "i1", Engine: "sql_server",
+			Category: "dml", Action: "SELECT", Principal: "p", Success: true, Severity: "info",
+			SessionID: session, SequenceNo: seq, Raw: "{}", Statement: stmt,
+		}
+		if err := st.Insert(context.Background(), e); err != nil {
+			t.Fatalf("insert %s: %v", id, err)
+		}
+	}
+	insert("p1", "s1", 1, at, strPtr("SELECT *"))
+	insert("p2", "s1", 2, at, strPtr("FROM t"))
+	insert("p3", "s1", 3, at, strPtr("WHERE x = 1"))
+	insert("solo", "s2", 4, at, strPtr("single statement"))
+
+	var detail struct {
+		Parts []struct {
+			ID         string  `json:"id"`
+			SequenceNo uint64  `json:"sequence_no"`
+			Statement  *string `json:"statement"`
+			IsThis     bool    `json:"is_this"`
+		} `json:"parts"`
+		JoinedStatement string `json:"joined_statement"`
+	}
+	rec := get(t, h, "/api/events/p2")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("detail = %d %s", rec.Code, rec.Body)
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Parts) != 3 || detail.JoinedStatement != "SELECT *\nFROM t\nWHERE x = 1" {
+		t.Fatalf("detail parts = %+v joined %q", detail.Parts, detail.JoinedStatement)
+	}
+	for i, p := range detail.Parts {
+		if p.ID != []string{"p1", "p2", "p3"}[i] || p.SequenceNo != uint64(i+1) || p.Statement == nil {
+			t.Fatalf("part %d = %+v", i, p)
+		}
+		if p.IsThis != (p.ID == "p2") {
+			t.Fatalf("part %s is_this = %v", p.ID, p.IsThis)
+		}
+	}
+
+	var single struct {
+		Parts           []json.RawMessage `json:"parts"`
+		JoinedStatement string            `json:"joined_statement"`
+	}
+	if err := json.Unmarshal(get(t, h, "/api/events/solo").Body.Bytes(), &single); err != nil {
+		t.Fatal(err)
+	}
+	if len(single.Parts) != 1 || single.JoinedStatement != "single statement" {
+		t.Fatalf("single parts = %d joined %q", len(single.Parts), single.JoinedStatement)
+	}
+
+	page := decodePage(t, get(t, h, "/api/events").Body.Bytes())
+	marked := map[string]bool{}
+	for _, item := range page.Items {
+		marked[item["id"].(string)] = item["split_part"] == true
+	}
+	if !marked["p1"] || !marked["p2"] || !marked["p3"] || marked["solo"] {
+		t.Fatalf("split markers = %v, want p1,p2,p3 only", marked)
+	}
+}
