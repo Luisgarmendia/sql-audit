@@ -281,6 +281,8 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   detail rule; absent when unset. On `PUT` an omitted field keeps the stored
   value, `null` removes it and an object replaces it. Semantics, validation
   and late events: [alert catalog](../features/alert-catalog/README.md#rule-conditions).
+  The `massread` template is listed, previewed and activated only once an
+  instance has sent row counts (otherwise absent, 404).
 - **Rule shape.** `alarmRuleResponse`: `id`, `name`, `filter`, `group_by`,
   `threshold`, `window_seconds`, `silence_minutes`, `notify_channel`,
   `notify_target`, `channels`, `enabled`, `created_at`, and `template_key`

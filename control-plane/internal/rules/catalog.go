@@ -459,10 +459,11 @@ func Catalog() []Template {
 			Name:     Localized{"Lectura o cambio masivo de filas", "Mass read or change of rows"},
 			Severity: "high",
 			Explanation: Localized{
-				"Una sola sentencia afectó o devolvió más filas que el límite. El conteo de filas lo da la auditoría; Microsoft solo lo documenta para Azure SQL Database y SQL Managed Instance, así que en SQL Server la alerta puede no dispararse nunca. El catálogo marca las instancias que no han enviado conteos.",
-				"One statement affected or returned more rows than the limit. The row count comes from the audit; Microsoft documents it only for Azure SQL Database and SQL Managed Instance, so on SQL Server the alert may never fire. The catalog marks the instances that have sent no counts.",
+				"Un lote o llamada RPC afectó o devolvió más filas que el límite. SQL Server solo envía el conteo de filas si la especificación de auditoría del servidor incluye BATCH_COMPLETED_GROUP, que los scripts generados no agregan porque registra cada lote de cada sesión.",
+				"One batch or RPC call affected or returned more rows than the limit. SQL Server sends row counts only when the server audit specification includes BATCH_COMPLETED_GROUP, which the generated scripts do not add because it records every batch of every session.",
 			},
-			Categories: by("dml"),
+			// BATCH_COMPLETED arrives as admin, RPC_COMPLETED as dml
+			Categories: by("admin", "dml"),
 			Filter:     store.AlarmFilter{Success: &succeeded},
 			GroupBy:    by("principal", "instance_id"), Threshold: 1, WindowSeconds: lateWindow,
 			RowsOver: &massRows,

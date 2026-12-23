@@ -20,6 +20,13 @@ const (
 // seen for longest are dropped.
 var maxFirstSeenPairs = 100_000
 
+// firstSeenBatch is how many stored events one activation step reads, and
+// firstSeenBudget how long one evaluation keeps taking steps.
+var (
+	firstSeenBatch  = 5_000
+	firstSeenBudget = 2 * time.Second
+)
+
 // firstLoginConds selects the events a first-seen rule learns from: the
 // successful logins with a client host that match its filter.
 func firstLoginConds(r AlarmRule) ([]string, []any) {
@@ -28,22 +35,20 @@ func firstLoginConds(r AlarmRule) ([]string, []any) {
 }
 
 // LearnFirstSeen records the principal and host pairs of the rule's logins in
-// [from, to). The first call also learns every stored login before to and
-// starts the learning period at to. A pair is marked to alert when its first
-// login is past the learning period and no stored event shows it earlier. A
-// recorded pair is never marked again, whatever arrives later.
+// [from, to). The first call starts the learning period at to and begins
+// learning the stored logins before it, in short steps that may take several
+// calls; until they are all learnt nothing else is recorded, so nothing alerts.
+// A pair is marked to alert when its first login is past the learning period
+// and no stored event shows it earlier. A recorded pair is never marked again,
+// whatever arrives later.
 func (s *Store) LearnFirstSeen(ctx context.Context, r AlarmRule, from, to time.Time) error {
 	wrap := func(err error) error { return fmt.Errorf("learn first seen of rule %s: %w", r.ID, err) }
-	var started string
-	err := s.db.QueryRowContext(ctx, `SELECT started_at FROM alarm_first_seen_state WHERE rule_id = ?`, r.ID).Scan(&started)
-	if errors.Is(err, sql.ErrNoRows) {
-		if err := s.startFirstSeen(ctx, r, to); err != nil {
-			return wrap(err)
-		}
-		return nil
-	}
+	started, done, err := s.learnStoredLogins(ctx, r, to)
 	if err != nil {
 		return wrap(err)
+	}
+	if !done {
+		return nil
 	}
 	startedAt, err := parseEventTime(started)
 	if err != nil {
@@ -102,12 +107,22 @@ func (s *Store) LearnFirstSeen(ctx context.Context, r AlarmRule, from, to time.T
 			return wrap(err)
 		}
 	}
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM alarm_first_seen WHERE rule_id = ?1 AND (principal, client_host) IN (
-		SELECT principal, client_host FROM alarm_first_seen WHERE rule_id = ?1
-		ORDER BY last_at DESC, first_at DESC LIMIT -1 OFFSET ?2)`, r.ID, maxFirstSeenPairs); err != nil {
+	if _, err := s.trimFirstSeen(ctx, r.ID); err != nil {
 		return wrap(err)
 	}
 	return nil
+}
+
+// trimFirstSeen drops up to one step of the pairs past the bound, those not
+// used for longest first, and returns how many it dropped.
+func (s *Store) trimFirstSeen(ctx context.Context, ruleID string) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM alarm_first_seen WHERE rule_id = ?1 AND (principal, client_host) IN (
+		SELECT principal, client_host FROM alarm_first_seen WHERE rule_id = ?1
+		ORDER BY last_at DESC, first_at DESC LIMIT ?2 OFFSET ?3)`, ruleID, firstSeenBatch, maxFirstSeenPairs)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // firstSeenEarlierSQL asks for a stored login of one pair before a time. It
@@ -123,32 +138,107 @@ func firstSeenEarlierArgs(r AlarmRule, principal, host, before string) []any {
 	return append([]any{principal, before, host}, args...)
 }
 
-// startFirstSeen learns the stored logins and starts the learning period, in
-// one transaction so a restart repeats all of it or none.
-func (s *Store) startFirstSeen(ctx context.Context, r AlarmRule, now time.Time) error {
+// learnStoredLogins takes steps of the activation for up to firstSeenBudget,
+// pausing between them as long as they held the write lock so that ingest gets
+// its turn. It returns when the learning period started and whether every
+// stored login has been learnt.
+func (s *Store) learnStoredLogins(ctx context.Context, r AlarmRule, now time.Time) (string, bool, error) {
+	if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO alarm_first_seen_state (rule_id, started_at, next_at)
+		SELECT ?, ?, '' WHERE NOT EXISTS (SELECT 1 FROM alarm_first_seen_state WHERE rule_id = ?)`,
+		r.ID, now.UTC().Format(timeLayout), r.ID); err != nil {
+		return "", false, err
+	}
+	begun := time.Now()
+	for {
+		var started string
+		var next sql.NullString
+		if err := s.db.QueryRowContext(ctx, `SELECT started_at, next_at FROM alarm_first_seen_state WHERE rule_id = ?`,
+			r.ID).Scan(&started, &next); err != nil {
+			return "", false, err
+		}
+		if !next.Valid {
+			return started, true, nil
+		}
+		step := time.Now()
+		if err := s.learnStep(ctx, r, next.String, started); err != nil {
+			return "", false, err
+		}
+		if time.Since(begun) >= firstSeenBudget {
+			return started, false, nil
+		}
+		select {
+		case <-ctx.Done():
+			return "", false, ctx.Err()
+		case <-time.After(time.Since(step)):
+		}
+	}
+}
+
+// learnStep learns the logins among the next firstSeenBatch stored events from
+// at, up to end, in one transaction together with the new position. After the
+// last events it trims to the bound, a step at a time, then records that the
+// learning is done.
+func (s *Store) learnStep(ctx context.Context, r AlarmRule, at, end string) error {
+	// read outside the transaction: events are only added, and a late one
+	// behind the position is caught by the check for an earlier login
+	var boundary string
+	err := s.db.QueryRowContext(ctx, `SELECT occurred_at FROM audit_events
+		WHERE occurred_at >= ? AND occurred_at < ? ORDER BY occurred_at LIMIT 1 OFFSET ?`,
+		at, end, firstSeenBatch).Scan(&boundary)
+	last := errors.Is(err, sql.ErrNoRows)
+	if err != nil && !last {
+		return err
+	}
+	upper, next := "occurred_at < ?", boundary
+	switch {
+	case last:
+		boundary, next = end, end
+	case boundary == at:
+		// more events at one instant than a step: take them all
+		t, err := parseEventTime(at)
+		if err != nil {
+			return err
+		}
+		upper, next = "occurred_at <= ?", t.Add(time.Nanosecond).Format(timeLayout)
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	at := now.UTC().Format(timeLayout)
+	// nothing is written for a rule deleted meanwhile
+	res, err := tx.ExecContext(ctx, `UPDATE alarm_first_seen_state SET next_at = ? WHERE rule_id = ? AND next_at = ?`,
+		next, r.ID, at)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return err
+	}
 	conds, args := firstLoginConds(r)
-	conds = append(conds, "occurred_at < ?")
+	conds = append(conds, "occurred_at >= ?", upper)
 	args = append([]any{r.ID}, args...)
-	args = append(args, at, maxFirstSeenPairs)
-	// the pairs used last are kept when there are more than the bound
-	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO alarm_first_seen
+	args = append(args, at, boundary)
+	// steps go forward in time, so a recorded pair keeps its first login
+	if _, err := tx.ExecContext(ctx, `INSERT INTO alarm_first_seen
 		(rule_id, principal, client_host, event_id, first_at, last_at, alert)
-		SELECT ?, lower(principal), lower(client_host), MIN(id), MIN(occurred_at), MAX(occurred_at), 0
-		FROM audit_events WHERE `+strings.Join(conds, " AND ")+`
-		GROUP BY 2, 3 ORDER BY 6 DESC LIMIT ?`, args...); err != nil {
+		SELECT ?, lower(principal), lower(client_host), id, MIN(occurred_at), MAX(occurred_at), 0
+		FROM audit_events WHERE `+strings.Join(conds, " AND ")+` GROUP BY 2, 3
+		ON CONFLICT (rule_id, principal, client_host) DO UPDATE SET last_at = max(last_at, excluded.last_at)`,
+		args...); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO alarm_first_seen_state (rule_id, started_at) VALUES (?, ?)`,
-		r.ID, at); err != nil {
+	if err := tx.Commit(); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if !last {
+		return nil
+	}
+	if n, err := s.trimFirstSeen(ctx, r.ID); err != nil || n >= int64(firstSeenBatch) {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE alarm_first_seen_state SET next_at = NULL WHERE rule_id = ?`, r.ID)
+	return err
 }
 
 // firstSeenCondition selects the events of [from, to) that are the first login

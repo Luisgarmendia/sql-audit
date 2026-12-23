@@ -9,7 +9,7 @@ the handlers are in `control-plane/internal/api/alarm_templates.go`.
 
 ### `GET /api/alarm-templates` (read-only)
 
-An array, in catalog order:
+An array, in catalog order: (`massread` only when [offered](#row-counts)):
 
 | Field | Content |
 |---|---|
@@ -87,7 +87,7 @@ All windows are 600 s, except `bfok`, `offhours`, `newhost` and `massread`: 3600
 | `bfok` | successful `LOGIN_SUCCEEDED` with `after_failures` 5 in 300 s | principal, client host | 1 | login |
 | `offhours` | successful events of category `permission` with `outside_schedule` Monday to Friday 08:00-18:00 | principal, instance | 1 | permission |
 | `newhost` | successful `LOGIN_SUCCEEDED` with `first_seen` 7 days | principal, client host | 1 | login |
-| `massread` | successful statements with `rows_over` 10000 | principal, instance | 1 | dml |
+| `massread` (offered only with [row counts](#row-counts)) | successful events with `rows_over` 10000 | principal, instance | 1 | admin, dml |
 
 ## Rule conditions
 
@@ -138,9 +138,13 @@ without a client host are ignored. `learning_days` is 1 to 365; errors say
   an instance does not raise one alert per account already using those hosts.
   The rule's filter limits which events teach and alert, so a rule filtered to
   one instance keeps its own pairs. Names are compared ignoring ASCII case.
-- **Activation:** at the first evaluation the rule learns every stored login
-  and the period starts. During it, pairs are recorded without alerting.
-  Disabled rules do not learn.
+- **Activation:** the learning period starts at the first evaluation. The
+  stored logins are then learnt in steps of 5,000 events, each its own short
+  write, so ingest keeps running; an evaluation spends at most 2 s on it and
+  continues at the next one, also after a restart. **Nothing alerts until all
+  are learnt.** Measured on 1,000,000 events: longest step 240 ms, about 13 s
+  of work (a few minutes at the default 30 s interval). During the learning
+  period pairs are recorded without alerting. Disabled rules do not learn.
 - **Late events:** before alerting, the stored events of that principal are
   checked for an earlier login of the pair, so a login delivered too late to be
   evaluated still counts as seen. A pair alerts at most once.
@@ -155,11 +159,17 @@ without a client host are ignored. `learning_days` is 1 to 365; errors say
 - **Not covered:** a pair whose only earlier login arrived too late to be
   evaluated and was removed by retention before the next one looks new. A
   client host is the address SQL Server reports, so a DHCP change is a new host.
+- **Client host values:** observed on 2022 for Linux, TCP logins (SQL and `sa`)
+  carry an IP address, `127.0.0.1` for loopback. Shared memory and named pipes
+  do not exist there; on Windows SQL Server reports a marker such as `local
+  machine` instead of an address (**not confirmed**). A marker is just one
+  host: it can alert once per account, never on every local login. An empty
+  value is ignored.
 
 ### `rows_over`: `10000`
 
-An event counts only when its statement affected or returned **more** than
-`rows_over` rows: the larger of `affected_rows` and `response_rows` in `raw`.
+An event counts only when its statement, batch or call affected or returned
+**more** than `rows_over` rows: the larger of `affected_rows` and `response_rows` in `raw`.
 Range 1 to 1000000000; errors say `rows_over must be 1 to 1000000000`. The
 default 10000 is far above what a transactional statement touches, and catches
 bulk reads and changes; lower it for small sensitive tables. An event without
@@ -167,23 +177,43 @@ counts never matches.
 
 #### Row counts
 
-The agent reads `affected_rows` and `response_rows` when `sys.all_columns`
-lists them for `sys.fn_get_audit_file` (`sqlserver.rs`), for every action, and
-writes them into `raw` when not NULL. Microsoft's column documentation
-([sys.fn_get_audit_file](https://learn.microsoft.com/sql/relational-databases/system-functions/sys-fn-get-audit-file-transact-sql),
-[audit records](https://learn.microsoft.com/sql/relational-databases/security/auditing/sql-server-audit-records))
-gives:
+Observed on SQL Server 2022 (RTM-CU28) 16.0.4325.4 on Linux, with the
+generated `server-audit`, `server-spec` (all categories), `database-spec` and
+followed-tables scripts, reading both `sys.fn_get_audit_file` and the agent's
+`raw`. SELECT, INSERT, UPDATE, DELETE, MERGE, EXECUTE and a 20,000-row bulk
+load:
 
-| Column | Documented for |
-|---|---|
-| `affected_rows` | Azure SQL Database only |
-| `response_rows` | Azure SQL Database and SQL Managed Instance |
+| Arrives as | Group | `affected_rows` | `response_rows` |
+|---|---|---|---|
+| `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `EXECUTE` (object access; MERGE and bulk load arrive as these) | generated scripts | always 0 | always 0 |
+| `BATCH_COMPLETED` | `BATCH_COMPLETED_GROUP`, **not generated** | rows of the batch: SELECT, INSERT, UPDATE, DELETE, `BULK INSERT`, procedure | rows returned: SELECT, procedure; 0 for changes |
+| `RPC_COMPLETED` | same group | rows of the call (measured with a parameterised SELECT) | rows returned |
 
-No boxed SQL Server version is documented to fill them, and the documentation
-does not say which actions carry them. **Not confirmed on a live server**: what
-2019 and 2022 return. So the catalog reports `missing_data: ["row_counts"]` for
-every instance that has never sent a count above zero, including new ones.
-Consoles must show it as not covered.
+So on SQL Server the counts exist only with that group, and belong to a whole
+batch or RPC call, not to one statement or table. To feed `massread`, an
+administrator adds it to the server specification:
+
+```sql
+ALTER SERVER AUDIT SPECIFICATION [SqlAuditPlatform_Server] WITH (STATE = OFF);
+ALTER SERVER AUDIT SPECIFICATION [SqlAuditPlatform_Server] ADD (BATCH_COMPLETED_GROUP);
+ALTER SERVER AUDIT SPECIFICATION [SqlAuditPlatform_Server] WITH (STATE = ON);
+```
+
+It records **every batch and call of every session**, so event volume grows a
+lot. Those events carry the batch text, so `config` and `linked`, which match
+words in admin statements, can also match a batch that only mentions them.
+
+**`massread` is offered only when it can work:** it is absent from
+`GET /api/alarm-templates`, and preview and activate answer 404 `alarm template
+not found`, until some instance has sent a count above zero. An active rule
+stays listed. Where it is listed, `coverage_gaps` carries
+`missing_data: ["row_counts"]` for each instance that has sent none, and
+`missing_categories` for one not collecting `admin` (`BATCH_COMPLETED`) or `dml`
+(`RPC_COMPLETED`).
+
+Not confirmed: SQL Server 2019 and Windows. Microsoft's column documentation
+lists both columns for Azure only, which the observation above contradicts for
+2022.
 
 Storage: two partial indexes holding only events with a count above zero, so
 they stay empty on a server that sends none; `raw` is parsed only when it names
