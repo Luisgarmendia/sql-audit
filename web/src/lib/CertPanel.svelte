@@ -1,7 +1,7 @@
 <script>
   import { onDestroy, onMount, tick } from "svelte";
   import { apiJSON } from "./api.js";
-  import { fmtExact } from "./format.js";
+  import { fmtDateTime, fmtExact, fmtIso } from "./format.js";
   import { t } from "./i18n.svelte.js";
 
   // mode "revoke": confirm form (reason required) then the resulting cert list;
@@ -153,7 +153,7 @@
     {#if data.revoked}
       <p role="status">
         <span class="revoked-badge">{t("certs.revoked")}</span>
-        <span class="c-dim"> {fmtExact(data.revoked_at)}{data.revoked_reason ? " · " + data.revoked_reason : ""}</span>
+        <span class="c-dim"> {fmtDateTime(data.revoked_at, fmtIso)}{data.revoked_reason ? " · " + data.revoked_reason : ""}</span>
       </p>
     {/if}
     {#if !data.certificates || data.certificates.length === 0}
@@ -176,15 +176,15 @@
               <tr>
                 <td class="c-action" title={c.serial}>{shortSerial(c.serial)}</td>
                 <td class="c-dim">{c.kind}</td>
-                <td><time datetime={c.issued_at} title={fmtExact(c.issued_at)}>{fmtExact(c.issued_at)}</time></td>
+                <td><time datetime={c.issued_at} title={fmtExact(c.issued_at)}>{fmtDateTime(c.issued_at, fmtIso)}</time></td>
                 <td>
-                  <time datetime={c.not_after}>{fmtExact(c.not_after)}</time>
+                  <time datetime={c.not_after} title={fmtExact(c.not_after)}>{fmtDateTime(c.not_after, fmtIso)}</time>
                   <span class="c-faint"> · {expiry(c)}</span>
                 </td>
                 <td>
                   {#if c.revoked_at}
                     <span class="revoked-badge">{t("certs.revoked")}</span>
-                    <span class="c-dim"> {fmtExact(c.revoked_at)}{c.revoked_reason ? " · " + c.revoked_reason : ""}</span>
+                    <span class="c-dim"> {fmtDateTime(c.revoked_at, fmtIso)}{c.revoked_reason ? " · " + c.revoked_reason : ""}</span>
                   {:else}
                     <span class="c-faint">—</span>
                   {/if}

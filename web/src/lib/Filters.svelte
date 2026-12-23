@@ -1,6 +1,6 @@
 <script>
   import { CATEGORIES, OUTCOMES, RANGES, categoryLabel } from "./constants.js";
-  import { fmtNumber, isoToLocalInput, localInputToISO } from "./format.js";
+  import { fmtNumber, inputToISO, isoToInput } from "./format.js";
   import { t } from "./i18n.svelte.js";
 
   let {
@@ -155,8 +155,8 @@
           type="datetime-local"
           class="dt-input"
           aria-label={t("filters.fromAria")}
-          value={isoToLocalInput(filters.from)}
-          onchange={(event) => onFilterChange("from", localInputToISO(event.currentTarget.value))}
+          value={isoToInput(filters.from)}
+          onchange={(event) => onFilterChange("from", inputToISO(event.currentTarget.value))}
         />
       </label>
       <label class="f">
@@ -165,8 +165,8 @@
           type="datetime-local"
           class="dt-input"
           aria-label={t("filters.toAria")}
-          value={isoToLocalInput(filters.to)}
-          onchange={(event) => onFilterChange("to", localInputToISO(event.currentTarget.value))}
+          value={isoToInput(filters.to)}
+          onchange={(event) => onFilterChange("to", inputToISO(event.currentTarget.value))}
         />
       </label>
     {/if}

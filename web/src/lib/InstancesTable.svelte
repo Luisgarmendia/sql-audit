@@ -1,6 +1,6 @@
 <script>
   import { categoryLabel } from "./constants.js";
-  import { fmtExact, fmtNumber, fmtRelative, isOnline } from "./format.js";
+  import { fmtDateTime, fmtExact, fmtIso, fmtNumber, fmtRelative, isOnline } from "./format.js";
   import { t } from "./i18n.svelte.js";
   import { auth } from "./auth.svelte.js";
 
@@ -149,7 +149,7 @@
                   <span class="dot" aria-hidden="true"></span>
                   {isOnline(row.agent_last_seen_at, now) ? t("status.online") : t("status.offline")}
                 </span>
-                <span class="c-faint"> · {fmtRelative(row.agent_last_seen_at, now)}</span>
+                <span class="c-faint" title={fmtExact(row.agent_last_seen_at)}> · {fmtRelative(row.agent_last_seen_at, now)}</span>
                 {#if agentVersion(row)}
                   <span class="c-dim"> · v{agentVersion(row)}</span>
                 {/if}
@@ -161,7 +161,7 @@
               {/if}
               {#if row.revoked}
                 <span class="revoked-badge">{t("certs.revoked")}</span>
-                <time class="c-faint" datetime={row.revoked_at} title={fmtExact(row.revoked_at)}>{fmtExact(row.revoked_at)}</time>
+                <time class="c-faint" datetime={row.revoked_at} title={fmtExact(row.revoked_at)}>{fmtDateTime(row.revoked_at, fmtIso)}</time>
               {/if}
             </td>
             <td class="col-actions">

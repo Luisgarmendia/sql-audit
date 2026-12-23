@@ -1,6 +1,6 @@
 <script>
   import { GROUP_BY_FIELDS, PREVIEW_RANGES } from "./constants.js";
-  import { fmtExact, fmtNumber, fmtRelative, timeOf } from "./format.js";
+  import { fmtClock, fmtExact, fmtNumber, fmtRelative } from "./format.js";
   import { t } from "./i18n.svelte.js";
 
   const GROUP_BY_VALUES = new Set(GROUP_BY_FIELDS.map((field) => field.value));
@@ -173,7 +173,7 @@
                   <time
                     datetime={ev?.occurred_at || ""}
                     title={fmtExact(ev?.occurred_at) + " · " + fmtRelative(ev?.occurred_at, now)}
-                  >{timeOf(ev?.occurred_at)}</time>
+                  >{fmtClock(ev?.occurred_at)}</time>
                 </td>
                 <td class="c-dim">{ev?.instance_id || "—"}</td>
                 <td class={ev?.database_name ? "c-dim" : "c-server"}>

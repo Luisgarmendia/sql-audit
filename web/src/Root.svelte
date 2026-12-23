@@ -4,6 +4,8 @@
   import { apiJSON } from "./lib/api.js";
   import { auth, setIdentity } from "./lib/auth.svelte.js";
   import { t } from "./lib/i18n.svelte.js";
+  import { loadPlatformZone, platformZone } from "./lib/platformZone.svelte.js";
+  import { untrack } from "svelte";
 
   // Resolve who the token belongs to before rendering the console, so a viewer
   // never sees enabled write controls. A 401 clears the token (api.js).
@@ -21,12 +23,17 @@
       });
   });
 
+  // Read the platform zone before showing any time.
+  $effect(() => {
+    if (auth.token && auth.ready) untrack(loadPlatformZone);
+  });
+
   $effect(() => {
     if (typeof document !== "undefined") document.title = t("app.title");
   });
 </script>
 
-{#if auth.token && auth.ready}
+{#if auth.token && auth.ready && platformZone.status !== "loading"}
   <App />
 {:else if auth.token}
   <div class="login-page"><p class="c-faint" role="status">{t("common.loading")}</p></div>

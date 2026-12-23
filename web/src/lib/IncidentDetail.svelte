@@ -2,7 +2,7 @@
   import { onMount, untrack } from "svelte";
   import { apiDownload, apiJSON, downloadBlob } from "./api.js";
   import { exactPattern } from "./exclusionPattern.js";
-  import { fmtExact, fmtNumber, fmtRelative } from "./format.js";
+  import { fmtDateTime, fmtExact, fmtIso, fmtNumber, fmtRelative } from "./format.js";
   import { t } from "./i18n.svelte.js";
   import EventDrawer from "./EventDrawer.svelte";
   import { incidentCounts, isSplitPart, sinceActionCounts } from "./statementParts.js";
@@ -363,9 +363,9 @@
         {/if}
       </p>
       <dl class="facts inc-facts">
-        <div><dt>{t("alarms.thOpened")}</dt><dd>{fmtExact(detail.opened_at)} · {fmtRelative(detail.opened_at, now)}</dd></div>
-        <div><dt>{t("alarms.thLastEvent")}</dt><dd>{fmtExact(detail.last_event_at)}</dd></div>
-        <div><dt>{t("incident.closed")}</dt><dd>{detail.closed_at ? fmtExact(detail.closed_at) : "—"}</dd></div>
+        <div><dt>{t("alarms.thOpened")}</dt><dd title={fmtExact(detail.opened_at)}>{fmtDateTime(detail.opened_at, fmtIso)} · {fmtRelative(detail.opened_at, now)}</dd></div>
+        <div><dt>{t("alarms.thLastEvent")}</dt><dd>{fmtDateTime(detail.last_event_at, fmtIso)}</dd></div>
+        <div><dt>{t("incident.closed")}</dt><dd>{detail.closed_at ? fmtDateTime(detail.closed_at, fmtIso) : "—"}</dd></div>
         <div><dt>{t("incident.duration")}</dt><dd>{fmtDuration(duration)}</dd></div>
         <div>
           <dt>{t("incident.peak")}</dt>
@@ -374,7 +374,7 @@
         <div><dt>{t("incident.window")}</dt><dd>{fmtWindow(detail.rule?.window_seconds)}</dd></div>
         <div>
           <dt>{t("incident.notified")}</dt>
-          <dd>{detail.notified_at ? (detail.rule?.notify_channel || "—") + " · " + fmtExact(detail.notified_at) : t("incident.notNotified")}</dd>
+          <dd>{detail.notified_at ? (detail.rule?.notify_channel || "—") + " · " + fmtDateTime(detail.notified_at, fmtIso) : t("incident.notNotified")}</dd>
         </div>
       </dl>
     </section>
