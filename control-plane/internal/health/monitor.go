@@ -12,9 +12,6 @@ import (
 	"github.com/sqlaudit/control-plane/internal/store"
 )
 
-// OnlineWindow is how recent an agent's last heartbeat must be to count as online.
-const OnlineWindow = 2 * time.Minute
-
 // DefaultInterval is how often the monitor evaluates every agent.
 const DefaultInterval = 60 * time.Second
 
@@ -31,7 +28,7 @@ type MonitorStore interface {
 
 // Monitor evaluates every non-revoked agent and announces status changes
 // through the configured notification channels: one message per change to warn
-// or critical and one when the agent recovers to ok. The last status of each
+// or critical (an agent silent for more than OfflineThreshold is critical) and one when the agent recovers to ok. The last status of each
 // agent is persisted, so repeated checks and restarts do not resend.
 type Monitor struct {
 	Store MonitorStore
@@ -86,13 +83,13 @@ func (m *Monitor) Check(ctx context.Context) error {
 		if !a.RevokedAt.IsZero() {
 			continue
 		}
-		online := !a.LastSeenAt.IsZero() && now.Sub(a.LastSeenAt) <= OnlineWindow
-		// An offline agent cannot have fresh data and Evaluate ignores lag for it,
-		// which would read as a recovery: keep its state until it is back.
-		if !online {
+		// Between OnlineWindow and OfflineThreshold the agent cannot have fresh
+		// data and Evaluate ignores lag for it, which would read as a recovery:
+		// keep its state. Past OfflineThreshold it is critical (agent_offline).
+		if silent := now.Sub(a.LastSeenAt); !a.LastSeenAt.IsZero() && silent > OnlineWindow && silent <= OfflineThreshold {
 			continue
 		}
-		res := Evaluate(audits[a.ID], online)
+		res := Evaluate(audits[a.ID], a.LastSeenAt, now)
 		if res.Status == StatusUnknown {
 			continue
 		}

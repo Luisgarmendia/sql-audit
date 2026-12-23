@@ -341,6 +341,42 @@ func TestMonitorOfflineAgentKeepsState(t *testing.T) {
 	}
 }
 
+func TestMonitorOfflineAgentCriticalSequence(t *testing.T) {
+	ctx := context.Background()
+	e := newMonitorEnv(t)
+	e.channel()
+	m := e.monitor("")
+	lagging := with(func(a *store.AuditHealth) { a.LagSeconds = ptr(int64(20 * 60)) })
+	steps := []struct {
+		name     string
+		run      func()
+		wantSent int // cumulative
+		want     string
+	}{
+		{"online ok is a baseline", func() { e.advance(); e.report(okAudit()) }, 0, health.StatusOK},
+		{"offline 6 min sends critical once", func() { e.now = e.now.Add(6 * time.Minute) }, 1, health.StatusCritical},
+		{"still offline does not repeat", func() { e.now = e.now.Add(3 * time.Minute) }, 1, health.StatusCritical},
+		{"back online healthy recovers", func() { e.advance(); e.report(okAudit()) }, 2, health.StatusOK},
+		{"offline again sends critical", func() { e.now = e.now.Add(6 * time.Minute) }, 3, health.StatusCritical},
+		{"back online with lag warns", func() { e.advance(); e.report(lagging) }, 4, health.StatusWarn},
+	}
+	for _, s := range steps {
+		s.run()
+		if err := m.Check(ctx); err != nil {
+			t.Fatalf("%s: %v", s.name, err)
+		}
+		if got := e.fake.count(); got != s.wantSent {
+			t.Fatalf("%s: sent = %d, want %d", s.name, got, s.wantSent)
+		}
+		if st, _ := e.st.ListAgentHealthState(ctx); st["ag1"].Status != s.want {
+			t.Fatalf("%s: state = %q, want %q", s.name, st["ag1"].Status, s.want)
+		}
+	}
+	if !strings.Contains(strings.Join(e.fake.sent[0].Lines, "\n"), "Agente sin reportar desde hace 6 min") {
+		t.Fatalf("offline message lines = %v", e.fake.sent[0].Lines)
+	}
+}
+
 func TestMonitorDeliversToEveryChannelAndRecordsHealthDeliveries(t *testing.T) {
 	ctx := context.Background()
 	e := newMonitorEnv(t)

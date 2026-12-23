@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/sqlaudit/control-plane/internal/store"
 )
@@ -25,8 +26,18 @@ const (
 	CodeAuditStopped  = "audit_stopped"
 	CodeReadError     = "read_error"
 	CodeLag           = "lag"
+	CodeAgentOffline  = "agent_offline"
 	CodeDiskLow       = "disk_low"
 )
+
+// OnlineWindow is how recent an agent's last heartbeat must be to count as
+// online (the UI "en línea" flag; lag is only judged while online).
+const OnlineWindow = 2 * time.Minute
+
+// OfflineThreshold is how long an agent may stay silent before it is critical
+// (reason agent_offline). Fixed for now; configurable later. Between
+// OnlineWindow and OfflineThreshold the agent is offline but not yet alarming.
+const OfflineThreshold = 5 * time.Minute
 
 // Thresholds (fixed for now; configurable later).
 const (
@@ -50,11 +61,16 @@ type Result struct {
 	Reasons []Reason
 }
 
-// Evaluate computes the agent status from its reported audits. Lag is only
-// judged while the agent is online (an offline agent cannot have fresh data).
-// No audits means the agent never reported: unknown.
-func Evaluate(audits []store.AuditHealth, online bool) Result {
-	if len(audits) == 0 {
+// Evaluate computes the agent status from its reported audits and the time of
+// its last heartbeat (zero when it never sent one). Lag is only judged while
+// the agent is online (within OnlineWindow: an offline agent cannot have fresh
+// data). A heartbeat older than OfflineThreshold is critical (agent_offline,
+// listed first). No audits and no heartbeat means the agent never reported:
+// unknown.
+func Evaluate(audits []store.AuditHealth, lastSeen, now time.Time) Result {
+	online := !lastSeen.IsZero() && now.Sub(lastSeen) <= OnlineWindow
+	silent := !lastSeen.IsZero() && now.Sub(lastSeen) > OfflineThreshold
+	if len(audits) == 0 && !silent {
 		return Result{Status: StatusUnknown, Reasons: []Reason{{Code: CodeNoData, Message: "sin datos de salud"}}}
 	}
 	res := Result{Status: StatusOK}
@@ -65,6 +81,9 @@ func Evaluate(audits []store.AuditHealth, online bool) Result {
 		if rank(status) > rank(res.Status) {
 			res.Status = status
 		}
+	}
+	if silent {
+		add(StatusCritical, Reason{CodeAgentOffline, fmt.Sprintf("Agente sin reportar desde hace %d min", int(now.Sub(lastSeen)/time.Minute)), ""})
 	}
 	for _, a := range audits {
 		name := a.AuditName
