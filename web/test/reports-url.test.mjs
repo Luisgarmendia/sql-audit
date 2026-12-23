@@ -48,3 +48,10 @@ test("reports write range, filters and a custom window", () => {
 test("a report-only range never leaks into the audit log", () => {
   assert.equal(parseUrlState("?view=audit&range=today").filters.range, "all");
 });
+
+test("an old URL keeps the zone it names and one without zone stays without it", () => {
+  const named = parseUrlState("?view=reports&range=7d&timezone=America/Mexico_City");
+  assert.equal(named.filters.timezone, "America/Mexico_City");
+  assert.match(buildQuery({ view: "reports", filters: named.filters, page: 1 }), /timezone=America%2FMexico_City/);
+  assert.equal(parseUrlState("?view=reports&range=7d").filters.timezone, "");
+});

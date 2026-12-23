@@ -4,9 +4,10 @@
   import { apiDownload, apiJSON, saveReport } from "./api.js";
   import { isViewer } from "./auth.svelte.js";
   import { CATEGORIES, categoryLabel } from "./constants.js";
-  import { fmtExact, fmtNumber, fmtUtc, isoToLocalInput, localInputToISO } from "./format.js";
+  import { fmtExact, fmtNumber, fmtZoned, isoToZoneInput, knownZone, zoneInputToISO } from "./format.js";
   import { t } from "./i18n.svelte.js";
   import {
+    bucketWindow,
     changeInfo,
     comparisonRows,
     decisionJump,
@@ -17,13 +18,15 @@
     DECISION_COMMENT_MAX,
     DECISION_SCOPES,
     DECISION_STATUSES,
+    drillRange,
     exportPath,
+    instanceTruncation,
     presetLabelKey,
     reportFileName,
     principalFilter,
     rangeLabelKey,
-    reportBounds,
     reportPath,
+    reportZone,
     REPORT_RANGES,
     RISK_PRESETS,
     statusLabelKey,
@@ -38,7 +41,7 @@
 
   let tab = $state("principal");
   let viewer = $derived(isViewer());
-  let bounds = $derived(reportBounds(filters.range, filters.from, filters.to));
+  let period = $derived({ range: filters.range, from: filters.from, to: filters.to, timezone: filters.timezone });
   let rangeReady = $derived(filters.range !== "custom" || Boolean(filters.from && filters.to));
   let selectedPreset = $derived(RISK_PRESETS.includes(filters.preset) ? filters.preset : RISK_PRESETS[0]);
   let trendGranularity = $state("day");
@@ -96,30 +99,43 @@
     return err instanceof Error ? err.message : String(err);
   }
 
-  function rangeText() {
-    if (!bounds.from && !bounds.to) return t("common.none");
-    return (bounds.from || "…") + " → " + (bounds.to || t("common.now"));
+  // Period resolved by the server for the report on screen; none while there is
+  // no report to show.
+  let shownRange = $derived.by(() => {
+    if (tab === "principal") return principalError ? null : (principalData?.range ?? null);
+    if (tab === "risk") return riskError ? null : (riskRows?.range ?? null);
+    if (tab === "decisions" || instanceError) return null;
+    return instanceData?.range ?? null;
+  });
+
+  // Zone every time of this view is shown in: the one of the report on screen,
+  // else the chosen one.
+  let zone = $derived(knownZone(shownRange?.timezone || reportZone(filters.timezone)));
+  let inputZone = $derived(knownZone(reportZone(filters.timezone)));
+
+  function boundsText(from, to) {
+    return fmtZoned(from, zone) + " → " + fmtZoned(to, zone);
   }
 
   function customFrom() {
-    return isoToLocalInput(filters.from);
+    return isoToZoneInput(filters.from, inputZone);
   }
 
   function customTo() {
-    return isoToLocalInput(filters.to);
+    return isoToZoneInput(filters.to, inputZone);
   }
 
   function setCustomFrom(value) {
-    onChange({ range: "custom", from: localInputToISO(value) });
+    onChange({ range: "custom", from: zoneInputToISO(value, inputZone) });
   }
 
   function setCustomTo(value) {
-    onChange({ range: "custom", to: localInputToISO(value) });
+    onChange({ range: "custom", to: zoneInputToISO(value, inputZone) });
   }
 
   function selectRange(range) {
-    if (range === "custom" && (!filters.from || !filters.to)) {
-      onChange({ range, from: bounds.from, to: bounds.to });
+    if (range === "custom" && (!filters.from || !filters.to) && shownRange) {
+      onChange(drillRange(shownRange));
       return;
     }
     onChange({ range });
@@ -137,7 +153,7 @@
     principalError = "";
     try {
       const data = await apiJSON(
-        reportPath("principal", { principal: filters.principal, instance: filters.instance }, bounds)
+        reportPath("principal", { principal: filters.principal, instance: filters.instance }, period)
       );
       if (seq !== principalSeq) return;
       principalData = data;
@@ -154,7 +170,7 @@
     instanceLoading = true;
     instanceError = "";
     try {
-      const data = await apiJSON(reportPath("instance", { instance: filters.instance }, bounds));
+      const data = await apiJSON(reportPath("instance", { instance: filters.instance }, period));
       if (seq !== instanceSeq) return;
       instanceData = data;
     } catch (err) {
@@ -169,18 +185,7 @@
     const seq = ++riskCountsSeq;
     const results = await Promise.allSettled(
       RISK_PRESETS.map((preset) =>
-        apiJSON(
-          reportPath(
-            "risk",
-            {
-              preset,
-              instance: filters.instance,
-              timezone: filters.timezone,
-              dba: filters.dba,
-            },
-            bounds
-          )
-        )
+        apiJSON(reportPath("risk", { preset, instance: filters.instance, dba: filters.dba }, period))
       )
     );
     if (seq !== riskCountsSeq) return;
@@ -198,16 +203,7 @@
     riskError = "";
     try {
       const data = await apiJSON(
-        reportPath(
-          "risk",
-          {
-            preset: selectedPreset,
-            instance: filters.instance,
-            timezone: filters.timezone,
-            dba: filters.dba,
-          },
-          bounds
-        )
+        reportPath("risk", { preset: selectedPreset, instance: filters.instance, dba: filters.dba }, period)
       );
       if (seq !== riskRowsSeq) return;
       riskRows = data;
@@ -256,6 +252,7 @@
     void filters.to;
     void filters.instance;
     void filters.principal;
+    void filters.timezone;
     void refreshToken;
     void loadTick;
     if (tab !== "principal" || !rangeReady) return;
@@ -268,6 +265,7 @@
     void filters.from;
     void filters.to;
     void filters.instance;
+    void filters.timezone;
     void refreshToken;
     void loadTick;
     if ((tab !== "instance" && tab !== "trends") || !rangeReady) return;
@@ -355,28 +353,21 @@
   }
 
   function openAudit(patch) {
-    onOpenAudit({ range: "custom", from: bounds.from, to: bounds.to, ...patch });
+    onOpenAudit({ ...drillRange(shownRange), ...patch });
   }
 
   function openRiskRow(row) {
     openAudit({ instance: row.instance_id || "", principal: row.principal || "", q: row.action || "" });
   }
 
-  function openBucket(bucket, bucketSeconds) {
-    const from = bucket.t;
-    const to = new Date(new Date(from).getTime() + bucketSeconds * 1000).toISOString();
-    onOpenAudit({ range: "custom", from, to, instance: filters.instance });
+  function openBucket(bucket) {
+    onOpenAudit({ ...bucketWindow(bucket, shownRange), instance: filters.instance });
   }
 
   function exportFilters(kind) {
     if (kind === "principal") return { principal: filters.principal, instance: filters.instance };
     if (kind === "risk") {
-      return {
-        preset: selectedPreset,
-        instance: filters.instance,
-        timezone: filters.timezone,
-        dba: filters.dba,
-      };
+      return { preset: selectedPreset, instance: filters.instance, dba: filters.dba };
     }
     return { instance: filters.instance };
   }
@@ -395,10 +386,10 @@
     exportError = "";
     exportNotice = "";
     try {
-      const path = exportPath(kind, format, exportFilters(kind), bounds);
+      const path = exportPath(kind, format, exportFilters(kind), period);
       // No await before saveReport: the save picker needs the click.
       const saved = await saveReport(
-        reportFileName(kind, format, bounds),
+        reportFileName(kind, format, period),
         format,
         async () => (await apiDownload(path)).blob
       );
@@ -470,8 +461,8 @@
           subject: decisionSubjectValue,
           status: result.status,
           comment: result.comment,
-          from: bounds.from,
-          to: bounds.to,
+          from: shownRange?.from,
+          to: shownRange?.to,
         }),
       });
       decisionNotice = t("reports.decision.saved");
@@ -566,8 +557,8 @@
       {@render metric(t("reports.metric.ddl"), fmtNumber(summary.ddl))}
       {@render metric(t("reports.metric.permission"), fmtNumber(summary.permission))}
       {@render metric(t("reports.metric.admin"), fmtNumber(summary.admin))}
-      {@render metric(t("reports.metric.firstSeen"), fmtUtc(summary.first_seen))}
-      {@render metric(t("reports.metric.lastSeen"), fmtUtc(summary.last_seen))}
+      {@render metric(t("reports.metric.firstSeen"), fmtZoned(summary.first_seen, zone))}
+      {@render metric(t("reports.metric.lastSeen"), fmtZoned(summary.last_seen, zone))}
     </div>
     <section class="report-block">
       <h4>{t("reports.byCategory")}</h4>
@@ -590,7 +581,7 @@
       {#if latestDecision}
         {@render statusChip(latestDecision.status)}
         <span class="form-hint">
-          {latestDecision.author} · {fmtUtc(latestDecision.created_at)}
+          {latestDecision.author} · {fmtZoned(latestDecision.created_at, zone)}
         </span>
       {:else}
         <span class="form-hint">{t("reports.decision.none")}</span>
@@ -636,7 +627,10 @@
 
 {#snippet exportBar()}
   <div class="report-export">
-    <span class="form-hint">{rangeText()}</span>
+    {#if shownRange}
+      <span class="form-hint">{boundsText(shownRange.from, shownRange.to)}</span>
+    {/if}
+    <span class="form-hint">{t("reports.zoneNote", { zone })}</span>
     {#if !rangeReady}
       <span class="form-hint">{t("reports.customHint")}</span>
     {/if}
@@ -725,6 +719,19 @@
         {/each}
       </select>
     </label>
+    <label class="f">
+      <span class="f-label">{t("reports.timezone")}</span>
+      <input
+        type="text"
+        value={reportZone(filters.timezone)}
+        aria-label={t("reports.timezone")}
+        onchange={(event) => {
+          const typed = event.currentTarget.value.trim();
+          event.currentTarget.value = reportZone(typed);
+          onChange({ timezone: typed });
+        }}
+      />
+    </label>
   </div>
 
   <div class="tabs report-tabs" role="tablist" aria-label={t("reports.tabsAria")}>
@@ -803,8 +810,14 @@
           {@render topList("reports.topHosts", principalData.top_client_hosts)}
         </div>
         {#if principalData.by_instance?.length}
+          {@const cut = instanceTruncation(principalData)}
           <section class="report-block">
             <h4>{t("reports.byInstance")}</h4>
+            {#if cut}
+              <p class="form-hint">
+                {t("reports.byInstanceTruncated", { shown: fmtNumber(cut.shown), total: fmtNumber(cut.total) })}
+              </p>
+            {/if}
             <div class="table-wrap">
               <table class="deck">
                 <thead>
@@ -830,8 +843,8 @@
                       </td>
                       <td>{fmtNumber(row.events)}</td>
                       <td>{fmtNumber(row.failed)}</td>
-                      <td title={fmtExact(row.first_seen)}>{fmtUtc(row.first_seen)}</td>
-                      <td title={fmtExact(row.last_seen)}>{fmtUtc(row.last_seen)}</td>
+                      <td title={fmtExact(row.first_seen)}>{fmtZoned(row.first_seen, zone)}</td>
+                      <td title={fmtExact(row.last_seen)}>{fmtZoned(row.last_seen, zone)}</td>
                     </tr>
                   {/each}
                 </tbody>
@@ -877,18 +890,6 @@
         {/each}
       </div>
       <div class="report-risk-config">
-        {#if selectedPreset === "off_hours_permission_change"}
-          <label class="f">
-            <span class="f-label">{t("reports.timezone")}</span>
-            <input
-              type="text"
-              value={filters.timezone}
-              placeholder="America/Mexico_City"
-              aria-label={t("reports.timezone")}
-              onchange={(event) => onChange({ timezone: event.currentTarget.value.trim() })}
-            />
-          </label>
-        {/if}
         {#if selectedPreset === "ddl_by_non_dba"}
           <label class="f">
             <span class="f-label">{t("reports.dba")}</span>
@@ -929,7 +930,7 @@
                   <tr>
                     <td>
                       <button type="button" class="report-link" onclick={() => openRiskRow(row)}>
-                        {fmtUtc(row.occurred_at)}
+                        {fmtZoned(row.occurred_at, zone)}
                       </button>
                     </td>
                     <td>{row.instance_id || "—"}</td>
@@ -967,7 +968,7 @@
             series={trendSeries(trendPoints(trendGranularity))}
             bucketSeconds={bucketSeconds(trendGranularity)}
             showFailed={false}
-            onBucket={(bucket) => openBucket(bucket, bucketSeconds(trendGranularity))}
+            onBucket={openBucket}
           />
         {:else}
           <p class="note">{t("reports.empty")}</p>
@@ -975,7 +976,7 @@
         <section class="report-block">
           <h4>{t("reports.previousPeriod")}</h4>
           <p class="form-hint">
-            {instanceData.range?.previous_from || "…"} → {instanceData.range?.previous_to || "…"}
+            {boundsText(instanceData.range?.previous_from, instanceData.range?.previous_to)}
           </p>
           <div class="table-wrap">
             <table class="deck reports-compare">
@@ -1078,9 +1079,12 @@
               {/if}
               <div class="report-decision-meta">
                 <span>{decision.author || "—"}</span>
-                <span>{fmtUtc(decision.created_at)}</span>
+                <span>{fmtZoned(decision.created_at, zone)}</span>
                 {#if decision.range_from || decision.range_to}
-                  <span>{decision.range_from || "…"} → {decision.range_to || "…"}</span>
+                  <span>
+                    {decision.range_from ? fmtZoned(decision.range_from, zone) : "…"} →
+                    {decision.range_to ? fmtZoned(decision.range_to, zone) : "…"}
+                  </span>
                 {/if}
               </div>
             </li>
