@@ -44,7 +44,7 @@ Exact request and response shapes are in
 
 Common parameters are `range` (`today`, `7d`, `30d`) or `from` and `to`
 (RFC3339 or `YYYY-MM-DD`, at most 366 days), `timezone` (IANA name, default
-`America/Tegucigalpa`) and `instance` (optional). Unknown parameters are
+the platform time zone) and `instance` (optional). Unknown parameters are
 rejected with 400.
 
 ## Time
@@ -55,6 +55,11 @@ compared with the same local clock window 1, 7 or 30 days earlier. `from`/`to`
 keep their meaning (a date-only value is a UTC day) and compare with the same
 length immediately before. Zone data is embedded (`time/tzdata`), so Windows
 hosts need no Go installation.
+
+The platform time zone applies when a report, export or decisions list names no
+`timezone`. An admin sets it (`PUT /api/settings/timezone`, default
+`America/Tegucigalpa`; names from `GET /api/timezones`), and a change applies to
+the next request without a restart. See `docs/api/http.md`.
 
 ## Data
 
