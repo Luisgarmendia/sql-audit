@@ -148,6 +148,19 @@ On a development PC, 627k events (624 MiB) took about 2-3 s and grew the file by
 28 MiB. This depends on disk, CPU and data; expect longer on a larger database or a
 slower disk, and check for free disk space (the index and the write-ahead log need it).
 
+`install-service` (and therefore the platform setup and the in-app update on Windows)
+waits for this first start (`control-plane/internal/svc/wait.go`). A normal start returns
+as soon as `GET /api/session` answers `401`. While the service manager reports the service
+as running, the wait continues for up to 30 minutes and prints a progress line about every
+30 seconds; if the service stops or fails to start, it fails at once. If the service state
+cannot be read, the wait is 20 seconds.
+
+If the 30 minutes expire with the service still running, the command fails while the
+service keeps preparing the database, and the platform setup has not copied the admin
+token, created the shortcut or registered the Add/Remove Programs entry. Do not stop the
+service. Wait until `controld status` reports HTTP up, then run the setup again. On Linux
+follow `journalctl -u sql-audit-platform`; the Windows service writes no log file.
+
 The binary replacement is all or nothing (`desktop/src/bin/platform_setup/upgrade.rs`):
 
 1. After terminating a running `sql-audit-desktop.exe` the installer waits for it to exit
@@ -189,9 +202,10 @@ controld service --data-dir <dir> ...
   `platform_unix.go:requirePrivileges`). It copies the running executable to the install
   directory (`commands.go:copySelfTo`), creates and starts the service or systemd unit,
   tries to add the Windows firewall rule for the gRPC port (a failure only warns), then
-  waits up to 20 seconds for
-  `GET /api/session` to answer `401`
-  (`commands.go:InstallService`, `commands.go:waitForServiceHTTP`,
+  waits for
+  `GET /api/session` to answer `401` (limits under
+  [First start after an upgrade](#first-start-after-an-upgrade-index-build))
+  (`commands.go:InstallService`, `wait.go:serviceWait`,
   `platform_windows.go:installPlatform`, `platform_unix.go:installPlatform`). On success it
   prints the service name, install directory, data directory, API URL and admin token file.
 - `controld service ...` is the entry point the service manager runs. On Windows it cannot

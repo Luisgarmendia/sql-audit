@@ -40,7 +40,7 @@ func InstallService(ctx context.Context, args []string, log *slog.Logger) error 
 		return err
 	}
 	useTLS := opts.HTTPTLSCert != ""
-	if err := waitForServiceHTTP(ctx, opts.HTTPAddr, useTLS, serviceStartTimeout); err != nil {
+	if err := waitForServiceHTTP(ctx, opts.HTTPAddr, useTLS); err != nil {
 		return err
 	}
 	scheme := "http"
@@ -225,30 +225,25 @@ func copySelfTo(dst string, mode os.FileMode) error {
 	return nil
 }
 
-func waitForServiceHTTP(ctx context.Context, httpAddr string, useTLS bool, timeout time.Duration) error {
-	deadline := time.NewTimer(timeout)
-	defer deadline.Stop()
-	ticker := time.NewTicker(probeInterval)
-	defer ticker.Stop()
+func waitForServiceHTTP(ctx context.Context, httpAddr string, useTLS bool) error {
 	scheme := "http"
 	if useTLS {
 		scheme = "https"
 	}
-	url := scheme + "://" + httpAddr + "/api/session"
-	for {
-		code, err := probeSession(ctx, httpAddr, useTLS)
-		if err == nil && code == http.StatusUnauthorized {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("wait for service at %s: %w", url, ctx.Err())
-		case <-deadline.C:
-			if err != nil {
-				return fmt.Errorf("service did not answer HTTP 401 at %s within %s: %w", url, timeout, err)
+	return serviceWait{
+		probe: func(ctx context.Context) (int, error) { return probeSession(ctx, httpAddr, useTLS) },
+		state: serviceStatus,
+		now:   time.Now,
+		sleep: func(ctx context.Context, d time.Duration) error {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(d):
+				return nil
 			}
-			return fmt.Errorf("service answered HTTP %d at %s, expected 401 within %s", code, url, timeout)
-		case <-ticker.C:
-		}
-	}
+		},
+		out:  os.Stdout,
+		url:  scheme + "://" + httpAddr + "/api/session",
+		hint: startHint(isWindows()),
+	}.run(ctx)
 }
