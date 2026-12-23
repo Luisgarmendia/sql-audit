@@ -74,6 +74,9 @@ func (s *server) handleAlarmTemplates(w http.ResponseWriter, r *http.Request) {
 	catalog := rules.Catalog()
 	out := make([]alarmTemplateResponse, 0, len(catalog))
 	for _, t := range catalog {
+		if _, ok := active[t.ID]; !ok && !offered(t, withRows) {
+			continue
+		}
 		resp := alarmTemplateResponse{
 			Key: t.ID, Name: t.Name, Explanation: t.Explanation, Severity: t.Severity,
 			Filter: t.Filter, GroupBy: t.GroupBy, Threshold: t.Threshold, WindowSeconds: t.WindowSeconds,
@@ -120,6 +123,12 @@ func coverageGaps(needed []string, instances map[string]string) []coverageGapRes
 	return out
 }
 
+// offered reports whether a template can be offered: one that counts rows only
+// once some instance sends row counts.
+func offered(t rules.Template, withRows map[string]bool) bool {
+	return t.RowsOver == nil || len(withRows) > 0
+}
+
 // rowCountGaps adds to the category gaps the instances that have sent no row
 // count, so the alarm is not shown as covering them.
 func rowCountGaps(gaps []coverageGapResponse, instances map[string]string, withRows map[string]bool) []coverageGapResponse {
@@ -151,6 +160,14 @@ func (s *server) handleAlarmTemplateAction(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	t, ok := rules.FindTemplate(id)
+	if ok && t.RowsOver != nil {
+		withRows, err := s.store.InstancesWithRowCounts(r.Context())
+		if err != nil {
+			s.internalError(w, "list instances with row counts failed", err)
+			return
+		}
+		ok = offered(t, withRows)
+	}
 	if !ok {
 		writeError(w, http.StatusNotFound, "alarm template not found")
 		return

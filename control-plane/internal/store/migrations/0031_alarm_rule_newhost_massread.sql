@@ -19,9 +19,12 @@ CREATE TABLE alarm_first_seen (
 ) WITHOUT ROWID;
 CREATE INDEX idx_alarm_first_seen_alert ON alarm_first_seen (rule_id, first_at) WHERE alert = 1;
 CREATE INDEX idx_alarm_first_seen_last ON alarm_first_seen (rule_id, last_at);
+-- Activation learns the stored logins before started_at in short steps;
+-- next_at is the time the next step starts at, NULL once all are learnt.
 CREATE TABLE alarm_first_seen_state (
     rule_id    TEXT PRIMARY KEY,
-    started_at TEXT NOT NULL
+    started_at TEXT NOT NULL,
+    next_at    TEXT
 );
 
 -- Row counts exist only in raw. Both indexes hold just the events that carry

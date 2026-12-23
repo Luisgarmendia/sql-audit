@@ -31,12 +31,13 @@ Starts after `odd/tasks/reports-hardening.md` server tasks: both edit `control-p
 - **S8 Consoles**: "Recomendadas" section in Alarmas on web and desktop.
 
 ## Tasks
-- [ ] T1 S1-S5, S7 catalog, activation and coverage API - worker + verifier if it needs a migration - commit:
+- [x] T1 S1-S5, S7 catalog, activation and coverage API - worker + verifier if it needs a migration - commit:
 - [ ] T2 S8 web - worker - commit:
 - [ ] T3 S8 desktop - worker - commit:
-- [ ] T4 S6 bfok and offhours - worker + verifier - commit:
-- [ ] T5 S6 newhost and massread - worker + verifier - commit:
+- [x] T4 S6 bfok and offhours - worker + verifier - commit:
+- [x] T5 S6 newhost and massread - worker + verifier - commit:
 
 ## Log
 - L1 User request: "como podemos hacer para tener alertas predeterminadas y mas comunes que no tengo contempladas"
 - L2 Agent proposed 18 alerts in two stages (14 with the current engine, then 4 needing extensions) and asked whether to start after the reports fixes. The user selected all 18 rows in the table.
+- L3 Finding (live, SQL Server 2022): the audit the product generates reports 0 rows for every statement. Row counts only arrive with `BATCH_COMPLETED_GROUP`, which records every batch of every session. `massread` is therefore listed only once an instance has sent row counts; enabling that group is the administrator's choice.

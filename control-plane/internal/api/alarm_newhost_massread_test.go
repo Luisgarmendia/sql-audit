@@ -72,7 +72,7 @@ func TestAlarmNewhostAndMassread(t *testing.T) {
 		}
 		gaps = append(gaps, g.InstanceID+":"+strings.Join(g.MissingCategories, ",")+":"+strings.Join(g.MissingData, ","))
 	}
-	if s := strings.Join(gaps, " "); s != "nodml:dml:row_counts silent::row_counts" {
+	if s := strings.Join(gaps, " "); s != "nodml:admin,dml:row_counts silent::row_counts" {
 		t.Errorf("massread gaps = %q", s)
 	}
 	for _, g := range got["drop"].CoverageGaps {
@@ -137,5 +137,58 @@ func TestAlarmNewhostAndMassread(t *testing.T) {
 		if got := put(`,"` + c.field + `":null`); got.FirstSeen != nil || got.RowsOver != nil {
 			t.Errorf("null did not remove %s: %+v", c.field, got)
 		}
+	}
+}
+
+// massread is offered only once some instance sends row counts.
+func TestMassreadOfferedOnlyWithRowCounts(t *testing.T) {
+	st, h := conditionHandler(t)
+	ctx := context.Background()
+	if err := st.CreateInstance(ctx, store.InstanceRecord{ID: "i1", Name: "i1", Engine: "sql_server"}); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC().Add(-time.Minute)
+	insert := func(seq int, raw string) {
+		if err := st.Insert(ctx, store.Event{ID: "z" + string(rune('0'+seq)), OccurredAt: at, ReceivedAt: at, InstanceID: "i1",
+			Engine: "sql_server", Category: "dml", Action: "SELECT", Principal: "bob", Success: true, Severity: "info",
+			SessionID: "s", SequenceNo: uint64(seq), Raw: raw}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// what SQL Server 2022 sends for object access
+	insert(1, `{"affected_rows":0,"response_rows":0}`)
+	if _, ok := listTemplates(t, h)["massread"]; ok {
+		t.Error("massread offered without row counts")
+	}
+	for _, path := range []string{"/api/alarm-templates/massread/preview", "/api/alarm-templates/massread/activate"} {
+		if w := alarmReq(h, "POST", path, `{}`); w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "alarm template not found") {
+			t.Errorf("%s = %d %s", path, w.Code, w.Body)
+		}
+	}
+	if rs, _ := st.ListRules(ctx); len(rs) != 0 {
+		t.Fatalf("rules = %+v", rs)
+	}
+
+	insert(2, `{"affected_rows":20000,"response_rows":20000}`)
+	mr, ok := listTemplates(t, h)["massread"]
+	if !ok || strings.Join(mr.Categories, ",") != "admin,dml" || !strings.Contains(mr.Explanation.EN, "BATCH_COMPLETED_GROUP") ||
+		!strings.Contains(mr.Explanation.ES, "BATCH_COMPLETED_GROUP") {
+		t.Errorf("massread = %+v", mr)
+	}
+	if w := alarmReq(h, "POST", "/api/alarm-templates/massread/activate", `{}`); w.Code != http.StatusCreated {
+		t.Errorf("activate = %d %s", w.Code, w.Body)
+	}
+}
+
+// An active massread rule stays listed even if no instance sends counts now.
+func TestMassreadListedWhileActive(t *testing.T) {
+	st, h := conditionHandler(t)
+	over := 10
+	if _, err := st.CreateRule(context.Background(), store.AlarmRule{Name: "m", GroupBy: []string{"principal"}, Threshold: 1,
+		WindowSeconds: 3600, RowsOver: &over, TemplateID: "massread", Enabled: true}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := listTemplates(t, h)["massread"]; !got.Active {
+		t.Errorf("massread = %+v", got)
 	}
 }

@@ -182,7 +182,79 @@ func TestFirstSeenAndRowsQueryPlans(t *testing.T) {
 		}
 		check(name, "SELECT principal, COUNT(*) FROM audit_events WHERE "+strings.Join(conds, " AND ")+" GROUP BY principal", args, want)
 	}
+	check("activation step bound", `SELECT occurred_at FROM audit_events
+		WHERE occurred_at >= ? AND occurred_at < ? ORDER BY occurred_at LIMIT 1 OFFSET ?`,
+		[]any{from.Format(timeLayout), to.Format(timeLayout), firstSeenBatch}, "USING COVERING INDEX idx_audit_events_occurred (occurred_at>? AND occurred_at<?)")
 	check("instance rows", `SELECT id FROM instances WHERE EXISTS (SELECT 1 FROM audit_events
 		INDEXED BY idx_audit_events_rows_instance WHERE instance_id = instances.id AND `+eventRowsSQL+` > 0)`,
 		nil, "idx_audit_events_rows_instance (instance_id=?)")
+}
+
+// Activation reads the history in short steps: events are stored between them,
+// a restart resumes where it stopped, and nothing alerts until it is done.
+func TestFirstSeenActivationInSteps(t *testing.T) {
+	defer func(n int, d time.Duration) { firstSeenBatch, firstSeenBudget = n, d }(firstSeenBatch, firstSeenBudget)
+	firstSeenBatch, firstSeenBudget = 2, 0 // one step of two events per call
+	path := filepath.Join(t.TempDir(), "s.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	start := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	for i := range 6 {
+		login(t, s, i+1, "p"+strconv.Itoa(i), start.Add(time.Duration(i-10)*time.Hour))
+	}
+	// more events at one instant than a step reads
+	for i := range 5 {
+		login(t, s, 7+i, "same"+strconv.Itoa(i), start.Add(-time.Hour))
+	}
+	r := firstSeenRule(t, s)
+	count := func(query string) (n int) {
+		if err := s.db.QueryRow(query, r.ID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	complete := func() bool {
+		return count(`SELECT COUNT(*) FROM alarm_first_seen_state WHERE rule_id = ? AND next_at IS NULL`) == 1
+	}
+	pairs := func() int { return count(`SELECT COUNT(*) FROM alarm_first_seen WHERE rule_id = ?`) }
+
+	if n := alerts(t, s, r, start); n != 0 || complete() || pairs() != 2 {
+		t.Fatalf("after one step: alerts = %d complete = %v pairs = %d", n, complete(), pairs())
+	}
+	// past the learning period, a new pair, while still incomplete
+	later := start.Add(72 * time.Hour)
+	login(t, s, 100, "mallory", later.Add(-time.Minute)) // ingest between steps
+	if n := alerts(t, s, r, later); n != 0 || complete() || pairs() != 4 {
+		t.Fatalf("after two steps: alerts = %d complete = %v pairs = %d", n, complete(), pairs())
+	}
+	if err := s.Close(); err != nil { // restart
+		t.Fatal(err)
+	}
+	if s, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; !complete(); i++ {
+		if i > 20 {
+			t.Fatal("activation does not finish")
+		}
+		if n := alerts(t, s, r, later); n != 0 && !complete() {
+			t.Fatalf("alerted %d while learning", n)
+		}
+	}
+	if n := alerts(t, s, r, later); n != 1 {
+		t.Fatalf("alerts once complete = %d, want 1 (mallory)", n)
+	}
+	if pairs() != 12 {
+		t.Fatalf("pairs = %d, want the 11 stored and mallory", pairs())
+	}
+	// every stored pair was learnt, including those sharing one instant
+	for i := range 5 {
+		login(t, s, 200+i, "same"+strconv.Itoa(i), later.Add(-time.Second))
+	}
+	if n := alerts(t, s, r, later); n != 1 {
+		t.Fatalf("known pairs alerted: groups = %d, want only mallory", n)
+	}
 }

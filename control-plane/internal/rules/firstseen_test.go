@@ -193,3 +193,19 @@ func TestFirstSeenAndRowsValidation(t *testing.T) {
 		})
 	}
 }
+
+// Shared memory and named pipe logins carry a marker instead of an address: it
+// is one host, so it alerts at most once per account, not on every login.
+func TestFirstLoginLocalMarker(t *testing.T) {
+	f, rec := newFixture(t), &recorder{}
+	f.succeed("known", "local machine", now.Add(-day))
+	r := f.newhost(rec)
+	for i := range 3 {
+		at := learnt.Add(time.Duration(i) * time.Hour)
+		f.succeed("known", "local machine", at)
+		f.succeed("alice", "local machine", at)
+		f.tick(rec, at.Add(time.Minute))
+		f.resolveActive(r, at.Add(2*time.Minute))
+	}
+	f.expect(r, rec, 1, 1, "local logins")
+}
