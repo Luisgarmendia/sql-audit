@@ -11,8 +11,8 @@
 
 ## Tasks
 - [x] T1 S1-S7 proto, server and agent - worker + verifier - commit:
-- [ ] T2 web - worker - commit:
-- [ ] T3 desktop - worker - commit:
+- [x] T2 web - worker - commit:
+- [x] T3 desktop - worker - commit:
 
 ## Log
 - L1 User, with a screenshot of ZAMO-DEV-02 listing 8 databases, 5 with inventory: "porque me reporta tan poquitas base de datos"

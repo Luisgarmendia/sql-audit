@@ -40,6 +40,9 @@ pub(super) struct DatabaseRow {
     pub event_count: i64,
     pub last_event_at: Option<String>,
     pub in_inventory: bool,
+    /// Empty from an older server, or for a database known only by events.
+    pub status: String,
+    pub reported_at: Option<String>,
 }
 
 impl DatabaseRow {
@@ -55,6 +58,155 @@ impl DatabaseRow {
             }
         );
         matches_filter(&haystack, filter)
+    }
+}
+
+/// State of a listed database as the server reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DatabaseState {
+    Read,
+    NoPermission,
+    Offline,
+    System,
+    Error,
+    NotReported,
+}
+
+/// The groups the header counts and the list filters by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StateGroup {
+    Read,
+    NotReadable,
+    System,
+    NotReported,
+}
+
+impl DatabaseState {
+    /// `None` for an empty status; a reason this console does not know is
+    /// an error.
+    pub(super) fn from_status(status: &str) -> Option<Self> {
+        Some(match status {
+            "" => return None,
+            "read" => Self::Read,
+            "no_permission" => Self::NoPermission,
+            "offline" => Self::Offline,
+            "system" => Self::System,
+            "unknown" => Self::NotReported,
+            _ => Self::Error,
+        })
+    }
+
+    pub(super) fn group(self) -> StateGroup {
+        match self {
+            Self::Read => StateGroup::Read,
+            Self::NoPermission | Self::Offline | Self::Error => StateGroup::NotReadable,
+            Self::System => StateGroup::System,
+            Self::NotReported => StateGroup::NotReported,
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Read => "leída",
+            Self::NoPermission => "sin permiso",
+            Self::Offline => "fuera de línea",
+            Self::System => "de sistema",
+            Self::Error => "con error",
+            Self::NotReported => "sin informar",
+        }
+    }
+
+    pub(super) fn guidance(self) -> &'static str {
+        match self {
+            Self::Read => "",
+            Self::NoPermission => "El agente no puede entrar en esta base. Ejecuta en el servidor el script de permisos generado (Instancias → Scripts → agent-permissions) y después pulsa «Leer bases ahora».",
+            Self::Offline => "La base está fuera de línea en SQL Server. Cuando vuelva a estar en línea, pulsa «Leer bases ahora».",
+            Self::System => "Base de sistema de SQL Server: no se inventaría. No hay que hacer nada.",
+            Self::Error => "El agente no pudo leerla. Mira la causa en Registros de agentes y después pulsa «Leer bases ahora».",
+            Self::NotReported => "El agente es antiguo y no informa del estado de las bases. Actualízalo en la vista Agentes.",
+        }
+    }
+
+    /// Whether reading the databases again can change this state.
+    pub(super) fn offers_read(self) -> bool {
+        matches!(self, Self::NoPermission | Self::Offline | Self::Error)
+    }
+}
+
+impl StateGroup {
+    const ALL: [StateGroup; 4] = [
+        StateGroup::Read,
+        StateGroup::NotReadable,
+        StateGroup::System,
+        StateGroup::NotReported,
+    ];
+
+    fn chip(self) -> &'static str {
+        match self {
+            Self::Read => "Leídas",
+            Self::NotReadable => "No legibles",
+            Self::System => "Sistema",
+            Self::NotReported => "Sin informar",
+        }
+    }
+
+    /// The next filter of the `e` key: all, each group, all again.
+    fn next(current: Option<Self>) -> Option<Self> {
+        match current {
+            None => Some(Self::ALL[0]),
+            Some(group) => Self::ALL
+                .iter()
+                .skip_while(|candidate| **candidate != group)
+                .nth(1)
+                .copied(),
+        }
+    }
+}
+
+impl DatabaseRow {
+    pub(super) fn state(&self) -> Option<DatabaseState> {
+        DatabaseState::from_status(&self.status)
+    }
+
+    /// A database never read and not readable has no tables to open.
+    pub(super) fn opens_tables(&self) -> bool {
+        self.updated_at.is_some()
+            || !self
+                .state()
+                .is_some_and(|state| state.offers_read() || state == DatabaseState::System)
+    }
+
+    fn in_group(&self, group: StateGroup) -> bool {
+        self.state().is_some_and(|state| state.group() == group)
+    }
+}
+
+/// Header counts by state; `None` when no row carries one (older server).
+pub(super) fn state_summary(rows: &[DatabaseRow]) -> Option<String> {
+    rows.iter().find_map(DatabaseRow::state)?;
+    let count = |group| rows.iter().filter(|row| row.in_group(group)).count();
+    let mut summary = format!(
+        "{} bases · {} leídas · {} no legibles · {} de sistema",
+        rows.len(),
+        count(StateGroup::Read),
+        count(StateGroup::NotReadable),
+        count(StateGroup::System),
+    );
+    let unreported = count(StateGroup::NotReported);
+    if unreported > 0 {
+        summary.push_str(&format!(" · {unreported} sin informar"));
+    }
+    Some(summary)
+}
+
+const W_DATABASE_STATE: f32 = 96.0;
+
+fn state_color(state: DatabaseState) -> u32 {
+    match state {
+        DatabaseState::Read => theme().success,
+        DatabaseState::NoPermission | DatabaseState::Error => theme().danger,
+        DatabaseState::Offline => theme().warn,
+        DatabaseState::System | DatabaseState::NotReported => theme().muted,
     }
 }
 
@@ -82,7 +234,10 @@ pub(super) fn merge_database_rows(
                 updated_at: (!database.updated_at.is_empty()).then(|| database.updated_at.clone()),
                 event_count: 0,
                 last_event_at: None,
-                in_inventory: true,
+                // A listed database that was never read has no counts.
+                in_inventory: database.status.is_empty() || !database.updated_at.is_empty(),
+                status: database.status.clone(),
+                reported_at: database.reported_at.clone(),
             },
         );
     }
@@ -97,6 +252,8 @@ pub(super) fn merge_database_rows(
             event_count: 0,
             last_event_at: None,
             in_inventory: false,
+            status: String::new(),
+            reported_at: None,
         });
         row.event_count = database.event_count;
         row.last_event_at = database.last_event_at.clone();
@@ -332,6 +489,7 @@ pub(super) struct TablesState {
     pub database_filter_edit: EditState,
     pub database_search_focused: bool,
     pub selected_database: usize,
+    pub state_filter: Option<StateGroup>,
 
     pub open_database: Option<OpenDatabase>,
     pub tables: Option<Vec<InventoryTable>>,
@@ -434,7 +592,17 @@ impl TablesState {
         self.summary_target = None;
     }
 
+    /// Rows matching the search and the state filter.
     pub(super) fn visible_database_rows(&self, event_databases: &[Database]) -> Vec<DatabaseRow> {
+        let mut rows = self.searched_database_rows(event_databases);
+        if let Some(group) = self.state_filter {
+            rows.retain(|row| row.in_group(group));
+        }
+        rows
+    }
+
+    /// Rows matching the search, before the state filter: what is counted.
+    fn searched_database_rows(&self, event_databases: &[Database]) -> Vec<DatabaseRow> {
         let rows = merge_database_rows(
             self.inventory_databases.as_deref().unwrap_or(&[]),
             event_databases,
@@ -924,7 +1092,32 @@ impl ControlPlane {
         let Some(row) = row else {
             return;
         };
+        // Its state and what to do are already on screen.
+        if !row.opens_tables() {
+            return;
+        }
         self.open_database_pane(row.instance_id, row.database_name, cx);
+    }
+
+    fn set_state_filter(&mut self, filter: Option<StateGroup>, cx: &mut Context<Self>) {
+        self.tables.state_filter = filter;
+        self.tables.selected_database = 0;
+        cx.notify();
+    }
+
+    /// "Leer bases ahora" for the agent of the selected database, offered when
+    /// reading again can change its state.
+    fn read_selected_database(&mut self, cx: &mut Context<Self>) {
+        let Some(row) = self
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| self.tables.selected_database_row(&snapshot.databases))
+        else {
+            return;
+        };
+        if row.state().is_some_and(DatabaseState::offers_read) {
+            self.open_read_databases(&row.instance_id, cx);
+        }
     }
 
     pub(super) fn open_database_pane(
@@ -1133,6 +1326,21 @@ impl ControlPlane {
                 }
                 "enter" => {
                     self.open_selected_database(cx);
+                    true
+                }
+                // An older server reports no states: nothing to filter by.
+                "e" if self
+                    .tables
+                    .inventory_databases
+                    .iter()
+                    .flatten()
+                    .any(|database| !database.status.is_empty()) =>
+                {
+                    self.set_state_filter(StateGroup::next(self.tables.state_filter), cx);
+                    true
+                }
+                "l" => {
+                    self.read_selected_database(cx);
                     true
                 }
                 "escape" if !self.tables.database_filter.trim().is_empty() => {
@@ -1449,31 +1657,51 @@ impl ControlPlane {
     ) -> Div {
         let rows = self.tables.visible_database_rows(&snapshot.databases);
         let with_inventory = rows.iter().filter(|row| row.in_inventory).count();
-        let subtitle = if self.tables.inventory_loading {
-            format!("{with_inventory} con inventario · actualizando…")
-        } else {
-            format!("{} bases · {with_inventory} con inventario", rows.len())
+        let all = self.tables.searched_database_rows(&snapshot.databases);
+        let states = state_summary(&all);
+        let has_states = states.is_some();
+        let subtitle = match states {
+            Some(summary) => summary,
+            None if self.tables.inventory_loading => {
+                format!("{with_inventory} con inventario · actualizando…")
+            }
+            None => format!("{} bases · {with_inventory} con inventario", rows.len()),
         };
         let header = view_header(
             "BASES DE DATOS",
             subtitle,
-            "j/k seleccionar · Enter abrir tablas · / buscar · r actualizar · F2 tema",
+            if has_states {
+                "j/k seleccionar · Enter tablas · / buscar · e estado · l leer bases"
+            } else {
+                "j/k seleccionar · Enter abrir tablas · / buscar · r actualizar · F2 tema"
+            },
         );
         let search_row = div()
             .flex()
             .items_center()
             .gap(px(6.0))
             .py(px(6.0))
-            .child(self.render_table_search_box(false, cx));
-        let table_head = table_head(&[
-            ("INSTANCIA", None),
-            ("BASE DE DATOS", None),
-            ("TABLAS", Some(120.0)),
-            ("COLUMNAS", Some(80.0)),
-            ("ACTUALIZADO", Some(110.0)),
-            ("EVENTOS", Some(80.0)),
-            ("ÚLTIMO EVENTO", Some(110.0)),
+            .flex_wrap()
+            .child(self.render_table_search_box(false, cx))
+            .children(has_states.then(|| self.render_state_chips(&all, cx)));
+        // Narrower with the state column, so the names still fit at 900 wide.
+        let (tables_w, columns_w, updated_w, events_w, last_w) = if has_states {
+            (64.0, 64.0, 84.0, 60.0, 88.0)
+        } else {
+            (120.0, 80.0, 110.0, 80.0, 110.0)
+        };
+        let mut head = vec![("INSTANCIA", None), ("BASE DE DATOS", None)];
+        if has_states {
+            head.push(("ESTADO", Some(W_DATABASE_STATE)));
+        }
+        head.extend([
+            ("TABLAS", Some(tables_w)),
+            ("COLUMNAS", Some(columns_w)),
+            ("ACTUALIZADO", Some(updated_w)),
+            ("EVENTOS", Some(events_w)),
+            ("ÚLTIMO EVENTO", Some(last_w)),
         ]);
+        let table_head = table_head(&head);
         let selected = if rows.is_empty() {
             0
         } else {
@@ -1492,7 +1720,12 @@ impl ControlPlane {
             );
         }
         if rows.is_empty() {
-            let (title, detail) = if !self.tables.database_filter.trim().is_empty() {
+            let (title, detail) = if self.tables.state_filter.is_some() {
+                (
+                    "Ninguna base de datos en ese estado",
+                    "Pulsa e para cambiar el filtro de estado.",
+                )
+            } else if !self.tables.database_filter.trim().is_empty() {
                 (
                     "Ninguna base de datos coincide con la búsqueda",
                     "Borra el filtro o pulsa Esc.",
@@ -1518,41 +1751,68 @@ impl ControlPlane {
                     cell_text(
                         &format::format_count(row.tables.unwrap_or(0)),
                         theme().text,
-                        Some(120.0),
+                        Some(tables_w),
                         false,
                         11.0,
                     )
+                } else if row.state().is_some() {
+                    cell_text("—", theme().faint, Some(tables_w), false, 11.0)
                 } else {
-                    cell_text("sin inventario", theme().warn, Some(120.0), false, 10.5)
+                    cell_text("sin inventario", theme().warn, Some(tables_w), false, 10.5)
                 };
                 let columns_cell = if row.in_inventory {
                     cell_text(
                         &format::format_count(row.columns.unwrap_or(0)),
                         theme().muted,
-                        Some(80.0),
+                        Some(columns_w),
                         false,
                         11.0,
                     )
                 } else {
-                    cell_text("—", theme().faint, Some(80.0), false, 11.0)
+                    cell_text("—", theme().faint, Some(columns_w), false, 11.0)
+                };
+                // Data kept from before the database stopped being readable
+                // shows its date, not an age.
+                let stale = row.state().is_some_and(DatabaseState::offers_read);
+                let updated = match row.updated_at.as_deref().filter(|value| !value.is_empty()) {
+                    Some(value) if stale => {
+                        format!(
+                            "del {}",
+                            format::format_exact(value).get(..10).unwrap_or(value)
+                        )
+                    }
+                    value => relative_or_dash(value, now),
                 };
                 let updated_cell = cell_text(
-                    &relative_or_dash(
-                        row.updated_at.as_deref().filter(|value| !value.is_empty()),
-                        now,
-                    ),
-                    theme().muted,
-                    Some(110.0),
+                    &updated,
+                    if stale { theme().warn } else { theme().muted },
+                    Some(updated_w),
                     false,
                     11.0,
                 );
+                let state_cell = has_states.then(|| {
+                    let state = row.state();
+                    cell_text(
+                        state.map_or("—", DatabaseState::label),
+                        state.map_or(theme().faint, state_color),
+                        Some(W_DATABASE_STATE),
+                        false,
+                        10.5,
+                    )
+                });
+                let opens = row.opens_tables();
                 children.push(
                     selectable_row(
                         format!("database-row-{}-{}", row.instance_id, row.database_name),
                         is_selected,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_database_pane(instance_id.clone(), database_name.clone(), cx);
+                        if opens {
+                            this.open_database_pane(instance_id.clone(), database_name.clone(), cx);
+                        } else {
+                            this.tables.selected_database = index;
+                            cx.notify();
+                        }
                     }))
                     .child(row_bar(is_selected))
                     .child(row_gutter(is_selected))
@@ -1564,20 +1824,21 @@ impl ControlPlane {
                         false,
                         11.0,
                     ))
+                    .children(state_cell)
                     .child(tables_cell)
                     .child(columns_cell)
                     .child(updated_cell)
                     .child(cell_text(
                         &format::format_count(row.event_count),
                         theme().faint,
-                        Some(80.0),
+                        Some(events_w),
                         false,
                         11.0,
                     ))
                     .child(cell_text(
                         &relative_or_dash(row.last_event_at.as_deref(), now),
                         theme().muted,
-                        Some(110.0),
+                        Some(last_w),
                         false,
                         11.0,
                     ))
@@ -1603,6 +1864,78 @@ impl ControlPlane {
             .child(search_row)
             .child(table_head)
             .child(scroll)
+            .children(
+                rows.get(selected)
+                    .and_then(|row| self.render_database_help(row, cx)),
+            )
+    }
+
+    fn render_state_chips(&self, rows: &[DatabaseRow], cx: &mut Context<Self>) -> Div {
+        let mut chips = div().flex().flex_wrap().items_center().gap(px(4.0));
+        let groups = std::iter::once(None).chain(StateGroup::ALL.into_iter().map(Some));
+        for (index, group) in groups.enumerate() {
+            let count = group.map_or(rows.len(), |group| {
+                rows.iter().filter(|row| row.in_group(group)).count()
+            });
+            if group == Some(StateGroup::NotReported) && count == 0 {
+                continue;
+            }
+            let label = format!("{} {count}", group.map_or("Todas", StateGroup::chip));
+            let color = if self.tables.state_filter == group {
+                theme().accent
+            } else {
+                theme().muted
+            };
+            let mut chip = action_button(format!("database-state-{index}"), label, color);
+            if self.tables.state_filter == group {
+                chip = chip.border_color(rgb(theme().sel_bar));
+            }
+            chips = chips.child(
+                chip.on_click(cx.listener(move |this, _, _, cx| this.set_state_filter(group, cx))),
+            );
+        }
+        chips
+    }
+
+    /// What the selected database's state means and what to do about it.
+    fn render_database_help(&self, row: &DatabaseRow, cx: &mut Context<Self>) -> Option<Div> {
+        let state = row.state().filter(|state| !state.guidance().is_empty())?;
+        let mut text = format!(
+            "{} — {}. {}",
+            row.database_name,
+            state.label(),
+            state.guidance()
+        );
+        if let Some(reported) = row.reported_at.as_deref() {
+            text.push_str(&format!(" (informado: {})", format::format_exact(reported)));
+        }
+        let offer = state.offers_read() && self.can_mutate();
+        let instance_id = row.instance_id.clone();
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.0))
+                .py(px(5.0))
+                .border_t_1()
+                .border_color(rgb(theme().line2))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_size(px(11.0))
+                        .text_color(rgb(state_color(state)))
+                        .child(text),
+                )
+                .children(offer.then(|| {
+                    action_button("database-read-now", "Leer bases ahora (l)", theme().text)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_read_databases(&instance_id, cx)
+                        }))
+                })),
+        )
     }
 
     fn render_tables_pane(&self, now: DateTime<Utc>, cx: &mut Context<Self>) -> Div {
@@ -1659,6 +1992,31 @@ impl ControlPlane {
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.download_table_script(cx))),
             );
+        let kept = self
+            .tables
+            .inventory_databases
+            .iter()
+            .flatten()
+            .find(|item| {
+                item.instance_id == database.instance_id
+                    && item.database_name == database.database_name
+            })
+            .and_then(|item| {
+                let state =
+                    DatabaseState::from_status(&item.status).filter(|state| state.offers_read())?;
+                Some(format!(
+                    "Inventario del {}: la base está ahora {}.",
+                    format::format_exact(&item.updated_at),
+                    state.label()
+                ))
+            })
+            .map(|text| {
+                div()
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme().warn))
+                    .whitespace_normal()
+                    .child(text)
+            });
         let toolbar = div()
             .flex()
             .flex_wrap()
@@ -1822,6 +2180,7 @@ impl ControlPlane {
             .flex_1()
             .min_h_0()
             .child(header)
+            .children(kept)
             .child(toolbar)
             .child(
                 div()
@@ -2404,9 +2763,113 @@ mod tests {
         }
     }
 
+    fn listed(name: &str, status: &str, updated_at: &str) -> InventoryDatabase {
+        InventoryDatabase {
+            instance_id: "a".into(),
+            database_name: name.into(),
+            updated_at: updated_at.into(),
+            status: status.into(),
+            ..InventoryDatabase::default()
+        }
+    }
+
+    #[test]
+    fn every_status_has_plain_words_a_group_and_what_to_do() {
+        use DatabaseState as S;
+        for (status, state, group, label, help, read) in [
+            ("read", S::Read, StateGroup::Read, "leída", "", false),
+            (
+                "no_permission",
+                S::NoPermission,
+                StateGroup::NotReadable,
+                "sin permiso",
+                "agent-permissions",
+                true,
+            ),
+            (
+                "offline",
+                S::Offline,
+                StateGroup::NotReadable,
+                "fuera de línea",
+                "en línea",
+                true,
+            ),
+            (
+                "system",
+                S::System,
+                StateGroup::System,
+                "de sistema",
+                "No hay que hacer nada",
+                false,
+            ),
+            (
+                "error",
+                S::Error,
+                StateGroup::NotReadable,
+                "con error",
+                "Registros de agentes",
+                true,
+            ),
+            (
+                "unknown",
+                S::NotReported,
+                StateGroup::NotReported,
+                "sin informar",
+                "Actualízalo",
+                false,
+            ),
+        ] {
+            assert_eq!(S::from_status(status), Some(state), "{status}");
+            assert_eq!(state.group(), group, "{status}");
+            assert_eq!(state.label(), label);
+            assert!(state.guidance().contains(help), "{status}");
+            assert_eq!(state.offers_read(), read, "{status}");
+        }
+        assert!(S::NoPermission.guidance().contains("Leer bases ahora"));
+        assert_eq!(S::from_status("new_reason"), Some(S::Error));
+        assert_eq!(S::from_status(""), None);
+    }
+
+    #[test]
+    fn counts_separate_read_not_readable_and_system_and_the_filter_keeps_one_group() {
+        let mut state = TablesState::new();
+        state.inventory_databases = Some(vec![
+            listed("hr", "no_permission", ""),
+            listed("master", "system", ""),
+            listed("old", "offline", "2026-01-01T00:00:00Z"),
+            listed("sales", "read", "2026-05-01T00:00:00Z"),
+        ]);
+        let rows = state.visible_database_rows(&[]);
+        assert_eq!(
+            state_summary(&rows).as_deref(),
+            Some("4 bases · 1 leídas · 2 no legibles · 1 de sistema")
+        );
+        state.state_filter = Some(StateGroup::NotReadable);
+        let names: Vec<String> = state
+            .visible_database_rows(&[])
+            .into_iter()
+            .map(|row| row.database_name)
+            .collect();
+        assert_eq!(names, ["hr", "old"]);
+        state.state_filter = None;
+        // Never read and not readable has nothing to open; old data does.
+        assert!(!rows[0].opens_tables());
+        assert!(rows[2].opens_tables());
+        assert!(rows[3].opens_tables());
+    }
+
+    #[test]
+    fn an_older_server_shows_no_states() {
+        let rows = merge_database_rows(&[listed("hr", "", "2026-05-01T00:00:00Z")], &[]);
+        assert_eq!(state_summary(&rows), None);
+        assert!(rows[0].opens_tables());
+    }
+
     #[test]
     fn merged_database_rows_keep_inventory_and_mark_event_only_as_sin_inventario() {
         let inventory = vec![InventoryDatabase {
+            status: String::new(),
+            reported_at: None,
             instance_id: "sql-01".to_string(),
             database_name: "Sales".to_string(),
             tables: 4,
