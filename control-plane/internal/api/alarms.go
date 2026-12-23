@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sqlaudit/control-plane/internal/reports"
 	"github.com/sqlaudit/control-plane/internal/rules"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
@@ -61,6 +63,31 @@ type alarmRuleResponse struct {
 	CreatedAt      string          `json:"created_at"`
 	// TemplateKey is present only on rules activated from the catalog.
 	TemplateKey string `json:"template_key,omitempty"`
+	ruleConditionsJSON
+}
+
+// ruleConditionsJSON are the optional rule conditions, absent when unset.
+type ruleConditionsJSON struct {
+	AfterFailures   *store.AlarmFailures `json:"after_failures,omitempty"`
+	OutsideSchedule *store.AlarmSchedule `json:"outside_schedule,omitempty"`
+}
+
+func toRuleConditions(r store.AlarmRule) ruleConditionsJSON {
+	return ruleConditionsJSON{AfterFailures: r.AfterFailures, OutsideSchedule: r.OutsideSchedule}
+}
+
+// optionalField tells an omitted field (keep the stored value) from null
+// (remove it) in an update.
+type optionalField[T any] struct {
+	set   bool
+	value *T
+}
+
+func (f *optionalField[T]) UnmarshalJSON(data []byte) error {
+	f.set = true
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	return dec.Decode(&f.value)
 }
 
 // channelRef is a notification channel as listed in a rule response.
@@ -92,6 +119,7 @@ func toAlarmRuleResponse(r store.AlarmRule, refs []store.ChannelRef) alarmRuleRe
 		Threshold: r.Threshold, WindowSeconds: r.WindowSeconds, SilenceMinutes: r.SilenceMinutes,
 		NotifyChannel: r.NotifyChannel, NotifyTarget: target, Channels: channels, Enabled: r.Enabled,
 		CreatedAt: formatTime(r.CreatedAt), TemplateKey: r.TemplateID,
+		ruleConditionsJSON: toRuleConditions(r),
 	}
 }
 
@@ -111,6 +139,7 @@ type createAlarmRuleRequest struct {
 	Threshold      int             `json:"threshold"`
 	WindowSeconds  int             `json:"window_seconds"`
 	SilenceMinutes int             `json:"silence_minutes"`
+	ruleConditionsJSON
 	// ChannelIDs are the notification channels of the rule. NotifyChannel and
 	// NotifyTarget are legacy, accepted for one version and converted to a channel.
 	ChannelIDs    []string `json:"channel_ids"`
@@ -129,6 +158,9 @@ type updateAlarmRuleRequest struct {
 	NotifyChannel  string          `json:"notify_channel"`
 	NotifyTarget   string          `json:"notify_target"`
 	Enabled        *bool           `json:"enabled"`
+
+	AfterFailures   optionalField[store.AlarmFailures] `json:"after_failures"`
+	OutsideSchedule optionalField[store.AlarmSchedule] `json:"outside_schedule"`
 }
 
 type previewAlarmRuleRequest struct {
@@ -137,6 +169,7 @@ type previewAlarmRuleRequest struct {
 	Threshold     int             `json:"threshold"`
 	WindowSeconds int             `json:"window_seconds"`
 	Range         string          `json:"range"`
+	ruleConditionsJSON
 }
 
 type alarmPreviewRangeResponse struct {
@@ -425,7 +458,7 @@ func (s *server) handleCreateAlarmRule(w http.ResponseWriter, r *http.Request) {
 	s.createRule(w, r, store.AlarmRule{
 		Name: req.Name, Filter: store.AlarmFilter(req.Filter), GroupBy: req.GroupBy,
 		Threshold: req.Threshold, WindowSeconds: req.WindowSeconds, SilenceMinutes: req.SilenceMinutes,
-		Enabled: true,
+		Enabled: true, AfterFailures: req.AfterFailures, OutsideSchedule: req.OutsideSchedule,
 	}, plan)
 }
 
@@ -506,6 +539,10 @@ func (s *server) handleAlarmPreview(w http.ResponseWriter, r *http.Request) {
 	rule := store.AlarmRule{
 		Filter: store.AlarmFilter(req.Filter), GroupBy: req.GroupBy,
 		Threshold: req.Threshold, WindowSeconds: req.WindowSeconds,
+		AfterFailures: req.AfterFailures, OutsideSchedule: req.OutsideSchedule,
+	}
+	if !s.setRuleZone(r.Context(), w, &rule) {
+		return
 	}
 	p, err := s.store.PreviewAlarmRule(r.Context(), rule, req.Range, time.Now())
 	if err != nil {
@@ -524,12 +561,30 @@ func (s *server) handleSavedAlarmPreview(w http.ResponseWriter, r *http.Request,
 		s.alarmErr(w, err, "alarm rule not found", "get alarm rule failed", "rule_id", id)
 		return
 	}
+	if !s.setRuleZone(r.Context(), w, &rule) {
+		return
+	}
 	p, err := s.store.PreviewAlarmRule(r.Context(), rule, r.URL.Query().Get("range"), time.Now())
 	if err != nil {
 		s.alarmPreviewErr(w, err, "preview alarm rule failed")
 		return
 	}
 	writeJSON(w, http.StatusOK, toAlarmPreviewResponse(rule, p))
+}
+
+// setRuleZone gives a rule with a schedule the platform time zone, writing
+// the error itself; it reports whether the rule can be evaluated.
+func (s *server) setRuleZone(ctx context.Context, w http.ResponseWriter, r *store.AlarmRule) bool {
+	if r.OutsideSchedule == nil {
+		return true
+	}
+	loc, _, err := reports.PlatformLocation(ctx, s.store, s.log)
+	if err != nil {
+		s.internalError(w, "read time zone failed", err)
+		return false
+	}
+	r.TimeZone = loc
+	return true
 }
 
 // pathID returns the single path segment after prefix, or "" if absent or nested.
@@ -637,6 +692,12 @@ func (s *server) handleUpdateAlarmRule(w http.ResponseWriter, r *http.Request, i
 	rule.GroupBy = req.GroupBy
 	rule.Threshold = req.Threshold
 	rule.WindowSeconds = req.WindowSeconds
+	if req.AfterFailures.set {
+		rule.AfterFailures = req.AfterFailures.value
+	}
+	if req.OutsideSchedule.set {
+		rule.OutsideSchedule = req.OutsideSchedule.value
+	}
 	if !keepNotify {
 		rule.NotifyChannel = plan.column
 		rule.NotifyTarget = plan.target

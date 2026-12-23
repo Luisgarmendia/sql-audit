@@ -839,14 +839,6 @@ func (s *Store) ReportRisk(ctx context.Context, p ReportRiskParams) (RiskReport,
 	return out, nil
 }
 
-func pruneFailures(ts []time.Time, before time.Time) []time.Time {
-	i := 0
-	for i < len(ts) && ts[i].Before(before) {
-		i++
-	}
-	return ts[i:]
-}
-
 // riskRing keeps the newest limit rows of an ascending stream.
 type riskRing struct {
 	rows  []RiskRow
@@ -886,12 +878,12 @@ func (r *riskRing) newestFirst() []RiskRow {
 func (s *Store) riskBruteForce(ctx context.Context, where string, args []any) ([]RiskRow, int, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, occurred_at, instance_id, principal,
 		COALESCE(client_host, ''), COALESCE(object_name, ''), action, success
-		FROM audit_events `+where+` AND category = 'login' ORDER BY occurred_at, id`, args...)
+		FROM audit_events `+where+` AND `+loginAttemptSQL+` ORDER BY occurred_at, id`, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("risk brute force: %w", err)
 	}
 	defer rows.Close()
-	failures := map[string][]time.Time{}
+	failures := newLoginFailures(5 * time.Minute)
 	ring := riskRing{limit: ReportRiskLimit}
 	total := 0
 	for rows.Next() {
@@ -904,19 +896,10 @@ func (s *Store) riskBruteForce(ctx context.Context, where string, args []any) ([
 		if r.OccurredAt, err = parseEventTime(at); err != nil {
 			return nil, 0, err
 		}
-		key := r.Principal + "\x00" + r.ClientHost
-		window := r.OccurredAt.Add(-5 * time.Minute)
-		failures[key] = pruneFailures(failures[key], window)
-		if success && len(failures[key]) > 0 {
+		if n := failures.observe(r.Principal, r.ClientHost, r.OccurredAt, success); n > 0 {
 			total++
-			r.Reason = fmt.Sprintf("%d failed login(s) within 5 minutes before", len(failures[key]))
+			r.Reason = fmt.Sprintf("%d failed login(s) within 5 minutes before", n)
 			ring.add(r)
-		}
-		if success {
-			// A success uses up the failures before it.
-			delete(failures, key)
-		} else {
-			failures[key] = append(failures[key], r.OccurredAt)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -924,13 +907,6 @@ func (s *Store) riskBruteForce(ctx context.Context, where string, args []any) ([
 	}
 	// The stream is oldest first; the report shows the newest matches first.
 	return ring.newestFirst(), total, nil
-}
-
-func offHours(local time.Time) bool {
-	if wd := local.Weekday(); wd == time.Saturday || wd == time.Sunday {
-		return true
-	}
-	return local.Hour() < 8 || local.Hour() >= 18
 }
 
 // riskOffHours reports permission/admin changes outside Mon-Fri 08:00-18:00
@@ -949,6 +925,10 @@ func (s *Store) riskOffHours(ctx context.Context, where string, args []any, loc 
 	defer rows.Close()
 	var kept []RiskRow
 	total := 0
+	working, err := WorkingHours().period()
+	if err != nil {
+		return nil, 0, fmt.Errorf("risk off hours: %w", err)
+	}
 	for rows.Next() {
 		var r RiskRow
 		var at string
@@ -959,7 +939,7 @@ func (s *Store) riskOffHours(ctx context.Context, where string, args []any, loc 
 			return nil, 0, err
 		}
 		local := r.OccurredAt.In(loc)
-		if !offHours(local) {
+		if !working.outside(local) {
 			continue
 		}
 		total++

@@ -26,6 +26,7 @@ type alarmTemplateResponse struct {
 	RuleID        *string               `json:"rule_id"`
 	RuleEnabled   *bool                 `json:"rule_enabled"`
 	CoverageGaps  []coverageGapResponse `json:"coverage_gaps"`
+	ruleConditionsJSON
 }
 
 // coverageGapResponse is an instance that does not collect every category a
@@ -69,6 +70,7 @@ func (s *server) handleAlarmTemplates(w http.ResponseWriter, r *http.Request) {
 			Key: t.ID, Name: t.Name, Explanation: t.Explanation, Severity: t.Severity,
 			Filter: t.Filter, GroupBy: t.GroupBy, Threshold: t.Threshold, WindowSeconds: t.WindowSeconds,
 			Categories: t.Categories, Inputs: t.Inputs(), CoverageGaps: coverageGaps(t.Categories, categories),
+			ruleConditionsJSON: ruleConditionsJSON{AfterFailures: t.AfterFailures, OutsideSchedule: t.OutsideSchedule},
 		}
 		if x, ok := active[t.ID]; ok {
 			resp.Active, resp.RuleID, resp.RuleEnabled = true, &x.ID, &x.Enabled
@@ -137,6 +139,9 @@ func (s *server) handleAlarmTemplateAction(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if action == "preview" {
+		if !s.setRuleZone(r.Context(), w, &rule) {
+			return
+		}
 		p, err := s.store.PreviewAlarmRule(r.Context(), rule, req.Range, time.Now())
 		if err != nil {
 			s.alarmPreviewErr(w, err, "preview alarm template failed")
