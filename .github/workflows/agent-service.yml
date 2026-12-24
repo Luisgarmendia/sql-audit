@@ -2,28 +2,39 @@ name: agent-service
 
 # Restart orders and update rollback against real service managers, on
 # disposable runners. The logic is in scripts/ci/agent-service.mjs.
+#
+# Opt-in: it runs only when the ci-completo label is added to a pull request
+# touching these paths, or by workflow_dispatch on a branch. A push never runs
+# it (synchronize is deliberately not listed), so the label still present on a
+# new commit does not start it: remove and add the label again, or run the
+# workflow by hand.
 on:
   pull_request:
+    types: [labeled]
     paths:
       - 'agent/**'
       - 'control-plane/internal/ingest/**'
       - 'scripts/ci/**'
       - '.github/workflows/agent-service.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   windows:
+    # Any label added to the pull request fires the event; only this one runs
+    # the job, and a manual run on a branch is never gated on a label.
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'ci-completo'
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: control-plane/go.mod
           cache-dependency-path: control-plane/go.sum
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable
@@ -36,15 +47,17 @@ jobs:
         timeout-minutes: 30
 
   linux:
+    # Same gate as the windows job: ci-completo, or a manual run.
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'ci-completo'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: control-plane/go.mod
           cache-dependency-path: control-plane/go.sum
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable

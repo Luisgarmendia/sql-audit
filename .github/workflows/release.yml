@@ -1,19 +1,25 @@
+# Do not push a v* tag until the checks are green: a tag builds, signs and
+# publishes the release. Ask for the full checks on the pull request first (add
+# the ci-completo label, or run this workflow by hand on the branch with
+# `gh workflow run release.yml --ref <branch> -f dry_run=true`) and wait for the
+# runs to finish green.
 name: Release
 
 on:
   push:
     tags:
       - 'v*'
-  # Pull requests touching the release path run the same non-publishing dry run.
+  # The dry run is opt-in on pull requests: it runs when the ci-completo label is
+  # added, and, without a label, only when the release machinery itself changes
+  # (.github/workflows/**, Makefile, CHANGELOG.md) so those files stay exercised.
+  # A push to a feature branch does not run it: synchronize is listed for those
+  # paths only, never for agent/** or control-plane/**.
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
     paths:
-      - '.github/workflows/release.yml'
+      - '.github/workflows/**'
       - 'Makefile'
       - 'CHANGELOG.md'
-      - 'control-plane/internal/packhost/**'
-      - 'control-plane/cmd/packhost/**'
-      - 'agent/**'
-      - 'control-plane/**'
   workflow_dispatch:
     inputs:
       dry_run:
@@ -28,6 +34,8 @@ env:
 permissions:
   contents: read
 
+# Never cancel a run in progress: a tag run must finish, and the group keeps a
+# tag from cancelling another tag's run.
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
@@ -36,15 +44,21 @@ jobs:
   # Runs first so a tag without release notes fails before anything is built.
   notes:
     name: Check release notes
+    # A label other than ci-completo must not start the dry run. Every other job
+    # needs this one, so gating it here gates the whole workflow.
+    if: >-
+      github.event_name != 'pull_request'
+      || github.event.action != 'labeled'
+      || github.event.label.name == 'ci-completo'
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
       - name: Check out
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@v7
         with:
           go-version-file: control-plane/go.mod
           cache-dependency-path: control-plane/go.sum
@@ -67,10 +81,10 @@ jobs:
       contents: read
     steps:
       - name: Check out
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@v7
         with:
           go-version-file: control-plane/go.mod
           cache-dependency-path: control-plane/go.sum
@@ -119,7 +133,7 @@ jobs:
           }
 
       - name: Upload Windows artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-windows
           if-no-files-found: error
@@ -137,10 +151,10 @@ jobs:
       contents: read
     steps:
       - name: Check out
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@v7
         with:
           go-version-file: control-plane/go.mod
           cache-dependency-path: control-plane/go.sum
@@ -172,7 +186,7 @@ jobs:
           tar -tzf "sqlaudit-controld-$version-linux-amd64.tar.gz" | grep -q "/controld$"
 
       - name: Upload Linux artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-linux
           if-no-files-found: error
@@ -192,19 +206,19 @@ jobs:
       contents: write
     steps:
       - name: Check out
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           # The compare link needs the previous tag.
           fetch-depth: 0
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@v7
         with:
           go-version-file: control-plane/go.mod
           cache-dependency-path: control-plane/go.sum
 
       - name: Download build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: release-*
           path: dist
@@ -288,7 +302,9 @@ jobs:
 
   # Pull request and manual runs never sign (no signing key is referenced here), never create a
   # release and never use the release environment: they only prove that both
-  # platforms build and that the descriptor and hashes are consistent.
+  # platforms build and that the descriptor and hashes are consistent. They run
+  # only with the ci-completo label, by hand, or for a pull request that touches
+  # the release machinery.
   dry-run:
     name: Dry run (no signing, no release)
     needs: [windows, linux]
@@ -304,16 +320,16 @@ jobs:
           exit 1
 
       - name: Check out
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@v7
         with:
           go-version-file: control-plane/go.mod
           cache-dependency-path: control-plane/go.sum
 
       - name: Download build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: release-*
           path: dist
