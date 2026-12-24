@@ -2,7 +2,7 @@
 //! files, blocks, page size, restarts and failures, every row is delivered once.
 
 use super::*;
-use crate::sqlserver_cursor::Stage;
+use crate::sqlserver_cursor::{Stage, Staged};
 use crate::sqlserver_files::{Folder, Listing, Tracker};
 use chrono::NaiveDate;
 use std::collections::BTreeMap;
@@ -47,6 +47,10 @@ struct Sim {
     servers: BTreeMap<String, String>,
     /// Files an audit of this instance is writing.
     writing: Vec<String>,
+    /// Rows an exclusion rule drops in SQL Server.
+    excluded: Vec<u64>,
+    /// Queries asking whose a file is.
+    asked: usize,
     names: Vec<String>,
 }
 
@@ -93,6 +97,7 @@ impl Sim {
             .filter(|(file, offset, _)| {
                 resume.map_or(true, |r| (file_key(file), *file, *offset) > r)
             })
+            .filter(|(_, _, row)| !self.excluded.contains(&row.id))
             // The floor of the WHERE clause: (time, file, offset, sequence).
             .filter(|(file, offset, row)| {
                 at.floor.as_ref().map_or(true, |f| {
@@ -540,6 +545,7 @@ impl Folder for Sim {
     }
 
     async fn instance_of(&mut self, file: &str) -> Result<Option<String>, ReadError> {
+        self.asked += 1;
         let has_rows = self
             .files
             .get(file)
@@ -569,6 +575,25 @@ struct Agent {
     writing: BTreeMap<u64, String>,
     next_id: u64,
     foreign: Vec<u64>,
+    /// What controld stored: by sequence number, the first row to use it.
+    stored: BTreeMap<u64, u64>,
+    /// The batch to send again after a restart.
+    staged: Option<Staged>,
+    /// The last poll left work.
+    full: bool,
+}
+
+/// Where the process dies in one poll.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Crash {
+    No,
+    BeforeStaging,
+    BeforeBuffering,
+    /// Half of the batch reached the buffer.
+    Buffering,
+    BeforeCommit,
+    /// The position was saved and the batch file not removed.
+    Committing,
 }
 
 /// `<audit>_<guid>_0_<time>.sqlaudit`.
@@ -587,6 +612,9 @@ impl Agent {
             writing: BTreeMap::new(),
             next_id: 0,
             foreign: Vec::new(),
+            stored: BTreeMap::new(),
+            staged: None,
+            full: false,
         }
     }
 
@@ -646,6 +674,7 @@ impl Agent {
             .await;
         self.run.sim.broken = false;
         let poll = poll?;
+        self.full = poll.full;
         if !commit {
             return Ok(0);
         }
@@ -664,7 +693,7 @@ impl Agent {
         let mut idle = 0;
         for _ in 0..3_000 {
             match self.poll(true).await {
-                Ok(0) => idle += 1,
+                Ok(0) if !self.full => idle += 1,
                 _ => idle = 0,
             }
             // Enough for a file to be read, seen closed and finished.
@@ -687,6 +716,116 @@ impl Agent {
             .collect();
         ids.sort_unstable();
         ids
+    }
+
+    fn state(&self) -> std::path::PathBuf {
+        self.run.state.path().join("c.cursor")
+    }
+
+    /// The agent's loop with its real files: read, stage, buffer, commit. The
+    /// buffer is durable, so what reaches it reaches controld. Returns how many
+    /// events the poll had.
+    async fn step(&mut self, crash: Crash) -> usize {
+        let state = self.state();
+        let staged = match self.staged.clone() {
+            Some(staged) => staged,
+            None => {
+                let poll = self
+                    .tracker
+                    .poll(
+                        &mut self.run.sim,
+                        &self.run.cursor,
+                        self.run.batch,
+                        "i",
+                        &[],
+                    )
+                    .await;
+                self.run.sim.broken = false;
+                let Ok(poll) = poll else { return 0 };
+                if poll.events.is_empty() {
+                    self.run.cursor = poll.next;
+                    self.run.cursor.save(&state).unwrap();
+                    return 0;
+                }
+                if crash == Crash::BeforeStaging {
+                    self.die();
+                    return 0;
+                }
+                let staged = Staged {
+                    next: poll.next,
+                    events: poll.events,
+                };
+                staged.stage(&state, &self.run.cursor).unwrap();
+                staged
+            }
+        };
+        self.staged = Some(staged.clone());
+        let count = staged.events.len();
+        if crash == Crash::BeforeBuffering {
+            self.die();
+            return count;
+        }
+        let buffered = if crash == Crash::Buffering {
+            count / 2
+        } else {
+            count
+        };
+        for event in staged.events.iter().take(buffered) {
+            let raw: serde_json::Value = serde_json::from_str(&event.raw).unwrap();
+            let id = raw["statement"].as_str().unwrap().parse().unwrap();
+            self.stored.entry(event.sequence_no).or_insert(id);
+        }
+        match crash {
+            Crash::Buffering | Crash::BeforeCommit => self.die(),
+            Crash::Committing => {
+                staged.next.save(&state).unwrap();
+                self.die();
+            }
+            _ => {
+                staged.commit(&state).unwrap();
+                self.run.cursor = staged.next;
+                self.staged = None;
+            }
+        }
+        count
+    }
+
+    /// Only the files of the agent survive.
+    fn die(&mut self) {
+        let state = self.state();
+        self.tracker = Tracker::default();
+        self.run.cursor = Cursor::load(&state).unwrap();
+        self.staged = Staged::recover(&state, &self.run.cursor).unwrap();
+    }
+
+    async fn settle_down(&mut self) {
+        let mut idle = 0;
+        for _ in 0..3_000 {
+            match self.step(Crash::No).await {
+                0 => idle += 1,
+                _ => idle = 0,
+            }
+            if idle == 6 {
+                return;
+            }
+        }
+        panic!("did not settle");
+    }
+
+    /// controld holds every row of this instance once.
+    fn check_stored(&self, what: &str) {
+        let mut got: Vec<u64> = self.stored.values().copied().collect();
+        got.sort_unstable();
+        let missing = (0..self.next_id).filter(|id| !got.contains(id)).count();
+        let mut unique = got.clone();
+        unique.dedup();
+        let twice = got.len() - unique.len();
+        assert!(
+            missing == 0 && twice == 0 && got.len() as u64 == self.next_id,
+            "{what}: {} stored of {}, {missing} missing, {twice} twice",
+            got.len(),
+            self.next_id
+        );
     }
 
     /// Every row of this instance exactly once, and no other.
@@ -983,4 +1122,145 @@ async fn a_status_that_names_no_file_finishes_none() {
     agent.write(1, 4, true);
     agent.drain().await;
     agent.check("no current file named");
+}
+
+const CRASHES: [Crash; 5] = [
+    Crash::BeforeStaging,
+    Crash::BeforeBuffering,
+    Crash::Buffering,
+    Crash::BeforeCommit,
+    Crash::Committing,
+];
+
+/// Two audits with a closed file each and more rows than a page.
+fn backlog(agent: &mut Agent) {
+    agent.roll(1, 100);
+    agent.write(1, 7, true);
+    agent.roll(2, 150);
+    agent.write(2, 7, true);
+    agent.roll(1, 200);
+    agent.write(1, 7, true);
+}
+
+#[tokio::test]
+async fn a_crash_anywhere_neither_loses_nor_repeats_in_controld() {
+    for crash in CRASHES {
+        for before in 0..5 {
+            let mut agent = Agent::new(3);
+            backlog(&mut agent);
+            for _ in 0..before {
+                agent.step(Crash::No).await;
+            }
+            agent.step(crash).await;
+            agent.settle_down().await;
+            agent.check_stored(&format!("{crash:?} after {before}"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn rules_and_files_changing_across_a_crash_reuse_no_number() {
+    for crash in CRASHES {
+        for change in ["exclude", "delete", "grow", "degraded once"] {
+            let mut agent = Agent::new(4);
+            agent.roll(1, 100);
+            agent.write(1, 4, true);
+            agent.roll(1, 200);
+            agent.write(1, 12, true);
+            // A row the driver cannot decode the first time only.
+            let second = |agent: &mut Agent, poison: Vec<&'static str>| {
+                agent.run.sim.files.get_mut(&audit_file(1, 100)).unwrap()[0].1[1].poison = poison;
+            };
+            if change == "degraded once" {
+                second(&mut agent, vec!["object_name"]);
+                for _ in 0..3 {
+                    agent.step(Crash::BeforeStaging).await;
+                }
+            }
+            agent.step(crash).await;
+            // Before the restart reads again: the first row of the batch.
+            match change {
+                "exclude" => agent.run.sim.excluded = vec![0],
+                // The whole first batch was that file's.
+                "delete" if crash != Crash::BeforeStaging => {
+                    agent.run.sim.files.remove(&audit_file(1, 100));
+                }
+                "grow" => agent.write(1, 3, false),
+                "degraded once" => second(&mut agent, Vec::new()),
+                _ => {}
+            }
+            agent.settle_down().await;
+            // An excluded row that had not left is rightly not sent.
+            if change == "exclude" && crash == Crash::BeforeStaging {
+                agent.stored.insert(u64::MAX, 0);
+            }
+            // Readable at last, it no longer looks like the row already sent:
+            // one row twice, none lost, no number for two rows.
+            if change == "degraded once" {
+                let twice = agent.stored.values().filter(|id| **id == 1).count();
+                assert!((1..=2).contains(&twice), "{crash:?}: {twice}");
+                if twice == 2 {
+                    let number = *agent
+                        .stored
+                        .iter()
+                        .rev()
+                        .find(|(_, id)| **id == 1)
+                        .unwrap()
+                        .0;
+                    agent.stored.remove(&number);
+                }
+            }
+            agent.check_stored(&format!("{crash:?} {change}"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn random_crashes_with_rotation_neither_lose_nor_repeat() {
+    for seed in 0..60 {
+        let mut rng = Rng(seed);
+        let mut agent = Agent::new(1 + usize::try_from(rng.below(8)).unwrap());
+        let mut clock = 1_000;
+        agent.roll(1, clock);
+        agent.roll(2, clock + 1);
+        for _ in 0..16 {
+            for audit in [1, 2] {
+                agent.write(audit, rng.below(7), rng.below(3) == 0);
+            }
+            if rng.below(3) == 0 {
+                clock += 11;
+                agent.roll(1 + rng.below(2), clock);
+            }
+            let crash = if rng.below(2) == 0 {
+                CRASHES[usize::try_from(rng.below(5)).unwrap()]
+            } else {
+                Crash::No
+            };
+            agent.step(crash).await;
+        }
+        agent.settle_down().await;
+        agent.check_stored(&format!("seed {seed}"));
+    }
+}
+
+#[tokio::test]
+async fn many_files_are_taken_a_few_per_poll() {
+    let mut agent = Agent::new(1_000);
+    for time in 1..=300 {
+        agent.roll(1, time);
+        agent.write(1, 1, true);
+    }
+    let first = agent
+        .tracker
+        .poll(&mut agent.run.sim, &agent.run.cursor, 1_000, "i", &[])
+        .await
+        .unwrap();
+    // One poll stays small and says there is more.
+    assert!(first.full);
+    assert!(agent.run.sim.asked <= 64 && agent.run.sim.reads <= 66);
+    agent.drain().await;
+    agent.check("three hundred files");
+    let files = agent.run.cursor.files.as_ref().unwrap();
+    let open = files.values().filter(|f| f.stage == Stage::Open).count();
+    assert_eq!(open, 1);
 }

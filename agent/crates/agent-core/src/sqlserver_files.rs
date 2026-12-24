@@ -10,6 +10,10 @@ use crate::sqlserver_cursor::{file_key, Cursor, FileState, Stage};
 use crate::sqlserver_paging::{settle, Pager, ReadError, Records};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+/// The most files no audit writes that one poll identifies, and the most it
+/// reads: a folder with thousands is taken a few at a time.
+const FILES_PER_POLL: usize = 64;
+
 /// The files of the audit path at one poll.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Listing {
@@ -221,9 +225,17 @@ impl Tracker {
             files.entry(file.clone()).or_default();
         }
         let current: Vec<String> = listing.current.iter().map(|f| base_name(f)).collect();
+        let mut identified = 0;
         for (file, state) in &mut files {
             if matches!(state.stage, Stage::Unidentified | Stage::Empty) {
                 let is_current = current.contains(&base_name(file));
+                if !is_current {
+                    if identified == FILES_PER_POLL {
+                        poll.full = true;
+                        continue;
+                    }
+                    identified += 1;
+                }
                 match identify(folder, file, state, is_current, &poll.next.server_names).await {
                     Ok(()) => {}
                     Err(error) => {
@@ -249,10 +261,19 @@ impl Tracker {
             let len = open.len();
             open.rotate_left(after % len);
         }
+        let mut closed = 0;
         for file in open {
             if poll.events.len() >= batch {
                 poll.full = true;
                 break;
+            }
+            if !current.contains(&base_name(&file)) {
+                if closed == FILES_PER_POLL {
+                    // Without a written file none gets finished: no hurry then.
+                    poll.full |= !current.is_empty();
+                    continue;
+                }
+                closed += 1;
             }
             let Some(state) = files.get_mut(&file) else {
                 continue;
