@@ -209,13 +209,23 @@ pub struct Preview {
 
 impl Preview {
     /// `coincide con 12 de 3,402 en 24h`
+    /// Names the range only when all of it was counted.
     pub fn line(&self) -> String {
+        let over = match self.unchecked_before() {
+            Some(from) => format!("desde el {from}"),
+            None => format!("en {}", self.range),
+        };
         format!(
-            "coincide con {} de {} en {}",
+            "coincide con {} de {} {over}",
             format::format_count(self.matched),
             format::format_count(self.total),
-            self.range
         )
+    }
+
+    /// The date before which events were not checked, in the platform zone.
+    fn unchecked_before(&self) -> Option<String> {
+        let from = self.covered_from.as_deref().filter(|_| self.partial)?;
+        Some(format::format_exact(from))
     }
 
     /// `p. ej. sa (12), app (3)` for the top samples, or empty.
@@ -486,10 +496,9 @@ impl PreviewEvent {
 impl Preview {
     /// Says so when the counts do not reach back over the whole range.
     pub fn partial_line(&self) -> Option<String> {
-        let from = self.covered_from.as_deref().filter(|_| self.partial)?;
+        let from = self.unchecked_before()?;
         Some(format!(
-            "Contado con los eventos desde {}; puede haber más.",
-            format::format_exact(from)
+            "Contado con los eventos desde {from}; puede haber más."
         ))
     }
 
@@ -555,13 +564,26 @@ pub const UNDERSTAND_UNKNOWN: &str = "Entiendo que no se conoce el efecto";
 pub const UNDERSTAND_WARNINGS: &str = "He leído las advertencias";
 
 /// The box to tick, as a step apart from saving, for what `preview` shows.
-fn acknowledgement_for(preview: &PreviewState) -> Option<&'static str> {
-    match preview {
-        PreviewState::Loading => None,
-        PreviewState::Failed(_) => Some(UNDERSTAND_UNKNOWN),
-        PreviewState::Ready(preview) => {
-            (!preview.notices().is_empty()).then_some(UNDERSTAND_WARNINGS)
+/// One box covers warnings and unchecked events, and says both.
+fn acknowledgement_for(preview: &PreviewState) -> Option<String> {
+    let preview = match preview {
+        PreviewState::Loading => return None,
+        PreviewState::Failed(_) => return Some(UNDERSTAND_UNKNOWN.to_string()),
+        PreviewState::Ready(preview) => preview,
+    };
+    let warned = !preview.notices().is_empty();
+    match preview.unchecked_before() {
+        Some(from) => {
+            let lead = if warned {
+                "He leído las advertencias y entiendo"
+            } else {
+                "Entiendo"
+            };
+            Some(format!(
+                "{lead} que no se revisaron los eventos anteriores al {from}"
+            ))
         }
+        None => warned.then(|| UNDERSTAND_WARNINGS.to_string()),
     }
 }
 
@@ -666,7 +688,7 @@ impl Pending {
         }
     }
 
-    pub fn acknowledgement(&self) -> Option<&'static str> {
+    pub fn acknowledgement(&self) -> Option<String> {
         acknowledgement_for(&self.preview)
     }
 
@@ -960,7 +982,7 @@ impl Draft {
         self.preview.as_ref().unwrap_or(&PreviewState::Loading)
     }
 
-    pub fn acknowledgement(&self) -> Option<&'static str> {
+    pub fn acknowledgement(&self) -> Option<String> {
         if self.only_note() {
             return None;
         }
@@ -1629,7 +1651,7 @@ mod combined_tests {
         // Pressing save again and again accepts nothing.
         assert_eq!(draft.save().unwrap(), None);
         assert_eq!(draft.save().unwrap(), None);
-        assert_eq!(draft.acknowledgement(), Some(UNDERSTAND_UNKNOWN));
+        assert_eq!(draft.acknowledgement().as_deref(), Some(UNDERSTAND_UNKNOWN));
         draft.toggle_understood();
         assert!(draft.save().unwrap().is_some());
         // A new answer or a change of criteria or scope clears it.
@@ -1671,27 +1693,72 @@ mod combined_tests {
         draft.apply_preview(1, ready(json));
         assert_eq!(draft.save().unwrap(), None);
         assert_eq!(draft.save().unwrap(), None);
-        assert_eq!(draft.acknowledgement(), Some(UNDERSTAND_WARNINGS));
+        assert_eq!(
+            draft.acknowledgement().as_deref(),
+            Some(UNDERSTAND_WARNINGS)
+        );
         draft.toggle_understood();
         assert!(draft.save().unwrap().is_some());
     }
 
     #[test]
-    fn a_partial_count_says_from_when_and_counts_as_answered() {
-        let json = r#"{"matched":1,"partial":true,"covered_from":"2026-03-05T14:30:10Z"}"#;
+    fn a_partial_count_names_no_range_and_needs_its_box_ticked() {
+        const DATE: &str = "2026-03-05 14:30:10 UTC";
+        let json = r#"{"matched":1,"total":4,"range":"30d","partial":true,"covered_from":"2026-03-05T14:30:10Z"}"#;
+        let warned = r#"{"partial":true,"covered_from":"2026-03-05T14:30:10Z",
+            "warnings":[{"code":"failed_logins","count":1}]}"#;
+        let preview = parse_preview(json.as_bytes()).unwrap();
         assert_eq!(
-            parse_preview(json.as_bytes())
-                .unwrap()
-                .partial_line()
-                .as_deref(),
-            Some("Contado con los eventos desde 2026-03-05 14:30:10 UTC; puede haber más.")
+            preview.line(),
+            format!("coincide con 1 de 4 desde el {DATE}")
+        );
+        assert_eq!(
+            preview.partial_line(),
+            Some(format!(
+                "Contado con los eventos desde {DATE}; puede haber más."
+            ))
         );
         let full = parse_preview(br#"{"partial":false,"covered_from":null}"#).unwrap();
         assert_eq!(full.partial_line(), None);
+
+        let unchecked = format!("no se revisaron los eventos anteriores al {DATE}");
         let mut draft = Draft::new(&[cond("principal", "sa")], scopes(), None);
-        draft.request_preview(1, DashRange::Last24h).unwrap();
+        draft.request_preview(1, DashRange::Last30d).unwrap();
         draft.apply_preview(1, ready(json));
+        assert_eq!(draft.save().unwrap(), None);
+        assert_eq!(
+            draft.acknowledgement().as_deref(),
+            Some(format!("Entiendo que {unchecked}").as_str())
+        );
+        draft.toggle_understood();
         assert!(draft.save().unwrap().is_some());
+        // One box covers both, saying both; a new answer clears it.
+        draft.apply_preview(1, ready(warned));
+        assert_eq!(draft.save().unwrap(), None);
+        assert_eq!(
+            draft.acknowledgement().as_deref(),
+            Some(format!("He leído las advertencias y entiendo que {unchecked}").as_str())
+        );
+
+        // The one-click exclusion and re-enabling share the rule.
+        let rule =
+            parse_rules(br#"[{"id":"r1","conditions":[{"field":"principal","pattern":"sa"}]}]"#)
+                .unwrap()
+                .remove(0);
+        for write in [
+            PendingWrite::Exclude {
+                field: "principal",
+                value: "sa".into(),
+                instance: None,
+            },
+            PendingWrite::Enable(Box::new(rule)),
+        ] {
+            let (mut pending, _) = Pending::new(write, 1, DashRange::Last30d).unwrap();
+            pending.apply_preview(1, ready(json));
+            assert_eq!(pending.confirm().unwrap(), None);
+            pending.toggle_understood();
+            assert!(pending.confirm().unwrap().is_some());
+        }
     }
 
     #[test]
