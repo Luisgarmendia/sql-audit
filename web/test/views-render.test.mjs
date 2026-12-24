@@ -424,18 +424,61 @@ test("an incident editor names itself and warns when the instance is unknown", a
   lacks(await renderView("ExclusionBuilder.svelte", {}, { offered, instanceId: "i1" }), "no indica una instancia");
 });
 
-test("a partial preview says since when it counted and can be saved", async () => {
-  const partial = { ...risky, warnings: [], alarm_rules: [], partial: true, covered_from: "2026-05-01T10:00:00Z" };
-  const calls = fakeServer(partial);
+const older = {
+  matched: 10, total: 20, range: "30d", partial: true, covered_from: "2026-01-01T00:00:00Z",
+  samples: [], conditions: [], events: [], warnings: [], alarm_rules: [],
+};
+const ack = "Entiendo que no se revisaron los eventos anteriores al";
+
+test("a partial preview needs an acknowledgement of the unchecked events in the editor", async () => {
+  const calls = fakeServer(older);
   const builder = await mount({ initial: conds(1) });
   await wait();
-  has(await renderView("ExclusionBuilder.svelte", { preview: builder.preview() }, { initial: conds(1) }), "Contado con los eventos desde", "2026", "puede haber más");
+  await builder.submit(click);
+  assert.deepEqual(writes(calls), []);
+  const html = await renderView("ExclusionBuilder.svelte", { preview: builder.preview() }, { initial: conds(1) });
+  has(html, "Todos a la vez: 10 de 20 eventos desde el ", "2026", "puede haber más", ack);
+  lacks(html, "30 días");
+  assert.match(html, /<button[^>]*type="submit"[^>]*disabled/);
+  builder.understand();
   await builder.submit(click);
   assert.equal(writes(calls).length, 1);
-  await renderView("NoiseView.svelte", { rules: [], loading: false });
+
+  // With warnings it is asked for too.
+  const warned = { status: "ok", result: { ...risky, partial: true, covered_from: older.covered_from } };
+  has(await renderView("ExclusionBuilder.svelte", { preview: warned }, { initial: conds(1) }), ack);
+});
+
+test("a partial preview needs the acknowledgement in the quick panel and to re-enable", async () => {
+  const off = rule(1, { enabled: false });
+  const calls = fakeServer(older, [off]);
+  await renderView("NoiseView.svelte", { rules: [off], loading: false });
   const view = globalThis.exposed;
-  await view.startExclude("principal", { value: "sa", count: 1 });
-  has(await renderView("NoiseView.svelte", { rules: [], loading: false, pending: view.pending() }), "Contado con los eventos desde");
+  for (const start of [() => view.startExclude("principal", { value: "sa", count: 1 }), () => view.toggleRule(off)]) {
+    calls.length = 0;
+    await start();
+    await view.confirmExclude();
+    assert.deepEqual(writes(calls), []);
+    const html = await renderView("NoiseView.svelte", { rules: [off], loading: false, pending: view.pending() });
+    has(html, "<b>10</b> de <b>20</b> eventos desde el ", ack);
+    lacks(html, "eventos en l");
+    view.understand();
+    await start();
+    await view.confirmExclude();
+    assert.deepEqual(writes(calls), [], "a new answer clears the acknowledgement");
+    view.understand();
+    await view.confirmExclude();
+    assert.equal(writes(calls).length, 1);
+  }
+});
+
+test("the complete count names its period in correct Spanish", async () => {
+  for (const [range, words] of [["24h", "en las últimas 24 horas"], ["7d", "en los últimos 7 días"], ["30d", "en los últimos 30 días"]]) {
+    const preview = { status: "ok", result: { ...older, partial: false, range } };
+    has(await renderView("ExclusionBuilder.svelte", { preview }, { initial: conds(1) }), "Todos a la vez: 10 de 20 eventos " + words + ".");
+  }
+  const pending = { field: "principal", value: "sa", pattern: "sa", loading: false, matched: 3, total: 9 };
+  has(await renderView("NoiseView.svelte", { rules: [], loading: false, pending }, { range: "30d" }), "eventos en los últimos 30 días.");
 });
 
 test("a superseded preview is cancelled", async () => {

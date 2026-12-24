@@ -193,7 +193,7 @@
     {:else if !result}
       <span class="c-faint">{t("noise.checking")}</span>
     {:else}
-      <p><b>{t("excl.together", { matched: fmtNumber(result.matched), total: fmtNumber(result.total), range: t("noise.range" + (result.range || range)) })}</b></p>
+      <p><b>{t(result.partial ? "excl.togetherSince" : "excl.together", { matched: fmtNumber(result.matched), total: fmtNumber(result.total), period: t("excl.period." + (result.range || range)), from: fmtDateTime(result.covered_from) })}</b></p>
       {#if result.partial}<p class="excl-warn">{t("excl.partial", { from: fmtDateTime(result.covered_from) })}</p>{/if}
       {#if result.conditions?.length > 1}
         <p class="c-faint">{t("excl.perCondition")}</p>
@@ -237,8 +237,8 @@
 
   <p class="excl-warn" role="note">{t("excl.irreversible")}</p>
   {#if confirming}<p class="form-error" role="alert">{t("excl.confirmSave")}</p>{/if}
-  {#if preview.status === "error" && changed && complete}
-    <label class="excl-understood"><input type="checkbox" bind:checked={understood} /> {t("excl.understood")}</label>
+  {#if (preview.status === "error" || result?.partial) && changed && complete}
+    <label class="excl-understood"><input type="checkbox" bind:checked={understood} /> {result?.partial ? t("excl.understoodPartial", { from: fmtDateTime(result.covered_from) }) : t("excl.understood")}</label>
   {/if}
   {#if saveError}<p class="form-error" role="alert">{saveError}</p>{/if}
   <div class="form-actions">
