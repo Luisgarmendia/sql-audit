@@ -67,10 +67,11 @@ export function warningText(warning) {
   return text === key ? t("excl.warn.other", vars) : text;
 }
 
-// Saving needs an answered preview. A failed one is accepted only after the user
-// acknowledges that the effect is unknown.
+// Saving needs an answered preview. A failed or partial one leaves the effect
+// unknown, at least for older events: the user has to acknowledge it.
 export function canSave(preview, understood = false) {
-  return preview.status === "ok" || (preview.status === "error" && understood);
+  if (preview.status === "error" || preview.result?.partial) return understood;
+  return preview.status === "ok";
 }
 
 export function needsConfirm(preview) {

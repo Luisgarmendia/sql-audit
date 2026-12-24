@@ -31,7 +31,7 @@
 
   let pending = $state(null); // { field, value, count, loading, matched, total, error }
   let creating = $state(false);
-  let confirmBtn = $state();
+  let panelEl = $state();
 
   let confirmDeleteId = $state(null);
   let busyId = $state(null);
@@ -162,8 +162,11 @@
       pending = { ...pending, loading: false, error: t("noise.previewFailed") + ": " + errMsg(err) };
     }
     await tick();
-    confirmBtn?.focus();
+    // Focus the panel, not its button: a held Enter must not confirm.
+    panelEl?.focus();
   }
+
+  const unacknowledged = (p) => Boolean((p.error || p.partial) && !p.understood);
 
   function startExclude(field, item) {
     const pattern = exactPattern(item.value);
@@ -209,7 +212,7 @@
   }
 
   async function confirmExclude() {
-    if (!pending || creating || pending.loading || (pending.error && !pending.understood)) return;
+    if (!pending || creating || pending.loading || unacknowledged(pending)) return;
     const { rule, field, value, pattern } = pending;
     const seq = pendingSeq;
     creating = true;
@@ -350,7 +353,7 @@
   {/if}
 
   {#snippet confirmPanel()}
-    <div class="panel noise-confirm" role="group" aria-label={t("noise.confirmAria")}>
+    <div class="panel noise-confirm" tabindex="-1" bind:this={panelEl} role="group" aria-label={t("noise.confirmAria")}>
       <span>
         {#if pending.rule}
           {t("excl.enableConfirm", { rule: readBack(pending.rule.conditions) })} ({scopeText(pending.rule)})
@@ -363,7 +366,7 @@
         {:else if pending.error}
           <span class="fld-err">{pending.error}</span>
         {:else}
-          {t("noise.matchesPrefix")} <b>{fmtNumber(pending.matched)}</b> {t("noise.matchesMid")} <b>{fmtNumber(pending.total)}</b> {t("noise.matchesSuffix", { range })}
+          {t("noise.matchesPrefix")} <b>{fmtNumber(pending.matched)}</b> {t("noise.matchesMid")} <b>{fmtNumber(pending.total)}</b> {pending.partial ? t("excl.matchesSince", { from: fmtDateTime(pending.covered_from) }) : t("excl.matchesPeriod", { period: t("excl.period." + range) })}
         {/if}
         {#if pending.changed}<span class="excl-warn excl-line" role="alert">{t("excl.changed")}</span>{/if}
         {#if pending.partial}<span class="excl-warn excl-line">{t("excl.partial", { from: fmtDateTime(pending.covered_from) })}</span>{/if}
@@ -373,18 +376,18 @@
         {/if}
         {#if pending.field === "host_name" || pending.rule?.conditions.some((c) => c.field === "host_name")}<span class="excl-warn excl-line">{t("excl.forge")}</span>{/if}
         <span class="c-faint excl-line">{t("excl.irreversible")}</span>
-        {#if pending.error}
-          <span class="form-error excl-line" role="alert">{t("excl.confirmUnknown")}</span>
-          <label class="excl-line"><input type="checkbox" checked={pending.understood} onchange={(e) => (pending = { ...pending, understood: e.currentTarget.checked })} /> {t("excl.understood")}</label>
+        {#if pending.error}<span class="form-error excl-line" role="alert">{t("excl.confirmUnknown")}</span>{/if}
+        {#if pending.error || pending.partial}
+          <label class="excl-line"><input type="checkbox" checked={pending.understood} onchange={(e) => (pending = { ...pending, understood: e.currentTarget.checked })} /> {pending.partial ? t("excl.understoodPartial", { from: fmtDateTime(pending.covered_from) }) : t("excl.understood")}</label>
         {/if}
       </span>
       <span class="row-actions">
-        <button type="button" class="copy-btn primary" bind:this={confirmBtn} disabled={creating || pending.loading || Boolean(pending.error && !pending.understood)} onclick={confirmExclude}>
+        <button type="button" class="copy-btn primary" disabled={creating || pending.loading || unacknowledged(pending)} onkeydown={(e) => e.repeat && e.preventDefault()} onclick={confirmExclude}>
           {creating
             ? t("noise.saving")
             : pending.loading
               ? t("noise.checking")
-              : pending.error || pending.warnings?.length || pending.alarm_rules?.length
+              : pending.error || pending.partial || pending.warnings?.length || pending.alarm_rules?.length
                 ? t(pending.rule ? "excl.enableAnyway" : "excl.excludeAnyway")
                 : t(pending.rule ? "excl.enable" : "noise.confirmExclude")}
         </button>
