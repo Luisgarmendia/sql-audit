@@ -220,16 +220,7 @@ impl NamespaceStore {
     fn save(&self, path: &Path) -> Result<(), SourceError> {
         let body = serde_json::to_vec(self)
             .map_err(|e| SourceError::Read(format!("encoding audit path namespaces: {e}")))?;
-        let mut tmp = path.to_path_buf();
-        let mut name = tmp
-            .file_name()
-            .map(|n| n.to_os_string())
-            .unwrap_or_default();
-        name.push(".tmp");
-        tmp.set_file_name(name);
-        std::fs::write(&tmp, body)
-            .and_then(|()| std::fs::rename(&tmp, path))
-            .map_err(|e| SourceError::Read(format!("writing audit path namespaces: {e}")))
+        crate::sqlserver_cursor::write_durably(path, &body)
     }
 
     /// Namespace of `path`, assigning the next free one on first use.
@@ -375,8 +366,10 @@ pub struct MultiPathSource<D = SqlServerDiscovery, R = SqlServerSource> {
     last: Option<String>,
     /// Paths that could not be opened, and why: shown in their health.
     unopened: BTreeMap<String, String>,
-    /// Discovery has answered at least once: a path it does not name is gone.
-    discovered: bool,
+    /// Discoveries in a row that did not name each path read.
+    missed: BTreeMap<String, u32>,
+    /// Held while this process uses the state folder.
+    _lock: Option<std::fs::File>,
     pending: Option<String>,
     auto: Option<AutoState<D>>,
     exclusions: SharedExclusions,
@@ -393,7 +386,39 @@ impl MultiPathSource<SqlServerDiscovery> {
     /// Builds the production source (SQL discovery for AUTO). No connection yet.
     pub fn new(cfg: MultiPathConfig) -> Result<Self, SourceError> {
         let discovery = SqlServerDiscovery::new(cfg.connection.clone());
-        Self::with_discovery(cfg, discovery)
+        let lock = lock_state(&cfg.state_path)?;
+        let mut source = Self::with_discovery(cfg, discovery)?;
+        source._lock = lock;
+        Ok(source)
+    }
+}
+
+/// Keeps a second agent out of the state folder: two would give the same
+/// numbers to different rows. Only Windows can do this with the standard
+/// library (a file nobody else may open, released when the process ends).
+pub(crate) fn lock_state(state_path: &Path) -> Result<Option<std::fs::File>, SourceError> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let path = sibling_path(state_path, ".lock");
+        std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .share_mode(0)
+            .open(&path)
+            .map(Some)
+            .map_err(|e| {
+                SourceError::Read(format!(
+                    "another agent is using this state folder ({}): {e}",
+                    path.display()
+                ))
+            })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = state_path;
+        Ok(None)
     }
 }
 
@@ -442,7 +467,8 @@ impl<D: AuditDiscovery, R: PathReader> MultiPathSource<D, R> {
             open,
             due: BTreeMap::new(),
             last: None,
-            discovered: false,
+            missed: BTreeMap::new(),
+            _lock: None,
             unopened: BTreeMap::new(),
             pending: None,
             auto,
@@ -574,8 +600,9 @@ impl<D: AuditDiscovery, R: PathReader> MultiPathSource<D, R> {
     }
 
     /// Drops a path that discovery no longer finds, now that it has nothing more.
+    /// One answer without it is not enough: it must be two in a row.
     fn retire(&mut self, path: &str) {
-        if self.auto.is_none() || !self.discovered || self.paths.active().any(|p| p == path) {
+        if self.auto.is_none() || self.missed.get(path).map_or(true, |n| *n < 2) {
             return;
         }
         tracing::info!(path = %path, "removed audit path read to its end");
@@ -650,8 +677,15 @@ impl<D: AuditDiscovery, R: PathReader> MultiPathSource<D, R> {
                         "audit paths rediscovered"
                     );
                 }
-                self.discovered = true;
                 self.sync_sources();
+                let active: BTreeSet<&str> = self.paths.active().collect();
+                for path in self.sources.keys() {
+                    if active.contains(path.as_str()) {
+                        self.missed.remove(path);
+                    } else {
+                        *self.missed.entry(path.clone()).or_default() += 1;
+                    }
+                }
                 if let Some(auto) = &mut self.auto {
                     auto.next_at = Instant::now() + REDISCOVERY_INTERVAL;
                     auto.last_error = None;
@@ -1017,6 +1051,10 @@ mod tests {
         source.maybe_discover().await;
         assert_eq!(source.paths.len(), 1);
         source.retire(&a);
+        assert_eq!(source.sources.len(), 2, "one answer closes nothing");
+        source.auto.as_mut().unwrap().next_at = Instant::now();
+        source.maybe_discover().await;
+        source.retire(&a);
         assert_eq!(
             source.sources.keys().cloned().collect::<Vec<_>>(),
             vec![b.clone()]
@@ -1131,6 +1169,7 @@ mod tests {
             source.cursor_path(&a),
             dir.path().join("audit-buffer.dat.cursor")
         );
+        drop(source);
         let source = MultiPathSource::new(multi_cfg(
             dir.path(),
             AuditPathSetting::Patterns(vec![a.clone(), b.clone()]),
@@ -1189,12 +1228,14 @@ mod tests {
         assert_ne!(base_a, 0);
         assert_ne!(base_a, base_b);
         // A restarted source keeps the namespaces, so replayed rows keep their ids.
+        drop(source);
         let again = MultiPathSource::new(cfg()).unwrap();
         assert_eq!(
             (again.sequence_base(&a), again.sequence_base(&b)),
             (base_a, base_b)
         );
         // A lone explicit path keeps the legacy sequence space.
+        drop(again);
         let single = MultiPathSource::new(multi_cfg(
             dir.path(),
             AuditPathSetting::Patterns(vec![a.clone()]),

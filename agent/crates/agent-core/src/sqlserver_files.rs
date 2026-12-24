@@ -3,29 +3,61 @@
 //! Every file of the folder is read on its own, with its own position, so
 //! neither a second audit writing beside it nor a name with an earlier time can
 //! hide records. Each poll compares the folder with the files already known.
-//! Without a folder listing the whole pattern is read with one position.
+//! Without a folder listing, from the start, the whole pattern is read with one
+//! position.
+//!
+//! What SQL Server says about the folder can be missing, late or wrong, so no
+//! answer makes the agent forget a position, and no file is closed for good:
+//! one that is finished keeps its position and is read again when anything says
+//! it may have grown, and now and then anyway.
 
 use crate::pb::{AuditEvent, Category};
-use crate::sqlserver_cursor::{file_key, Cursor, FileState, Stage};
+use crate::sqlserver_cursor::{file_key, Cursor, Facts, FileState, Stage};
 use crate::sqlserver_paging::{settle, Pager, ReadError, Records};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The most files no audit writes that one poll identifies, and the most it
 /// reads: a folder with thousands is taken a few at a time.
 const FILES_PER_POLL: usize = 64;
+/// A file no audit writes is finished once its end was found, and found again
+/// this much later, with nothing changed in between.
+const QUIET_MS: i64 = 10 * 60 * 1000;
+/// How often a finished, empty or ignored file is looked at again whatever the
+/// listing says about it.
+const RECHECK_MS: i64 = 60 * 60 * 1000;
+/// An ignored file that keeps changing is not asked about more often.
+const IGNORED_RECHECK_MS: i64 = 60 * 1000;
+/// How long a file must be missing from the listings before it is reported, or
+/// stay smaller before it counts as another file under the same name.
+const GONE_MS: i64 = 60 * 1000;
+/// How long the position of a file that is missing is remembered: listings can
+/// be short, and forgetting a position sends its rows again.
+const FORGET_MS: i64 = 24 * 60 * 60 * 1000;
+/// After this long one poll starts no further file.
+const BUDGET_MS: i64 = 60 * 1000;
 
-/// The files of the audit path at one poll.
+/// A file of the folder as the listing shows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Listed {
+    pub path: String,
+    /// `None` when the listing gives names only.
+    pub facts: Option<Facts>,
+}
+
+/// What SQL Server says about the audit path at one poll.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Listing {
-    pub files: Vec<String>,
-    /// Files SQL Server says an audit of this instance is writing, asked after
-    /// the files were listed.
-    pub current: Vec<String>,
+    pub files: Vec<Listed>,
+    /// Files an audit of this instance is writing, asked after the files were
+    /// listed; `None` when that could not be asked.
+    pub current: Option<Vec<String>>,
+    /// Why part of the answer is missing.
+    pub problem: Option<String>,
 }
 
 /// The audit folder as SQL Server shows it.
 pub(crate) trait Folder: Records {
-    /// `None` when SQL Server does not let the files be listed.
+    /// `Ok(None)` when this server or login cannot list files at all.
     async fn list(&mut self) -> Result<Option<Listing>, ReadError>;
 
     /// The names this instance goes by.
@@ -37,6 +69,9 @@ pub(crate) trait Folder: Records {
 
     /// What the following [`Records`] reads cover: one file, or the pattern.
     fn target(&mut self, file: Option<&str>);
+
+    /// Milliseconds since the Unix epoch.
+    fn now_ms(&self) -> i64;
 }
 
 /// What one poll read.
@@ -49,8 +84,12 @@ pub(crate) struct Poll {
     pub rows: usize,
     /// Files that are gone before they were read to the end.
     pub warnings: Vec<String>,
-    /// A file that could not be read; the others were.
+    /// Files now taken as another server's: each is said once.
+    pub ignored: Vec<String>,
+    /// What could not be listed or read; what could, was.
     pub error: Option<String>,
+    /// The listing came back with no file at all.
+    pub empty: bool,
 }
 
 /// The read state that does not need to survive a restart.
@@ -73,17 +112,31 @@ fn warning(file: &str) -> String {
     format!("audit file {file} was removed before it was read to the end; records may be missing")
 }
 
+fn timed_out(message: &str) -> bool {
+    message.contains("timed out")
+}
+
 /// The first view of the folder, from the single position that was kept before:
 /// files older than it are already read, the rest are read from it on.
-fn adopt(cursor: &Cursor, listing: &Listing) -> (BTreeMap<String, FileState>, Vec<String>) {
+fn adopt(
+    cursor: &Cursor,
+    listing: &Listing,
+    now: i64,
+) -> (BTreeMap<String, FileState>, Vec<String>) {
     let at = cursor
         .resume
         .as_ref()
         .map(|b| b.file.clone())
         .or_else(|| cursor.last.as_ref().map(|p| p.file_name.clone()));
-    let current: Vec<String> = listing.current.iter().map(|f| base_name(f)).collect();
+    let current: Vec<String> = listing
+        .current
+        .iter()
+        .flatten()
+        .map(|f| base_name(f))
+        .collect();
     let mut files = BTreeMap::new();
-    for file in &listing.files {
+    for listed in &listing.files {
+        let file = &listed.path;
         let older = at.as_ref().is_some_and(|at| {
             let (key, of) = (file_key(file), file_key(at));
             key > 0 && of > 0 && key < of
@@ -95,46 +148,106 @@ fn adopt(cursor: &Cursor, listing: &Listing) -> (BTreeMap<String, FileState>, Ve
             }
             state.done.clone_from(&cursor.done);
             state.floor.clone_from(&cursor.floor);
-        } else if current.contains(&base_name(file)) {
-            // Still being written: what is newer than the old position is new.
-            state.floor.clone_from(&cursor.last);
         } else {
-            state.stage = Stage::Finished;
+            // What is newer than the old position is new, whenever this file
+            // is read again.
+            state.floor.clone_from(&cursor.last);
+            if !current.contains(&base_name(file)) {
+                state.stage = Stage::Finished;
+                state.facts.clone_from(&listed.facts);
+            }
         }
+        state.checked = Some(now);
         files.insert(file.clone(), state);
     }
     let lost = cursor.resume.as_ref().filter(|b| {
         !listing
             .files
             .iter()
-            .any(|f| base_name(f) == base_name(&b.file))
+            .any(|f| base_name(&f.path) == base_name(&b.file))
     });
     (files, lost.map(|b| warning(&b.file)).into_iter().collect())
 }
 
+/// What a listed file's state becomes before anything is read: everything that
+/// may mean there is more in it wakes it.
+fn wake(state: &mut FileState, named: bool, facts: Option<&Facts>, now: i64) {
+    let pair = state.facts.as_ref().zip(facts);
+    // A late answer can show a smaller size for a moment; it cannot show
+    // another creation time.
+    if pair.is_some_and(|(old, new)| new.size < old.size) {
+        state.shrunk.get_or_insert(now);
+    } else {
+        state.shrunk = None;
+    }
+    let replaced = pair.is_some_and(|(old, new)| new.created != old.created)
+        || state
+            .shrunk
+            .is_some_and(|since| now.saturating_sub(since) >= GONE_MS);
+    if replaced {
+        // The name holds another file now: its positions mean nothing.
+        *state = FileState::default();
+    }
+    let changed = state.facts.as_ref().is_some_and(|old| Some(old) != facts);
+    let since = now.saturating_sub(state.checked.unwrap_or(0));
+    match state.stage {
+        Stage::Finished if named || changed || (since >= RECHECK_MS && state.has_position()) => {
+            state.stage = Stage::Open;
+        }
+        Stage::Ignored if named => {
+            *state = FileState {
+                stage: Stage::Open,
+                ..FileState::default()
+            };
+        }
+        Stage::Ignored if (changed && since >= IGNORED_RECHECK_MS) || since >= RECHECK_MS => {
+            state.stage = Stage::Unidentified;
+        }
+        Stage::Empty if named => state.stage = Stage::Open,
+        Stage::Empty if changed || since >= RECHECK_MS => state.stage = Stage::Unidentified,
+        Stage::Closing if named || changed => {
+            state.stage = Stage::Open;
+        }
+        _ => {}
+    }
+    // While shrunk, the larger facts stay: they are what the shrink is measured
+    // against.
+    if facts.is_some() && state.shrunk.is_none() {
+        state.facts = facts.cloned();
+    }
+}
+
 /// Whether a file not seen before is one of this instance's. A file one of its
-/// audits is writing is; any other says it in its records.
+/// audits is writing is; any other says it in its records. Returns the name of
+/// the other server when it is one.
 async fn identify(
     folder: &mut impl Folder,
     file: &str,
     state: &mut FileState,
-    current: bool,
+    named: bool,
     names: &[String],
-) -> Result<(), ReadError> {
-    if current {
+    now: i64,
+) -> Result<Option<String>, ReadError> {
+    if named {
         state.stage = Stage::Open;
-        return Ok(());
+        return Ok(None);
     }
-    state.stage = match folder.instance_of(file).await? {
+    let found = folder.instance_of(file).await?;
+    state.checked = Some(now);
+    match found {
+        None => state.stage = Stage::Empty,
         // A record without the name is not proof of another server.
         Some(name) if name.is_empty() || names.iter().any(|n| n.eq_ignore_ascii_case(&name)) => {
-            Stage::Open
+            state.stage = Stage::Open;
         }
-        Some(_) => Stage::Ignored,
-        None if state.stage == Stage::Empty => Stage::Finished,
-        None => Stage::Empty,
-    };
-    Ok(())
+        // Without the names of this server nothing is another's.
+        Some(_) if names.is_empty() => {}
+        Some(name) => {
+            state.stage = Stage::Ignored;
+            return Ok(Some(name));
+        }
+    }
+    Ok(None)
 }
 
 impl Tracker {
@@ -148,17 +261,39 @@ impl Tracker {
         categories: &[Category],
     ) -> Result<Poll, String> {
         folder.target(None);
-        let listing = folder.list().await.map_err(ReadError::message)?;
-        match listing.filter(|l| !l.files.is_empty()) {
-            Some(listing) => {
-                self.by_file(folder, cursor, batch, instance_id, categories, listing)
-                    .await
+        let listed = folder.list().await;
+        let empty = matches!(&listed, Ok(Some(listing)) if listing.files.is_empty());
+        let listing = match listed {
+            Ok(Some(listing)) if !listing.files.is_empty() => Ok(listing),
+            // A path that never had positions by file may be read as one.
+            Ok(_) if cursor.files.is_none() => {
+                return self
+                    .pattern(folder, cursor, batch, instance_id, categories)
+                    .await;
             }
-            None => {
-                self.pattern(folder, cursor, batch, instance_id, categories)
-                    .await
+            Ok(Some(_)) => Err("the listing of the audit folder came back empty".to_string()),
+            Ok(None) => Err(
+                "the audit files cannot be listed any more (SQL Server 2017 and \
+                             VIEW SERVER STATE are needed)"
+                    .to_string(),
+            ),
+            Err(error) if cursor.files.is_none() => {
+                folder.reconnect();
+                return Err(error.message());
             }
-        }
+            Err(error) => {
+                folder.reconnect();
+                Err(format!(
+                    "the audit files cannot be listed: {}",
+                    error.message()
+                ))
+            }
+        };
+        let mut poll = self
+            .by_file(folder, cursor, batch, instance_id, categories, listing)
+            .await?;
+        poll.empty = empty;
+        Ok(poll)
     }
 
     /// One position over every file of the pattern, as before files were told
@@ -171,11 +306,8 @@ impl Tracker {
         instance_id: &str,
         categories: &[Category],
     ) -> Result<Poll, String> {
-        self.files.clear();
-        let mut from = cursor.clone();
-        from.files = None;
-        let page = self.whole.page(folder, &from, batch).await?;
-        let (next, events) = settle(&from, &page, instance_id, categories);
+        let page = self.whole.page(folder, cursor, batch).await?;
+        let (next, events) = settle(cursor, &page, instance_id, categories);
         Ok(Poll {
             next,
             events,
@@ -192,63 +324,127 @@ impl Tracker {
         batch: usize,
         instance_id: &str,
         categories: &[Category],
-        listing: Listing,
+        listing: Result<Listing, String>,
     ) -> Result<Poll, String> {
+        let started = folder.now_ms();
         let mut poll = Poll {
             next: cursor.clone(),
             ..Poll::default()
         };
-        for name in folder.server_names().await.map_err(ReadError::message)? {
-            if !poll.next.server_names.contains(&name) {
-                poll.next.server_names.push(name);
+        match folder.server_names().await {
+            Ok(names) => {
+                for name in names {
+                    if !poll.next.server_names.contains(&name) {
+                        poll.next.server_names.push(name);
+                    }
+                }
+            }
+            Err(error) => {
+                folder.reconnect();
+                poll.error = Some(error.message());
             }
         }
-        let mut files = match &cursor.files {
-            Some(files) => files.clone(),
-            None => {
-                let (files, warnings) = adopt(cursor, &listing);
+        let (listing, unlisted) = match listing {
+            Ok(listing) => (Some(listing), None),
+            Err(why) => (None, Some(why)),
+        };
+        let current: Option<Vec<String>> = listing
+            .as_ref()
+            .and_then(|l| l.current.as_ref())
+            .map(|files| files.iter().map(|f| base_name(f)).collect());
+        let named = |file: &str| {
+            current
+                .as_ref()
+                .is_some_and(|c| c.contains(&base_name(file)))
+        };
+        let mut files = match (&cursor.files, &listing) {
+            (Some(files), _) => files.clone(),
+            (None, Some(listing)) => {
+                let (files, warnings) = adopt(cursor, listing, started);
                 poll.warnings = warnings;
                 files
             }
+            (None, None) => BTreeMap::new(),
         };
-        // Files that are gone, and files that are new.
-        let present: HashSet<&String> = listing.files.iter().collect();
-        files.retain(|file, state| {
-            let listed = present.contains(file);
-            if !listed && matches!(state.stage, Stage::Open | Stage::Closing) {
-                poll.warnings.push(warning(file));
-            }
-            listed
-        });
-        self.files.retain(|file, _| files.contains_key(file));
-        for file in &listing.files {
-            files.entry(file.clone()).or_default();
+        if let Some(why) = unlisted {
+            poll.error.get_or_insert(why);
         }
-        let current: Vec<String> = listing.current.iter().map(|f| base_name(f)).collect();
+        if let Some(listing) = &listing {
+            if let Some(problem) = &listing.problem {
+                poll.error.get_or_insert_with(|| problem.clone());
+            }
+            let present: HashSet<&str> = listing.files.iter().map(|f| f.path.as_str()).collect();
+            // A listing can be short: a file is reported after being missing for
+            // a while, and forgotten only much later.
+            files.retain(|file, state| {
+                if present.contains(file.as_str()) {
+                    state.missing = None;
+                    state.warned = false;
+                    return true;
+                }
+                let gone = started.saturating_sub(*state.missing.get_or_insert(started));
+                let unread = !matches!(state.stage, Stage::Finished | Stage::Ignored);
+                if unread && !state.warned && gone >= GONE_MS {
+                    state.warned = true;
+                    poll.warnings.push(warning(file));
+                }
+                gone < FORGET_MS
+            });
+            for listed in &listing.files {
+                let state = files.entry(listed.path.clone()).or_default();
+                wake(state, named(&listed.path), listed.facts.as_ref(), started);
+            }
+        }
+        self.files.retain(|file, _| files.contains_key(file));
+
         let mut identified = 0;
         for (file, state) in &mut files {
-            if matches!(state.stage, Stage::Unidentified | Stage::Empty) {
-                let is_current = current.contains(&base_name(file));
-                if !is_current {
-                    if identified == FILES_PER_POLL {
-                        poll.full = true;
-                        continue;
-                    }
-                    identified += 1;
+            if state.stage != Stage::Unidentified || state.missing.is_some() {
+                continue;
+            }
+            let is_named = named(file);
+            if !is_named {
+                let late = folder.now_ms().saturating_sub(started) >= BUDGET_MS;
+                if identified == FILES_PER_POLL || late {
+                    poll.full = true;
+                    continue;
                 }
-                match identify(folder, file, state, is_current, &poll.next.server_names).await {
-                    Ok(()) => {}
-                    Err(error) => {
-                        folder.reconnect();
-                        poll.error.get_or_insert(error.message());
+                identified += 1;
+            }
+            let names = poll.next.server_names.clone();
+            match identify(folder, file, state, is_named, &names, started).await {
+                Ok(Some(server)) => {
+                    if !state.told {
+                        state.told = true;
+                        poll.ignored.push(format!("{file} (server {server})"));
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    folder.reconnect();
+                    let message = error.message();
+                    let hung = timed_out(&message);
+                    poll.error.get_or_insert(message);
+                    if hung {
+                        break;
                     }
                 }
             }
         }
 
+        // A file that is not listed, and that no audit is said to write, is left
+        // alone: it is read again if it comes back.
+        let due = |file: &str, state: &FileState| match state.stage {
+            _ if state.missing.is_some() && !named(file) => false,
+            // Smaller than it was: wait to see whether it is another file.
+            _ if state.shrunk.is_some() => false,
+            Stage::Open => true,
+            Stage::Closing => started.saturating_sub(state.checked.unwrap_or(0)) >= QUIET_MS,
+            _ => false,
+        };
         let mut open: Vec<String> = files
             .iter()
-            .filter(|(_, s)| matches!(s.stage, Stage::Open | Stage::Closing))
+            .filter(|(file, s)| due(file, s))
             .map(|(file, _)| file.clone())
             .collect();
         open.sort_by_key(|f| (file_key(f), f.clone()));
@@ -263,14 +459,16 @@ impl Tracker {
         }
         let mut closed = 0;
         for file in open {
-            if poll.events.len() >= batch {
+            let late = folder.now_ms().saturating_sub(started) >= BUDGET_MS;
+            if poll.events.len() >= batch || late {
                 poll.full = true;
                 break;
             }
-            if !current.contains(&base_name(&file)) {
+            let is_named = named(&file);
+            if !is_named {
                 if closed == FILES_PER_POLL {
                     // Without a written file none gets finished: no hurry then.
-                    poll.full |= !current.is_empty();
+                    poll.full |= current.as_ref().is_some_and(|c| !c.is_empty());
                     continue;
                 }
                 closed += 1;
@@ -291,8 +489,15 @@ impl Tracker {
                 Ok(page) => page,
                 Err(error) => {
                     folder.reconnect();
-                    poll.error.get_or_insert(error);
+                    let hung = timed_out(&error);
+                    // A file already seen missing is expected to fail.
+                    if state.missing.is_none() {
+                        poll.error.get_or_insert(error);
+                    }
                     self.last = Some(file);
+                    if hung {
+                        break;
+                    }
                     continue;
                 }
             };
@@ -304,20 +509,17 @@ impl Tracker {
             poll.next.last = poll.next.last.take().max(read.last);
             poll.rows += page.rows.len();
             poll.full |= page.full;
-            // A file no audit writes is finished once two polls found its end.
             // When SQL Server names no file at all it says nothing about which
             // ones are closed, so none is.
-            if current.is_empty() || current.contains(&base_name(&file)) || !events.is_empty() {
+            let unknown = current.as_ref().map_or(true, Vec::is_empty);
+            if unknown || is_named || !events.is_empty() || page.full {
                 state.stage = Stage::Open;
-            } else if !page.full {
-                if state.stage == Stage::Closing {
-                    *state = FileState {
-                        stage: Stage::Finished,
-                        ..FileState::default()
-                    };
-                } else {
-                    state.stage = Stage::Closing;
-                }
+            } else if state.stage == Stage::Closing {
+                state.stage = Stage::Finished;
+                state.checked = Some(started);
+            } else {
+                state.stage = Stage::Closing;
+                state.checked = Some(started);
             }
             poll.events.extend(events);
             self.last = Some(file);
