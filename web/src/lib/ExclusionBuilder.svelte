@@ -6,16 +6,17 @@
   import { fmtDateTime, fmtExact, fmtNumber } from "./format.js";
   import { t } from "./i18n.svelte.js";
 
-  // With `event` the criteria are chosen among its values; with `rule` a saved
-  // rule is edited; otherwise `initial` holds the criteria of a new rule.
-  let { event = null, rule = null, initial = null, instanceId = "", scopeOptions = [], range = "24h", onSaved, onCancel } = $props();
+  // With `event` or `offered` the criteria are chosen among known values; with
+  // `rule` a saved rule is edited; otherwise `initial` holds the criteria of a
+  // new rule.
+  let { event = null, offered = null, rule = null, initial = null, instanceId = "", scopeOptions = [], range = "24h", onSaved, onCancel } = $props();
 
   let ro = $derived(auth.role === "viewer");
 
   const start = untrack(() => rule?.conditions ?? initial ?? [{ field: "principal", pattern: "" }]);
   let rows = $state(start.map(({ field, pattern }, id) => ({ id, field, pattern, typed: false })));
   let nextId = start.length;
-  let checked = $state({ principal: true, database: true });
+  let ticked = $state({});
   let scope = $state(untrack(() => (rule ? (rule.instance_id ?? "") : (event?.instance_id ?? instanceId))));
   let note = $state(untrack(() => rule?.note ?? ""));
   let preview = $state({ status: "idle" });
@@ -23,17 +24,17 @@
   let saving = $state(false);
   let saveError = $state("");
 
-  let choices = $derived(event ? eventConditions(event) : []);
+  let picking = $derived(Boolean(event || offered));
+  let choices = $derived(offered ?? (event ? eventConditions(event) : []));
   // Typed values are trimmed; values taken from events or saved rules are kept.
   let conditions = $derived(
-    (event ? choices.filter((c) => checked[c.field]) : rows).map((c) => ({
+    (picking ? choices.filter(isTicked) : rows).map((c) => ({
       field: c.field,
       pattern: c.typed ? c.pattern.trim() : c.pattern,
     }))
   );
   let complete = $derived(conditions.length > 0 && conditions.every((c) => c.pattern !== ""));
   let changed = $derived(!rule || JSON.stringify(conditions) !== JSON.stringify(start.map(({ field, pattern }) => ({ field, pattern }))));
-  let waiting = $derived(changed && (preview.status === "idle" || preview.status === "loading"));
   let result = $derived(preview.status === "ok" ? preview.result : null);
   let options = $derived(
     scope && !scopeOptions.some((o) => o.value === scope) ? [...scopeOptions, { value: scope, label: scope }] : scopeOptions
@@ -48,10 +49,27 @@
   );
   onDestroy(controller.stop);
 
+  // A string, so a reload that brings the same values does not preview again.
+  let request = $derived(
+    complete ? JSON.stringify({ conditions, range, ...(scope ? { instance_id: scope } : {}) }) : ""
+  );
+
   $effect(() => {
-    const body = complete ? { conditions, range, ...(scope ? { instance_id: scope } : {}) } : null;
+    const body = request ? JSON.parse(request) : null;
     untrack(() => controller.update(body));
   });
+
+  const choiceKey = (c) => c.field + "\u0000" + c.value;
+
+  function isTicked(c) {
+    return ticked[choiceKey(c)] ?? c.preselected;
+  }
+
+  // Two values of one field can never both match, so ticking one unticks the rest.
+  function tickChoice(choice, on) {
+    if (on) for (const c of choices) if (c.field === choice.field) ticked[choiceKey(c)] = false;
+    ticked[choiceKey(choice)] = on;
+  }
 
   function addRow() {
     rows.push({ id: nextId++, field: "database", pattern: "", typed: true });
@@ -65,7 +83,6 @@
       saveError = t(conditions.length ? "excl.valueRequired" : "excl.noneSelected");
       return;
     }
-    if (waiting) return;
     if (changed && needsConfirm(preview) && !confirming) {
       confirming = true;
       return;
@@ -106,11 +123,11 @@
 <form class="excl-builder" onsubmit={submit} onkeydown={keydown} novalidate autocomplete="off">
   <p class="excl-all"><b>{t("excl.allMust")}</b></p>
 
-  {#if event}
+  {#if picking}
     <fieldset class="excl-choices">
       <legend>{t("excl.choose")}</legend>
-      {#each choices as c (c.field)}
-        <label><input type="checkbox" bind:checked={checked[c.field]} /> <span class="excl-name">{fieldName(c.field)}</span> <span class="mono">{c.value}</span></label>
+      {#each choices as c (choiceKey(c))}
+        <label><input type="checkbox" checked={isTicked(c)} onchange={(e) => tickChoice(c, e.currentTarget.checked)} /> <span class="excl-name">{fieldName(c.field)}</span> <span class="mono">{c.value}</span></label>
       {/each}
     </fieldset>
   {:else}
@@ -204,10 +221,10 @@
   </div>
 
   <p class="excl-warn" role="note">{t("excl.irreversible")}</p>
-  {#if confirming}<p class="form-error" role="alert">{t(preview.status === "error" ? "excl.confirmUnknown" : "excl.confirmSave")}</p>{/if}
+  {#if confirming}<p class="form-error" role="alert">{t(preview.status === "ok" ? "excl.confirmSave" : "excl.confirmUnknown")}</p>{/if}
   {#if saveError}<p class="form-error" role="alert">{saveError}</p>{/if}
   <div class="form-actions">
-    <button type="submit" class={"copy-btn " + (confirming ? "danger" : "primary")} disabled={ro || saving || waiting} title={ro ? t("auth.needsAdmin") : undefined}>
+    <button type="submit" class={"copy-btn " + (confirming ? "danger" : "primary")} disabled={ro || saving} title={ro ? t("auth.needsAdmin") : undefined}>
       {saving ? t("noise.saving") : confirming ? t("excl.saveAnyway") : t(rule ? "excl.save" : "noise.createRule")}
     </button>
     <button type="button" class="copy-btn" onclick={() => onCancel?.()}>{t("common.cancel")}</button>

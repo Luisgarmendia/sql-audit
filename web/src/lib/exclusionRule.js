@@ -68,7 +68,8 @@ export function warningText(warning) {
 }
 
 export function needsConfirm(preview) {
-  if (preview.status === "error") return true;
+  // A failed or unanswered preview leaves the effect unknown.
+  if (preview.status !== "ok") return true;
   return Boolean(preview.result?.warnings?.length || preview.result?.alarm_rules?.length);
 }
 

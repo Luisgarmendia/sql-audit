@@ -1,5 +1,7 @@
 // Pure helpers for the alarm incident detail panel.
 
+import { exactPattern } from "./exclusionPattern.js";
+
 export const NOTE_MAX_LENGTH = 2000;
 
 const GROUP_FIELD_ORDER = ["principal", "client_host", "instance_id", "database_name", "action"];
@@ -87,6 +89,35 @@ export function exclusionCandidates(group) {
     ["database_name", "database"],
   ];
   return map.filter(([key]) => group?.[key]).map(([key, field]) => ({ field, value: String(group[key]) }));
+}
+
+// Every value known about an incident, as conditions for the rule editor: the
+// group values preselected, the rest unticked.
+export function incidentChoices(detail, breakdown, events = []) {
+  const tops = breakdown?.tops ?? {};
+  const seen = new Set();
+  const choices = [];
+  const offer = (field, value, preselected = false) => {
+    const key = field + "\u0000" + value;
+    if (!value || seen.has(key)) return;
+    seen.add(key);
+    choices.push({ field, value: String(value), pattern: exactPattern(value), preselected });
+  };
+  for (const c of exclusionCandidates(detail?.group)) offer(c.field, c.value, true);
+  for (const [field, key] of [["principal", "principals"], ["database", "databases"], ["client_host", "client_hosts"], ["action", "actions"], ["object", "objects"]]) {
+    for (const item of tops[key] ?? []) offer(field, item.value);
+  }
+  for (const event of events) offer("application", event.application_name);
+  return choices;
+}
+
+// The instance an incident belongs to, or "" when it cannot be told.
+export function incidentInstance(detail, events = []) {
+  const filtered = detail?.rule?.filter?.instance;
+  if (detail?.group?.instance_id) return detail.group.instance_id;
+  if (typeof filtered === "string" && filtered) return filtered;
+  const seen = new Set(events.map((e) => e.instance_id).filter(Boolean));
+  return seen.size === 1 ? [...seen][0] : "";
 }
 
 export function incidentEventsPath(id, { limit, offset, format } = {}) {
