@@ -34,6 +34,47 @@ const GONE_MS: i64 = 60 * 1000;
 const FORGET_MS: i64 = 24 * 60 * 60 * 1000;
 /// After this long one poll starts no further file.
 const BUDGET_MS: i64 = 60 * 1000;
+/// A file no audit writes that had nothing new is asked again after this long,
+/// then after twice as long each time, while the listing shows no change.
+const IDLE_MS: (i64, i64) = (5 * 1000, 4 * 60 * 1000);
+/// The same for a file whose query timed out.
+const SLOW_MS: (i64, i64) = (60 * 1000, 60 * 60 * 1000);
+
+/// A file that is not asked about for a while.
+#[derive(Debug)]
+struct Later {
+    until: i64,
+    delay: i64,
+    /// A file listed differently is asked about at once.
+    facts: Option<Facts>,
+}
+
+fn put_off(
+    later: &mut HashMap<String, Later>,
+    file: &str,
+    facts: Option<&Facts>,
+    now: i64,
+    (first, most): (i64, i64),
+) {
+    let delay = match later.get(file) {
+        Some(old) if old.facts.as_ref() == facts => (old.delay * 2).min(most),
+        _ => first,
+    };
+    later.insert(
+        file.to_string(),
+        Later {
+            until: now + delay,
+            delay,
+            facts: facts.cloned(),
+        },
+    );
+}
+
+fn waits(later: &HashMap<String, Later>, file: &str, facts: Option<&Facts>, now: i64) -> bool {
+    later
+        .get(file)
+        .is_some_and(|l| now < l.until && l.facts.as_ref() == facts)
+}
 
 /// A file of the folder as the listing shows it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -96,6 +137,9 @@ pub(crate) struct Poll {
 pub(crate) struct Tracker {
     whole: Pager,
     files: HashMap<String, Pager>,
+    /// Files with nothing new, and files whose query timed out.
+    idle: HashMap<String, Later>,
+    slow: HashMap<String, Later>,
     /// The file read last, so that no file waits behind a busy one.
     last: Option<String>,
 }
@@ -108,7 +152,10 @@ fn base_name(path: &str) -> String {
 }
 
 fn warning(file: &str) -> String {
-    format!("audit file {file} was removed before it was read to the end; records may be missing")
+    format!(
+        "audit file {file} was removed before it was confirmed read to the end; \
+         records may be missing"
+    )
 }
 
 fn timed_out(message: &str) -> bool {
@@ -153,6 +200,8 @@ fn adopt(
             state.floor.clone_from(&cursor.last);
             if !current.contains(&base_name(file)) {
                 state.stage = Stage::Finished;
+                // Delivered before there were positions by file.
+                state.read = true;
                 state.facts.clone_from(&listed.facts);
             }
         }
@@ -178,6 +227,17 @@ fn adopt(
 fn wake(state: &mut FileState, named: bool, facts: Option<&Facts>, now: i64) {
     let changed = state.facts.as_ref().is_some_and(|old| Some(old) != facts);
     let since = now.saturating_sub(state.checked.unwrap_or(0));
+    if named || changed {
+        state.ended = false;
+        state.read = false;
+    } else if state.ended {
+        // An empty answer is no proof: SQL Server gives it for a deleted file
+        // too. The file is listed again as it was, so the answer was about it.
+        // One that gave no row ever, and has room for records, may hold some
+        // the listing does not show yet.
+        state.read |=
+            state.has_position() || state.floor.is_some() || facts.is_some_and(|f| f.size == 0);
+    }
     match state.stage {
         Stage::Finished if named || changed || (since >= RECHECK_MS && state.has_position()) => {
             state.stage = Stage::Open;
@@ -198,21 +258,16 @@ fn wake(state: &mut FileState, named: bool, facts: Option<&Facts>, now: i64) {
     }
 }
 
-/// Whether a file not seen before is one of this instance's. A file one of its
-/// audits is writing is; any other says it in its records. Returns the name of
+/// Whether a file no audit writes is one of this instance's: it says so in its
+/// records. Returns the name of
 /// the other server when it is one.
 async fn identify(
     folder: &mut impl Folder,
     file: &str,
     state: &mut FileState,
-    named: bool,
     names: &[String],
     now: i64,
 ) -> Result<Option<String>, ReadError> {
-    if named {
-        state.stage = Stage::Open;
-        return Ok(None);
-    }
     let found = folder.instance_of(file).await?;
     state.checked = Some(now);
     match found {
@@ -364,7 +419,7 @@ impl Tracker {
                     return true;
                 }
                 let gone = started.saturating_sub(*state.missing.get_or_insert(started));
-                let unread = !matches!(state.stage, Stage::Finished | Stage::Ignored);
+                let unread = !state.read && state.stage != Stage::Ignored;
                 if unread && !state.warned && gone >= GONE_MS {
                     state.warned = true;
                     poll.warnings.push(warning(file));
@@ -377,133 +432,194 @@ impl Tracker {
             }
         }
         self.files.retain(|file, _| files.contains_key(file));
+        self.idle.retain(|file, _| files.contains_key(file));
+        self.slow.retain(|file, _| files.contains_key(file));
 
-        let mut identified = 0;
+        // A written file needs no question, and is read at once.
         for (file, state) in &mut files {
-            if state.stage != Stage::Unidentified || state.missing.is_some() {
-                continue;
-            }
-            let is_named = named(file);
-            if !is_named {
-                let late = folder.now_ms().saturating_sub(started) >= BUDGET_MS;
-                if identified == FILES_PER_POLL || late {
-                    poll.full = true;
-                    continue;
-                }
-                identified += 1;
-            }
-            let names = poll.next.server_names.clone();
-            match identify(folder, file, state, is_named, &names, started).await {
-                Ok(Some(server)) => {
-                    if !state.told {
-                        state.told = true;
-                        poll.ignored.push(format!("{file} (server {server})"));
-                    }
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    folder.reconnect();
-                    let message = error.message();
-                    let hung = timed_out(&message);
-                    poll.error.get_or_insert(message);
-                    if hung {
-                        break;
-                    }
-                }
+            if state.stage == Stage::Unidentified && named(file) {
+                state.stage = Stage::Open;
             }
         }
 
-        // A file that is not listed, and that no audit is said to write, is left
-        // alone: it is read again if it comes back.
-        let due = |file: &str, state: &FileState| match state.stage {
-            _ if state.missing.is_some() && !named(file) => false,
-            Stage::Open => true,
-            Stage::Closing => started.saturating_sub(state.checked.unwrap_or(0)) >= QUIET_MS,
-            _ => false,
-        };
-        let mut open: Vec<String> = files
-            .iter()
-            .filter(|(file, s)| due(file, s))
-            .map(|(file, _)| file.clone())
-            .collect();
-        open.sort_by_key(|f| (file_key(f), f.clone()));
-        let after = self
-            .last
-            .as_ref()
-            .and_then(|last| open.iter().position(|f| f == last))
-            .map_or(0, |i| i + 1);
-        if !open.is_empty() {
-            let len = open.len();
-            open.rotate_left(after % len);
-        }
+        // The known files first, so that one that does not answer the question
+        // whose it is holds back none; then the ones just found to be ours.
         let mut closed = 0;
-        for file in open {
-            let late = folder.now_ms().saturating_sub(started) >= BUDGET_MS;
-            if poll.events.len() >= batch || late {
-                poll.full = true;
-                break;
-            }
-            let is_named = named(&file);
-            if !is_named {
-                if closed == FILES_PER_POLL {
-                    // Without a written file none gets finished: no hurry then.
-                    poll.full |= current.as_ref().is_some_and(|c| !c.is_empty());
-                    continue;
-                }
-                closed += 1;
-            }
-            let Some(state) = files.get_mut(&file) else {
-                continue;
-            };
-            let mut at = Cursor {
-                last: cursor.last.clone(),
-                resume: state.resume.clone(),
-                done: state.done.clone(),
-                floor: state.floor.clone(),
-                ..Cursor::default()
-            };
-            folder.target(Some(&file));
-            let pager = self.files.entry(file.clone()).or_default();
-            let page = match pager.page(folder, &at, batch).await {
-                Ok(page) => page,
-                Err(error) => {
-                    folder.reconnect();
-                    let hung = timed_out(&error);
-                    // A file already seen missing is expected to fail.
-                    if state.missing.is_none() {
-                        poll.error.get_or_insert(error);
+        let mut found = HashSet::new();
+        for newly in [false, true] {
+            if newly {
+                let mut identified = 0;
+                for (file, state) in &mut files {
+                    if state.stage != Stage::Unidentified
+                        || state.missing.is_some()
+                        || waits(&self.slow, file, state.facts.as_ref(), started)
+                    {
+                        continue;
                     }
-                    self.last = Some(file);
-                    if hung {
+                    let late = folder.now_ms().saturating_sub(started) >= BUDGET_MS;
+                    if identified == FILES_PER_POLL || late {
+                        poll.full = true;
                         break;
                     }
-                    continue;
+                    identified += 1;
+                    let names = poll.next.server_names.clone();
+                    match identify(folder, file, state, &names, started).await {
+                        Ok(Some(server)) => {
+                            if !state.told {
+                                state.told = true;
+                                poll.ignored.push(format!("{file} (server {server})"));
+                            }
+                        }
+                        Ok(None) => {
+                            self.slow.remove(file);
+                            state.ended = state.stage == Stage::Empty && current.is_some();
+                            state.read = false;
+                            if state.stage == Stage::Open {
+                                found.insert(file.clone());
+                            }
+                        }
+                        Err(error) => {
+                            folder.reconnect();
+                            let message = error.message();
+                            let hung = timed_out(&message);
+                            poll.error.get_or_insert(message);
+                            // One per poll: the rest are asked at the next.
+                            if hung {
+                                put_off(
+                                    &mut self.slow,
+                                    file,
+                                    state.facts.as_ref(),
+                                    started,
+                                    SLOW_MS,
+                                );
+                                poll.full = true;
+                                break;
+                            }
+                        }
+                    }
                 }
-            };
-            at.sequence = poll.next.sequence;
-            let (read, events) = settle(&at, &page, instance_id, categories);
-            state.resume = read.resume;
-            state.done = read.done;
-            poll.next.sequence = read.sequence;
-            poll.next.last = poll.next.last.take().max(read.last);
-            poll.rows += page.rows.len();
-            poll.full |= page.full;
-            // When SQL Server names no file at all it says nothing about which
-            // ones are closed, so none is.
-            let unknown = current.as_ref().map_or(true, Vec::is_empty);
-            if unknown || is_named || !events.is_empty() || page.full {
-                state.stage = Stage::Open;
-            } else if state.stage == Stage::Closing {
-                state.stage = Stage::Finished;
-                state.checked = Some(started);
-            } else {
-                state.stage = Stage::Closing;
-                state.checked = Some(started);
             }
-            poll.events.extend(events);
-            self.last = Some(file);
+            // A file that is not listed, and that no audit is said to write, is left
+            // alone: it is read again if it comes back.
+            let due = |file: &str, state: &FileState| match state.stage {
+                _ if state.missing.is_some() && !named(file) => false,
+                Stage::Open => {
+                    named(file)
+                        || !(waits(&self.idle, file, state.facts.as_ref(), started)
+                            || waits(&self.slow, file, state.facts.as_ref(), started))
+                }
+                Stage::Closing => {
+                    started.saturating_sub(state.checked.unwrap_or(0)) >= QUIET_MS
+                        && !waits(&self.slow, file, state.facts.as_ref(), started)
+                }
+                _ => false,
+            };
+            let mut open: Vec<String> = files
+                .iter()
+                .filter(|(file, s)| due(file, s) && (!newly || found.contains(*file)))
+                .map(|(file, _)| file.clone())
+                .collect();
+            open.sort_by_key(|f| (file_key(f), f.clone()));
+            let after = self
+                .last
+                .as_ref()
+                .and_then(|last| open.iter().position(|f| f == last))
+                .map_or(0, |i| i + 1);
+            if !open.is_empty() {
+                let len = open.len();
+                open.rotate_left(after % len);
+            }
+            for file in open {
+                let late = folder.now_ms().saturating_sub(started) >= BUDGET_MS;
+                if poll.events.len() >= batch || late {
+                    poll.full = true;
+                    break;
+                }
+                let is_named = named(&file);
+                if !is_named {
+                    if closed == FILES_PER_POLL {
+                        // Without a written file none gets finished: no hurry then.
+                        poll.full |= current.as_ref().is_some_and(|c| !c.is_empty());
+                        continue;
+                    }
+                    closed += 1;
+                }
+                let Some(state) = files.get_mut(&file) else {
+                    continue;
+                };
+                let mut at = Cursor {
+                    last: cursor.last.clone(),
+                    resume: state.resume.clone(),
+                    done: state.done.clone(),
+                    floor: state.floor.clone(),
+                    ..Cursor::default()
+                };
+                folder.target(Some(&file));
+                let pager = self.files.entry(file.clone()).or_default();
+                let page = match pager.page(folder, &at, batch).await {
+                    Ok(page) => page,
+                    Err(error) => {
+                        folder.reconnect();
+                        let hung = timed_out(&error);
+                        // A file already seen missing is expected to fail.
+                        if state.missing.is_none() {
+                            poll.error.get_or_insert(error);
+                        }
+                        if hung && !is_named {
+                            put_off(
+                                &mut self.slow,
+                                &file,
+                                state.facts.as_ref(),
+                                started,
+                                SLOW_MS,
+                            );
+                        }
+                        self.last = Some(file);
+                        continue;
+                    }
+                };
+                at.sequence = poll.next.sequence;
+                let (read, events) = settle(&at, &page, instance_id, categories);
+                state.resume = read.resume;
+                state.done = read.done;
+                poll.next.sequence = read.sequence;
+                poll.next.last = poll.next.last.take().max(read.last);
+                poll.rows += page.rows.len();
+                poll.full |= page.full;
+                // When SQL Server names no file at all it says nothing about which
+                // ones are closed, so none is.
+                let unknown = current.as_ref().map_or(true, Vec::is_empty);
+                if unknown || is_named || !events.is_empty() || page.full {
+                    state.stage = Stage::Open;
+                } else if state.stage == Stage::Closing {
+                    state.stage = Stage::Finished;
+                    state.checked = Some(started);
+                } else {
+                    state.stage = Stage::Closing;
+                    state.checked = Some(started);
+                }
+                let nothing_new = events.is_empty() && !page.full;
+                state.ended = nothing_new && !is_named && current.is_some();
+                // What was confirmed stays until something says there is more.
+                state.read &= nothing_new && !is_named;
+                self.slow.remove(&file);
+                if nothing_new && !is_named && listing.is_some() && state.facts.is_some() {
+                    put_off(
+                        &mut self.idle,
+                        &file,
+                        state.facts.as_ref(),
+                        started,
+                        IDLE_MS,
+                    );
+                } else {
+                    self.idle.remove(&file);
+                }
+                poll.events.extend(events);
+                self.last = Some(file);
+            }
         }
         folder.target(None);
+
         poll.next.files = Some(files);
         // What an agent without per-file positions reads after a rollback: it
         // starts after the newest record delivered.
