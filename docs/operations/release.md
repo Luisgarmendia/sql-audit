@@ -296,6 +296,32 @@ go run ./cmd/releasesign -latest ../dist/latest.json -verify
 If a published release does not reach a host or an agent, see
 [Update troubleshooting](update-troubleshooting.md).
 
+## Upgrade note: noise exclusions are agent-only
+
+Since 0.1.46 exclusion rules are applied only by the agent, never in the SQL
+Server audit `WHERE`. Changing or deleting a rule takes effect within about a
+minute without regenerating or running any script. The `server-audit` script no
+longer reads the rules and never writes, replaces or removes the audit filter;
+an existing predicate (including one written by an earlier version) is left
+touched.
+
+If versions up to 0.1.45 wrote exclusion clauses into a server's audit filter,
+the operator restores their own filter manually (or leaves it: the agent applies
+the rules anyway):
+
+```sql
+SELECT predicate FROM sys.server_audits WHERE name = N'SqlAuditPlatform';
+ALTER SERVER AUDIT [SqlAuditPlatform] WITH (STATE = OFF);
+ALTER SERVER AUDIT [SqlAuditPlatform] WHERE <su filtro>;
+-- or remove any filter:
+ALTER SERVER AUDIT [SqlAuditPlatform] REMOVE WHERE;
+ALTER SERVER AUDIT [SqlAuditPlatform] WITH (STATE = ON);
+```
+
+**Disk:** excluded events are still written to the `.sqlaudit` files, so the
+audit files keep the same growth and rollover; only the agent stops reading
+them into the platform.
+
 ## Upgrade note: server audit specification groups
 
 Releases that add audit action groups to the generated `server-spec` script

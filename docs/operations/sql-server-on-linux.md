@@ -58,3 +58,6 @@ The generated `server-audit` script (see
 [flows](../features/instances-and-certificates/flows.md#sql-server-on-linux))
 uses a POSIX `audit_path`/`audit_dir` as written. With neither set it chooses the
 folder at run time: `/var/opt/mssql/audit/` on Linux and `D:\SqlAudit\` on Windows.
+The script never writes, replaces or removes the audit `WHERE` predicate; an
+existing filter is left untouched, and excluded events are still written to the
+audit files (the agent alone filters them in its query).

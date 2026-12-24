@@ -1123,7 +1123,7 @@ impl ControlPlane {
                     .pb(px(6.0))
                     .text_size(px(10.5))
                     .text_color(rgb(theme().faint))
-                    .child("Los agentes aplican las reglas dentro de SQL Server en ~60 s y no son retroactivas: los eventos ya almacenados permanecen en el registro de auditoría."),
+                    .child("Solo los agentes aplican las reglas, en ~60 s, y no son retroactivas: los eventos excluidos siguen en los archivos de auditoría y no se guardan en la plataforma; los ya almacenados permanecen en el registro."),
             );
         let error = self
             .noise
@@ -1394,15 +1394,6 @@ impl ControlPlane {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .children(noise::server_side_reminder(rules).map(|text| {
-                div()
-                    .px(px(10.0))
-                    .py(px(4.0))
-                    .text_size(px(10.5))
-                    .text_color(rgb(theme().warn))
-                    .whitespace_normal()
-                    .child(text)
-            }))
             .child(table_head(&[(
                 "REGLA · se excluye solo si se cumplen TODOS los criterios",
                 None,
@@ -1451,10 +1442,7 @@ impl ControlPlane {
                 .text_color(rgb(text_color))
                 .child(format!("{and}{}", noise::condition_text(&c)))
         });
-        let mut meta = vec![
-            rule.scope_label(),
-            format!("se aplica en {}", noise::applied_label(rule)),
-        ];
+        let mut meta = vec![rule.scope_label()];
         if !rule.note.is_empty() {
             meta.push(rule.note.clone());
         }
@@ -1879,7 +1867,7 @@ impl ControlPlane {
                 "Enter guardar · Esc cancelar · Tab/↑↓ campo · ←/→ opción · Av/Re Pág desplazar",
             ))
             .child(div().flex_none().pb(px(4.0)).child(line(
-                "Los eventos excluidos no se guardan y no se pueden recuperar. El nombre de máquina lo envía el programa cliente y se puede falsificar: no lo uses como único criterio para una cuenta de confianza. Al comparar no se distinguen algunos símbolos, así que puede ocultar algo más de lo que muestra el recuento. La dirección IP es otro campo.".to_string(),
+                "Las reglas las aplica solo el agente. Los eventos excluidos no se guardan en la plataforma, pero siguen quedando en los archivos de auditoría. El nombre de máquina lo envía el programa cliente y se puede falsificar: no lo uses como único criterio para una cuenta de confianza. Al comparar no se distinguen algunos símbolos, así que puede ocultar algo más de lo que muestra el recuento. La dirección IP es otro campo.".to_string(),
                 theme().warn,
             )))
             .child(
@@ -2009,7 +1997,7 @@ impl ControlPlane {
                 .border_color(rgb(theme().line))
                 .text_size(px(11.0))
                 .child(div().whitespace_normal().text_color(rgb(color)).child(format!(
-                    "{what} en {}: {impact} · los eventos excluidos no se guardan y no se pueden recuperar",
+                    "{what} en {}: {impact} · los eventos excluidos no se guardan en la plataforma y siguen en los archivos de auditoría",
                     scope_text(pending.instance()),
                 )))
                 .children(forge.then(|| {

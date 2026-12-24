@@ -64,9 +64,9 @@ Use cases:
 
 - A DBA runs the agent on a SQL Server host and the audit trail becomes
   queryable in the [audit log](../audit-log/README.md).
-- A security admin adds an exclusion rule; the agent fetches it and SQL Server
-  stops returning the matching rows
-  (`agent/crates/agent-core/src/exclusions.rs:build_predicates`).
+- A security admin adds an exclusion rule; the agent fetches it and stops
+  reading the matching rows (SQL Server still writes them to the `.sqlaudit`
+  files) (`agent/crates/agent-core/src/exclusions.rs:build_predicates`).
 - An operator sees the database inventory after the agent's next 6-hour cycle
   (`docs/features/inventory-tracking/`).
 - An agent whose certificate approaches expiry renews it over its existing

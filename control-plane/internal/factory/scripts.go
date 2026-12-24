@@ -7,8 +7,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/sqlaudit/control-plane/internal/store"
 )
 
 // Object names shared by every generated script.
@@ -86,12 +84,11 @@ type scriptDef struct {
 var scriptDefs = []scriptDef{
 	{ScriptInfo{
 		Name: "server-audit", Title: "Create the server audit",
-		Description: "Creates the SQL Server audit that writes to files the agent reads. Safe to re-run: an existing audit is never changed silently.",
+		Description: "Creates the SQL Server audit that writes to files the agent reads. Safe to re-run: an existing audit, including its WHERE filter, is never changed silently.",
 		Options: []ScriptOption{
 			{"audit_dir", "Audit folder (derived from the instance audit path when empty)", "string", ""},
 			{"max_size_mb", "Maximum size of each audit file (MB)", "int", strconv.Itoa(defaultMaxSizeMB)},
 			{"max_files", "Maximum rollover files", "int", strconv.Itoa(defaultMaxFiles)},
-			{"exclude_principals", "Login patterns to exclude (* and ? wildcards)", "list", ""},
 		}}, genServerAudit},
 	{ScriptInfo{
 		Name: "server-spec", Title: "Create the server audit specification",
@@ -137,17 +134,11 @@ func Scripts() []ScriptInfo {
 // GenerateScript renders script name for inst. params holds the raw option
 // values by key (empty = default). now is stamped, in UTC, in the header.
 func GenerateScript(inst Instance, name string, params map[string]string, now time.Time) (string, error) {
-	return generateScript(inst, name, params, now, nil)
-}
-
-// generateScript renders a script; a non-nil rules selects the exclusion-aware
-// server-audit script (see GenerateScriptWithExclusions).
-func generateScript(inst Instance, name string, params map[string]string, now time.Time, rules *[]store.ExclusionRule) (string, error) {
 	for _, d := range scriptDefs {
 		if d.info.Name != name {
 			continue
 		}
-		g := &scriptGen{inst: inst, params: params, info: d.info, now: now.UTC(), rules: rules}
+		g := &scriptGen{inst: inst, params: params, info: d.info, now: now.UTC()}
 		g.header()
 		if err := d.gen(g); err != nil {
 			return "", &ValidationError{Err: err}
@@ -165,10 +156,7 @@ type scriptGen struct {
 	// auditDirLiteral, when set, is emitted as-is (already escaped) instead
 	// of the derived folder; the agent bundle uses it for a sqlcmd variable.
 	auditDirLiteral string
-	// rules, when non-nil, are the stored exclusions that feed the audit
-	// WHERE and make the script manage it on an existing audit.
-	rules *[]store.ExclusionRule
-	b     strings.Builder
+	b               strings.Builder
 }
 
 func (g *scriptGen) opt(key string) string { return strings.TrimSpace(g.params[key]) }
@@ -285,15 +273,6 @@ func genServerAudit(g *scriptGen) error {
 	if err != nil {
 		return err
 	}
-	var rules []store.ExclusionRule
-	if g.rules != nil {
-		rules = *g.rules
-	}
-	where, err := buildServerWhere(g.inst, g.opt("exclude_principals"), rules)
-	if err != nil {
-		return err
-	}
-	pred := where.predicate
 	// Without a configured folder the host OS is unknown at script time, so the
 	// script picks the default folder while it runs on the server.
 	runtimeDir := g.auditDirLiteral == "" && g.opt("audit_dir") == "" && g.inst.AuditPath == ""
@@ -316,7 +295,7 @@ func genServerAudit(g *scriptGen) error {
 
 	g.w("-- The audit folder must exist and be writable by the SQL Server service account.\n")
 	g.w("-- The agent reads <folder>*.sqlaudit (AUDIT_PATH in agent.conf).\n")
-	g.writeWhereComments(where)
+	g.writeWhereGuidance()
 	g.w("USE [master];\nGO\n\n")
 	g.section("Section 1: create the server audit when missing")
 	if runtimeDir {
@@ -327,21 +306,17 @@ func genServerAudit(g *scriptGen) error {
 	if runtimeDir {
 		create := "CREATE SERVER AUDIT " + bracket(auditName) + "\n    TO FILE (FILEPATH = N'"
 		tail := fmt.Sprintf("', MAXSIZE = %d MB, MAX_ROLLOVER_FILES = %d, RESERVE_DISK_SPACE = OFF)\n    WITH (QUEUE_DELAY = 1000, ON_FAILURE = CONTINUE)", size, files)
-		if pred != "" {
-			tail += "\n    WHERE " + pred
-		}
 		g.w("    EXEC (N'" + lit(create) + "' + @audit_dir + N'" + lit(tail) + "');")
 	} else {
-		g.w("    CREATE SERVER AUDIT " + bracket(auditName) + "\n    " + to + "\n    WITH (QUEUE_DELAY = 1000, ON_FAILURE = CONTINUE)")
-		if pred != "" {
-			g.w("\n    WHERE " + pred)
-		}
-		g.w(";")
+		g.w("    CREATE SERVER AUDIT " + bracket(auditName) + "\n    " + to + "\n    WITH (QUEUE_DELAY = 1000, ON_FAILURE = CONTINUE);")
 	}
 	g.w("\n    PRINT N'Created server audit " + bracket(auditName) + ".';\nEND\nELSE\nBEGIN\n")
-	if g.rules != nil {
-		g.alterWhere(pred)
-	}
+	g.w("    DECLARE @current_predicate nvarchar(3000) = (SELECT predicate FROM sys.server_audits WHERE name = " + nlit(auditName) + ");\n")
+	g.w("    IF @current_predicate IS NOT NULL\n    BEGIN\n")
+	g.w("        PRINT N'Current audit WHERE predicate (left untouched by this script):';\n")
+	g.w("        PRINT @current_predicate;\n")
+	g.w("        PRINT N'If an earlier version wrote exclusion clauses there, restore your own filter or remove it (see the guidance at the top of this script).';\n")
+	g.w("    END\n")
 	g.w("    IF EXISTS (SELECT 1 FROM sys.server_file_audits WHERE name = " + nlit(auditName) +
 		" AND (max_file_size <> " + strconv.Itoa(size) + " OR max_rollover_files <> " + strconv.Itoa(files) + pathDiffers + "))\n")
 	g.w("        PRINT N'Server audit " + bracket(auditName) + " exists with different settings; it was NOT changed. See the guidance in this script.';\n")

@@ -553,37 +553,6 @@ func TestSuggestExclusions(t *testing.T) {
 	}
 }
 
-func TestGlobToAuditLike(t *testing.T) {
-	tests := []struct{ in, want string }{
-		{"svc_*", `svc[_]%`},
-		{"a?c", `a_c`},
-		{"100%", `100[%]`},
-		{`CONTOSO\*`, `CONTOSO\%`},
-		{"[[]x_*", `[[]x[_]%`},
-		{"[x", "[[]x"},
-		{"a[*]b", "a*b"},
-		{"what[?]*", "what?%"},
-		{"it's", "it's"},
-		{"café_*", "café[_]%"},
-	}
-	for _, tc := range tests {
-		if got := GlobToAuditLike(tc.in); got != tc.want {
-			t.Errorf("GlobToAuditLike(%q) = %q, want %q", tc.in, got, tc.want)
-		}
-	}
-}
-
-func TestServerSideExclusionField(t *testing.T) {
-	for field, want := range map[string]bool{
-		"principal": true, "database": true, "application": true, "object": true,
-		"action": false, "client_host": false, "bogus": false,
-	} {
-		if got := ServerSideExclusionField(field); got != want {
-			t.Errorf("ServerSideExclusionField(%q) = %v, want %v", field, got, want)
-		}
-	}
-}
-
 func (s *Store) deleteForTest(ctx context.Context, id string) error {
 	return s.DeleteExclusion(ctx, id, "tester", exNow)
 }

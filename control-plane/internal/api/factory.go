@@ -528,17 +528,7 @@ func (s *server) handleScripts(w http.ResponseWriter, r *http.Request, id string
 	for k := range query {
 		params[k] = query.Get(k)
 	}
-	var script string
-	if name == "server-audit" {
-		rules, rerr := s.factory.Store.EffectiveExclusions(r.Context(), id)
-		if rerr != nil {
-			s.internalError(w, "load exclusions failed", rerr, "instance_id", id)
-			return
-		}
-		script, err = factory.GenerateScriptWithExclusions(inst, name, params, time.Now(), rules)
-	} else {
-		script, err = factory.GenerateScript(inst, name, params, time.Now())
-	}
+	script, err := factory.GenerateScript(inst, name, params, time.Now())
 	var ve *factory.ValidationError
 	switch {
 	case errors.Is(err, factory.ErrUnknownScript):

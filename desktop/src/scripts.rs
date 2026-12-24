@@ -189,17 +189,17 @@ mod tests {
     fn options_query_skips_blank_and_encodes() {
         let options = [
             opt("audit_dir", ""),
+            opt("max_size_mb", "256"),
             opt("max_files", "50"),
-            opt("exclude_principals", ""),
         ];
         let values = vec![
             r"D:\Sql Audit".to_string(),
             "  ".to_string(),
-            "svc_*,a&b".to_string(),
+            "50".to_string(),
         ];
         assert_eq!(
             options_query(&options, &values),
-            "audit_dir=D%3A%5CSql%20Audit&exclude_principals=svc_%2A%2Ca%26b"
+            "audit_dir=D%3A%5CSql%20Audit&max_files=50"
         );
         assert_eq!(options_query(&options, &[]), "");
     }

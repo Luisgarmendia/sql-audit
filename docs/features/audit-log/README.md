@@ -115,7 +115,8 @@ flowchart TB
   (`control-plane/internal/store/store.go:10`); the log tables live in
   `controld.db` (`store.go:59`).
 - **SQL Server**, where the agent's exclusion predicates run so excluded rows
-  never leave the server (`agent/crates/agent-core/src/exclusions.rs:1`).
+  are not read into the platform (`agent/crates/agent-core/src/exclusions.rs:1`);
+  SQL Server still writes them to the `.sqlaudit` files.
 - **`followed_tables` and `inventory_columns`**, written by the inventory and
   followed-table features; the `label` filter joins them
   (`control-plane/internal/store/query.go:137-151`). They are documented in

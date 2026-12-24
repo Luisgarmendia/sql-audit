@@ -231,8 +231,8 @@ sequenceDiagram
 - **Stored versus shown.** An exclusion rule never hides an already stored
   event: `eventConditions` (`query.go:115`) does not consult
   `exclusion_rules`, so every `/api/events` response is the complete stored log.
-  The rule acts upstream, so excluded events are never stored in the first
-  place. `PreviewExclusion` (`control-plane/internal/store/exclusions.go:408`)
+  The rule acts upstream, so excluded events are never stored in the platform
+  (SQL Server still writes them to the `.sqlaudit` files). `PreviewExclusion` (`control-plane/internal/store/exclusions.go:408`)
   is the only estimate over existing rows: it counts matching and total events
   of a range in SQL with `LIKE ... ESCAPE` and returns up to five sample values
   (`ExclusionPreviewSamples`, `exclusions.go:22`).
@@ -242,9 +242,10 @@ sequenceDiagram
   `config_refresh_seconds`, clamped to at least 10 s with a 60 s default
   (`clamp_refresh`, `agent/crates/agent-core/src/exclusions.rs:42`), and turns
   them into SQL `NOT (...)` predicates (`build_predicates`, `exclusions.rs:233`)
-  so the rows never leave SQL Server (`exclusions.rs:1`). The agent always
-  excludes its own connection application `SQL Audit Agent`
-  (`SELF_APPLICATION`, `exclusions.rs:30`).
+  so matching rows are not read into the platform (`exclusions.rs:1`). They
+  still remain in the `.sqlaudit` files. The agent always excludes its own
+  connection application `SQL Audit Agent` (`SELF_APPLICATION`,
+  `exclusions.rs:30`).
 - **Failure paths.** An invalid pattern or field is
   `400` with the store's message (`invalid exclusion: ...`,
   `control-plane/internal/api/exclusions.go:91-92`); an instance-scoped rule

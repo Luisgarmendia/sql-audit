@@ -441,10 +441,6 @@
     </div>
   {/if}
 
-  {#if (rules || []).some((rule) => rule.server_side)}
-    <p class="noise-help" role="note">{t("noise.serverSideNote")}</p>
-  {/if}
-
   <div class="section-head">
     <h2 class="section-title">{t("noise.rulesTitle", { count: rules ? fmtNumber(rules.length) : "…" })}</h2>
     <span class="section-tools">
@@ -510,9 +506,6 @@
                     <li class="excl-cond">{i > 0 ? t("excl.and") + " " : ""}{conditionText(c)}</li>
                   {/each}
                 </ul>
-                {#if rule.server_side}
-                  <span class="chip" title={t("noise.serverSideNote")}>{t("noise.serverSide")}</span>
-                {/if}
               </td>
               <td class="c-dim">{rule.note || "—"}</td>
               <td class="c-dim excl-who">

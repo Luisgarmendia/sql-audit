@@ -240,7 +240,7 @@ test("exclusion rules list every condition and who changed them", async () => {
   for (const n of [1, 3, 20]) {
     const html = await renderView("NoiseView.svelte", { rules: [rule(n)], loading: false });
     assert.equal(count(html, 'class="excl-cond"'), n);
-    has(html, "Usuario", "ana", "luis", "marta", "2026", "no se guardan", "no se pueden recuperar");
+    has(html, "Usuario", "ana", "luis", "marta", "2026", "no se guardan en la plataforma", "siguen quedando en los archivos de auditoría");
     if (n > 1) has(html, "Máquina", "PC-01", "ventas");
   }
   const viewer = await renderView("NoiseView.svelte", { rules: [rule(3)], loading: false }, {}, "viewer");
@@ -248,10 +248,16 @@ test("exclusion rules list every condition and who changed them", async () => {
   assert.match(viewer, /<button[^>]*disabled[^>]*>editar/i);
 });
 
+test("a rule is never shown as applied in the server audit", async () => {
+  const html = await renderView("NoiseView.svelte", { rules: [rule(1, { server_side: true })], loading: false });
+  lacks(html, "se aplica en el servidor", "applied on the server", "filtro de la auditoría", "server_side", "SQL Server");
+  has(html, "Solo los agentes aplican las reglas");
+});
+
 test("the one-click panel warns and offers more criteria", async () => {
   const pending = { field: "principal", value: "sa", pattern: "sa", loading: false, matched: 3, total: 9, warnings: [{ code: "failed_logins", count: 2 }], alarm_rules: [{ id: "a", name: "Fuerza bruta", events: 2 }] };
   const html = await renderView("NoiseView.svelte", { rules: [], loading: false, pending });
-  has(html, "Añadir más criterios", "excluir de todos modos", "2 inicios de sesión fallidos", "Fuerza bruta", "no se pueden recuperar");
+  has(html, "Añadir más criterios", "excluir de todos modos", "2 inicios de sesión fallidos", "Fuerza bruta", "archivos de auditoría");
   has(await renderView("NoiseView.svelte", { rules: [], loading: false, pending: { ...pending, warnings: [], alarm_rules: [] } }), "confirmar exclusión");
 });
 
@@ -259,7 +265,7 @@ test("the rule editor shows 1, 3 and 20 conditions", async () => {
   for (const n of [1, 3, 20]) {
     const html = await renderView("ExclusionBuilder.svelte", {}, { initial: conds(n) });
     assert.equal(count(html, 'class="excl-row"'), n);
-    has(html, "Se excluye solo si se cumplen TODOS los criterios", "Usuario es ana", "no se pueden recuperar", "Dirección IP", "Máquina");
+    has(html, "Se excluye solo si se cumplen TODOS los criterios", "Usuario es ana", "archivos de auditoría", "Dirección IP", "Máquina");
     if (n > 1) has(html, "Usuario es ana y Base es ventas y Máquina es PC-01", "se puede falsificar", "no se distinguen algunos símbolos");
     else lacks(html, "se puede falsificar", "no se distinguen algunos símbolos");
   }
@@ -324,7 +330,7 @@ test("excluding from an incident opens the editor, previews and warns before any
   const html = await renderView("IncidentDetail.svelte", { detail: incident, breakdown, excluding: true }, { id: "n1", now: 0 });
   assert.equal(count(html, 'type="checkbox"'), 3);
   assert.equal((html.match(/<input[^>]*checked/g) || []).length, 1);
-  has(html, "LOGIN_FAILED", "ana", "sa", "no se pueden recuperar");
+  has(html, "LOGIN_FAILED", "ana", "sa", "archivos de auditoría");
   const builder = globalThis.exposed;
   globalThis.effects.forEach((run) => run());
   globalThis.effects = undefined;
@@ -502,7 +508,7 @@ test("re-enabling a rule previews and warns before the PATCH", async () => {
   assert.deepEqual(writes(calls), []);
   assert.deepEqual(sent(calls).at(-1), { method: "POST", path: "/api/exclusions/preview", body: { conditions: conds(3), range: "24h", instance_id: "i1" } });
   has(await renderView("NoiseView.svelte", { rules: [off], loading: false, pending: view.pending() }),
-    "¿Activar la regla", "40 inicios de sesión fallidos", "Fuerza bruta", "Activar de todos modos", "se puede falsificar", "no se distinguen algunos símbolos", "no se pueden recuperar");
+    "¿Activar la regla", "40 inicios de sesión fallidos", "Fuerza bruta", "Activar de todos modos", "se puede falsificar", "no se distinguen algunos símbolos", "archivos de auditoría");
 
   // Somebody else widens it: the stored rule is previewed again, not enabled.
   stored[0] = { ...off, conditions: conds(1), updated_at: "2026-05-03T00:00:00Z" };
