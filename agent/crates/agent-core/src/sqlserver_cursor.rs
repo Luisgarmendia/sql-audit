@@ -65,6 +65,41 @@ pub struct FileState {
         with = "stored_position"
     )]
     pub floor: Option<Position>,
+    /// What the listing last said of the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facts: Option<Facts>,
+    /// When its stage was last checked, Unix milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked: Option<i64>,
+    /// Since when the listings do not show it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing: Option<i64>,
+    /// Its absence was already reported.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub warned: bool,
+    /// It was already said to be another server's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub told: bool,
+    /// Since when the listings show it smaller than it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shrunk: Option<i64>,
+}
+
+impl FileState {
+    /// Whether something of the file was read, so that reading it again only
+    /// reads what follows.
+    pub(crate) fn has_position(&self) -> bool {
+        self.resume.is_some() || !self.done.is_empty()
+    }
+}
+
+/// What a folder listing says of a file. Any of it can be stale while SQL
+/// Server holds the file, so a difference only ever makes the agent look again.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Facts {
+    pub size: i64,
+    pub created: String,
+    pub written: String,
 }
 
 /// A position as `(event_time, file, offset, row_seq)`.
@@ -287,7 +322,7 @@ impl Cursor {
 }
 
 /// Writes `path` whole or not at all, and only returns once it is on disk.
-fn write_durably(path: &Path, body: &[u8]) -> Result<(), SourceError> {
+pub(crate) fn write_durably(path: &Path, body: &[u8]) -> Result<(), SourceError> {
     use std::io::Write;
     let tmp = beside(path, ".tmp");
     let write = || -> std::io::Result<()> {
@@ -359,12 +394,17 @@ impl Staged {
     }
 
     /// The batch that was out when the process stopped, if its position was not
-    /// saved yet. `cursor` is the saved one.
-    pub fn recover(state_path: &Path, cursor: &Cursor) -> Result<Option<Self>, SourceError> {
+    /// saved yet. `cursor` is the saved one. A batch file that cannot be read
+    /// is kept aside and returned second; its rows are read again under new
+    /// numbers.
+    pub fn recover(
+        state_path: &Path,
+        cursor: &Cursor,
+    ) -> Result<(Option<Self>, Option<PathBuf>), SourceError> {
         let path = pending_path(state_path);
         let body = match std::fs::read(&path) {
             Ok(body) => body,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((None, None)),
             Err(e) => {
                 return Err(SourceError::Read(format!(
                     "reading {}: {e}",
@@ -372,22 +412,24 @@ impl Staged {
                 )))
             }
         };
-        let staged = Self::decode(&body);
+        let Some(staged) = Self::decode(&body) else {
+            let aside = beside(&path, &format!(".damaged-{}", crate::logs::now_unix_ms()));
+            std::fs::rename(&path, &aside)
+                .map_err(|e| SourceError::Read(format!("setting aside {}: {e}", path.display())))?;
+            return Ok((None, Some(aside)));
+        };
         // Saved already, or older than a later batch: nothing to send again.
-        let needed = staged.filter(|s| s.next != *cursor && s.next.sequence >= cursor.sequence);
-        if needed.is_none() {
+        if staged.next == *cursor || staged.next.sequence < cursor.sequence {
             discard(state_path)?;
+            return Ok((None, None));
         }
-        Ok(needed)
+        Ok((Some(staged), None))
     }
 
     /// `None` when the file is not whole.
     fn decode(body: &[u8]) -> Option<Self> {
         let (body, sum) = body.split_at(body.len().checked_sub(8)?);
         if checksum(body).to_le_bytes() != sum {
-            tracing::warn!(
-                "the pending batch file is damaged; its rows are read again with new numbers"
-            );
             return None;
         }
         let length = u64::from_le_bytes(body.get(..8)?.try_into().ok()?);

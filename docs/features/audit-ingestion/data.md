@@ -131,36 +131,39 @@ a clock that steps back or a name out of order hide nothing. Every poll lists th
 (`sys.dm_os_enumerate_filesystem`) and asks which file each audit is writing
 (`sys.dm_server_audit_status`):
 
+Nothing SQL Server says about the folder can be taken at its word: an answer may be
+missing, late or partial. So no answer makes the agent forget a position, and no file is
+closed for good.
+
 | File | What happens |
 | --- | --- |
 | Written by an audit of this instance | Read, and kept open. |
-| New, written by none | Read from its start if the `server_instance_name` of its first record is a name this instance has had (renames are remembered); otherwise ignored, and remembered. |
-| Known, no longer written | Read to its end in two polls, then finished: never read again. None is finished while SQL Server names no written file. |
-| Finished or ignored and removed | Forgotten. |
-| Removed before its end | A warning in the agent log and, for ten minutes, the path's error. |
+| New, written by none | Read from its start if the `server_instance_name` of its first record is a name this instance has had; otherwise ignored, logged once with that name. |
+| With no record yet | Looked at again when it changes, when an audit is said to write it, and hourly. Never finished. |
+| Known, written by none | Finished when its end is found twice, ten minutes apart, with nothing changed. None is finished while SQL Server names no written file. |
+| Finished | Keeps its position. Read again from there when an audit is said to write it, when its size or times in the listing differ, and hourly. |
+| Ignored | Read if an audit is said to write it; asked again when it changes, and hourly. |
+| Created again under the same name (another creation time, or smaller for a minute) | Read from its start. |
+| Missing from the listing | After a minute, if not finished, a warning in the log and in the path's health; its position is kept for a day. |
+
+A listing that fails or comes back empty, once files have positions of their own, is an
+error of the path, retried: the known unfinished files are still read and nothing is
+forgotten. New files are not seen until the listing answers again, also when the
+permission was revoked for good. One poll starts no further file after a minute, or after
+a query timed out.
 
 **Requirements:** SQL Server 2017 or later (Windows and Linux) and `VIEW SERVER STATE`,
-which the `agent-permissions` script grants. Both views are asked on every poll;
-`dm_os_enumerate_filesystem` is not documented by Microsoft. On SQL Server 2016, Azure
-SQL, without the permission, or when the listing is empty, the whole path is read with
-one position as before (and then **each audit needs its own folder**: records appended
-to an older file are not read).
+which the `agent-permissions` script grants. `dm_os_enumerate_filesystem` is not
+documented by Microsoft. A path that never had positions by file, on SQL Server 2016,
+Azure SQL, without the permission or with an empty listing, is read with one position
+(and then **each audit needs its own folder**, and only the agent log says so).
 
 At most 64 files that no audit writes are identified, and 64 read, per poll.
 
-### A sequence number belongs to one row
-
-controld keeps the first event of an id, so a number must never go to a second row.
-Before a batch leaves the source it is written, with the position after it, to
-`<cursor file>.pending` (synced, then renamed), and its numbers are marked used in the
-cursor file. After a crash that same batch is sent again without reading the files, so
-files that grew, vanished or became unreadable, and changed exclusions or categories,
-cannot move a number to another row. A row excluded after its batch was written is still
-sent. The batch file is removed when the position is saved; a damaged one (disk fault) is
-dropped, and its rows are read again under new numbers (sent twice, never lost).
-
-One duplicate remains possible: a row that could not be read in full and reads whole
-while its block is still the last one is sent again under a new number.
+A batch file that cannot be read is kept as `<cursor file>.pending.damaged-<time>` and
+reported in the path's health. A position or batch that cannot be written stops its path,
+which retries; the others go on. On Windows a second agent cannot start on the same state
+folder (`<cursor file>.lock`); Linux has no such lock: run one agent per folder.
 
 **Cursor files of older versions** are read: files whose name is older than the file of
 their position count as already read (one still being written is read for what is newer
@@ -175,7 +178,7 @@ than that row and written before 0.1.43 moved on (as many as the backlog; a few 
 when the agent was up to date). Its rows older than that row that 0.1.43 never read stay
 unread. **Upgrade when the agent is up to date** (`sql poll idle` in its log).
 
-**Rolling back** to 0.1.43 or 0.1.42 sends nothing again: the cursor file also keeps the
+**Roll back only when the agent is caught up** (`sql poll idle` in its log). Rolling back to 0.1.43 or 0.1.42 sends nothing again: the cursor file also keeps the
 newest record delivered, and the older agent starts after it. Records older than that in
 a file not yet read to its end are not read by the older agent.
 

@@ -8,8 +8,8 @@ use crate::audit_paths::{
 use crate::source::{Source, SourceError};
 use crate::sqlserver::{Secret, SqlConnection};
 use crate::sqlserver_cursor::StartFrom;
-use crate::sqlserver_cursor::{Stage, Staged};
-use crate::sqlserver_files::{Folder, Listing, Tracker};
+use crate::sqlserver_cursor::{Facts, Stage, Staged};
+use crate::sqlserver_files::{Folder, Listed, Listing, Tracker};
 use crate::turn::{PathReader, Turn};
 use chrono::NaiveDate;
 use std::collections::BTreeMap;
@@ -60,7 +60,35 @@ struct Sim {
     excluded: Vec<u64>,
     /// Queries asking whose a file is.
     asked: usize,
+    /// Milliseconds since the start of the test.
+    clock: i64,
+    /// What is wrong with the next listings.
+    fault: Fault,
+    /// The listing before this one, for a late answer.
+    seen: Option<Listing>,
+    /// Every poll of the folder takes this long per file read.
+    slow_ms: i64,
     names: Vec<String>,
+}
+
+/// How an answer about the folder can be wrong.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Fault {
+    #[default]
+    None,
+    Failed,
+    Unsupported,
+    Empty,
+    /// Some files are left out.
+    Partial,
+    /// The written files cannot be asked.
+    NoStatus,
+    /// Only some of them are named.
+    PartStatus,
+    /// The answer of the poll before.
+    Late,
+    /// Sizes and times do not move.
+    Stale,
 }
 
 fn name(file: u64) -> String {
@@ -543,10 +571,55 @@ async fn a_quiet_poll_reads_no_row_again_until_the_open_block_grows() {
 
 impl Folder for Sim {
     async fn list(&mut self) -> Result<Option<Listing>, ReadError> {
-        Ok(self.listable.then(|| Listing {
-            files: self.files.keys().cloned().collect(),
-            current: self.writing.clone(),
-        }))
+        if !self.listable {
+            return Ok(None);
+        }
+        let mut listing = Listing {
+            files: self
+                .files
+                .iter()
+                .map(|(path, blocks)| {
+                    let rows: i64 = blocks.iter().map(|(_, r)| r.len() as i64).sum();
+                    Listed {
+                        path: path.clone(),
+                        facts: Some(Facts {
+                            size: rows * 100,
+                            created: "then".into(),
+                            written: rows.to_string(),
+                        }),
+                    }
+                })
+                .collect(),
+            current: Some(self.writing.clone()),
+            problem: None,
+        };
+        match self.fault {
+            Fault::None => {}
+            Fault::Failed => return Err(ReadError::Retry("deadlock victim".into())),
+            Fault::Unsupported => return Ok(None),
+            Fault::Empty => listing.files.clear(),
+            Fault::Partial => listing.files = listing.files.into_iter().step_by(2).collect(),
+            Fault::NoStatus => {
+                listing.current = None;
+                listing.problem = Some("permission denied".into());
+            }
+            Fault::PartStatus => {
+                listing.current = Some(self.writing.iter().skip(1).cloned().collect())
+            }
+            Fault::Late => return Ok(Some(self.seen.clone().unwrap_or(listing))),
+            Fault::Stale => {
+                for file in &mut listing.files {
+                    file.facts = self
+                        .seen
+                        .as_ref()
+                        .and_then(|s| s.files.iter().find(|f| f.path == file.path))
+                        .and_then(|f| f.facts.clone())
+                        .or_else(|| file.facts.clone());
+                }
+            }
+        }
+        self.seen = Some(listing.clone());
+        Ok(Some(listing))
     }
 
     async fn server_names(&mut self) -> Result<Vec<String>, ReadError> {
@@ -564,6 +637,13 @@ impl Folder for Sim {
 
     fn target(&mut self, file: Option<&str>) {
         self.only = file.map(str::to_string);
+        if file.is_some() {
+            self.clock += self.slow_ms;
+        }
+    }
+
+    fn now_ms(&self) -> i64 {
+        1_000_000 + self.clock
     }
 }
 
@@ -590,6 +670,7 @@ struct Agent {
     staged: Option<Staged>,
     /// The last poll left work.
     full: bool,
+    warned: Vec<String>,
 }
 
 /// Where the process dies in one poll.
@@ -624,6 +705,7 @@ impl Agent {
             stored: BTreeMap::new(),
             staged: None,
             full: false,
+            warned: Vec::new(),
         }
     }
 
@@ -687,6 +769,7 @@ impl Agent {
         if !commit {
             return Ok(0);
         }
+        self.warned.extend(poll.warnings.clone());
         self.run.cursor = poll.next;
         let n = poll.events.len();
         self.run.events.extend(poll.events);
@@ -701,12 +784,13 @@ impl Agent {
     async fn drain(&mut self) {
         let mut idle = 0;
         for _ in 0..3_000 {
+            self.run.sim.clock += 60_000;
             match self.poll(true).await {
                 Ok(0) if !self.full => idle += 1,
                 _ => idle = 0,
             }
             // Enough for a file to be read, seen closed and finished.
-            if idle == 6 {
+            if idle == 25 {
                 return;
             }
         }
@@ -725,6 +809,14 @@ impl Agent {
             .collect();
         ids.sort_unstable();
         ids
+    }
+
+    /// New records in `file`, without any audit writing it.
+    fn write_again(&mut self, file: &str, rows: u64) {
+        let ids: Vec<u64> = (self.next_id..self.next_id + rows).collect();
+        self.next_id += rows;
+        let blocks = self.run.sim.files.get_mut(file).unwrap();
+        blocks.push((3_584, ids.iter().map(|id| row(*id, 1)).collect()));
     }
 
     fn state(&self) -> std::path::PathBuf {
@@ -751,6 +843,9 @@ impl Agent {
                     .await;
                 self.run.sim.broken = false;
                 let Ok(poll) = poll else { return 0 };
+                if crash != Crash::BeforeStaging {
+                    self.warned.extend(poll.warnings.clone());
+                }
                 if poll.events.is_empty() {
                     self.run.cursor = poll.next;
                     self.run.cursor.save(&state).unwrap();
@@ -804,17 +899,18 @@ impl Agent {
         let state = self.state();
         self.tracker = Tracker::default();
         self.run.cursor = Cursor::load(&state).unwrap();
-        self.staged = Staged::recover(&state, &self.run.cursor).unwrap();
+        self.staged = Staged::recover(&state, &self.run.cursor).unwrap().0;
     }
 
     async fn settle_down(&mut self) {
         let mut idle = 0;
         for _ in 0..3_000 {
+            self.run.sim.clock += 60_000;
             match self.step(Crash::No).await {
                 0 => idle += 1,
                 _ => idle = 0,
             }
-            if idle == 6 {
+            if idle == 25 {
                 return;
             }
         }
@@ -933,12 +1029,14 @@ async fn a_file_removed_before_its_end_is_reported_and_a_finished_one_is_not() {
     agent.write(1, 20, true);
     let _ = agent.poll(true).await;
     agent.run.sim.files.remove(&audit_file(1, 300));
-    let poll = agent
-        .tracker
-        .poll(&mut agent.run.sim, &agent.run.cursor, 3, "i", &[])
-        .await
-        .unwrap();
-    assert!(poll.warnings.len() == 1 && poll.warnings[0].contains("_300.sqlaudit"));
+    agent.warned.clear();
+    // Missing once may be a short listing; missing for a minute is gone.
+    let _ = agent.poll(true).await;
+    assert!(agent.warned.is_empty(), "{:?}", agent.warned);
+    agent.run.sim.clock += 61_000;
+    let _ = agent.poll(true).await;
+    let _ = agent.poll(true).await;
+    assert!(agent.warned.len() == 1 && agent.warned[0].contains("_300.sqlaudit"));
 }
 
 #[tokio::test]
@@ -957,6 +1055,9 @@ async fn the_state_keeps_only_files_that_exist() {
     }
     agent.drain().await;
     agent.check("rolled over files");
+    // Positions of removed files are kept for a day.
+    agent.run.sim.clock += 25 * 60 * 60_000;
+    let _ = agent.poll(true).await;
     let files = agent.run.cursor.files.as_ref().unwrap();
     assert!(files.len() <= 11 && files.values().all(|f| f.done.len() <= 1));
 }
@@ -1469,4 +1570,258 @@ async fn several_paths_deliver_every_row_once_while_they_come_go_and_crash() {
             wanted.len()
         );
     }
+}
+
+#[tokio::test]
+async fn one_failed_listing_keeps_every_file_position() {
+    let mut agent = Agent::new(3);
+    agent.roll(1, 100);
+    agent.write(1, 10, true);
+    agent.roll(1, 200);
+    agent.write(1, 10, true);
+    let _ = agent.poll(true).await;
+    let _ = agent.poll(true).await;
+    agent.run.sim.listable = false;
+    let _ = agent.poll(true).await;
+    agent.run.sim.listable = true;
+    agent.drain().await;
+    agent.check("one failed listing");
+}
+
+#[tokio::test]
+async fn an_empty_file_is_not_finished_while_no_file_is_named() {
+    let mut agent = Agent::new(100);
+    agent.roll(1, 100);
+    let named = std::mem::take(&mut agent.run.sim.writing);
+    let _ = agent.poll(true).await;
+    let _ = agent.poll(true).await;
+    agent.run.sim.writing = named;
+    agent.write(1, 5, true);
+    agent.drain().await;
+    agent.check("empty file, nothing named");
+}
+
+#[tokio::test]
+async fn a_finished_file_named_again_is_read_again() {
+    let mut agent = Agent::new(100);
+    agent.roll(1, 100);
+    agent.roll(2, 200);
+    agent.write(1, 3, true);
+    agent.write(2, 3, true);
+    agent.drain().await;
+    let named = agent.run.sim.writing.clone();
+    agent.run.sim.writing = vec![audit_file(2, 200)];
+    let _ = agent.poll(true).await;
+    let _ = agent.poll(true).await;
+    agent.run.sim.writing = named;
+    agent.write(1, 5, true);
+    agent.drain().await;
+    agent.check("named again");
+}
+
+#[tokio::test]
+async fn a_file_removed_before_it_was_looked_at_is_reported() {
+    let mut agent = Agent::new(1_000);
+    agent.roll(1, 1);
+    agent.drain().await;
+    for time in 2..=101 {
+        agent.roll(1, time);
+        agent.write(1, 1, true);
+    }
+    // One poll takes 64 of them; the rest go before they were identified.
+    let _ = agent.poll(true).await;
+    for time in 2..=100 {
+        agent.run.sim.files.remove(&audit_file(1, time));
+    }
+    agent.drain().await;
+    let lost = 101 - agent.delivered().len();
+    assert!(
+        lost > 0 && agent.warned.len() >= lost,
+        "{lost} {}",
+        agent.warned.len()
+    );
+}
+
+#[tokio::test]
+async fn a_hung_folder_does_not_hold_one_turn_for_every_file() {
+    let mut agent = Agent::new(1_000);
+    for time in 1..=60 {
+        agent.roll(1, time);
+        agent.write(1, 1, true);
+    }
+    agent.run.sim.slow_ms = 30_000;
+    let before = agent.run.sim.clock;
+    let _ = agent.poll(true).await;
+    assert!(
+        agent.run.sim.clock - before <= 90_000,
+        "{}",
+        agent.run.sim.clock - before
+    );
+    assert!(agent.full);
+    agent.run.sim.slow_ms = 0;
+    agent.drain().await;
+    agent.check("after the folder answers again");
+}
+
+#[tokio::test]
+async fn a_finished_file_that_grew_unseen_is_found_again() {
+    // Nothing names it and the listing does not move: it is finished, and only
+    // the look taken now and then can tell that it has more.
+    let mut agent = Agent::new(100);
+    agent.roll(1, 100);
+    agent.roll(2, 200);
+    agent.write(1, 3, true);
+    agent.write(2, 3, true);
+    agent.drain().await;
+    agent.run.sim.writing = vec![audit_file(2, 200)];
+    agent.drain().await;
+    assert_eq!(
+        agent.run.cursor.files.as_ref().unwrap()[&audit_file(1, 100)].stage,
+        Stage::Finished
+    );
+    let _ = agent.poll(true).await;
+    agent.run.sim.fault = Fault::Stale;
+    agent.write(1, 4, true);
+    agent.run.sim.clock += 61 * 60_000;
+    agent.drain().await;
+    agent.check("found by looking again");
+}
+
+#[tokio::test]
+async fn wrong_answers_about_the_folder_never_lose_a_row() {
+    const FAULTS: [Fault; 9] = [
+        Fault::Failed,
+        Fault::Unsupported,
+        Fault::Empty,
+        Fault::Partial,
+        Fault::NoStatus,
+        Fault::PartStatus,
+        Fault::Late,
+        Fault::Stale,
+        Fault::None,
+    ];
+    for seed in 0..80 {
+        let mut rng = Rng(seed);
+        let mut agent = Agent::new(1 + usize::try_from(rng.below(8)).unwrap());
+        let mut clock = 1_000;
+        agent.roll(1, clock);
+        agent.roll(2, clock + 1);
+        agent.step(Crash::No).await;
+        // Rows of removed files that controld did not have then.
+        let mut removed: Vec<(String, u64)> = Vec::new();
+        let mut faulty = 0;
+        for _ in 0..40 {
+            for audit in [1, 2] {
+                agent.write(audit, rng.below(5), rng.below(3) == 0);
+            }
+            if rng.below(4) == 0 {
+                clock += 11;
+                agent.roll(1 + rng.below(2), clock);
+            }
+            if faulty == 0 {
+                agent.run.sim.fault = if rng.below(3) == 0 {
+                    faulty = 1 + rng.below(4);
+                    FAULTS[usize::try_from(rng.below(9)).unwrap()]
+                } else {
+                    Fault::None
+                };
+            } else {
+                faulty -= 1;
+            }
+            if rng.below(8) == 0 {
+                // Rollover removes a closed file the agent knows of.
+                let known = agent.run.cursor.files.clone().unwrap_or_default();
+                let written: Vec<String> = agent.writing.values().cloned().collect();
+                let closed: Vec<String> = agent
+                    .run
+                    .sim
+                    .files
+                    .keys()
+                    .filter(|f| !written.contains(f) && known.contains_key(*f))
+                    .cloned()
+                    .collect();
+                if !closed.is_empty() {
+                    let file = &closed[usize::try_from(rng.below(closed.len() as u64)).unwrap()];
+                    let had: Vec<u64> = agent.stored.values().copied().collect();
+                    let rows = agent.run.sim.files.remove(file).unwrap();
+                    removed.extend(
+                        rows.iter()
+                            .flat_map(|(_, rows)| rows)
+                            .filter(|r| !had.contains(&r.id))
+                            .map(|r| (file.clone(), r.id)),
+                    );
+                }
+            }
+            agent.run.sim.clock += 20_000;
+            let crash = if rng.below(4) == 0 {
+                CRASHES[usize::try_from(rng.below(5)).unwrap()]
+            } else {
+                Crash::No
+            };
+            agent.step(crash).await;
+        }
+        agent.run.sim.fault = Fault::None;
+        agent.settle_down().await;
+        let mut got: Vec<u64> = agent.stored.values().copied().collect();
+        got.sort_unstable();
+        let mut unique = got.clone();
+        unique.dedup();
+        assert_eq!(got.len(), unique.len(), "seed {seed}: a row stored twice");
+        for id in (0..agent.next_id).filter(|id| !got.contains(id)) {
+            let file = removed.iter().find(|(_, lost)| *lost == id).map(|(f, _)| f);
+            let warned = file.is_some_and(|f| agent.warned.iter().any(|w| w.contains(f)));
+            assert!(
+                warned,
+                "seed {seed}: row {id} lost without a warning ({file:?})"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_ignored_file_is_told_once() {
+    let mut agent = Agent::new(10);
+    agent.roll(1, 100);
+    agent.write(1, 1, true);
+    agent.write_foreign(&audit_file(7, 50), 2);
+    let mut told = Vec::new();
+    for _ in 0..6 {
+        let poll = agent
+            .tracker
+            .poll(&mut agent.run.sim, &agent.run.cursor, 10, "i", &[])
+            .await
+            .unwrap();
+        told.extend(poll.ignored);
+        agent.run.cursor = poll.next;
+        // Also when it is looked at again.
+        agent.run.sim.clock += 61 * 60_000;
+    }
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        told[0].contains("_50.sqlaudit") && told[0].contains("OTHER"),
+        "{told:?}"
+    );
+}
+
+#[tokio::test]
+async fn another_file_under_a_known_name_is_read_from_its_start() {
+    let mut agent = Agent::new(10);
+    agent.roll(1, 100);
+    agent.roll(2, 200);
+    agent.write(1, 5, true);
+    agent.write(2, 1, true);
+    agent.drain().await;
+    agent.drop_audit(1);
+    agent.drain().await;
+    // Replaced by a shorter file: smaller for longer than a late answer.
+    agent
+        .run
+        .sim
+        .files
+        .get_mut(&audit_file(1, 100))
+        .unwrap()
+        .clear();
+    agent.write_again(&audit_file(1, 100), 2);
+    agent.drain().await;
+    agent.check("replaced file");
 }

@@ -222,6 +222,9 @@ async fn a_removed_path_is_read_to_its_end_also_after_a_restart_and_resumes() {
     let mut source = bed.source();
     let got = drain(&mut source, 60).await;
     assert_eq!(got.iter().map(|r| r.1).collect::<Vec<_>>(), [1, 2, 3, 4]);
+    // One discovery without it may be a short answer; two close it.
+    assert!(source.sources.contains_key("a"));
+    assert!(next(&mut source, 5 * 60 + 10).await.is_none());
     assert!(!source.sources.contains_key("a"), "read to its end");
     // Back again: it continues with what is new, under the same numbers.
     *bed.folders.lock().unwrap() = vec!["a".into(), "b".into()];

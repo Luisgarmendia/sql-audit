@@ -1,5 +1,6 @@
 //! SQL Server Audit source: polls `sys.fn_get_audit_file` after a persisted cursor.
 
+use crate::audit_health::parse_error_code;
 use crate::audit_health::SharedPollHealth;
 use crate::categories::SharedCategories;
 use crate::exclusions::{build_predicates, RuleSource, SharedExclusions, SELF_APPLICATION};
@@ -7,9 +8,9 @@ use crate::host_os::HostOs;
 use crate::pb::{AuditEvent, Category, ExclusionRule};
 use crate::source::{Source, SourceError};
 use crate::sqlserver_cursor::{
-    discard, initial_cursor, Block, Cursor, Position, Staged, StartFrom,
+    discard, initial_cursor, Block, Cursor, Facts, Position, Staged, StartFrom,
 };
-use crate::sqlserver_files::{Folder, Listing, Poll, Tracker};
+use crate::sqlserver_files::{Folder, Listed, Listing, Poll, Tracker};
 use crate::sqlserver_map::{action_ids, known_action_ids, AuditRow};
 use crate::sqlserver_paging::{Cells, ReadError, Records};
 use crate::turn::{PathReader, Turn};
@@ -611,6 +612,13 @@ pub struct SqlServerSource {
     gate_warned: bool,
     /// A turn is running; still set at the next one when its future was dropped.
     busy: bool,
+    /// The pending batch is buffered and its position could not be saved yet.
+    unsaved: bool,
+    /// A batch file that could not be read, where it was put aside.
+    damaged: Option<PathBuf>,
+    damaged_told: bool,
+    /// Files of other servers found since the start.
+    ignored: usize,
     /// Time of the newest record SQL Server had written at the last read.
     newest_time: Option<chrono::NaiveDateTime>,
 }
@@ -673,7 +681,7 @@ impl SqlServerSource {
         let needs_init = !cfg.state_path.exists();
         let mut cursor = Cursor::load(&cfg.state_path)?;
         reread_if_asked(&cfg.state_path, &mut cursor)?;
-        let pending = Staged::recover(&cfg.state_path, &cursor)?;
+        let (pending, damaged) = Staged::recover(&cfg.state_path, &cursor)?;
         let categories = SharedCategories::new(cfg.categories.clone());
         Ok(Self {
             cfg,
@@ -703,6 +711,10 @@ impl SqlServerSource {
             gate_since: None,
             gate_warned: false,
             busy: false,
+            unsaved: false,
+            damaged,
+            damaged_told: false,
+            ignored: 0,
             newest_time: None,
         })
     }
@@ -735,6 +747,64 @@ impl SqlServerSource {
     }
 
     /// Files that are gone unread: logged, and shown in the path's health.
+    fn record_ignored(&mut self, ignored: &[String]) {
+        for file in ignored {
+            self.ignored += 1;
+            tracing::warn!(
+                instance_id = %self.cfg.instance_id,
+                ignored_so_far = self.ignored,
+                "audit file of another server ignored: {file}; if this server used that \
+                 name before, see the documentation"
+            );
+        }
+    }
+
+    fn report_damaged(&mut self) {
+        let Some(aside) = &self.damaged else {
+            return;
+        };
+        if self.damaged_told {
+            return;
+        }
+        self.damaged_told = true;
+        let message = format!(
+            "the pending batch file was damaged and is kept as {}; its rows are sent again \
+             under new numbers",
+            aside.display()
+        );
+        self.record_lost(&[message]);
+    }
+
+    /// Saves the position of the buffered batch; `false` while it cannot.
+    fn save_position(&mut self) -> bool {
+        let Some(staged) = &self.pending else {
+            self.unsaved = false;
+            return true;
+        };
+        if let Err(error) = staged.commit(&self.cfg.state_path) {
+            self.unsaved = true;
+            let error = error.to_string();
+            tracing::error!(instance_id = %self.cfg.instance_id, error = %error, "cannot save the audit position; will retry");
+            self.record_error(&error);
+            return false;
+        }
+        let unreadable = staged
+            .events
+            .iter()
+            .filter(|e| e.raw.contains("\"unreadable\":["))
+            .count() as u64;
+        self.cursor = staged.next.clone();
+        self.pending = None;
+        self.unsaved = false;
+        if let (Some(health), true) = (&self.health, unreadable > 0) {
+            let now = chrono::DateTime::from_timestamp_millis(crate::logs::now_unix_ms())
+                .unwrap_or_default()
+                .naive_utc();
+            health.record_unreadable(&self.cfg.audit_path, unreadable, now);
+        }
+        true
+    }
+
     fn record_lost(&self, warnings: &[String]) {
         for warning in warnings {
             tracing::warn!(instance_id = %self.cfg.instance_id, "{warning}");
@@ -1446,8 +1516,18 @@ fn split_pattern(pattern: &str) -> Option<(&str, &str)> {
 
 /// The files of a folder, without its subfolders (SQL Server 2017 and later).
 const LIST_FILES: &str = "SELECT \
+    CAST(CAST(full_filesystem_path AS nvarchar(520)) AS varbinary(1040)) AS path, \
+    CAST(size_in_bytes AS bigint) AS size, \
+    CAST(CONVERT(nvarchar(33), creation_time, 126) AS varbinary(66)) AS created, \
+    CAST(CONVERT(nvarchar(33), last_write_time, 126) AS varbinary(66)) AS written \
+    FROM sys.dm_os_enumerate_filesystem(@P1, @P2) WHERE is_directory = 0 AND level = 0";
+/// The same without what may tell a change, should the view lack a column.
+const LIST_NAMES: &str = "SELECT \
     CAST(CAST(full_filesystem_path AS nvarchar(520)) AS varbinary(1040)) AS path \
     FROM sys.dm_os_enumerate_filesystem(@P1, @P2) WHERE is_directory = 0 AND level = 0";
+/// SQL Server errors that say the listing will never work here: no permission,
+/// or no such view.
+const UNLISTABLE: &[i32] = &[208, 229, 297, 300, 371, 2812];
 /// The file each audit of this instance is writing.
 const CURRENT_FILES: &str = "SELECT \
     CAST(CAST(audit_file_path AS nvarchar(520)) AS varbinary(1040)) AS path \
@@ -1458,6 +1538,15 @@ const SERVER_NAMES: &str = "SELECT \
 const FILE_SERVER: &str = "SELECT TOP (1) \
     CAST(CAST(server_instance_name AS nvarchar(256)) AS varbinary(512)) AS name \
     FROM sys.fn_get_audit_file(@P1, DEFAULT, DEFAULT)";
+
+/// What a listing row says of its file; `None` when it says nothing.
+fn facts_of(row: &Row) -> Option<Facts> {
+    Some(Facts {
+        size: row.try_get("size").ok().flatten()?,
+        created: wide_text(row, "created").ok().flatten()?,
+        written: wide_text(row, "written").ok().flatten()?,
+    })
+}
 
 impl SqlServerSource {
     /// What the reads cover.
@@ -1483,37 +1572,66 @@ impl SqlServerSource {
 impl Folder for SqlServerSource {
     async fn list(&mut self) -> Result<Option<Listing>, ReadError> {
         self.ready().await?;
-        let Some((directory, filter)) = split_pattern(&self.cfg.audit_path) else {
+        let pattern = self.cfg.audit_path.clone();
+        let Some((directory, filter)) = split_pattern(&pattern) else {
             return Ok(None);
         };
-        let mut binds = Binds::default();
-        binds.add(Bind::Text(directory.to_string()));
-        binds.add(Bind::Text(filter.to_string()));
-        // The files first: one that starts later is seen at the next poll.
-        let listed = match self.paths(LIST_FILES, binds).await {
-            Ok(files) => self
-                .paths(CURRENT_FILES, Binds::default())
-                .await
-                .map(|current| Listing { files, current }),
-            Err(error) => Err(error),
+        let binds = || {
+            let mut binds = Binds::default();
+            binds.add(Bind::Text(directory.to_string()));
+            binds.add(Bind::Text(filter.to_string()));
+            binds
         };
-        match listed {
-            Ok(listing) => Ok(Some(listing)),
-            // An older server or a missing permission: not a failure to read.
-            Err(ReadError::Retry(message)) if !is_transport_error(&message) => {
+        // The files first: one that starts later is seen at the next poll.
+        let mut rows = self.rows_of(LIST_FILES.to_string(), binds()).await;
+        if let Err(ReadError::Retry(message)) = &rows {
+            // An unknown column.
+            if parse_error_code(message) == Some(207) {
+                rows = self.rows_of(LIST_NAMES.to_string(), binds()).await;
+            }
+        }
+        let rows = match rows {
+            Ok(rows) => rows,
+            Err(ReadError::Retry(message))
+                if parse_error_code(&message).is_some_and(|c| UNLISTABLE.contains(&c)) =>
+            {
                 if !self.listing_logged {
                     self.listing_logged = true;
                     tracing::warn!(
                         instance_id = %self.cfg.instance_id,
                         error = %self.redact(&message),
                         "cannot list the audit files (SQL Server 2017 and VIEW SERVER STATE \
-                         are needed); reading the path as one, so give each audit its own folder"
+                         are needed)"
                     );
                 }
-                Ok(None)
+                return Ok(None);
             }
-            Err(error) => Err(error),
+            Err(error) => return Err(error),
+        };
+        let mut files = Vec::with_capacity(rows.len());
+        for row in &rows {
+            if let Some(path) = wide_text(row, "path").map_err(ReadError::Decode)? {
+                files.push(Listed {
+                    path,
+                    facts: facts_of(row),
+                });
+            }
         }
+        let (current, problem) = match self.paths(CURRENT_FILES, Binds::default()).await {
+            Ok(current) => (Some(current), None),
+            Err(error) => (
+                None,
+                Some(format!(
+                    "cannot ask which audit files are being written: {}",
+                    error.message()
+                )),
+            ),
+        };
+        Ok(Some(Listing {
+            files,
+            current,
+            problem,
+        }))
     }
 
     async fn server_names(&mut self) -> Result<Vec<String>, ReadError> {
@@ -1547,6 +1665,10 @@ impl Folder for SqlServerSource {
 
     fn target(&mut self, file: Option<&str>) {
         self.target = file.map(str::to_string);
+    }
+
+    fn now_ms(&self) -> i64 {
+        crate::logs::now_unix_ms()
     }
 }
 
@@ -1602,6 +1724,10 @@ impl SqlServerSource {
 
     /// One poll that never sleeps: the caller decides when the next one is.
     async fn take_turn(&mut self) -> Result<Turn, SourceError> {
+        self.report_damaged();
+        if self.unsaved && !self.save_position() {
+            return Ok(Turn::Wait(self.backoff));
+        }
         if let Some(staged) = &self.pending {
             // A batch not yet committed goes out again as it was: reading the
             // files again could give its numbers to other rows.
@@ -1631,6 +1757,7 @@ impl SqlServerSource {
         };
         self.record_poll();
         self.record_lost(&poll.warnings);
+        self.record_ignored(&poll.ignored);
         self.pattern_hint_logged = false;
         self.polls += 1;
         let Poll {
@@ -1639,17 +1766,25 @@ impl SqlServerSource {
             full,
             rows,
             error,
+            empty,
             ..
         } = poll;
         if events.is_empty() {
             // Nothing new: remember what is known to be read.
             if next != self.cursor {
-                next.save(&self.cfg.state_path)?;
+                if let Err(error) = next.save(&self.cfg.state_path) {
+                    return Ok(self.failed(&error.to_string()).await);
+                }
                 self.cursor = next;
             }
             if let Some(error) = error {
                 // The other files had nothing: wait before retrying.
-                return Ok(self.failed(&error).await);
+                let turn = self.failed(&error).await;
+                // An emptied folder may be that of an audit that moved away.
+                return Ok(match turn {
+                    Turn::Wait(wait) if empty => Turn::Gone(wait),
+                    other => other,
+                });
             }
             self.backoff = BACKOFF_INITIAL;
             if self.last_idle_log.elapsed() >= IDLE_LOG_INTERVAL {
@@ -1682,7 +1817,10 @@ impl SqlServerSource {
             next.describe()
         );
         let staged = Staged { next, events };
-        staged.stage(&self.cfg.state_path, &self.cursor)?;
+        // Without it on disk the batch does not leave: it is read again.
+        if let Err(error) = staged.stage(&self.cfg.state_path, &self.cursor) {
+            return Ok(self.failed(&error.to_string()).await);
+        }
         let events = staged.events.clone();
         self.pending = Some(staged);
         Ok(Turn::Events(events))
@@ -1777,22 +1915,8 @@ impl Source for SqlServerSource {
     }
 
     fn commit(&mut self) -> Result<(), SourceError> {
-        if let Some(staged) = &self.pending {
-            staged.commit(&self.cfg.state_path)?;
-            let unreadable = staged
-                .events
-                .iter()
-                .filter(|e| e.raw.contains("\"unreadable\":["))
-                .count() as u64;
-            self.cursor = staged.next.clone();
-            self.pending = None;
-            if let (Some(health), true) = (&self.health, unreadable > 0) {
-                let now = chrono::DateTime::from_timestamp_millis(crate::logs::now_unix_ms())
-                    .unwrap_or_default()
-                    .naive_utc();
-                health.record_unreadable(&self.cfg.audit_path, unreadable, now);
-            }
-        }
+        // A failed save stops this path, not the collector: it is retried.
+        self.save_position();
         Ok(())
     }
 }
@@ -1934,6 +2058,42 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_position_that_cannot_be_saved_stops_its_path_and_is_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = source(dir.path(), CONN).unwrap();
+        // The folder of the cursor file is not there: every write fails.
+        let folder = dir.path().join("state");
+        s.cfg.state_path = folder.join("s.cursor");
+        let next = Cursor {
+            sequence: 3,
+            ..Cursor::default()
+        };
+        s.pending = Some(Staged {
+            next: next.clone(),
+            events: vec![AuditEvent::default()],
+        });
+        s.commit().expect("the collector goes on");
+        let turn = s.turn().await.unwrap();
+        assert!(matches!(turn, Turn::Wait(_)), "{turn:?}");
+        std::fs::create_dir(&folder).unwrap();
+        // Saved at the next turn, without sending the batch again.
+        assert!(s.save_position());
+        assert!(s.pending.is_none());
+        assert_eq!(Cursor::load(&s.cfg.state_path).unwrap(), next);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_second_agent_cannot_use_the_same_state_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("s.cursor");
+        let first = crate::audit_paths::lock_state(&state).unwrap();
+        assert!(crate::audit_paths::lock_state(&state).is_err());
+        drop(first);
+        crate::audit_paths::lock_state(&state).unwrap();
+    }
+
     #[test]
     fn a_pattern_is_listed_by_its_folder_and_file_filter() {
         assert_eq!(
@@ -1985,11 +2145,14 @@ mod tests {
         assert!(!pending_path(&state).exists());
         assert!(source(dir.path(), CONN).unwrap().pending.is_none());
 
-        // A damaged batch file is dropped; its numbers stay used.
+        // A damaged batch file is reported and kept aside; its numbers stay used.
         staged.stage(&state, &committed).unwrap();
         std::fs::write(pending_path(&state), b"torn").unwrap();
         let s = source(dir.path(), CONN).unwrap();
         assert!(s.pending.is_none() && s.cursor.sequence == 6);
+        let aside = s.damaged.clone().expect("reported");
+        assert_eq!(std::fs::read(aside).unwrap(), b"torn");
+        assert!(!pending_path(&state).exists());
         // One older than what was saved since is not sent again.
         staged.stage(&state, &committed).unwrap();
         let later = Cursor {
