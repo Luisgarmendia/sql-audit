@@ -81,21 +81,20 @@ Three workflows run on the repository:
 | Workflow | Triggers | Runs |
 |---|---|---|
 | `ci-linux` | every push to `main` and every pull request | `cargo fmt --check`, `cargo clippy`, `cargo test`, the root-only ownership tests, the static musl build and `go test ./...` |
-| `agent-service` | the `ci-completo` label added to a pull request touching its paths, or `workflow_dispatch` | restart orders and update rollback against the Windows service manager and systemd (`scripts/ci/agent-service.mjs`) |
-| `Release` | a `v*` tag push, the `ci-completo` label added to a pull request touching the release machinery, a pull request touching `.github/workflows/**`, `Makefile` or `CHANGELOG.md`, or `workflow_dispatch` | builds, signs and publishes on a tag; a dry run otherwise |
+| `agent-service` | the `ci-completo` label added to a pull request, or `workflow_dispatch` | restart orders and update rollback against the Windows service manager and systemd (`scripts/ci/agent-service.mjs`) |
+| `Release` | a `v*` tag push, the `ci-completo` label added to a pull request, or `workflow_dispatch` | builds, signs and publishes on a tag; a dry run otherwise |
 
-A push to a branch with an open pull request runs only `ci-linux`. `ci-linux` has one
-concurrency group per workflow and branch with `cancel-in-progress: true`, so a new push
-cancels the run it supersedes and only the newest commit is checked.
+A pull request push runs only `ci-linux`. `ci-linux` has one concurrency group per workflow
+and branch with `cancel-in-progress: true`, so a new push cancels the run it supersedes and
+only the newest commit is checked.
 
-`agent-service` and the release dry run are opt-in on pull requests:
+To run the other two, add the label `ci-completo` to the pull request (any label other than
+it is ignored) or run the workflow by hand. On pull requests both are opt-in and neither has
+a path filter, so the label runs whatever the pull request touches:
 
 - A new push never runs them, even while `ci-completo` is still on the pull request: the
-  label fires the run only when it is added (`types: [labeled]`). To ask for the run again,
-  remove the label and add it again.
-- `agent-service` keeps its path filter (`agent/**`, `control-plane/internal/ingest/**`,
-  `scripts/ci/**`, its own workflow file), so a pull request outside those paths does not
-  run it.
+  label fires the run only when it is added (`types: [labeled]`). A label run is for the
+  commit the label was added on, so after a new push remove the label and add it again.
 - Both can be run by hand on any branch, including one that already has the label:
 
   ```sh
@@ -108,10 +107,8 @@ cancels the run it supersedes and only the newest commit is checked.
 The tag push runs the same build as the dry run and then publishes, so do not tag a commit
 whose checks are not green:
 
-1. Add the label `ci-completo` to the pull request. The release change always touches
-   `CHANGELOG.md`, so the release dry run picks it up; for a pull request outside the release
-   path, run the dry run by hand on the branch instead. `ci-linux` already runs on every pull
-   request.
+1. Add the label `ci-completo` to the pull request. `ci-linux` already runs on every pull
+   request; the label starts `agent-service` and the release dry run.
 2. Wait for `ci-linux`, `agent-service` and the `Release` dry run to finish green:
 
    ```sh
@@ -121,7 +118,7 @@ whose checks are not green:
 3. Tag and push, as in [Cut a release](#cut-a-release).
 
 After any change to the branch, repeat step 1: a new push does not run either opt-in
-workflow.
+workflow, so remove the label and add it again, or run both by hand.
 
 ## Cut a release
 
@@ -163,10 +160,9 @@ workflow.
      `gh release upload --clobber`.
    It uses `actions/checkout`, `actions/setup-go` (Go version from
    `control-plane/go.mod`) and the runner's preinstalled Rust, Node, `jq` and `gh`.
-   **Dry run before tagging:** on pull requests it is opt-in. It runs when the label
-   `ci-completo` is added, and, without a label, only when the pull request touches
-   `.github/workflows/**`, `Makefile` or `CHANGELOG.md`; changes under `agent/**` or
-   `control-plane/**` do not run it. You can also run the workflow by hand (Actions > Release
+   **Dry run before tagging:** on pull requests it is opt-in. It runs only when the label
+   `ci-completo` is added (any other label is ignored), never on a push to the pull request,
+   so no path filter applies. You can also run the workflow by hand (Actions > Release
    > Run workflow, or `gh workflow run release.yml --ref <branch> -f dry_run=true`). It builds
    the `windows` and `linux` jobs as version `0.0.0-dryrun`, then a `dry-run` job adds the
    Linux assets with `packhost -append-assets` and checks `latest.json` against every file's

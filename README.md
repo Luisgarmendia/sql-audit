@@ -122,13 +122,13 @@ Three GitHub Actions workflows cover the repository; the details are in
 
 - `ci-linux` runs on every push to `main` and every pull request, and cancels the run it
   supersedes on the same workflow and branch.
-- `agent-service` and the release dry run (`Release`) are opt-in on pull requests: add the
-  label `ci-completo` to the pull request, or run them by hand on the branch
+- `agent-service` and the release dry run (`Release`) are opt-in on pull requests: a pull
+  request push runs only `ci-linux`; to run the other two, add the label `ci-completo` to the
+  pull request (any label other than it is ignored) or run them by hand on the branch
   (`gh workflow run agent-service.yml --ref <branch>`,
-  `gh workflow run release.yml --ref <branch> -f dry_run=true`). A new push does not run
-  them again.
-- A pull request touching `.github/workflows/**`, `Makefile` or `CHANGELOG.md` runs the
-  `Release` dry run without a label.
+  `gh workflow run release.yml --ref <branch> -f dry_run=true`). Label runs are for the
+  commit the label was added on: after a new push, remove and add the label again or run by
+  hand.
 
 Do not push a `v*` tag until the checks are green on the commit being released.
 

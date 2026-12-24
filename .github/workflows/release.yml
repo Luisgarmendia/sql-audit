@@ -9,17 +9,13 @@ on:
   push:
     tags:
       - 'v*'
-  # The dry run is opt-in on pull requests: it runs when the ci-completo label is
-  # added, and, without a label, only when the release machinery itself changes
-  # (.github/workflows/**, Makefile, CHANGELOG.md) so those files stay exercised.
-  # A push to a feature branch does not run it: synchronize is listed for those
-  # paths only, never for agent/** or control-plane/**.
+  # The dry run is opt-in on pull requests: it runs only when the ci-completo
+  # label is added (any other label is ignored) and never on a push to the pull
+  # request, so no path filter applies here. A run is for the commit the label
+  # was added on: after a new push, remove and add the label again or run the
+  # workflow by hand.
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
-    paths:
-      - '.github/workflows/**'
-      - 'Makefile'
-      - 'CHANGELOG.md'
+    types: [labeled]
   workflow_dispatch:
     inputs:
       dry_run:
@@ -48,7 +44,6 @@ jobs:
     # needs this one, so gating it here gates the whole workflow.
     if: >-
       github.event_name != 'pull_request'
-      || github.event.action != 'labeled'
       || github.event.label.name == 'ci-completo'
     runs-on: ubuntu-latest
     permissions:
@@ -303,8 +298,7 @@ jobs:
   # Pull request and manual runs never sign (no signing key is referenced here), never create a
   # release and never use the release environment: they only prove that both
   # platforms build and that the descriptor and hashes are consistent. They run
-  # only with the ci-completo label, by hand, or for a pull request that touches
-  # the release machinery.
+  # only with the ci-completo label, or by hand.
   dry-run:
     name: Dry run (no signing, no release)
     needs: [windows, linux]

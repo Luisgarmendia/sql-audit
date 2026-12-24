@@ -4,18 +4,14 @@ name: agent-service
 # disposable runners. The logic is in scripts/ci/agent-service.mjs.
 #
 # Opt-in: it runs only when the ci-completo label is added to a pull request
-# touching these paths, or by workflow_dispatch on a branch. A push never runs
-# it (synchronize is deliberately not listed), so the label still present on a
-# new commit does not start it: remove and add the label again, or run the
-# workflow by hand.
+# (any other label is ignored), or by workflow_dispatch on a branch. A push
+# never runs it (synchronize is deliberately not listed), so no path filter
+# applies to the label run. The run is for the commit the label was added on: a
+# label still present on a new commit does not start it, so remove and add the
+# label again, or run the workflow by hand.
 on:
   pull_request:
     types: [labeled]
-    paths:
-      - 'agent/**'
-      - 'control-plane/internal/ingest/**'
-      - 'scripts/ci/**'
-      - '.github/workflows/agent-service.yml'
   workflow_dispatch:
 
 permissions:
