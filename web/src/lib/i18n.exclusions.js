@@ -49,7 +49,7 @@ export const exclusionsEn = {
   "excl.warn.failed_logins": "It would hide {count} failed logins.",
   "excl.warn.permission_changes": "It would hide {count} permission changes.",
   "excl.warn.audit_changes": "It would hide {count} audit configuration changes.",
-  "excl.warn.admin_account": "It would hide everything the administrator account {accounts} does ({count} admin or permission events).",
+  "excl.warn.admin_account": "It would hide everything the administrator account {accounts} does ({count} events of that account).",
   "excl.warn.matches_any_value": "The criterion on {fields} matches any value ({count} events).",
   "excl.warn.other": "Warning {code} ({count} events).",
 };
@@ -103,7 +103,7 @@ export const exclusionsEs = {
   "excl.warn.failed_logins": "Ocultaría {count} inicios de sesión fallidos.",
   "excl.warn.permission_changes": "Ocultaría {count} cambios de permisos.",
   "excl.warn.audit_changes": "Ocultaría {count} cambios de la configuración de auditoría.",
-  "excl.warn.admin_account": "Ocultaría todo lo que hace la cuenta administradora {accounts} ({count} eventos de administración o permisos).",
+  "excl.warn.admin_account": "Ocultaría todo lo que hace la cuenta administradora {accounts} ({count} eventos de esa cuenta).",
   "excl.warn.matches_any_value": "El criterio sobre {fields} coincide con cualquier valor ({count} eventos).",
   "excl.warn.other": "Advertencia {code} ({count} eventos).",
 };

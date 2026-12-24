@@ -100,13 +100,125 @@ the control plane re-stamps `received_at` in
 | `success` | `bool` | Whether the action succeeded | `succeeded` | `normalize` |
 | `severity` | `string` | Severity label | Always `info` from the agent | `normalize` |
 | `session_id` | `string` | SQL Server session id | Decimal text, `""` when absent | `normalize` |
-| `sequence_no` | `uint64` | Ordering and dedup key within an instance | Starts at the cursor's sequence; incremented only for emitted events | `sqlserver.rs:build_batch` |
+| `sequence_no` | `uint64` | Ordering and dedup key within an instance | Starts at the cursor's sequence; incremented only for emitted events | `sqlserver_paging.rs:settle` |
 | `raw` | `string` | Original row as JSON | Object with `event_time` (`%Y-%m-%dT%H:%M:%S%.9f`), `action_id`, `class_type`, `succeeded`, `session_id`, `server_principal_name`, `database_name`, `schema_name`, `object_name`, `client_ip`, `statement` (untruncated), `additional_information`, `file_name`, `audit_file_offset`, `sequence_number`; when the server reports them, `sequence_group_id` (lowercase hex) and `connection_id` | `normalize` |
 | `application_name` | `optional string` | Client application | Absent when blank | `normalize` |
-| `statement` | `optional string` | Statement text | At most 4096 UTF-8 bytes, cut on a character boundary; ` [truncated]` appended only when cut; absent when the engine gave none | `normalize` (`truncate_statement`) |
+| `statement` | `optional string` | Statement text | At most 12,000 UTF-8 bytes (a full record of 4,000 UTF-16 units), cut on a character boundary, never trimmed; ` [truncated]` appended only when cut; absent when the engine gave none | `normalize` (`truncate_statement`) |
 
 Storage adds the same event to `audit_events` (`store.Event`,
 `control-plane/internal/store/store.go`). Deduplication uses the primary key
+### Reading without losing rows
+
+`fn_get_audit_file(pattern, file, offset)` returns only what follows the block at
+`offset`, and many records share one offset. Passing the offset of the last row read
+skipped the rest of its block (lost rows at every full page, up to 0.1.43).
+
+- The cursor keeps a **resume block**: one that is followed by another block in what was
+  read, so all its rows were delivered. The next read starts after it. The last block is
+  read again on every poll and its delivered rows are recognised by a fingerprint of
+  their content (`done` in the cursor file), so rows added to it later are not lost. A
+  poll that finds the newest blocks holding the same number of records as when nothing
+  was new reads no row: it costs only the block query.
+- Rows are read in position order (file creation time from the file name, file name,
+  offset), not by `event_time`: a record written late with an older time is still read.
+  Events can therefore arrive slightly out of time order.
+- A block larger than a page progresses: a page asks for the delivered rows plus 1,000.
+
+### Files of the folder
+
+Each file is read on its own, with its own resume block, so two audits in one folder,
+a clock that steps back or a name out of order hide nothing. Every poll lists the folder
+(`sys.dm_os_enumerate_filesystem`) and asks which file each audit is writing
+(`sys.dm_server_audit_status`):
+
+Nothing SQL Server says about the folder can be taken at its word: an answer may be
+missing, late or partial. So no answer makes the agent forget a position, and no file is
+closed for good.
+
+| File | What happens |
+| --- | --- |
+| Written by an audit of this instance | Read, and kept open. |
+| New, written by none | Read from its start if the `server_instance_name` of its first record is a name this instance has had; otherwise ignored, logged once with that name. |
+| With no record yet | Looked at again when it changes, when an audit is said to write it, and hourly. Never finished. |
+| Known, written by none | Finished when its end is found twice, ten minutes apart, with nothing changed. None is finished while SQL Server names no written file. |
+| Finished | Keeps its position. Read again from there when an audit is said to write it, when its size or times in the listing differ, and hourly. |
+| Ignored | Read if an audit is said to write it; asked again when it changes, and hourly. |
+| Created again under the same name (another creation time, or smaller for a minute) | Read from its start. |
+| Missing from the listing | After a minute, if not finished, a warning in the log and in the path's health; its position is kept for a day. |
+
+A listing that fails or comes back empty, once files have positions of their own, is an
+error of the path, retried: the known unfinished files are still read and nothing is
+forgotten. New files are not seen until the listing answers again, also when the
+permission was revoked for good. One poll starts no further file after a minute, or after
+a query timed out.
+
+**Requirements:** SQL Server 2017 or later (Windows and Linux) and `VIEW SERVER STATE`,
+which the `agent-permissions` script grants. `dm_os_enumerate_filesystem` is not
+documented by Microsoft. A path that never had positions by file, on SQL Server 2016,
+Azure SQL, without the permission or with an empty listing, is read with one position
+(and then **each audit needs its own folder**, and only the agent log says so).
+
+At most 64 files that no audit writes are identified, and 64 read, per poll.
+
+A batch file that cannot be read is kept as `<cursor file>.pending.damaged-<time>` and
+reported in the path's health. A position or batch that cannot be written stops its path,
+which retries; the others go on. On Windows a second agent cannot start on the same state
+folder (`<cursor file>.lock`); Linux has no such lock: run one agent per folder.
+
+**Cursor files of older versions** are read: files whose name is older than the file of
+their position count as already read (one still being written is read for what is newer
+than that position), and the rest are read from the position on. Nothing already sent is
+sent again, with one exception below. Rows an older agent skipped stay skipped.
+
+**Upgrading from 0.1.43 with two audits in one folder while it is behind** sends rows
+twice. 0.1.43 had read the older, still written file up to the moment it moved on to the
+newer one, and saved nothing that says when that was. The new agent reads that file for
+everything newer than the last row delivered, so these are sent again: its rows newer
+than that row and written before 0.1.43 moved on (as many as the backlog; a few or none
+when the agent was up to date). Its rows older than that row that 0.1.43 never read stay
+unread. **Upgrade when the agent is up to date** (`sql poll idle` in its log).
+
+**Roll back only when the agent is caught up** (`sql poll idle` in its log). Rolling back to 0.1.43 or 0.1.42 sends nothing again: the cursor file also keeps the
+newest record delivered, and the older agent starts after it. Records older than that in
+a file not yet read to its end are not read by the older agent.
+
+**Reading again** is an explicit choice, never automatic: create an empty file named
+`<cursor file>.reread` (one per cursor file, beside the buffer) and restart the agent. It
+reads every audit file that still exists. Event identity is `<instance>-<sequence_no>`,
+assigned by the agent, so **every row is stored again as a new event**: duplicates, alarms
+raised again for old events, and events that retention had deleted come back. The cost is
+the whole backlog at 1,000 rows per query, each query scanning what is left of the files.
+
+### Text is read as bytes; unreadable records
+
+SQL Server cuts values at UTF-16 units, so a column can end in half a surrogate pair.
+The agent reads every text column as `varbinary` and decodes it, putting U+FFFD where
+the text is not valid UTF-16. For `statement`, `raw` keeps the cut half as
+`statement_head_surrogate` / `statement_tail_surrogate` (four hex digits) so the control
+plane can join the two parts into the original character. A lone half that was in the
+original statement stays U+FFFD: the event text cannot carry it.
+
+A record never blocks the ones after it:
+
+- A value that cannot be converted leaves its column out. The event is sent with
+  `raw.unreadable` listing the columns, a statement of `[unreadable audit record: ...]`
+  when none could be read, and action `UNREADABLE_RECORD` when the action is unknown.
+  Category exclusions of the agent do not drop it.
+- A read that cannot be decoded is retried on a new connection, like any lost one. Only
+  after it fails three times, always on the same row, while other rows read, is that row
+  read one column at a time: every column that can be read is kept and only the others
+  are listed (`["record"]` when none can). A column that cannot be read is `null` in
+  `raw`: nothing is invented. When `succeeded` or the action is unknown the action is
+  `UNREADABLE_RECORD` (the event's `success` is then `true` if the result is unknown,
+  because the contract has no third value and it must not count as denied).
+- A column that cannot be converted on every row of a page stops the reading and is
+  reported as the path's error: nothing is passed over.
+- Connection, TLS and SQL Server errors (permissions included) are retried as before.
+
+The agent logs each unreadable record. For ten minutes after the last one, the path
+reports the count since the agent started as its error; then it clears, so that a later
+problem changes the status again.
+
 ### Split records and connections
 
 SQL Server writes one long audit record as several rows that share
@@ -177,10 +289,10 @@ therefore count as accepted duplicates rather than errors
 - SQL Server `event_time` has no zone; the agent treats it as UTC
   (`row.event_time.and_utc()`, `sqlserver_map.normalize`).
 - Only emitted events consume a `sequence_no`; rows filtered out by category
-  still advance the cursor position (`sqlserver.rs:build_batch`).
+  still count as delivered (`sqlserver_paging.rs:settle`).
 - `statement` is capped in UTF-8 **bytes**, not characters, and the cut moves
   back to the previous character boundary; the marker is appended after the cap,
-  so a truncated statement is at most 4108 bytes (`truncate_statement`). `raw`
+  so a truncated statement is at most 12,012 bytes (`truncate_statement`). `raw`
   keeps the full statement.
 - Exclusion rules are applied in SQL Server before rows leave it, so an
   excluded row never becomes an `AuditEvent`
@@ -263,7 +375,7 @@ pairs, and the agent's own connection (`application_name = "SQL Audit Agent"`,
 | Record | Format | Written by |
 |---|---|---|
 | Buffer | Sequence of `u32` little-endian length + protobuf `AuditEvent`; appends fsynced; ack copies the remainder to `.tmp` and renames it over the file | `DiskBuffer::append`, `DiskBuffer::ack` |
-| Cursor | JSON `{event_time, file_name, offset, row_seq, sequence}`; missing file is a fresh cursor, corrupt file is an error; saved with temp file + rename | `Cursor::save`, `Cursor::load` |
+| Cursor | JSON `{version, resume, done, floor, sequence, files, server_names}` (`files`: the state of each file of the folder) plus the last delivered row (`event_time, file_name, offset, row_seq`, which an older agent reads after a rollback); missing file is a fresh cursor, corrupt file is an error; saved with temp file + rename | `Cursor::save`, `Cursor::load` |
 
 A torn record at the tail of the buffer (crash mid-write) is truncated when the
 buffer opens, with a warning (`DiskBuffer::open`).
@@ -278,3 +390,23 @@ buffer opens, with a warning (`DiskBuffer::open`).
 - Inventory rows are replaced per database on every accepted snapshot and are
   not versioned (`ReplaceInventory`); issued-certificate rows are kept by the
   CA registry (`control-plane/internal/store/certificates.go`).
+
+## Several audit paths
+
+`AUDIT_PATH=AUTO` reads one path per folder of the enabled file audits; a `;` list reads
+one per pattern. Each path has its own cursor, pending batch and health.
+
+- The paths take turns, one poll each. A path read to its end is asked again after
+  `POLL_SECONDS`; one that fails waits for its own backoff (up to 60 s), and one waiting for
+  the exclusion rules is asked every second. None holds the others back for longer than one
+  poll. The agent sleeps only when no path has work.
+- `AUTO` looks for audits again every 5 minutes (every minute after a failed lookup), also
+  while every path is idle, on a connection it keeps. A moved folder or a new audit is
+  read from then on; only a changed result is logged.
+- A path that cannot be opened shows the reason as its error in the console. So does a
+  path that has had no successful poll five minutes after the agent took it; a path that
+  is only quiet has been polled and shows no such error.
+- A path the lookup no longer finds (folder moved, audit disabled or dropped) is still read
+  to its end, also across restarts, and then closed. Its cursor stays: if it comes back it
+  continues where it was. While it cannot be read it is retried and shows its error.
+- A path removed from an explicit `;` list is an operator's decision and is not read on.

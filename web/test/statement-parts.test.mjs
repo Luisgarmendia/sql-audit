@@ -102,3 +102,18 @@ test("sinceActionCounts marks counts partial until the pages cover the action ti
   // Every related event loaded also makes the count exact.
   assert.deepEqual(sinceActionCounts(detail, items, 2), { ack: { count: 2, exact: true } });
 });
+
+test("missingPartsNotice says that parts are missing and where", async () => {
+  const { missingPartsNotice } = await import(new URL("../src/lib/statementParts.js", import.meta.url));
+  assert.equal(missingPartsNotice(null), null);
+  assert.equal(missingPartsNotice({ statement_incomplete: false }), null);
+  assert.deepEqual(
+    missingPartsNotice({ statement_incomplete: true, missing_parts: [{ from: 1, to: 2 }, { from: 4, to: 4 }], missing_end: true }),
+    { key: "event.partsMissing", parts: "1–2, 4", end: true },
+  );
+  assert.deepEqual(missingPartsNotice({ statement_incomplete: true, missing_parts: [], missing_end: true }), {
+    key: "event.partsMissingEnd",
+    parts: "",
+    end: true,
+  });
+});

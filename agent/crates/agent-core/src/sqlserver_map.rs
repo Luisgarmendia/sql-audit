@@ -44,18 +44,25 @@ pub struct AuditRow {
     /// Shared by the records SQL Server split one long audit record into.
     pub sequence_group_id: Option<Vec<u8>>,
     pub connection_id: Option<String>,
+    /// Columns that could not be read or converted; empty for a readable row.
+    pub unreadable: Vec<&'static str>,
+    /// The half of a surrogate pair the statement starts or ends with.
+    pub statement_head_surrogate: Option<u16>,
+    pub statement_tail_surrogate: Option<u16>,
 }
 
 fn clean(v: &Option<String>) -> Option<&str> {
     v.as_deref().map(str::trim).filter(|s| !s.is_empty())
 }
 
-/// Longest statement text kept in one event, in UTF-8 bytes.
-const STATEMENT_MAX_BYTES: usize = 4096;
+/// Longest statement text kept in one event, in UTF-8 bytes: a full audit record
+/// (4,000 UTF-16 units) needs up to three bytes per unit.
+const STATEMENT_MAX_BYTES: usize = 12_000;
 /// Characters of `statement` / `additional_information` the SQL read asks for: one more
 /// than [`STATEMENT_MAX_BYTES`]. Every character is at least one UTF-8 byte, so a text
 /// cut by the read is always over the byte cap and [`truncate_statement`] marks it,
 /// while a row never carries more than this many characters (bounded memory).
+#[cfg(test)]
 pub(crate) const STATEMENT_READ_CHARS: usize = STATEMENT_MAX_BYTES + 1;
 /// Appended to a statement that had to be cut at [`STATEMENT_MAX_BYTES`].
 const STATEMENT_TRUNCATION_MARKER: &str = " [truncated]";
@@ -576,10 +583,28 @@ pub(crate) fn event_id(instance_id: &str, sequence_no: u64) -> String {
     format!("{instance_id}-{sequence_no}")
 }
 
+/// What the console shows instead of a statement that could not be read.
+fn unreadable_note(row: &AuditRow) -> Option<String> {
+    (!row.unreadable.is_empty())
+        .then(|| format!("[unreadable audit record: {}]", row.unreadable.join(", ")))
+}
+
 /// Builds the canonical event for `row`. `sequence_no` is assigned by the caller.
 /// The event id is `<instance_id>-<sequence_no>`, so a replayed row keeps its id.
 pub fn normalize(row: &AuditRow, instance_id: &str, sequence_no: u64) -> AuditEvent {
-    let (category, action) = classify(row.action_id.as_deref(), row.class_type.as_deref());
+    let (category, mut action) = classify(row.action_id.as_deref(), row.class_type.as_deref());
+    let unknown = |column: &str| {
+        row.unreadable
+            .iter()
+            .any(|c| *c == column || *c == "record")
+    };
+    // Without the action or its result, no rule about either may match it.
+    if unknown("action_id")
+        || unknown("succeeded")
+        || (row.action_id.is_none() && !row.unreadable.is_empty())
+    {
+        action = "UNREADABLE_RECORD".into();
+    }
     let object_name = match (clean(&row.schema_name), clean(&row.object_name)) {
         (Some(s), Some(o)) => Some(format!("{s}.{o}")),
         (None, Some(o)) => Some(o.to_string()),
@@ -644,6 +669,29 @@ pub fn normalize(row: &AuditRow, instance_id: &str, sequence_no: u64) -> AuditEv
         put("host_name", text(&row.host_name));
         put("sequence_group_id", bin(&row.sequence_group_id));
         put("connection_id", text(&row.connection_id));
+        // Halves of a surrogate pair cut by SQL Server: the control plane joins
+        // them again.
+        let half = |u: Option<u16>| u.map(|u| serde_json::Value::from(format!("{u:04x}")));
+        put(
+            "statement_head_surrogate",
+            half(row.statement_head_surrogate),
+        );
+        put(
+            "statement_tail_surrogate",
+            half(row.statement_tail_surrogate),
+        );
+        if !row.unreadable.is_empty() {
+            put("unreadable", Some(row.unreadable.clone().into()));
+        }
+    }
+    // Nothing is stated that was not read: a default value is not a fact.
+    if let Some(fields) = raw.as_object_mut() {
+        let all = unknown("record");
+        for (key, value) in fields.iter_mut() {
+            if key != "unreadable" && (all || row.unreadable.contains(&key.as_str())) {
+                *value = serde_json::Value::Null;
+            }
+        }
     }
     let utc = row.event_time.and_utc();
     AuditEvent {
@@ -662,9 +710,17 @@ pub fn normalize(row: &AuditRow, instance_id: &str, sequence_no: u64) -> AuditEv
             .to_string(),
         client_host: clean(&row.client_ip).map(str::to_string),
         application_name: clean(&row.application_name).map(str::to_string),
-        statement: clean(&row.statement).map(truncate_statement),
+        // Never trimmed: it may be one part of a split statement.
+        statement: row
+            .statement
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(truncate_statement)
+            .or_else(|| unreadable_note(row)),
         object_name,
-        success: row.succeeded,
+        // The contract has no "unknown": an unread result must not count as
+        // denied. `raw.succeeded` is null and the action UNREADABLE_RECORD.
+        success: row.succeeded || unknown("succeeded"),
         severity: "info".into(),
         session_id: row.session_id.map(|s| s.to_string()).unwrap_or_default(),
         sequence_no,
@@ -993,7 +1049,8 @@ mod tests {
         r.statement = Some("  ".into());
         let e = normalize(&r, "inst", 1);
         assert_eq!(e.application_name, None);
-        assert_eq!(e.statement, None);
+        // The statement is exact: it may be a part made of spaces only.
+        assert_eq!(e.statement.as_deref(), Some("  "));
         assert_eq!(e.database_name, None);
         assert_eq!(e.object_name, None);
         assert_eq!(e.client_host, None);
@@ -1004,34 +1061,34 @@ mod tests {
     }
 
     #[test]
-    fn statement_is_truncated_to_4096_bytes_on_a_char_boundary() {
-        // 4095 ASCII bytes, then a 2-byte char straddling the 4096-byte cap.
-        let text = format!("{}é{}", "a".repeat(4095), "b".repeat(100));
+    fn statement_is_truncated_to_12000_bytes_on_a_char_boundary() {
+        // 11999 ASCII bytes, then a 2-byte char straddling the 12000-byte cap.
+        let text = format!("{}é{}", "a".repeat(11_999), "b".repeat(100));
         let mut r = row("SL", "U ");
         r.statement = Some(text.clone());
         let e = normalize(&r, "inst", 1);
         let statement = e.statement.expect("statement");
-        assert_eq!(statement, format!("{} [truncated]", "a".repeat(4095)));
+        assert_eq!(statement, format!("{} [truncated]", "a".repeat(11_999)));
         let body = statement.strip_suffix(" [truncated]").unwrap();
-        assert!(body.len() <= 4096);
+        assert!(body.len() <= 12_000);
         // Nothing of the original text is lost up to the cut.
         assert!(text.starts_with(body));
     }
 
     #[test]
     fn statement_counts_bytes_not_chars() {
-        // 3000 two-byte chars = 6000 bytes: the cut lands exactly on 4096 bytes.
+        // 7000 two-byte chars = 14000 bytes: the cut lands exactly on 12000 bytes.
         let mut r = row("SL", "U ");
-        r.statement = Some("á".repeat(3000));
+        r.statement = Some("á".repeat(7000));
         let e = normalize(&r, "inst", 1);
         let statement = e.statement.expect("statement");
-        assert_eq!(statement, format!("{} [truncated]", "á".repeat(2048)));
+        assert_eq!(statement, format!("{} [truncated]", "á".repeat(6000)));
     }
 
     #[test]
     fn statement_at_the_cap_is_kept_whole() {
-        let text = "á".repeat(2048);
-        assert_eq!(text.len(), 4096);
+        let text = "á".repeat(6000);
+        assert_eq!(text.len(), 12_000);
         let mut r = row("SL", "U ");
         r.statement = Some(text.clone());
         assert_eq!(normalize(&r, "inst", 1).statement, Some(text));
@@ -1124,13 +1181,13 @@ mod tests {
     #[test]
     fn text_cut_by_the_sql_read_is_marked_truncated() {
         // The SQL read returns at most STATEMENT_READ_CHARS characters: a longer text
-        // arrives as 4097 characters, which is over the byte cap and gets the marker.
+        // arrives as 12001 characters, which is over the byte cap and gets the marker.
         let cut = "a".repeat(STATEMENT_READ_CHARS);
         let mut r = row("SL", "U ");
         r.statement = Some(cut.clone());
         r.additional_information = Some(cut);
         let e = normalize(&r, "inst", 1);
-        let expected = format!("{} [truncated]", "a".repeat(4096));
+        let expected = format!("{} [truncated]", "a".repeat(12_000));
         assert_eq!(e.statement.as_deref(), Some(expected.as_str()));
         let raw: serde_json::Value = serde_json::from_str(&e.raw).unwrap();
         assert_eq!(raw["additional_information"], expected.as_str());
@@ -1142,13 +1199,12 @@ mod tests {
     }
 
     #[test]
-    fn long_statement_over_4000_chars_gets_the_marker() {
-        // 4001 chars (the old nvarchar(4000) cast would have cut silently) of 2-byte
-        // chars is 8002 bytes: cut at 4096 bytes with the marker.
+    fn a_statement_longer_than_the_cap_gets_the_marker() {
+        // 6001 two-byte chars are 12002 bytes: cut at 12000 with the marker.
         let mut r = row("SL", "U ");
-        r.statement = Some("á".repeat(4001));
+        r.statement = Some("á".repeat(6001));
         let statement = normalize(&r, "inst", 1).statement.unwrap();
-        assert_eq!(statement, format!("{} [truncated]", "á".repeat(2048)));
+        assert_eq!(statement, format!("{} [truncated]", "á".repeat(6000)));
     }
 
     #[test]
@@ -1193,12 +1249,27 @@ mod tests {
     }
 
     #[test]
+    fn a_full_part_is_kept_whole_and_untrimmed() {
+        // 4,000 UTF-16 units need up to 12,000 bytes; a part may start or end
+        // with spaces and line breaks that belong to the joined statement.
+        for part in [
+            "\u{6F22}".repeat(4000),
+            format!("  \n{}\r\n  ", "\u{e1}".repeat(3993)),
+            " ".repeat(4000),
+        ] {
+            let mut r = row("SL", "U ");
+            r.statement = Some(part.clone());
+            assert_eq!(normalize(&r, "inst", 1).statement, Some(part));
+        }
+    }
+
+    #[test]
     fn raw_keeps_the_untruncated_statement() {
         let mut r = row("SL", "U ");
-        r.statement = Some("x".repeat(5000));
+        r.statement = Some("x".repeat(13_000));
         let e = normalize(&r, "inst", 1);
         let raw: serde_json::Value = serde_json::from_str(&e.raw).unwrap();
-        assert_eq!(raw["statement"].as_str().unwrap().len(), 5000);
+        assert_eq!(raw["statement"].as_str().unwrap().len(), 13_000);
         assert!(e.statement.unwrap().ends_with(" [truncated]"));
     }
 
