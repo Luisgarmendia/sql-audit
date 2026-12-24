@@ -14,7 +14,9 @@ use crate::sqlserver_cursor::{
 };
 use crate::sqlserver_files::{Folder, Listed, Listing, Poll, Tracker};
 use crate::sqlserver_map::{action_ids, known_action_ids, AuditRow};
-use crate::sqlserver_paging::{Cells, ReadError, Records};
+use crate::sqlserver_paging::{
+    read_fitting, rules_limit, Cells, ReadError, Records, RuleFit, RuledRead,
+};
 use crate::turn::{PathReader, Turn};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -602,6 +604,8 @@ pub struct SqlServerSource {
     categories: SharedCategories,
     /// Rules the last poll used, to report changes.
     applied: Vec<ExclusionRule>,
+    /// How many of them SQL Server can run.
+    fit: RuleFit,
     /// The first poll waits for known rules (set by [`Self::with_exclusions`]).
     gate_first_poll: bool,
     rules_wait: Duration,
@@ -712,6 +716,7 @@ impl SqlServerSource {
             exclusions: SharedExclusions::default(),
             categories,
             applied: Vec::new(),
+            fit: RuleFit::default(),
             gate_first_poll: false,
             rules_wait: RULES_WAIT,
             columns: None,
@@ -961,7 +966,8 @@ impl SqlServerSource {
         let ReadError::Retry(message) = error else {
             return false;
         };
-        if cursor.resume.is_none() || is_transport_error(message) {
+        if cursor.resume.is_none() || is_transport_error(message) || rules_limit(message).is_some()
+        {
             return false;
         }
         if !self.fallback_logged {
@@ -992,6 +998,7 @@ impl SqlServerSource {
             );
             self.applied = rules;
         }
+        self.fit.follow(&self.applied);
         self.newest_time = None;
         let mut tracker = std::mem::take(&mut self.tracker);
         let instance_id = self.cfg.instance_id.clone();
@@ -1001,6 +1008,9 @@ impl SqlServerSource {
             .poll(self, cursor, batch, &instance_id, &categories)
             .await;
         self.tracker = tracker;
+        if let Some(health) = &self.health {
+            health.set_degraded(&self.cfg.audit_path, self.fit.degraded());
+        }
         self.last_query = started.elapsed();
         poll
     }
@@ -1437,36 +1447,44 @@ fn is_decode_error(error: &tiberius::error::Error) -> bool {
     )
 }
 
-impl Records for SqlServerSource {
-    async fn read(
-        &mut self,
-        at: &Cursor,
-        skip: usize,
-        take: usize,
-        only: Option<&'static str>,
-    ) -> Result<Vec<Cells>, ReadError> {
-        let columns = self.ready().await?;
-        let categories = self.active_categories();
-        let rules = self.applied.clone();
+/// A page read, whatever rules it ends up with.
+struct PageRead<'a> {
+    source: &'a mut SqlServerSource,
+    at: &'a Cursor,
+    skip: usize,
+    take: usize,
+    only: Option<&'static str>,
+    categories: &'a [Category],
+}
+
+impl RuledRead for PageRead<'_> {
+    async fn rows(&mut self, rules: &[ExclusionRule]) -> Result<Vec<Cells>, ReadError> {
+        let source = &mut *self.source;
+        let columns = source.ready().await?;
         let mut page = PageQuery {
-            cursor: at,
+            cursor: self.at,
             incremental: true,
-            categories: &categories,
-            rules: &rules,
-            skip,
-            take,
-            only,
+            categories: self.categories,
+            rules,
+            skip: self.skip,
+            take: self.take,
+            only: self.only,
         };
-        let path = self.path();
+        let path = source.path();
         let (sql, binds) = page_sql(&page, &path, &columns);
-        let rows = match self.rows_of(sql, binds).await {
-            Err(e) if self.falls_back(at, &e) => {
+        let rows = match source.rows_of(sql, binds).await {
+            Err(e) if source.falls_back(self.at, &e) => {
                 page.incremental = false;
                 let (sql, binds) = page_sql(&page, &path, &columns);
-                self.rows_of(sql, binds).await?
+                source.rows_of(sql, binds).await
             }
-            other => other?,
+            other => other,
         };
+        // A failed query may leave the connection in the middle of an answer.
+        let rows = rows.map_err(|e| {
+            source.client = None;
+            e
+        })?;
         Ok(rows
             .iter()
             .map(|row| {
@@ -1479,6 +1497,36 @@ impl Records for SqlServerSource {
                     .collect()
             })
             .collect())
+    }
+}
+
+impl Records for SqlServerSource {
+    async fn read(
+        &mut self,
+        at: &Cursor,
+        skip: usize,
+        take: usize,
+        only: Option<&'static str>,
+    ) -> Result<Vec<Cells>, ReadError> {
+        let categories = self.active_categories();
+        let rules = self.applied.clone();
+        let mut fit = std::mem::take(&mut self.fit);
+        let before = fit.degraded();
+        let mut page = PageRead {
+            source: self,
+            at,
+            skip,
+            take,
+            only,
+            categories: &categories,
+        };
+        let first = skip == 0 && only.is_none();
+        let rows = read_fitting(&mut fit, &mut page, &rules, first).await;
+        self.fit = fit;
+        if let Some(degraded) = self.fit.degraded().filter(|d| before.as_ref() != Some(d)) {
+            tracing::warn!(instance_id = %self.cfg.instance_id, "{degraded}");
+        }
+        rows
     }
 
     async fn newest(&mut self, at: &Cursor) -> Result<Vec<(Block, i64)>, ReadError> {

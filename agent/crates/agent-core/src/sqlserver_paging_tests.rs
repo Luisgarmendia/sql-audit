@@ -112,6 +112,14 @@ struct Sim {
     rules: Vec<ExclusionRule>,
     /// Rows a rule kept out of some read.
     hidden: Mutex<HashSet<u64>>,
+    /// The most rule conditions a page query takes, and what SQL Server answers
+    /// above it.
+    capacity: Option<(usize, &'static str)>,
+    /// What every page query answers, with rules or without.
+    failing: Option<&'static str>,
+    /// Page queries answered with `capacity`'s error.
+    rejected: usize,
+    fit: RuleFit,
     /// Queries asking whose a file is.
     asked: usize,
     /// Milliseconds since the start of the test.
@@ -181,8 +189,8 @@ fn time_data(seconds: u64) -> ColumnData<'static> {
 
 impl Sim {
     /// Whether some rule has every condition matching the row.
-    fn hides(&self, row: &SimRow) -> bool {
-        self.rules.iter().any(|rule| {
+    fn hides(rules: &[ExclusionRule], row: &SimRow) -> bool {
+        rules.iter().any(|rule| {
             rule.conditions.iter().all(|c| {
                 let value = match c.field.as_str() {
                     "principal" => row.principal(),
@@ -194,10 +202,10 @@ impl Sim {
     }
 
     /// The rows of a page read: after the cursor and not excluded.
-    fn page_rows(&self, at: &Cursor) -> Vec<(&str, i64, &SimRow)> {
+    fn page_rows(&self, at: &Cursor, rules: &[ExclusionRule]) -> Vec<(&str, i64, &SimRow)> {
         let mut rows = self.after(at);
         rows.retain(|(_, _, row)| {
-            if self.hides(row) {
+            if Self::hides(rules, row) {
                 self.hidden.lock().unwrap().insert(row.id);
                 return false;
             }
@@ -265,15 +273,25 @@ impl Sim {
     }
 }
 
-impl Records for Sim {
-    async fn read(
+impl Sim {
+    /// One page query with `rules` in its WHERE.
+    fn query(
         &mut self,
         at: &Cursor,
         skip: usize,
         take: usize,
         column: Option<&'static str>,
+        rules: &[ExclusionRule],
     ) -> Result<Vec<Cells>, ReadError> {
         self.reads += 1;
+        if let Some(error) = self.failing {
+            return Err(ReadError::Retry(error.into()));
+        }
+        let conditions: usize = rules.iter().map(|r| r.conditions.len()).sum();
+        if let Some((_, error)) = self.capacity.filter(|(most, _)| conditions > *most) {
+            self.rejected += 1;
+            return Err(ReadError::Retry(error.into()));
+        }
         self.gone(at)?;
         if self.transient > 0 {
             self.transient -= 1;
@@ -282,7 +300,7 @@ impl Records for Sim {
         }
         assert!(!self.broken, "a failed connection was reused");
         let page: Vec<_> = self
-            .page_rows(at)
+            .page_rows(at, rules)
             .into_iter()
             .skip(skip)
             .take(take)
@@ -310,6 +328,47 @@ impl Records for Sim {
                     .collect()
             })
             .collect())
+    }
+}
+
+struct SimPage<'a> {
+    sim: &'a mut Sim,
+    at: &'a Cursor,
+    skip: usize,
+    take: usize,
+    column: Option<&'static str>,
+}
+
+impl RuledRead for SimPage<'_> {
+    async fn rows(&mut self, rules: &[ExclusionRule]) -> Result<Vec<Cells>, ReadError> {
+        // Each attempt is made on a new connection.
+        self.sim.broken = false;
+        self.sim
+            .query(self.at, self.skip, self.take, self.column, rules)
+    }
+}
+
+impl Records for Sim {
+    async fn read(
+        &mut self,
+        at: &Cursor,
+        skip: usize,
+        take: usize,
+        column: Option<&'static str>,
+    ) -> Result<Vec<Cells>, ReadError> {
+        let rules = self.rules.clone();
+        let mut fit = std::mem::take(&mut self.fit);
+        let mut page = SimPage {
+            sim: self,
+            at,
+            skip,
+            take,
+            column,
+        };
+        let first = skip == 0 && column.is_none();
+        let rows = read_fitting(&mut fit, &mut page, &rules, first).await;
+        self.fit = fit;
+        rows
     }
 
     async fn newest(&mut self, at: &Cursor) -> Result<Vec<(Block, i64)>, ReadError> {
@@ -493,6 +552,7 @@ async fn every_row_is_delivered_once_whatever_happens() {
             }
             if rng.below(3) == 0 {
                 run.sim.rules = random_rules(&mut rng);
+                run.sim.capacity = (rng.below(4) == 0).then_some((2, TOO_COMPLEX));
             }
             match rng.below(6) {
                 0 => run.restart(),
@@ -1212,6 +1272,7 @@ async fn several_audits_and_servers_whatever_happens() {
             }
             if rng.below(3) == 0 {
                 agent.run.sim.rules = random_rules(&mut rng);
+                agent.run.sim.capacity = (rng.below(4) == 0).then_some((2, TOO_COMPLEX));
             }
             match rng.below(12) {
                 0 => agent.restart(),
@@ -2139,4 +2200,164 @@ async fn a_file_with_nothing_read_that_can_hold_records_is_warned_of() {
     agent.run.sim.files.remove(&file);
     agent.drain().await;
     assert!(warned_of(&agent, &file), "{:?}", agent.warned);
+}
+
+const TOO_COMPLEX: &str = "query: Token error: 'An expression services limit has been reached.' \
+    on server X executing  on line 1 (code: 8632, state: 8, class: 17)";
+
+/// Rule `i` excludes user `u{i % 3}` on object `o{i % 5}`.
+fn some_rules(n: u64) -> Vec<ExclusionRule> {
+    (0..n)
+        .map(|i| {
+            let condition = |field: &str, pattern: String| ExclusionCondition {
+                field: field.into(),
+                pattern,
+            };
+            ExclusionRule {
+                id: i.to_string(),
+                field: String::new(),
+                pattern: String::new(),
+                conditions: vec![
+                    condition("principal", format!("u{}", i % 3)),
+                    condition("object", format!("o{}", i % 5)),
+                ],
+            }
+        })
+        .collect()
+}
+
+/// Appends `rows` rows, polls until quiet and returns the ids delivered from them.
+async fn read_more(run: &mut Run, rows: u64) -> Vec<u64> {
+    let from = run
+        .sim
+        .files
+        .values()
+        .flatten()
+        .map(|b| b.1.len() as u64)
+        .sum::<u64>();
+    let before = run.events.len();
+    for id in from..from + rows {
+        run.append(1, id % 7 == 0, row(id, id));
+    }
+    run.drain().await;
+    run.events[before..]
+        .iter()
+        .map(|e| {
+            let raw: serde_json::Value = serde_json::from_str(&e.raw).unwrap();
+            raw["statement"].as_str().unwrap().parse().unwrap()
+        })
+        .collect()
+}
+
+/// The ids of `from..to` that none of `rules` excludes.
+fn kept_by(rules: &[ExclusionRule], from: u64, to: u64) -> Vec<u64> {
+    (from..to)
+        .filter(|id| !Sim::hides(rules, &row(*id, *id)))
+        .collect()
+}
+
+#[tokio::test]
+async fn rules_sql_server_rejects_never_stop_the_reading() {
+    let mut run = Run::new(4);
+    run.sim.rules = some_rules(6);
+    run.sim.capacity = Some((4, TOO_COMPLEX));
+    // Half the rules, then one: that one still hides its events, no other does.
+    let got = read_more(&mut run, 60).await;
+    assert_eq!(got, kept_by(&some_rules(1), 0, 60));
+    assert_eq!(run.sim.rejected, 2);
+    let said = run.sim.fit.degraded().unwrap();
+    assert!(
+        said.contains("error 8632") && said.contains("1 of 6"),
+        "{said}"
+    );
+    // Remembered: no query is rejected again.
+    assert_eq!(
+        read_more(&mut run, 30).await,
+        kept_by(&some_rules(1), 60, 90)
+    );
+    assert_eq!(run.sim.rejected, 2);
+    // Rules that fit are applied whole again.
+    run.sim.rules = some_rules(2);
+    assert_eq!(
+        read_more(&mut run, 30).await,
+        kept_by(&some_rules(2), 90, 120)
+    );
+    assert_eq!(run.sim.rejected, 2);
+    assert_eq!(run.sim.fit.degraded(), None);
+    run.check("rules too big, then small");
+}
+
+#[tokio::test]
+async fn rules_dropped_in_the_middle_of_a_page_read_it_again() {
+    let rules = some_rules(2);
+    let mut sim = Sim {
+        capacity: Some((0, TOO_COMPLEX)),
+        ..Sim::default()
+    };
+    let at = Cursor::default();
+    let mut fit = RuleFit::default();
+    let mut page = SimPage {
+        sim: &mut sim,
+        at: &at,
+        skip: 3,
+        take: 1,
+        column: None,
+    };
+    assert!(read_fitting(&mut fit, &mut page, &rules, false)
+        .await
+        .is_err());
+    assert!(read_fitting(&mut fit, &mut page, &rules, false)
+        .await
+        .is_ok());
+    assert_eq!(sim.rejected, 2);
+}
+
+#[tokio::test]
+async fn in_the_last_resort_every_event_is_delivered() {
+    let mut run = Run::new(4);
+    run.sim.rules = some_rules(5);
+    run.sim.capacity = Some((0, TOO_COMPLEX));
+    assert_eq!(read_more(&mut run, 40).await, (0..40).collect::<Vec<_>>());
+    assert_eq!(run.sim.rejected, 3);
+}
+
+#[tokio::test]
+async fn a_timeout_drops_the_rules_only_when_the_page_works_without_them() {
+    let mut run = Run::new(4);
+    run.sim.rules = some_rules(8);
+    // It times out whatever the rules: they are not to blame.
+    run.sim.failing = Some("query timed out");
+    run.append(1, true, row(0, 0));
+    assert!(run.poll(true).await.is_err());
+    run.sim.failing = None;
+    run.sim.capacity = Some((16, "query timed out"));
+    assert_eq!(
+        read_more(&mut run, 20).await,
+        kept_by(&some_rules(8), 1, 21)
+    );
+    // Only with the rules: without any, at once.
+    run.sim.capacity = Some((4, "query timed out"));
+    run.sim.rules = some_rules(9);
+    // What was excluded in the block still open comes too.
+    let mut got = read_more(&mut run, 20).await;
+    got.retain(|id| *id >= 21);
+    assert_eq!(got, (21..41).collect::<Vec<_>>());
+    assert_eq!(run.sim.rejected, 1);
+    run.check("after a timeout");
+}
+
+#[tokio::test]
+async fn an_error_that_is_not_about_the_rules_drops_none() {
+    let mut run = Run::new(4);
+    run.sim.rules = some_rules(3);
+    run.sim.capacity = Some((0, "query: permission denied (code: 297, state: 1)"));
+    run.append(1, true, row(0, 0));
+    for _ in 0..3 {
+        assert!(run.poll(true).await.is_err());
+    }
+    run.sim.capacity = None;
+    assert_eq!(
+        read_more(&mut run, 20).await,
+        kept_by(&some_rules(3), 1, 21)
+    );
 }

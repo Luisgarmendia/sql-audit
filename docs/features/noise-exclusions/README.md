@@ -27,6 +27,23 @@ The script's `WHERE` is a copy taken when it was generated. Narrowing, disabling
 or deleting a `server_side` rule afterwards keeps hiding the old set until the
 script is generated and run again.
 
+## Rules SQL Server cannot run
+
+Rules never stop the auditing. When a page query with them fails with error 191, 701,
+8003, 8621, 8623, 8631 or 8632, the agent repeats it with half the rules, and
+again, down to none but the self-exclusion. After a query timeout it goes
+straight to none. The reduced number is kept only if the query then works, so a
+failure that is not the rules' drops none. Rules that are left out hide nothing:
+their events are delivered.
+
+The agent remembers the number until the rules change (or it restarts). It logs a
+warning and, while it lasts, the audit path reports
+`SQL Server cannot run the exclusion rules (…)` as its last error, which the
+health view shows as critical: the agent report has no warning-only field.
+
+`action` conditions search the row's action id in literal lists built from the
+mapping table, a fixed number of expressions per condition.
+
 ## Preview matching
 
 The server's preview, warnings, affected alarm rules and `excluded` badge follow
