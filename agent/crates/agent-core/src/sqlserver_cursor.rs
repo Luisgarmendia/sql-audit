@@ -80,9 +80,6 @@ pub struct FileState {
     /// It was already said to be another server's.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub told: bool,
-    /// Since when the listings show it smaller than it was.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shrunk: Option<i64>,
 }
 
 impl FileState {
