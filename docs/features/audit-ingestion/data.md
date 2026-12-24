@@ -379,3 +379,19 @@ buffer opens, with a warning (`DiskBuffer::open`).
 - Inventory rows are replaced per database on every accepted snapshot and are
   not versioned (`ReplaceInventory`); issued-certificate rows are kept by the
   CA registry (`control-plane/internal/store/certificates.go`).
+
+## Several audit paths
+
+`AUDIT_PATH=AUTO` reads one path per folder of the enabled file audits; a `;` list reads
+one per pattern. Each path has its own cursor, pending batch and health.
+
+- The paths take turns, one poll each. A path read to its end is asked again after
+  `POLL_SECONDS`; one that fails waits for its own backoff (up to 60 s), and one waiting for
+  the exclusion rules is asked every second. None holds the others back for longer than one
+  poll. The agent sleeps only when no path has work.
+- `AUTO` looks for audits again every 6 hours (every minute after a failed lookup), also
+  while every path is idle. A moved folder or a new audit is read from then on.
+- A path the lookup no longer finds (folder moved, audit disabled or dropped) is still read
+  to its end, also across restarts, and then closed. Its cursor stays: if it comes back it
+  continues where it was. While it cannot be read it is retried and shows its error.
+- A path removed from an explicit `;` list is an operator's decision and is not read on.
