@@ -11,6 +11,8 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
 - Haga una copia de seguridad.
 - Actualice primero el servidor y después los agentes y la consola de escritorio.
+- **Actualice también los agentes, no solo el servidor:** la pérdida de eventos y la detención de la
+  auditoría descritas en Correcciones se corrigen en el agente. Conserve los archivos `.sqlaudit`.
 - El primer arranque puede tardar más mientras se prepara la base de datos. **No lo interrumpa.**
 - En cada SQL Server, vuelva a generar y ejecutar el script de especificación del servidor
   (`server-spec`) para auditar los cambios de contraseña. **No lo cancele:** la auditoría del
@@ -64,6 +66,15 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 - Antes de salir para reiniciarse o actualizarse, el agente comprueba que su servicio volverá a
   arrancarlo; si no, sigue en marcha e indica el motivo.
 - La consulta de fuerza bruta de Informes ya no cuenta los cierres de sesión.
+- El agente perdía eventos cuando se habían acumulado más de 1.000, por ejemplo después de estar
+  apagado o durante un pico de actividad. Ahora los entrega todos. **Actualizar no recupera** los
+  eventos que las versiones anteriores se saltaron: conserve los archivos `.sqlaudit`.
+- Una sentencia larga con un emoji justo en el punto donde se corta podía detener la auditoría de
+  una instancia.
+- Una sentencia larga ahora se muestra con su texto exacto, y la web avisa cuando falta una parte o
+  puede faltar el final.
+- Un problema nuevo de salud de la auditoría se notifica aunque el agente ya estuviera en estado
+  crítico.
 
 ## [0.1.42] - 2026-12-23
 
