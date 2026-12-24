@@ -3,7 +3,7 @@
 use super::*;
 use crate::inputs::{KeyOutcome, MiniForm};
 use crate::noise::{
-    self, Condition, Draft, ExclusionRule, Pending, PendingWrite, PreviewState, SaveStep,
+    self, Condition, Draft, ExclusionRule, Pending, PendingWrite, PreviewState, Recheck,
     Suggestion, Suggestions, Write, ALL_INSTANCES,
 };
 use crate::theme::theme;
@@ -269,6 +269,10 @@ impl ControlPlane {
                     self.cancel_exclude(cx);
                     return true;
                 }
+                "space" => {
+                    self.toggle_pending_understood(cx);
+                    return true;
+                }
                 "a" => {
                     self.refine_exclude(cx);
                     return true;
@@ -452,16 +456,141 @@ impl ControlPlane {
                 },
                 cx,
             ),
-            Write::Enable(id) => self.run_action(
-                format!("Activando regla {label}…"),
-                move |base, token, tls| {
-                    noise::set_enabled(base, token, tls, &id, true)
-                        .map(|_| format!("Regla activada: {label}."))
-                        .map_err(noise::plain_error)
-                },
-                cx,
-            ),
+            Write::Enable(rule) => self.enable_rule(*rule, cx),
         }
+    }
+
+    fn toggle_pending_understood(&mut self, cx: &mut Context<Self>) {
+        if let Some(pending) = self.noise.pending.as_mut() {
+            pending.toggle_understood();
+            cx.notify();
+        }
+    }
+
+    /// Previews the rule as stored now, which somebody else may have changed.
+    fn begin_enable(&mut self, listed: ExclusionRule, changed: bool, cx: &mut Context<Self>) {
+        self.noise.preview_seq = self.noise.preview_seq.wrapping_add(1);
+        let seq = self.noise.preview_seq;
+        let range = self.noise.range;
+        let id = listed.id.clone();
+        let write = PendingWrite::Enable(Box::new(listed));
+        let mut pending = match Pending::new(write, seq, range) {
+            Ok((pending, _)) => pending,
+            Err(message) => {
+                self.transient_notice(message, theme().danger, cx);
+                return;
+            }
+        };
+        pending.changed = changed;
+        self.noise.pending = Some(pending);
+        self.notice = None;
+        cx.notify();
+        let Some(token) = self.token.clone() else {
+            self.apply_preview(seq, PreviewState::Failed(api::UNAUTHORIZED_MESSAGE.into()));
+            return;
+        };
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move {
+                    let rules = noise::fetch_rules(&api_base, &token, &tls, None)?;
+                    let Some(rule) = rules.into_iter().find(|r| r.id == id && !r.enabled) else {
+                        return Ok(None);
+                    };
+                    let state = match noise::preview_body(
+                        &rule.all_conditions(),
+                        rule.instance_id.as_deref(),
+                        range,
+                    )
+                    .and_then(|body| noise::fetch_preview(&api_base, &token, &tls, &body))
+                    {
+                        Ok(preview) => PreviewState::Ready(preview),
+                        Err(message) => PreviewState::Failed(message),
+                    };
+                    Ok::<_, String>(Some((rule, state)))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let current = this.noise.pending.as_ref().is_some_and(|p| p.seq == seq);
+                if !current {
+                    return;
+                }
+                match result {
+                    Ok(Some((rule, state))) => {
+                        if let Some(pending) = this.noise.pending.as_mut() {
+                            pending.apply_stored(seq, rule, state);
+                        }
+                    }
+                    Ok(None) => {
+                        this.noise.pending = None;
+                        this.set_notice(
+                            "La regla ya no existe o ya está activada",
+                            theme().warn,
+                            cx,
+                        );
+                        this.refresh_noise(cx);
+                    }
+                    Err(message) => {
+                        this.noise.pending = None;
+                        this.set_notice(message, theme().danger, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Enables the previewed rule unless it changed in between, in which case
+    /// it is previewed again.
+    fn enable_rule(&mut self, previewed: ExclusionRule, cx: &mut Context<Self>) {
+        let Some(token) = self.token.clone() else {
+            self.set_notice(api::UNAUTHORIZED_MESSAGE, theme().danger, cx);
+            return;
+        };
+        let seq = self.noise.preview_seq;
+        let label = short_rule(&previewed);
+        self.set_notice(format!("Activando regla {label}…"), theme().accent, cx);
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move {
+                    let rules = noise::fetch_rules(&api_base, &token, &tls, None)?;
+                    let stored = rules.into_iter().find(|r| r.id == previewed.id);
+                    let outcome = noise::recheck(&previewed, stored.as_ref());
+                    if outcome == Recheck::Same {
+                        noise::set_enabled(&api_base, &token, &tls, &previewed.id, true)?;
+                    }
+                    Ok::<_, String>((outcome, stored))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok((Recheck::Same, _)) => {
+                        this.set_notice(format!("Regla activada: {label}."), theme().success, cx)
+                    }
+                    Ok((Recheck::Changed, Some(stored))) => {
+                        // Not over a newer question or another view.
+                        if this.noise.preview_seq == seq && this.view == View::Noise {
+                            this.begin_enable(stored, true, cx);
+                        }
+                    }
+                    Ok((Recheck::AlreadyEnabled, _)) => {
+                        this.set_notice("La regla ya está activada", theme().warn, cx)
+                    }
+                    Ok(_) => this.set_notice("La regla ya no existe", theme().warn, cx),
+                    Err(message) => {
+                        this.set_notice(noise::plain_error(message), theme().danger, cx)
+                    }
+                }
+                this.refresh_noise(cx);
+            });
+        })
+        .detach();
     }
 
     /// From the one-click confirmation to the form, to add more criteria.
@@ -545,7 +674,7 @@ impl ControlPlane {
             return;
         };
         if !rule.enabled {
-            self.begin_pending(PendingWrite::Enable(Box::new(rule)), cx);
+            self.begin_enable(rule, false, cx);
             return;
         }
         self.noise.pending = None;
@@ -682,6 +811,11 @@ impl ControlPlane {
         let row = rule_form.draft.form.active / 2;
         if primary && !alt {
             match key.as_str() {
+                "e" => {
+                    rule_form.draft.toggle_understood();
+                    cx.notify();
+                    return;
+                }
                 "n" => return self.add_noise_condition(cx),
                 "d" => return self.remove_noise_condition(row, cx),
                 "t" => return self.toggle_noise_tick(row, cx),
@@ -800,8 +934,9 @@ impl ControlPlane {
         };
         rule_form.error = None;
         let body = match rule_form.draft.save() {
-            Ok(SaveStep::Send(body)) => body,
-            Ok(SaveStep::Confirm(_)) => {
+            Ok(Some(body)) => body,
+            // The button and the box already say what is missing.
+            Ok(None) => {
                 cx.notify();
                 return;
             }
@@ -1632,6 +1767,9 @@ impl ControlPlane {
                         theme().muted,
                     ));
                 }
+                if let Some(partial) = ready.partial_line() {
+                    preview = preview.child(line(partial, theme().warn));
+                }
                 preview = preview.child(line(
                     format!("Todos juntos: {}", ready.line()),
                     if ready.matched > 0 {
@@ -1665,31 +1803,51 @@ impl ControlPlane {
         } else {
             rule_form.error.clone().map(|error| (error, theme().danger))
         };
-        let confirm = (!draft.confirm.is_empty()).then(|| {
+        // What has to be accepted, always on screen beside its box.
+        let confirm = draft.acknowledgement().map(|label| {
+            let notices = match &draft.preview {
+                Some(PreviewState::Ready(ready)) => ready.notices(),
+                _ => vec![noise::UNKNOWN_EFFECT.to_string()],
+            };
+            let mark = if draft.understood { "☑" } else { "☐" };
             div()
-                .id("noise-form-confirm")
                 .flex()
                 .flex_col()
                 .flex_none()
-                .max_h(px(90.0))
-                .overflow_y_scroll()
-                .children(
-                    matches!(draft.preview, Some(PreviewState::Ready(_))).then(|| {
-                        line(
-                            "Esta regla tiene advertencias. Revísalas antes de guardar."
-                                .to_string(),
-                            theme().warn,
-                        )
-                    }),
+                .gap(px(3.0))
+                .child(
+                    div()
+                        .id("noise-form-confirm")
+                        .flex()
+                        .flex_col()
+                        .max_h(px(90.0))
+                        .overflow_y_scroll()
+                        .children(
+                            notices
+                                .into_iter()
+                                .map(|notice| line(format!("⚠ {notice}"), theme().warn)),
+                        ),
                 )
-                .children(
-                    draft
-                        .confirm
-                        .iter()
-                        .map(|notice| line(format!("⚠ {notice}"), theme().warn)),
+                .child(
+                    div().flex().child(
+                        action_button(
+                            "noise-form-understood",
+                            format!("{mark} {label} (Ctrl+E)"),
+                            theme().text,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(form) = this.noise.form.as_mut() {
+                                form.draft.toggle_understood();
+                                cx.notify();
+                            }
+                        })),
+                    ),
                 )
         });
-        let save_label = if !draft.confirm.is_empty() {
+        let ready = draft.ready() && draft.conditions().is_ok();
+        let save_label = if draft.checking() && draft.conditions().is_ok() {
+            "comprobando…"
+        } else if draft.acknowledgement().is_some() {
             "Guardar de todos modos (Enter)"
         } else if draft.editing.is_some() {
             "Guardar cambios (Enter)"
@@ -1737,7 +1895,7 @@ impl ControlPlane {
                     .gap(px(8.0))
                     .py(px(6.0))
                     .child(
-                        action_button("noise-form-save", save_label, theme().success)
+                        gated_button(ready, "noise-form-save", save_label, theme().success)
                             .on_click(cx.listener(|this, _, _, cx| this.submit_noise_form(cx))),
                     )
                     .child(
@@ -1771,8 +1929,10 @@ impl ControlPlane {
             ),
             PreviewState::Ready(preview) => (preview.line(), theme().warn, preview.notices()),
         };
-        let anyway = pending.confirming || !notices.is_empty();
-        let button = match (enabling, anyway) {
+        let acknowledgement = pending.acknowledgement();
+        let checking = matches!(pending.preview, PreviewState::Loading);
+        let button = match (enabling, acknowledgement.is_some()) {
+            _ if checking => "comprobando…",
             (false, false) => "Confirmar (Enter)",
             (false, true) => "Excluir de todos modos (Enter)",
             (true, false) => "Activar (Enter)",
@@ -1791,10 +1951,30 @@ impl ControlPlane {
                 .text_color(rgb(theme().warn))
                 .child(text)
         };
-        let mut buttons = div().flex().items_center().gap(px(8.0)).child(
-            action_button("noise-confirm-exclude", button, theme().success)
-                .on_click(cx.listener(|this, _, _, cx| this.confirm_exclude(cx))),
+        let mut buttons = div().flex().flex_wrap().items_center().gap(px(8.0)).child(
+            gated_button(
+                pending.ready(),
+                "noise-confirm-exclude",
+                button,
+                theme().success,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.confirm_exclude(cx))),
         );
+        if let Some(label) = acknowledgement {
+            let mark = if pending.understood { "☑" } else { "☐" };
+            buttons = buttons.child(
+                action_button(
+                    "noise-pending-understood",
+                    format!("{mark} {label} (Espacio)"),
+                    theme().text,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_pending_understood(cx))),
+            );
+        }
+        let partial = match &pending.preview {
+            PreviewState::Ready(preview) => preview.partial_line(),
+            _ => None,
+        };
         if !enabling {
             buttons = buttons.child(
                 action_button(
@@ -1835,11 +2015,17 @@ impl ControlPlane {
                         .into_iter()
                         .map(|notice| warning(format!("⚠ {notice}"))),
                 )
+                .children(partial.map(warning))
                 .children(
-                    pending
-                        .confirming
+                    matches!(pending.preview, PreviewState::Failed(_))
                         .then(|| warning(noise::UNKNOWN_EFFECT.to_string())),
                 )
+                .children(pending.changed.then(|| {
+                    warning(
+                        "La regla cambió desde la vista previa; se ha vuelto a comprobar."
+                            .to_string(),
+                    )
+                }))
                 .child(buttons),
         )
     }
