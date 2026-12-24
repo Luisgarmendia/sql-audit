@@ -23,26 +23,24 @@ values are `open`, `acknowledged` and `resolved`
 
 ```mermaid
 stateDiagram-v2
-    [*] --> open: group count >= threshold, no active incident
-    open --> open: still breaching, refresh count
+    [*] --> open: uncovered group count >= threshold, no active incident
+    open --> open: still breaching, refresh count and cover evaluated events
     open --> acknowledged: POST /api/incidents/id/ack
-    acknowledged --> acknowledged: still breaching, refresh count
+    acknowledged --> acknowledged: still breaching, refresh count and cover evaluated events
     acknowledged --> acknowledged: POST ack again (no-op)
     open --> resolved: POST /api/incidents/id/resolve
     acknowledged --> resolved: POST /api/incidents/id/resolve
     open --> resolved: group not breaching for a full window
     acknowledged --> resolved: group not breaching for a full window
-    resolved --> resolved: group still breaching (recorded, no new incident)
-    resolved --> resolved: still breaching past 24 h (one escalation notification)
-    resolved --> resolved: group no longer breaching (cleared_at recorded)
-    resolved --> open: group cleared then breaches again (new incident)
+    resolved --> resolved: no uncovered matching event (cleared_at recorded)
+    resolved --> open: uncovered events reach threshold again (new incident)
 ```
 
 | From | To | Trigger | Guard | Code |
 |---|---|---|---|---|
-| none | `open` | engine tick sees a group with `COUNT(*) >= threshold` in the window | no incident with status `open` or `acknowledged` for `(rule_id, group_key)` | `OpenIncident` (`alarms.go:547`) called from `evaluateRule` (`control-plane/internal/rules/engine.go:74`) |
-| `open` | `open` (refresh) | next tick, group still breaching | incident found in the active map by group key | `UpdateIncident` (`alarms.go:573`) from `engine.go:69` |
-| `acknowledged` | `acknowledged` (refresh) | next tick, group still breaching | same | `UpdateIncident` from `engine.go:69` |
+| none | `open` | engine tick sees a group with `COUNT(*) >= threshold` in the window among events not covered by resolved incidents | no incident with status `open` or `acknowledged` for `(rule_id, group_key)` | `OpenIncident` (`alarms.go:547`) and `CoverIncident` called from `evaluateRule` (`control-plane/internal/rules/engine.go:74`) |
+| `open` | `open` (refresh) | next tick, group still breaching | incident found in the active map by group key | `UpdateIncident` (`alarms.go:573`) and `CoverIncident` from `engine.go:69` |
+| `acknowledged` | `acknowledged` (refresh) | next tick, group still breaching | same | `UpdateIncident` and `CoverIncident` from `engine.go:69` |
 | `open` | `acknowledged` | `POST /api/incidents/id/ack` | stored status is `open` | `AckIncident` (`alarms.go:581`) via `handleIncidentSub` (`control-plane/internal/api/alarms.go`) |
 | `acknowledged` | `acknowledged` | `POST /api/incidents/id/ack` | status is already `acknowledged`; the API skips the store update | `handleIncidentSub` (comment: "ack of an acknowledged incident is a no-op") |
 | `open` | `resolved` | `POST /api/incidents/id/resolve` | status is not `resolved` (API pre-check) | `ResolveIncident` (`alarms.go:613`) via `handleIncidentSub` |
@@ -50,10 +48,8 @@ stateDiagram-v2
 | `open` | `resolved` | engine tick | group not breaching and `now - last_event_at >= window` | `ResolveIncident` from `evaluateRule` (`engine.go:95-99`) |
 | `acknowledged` | `resolved` | engine tick | same | `ResolveIncident` from `evaluateRule` |
 | `open` (`notified_at` NULL) | `open` (`notified_at` set) | notification delivered | a notifier exists for the channel and `Notify` returns nil | `MarkIncidentNotified` (`alarms.go:588`) from `engine.go:90` |
-| `resolved` | `resolved` (continuation) | engine tick sees the same group still breaching | it is the latest incident of the group, `cleared_at` is NULL, and the group has an event before `closed_at + window` | `ContinueIncident` from `evaluateRule` |
-| `resolved` | `resolved` (escalation) | same, and `now - closed_at > 24 h` (`ContinuingEscalation`) | `escalated_at` is NULL | notification (subject `sigue ocurriendo`) then `MarkIncidentEscalated` |
-| `resolved` | `resolved` (cleared) | engine tick does not see the group, or its earliest event since the close is at/after `closed_at + window` | latest incident of the group, resolved, `cleared_at` NULL | `MarkIncidentCleared` from `evaluateRule` |
-| `resolved` | `open` (new incident) | engine tick sees the group breaching again | latest incident is resolved and `cleared_at` is set | `OpenIncident` from `evaluateRule` |
+| `resolved` | `resolved` (cleared) | engine tick does not see an uncovered matching event of the group in the window | latest incident of the group, resolved, `cleared_at` NULL | `MarkIncidentCleared` from `evaluateRule` |
+| `resolved` | `open` (new incident) | engine tick sees uncovered events of the group reach the threshold | no active incident; covered events of resolved incidents do not count | `OpenIncident` and `CoverIncident` from `evaluateRule` |
 
 Enum values in use:
 
@@ -64,12 +60,14 @@ Enum values in use:
   `control-plane/internal/api/alarms.go`).
 
 `resolved` is not reopenable in place: no code path moves an incident out of
-it. While its group keeps breaching continuously it is continued
-(`ContinueIncident`, no new incident and no new notification) and can send one
-`sigue ocurriendo` escalation after 24 h. Once the group clears, `cleared_at` is
-recorded and a later breach opens a new incident (`OpenIncident`), because the
-`OpenIncident` guard only looks at `open` and `acknowledged` (`alarms.go`).
-`acknowledged` incidents stay active and are never reopened as new ones.
+it. Every incident covers the events it was evaluated over, so a resolved
+incident is never continued, refreshed or escalated (`ContinueIncident` and
+`MarkIncidentEscalated` are legacy store methods the engine no longer calls). A
+later breach of *uncovered* events opens a new incident (`OpenIncident`), because
+the `OpenIncident` guard only looks at `open` and `acknowledged` (`alarms.go`).
+`cleared_at` records the first evaluation with no uncovered matching event
+after resolution; it no longer gates opening a new incident. `acknowledged`
+incidents stay active and are never reopened as new ones.
 
 ## Findings
 

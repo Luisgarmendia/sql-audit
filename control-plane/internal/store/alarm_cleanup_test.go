@@ -96,6 +96,58 @@ func TestPruneCoveredEvents(t *testing.T) {
 	}
 }
 
+// A plain rule keeps its coverage while an event could still fall in any
+// window (at most 7 days) and loses it only after that.
+func TestPruneCoveredEventsPlainRule(t *testing.T) {
+	s := openPerfStore(t)
+	ctx := context.Background()
+	now := time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC)
+	r, err := s.CreateRule(ctx, AlarmRule{Name: "plain", GroupBy: []string{"principal"}, Threshold: 1,
+		WindowSeconds: 600, NotifyChannel: "log", Enabled: true}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inc, err := s.OpenIncident(ctx, r.ID, `{"principal":"a"}`, 1, now, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ResolveIncidentBy(ctx, inc.ID, "ana", now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	add := func(id string, seq uint64, at time.Time) {
+		t.Helper()
+		if err := s.Insert(ctx, Event{ID: id, OccurredAt: at, ReceivedAt: at, InstanceID: "i", Engine: "sql_server",
+			Category: "login", Action: "LOGIN_FAILED", Principal: "a", Success: false, Severity: "info",
+			SessionID: "s", SequenceNo: seq, Raw: "{}"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`INSERT INTO alarm_incident_events (incident_id, event_id) VALUES (?, ?)`, inc.ID, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("old", 1, now.Add(-8*24*time.Hour))
+	add("recent", 2, now.Add(-time.Hour))
+	if _, err := s.PruneCoveredEvents(ctx, CoverageCursor{}, 100, now); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.db.Query(`SELECT event_id FROM alarm_incident_events ORDER BY event_id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var left []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		left = append(left, id)
+	}
+	if len(left) != 1 || left[0] != "recent" {
+		t.Fatalf("left = %v, want only recent", left)
+	}
+}
+
 func TestReportBruteForceIgnoresCase(t *testing.T) {
 	s := openPerfStore(t)
 	t0 := time.Date(2026, 2, 2, 10, 0, 0, 0, time.UTC)

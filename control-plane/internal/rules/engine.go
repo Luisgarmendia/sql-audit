@@ -32,9 +32,6 @@ type Engine struct {
 }
 
 const (
-	// ContinuingEscalation is how long a resolved group may keep breaching
-	// before one "sigue ocurriendo" notification is sent (S4).
-	ContinuingEscalation = 24 * time.Hour
 	// latestIncidentScan bounds the resolved incidents examined per rule and tick.
 	latestIncidentScan = 500
 	// pruneStep bounds the covered events examined per tick.
@@ -48,15 +45,15 @@ func NewEngine(s *store.Store, router *Router) *Engine {
 	return &Engine{Clock: time.Now, Logger: slog.Default(), store: s, router: router}
 }
 
-// Evaluate runs every enabled rule at now. For each group with at least
-// threshold matching events in [now-window, now) it opens an incident (and
-// notifies) or updates the active one. A resolved incident whose group keeps
-// breaching is continued instead of reopened (no notification) until the group
-// clears; one escalation notification is sent when it keeps breaching past
-// ContinuingEscalation. A rule with a condition instead counts only the events
-// no resolved incident covers, and opens a new incident once those reach the
-// threshold. Active incidents whose group has not breached the threshold for a full
-// window since its last event are resolved.
+// Evaluate runs every enabled rule at now. Every rule counts only the events
+// no resolved incident covers: each incident covers the events it was
+// evaluated over. For each group with at least threshold uncovered matching
+// events in [now-window, now) it opens an incident (and notifies) or updates
+// the active one. A resolved incident never counts its covered events again,
+// so a new incident opens only when uncovered events reach the threshold on
+// their own; resolved incidents are never continued and never escalate. Active
+// incidents whose group has not breached the threshold for a full window since
+// its last event are resolved.
 // A failing rule does not stop the others; errors are joined.
 func (e *Engine) Evaluate(ctx context.Context, now time.Time) error {
 	rules, err := e.store.ListRules(ctx)
@@ -127,67 +124,18 @@ func (e *Engine) evaluateRule(ctx context.Context, r store.AlarmRule, now time.T
 		if inc, ok := byKey[g.Key]; ok {
 			if err := e.store.UpdateIncident(ctx, inc.ID, g.Count, g.LastEventAt); err != nil {
 				errs = append(errs, err)
-			} else if r.Conditional() {
-				if err := e.cover(ctx, matching, inc.ID, g.Key, now.Add(-window), now); err != nil {
-					errs = append(errs, err)
-				}
+			} else if err := e.cover(ctx, matching, inc.ID, g.Key, now.Add(-window), now); err != nil {
+				errs = append(errs, err)
 			}
 			continue
-		}
-		latest, err := e.store.LatestIncident(ctx, r.ID, g.Key)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		// A conditional rule counts no event of a resolved incident, so what
-		// breaches here is new and there is nothing to continue.
-		if !r.Conditional() && latest != nil && latest.Status == store.IncidentResolved && latest.ClearedAt == nil {
-			closed := latest.ClosedAt
-			if closed == nil {
-				closed = latest.ResolvedAt
-			}
-			// A whole window between evaluations is proven quiet when the group
-			// had no event during [closed_at, closed_at+window): the condition
-			// cleared for a full window after the close. Record the clear and let
-			// this breach reopen instead of continuing the old incident. The
-			// check spans from the close (not just the current window) so a long
-			// evaluation interval cannot mistake a continuous breach for a clear.
-			provenClear := false
-			if closed != nil {
-				first, err := e.firstGroupEvent(ctx, matching, g.Key, *closed, now)
-				if err != nil {
-					errs = append(errs, err)
-					continue
-				}
-				provenClear = first.IsZero() || !first.Before(closed.Add(window))
-			}
-			if provenClear {
-				if err := e.store.MarkIncidentCleared(ctx, latest.ID, now); err != nil {
-					errs = append(errs, err)
-					continue
-				}
-			} else {
-				// Sticky resolution: the group never stopped breaching, so keep
-				// recording it on the resolved incident instead of reopening.
-				if err := e.store.ContinueIncident(ctx, latest.ID, g.Count, g.LastEventAt); err != nil {
-					errs = append(errs, err)
-					continue
-				}
-				if err := e.escalateContinuing(ctx, r, g, *latest, now); err != nil {
-					errs = append(errs, err)
-				}
-				continue
-			}
 		}
 		inc, err := e.store.OpenIncident(ctx, r.ID, g.Key, g.Count, now, g.LastEventAt)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		if r.Conditional() {
-			if err := e.cover(ctx, matching, inc.ID, g.Key, now.Add(-window), now); err != nil {
-				errs = append(errs, err)
-			}
+		if err := e.cover(ctx, matching, inc.ID, g.Key, now.Add(-window), now); err != nil {
+			errs = append(errs, err)
 		}
 		if r.SilenceMinutes > 0 {
 			last, err := e.store.LastNotifiedAt(ctx, r.ID, g.Key)
@@ -235,35 +183,6 @@ func (e *Engine) evaluateRule(ctx context.Context, r store.AlarmRule, now time.T
 		}
 	}
 	return errors.Join(errs...)
-}
-
-// escalateContinuing sends the one "sigue ocurriendo" notification of a
-// resolved incident that keeps breaching past ContinuingEscalation.
-func (e *Engine) escalateContinuing(ctx context.Context, r store.AlarmRule, g store.GroupCount, inc store.Incident, now time.Time) error {
-	closed := inc.ClosedAt
-	if closed == nil {
-		closed = inc.ResolvedAt
-	}
-	if inc.EscalatedAt != nil || closed == nil || now.Sub(*closed) <= ContinuingEscalation {
-		return nil
-	}
-	n := Notification{
-		Rule: r, GroupKey: g.Key, EventCount: g.Count, OpenedAt: now,
-		IncidentID: inc.ID, IncidentURL: e.incidentURL(inc.ID),
-		Subject: "sigue ocurriendo",
-	}
-	// The line carries a time, so the zone is needed before routing.
-	loc, _, err := reports.PlatformLocation(ctx, e.store, e.Logger)
-	if err != nil {
-		e.Logger.WarnContext(ctx, "read time zone failed; using the default", "error", err)
-	}
-	n.Location = loc
-	n.Lines = []string{fmt.Sprintf("%s sigue en brecha desde el cierre (%s): %d eventos en la ventana",
-		g.Key, n.localTime(*closed), g.Count)}
-	if !e.notify(ctx, n) {
-		return nil
-	}
-	return e.store.MarkIncidentEscalated(ctx, inc.ID, now)
 }
 
 // incidentURL returns the console link for an incident, or "" when no public

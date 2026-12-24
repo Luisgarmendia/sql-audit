@@ -69,7 +69,7 @@ test("eventsSince counts loaded events strictly after the action time", () => {
   assert.equal(eventsSince(null, "2026-01-01T00:00:00Z"), 0);
 });
 
-test("sinceActionCounts reports ack and resolve counts from the loaded events", () => {
+test("sinceActionCounts reports the ack count from the loaded events only", () => {
   const detail = {
     acknowledged_at: "2026-01-01T00:04:00Z",
     resolved_at: "2026-01-01T00:09:00Z",
@@ -81,7 +81,6 @@ test("sinceActionCounts reports ack and resolve counts from the loaded events", 
   ];
   assert.deepEqual(sinceActionCounts(detail, items, 3), {
     ack: { count: 2, exact: true },
-    resolved: { count: 1, exact: true },
   });
 });
 

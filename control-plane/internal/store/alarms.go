@@ -179,7 +179,18 @@ func validateRule(r AlarmRule) error {
 	if r.SilenceMinutes < 0 {
 		return fmt.Errorf("%w: silence_minutes must be non-negative, got %d", ErrInvalidAlarmRule, r.SilenceMinutes)
 	}
+	if err := validateWindowLimit(r); err != nil {
+		return err
+	}
 	return validateRuleShape(r)
+}
+
+func validateWindowLimit(r AlarmRule) error {
+	if r.WindowSeconds > maxRuleWindowSeconds {
+		return fmt.Errorf("%w: window_seconds must be at most %d, got %d",
+			ErrInvalidAlarmRule, maxRuleWindowSeconds, r.WindowSeconds)
+	}
+	return nil
 }
 
 // CreateRule validates and stores a rule, returning it with its generated id.
@@ -416,7 +427,7 @@ func (s *Store) CountGroups(ctx context.Context, r AlarmRule, from, to time.Time
 // CountGroups uses the rule threshold; the engine uses minCount 1 to know
 // whether a group still has any matching event in the window.
 func (s *Store) CountGroupsFrom(ctx context.Context, r AlarmRule, from, to time.Time, minCount int) ([]GroupCount, error) {
-	if err := validateRule(r); err != nil {
+	if err := validateRuleShape(r); err != nil {
 		return nil, fmt.Errorf("count groups: %w", err)
 	}
 	cols := alarmGroupColumns(r.GroupBy)
@@ -470,7 +481,7 @@ func (s *Store) CountGroupsFrom(ctx context.Context, r AlarmRule, from, to time.
 // or the zero time when there is none. The engine uses it to prove whether a
 // rule window after an incident was closed had no event at all.
 func (s *Store) FirstGroupEvent(ctx context.Context, r AlarmRule, groupKey string, from, to time.Time) (time.Time, error) {
-	if err := validateRule(r); err != nil {
+	if err := validateRuleShape(r); err != nil {
 		return time.Time{}, fmt.Errorf("first group event: %w", err)
 	}
 	var values map[string]string
@@ -583,6 +594,9 @@ func (s *Store) queryRuleEvents(ctx context.Context, r AlarmRule, from, to time.
 // range, and grouped counts with breaching flags over the rule window ending at now.
 func (s *Store) PreviewAlarmRule(ctx context.Context, r AlarmRule, rng string, now time.Time) (AlarmPreview, error) {
 	if err := validateRuleShape(r); err != nil {
+		return AlarmPreview{}, fmt.Errorf("preview alarm rule: %w", err)
+	}
+	if err := validateWindowLimit(r); err != nil {
 		return AlarmPreview{}, fmt.Errorf("preview alarm rule: %w", err)
 	}
 	from, to, err := s.alarmPreviewRange(ctx, r.Filter, rng, now)
@@ -741,9 +755,8 @@ func (s *Store) AckIncidentBy(ctx context.Context, id, by string, at time.Time) 
 func nullIfEmpty(v string) sql.NullString { return sql.NullString{String: v, Valid: v != ""} }
 
 // LatestIncident returns the newest incident for a rule and group key, whatever
-// its status, or nil when that rule has no incident for the group. It is the
-// bounded (LIMIT 1) lookup the engine uses to decide whether a breach may
-// reopen an incident.
+// its status, or nil when that rule has no incident for the group. It is a
+// bounded (LIMIT 1) lookup.
 func (s *Store) LatestIncident(ctx context.Context, ruleID, groupKey string) (*Incident, error) {
 	is, err := s.queryIncidentsSuffix(ctx, "WHERE rule_id = ? AND group_key = ?", " DESC LIMIT 1", ruleID, groupKey)
 	if err != nil {
@@ -772,8 +785,8 @@ func (s *Store) ListLatestResolvedIncidents(ctx context.Context, ruleID string, 
 }
 
 // ContinueIncident refreshes event_count and last_event_at of a resolved
-// incident whose group keeps breaching. The incident stays resolved (no new
-// notification), but the operator sees the ongoing events.
+// incident whose group keeps breaching. It is kept for compatibility; the
+// engine no longer continues resolved incidents (covered events never count).
 func (s *Store) ContinueIncident(ctx context.Context, id string, count int, lastEventAt time.Time) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE alarm_incidents SET event_count = ?, last_event_at = ?
 		WHERE id = ? AND status = ?`, count, lastEventAt.UTC().Format(timeLayout), id, IncidentResolved)
@@ -789,7 +802,8 @@ func (s *Store) MarkIncidentCleared(ctx context.Context, id string, at time.Time
 }
 
 // MarkIncidentEscalated records the single "still happening" notification of a
-// resolved incident. Repeating it keeps the first timestamp.
+// resolved incident. It is kept for compatibility; the engine no longer sends
+// escalation notifications. Repeating it keeps the first timestamp.
 func (s *Store) MarkIncidentEscalated(ctx context.Context, id string, at time.Time) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE alarm_incidents SET escalated_at = COALESCE(escalated_at, ?)
 		WHERE id = ? AND status = ?`, at.UTC().Format(timeLayout), id, IncidentResolved)

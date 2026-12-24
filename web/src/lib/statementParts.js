@@ -48,27 +48,21 @@ export function eventsSince(items, timestamp) {
   }).length;
 }
 
-// sinceActionCounts returns the counts after acknowledgement and resolution
-// from the loaded related events. exact is true when the loaded pages must
-// contain every event after the action: all related events are loaded, or the
-// oldest loaded event is already at or before the action time (the list is
-// newest first, so nothing after the action can be on a later page).
+// sinceActionCounts returns the count since acknowledgement from the loaded
+// related events. A resolved incident does not grow: its evaluated events are
+// covered and later events open a new incident. exact is true when the loaded
+// pages must contain every event after the action: all related events are
+// loaded, or the oldest loaded event is already at or before the action time
+// (the list is newest first, so nothing after the action can be on a later page).
 export function sinceActionCounts(detail, items, total) {
   const list = Array.isArray(items) ? items : [];
+  const count = eventsSince(list, detail?.acknowledged_at);
+  if (count === null) return {};
   const allLoaded = list.length >= (Number(total) || 0);
   const oldest = list.reduce((min, item) => {
     const t = Date.parse(item?.occurred_at || "");
     return Number.isNaN(t) ? min : Math.min(min, t);
   }, Infinity);
-  const out = {};
-  for (const [key, field] of [
-    ["ack", "acknowledged_at"],
-    ["resolved", "resolved_at"],
-  ]) {
-    const count = eventsSince(list, detail?.[field]);
-    if (count === null) continue;
-    const at = Date.parse(detail[field]);
-    out[key] = { count, exact: allLoaded || oldest <= at };
-  }
-  return out;
+  const at = Date.parse(detail.acknowledged_at);
+  return { ack: { count, exact: allLoaded || oldest <= at } };
 }

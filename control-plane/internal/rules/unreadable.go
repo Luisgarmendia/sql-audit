@@ -79,20 +79,6 @@ func (e *Engine) countGroups(ctx context.Context, matching []store.AlarmRule, fr
 	return out, nil
 }
 
-func (e *Engine) firstGroupEvent(ctx context.Context, matching []store.AlarmRule, key string, from, to time.Time) (time.Time, error) {
-	var first time.Time
-	for _, r := range matching {
-		at, err := e.store.FirstGroupEvent(ctx, r, key, from, to)
-		if err != nil {
-			return time.Time{}, err
-		}
-		if !at.IsZero() && (first.IsZero() || at.Before(first)) {
-			first = at
-		}
-	}
-	return first, nil
-}
-
 func (e *Engine) cover(ctx context.Context, matching []store.AlarmRule, incidentID, key string, from, to time.Time) error {
 	for _, r := range matching {
 		if err := e.store.CoverIncident(ctx, r, incidentID, key, from, to); err != nil {

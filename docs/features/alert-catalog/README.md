@@ -99,8 +99,8 @@ unset. `PUT` without the field keeps it (older clients cannot erase it),
 `null` removes it, an object replaces it whole. Unknown keys are rejected.
 The saved-rule preview, incidents, their events and breakdown apply them.
 
-A rule with a condition takes a `window_seconds` of at most 604800 (7 days):
-`window_seconds must be at most 604800 for a rule with a condition`.
+Every rule takes a `window_seconds` of at most 604800 (7 days):
+`window_seconds must be at most 604800, got <n>`.
 
 ### `after_failures`: `{"count": 5, "window_seconds": 300}`
 
@@ -240,29 +240,34 @@ alert**; the reports still show it. A control plane that is stopped longer
 misses them the same way. A longer window allows more delay and also keeps
 incidents active longer.
 
-### After an incident is resolved (rules with a condition)
+### After an incident is resolved
 
-Every incident records the events it was evaluated over (table
+Every incident of every rule records the events it was evaluated over (table
 `alarm_incident_events`). Once it is resolved those events never count again,
 after a restart or a wider window either: not toward `threshold`, not in
-`event_count`, the notification or the related events of a later incident. A
-new incident opens at the next evaluation when the events no resolved incident
-covers reach `threshold` on their own, including ones that happened earlier
-than the covered ones (late delivery). With `threshold` 3, two new events after
-a resolve do not fire; the third does. `silence_minutes` then only holds back
-the notification, as configured. There is no "still happening" reminder for
-these rules: nothing is added to a resolved incident. The preview ignores
-incidents.
+`event_count`, the notification, breakdown or the related events of a later
+incident. A new incident opens at the next evaluation when the events no
+resolved incident covers reach `threshold` on their own, including ones that
+happened earlier than the covered ones (late delivery). With `threshold` 3, two
+new events after a resolve do not fire; the third does. `silence_minutes` then
+only holds back the notification of the new incident, as configured. Resolved
+incidents are never continued or refreshed and there is no "still happening"
+reminder or 24 h escalation: nothing is added to a resolved incident and no
+notification is sent for it. Acknowledged incidents stay active as before. The
+preview ignores incidents.
 
-Rules without a condition keep the sticky resolution of
-[incident reopen](../../../odd/tasks/incident-reopen.md).
+Upgrade note: resolved incidents created before this change have no covered
+rows. Their events that are still inside a window can count once and open one
+more incident, which then covers them; there is no backfill because the events
+an old incident was actually evaluated over cannot be reconstructed safely from
+the current rule (rules can be edited and conditions depend on history).
 
 Storage: one row (two ids) per event an incident of the rule covers, deleted
-with the rule, and
-cleaned a step of 100 rows per evaluation once it can no longer matter: the
-event was removed by retention, or is older than 7 days (the widest window of a
-rule with a condition) and no other incident of the group spans it, which is
-kept so that incident does not list it again.
+with the rule, and cleaned a step of 100 rows per evaluation once it can no
+longer matter: the event was removed by retention, or is older than 7 days (the
+widest window any rule may have; a legacy stored rule with a wider window keeps
+its own cutoff) and no other incident of the group spans it, which is kept so
+that incident does not list it again.
 
 ## Evidence
 

@@ -50,33 +50,22 @@ pub(super) fn incident_statements_summary(event_count: i64, distinct_statements:
     )
 }
 
-/// Counts of the loaded related events at or after acknowledgement and
-/// resolution. The API has no such counters, so the line says which events
-/// they were computed from.
+/// Count of the loaded related events at or after acknowledgement. A resolved
+/// incident does not grow: its evaluated events are covered and later events
+/// open a new incident. The API has no such counter, so the line says which
+/// events it was computed from.
 pub(super) fn incident_since_summary(
     acknowledged_at: Option<&str>,
-    resolved_at: Option<&str>,
     events: &[Event],
 ) -> Option<String> {
-    let count_since = |stamp: &str| {
-        let since = format::parse_time(stamp)?;
-        Some(
-            events
-                .iter()
-                .filter(|event| {
-                    format::parse_time(&event.occurred_at).is_some_and(|at| at >= since)
-                })
-                .count(),
-        )
-    };
-    let mut counts = Vec::new();
-    if let Some(count) = acknowledged_at.and_then(count_since) {
-        counts.push(format!("desde reconocimiento: {count}"));
-    }
-    if let Some(count) = resolved_at.and_then(count_since) {
-        counts.push(format!("desde el cierre: {count}"));
-    }
-    (!counts.is_empty()).then(|| format!("{} (sobre los eventos cargados)", counts.join(" · ")))
+    let since = format::parse_time(acknowledged_at?)?;
+    let count = events
+        .iter()
+        .filter(|event| format::parse_time(&event.occurred_at).is_some_and(|at| at >= since))
+        .count();
+    Some(format!(
+        "desde reconocimiento: {count} (sobre los eventos cargados)"
+    ))
 }
 
 /// Height of each bar and of the threshold line as fractions (0..=1) of one
@@ -853,12 +842,10 @@ impl ControlPlane {
         let statements =
             incident_statements_summary(incident.event_count, detail.distinct_statements);
         let since_line = match &panel.events {
-            Load::Ready(page) => incident_since_summary(
-                detail.acknowledged_at.as_deref(),
-                detail.resolved_at.as_deref(),
-                &page.items,
-            )
-            .unwrap_or_default(),
+            Load::Ready(page) => {
+                incident_since_summary(detail.acknowledged_at.as_deref(), &page.items)
+                    .unwrap_or_default()
+            }
             _ => String::new(),
         };
         let times = format!(
@@ -1428,7 +1415,7 @@ mod tests {
     }
 
     #[test]
-    fn since_summary_counts_loaded_events_at_or_after_each_timestamp() {
+    fn since_summary_counts_loaded_events_at_or_after_acknowledgement() {
         let events = [
             event("a", "2026-03-05T10:00:00Z"),
             event("b", "2026-03-05T10:05:00Z"),
@@ -1436,24 +1423,15 @@ mod tests {
             event("d", "2026-03-05T10:20:00Z"),
         ];
         assert_eq!(
-            incident_since_summary(
-                Some("2026-03-05T10:05:00Z"),
-                Some("2026-03-05T10:10:00Z"),
-                &events,
-            )
-            .as_deref(),
-            Some("desde reconocimiento: 3 · desde el cierre: 2 (sobre los eventos cargados)")
-        );
-        assert_eq!(
-            incident_since_summary(Some("2026-03-05T10:05:00Z"), None, &events).as_deref(),
+            incident_since_summary(Some("2026-03-05T10:05:00Z"), &events).as_deref(),
             Some("desde reconocimiento: 3 (sobre los eventos cargados)")
         );
-        assert_eq!(incident_since_summary(None, None, &events), None);
+        assert_eq!(incident_since_summary(None, &events), None);
         assert_eq!(
-            incident_since_summary(Some("2026-03-05T10:05:00Z"), None, &[]).as_deref(),
+            incident_since_summary(Some("2026-03-05T10:05:00Z"), &[]).as_deref(),
             Some("desde reconocimiento: 0 (sobre los eventos cargados)")
         );
-        assert_eq!(incident_since_summary(Some("garbage"), None, &events), None);
+        assert_eq!(incident_since_summary(Some("garbage"), &events), None);
     }
 
     #[test]
