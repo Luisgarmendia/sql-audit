@@ -129,6 +129,9 @@ type previewExclusionResponse struct {
 	Events     []exclusionEventResponse          `json:"events"`
 	Warnings   []exclusionWarningResponse        `json:"warnings"`
 	AlarmRules []exclusionAlarmRuleResponse      `json:"alarm_rules"`
+	// Partial: the counts cover only the events since covered_from.
+	Partial     bool   `json:"partial"`
+	CoveredFrom string `json:"covered_from"`
 }
 
 type exclusionSuggestionResponse struct {
@@ -310,6 +313,7 @@ func (s *server) handleExclusionPreview(w http.ResponseWriter, r *http.Request) 
 	}
 	out := previewExclusionResponse{
 		Matched: p.Matched, Total: p.Total, Range: p.Range, Samples: samples,
+		Partial: p.Partial, CoveredFrom: p.CoveredFrom.UTC().Format(time.RFC3339Nano),
 		Conditions: make([]exclusionConditionCountResponse, 0, len(p.Conditions)),
 		Events:     make([]exclusionEventResponse, 0, len(p.Events)),
 		Warnings:   make([]exclusionWarningResponse, 0, len(p.Warnings)),

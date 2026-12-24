@@ -653,7 +653,8 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   `success`, `principal`, `database_name`, `object_name`, `client_host`,
   `application_name`, `host_name`; absent values are `null`); `warnings`
   (`code`, `count`, and `accounts` or `fields`); `alarm_rules` (enabled alarm
-  rules that would lose events: `id`, `name`, `events`).
+  rules that would lose events: `id`, `name`, `events`); `partial` and
+  `covered_from` (below).
 - **Warning codes.** `failed_logins`, `permission_changes`, `audit_changes`
   (`count` = hidden events); `admin_account` (`accounts`: every event of theirs
   in the range would be hidden and at least one is evidence of administration:
@@ -668,7 +669,9 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   warnings and affected alarm rules, and the `excluded` badge of suggestions use
   one matcher (`store/exclusion_match.go`), which follows the agent's
   `Latin1_General_CI_AS`: trimmed texts; case, width and kana ignored; accents
-  significant; an action also matched by its raw `action_id`.
+  significant; an action also matched by its raw `action_id` or, for events
+  stored without one, the id its name stands for (`GRANT`, `REVOKE` and `DENY`
+  stand for two each, so their ids do not count those events).
 - **Where it differs from the agent.** It may report more than the agent hides:
   several readings of a text are tried (composed and decomposed accents, `ß`,
   `æ` and `œ` as two letters, a supplementary character as one or two
@@ -679,8 +682,17 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   other ligatures, superscript or circled forms, or control characters inside a
   value. The server-audit `WHERE` predicate is evaluated by SQL Server with the
   server's own collation, not by this matcher.
-- **Time limit.** A preview over 20 seconds answers 422 `exclusion preview took
-  too long after 20s: use a shorter range, one instance or fewer conditions`.
+- **Partial previews.** A preview counts from the newest events backwards for
+  about 5 seconds. When that does not reach the start of the range it answers
+  200 with `partial` true: `matched`, `total`, the per-condition counts,
+  samples, events, warnings and alarm rules then cover only the events since
+  `covered_from` (RFC 3339 UTC). Otherwise `partial` is false and `covered_from`
+  is the start of the range. A partial result is a floor: older events may add
+  warnings or alarm rules. `admin_account` judges only the covered events.
+- **Time limit.** Only when not even the newest part can be counted in 20
+  seconds does it answer 422 `exclusion preview took too long after 20s: use a
+  shorter range, one instance or fewer conditions`. A client that disconnects
+  stops the work.
 - **Server-side rules.** Narrowing, disabling or deleting a rule with
   `server_side` true that an operator already wrote into the SQL Server audit
   `WHERE` keeps hiding the old set until the `server-audit` script is generated

@@ -258,3 +258,16 @@ func TestExclusionPreviewTooSlowAnswersClearly(t *testing.T) {
 		t.Fatalf("answer = %d %s", w.Code, w.Body)
 	}
 }
+
+func TestExclusionPreviewSaysWhatItCovered(t *testing.T) {
+	h, st := newTestHandler(t)
+	exAddInstance(t, st, "i1")
+	exSeed(t, st, exEv{principal: "a"})
+	before := time.Now().UTC().Add(-24 * time.Hour)
+	w := exReq(h, "POST", "/api/exclusions/preview", `{"field":"principal","pattern":"a"}`)
+	got := exDecode[map[string]any](t, w)
+	from, err := time.Parse(time.RFC3339Nano, fmt.Sprint(got["covered_from"]))
+	if got["partial"] != false || err != nil || from.Before(before) || from.After(before.Add(time.Minute)) {
+		t.Fatalf("preview = %s", w.Body)
+	}
+}
