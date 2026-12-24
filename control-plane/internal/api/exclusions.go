@@ -149,6 +149,8 @@ func (s *server) exclusionErr(w http.ResponseWriter, err error, logMsg string, a
 	switch {
 	case errors.Is(err, store.ErrInvalidExclusion):
 		writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, store.ErrExclusionPreviewTooSlow):
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
 	case errors.Is(err, store.ErrInvalidDashboardRange):
 		writeError(w, http.StatusBadRequest, "range must be 24h, 7d or 30d")
 	case errors.Is(err, store.ErrExclusionInstanceNotFound):

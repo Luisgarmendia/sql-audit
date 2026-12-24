@@ -628,7 +628,8 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   `host_name` (machine name; sent by the client program, so it can be forged).
   `created_by`/`updated_by` are `""` on rules older than this.
 - **Create.** `POST` takes `scope`, `instance_id`, `enabled`, `note` and either
-  `field` + `pattern` or `conditions`, never both; answers 201.
+  `field` + `pattern` or `conditions`, never both; answers 201. A pattern of
+  only spaces is 400.
 - **Change.** `PATCH` takes `pattern` (one-condition rules only), `conditions`
   (replaces them all), `enabled`, `note`; an empty patch is 400
   `pattern, conditions, enabled or note is required`. `DELETE` answers 204.
@@ -663,6 +664,27 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   `store/exclusions.go`; `count` = all the events of those accounts);
   `matches_any_value` (`fields` whose pattern matches
   anything, empty included, such as `*`; `count` = `matched`).
+- **How text is compared.** The preview, its per-condition counts, samples,
+  warnings and affected alarm rules, and the `excluded` badge of suggestions use
+  one matcher (`store/exclusion_match.go`), which follows the agent's
+  `Latin1_General_CI_AS`: trimmed texts; case, width and kana ignored; accents
+  significant; an action also matched by its raw `action_id`.
+- **Where it differs from the agent.** It may report more than the agent hides:
+  several readings of a text are tried (composed and decomposed accents, `ß`,
+  `æ` and `œ` as two letters, a supplementary character as one or two
+  characters or as nothing, format characters as nothing) and any one matching
+  counts; an object's bare name is also tried after every dot. It may report
+  less in rare cases: characters of the basic plane the old collation gives no
+  weight (added to Unicode after it) and equivalences not listed above, such as
+  other ligatures, superscript or circled forms, or control characters inside a
+  value. The server-audit `WHERE` predicate is evaluated by SQL Server with the
+  server's own collation, not by this matcher.
+- **Time limit.** A preview over 20 seconds answers 422 `exclusion preview took
+  too long after 20s: use a shorter range, one instance or fewer conditions`.
+- **Server-side rules.** Narrowing, disabling or deleting a rule with
+  `server_side` true that an operator already wrote into the SQL Server audit
+  `WHERE` keeps hiding the old set until the `server-audit` script is generated
+  and run again. The API answer does not say whether a script was run.
 - **Suggestions.** Query `instance`, `range`; response `range`, `total`,
   `fields` (each field, now including `host_name`, maps to items `value`,
   `count`, `excluded`). `excluded` is true only when a rule hides every event
