@@ -520,19 +520,20 @@ func TestUpdateEndpointNotes(t *testing.T) {
 	release := func(v string) update.Release {
 		return update.Release{Version: v, Date: "2026-05-02", Groups: []update.NoteGroup{{Title: "Mejoras", Items: []string{"**a** `b`"}}}}
 	}
-	published := []update.Release{release("0.1.44"), release("0.1.43"), release("0.1.42"), release("0.1.41")}
+	// 99.0.1 and 99.0.2 never exist in the embedded changelog.
+	published := []update.Release{release("99.0.2"), release("99.0.1"), release("0.1.42"), release("0.1.41")}
 	tests := []struct {
 		name, current, errText, wantCurrent string
 		want                                []string
 	}{
-		{name: "skipped versions", current: "0.1.42", want: []string{"0.1.44", "0.1.43"}, wantCurrent: "0.1.42"},
-		{name: "up to date", current: "0.1.44", want: []string{}},
+		{name: "skipped versions", current: "0.1.42", want: []string{"99.0.2", "99.0.1"}, wantCurrent: "0.1.42"},
+		{name: "up to date", current: "99.0.2", want: []string{}},
 		{name: "offline keeps installed notes", current: "0.1.42", errText: "fetch latest.json: offline", want: []string{}, wantCurrent: "0.1.42"},
 		{name: "dev build", current: "dev", want: []string{}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			status := update.Status{LatestVersion: "0.1.44", Notes: published, Err: tc.errText}
+			status := update.Status{LatestVersion: "99.0.2", Notes: published, Err: tc.errText}
 			if tc.errText != "" {
 				status = update.Status{Err: tc.errText}
 			}
