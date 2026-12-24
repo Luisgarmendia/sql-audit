@@ -26,6 +26,13 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
   ese equipo en lugar de actualizarlo desde la consola.
 - Un agente solo admite el reinicio desde la consola después de actualizarlo. Haga el primer
   reinicio remoto en un servidor al que pueda acceder.
+- **Limitación conocida:** dos auditorías activas que escriben en la misma carpeta pierden eventos,
+  también en versiones anteriores. Use una carpeta por auditoría y por instancia de SQL Server.
+- **Limitación conocida:** después de una interrupción larga, ponerse al día tarda más y usa más
+  CPU del SQL Server que antes (en nuestra prueba, cerca del doble de tiempo y 2,6 veces la CPU).
+  En el uso normal no cambia.
+- **Limitación conocida:** una base de datos o una tabla cuyo nombre tiene un carácter no válido
+  puede dejar la lista de bases de datos sin actualizar.
 
 ### Novedades
 
