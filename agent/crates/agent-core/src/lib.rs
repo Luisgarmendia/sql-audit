@@ -21,6 +21,7 @@ mod sqlserver;
 mod sqlserver_cursor;
 mod sqlserver_inventory;
 mod sqlserver_map;
+mod sqlserver_paging;
 mod update;
 
 pub use apply::{

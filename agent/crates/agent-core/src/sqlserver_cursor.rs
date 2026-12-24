@@ -11,8 +11,32 @@ const TIME_FORMAT: &str = "%Y-%m-%dT%H:%M:%S%.9f";
 /// sequence_number), plus the per-instance sequence counter derived alongside it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Cursor {
+    /// The last row delivered.
     pub last: Option<Position>,
     pub sequence: u64,
+    /// The block passed to `fn_get_audit_file`: it and everything before it was
+    /// delivered. `None` reads every file.
+    pub resume: Option<Block>,
+    /// Fingerprints of the rows after `resume` already delivered.
+    pub done: Vec<u64>,
+    /// Rows up to this position belong to before this cursor: where it started,
+    /// or where an older agent's cursor left off.
+    pub floor: Option<Position>,
+}
+
+/// A block of an audit file: the records that share one offset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Block {
+    pub file: String,
+    pub offset: i64,
+}
+
+/// What orders the files of an audit: the creation time that ends their name.
+pub(crate) fn file_key(name: &str) -> i64 {
+    name.strip_suffix(".sqlaudit")
+        .and_then(|stem| stem.rsplit('_').next())
+        .and_then(|digits| digits.parse().ok())
+        .unwrap_or(0)
 }
 
 /// Where a source with no cursor file yet starts reading.
@@ -29,8 +53,9 @@ pub enum StartFrom {
 pub fn initial_cursor(start_from: StartFrom, newest: Option<Position>) -> Cursor {
     match start_from {
         StartFrom::Now => Cursor {
+            floor: newest.clone(),
             last: newest,
-            sequence: 0,
+            ..Cursor::default()
         },
         StartFrom::Beginning => Cursor::default(),
     }
@@ -61,6 +86,23 @@ struct Stored {
     #[serde(default = "legacy_row_seq")]
     row_seq: i64,
     sequence: u64,
+    /// Absent in the files of older agents.
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    resume: Option<Block>,
+    #[serde(default)]
+    done: Vec<u64>,
+    #[serde(default)]
+    floor: Option<(String, String, i64, i64)>,
+}
+
+/// Written from this version of the cursor file on.
+const VERSION: u32 = 2;
+
+fn time_of(text: &str) -> Result<NaiveDateTime, SourceError> {
+    NaiveDateTime::parse_from_str(text, TIME_FORMAT)
+        .map_err(|e| SourceError::Read(format!("corrupt cursor time: {e}")))
 }
 
 impl Cursor {
@@ -89,17 +131,34 @@ impl Cursor {
             .map_err(|e| SourceError::Read(format!("corrupt cursor file: {e}")))?;
         let last = match stored.event_time {
             Some(t) => Some(Position {
-                event_time: NaiveDateTime::parse_from_str(&t, TIME_FORMAT)
-                    .map_err(|e| SourceError::Read(format!("corrupt cursor time: {e}")))?,
+                event_time: time_of(&t)?,
                 file_name: stored.file_name,
                 offset: stored.offset,
                 row_seq: stored.row_seq,
             }),
             None => None,
         };
+        // An older agent may have left the block of its last row half read, so
+        // none is taken as delivered: it reads every file, from its position on.
+        let floor = if stored.version < VERSION {
+            last.clone()
+        } else {
+            match stored.floor {
+                Some((time, file_name, offset, row_seq)) => Some(Position {
+                    event_time: time_of(&time)?,
+                    file_name,
+                    offset,
+                    row_seq,
+                }),
+                None => None,
+            }
+        };
         Ok(Self {
             last,
             sequence: stored.sequence,
+            resume: stored.resume,
+            done: stored.done,
+            floor,
         })
     }
 
@@ -118,6 +177,17 @@ impl Cursor {
             offset: self.last.as_ref().map_or(0, |p| p.offset),
             row_seq: self.last.as_ref().map_or(0, |p| p.row_seq),
             sequence: self.sequence,
+            version: VERSION,
+            resume: self.resume.clone(),
+            done: self.done.clone(),
+            floor: self.floor.as_ref().map(|p| {
+                (
+                    p.event_time.format(TIME_FORMAT).to_string(),
+                    p.file_name.clone(),
+                    p.offset,
+                    p.row_seq,
+                )
+            }),
         };
         let body = serde_json::to_vec(&stored)
             .map_err(|e| SourceError::Read(format!("encoding cursor: {e}")))?;
@@ -154,6 +224,7 @@ mod tests {
                 row_seq: 3,
             }),
             sequence: 77,
+            ..Cursor::default()
         };
         cursor.save(&path).unwrap();
         assert_eq!(Cursor::load(&path).unwrap(), cursor);

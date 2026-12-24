@@ -2,6 +2,7 @@
 //! rows after it.
 
 use super::*;
+use crate::sqlserver_map::normalize;
 use chrono::NaiveDate;
 use tiberius::error::Error;
 use tiberius::ColumnData;
@@ -85,14 +86,15 @@ fn read(row: &[(&'static str, ColumnData<'static>)]) -> AuditRow {
 #[test]
 fn no_text_column_is_read_as_text() {
     let all = AuditColumns::from_names(EXTRA_COLUMNS.iter().map(|c| c.name));
-    let poll = poll_sql(&[], false, false, &[], &all);
+    let poll = select_list(&all, None);
     for name in TEXT_COLUMNS {
         assert!(
             poll.contains(&format!("AS varbinary(max)) AS {name}")),
             "{name}: {poll}"
         );
     }
-    for sql in [newest_sql(FILES_ALL), NEWEST_FILE.to_string()] {
+    let blocks = blocks_sql(&Cursor::default(), true, "p").0;
+    for sql in [newest_sql(FILES_ALL), blocks, NEWEST_FILE.to_string()] {
         assert!(sql.contains("AS varbinary(max)) AS file_name"), "{sql}");
     }
 }
@@ -178,7 +180,12 @@ fn an_unreadable_row_is_never_filtered_out_nor_moves_the_cursor_back() {
     let mut timeless = cells(3);
     set(&mut timeless, "event_time", ColumnData::DateTime2(None));
     let rows = [good, read(&broken), read(&timeless)];
-    let (next, events) = build_batch(&Cursor::default(), &rows, "i", &[Category::Dml]);
+    let page = Page {
+        rows: rows.to_vec(),
+        newest: Vec::new(),
+        full: true,
+    };
+    let (next, events) = settle(&Cursor::default(), &page, "i", &[Category::Dml]);
     assert_eq!(events.len(), 3);
     assert_eq!(events[1].action, "UNREADABLE_RECORD");
     // Without its own time it takes the previous one and does not move the scan.
@@ -186,53 +193,8 @@ fn an_unreadable_row_is_never_filtered_out_nor_moves_the_cursor_back() {
     assert_eq!(next.last.unwrap().offset, 2);
 }
 
-/// Runs the retry ladder over rows where reading a result that contains a
-/// `poisoned` offset fails, and returns the offsets emitted.
-fn drain(total: i64, poisoned: i64) -> Vec<(i64, bool)> {
-    let (mut after, mut out) = (0, Vec::new());
-    for _ in 0..50 {
-        let mut attempt = (100, Shape::Full);
-        while after < total {
-            let page: Vec<i64> = (after + 1..=total).take(attempt.0).collect();
-            if attempt.1 == Shape::Full && page.contains(&poisoned) {
-                attempt = next_attempt(attempt).expect("a way past the row");
-                continue;
-            }
-            out.extend(page.iter().map(|o| (*o, attempt.1 == Shape::Minimal)));
-            after = *page.last().unwrap();
-            break;
-        }
-    }
-    out
-}
-
 #[test]
-fn a_result_the_driver_cannot_decode_is_passed_one_row_at_a_time() {
-    assert_eq!(drain(4, 2), [(1, false), (2, true), (3, false), (4, false)]);
-    assert_eq!(next_attempt((100, Shape::Full)), Some((1, Shape::Full)));
-    assert_eq!(next_attempt((1, Shape::Full)), Some((1, Shape::Minimal)));
-    assert_eq!(next_attempt((1, Shape::Minimal)), None);
-    let minimal = poll_sql_shaped(
-        &[],
-        true,
-        true,
-        &[],
-        &AuditColumns::default(),
-        Shape::Minimal,
-    );
-    assert!(
-        minimal.contains("AS varbinary(max)) AS action_id"),
-        "{minimal}"
-    );
-    assert!(
-        !minimal.contains("statement") && !minimal.contains("principal"),
-        "{minimal}"
-    );
-    assert!(minimal.ends_with(ORDER));
-}
-
-#[test]
-fn only_decoding_errors_are_taken_for_a_bad_row() {
+fn only_decoding_errors_can_ever_blame_a_row() {
     for bad in [
         Error::Utf16,
         Error::Utf8,
@@ -240,7 +202,7 @@ fn only_decoding_errors_are_taken_for_a_bad_row() {
         Error::Encoding("x".into()),
         Error::Protocol("x".into()),
     ] {
-        assert!(is_row_error(&bad), "{bad}");
+        assert!(is_decode_error(&bad), "{bad}");
     }
     for infrastructure in [
         Error::Io {
@@ -249,28 +211,6 @@ fn only_decoding_errors_are_taken_for_a_bad_row() {
         },
         Error::Tls("handshake".into()),
     ] {
-        assert!(!is_row_error(&infrastructure), "{infrastructure}");
+        assert!(!is_decode_error(&infrastructure), "{infrastructure}");
     }
-}
-
-#[test]
-fn reading_past_a_bad_row_never_jumps_over_the_rows_after_it() {
-    let newest = Position {
-        event_time: NaiveDate::from_ymd_opt(2030, 1, 1)
-            .unwrap()
-            .and_hms_opt(0, 0, 0)
-            .unwrap(),
-        file_name: "f.sqlaudit".into(),
-        offset: 999,
-        row_seq: 1,
-    };
-    // One row, read with a limit of one: more may follow.
-    let page = Page {
-        rows: vec![read(&cells(2))],
-        full: true,
-        newest: Some(newest),
-    };
-    let (next, events) = settle(&Cursor::default(), &page, "i", &[]);
-    assert_eq!(events.len(), 1);
-    assert_eq!(next.last.unwrap().offset, 2);
 }

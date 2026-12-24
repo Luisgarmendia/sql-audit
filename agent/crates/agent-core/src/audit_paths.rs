@@ -791,10 +791,12 @@ mod tests {
         let cursor_a = Cursor {
             last: Some(position("C:\\a\\same.sqlaudit", 10)),
             sequence: 1,
+            ..Default::default()
         };
         let cursor_b = Cursor {
             last: Some(position("C:\\b\\same.sqlaudit", 99)),
             sequence: 2,
+            ..Default::default()
         };
         cursor_a.save(&a).unwrap();
         cursor_b.save(&b).unwrap();
@@ -858,6 +860,7 @@ mod tests {
         let cursor_a = Cursor {
             last: Some(position("C:\\a\\old.sqlaudit", 7)),
             sequence: 3,
+            ..Default::default()
         };
         cursor_a.save(&path_state_path(&base, &a)).unwrap();
         let discovery = MockDiscovery {
