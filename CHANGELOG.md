@@ -5,6 +5,47 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
 ## [Sin publicar]
 
+## [0.1.45] - 2026-12-24
+
+### Antes de actualizar
+
+- Actualice el servidor, los agentes y las consolas.
+- **Actualice todos los agentes:** un agente sin actualizar ignora las reglas con varios criterios
+  y no oculta nada con ellas.
+- El primer arranque prepara la base de datos. **No lo interrumpa.**
+- Si en versiones anteriores usó «Excluir del grupo» desde un incidente, revise la lista de reglas
+  en Ruido / Exclusiones: podía ocultar todos los inicios de sesión fallidos sin avisar.
+- Si ya creó reglas con varios criterios, no vuelva a la versión 0.1.44 sin revisarlas antes.
+- El nombre de la máquina lo envía el programa cliente y se puede falsificar: téngalo en cuenta al
+  usarlo en una regla.
+- Los eventos ocultados no se guardan y no se pueden recuperar.
+
+### Novedades
+
+- Las exclusiones admiten cualquier número de criterios: un evento se oculta solo cuando cumple
+  **todos** (por ejemplo, usuario, base y máquina).
+- Los criterios posibles son usuario, base, acción, objeto, dirección IP, aplicación y máquina.
+- Puede elegir «Excluir…» desde cualquier evento o incidente: sus datos aparecen listos para
+  marcar.
+- Puede editar una regla guardada y ver quién la creó o la cambió.
+
+### Mejoras
+
+- Antes de guardar una regla, se muestra cuántos eventos ocultaría cada criterio por separado y
+  todos juntos, con ejemplos.
+- También avisa si la regla ocultaría inicios de sesión fallidos, cambios de permisos o de la
+  auditoría, o actividad de cuentas de administrador, y muestra las alarmas que perderían eventos.
+- En bases de datos grandes, el cálculo revisa los eventos más recientes durante unos 5 segundos
+  e indica desde cuándo. Para guardar, debe aceptarlo expresamente.
+
+### Correcciones
+
+- Excluir desde un incidente o volver a activar una regla guardaba sin vista previa ni avisos.
+- La vista previa podía mostrar 0 para una regla que sí ocultaba eventos (con los códigos internos
+  de las acciones de SQL Server o con mayúsculas y minúsculas en letras acentuadas).
+- Una cuenta normal que solo ejecuta consultas ya no se presenta como administrador.
+- En la consola de escritorio, el botón «filtrar por» tapaba un título.
+
 ## [0.1.44] - 2026-12-24
 
 ### Antes de actualizar
