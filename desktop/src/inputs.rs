@@ -74,6 +74,11 @@ impl MiniField {
         !self.choices.is_empty()
     }
 
+    /// A choice with a single option: shown, never edited.
+    pub fn is_fixed(&self) -> bool {
+        self.choices.len() == 1
+    }
+
     /// Replaces the value (loading saved settings, reverting): caret to the
     /// end, history dropped.
     pub fn set_value(&mut self, value: impl Into<String>) {
@@ -122,10 +127,16 @@ impl MiniForm {
         }
     }
 
+    /// Moves the focus, passing over the fields that cannot be edited.
     pub fn move_active(&mut self, delta: isize) {
         let len = self.fields.len() as isize;
-        if len > 0 {
-            self.active = (((self.active as isize + delta) % len + len) % len) as usize;
+        let mut next = self.active as isize;
+        for _ in 0..len {
+            next = (next + delta).rem_euclid(len);
+            if !self.fields[next as usize].is_fixed() {
+                self.active = next as usize;
+                return;
+            }
         }
     }
 

@@ -114,7 +114,7 @@ const (
 	ExclusionWarnPermissionChanges = "permission_changes"
 	ExclusionWarnAuditChanges      = "audit_changes"
 	// ExclusionWarnAdminAccount: every event of an account that has
-	// administrative (admin or permission) events would be hidden.
+	// administrative events (see administrativeEvent) would be hidden.
 	ExclusionWarnAdminAccount = "admin_account"
 	// ExclusionWarnMatchesAnyValue: a condition's pattern matches anything,
 	// empty values included ("*").
@@ -907,6 +907,20 @@ func (s *Store) exclusionEvents(ctx context.Context, where string, args []any) (
 	return out, nil
 }
 
+// administrativeEvent is the SQL test for evidence that an account is an
+// administrator. The "admin" category is also the agent's catch-all (batch
+// completion, transactions, state views, application audit writes), so its
+// actions are listed one by one; a permission change counts unless any account
+// can do it to itself or an application does it in normal work.
+const administrativeEvent = `((category = 'permission' AND action NOT IN
+	('CHANGE_OWN_PASSWORD', 'RESET_OWN_PASSWORD', 'IMPERSONATE'))
+	OR (category = 'admin' AND action IN
+	('ALTER_SETTINGS', 'ALTER_CONNECTION', 'ALTER_RESOURCES', 'ALTER_SERVER_STATE', 'ALTER_TRACE',
+	'AUDIT_SESSION_CHANGED', 'AUDIT_SHUTDOWN_ON_FAILURE', 'TRACE_AUDIT_C2OFF', 'TRACE_AUDIT_C2ON',
+	'TRACE_AUDIT_START', 'TRACE_AUDIT_STOP', 'BACKUP', 'BACKUP_LOG', 'RESTORE', 'BULK_ADMIN',
+	'DATABASE_BULK_ADMIN', 'DBCC', 'FIREWALL_CHANGE', 'SERVER_CONTINUE', 'SERVER_PAUSED',
+	'SERVER_SHUTDOWN', 'SERVER_STARTED', 'EXTERNAL_ACCESS_ASSEMBLY', 'UNSAFE_ASSEMBLY')))`
+
 func (s *Store) exclusionWarnings(ctx context.Context, match string, matchArgs []any, where string, args []any) ([]ExclusionWarning, error) {
 	var failed, permission, audit int64
 	if err := s.db.QueryRowContext(ctx, `SELECT
@@ -929,7 +943,7 @@ func (s *Store) exclusionWarnings(ctx context.Context, match string, matchArgs [
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT principal, COUNT(*) FROM audit_events WHERE `+where+
 		` AND principal <> '' GROUP BY principal HAVING SUM(`+match+`) = COUNT(*)
-		AND SUM(category IN ('admin', 'permission')) > 0 ORDER BY principal`,
+		AND SUM(`+administrativeEvent+`) > 0 ORDER BY principal`,
 		append(append([]any{}, args...), matchArgs...)...)
 	if err != nil {
 		return nil, fmt.Errorf("find hidden administrators: %w", err)
