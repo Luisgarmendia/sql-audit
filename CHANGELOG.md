@@ -5,6 +5,30 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
 ## [Sin publicar]
 
+## [0.1.46] - 2026-12-25
+
+### Antes de actualizar
+
+- Actualice el servidor, las consolas y los agentes, como de costumbre.
+- Los incidentes resueltos antes de esta versión no guardan los eventos que contaron, así que pueden
+  abrir un incidente una vez más al actualizar. Una vez resueltos con la versión 0.1.46, esos
+  eventos ya no se cuentan.
+- Las reglas creadas en versiones anteriores con una ventana de más de 7 días siguen funcionando,
+  pero para editarlas debe bajar la ventana a 7 días o menos (mientras tanto, la vista previa
+  responde un error).
+
+### Mejoras
+
+- La ventana de una regla tiene un máximo de 7 días; se comprueba al guardar y en la vista previa.
+
+### Correcciones
+
+- Al resolver un incidente de alarma, manualmente o por sí mismo, sus eventos ya no vuelven a
+  contarse en ninguna alarma: un solo evento nuevo no lo reabre; solo un nuevo lote de eventos que
+  alcance el umbral abre un incidente nuevo. Ahora se aplica a todas las reglas, no solo a las que
+  tienen una condición especial.
+- En un incidente resuelto ya no aparece «sigue ocurriendo».
+
 ## [0.1.45] - 2026-12-24
 
 ### Antes de actualizar
