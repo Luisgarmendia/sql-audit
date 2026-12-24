@@ -65,7 +65,7 @@ func TestEventPartsGroupContiguousSessionEvents(t *testing.T) {
 		wantIDs  string
 		wantJoin string
 	}{
-		{"split run", b, "a,b,c", *fullPart("SELECT *") + "\n" + *fullPart("FROM t") + "\nWHERE x = 1"},
+		{"split run", b, "a,b,c", *fullPart("SELECT *") + *fullPart("FROM t") + "WHERE x = 1"},
 		{"different time", d, "d", "other time"},
 		{"non-contiguous", e, "e", "after the break"},
 		{"single part", single, "z", "single"},

@@ -1276,7 +1276,7 @@ func TestEventDetailPartsAndListMarker(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
 		t.Fatal(err)
 	}
-	if len(detail.Parts) != 3 || detail.JoinedStatement != "SELECT *\nFROM t\nWHERE x = 1" {
+	if len(detail.Parts) != 3 || detail.JoinedStatement != "SELECT *FROM tWHERE x = 1" {
 		t.Fatalf("detail parts = %+v joined %q", detail.Parts, detail.JoinedStatement)
 	}
 	for i, p := range detail.Parts {

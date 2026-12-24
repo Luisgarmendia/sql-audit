@@ -1,10 +1,15 @@
 package store
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 )
 
 const (
@@ -24,8 +29,8 @@ type EventPart struct {
 }
 
 // EventParts is the statement reconstructed from the audit parts that include
-// one event: the parts in sequence order and their statements joined by a
-// newline, bounded to MaxStatementParts and MaxJoinedStatementBytes.
+// one event: the parts in sequence order and their statements joined as SQL
+// Server split them, bounded to MaxStatementParts and MaxJoinedStatementBytes.
 type EventParts struct {
 	Parts           []EventPart
 	JoinedStatement string
@@ -49,43 +54,89 @@ func (s *Store) EventParts(ctx context.Context, e Event) (EventParts, error) {
 		run = run[start : start+MaxStatementParts]
 		target -= start
 	}
+	texts := make([]partText, len(run))
+	for i, part := range run {
+		texts[i] = textOf(part)
+	}
 	// Trim the parts farthest from the target until the joined text fits.
-	for len(run) > 1 && joinedPartsLen(run) > MaxJoinedStatementBytes {
+	for len(run) > 1 && joinedPartsLen(texts) > MaxJoinedStatementBytes {
 		switch {
 		case target == 0:
-			run = run[:len(run)-1]
-		case target == len(run)-1:
-			run = run[1:]
-			target--
+			run, texts = run[:len(run)-1], texts[:len(texts)-1]
 		case target >= len(run)-1-target:
-			run = run[1:]
+			run, texts = run[1:], texts[1:]
 			target--
 		default:
-			run = run[:len(run)-1]
+			run, texts = run[:len(run)-1], texts[:len(texts)-1]
 		}
 	}
 
 	out := EventParts{Parts: make([]EventPart, len(run))}
-	var joined strings.Builder
 	for i, part := range run {
-		out.Parts[i] = EventPart{ID: part.ID, SequenceNo: part.SequenceNo, Statement: part.Statement, IsThis: part.ID == e.ID}
-		if i > 0 {
-			joined.WriteByte('\n')
-		}
-		if part.Statement != nil {
-			joined.WriteString(*part.Statement)
-		}
+		out.Parts[i] = EventPart{ID: part.ID, SequenceNo: part.SequenceNo, Statement: texts[i].statement, IsThis: part.ID == e.ID}
 	}
-	out.JoinedStatement = joined.String()
+	out.JoinedStatement = joinStatements(texts)
 	return out, nil
 }
 
-// joinedPartsLen is the byte length of the joined statements, newlines included.
-func joinedPartsLen(events []Event) int {
-	n := len(events) - 1
-	for _, e := range events {
-		if e.Statement != nil {
-			n += len(*e.Statement)
+// partText is the statement of one audit event and the halves of a surrogate
+// pair SQL Server cut at its ends (0 when there is none).
+type partText struct {
+	statement  *string
+	head, tail rune
+}
+
+// textOf reads the statement from raw, which holds it whole also for events
+// whose statement column was cut; other events use the column.
+func textOf(e Event) partText {
+	var raw struct {
+		Statement *string `json:"statement"`
+		Head      string  `json:"statement_head_surrogate"`
+		Tail      string  `json:"statement_tail_surrogate"`
+	}
+	if json.Unmarshal([]byte(e.Raw), &raw) != nil || raw.Statement == nil || *raw.Statement == "" {
+		return partText{statement: e.Statement}
+	}
+	half := func(hex string) rune {
+		u, err := strconv.ParseUint(hex, 16, 16)
+		if err != nil {
+			return 0
+		}
+		return rune(u)
+	}
+	return partText{statement: raw.Statement, head: half(raw.Head), tail: half(raw.Tail)}
+}
+
+// joinStatements concatenates the parts with nothing between them. Where a pair
+// was cut, the replacement characters standing for its halves become the
+// original character again.
+func joinStatements(parts []partText) string {
+	const replacement = string(utf8.RuneError)
+	var joined []byte
+	var tail rune
+	for _, p := range parts {
+		text := ""
+		if p.statement != nil {
+			text = *p.statement
+		}
+		if tail != 0 && p.head != 0 && bytes.HasSuffix(joined, []byte(replacement)) && strings.HasPrefix(text, replacement) {
+			if r := utf16.DecodeRune(tail, p.head); r != utf8.RuneError {
+				joined = utf8.AppendRune(joined[:len(joined)-len(replacement)], r)
+				text = text[len(replacement):]
+			}
+		}
+		joined = append(joined, text...)
+		tail = p.tail
+	}
+	return string(joined)
+}
+
+// joinedPartsLen is the byte length of the statements together.
+func joinedPartsLen(parts []partText) int {
+	n := 0
+	for _, p := range parts {
+		if p.statement != nil {
+			n += len(*p.statement)
 		}
 	}
 	return n
