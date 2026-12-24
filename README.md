@@ -115,6 +115,23 @@ SQLAUDIT_SETUP_NO_ELEVATE=1 ./dist/sqlaudit-platform-setup-0.1.0.exe /extract=<d
 See [docs/engineering-standards.md](docs/engineering-standards.md) and
 [docs/architecture.md](docs/architecture.md).
 
+## Checks
+
+Three GitHub Actions workflows cover the repository; the details are in
+[docs/operations/release.md](docs/operations/release.md#continuous-integration).
+
+- `ci-linux` runs on every push to `main` and every pull request, and cancels the run it
+  supersedes on the same workflow and branch.
+- `agent-service` and the release dry run (`Release`) are opt-in on pull requests: a pull
+  request push runs only `ci-linux`; to run the other two, add the label `ci-completo` to the
+  pull request (any label other than it is ignored) or run them by hand on the branch
+  (`gh workflow run agent-service.yml --ref <branch>`,
+  `gh workflow run release.yml --ref <branch> -f dry_run=true`). Label runs are for the
+  commit the label was added on: after a new push, remove and add the label again or run by
+  hand.
+
+Do not push a `v*` tag until the checks are green on the commit being released.
+
 ## Contributing
 
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for build,
