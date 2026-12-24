@@ -74,9 +74,55 @@ signature covers them. `notes` holds the released version and as many older ones
 64 KiB. Shipped clients ignore the field, and a missing or invalid `notes` never blocks an
 update.
 
+## Continuous integration
+
+Three workflows run on the repository:
+
+| Workflow | Triggers | Runs |
+|---|---|---|
+| `ci-linux` | every push to `main` and every pull request | `cargo fmt --check`, `cargo clippy`, `cargo test`, the root-only ownership tests, the static musl build and `go test ./...` |
+| `agent-service` | the `ci-completo` label added to a pull request, or `workflow_dispatch` | restart orders and update rollback against the Windows service manager and systemd (`scripts/ci/agent-service.mjs`) |
+| `Release` | a `v*` tag push, the `ci-completo` label added to a pull request, or `workflow_dispatch` | builds, signs and publishes on a tag; a dry run otherwise |
+
+A pull request push runs only `ci-linux`. `ci-linux` has one concurrency group per workflow
+and branch with `cancel-in-progress: true`, so a new push cancels the run it supersedes and
+only the newest commit is checked.
+
+To run the other two, add the label `ci-completo` to the pull request (any label other than
+it is ignored) or run the workflow by hand. On pull requests both are opt-in and neither has
+a path filter, so the label runs whatever the pull request touches:
+
+- A new push never runs them, even while `ci-completo` is still on the pull request: the
+  label fires the run only when it is added (`types: [labeled]`). A label run is for the
+  commit the label was added on, so after a new push remove the label and add it again.
+- Both can be run by hand on any branch, including one that already has the label:
+
+  ```sh
+  gh workflow run agent-service.yml --ref <branch>
+  gh workflow run release.yml --ref <branch> -f dry_run=true
+  ```
+
+## Run the full checks before tagging
+
+The tag push runs the same build as the dry run and then publishes, so do not tag a commit
+whose checks are not green:
+
+1. Add the label `ci-completo` to the pull request. `ci-linux` already runs on every pull
+   request; the label starts `agent-service` and the release dry run.
+2. Wait for `ci-linux`, `agent-service` and the `Release` dry run to finish green:
+
+   ```sh
+   gh run list --branch <branch>
+   ```
+
+3. Tag and push, as in [Cut a release](#cut-a-release).
+
+After any change to the branch, repeat step 1: a new push does not run either opt-in
+workflow, so remove the label and add it again, or run both by hand.
+
 ## Cut a release
 
-1. Make sure `main` is green and the version is the one you intend to ship. The change that bumps the version also adds its [release notes](#release-notes); a tag without them fails before anything is built.
+1. Make sure `main` is green and the version is the one you intend to ship. The change that bumps the version also adds its [release notes](#release-notes); a tag without them fails before anything is built. Run the [full checks](#run-the-full-checks-before-tagging) on the change itself before tagging.
 2. Optionally build and inspect the artifacts locally (this never contacts
    GitHub, and `VERSION` must be on the command line):
 
@@ -95,9 +141,10 @@ update.
    git tag vX.Y.Z
    git push origin vX.Y.Z
    ```
-4. Watch the `Release` workflow. It runs for `v*` tags (and by hand as a dry run, below), with
-   `contents: write` and a per-tag concurrency group, in three jobs after `notes` (which checks
-   the [release notes](#release-notes)):
+4. Watch the `Release` workflow. It runs for `v*` tags (and for pull requests or by hand as a
+   dry run, below), with `contents: write` and a concurrency group per ref whose
+   `cancel-in-progress: false` never cancels a run in progress, in three jobs after `notes`
+   (which checks the [release notes](#release-notes)):
    - `windows` (`windows-latest`): `make release`, unchanged, then the same
      installer/`latest.json` consistency checks; uploads the installer, checksum,
      manifest and the unsigned `latest.json` as the `release-windows` artifact.
@@ -113,13 +160,17 @@ update.
      `gh release upload --clobber`.
    It uses `actions/checkout`, `actions/setup-go` (Go version from
    `control-plane/go.mod`) and the runner's preinstalled Rust, Node, `jq` and `gh`.
-   **Dry run before tagging:** it runs automatically on pull requests that touch the release path (`release.yml`, `Makefile`, `control-plane/**`, `agent/**`), and you can also run the workflow by hand (Actions > Release > Run workflow,
-   or `gh workflow run release.yml --ref <branch> -f dry_run=true`). It builds the `windows`
-   and `linux` jobs as version `0.0.0-dryrun`, then a `dry-run` job adds the Linux assets with
-   `packhost -append-assets` and checks `latest.json` against every file's sha256. It never
-   references the signing key, never uses the `release` environment and never creates a
-   release; the `publish` job runs only for tag pushes. A manual run with `dry_run=false`
-   fails: publishing is only done by pushing a tag.
+   **Dry run before tagging:** on pull requests it is opt-in. It runs only when the label
+   `ci-completo` is added (any other label is ignored), never on a push to the pull request,
+   so no path filter applies. You can also run the workflow by hand (Actions > Release
+   > Run workflow, or `gh workflow run release.yml --ref <branch> -f dry_run=true`). It builds
+   the `windows` and `linux` jobs as version `0.0.0-dryrun`, then a `dry-run` job adds the
+   Linux assets with `packhost -append-assets` and checks `latest.json` against every file's
+   sha256. It never references the signing key, never uses the `release` environment and
+   never creates a release; the `publish` job runs only for tag pushes. A manual run with
+   `dry_run=false` fails: publishing is only done by pushing a tag. Run it through
+   [Run the full checks before tagging](#run-the-full-checks-before-tagging) before you push a
+   tag.
 5. Confirm the published release:
 
    ```sh
