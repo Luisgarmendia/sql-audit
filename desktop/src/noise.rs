@@ -644,6 +644,7 @@ impl Draft {
         for field in draft.form.fields.iter_mut().step_by(2).take(values.len()) {
             field.choices = vec![field.value.clone()];
         }
+        draft.form.set_active(1);
         draft
     }
 
@@ -1270,6 +1271,29 @@ mod combined_tests {
         assert_eq!(draft.len(), 1);
         assert_eq!(draft.conditions().unwrap(), [cond("principal", "sa")]);
         assert_eq!(draft.instance(), None);
+    }
+
+    #[test]
+    fn keyboard_focus_skips_the_fields_that_cannot_be_edited() {
+        fn tab(draft: &mut Draft, shift: bool) -> usize {
+            draft.form.handle_key("tab", shift, false, false, || None);
+            draft.form.active
+        }
+        // Editing: the scope (2) of a one-criterion rule is fixed.
+        let rule = parse_rules(br#"[{"id":"r","field":"principal","pattern":"sa"}]"#)
+            .unwrap()
+            .remove(0);
+        let mut draft = Draft::edit(&rule);
+        assert_eq!(draft.form.active, 1);
+        assert_eq!(tab(&mut draft, false), 3);
+        assert_eq!(tab(&mut draft, true), 1);
+        // From an event the field of every value is fixed too.
+        let mut draft = Draft::from_event(&event_values(&event("{}")), scopes(), None);
+        assert_eq!(draft.form.active, 1);
+        assert_eq!(tab(&mut draft, false), 3);
+        assert_eq!(tab(&mut draft, true), 1);
+        let note = draft.len() * 2 + 1;
+        assert_eq!(tab(&mut draft, true), note);
     }
 
     #[test]

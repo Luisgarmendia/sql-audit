@@ -9572,8 +9572,9 @@ fn fact_item(
         "outcome" => theme().danger,
         _ => theme().text,
     };
-    let mut label_row = div().flex().items_center().gap(px(6.0)).child(
+    let mut label_row = div().flex().flex_wrap().items_center().gap(px(6.0)).child(
         div()
+            .min_w_0()
             .text_size(px(9.5))
             .text_color(rgb(theme().faint))
             .child(event_field_label(field).to_uppercase()),
@@ -9600,6 +9601,7 @@ fn fact_item(
         .gap(px(2.0))
         .flex_1()
         .min_w_0()
+        .overflow_hidden()
         .child(label_row)
         .child(
             div()
@@ -9789,6 +9791,7 @@ fn render_event_detail(
                     .gap(px(2.0))
                     .flex_1()
                     .min_w_0()
+                    .overflow_hidden()
                     .child(
                         div()
                             .text_size(px(9.5))
@@ -9822,6 +9825,7 @@ fn render_event_detail(
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(px(6.0))
@@ -11364,6 +11368,45 @@ fn settings_row(label: &str, value: String) -> Div {
 }
 
 fn view_header(title: &str, subtitle: String, hint: &str) -> Div {
+    header_row(title, subtitle).child(
+        div()
+            .flex_shrink(1.0)
+            .min_w_0()
+            .truncate()
+            .text_size(px(10.5))
+            .text_color(rgb(theme().faint))
+            .child(hint.to_string()),
+    )
+}
+
+/// Like [`view_header`], showing whole hints only: each ` · ` part wraps as a
+/// unit and the lines below the first are clipped, so put the most useful
+/// first. The subtitle is not cut to make room for them.
+fn view_header_fitted(title: &str, subtitle: String, hint: &str) -> Div {
+    let hints = hint.split(" · ").enumerate().map(|(index, part)| {
+        let separator = if index == 0 { "" } else { "· " };
+        div().flex_none().child(format!("{separator}{part}"))
+    });
+    header_row(title, subtitle).child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .h(px(16.0))
+            .overflow_hidden()
+            .flex()
+            .flex_wrap()
+            .justify_end()
+            .gap_x(px(6.0))
+            .whitespace_nowrap()
+            .line_height(px(16.0))
+            .text_size(px(10.5))
+            .text_color(rgb(theme().faint))
+            .children(hints),
+    )
+}
+
+/// Title and subtitle of a view header; the caller adds the hints.
+fn header_row(title: &str, subtitle: String) -> Div {
     div()
         .flex()
         .items_baseline()
@@ -11391,15 +11434,6 @@ fn view_header(title: &str, subtitle: String, hint: &str) -> Div {
                         .truncate()
                         .child(subtitle),
                 ),
-        )
-        .child(
-            div()
-                .flex_shrink(1.0)
-                .min_w_0()
-                .truncate()
-                .text_size(px(10.5))
-                .text_color(rgb(theme().faint))
-                .child(hint.to_string()),
         )
 }
 

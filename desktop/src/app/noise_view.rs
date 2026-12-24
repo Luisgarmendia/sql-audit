@@ -950,13 +950,13 @@ impl ControlPlane {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(view_header(
+            .child(view_header_fitted(
                 "RUIDO / EXCLUSIONES",
                 format!(
                     "{scope_label} · últimas {} · {rules_count} reglas",
                     self.noise.range.key()
                 ),
-                "i ámbito · t rango · Tab panel · x/Enter excluir · n nueva regla · m editar · r actualizar",
+                "x/Enter excluir · n nueva regla · m editar · Tab panel · i ámbito · t rango · r actualizar",
             ))
             .child(controls)
             .child(
@@ -1395,6 +1395,17 @@ impl ControlPlane {
         let open = self.dropdown.is_open_for(picker);
         let active = draft.form.active == index;
         let value = draft.form.value(index).to_string();
+        // A fixed value is plain text: it takes no focus and offers nothing.
+        if draft.form.fields.get(index).is_some_and(|f| f.is_fixed()) {
+            return div()
+                .h(px(26.0))
+                .px(px(9.0))
+                .flex()
+                .items_center()
+                .text_size(px(11.0))
+                .text_color(rgb(theme().muted))
+                .child(div().min_w_0().truncate().child(value));
+        }
         let control = div()
             .id(SharedString::from(format!("noise-form-choice-{index}")))
             .flex()
@@ -1551,11 +1562,7 @@ impl ControlPlane {
                 ))
                 .into_any_element(),
         );
-        let scope = if draft.editing.is_some() {
-            line(draft.form.value(rows * 2).to_string(), theme().muted)
-        } else {
-            self.render_noise_choice(draft, rows * 2, cx).w(px(260.0))
-        };
+        let scope = self.render_noise_choice(draft, rows * 2, cx).w(px(260.0));
         children.push(
             row_box()
                 .child(label("Ámbito"))
@@ -1668,10 +1675,10 @@ impl ControlPlane {
             .flex_1()
             .min_h_0()
             .max_w(px(860.0))
-            .child(view_header(
+            .child(view_header_fitted(
                 title,
                 "Se excluye solo si se cumplen TODOS los criterios".to_string(),
-                "Tab/↑↓ campo · ←/→ opción · Av/Re Pág desplazar · Enter guardar · Esc cancelar",
+                "Enter guardar · Esc cancelar · Tab/↑↓ campo · ←/→ opción · Av/Re Pág desplazar",
             ))
             .child(div().flex_none().pb(px(4.0)).child(line(
                 "Los eventos excluidos no se guardan y no se pueden recuperar. El nombre de máquina lo envía el programa cliente y se puede falsificar: no lo uses como único criterio para una cuenta de confianza. La dirección IP es otro campo.".to_string(),
