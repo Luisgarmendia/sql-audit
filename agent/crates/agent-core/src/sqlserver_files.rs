@@ -27,8 +27,7 @@ const QUIET_MS: i64 = 10 * 60 * 1000;
 const RECHECK_MS: i64 = 60 * 60 * 1000;
 /// An ignored file that keeps changing is not asked about more often.
 const IGNORED_RECHECK_MS: i64 = 60 * 1000;
-/// How long a file must be missing from the listings before it is reported, or
-/// stay smaller before it counts as another file under the same name.
+/// How long a file must be missing from the listings before it is reported.
 const GONE_MS: i64 = 60 * 1000;
 /// How long the position of a file that is missing is remembered: listings can
 /// be short, and forgetting a position sends its rows again.
@@ -171,35 +170,19 @@ fn adopt(
 
 /// What a listed file's state becomes before anything is read: everything that
 /// may mean there is more in it wakes it.
+///
+/// Size and times only ever wake a file; no position is discarded for them. SQL
+/// Server truncates a preallocated file when it closes it, so smaller does not
+/// mean another file, and a name carries the audit and the time it was created,
+/// so it is not used twice.
 fn wake(state: &mut FileState, named: bool, facts: Option<&Facts>, now: i64) {
-    let pair = state.facts.as_ref().zip(facts);
-    // A late answer can show a smaller size for a moment; it cannot show
-    // another creation time.
-    if pair.is_some_and(|(old, new)| new.size < old.size) {
-        state.shrunk.get_or_insert(now);
-    } else {
-        state.shrunk = None;
-    }
-    let replaced = pair.is_some_and(|(old, new)| new.created != old.created)
-        || state
-            .shrunk
-            .is_some_and(|since| now.saturating_sub(since) >= GONE_MS);
-    if replaced {
-        // The name holds another file now: its positions mean nothing.
-        *state = FileState::default();
-    }
     let changed = state.facts.as_ref().is_some_and(|old| Some(old) != facts);
     let since = now.saturating_sub(state.checked.unwrap_or(0));
     match state.stage {
         Stage::Finished if named || changed || (since >= RECHECK_MS && state.has_position()) => {
             state.stage = Stage::Open;
         }
-        Stage::Ignored if named => {
-            *state = FileState {
-                stage: Stage::Open,
-                ..FileState::default()
-            };
-        }
+        Stage::Ignored if named => state.stage = Stage::Open,
         Stage::Ignored if (changed && since >= IGNORED_RECHECK_MS) || since >= RECHECK_MS => {
             state.stage = Stage::Unidentified;
         }
@@ -210,9 +193,7 @@ fn wake(state: &mut FileState, named: bool, facts: Option<&Facts>, now: i64) {
         }
         _ => {}
     }
-    // While shrunk, the larger facts stay: they are what the shrink is measured
-    // against.
-    if facts.is_some() && state.shrunk.is_none() {
+    if facts.is_some() {
         state.facts = facts.cloned();
     }
 }
@@ -436,8 +417,6 @@ impl Tracker {
         // alone: it is read again if it comes back.
         let due = |file: &str, state: &FileState| match state.stage {
             _ if state.missing.is_some() && !named(file) => false,
-            // Smaller than it was: wait to see whether it is another file.
-            _ if state.shrunk.is_some() => false,
             Stage::Open => true,
             Stage::Closing => started.saturating_sub(state.checked.unwrap_or(0)) >= QUIET_MS,
             _ => false,
