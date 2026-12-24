@@ -103,10 +103,32 @@ the control plane re-stamps `received_at` in
 | `sequence_no` | `uint64` | Ordering and dedup key within an instance | Starts at the cursor's sequence; incremented only for emitted events | `sqlserver.rs:build_batch` |
 | `raw` | `string` | Original row as JSON | Object with `event_time` (`%Y-%m-%dT%H:%M:%S%.9f`), `action_id`, `class_type`, `succeeded`, `session_id`, `server_principal_name`, `database_name`, `schema_name`, `object_name`, `client_ip`, `statement` (untruncated), `additional_information`, `file_name`, `audit_file_offset`, `sequence_number`; when the server reports them, `sequence_group_id` (lowercase hex) and `connection_id` | `normalize` |
 | `application_name` | `optional string` | Client application | Absent when blank | `normalize` |
-| `statement` | `optional string` | Statement text | At most 4096 UTF-8 bytes, cut on a character boundary; ` [truncated]` appended only when cut; absent when the engine gave none | `normalize` (`truncate_statement`) |
+| `statement` | `optional string` | Statement text | At most 12,000 UTF-8 bytes (a full record of 4,000 UTF-16 units), cut on a character boundary, never trimmed; ` [truncated]` appended only when cut; absent when the engine gave none | `normalize` (`truncate_statement`) |
 
 Storage adds the same event to `audit_events` (`store.Event`,
 `control-plane/internal/store/store.go`). Deduplication uses the primary key
+### Text is read as bytes; unreadable records
+
+SQL Server cuts values at UTF-16 units, so a column can end in half a surrogate pair.
+The agent reads every text column as `varbinary` and decodes it, putting U+FFFD where
+the text is not valid UTF-16. For `statement`, `raw` keeps the cut half as
+`statement_head_surrogate` / `statement_tail_surrogate` (four hex digits) so the control
+plane can join the two parts into the original character. A lone half that was in the
+original statement stays U+FFFD: the event text cannot carry it.
+
+A record never blocks the ones after it:
+
+- A value that cannot be converted leaves its column out. The event is sent with
+  `raw.unreadable` listing the columns, a statement of `[unreadable audit record: ...]`
+  when none could be read, and action `UNREADABLE_RECORD` when the action is unknown.
+  Category exclusions of the agent do not drop it.
+- A result the driver cannot decode is read again one row at a time, then only the
+  position and action of the row (`raw.unreadable` is `["record"]`).
+- Connection, TLS and SQL Server errors (permissions included) are retried as before.
+
+The agent logs each unreadable record and reports their count since it started as the
+audit path's error, which the console shows until the agent restarts.
+
 ### Split records and connections
 
 SQL Server writes one long audit record as several rows that share
@@ -180,7 +202,7 @@ therefore count as accepted duplicates rather than errors
   still advance the cursor position (`sqlserver.rs:build_batch`).
 - `statement` is capped in UTF-8 **bytes**, not characters, and the cut moves
   back to the previous character boundary; the marker is appended after the cap,
-  so a truncated statement is at most 4108 bytes (`truncate_statement`). `raw`
+  so a truncated statement is at most 12,012 bytes (`truncate_statement`). `raw`
   keeps the full statement.
 - Exclusion rules are applied in SQL Server before rows leave it, so an
   excluded row never becomes an `AuditEvent`

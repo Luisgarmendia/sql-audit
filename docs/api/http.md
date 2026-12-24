@@ -172,9 +172,13 @@ is only populated on the event list endpoints (`GET /api/events` and
 fields plus the additive `parts` and `joined_statement`, reconstructed at read
 time from the stored events (`EventParts`, `control-plane/internal/store/event_parts.go`).
 `parts` is `[{id, sequence_no, statement, is_this}]` in order: the events of
-the requested event's statement, with `is_this` true for the requested one. `joined_statement` is their statements
-joined by `"\n"`, bounded to 64 parts and 256 KiB; a single-part statement
-returns one element and `joined_statement` equal to `statement`. It is 404
+the requested event's statement, with `is_this` true for the requested one.
+`joined_statement` is their statements concatenated with nothing between them, as SQL
+Server split them (a character cut in two between parts is put back together),
+bounded to 64 parts and 256 KiB; a single-part statement returns one element and
+`joined_statement` equal to its `statement`. Each part's `statement` and the joined
+text come from `raw.statement` when present, so events whose column an older agent
+cut show the whole text. It is 404
 `{"error":"event not found"}` when the ID is unknown (`handler.go:458`), and 404
 `{"error":"not found"}` for an empty or nested ID (`handler.go:451-455`).
 

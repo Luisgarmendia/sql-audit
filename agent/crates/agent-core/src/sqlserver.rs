@@ -30,24 +30,35 @@ const IDLE_LOG_INTERVAL: Duration = Duration::from_secs(60);
 const PEEK_MAX_PAGES: usize = 100;
 
 /// Columns that exist in every supported SQL Server version, always selected.
-/// `statement` and `additional_information` are read as `nvarchar(max)` but cut to
-/// [`STATEMENT_READ_CHARS`] characters: `normalize` marks the cut (`[truncated]`) and a
-/// row never carries more text than the event can keep.
+///
+/// Every text column is read as its UTF-16 bytes (`varbinary`) and decoded here:
+/// SQL Server cuts values at UTF-16 units, so one can end in half a surrogate
+/// pair, which the driver rejects for the whole result when read as text.
+/// `statement` and `additional_information` are cut to [`STATEMENT_READ_CHARS`]
+/// characters, more than one record holds.
 const BASE_COLUMNS: &str = "SELECT TOP (@P2) \
     CAST(event_time AS datetime2(7)) AS event_time, \
-    CAST(action_id AS nvarchar(8)) AS action_id, \
-    CAST(class_type AS nvarchar(8)) AS class_type, \
+    CAST(CAST(action_id AS nvarchar(8)) AS varbinary(max)) AS action_id, \
+    CAST(CAST(class_type AS nvarchar(8)) AS varbinary(max)) AS class_type, \
     CAST(succeeded AS bit) AS succeeded, \
     CAST(session_id AS int) AS session_id, \
-    CAST(server_principal_name AS nvarchar(256)) AS server_principal_name, \
-    CAST(database_name AS nvarchar(256)) AS database_name, \
-    CAST(schema_name AS nvarchar(256)) AS schema_name, \
-    CAST(object_name AS nvarchar(256)) AS object_name, \
-    CAST(client_ip AS nvarchar(128)) AS client_ip, \
-    CAST(application_name AS nvarchar(256)) AS application_name, \
-    LEFT(CAST(statement AS nvarchar(max)), {READ_CHARS}) AS statement, \
-    LEFT(CAST(additional_information AS nvarchar(max)), {READ_CHARS}) AS additional_information, \
-    CAST(file_name AS nvarchar(520)) AS file_name, \
+    CAST(CAST(server_principal_name AS nvarchar(256)) AS varbinary(max)) AS server_principal_name, \
+    CAST(CAST(database_name AS nvarchar(256)) AS varbinary(max)) AS database_name, \
+    CAST(CAST(schema_name AS nvarchar(256)) AS varbinary(max)) AS schema_name, \
+    CAST(CAST(object_name AS nvarchar(256)) AS varbinary(max)) AS object_name, \
+    CAST(CAST(client_ip AS nvarchar(128)) AS varbinary(max)) AS client_ip, \
+    CAST(CAST(application_name AS nvarchar(256)) AS varbinary(max)) AS application_name, \
+    CAST(LEFT(CAST(statement AS nvarchar(max)), {READ_CHARS}) AS varbinary(max)) AS statement, \
+    CAST(LEFT(CAST(additional_information AS nvarchar(max)), {READ_CHARS}) AS varbinary(max)) AS additional_information, \
+    CAST(CAST(file_name AS nvarchar(520)) AS varbinary(max)) AS file_name, \
+    CAST(audit_file_offset AS bigint) AS audit_file_offset, \
+    CAST(sequence_number AS bigint) AS sequence_number";
+
+/// The columns of a [`Shape::Minimal`] read.
+const MINIMAL_COLUMNS: &str = "SELECT TOP (@P2) \
+    CAST(event_time AS datetime2(7)) AS event_time, \
+    CAST(CAST(action_id AS nvarchar(8)) AS varbinary(max)) AS action_id, \
+    CAST(CAST(file_name AS nvarchar(520)) AS varbinary(max)) AS file_name, \
     CAST(audit_file_offset AS bigint) AS audit_file_offset, \
     CAST(sequence_number AS bigint) AS sequence_number";
 
@@ -62,7 +73,7 @@ struct ExtraColumn {
 const EXTRA_COLUMNS: &[ExtraColumn] = &[
     ExtraColumn {
         name: "session_server_principal_name",
-        expr: "CAST(session_server_principal_name AS nvarchar(256))",
+        expr: "CAST(CAST(session_server_principal_name AS nvarchar(256)) AS varbinary(max))",
     },
     ExtraColumn {
         name: "server_principal_sid",
@@ -70,15 +81,15 @@ const EXTRA_COLUMNS: &[ExtraColumn] = &[
     },
     ExtraColumn {
         name: "database_principal_name",
-        expr: "CAST(database_principal_name AS nvarchar(256))",
+        expr: "CAST(CAST(database_principal_name AS nvarchar(256)) AS varbinary(max))",
     },
     ExtraColumn {
         name: "target_server_principal_name",
-        expr: "CAST(target_server_principal_name AS nvarchar(256))",
+        expr: "CAST(CAST(target_server_principal_name AS nvarchar(256)) AS varbinary(max))",
     },
     ExtraColumn {
         name: "target_database_principal_name",
-        expr: "CAST(target_database_principal_name AS nvarchar(256))",
+        expr: "CAST(CAST(target_database_principal_name AS nvarchar(256)) AS varbinary(max))",
     },
     ExtraColumn {
         name: "permission_bitmask",
@@ -106,7 +117,7 @@ const EXTRA_COLUMNS: &[ExtraColumn] = &[
     },
     ExtraColumn {
         name: "host_name",
-        expr: "CAST(host_name AS nvarchar(256))",
+        expr: "CAST(CAST(host_name AS nvarchar(256)) AS varbinary(max))",
     },
     ExtraColumn {
         name: "sequence_group_id",
@@ -114,7 +125,7 @@ const EXTRA_COLUMNS: &[ExtraColumn] = &[
     },
     ExtraColumn {
         name: "connection_id",
-        expr: "CAST(connection_id AS nvarchar(36))",
+        expr: "CAST(CAST(connection_id AS nvarchar(36)) AS varbinary(max))",
     },
 ];
 
@@ -234,12 +245,31 @@ fn files_clause(has_cursor: bool, incremental: bool) -> &'static str {
 /// The SQL of one poll: rows after the cursor (when `has_cursor`) that are in
 /// `categories` and pass every `exclusions` predicate, in cursor order. `incremental`
 /// reads from the cursor's file onward (needs `has_cursor`); otherwise every file is read.
+#[cfg(test)]
 fn poll_sql(
     categories: &[Category],
     has_cursor: bool,
     incremental: bool,
     exclusions: &[String],
     columns: &AuditColumns,
+) -> String {
+    poll_sql_shaped(
+        categories,
+        has_cursor,
+        incremental,
+        exclusions,
+        columns,
+        Shape::Full,
+    )
+}
+
+fn poll_sql_shaped(
+    categories: &[Category],
+    has_cursor: bool,
+    incremental: bool,
+    exclusions: &[String],
+    columns: &AuditColumns,
+    shape: Shape,
 ) -> String {
     let files = files_clause(has_cursor, incremental);
     let mut conditions = Vec::new();
@@ -253,7 +283,11 @@ fn poll_sql(
     } else {
         format!(" WHERE {}", conditions.join(" AND "))
     };
-    format!("{}{files}{filter}{ORDER}", select_list(columns))
+    let select = match shape {
+        Shape::Full => select_list(columns),
+        Shape::Minimal => MINIMAL_COLUMNS.to_string(),
+    };
+    format!("{select}{files}{filter}{ORDER}")
 }
 
 /// The newest record position seen in `files` (no category or exclusion filter: this is
@@ -262,7 +296,7 @@ fn newest_sql(files: &str) -> String {
     format!(
         "SELECT TOP (1) \
     CAST(event_time AS datetime2(7)) AS event_time, \
-    CAST(file_name AS nvarchar(520)) AS file_name, \
+    CAST(CAST(file_name AS nvarchar(520)) AS varbinary(max)) AS file_name, \
     CAST(audit_file_offset AS bigint) AS audit_file_offset, \
     CAST(sequence_number AS bigint) AS sequence_number\
     {files} \
@@ -301,12 +335,27 @@ fn advance_scan(next: &mut Cursor, newest: Option<&Position>, page_full: bool) -
     }
 }
 
+/// Normalizes a page and moves the cursor past what is known to be read.
+fn settle(
+    cursor: &Cursor,
+    page: &Page,
+    instance_id: &str,
+    categories: &[Category],
+) -> (Cursor, Vec<AuditEvent>) {
+    let (mut next, events) = build_batch(cursor, &page.rows, instance_id, categories);
+    advance_scan(&mut next, page.newest.as_ref(), page.full);
+    (next, events)
+}
+
 /// Rows of one poll plus the newest position seen right before it (with a cursor only).
 struct Page {
     rows: Vec<AuditRow>,
+    /// More rows may follow: the page reached the limit it was read with.
+    full: bool,
     newest: Option<Position>,
 }
-const NEWEST_FILE: &str = "SELECT TOP (1) CAST(file_name AS nvarchar(520)) AS file_name \
+const NEWEST_FILE: &str =
+    "SELECT TOP (1) CAST(CAST(file_name AS nvarchar(520)) AS varbinary(max)) AS file_name \
     FROM sys.fn_get_audit_file(@P1, DEFAULT, DEFAULT) \
     ORDER BY event_time DESC, file_name DESC, audit_file_offset DESC";
 const FILE_ROWS: &str =
@@ -522,7 +571,10 @@ async fn run_batch(
     })
     .await
     .map_err(|_| "query timed out".to_string())?
-    .map_err(|e| format!("query: {e}"))
+    .map_err(|e| {
+        let bad_row = if is_row_error(&e) { ROW_ERROR } else { "" };
+        format!("{bad_row}query: {e}")
+    })
 }
 
 fn read_position(r: &Row) -> Result<Position, String> {
@@ -531,7 +583,7 @@ fn read_position(r: &Row) -> Result<Position, String> {
             .try_get("event_time")
             .map_err(|e| format!("column event_time: {e}"))?
             .ok_or("event_time is null")?,
-        file_name: text(r, "file_name")?.unwrap_or_default(),
+        file_name: wide_text(r, "file_name")?.unwrap_or_default(),
         offset: r
             .try_get("audit_file_offset")
             .map_err(|e| format!("column audit_file_offset: {e}"))?
@@ -703,10 +755,43 @@ impl SqlServerSource {
     /// rolled away) the poll falls back to reading every file and warns once.
     async fn rows_after(&mut self, cursor: &Cursor, limit: usize) -> Result<Page, String> {
         let started = Instant::now();
+        let mut attempt = (limit, Shape::Full);
+        let result = loop {
+            match self.read_after(cursor, attempt).await {
+                Err(e) if e.starts_with(ROW_ERROR) => {
+                    // A decoding failure can leave the stream unusable.
+                    self.client = None;
+                    let Some(next) = next_attempt(attempt) else {
+                        break Err(e);
+                    };
+                    tracing::warn!(
+                        instance_id = %self.cfg.instance_id,
+                        error = %self.redact(&e),
+                        cursor = %cursor.describe(),
+                        rows = next.0,
+                        minimal = next.1 == Shape::Minimal,
+                        "an audit row cannot be decoded; reading past it"
+                    );
+                    attempt = next;
+                    if let Err(e) = self.connect().await {
+                        break Err(e);
+                    }
+                }
+                other => break other,
+            }
+        };
+        self.last_query = started.elapsed();
+        result
+    }
+
+    async fn read_after(
+        &mut self,
+        cursor: &Cursor,
+        (limit, shape): (usize, Shape),
+    ) -> Result<Page, String> {
         let incremental = cursor.last.is_some();
-        let first = self.run_poll(cursor, limit, incremental).await;
-        let result = match first {
-            Err(e) if incremental && !is_transport_error(&e) => {
+        match self.run_poll(cursor, limit, incremental, shape).await {
+            Err(e) if incremental && !is_transport_error(&e) && !e.starts_with(ROW_ERROR) => {
                 if !self.fallback_logged {
                     self.fallback_logged = true;
                     tracing::warn!(
@@ -716,12 +801,10 @@ impl SqlServerSource {
                         "incremental audit read failed (cursor file gone?); reading all files"
                     );
                 }
-                self.run_poll(cursor, limit, false).await
+                self.run_poll(cursor, limit, false, shape).await
             }
             other => other,
-        };
-        self.last_query = started.elapsed();
-        result
+        }
     }
 
     async fn run_poll(
@@ -729,6 +812,7 @@ impl SqlServerSource {
         cursor: &Cursor,
         limit: usize,
         incremental: bool,
+        shape: Shape,
     ) -> Result<Page, String> {
         let rules = self.exclusions.get();
         let has_cursor = cursor.last.is_some();
@@ -772,12 +856,13 @@ impl SqlServerSource {
             },
         };
         let limit = i64::try_from(limit.max(1)).unwrap_or(i64::MAX);
-        let mut sql = poll_sql(
+        let mut sql = poll_sql_shaped(
             &categories,
             has_cursor,
             incremental,
             &predicates.sql,
             &columns,
+            shape,
         );
         if has_cursor {
             // Same round trip: the newest position is read before the poll, so rows
@@ -818,10 +903,21 @@ impl SqlServerSource {
             .next()
             .unwrap_or_default()
             .iter()
-            .map(read_row)
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|row| {
+                let mut read = read_row(|name| {
+                    row.cells()
+                        .find(|(column, _)| column.name() == name)
+                        .map(|(_, data)| data)
+                });
+                if shape == Shape::Minimal {
+                    read.unreadable.push("record");
+                }
+                read
+            })
+            .collect::<Vec<_>>();
+        let full = page_was_full(rows.len(), usize::try_from(limit).unwrap_or(usize::MAX));
 
-        Ok(Page { rows, newest })
+        Ok(Page { rows, full, newest })
     }
 
     async fn fetch(&mut self) -> Result<Page, String> {
@@ -859,19 +955,18 @@ impl SqlServerSource {
                 .await
                 .map_err(|e| fail(self, e))?;
             queries.push(self.last_query);
-            let rows = page.rows;
-            let more = page_was_full(rows.len(), self.cfg.batch_size);
+            let more = page.full;
+            let rows = &page.rows;
             if rows.is_empty() {
                 advance_scan(&mut cursor, page.newest.as_ref(), false);
                 break;
             }
-            let (mut next, batch) = build_batch(
+            let (next, batch) = settle(
                 &cursor,
-                &rows,
+                &page,
                 &self.cfg.instance_id,
                 &self.active_categories(),
             );
-            advance_scan(&mut next, page.newest.as_ref(), more);
             read += rows.len();
             filtered += rows.len() - batch.len();
             events.extend(batch);
@@ -1116,7 +1211,11 @@ async fn read_audit_files(
     let mut query = Query::new(NEWEST_FILE);
     query.bind(audit_path);
     let rows = run_query(client, query).await?;
-    let Some(file) = rows.first().map(|r| text(r, "file_name")).transpose()? else {
+    let Some(file) = rows
+        .first()
+        .map(|r| wide_text(r, "file_name"))
+        .transpose()?
+    else {
         return Ok(AuditFiles {
             total_rows,
             newest_file: None,
@@ -1144,16 +1243,46 @@ fn build_batch(
     let mut events = Vec::with_capacity(rows.len());
     for row in rows {
         let (category, _) = classify(row.action_id.as_deref(), row.class_type.as_deref());
-        if category_selected(categories, category) {
+        // A row without a readable position cannot move the scan; the rows
+        // after it do.
+        let placed = !row.unreadable.iter().any(|column| {
+            matches!(
+                *column,
+                "event_time" | "file_name" | "audit_file_offset" | "sequence_number"
+            )
+        });
+        // An unreadable row is never filtered out: what it was is not known.
+        if !row.unreadable.is_empty() || category_selected(categories, category) {
             next.sequence += 1;
+            let mut timed;
+            let mut row = row;
+            if row.unreadable.contains(&"event_time") {
+                timed = row.clone();
+                timed.event_time = next
+                    .last
+                    .as_ref()
+                    .map_or_else(Default::default, |p| p.event_time);
+                row = &timed;
+            }
+            if !row.unreadable.is_empty() {
+                tracing::warn!(
+                    instance_id,
+                    file = row.file_name.as_deref().unwrap_or(""),
+                    offset = row.audit_file_offset,
+                    columns = %row.unreadable.join(", "),
+                    "audit record not read in full; sent marked as unreadable"
+                );
+            }
             events.push(normalize(row, instance_id, next.sequence));
         }
-        next.last = Some(Position {
-            event_time: row.event_time,
-            file_name: row.file_name.clone().unwrap_or_default(),
-            offset: row.audit_file_offset,
-            row_seq: row.sequence_number,
-        });
+        if placed {
+            next.last = Some(Position {
+                event_time: row.event_time,
+                file_name: row.file_name.clone().unwrap_or_default(),
+                offset: row.audit_file_offset,
+                row_seq: row.sequence_number,
+            });
+        }
     }
     (next, events)
 }
@@ -1174,71 +1303,146 @@ async fn detect_columns(client: &mut Client<Compat<TcpStream>>) -> Result<AuditC
     Ok(AuditColumns::from_names(names))
 }
 
-/// Value of an optional column: `None` when the row has no such column (the server
-/// does not provide it) or the value is NULL.
-fn extra<'a, T: tiberius::FromSql<'a>>(row: &'a Row, col: &str) -> Result<Option<T>, String> {
-    if !row.columns().iter().any(|c| c.name() == col) {
-        return Ok(None);
+/// A text column read as `varbinary`: the text, with U+FFFD for what is not valid
+/// UTF-16, and the surrogate halves it starts and ends with.
+fn decode_utf16(bytes: &[u8]) -> (String, Option<u16>, Option<u16>) {
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+    (
+        String::from_utf16_lossy(&units),
+        units
+            .first()
+            .copied()
+            .filter(|u| (0xDC00..=0xDFFF).contains(u)),
+        units
+            .last()
+            .copied()
+            .filter(|u| (0xD800..=0xDBFF).contains(u)),
+    )
+}
+
+fn wide_text(row: &Row, col: &str) -> Result<Option<String>, String> {
+    row.try_get::<&[u8], _>(col)
+        .map(|v| v.map(|bytes| decode_utf16(bytes).0))
+        .map_err(|e| format!("column {col}: {e}"))
+}
+
+/// The values of one row. A column the server does not provide, or a NULL, is
+/// `None`; so is a value that cannot be converted, which is noted.
+struct Cells<F> {
+    cell: F,
+    unreadable: Vec<&'static str>,
+}
+
+impl<'a, F: Fn(&str) -> Option<&'a tiberius::ColumnData<'static>>> Cells<F> {
+    fn value<T: tiberius::FromSql<'a>>(&mut self, column: &'static str) -> Option<T> {
+        match (self.cell)(column).map(T::from_sql)? {
+            Ok(value) => value,
+            Err(_) => {
+                self.unreadable.push(column);
+                None
+            }
+        }
     }
-    row.try_get(col).map_err(|e| format!("column {col}: {e}"))
+
+    fn text(&mut self, column: &'static str) -> Option<String> {
+        self.value::<&[u8]>(column).map(|b| decode_utf16(b).0)
+    }
+
+    fn bytes(&mut self, column: &'static str) -> Option<Vec<u8>> {
+        self.value::<&[u8]>(column).map(<[u8]>::to_vec)
+    }
 }
 
-fn extra_text(row: &Row, col: &str) -> Result<Option<String>, String> {
-    Ok(extra::<&str>(row, col)?.map(str::to_string))
+/// One audit row. It never fails: what cannot be read is listed in
+/// `unreadable` and the rest is kept.
+fn read_row<'a>(cell: impl Fn(&str) -> Option<&'a tiberius::ColumnData<'static>>) -> AuditRow {
+    let mut cells = Cells {
+        cell,
+        unreadable: Vec::new(),
+    };
+    let event_time = cells.value("event_time").unwrap_or_else(|| {
+        cells.unreadable.push("event_time");
+        Default::default()
+    });
+    let mut row = AuditRow {
+        event_time,
+        session_server_principal_name: cells.text("session_server_principal_name"),
+        server_principal_sid: cells.bytes("server_principal_sid"),
+        database_principal_name: cells.text("database_principal_name"),
+        target_server_principal_name: cells.text("target_server_principal_name"),
+        target_database_principal_name: cells.text("target_database_principal_name"),
+        permission_bitmask: cells.bytes("permission_bitmask"),
+        is_column_permission: cells.value("is_column_permission"),
+        transaction_id: cells.value("transaction_id"),
+        affected_rows: cells.value("affected_rows"),
+        response_rows: cells.value("response_rows"),
+        duration_milliseconds: cells.value("duration_milliseconds"),
+        sequence_group_id: cells.bytes("sequence_group_id"),
+        connection_id: cells.text("connection_id"),
+        host_name: cells.text("host_name"),
+        action_id: cells.text("action_id"),
+        class_type: cells.text("class_type"),
+        succeeded: cells.value("succeeded").unwrap_or(false),
+        session_id: cells.value("session_id"),
+        server_principal_name: cells.text("server_principal_name"),
+        database_name: cells.text("database_name"),
+        schema_name: cells.text("schema_name"),
+        object_name: cells.text("object_name"),
+        client_ip: cells.text("client_ip"),
+        application_name: cells.text("application_name"),
+        additional_information: cells.text("additional_information"),
+        file_name: cells.text("file_name"),
+        audit_file_offset: cells.value("audit_file_offset").unwrap_or(0),
+        sequence_number: cells.value("sequence_number").unwrap_or(0),
+        ..Default::default()
+    };
+    if let Some(bytes) = cells.value::<&[u8]>("statement") {
+        let (statement, head, tail) = decode_utf16(bytes);
+        row.statement = Some(statement);
+        row.statement_head_surrogate = head;
+        row.statement_tail_surrogate = tail;
+    }
+    row.unreadable = cells.unreadable;
+    row
 }
 
-fn extra_bytes(row: &Row, col: &str) -> Result<Option<Vec<u8>>, String> {
-    Ok(extra::<&[u8]>(row, col)?.map(<[u8]>::to_vec))
+/// What a poll selects: everything, or only where a row is and its action, to get
+/// past a row the full read cannot decode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    Full,
+    Minimal,
 }
 
-fn read_row(row: &Row) -> Result<AuditRow, String> {
-    let err = |c: &str, e: tiberius::error::Error| format!("column {c}: {e}");
-    Ok(AuditRow {
-        session_server_principal_name: extra_text(row, "session_server_principal_name")?,
-        server_principal_sid: extra_bytes(row, "server_principal_sid")?,
-        database_principal_name: extra_text(row, "database_principal_name")?,
-        target_server_principal_name: extra_text(row, "target_server_principal_name")?,
-        target_database_principal_name: extra_text(row, "target_database_principal_name")?,
-        permission_bitmask: extra_bytes(row, "permission_bitmask")?,
-        is_column_permission: extra(row, "is_column_permission")?,
-        transaction_id: extra(row, "transaction_id")?,
-        affected_rows: extra(row, "affected_rows")?,
-        response_rows: extra(row, "response_rows")?,
-        duration_milliseconds: extra(row, "duration_milliseconds")?,
-        host_name: extra_text(row, "host_name")?,
-        sequence_group_id: extra_bytes(row, "sequence_group_id")?,
-        connection_id: extra_text(row, "connection_id")?,
-        event_time: row
-            .try_get("event_time")
-            .map_err(|e| err("event_time", e))?
-            .ok_or("event_time is null")?,
-        action_id: text(row, "action_id")?,
-        class_type: text(row, "class_type")?,
-        succeeded: row
-            .try_get("succeeded")
-            .map_err(|e| err("succeeded", e))?
-            .unwrap_or(false),
-        session_id: row
-            .try_get("session_id")
-            .map_err(|e| err("session_id", e))?,
-        server_principal_name: text(row, "server_principal_name")?,
-        database_name: text(row, "database_name")?,
-        schema_name: text(row, "schema_name")?,
-        object_name: text(row, "object_name")?,
-        client_ip: text(row, "client_ip")?,
-        application_name: text(row, "application_name")?,
-        statement: text(row, "statement")?,
-        additional_information: text(row, "additional_information")?,
-        file_name: text(row, "file_name")?,
-        audit_file_offset: row
-            .try_get("audit_file_offset")
-            .map_err(|e| err("audit_file_offset", e))?
-            .unwrap_or(0),
-        sequence_number: row
-            .try_get("sequence_number")
-            .map_err(|e| err("sequence_number", e))?
-            .unwrap_or(0),
-    })
+/// Marks the error of a result that was received but could not be decoded.
+const ROW_ERROR: &str = "undecodable row: ";
+
+/// How to read again after a result could not be decoded: one row at a time,
+/// then only where that row is and its action. `None` when even that fails.
+fn next_attempt((limit, shape): (usize, Shape)) -> Option<(usize, Shape)> {
+    match shape {
+        Shape::Full if limit > 1 => Some((1, Shape::Full)),
+        Shape::Full => Some((1, Shape::Minimal)),
+        Shape::Minimal => None,
+    }
+}
+
+/// Whether a query failed on the content of what it returned. Connection, TLS and
+/// SQL Server errors (permissions among them) are retried as they are.
+fn is_row_error(error: &tiberius::error::Error) -> bool {
+    use tiberius::error::Error;
+    matches!(
+        error,
+        Error::Utf8
+            | Error::Utf16
+            | Error::ParseInt(_)
+            | Error::Conversion(_)
+            | Error::Encoding(_)
+            | Error::Protocol(_)
+    )
 }
 
 /// Timeouts and dropped connections: retrying with a full scan would not help.
@@ -1292,17 +1496,19 @@ impl Source for SqlServerSource {
                     self.record_poll(&page);
                     self.backoff = BACKOFF_INITIAL;
                     self.pattern_hint_logged = false;
-                    let rows = page.rows;
-                    let (mut next, events) = build_batch(
+                    let rows = &page.rows;
+                    let unreadable = rows.iter().filter(|r| !r.unreadable.is_empty()).count();
+                    if let (Some(health), true) = (&self.health, unreadable > 0) {
+                        health.record_unreadable(
+                            &self.cfg.audit_path,
+                            u64::try_from(unreadable).unwrap_or(u64::MAX),
+                        );
+                    }
+                    let (next, events) = settle(
                         &self.cursor,
-                        &rows,
+                        &page,
                         &self.cfg.instance_id,
                         &self.active_categories(),
-                    );
-                    advance_scan(
-                        &mut next,
-                        page.newest.as_ref(),
-                        page_was_full(rows.len(), self.cfg.batch_size),
                     );
                     self.polls += 1;
                     self.last_idle_log = Instant::now();
@@ -1317,7 +1523,7 @@ impl Source for SqlServerSource {
                     );
                     if events.is_empty() {
                         // Everything was filtered out: move past it without emitting.
-                        let more = page_was_full(rows.len(), self.cfg.batch_size);
+                        let more = page.full;
                         next.save(&self.cfg.state_path)?;
                         self.cursor = next;
                         if !more {
@@ -1435,7 +1641,9 @@ mod tests {
         let sql = poll_sql(&[], false, false, &[], &AuditColumns::default());
         assert!(!sql.contains("nvarchar(4000)"), "{sql}");
         assert!(
-            sql.contains("LEFT(CAST(statement AS nvarchar(max)), 4097) AS statement"),
+            sql.contains(
+                "CAST(LEFT(CAST(statement AS nvarchar(max)), 12001) AS varbinary(max)) AS statement"
+            ),
             "{sql}"
         );
         assert!(sql.contains("AS additional_information"), "{sql}");
@@ -1484,7 +1692,9 @@ mod tests {
             "{sql}"
         );
         assert!(
-            sql.contains("CAST(connection_id AS nvarchar(36)) AS connection_id"),
+            sql.contains(
+                "CAST(CAST(connection_id AS nvarchar(36)) AS varbinary(max)) AS connection_id"
+            ),
             "{sql}"
         );
         assert!(sql.ends_with(ORDER));
@@ -2111,3 +2321,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "sqlserver_rows_tests.rs"]
+mod rows_tests;

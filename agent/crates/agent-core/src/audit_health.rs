@@ -48,6 +48,8 @@ pub struct PathObservation {
     pub newest: Option<NaiveDateTime>,
     /// Error code (when SQL Server gave one) and message of the last failed poll.
     pub error: Option<(Option<i32>, String)>,
+    /// Records sent marked as unreadable since the agent started.
+    pub unreadable: u64,
 }
 
 /// Per-path poll results, written by the sources and read by the heartbeat.
@@ -71,6 +73,13 @@ impl SharedPollHealth {
     pub fn record_error(&self, path: &str, message: &str) {
         let error = (parse_error_code(message), truncate(message));
         self.lock().entry(path.to_string()).or_default().error = Some(error);
+    }
+
+    /// `count` records of `path` were sent marked as unreadable.
+    pub fn record_unreadable(&self, path: &str, count: u64) {
+        let mut map = self.lock();
+        let entry = map.entry(path.to_string()).or_default();
+        entry.unreadable = entry.unreadable.saturating_add(count);
     }
 
     /// Drops the paths that are no longer read.
@@ -213,6 +222,15 @@ pub fn build_health(
                 Err(reason) => {
                     error = error.or_else(|| Some((None, truncate(reason))));
                 }
+            }
+            if error.is_none() && obs.unreadable > 0 {
+                error = Some((
+                    None,
+                    format!(
+                        "{} audit record(s) could not be read in full; sent marked as unreadable",
+                        obs.unreadable
+                    ),
+                ));
             }
             if let Some((code, message)) = error {
                 health.last_error_code = code;
@@ -502,6 +520,21 @@ mod tests {
     }
 
     #[test]
+    fn unreadable_records_stay_counted_in_the_path_health() {
+        let health = SharedPollHealth::default();
+        health.record_unreadable("p", 1);
+        health.record_unreadable("p", 2);
+        health.record_poll("p", None);
+        let observed = health.snapshot();
+        let sql = Ok(linux_catalog(&[]));
+        let built = build_health(&observed, &sql, at(10, 0, 0));
+        assert_eq!(
+            built[0].last_error_message.as_deref(),
+            Some("3 audit record(s) could not be read in full; sent marked as unreadable")
+        );
+    }
+
+    #[test]
     fn linux_health_uses_root_and_omits_disk_without_a_posix_mount() {
         let obs = BTreeMap::from([(LINUX_PATH.to_string(), PathObservation::default())]);
         let root_only = build_health(&obs, &Ok(linux_catalog(&[("/", 42)])), at(10, 0, 0));
@@ -519,6 +552,7 @@ mod tests {
         let obs = observed(PathObservation {
             newest: Some(at(10, 0, 0)),
             error: None,
+            unreadable: 0,
         });
         let health = build_health(&obs, &Ok(catalog()), at(10, 5, 30));
         assert_eq!(health.len(), 1);
