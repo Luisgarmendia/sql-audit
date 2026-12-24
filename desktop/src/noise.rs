@@ -5,23 +5,25 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 
-use crate::api::{self, encode_query_value, DashRange, TlsConfig};
+use crate::api::{self, encode_query_value, DashRange, Event, TlsConfig};
 use crate::format;
+use crate::inputs::{MiniField, MiniForm};
 
 /// Longest pattern the control plane accepts (characters).
 pub const MAX_PATTERN_LEN: usize = 256;
 const TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Exclusion fields as `(api key, label)`, in suggestion display order.
-pub const FIELDS: [(&str, &str); 6] = [
+pub const FIELDS: [(&str, &str); 7] = [
     ("principal", "Principal"),
     ("action", "Acción"),
     ("application", "Aplicación"),
     ("database", "Base de datos"),
-    ("client_host", "Host cliente"),
+    ("host_name", "Máquina"),
+    ("client_host", "Dirección IP"),
     ("object", "Objeto"),
 ];
 
@@ -107,8 +109,21 @@ pub struct ExclusionRule {
     pub scope: String,
     #[serde(default)]
     pub instance_id: Option<String>,
+    /// Empty when the rule has several conditions.
+    #[serde(default)]
     pub field: String,
+    #[serde(default)]
     pub pattern: String,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub conditions: Vec<Condition>,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+    #[serde(default)]
+    pub created_by: String,
+    #[serde(default)]
+    pub updated_by: String,
     #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
@@ -175,6 +190,16 @@ pub struct Preview {
     pub range: String,
     #[serde(default, deserialize_with = "null_to_empty_vec")]
     pub samples: Vec<PreviewSample>,
+    /// What each condition matches on its own.
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub conditions: Vec<ConditionCount>,
+    /// The newest events the rule would have hidden.
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub events: Vec<PreviewEvent>,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub warnings: Vec<Warning>,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub alarm_rules: Vec<AlarmLoss>,
 }
 
 impl Preview {
@@ -251,16 +276,543 @@ fn validate_field(field: &str) -> Result<(), String> {
     }
 }
 
+/// One criterion of a rule; an event is excluded only when all of them match.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Condition {
+    pub field: String,
+    pub pattern: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ConditionCount {
+    pub field: String,
+    pub pattern: String,
+    #[serde(default)]
+    pub matched: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct PreviewEvent {
+    #[serde(default)]
+    pub occurred_at: String,
+    #[serde(default)]
+    pub action: String,
+    #[serde(default)]
+    pub principal: String,
+    #[serde(default)]
+    pub success: Option<bool>,
+    #[serde(default)]
+    pub database_name: Option<String>,
+    #[serde(default)]
+    pub object_name: Option<String>,
+    #[serde(default)]
+    pub client_host: Option<String>,
+    #[serde(default)]
+    pub application_name: Option<String>,
+    #[serde(default)]
+    pub host_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Warning {
+    pub code: String,
+    #[serde(default)]
+    pub count: i64,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub accounts: Vec<String>,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub fields: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct AlarmLoss {
+    pub name: String,
+    #[serde(default)]
+    pub events: i64,
+}
+
+/// The word a condition on `field` is read with.
+pub fn condition_word(field: &str) -> &str {
+    match field {
+        "principal" => "Usuario",
+        "database" => "Base",
+        "host_name" => "Máquina",
+        "client_host" => "Dirección IP",
+        "application" => "Aplicación",
+        "action" => "Acción",
+        "object" => "Objeto",
+        other => other,
+    }
+}
+
+/// Order the fields are offered in (rule form and "Excluir…" on an event).
+const CONDITION_FIELDS: [&str; 7] = [
+    "principal",
+    "database",
+    "host_name",
+    "client_host",
+    "application",
+    "action",
+    "object",
+];
+
+/// The value an exact pattern stands for; `None` when it has wildcards.
+fn literal_value(pattern: &str) -> Option<String> {
+    let mut out = String::with_capacity(pattern.len());
+    let mut rest = pattern;
+    while let Some(c) = rest.chars().next() {
+        if let Some((token, value)) = [("[*]", '*'), ("[?]", '?'), ("[[]", '[')]
+            .into_iter()
+            .find(|(token, _)| rest.starts_with(token))
+        {
+            out.push(value);
+            rest = &rest[token.len()..];
+            continue;
+        }
+        if matches!(c, '*' | '?') {
+            return None;
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    Some(out)
+}
+
+/// `Usuario es X`, or `Usuario coincide con svc_*` for a pattern.
+pub fn condition_text(condition: &Condition) -> String {
+    let word = condition_word(&condition.field);
+    match literal_value(&condition.pattern) {
+        Some(value) => format!("{word} es {value}"),
+        None => format!("{word} coincide con {}", condition.pattern),
+    }
+}
+
+/// The rule in plain words: `Usuario es X y Base es Y`.
+pub fn read_back(conditions: &[Condition]) -> String {
+    conditions
+        .iter()
+        .map(condition_text)
+        .collect::<Vec<_>>()
+        .join(" y ")
+}
+
+impl ExclusionRule {
+    pub fn all_conditions(&self) -> Vec<Condition> {
+        if !self.conditions.is_empty() {
+            return self.conditions.clone();
+        }
+        vec![Condition {
+            field: self.field.clone(),
+            pattern: self.pattern.clone(),
+        }]
+    }
+
+    /// Who created and last changed the rule, in the platform zone.
+    pub fn history_line(&self) -> String {
+        let entry = |verb: &str, who: &str, at: &str| {
+            let who = if who.is_empty() {
+                String::new()
+            } else {
+                format!(" por {who}")
+            };
+            format!("{verb}{who} el {}", format::format_exact(at))
+        };
+        let mut parts = Vec::new();
+        if !self.created_at.is_empty() {
+            parts.push(entry("Creada", &self.created_by, &self.created_at));
+        }
+        if !self.updated_at.is_empty() && self.updated_at != self.created_at {
+            parts.push(entry("modificada", &self.updated_by, &self.updated_at));
+        }
+        parts.join(" · ")
+    }
+}
+
+impl Warning {
+    pub fn text(&self) -> String {
+        let count = format::format_count(self.count);
+        match self.code.as_str() {
+            "failed_logins" => format!("Ocultaría {count} inicios de sesión fallidos."),
+            "permission_changes" => format!("Ocultaría {count} cambios de permisos."),
+            "audit_changes" => format!("Ocultaría {count} cambios de la configuración de auditoría."),
+            "admin_account" => format!(
+                "Ocultaría todo lo que hace la cuenta administradora {} ({count} eventos de esa cuenta).",
+                self.accounts.join(", ")
+            ),
+            "matches_any_value" => format!(
+                "El criterio sobre {} coincide con cualquier valor ({count} eventos).",
+                self.fields
+                    .iter()
+                    .map(|field| condition_word(field))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            code => format!("Advertencia {code} ({count} eventos)."),
+        }
+    }
+}
+
+impl PreviewEvent {
+    pub fn line(&self) -> String {
+        let mut parts = vec![
+            format::format_exact(&self.occurred_at),
+            self.principal.clone(),
+            if self.success == Some(false) {
+                format!("{} (fallido)", self.action)
+            } else {
+                self.action.clone()
+            },
+        ];
+        for (label, value) in [
+            ("base", &self.database_name),
+            ("objeto", &self.object_name),
+            ("IP", &self.client_host),
+            ("máquina", &self.host_name),
+            ("app", &self.application_name),
+        ] {
+            if let Some(value) = value.as_deref().filter(|v| !v.is_empty()) {
+                parts.push(format!("{label} {value}"));
+            }
+        }
+        parts.join(" · ")
+    }
+}
+
+impl Preview {
+    /// Everything that needs a second confirmation, in plain words.
+    pub fn notices(&self) -> Vec<String> {
+        self.warnings
+            .iter()
+            .map(Warning::text)
+            .chain(self.alarm_rules.iter().map(|alarm| {
+                format!(
+                    "La alarma «{}» perdería {} eventos.",
+                    alarm.name,
+                    format::format_count(alarm.events)
+                )
+            }))
+            .collect()
+    }
+}
+
+/// The control plane's condition limit in plain words; other errors as is.
+pub fn plain_error(message: String) -> String {
+    let Some((_, detail)) = message.split_once("too many exclusion conditions") else {
+        return message;
+    };
+    let numbers: Vec<&str> = detail
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .collect();
+    match numbers[..] {
+        [used, max, free, needs] => format!(
+            "No hay sitio para esta regla: las reglas activas ya usan {used} de {max} criterios, quedan {free} y esta regla necesita {needs}."
+        ),
+        _ => "No hay sitio para esta regla: las reglas activas ya usan todos los criterios disponibles.".to_string(),
+    }
+}
+
+/// The values an event offers to exclude it by; absent ones are left out.
+pub fn event_values(event: &Event) -> Vec<(&'static str, String)> {
+    let host_name = serde_json::from_str::<Value>(&event.raw)
+        .ok()
+        .and_then(|raw| raw.get("host_name")?.as_str().map(str::to_string));
+    CONDITION_FIELDS
+        .iter()
+        .filter_map(|&field| {
+            let value = match field {
+                "principal" => Some(event.principal.clone()),
+                "database" => event.database_name.clone(),
+                "host_name" => host_name.clone(),
+                "client_host" => event.client_host.clone(),
+                "application" => event.application_name.clone(),
+                "action" => Some(event.action.clone()),
+                _ => event.object_name.clone(),
+            };
+            value.filter(|v| !v.is_empty()).map(|v| (field, v))
+        })
+        .collect()
+}
+
+pub enum PreviewState {
+    Loading,
+    Ready(Preview),
+    Failed(String),
+}
+
+struct DraftRow {
+    /// `None` for a row that always applies; a value offered by an event is
+    /// ticked or not.
+    tick: Option<bool>,
+    /// Pattern the row was opened with: kept byte for byte if untouched.
+    original: String,
+}
+
+/// What pressing "save" leads to.
+#[derive(Debug, PartialEq)]
+pub enum SaveStep {
+    /// The rule has warnings: show them and ask again.
+    Confirm(Vec<String>),
+    Send(Value),
+}
+
+/// The rule being written. The form holds `[field, pattern]` for every
+/// condition, then the scope and the note.
+pub struct Draft {
+    pub form: MiniForm,
+    rows: Vec<DraftRow>,
+    /// Id of the saved rule being edited.
+    pub editing: Option<String>,
+    /// Criteria of that rule as saved.
+    saved: Vec<Condition>,
+    pub preview: Option<PreviewState>,
+    pub seq: u64,
+    pub confirm: Vec<String>,
+}
+
+pub const ALL_INSTANCES: &str = "todas las instancias";
+
+fn condition_fields(field: &str, pattern: &str) -> [MiniField; 2] {
+    let choices = CONDITION_FIELDS
+        .iter()
+        .map(|key| condition_word(key).to_string())
+        .collect();
+    [
+        MiniField::choice("Campo", condition_word(field), choices),
+        MiniField::text("Patrón", pattern).with_hint("valor exacto · * y ? como comodines"),
+    ]
+}
+
+impl Draft {
+    fn build(
+        rows: Vec<(&str, String, Option<bool>)>,
+        scopes: Vec<String>,
+        scope: &str,
+        note: &str,
+    ) -> Self {
+        let mut fields = Vec::new();
+        let mut meta = Vec::new();
+        for (field, pattern, tick) in rows {
+            fields.extend(condition_fields(field, &pattern));
+            meta.push(DraftRow {
+                tick,
+                original: pattern,
+            });
+        }
+        fields.push(MiniField::choice("Ámbito", scope, scopes));
+        fields.push(MiniField::text("Nota", note).with_hint("opcional"));
+        Self {
+            form: MiniForm::new(fields),
+            rows: meta,
+            editing: None,
+            saved: Vec::new(),
+            preview: None,
+            seq: 0,
+            confirm: Vec::new(),
+        }
+    }
+
+    /// A new rule starting from `conditions` (one empty criterion when none).
+    pub fn new(conditions: &[Condition], scopes: Vec<String>, scope: Option<&str>) -> Self {
+        let mut rows: Vec<(&str, String, Option<bool>)> = conditions
+            .iter()
+            .map(|c| (c.field.as_str(), c.pattern.clone(), None))
+            .collect();
+        if rows.is_empty() {
+            rows.push(("principal", String::new(), None));
+        }
+        let mut draft = Self::build(rows, scopes, scope.unwrap_or(ALL_INSTANCES), "");
+        draft.form.set_active(1);
+        draft
+    }
+
+    /// The values of an event as a tick list, user and database preselected.
+    pub fn from_event(
+        values: &[(&'static str, String)],
+        scopes: Vec<String>,
+        scope: Option<&str>,
+    ) -> Self {
+        let rows = values
+            .iter()
+            .map(|(field, value)| {
+                let ticked = matches!(*field, "principal" | "database");
+                (*field, exact_pattern(value), Some(ticked))
+            })
+            .collect();
+        let mut draft = Self::build(rows, scopes, scope.unwrap_or(ALL_INSTANCES), "");
+        // Each value belongs to its field: only the tick can change.
+        for field in draft.form.fields.iter_mut().step_by(2).take(values.len()) {
+            field.choices = vec![field.value.clone()];
+        }
+        draft
+    }
+
+    /// Editing a saved rule; its scope cannot change.
+    pub fn edit(rule: &ExclusionRule) -> Self {
+        let conditions = rule.all_conditions();
+        let rows = conditions
+            .iter()
+            .map(|c| (c.field.as_str(), c.pattern.clone(), None))
+            .collect();
+        let scope = match (rule.scope.as_str(), &rule.instance_id) {
+            ("instance", Some(id)) => id.clone(),
+            _ => ALL_INSTANCES.to_string(),
+        };
+        let mut draft = Self::build(rows, vec![scope.clone()], &scope, &rule.note);
+        draft.editing = Some(rule.id.clone());
+        draft.saved = conditions;
+        draft.form.set_active(1);
+        draft
+    }
+
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn tick(&self, row: usize) -> Option<bool> {
+        self.rows.get(row).and_then(|row| row.tick)
+    }
+
+    pub fn toggle_tick(&mut self, row: usize) {
+        if let Some(tick) = self.rows.get_mut(row).and_then(|row| row.tick.as_mut()) {
+            *tick = !*tick;
+            self.confirm.clear();
+        }
+    }
+
+    pub fn add_condition(&mut self) {
+        let at = self.rows.len() * 2;
+        self.form
+            .fields
+            .splice(at..at, condition_fields("principal", ""));
+        self.rows.push(DraftRow {
+            tick: None,
+            original: String::new(),
+        });
+        self.form.set_active(at + 1);
+        self.confirm.clear();
+    }
+
+    /// Removes one condition; the last one stays.
+    pub fn remove_condition(&mut self, row: usize) {
+        if self.rows.len() < 2 || row >= self.rows.len() {
+            return;
+        }
+        self.rows.remove(row);
+        self.form.fields.drain(row * 2..row * 2 + 2);
+        self.form.set_active(row.min(self.rows.len() - 1) * 2 + 1);
+        self.confirm.clear();
+    }
+
+    pub fn instance(&self) -> Option<String> {
+        let value = self.form.value(self.rows.len() * 2);
+        (value != ALL_INSTANCES).then(|| value.to_string())
+    }
+
+    pub fn note(&self) -> &str {
+        self.form.value(self.rows.len() * 2 + 1)
+    }
+
+    /// The criteria that will be saved.
+    pub fn conditions(&self) -> Result<Vec<Condition>, String> {
+        let mut out: Vec<Condition> = Vec::new();
+        for (index, row) in self.rows.iter().enumerate() {
+            if row.tick == Some(false) {
+                continue;
+            }
+            let word = self.form.value(index * 2);
+            let field = CONDITION_FIELDS
+                .into_iter()
+                .find(|key| condition_word(key) == word)
+                .unwrap_or(word);
+            let mut pattern = self.form.value(index * 2 + 1);
+            if pattern != row.original {
+                pattern = pattern.trim();
+            }
+            let condition = Condition {
+                field: field.to_string(),
+                pattern: pattern.to_string(),
+            };
+            validate_condition(&condition)
+                .map_err(|err| format!("Criterio {}: {err}", index + 1))?;
+            if out.contains(&condition) {
+                return Err(format!("Criterio {}: está repetido", index + 1));
+            }
+            out.push(condition);
+        }
+        if out.is_empty() {
+            return Err("Marca al menos un criterio".to_string());
+        }
+        Ok(out)
+    }
+
+    /// Starts preview number `seq` and returns its request, if the rule is
+    /// complete enough to ask.
+    pub fn request_preview(&mut self, seq: u64, range: DashRange) -> Option<Value> {
+        self.seq = seq;
+        self.confirm.clear();
+        let body = self
+            .conditions()
+            .and_then(|c| preview_body(&c, self.instance().as_deref(), range))
+            .ok();
+        self.preview = body.is_some().then_some(PreviewState::Loading);
+        body
+    }
+
+    /// Takes an answer only if it is the one still awaited.
+    pub fn apply_preview(&mut self, seq: u64, state: PreviewState) {
+        if self.seq == seq && self.preview.is_some() {
+            self.preview = Some(state);
+        }
+    }
+
+    pub fn save(&mut self) -> Result<SaveStep, String> {
+        let conditions = self.conditions()?;
+        if self.editing.is_some() && conditions == self.saved {
+            return Ok(SaveStep::Send(json!({ "note": self.note().trim() })));
+        }
+        let notices = match &self.preview {
+            Some(PreviewState::Ready(preview)) => preview.notices(),
+            Some(PreviewState::Failed(message)) => vec![format!(
+                "No se pudo comprobar el impacto de la regla: {message}"
+            )],
+            _ => return Err("Espera a la vista previa antes de guardar".to_string()),
+        };
+        if !notices.is_empty() && self.confirm != notices {
+            self.confirm = notices.clone();
+            return Ok(SaveStep::Confirm(notices));
+        }
+        match self.editing {
+            Some(_) => Ok(SaveStep::Send(update_body(&conditions, self.note())?)),
+            None => Ok(SaveStep::Send(create_body(
+                self.instance().as_deref(),
+                &conditions,
+                self.note(),
+            )?)),
+        }
+    }
+}
+
+fn validate_condition(condition: &Condition) -> Result<(), String> {
+    validate_field(&condition.field)?;
+    validate_pattern(&condition.pattern)
+}
+
+fn validate_conditions(conditions: &[Condition]) -> Result<(), String> {
+    if conditions.is_empty() {
+        return Err("La regla necesita al menos un criterio".to_string());
+    }
+    conditions.iter().try_for_each(validate_condition)
+}
+
 /// Body of `POST /api/exclusions`. `instance` `None` means a global rule.
 pub fn create_body(
     instance: Option<&str>,
-    field: &str,
-    pattern: &str,
+    conditions: &[Condition],
     note: &str,
 ) -> Result<Value, String> {
-    validate_field(field)?;
-    validate_pattern(pattern)?;
-    let mut body = json!({ "field": field, "pattern": pattern });
+    validate_conditions(conditions)?;
+    let mut body = json!({ "conditions": conditions });
     match instance.map(str::trim).filter(|id| !id.is_empty()) {
         Some(id) => {
             body["scope"] = json!("instance");
@@ -275,16 +827,20 @@ pub fn create_body(
     Ok(body)
 }
 
+/// Body of `PATCH /api/exclusions/{id}` when the rule is edited.
+pub fn update_body(conditions: &[Condition], note: &str) -> Result<Value, String> {
+    validate_conditions(conditions)?;
+    Ok(json!({ "conditions": conditions, "note": note.trim() }))
+}
+
 /// Body of `POST /api/exclusions/preview`.
 pub fn preview_body(
-    field: &str,
-    pattern: &str,
+    conditions: &[Condition],
     instance: Option<&str>,
     range: DashRange,
 ) -> Result<Value, String> {
-    validate_field(field)?;
-    validate_pattern(pattern)?;
-    let mut body = json!({ "field": field, "pattern": pattern, "range": range.key() });
+    validate_conditions(conditions)?;
+    let mut body = json!({ "conditions": conditions, "range": range.key() });
     if let Some(id) = instance.map(str::trim).filter(|id| !id.is_empty()) {
         body["instance_id"] = json!(id);
     }
@@ -387,6 +943,25 @@ pub fn create_rule(base: &str, token: &str, tls: &TlsConfig, body: &Value) -> Re
         tls,
         "POST",
         "/api/exclusions",
+        Some(body),
+        TIMEOUT,
+    )
+    .map(|_| ())
+}
+
+pub fn update_rule(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    id: &str,
+    body: &Value,
+) -> Result<(), String> {
+    api::send_request(
+        base,
+        token,
+        tls,
+        "PATCH",
+        &rule_path(id),
         Some(body),
         TIMEOUT,
     )
@@ -513,60 +1088,6 @@ mod tests {
     }
 
     #[test]
-    fn create_body_global_instance_and_note() {
-        let global = create_body(None, "principal", "sa", "  ").unwrap();
-        assert_eq!(
-            global,
-            json!({"scope":"global","field":"principal","pattern":"sa"})
-        );
-        let inst = create_body(Some("sql-01"), "client_host", "10.*", " noisy ").unwrap();
-        assert_eq!(
-            inst,
-            json!({"scope":"instance","instance_id":"sql-01","field":"client_host","pattern":"10.*","note":"noisy"})
-        );
-        assert_eq!(
-            create_body(Some("  "), "object", "x", "").unwrap()["scope"],
-            "global"
-        );
-    }
-
-    #[test]
-    fn create_body_validates_field_and_pattern() {
-        assert_eq!(
-            create_body(None, "nope", "x", "").unwrap_err(),
-            "Campo desconocido \"nope\""
-        );
-        assert_eq!(
-            create_body(None, "action", "  ", "").unwrap_err(),
-            "El patrón no puede estar vacío"
-        );
-        assert_eq!(
-            create_body(None, "action", "a\nb", "").unwrap_err(),
-            "El patrón no puede contener caracteres de control"
-        );
-        assert_eq!(
-            create_body(None, "action", &"x".repeat(257), "").unwrap_err(),
-            "El patrón no puede superar 256 caracteres"
-        );
-        assert!(create_body(None, "action", &"x".repeat(256), "").is_ok());
-    }
-
-    #[test]
-    fn preview_body_carries_range_and_instance() {
-        let body = preview_body("database", "tempdb", Some("sql-01"), DashRange::Last7d).unwrap();
-        assert_eq!(
-            body,
-            json!({"field":"database","pattern":"tempdb","range":"7d","instance_id":"sql-01"})
-        );
-        let all = preview_body("database", "tempdb", None, DashRange::Last24h).unwrap();
-        assert_eq!(
-            all,
-            json!({"field":"database","pattern":"tempdb","range":"24h"})
-        );
-        assert!(preview_body("database", "", None, DashRange::Last24h).is_err());
-    }
-
-    #[test]
     fn paths_encode_instances() {
         assert_eq!(rules_path(None), "/api/exclusions");
         assert_eq!(rules_path(Some("a b")), "/api/exclusions?instance=a%20b");
@@ -583,9 +1104,10 @@ mod tests {
 
     #[test]
     fn field_labels_cover_every_suggestion_field() {
-        assert_eq!(field_label("client_host"), "Host cliente");
+        assert_eq!(field_label("client_host"), "Dirección IP");
+        assert_eq!(field_label("host_name"), "Máquina");
         assert_eq!(field_label("other"), "other");
-        assert_eq!(FIELDS.len(), 6);
+        assert_eq!(FIELDS.len(), 7);
     }
 }
 
@@ -629,5 +1151,237 @@ mod layout_tests {
         assert_eq!(server_side_reminder(&rules[1..]), None);
         assert_eq!(server_side_reminder(&[]), None);
         assert!(SERVER_SIDE_REMINDER.contains("script"));
+    }
+}
+
+#[cfg(test)]
+mod combined_tests {
+    use super::*;
+
+    fn cond(field: &str, pattern: &str) -> Condition {
+        Condition {
+            field: field.into(),
+            pattern: pattern.into(),
+        }
+    }
+
+    fn event(raw: &str) -> Event {
+        Event {
+            id: "e".into(),
+            occurred_at: "2026-03-05T14:30:10Z".into(),
+            received_at: String::new(),
+            instance_id: "sql-01".into(),
+            database_name: Some("Sales".into()),
+            engine: "sqlserver".into(),
+            category: "ddl".into(),
+            action: "SELECT".into(),
+            principal: "dom\\a*".into(),
+            client_host: Some(String::new()),
+            object_name: None,
+            application_name: Some("SSMS".into()),
+            statement: None,
+            success: true,
+            severity: "info".into(),
+            session_id: String::new(),
+            sequence_no: 0,
+            raw: raw.into(),
+        }
+    }
+
+    fn scopes() -> Vec<String> {
+        vec![ALL_INSTANCES.into(), "sql-01".into()]
+    }
+
+    fn ready(json: &str) -> PreviewState {
+        PreviewState::Ready(parse_preview(json.as_bytes()).unwrap())
+    }
+
+    #[test]
+    fn rule_reads_back_in_plain_words() {
+        assert_eq!(
+            read_back(&[
+                cond("principal", "X"),
+                cond("database", "Y"),
+                cond("host_name", "Z")
+            ]),
+            "Usuario es X y Base es Y y Máquina es Z"
+        );
+        assert_eq!(
+            read_back(&[cond("client_host", "10.*"), cond("object", "a[*]")]),
+            "Dirección IP coincide con 10.* y Objeto es a*"
+        );
+    }
+
+    #[test]
+    fn event_offers_only_present_values_with_user_and_database_ticked() {
+        let values = event_values(&event(r#"{"host_name":"WS01"}"#));
+        let fields: Vec<&str> = values.iter().map(|(f, _)| *f).collect();
+        assert_eq!(
+            fields,
+            [
+                "principal",
+                "database",
+                "host_name",
+                "application",
+                "action"
+            ]
+        );
+        let draft = Draft::from_event(&values, scopes(), Some("sql-01"));
+        assert_eq!(
+            (0..draft.len()).map(|i| draft.tick(i)).collect::<Vec<_>>(),
+            [
+                Some(true),
+                Some(true),
+                Some(false),
+                Some(false),
+                Some(false)
+            ]
+        );
+        // Literal values are escaped.
+        assert_eq!(
+            draft.conditions().unwrap(),
+            [cond("principal", "dom\\a[*]"), cond("database", "Sales")]
+        );
+        assert_eq!(draft.instance().as_deref(), Some("sql-01"));
+        assert_eq!(draft.form.fields[0].choices, ["Usuario"]);
+        assert!(!event_values(&event("x")).iter().any(|v| v.0 == "host_name"));
+    }
+
+    #[test]
+    fn conditions_are_added_removed_and_validated() {
+        let mut draft = Draft::new(&[], scopes(), None);
+        assert_eq!(
+            draft.conditions().unwrap_err(),
+            "Criterio 1: El patrón no puede estar vacío"
+        );
+        assert!(draft.form.fields[1].editor().insert(" sa "));
+        for _ in 0..20 {
+            draft.add_condition();
+        }
+        assert_eq!(draft.len(), 21);
+        assert!(draft.conditions().is_err());
+        while draft.len() > 2 {
+            draft.remove_condition(2);
+        }
+        assert!(draft.form.fields[3].editor().insert("sa"));
+        assert_eq!(draft.conditions().unwrap_err(), "Criterio 2: está repetido");
+        draft.remove_condition(1);
+        draft.remove_condition(0);
+        assert_eq!(draft.len(), 1);
+        assert_eq!(draft.conditions().unwrap(), [cond("principal", "sa")]);
+        assert_eq!(draft.instance(), None);
+    }
+
+    #[test]
+    fn saved_rule_is_edited_with_every_condition_and_its_scope() {
+        let rule = parse_rules(
+            br#"[{"id":"r1","scope":"instance","instance_id":"sql-01","field":"","pattern":"",
+            "conditions":[{"field":"principal","pattern":"a "},{"field":"database","pattern":"d"}],
+            "enabled":true,"note":"n","created_at":"2026-03-05T14:30:10Z","created_by":"ana",
+            "updated_at":"2026-03-06T10:00:00Z","updated_by":"bob"}]"#,
+        )
+        .unwrap()
+        .remove(0);
+        assert_eq!(
+            rule.history_line(),
+            "Creada por ana el 2026-03-05 14:30:10 UTC · modificada por bob el 2026-03-06 10:00:00 UTC"
+        );
+        let mut draft = Draft::edit(&rule);
+        assert_eq!(draft.editing.as_deref(), Some("r1"));
+        assert_eq!(draft.instance().as_deref(), Some("sql-01"));
+        // Untouched criteria are not sent again and need no preview.
+        assert_eq!(draft.save().unwrap(), SaveStep::Send(json!({"note":"n"})));
+        draft.remove_condition(1);
+        draft.request_preview(1, DashRange::Last24h).unwrap();
+        draft.apply_preview(1, ready("{}"));
+        assert_eq!(
+            draft.save().unwrap(),
+            SaveStep::Send(json!({"note":"n","conditions":[{"field":"principal","pattern":"a "}]}))
+        );
+    }
+
+    #[test]
+    fn stale_previews_are_ignored_and_saving_waits() {
+        let mut draft = Draft::new(&[cond("principal", "sa")], scopes(), None);
+        let body = draft.request_preview(1, DashRange::Last7d).unwrap();
+        assert_eq!(
+            body,
+            json!({"conditions":[{"field":"principal","pattern":"sa"}],"range":"7d"})
+        );
+        draft.request_preview(2, DashRange::Last7d).unwrap();
+        draft.apply_preview(1, ready(r#"{"matched":9}"#));
+        assert!(matches!(draft.preview, Some(PreviewState::Loading)));
+        assert_eq!(
+            draft.save().unwrap_err(),
+            "Espera a la vista previa antes de guardar"
+        );
+        draft.apply_preview(2, ready("{}"));
+        assert_eq!(
+            draft.save().unwrap(),
+            SaveStep::Send(
+                json!({"scope":"global","conditions":[{"field":"principal","pattern":"sa"}]})
+            )
+        );
+    }
+
+    #[test]
+    fn warnings_and_alarms_are_plain_words_and_need_a_second_save() {
+        let json = r#"{"matched":3,"conditions":[{"field":"principal","pattern":"sa","matched":7}],
+            "events":[{"occurred_at":"2026-03-05T14:30:10Z","principal":"sa","action":"LOGIN","database_name":null,"host_name":"WS01"}],
+            "warnings":[{"code":"failed_logins","count":2},{"code":"admin_account","count":1,"accounts":["sa"]},
+            {"code":"matches_any_value","count":3,"fields":["database"]}],
+            "alarm_rules":[{"id":"1","name":"Fallos","events":2}]}"#;
+        let preview = parse_preview(json.as_bytes()).unwrap();
+        assert_eq!(preview.conditions[0].matched, 7);
+        assert_eq!(
+            preview.events[0].line(),
+            "2026-03-05 14:30:10 UTC · sa · LOGIN · máquina WS01"
+        );
+        let notices = preview.notices();
+        assert_eq!(notices[0], "Ocultaría 2 inicios de sesión fallidos.");
+        assert_eq!(
+            notices[1],
+            "Ocultaría todo lo que hace la cuenta administradora sa (1 eventos de esa cuenta)."
+        );
+        assert_eq!(
+            notices[2],
+            "El criterio sobre Base coincide con cualquier valor (3 eventos)."
+        );
+        assert_eq!(notices[3], "La alarma «Fallos» perdería 2 eventos.");
+
+        let mut draft = Draft::new(&[cond("principal", "sa")], scopes(), None);
+        draft.request_preview(1, DashRange::Last24h).unwrap();
+        draft.apply_preview(1, ready(json));
+        assert_eq!(draft.save().unwrap(), SaveStep::Confirm(notices));
+        assert!(matches!(draft.save().unwrap(), SaveStep::Send(_)));
+        // Changing the rule asks again.
+        draft.request_preview(2, DashRange::Last24h).unwrap();
+        draft.apply_preview(2, ready(json));
+        assert!(matches!(draft.save().unwrap(), SaveStep::Confirm(_)));
+    }
+
+    #[test]
+    fn condition_limit_is_said_in_plain_words() {
+        let server = "invalid exclusion: too many exclusion conditions for one SQL Server query: 1990 of 2000 are already used by the enabled rules, 10 available, this rule needs 12";
+        assert_eq!(
+            plain_error(server.into()),
+            "No hay sitio para esta regla: las reglas activas ya usan 1990 de 2000 criterios, quedan 10 y esta regla necesita 12."
+        );
+        assert_eq!(plain_error("otro".into()), "otro");
+    }
+
+    #[test]
+    fn bodies_reject_invalid_conditions() {
+        assert!(create_body(None, &[], "").is_err());
+        assert_eq!(
+            create_body(None, &[cond("nope", "x")], "").unwrap_err(),
+            "Campo desconocido \"nope\""
+        );
+        assert!(update_body(&[cond("action", &"x".repeat(257))], "").is_err());
+        assert_eq!(
+            create_body(Some("sql-01"), &[cond("object", "x")], " n ").unwrap(),
+            json!({"scope":"instance","instance_id":"sql-01","note":"n",
+                "conditions":[{"field":"object","pattern":"x"}]})
+        );
     }
 }

@@ -1,7 +1,6 @@
 //! Per-instance SQL scripts center: pick a script, edit its options, generate
 //! the T-SQL, then copy or save it.
 
-use super::noise_view::FormTarget;
 use super::*;
 use crate::inputs::{KeyOutcome, MiniField, MiniForm};
 use crate::scripts::{self, ScriptInfo};
@@ -527,7 +526,6 @@ impl ControlPlane {
                 .child(self.render_mini_fields(
                     &state.form,
                     "script-option",
-                    FormTarget::Script,
                     300.0,
                     cx,
                 ));

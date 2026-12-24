@@ -1034,6 +1034,7 @@ impl ControlPlane {
                         .filter(|state| state.id == event.id),
                     now,
                     &self.detail_scroll,
+                    self.can_mutate(),
                     cx,
                 ));
             }
