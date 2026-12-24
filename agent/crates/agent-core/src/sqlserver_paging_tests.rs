@@ -122,6 +122,10 @@ struct Sim {
     seen: Option<Listing>,
     /// Every poll of the folder takes this long per file read.
     slow_ms: i64,
+    /// RESERVE_DISK_SPACE: a written file is preallocated and truncated on close.
+    reserve: bool,
+    /// Last write of each file, whole seconds.
+    written_at: BTreeMap<String, i64>,
     names: Vec<String>,
 }
 
@@ -668,12 +672,18 @@ impl Folder for Sim {
                 .iter()
                 .map(|(path, blocks)| {
                     let rows: i64 = blocks.iter().map(|(_, r)| r.len() as i64).sum();
+                    let size = match (self.reserve, self.writing.contains(path)) {
+                        (true, true) => 2_097_152,
+                        (true, false) => 1_843_200,
+                        (false, _) => (rows * 100 / 4_096 + 1) * 4_096,
+                    };
                     Listed {
                         path: path.clone(),
                         facts: Some(Facts {
-                            size: rows * 100,
-                            created: "then".into(),
-                            written: rows.to_string(),
+                            size,
+                            // As on Linux.
+                            created: "1601-01-01T00:00:00".into(),
+                            written: self.written_at.get(path).unwrap_or(&0).to_string(),
                         }),
                     }
                 })
@@ -759,6 +769,9 @@ struct Agent {
     /// The last poll left work.
     full: bool,
     warned: Vec<String>,
+    /// Audits whose next file is not created yet.
+    lazy: std::collections::BTreeSet<u64>,
+    clock_of_files: u64,
 }
 
 /// Where the process dies in one poll.
@@ -794,6 +807,8 @@ impl Agent {
             staged: None,
             full: false,
             warned: Vec::new(),
+            lazy: std::collections::BTreeSet::new(),
+            clock_of_files: 0,
         }
     }
 
@@ -814,8 +829,25 @@ impl Agent {
         self.run.sim.writing = self.writing.values().cloned().collect();
     }
 
+    /// SQL Server restarts: no audit has a file until its next record.
+    fn restart_sql(&mut self) {
+        self.lazy.extend(self.writing.keys().copied());
+        self.writing.clear();
+        self.run.sim.writing.clear();
+    }
+
     fn write(&mut self, audit: u64, rows: u64, new_block: bool) {
-        let file = self.writing[&audit].clone();
+        if rows > 0 && self.lazy.remove(&audit) {
+            self.clock_of_files += 13;
+            self.roll(audit, 100_000 + self.clock_of_files);
+        }
+        let Some(file) = self.writing.get(&audit).cloned() else {
+            return;
+        };
+        if rows > 0 {
+            let second = self.run.sim.clock / 1_000;
+            self.run.sim.written_at.insert(file.clone(), second);
+        }
         for i in 0..rows {
             let blocks = self.run.sim.files.get_mut(&file).unwrap();
             if (i == 0 && new_block) || blocks.is_empty() {
@@ -897,14 +929,6 @@ impl Agent {
             .collect();
         ids.sort_unstable();
         ids
-    }
-
-    /// New records in `file`, without any audit writing it.
-    fn write_again(&mut self, file: &str, rows: u64) {
-        let ids: Vec<u64> = (self.next_id..self.next_id + rows).collect();
-        self.next_id += rows;
-        let blocks = self.run.sim.files.get_mut(file).unwrap();
-        blocks.push((3_584, ids.iter().map(|id| row(*id, 1)).collect()));
     }
 
     fn state(&self) -> std::path::PathBuf {
@@ -1787,6 +1811,7 @@ async fn wrong_answers_about_the_folder_never_lose_a_row() {
         let mut rng = Rng(seed);
         let mut agent = Agent::new(1 + usize::try_from(rng.below(8)).unwrap());
         let mut clock = 1_000;
+        agent.run.sim.reserve = rng.below(2) == 0;
         agent.roll(1, clock);
         agent.roll(2, clock + 1);
         agent.step(Crash::No).await;
@@ -1800,6 +1825,9 @@ async fn wrong_answers_about_the_folder_never_lose_a_row() {
             if rng.below(4) == 0 {
                 clock += 11;
                 agent.roll(1 + rng.below(2), clock);
+            }
+            if rng.below(15) == 0 {
+                agent.restart_sql();
             }
             if faulty == 0 {
                 agent.run.sim.fault = if rng.below(3) == 0 {
@@ -1887,24 +1915,25 @@ async fn an_ignored_file_is_told_once() {
 }
 
 #[tokio::test]
-async fn another_file_under_a_known_name_is_read_from_its_start() {
-    let mut agent = Agent::new(10);
+async fn a_file_truncated_when_closed_is_not_read_again() {
+    let mut agent = Agent::new(7);
+    agent.run.sim.reserve = true;
     agent.roll(1, 100);
-    agent.roll(2, 200);
-    agent.write(1, 5, true);
-    agent.write(2, 1, true);
+    agent.write(1, 20, true);
     agent.drain().await;
+    // Rollover: the closed file shrinks from its preallocated size.
+    agent.roll(1, 200);
+    agent.write(1, 20, true);
+    agent.drain().await;
+    // Audit off, then a restart with no file until the first record.
     agent.drop_audit(1);
     agent.drain().await;
-    // Replaced by a shorter file: smaller for longer than a late answer.
-    agent
-        .run
-        .sim
-        .files
-        .get_mut(&audit_file(1, 100))
-        .unwrap()
-        .clear();
-    agent.write_again(&audit_file(1, 100), 2);
+    agent.roll(1, 300);
+    agent.write(1, 3, true);
+    agent.restart_sql();
     agent.drain().await;
-    agent.check("replaced file");
+    agent.clock_of_files = 400;
+    agent.write(1, 3, true);
+    agent.drain().await;
+    agent.check("preallocated files");
 }

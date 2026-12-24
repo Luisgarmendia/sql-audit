@@ -135,6 +135,13 @@ Nothing SQL Server says about the folder can be taken at its word: an answer may
 missing, late or partial. So no answer makes the agent forget a position, and no file is
 closed for good.
 
+Size and times only ever wake a file: a position is never discarded for them. With
+`RESERVE_DISK_SPACE = ON` a file is preallocated, does not grow while written and is
+truncated when closed, and on Linux its creation time says nothing. A file name carries
+the audit's GUID and the time the file was created, so a name is not used twice; a file
+someone overwrites under the same name is read on from the kept position, not from its
+start.
+
 | File | What happens |
 | --- | --- |
 | Written by an audit of this instance | Read, and kept open. |
@@ -143,7 +150,6 @@ closed for good.
 | Known, written by none | Finished when its end is found twice, ten minutes apart, with nothing changed. None is finished while SQL Server names no written file. |
 | Finished | Keeps its position. Read again from there when an audit is said to write it, when its size or times in the listing differ, and hourly. |
 | Ignored | Read if an audit is said to write it; asked again when it changes, and hourly. |
-| Created again under the same name (another creation time, or smaller for a minute) | Read from its start. |
 | Missing from the listing | After a minute, if not finished, a warning in the log and in the path's health; its position is kept for a day. |
 
 A listing that fails or comes back empty, once files have positions of their own, is an
