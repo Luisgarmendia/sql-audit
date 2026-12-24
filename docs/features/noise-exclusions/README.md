@@ -33,3 +33,7 @@ The server's preview, warnings, affected alarm rules and `excluded` badge follow
 the agent's `Latin1_General_CI_AS` comparison, preferring to report more than the
 agent hides. The differences are listed in `docs/api/http.md`, "Where it differs
 from the agent".
+
+A preview reads the newest events first and stops after about 5 seconds. On a
+large range it then answers for the recent part only (`partial`,
+`covered_from`); older events can add warnings.

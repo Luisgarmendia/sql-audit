@@ -142,15 +142,19 @@ type ExclusionAlarmRule struct {
 
 // ExclusionPreview is the effect a rule would have over stored events. Samples
 // are the matched values of a one-condition rule; Events are the newest matched.
+// Partial is set when the time budget ran out: every count then covers only the
+// events since CoveredFrom, which is the start of the range otherwise.
 type ExclusionPreview struct {
-	Matched    int64
-	Total      int64
-	Range      string
-	Samples    []ExclusionSample
-	Conditions []ExclusionConditionCount
-	Events     []Event
-	Warnings   []ExclusionWarning
-	AlarmRules []ExclusionAlarmRule
+	Partial     bool
+	CoveredFrom time.Time
+	Matched     int64
+	Total       int64
+	Range       string
+	Samples     []ExclusionSample
+	Conditions  []ExclusionConditionCount
+	Events      []Event
+	Warnings    []ExclusionWarning
+	AlarmRules  []ExclusionAlarmRule
 }
 
 // ExclusionSuggestion is one noisy value; Excluded is true when an enabled
@@ -425,13 +429,13 @@ func (r ExclusionRule) excludesValue(field, value string, rawIDs ...string) bool
 		return false
 	}
 	if len(rawIDs) == 0 {
-		rawIDs = []string{value}
+		rawIDs = []string{""}
 	}
 	conds := r.AllConditions()
 	for _, id := range rawIDs {
 		for _, c := range conds {
 			combined := len(conds) > 1
-			if !exclusionConditionMatches(c, value, combined) && !(field == "action" && exclusionConditionMatches(c, id, combined)) {
+			if !exclusionConditionMatches(c, value, combined) && !(field == "action" && exclusionConditionMatches(c, actionID(value, id), combined)) {
 				return false
 			}
 		}
@@ -480,7 +484,6 @@ const rawActionID = `CASE
 // maxActionIDLen is the longest action_id SQL Server has.
 const maxActionIDLen = 4
 
-// canMatchActionID reports whether pattern is short enough for an action_id.
 // Readings that expand or drop characters are only for non-ASCII text, which no
 // id is.
 func canMatchActionID(pattern string) bool {
@@ -491,35 +494,6 @@ func canMatchActionID(pattern string) bool {
 		}
 	}
 	return n <= maxActionIDLen
-}
-
-// exclusionConditionSQL is exclusionConditionMatches over audit_events, plus
-// the raw action id. The column comes from exclusionColumns, never from user
-// input.
-func exclusionConditionSQL(c ExclusionCondition, combined bool) (string, []any) {
-	col := exclusionColumns[c.Field]
-	object := "0"
-	if c.Field == "object" {
-		object = "1"
-	}
-	call := exclusionMatchFunc + "(" + object + ", ?, "
-	test, args := call+col+")", []any{c.Pattern}
-	if c.Field == "action" && canMatchActionID(c.Pattern) {
-		test, args = "("+test+" OR "+call+rawActionID+"))", []any{c.Pattern, c.Pattern}
-	}
-	if exclusionNeedsValue(c.Field, combined) {
-		test = "(TRIM(COALESCE(" + col + ", '')) <> '' AND " + test + ")"
-	}
-	return test, args
-}
-
-// joinAnd ANDs parts as a balanced tree: a flat chain of 1000 terms exceeds
-// SQLite's expression depth limit.
-func joinAnd(parts []string) string {
-	if len(parts) == 1 {
-		return parts[0]
-	}
-	return "(" + joinAnd(parts[:len(parts)/2]) + " AND " + joinAnd(parts[len(parts)/2:]) + ")"
 }
 
 const exclusionCols = `id, scope, instance_id, field, pattern, enabled, note, created_at, updated_at, conditions, created_by, updated_by`
@@ -898,133 +872,6 @@ func (s *Store) topValues(ctx context.Context, column, where string, args []any,
 	return out, nil
 }
 
-// exclusionCountBatch is how many conditions one counting query evaluates.
-const exclusionCountBatch = 200
-
-// exclusionPreviewTimeout bounds a preview: its cost grows with the events of
-// the range times the conditions.
-var exclusionPreviewTimeout = 20 * time.Second
-
-// PreviewExclusion reports what a rule (Field and Pattern, or Conditions)
-// would hide among the stored events of the range, scoped to instanceID when
-// non-empty. Matching runs in SQL so events are never loaded. A preview over
-// exclusionPreviewTimeout yields ErrExclusionPreviewTooSlow.
-func (s *Store) PreviewExclusion(ctx context.Context, rule ExclusionRule, instanceID, rng string, now time.Time) (ExclusionPreview, error) {
-	bounded, cancel := context.WithTimeout(ctx, exclusionPreviewTimeout)
-	defer cancel()
-	out, err := s.previewExclusion(bounded, rule, instanceID, rng, now)
-	// The driver reports an interrupted query in its own words, so the deadline
-	// is read from the context.
-	if err != nil && ctx.Err() == nil && errors.Is(bounded.Err(), context.DeadlineExceeded) {
-		return ExclusionPreview{}, fmt.Errorf("%w after %s: use a shorter range, one instance or fewer conditions", ErrExclusionPreviewTooSlow, exclusionPreviewTimeout)
-	}
-	return out, err
-}
-
-func (s *Store) previewExclusion(ctx context.Context, rule ExclusionRule, instanceID, rng string, now time.Time) (ExclusionPreview, error) {
-	rule, err := normalizeExclusion(rule)
-	if err != nil {
-		return ExclusionPreview{}, err
-	}
-	rng, where, args, err := exclusionWindow(rng, instanceID, now)
-	if err != nil {
-		return ExclusionPreview{}, err
-	}
-	total, err := s.countEvents(ctx, where, args)
-	if err != nil {
-		return ExclusionPreview{}, err
-	}
-	combined := len(rule.Conditions) > 1
-	parts := make([]string, len(rule.Conditions))
-	partArgs := make([][]any, len(rule.Conditions))
-	var matchArgs []any
-	for i, c := range rule.Conditions {
-		parts[i], partArgs[i] = exclusionConditionSQL(c, combined)
-		matchArgs = append(matchArgs, partArgs[i]...)
-	}
-	match := joinAnd(parts)
-	out := ExclusionPreview{Total: total, Range: rng, Samples: []ExclusionSample{}}
-	matchWhere := where + ` AND ` + match
-	whereArgs := append(append([]any{}, args...), matchArgs...)
-	if out.Matched, err = s.countEvents(ctx, matchWhere, whereArgs); err != nil {
-		return ExclusionPreview{}, err
-	}
-	if out.Conditions, err = s.countExclusionConditions(ctx, rule.Conditions, parts, partArgs, where, args); err != nil {
-		return ExclusionPreview{}, err
-	}
-	if !combined {
-		col := exclusionColumns[rule.Field]
-		if out.Samples, err = s.topValues(ctx, col, matchWhere, whereArgs, ExclusionPreviewSamples); err != nil {
-			return ExclusionPreview{}, err
-		}
-	}
-	if out.Events, err = s.exclusionEvents(ctx, matchWhere, whereArgs); err != nil {
-		return ExclusionPreview{}, err
-	}
-	if out.Warnings, err = s.exclusionWarnings(ctx, match, matchArgs, where, args); err != nil {
-		return ExclusionPreview{}, err
-	}
-	wide := ExclusionWarning{Code: ExclusionWarnMatchesAnyValue, Count: out.Matched}
-	for _, c := range rule.Conditions {
-		if exclusionMatch(false, c.Pattern, "") && !slices.Contains(wide.Fields, c.Field) {
-			wide.Fields = append(wide.Fields, c.Field)
-		}
-	}
-	if len(wide.Fields) > 0 {
-		out.Warnings = append(out.Warnings, wide)
-	}
-	if out.AlarmRules, err = s.exclusionAlarmRules(ctx, rng, match, matchArgs, instanceID, now); err != nil {
-		return ExclusionPreview{}, err
-	}
-	return out, nil
-}
-
-// countExclusionConditions counts each condition on its own, several per pass
-// over the range.
-func (s *Store) countExclusionConditions(ctx context.Context, conds []ExclusionCondition, parts []string, partArgs [][]any, where string, args []any) ([]ExclusionConditionCount, error) {
-	out := make([]ExclusionConditionCount, len(conds))
-	for from := 0; from < len(conds); from += exclusionCountBatch {
-		to := min(from+exclusionCountBatch, len(conds))
-		var (
-			columns []string
-			qargs   []any
-			dest    []any
-		)
-		for i := from; i < to; i++ {
-			out[i] = ExclusionConditionCount{Field: conds[i].Field, Pattern: conds[i].Pattern}
-			columns = append(columns, "COALESCE(SUM("+parts[i]+"), 0)")
-			qargs = append(qargs, partArgs[i]...)
-			dest = append(dest, &out[i].Matched)
-		}
-		if err := s.db.QueryRowContext(ctx, `SELECT `+strings.Join(columns, ", ")+` FROM audit_events WHERE `+where,
-			append(qargs, args...)...).Scan(dest...); err != nil {
-			return nil, fmt.Errorf("count exclusion conditions: %w", err)
-		}
-	}
-	return out, nil
-}
-
-func (s *Store) exclusionEvents(ctx context.Context, where string, args []any) ([]Event, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+eventColumns+` FROM audit_events WHERE `+where+
-		` ORDER BY occurred_at DESC, sequence_no DESC LIMIT ?`, append(append([]any{}, args...), ExclusionPreviewSamples)...)
-	if err != nil {
-		return nil, fmt.Errorf("sample excluded events: %w", err)
-	}
-	defer rows.Close()
-	out := []Event{}
-	for rows.Next() {
-		e, err := scanEvent(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scan excluded event: %w", err)
-		}
-		out = append(out, e)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate excluded events: %w", err)
-	}
-	return out, nil
-}
-
 // administrativeEvent is the SQL test for evidence that an account is an
 // administrator. The "admin" category is also the agent's catch-all (batch
 // completion, transactions, state views, application audit writes), so its
@@ -1038,101 +885,6 @@ const administrativeEvent = `((category = 'permission' AND action NOT IN
 	'TRACE_AUDIT_START', 'TRACE_AUDIT_STOP', 'BACKUP', 'BACKUP_LOG', 'RESTORE', 'BULK_ADMIN',
 	'DATABASE_BULK_ADMIN', 'DBCC', 'FIREWALL_CHANGE', 'SERVER_CONTINUE', 'SERVER_PAUSED',
 	'SERVER_SHUTDOWN', 'SERVER_STARTED', 'EXTERNAL_ACCESS_ASSEMBLY', 'UNSAFE_ASSEMBLY')))`
-
-func (s *Store) exclusionWarnings(ctx context.Context, match string, matchArgs []any, where string, args []any) ([]ExclusionWarning, error) {
-	var failed, permission, audit int64
-	if err := s.db.QueryRowContext(ctx, `SELECT
-		COALESCE(SUM(action = 'LOGIN_FAILED' OR (category = 'login' AND success = 0)), 0),
-		COALESCE(SUM(category = 'permission'), 0),
-		COALESCE(SUM(action LIKE '%AUDIT%' AND action <> 'USER_DEFINED_AUDIT'), 0)
-		FROM audit_events WHERE `+where+` AND `+match,
-		append(append([]any{}, args...), matchArgs...)...).Scan(&failed, &permission, &audit); err != nil {
-		return nil, fmt.Errorf("count hidden sensitive events: %w", err)
-	}
-	out := []ExclusionWarning{}
-	for _, w := range []ExclusionWarning{
-		{Code: ExclusionWarnFailedLogins, Count: failed},
-		{Code: ExclusionWarnPermissionChanges, Count: permission},
-		{Code: ExclusionWarnAuditChanges, Count: audit},
-	} {
-		if w.Count > 0 {
-			out = append(out, w)
-		}
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT principal, COUNT(*) FROM audit_events WHERE `+where+
-		` AND principal <> '' GROUP BY principal HAVING SUM(`+match+`) = COUNT(*)
-		AND SUM(`+administrativeEvent+`) > 0 ORDER BY principal`,
-		append(append([]any{}, args...), matchArgs...)...)
-	if err != nil {
-		return nil, fmt.Errorf("find hidden administrators: %w", err)
-	}
-	defer rows.Close()
-	admin := ExclusionWarning{Code: ExclusionWarnAdminAccount}
-	for rows.Next() {
-		var (
-			name string
-			n    int64
-		)
-		if err := rows.Scan(&name, &n); err != nil {
-			return nil, fmt.Errorf("scan hidden administrator: %w", err)
-		}
-		admin.Accounts = append(admin.Accounts, name)
-		admin.Count += n
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate hidden administrators: %w", err)
-	}
-	if len(admin.Accounts) > 0 {
-		out = append(out, admin)
-	}
-	return out, nil
-}
-
-// exclusionAlarmRules lists the enabled alarm rules that count events of the
-// range which the exclusion would hide.
-func (s *Store) exclusionAlarmRules(ctx context.Context, rng, match string, matchArgs []any, instanceID string, now time.Time) ([]ExclusionAlarmRule, error) {
-	rules, err := s.ListRules(ctx)
-	if err != nil {
-		return nil, err
-	}
-	zoneName, err := s.LoadTimeZone(ctx)
-	if err != nil {
-		return nil, err
-	}
-	zone, err := time.LoadLocation(zoneName)
-	if err != nil {
-		return nil, fmt.Errorf("load time zone %q: %w", zoneName, err)
-	}
-	from := now.UTC().Add(-dashboardRanges[rng].span)
-	out := []ExclusionAlarmRule{}
-	for _, r := range rules {
-		if !r.Enabled {
-			continue
-		}
-		r.TimeZone = zone
-		if r.FirstSeen != nil {
-			if r.history, err = s.firstSeenHistory(ctx, r); err != nil {
-				return nil, fmt.Errorf("alarm rule %s: %w", r.ID, err)
-			}
-		}
-		// The upper bound is exclusive; include an event at now, as the totals do.
-		conds, args, err := s.ruleConditions(ctx, r, from, now.UTC().Add(time.Nanosecond))
-		if err != nil {
-			return nil, fmt.Errorf("alarm rule %s: %w", r.ID, err)
-		}
-		if instanceID != "" {
-			conds, args = append(conds, "instance_id = ?"), append(args, instanceID)
-		}
-		n, err := s.countEvents(ctx, strings.Join(conds, " AND ")+" AND "+match, append(args, matchArgs...))
-		if err != nil {
-			return nil, fmt.Errorf("alarm rule %s: %w", r.ID, err)
-		}
-		if n > 0 {
-			out = append(out, ExclusionAlarmRule{ID: r.ID, Name: r.Name, Events: n})
-		}
-	}
-	return out, nil
-}
 
 // SuggestExclusions returns, per field, the DashboardTopLimit noisiest values
 // of the range (scoped to instanceID when non-empty), each flagged when an

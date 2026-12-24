@@ -1,8 +1,6 @@
 package store
 
 import (
-	"database/sql/driver"
-	"fmt"
 	"strings"
 	"sync"
 	"unicode"
@@ -11,7 +9,6 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 	"golang.org/x/text/width"
-	"modernc.org/sqlite"
 )
 
 // How the server decides whether an exclusion condition matches. The agent
@@ -19,31 +16,6 @@ import (
 // width and kana insensitive, accent sensitive. That collation cannot be copied
 // exactly, so several readings of both texts are tried and any one matching
 // counts: the server may report more hidden events than the agent hides.
-
-// exclusionMatchFunc is exclusionMatch(object, pattern, value) in SQL.
-const exclusionMatchFunc = "sqlaudit_exclusion_match"
-
-func init() {
-	_ = sqlite.RegisterDeterministicScalarFunction(exclusionMatchFunc, 3,
-		func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
-			object, _ := args[0].(int64)
-			pattern, _ := args[1].(string)
-			var value string
-			switch v := args[2].(type) {
-			case nil:
-			case string:
-				value = v
-			case []byte:
-				value = string(v)
-			default:
-				value = fmt.Sprint(v)
-			}
-			if exclusionMatch(object == 1, pattern, value) {
-				return int64(1), nil
-			}
-			return int64(0), nil
-		})
-}
 
 // exclusionMatch reports whether the glob pattern matches value, both trimmed
 // as the agent trims them. For an object the bare name of "schema.object" is
