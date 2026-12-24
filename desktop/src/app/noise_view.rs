@@ -208,7 +208,13 @@ impl ControlPlane {
             return;
         }
         self.noise.range = range;
-        self.noise.pending = None;
+        // An open confirmation is asked again, so its counts match the range.
+        if let Some(pending) = self.noise.pending.take() {
+            match pending.write {
+                PendingWrite::Enable(rule) => self.begin_enable(*rule, pending.changed, cx),
+                write => self.begin_pending(write, cx),
+            }
+        }
         self.refresh_noise(cx);
     }
 
@@ -273,6 +279,8 @@ impl ControlPlane {
                     self.toggle_pending_understood(cx);
                     return true;
                 }
+                // Changing the range asks again; it does not cancel.
+                "t" => {}
                 "a" => {
                     self.refine_exclude(cx);
                     return true;
