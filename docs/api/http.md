@@ -182,6 +182,16 @@ cut show the whole text. It is 404
 `{"error":"event not found"}` when the ID is unknown (`handler.go:458`), and 404
 `{"error":"not found"}` for an empty or nested ID (`handler.go:451-455`).
 
+The detail also carries `statement_incomplete`, `missing_parts` and `missing_end`.
+Clients (the desktop included) read `statement_incomplete`: when `true`, neither
+`statement` nor `joined_statement` may be shown as the whole statement.
+`missing_parts` is `[{from, to}]`, the `sequence_number` ranges absent before or
+between the parts (a part whose statement the agent could not read, or one cut off
+by the 64-part or 256 KiB bound, counts as absent); `[]` when none. `missing_end`
+is `true` when the last part filled its record: SQL Server reports no total, so a
+statement ending exactly on that boundary is also marked. No text is inserted into
+`joined_statement`.
+
 #### Split statements
 
 SQL Server writes a record that does not fit (a statement over 4000
@@ -191,13 +201,26 @@ time. One rule decides joining, `split_part` and `distinct_statements`; events
 always share instance, `occurred_at` and `session_id`, and:
 
 - when `raw` has `sequence_group_id`: the same id, ordered by
-  `sequence_number` (a repeated number joins nothing);
+  `sequence_number` (the detail view uses one record per number; for
+  `split_part` and `distinct_statements` a repeated number joins nothing);
 - otherwise (stored events, older agents), only what looks like a split:
   consecutive `sequence_no`, the same action, object, principal and database,
   and every part but the last holding at least 4000 characters of statement
   (read from `raw`, which keeps what the agent cuts at 4096 bytes).
 
 When in doubt, events are not joined.
+
+#### Unreadable audit records in alarms
+
+A record whose action or result the agent could not read has action
+`UNREADABLE_RECORD` and `success: true` (see `raw.unreadable`). Alarm evaluation
+never counts it as a failure. Rules that select a sensitive action by name also
+match it, keeping their other filters and conditions: the templates `sa`,
+`sysadmin`, `login`, `audit`, `bfok` and `ssms`, and custom rules whose plain
+`action` is `LOGIN_SUCCEEDED`, `GRANT`, `REVOKE`, `DENY`, `ADD_MEMBER` or
+`DROP_MEMBER`. So such an alarm may be raised by a record whose real action was a
+different one of the same category. Rule preview and the incident's event list do
+not include these matches: search the events by action `UNREADABLE_RECORD`.
 
 ### Agent logs
 
@@ -694,7 +717,8 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   the legacy channel and target, not both`, `channel must be none, email, webhook or slack, or send
   channel_ids`, `target must be a comma-separated list of valid email addresses`, `target must be an
   http or https URL`) and leave the stored settings unchanged. Both methods are admin only. controld
-  notifies when an agent's health changes to `warn`/`critical` and when it recovers to `ok`, to every
+  notifies when an agent's health changes to `warn`/`critical`, when a kind of reason (its code) not yet
+  seen since the agent was last `ok` appears under the same status, and when it recovers to `ok`, to every
   enabled channel; see `docs/features/agents/README.md` and
   `docs/features/notification-channels/README.md`.
 - **LDAP.** `GET` returns `enabled`, `url`, `start_tls`,

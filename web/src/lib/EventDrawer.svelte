@@ -5,7 +5,7 @@
   import { t } from "./i18n.svelte.js";
   import { rawFacts } from "./rawFacts.js";
   import { statementInfo } from "./statement.js";
-  import { partsSummary } from "./statementParts.js";
+  import { missingPartsNotice, partsSummary } from "./statementParts.js";
 
   let { event, loading, error, now, onRetry } = $props();
 
@@ -18,6 +18,7 @@
   let extraFacts = $derived(rawFacts(event?.raw, event?.principal, event?.action));
   let statement = $derived(statementInfo(event?.statement));
   let parts = $derived(partsSummary(event));
+  let missing = $derived(missingPartsNotice(event));
 
   onDestroy(() => {
     if (copyTimer) clearTimeout(copyTimer);
@@ -176,10 +177,17 @@
         </span>
       </div>
 
+      {#if missing}
+        <p class="detail-error" role="note">
+          {t(missing.key, { parts: missing.parts })}{#if missing.parts && missing.end}
+            {t("event.partsMissingAlsoEnd")}{/if}
+        </p>
+      {/if}
+
       {#if parts}
         <section class="statement-block" aria-labelledby={"parts-title-" + event.id}>
           <div class="raw-head">
-            <h3 id={"parts-title-" + event.id}>{t("event.partsSummary", { n: parts.count })}</h3>
+            <h3 id={"parts-title-" + event.id}>{t(missing ? "event.partsIncompleteSummary" : "event.partsSummary", { n: parts.count })}</h3>
             {#if parts.canShowJoined}
               <button
                 type="button"

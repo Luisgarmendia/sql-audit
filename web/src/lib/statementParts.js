@@ -11,6 +11,16 @@ export function partsSummary(event) {
   return { count: parts.length, joined, canShowJoined: joined !== "" };
 }
 
+// missingPartsNotice is the warning of a statement whose text is not known to
+// be whole, or null. parts lists the missing sequence numbers ("1–2, 4"); with
+// none, only the end may be missing.
+export function missingPartsNotice(event) {
+  if (event?.statement_incomplete !== true) return null;
+  const ranges = Array.isArray(event.missing_parts) ? event.missing_parts : [];
+  const parts = ranges.map(({ from, to }) => (from === to ? String(from) : `${from}–${to}`)).join(", ");
+  return { key: parts ? "event.partsMissing" : "event.partsMissingEnd", parts, end: event.missing_end === true };
+}
+
 // isSplitPart is the list-row marker predicate: the API sets split_part when
 // more than one event shares this event's occurred_at and session_id.
 export function isSplitPart(item) {

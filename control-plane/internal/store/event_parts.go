@@ -34,7 +34,17 @@ type EventPart struct {
 type EventParts struct {
 	Parts           []EventPart
 	JoinedStatement string
+	// Incomplete says JoinedStatement is not known to be the whole statement:
+	// MissingParts are the sequence numbers absent before or between the parts,
+	// and MissingEnd that the last part filled its record, so more may follow
+	// (a statement ending exactly there looks the same).
+	Incomplete   bool
+	MissingParts []PartRange
+	MissingEnd   bool
 }
+
+// PartRange is a range of audit sequence numbers, both ends included.
+type PartRange struct{ From, To int64 }
 
 // EventParts returns the statement parts of e: the audit events of one record
 // that did not fit in one, or e alone. See statementRuns.
@@ -57,6 +67,10 @@ func (s *Store) EventParts(ctx context.Context, e Event) (EventParts, error) {
 	texts := make([]partText, len(run))
 	for i, part := range run {
 		texts[i] = textOf(part)
+		// The note that stands for an unread statement is not part of it.
+		if len(run) > 1 && texts[i].unread {
+			texts[i] = partText{unread: true}
+		}
 	}
 	// Trim the parts farthest from the target until the joined text fits.
 	for len(run) > 1 && joinedPartsLen(texts) > MaxJoinedStatementBytes {
@@ -76,6 +90,8 @@ func (s *Store) EventParts(ctx context.Context, e Event) (EventParts, error) {
 		out.Parts[i] = EventPart{ID: part.ID, SequenceNo: part.SequenceNo, Statement: texts[i].statement, IsThis: part.ID == e.ID}
 	}
 	out.JoinedStatement = joinStatements(texts)
+	out.MissingParts, out.MissingEnd = missingParts(run, texts)
+	out.Incomplete = len(out.MissingParts) > 0 || out.MissingEnd
 	return out, nil
 }
 
@@ -84,18 +100,55 @@ func (s *Store) EventParts(ctx context.Context, e Event) (EventParts, error) {
 type partText struct {
 	statement  *string
 	head, tail rune
+	// number is the audit sequence_number, 0 when the event has none; unread
+	// that the agent could not read the statement.
+	number int64
+	unread bool
+}
+
+// missingParts says what the parts, in order, do not hold of their statement.
+func missingParts(run []Event, texts []partText) (missing []PartRange, end bool) {
+	var previous int64
+	add := func(from, to int64) {
+		if n := len(missing); n > 0 && missing[n-1].To+1 == from {
+			missing[n-1].To = to
+			return
+		}
+		missing = append(missing, PartRange{from, to})
+	}
+	for i := range run {
+		n := texts[i].number
+		if n <= 0 {
+			continue
+		}
+		if n > previous+1 {
+			add(previous+1, n-1)
+		}
+		if texts[i].unread && len(run) > 1 {
+			add(n, n)
+		}
+		previous = n
+	}
+	last := texts[len(texts)-1].statement
+	return missing, last != nil && utf16Units(*last) >= statementRecordChars
 }
 
 // textOf reads the statement from raw, which holds it whole also for events
 // whose statement column was cut; other events use the column.
 func textOf(e Event) partText {
 	var raw struct {
-		Statement *string `json:"statement"`
-		Head      string  `json:"statement_head_surrogate"`
-		Tail      string  `json:"statement_tail_surrogate"`
+		Statement  *string  `json:"statement"`
+		Head       string   `json:"statement_head_surrogate"`
+		Tail       string   `json:"statement_tail_surrogate"`
+		Number     int64    `json:"sequence_number"`
+		Unreadable []string `json:"unreadable"`
 	}
-	if json.Unmarshal([]byte(e.Raw), &raw) != nil || raw.Statement == nil || *raw.Statement == "" {
+	if json.Unmarshal([]byte(e.Raw), &raw) != nil {
 		return partText{statement: e.Statement}
+	}
+	if raw.Statement == nil || *raw.Statement == "" {
+		unread := slices.Contains(raw.Unreadable, "statement") || slices.Contains(raw.Unreadable, "record")
+		return partText{statement: e.Statement, number: raw.Number, unread: unread}
 	}
 	half := func(hex string) rune {
 		u, err := strconv.ParseUint(hex, 16, 16)
@@ -104,7 +157,7 @@ func textOf(e Event) partText {
 		}
 		return rune(u)
 	}
-	return partText{statement: raw.Statement, head: half(raw.Head), tail: half(raw.Tail)}
+	return partText{statement: raw.Statement, head: half(raw.Head), tail: half(raw.Tail), number: raw.Number}
 }
 
 // joinStatements concatenates the parts with nothing between them. Where a pair
@@ -151,7 +204,11 @@ func (s *Store) statementOf(ctx context.Context, e Event) ([]Event, int, error) 
 	if err != nil {
 		return nil, 0, fmt.Errorf("event parts %s: %w", e.ID, err)
 	}
-	for _, run := range statementRuns(records) {
+	runs := statementRuns(records)
+	if i := slices.IndexFunc(records, func(p partRecord) bool { return p.id == e.ID }); i >= 0 && records[i].group != "" {
+		runs = [][]partRecord{groupParts(records, records[i])}
+	}
+	for _, run := range runs {
 		at := slices.IndexFunc(run, func(p partRecord) bool { return p.id == e.ID })
 		if at < 0 {
 			continue
@@ -173,6 +230,26 @@ func (s *Store) statementOf(ctx context.Context, e Event) ([]Event, int, error) 
 		return out, at - first, nil
 	}
 	return nil, 0, fmt.Errorf("event parts %s: event not stored", e.ID)
+}
+
+// groupParts returns the records of target's sequence group, one per number:
+// an audit read again stores the same numbers twice. target stands for its own.
+// records are already ordered by number (see statementRuns).
+func groupParts(records []partRecord, target partRecord) []partRecord {
+	var out []partRecord
+	for _, p := range records {
+		if p.group != target.group {
+			continue
+		}
+		if n := len(out); n > 0 && out[n-1].number == p.number {
+			if p.id == target.id {
+				out[n-1] = p
+			}
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
 }
 
 func (s *Store) eventsByID(ctx context.Context, ids []any) (map[string]Event, error) {
