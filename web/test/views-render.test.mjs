@@ -260,8 +260,8 @@ test("the rule editor shows 1, 3 and 20 conditions", async () => {
     const html = await renderView("ExclusionBuilder.svelte", {}, { initial: conds(n) });
     assert.equal(count(html, 'class="excl-row"'), n);
     has(html, "Se excluye solo si se cumplen TODOS los criterios", "Usuario es ana", "no se pueden recuperar", "Dirección IP", "Máquina");
-    if (n > 1) has(html, "Usuario es ana y Base es ventas y Máquina es PC-01", "se puede falsificar");
-    else lacks(html, "se puede falsificar");
+    if (n > 1) has(html, "Usuario es ana y Base es ventas y Máquina es PC-01", "se puede falsificar", "no se distinguen algunos símbolos");
+    else lacks(html, "se puede falsificar", "no se distinguen algunos símbolos");
   }
 });
 
@@ -502,7 +502,7 @@ test("re-enabling a rule previews and warns before the PATCH", async () => {
   assert.deepEqual(writes(calls), []);
   assert.deepEqual(sent(calls).at(-1), { method: "POST", path: "/api/exclusions/preview", body: { conditions: conds(3), range: "24h", instance_id: "i1" } });
   has(await renderView("NoiseView.svelte", { rules: [off], loading: false, pending: view.pending() }),
-    "¿Activar la regla", "40 inicios de sesión fallidos", "Fuerza bruta", "Activar de todos modos", "se puede falsificar", "no se pueden recuperar");
+    "¿Activar la regla", "40 inicios de sesión fallidos", "Fuerza bruta", "Activar de todos modos", "se puede falsificar", "no se distinguen algunos símbolos", "no se pueden recuperar");
 
   // Somebody else widens it: the stored rule is previewed again, not enabled.
   stored[0] = { ...off, conditions: conds(1), updated_at: "2026-05-03T00:00:00Z" };

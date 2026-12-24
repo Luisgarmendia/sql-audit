@@ -1879,7 +1879,7 @@ impl ControlPlane {
                 "Enter guardar · Esc cancelar · Tab/↑↓ campo · ←/→ opción · Av/Re Pág desplazar",
             ))
             .child(div().flex_none().pb(px(4.0)).child(line(
-                "Los eventos excluidos no se guardan y no se pueden recuperar. El nombre de máquina lo envía el programa cliente y se puede falsificar: no lo uses como único criterio para una cuenta de confianza. La dirección IP es otro campo.".to_string(),
+                "Los eventos excluidos no se guardan y no se pueden recuperar. El nombre de máquina lo envía el programa cliente y se puede falsificar: no lo uses como único criterio para una cuenta de confianza. Al comparar no se distinguen algunos símbolos, así que puede ocultar algo más de lo que muestra el recuento. La dirección IP es otro campo.".to_string(),
                 theme().warn,
             )))
             .child(
@@ -2014,7 +2014,7 @@ impl ControlPlane {
                 )))
                 .children(forge.then(|| {
                     warning(
-                        "El nombre de máquina lo envía el programa cliente y se puede falsificar: no lo uses como único criterio para una cuenta de confianza."
+                        "El nombre de máquina lo envía el programa cliente y se puede falsificar: no lo uses como único criterio para una cuenta de confianza. Al comparar no se distinguen algunos símbolos, así que puede ocultar algo más de lo que muestra el recuento."
                             .to_string(),
                     )
                 }))
