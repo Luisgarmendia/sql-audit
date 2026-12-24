@@ -138,22 +138,34 @@
     return p < 0.1 ? "<0.1%" : p.toFixed(p < 10 ? 1 : 0) + "%";
   }
 
-  // ---- one-click exclude ----
-  async function startExclude(field, item) {
+  // ---- confirm panel: one-click exclude and re-enabling a rule ----
+  // Nothing is written before the preview is shown; while it has not answered,
+  // or if it failed, a first click only warns that the effect is unknown.
+  async function ask(request, body) {
     const seq = ++pendingSeq;
-    pending = { field, value: item.value, pattern: exactPattern(item.value), count: item.count, loading: true, matched: null, total: null, error: "" };
+    pending = { ...request, loading: true, confirming: false, matched: null, total: null, error: "" };
+    tick().then(() => confirmBtn?.focus());
     try {
-      const body = { field, pattern: pending.pattern, range };
-      if (instance) body.instance_id = instance;
       const res = await apiJSON("/api/exclusions/preview", { method: "POST", body });
       if (seq !== pendingSeq || !pending) return;
-      pending = { ...pending, loading: false, matched: res.matched, total: res.total, warnings: res.warnings, alarm_rules: res.alarm_rules };
+      pending = { ...pending, loading: false, confirming: false, matched: res.matched, total: res.total, warnings: res.warnings, alarm_rules: res.alarm_rules };
     } catch (err) {
       if (seq !== pendingSeq || !pending) return;
-      pending = { ...pending, loading: false, error: t("noise.previewFailed") + ": " + errMsg(err) };
+      pending = { ...pending, loading: false, confirming: false, error: t("noise.previewFailed") + ": " + errMsg(err) };
     }
-    await tick();
-    confirmBtn?.focus();
+  }
+
+  function startExclude(field, item) {
+    const pattern = exactPattern(item.value);
+    const body = { field, pattern, range };
+    if (instance) body.instance_id = instance;
+    return ask({ field, value: item.value, pattern, count: item.count }, body);
+  }
+
+  function startEnable(rule) {
+    const body = { conditions: rule.conditions, range };
+    if (rule.instance_id) body.instance_id = rule.instance_id;
+    return ask({ rule }, body);
   }
 
   function cancelExclude() {
@@ -162,21 +174,28 @@
   }
 
   async function confirmExclude() {
-    if (!pending || pending.loading || creating) return;
+    if (!pending || creating) return;
+    if ((pending.loading || pending.error) && !pending.confirming) {
+      pending = { ...pending, confirming: true };
+      return;
+    }
+    const { rule, field, value, pattern } = pending;
     creating = true;
     actionError = "";
-    const body = { scope: instance ? "instance" : "global", field: pending.field, pattern: pending.pattern };
-    if (instance) body.instance_id = instance;
     try {
-      await apiJSON("/api/exclusions", { method: "POST", body });
-      notice = t("noise.excludedNotice", {
-        field: fieldLabel(pending.field),
-        value: pending.value,
-      });
+      if (rule) {
+        await apiJSON("/api/exclusions/" + encodeURIComponent(rule.id), { method: "PATCH", body: { enabled: true } });
+        notice = t("excl.enabled", { rule: readBack(rule.conditions) });
+      } else {
+        const body = { scope: instance ? "instance" : "global", field, pattern };
+        if (instance) body.instance_id = instance;
+        await apiJSON("/api/exclusions", { method: "POST", body });
+        notice = t("noise.excludedNotice", { field: fieldLabel(field), value });
+      }
       pending = null;
       reloadAll();
     } catch (err) {
-      actionError = t("noise.excludeFailed") + ": " + limitText(errMsg(err));
+      actionError = t(rule ? "noise.updateRuleFailed" : "noise.excludeFailed") + ": " + limitText(errMsg(err));
     } finally {
       creating = false;
     }
@@ -197,8 +216,10 @@
 
   async function toggleRule(rule) {
     if (busyId) return;
+    if (!rule.enabled) return startEnable(rule);
+    cancelExclude();
     busyId = rule.id;
-    await act("/api/exclusions/" + encodeURIComponent(rule.id), { method: "PATCH", body: { enabled: !rule.enabled } }, "noise.updateRuleFailed");
+    await act("/api/exclusions/" + encodeURIComponent(rule.id), { method: "PATCH", body: { enabled: false } }, "noise.updateRuleFailed");
     busyId = null;
     reloadAll();
   }
@@ -290,11 +311,15 @@
     </div>
   {/if}
 
-  {#if pending}
+  {#snippet confirmPanel()}
     <div class="panel noise-confirm" role="group" aria-label={t("noise.confirmAria")}>
       <span>
-        {t("noise.confirmExcludePrefix")} {fieldLabel(pending.field)} <b class="mono">{pending.value}</b>
-        {instance ? t("noise.onInstance", { instance }) : t("noise.onAllInstances")}?
+        {#if pending.rule}
+          {t("excl.enableConfirm", { rule: readBack(pending.rule.conditions) })} ({scopeText(pending.rule)})
+        {:else}
+          {t("noise.confirmExcludePrefix")} {fieldLabel(pending.field)} <b class="mono">{pending.value}</b>
+          {instance ? t("noise.onInstance", { instance }) : t("noise.onAllInstances")}?
+        {/if}
         {#if pending.loading}
           <span class="c-faint">{t("noise.checkingImpact")}</span>
         {:else if pending.error}
@@ -306,18 +331,25 @@
         {#if pending.alarm_rules?.length}
           <span class="excl-warn excl-line">{t("excl.alarms")}: {pending.alarm_rules.map((a) => t("excl.alarmLoses", { name: a.name, count: fmtNumber(a.events) })).join("; ")}</span>
         {/if}
-        {#if pending.field === "host_name"}<span class="excl-warn excl-line">{t("excl.forge")}</span>{/if}
+        {#if pending.field === "host_name" || pending.rule?.conditions.some((c) => c.field === "host_name")}<span class="excl-warn excl-line">{t("excl.forge")}</span>{/if}
         <span class="c-faint excl-line">{t("excl.irreversible")}</span>
+        {#if pending.confirming}<span class="form-error excl-line" role="alert">{t("excl.confirmUnknown")}</span>{/if}
       </span>
       <span class="row-actions">
-        <button type="button" class="copy-btn primary" bind:this={confirmBtn} disabled={pending.loading || creating} onclick={confirmExclude}>
-          {creating ? t("noise.excluding") : pending.warnings?.length || pending.alarm_rules?.length ? t("excl.excludeAnyway") : t("noise.confirmExclude")}
+        <button type="button" class={"copy-btn " + (pending.confirming ? "danger" : "primary")} bind:this={confirmBtn} disabled={creating} onclick={confirmExclude}>
+          {creating
+            ? t("noise.saving")
+            : pending.confirming || pending.warnings?.length || pending.alarm_rules?.length
+              ? t(pending.rule ? "excl.enableAnyway" : "excl.excludeAnyway")
+              : t(pending.rule ? "excl.enable" : "noise.confirmExclude")}
         </button>
-        <button type="button" class="copy-btn" onclick={addCriteria}>{t("excl.moreCriteria")}</button>
+        {#if !pending.rule}<button type="button" class="copy-btn" onclick={addCriteria}>{t("excl.moreCriteria")}</button>{/if}
         <button type="button" class="copy-btn" onclick={cancelExclude}>{t("common.cancel")}</button>
       </span>
     </div>
-  {/if}
+  {/snippet}
+
+  {#if pending && !pending.rule}{@render confirmPanel()}{/if}
 
   {#if suggestions === null && sugLoading}
     <p class="c-faint" role="status">{t("noise.loadingSuggestions")}</p>
@@ -392,6 +424,8 @@
       <button type="button" class="copy-btn" onclick={loadRules}>{t("common.retry")}</button>
     </div>
   {/if}
+
+  {#if pending?.rule}{@render confirmPanel()}{/if}
 
   <div class="table-wrap">
     <table class="deck alarms-deck" aria-busy={rulesLoading}>

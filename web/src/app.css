@@ -3170,3 +3170,4 @@ tr.inc-row:focus-visible td.col-actions {
 .excl-warn { color: var(--fail); }
 .excl-events { list-style: none; padding: 0; }
 .excl-event { grid-column: 1 / -1; }
+.excl-choices { min-width: 0; }

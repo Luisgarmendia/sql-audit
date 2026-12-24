@@ -2,7 +2,7 @@
   import { onMount, untrack } from "svelte";
   import { apiDownload, apiJSON, downloadBlob } from "./api.js";
   import { filterSummaryParts } from "./alarmFilter.js";
-  import { exactPattern } from "./exclusionPattern.js";
+  import ExclusionBuilder from "./ExclusionBuilder.svelte";
   import { fmtDateTime, fmtExact, fmtIso, fmtNumber, fmtRelative } from "./format.js";
   import { t } from "./i18n.svelte.js";
   import { platformZone } from "./platformZone.svelte.js";
@@ -12,7 +12,8 @@
   import {
     NOTE_MAX_LENGTH,
     auditLinkFilters,
-    exclusionCandidates,
+    incidentChoices,
+    incidentInstance,
     fmtDuration,
     groupChips,
     incidentDurationSeconds,
@@ -71,7 +72,7 @@
   let actionError = $state("");
   let busy = $state(false);
   let silenceMinutes = $state(60);
-  let pendingExclude = $state(null);
+  let excluding = $state(false);
   let panelEl = $state();
   let seq = 0;
   let lastToken = untrack(() => refreshToken);
@@ -80,7 +81,7 @@
   let series = $derived(breakdown?.series || null);
   let peak = $derived(peakCount(series));
   let chart = $derived(seriesChart(series, CHART_W, CHART_H));
-  let candidates = $derived(exclusionCandidates(detail?.group));
+  let choices = $derived(incidentChoices(detail, breakdown, events?.items));
   let duration = $derived(
     detail ? incidentDurationSeconds(detail.opened_at, detail.closed_at || detail.resolved_at, now) : 0
   );
@@ -246,33 +247,6 @@
     }
   }
 
-  function askExclude(candidate) {
-    pendingExclude = { ...candidate, pattern: exactPattern(candidate.value) };
-  }
-
-  async function confirmExclude() {
-    if (!pendingExclude || busy) return;
-    busy = true;
-    actionError = "";
-    notice = "";
-    const instanceId = detail?.group?.instance_id || "";
-    const body = {
-      scope: instanceId ? "instance" : "global",
-      field: pendingExclude.field,
-      pattern: pendingExclude.pattern,
-    };
-    if (instanceId) body.instance_id = instanceId;
-    try {
-      await apiJSON("/api/exclusions", { method: "POST", body });
-      notice = t("incident.excluded", { field: fieldLabel(pendingExclude.field), value: pendingExclude.value });
-      pendingExclude = null;
-    } catch (err) {
-      actionError = t("incident.excludeFailed") + ": " + errMsg(err);
-    } finally {
-      busy = false;
-    }
-  }
-
   function exportName(ext) {
     return "incident-" + id + "-events." + ext;
   }
@@ -406,20 +380,18 @@
         <button type="button" class="copy-btn" disabled={ro || busy} title={ro ? t("auth.needsAdmin") : undefined} onclick={silence}>{t("incident.silence")}</button>
         <button type="button" class="copy-btn" disabled={ro} title={ro ? t("auth.needsAdmin") : undefined} onclick={() => onEditRule?.(detail.rule_id)}>{t("incident.editRule")}</button>
       </div>
-      {#if candidates.length}
+      {#if excluding}
+        <ExclusionBuilder
+          offered={choices}
+          instanceId={incidentInstance(detail, events?.items)}
+          range="30d"
+          onSaved={(rule) => { notice = t("excl.saved", { rule }); excluding = false; }}
+          onCancel={() => (excluding = false)}
+        />
+      {:else}
         <div class="row-actions">
-          <span class="f-label">{t("incident.excludeFromGroup")}</span>
-          {#each candidates as c (c.field)}
-            <button type="button" class="copy-btn" disabled={ro || busy} title={ro ? t("auth.needsAdmin") : undefined} onclick={() => askExclude(c)}>{fieldLabel(c.field)}: {c.value}</button>
-          {/each}
+          <button type="button" class="copy-btn" disabled={ro} title={ro ? t("auth.needsAdmin") : undefined} onclick={() => { notice = ""; excluding = true; }}>{t("excl.open")}</button>
         </div>
-        {#if pendingExclude}
-          <div class="row-actions" role="alert">
-            <span>{t("incident.excludeConfirm", { field: fieldLabel(pendingExclude.field), value: pendingExclude.value })}</span>
-            <button type="button" class="copy-btn danger" disabled={busy} onclick={confirmExclude}>{t("common.confirm")}</button>
-            <button type="button" class="copy-btn" onclick={() => (pendingExclude = null)}>{t("common.cancel")}</button>
-          </div>
-        {/if}
       {/if}
       <div class="row-actions">
         <button type="button" class="copy-btn" onclick={() => onOpenAudit?.(auditLinkFilters(detail))}>{t("incident.openAudit")}</button>

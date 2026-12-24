@@ -12,11 +12,19 @@ const load = (name) => import(new URL(name, lib));
 // puts that fetched state in place of its initial value.
 const SEEDS = {
   "NoiseView.svelte": { rules: "rules", rulesLoading: "loading", pending: "pending" },
+  "IncidentDetail.svelte": { detail: "detail", breakdown: "breakdown", excluding: "excluding" },
   "ExclusionBuilder.svelte": { preview: "preview", confirming: "confirming", saveError: "saveError" },
   "EventDrawer.svelte": { excluding: "excluding" },
   "DatabasesView.svelte": { inventoryDatabases: "inventory", inventoryLoading: "loading", selectedDb: "selected", tables: "tables" },
   "AgentActions.svelte": { data: "orders?.[agent.id]", confirming: "confirming", loadError: "loadError" },
   "RecommendedAlerts.svelte": { templates: "templates", supported: "supported" },
+};
+
+// A server render runs no handlers. For the flow tests the components hand
+// theirs over, and their effects, to run against a fake server.
+const EXPOSED = {
+  "NoiseView.svelte": "toggleRule, startExclude, confirmExclude, pending: () => pending",
+  "ExclusionBuilder.svelte": "submit, preview: () => preview, confirming: () => confirming",
 };
 
 function seeded(file) {
@@ -25,6 +33,12 @@ function seeded(file) {
     const declaration = new RegExp(`let ${name} = \\$state\\((.*)\\);`);
     assert.match(source, declaration, name);
     source = source.replace(declaration, (_, initial) => `let ${name} = $state(globalThis.seed.${seed} ?? ${initial});`);
+  }
+  const name = file.pathname.split("/").pop();
+  if (EXPOSED[name]) {
+    source = source
+      .replace("$effect(", "globalThis.effects?.push(")
+      .replace("</script>", `globalThis.exposed = { ${EXPOSED[name]} };\n</script>`);
   }
   return source;
 }
@@ -272,4 +286,90 @@ test("an event offers its own values with user and database preselected", async 
   has(await renderView("EventDrawer.svelte", {}, { event, now: 0 }), "Excluir…");
   has(await renderView("EventDrawer.svelte", { excluding: true }, { event, now: 0 }), 'type="checkbox"');
   assert.match(await renderView("EventDrawer.svelte", {}, { event, now: 0 }, "viewer"), /<button[^>]*disabled[^>]*>Excluir…/);
+});
+
+// Records every request; preview answers with `answer` (a promise or a value).
+function fakeServer(answer) {
+  const calls = [];
+  globalThis.fetch = async (path, { method = "GET", body } = {}) => {
+    calls.push({ method, path, body: body && JSON.parse(body) });
+    const data = path === "/api/exclusions/preview" ? await answer : [];
+    return { ok: true, status: 200, json: async () => data };
+  };
+  return calls;
+}
+const writes = (calls) => calls.filter((c) => c.method !== "GET" && c.path !== "/api/exclusions/preview");
+const risky = {
+  matched: 40, total: 50, range: "30d", samples: [], conditions: [], events: [],
+  warnings: [{ code: "failed_logins", count: 40 }], alarm_rules: [{ id: "a", name: "Fuerza bruta", events: 40 }],
+};
+const click = { preventDefault() {} };
+const wait = () => new Promise((r) => setTimeout(r, 420));
+const incident = {
+  id: "n1", rule_id: "r1", status: "open", group: { action: "LOGIN_FAILED", instance_id: "i1" }, rule: { filter: {} }, range: {},
+};
+const breakdown = { tops: { actions: [{ value: "LOGIN_FAILED", count: 40 }], principals: [{ value: "ana", count: 30 }, { value: "sa", count: 10 }] } };
+
+test("excluding from an incident opens the editor, previews and warns before any POST", async () => {
+  const closed = await renderView("IncidentDetail.svelte", { detail: incident, breakdown }, { id: "n1", now: 0 });
+  has(closed, "Excluir…");
+  lacks(closed, "excl-builder");
+
+  const calls = fakeServer(risky);
+  globalThis.effects = [];
+  const html = await renderView("IncidentDetail.svelte", { detail: incident, breakdown, excluding: true }, { id: "n1", now: 0 });
+  assert.equal(count(html, 'type="checkbox"'), 3);
+  assert.equal((html.match(/<input[^>]*checked/g) || []).length, 1);
+  has(html, "LOGIN_FAILED", "ana", "sa", "no se pueden recuperar");
+  const builder = globalThis.exposed;
+  globalThis.effects.forEach((run) => run());
+  globalThis.effects = undefined;
+  await wait();
+  assert.deepEqual(calls, [{ method: "POST", path: "/api/exclusions/preview", body: { conditions: [{ field: "action", pattern: "LOGIN_FAILED" }], range: "30d", instance_id: "i1" } }]);
+  has(await renderView("ExclusionBuilder.svelte", { preview: builder.preview() }, { initial: conds(1) }), "40 inicios de sesión fallidos", "Fuerza bruta");
+
+  await builder.submit(click);
+  assert.equal(builder.confirming(), true);
+  assert.deepEqual(writes(calls), []);
+  await builder.submit(click);
+  assert.deepEqual(writes(calls).map((c) => [c.method, c.path, c.body.scope, c.body.instance_id]), [["POST", "/api/exclusions", "instance", "i1"]]);
+});
+
+test("saving before the preview answers asks to confirm an unknown effect", async () => {
+  const calls = fakeServer(new Promise(() => {}));
+  await renderView("ExclusionBuilder.svelte", {}, { initial: conds(1) });
+  const builder = globalThis.exposed;
+  await builder.submit(click);
+  assert.equal(builder.confirming(), true);
+  assert.deepEqual(writes(calls), []);
+  for (const status of ["loading", "error"]) {
+    has(await renderView("ExclusionBuilder.svelte", { preview: { status }, confirming: true }, { initial: conds(1) }), "No se conoce el efecto", "Guardar de todos modos");
+  }
+
+  await renderView("NoiseView.svelte", { rules: [], loading: false });
+  const view = globalThis.exposed;
+  view.startExclude("principal", { value: "sa", count: 1 });
+  await view.confirmExclude();
+  assert.deepEqual(writes(calls), []);
+  has(await renderView("NoiseView.svelte", { rules: [], loading: false, pending: view.pending() }), "No se conoce el efecto");
+  await view.confirmExclude();
+  assert.equal(writes(calls).length, 1);
+});
+
+test("re-enabling a rule previews and warns before the PATCH", async () => {
+  const calls = fakeServer(risky);
+  const off = rule(3, { enabled: false, scope: "instance", instance_id: "i1" });
+  await renderView("NoiseView.svelte", { rules: [off], loading: false });
+  const view = globalThis.exposed;
+  await view.toggleRule(off);
+  assert.deepEqual(calls, [{ method: "POST", path: "/api/exclusions/preview", body: { conditions: conds(3), range: "24h", instance_id: "i1" } }]);
+  has(await renderView("NoiseView.svelte", { rules: [off], loading: false, pending: view.pending() }),
+    "¿Activar la regla", "40 inicios de sesión fallidos", "Fuerza bruta", "Activar de todos modos", "se puede falsificar", "no se pueden recuperar");
+  await view.confirmExclude();
+  assert.deepEqual(writes(calls), [{ method: "PATCH", path: "/api/exclusions/r3", body: { enabled: true } }]);
+
+  const on = rule(1);
+  calls.length = 0;
+  await view.toggleRule(on);
+  assert.deepEqual(writes(calls), [{ method: "PATCH", path: "/api/exclusions/r1", body: { enabled: false } }]);
 });
