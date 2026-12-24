@@ -126,6 +126,12 @@ struct Sim {
     reserve: bool,
     /// Last write of each file, whole seconds.
     written_at: BTreeMap<String, i64>,
+    /// Asking whose this file is times out.
+    hung: Option<String>,
+    /// Block queries made.
+    looked: usize,
+    /// Deleted after it was listed, right before it is first read.
+    vanish: Option<String>,
     names: Vec<String>,
 }
 
@@ -200,6 +206,17 @@ impl Sim {
         rows
     }
 
+    /// What SQL Server 2022 answers for a file that is gone: no row and no
+    /// error, unless an offset is given.
+    fn gone(&self, at: &Cursor) -> Result<(), ReadError> {
+        match &self.only {
+            Some(file) if !self.files.contains_key(file) && at.resume.is_some() => Err(
+                ReadError::Retry("error 33225: the initial offset is not valid".into()),
+            ),
+            _ => Ok(()),
+        }
+    }
+
     /// Rows after the block `resume`, as the function returns them.
     fn after(&self, at: &Cursor) -> Vec<(&str, i64, &SimRow)> {
         let resume = at
@@ -257,6 +274,7 @@ impl Records for Sim {
         column: Option<&'static str>,
     ) -> Result<Vec<Cells>, ReadError> {
         self.reads += 1;
+        self.gone(at)?;
         if self.transient > 0 {
             self.transient -= 1;
             self.broken = true;
@@ -295,6 +313,8 @@ impl Records for Sim {
     }
 
     async fn newest(&mut self, at: &Cursor) -> Result<Vec<(Block, i64)>, ReadError> {
+        self.looked += 1;
+        self.gone(at)?;
         let mut blocks: Vec<(Block, i64)> = Vec::new();
         // Positions are never filtered by exclusions.
         for (file, offset, _) in self.after(at) {
@@ -726,6 +746,9 @@ impl Folder for Sim {
 
     async fn instance_of(&mut self, file: &str) -> Result<Option<String>, ReadError> {
         self.asked += 1;
+        if self.hung.as_deref() == Some(file) {
+            return Err(ReadError::Retry("query timed out".into()));
+        }
         let has_rows = self
             .files
             .get(file)
@@ -735,6 +758,9 @@ impl Folder for Sim {
 
     fn target(&mut self, file: Option<&str>) {
         self.only = file.map(str::to_string);
+        if file.is_some() && self.only == self.vanish {
+            self.files.remove(&self.vanish.take().unwrap_or_default());
+        }
         if file.is_some() {
             self.clock += self.slow_ms;
         }
@@ -1376,8 +1402,6 @@ async fn rules_and_files_changing_across_a_crash_reuse_no_number() {
             let mut agent = Agent::new(4);
             agent.roll(1, 100);
             agent.write(1, 4, true);
-            agent.roll(1, 200);
-            agent.write(1, 12, true);
             // A row the driver cannot decode the first time only.
             let second = |agent: &mut Agent, poison: Vec<&'static str>| {
                 agent.run.sim.files.get_mut(&audit_file(1, 100)).unwrap()[0].1[1].poison = poison;
@@ -1389,6 +1413,9 @@ async fn rules_and_files_changing_across_a_crash_reuse_no_number() {
                 }
             }
             agent.step(crash).await;
+            // The rollover comes after, so the batch is the first file's.
+            agent.roll(1, 200);
+            agent.write(1, 12, true);
             // Before the restart reads again: the first row of the batch.
             match change {
                 "exclude" => agent.run.sim.excluded = vec![0],
@@ -1936,4 +1963,180 @@ async fn a_file_truncated_when_closed_is_not_read_again() {
     agent.write(1, 3, true);
     agent.drain().await;
     agent.check("preallocated files");
+}
+
+/// Polls once a minute for `minutes`.
+async fn poll_for(agent: &mut Agent, minutes: u64) {
+    for _ in 0..minutes {
+        agent.run.sim.clock += 60_000;
+        let _ = agent.poll(true).await;
+    }
+}
+
+#[tokio::test]
+async fn a_finished_file_removed_after_a_look_again_warns_of_nothing() {
+    let mut agent = Agent::new(100);
+    agent.roll(1, 100);
+    agent.write(1, 3, true);
+    agent.write(1, 3, true);
+    agent.drain().await;
+    agent.roll(1, 200);
+    agent.write(1, 3, true);
+    agent.drain().await;
+    let first = audit_file(1, 100);
+    assert_eq!(
+        agent.run.cursor.files.as_ref().unwrap()[&first].stage,
+        Stage::Finished
+    );
+    agent.run.sim.clock += 61 * 60_000;
+    let _ = agent.poll(true).await;
+    agent.run.sim.files.remove(&first);
+    agent.drain().await;
+    agent.check("removed after being looked at again");
+    assert!(agent.warned.is_empty(), "{:?}", agent.warned);
+}
+
+#[tokio::test]
+async fn a_file_removed_while_it_is_being_closed_warns_of_nothing() {
+    let mut agent = Agent::new(100);
+    agent.roll(1, 100);
+    agent.write(1, 3, true);
+    agent.roll(1, 200);
+    poll_for(&mut agent, 3).await;
+    agent.run.sim.files.remove(&audit_file(1, 100));
+    agent.drain().await;
+    assert!(agent.warned.is_empty(), "{:?}", agent.warned);
+}
+
+#[tokio::test]
+async fn ordinary_rotation_warns_of_nothing() {
+    let mut rng = Rng(7);
+    let mut agent = Agent::new(100);
+    agent.run.sim.reserve = true;
+    agent.roll(1, 1);
+    for rotation in 2..=101_u64 {
+        let minutes = 5 + rng.below(146);
+        agent.write(1, 1 + rng.below(4), true);
+        poll_for(&mut agent, minutes / 2).await;
+        agent.write(1, rng.below(3), true);
+        poll_for(&mut agent, minutes - minutes / 2).await;
+        agent.roll(1, rotation);
+        poll_for(&mut agent, 1 + rng.below(3)).await;
+        if rotation > 10 {
+            agent.run.sim.files.remove(&audit_file(1, rotation - 10));
+        }
+    }
+    agent.drain().await;
+    agent.check("rotation");
+    assert!(agent.warned.is_empty(), "{:?}", agent.warned);
+}
+
+#[tokio::test]
+async fn every_file_removed_with_rows_unread_is_warned_of() {
+    let mut agent = Agent::new(100);
+    agent.roll(1, 1);
+    for rotation in 2..=21 {
+        agent.write(1, 3, true);
+        poll_for(&mut agent, 2).await;
+        // More rows, a rollover and the removal, all between two polls.
+        agent.write(1, 3, true);
+        agent.roll(1, rotation);
+        agent.run.sim.files.remove(&audit_file(1, rotation - 1));
+        poll_for(&mut agent, 3).await;
+        let file = audit_file(1, rotation - 1);
+        assert!(
+            agent.warned.iter().any(|w| w.contains(&file)),
+            "{rotation}: {:?}",
+            agent.warned
+        );
+    }
+    assert_eq!(agent.warned.len(), 20);
+}
+
+#[tokio::test]
+async fn a_file_that_times_out_holds_back_no_other() {
+    let mut agent = Agent::new(100);
+    agent.roll(1, 100);
+    agent.roll(2, 200);
+    // Another audit's closed file, first by name, never answers.
+    agent.write_foreign(&audit_file(0, 50), 1);
+    agent.run.sim.hung = Some(audit_file(0, 50));
+    agent.run.sim.slow_ms = 0;
+    agent.write(1, 2, true);
+    agent.write(2, 3, true);
+    poll_for(&mut agent, 50).await;
+    agent.check("behind a file that times out");
+    // It is asked less and less often.
+    assert!(agent.run.sim.asked <= 8, "{}", agent.run.sim.asked);
+}
+
+#[tokio::test]
+async fn quiet_files_nobody_names_are_asked_ever_less_often() {
+    let mut agent = Agent::new(100);
+    for audit in 1..=16 {
+        agent.roll(audit, 100 + audit);
+        agent.write(audit, 2, true);
+    }
+    agent.drain().await;
+    // SQL Server restarted and no record arrived: no file is named.
+    agent.restart_sql();
+    poll_for(&mut agent, 10).await;
+    let before = agent.run.sim.looked;
+    for _ in 0..120 {
+        agent.run.sim.clock += 5_000;
+        let _ = agent.poll(true).await;
+    }
+    let asked = agent.run.sim.looked - before;
+    assert!(asked <= 16 * 4, "{asked} queries in ten minutes");
+    // The file written next is read at the next poll, however long the wait.
+    agent.write(3, 2, true);
+    agent.run.sim.clock += 5_000;
+    let _ = agent.poll(true).await;
+    let _ = agent.poll(true).await;
+    agent.check("written after a quiet spell");
+}
+
+fn warned_of(agent: &Agent, file: &str) -> bool {
+    agent.warned.iter().any(|w| w.contains(file))
+}
+
+#[tokio::test]
+async fn a_file_deleted_between_the_listing_and_its_first_read_is_warned_of() {
+    let mut agent = Agent::new(100);
+    agent.roll(1, 100);
+    agent.write(1, 3, true);
+    agent.roll(1, 200);
+    agent.run.sim.vanish = Some(audit_file(1, 100));
+    agent.drain().await;
+    assert!(warned_of(&agent, &audit_file(1, 100)), "{:?}", agent.warned);
+}
+
+#[tokio::test]
+async fn a_file_deleted_when_partly_read_is_warned_of() {
+    let mut agent = Agent::new(2);
+    agent.roll(1, 100);
+    agent.write(1, 9, true);
+    agent.roll(1, 200);
+    let _ = agent.poll(true).await;
+    assert_eq!(agent.delivered().len(), 2);
+    agent.run.sim.vanish = Some(audit_file(1, 100));
+    agent.drain().await;
+    assert!(warned_of(&agent, &audit_file(1, 100)), "{:?}", agent.warned);
+}
+
+#[tokio::test]
+async fn a_file_with_nothing_read_that_can_hold_records_is_warned_of() {
+    let mut agent = Agent::new(100);
+    // Preallocated: its size says nothing about what it holds.
+    agent.run.sim.reserve = true;
+    agent.roll(1, 100);
+    agent.roll(1, 200);
+    agent.drain().await;
+    // Records within the second of the last write, then the removal.
+    let file = audit_file(1, 100);
+    let blocks = agent.run.sim.files.get_mut(&file).unwrap();
+    blocks.push((3_584, vec![row(0, 1)]));
+    agent.run.sim.files.remove(&file);
+    agent.drain().await;
+    assert!(warned_of(&agent, &file), "{:?}", agent.warned);
 }

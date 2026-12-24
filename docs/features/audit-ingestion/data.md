@@ -135,6 +135,22 @@ Nothing SQL Server says about the folder can be taken at its word: an answer may
 missing, late or partial. So no answer makes the agent forget a position, and no file is
 closed for good.
 
+A removed file is reported only if it was not confirmed read to its end: a read found
+nothing new while no audit was said to write it, and a later listing still showed it, with
+the same size and write time and unnamed. An empty answer alone proves nothing, since SQL
+Server answers no rows and no error for a deleted file. A file that never gave a record is
+not confirmed unless its size is zero. A file removed between the last read of it as the written file and the next poll is
+reported even when nothing was lost.
+
+A file no audit writes that has nothing new is asked about at growing intervals, up to 4
+minutes, until it is named or its size or write time changes (write time has one second
+resolution, so a record can wait those 4 minutes). A file whose query times out waits from
+1 minute up to an hour and holds back no other.
+
+**Upgrading:** if the first listing is short, a file it misses that is older than the old
+position is read from its start later, and its records are stored twice. Taking older
+names as read would instead lose files created after the clock was set back.
+
 Size and times only ever wake a file: a position is never discarded for them. With
 `RESERVE_DISK_SPACE = ON` a file is preallocated, does not grow while written and is
 truncated when closed, and on Linux its creation time says nothing. A file name carries
@@ -150,13 +166,12 @@ start.
 | Known, written by none | Finished when its end is found twice, ten minutes apart, with nothing changed. None is finished while SQL Server names no written file. |
 | Finished | Keeps its position. Read again from there when an audit is said to write it, when its size or times in the listing differ, and hourly. |
 | Ignored | Read if an audit is said to write it; asked again when it changes, and hourly. |
-| Missing from the listing | After a minute, if not finished, a warning in the log and in the path's health; its position is kept for a day. |
+| Missing from the listing | After a minute, if not confirmed read to its end, a warning in the log and in the path's health; its position is kept for a day. |
 
 A listing that fails or comes back empty, once files have positions of their own, is an
 error of the path, retried: the known unfinished files are still read and nothing is
 forgotten. New files are not seen until the listing answers again, also when the
-permission was revoked for good. One poll starts no further file after a minute, or after
-a query timed out.
+permission was revoked for good. One poll starts no further file after a minute.
 
 **Requirements:** SQL Server 2017 or later (Windows and Linux) and `VIEW SERVER STATE`,
 which the `agent-permissions` script grants. `dm_os_enumerate_filesystem` is not
