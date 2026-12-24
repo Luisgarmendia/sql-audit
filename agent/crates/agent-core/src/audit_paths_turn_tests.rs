@@ -100,23 +100,27 @@ impl Bed {
         self.world.lock().unwrap().get(path).map_or(0, |s| s.turns)
     }
 
+    fn config(&self) -> MultiPathConfig {
+        MultiPathConfig {
+            connection: SqlConnection::ConnectionString(Secret::new(
+                "Server=tcp:localhost,1433;User Id=sa;Password=x",
+            )),
+            paths: AuditPathSetting::Auto {
+                exclude: Vec::new(),
+            },
+            instance_id: "i".into(),
+            state_path: self.dir.path().join("b.cursor"),
+            poll_interval: Duration::from_secs(5),
+            batch_size: 10,
+            start_from: StartFrom::Now,
+            categories: Vec::new(),
+        }
+    }
+
     fn source(&self) -> MultiPathSource<Folders, Reader> {
         let world = self.world.clone();
         MultiPathSource::with_readers(
-            MultiPathConfig {
-                connection: SqlConnection::ConnectionString(Secret::new(
-                    "Server=tcp:localhost,1433;User Id=sa;Password=x",
-                )),
-                paths: AuditPathSetting::Auto {
-                    exclude: Vec::new(),
-                },
-                instance_id: "i".into(),
-                state_path: self.dir.path().join("b.cursor"),
-                poll_interval: Duration::from_secs(5),
-                batch_size: 10,
-                start_from: StartFrom::Now,
-                categories: Vec::new(),
-            },
+            self.config(),
             Folders(self.folders.clone()),
             Box::new(move |cfg| {
                 Ok(Reader {
@@ -200,9 +204,10 @@ async fn a_folder_moved_while_the_old_one_is_idle_is_discovered() {
     assert_eq!(drain(&mut source, 60).await.len(), 2);
     *bed.folders.lock().unwrap() = vec!["new".into()];
     bed.write("new", 0..2);
-    let day = 24 * 60 * 60;
-    assert_eq!(next(&mut source, day).await, Some(("new".into(), 0)));
-    assert_eq!(next(&mut source, day).await, Some(("new".into(), 1)));
+    // Within the rediscovery interval of five minutes.
+    let soon = 5 * 60 + 10;
+    assert_eq!(next(&mut source, soon).await, Some(("new".into(), 0)));
+    assert_eq!(next(&mut source, soon).await, Some(("new".into(), 1)));
 }
 
 #[tokio::test(start_paused = true)]
@@ -259,4 +264,32 @@ async fn a_dropped_next_batch_loses_nothing() {
     }
     got.sort();
     assert_eq!(got.len(), 6, "{got:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_path_that_cannot_be_opened_is_in_the_health_with_its_reason() {
+    let bed = Bed::new(&["good", "broken"]);
+    let health = SharedPollHealth::default();
+    let world = bed.world.clone();
+    let mut source = MultiPathSource::with_readers(
+        bed.config(),
+        Folders(bed.folders.clone()),
+        Box::new(move |cfg| {
+            if cfg.audit_path == "broken" {
+                return Err(SourceError::Read("corrupt cursor file".into()));
+            }
+            Ok(Reader {
+                path: cfg.audit_path,
+                world: world.clone(),
+            })
+        }),
+    )
+    .unwrap()
+    .with_health(health.clone());
+    bed.write("good", 0..1);
+    assert!(next(&mut source, 60).await.is_some());
+    let seen = health.snapshot();
+    let (_, message) = seen["broken"].error.clone().expect("an error");
+    assert!(message.contains("corrupt cursor file"), "{message}");
+    assert!(seen["good"].error.is_none());
 }

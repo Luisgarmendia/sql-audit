@@ -15,11 +15,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use tiberius::Client;
 use tiberius::Query;
+use tokio::net::TcpStream;
 use tokio::time::Instant;
+use tokio_util::compat::Compat;
 
 /// How often AUTO mode re-reads the server audit catalog.
-pub const REDISCOVERY_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+pub const REDISCOVERY_INTERVAL: Duration = Duration::from_secs(5 * 60);
 /// Retry delay after a failed discovery; known paths keep being read meanwhile.
 const DISCOVERY_RETRY: Duration = Duration::from_secs(60);
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -249,37 +252,48 @@ impl NamespaceStore {
     }
 }
 
-/// Reads the SQL Server audit catalog. Read-only: one SELECT over the catalog views.
-pub async fn discover_audits(conn: &SqlConnection) -> Result<Vec<AuditEntry>, SourceError> {
+type CatalogConnection = (Client<Compat<TcpStream>>, HostOs);
+
+async fn connect_catalog(conn: &SqlConnection) -> Result<CatalogConnection, SourceError> {
     let tds = conn.tds()?;
     let mut client = tokio::time::timeout(DISCOVERY_TIMEOUT, open(&tds))
         .await
         .map_err(|_| SourceError::Read("audit discovery connect timed out".into()))?
         .map_err(|error| SourceError::Read(conn.redact(&error)))?;
     let os = HostOs::detect(&mut client).await;
-    let rows = run_query(&mut client, Query::new(DISCOVERY_SQL))
+    Ok((client, os))
+}
+
+async fn read_catalog(
+    conn: &SqlConnection,
+    (client, os): &mut CatalogConnection,
+) -> Result<Vec<AuditEntry>, SourceError> {
+    let fail = |error: String| SourceError::Read(conn.redact(&error));
+    let rows = run_query(client, Query::new(DISCOVERY_SQL))
         .await
-        .map_err(|error| SourceError::Read(conn.redact(&error)))?;
+        .map_err(fail)?;
     let mut catalog = Vec::with_capacity(rows.len());
     for row in &rows {
-        let name = text(row, "name")
-            .map_err(|error| SourceError::Read(conn.redact(&error)))?
-            .unwrap_or_default();
+        let name = text(row, "name").map_err(fail)?.unwrap_or_default();
         let enabled = row
             .try_get::<i32, _>("is_state_enabled")
             .ok()
             .flatten()
             .unwrap_or(0)
             != 0;
-        let log_file_path =
-            text(row, "log_file_path").map_err(|error| SourceError::Read(conn.redact(&error)))?;
+        let log_file_path = text(row, "log_file_path").map_err(fail)?;
         catalog.push(AuditCatalogRow {
             name,
             enabled,
             log_file_path,
         });
     }
-    Ok(audit_entries(&catalog, os))
+    Ok(audit_entries(&catalog, *os))
+}
+
+/// Reads the SQL Server audit catalog. Read-only: one SELECT over the catalog views.
+pub async fn discover_audits(conn: &SqlConnection) -> Result<Vec<AuditEntry>, SourceError> {
+    read_catalog(conn, &mut connect_catalog(conn).await?).await
 }
 
 /// Where AUTO discovery comes from; [`SqlServerDiscovery`] in production.
@@ -290,17 +304,33 @@ pub trait AuditDiscovery: Send {
 /// Discovery through the configured SQL Server connection.
 pub struct SqlServerDiscovery {
     connection: SqlConnection,
+    /// Kept between discoveries.
+    open: Option<CatalogConnection>,
 }
 
 impl SqlServerDiscovery {
     pub fn new(connection: SqlConnection) -> Self {
-        Self { connection }
+        Self {
+            connection,
+            open: None,
+        }
     }
 }
 
 impl AuditDiscovery for SqlServerDiscovery {
     async fn discover(&mut self) -> Result<Vec<AuditEntry>, SourceError> {
-        discover_audits(&self.connection).await
+        // Taken out while in use: a failed or dropped query leaves none behind.
+        if let Some(mut open) = self.open.take() {
+            if let Ok(entries) = read_catalog(&self.connection, &mut open).await {
+                self.open = Some(open);
+                return Ok(entries);
+            }
+            // The server may have restarted since: try once on a new one.
+        }
+        let mut open = connect_catalog(&self.connection).await?;
+        let entries = read_catalog(&self.connection, &mut open).await?;
+        self.open = Some(open);
+        Ok(entries)
     }
 }
 
@@ -325,6 +355,13 @@ struct AutoState<D> {
     last_error: Option<String>,
 }
 
+/// Now, UTC, for the health of a path.
+fn now() -> chrono::NaiveDateTime {
+    chrono::DateTime::from_timestamp_millis(crate::logs::now_unix_ms())
+        .unwrap_or_default()
+        .naive_utc()
+}
+
 /// Reads every configured audit path, one SQL source per pattern, and refreshes the
 /// AUTO path set at startup and every [`REDISCOVERY_INTERVAL`].
 pub struct MultiPathSource<D = SqlServerDiscovery, R = SqlServerSource> {
@@ -336,6 +373,8 @@ pub struct MultiPathSource<D = SqlServerDiscovery, R = SqlServerSource> {
     due: BTreeMap<String, Instant>,
     /// The path whose turn was last.
     last: Option<String>,
+    /// Paths that could not be opened, and why: shown in their health.
+    unopened: BTreeMap<String, String>,
     /// Discovery has answered at least once: a path it does not name is gone.
     discovered: bool,
     pending: Option<String>,
@@ -404,6 +443,7 @@ impl<D: AuditDiscovery, R: PathReader> MultiPathSource<D, R> {
             due: BTreeMap::new(),
             last: None,
             discovered: false,
+            unopened: BTreeMap::new(),
             pending: None,
             auto,
             exclusions: SharedExclusions::default(),
@@ -444,7 +484,10 @@ impl<D: AuditDiscovery, R: PathReader> MultiPathSource<D, R> {
             source.use_health(health.clone());
         }
         for path in self.sources.keys() {
-            health.record_poll(path, None);
+            health.register(path, now());
+        }
+        for (path, error) in &self.unopened {
+            health.record_error(path, error);
         }
         self.health = health;
         self
@@ -473,7 +516,7 @@ impl<D: AuditDiscovery, R: PathReader> MultiPathSource<D, R> {
         source.use_exclusions(self.exclusions.clone());
         source.use_categories(self.categories.clone());
         source.use_health(self.health.clone());
-        self.health.record_poll(pattern, None);
+        self.health.register(pattern, now());
         Ok(source)
     }
 
@@ -488,6 +531,7 @@ impl<D: AuditDiscovery, R: PathReader> MultiPathSource<D, R> {
         } else {
             self.sources.retain(|path, _| active.contains(path));
         }
+        self.unopened.clear();
         for path in &wanted {
             if self.sources.contains_key(path) {
                 continue;
@@ -495,6 +539,7 @@ impl<D: AuditDiscovery, R: PathReader> MultiPathSource<D, R> {
             if !self.single_path {
                 if let Err(error) = self.namespaces.assign(path) {
                     tracing::error!(path = %path, error = %error, "cannot assign an event namespace; skipping it");
+                    self.unopened.insert(path.clone(), error.to_string());
                     continue;
                 }
                 if self.auto.is_some() {
@@ -502,6 +547,7 @@ impl<D: AuditDiscovery, R: PathReader> MultiPathSource<D, R> {
                 }
                 if let Err(error) = self.namespaces.save(&self.namespace_path) {
                     tracing::error!(path = %path, error = %error, "cannot persist the event namespace; skipping it");
+                    self.unopened.insert(path.clone(), error.to_string());
                     continue;
                 }
             }
@@ -509,15 +555,21 @@ impl<D: AuditDiscovery, R: PathReader> MultiPathSource<D, R> {
                 Ok(source) => {
                     self.sources.insert(path.clone(), source);
                 }
-                Err(error) => tracing::error!(
-                    path = %path,
-                    error = %error,
-                    "cannot open audit path; skipping it"
-                ),
+                Err(error) => {
+                    tracing::error!(
+                        path = %path,
+                        error = %error,
+                        "cannot open audit path; skipping it"
+                    );
+                    self.unopened.insert(path.clone(), error.to_string());
+                }
             }
         }
         let sources = &self.sources;
-        self.health.retain(|path| sources.contains_key(path));
+        self.health.retain(|path| wanted.contains(path));
+        for (path, error) in &self.unopened {
+            self.health.record_error(path, error);
+        }
         self.due.retain(|path, _| sources.contains_key(path));
     }
 

@@ -389,8 +389,12 @@ one per pattern. Each path has its own cursor, pending batch and health.
   `POLL_SECONDS`; one that fails waits for its own backoff (up to 60 s), and one waiting for
   the exclusion rules is asked every second. None holds the others back for longer than one
   poll. The agent sleeps only when no path has work.
-- `AUTO` looks for audits again every 6 hours (every minute after a failed lookup), also
-  while every path is idle. A moved folder or a new audit is read from then on.
+- `AUTO` looks for audits again every 5 minutes (every minute after a failed lookup), also
+  while every path is idle, on a connection it keeps. A moved folder or a new audit is
+  read from then on; only a changed result is logged.
+- A path that cannot be opened shows the reason as its error in the console. So does a
+  path that has had no successful poll five minutes after the agent took it; a path that
+  is only quiet has been polled and shows no such error.
 - A path the lookup no longer finds (folder moved, audit disabled or dropped) is still read
   to its end, also across restarts, and then closed. Its cursor stays: if it comes back it
   continues where it was. While it cannot be read it is retried and shows its error.

@@ -23,6 +23,8 @@ use tokio_util::compat::Compat;
 const COLLECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Upper bound of one audit specification collection (many databases).
 const SPEC_COLLECT_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a path may wait for its first poll before its health says so.
+const UNREAD_SHOWN_AFTER_SECONDS: i64 = 5 * 60;
 /// How long an unreadable record keeps the path's health in error.
 const UNREADABLE_SHOWN_SECONDS: i64 = 10 * 60;
 /// Longest error text sent to controld.
@@ -56,6 +58,8 @@ pub struct PathObservation {
     pub unreadable_at: Option<NaiveDateTime>,
     /// The last thing the reading warned of, and when.
     pub notice: Option<(String, NaiveDateTime)>,
+    /// Since when the path is waiting for its first successful poll.
+    pub unread_since: Option<NaiveDateTime>,
 }
 
 /// Per-path poll results, written by the sources and read by the heartbeat.
@@ -73,6 +77,7 @@ impl SharedPollHealth {
         let entry = map.entry(path.to_string()).or_default();
         entry.newest = newest.or(entry.newest);
         entry.error = None;
+        entry.unread_since = None;
     }
 
     /// A poll of `path` failed with `message` (already redacted).
@@ -93,6 +98,16 @@ impl SharedPollHealth {
     pub fn record_notice(&self, path: &str, message: &str, at: NaiveDateTime) {
         let mut map = self.lock();
         map.entry(path.to_string()).or_default().notice = Some((truncate(message), at));
+    }
+
+    /// `path` is to be read, from `at` on. A path already known keeps its state.
+    pub fn register(&self, path: &str, at: NaiveDateTime) {
+        self.lock()
+            .entry(path.to_string())
+            .or_insert_with(|| PathObservation {
+                unread_since: Some(at),
+                ..Default::default()
+            });
     }
 
     /// Drops the paths that are no longer read.
@@ -255,6 +270,16 @@ pub fn build_health(
                 if error.is_none() && (now - *at).num_seconds() < UNREADABLE_SHOWN_SECONDS {
                     error = Some((None, message.clone()));
                 }
+            }
+            // A quiet path has been polled; this one never was.
+            let unread = obs
+                .unread_since
+                .is_some_and(|since| (now - since).num_seconds() >= UNREAD_SHOWN_AFTER_SECONDS);
+            if error.is_none() && unread {
+                error = Some((
+                    None,
+                    "this audit path has not been read since the agent started".to_string(),
+                ));
             }
             if let Some((code, message)) = error {
                 health.last_error_code = code;
@@ -565,6 +590,37 @@ mod tests {
     }
 
     #[test]
+    fn a_path_never_read_says_so_and_a_quiet_one_does_not() {
+        let health = SharedPollHealth::default();
+        health.register("never", at(10, 0, 0));
+        health.register("quiet", at(10, 0, 0));
+        health.record_poll("quiet", None);
+        // Registering it again changes nothing.
+        health.register("quiet", at(10, 4, 0));
+        health.register("never", at(10, 4, 0));
+        let observed = health.snapshot();
+        let sql = Ok(linux_catalog(&[]));
+        let message = |now| {
+            build_health(&observed, &sql, now)
+                .into_iter()
+                .map(|h| (h.path, h.last_error_message))
+                .collect::<Vec<_>>()
+        };
+        let none = [("never".to_string(), None), ("quiet".to_string(), None)];
+        assert_eq!(message(at(10, 4, 59)), none);
+        assert_eq!(
+            message(at(10, 5, 0)),
+            [
+                (
+                    "never".to_string(),
+                    Some("this audit path has not been read since the agent started".to_string())
+                ),
+                ("quiet".to_string(), None),
+            ]
+        );
+    }
+
+    #[test]
     fn a_lost_file_is_shown_for_a_while() {
         let health = SharedPollHealth::default();
         health.record_notice("p", "audit file x was removed", at(10, 0, 0));
@@ -604,6 +660,7 @@ mod tests {
             unreadable: 0,
             unreadable_at: None,
             notice: None,
+            unread_since: None,
         });
         let health = build_health(&obs, &Ok(catalog()), at(10, 5, 30));
         assert_eq!(health.len(), 1);
