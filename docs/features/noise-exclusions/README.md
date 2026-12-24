@@ -22,3 +22,14 @@ only in effect on the server after the operator regenerates and runs the
 `action` are always agent-side. Details and limits:
 `docs/features/instances-and-certificates/flows.md`, "Server audit WHERE from
 Noise exclusions".
+
+The script's `WHERE` is a copy taken when it was generated. Narrowing, disabling
+or deleting a `server_side` rule afterwards keeps hiding the old set until the
+script is generated and run again.
+
+## Preview matching
+
+The server's preview, warnings, affected alarm rules and `excluded` badge follow
+the agent's `Latin1_General_CI_AS` comparison, preferring to report more than the
+agent hides. The differences are listed in `docs/api/http.md`, "Where it differs
+from the agent".

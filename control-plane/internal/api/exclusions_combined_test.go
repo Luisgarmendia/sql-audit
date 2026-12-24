@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sqlaudit/control-plane/internal/api"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
 
@@ -246,5 +248,13 @@ func TestExclusionPreviewWarnsAboutPatternsThatMatchAnything(t *testing.T) {
 	w := exReq(h, "POST", "/api/exclusions/preview", `{"field":"application","pattern":"*"}`)
 	if !strings.Contains(w.Body.String(), `"warnings":[{"code":"matches_any_value","count":2,"fields":["application"]}]`) {
 		t.Fatalf("preview = %d %s", w.Code, w.Body)
+	}
+}
+
+func TestExclusionPreviewTooSlowAnswersClearly(t *testing.T) {
+	w := httptest.NewRecorder()
+	api.WriteExclusionError(w, fmt.Errorf("%w after 20s", store.ErrExclusionPreviewTooSlow))
+	if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "took too long after 20s") {
+		t.Fatalf("answer = %d %s", w.Code, w.Body)
 	}
 }
