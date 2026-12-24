@@ -429,33 +429,73 @@ fn test(expr: &str, n: usize, is_like: bool) -> String {
     }
 }
 
-/// Extra terms of an `action` rule: the ids (and class types) of every canonical name the
-/// glob matches. All literals come from the mapping table, never from the rule.
+/// The part of the mapping table an action glob matches, as `|`-delimited lists:
+/// ids under every name, `id:class_type` pairs, and ids under the `OBJECT` kind.
+#[derive(Debug, Default)]
+struct ActionSets {
+    whole: String,
+    pairs: String,
+    other: String,
+}
+
+fn action_sets(pattern: &str) -> ActionSets {
+    let names: Vec<_> = action_names()
+        .into_iter()
+        .map(|a| (glob_matches(pattern, &a.name), a))
+        .collect();
+    let mut sets = ActionSets::default();
+    let add = |list: &mut String, item: &str| {
+        if list.is_empty() {
+            list.push('|');
+        }
+        if !list.contains(&format!("|{item}|")) {
+            list.push_str(item);
+            list.push('|');
+        }
+    };
+    for (_, a) in names.iter().filter(|(matched, _)| *matched) {
+        let every = names
+            .iter()
+            .all(|(matched, o)| *matched || o.action_id != a.action_id);
+        match a.class_types {
+            _ if every => add(&mut sets.whole, a.action_id),
+            ClassTypes::Any => add(&mut sets.whole, a.action_id),
+            ClassTypes::Only(codes) => {
+                for code in codes {
+                    add(&mut sets.pairs, &format!("{}:{code}", a.action_id));
+                }
+            }
+            ClassTypes::Other => add(&mut sets.other, a.action_id),
+        }
+    }
+    sets
+}
+
+/// Extra terms of an `action` rule: whether the row's id (and class type) is one the
+/// glob matches by name. A few string searches whatever the glob matches: a term per id
+/// exhausts SQL Server's expression services. All literals come from the mapping table,
+/// never from the rule.
 fn action_terms(pattern: &str) -> Vec<String> {
     let mut terms = Vec::new();
+    let id = trimmed("action_id");
     if glob_matches(pattern, "UNKNOWN") {
-        terms.push(format!("{} = ''", trimmed("action_id")));
+        terms.push(format!("{id} = ''"));
     }
     let class = "RTRIM(ISNULL(class_type,''))";
-    for a in action_names() {
-        if !glob_matches(pattern, &a.name) {
-            continue;
-        }
-        let id = format!("{} = '{}'", trimmed("action_id"), a.action_id);
-        terms.push(match a.class_types {
-            ClassTypes::Any => format!("({id})"),
-            ClassTypes::Only(list) => {
-                let list: Vec<String> = list.iter().map(|c| format!("'{c}'")).collect();
-                format!("({id} AND {class} IN ({}))", list.join(", "))
-            }
-            ClassTypes::Other => {
-                let list: Vec<String> = known_class_types()
-                    .iter()
-                    .map(|c| format!("'{c}'"))
-                    .collect();
-                format!("({id} AND {class} NOT IN ({}))", list.join(", "))
-            }
-        });
+    let within = |value: &str, list: &str| format!("CHARINDEX('|' + {value} + '|', '{list}') > 0");
+    let sets = action_sets(pattern);
+    if !sets.whole.is_empty() {
+        terms.push(within(&id, &sets.whole));
+    }
+    if !sets.pairs.is_empty() {
+        terms.push(within(&format!("{id} + ':' + {class}"), &sets.pairs));
+    }
+    if !sets.other.is_empty() {
+        let known = known_class_types().join("|");
+        terms.push(format!(
+            "({} AND CHARINDEX('|' + {class} + '|', '|{known}|') = 0)",
+            within(&id, &sets.other)
+        ));
     }
     terms
 }
@@ -568,6 +608,7 @@ pub fn build_predicates(rules: &[ExclusionRule], first_param: usize) -> Predicat
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sqlserver_map::classify;
 
     fn rule(field: &str, pattern: &str) -> ExclusionRule {
         ExclusionRule {
@@ -834,29 +875,22 @@ mod tests {
         let sql = &p.sql[1];
         assert!(sql.contains("= @P4") && !sql.contains("LIKE"), "{sql}");
         assert!(
-            sql.contains(
-                "(LTRIM(RTRIM(ISNULL(action_id,''))) = 'CR' AND \
-                 RTRIM(ISNULL(class_type,'')) IN ('U'))"
-            ),
+            sql.contains("RTRIM(ISNULL(class_type,'')) + '|', '|CR:U|') > 0"),
             "{sql}"
         );
-        assert!(!sql.contains("'AL'") && !sql.contains("'V'"), "{sql}");
+        assert!(!sql.contains("AL") && !sql.contains("|CR|"), "{sql}");
         // A fixed name expands to every id carrying it.
-        let g = build_predicates(&[rule("action", "grant")], 3).sql[1].clone();
-        assert!(g.contains("= 'G')") && g.contains("= 'GWG')"), "{g}");
+        assert_eq!(action_sets("grant").whole, "|G|GWG|");
         // Wildcards span names.
-        let all = build_predicates(&[rule("action", "LOGIN_*")], 3).sql[1].clone();
-        assert!(
-            all.contains("= 'LGIS')") && all.contains("= 'LGIF')"),
-            "{all}"
-        );
+        let all = action_sets("LOGIN_*").whole;
+        assert!(all.contains("|LGIS|") && all.contains("|LGIF|"), "{all}");
         // Raw ids work through LIKE.
         let raw = build_predicates(&[rule("action", "SL")], 3);
         assert_eq!(raw.params[1], "SL");
         // OBJECT is "any class type not listed".
         let any = build_predicates(&[rule("action", "DROP_OBJECT")], 3).sql[1].clone();
         assert!(
-            any.contains("= 'DR' AND RTRIM(ISNULL(class_type,'')) NOT IN ('U'"),
+            any.contains("'|DR|') > 0 AND CHARINDEX(") && any.contains("'|U|V|"),
             "{any}"
         );
         // UNKNOWN covers rows without an action id.
@@ -865,6 +899,85 @@ mod tests {
             unk.contains("LTRIM(RTRIM(ISNULL(action_id,''))) = ''"),
             "{unk}"
         );
+    }
+
+    #[test]
+    fn the_action_lists_match_exactly_the_names_the_events_get() {
+        let mut classes = known_class_types();
+        classes.extend(["", "ZZ"]);
+        let names = action_names();
+        let mut patterns: Vec<String> = names.iter().map(|a| a.name.clone()).collect();
+        patterns.extend(
+            [
+                "*", "*_TABLE", "*_OBJECT", "CREATE_*", "*E*", "??OP_*", "GRANT",
+            ]
+            .map(String::from),
+        );
+        let has = |list: &str, item: &str| list.contains(&format!("|{item}|"));
+        for pattern in &patterns {
+            let sets = action_sets(pattern);
+            for a in &names {
+                for class in &classes {
+                    let (_, name) = classify(Some(a.action_id), Some(class));
+                    let listed = has(&sets.whole, a.action_id)
+                        || has(&sets.pairs, &format!("{}:{class}", a.action_id))
+                        || (has(&sets.other, a.action_id) && !known_class_types().contains(class));
+                    assert_eq!(
+                        listed,
+                        glob_matches(pattern, &name),
+                        "{pattern}: {} {class}",
+                        a.action_id
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_sql_stays_small_for_the_most_conditions_of_any_kind() {
+        let fields = [
+            ("principal", "*a?"),
+            ("database", "*a?"),
+            ("client_host", "*a?"),
+            ("application", "*a?"),
+            ("host_name", "*a?"),
+            ("object", "*a?"),
+            ("action", "*"),
+            ("action", "*_TABLE"),
+            ("action", "*_OBJECT"),
+        ];
+        let single = |i: usize| {
+            let (field, pattern) = fields[i % fields.len()];
+            rule(field, pattern)
+        };
+        let mut sets: Vec<(String, Vec<ExclusionRule>)> = (0..fields.len())
+            .map(|i| (format!("{:?}", fields[i]), vec![single(i); MAX_PARAMS]))
+            .collect();
+        sets.push(("mixed".into(), (0..MAX_PARAMS).map(single).collect()));
+        let combined = ExclusionRule {
+            conditions: (0..MAX_PARAMS)
+                .map(|i| ExclusionCondition {
+                    field: fields[i % fields.len()].0.into(),
+                    pattern: fields[i % fields.len()].1.into(),
+                })
+                .collect(),
+            ..rule("", "")
+        };
+        sets.push(("one rule".into(), vec![combined]));
+        for (what, rules) in sets {
+            let p = build_predicates(&rules, 3);
+            let sql = p.sql.join(" AND ");
+            assert_eq!(p.params.len(), MAX_PARAMS + 1, "{what}");
+            let comparisons: usize = [" = ", " > ", " <> ", " LIKE ", " IN ("]
+                .iter()
+                .map(|op| sql.matches(op).count())
+                .sum();
+            // CASE of the object name included.
+            assert!(comparisons <= 9 * MAX_PARAMS, "{what}: {comparisons}");
+            // An IN list is one comparison per value for SQL Server.
+            assert!(!sql.contains(" IN ("), "{what}");
+            assert!(sql.len() <= 2_000 * MAX_PARAMS, "{what}: {}", sql.len());
+        }
     }
 
     #[test]

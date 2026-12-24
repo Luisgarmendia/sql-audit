@@ -67,7 +67,10 @@ Details and failure handling:
 - Rows outside the selected categories still advance the cursor; only emitted
   events consume a `sequence_no` (`sqlserver_paging.rs:settle`). Exclusion rules
   are ANDed into the SQL, so excluded rows never leave SQL Server. The
-  conditions of one rule are ANDed inside its negation.
+  conditions of one rule are ANDed inside its negation. Rules SQL Server cannot
+  run are left out and their events delivered; see
+  `docs/features/noise-exclusions/README.md`, "Rules SQL Server cannot run"
+  (`sqlserver_paging.rs:read_fitting`).
 - Startup never polls without the rules the agent last knew
   (`SharedExclusions::wait_first`, `SqlServerSource::await_first_rules`). The
   first poll waits for the first successful `FetchConfig`, bounded by 30 s. If

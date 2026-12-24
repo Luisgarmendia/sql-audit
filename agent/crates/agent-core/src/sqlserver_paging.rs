@@ -6,7 +6,8 @@
 //! block, all of whose rows were delivered. The rows after it that were already
 //! delivered are recognised by their content and skipped.
 
-use crate::pb::{AuditEvent, Category};
+use crate::audit_health::parse_error_code;
+use crate::pb::{AuditEvent, Category, ExclusionRule};
 use crate::sqlserver_cursor::{file_key, Block, Cursor, Position};
 use crate::sqlserver_map::{category_selected, classify, normalize, AuditRow};
 use std::collections::HashMap;
@@ -64,6 +65,99 @@ pub(crate) trait Records {
 
     /// Drops the connection: the next read opens a new one.
     fn reconnect(&mut self);
+}
+
+/// SQL Server errors that say a statement is too much for it.
+const TOO_COMPLEX: &[i32] = &[191, 701, 8003, 8621, 8623, 8631, 8632];
+
+/// The error number or timeout of a page query that fewer rules may avoid.
+pub(crate) fn rules_limit(message: &str) -> Option<String> {
+    match parse_error_code(message) {
+        Some(code) if TOO_COMPLEX.contains(&code) => Some(format!("error {code}")),
+        _ => (message == "query timed out").then(|| message.to_string()),
+    }
+}
+
+/// How many of the exclusion rules SQL Server runs. Rules it cannot run must not
+/// stop the reading: their events are delivered instead.
+#[derive(Debug, Default)]
+pub(crate) struct RuleFit {
+    /// The rules this was measured on; others are tried whole again.
+    rules: Vec<ExclusionRule>,
+    kept: usize,
+    cause: Option<String>,
+}
+
+impl RuleFit {
+    pub(crate) fn follow(&mut self, rules: &[ExclusionRule]) {
+        if self.rules != rules {
+            self.rules = rules.to_vec();
+            self.kept = rules.len();
+            self.cause = None;
+        }
+    }
+
+    /// What to say while some rules are not applied.
+    pub(crate) fn degraded(&self) -> Option<String> {
+        self.cause.as_ref().map(|cause| {
+            format!(
+                "SQL Server cannot run the exclusion rules ({cause}): {} of {} applied until \
+                 they change; events the others exclude are delivered",
+                self.kept,
+                self.rules.len()
+            )
+        })
+    }
+}
+
+/// A page query with the given rules in its WHERE.
+pub(crate) trait RuledRead {
+    async fn rows(&mut self, rules: &[ExclusionRule]) -> Result<Vec<Cells>, ReadError>;
+}
+
+/// Runs a page query with as many of `rules` as SQL Server takes: half as many
+/// after each rejection, none after a timeout. The number is remembered only when
+/// the query works with it, so a failure that is not the rules' drops none.
+///
+/// Fewer rules give more rows, so `skip` counts differently: a query that is not
+/// the `first` of its page fails after lowering the number, to read the page again.
+pub(crate) async fn read_fitting(
+    fit: &mut RuleFit,
+    read: &mut impl RuledRead,
+    rules: &[ExclusionRule],
+    first: bool,
+) -> Result<Vec<Cells>, ReadError> {
+    fit.follow(rules);
+    let mut kept = fit.kept;
+    let mut cause = None;
+    loop {
+        match read.rows(&rules[..kept]).await {
+            Ok(rows) if kept == fit.kept => return Ok(rows),
+            Ok(rows) => {
+                fit.kept = kept;
+                fit.cause = cause;
+                return if first {
+                    Ok(rows)
+                } else {
+                    Err(ReadError::Retry(
+                        "fewer exclusion rules applied; reading the page again".into(),
+                    ))
+                };
+            }
+            Err(ReadError::Retry(message)) if kept > 0 => {
+                let Some(limit) = rules_limit(&message) else {
+                    return Err(ReadError::Retry(message));
+                };
+                kept = if limit.starts_with("error") {
+                    kept / 2
+                } else {
+                    0
+                };
+                cause = Some(limit);
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// Rows of one poll.

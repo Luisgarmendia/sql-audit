@@ -58,6 +58,8 @@ pub struct PathObservation {
     pub unreadable_at: Option<NaiveDateTime>,
     /// The last thing the reading warned of, and when.
     pub notice: Option<(String, NaiveDateTime)>,
+    /// What the path does worse than asked, for as long as it does.
+    pub degraded: Option<String>,
     /// Since when the path is waiting for its first successful poll.
     pub unread_since: Option<NaiveDateTime>,
 }
@@ -98,6 +100,12 @@ impl SharedPollHealth {
     pub fn record_notice(&self, path: &str, message: &str, at: NaiveDateTime) {
         let mut map = self.lock();
         map.entry(path.to_string()).or_default().notice = Some((truncate(message), at));
+    }
+
+    /// What `path` currently does worse than asked; `None` once it does not.
+    pub fn set_degraded(&self, path: &str, message: Option<String>) {
+        let mut map = self.lock();
+        map.entry(path.to_string()).or_default().degraded = message.map(|m| truncate(&m));
     }
 
     /// `path` is to be read, from `at` on. A path already known keeps its state.
@@ -270,6 +278,9 @@ pub fn build_health(
                 if error.is_none() && (now - *at).num_seconds() < UNREADABLE_SHOWN_SECONDS {
                     error = Some((None, message.clone()));
                 }
+            }
+            if error.is_none() {
+                error = obs.degraded.clone().map(|message| (None, message));
             }
             // A quiet path has been polled; this one never was.
             let unread = obs
@@ -569,6 +580,20 @@ mod tests {
     }
 
     #[test]
+    fn a_degraded_path_is_said_for_as_long_as_it_is() {
+        let health = SharedPollHealth::default();
+        health.set_degraded("p", Some("rules not applied".into()));
+        assert_eq!(
+            health.snapshot()["p"].degraded.as_deref(),
+            Some("rules not applied")
+        );
+        health.record_poll("p", None);
+        assert!(health.snapshot()["p"].degraded.is_some());
+        health.set_degraded("p", None);
+        assert_eq!(health.snapshot()["p"].degraded, None);
+    }
+
+    #[test]
     fn unreadable_records_stay_counted_in_the_path_health() {
         let health = SharedPollHealth::default();
         health.record_unreadable("p", 1, at(9, 0, 0));
@@ -660,6 +685,7 @@ mod tests {
             unreadable: 0,
             unreadable_at: None,
             notice: None,
+            degraded: None,
             unread_since: None,
         });
         let health = build_health(&obs, &Ok(catalog()), at(10, 5, 30));
