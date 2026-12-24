@@ -235,6 +235,16 @@ impl SharedExclusions {
         changed
     }
 
+    /// The rules of the first SQL poll, without waiting: after a successful
+    /// fetch, or the persisted ones once the caller `waited` its bound.
+    pub(crate) fn first_known(&self, waited: bool) -> Option<RuleSource> {
+        if *self.0.fetched.borrow() {
+            Some(RuleSource::Fetched)
+        } else {
+            (waited && self.0.seeded).then_some(RuleSource::Persisted)
+        }
+    }
+
     /// Waits until the rules of the first SQL poll are known: a successful fetch, or after
     /// `bound` the persisted rules; with neither it keeps waiting for a fetch.
     pub async fn wait_first(&self, bound: Duration) -> RuleSource {

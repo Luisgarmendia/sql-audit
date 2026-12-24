@@ -2,10 +2,19 @@
 //! files, blocks, page size, restarts and failures, every row is delivered once.
 
 use super::*;
+use crate::audit_paths::{
+    AuditDiscovery, AuditEntry, AuditPathSetting, MultiPathConfig, MultiPathSource,
+};
+use crate::source::{Source, SourceError};
+use crate::sqlserver::{Secret, SqlConnection};
+use crate::sqlserver_cursor::StartFrom;
 use crate::sqlserver_cursor::{Stage, Staged};
 use crate::sqlserver_files::{Folder, Listing, Tracker};
+use crate::turn::{PathReader, Turn};
 use chrono::NaiveDate;
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
 
 const COLUMNS: [&str; 11] = [
     "event_time",
@@ -1263,4 +1272,201 @@ async fn many_files_are_taken_a_few_per_poll() {
     let files = agent.run.cursor.files.as_ref().unwrap();
     let open = files.values().filter(|f| f.stage == Stage::Open).count();
     assert_eq!(open, 1);
+}
+
+/// One audit path of a source with several: the same loop as `Agent::step`.
+struct SimPath(Arc<tokio::sync::Mutex<Agent>>);
+
+impl PathReader for SimPath {
+    async fn turn(&mut self) -> Result<Turn, SourceError> {
+        let mut guard = self.0.lock().await;
+        let state = guard.state();
+        let agent = &mut *guard;
+        if let Some(staged) = &agent.staged {
+            return Ok(Turn::Events(staged.events.clone()));
+        }
+        let poll = agent
+            .tracker
+            .poll(
+                &mut agent.run.sim,
+                &agent.run.cursor,
+                agent.run.batch,
+                "i",
+                &[],
+            )
+            .await;
+        agent.run.sim.broken = false;
+        let Ok(poll) = poll else {
+            return Ok(Turn::Wait(Duration::from_secs(1)));
+        };
+        if poll.events.is_empty() {
+            agent.run.cursor = poll.next;
+            agent.run.cursor.save(&state)?;
+            return Ok(if poll.full { Turn::Again } else { Turn::Idle });
+        }
+        let staged = Staged {
+            next: poll.next,
+            events: poll.events,
+        };
+        staged.stage(&state, &agent.run.cursor)?;
+        let events = staged.events.clone();
+        agent.staged = Some(staged);
+        Ok(Turn::Events(events))
+    }
+
+    fn committed(&mut self) -> Result<(), SourceError> {
+        let mut agent = self.0.try_lock().expect("no turn running");
+        let state = agent.state();
+        if let Some(staged) = agent.staged.take() {
+            staged.commit(&state)?;
+            agent.run.cursor = staged.next;
+        }
+        Ok(())
+    }
+}
+
+struct Discovered(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl AuditDiscovery for Discovered {
+    async fn discover(&mut self) -> Result<Vec<AuditEntry>, SourceError> {
+        let paths = self.0.lock().unwrap().clone();
+        Ok(paths
+            .into_iter()
+            .map(|path| AuditEntry {
+                audit_name: path.clone(),
+                path,
+                enabled: true,
+                file_audit: true,
+            })
+            .collect())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn several_paths_deliver_every_row_once_while_they_come_go_and_crash() {
+    const PATHS: [&str; 3] = ["p0", "p1", "p2"];
+    for seed in 0..12 {
+        let mut rng = Rng(seed);
+        let dir = tempfile::tempdir().unwrap();
+        let agents: BTreeMap<String, Arc<tokio::sync::Mutex<Agent>>> = PATHS
+            .iter()
+            .zip(0..)
+            .map(|(path, n)| {
+                let mut agent = Agent::new(1 + usize::try_from(rng.below(6)).unwrap());
+                agent.next_id = n * 100_000;
+                agent.roll(1, 100);
+                (
+                    (*path).to_string(),
+                    Arc::new(tokio::sync::Mutex::new(agent)),
+                )
+            })
+            .collect();
+        let named = Arc::new(std::sync::Mutex::new(PATHS.map(str::to_string).to_vec()));
+        let open = || {
+            let agents = agents.clone();
+            MultiPathSource::with_readers(
+                MultiPathConfig {
+                    connection: SqlConnection::ConnectionString(Secret::new(
+                        "Server=tcp:localhost,1433;User Id=sa;Password=x",
+                    )),
+                    paths: AuditPathSetting::Auto {
+                        exclude: Vec::new(),
+                    },
+                    instance_id: "i".into(),
+                    state_path: dir.path().join("m.cursor"),
+                    poll_interval: Duration::from_secs(5),
+                    batch_size: 10,
+                    start_from: StartFrom::Now,
+                    categories: Vec::new(),
+                },
+                Discovered(named.clone()),
+                Box::new(move |cfg| {
+                    let agent = agents[&cfg.audit_path].clone();
+                    agent.try_lock().expect("closed").die();
+                    Ok(SimPath(agent))
+                }),
+            )
+            .unwrap()
+        };
+        let mut source = open();
+        let mut stored: BTreeMap<u64, u64> = BTreeMap::new();
+        let mut clock = 100;
+        let mut buffer = |events: &[AuditEvent], take: usize| {
+            for event in events.iter().take(take) {
+                let raw: serde_json::Value = serde_json::from_str(&event.raw).unwrap();
+                let id = raw["statement"].as_str().unwrap().parse().unwrap();
+                stored.entry(event.sequence_no).or_insert(id);
+            }
+        };
+        for _ in 0..25 {
+            for agent in agents.values() {
+                let mut agent = agent.lock().await;
+                let rows = rng.below(6);
+                agent.write(1, rows, rng.below(3) == 0);
+                if rng.below(5) == 0 {
+                    clock += 9;
+                    agent.roll(1, clock);
+                }
+            }
+            match rng.below(8) {
+                // A folder leaves the discovery, or all come back.
+                0 => {
+                    let mut named = named.lock().unwrap();
+                    if !named.is_empty() {
+                        named.remove(0);
+                    }
+                }
+                1 => *named.lock().unwrap() = PATHS.map(str::to_string).to_vec(),
+                2 => tokio::time::advance(Duration::from_secs(6 * 60 * 60)).await,
+                _ => {}
+            }
+            for _ in 0..rng.below(4) {
+                let next = tokio::time::timeout(Duration::from_secs(30), source.next_batch());
+                let Ok(events) = next.await else { break };
+                let events = events.unwrap().unwrap();
+                match rng.below(8) {
+                    // Stopped before buffering, half way, or before committing.
+                    0 => {
+                        source = open();
+                    }
+                    1 => {
+                        buffer(&events, events.len() / 2);
+                        source = open();
+                    }
+                    2 => {
+                        buffer(&events, events.len());
+                        source = open();
+                    }
+                    _ => {
+                        buffer(&events, events.len());
+                        source.commit().unwrap();
+                    }
+                }
+            }
+        }
+        *named.lock().unwrap() = PATHS.map(str::to_string).to_vec();
+        tokio::time::advance(Duration::from_secs(6 * 60 * 60)).await;
+        for _ in 0..2_000 {
+            let next = tokio::time::timeout(Duration::from_secs(300), source.next_batch());
+            let Ok(events) = next.await else { break };
+            let events = events.unwrap().unwrap();
+            buffer(&events, events.len());
+            source.commit().unwrap();
+        }
+        let mut wanted = Vec::new();
+        for agent in agents.values() {
+            let agent = agent.lock().await;
+            let first = agent.next_id / 100_000 * 100_000;
+            wanted.extend(first..agent.next_id);
+        }
+        let mut got: Vec<u64> = stored.into_values().collect();
+        got.sort_unstable();
+        let missing = wanted.iter().filter(|id| !got.contains(id)).count();
+        assert!(
+            got == wanted,
+            "seed {seed}: {} of {}, {missing} missing",
+            got.len(),
+            wanted.len()
+        );
+    }
 }

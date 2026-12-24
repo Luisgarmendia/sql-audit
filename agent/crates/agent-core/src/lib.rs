@@ -23,6 +23,7 @@ mod sqlserver_files;
 mod sqlserver_inventory;
 mod sqlserver_map;
 mod sqlserver_paging;
+mod turn;
 mod update;
 
 pub use apply::{
@@ -83,6 +84,7 @@ pub use sqlserver_inventory::{
     INVENTORY_BATCH_TABLES, INVENTORY_INTERVAL, INVENTORY_TIMEOUT,
 };
 pub use sqlserver_map::{category_selected, classify, normalize, AuditRow};
+pub use turn::{PathReader, Turn};
 pub use update::{
     staging_dir, AgentUpdater, ApplyOutcome, ApplyRequest, ApplyStep, StagedUpdate, UpdateError,
     UPDATE_CHECK_INTERVAL,

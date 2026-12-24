@@ -2,7 +2,7 @@
 
 use crate::audit_health::SharedPollHealth;
 use crate::categories::SharedCategories;
-use crate::exclusions::{build_predicates, SharedExclusions, SELF_APPLICATION};
+use crate::exclusions::{build_predicates, RuleSource, SharedExclusions, SELF_APPLICATION};
 use crate::host_os::HostOs;
 use crate::pb::{AuditEvent, Category, ExclusionRule};
 use crate::source::{Source, SourceError};
@@ -12,6 +12,7 @@ use crate::sqlserver_cursor::{
 use crate::sqlserver_files::{Folder, Listing, Poll, Tracker};
 use crate::sqlserver_map::{action_ids, known_action_ids, AuditRow};
 use crate::sqlserver_paging::{Cells, ReadError, Records};
+use crate::turn::{PathReader, Turn};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -23,6 +24,8 @@ const IO_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the first poll waits for a successful config fetch before it falls back to
 /// the persisted rules.
 const RULES_WAIT: Duration = Duration::from_secs(30);
+/// How often a turn that waits for the rules is worth taking again.
+const RULES_CHECK: Duration = Duration::from_secs(1);
 const BACKOFF_INITIAL: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
 /// Idle polls log a heartbeat at most this often.
@@ -603,6 +606,11 @@ pub struct SqlServerSource {
     listing_logged: bool,
     /// The names of the instance, asked once per connection.
     names: Vec<String>,
+    /// Since when the first poll has been waiting for the rules.
+    gate_since: Option<tokio::time::Instant>,
+    gate_warned: bool,
+    /// A turn is running; still set at the next one when its future was dropped.
+    busy: bool,
     /// Time of the newest record SQL Server had written at the last read.
     newest_time: Option<chrono::NaiveDateTime>,
 }
@@ -692,6 +700,9 @@ impl SqlServerSource {
             target: None,
             listing_logged: false,
             names: Vec::new(),
+            gate_since: None,
+            gate_warned: false,
+            busy: false,
             newest_time: None,
         })
     }
@@ -767,13 +778,7 @@ impl SqlServerSource {
             return;
         }
         let source = self.exclusions.wait_first(self.rules_wait).await;
-        self.gate_first_poll = false;
-        tracing::info!(
-            instance_id = %self.cfg.instance_id,
-            rule_source = %source,
-            rules = self.exclusions.get().len(),
-            "first SQL poll starts with these exclusion rules"
-        );
+        self.rules_known(source);
     }
 
     fn redact(&self, msg: &str) -> String {
@@ -1547,7 +1552,7 @@ impl Folder for SqlServerSource {
 
 impl SqlServerSource {
     /// Reports a failed read and waits before the next one.
-    async fn failed(&mut self, msg: &str) {
+    async fn failed(&mut self, msg: &str) -> Turn {
         self.record_error(msg);
         let no_files = is_pattern_no_files_error(msg);
         if no_files && !self.pattern_hint_logged {
@@ -1586,8 +1591,111 @@ impl SqlServerSource {
         }
         self.client = None;
         self.columns = None;
-        tokio::time::sleep(self.backoff).await;
+        let wait = self.backoff;
         self.backoff = (self.backoff * 2).min(BACKOFF_MAX);
+        if no_files {
+            Turn::Gone(wait)
+        } else {
+            Turn::Wait(wait)
+        }
+    }
+
+    /// One poll that never sleeps: the caller decides when the next one is.
+    async fn take_turn(&mut self) -> Result<Turn, SourceError> {
+        if let Some(staged) = &self.pending {
+            // A batch not yet committed goes out again as it was: reading the
+            // files again could give its numbers to other rows.
+            return Ok(Turn::Events(staged.events.clone()));
+        }
+        if self.gate_first_poll {
+            let waited = self
+                .gate_since
+                .get_or_insert_with(tokio::time::Instant::now)
+                .elapsed()
+                >= self.rules_wait;
+            let Some(source) = self.exclusions.first_known(waited) else {
+                if waited && !self.gate_warned {
+                    self.gate_warned = true;
+                    tracing::warn!(
+                        instance_id = %self.cfg.instance_id,
+                        "no exclusion rules fetched or persisted; the SQL poll waits for the first fetch"
+                    );
+                }
+                return Ok(Turn::Wait(RULES_CHECK));
+            };
+            self.rules_known(source);
+        }
+        let poll = match self.fetch().await {
+            Ok(poll) => poll,
+            Err(msg) => return Ok(self.failed(&msg).await),
+        };
+        self.record_poll();
+        self.record_lost(&poll.warnings);
+        self.pattern_hint_logged = false;
+        self.polls += 1;
+        let Poll {
+            next,
+            events,
+            full,
+            rows,
+            error,
+            ..
+        } = poll;
+        if events.is_empty() {
+            // Nothing new: remember what is known to be read.
+            if next != self.cursor {
+                next.save(&self.cfg.state_path)?;
+                self.cursor = next;
+            }
+            if let Some(error) = error {
+                // The other files had nothing: wait before retrying.
+                return Ok(self.failed(&error).await);
+            }
+            self.backoff = BACKOFF_INITIAL;
+            if self.last_idle_log.elapsed() >= IDLE_LOG_INTERVAL {
+                self.last_idle_log = Instant::now();
+                tracing::info!(
+                    instance_id = %self.cfg.instance_id,
+                    "sql poll idle: last cursor={}, polls={}",
+                    self.cursor.describe(),
+                    self.polls
+                );
+            }
+            return Ok(if full { Turn::Again } else { Turn::Idle });
+        }
+        self.backoff = BACKOFF_INITIAL;
+        if let Some(error) = error {
+            self.record_error(&error);
+            tracing::warn!(
+                instance_id = %self.cfg.instance_id,
+                error = %self.redact(&error),
+                "one audit file could not be read; the others were"
+            );
+        }
+        self.last_idle_log = Instant::now();
+        tracing::info!(
+            instance_id = %self.cfg.instance_id,
+            query_ms = u64::try_from(self.last_query.as_millis()).unwrap_or(u64::MAX),
+            "sql poll: read={} emitted={} cursor={}",
+            rows,
+            events.len(),
+            next.describe()
+        );
+        let staged = Staged { next, events };
+        staged.stage(&self.cfg.state_path, &self.cursor)?;
+        let events = staged.events.clone();
+        self.pending = Some(staged);
+        Ok(Turn::Events(events))
+    }
+
+    fn rules_known(&mut self, source: RuleSource) {
+        self.gate_first_poll = false;
+        tracing::info!(
+            instance_id = %self.cfg.instance_id,
+            rule_source = %source,
+            rules = self.exclusions.get().len(),
+            "first SQL poll starts with these exclusion rules"
+        );
     }
 }
 
@@ -1623,81 +1731,47 @@ fn is_transport_error(message: &str) -> bool {
         || message.contains("os error")
 }
 
+impl PathReader for SqlServerSource {
+    async fn turn(&mut self) -> Result<Turn, SourceError> {
+        // A dropped turn may have left the connection in the middle of an answer.
+        if std::mem::replace(&mut self.busy, true) {
+            self.client = None;
+            self.columns = None;
+        }
+        let turn = self.take_turn().await;
+        self.busy = false;
+        turn
+    }
+
+    fn committed(&mut self) -> Result<(), SourceError> {
+        Source::commit(self)
+    }
+
+    fn use_exclusions(&mut self, exclusions: SharedExclusions) {
+        SqlServerSource::use_exclusions(self, exclusions);
+    }
+
+    fn use_categories(&mut self, categories: SharedCategories) {
+        SqlServerSource::use_categories(self, categories);
+    }
+
+    fn use_health(&mut self, health: SharedPollHealth) {
+        SqlServerSource::use_health(self, health);
+    }
+}
+
 impl Source for SqlServerSource {
     async fn next_batch(&mut self) -> Result<Option<Vec<AuditEvent>>, SourceError> {
-        loop {
-            // A batch not yet committed goes out again as it was: reading the
-            // files again could give its numbers to other rows.
-            if let Some(staged) = &self.pending {
-                return Ok(Some(staged.events.clone()));
-            }
+        if self.pending.is_none() {
             self.await_first_rules().await;
-            match self.fetch().await {
-                Ok(poll) => {
-                    self.record_poll();
-                    self.record_lost(&poll.warnings);
-                    self.pattern_hint_logged = false;
-                    self.polls += 1;
-                    let Poll {
-                        next,
-                        events,
-                        full,
-                        rows,
-                        error,
-                        ..
-                    } = poll;
-                    if events.is_empty() {
-                        // Nothing new: remember what is known to be read.
-                        if next != self.cursor {
-                            next.save(&self.cfg.state_path)?;
-                            self.cursor = next;
-                        }
-                        if let Some(error) = error {
-                            // The other files had nothing: wait before retrying.
-                            self.failed(&error).await;
-                            continue;
-                        }
-                        self.backoff = BACKOFF_INITIAL;
-                        if self.last_idle_log.elapsed() >= IDLE_LOG_INTERVAL {
-                            self.last_idle_log = Instant::now();
-                            tracing::info!(
-                                instance_id = %self.cfg.instance_id,
-                                "sql poll idle: last cursor={}, polls={}",
-                                self.cursor.describe(),
-                                self.polls
-                            );
-                        }
-                        if !full {
-                            // Caught up: waiting avoids re-reading our own audited queries.
-                            tokio::time::sleep(self.cfg.poll_interval).await;
-                        }
-                        continue;
-                    }
-                    self.backoff = BACKOFF_INITIAL;
-                    if let Some(error) = error {
-                        self.record_error(&error);
-                        tracing::warn!(
-                            instance_id = %self.cfg.instance_id,
-                            error = %self.redact(&error),
-                            "one audit file could not be read; the others were"
-                        );
-                    }
-                    self.last_idle_log = Instant::now();
-                    tracing::info!(
-                        instance_id = %self.cfg.instance_id,
-                        query_ms = u64::try_from(self.last_query.as_millis()).unwrap_or(u64::MAX),
-                        "sql poll: read={} emitted={} cursor={}",
-                        rows,
-                        events.len(),
-                        next.describe()
-                    );
-                    let staged = Staged { next, events };
-                    staged.stage(&self.cfg.state_path, &self.cursor)?;
-                    let events = staged.events.clone();
-                    self.pending = Some(staged);
-                    return Ok(Some(events));
-                }
-                Err(msg) => self.failed(&msg).await,
+        }
+        loop {
+            match self.turn().await? {
+                Turn::Events(events) => return Ok(Some(events)),
+                Turn::Again => {}
+                // Caught up: waiting avoids re-reading our own audited queries.
+                Turn::Idle => tokio::time::sleep(self.cfg.poll_interval).await,
+                Turn::Wait(wait) | Turn::Gone(wait) => tokio::time::sleep(wait).await,
             }
         }
     }
