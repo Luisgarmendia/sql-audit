@@ -135,9 +135,11 @@ Nothing SQL Server says about the folder can be taken at its word: an answer may
 missing, late or partial. So no answer makes the agent forget a position, and no file is
 closed for good.
 
-A removed file is reported only if it was not confirmed read to its end: its end found,
-with no new record, while no audit was said to write it, and no change of size or time
-since. A file removed between the last read of it as the written file and the next poll is
+A removed file is reported only if it was not confirmed read to its end: a read found
+nothing new while no audit was said to write it, and a later listing still showed it, with
+the same size and write time and unnamed. An empty answer alone proves nothing, since SQL
+Server answers no rows and no error for a deleted file. A file that never gave a record is
+not confirmed unless its size is zero. A file removed between the last read of it as the written file and the next poll is
 reported even when nothing was lost.
 
 A file no audit writes that has nothing new is asked about at growing intervals, up to 4

@@ -76,6 +76,8 @@ struct Sim {
     hung: Option<String>,
     /// Block queries made.
     looked: usize,
+    /// Deleted after it was listed, right before it is first read.
+    vanish: Option<String>,
     names: Vec<String>,
 }
 
@@ -124,6 +126,17 @@ fn time_data(seconds: u64) -> ColumnData<'static> {
 }
 
 impl Sim {
+    /// What SQL Server 2022 answers for a file that is gone: no row and no
+    /// error, unless an offset is given.
+    fn gone(&self, at: &Cursor) -> Result<(), ReadError> {
+        match &self.only {
+            Some(file) if !self.files.contains_key(file) && at.resume.is_some() => Err(
+                ReadError::Retry("error 33225: the initial offset is not valid".into()),
+            ),
+            _ => Ok(()),
+        }
+    }
+
     /// Rows after the block `resume`, as the function returns them.
     fn after(&self, at: &Cursor) -> Vec<(&str, i64, &SimRow)> {
         let resume = at
@@ -182,6 +195,7 @@ impl Records for Sim {
         column: Option<&'static str>,
     ) -> Result<Vec<Cells>, ReadError> {
         self.reads += 1;
+        self.gone(at)?;
         if self.transient > 0 {
             self.transient -= 1;
             self.broken = true;
@@ -216,6 +230,7 @@ impl Records for Sim {
 
     async fn newest(&mut self, at: &Cursor) -> Result<Vec<(Block, i64)>, ReadError> {
         self.looked += 1;
+        self.gone(at)?;
         let mut blocks: Vec<(Block, i64)> = Vec::new();
         for (file, offset, _) in self.after(at) {
             let block = Block {
@@ -655,6 +670,9 @@ impl Folder for Sim {
 
     fn target(&mut self, file: Option<&str>) {
         self.only = file.map(str::to_string);
+        if file.is_some() && self.only == self.vanish {
+            self.files.remove(&self.vanish.take().unwrap_or_default());
+        }
         if file.is_some() {
             self.clock += self.slow_ms;
         }
@@ -1993,4 +2011,49 @@ async fn quiet_files_nobody_names_are_asked_ever_less_often() {
     let _ = agent.poll(true).await;
     let _ = agent.poll(true).await;
     agent.check("written after a quiet spell");
+}
+
+fn warned_of(agent: &Agent, file: &str) -> bool {
+    agent.warned.iter().any(|w| w.contains(file))
+}
+
+#[tokio::test]
+async fn a_file_deleted_between_the_listing_and_its_first_read_is_warned_of() {
+    let mut agent = Agent::new(100);
+    agent.roll(1, 100);
+    agent.write(1, 3, true);
+    agent.roll(1, 200);
+    agent.run.sim.vanish = Some(audit_file(1, 100));
+    agent.drain().await;
+    assert!(warned_of(&agent, &audit_file(1, 100)), "{:?}", agent.warned);
+}
+
+#[tokio::test]
+async fn a_file_deleted_when_partly_read_is_warned_of() {
+    let mut agent = Agent::new(2);
+    agent.roll(1, 100);
+    agent.write(1, 9, true);
+    agent.roll(1, 200);
+    let _ = agent.poll(true).await;
+    assert_eq!(agent.delivered().len(), 2);
+    agent.run.sim.vanish = Some(audit_file(1, 100));
+    agent.drain().await;
+    assert!(warned_of(&agent, &audit_file(1, 100)), "{:?}", agent.warned);
+}
+
+#[tokio::test]
+async fn a_file_with_nothing_read_that_can_hold_records_is_warned_of() {
+    let mut agent = Agent::new(100);
+    // Preallocated: its size says nothing about what it holds.
+    agent.run.sim.reserve = true;
+    agent.roll(1, 100);
+    agent.roll(1, 200);
+    agent.drain().await;
+    // Records within the second of the last write, then the removal.
+    let file = audit_file(1, 100);
+    let blocks = agent.run.sim.files.get_mut(&file).unwrap();
+    blocks.push((3_584, vec![row(0, 1)]));
+    agent.run.sim.files.remove(&file);
+    agent.drain().await;
+    assert!(warned_of(&agent, &file), "{:?}", agent.warned);
 }

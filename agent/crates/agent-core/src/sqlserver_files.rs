@@ -200,6 +200,8 @@ fn adopt(
             state.floor.clone_from(&cursor.last);
             if !current.contains(&base_name(file)) {
                 state.stage = Stage::Finished;
+                // Delivered before there were positions by file.
+                state.read = true;
                 state.facts.clone_from(&listed.facts);
             }
         }
@@ -225,9 +227,16 @@ fn adopt(
 fn wake(state: &mut FileState, named: bool, facts: Option<&Facts>, now: i64) {
     let changed = state.facts.as_ref().is_some_and(|old| Some(old) != facts);
     let since = now.saturating_sub(state.checked.unwrap_or(0));
-    state.read |= state.stage == Stage::Finished;
     if named || changed {
+        state.ended = false;
         state.read = false;
+    } else if state.ended {
+        // An empty answer is no proof: SQL Server gives it for a deleted file
+        // too. The file is listed again as it was, so the answer was about it.
+        // One that gave no row ever, and has room for records, may hold some
+        // the listing does not show yet.
+        state.read |=
+            state.has_position() || state.floor.is_some() || facts.is_some_and(|f| f.size == 0);
     }
     match state.stage {
         Stage::Finished if named || changed || (since >= RECHECK_MS && state.has_position()) => {
@@ -410,8 +419,7 @@ impl Tracker {
                     return true;
                 }
                 let gone = started.saturating_sub(*state.missing.get_or_insert(started));
-                let unread =
-                    !state.read && !matches!(state.stage, Stage::Finished | Stage::Ignored);
+                let unread = !state.read && state.stage != Stage::Ignored;
                 if unread && !state.warned && gone >= GONE_MS {
                     state.warned = true;
                     poll.warnings.push(warning(file));
@@ -464,8 +472,8 @@ impl Tracker {
                         }
                         Ok(None) => {
                             self.slow.remove(file);
-                            // Without a record it lost nothing by being removed.
-                            state.read = state.stage == Stage::Empty && current.is_some();
+                            state.ended = state.stage == Stage::Empty && current.is_some();
+                            state.read = false;
                             if state.stage == Stage::Open {
                                 found.insert(file.clone());
                             }
@@ -591,11 +599,9 @@ impl Tracker {
                     state.checked = Some(started);
                 }
                 let nothing_new = events.is_empty() && !page.full;
-                state.read = match &current {
-                    Some(_) => nothing_new && !is_named,
-                    // Which files are written is unknown: only new rows say more.
-                    None => state.read && nothing_new,
-                };
+                state.ended = nothing_new && !is_named && current.is_some();
+                // What was confirmed stays until something says there is more.
+                state.read &= nothing_new && !is_named;
                 self.slow.remove(&file);
                 if nothing_new && !is_named && listing.is_some() && state.facts.is_some() {
                     put_off(
