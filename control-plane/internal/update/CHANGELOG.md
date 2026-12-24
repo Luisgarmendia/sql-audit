@@ -17,6 +17,9 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
   permiso `VIEW SERVER STATE`, se sigue leyendo como antes: use una sola auditoría por carpeta.
 - **Limitación conocida:** el diseño admite que dos instancias de SQL Server compartan una carpeta,
   pero no se ha probado en servidores reales: use una carpeta por instancia.
+- **Limitación conocida:** leer varias carpetas de auditoría con un mismo agente y mover la
+  auditoría de carpeta se comprobaron con simulaciones, no en un servidor real: después de mover la
+  auditoría, compruebe que siguen llegando eventos.
 
 ### Mejoras
 
