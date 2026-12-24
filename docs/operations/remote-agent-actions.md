@@ -62,7 +62,11 @@ again; otherwise it keeps running and the previous version takes effect at the n
 start.
 
 The `agent-service` workflow checks these rules against the Windows service manager
-and systemd on disposable CI runners (`scripts/ci/agent-service.mjs`).
+and systemd on disposable CI runners (`scripts/ci/agent-service.mjs`). It is opt-in: it
+runs when the `ci-completo` label is added to a pull request touching `agent/**`,
+`control-plane/internal/ingest/**` or `scripts/ci/**`, or by hand on the branch
+(`gh workflow run agent-service.yml --ref <branch>`); a new push does not run it again
+(see [Continuous integration](release.md#continuous-integration)).
 
 ## States
 
