@@ -123,12 +123,37 @@ skipped the rest of its block (lost rows at every full page, up to 0.1.43).
   offset), not by `event_time`: a record written late with an older time is still read.
   Events can therefore arrive slightly out of time order.
 - A block larger than a page progresses: a page asks for the delivered rows plus 1,000.
-- **Limitation:** two audits writing at the same time into one path are not supported:
-  give each its own folder. Once the cursor is in the newer file, records appended to the
-  older one are not read.
 
-**Cursor files of older versions** are read: their position becomes a floor, so nothing
-already sent is sent again. Rows an older agent skipped stay skipped.
+### Files of the folder
+
+Each file is read on its own, with its own resume block, so two audits in one folder,
+a clock that steps back or a name out of order hide nothing. Every poll lists the folder
+(`sys.dm_os_enumerate_filesystem`) and asks which file each audit is writing
+(`sys.dm_server_audit_status`):
+
+| File | What happens |
+| --- | --- |
+| Written by an audit of this instance | Read, and kept open. |
+| New, written by none | Read from its start if the `server_instance_name` of its first record is a name this instance has had (renames are remembered); otherwise ignored, and remembered. |
+| Known, no longer written | Read to its end in two polls, then finished: never read again. None is finished while SQL Server names no written file. |
+| Finished or ignored and removed | Forgotten. |
+| Removed before its end | A warning in the agent log and, for ten minutes, the path's error. |
+
+**Requirements:** SQL Server 2017 or later (Windows and Linux) and `VIEW SERVER STATE`,
+which the `agent-permissions` script grants. Both views are asked on every poll;
+`dm_os_enumerate_filesystem` is not documented by Microsoft. On SQL Server 2016, Azure
+SQL, without the permission, or when the listing is empty, the whole path is read with
+one position as before (and then **each audit needs its own folder**: records appended
+to an older file are not read).
+
+**Cursor files of older versions** are read: files whose name is older than the file of
+their position count as already read (one still being written is read for what is newer
+than that position), and the rest are read from the position on. Nothing already sent is
+sent again. Rows an older agent skipped stay skipped.
+
+**Rolling back** to 0.1.43 or 0.1.42 sends nothing again: the cursor file also keeps the
+newest record delivered, and the older agent starts after it. Records older than that in
+a file not yet read to its end are not read by the older agent.
 
 **Reading again** is an explicit choice, never automatic: create an empty file named
 `<cursor file>.reread` (one per cursor file, beside the buffer) and restart the agent. It
@@ -315,7 +340,7 @@ pairs, and the agent's own connection (`application_name = "SQL Audit Agent"`,
 | Record | Format | Written by |
 |---|---|---|
 | Buffer | Sequence of `u32` little-endian length + protobuf `AuditEvent`; appends fsynced; ack copies the remainder to `.tmp` and renames it over the file | `DiskBuffer::append`, `DiskBuffer::ack` |
-| Cursor | JSON `{version, resume, done, floor, sequence}` plus the last delivered row (`event_time, file_name, offset, row_seq`, which an older agent reads after a rollback); missing file is a fresh cursor, corrupt file is an error; saved with temp file + rename | `Cursor::save`, `Cursor::load` |
+| Cursor | JSON `{version, resume, done, floor, sequence, files, server_names}` (`files`: the state of each file of the folder) plus the last delivered row (`event_time, file_name, offset, row_seq`, which an older agent reads after a rollback); missing file is a fresh cursor, corrupt file is an error; saved with temp file + rename | `Cursor::save`, `Cursor::load` |
 
 A torn record at the tail of the buffer (crash mid-write) is truncated when the
 buffer opens, with a warning (`DiskBuffer::open`).

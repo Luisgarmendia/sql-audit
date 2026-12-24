@@ -26,13 +26,14 @@ The shared wire contract is documented in [the gRPC audit API](../../api/grpc-au
   `audit_file_offset`) and skips rows outside the configured categories without
   losing their position (`agent/crates/agent-core/src/sqlserver_paging.rs`; see
   [Reading without losing rows](data.md#reading-without-losing-rows)).
-  **Limit:** two audits writing at the same time into one folder lose events. Use one
-  folder per audit and per SQL Server instance.
+  Each file of the folder has its own position, so two audits can share a folder
+  (SQL Server 2017+ with `VIEW SERVER STATE`; see
+  [Files of the folder](data.md#files-of-the-folder) for the fallback).
   `MockSource` produces synthetic events for development
   (`agent/crates/agent-core/src/mock.rs`).
 - **Normalizes** each row into the canonical `audit.v1.AuditEvent`:
   `sqlserver_map::normalize` promotes SQL Server columns, turns blank optional
-  values into absent fields, caps `statement` at 4096 UTF-8 bytes and maps
+  values into absent fields, caps `statement` at 12,000 UTF-8 bytes and maps
   `action_id` / `class_type` to a category and action name
   (`agent/crates/agent-core/src/sqlserver_map.rs:normalize`). The fields and the
   mapping table are in [data](data.md).

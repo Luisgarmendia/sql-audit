@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::sqlserver_map::normalize;
+use crate::sqlserver_paging::{settle, Page};
 use chrono::NaiveDate;
 use tiberius::error::Error;
 use tiberius::ColumnData;
@@ -89,13 +90,13 @@ fn no_text_column_is_read_as_text() {
     let poll = select_list(&all, None);
     for name in TEXT_COLUMNS {
         assert!(
-            poll.contains(&format!("AS varbinary(max)) AS {name}")),
+            poll.contains(&format!(") AS {name}")) && !poll.contains("varbinary(max)"),
             "{name}: {poll}"
         );
     }
     let blocks = blocks_sql(&Cursor::default(), true, "p").0;
     for sql in [newest_sql(FILES_ALL), blocks, NEWEST_FILE.to_string()] {
-        assert!(sql.contains("AS varbinary(max)) AS file_name"), "{sql}");
+        assert!(sql.contains("AS varbinary(1040)) AS file_name"), "{sql}");
     }
 }
 

@@ -36,7 +36,7 @@ pub(crate) enum ReadError {
 }
 
 impl ReadError {
-    fn message(self) -> String {
+    pub(crate) fn message(self) -> String {
         match self {
             Self::Retry(message) | Self::Decode(message) => message,
         }
