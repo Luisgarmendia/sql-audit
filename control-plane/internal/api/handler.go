@@ -495,12 +495,22 @@ type eventPartResponse struct {
 	IsThis     bool    `json:"is_this"`
 }
 
+// partRangeResponse is a range of audit sequence numbers, both ends included.
+type partRangeResponse struct {
+	From int64 `json:"from"`
+	To   int64 `json:"to"`
+}
+
 // eventDetailResponse is GET /api/events/{id}: the event plus its statement
 // parts reconstructed at read time.
 type eventDetailResponse struct {
 	eventResponse
 	Parts           []eventPartResponse `json:"parts"`
 	JoinedStatement string              `json:"joined_statement"`
+	// StatementIncomplete says the statement text is not known to be whole.
+	StatementIncomplete bool                `json:"statement_incomplete"`
+	MissingParts        []partRangeResponse `json:"missing_parts"`
+	MissingEnd          bool                `json:"missing_end"`
 }
 
 // handleEvents serves GET /api/events. Filters: instance (instance_id),
@@ -642,7 +652,11 @@ func (s *server) handleEventByID(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
-	out := eventDetailResponse{eventResponse: toEventResponse(ev), Parts: make([]eventPartResponse, 0, len(parts.Parts)), JoinedStatement: parts.JoinedStatement}
+	out := eventDetailResponse{eventResponse: toEventResponse(ev), Parts: make([]eventPartResponse, 0, len(parts.Parts)), JoinedStatement: parts.JoinedStatement,
+		StatementIncomplete: parts.Incomplete, MissingParts: make([]partRangeResponse, 0, len(parts.MissingParts)), MissingEnd: parts.MissingEnd}
+	for _, m := range parts.MissingParts {
+		out.MissingParts = append(out.MissingParts, partRangeResponse{From: m.From, To: m.To})
+	}
 	for _, p := range parts.Parts {
 		out.Parts = append(out.Parts, eventPartResponse{ID: p.ID, SequenceNo: p.SequenceNo, Statement: p.Statement, IsThis: p.IsThis})
 	}

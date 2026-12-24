@@ -1,16 +1,21 @@
 //! SQL Server Audit source: polls `sys.fn_get_audit_file` after a persisted cursor.
 
+use crate::audit_health::parse_error_code;
 use crate::audit_health::SharedPollHealth;
 use crate::categories::SharedCategories;
-use crate::exclusions::{build_predicates, uses_host_name, SharedExclusions, SELF_APPLICATION};
+use crate::exclusions::{
+    build_predicates, uses_host_name, RuleSource, SharedExclusions, SELF_APPLICATION,
+};
 use crate::host_os::HostOs;
 use crate::pb::{AuditEvent, Category, ExclusionRule};
 use crate::source::{Source, SourceError};
-use crate::sqlserver_cursor::{initial_cursor, Cursor, Position, StartFrom};
-use crate::sqlserver_map::{
-    action_ids, category_selected, classify, known_action_ids, normalize, AuditRow,
-    STATEMENT_READ_CHARS,
+use crate::sqlserver_cursor::{
+    discard, initial_cursor, Block, Cursor, Facts, Position, Staged, StartFrom,
 };
+use crate::sqlserver_files::{Folder, Listed, Listing, Poll, Tracker};
+use crate::sqlserver_map::{action_ids, known_action_ids, AuditRow};
+use crate::sqlserver_paging::{Cells, ReadError, Records};
+use crate::turn::{PathReader, Turn};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -22,6 +27,8 @@ const IO_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the first poll waits for a successful config fetch before it falls back to
 /// the persisted rules.
 const RULES_WAIT: Duration = Duration::from_secs(30);
+/// How often a turn that waits for the rules is worth taking again.
+const RULES_CHECK: Duration = Duration::from_secs(1);
 const BACKOFF_INITIAL: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
 /// Idle polls log a heartbeat at most this often.
@@ -29,93 +36,124 @@ const IDLE_LOG_INTERVAL: Duration = Duration::from_secs(60);
 /// Upper bound of pages a peek reads while looking for matching events.
 const PEEK_MAX_PAGES: usize = 100;
 
-/// Columns that exist in every supported SQL Server version, always selected.
-/// `statement` and `additional_information` are read as `nvarchar(max)` but cut to
-/// [`STATEMENT_READ_CHARS`] characters: `normalize` marks the cut (`[truncated]`) and a
-/// row never carries more text than the event can keep.
-const BASE_COLUMNS: &str = "SELECT TOP (@P2) \
-    CAST(event_time AS datetime2(7)) AS event_time, \
-    CAST(action_id AS nvarchar(8)) AS action_id, \
-    CAST(class_type AS nvarchar(8)) AS class_type, \
-    CAST(succeeded AS bit) AS succeeded, \
-    CAST(session_id AS int) AS session_id, \
-    CAST(server_principal_name AS nvarchar(256)) AS server_principal_name, \
-    CAST(database_name AS nvarchar(256)) AS database_name, \
-    CAST(schema_name AS nvarchar(256)) AS schema_name, \
-    CAST(object_name AS nvarchar(256)) AS object_name, \
-    CAST(client_ip AS nvarchar(128)) AS client_ip, \
-    CAST(application_name AS nvarchar(256)) AS application_name, \
-    LEFT(CAST(statement AS nvarchar(max)), {READ_CHARS}) AS statement, \
-    LEFT(CAST(additional_information AS nvarchar(max)), {READ_CHARS}) AS additional_information, \
-    CAST(file_name AS nvarchar(520)) AS file_name, \
-    CAST(audit_file_offset AS bigint) AS audit_file_offset, \
-    CAST(sequence_number AS bigint) AS sequence_number";
-
-/// An attribution column of `sys.fn_get_audit_file` that older SQL Server versions lack:
-/// selected only when the server reports it.
-struct ExtraColumn {
+/// A column of `sys.fn_get_audit_file` as the agent reads it.
+///
+/// Every text column is read as its UTF-16 bytes (`varbinary`) and decoded here:
+/// SQL Server cuts values at UTF-16 units, so one can end in half a surrogate
+/// pair, which the driver rejects for the whole result when read as text.
+struct Column {
     name: &'static str,
-    /// Select expression, aliased to `name` by [`select_list`].
+    /// Select expression, aliased to `name`.
     expr: &'static str,
 }
 
-const EXTRA_COLUMNS: &[ExtraColumn] = &[
-    ExtraColumn {
-        name: "session_server_principal_name",
-        expr: "CAST(session_server_principal_name AS nvarchar(256))",
-    },
-    ExtraColumn {
-        name: "server_principal_sid",
-        expr: "CAST(server_principal_sid AS varbinary(85))",
-    },
-    ExtraColumn {
-        name: "database_principal_name",
-        expr: "CAST(database_principal_name AS nvarchar(256))",
-    },
-    ExtraColumn {
-        name: "target_server_principal_name",
-        expr: "CAST(target_server_principal_name AS nvarchar(256))",
-    },
-    ExtraColumn {
-        name: "target_database_principal_name",
-        expr: "CAST(target_database_principal_name AS nvarchar(256))",
-    },
-    ExtraColumn {
-        name: "permission_bitmask",
-        expr: "CAST(permission_bitmask AS varbinary(16))",
-    },
-    ExtraColumn {
-        name: "is_column_permission",
-        expr: "CAST(is_column_permission AS bit)",
-    },
-    ExtraColumn {
-        name: "transaction_id",
-        expr: "CAST(transaction_id AS bigint)",
-    },
-    ExtraColumn {
-        name: "affected_rows",
-        expr: "CAST(affected_rows AS bigint)",
-    },
-    ExtraColumn {
-        name: "response_rows",
-        expr: "CAST(response_rows AS bigint)",
-    },
-    ExtraColumn {
-        name: "duration_milliseconds",
-        expr: "CAST(duration_milliseconds AS bigint)",
-    },
-    ExtraColumn {
-        name: "host_name",
-        expr: "CAST(host_name AS nvarchar(256))",
-    },
-    ExtraColumn {
-        name: "sequence_group_id",
-        expr: "CAST(sequence_group_id AS varbinary(85))",
-    },
-    ExtraColumn {
-        name: "connection_id",
-        expr: "CAST(connection_id AS nvarchar(36))",
-    },
+const fn column(name: &'static str, expr: &'static str) -> Column {
+    Column { name, expr }
+}
+
+/// Columns of every supported SQL Server version, always selected. The types
+/// are bounded by what the function declares (one record holds 4,000 units of
+/// `statement` and of `additional_information`): `varbinary(max)` cost SQL
+/// Server a large memory grant and over twice the CPU on a backlog.
+const BASE_COLUMNS: &[Column] = &[
+    column("event_time", "CAST(event_time AS datetime2(7))"),
+    column(
+        "action_id",
+        "CAST(CAST(action_id AS nvarchar(8)) AS varbinary(16))",
+    ),
+    column(
+        "class_type",
+        "CAST(CAST(class_type AS nvarchar(8)) AS varbinary(16))",
+    ),
+    column("succeeded", "CAST(succeeded AS bit)"),
+    column("session_id", "CAST(session_id AS int)"),
+    column(
+        "server_principal_name",
+        "CAST(CAST(server_principal_name AS nvarchar(256)) AS varbinary(512))",
+    ),
+    column(
+        "database_name",
+        "CAST(CAST(database_name AS nvarchar(256)) AS varbinary(512))",
+    ),
+    column(
+        "schema_name",
+        "CAST(CAST(schema_name AS nvarchar(256)) AS varbinary(512))",
+    ),
+    column(
+        "object_name",
+        "CAST(CAST(object_name AS nvarchar(256)) AS varbinary(512))",
+    ),
+    column(
+        "client_ip",
+        "CAST(CAST(client_ip AS nvarchar(128)) AS varbinary(256))",
+    ),
+    column(
+        "application_name",
+        "CAST(CAST(application_name AS nvarchar(256)) AS varbinary(512))",
+    ),
+    column(
+        "statement",
+        "CAST(CAST(statement AS nvarchar(4000)) AS varbinary(8000))",
+    ),
+    column(
+        "additional_information",
+        "CAST(CAST(additional_information AS nvarchar(4000)) AS varbinary(8000))",
+    ),
+    column(
+        "file_name",
+        "CAST(CAST(file_name AS nvarchar(520)) AS varbinary(1040))",
+    ),
+    column("audit_file_offset", "CAST(audit_file_offset AS bigint)"),
+    column("sequence_number", "CAST(sequence_number AS bigint)"),
+];
+
+/// Attribution columns that older SQL Server versions lack: selected only when
+/// the server reports them.
+const EXTRA_COLUMNS: &[Column] = &[
+    column(
+        "session_server_principal_name",
+        "CAST(CAST(session_server_principal_name AS nvarchar(256)) AS varbinary(512))",
+    ),
+    column(
+        "server_principal_sid",
+        "CAST(server_principal_sid AS varbinary(85))",
+    ),
+    column(
+        "database_principal_name",
+        "CAST(CAST(database_principal_name AS nvarchar(256)) AS varbinary(512))",
+    ),
+    column(
+        "target_server_principal_name",
+        "CAST(CAST(target_server_principal_name AS nvarchar(256)) AS varbinary(512))",
+    ),
+    column(
+        "target_database_principal_name",
+        "CAST(CAST(target_database_principal_name AS nvarchar(256)) AS varbinary(512))",
+    ),
+    column(
+        "permission_bitmask",
+        "CAST(permission_bitmask AS varbinary(16))",
+    ),
+    column("is_column_permission", "CAST(is_column_permission AS bit)"),
+    column("transaction_id", "CAST(transaction_id AS bigint)"),
+    column("affected_rows", "CAST(affected_rows AS bigint)"),
+    column("response_rows", "CAST(response_rows AS bigint)"),
+    column(
+        "duration_milliseconds",
+        "CAST(duration_milliseconds AS bigint)",
+    ),
+    column(
+        "host_name",
+        "CAST(CAST(host_name AS nvarchar(256)) AS varbinary(512))",
+    ),
+    column(
+        "sequence_group_id",
+        "CAST(sequence_group_id AS varbinary(85))",
+    ),
+    column(
+        "connection_id",
+        "CAST(CAST(connection_id AS nvarchar(36)) AS varbinary(72))",
+    ),
 ];
 
 /// Columns the connected server's `sys.fn_get_audit_file` returns (lowercase names).
@@ -142,24 +180,24 @@ impl AuditColumns {
 const AUDIT_COLUMNS: &str = "SELECT CAST(name AS nvarchar(128)) AS name \
     FROM sys.all_columns WHERE object_id = OBJECT_ID(N'sys.fn_get_audit_file')";
 
-/// The select list of a poll: the base columns plus the extra ones `columns` has.
-fn select_list(columns: &AuditColumns) -> String {
-    let mut list = BASE_COLUMNS.replace("{READ_CHARS}", &STATEMENT_READ_CHARS.to_string());
-    for c in EXTRA_COLUMNS.iter().filter(|c| columns.has(c.name)) {
-        list.push_str(&format!(", {} AS {}", c.expr, c.name));
-    }
-    list
+/// The columns of a full read on this server.
+fn read_columns(columns: &AuditColumns) -> impl Iterator<Item = &'static Column> + '_ {
+    BASE_COLUMNS
+        .iter()
+        .chain(EXTRA_COLUMNS.iter().filter(|c| columns.has(c.name)))
 }
-/// Same key order as `Position`'s derived `Ord`.
-const ORDER: &str = " ORDER BY event_time, file_name, audit_file_offset, sequence_number";
-const AFTER_CURSOR: &str = " WHERE event_time > @P3 OR (event_time = @P3 AND \
-    (file_name > @P4 OR (file_name = @P4 AND (audit_file_offset > @P5 OR \
-    (audit_file_offset = @P5 AND sequence_number > @P6)))))";
+
+/// The select list of a poll, or of one of its columns.
+fn select_list(columns: &AuditColumns, only: Option<&str>) -> String {
+    let list: Vec<String> = read_columns(columns)
+        .filter(|c| only.map_or(true, |name| c.name == name))
+        .map(|c| format!("{} AS {}", c.expr, c.name))
+        .collect();
+    format!("SELECT {}", list.join(", "))
+}
+
 /// `fn_get_audit_file` arguments of a full read.
 const FILES_ALL: &str = " FROM sys.fn_get_audit_file(@P1, DEFAULT, DEFAULT)";
-/// Incremental read: starts at the cursor's file and offset (`@P4`, `@P5`) instead of
-/// scanning every file. The tuple filter still decides which rows are new.
-const FILES_FROM_CURSOR: &str = " FROM sys.fn_get_audit_file(@P1, @P4, @P5)";
 
 /// SQL predicate selecting the rows of `categories` (empty or all five = no filter).
 /// Built from the mapping table of `sqlserver_map`: known ids by category, and for
@@ -213,47 +251,167 @@ fn category_filter(categories: &[Category]) -> Option<String> {
     Some(format!("({})", terms.join(" OR ")))
 }
 
-/// First parameter number free for exclusions: after the cursor's `@P3..@P6` when
-/// there is a cursor, else after `@P1` (path) and `@P2` (limit).
-fn first_exclusion_param(has_cursor: bool) -> usize {
-    if has_cursor {
-        7
-    } else {
-        3
+/// A value bound to a query, in the order of its `@P` number.
+#[derive(Debug, Clone, PartialEq)]
+enum Bind {
+    Text(String),
+    Int(i64),
+    Time(chrono::NaiveDateTime),
+}
+
+#[derive(Debug, Default)]
+struct Binds(Vec<Bind>);
+
+impl Binds {
+    fn add(&mut self, value: Bind) -> String {
+        self.0.push(value);
+        format!("@P{}", self.0.len())
+    }
+
+    fn query(self, sql: String) -> Query<'static> {
+        let mut query = Query::new(sql);
+        for bind in self.0 {
+            match bind {
+                Bind::Text(value) => query.bind(value),
+                Bind::Int(value) => query.bind(value),
+                Bind::Time(value) => query.bind(value),
+            }
+        }
+        query
     }
 }
 
-fn files_clause(has_cursor: bool, incremental: bool) -> &'static str {
-    if has_cursor && incremental {
-        FILES_FROM_CURSOR
-    } else {
-        FILES_ALL
-    }
+/// The creation time that ends an audit file name, as [`file_key`] reads it:
+/// the digits before `.sqlaudit` back to the last `_`.
+fn file_key_sql(name: &str) -> String {
+    format!(
+        "ISNULL(TRY_CONVERT(bigint, REVERSE(SUBSTRING(REVERSE({name}), 10, \
+         CHARINDEX('_', REVERSE({name}) + '_', 10) - 10))), 0)"
+    )
 }
 
-/// The SQL of one poll: rows after the cursor (when `has_cursor`) that are in
-/// `categories` and pass every `exclusions` predicate, in cursor order. `incremental`
-/// reads from the cursor's file onward (needs `has_cursor`); otherwise every file is read.
-fn poll_sql(
-    categories: &[Category],
-    has_cursor: bool,
+/// `FROM .. WHERE ..` of the rows after the cursor. `incremental` passes the
+/// resume block to `fn_get_audit_file`, which then returns only what follows it;
+/// the condition keeps a full read to the same rows. `filters` are ANDed in.
+fn source_sql(
+    cursor: &Cursor,
     incremental: bool,
-    exclusions: &[String],
-    columns: &AuditColumns,
-) -> String {
-    let files = files_clause(has_cursor, incremental);
+    audit_path: &str,
+    floor: bool,
+    binds: &mut Binds,
+) -> (String, Vec<String>) {
+    let path = binds.add(Bind::Text(audit_path.to_string()));
+    let mut start = "DEFAULT, DEFAULT".to_string();
     let mut conditions = Vec::new();
-    if has_cursor {
-        conditions.push(format!("({})", AFTER_CURSOR.trim_start_matches(" WHERE ")));
+    if let Some(block) = &cursor.resume {
+        let file = binds.add(Bind::Text(block.file.clone()));
+        let offset = binds.add(Bind::Int(block.offset));
+        if incremental {
+            start = format!("{file}, {offset}");
+        }
+        let (key, of) = (file_key_sql("f.file_name"), file_key_sql(&file));
+        conditions.push(format!(
+            "({key} > {of} OR ({key} = {of} AND (f.file_name > {file} OR \
+             (f.file_name = {file} AND f.audit_file_offset > {offset}))))"
+        ));
     }
-    conditions.extend(category_filter(categories));
-    conditions.extend(exclusions.iter().cloned());
-    let filter = if conditions.is_empty() {
+    if let (true, Some(p)) = (floor, &cursor.floor) {
+        let time = binds.add(Bind::Time(p.event_time));
+        let file = binds.add(Bind::Text(p.file_name.clone()));
+        let offset = binds.add(Bind::Int(p.offset));
+        let sequence = binds.add(Bind::Int(p.row_seq));
+        conditions.push(format!(
+            "(event_time > {time} OR (event_time = {time} AND (file_name > {file} OR \
+             (file_name = {file} AND (audit_file_offset > {offset} OR \
+             (audit_file_offset = {offset} AND sequence_number > {sequence}))))))"
+        ));
+    }
+    (
+        format!(" FROM sys.fn_get_audit_file({path}, {start}) AS f"),
+        conditions,
+    )
+}
+
+fn where_sql(conditions: &[String]) -> String {
+    if conditions.is_empty() {
         String::new()
     } else {
         format!(" WHERE {}", conditions.join(" AND "))
-    };
-    format!("{}{files}{filter}{ORDER}", select_list(columns))
+    }
+}
+
+/// Position order. What follows the block only makes the order repeat between
+/// two reads of the same rows.
+fn order_sql() -> String {
+    format!(
+        " ORDER BY {}, f.file_name, f.audit_file_offset, f.event_time, f.sequence_number, \
+         f.session_id, f.action_id, CHECKSUM(f.statement)",
+        file_key_sql("f.file_name")
+    )
+}
+
+/// What one page read asks for.
+struct PageQuery<'a> {
+    cursor: &'a Cursor,
+    incremental: bool,
+    categories: &'a [Category],
+    rules: &'a [ExclusionRule],
+    skip: usize,
+    take: usize,
+    only: Option<&'a str>,
+}
+
+/// The rules this server can evaluate: a machine name condition cannot be true
+/// where it has no such column, so its events are delivered.
+fn usable_rules(rules: &[ExclusionRule], columns: &AuditColumns) -> Vec<ExclusionRule> {
+    rules
+        .iter()
+        .filter(|r| columns.has("host_name") || !uses_host_name(r))
+        .cloned()
+        .collect()
+}
+
+/// Rows after the cursor that are in `categories` and pass every exclusion, in
+/// position order.
+fn page_sql(page: &PageQuery, audit_path: &str, columns: &AuditColumns) -> (String, Binds) {
+    let mut binds = Binds::default();
+    let (from, mut conditions) =
+        source_sql(page.cursor, page.incremental, audit_path, true, &mut binds);
+    conditions.extend(category_filter(page.categories));
+    let rules = usable_rules(page.rules, columns);
+    let predicates = build_predicates(&rules, binds.0.len() + 1);
+    conditions.extend(predicates.sql);
+    for value in predicates.params {
+        binds.add(Bind::Text(value));
+    }
+    let number = |n: usize| Bind::Int(i64::try_from(n).unwrap_or(i64::MAX));
+    let skip = binds.add(number(page.skip));
+    let take = binds.add(number(page.take.max(1)));
+    let sql = format!(
+        "{}{from}{}{} OFFSET {skip} ROWS FETCH NEXT {take} ROWS ONLY",
+        select_list(columns, page.only),
+        where_sql(&conditions),
+        order_sql()
+    );
+    (sql, binds)
+}
+
+/// The two newest blocks after the cursor, whatever they hold, and the time of
+/// their newest record.
+fn blocks_sql(cursor: &Cursor, incremental: bool, audit_path: &str) -> (String, Binds) {
+    let mut binds = Binds::default();
+    let (from, conditions) = source_sql(cursor, incremental, audit_path, false, &mut binds);
+    let sql = format!(
+        "SELECT TOP (2) CAST(CAST(f.file_name AS nvarchar(520)) AS varbinary(1040)) AS file_name, \
+         CAST(f.audit_file_offset AS bigint) AS audit_file_offset, \
+         CAST(MAX(f.event_time) AS datetime2(7)) AS event_time, \
+         COUNT_BIG(*) AS records{from}{} \
+         GROUP BY f.file_name, f.audit_file_offset \
+         ORDER BY {} DESC, f.file_name DESC, f.audit_file_offset DESC",
+        where_sql(&conditions),
+        file_key_sql("f.file_name")
+    );
+    (sql, binds)
 }
 
 /// The newest record position seen in `files` (no category or exclusion filter: this is
@@ -262,7 +420,7 @@ fn newest_sql(files: &str) -> String {
     format!(
         "SELECT TOP (1) \
     CAST(event_time AS datetime2(7)) AS event_time, \
-    CAST(file_name AS nvarchar(520)) AS file_name, \
+    CAST(CAST(file_name AS nvarchar(520)) AS varbinary(1040)) AS file_name, \
     CAST(audit_file_offset AS bigint) AS audit_file_offset, \
     CAST(sequence_number AS bigint) AS sequence_number\
     {files} \
@@ -270,43 +428,8 @@ fn newest_sql(files: &str) -> String {
     )
 }
 
-/// Where the scan position may jump after a poll: the newest position SQL Server had
-/// written *before* the poll ran, but only when the poll's page was not full. Then every
-/// row up to that position that matched the filter and exclusions is already in the page,
-/// so the rest is known not to match and later polls need not re-read it. A full page
-/// might hide matching rows beyond it, so the scan stays at the page's last row.
-fn scan_target(
-    after: Option<&Position>,
-    newest: Option<&Position>,
-    page_full: bool,
-) -> Option<Position> {
-    if page_full {
-        return None;
-    }
-    let newest = newest?;
-    match after {
-        Some(p) if p >= newest => None,
-        _ => Some(newest.clone()),
-    }
-}
-
-/// Moves `next` to [`scan_target`]; true when it moved. The event sequence is unchanged.
-fn advance_scan(next: &mut Cursor, newest: Option<&Position>, page_full: bool) -> bool {
-    match scan_target(next.last.as_ref(), newest, page_full) {
-        Some(target) => {
-            next.last = Some(target);
-            true
-        }
-        None => false,
-    }
-}
-
-/// Rows of one poll plus the newest position seen right before it (with a cursor only).
-struct Page {
-    rows: Vec<AuditRow>,
-    newest: Option<Position>,
-}
-const NEWEST_FILE: &str = "SELECT TOP (1) CAST(file_name AS nvarchar(520)) AS file_name \
+const NEWEST_FILE: &str =
+    "SELECT TOP (1) CAST(CAST(file_name AS nvarchar(520)) AS varbinary(1040)) AS file_name \
     FROM sys.fn_get_audit_file(@P1, DEFAULT, DEFAULT) \
     ORDER BY event_time DESC, file_name DESC, audit_file_offset DESC";
 const FILE_ROWS: &str =
@@ -461,8 +584,9 @@ pub struct SqlServerSource {
     cursor: Cursor,
     /// True until the cursor file exists (first run): the start position is chosen then.
     needs_init: bool,
-    /// Cursor after the batch last returned; persisted by [`Source::commit`].
-    pending: Option<Cursor>,
+    /// The batch last returned, on disk too until [`Source::commit`] saves its
+    /// position.
+    pending: Option<Staged>,
     backoff: Duration,
     pattern_hint_logged: bool,
     /// The cursor's file vanished and the full-scan fallback was already reported.
@@ -488,6 +612,28 @@ pub struct SqlServerSource {
     host_os: Option<HostOs>,
     /// Where each poll publishes the newest record time and the last error (heartbeat health).
     health: Option<SharedPollHealth>,
+    /// How far each audit file has been read.
+    tracker: Tracker,
+    /// The file the reads are restricted to; the whole pattern otherwise.
+    target: Option<String>,
+    /// That the files cannot be listed was already reported.
+    listing_logged: bool,
+    /// The names of the instance, asked once per connection.
+    names: Vec<String>,
+    /// Since when the first poll has been waiting for the rules.
+    gate_since: Option<tokio::time::Instant>,
+    gate_warned: bool,
+    /// A turn is running; still set at the next one when its future was dropped.
+    busy: bool,
+    /// The pending batch is buffered and its position could not be saved yet.
+    unsaved: bool,
+    /// A batch file that could not be read, where it was put aside.
+    damaged: Option<PathBuf>,
+    damaged_told: bool,
+    /// Files of other servers found since the start.
+    ignored: usize,
+    /// Time of the newest record SQL Server had written at the last read.
+    newest_time: Option<chrono::NaiveDateTime>,
 }
 
 pub(crate) async fn open(tds: &Config) -> Result<Client<Compat<TcpStream>>, String> {
@@ -512,26 +658,13 @@ pub(crate) async fn run_query(
     .map_err(|e| format!("query: {e}"))
 }
 
-/// Every result set of a multi-statement batch.
-async fn run_batch(
-    client: &mut Client<Compat<TcpStream>>,
-    query: Query<'_>,
-) -> Result<Vec<Vec<Row>>, String> {
-    tokio::time::timeout(IO_TIMEOUT, async {
-        query.query(client).await?.into_results().await
-    })
-    .await
-    .map_err(|_| "query timed out".to_string())?
-    .map_err(|e| format!("query: {e}"))
-}
-
 fn read_position(r: &Row) -> Result<Position, String> {
     Ok(Position {
         event_time: r
             .try_get("event_time")
             .map_err(|e| format!("column event_time: {e}"))?
             .ok_or("event_time is null")?,
-        file_name: text(r, "file_name")?.unwrap_or_default(),
+        file_name: wide_text(r, "file_name")?.unwrap_or_default(),
         offset: r
             .try_get("audit_file_offset")
             .map_err(|e| format!("column audit_file_offset: {e}"))?
@@ -559,7 +692,9 @@ impl SqlServerSource {
     pub fn new(cfg: SqlServerConfig) -> Result<Self, SourceError> {
         let tds = cfg.connection.tds()?;
         let needs_init = !cfg.state_path.exists();
-        let cursor = Cursor::load(&cfg.state_path)?;
+        let mut cursor = Cursor::load(&cfg.state_path)?;
+        reread_if_asked(&cfg.state_path, &mut cursor)?;
+        let (pending, damaged) = Staged::recover(&cfg.state_path, &cursor)?;
         let categories = SharedCategories::new(cfg.categories.clone());
         Ok(Self {
             cfg,
@@ -567,7 +702,7 @@ impl SqlServerSource {
             client: None,
             cursor,
             needs_init,
-            pending: None,
+            pending,
             backoff: BACKOFF_INITIAL,
             pattern_hint_logged: false,
             fallback_logged: false,
@@ -582,6 +717,18 @@ impl SqlServerSource {
             columns: None,
             host_os: None,
             health: None,
+            tracker: Tracker::default(),
+            target: None,
+            listing_logged: false,
+            names: Vec::new(),
+            gate_since: None,
+            gate_warned: false,
+            busy: false,
+            unsaved: false,
+            damaged,
+            damaged_told: false,
+            ignored: 0,
+            newest_time: None,
         })
     }
 
@@ -606,16 +753,80 @@ impl SqlServerSource {
         self.health = Some(health);
     }
 
-    fn record_poll(&self, page: &Page) {
+    fn record_poll(&self) {
         if let Some(health) = &self.health {
-            let newest = [
-                page.newest.as_ref().map(|p| p.event_time),
-                page.rows.last().map(|r| r.event_time),
-            ]
-            .into_iter()
-            .flatten()
-            .max();
-            health.record_poll(&self.cfg.audit_path, newest);
+            health.record_poll(&self.cfg.audit_path, self.newest_time);
+        }
+    }
+
+    /// Files that are gone unread: logged, and shown in the path's health.
+    fn record_ignored(&mut self, ignored: &[String]) {
+        for file in ignored {
+            self.ignored += 1;
+            tracing::warn!(
+                instance_id = %self.cfg.instance_id,
+                ignored_so_far = self.ignored,
+                "audit file of another server ignored: {file}; if this server used that \
+                 name before, see the documentation"
+            );
+        }
+    }
+
+    fn report_damaged(&mut self) {
+        let Some(aside) = &self.damaged else {
+            return;
+        };
+        if self.damaged_told {
+            return;
+        }
+        self.damaged_told = true;
+        let message = format!(
+            "the pending batch file was damaged and is kept as {}; its rows are sent again \
+             under new numbers",
+            aside.display()
+        );
+        self.record_lost(&[message]);
+    }
+
+    /// Saves the position of the buffered batch; `false` while it cannot.
+    fn save_position(&mut self) -> bool {
+        let Some(staged) = &self.pending else {
+            self.unsaved = false;
+            return true;
+        };
+        if let Err(error) = staged.commit(&self.cfg.state_path) {
+            self.unsaved = true;
+            let error = error.to_string();
+            tracing::error!(instance_id = %self.cfg.instance_id, error = %error, "cannot save the audit position; will retry");
+            self.record_error(&error);
+            return false;
+        }
+        let unreadable = staged
+            .events
+            .iter()
+            .filter(|e| e.raw.contains("\"unreadable\":["))
+            .count() as u64;
+        self.cursor = staged.next.clone();
+        self.pending = None;
+        self.unsaved = false;
+        if let (Some(health), true) = (&self.health, unreadable > 0) {
+            let now = chrono::DateTime::from_timestamp_millis(crate::logs::now_unix_ms())
+                .unwrap_or_default()
+                .naive_utc();
+            health.record_unreadable(&self.cfg.audit_path, unreadable, now);
+        }
+        true
+    }
+
+    fn record_lost(&self, warnings: &[String]) {
+        for warning in warnings {
+            tracing::warn!(instance_id = %self.cfg.instance_id, "{warning}");
+            if let Some(health) = &self.health {
+                let now = chrono::DateTime::from_timestamp_millis(crate::logs::now_unix_ms())
+                    .unwrap_or_default()
+                    .naive_utc();
+                health.record_notice(&self.cfg.audit_path, warning, now);
+            }
         }
     }
 
@@ -650,13 +861,7 @@ impl SqlServerSource {
             return;
         }
         let source = self.exclusions.wait_first(self.rules_wait).await;
-        self.gate_first_poll = false;
-        tracing::info!(
-            instance_id = %self.cfg.instance_id,
-            rule_source = %source,
-            rules = self.exclusions.get().len(),
-            "first SQL poll starts with these exclusion rules"
-        );
+        self.rules_known(source);
     }
 
     fn redact(&self, msg: &str) -> String {
@@ -669,8 +874,8 @@ impl SqlServerSource {
                 .await
                 .map_err(|_| "connect timed out".to_string())??;
             self.client = Some(c);
-            self.columns = None;
             self.host_os = None;
+            self.names.clear();
         }
         Ok(())
     }
@@ -698,139 +903,109 @@ impl SqlServerSource {
         Ok(initial_cursor(self.cfg.start_from, newest))
     }
 
-    /// Up to `limit` rows of the selected categories strictly after `cursor`, in cursor
-    /// order. Reads from the cursor's file onward; when that fails (e.g. the file was
-    /// rolled away) the poll falls back to reading every file and warns once.
-    async fn rows_after(&mut self, cursor: &Cursor, limit: usize) -> Result<Page, String> {
-        let started = Instant::now();
-        let incremental = cursor.last.is_some();
-        let first = self.run_poll(cursor, limit, incremental).await;
-        let result = match first {
-            Err(e) if incremental && !is_transport_error(&e) => {
-                if !self.fallback_logged {
-                    self.fallback_logged = true;
-                    tracing::warn!(
-                        instance_id = %self.cfg.instance_id,
-                        error = %self.redact(&e),
-                        cursor = %cursor.describe(),
-                        "incremental audit read failed (cursor file gone?); reading all files"
-                    );
-                }
-                self.run_poll(cursor, limit, false).await
-            }
-            other => other,
+    /// Connected, with the columns of this server known.
+    async fn ready(&mut self) -> Result<AuditColumns, ReadError> {
+        self.connect().await.map_err(ReadError::Retry)?;
+        if let Some(columns) = &self.columns {
+            return Ok(columns.clone());
+        }
+        let Some(client) = self.client.as_mut() else {
+            return Err(ReadError::Retry("no connection".into()));
         };
-        self.last_query = started.elapsed();
-        result
+        match detect_columns(client).await {
+            Ok(columns) => {
+                tracing::info!(
+                    instance_id = %self.cfg.instance_id,
+                    extra_columns = EXTRA_COLUMNS.iter().filter(|c| columns.has(c.name)).count(),
+                    "detected the audit columns this SQL Server provides"
+                );
+                self.columns = Some(columns.clone());
+                Ok(columns)
+            }
+            Err(e) => {
+                // Never fail the poll for this: read the base columns and detect
+                // again on the next read.
+                tracing::warn!(
+                    instance_id = %self.cfg.instance_id,
+                    error = %self.cfg.connection.redact(&e),
+                    "could not list the audit columns; reading the base columns only"
+                );
+                Ok(AuditColumns::default())
+            }
+        }
     }
 
-    async fn run_poll(
-        &mut self,
-        cursor: &Cursor,
-        limit: usize,
-        incremental: bool,
-    ) -> Result<Page, String> {
-        let rules = self.exclusions.get();
-        let has_cursor = cursor.last.is_some();
-        let categories = self.active_categories();
+    async fn rows_of(&mut self, sql: String, binds: Binds) -> Result<Vec<Row>, ReadError> {
         let Some(client) = self.client.as_mut() else {
-            return Err("no connection".into());
+            return Err(ReadError::Retry("no connection".into()));
         };
-        let columns = match &self.columns {
-            Some(columns) => columns.clone(),
-            None => match detect_columns(client).await {
-                Ok(columns) => {
-                    tracing::info!(
-                        instance_id = %self.cfg.instance_id,
-                        extra_columns = EXTRA_COLUMNS.iter().filter(|c| columns.has(c.name)).count(),
-                        "detected the audit columns this SQL Server provides"
-                    );
-                    self.columns = Some(columns.clone());
-                    columns
-                }
-                Err(e) => {
-                    // Never fail the poll for this: read the base columns and detect
-                    // again on the next poll.
-                    tracing::warn!(
-                        instance_id = %self.cfg.instance_id,
-                        error = %self.cfg.connection.redact(&e),
-                        "could not list the audit columns; reading the base columns only"
-                    );
-                    AuditColumns::default()
-                }
-            },
+        tracing::debug!(instance_id = %self.cfg.instance_id, sql = %sql, "sql poll query");
+        let query = binds.query(sql);
+        tokio::time::timeout(IO_TIMEOUT, async {
+            query.query(client).await?.into_first_result().await
+        })
+        .await
+        .map_err(|_| ReadError::Retry("query timed out".into()))?
+        .map_err(|e| {
+            let message = format!("query: {e}");
+            if is_decode_error(&e) {
+                ReadError::Decode(message)
+            } else {
+                ReadError::Retry(message)
+            }
+        })
+    }
+
+    /// Whether a failed incremental read is worth repeating over every file.
+    fn falls_back(&mut self, cursor: &Cursor, error: &ReadError) -> bool {
+        let ReadError::Retry(message) = error else {
+            return false;
         };
-        // A machine name condition cannot be true where the server has no such column.
-        let usable: Vec<_> = rules
-            .iter()
-            .filter(|r| columns.has("host_name") || !uses_host_name(r))
-            .cloned()
-            .collect();
-        let predicates = build_predicates(&usable, first_exclusion_param(has_cursor));
+        if cursor.resume.is_none() || is_transport_error(message) {
+            return false;
+        }
+        if !self.fallback_logged {
+            self.fallback_logged = true;
+            tracing::warn!(
+                instance_id = %self.cfg.instance_id,
+                error = %self.redact(message),
+                cursor = %cursor.describe(),
+                "incremental audit read failed (cursor file gone?); reading all files"
+            );
+        }
+        true
+    }
+
+    /// What is new after `cursor`.
+    async fn read_new(&mut self, cursor: &Cursor) -> Result<Poll, String> {
+        let started = Instant::now();
+        let rules = self.exclusions.get();
         if rules != self.applied {
+            let columns = self.ready().await.map_err(ReadError::message)?;
+            let usable = usable_rules(&rules, &columns);
             tracing::info!(
                 instance_id = %self.cfg.instance_id,
                 rules = rules.len(),
-                ignored = predicates.skipped + rules.len() - usable.len(),
+                ignored = build_predicates(&usable, 1).skipped + rules.len() - usable.len(),
                 "exclusions changed for the SQL poll; the cursor is not rewound \
                  (rows already read or skipped are not re-read)"
             );
             self.applied = rules;
         }
-        let limit = i64::try_from(limit.max(1)).unwrap_or(i64::MAX);
-        let mut sql = poll_sql(
-            &categories,
-            has_cursor,
-            incremental,
-            &predicates.sql,
-            &columns,
-        );
-        if has_cursor {
-            // Same round trip: the newest position is read before the poll, so rows
-            // written after it are never skipped by a scan-position advance.
-            let files = files_clause(has_cursor, incremental);
-            sql = format!("{}; {sql}", newest_sql(files));
-        }
-        tracing::debug!(
-            instance_id = %self.cfg.instance_id,
-            limit,
-            cursor = %cursor.describe(),
-            row_seq = cursor.last.as_ref().map(|p| p.row_seq),
-            incremental,
-            sql = %sql,
-            "sql poll query"
-        );
-        let mut query = Query::new(sql);
-        query.bind(self.cfg.audit_path.as_str());
-        query.bind(limit);
-        if let Some(p) = &cursor.last {
-            query.bind(p.event_time);
-            query.bind(p.file_name.as_str());
-            query.bind(p.offset);
-            query.bind(p.row_seq);
-        }
-        for value in &predicates.params {
-            query.bind(value.as_str());
-        }
-        let mut sets = run_batch(client, query).await?.into_iter();
-        let newest = if has_cursor {
-            sets.next()
-                .and_then(|rows| rows.first().map(read_position))
-                .transpose()?
-        } else {
-            None
-        };
-        let rows = sets
-            .next()
-            .unwrap_or_default()
-            .iter()
-            .map(read_row)
-            .collect::<Result<Vec<_>, _>>()?;
-
-        Ok(Page { rows, newest })
+        self.newest_time = None;
+        let mut tracker = std::mem::take(&mut self.tracker);
+        let instance_id = self.cfg.instance_id.clone();
+        let categories = self.active_categories();
+        let batch = self.cfg.batch_size;
+        let poll = tracker
+            .poll(self, cursor, batch, &instance_id, &categories)
+            .await;
+        self.tracker = tracker;
+        self.last_query = started.elapsed();
+        poll
     }
 
-    async fn fetch(&mut self) -> Result<Page, String> {
+    async fn fetch(&mut self) -> Result<Poll, String> {
         self.connect().await?;
         if self.needs_init {
             let cursor = self.start_cursor().await?;
@@ -841,7 +1016,7 @@ impl SqlServerSource {
             self.needs_init = false;
         }
         let cursor = self.cursor.clone();
-        self.rows_after(&cursor, self.cfg.batch_size).await
+        self.read_new(&cursor).await
     }
 
     /// Read-only look at what the next polls would emit: connects, resolves the start
@@ -860,32 +1035,13 @@ impl SqlServerSource {
         let mut events = Vec::new();
         let mut queries = Vec::new();
         for _ in 0..PEEK_MAX_PAGES {
-            let page = self
-                .rows_after(&cursor, self.cfg.batch_size)
-                .await
-                .map_err(|e| fail(self, e))?;
+            let poll = self.read_new(&cursor).await.map_err(|e| fail(self, e))?;
             queries.push(self.last_query);
-            let rows = page.rows;
-            let more = page_was_full(rows.len(), self.cfg.batch_size);
-            if rows.is_empty() {
-                advance_scan(&mut cursor, page.newest.as_ref(), false);
-                break;
-            }
-            let (mut next, batch) = build_batch(
-                &cursor,
-                &rows,
-                &self.cfg.instance_id,
-                &self.active_categories(),
-            );
-            advance_scan(&mut next, page.newest.as_ref(), more);
-            read += rows.len();
-            filtered += rows.len() - batch.len();
-            events.extend(batch);
-            cursor = next;
-            if !more {
-                break;
-            }
-            if events.len() >= max_events {
+            read += poll.rows;
+            filtered += poll.rows.saturating_sub(poll.events.len());
+            events.extend(poll.events);
+            cursor = poll.next;
+            if !poll.full || events.len() >= max_events {
                 break;
             }
         }
@@ -1122,7 +1278,11 @@ async fn read_audit_files(
     let mut query = Query::new(NEWEST_FILE);
     query.bind(audit_path);
     let rows = run_query(client, query).await?;
-    let Some(file) = rows.first().map(|r| text(r, "file_name")).transpose()? else {
+    let Some(file) = rows
+        .first()
+        .map(|r| wide_text(r, "file_name"))
+        .transpose()?
+    else {
         return Ok(AuditFiles {
             total_rows,
             newest_file: None,
@@ -1136,32 +1296,6 @@ async fn read_audit_files(
         newest_file: Some(file),
         newest_file_rows,
     })
-}
-
-/// Normalizes `rows` after `cursor`. Rows outside `categories` (empty = all) are skipped
-/// but still advance the position; only emitted events consume a sequence number.
-fn build_batch(
-    cursor: &Cursor,
-    rows: &[AuditRow],
-    instance_id: &str,
-    categories: &[Category],
-) -> (Cursor, Vec<AuditEvent>) {
-    let mut next = cursor.clone();
-    let mut events = Vec::with_capacity(rows.len());
-    for row in rows {
-        let (category, _) = classify(row.action_id.as_deref(), row.class_type.as_deref());
-        if category_selected(categories, category) {
-            next.sequence += 1;
-            events.push(normalize(row, instance_id, next.sequence));
-        }
-        next.last = Some(Position {
-            event_time: row.event_time,
-            file_name: row.file_name.clone().unwrap_or_default(),
-            offset: row.audit_file_offset,
-            row_seq: row.sequence_number,
-        });
-    }
-    (next, events)
 }
 
 pub(crate) fn text(row: &Row, col: &str) -> Result<Option<String>, String> {
@@ -1180,71 +1314,567 @@ async fn detect_columns(client: &mut Client<Compat<TcpStream>>) -> Result<AuditC
     Ok(AuditColumns::from_names(names))
 }
 
-/// Value of an optional column: `None` when the row has no such column (the server
-/// does not provide it) or the value is NULL.
-fn extra<'a, T: tiberius::FromSql<'a>>(row: &'a Row, col: &str) -> Result<Option<T>, String> {
-    if !row.columns().iter().any(|c| c.name() == col) {
-        return Ok(None);
+/// A text column read as `varbinary`: the text, with U+FFFD for what is not valid
+/// UTF-16, and the surrogate halves it starts and ends with.
+fn decode_utf16(bytes: &[u8]) -> (String, Option<u16>, Option<u16>) {
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+    (
+        String::from_utf16_lossy(&units),
+        units
+            .first()
+            .copied()
+            .filter(|u| (0xDC00..=0xDFFF).contains(u)),
+        units
+            .last()
+            .copied()
+            .filter(|u| (0xD800..=0xDBFF).contains(u)),
+    )
+}
+
+fn wide_text(row: &Row, col: &str) -> Result<Option<String>, String> {
+    row.try_get::<&[u8], _>(col)
+        .map(|v| v.map(|bytes| decode_utf16(bytes).0))
+        .map_err(|e| format!("column {col}: {e}"))
+}
+
+/// The values of one row. A column the server does not provide, or a NULL, is
+/// `None`; so is a value that cannot be converted, which is noted.
+struct RowReader<F> {
+    cell: F,
+    unreadable: Vec<&'static str>,
+}
+
+impl<'a, F: Fn(&str) -> Option<&'a tiberius::ColumnData<'static>>> RowReader<F> {
+    fn value<T: tiberius::FromSql<'a>>(&mut self, column: &'static str) -> Option<T> {
+        match (self.cell)(column).map(T::from_sql)? {
+            Ok(value) => value,
+            Err(_) => {
+                self.unreadable.push(column);
+                None
+            }
+        }
     }
-    row.try_get(col).map_err(|e| format!("column {col}: {e}"))
+
+    fn text(&mut self, column: &'static str) -> Option<String> {
+        self.value::<&[u8]>(column).map(|b| decode_utf16(b).0)
+    }
+
+    fn bytes(&mut self, column: &'static str) -> Option<Vec<u8>> {
+        self.value::<&[u8]>(column).map(<[u8]>::to_vec)
+    }
 }
 
-fn extra_text(row: &Row, col: &str) -> Result<Option<String>, String> {
-    Ok(extra::<&str>(row, col)?.map(str::to_string))
+/// One audit row. It never fails: what cannot be read is listed in
+/// `unreadable` and the rest is kept.
+pub(crate) fn read_row<'a>(
+    cell: impl Fn(&str) -> Option<&'a tiberius::ColumnData<'static>>,
+) -> AuditRow {
+    let mut cells = RowReader {
+        cell,
+        unreadable: Vec::new(),
+    };
+    let event_time = cells.value("event_time").unwrap_or_else(|| {
+        cells.unreadable.push("event_time");
+        Default::default()
+    });
+    let mut row = AuditRow {
+        event_time,
+        session_server_principal_name: cells.text("session_server_principal_name"),
+        server_principal_sid: cells.bytes("server_principal_sid"),
+        database_principal_name: cells.text("database_principal_name"),
+        target_server_principal_name: cells.text("target_server_principal_name"),
+        target_database_principal_name: cells.text("target_database_principal_name"),
+        permission_bitmask: cells.bytes("permission_bitmask"),
+        is_column_permission: cells.value("is_column_permission"),
+        transaction_id: cells.value("transaction_id"),
+        affected_rows: cells.value("affected_rows"),
+        response_rows: cells.value("response_rows"),
+        duration_milliseconds: cells.value("duration_milliseconds"),
+        sequence_group_id: cells.bytes("sequence_group_id"),
+        connection_id: cells.text("connection_id"),
+        host_name: cells.text("host_name"),
+        action_id: cells.text("action_id"),
+        class_type: cells.text("class_type"),
+        succeeded: cells.value("succeeded").unwrap_or(false),
+        session_id: cells.value("session_id"),
+        server_principal_name: cells.text("server_principal_name"),
+        database_name: cells.text("database_name"),
+        schema_name: cells.text("schema_name"),
+        object_name: cells.text("object_name"),
+        client_ip: cells.text("client_ip"),
+        application_name: cells.text("application_name"),
+        additional_information: cells.text("additional_information"),
+        file_name: cells.text("file_name"),
+        audit_file_offset: cells.value("audit_file_offset").unwrap_or(0),
+        sequence_number: cells.value("sequence_number").unwrap_or(0),
+        ..Default::default()
+    };
+    if let Some(bytes) = cells.value::<&[u8]>("statement") {
+        let (statement, head, tail) = decode_utf16(bytes);
+        row.statement = Some(statement);
+        row.statement_head_surrogate = head;
+        row.statement_tail_surrogate = tail;
+    }
+    row.unreadable = cells.unreadable;
+    row
 }
 
-fn extra_bytes(row: &Row, col: &str) -> Result<Option<Vec<u8>>, String> {
-    Ok(extra::<&[u8]>(row, col)?.map(<[u8]>::to_vec))
+/// Whether a query failed decoding what it received. It says nothing yet about
+/// any row: see [`Pager::page`].
+fn is_decode_error(error: &tiberius::error::Error) -> bool {
+    use tiberius::error::Error;
+    matches!(
+        error,
+        Error::Utf8
+            | Error::Utf16
+            | Error::ParseInt(_)
+            | Error::Conversion(_)
+            | Error::Encoding(_)
+            | Error::Protocol(_)
+    )
 }
 
-fn read_row(row: &Row) -> Result<AuditRow, String> {
-    let err = |c: &str, e: tiberius::error::Error| format!("column {c}: {e}");
-    Ok(AuditRow {
-        session_server_principal_name: extra_text(row, "session_server_principal_name")?,
-        server_principal_sid: extra_bytes(row, "server_principal_sid")?,
-        database_principal_name: extra_text(row, "database_principal_name")?,
-        target_server_principal_name: extra_text(row, "target_server_principal_name")?,
-        target_database_principal_name: extra_text(row, "target_database_principal_name")?,
-        permission_bitmask: extra_bytes(row, "permission_bitmask")?,
-        is_column_permission: extra(row, "is_column_permission")?,
-        transaction_id: extra(row, "transaction_id")?,
-        affected_rows: extra(row, "affected_rows")?,
-        response_rows: extra(row, "response_rows")?,
-        duration_milliseconds: extra(row, "duration_milliseconds")?,
-        host_name: extra_text(row, "host_name")?,
-        sequence_group_id: extra_bytes(row, "sequence_group_id")?,
-        connection_id: extra_text(row, "connection_id")?,
-        event_time: row
-            .try_get("event_time")
-            .map_err(|e| err("event_time", e))?
-            .ok_or("event_time is null")?,
-        action_id: text(row, "action_id")?,
-        class_type: text(row, "class_type")?,
-        succeeded: row
-            .try_get("succeeded")
-            .map_err(|e| err("succeeded", e))?
-            .unwrap_or(false),
-        session_id: row
-            .try_get("session_id")
-            .map_err(|e| err("session_id", e))?,
-        server_principal_name: text(row, "server_principal_name")?,
-        database_name: text(row, "database_name")?,
-        schema_name: text(row, "schema_name")?,
-        object_name: text(row, "object_name")?,
-        client_ip: text(row, "client_ip")?,
-        application_name: text(row, "application_name")?,
-        statement: text(row, "statement")?,
-        additional_information: text(row, "additional_information")?,
-        file_name: text(row, "file_name")?,
-        audit_file_offset: row
-            .try_get("audit_file_offset")
-            .map_err(|e| err("audit_file_offset", e))?
-            .unwrap_or(0),
-        sequence_number: row
-            .try_get("sequence_number")
-            .map_err(|e| err("sequence_number", e))?
-            .unwrap_or(0),
+impl Records for SqlServerSource {
+    async fn read(
+        &mut self,
+        at: &Cursor,
+        skip: usize,
+        take: usize,
+        only: Option<&'static str>,
+    ) -> Result<Vec<Cells>, ReadError> {
+        let columns = self.ready().await?;
+        let categories = self.active_categories();
+        let rules = self.applied.clone();
+        let mut page = PageQuery {
+            cursor: at,
+            incremental: true,
+            categories: &categories,
+            rules: &rules,
+            skip,
+            take,
+            only,
+        };
+        let path = self.path();
+        let (sql, binds) = page_sql(&page, &path, &columns);
+        let rows = match self.rows_of(sql, binds).await {
+            Err(e) if self.falls_back(at, &e) => {
+                page.incremental = false;
+                let (sql, binds) = page_sql(&page, &path, &columns);
+                self.rows_of(sql, binds).await?
+            }
+            other => other?,
+        };
+        Ok(rows
+            .iter()
+            .map(|row| {
+                row.cells()
+                    .filter_map(|(column, data)| {
+                        read_columns(&columns)
+                            .find(|c| c.name == column.name())
+                            .map(|c| (c.name, data.clone()))
+                    })
+                    .collect()
+            })
+            .collect())
+    }
+
+    async fn newest(&mut self, at: &Cursor) -> Result<Vec<(Block, i64)>, ReadError> {
+        self.ready().await?;
+        let path = self.path();
+        let (sql, binds) = blocks_sql(at, true, &path);
+        let rows = match self.rows_of(sql, binds).await {
+            Err(e) if self.falls_back(at, &e) => {
+                let (sql, binds) = blocks_sql(at, false, &path);
+                self.rows_of(sql, binds).await?
+            }
+            other => other?,
+        };
+        let mut blocks = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let time = row.try_get("event_time").ok().flatten();
+            self.newest_time = self.newest_time.max(time);
+            let number = |column: &str| -> Result<i64, ReadError> {
+                row.try_get(column)
+                    .map(Option::unwrap_or_default)
+                    .map_err(|e| ReadError::Decode(format!("column {column}: {e}")))
+            };
+            let block = Block {
+                file: wide_text(row, "file_name")
+                    .map_err(ReadError::Decode)?
+                    .unwrap_or_default(),
+                offset: number("audit_file_offset")?,
+            };
+            blocks.push((block, number("records")?));
+        }
+        Ok(blocks)
+    }
+
+    fn columns(&self) -> Vec<&'static str> {
+        let detected = self.columns.clone().unwrap_or_default();
+        read_columns(&detected).map(|c| c.name).collect()
+    }
+
+    fn reconnect(&mut self) {
+        self.client = None;
+    }
+}
+
+/// The directory and the file filter of an audit path pattern.
+fn split_pattern(pattern: &str) -> Option<(&str, &str)> {
+    let at = pattern.rfind(['\\', '/'])?;
+    let (directory, file) = pattern.split_at(at + 1);
+    (!file.is_empty()).then_some((directory, file))
+}
+
+/// The files of a folder, without its subfolders (SQL Server 2017 and later).
+const LIST_FILES: &str = "SELECT \
+    CAST(CAST(full_filesystem_path AS nvarchar(520)) AS varbinary(1040)) AS path, \
+    CAST(size_in_bytes AS bigint) AS size, \
+    CAST(CONVERT(nvarchar(33), creation_time, 126) AS varbinary(66)) AS created, \
+    CAST(CONVERT(nvarchar(33), last_write_time, 126) AS varbinary(66)) AS written \
+    FROM sys.dm_os_enumerate_filesystem(@P1, @P2) WHERE is_directory = 0 AND level = 0";
+/// The same without what may tell a change, should the view lack a column.
+const LIST_NAMES: &str = "SELECT \
+    CAST(CAST(full_filesystem_path AS nvarchar(520)) AS varbinary(1040)) AS path \
+    FROM sys.dm_os_enumerate_filesystem(@P1, @P2) WHERE is_directory = 0 AND level = 0";
+/// SQL Server errors that say the listing will never work here: no permission,
+/// or no such view.
+const UNLISTABLE: &[i32] = &[208, 229, 297, 300, 371, 2812];
+/// The file each audit of this instance is writing.
+const CURRENT_FILES: &str = "SELECT \
+    CAST(CAST(audit_file_path AS nvarchar(520)) AS varbinary(1040)) AS path \
+    FROM sys.dm_server_audit_status WHERE audit_file_path IS NOT NULL";
+const SERVER_NAMES: &str = "SELECT \
+    CAST(CAST(SERVERPROPERTY(N'ServerName') AS nvarchar(256)) AS varbinary(512)) AS name, \
+    CAST(CAST(@@SERVERNAME AS nvarchar(256)) AS varbinary(512)) AS local_name";
+const FILE_SERVER: &str = "SELECT TOP (1) \
+    CAST(CAST(server_instance_name AS nvarchar(256)) AS varbinary(512)) AS name \
+    FROM sys.fn_get_audit_file(@P1, DEFAULT, DEFAULT)";
+
+/// What a listing row says of its file; `None` when it says nothing.
+fn facts_of(row: &Row) -> Option<Facts> {
+    Some(Facts {
+        size: row.try_get("size").ok().flatten()?,
+        created: wide_text(row, "created").ok().flatten()?,
+        written: wide_text(row, "written").ok().flatten()?,
     })
+}
+
+impl SqlServerSource {
+    /// What the reads cover.
+    fn path(&self) -> String {
+        self.target
+            .clone()
+            .unwrap_or_else(|| self.cfg.audit_path.clone())
+    }
+
+    /// The text column `path` of every row of `sql`.
+    async fn paths(&mut self, sql: &str, binds: Binds) -> Result<Vec<String>, ReadError> {
+        let rows = self.rows_of(sql.to_string(), binds).await?;
+        rows.iter()
+            .filter_map(|row| {
+                wide_text(row, "path")
+                    .map_err(ReadError::Decode)
+                    .transpose()
+            })
+            .collect()
+    }
+}
+
+impl Folder for SqlServerSource {
+    async fn list(&mut self) -> Result<Option<Listing>, ReadError> {
+        self.ready().await?;
+        let pattern = self.cfg.audit_path.clone();
+        let Some((directory, filter)) = split_pattern(&pattern) else {
+            return Ok(None);
+        };
+        let binds = || {
+            let mut binds = Binds::default();
+            binds.add(Bind::Text(directory.to_string()));
+            binds.add(Bind::Text(filter.to_string()));
+            binds
+        };
+        // The files first: one that starts later is seen at the next poll.
+        let mut rows = self.rows_of(LIST_FILES.to_string(), binds()).await;
+        if let Err(ReadError::Retry(message)) = &rows {
+            // An unknown column.
+            if parse_error_code(message) == Some(207) {
+                rows = self.rows_of(LIST_NAMES.to_string(), binds()).await;
+            }
+        }
+        let rows = match rows {
+            Ok(rows) => rows,
+            Err(ReadError::Retry(message))
+                if parse_error_code(&message).is_some_and(|c| UNLISTABLE.contains(&c)) =>
+            {
+                if !self.listing_logged {
+                    self.listing_logged = true;
+                    tracing::warn!(
+                        instance_id = %self.cfg.instance_id,
+                        error = %self.redact(&message),
+                        "cannot list the audit files (SQL Server 2017 and VIEW SERVER STATE \
+                         are needed)"
+                    );
+                }
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        let mut files = Vec::with_capacity(rows.len());
+        for row in &rows {
+            if let Some(path) = wide_text(row, "path").map_err(ReadError::Decode)? {
+                files.push(Listed {
+                    path,
+                    facts: facts_of(row),
+                });
+            }
+        }
+        let (current, problem) = match self.paths(CURRENT_FILES, Binds::default()).await {
+            Ok(current) => (Some(current), None),
+            Err(error) => (
+                None,
+                Some(format!(
+                    "cannot ask which audit files are being written: {}",
+                    error.message()
+                )),
+            ),
+        };
+        Ok(Some(Listing {
+            files,
+            current,
+            problem,
+        }))
+    }
+
+    async fn server_names(&mut self) -> Result<Vec<String>, ReadError> {
+        if self.names.is_empty() {
+            let rows = self
+                .rows_of(SERVER_NAMES.to_string(), Binds::default())
+                .await?;
+            for row in &rows {
+                for column in ["name", "local_name"] {
+                    self.names
+                        .extend(wide_text(row, column).map_err(ReadError::Decode)?);
+                }
+            }
+        }
+        Ok(self.names.clone())
+    }
+
+    async fn instance_of(&mut self, file: &str) -> Result<Option<String>, ReadError> {
+        self.ready().await?;
+        let mut binds = Binds::default();
+        binds.add(Bind::Text(file.to_string()));
+        let rows = self.rows_of(FILE_SERVER.to_string(), binds).await?;
+        rows.first()
+            .map(|row| {
+                wide_text(row, "name")
+                    .map(Option::unwrap_or_default)
+                    .map_err(ReadError::Decode)
+            })
+            .transpose()
+    }
+
+    fn target(&mut self, file: Option<&str>) {
+        self.target = file.map(str::to_string);
+    }
+
+    fn now_ms(&self) -> i64 {
+        crate::logs::now_unix_ms()
+    }
+}
+
+impl SqlServerSource {
+    /// Reports a failed read and waits before the next one.
+    async fn failed(&mut self, msg: &str) -> Turn {
+        self.record_error(msg);
+        let no_files = is_pattern_no_files_error(msg);
+        if no_files && !self.pattern_hint_logged {
+            self.pattern_hint_logged = true;
+            let audits = match self.client.as_mut() {
+                Some(client) => query_server_audits(client).await.ok(),
+                None => None,
+            };
+            let os = self.host_os().await;
+            let error = self.redact(&format_audit_path_failure(
+                &self.cfg.audit_path,
+                msg,
+                audits.as_deref(),
+                os,
+            ));
+            tracing::warn!(
+                instance_id = %self.cfg.instance_id,
+                error = %error,
+                retry_in_secs = self.backoff.as_secs(),
+                "sql server audit path matches no files; will retry"
+            );
+        } else if no_files {
+            tracing::debug!(
+                instance_id = %self.cfg.instance_id,
+                error = %self.redact(msg),
+                retry_in_secs = self.backoff.as_secs(),
+                "sql server audit path still matches no files; will retry"
+            );
+        } else {
+            tracing::warn!(
+                instance_id = %self.cfg.instance_id,
+                error = %self.redact(msg),
+                retry_in_secs = self.backoff.as_secs(),
+                "sql server audit read failed; will retry"
+            );
+        }
+        self.client = None;
+        self.columns = None;
+        let wait = self.backoff;
+        self.backoff = (self.backoff * 2).min(BACKOFF_MAX);
+        if no_files {
+            Turn::Gone(wait)
+        } else {
+            Turn::Wait(wait)
+        }
+    }
+
+    /// One poll that never sleeps: the caller decides when the next one is.
+    async fn take_turn(&mut self) -> Result<Turn, SourceError> {
+        self.report_damaged();
+        if self.unsaved && !self.save_position() {
+            return Ok(Turn::Wait(self.backoff));
+        }
+        if let Some(staged) = &self.pending {
+            // A batch not yet committed goes out again as it was: reading the
+            // files again could give its numbers to other rows.
+            return Ok(Turn::Events(staged.events.clone()));
+        }
+        if self.gate_first_poll {
+            let waited = self
+                .gate_since
+                .get_or_insert_with(tokio::time::Instant::now)
+                .elapsed()
+                >= self.rules_wait;
+            let Some(source) = self.exclusions.first_known(waited) else {
+                if waited && !self.gate_warned {
+                    self.gate_warned = true;
+                    tracing::warn!(
+                        instance_id = %self.cfg.instance_id,
+                        "no exclusion rules fetched or persisted; the SQL poll waits for the first fetch"
+                    );
+                }
+                return Ok(Turn::Wait(RULES_CHECK));
+            };
+            self.rules_known(source);
+        }
+        let poll = match self.fetch().await {
+            Ok(poll) => poll,
+            Err(msg) => return Ok(self.failed(&msg).await),
+        };
+        self.record_poll();
+        self.record_lost(&poll.warnings);
+        self.record_ignored(&poll.ignored);
+        self.pattern_hint_logged = false;
+        self.polls += 1;
+        let Poll {
+            next,
+            events,
+            full,
+            rows,
+            error,
+            empty,
+            ..
+        } = poll;
+        if events.is_empty() {
+            // Nothing new: remember what is known to be read.
+            if next != self.cursor {
+                if let Err(error) = next.save(&self.cfg.state_path) {
+                    return Ok(self.failed(&error.to_string()).await);
+                }
+                self.cursor = next;
+            }
+            if let Some(error) = error {
+                // The other files had nothing: wait before retrying.
+                let turn = self.failed(&error).await;
+                // An emptied folder may be that of an audit that moved away.
+                return Ok(match turn {
+                    Turn::Wait(wait) if empty => Turn::Gone(wait),
+                    other => other,
+                });
+            }
+            self.backoff = BACKOFF_INITIAL;
+            if self.last_idle_log.elapsed() >= IDLE_LOG_INTERVAL {
+                self.last_idle_log = Instant::now();
+                tracing::info!(
+                    instance_id = %self.cfg.instance_id,
+                    "sql poll idle: last cursor={}, polls={}",
+                    self.cursor.describe(),
+                    self.polls
+                );
+            }
+            return Ok(if full { Turn::Again } else { Turn::Idle });
+        }
+        self.backoff = BACKOFF_INITIAL;
+        if let Some(error) = error {
+            self.record_error(&error);
+            tracing::warn!(
+                instance_id = %self.cfg.instance_id,
+                error = %self.redact(&error),
+                "one audit file could not be read; the others were"
+            );
+        }
+        self.last_idle_log = Instant::now();
+        tracing::info!(
+            instance_id = %self.cfg.instance_id,
+            query_ms = u64::try_from(self.last_query.as_millis()).unwrap_or(u64::MAX),
+            "sql poll: read={} emitted={} cursor={}",
+            rows,
+            events.len(),
+            next.describe()
+        );
+        let staged = Staged { next, events };
+        // Without it on disk the batch does not leave: it is read again.
+        if let Err(error) = staged.stage(&self.cfg.state_path, &self.cursor) {
+            return Ok(self.failed(&error.to_string()).await);
+        }
+        let events = staged.events.clone();
+        self.pending = Some(staged);
+        Ok(Turn::Events(events))
+    }
+
+    fn rules_known(&mut self, source: RuleSource) {
+        self.gate_first_poll = false;
+        tracing::info!(
+            instance_id = %self.cfg.instance_id,
+            rule_source = %source,
+            rules = self.exclusions.get().len(),
+            "first SQL poll starts with these exclusion rules"
+        );
+    }
+}
+
+/// An operator asks to read every audit file again by creating
+/// `<cursor file>.reread`. The sequence goes on, so every row becomes a new
+/// event: what was stored before is stored again.
+fn reread_if_asked(state_path: &std::path::Path, cursor: &mut Cursor) -> Result<(), SourceError> {
+    let mut marker = state_path.as_os_str().to_owned();
+    marker.push(".reread");
+    let marker = PathBuf::from(marker);
+    if !marker.exists() {
+        return Ok(());
+    }
+    *cursor = Cursor {
+        sequence: cursor.sequence,
+        // A renamed server still owns the files it wrote before.
+        server_names: std::mem::take(&mut cursor.server_names),
+        ..Cursor::default()
+    };
+    cursor.save(state_path)?;
+    // Its numbers are already marked as used in the cursor.
+    discard(state_path)?;
+    std::fs::remove_file(&marker)
+        .map_err(|e| SourceError::Read(format!("removing {}: {e}", marker.display())))?;
+    tracing::warn!("reading every audit file again, as asked; rows already sent are sent again");
+    Ok(())
 }
 
 /// Timeouts and dropped connections: retrying with a full scan would not help.
@@ -1254,137 +1884,54 @@ fn is_transport_error(message: &str) -> bool {
         || message.contains("os error")
 }
 
-/// True when a page of `read` rows may be followed by more rows already in the files.
-fn page_was_full(read: usize, batch_size: usize) -> bool {
-    read >= batch_size.max(1)
+impl PathReader for SqlServerSource {
+    async fn turn(&mut self) -> Result<Turn, SourceError> {
+        // A dropped turn may have left the connection in the middle of an answer.
+        if std::mem::replace(&mut self.busy, true) {
+            self.client = None;
+            self.columns = None;
+        }
+        let turn = self.take_turn().await;
+        self.busy = false;
+        turn
+    }
+
+    fn committed(&mut self) -> Result<(), SourceError> {
+        Source::commit(self)
+    }
+
+    fn use_exclusions(&mut self, exclusions: SharedExclusions) {
+        SqlServerSource::use_exclusions(self, exclusions);
+    }
+
+    fn use_categories(&mut self, categories: SharedCategories) {
+        SqlServerSource::use_categories(self, categories);
+    }
+
+    fn use_health(&mut self, health: SharedPollHealth) {
+        SqlServerSource::use_health(self, health);
+    }
 }
 
 impl Source for SqlServerSource {
     async fn next_batch(&mut self) -> Result<Option<Vec<AuditEvent>>, SourceError> {
-        loop {
-            // A batch not yet committed is re-read from the old cursor.
-            self.pending = None;
+        if self.pending.is_none() {
             self.await_first_rules().await;
-            match self.fetch().await {
-                Ok(page) if page.rows.is_empty() => {
-                    self.record_poll(&page);
-                    self.backoff = BACKOFF_INITIAL;
-                    self.pattern_hint_logged = false;
-                    self.polls += 1;
-                    // Nothing matched: whatever SQL Server wrote up to now was filtered or
-                    // excluded, so persist that position instead of re-scanning it.
-                    let mut next = self.cursor.clone();
-                    if advance_scan(&mut next, page.newest.as_ref(), false) {
-                        next.save(&self.cfg.state_path)?;
-                        tracing::debug!(
-                            instance_id = %self.cfg.instance_id,
-                            cursor = %next.describe(),
-                            "scan position advanced past rows that do not match"
-                        );
-                        self.cursor = next;
-                    }
-                    if self.last_idle_log.elapsed() >= IDLE_LOG_INTERVAL {
-                        self.last_idle_log = Instant::now();
-                        tracing::info!(
-                            instance_id = %self.cfg.instance_id,
-                            "sql poll idle: last cursor={}, polls={}",
-                            self.cursor.describe(),
-                            self.polls
-                        );
-                    }
-                    tokio::time::sleep(self.cfg.poll_interval).await;
-                }
-                Ok(page) => {
-                    self.record_poll(&page);
-                    self.backoff = BACKOFF_INITIAL;
-                    self.pattern_hint_logged = false;
-                    let rows = page.rows;
-                    let (mut next, events) = build_batch(
-                        &self.cursor,
-                        &rows,
-                        &self.cfg.instance_id,
-                        &self.active_categories(),
-                    );
-                    advance_scan(
-                        &mut next,
-                        page.newest.as_ref(),
-                        page_was_full(rows.len(), self.cfg.batch_size),
-                    );
-                    self.polls += 1;
-                    self.last_idle_log = Instant::now();
-                    tracing::info!(
-                        instance_id = %self.cfg.instance_id,
-                        query_ms = u64::try_from(self.last_query.as_millis()).unwrap_or(u64::MAX),
-                        "sql poll: read={} emitted={} filtered={} cursor={}",
-                        rows.len(),
-                        events.len(),
-                        rows.len() - events.len(),
-                        next.describe()
-                    );
-                    if events.is_empty() {
-                        // Everything was filtered out: move past it without emitting.
-                        let more = page_was_full(rows.len(), self.cfg.batch_size);
-                        next.save(&self.cfg.state_path)?;
-                        self.cursor = next;
-                        if !more {
-                            // Caught up: waiting avoids re-reading our own audited queries.
-                            tokio::time::sleep(self.cfg.poll_interval).await;
-                        }
-                        continue;
-                    }
-                    self.pending = Some(next);
-                    return Ok(Some(events));
-                }
-                Err(msg) => {
-                    self.record_error(&msg);
-                    let no_files = is_pattern_no_files_error(&msg);
-                    if no_files && !self.pattern_hint_logged {
-                        self.pattern_hint_logged = true;
-                        let audits = match self.client.as_mut() {
-                            Some(client) => query_server_audits(client).await.ok(),
-                            None => None,
-                        };
-                        let os = self.host_os().await;
-                        let error = self.redact(&format_audit_path_failure(
-                            &self.cfg.audit_path,
-                            &msg,
-                            audits.as_deref(),
-                            os,
-                        ));
-                        tracing::warn!(
-                            instance_id = %self.cfg.instance_id,
-                            error = %error,
-                            retry_in_secs = self.backoff.as_secs(),
-                            "sql server audit path matches no files; will retry"
-                        );
-                    } else if no_files {
-                        tracing::debug!(
-                            instance_id = %self.cfg.instance_id,
-                            error = %self.redact(&msg),
-                            retry_in_secs = self.backoff.as_secs(),
-                            "sql server audit path still matches no files; will retry"
-                        );
-                    } else {
-                        tracing::warn!(
-                            instance_id = %self.cfg.instance_id,
-                            error = %self.redact(&msg),
-                            retry_in_secs = self.backoff.as_secs(),
-                            "sql server audit read failed; will retry"
-                        );
-                    }
-                    self.client = None;
-                    tokio::time::sleep(self.backoff).await;
-                    self.backoff = (self.backoff * 2).min(BACKOFF_MAX);
-                }
+        }
+        loop {
+            match self.turn().await? {
+                Turn::Events(events) => return Ok(Some(events)),
+                Turn::Again => {}
+                // Caught up: waiting avoids re-reading our own audited queries.
+                Turn::Idle => tokio::time::sleep(self.cfg.poll_interval).await,
+                Turn::Wait(wait) | Turn::Gone(wait) => tokio::time::sleep(wait).await,
             }
         }
     }
 
     fn commit(&mut self) -> Result<(), SourceError> {
-        if let Some(next) = self.pending.take() {
-            next.save(&self.cfg.state_path)?;
-            self.cursor = next;
-        }
+        // A failed save stops this path, not the collector: it is retried.
+        self.save_position();
         Ok(())
     }
 }
@@ -1392,7 +1939,268 @@ impl Source for SqlServerSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pb::AuditEvent;
+    use crate::sqlserver_cursor::pending_path;
+    use crate::sqlserver_map::{category_selected, classify};
+    use crate::sqlserver_paging::{settle, Page};
     use chrono::NaiveDate;
+
+    /// The SQL of a poll from the cursor's position, or of a first read.
+    fn poll_sql(
+        categories: &[Category],
+        has_cursor: bool,
+        incremental: bool,
+        rules: &[ExclusionRule],
+        columns: &AuditColumns,
+    ) -> String {
+        let cursor = Cursor {
+            resume: has_cursor.then(|| Block {
+                file: "f_1.sqlaudit".into(),
+                offset: 4096,
+            }),
+            ..Cursor::default()
+        };
+        let page = PageQuery {
+            cursor: &cursor,
+            incremental,
+            categories,
+            rules,
+            skip: 0,
+            take: 1000,
+            only: None,
+        };
+        page_sql(&page, "p", columns).0
+    }
+
+    fn build_batch(
+        cursor: &Cursor,
+        rows: &[AuditRow],
+        instance_id: &str,
+        categories: &[Category],
+    ) -> (Cursor, Vec<AuditEvent>) {
+        let page = Page {
+            rows: rows.to_vec(),
+            newest: Vec::new(),
+            full: true,
+        };
+        settle(cursor, &page, instance_id, categories)
+    }
+
+    #[test]
+    fn a_poll_reads_whole_position_order_after_the_resume_block() {
+        let columns = AuditColumns::default();
+        let inc = poll_sql(&[], true, true, &[], &columns);
+        assert!(
+            inc.contains("sys.fn_get_audit_file(@P1, @P2, @P3) AS f"),
+            "{inc}"
+        );
+        assert!(inc.contains("f.audit_file_offset > @P3"), "{inc}");
+        assert!(
+            inc.ends_with("OFFSET @P5 ROWS FETCH NEXT @P6 ROWS ONLY"),
+            "{inc}"
+        );
+        assert!(inc.contains("ORDER BY ISNULL(TRY_CONVERT(bigint"), "{inc}");
+        assert!(
+            !inc.contains("ORDER BY f.event_time") && !inc.contains("TOP"),
+            "{inc}"
+        );
+        // Without the file, the same rows are kept by the condition alone.
+        let full = poll_sql(&[], true, false, &[], &columns);
+        assert!(full.contains("(@P1, DEFAULT, DEFAULT)"), "{full}");
+        assert!(full.contains("f.audit_file_offset > @P3"), "{full}");
+        let first = poll_sql(&[Category::Login], false, false, &[], &columns);
+        assert!(first.contains("(@P1, DEFAULT, DEFAULT)"), "{first}");
+        assert!(first.contains("WHERE (action_id IN"), "{first}");
+        // The newest blocks are looked for after the same block, unfiltered.
+        let cursor = Cursor {
+            resume: Some(Block {
+                file: "f_1.sqlaudit".into(),
+                offset: 4096,
+            }),
+            floor: Some(Position {
+                event_time: Default::default(),
+                file_name: "f_1.sqlaudit".into(),
+                offset: 1,
+                row_seq: 1,
+            }),
+            ..Cursor::default()
+        };
+        let (newest, binds) = blocks_sql(&cursor, true, "p");
+        assert!(newest.contains("SELECT TOP (2)"), "{newest}");
+        assert!(
+            newest.contains("GROUP BY f.file_name, f.audit_file_offset"),
+            "{newest}"
+        );
+        assert!(!newest.contains("event_time >"), "{newest}");
+        assert_eq!(binds.0.len(), 3);
+    }
+
+    #[test]
+    fn an_older_cursor_keeps_its_position_as_a_floor() {
+        let cursor = Cursor {
+            floor: Some(Position {
+                event_time: Default::default(),
+                file_name: "f_1.sqlaudit".into(),
+                offset: 9,
+                row_seq: 2,
+            }),
+            ..Cursor::default()
+        };
+        let mut binds = Binds::default();
+        let (from, conditions) = source_sql(&cursor, true, "p", true, &mut binds);
+        assert!(from.contains("(@P1, DEFAULT, DEFAULT)"), "{from}");
+        assert!(
+            where_sql(&conditions).contains("event_time > @P2"),
+            "{conditions:?}"
+        );
+        assert!(
+            where_sql(&conditions).contains("sequence_number > @P5"),
+            "{conditions:?}"
+        );
+    }
+
+    #[test]
+    fn exclusions_are_anded_after_the_categories_with_their_own_parameters() {
+        let columns = AuditColumns::default();
+        let sql = poll_sql(&[Category::Login], true, true, &[], &columns);
+        let (where_part, _) = sql.split_once(" ORDER BY").unwrap();
+        // The agent's own connection is always excluded.
+        assert!(where_part.contains("@P4"), "{sql}");
+        assert!(where_part.find("action_id IN").unwrap() < where_part.find("@P4").unwrap());
+        assert!(
+            sql.ends_with("OFFSET @P5 ROWS FETCH NEXT @P6 ROWS ONLY"),
+            "{sql}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_position_that_cannot_be_saved_stops_its_path_and_is_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = source(dir.path(), CONN).unwrap();
+        // The folder of the cursor file is not there: every write fails.
+        let folder = dir.path().join("state");
+        s.cfg.state_path = folder.join("s.cursor");
+        let next = Cursor {
+            sequence: 3,
+            ..Cursor::default()
+        };
+        s.pending = Some(Staged {
+            next: next.clone(),
+            events: vec![AuditEvent::default()],
+        });
+        s.commit().expect("the collector goes on");
+        let turn = s.turn().await.unwrap();
+        assert!(matches!(turn, Turn::Wait(_)), "{turn:?}");
+        std::fs::create_dir(&folder).unwrap();
+        // Saved at the next turn, without sending the batch again.
+        assert!(s.save_position());
+        assert!(s.pending.is_none());
+        assert_eq!(Cursor::load(&s.cfg.state_path).unwrap(), next);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_second_agent_cannot_use_the_same_state_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("s.cursor");
+        let first = crate::audit_paths::lock_state(&state).unwrap();
+        assert!(crate::audit_paths::lock_state(&state).is_err());
+        drop(first);
+        crate::audit_paths::lock_state(&state).unwrap();
+    }
+
+    #[test]
+    fn a_pattern_is_listed_by_its_folder_and_file_filter() {
+        assert_eq!(
+            split_pattern("D:\\Audit\\*.sqlaudit"),
+            Some(("D:\\Audit\\", "*.sqlaudit"))
+        );
+        assert_eq!(
+            split_pattern("/var/opt/mssql/audit/a*.sqlaudit"),
+            Some(("/var/opt/mssql/audit/", "a*.sqlaudit"))
+        );
+        assert_eq!(split_pattern("*.sqlaudit"), None);
+        assert_eq!(split_pattern("D:\\Audit\\"), None);
+    }
+
+    #[tokio::test]
+    async fn a_batch_out_when_the_process_stopped_goes_out_again_unread() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("s.cursor");
+        let committed = Cursor {
+            sequence: 5,
+            ..Cursor::default()
+        };
+        committed.save(&state).unwrap();
+        let staged = Staged {
+            next: Cursor {
+                sequence: 6,
+                server_names: vec!["SRV".into()],
+                ..Cursor::default()
+            },
+            events: vec![AuditEvent {
+                id: "i-6".into(),
+                sequence_no: 6,
+                ..Default::default()
+            }],
+        };
+        staged.stage(&state, &committed).unwrap();
+        // The numbers are used from here on, whatever happens to the batch.
+        assert_eq!(Cursor::load(&state).unwrap().sequence, 6);
+
+        // Twice: nothing is committed yet. No SQL Server is reachable.
+        for _ in 0..2 {
+            let mut s = source(dir.path(), CONN).unwrap();
+            let next = tokio::time::timeout(Duration::from_secs(5), s.next_batch());
+            assert_eq!(next.await.unwrap().unwrap(), Some(staged.events.clone()));
+        }
+        let mut s = source(dir.path(), CONN).unwrap();
+        s.commit().unwrap();
+        assert_eq!(Cursor::load(&state).unwrap(), staged.next);
+        assert!(!pending_path(&state).exists());
+        assert!(source(dir.path(), CONN).unwrap().pending.is_none());
+
+        // A damaged batch file is reported and kept aside; its numbers stay used.
+        staged.stage(&state, &committed).unwrap();
+        std::fs::write(pending_path(&state), b"torn").unwrap();
+        let s = source(dir.path(), CONN).unwrap();
+        assert!(s.pending.is_none() && s.cursor.sequence == 6);
+        let aside = s.damaged.clone().expect("reported");
+        assert_eq!(std::fs::read(aside).unwrap(), b"torn");
+        assert!(!pending_path(&state).exists());
+        // One older than what was saved since is not sent again.
+        staged.stage(&state, &committed).unwrap();
+        let later = Cursor {
+            sequence: 9,
+            ..Cursor::default()
+        };
+        later.save(&state).unwrap();
+        assert!(source(dir.path(), CONN).unwrap().pending.is_none());
+    }
+
+    #[test]
+    fn asking_to_read_again_starts_over_once_and_keeps_the_sequence() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.cursor");
+        let mut cursor = Cursor {
+            resume: Some(Block {
+                file: "f_1.sqlaudit".into(),
+                offset: 1,
+            }),
+            sequence: 41,
+            ..Cursor::default()
+        };
+        cursor.save(&path).unwrap();
+        std::fs::write(dir.path().join("c.cursor.reread"), "").unwrap();
+        reread_if_asked(&path, &mut cursor).unwrap();
+        let fresh = Cursor {
+            sequence: 41,
+            ..Cursor::default()
+        };
+        assert_eq!(cursor, fresh);
+        assert_eq!(Cursor::load(&path).unwrap(), fresh);
+        assert!(!dir.path().join("c.cursor.reread").exists());
+    }
 
     const CONN: &str = "Server=tcp:localhost,1433;User Id=sa;Password=x";
 
@@ -1437,11 +2245,12 @@ mod tests {
     }
 
     #[test]
-    fn select_list_reads_statement_text_without_the_4000_cast() {
-        let sql = poll_sql(&[], false, false, &[], &AuditColumns::default());
-        assert!(!sql.contains("nvarchar(4000)"), "{sql}");
+    fn every_text_column_has_a_bounded_type_that_holds_a_whole_record() {
+        let sql = poll_sql(&[], false, false, &[], &all_extras());
+        // One record holds 4,000 units: 8,000 bytes. `max` types are costly.
+        assert!(!sql.contains("(max)"), "{sql}");
         assert!(
-            sql.contains("LEFT(CAST(statement AS nvarchar(max)), 4097) AS statement"),
+            sql.contains("CAST(CAST(statement AS nvarchar(4000)) AS varbinary(8000)) AS statement"),
             "{sql}"
         );
         assert!(sql.contains("AS additional_information"), "{sql}");
@@ -1461,7 +2270,7 @@ mod tests {
             sql.contains("CAST(permission_bitmask AS varbinary(16))"),
             "{sql}"
         );
-        assert!(sql.ends_with(ORDER));
+        assert!(sql.ends_with("ROWS ONLY"));
     }
 
     #[test]
@@ -1490,10 +2299,12 @@ mod tests {
             "{sql}"
         );
         assert!(
-            sql.contains("CAST(connection_id AS nvarchar(36)) AS connection_id"),
+            sql.contains(
+                "CAST(CAST(connection_id AS nvarchar(36)) AS varbinary(72)) AS connection_id"
+            ),
             "{sql}"
         );
-        assert!(sql.ends_with(ORDER));
+        assert!(sql.ends_with("ROWS ONLY"));
         let older = poll_sql(&[], false, false, &[], &AuditColumns::default());
         assert!(!older.contains("sequence_group_id") && !older.contains("connection_id"));
     }
@@ -1502,13 +2313,6 @@ mod tests {
     fn column_names_are_matched_case_insensitively() {
         let cols = AuditColumns::from_names(["Host_Name"]);
         assert!(poll_sql(&[], false, false, &[], &cols).contains("AS host_name"));
-    }
-
-    #[test]
-    fn cursor_queries_use_the_full_ordering_key() {
-        assert!(ORDER.ends_with("event_time, file_name, audit_file_offset, sequence_number"));
-        assert!(AFTER_CURSOR.contains("audit_file_offset = @P5 AND sequence_number > @P6"));
-        assert!(newest_sql(FILES_ALL).contains("sequence_number DESC"));
     }
 
     #[test]
@@ -1571,11 +2375,8 @@ mod tests {
     fn empty_categories_add_no_action_filter() {
         assert_eq!(category_filter(&[]), None);
         let sql = poll_sql(&[], false, false, &[], &AuditColumns::default());
-        assert!(
-            !sql.contains("action_id IN") && !sql.contains("WHERE"),
-            "{sql}"
-        );
-        assert!(sql.ends_with(ORDER));
+        assert!(!sql.contains("action_id IN"), "{sql}");
+        assert!(sql.ends_with("ROWS ONLY"));
     }
 
     #[test]
@@ -1693,87 +2494,6 @@ mod tests {
     }
 
     #[test]
-    fn poll_sql_combines_cursor_and_category_filter() {
-        let sql = poll_sql(
-            &[Category::Login],
-            true,
-            false,
-            &[],
-            &AuditColumns::default(),
-        );
-        assert!(sql.contains("FROM sys.fn_get_audit_file(@P1, DEFAULT, DEFAULT)"));
-        assert!(sql.contains(" WHERE (event_time > @P3 OR "), "{sql}");
-        assert!(sql.contains(") AND (action_id IN ("), "{sql}");
-        assert!(sql.contains("'LGIS'") && sql.contains("'AUTH'"), "{sql}");
-        assert!(!sql.contains("'SL'"), "{sql}");
-        assert!(sql.ends_with(ORDER));
-        // Without a cursor there is only the category filter.
-        let first = poll_sql(
-            &[Category::Login],
-            false,
-            false,
-            &[],
-            &AuditColumns::default(),
-        );
-        assert!(first.contains(" WHERE (action_id IN ("), "{first}");
-        assert!(!first.contains("@P3"));
-    }
-
-    #[test]
-    fn incremental_read_starts_at_the_cursor_file_and_offset() {
-        let inc = poll_sql(&[], true, true, &[], &AuditColumns::default());
-        assert!(
-            inc.contains("FROM sys.fn_get_audit_file(@P1, @P4, @P5)"),
-            "{inc}"
-        );
-        // The tuple filter stays so rows at the same offset with a lower seq are excluded.
-        assert!(inc.contains("sequence_number > @P6"));
-        // Fallback and no-cursor polls read every file.
-        for sql in [
-            poll_sql(&[], true, false, &[], &AuditColumns::default()),
-            poll_sql(&[], false, true, &[], &AuditColumns::default()),
-        ] {
-            assert!(
-                sql.contains("fn_get_audit_file(@P1, DEFAULT, DEFAULT)"),
-                "{sql}"
-            );
-        }
-    }
-
-    #[test]
-    fn exclusions_are_anded_into_the_poll_after_cursor_and_categories() {
-        let preds = build_predicates(&[], first_exclusion_param(true));
-        let sql = poll_sql(
-            &[Category::Login],
-            true,
-            true,
-            &preds.sql,
-            &AuditColumns::default(),
-        );
-        assert!(
-            sql.contains(") AND (action_id IN (") && sql.contains(")) AND NOT ("),
-            "{sql}"
-        );
-        assert!(sql.contains("= @P7)"), "{sql}");
-        assert!(sql.ends_with(ORDER));
-        // Without a cursor the parameters start right after path and limit.
-        let preds = build_predicates(&[], first_exclusion_param(false));
-        let first = poll_sql(&[], false, false, &preds.sql, &AuditColumns::default());
-        assert!(
-            first.contains(" WHERE NOT (") && first.contains("@P3"),
-            "{first}"
-        );
-        assert!(!first.contains("@P7"));
-        // The newest-position read has no filters and shares the file clause.
-        let newest = newest_sql(files_clause(true, true));
-        assert!(
-            newest.contains("fn_get_audit_file(@P1, @P4, @P5) ORDER BY event_time DESC"),
-            "{newest}"
-        );
-        assert!(!newest.contains("WHERE"));
-    }
-
-    #[test]
     fn the_connection_reports_the_agent_application_name() {
         let conn = SqlConnection::Direct {
             host: "h".into(),
@@ -1787,50 +2507,6 @@ mod tests {
         assert!(format!("{:?}", conn.tds().unwrap()).contains(SELF_APPLICATION));
         let ado = SqlConnection::ConnectionString(Secret::new(CONN));
         assert!(format!("{:?}", ado.tds().unwrap()).contains(SELF_APPLICATION));
-    }
-
-    fn pos(offset: i64, row_seq: i64) -> Position {
-        Position {
-            event_time: row("SL", 0).event_time,
-            file_name: "f.sqlaudit".into(),
-            offset,
-            row_seq,
-        }
-    }
-
-    #[test]
-    fn scan_position_advances_only_past_rows_known_not_to_match() {
-        let (old, new) = (pos(5, 0), pos(9, 0));
-        // Empty poll: jump to the newest position seen before it.
-        assert_eq!(
-            scan_target(Some(&old), Some(&new), false),
-            Some(new.clone())
-        );
-        // Nothing newer, or no newest read: stay.
-        assert_eq!(scan_target(Some(&new), Some(&new), false), None);
-        assert_eq!(scan_target(Some(&new), Some(&old), false), None);
-        assert_eq!(scan_target(Some(&old), None, false), None);
-        // Same record, later row.
-        assert_eq!(
-            scan_target(Some(&pos(5, 1)), Some(&pos(5, 2)), false),
-            Some(pos(5, 2))
-        );
-        // A full page may hide matching rows beyond it: never jump.
-        assert_eq!(scan_target(Some(&old), Some(&new), true), None);
-        // No position yet: take the newest.
-        assert_eq!(scan_target(None, Some(&new), false), Some(new));
-    }
-
-    #[test]
-    fn advance_scan_keeps_the_event_sequence() {
-        let mut next = Cursor {
-            last: Some(pos(1, 0)),
-            sequence: 7,
-        };
-        assert!(advance_scan(&mut next, Some(&pos(4, 0)), false));
-        assert_eq!((next.last.clone(), next.sequence), (Some(pos(4, 0)), 7));
-        assert!(!advance_scan(&mut next, Some(&pos(9, 0)), true));
-        assert_eq!(next.last, Some(pos(4, 0)));
     }
 
     #[test]
@@ -1849,13 +2525,6 @@ mod tests {
         let (next, _) = build_batch(&Cursor::default(), &[a], "i", &[]);
         let p = next.last.unwrap();
         assert_eq!((p.offset, p.row_seq), (5, 100));
-    }
-
-    #[test]
-    fn a_full_page_means_more_rows_may_wait() {
-        assert!(page_was_full(10, 10));
-        assert!(!page_was_full(9, 10));
-        assert!(!page_was_full(0, 10));
     }
 
     #[test]
@@ -1914,9 +2583,12 @@ mod tests {
         let mut s = source(dir.path(), CONN).unwrap();
         s.commit().unwrap();
         assert!(!dir.path().join("s.cursor").exists());
-        s.pending = Some(Cursor {
-            last: None,
-            sequence: 5,
+        s.pending = Some(Staged {
+            next: Cursor {
+                sequence: 5,
+                ..Cursor::default()
+            },
+            events: Vec::new(),
         });
         s.commit().unwrap();
         assert_eq!(
@@ -2073,6 +2745,151 @@ mod tests {
         );
     }
 
+    fn combined_rule(conditions: &[(&str, &str)]) -> ExclusionRule {
+        ExclusionRule {
+            id: "r".into(),
+            field: String::new(),
+            pattern: String::new(),
+            conditions: conditions
+                .iter()
+                .map(|(field, pattern)| crate::pb::ExclusionCondition {
+                    field: (*field).into(),
+                    pattern: (*pattern).into(),
+                })
+                .collect(),
+        }
+    }
+
+    /// A cursor with everything a file's read can bind.
+    fn full_cursor() -> Cursor {
+        Cursor {
+            resume: Some(Block {
+                file: "f_1.sqlaudit".into(),
+                offset: 4096,
+            }),
+            floor: Some(Position {
+                event_time: Default::default(),
+                file_name: "f_1.sqlaudit".into(),
+                offset: 4096,
+                row_seq: 1,
+            }),
+            ..Cursor::default()
+        }
+    }
+
+    fn page_of(
+        rules: &[ExclusionRule],
+        incremental: bool,
+        only: Option<&str>,
+        columns: &AuditColumns,
+    ) -> (String, Binds) {
+        let cursor = full_cursor();
+        let page = PageQuery {
+            cursor: &cursor,
+            incremental,
+            categories: &[],
+            rules,
+            skip: 3,
+            take: 1,
+            only,
+        };
+        page_sql(&page, "D:\\Audit\\f_1.sqlaudit", columns)
+    }
+
+    #[test]
+    fn every_row_query_applies_combined_rules_and_no_position_query_does() {
+        let rules = [combined_rule(&[
+            ("principal", "svc"),
+            ("database", "sales"),
+        ])];
+        // Pages, the pattern fallback and one column of one row.
+        for (incremental, only) in [(true, None), (false, None), (true, Some("statement"))] {
+            let (sql, binds) = page_of(&rules, incremental, only, &all_extras());
+            assert!(sql.contains("server_principal_name") && sql.contains("database_name"));
+            for value in ["svc", "sales"] {
+                assert!(binds.0.contains(&Bind::Text(value.into())), "{sql}");
+                assert!(!sql.contains(value), "{sql}");
+            }
+        }
+        for incremental in [true, false] {
+            let (sql, binds) = blocks_sql(&full_cursor(), incremental, "p");
+            assert!(!sql.contains("server_principal_name"), "{sql}");
+            assert!(!binds.0.contains(&Bind::Text("svc".into())));
+        }
+        for sql in [
+            newest_sql(FILES_ALL),
+            NEWEST_FILE.into(),
+            FILE_SERVER.into(),
+        ] {
+            assert!(!sql.contains("WHERE"), "{sql}");
+        }
+    }
+
+    #[test]
+    fn a_rule_on_a_column_the_server_lacks_delivers_its_events() {
+        let rules = [combined_rule(&[("principal", "svc"), ("host_name", "ws1")])];
+        let (sql, binds) = page_of(&rules, true, None, &AuditColumns::default());
+        assert!(!sql.contains("host_name"), "{sql}");
+        assert!(!binds.0.contains(&Bind::Text("svc".into())), "{sql}");
+        let (sql, binds) = page_of(&rules, true, None, &all_extras());
+        assert!(sql.contains("ISNULL(host_name"), "{sql}");
+        assert!(binds.0.contains(&Bind::Text("svc".into())), "{sql}");
+    }
+
+    #[test]
+    fn a_file_read_with_the_most_conditions_fits_in_one_query() {
+        let single = combined_rule(&[("principal", "u*")]);
+        let largest = vec![("database", "d"); crate::exclusions::MAX_PARAMS];
+        for rules in [
+            vec![single; crate::exclusions::MAX_PARAMS],
+            vec![combined_rule(&largest)],
+        ] {
+            let (sql, binds) = page_of(&rules, true, None, &all_extras());
+            // Path, resume (2), floor (4), self-exclusion, conditions, skip and take.
+            assert_eq!(binds.0.len(), 1 + 2 + 4 + 1 + 2000 + 2);
+            assert!(sql.contains(&format!("@P{} ROWS ONLY", binds.0.len())));
+            // sp_executesql takes the text and the declarations as two more.
+            assert!(binds.0.len() + 2 <= 2100);
+        }
+    }
+
+    #[tokio::test]
+    async fn rules_changed_after_a_crash_leave_the_pending_batch_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = vec![AuditEvent {
+            sequence_no: 1,
+            principal: "svc".into(),
+            database_name: Some("sales".into()),
+            ..AuditEvent::default()
+        }];
+        // The position moved, so the batch is not yet committed.
+        let staged = Staged {
+            next: Cursor {
+                sequence: 1,
+                resume: full_cursor().resume,
+                ..Cursor::default()
+            },
+            events: events.clone(),
+        };
+        staged
+            .stage(&dir.path().join("s.cursor"), &Cursor::default())
+            .unwrap();
+        let shared = SharedExclusions::default();
+        shared.set(vec![combined_rule(&[
+            ("principal", "svc"),
+            ("database", "sales"),
+        ])]);
+        let mut src = source(dir.path(), CONN).unwrap().with_exclusions(shared);
+        assert!(src.pending.is_some(), "the batch was not recovered");
+        // A turn never sleeps: without the batch this fails instead of retrying.
+        let turn = PathReader::turn(&mut src).await.unwrap();
+        assert!(
+            matches!(&turn, Turn::Events(sent) if *sent == events),
+            "another batch went out"
+        );
+        assert!(src.client.is_none(), "the files were read again");
+    }
+
     #[tokio::test]
     async fn without_known_rules_the_source_does_not_poll_or_move_the_cursor() {
         let dir = tempfile::tempdir().unwrap();
@@ -2117,3 +2934,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "sqlserver_rows_tests.rs"]
+mod rows_tests;

@@ -44,7 +44,11 @@ test("warnings are put in plain words and ask for confirmation", () => {
   assert.match(warningText({ code: "failed_logins", count: 4 }), /4 inicios de sesión fallidos/);
   assert.match(warningText({ code: "permission_changes", count: 2 }), /2 cambios de permisos/);
   assert.match(warningText({ code: "audit_changes", count: 1 }), /auditoría/);
-  assert.match(warningText({ code: "admin_account", count: 7, accounts: ["sa", "dba"] }), /sa, dba/);
+  const admin = { code: "admin_account", count: 7, accounts: ["sa", "dba"] };
+  assert.equal(warningText(admin), "Ocultaría todo lo que hace la cuenta administradora sa, dba (7 eventos de esa cuenta).");
+  setLocale("en");
+  assert.equal(warningText(admin), "It would hide everything the administrator account sa, dba does (7 events of that account).");
+  setLocale("es");
   assert.match(warningText({ code: "matches_any_value", count: 9, fields: ["database"] }), /Base/);
   assert.equal(needsConfirm({ status: "ok", result: { warnings: [], alarm_rules: [] } }), false);
   assert.equal(needsConfirm({ status: "ok", result: { warnings: [{ code: "audit_changes" }] } }), true);

@@ -1137,8 +1137,8 @@ mod tests {
 
     #[test]
     fn worst_case_statement_batch_is_split_under_the_grpc_limit() {
-        // The longest statement the agent can emit: 4096 content bytes plus marker.
-        let statement = "x".repeat(5000);
+        // The longest statement the agent can emit: 12000 content bytes plus marker.
+        let statement = "x".repeat(13_000);
         let events: Vec<AuditEvent> = (0..500)
             .map(|i| {
                 let row = AuditRow {

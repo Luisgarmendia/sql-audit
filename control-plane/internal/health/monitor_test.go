@@ -141,6 +141,12 @@ func (e *monitorEnv) report(items ...store.AuditHealth) {
 
 func (e *monitorEnv) advance() { e.now = e.now.Add(time.Minute) }
 
+// storedStatus is the status of a stored state, without its reason codes.
+func storedStatus(st store.AgentHealthState) string {
+	status, _, _ := strings.Cut(st.Status, "|")
+	return status
+}
+
 func okAudit() store.AuditHealth { return started() }
 
 func warnAudit() store.AuditHealth {
@@ -262,7 +268,7 @@ func TestMonitorChannelNoneUpdatesStateWithoutSending(t *testing.T) {
 		t.Fatalf("none: sent %d err %v", e.fake.count(), err)
 	}
 	state, err := e.st.ListAgentHealthState(ctx)
-	if err != nil || state["ag1"].Status != health.StatusCritical || state["ag1"].NotifiedAt != nil {
+	if err != nil || storedStatus(state["ag1"]) != health.StatusCritical || state["ag1"].NotifiedAt != nil {
 		t.Fatalf("state = %+v, %v", state, err)
 	}
 	// Enabling a channel later does not announce the already recorded status.
@@ -335,7 +341,7 @@ func TestMonitorOfflineAgentKeepsState(t *testing.T) {
 		if got := e.fake.count(); got != s.wantSent {
 			t.Fatalf("%s: sent = %d, want %d", s.name, got, s.wantSent)
 		}
-		if st, _ := e.st.ListAgentHealthState(ctx); st["ag1"].Status != s.want {
+		if st, _ := e.st.ListAgentHealthState(ctx); storedStatus(st["ag1"]) != s.want {
 			t.Fatalf("%s: state = %q, want %q", s.name, st["ag1"].Status, s.want)
 		}
 	}
@@ -368,7 +374,7 @@ func TestMonitorOfflineAgentCriticalSequence(t *testing.T) {
 		if got := e.fake.count(); got != s.wantSent {
 			t.Fatalf("%s: sent = %d, want %d", s.name, got, s.wantSent)
 		}
-		if st, _ := e.st.ListAgentHealthState(ctx); st["ag1"].Status != s.want {
+		if st, _ := e.st.ListAgentHealthState(ctx); storedStatus(st["ag1"]) != s.want {
 			t.Fatalf("%s: state = %q, want %q", s.name, st["ag1"].Status, s.want)
 		}
 	}
@@ -489,7 +495,7 @@ func TestMonitorNotifiesDriftTransitionOnce(t *testing.T) {
 		if got := e.fake.count(); got != s.wantSent {
 			t.Fatalf("%s: sent = %d, want %d", s.name, got, s.wantSent)
 		}
-		if st, _ := e.st.ListAgentHealthState(ctx); st["ag1"].Status != s.want {
+		if st, _ := e.st.ListAgentHealthState(ctx); storedStatus(st["ag1"]) != s.want {
 			t.Fatalf("%s: state = %q, want %q", s.name, st["ag1"].Status, s.want)
 		}
 	}
@@ -524,5 +530,77 @@ func TestMonitorNotificationUsesThePlatformZone(t *testing.T) {
 	}
 	if want := "2026-05-01 17:30:00 Asia/Kolkata (UTC+05:30)"; !strings.Contains(card.String(), want) {
 		t.Fatalf("notification = %s, want time %q", card.String(), want)
+	}
+}
+
+// While the status stays the same, only a kind of reason not yet announced in
+// this episode notifies; changing numbers and coming-and-going kinds do not.
+func TestMonitorNotifiesNewKindsOfReason(t *testing.T) {
+	ctx := context.Background()
+	e := newMonitorEnv(t)
+	e.channel()
+	disabled := critAudit()
+	diskFull := func(free int64) store.AuditHealth {
+		return with(func(a *store.AuditHealth) { a.Enabled = ptr(false); a.DiskFreeBytes = ptr(free) })
+	}
+	readError := with(func(a *store.AuditHealth) { a.LastErrorMessage = ptr("boom") })
+	steps := []struct {
+		name     string
+		audit    store.AuditHealth
+		wantSent int // cumulative
+	}{
+		{"disabled", disabled, 1},
+		{"disk also full is a new problem", diskFull(1 << 20), 2},
+		{"the number changes", diskFull(2 << 20), 2},
+		{"disk recovers, still disabled", disabled, 2},
+		{"disk full again in the same episode", diskFull(1 << 20), 2},
+		{"read error instead is new", readError, 3},
+		{"back to disabled", disabled, 3},
+		{"recovery", okAudit(), 4},
+		{"a new episode", disabled, 5},
+	}
+	for _, s := range steps {
+		e.advance()
+		e.report(s.audit)
+		// A new Monitor each time: the state must survive restarts.
+		if err := e.monitor("").Check(ctx); err != nil {
+			t.Fatalf("%s: %v", s.name, err)
+		}
+		if got := e.fake.count(); got != s.wantSent {
+			t.Fatalf("%s: sent = %d, want %d", s.name, got, s.wantSent)
+		}
+	}
+	text := strings.Join(e.fake.sent[1].Lines, "\n")
+	if !strings.Contains(text, "nuevo problema") || !strings.Contains(text, "Poco espacio en disco") {
+		t.Fatalf("new problem message = %s", text)
+	}
+}
+
+func TestMonitorNewKindIsRetriedAndOldStateIsNotResent(t *testing.T) {
+	ctx := context.Background()
+	e := newMonitorEnv(t)
+	e.channel()
+	// State written by a version that stored only the status.
+	if err := e.st.SaveAgentHealthState(ctx, store.AgentHealthState{AgentID: "ag1", Status: health.StatusCritical, ChangedAt: e.now}); err != nil {
+		t.Fatal(err)
+	}
+	m := e.monitor("")
+	e.advance()
+	e.report(critAudit())
+	if err := m.Check(ctx); err != nil || e.fake.count() != 0 {
+		t.Fatalf("after upgrade: sent %d err %v", e.fake.count(), err)
+	}
+	both := with(func(a *store.AuditHealth) { a.Enabled = ptr(false); a.LastErrorMessage = ptr("boom") })
+	e.fake.setFail(true)
+	e.advance()
+	e.report(both)
+	if err := m.Check(ctx); err == nil {
+		t.Fatal("expected the delivery error")
+	}
+	e.fake.setFail(false)
+	e.advance()
+	e.report(both)
+	if err := m.Check(ctx); err != nil || e.fake.count() != 1 {
+		t.Fatalf("retry: sent %d err %v", e.fake.count(), err)
 	}
 }

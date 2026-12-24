@@ -102,7 +102,8 @@ func (e *Engine) evaluateRule(ctx context.Context, r store.AlarmRule, now time.T
 	}
 	// minCount 1 returns every group with any matching event, so a group that
 	// dipped below the threshold is not mistaken for a cleared condition.
-	seen, err := e.store.CountGroupsFrom(ctx, r, now.Add(-window), now, 1)
+	matching := withUnreadable(r)
+	seen, err := e.countGroups(ctx, matching, now.Add(-window), now)
 	if err != nil {
 		return err
 	}
@@ -127,7 +128,7 @@ func (e *Engine) evaluateRule(ctx context.Context, r store.AlarmRule, now time.T
 			if err := e.store.UpdateIncident(ctx, inc.ID, g.Count, g.LastEventAt); err != nil {
 				errs = append(errs, err)
 			} else if r.Conditional() {
-				if err := e.store.CoverIncident(ctx, r, inc.ID, g.Key, now.Add(-window), now); err != nil {
+				if err := e.cover(ctx, matching, inc.ID, g.Key, now.Add(-window), now); err != nil {
 					errs = append(errs, err)
 				}
 			}
@@ -153,7 +154,7 @@ func (e *Engine) evaluateRule(ctx context.Context, r store.AlarmRule, now time.T
 			// evaluation interval cannot mistake a continuous breach for a clear.
 			provenClear := false
 			if closed != nil {
-				first, err := e.store.FirstGroupEvent(ctx, r, g.Key, *closed, now)
+				first, err := e.firstGroupEvent(ctx, matching, g.Key, *closed, now)
 				if err != nil {
 					errs = append(errs, err)
 					continue
@@ -184,7 +185,7 @@ func (e *Engine) evaluateRule(ctx context.Context, r store.AlarmRule, now time.T
 			continue
 		}
 		if r.Conditional() {
-			if err := e.store.CoverIncident(ctx, r, inc.ID, g.Key, now.Add(-window), now); err != nil {
+			if err := e.cover(ctx, matching, inc.ID, g.Key, now.Add(-window), now); err != nil {
 				errs = append(errs, err)
 			}
 		}

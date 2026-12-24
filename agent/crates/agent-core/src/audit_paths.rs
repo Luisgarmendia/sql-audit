@@ -9,15 +9,20 @@ use crate::source::{Source, SourceError};
 use crate::sqlserver::{open, run_query, text, SqlConnection, SqlServerConfig, SqlServerSource};
 use crate::sqlserver_cursor::StartFrom;
 use crate::sqlserver_map::event_id;
+use crate::turn::{PathReader, Turn};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tiberius::Client;
 use tiberius::Query;
+use tokio::net::TcpStream;
+use tokio::time::Instant;
+use tokio_util::compat::Compat;
 
 /// How often AUTO mode re-reads the server audit catalog.
-pub const REDISCOVERY_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+pub const REDISCOVERY_INTERVAL: Duration = Duration::from_secs(5 * 60);
 /// Retry delay after a failed discovery; known paths keep being read meanwhile.
 const DISCOVERY_RETRY: Duration = Duration::from_secs(60);
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -194,6 +199,10 @@ struct NamespaceStore {
     next: u16,
     #[serde(default)]
     namespaces: BTreeMap<String, u16>,
+    /// The discovered paths being read: one that discovery no longer finds is
+    /// still read to its end, also after a restart.
+    #[serde(default)]
+    reading: BTreeSet<String>,
 }
 
 impl NamespaceStore {
@@ -211,16 +220,7 @@ impl NamespaceStore {
     fn save(&self, path: &Path) -> Result<(), SourceError> {
         let body = serde_json::to_vec(self)
             .map_err(|e| SourceError::Read(format!("encoding audit path namespaces: {e}")))?;
-        let mut tmp = path.to_path_buf();
-        let mut name = tmp
-            .file_name()
-            .map(|n| n.to_os_string())
-            .unwrap_or_default();
-        name.push(".tmp");
-        tmp.set_file_name(name);
-        std::fs::write(&tmp, body)
-            .and_then(|()| std::fs::rename(&tmp, path))
-            .map_err(|e| SourceError::Read(format!("writing audit path namespaces: {e}")))
+        crate::sqlserver_cursor::write_durably(path, &body)
     }
 
     /// Namespace of `path`, assigning the next free one on first use.
@@ -243,37 +243,48 @@ impl NamespaceStore {
     }
 }
 
-/// Reads the SQL Server audit catalog. Read-only: one SELECT over the catalog views.
-pub async fn discover_audits(conn: &SqlConnection) -> Result<Vec<AuditEntry>, SourceError> {
+type CatalogConnection = (Client<Compat<TcpStream>>, HostOs);
+
+async fn connect_catalog(conn: &SqlConnection) -> Result<CatalogConnection, SourceError> {
     let tds = conn.tds()?;
     let mut client = tokio::time::timeout(DISCOVERY_TIMEOUT, open(&tds))
         .await
         .map_err(|_| SourceError::Read("audit discovery connect timed out".into()))?
         .map_err(|error| SourceError::Read(conn.redact(&error)))?;
     let os = HostOs::detect(&mut client).await;
-    let rows = run_query(&mut client, Query::new(DISCOVERY_SQL))
+    Ok((client, os))
+}
+
+async fn read_catalog(
+    conn: &SqlConnection,
+    (client, os): &mut CatalogConnection,
+) -> Result<Vec<AuditEntry>, SourceError> {
+    let fail = |error: String| SourceError::Read(conn.redact(&error));
+    let rows = run_query(client, Query::new(DISCOVERY_SQL))
         .await
-        .map_err(|error| SourceError::Read(conn.redact(&error)))?;
+        .map_err(fail)?;
     let mut catalog = Vec::with_capacity(rows.len());
     for row in &rows {
-        let name = text(row, "name")
-            .map_err(|error| SourceError::Read(conn.redact(&error)))?
-            .unwrap_or_default();
+        let name = text(row, "name").map_err(fail)?.unwrap_or_default();
         let enabled = row
             .try_get::<i32, _>("is_state_enabled")
             .ok()
             .flatten()
             .unwrap_or(0)
             != 0;
-        let log_file_path =
-            text(row, "log_file_path").map_err(|error| SourceError::Read(conn.redact(&error)))?;
+        let log_file_path = text(row, "log_file_path").map_err(fail)?;
         catalog.push(AuditCatalogRow {
             name,
             enabled,
             log_file_path,
         });
     }
-    Ok(audit_entries(&catalog, os))
+    Ok(audit_entries(&catalog, *os))
+}
+
+/// Reads the SQL Server audit catalog. Read-only: one SELECT over the catalog views.
+pub async fn discover_audits(conn: &SqlConnection) -> Result<Vec<AuditEntry>, SourceError> {
+    read_catalog(conn, &mut connect_catalog(conn).await?).await
 }
 
 /// Where AUTO discovery comes from; [`SqlServerDiscovery`] in production.
@@ -284,17 +295,33 @@ pub trait AuditDiscovery: Send {
 /// Discovery through the configured SQL Server connection.
 pub struct SqlServerDiscovery {
     connection: SqlConnection,
+    /// Kept between discoveries.
+    open: Option<CatalogConnection>,
 }
 
 impl SqlServerDiscovery {
     pub fn new(connection: SqlConnection) -> Self {
-        Self { connection }
+        Self {
+            connection,
+            open: None,
+        }
     }
 }
 
 impl AuditDiscovery for SqlServerDiscovery {
     async fn discover(&mut self) -> Result<Vec<AuditEntry>, SourceError> {
-        discover_audits(&self.connection).await
+        // Taken out while in use: a failed or dropped query leaves none behind.
+        if let Some(mut open) = self.open.take() {
+            if let Ok(entries) = read_catalog(&self.connection, &mut open).await {
+                self.open = Some(open);
+                return Ok(entries);
+            }
+            // The server may have restarted since: try once on a new one.
+        }
+        let mut open = connect_catalog(&self.connection).await?;
+        let entries = read_catalog(&self.connection, &mut open).await?;
+        self.open = Some(open);
+        Ok(entries)
     }
 }
 
@@ -319,13 +346,30 @@ struct AutoState<D> {
     last_error: Option<String>,
 }
 
+/// Now, UTC, for the health of a path.
+fn now() -> chrono::NaiveDateTime {
+    chrono::DateTime::from_timestamp_millis(crate::logs::now_unix_ms())
+        .unwrap_or_default()
+        .naive_utc()
+}
+
 /// Reads every configured audit path, one SQL source per pattern, and refreshes the
 /// AUTO path set at startup and every [`REDISCOVERY_INTERVAL`].
-pub struct MultiPathSource<D = SqlServerDiscovery> {
+pub struct MultiPathSource<D = SqlServerDiscovery, R = SqlServerSource> {
     cfg: MultiPathConfig,
     paths: PathSet,
-    sources: BTreeMap<String, SqlServerSource>,
-    next: usize,
+    sources: BTreeMap<String, R>,
+    open: Box<dyn Fn(SqlServerConfig) -> Result<R, SourceError> + Send + Sync>,
+    /// When each path that has nothing to do is worth another turn.
+    due: BTreeMap<String, Instant>,
+    /// The path whose turn was last.
+    last: Option<String>,
+    /// Paths that could not be opened, and why: shown in their health.
+    unopened: BTreeMap<String, String>,
+    /// Discoveries in a row that did not name each path read.
+    missed: BTreeMap<String, u32>,
+    /// Held while this process uses the state folder.
+    _lock: Option<std::fs::File>,
     pending: Option<String>,
     auto: Option<AutoState<D>>,
     exclusions: SharedExclusions,
@@ -342,13 +386,56 @@ impl MultiPathSource<SqlServerDiscovery> {
     /// Builds the production source (SQL discovery for AUTO). No connection yet.
     pub fn new(cfg: MultiPathConfig) -> Result<Self, SourceError> {
         let discovery = SqlServerDiscovery::new(cfg.connection.clone());
-        Self::with_discovery(cfg, discovery)
+        let lock = lock_state(&cfg.state_path)?;
+        let mut source = Self::with_discovery(cfg, discovery)?;
+        source._lock = lock;
+        Ok(source)
+    }
+}
+
+/// Keeps a second agent out of the state folder: two would give the same
+/// numbers to different rows. Only Windows can do this with the standard
+/// library (a file nobody else may open, released when the process ends).
+pub(crate) fn lock_state(state_path: &Path) -> Result<Option<std::fs::File>, SourceError> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let path = sibling_path(state_path, ".lock");
+        std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .share_mode(0)
+            .open(&path)
+            .map(Some)
+            .map_err(|e| {
+                SourceError::Read(format!(
+                    "another agent is using this state folder ({}): {e}",
+                    path.display()
+                ))
+            })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = state_path;
+        Ok(None)
     }
 }
 
 impl<D: AuditDiscovery> MultiPathSource<D> {
     /// Builds a source with an injected discovery (tests never reach SQL).
     pub fn with_discovery(cfg: MultiPathConfig, discovery: D) -> Result<Self, SourceError> {
+        Self::with_readers(cfg, discovery, Box::new(SqlServerSource::new))
+    }
+}
+
+impl<D: AuditDiscovery, R: PathReader> MultiPathSource<D, R> {
+    /// Builds a source that opens each path with `open`.
+    pub(crate) fn with_readers(
+        cfg: MultiPathConfig,
+        discovery: D,
+        open: Box<dyn Fn(SqlServerConfig) -> Result<R, SourceError> + Send + Sync>,
+    ) -> Result<Self, SourceError> {
         // Validate the connection settings even when AUTO starts with no path.
         cfg.connection.tds()?;
         let single_path =
@@ -377,7 +464,12 @@ impl<D: AuditDiscovery> MultiPathSource<D> {
             cfg,
             paths,
             sources: BTreeMap::new(),
-            next: 0,
+            open,
+            due: BTreeMap::new(),
+            last: None,
+            missed: BTreeMap::new(),
+            _lock: None,
+            unopened: BTreeMap::new(),
             pending: None,
             auto,
             exclusions: SharedExclusions::default(),
@@ -418,7 +510,10 @@ impl<D: AuditDiscovery> MultiPathSource<D> {
             source.use_health(health.clone());
         }
         for path in self.sources.keys() {
-            health.record_poll(path, None);
+            health.register(path, now());
+        }
+        for (path, error) in &self.unopened {
+            health.record_error(path, error);
         }
         self.health = health;
         self
@@ -433,8 +528,8 @@ impl<D: AuditDiscovery> MultiPathSource<D> {
         }
     }
 
-    fn source_for(&self, pattern: &str) -> Result<SqlServerSource, SourceError> {
-        let mut source = SqlServerSource::new(SqlServerConfig {
+    fn source_for(&self, pattern: &str) -> Result<R, SourceError> {
+        let mut source = (self.open)(SqlServerConfig {
             connection: self.cfg.connection.clone(),
             audit_path: pattern.to_string(),
             instance_id: self.cfg.instance_id.clone(),
@@ -447,27 +542,38 @@ impl<D: AuditDiscovery> MultiPathSource<D> {
         source.use_exclusions(self.exclusions.clone());
         source.use_categories(self.categories.clone());
         source.use_health(self.health.clone());
-        self.health.record_poll(pattern, None);
+        self.health.register(pattern, now());
         Ok(source)
     }
 
-    /// Opens sources for added paths and drops sources for removed ones. Cursor files
-    /// are never deleted: a removed path resumes from its cursor when it reappears.
+    /// Opens sources for added paths and drops removed explicit ones. A path
+    /// discovery no longer finds stays until it is read to its end. Cursor files
+    /// are never deleted: a path resumes from its cursor when it reappears.
     fn sync_sources(&mut self) {
         let active: BTreeSet<String> = self.paths.active().map(str::to_string).collect();
-        self.sources.retain(|path, _| active.contains(path));
-        self.health.retain(|path| active.contains(path));
-        for path in &active {
+        let mut wanted = active.clone();
+        if self.auto.is_some() {
+            wanted.extend(self.namespaces.reading.iter().cloned());
+        } else {
+            self.sources.retain(|path, _| active.contains(path));
+        }
+        self.unopened.clear();
+        for path in &wanted {
             if self.sources.contains_key(path) {
                 continue;
             }
             if !self.single_path {
                 if let Err(error) = self.namespaces.assign(path) {
                     tracing::error!(path = %path, error = %error, "cannot assign an event namespace; skipping it");
+                    self.unopened.insert(path.clone(), error.to_string());
                     continue;
+                }
+                if self.auto.is_some() {
+                    self.namespaces.reading.insert(path.clone());
                 }
                 if let Err(error) = self.namespaces.save(&self.namespace_path) {
                     tracing::error!(path = %path, error = %error, "cannot persist the event namespace; skipping it");
+                    self.unopened.insert(path.clone(), error.to_string());
                     continue;
                 }
             }
@@ -475,16 +581,62 @@ impl<D: AuditDiscovery> MultiPathSource<D> {
                 Ok(source) => {
                     self.sources.insert(path.clone(), source);
                 }
-                Err(error) => tracing::error!(
-                    path = %path,
-                    error = %error,
-                    "cannot open audit path; skipping it"
-                ),
+                Err(error) => {
+                    tracing::error!(
+                        path = %path,
+                        error = %error,
+                        "cannot open audit path; skipping it"
+                    );
+                    self.unopened.insert(path.clone(), error.to_string());
+                }
             }
         }
-        if self.next >= self.sources.len() {
-            self.next = 0;
+        let sources = &self.sources;
+        self.health.retain(|path| wanted.contains(path));
+        for (path, error) in &self.unopened {
+            self.health.record_error(path, error);
         }
+        self.due.retain(|path, _| sources.contains_key(path));
+    }
+
+    /// Drops a path that discovery no longer finds, now that it has nothing more.
+    /// One answer without it is not enough: it must be two in a row.
+    fn retire(&mut self, path: &str) {
+        if self.auto.is_none() || self.missed.get(path).map_or(true, |n| *n < 2) {
+            return;
+        }
+        tracing::info!(path = %path, "removed audit path read to its end");
+        self.sources.remove(path);
+        self.due.remove(path);
+        self.health.retain(|p| p != path);
+        self.namespaces.reading.remove(path);
+        if let Err(error) = self.namespaces.save(&self.namespace_path) {
+            tracing::error!(path = %path, error = %error, "cannot persist the audit paths");
+        }
+    }
+
+    /// The next path after the last one whose turn has come.
+    fn next_due(&self, now: Instant) -> Option<String> {
+        let ready = |path: &&String| self.due.get(*path).map_or(true, |due| *due <= now);
+        let after = |path: &&String| self.last.as_ref().map_or(true, |last| *path > last);
+        self.sources
+            .keys()
+            .filter(after)
+            .find(ready)
+            .or_else(|| self.sources.keys().find(ready))
+            .cloned()
+    }
+
+    /// When a path is due again or discovery is.
+    fn next_wake(&self) -> Instant {
+        let now = Instant::now();
+        let paths = self.sources.keys().filter_map(|path| self.due.get(path));
+        paths
+            .copied()
+            .chain(self.auto.as_ref().map(|auto| auto.next_at))
+            .min()
+            .filter(|wake| *wake > now)
+            .unwrap_or(now + self.cfg.poll_interval)
     }
 
     /// Sequence base added to this path's events; 0 for a lone explicit path.
@@ -493,22 +645,6 @@ impl<D: AuditDiscovery> MultiPathSource<D> {
             0
         } else {
             self.namespaces.sequence_base(path)
-        }
-    }
-
-    fn current_path(&self) -> Option<String> {
-        if self.sources.is_empty() {
-            return None;
-        }
-        self.sources
-            .keys()
-            .nth(self.next % self.sources.len())
-            .cloned()
-    }
-
-    fn advance(&mut self) {
-        if !self.sources.is_empty() {
-            self.next = (self.next + 1) % self.sources.len();
         }
     }
 
@@ -542,6 +678,14 @@ impl<D: AuditDiscovery> MultiPathSource<D> {
                     );
                 }
                 self.sync_sources();
+                let active: BTreeSet<&str> = self.paths.active().collect();
+                for path in self.sources.keys() {
+                    if active.contains(path.as_str()) {
+                        self.missed.remove(path);
+                    } else {
+                        *self.missed.entry(path.clone()).or_default() += 1;
+                    }
+                }
                 if let Some(auto) = &mut self.auto {
                     auto.next_at = Instant::now() + REDISCOVERY_INTERVAL;
                     auto.last_error = None;
@@ -571,21 +715,26 @@ impl<D: AuditDiscovery> MultiPathSource<D> {
     }
 }
 
-impl<D: AuditDiscovery> Source for MultiPathSource<D> {
+/// One turn per path that is due, sleeping only when none is: an idle, failing
+/// or waiting path delays the others by at most one poll.
+impl<D: AuditDiscovery, R: PathReader> Source for MultiPathSource<D, R> {
     async fn next_batch(&mut self) -> Result<Option<Vec<AuditEvent>>, SourceError> {
         loop {
             self.maybe_discover().await;
-            let Some(path) = self.current_path() else {
-                tokio::time::sleep(self.cfg.poll_interval).await;
+            let Some(path) = self.next_due(Instant::now()) else {
+                tokio::time::sleep_until(self.next_wake()).await;
                 continue;
             };
             let base = self.sequence_base(&path);
+            self.last = Some(path.clone());
             let Some(source) = self.sources.get_mut(&path) else {
-                self.advance();
                 continue;
             };
-            match source.next_batch().await? {
-                Some(mut events) => {
+            let turn = source.turn().await?;
+            let now = Instant::now();
+            match turn {
+                Turn::Events(mut events) => {
+                    self.due.remove(&path);
                     if base != 0 {
                         for event in &mut events {
                             event.sequence_no = base.saturating_add(event.sequence_no);
@@ -593,10 +742,22 @@ impl<D: AuditDiscovery> Source for MultiPathSource<D> {
                         }
                     }
                     self.pending = Some(path);
-                    self.advance();
                     return Ok(Some(events));
                 }
-                None => self.advance(),
+                Turn::Again => {
+                    self.due.remove(&path);
+                }
+                Turn::Idle => {
+                    self.due.insert(path.clone(), now + self.cfg.poll_interval);
+                    self.retire(&path);
+                }
+                Turn::Gone(wait) => {
+                    self.due.insert(path.clone(), now + wait);
+                    self.retire(&path);
+                }
+                Turn::Wait(wait) => {
+                    self.due.insert(path, now + wait);
+                }
             }
         }
     }
@@ -604,7 +765,7 @@ impl<D: AuditDiscovery> Source for MultiPathSource<D> {
     fn commit(&mut self) -> Result<(), SourceError> {
         if let Some(path) = self.pending.take() {
             if let Some(source) = self.sources.get_mut(&path) {
-                source.commit()?;
+                source.committed()?;
             }
         }
         Ok(())
@@ -791,10 +952,12 @@ mod tests {
         let cursor_a = Cursor {
             last: Some(position("C:\\a\\same.sqlaudit", 10)),
             sequence: 1,
+            ..Default::default()
         };
         let cursor_b = Cursor {
             last: Some(position("C:\\b\\same.sqlaudit", 99)),
             sequence: 2,
+            ..Default::default()
         };
         cursor_a.save(&a).unwrap();
         cursor_b.save(&b).unwrap();
@@ -858,6 +1021,7 @@ mod tests {
         let cursor_a = Cursor {
             last: Some(position("C:\\a\\old.sqlaudit", 7)),
             sequence: 3,
+            ..Default::default()
         };
         cursor_a.save(&path_state_path(&base, &a)).unwrap();
         let discovery = MockDiscovery {
@@ -885,6 +1049,12 @@ mod tests {
         // Force the next re-discovery: B stays, A is dropped.
         source.auto.as_mut().unwrap().next_at = Instant::now();
         source.maybe_discover().await;
+        assert_eq!(source.paths.len(), 1);
+        source.retire(&a);
+        assert_eq!(source.sources.len(), 2, "one answer closes nothing");
+        source.auto.as_mut().unwrap().next_at = Instant::now();
+        source.maybe_discover().await;
+        source.retire(&a);
         assert_eq!(
             source.sources.keys().cloned().collect::<Vec<_>>(),
             vec![b.clone()]
@@ -999,6 +1169,7 @@ mod tests {
             source.cursor_path(&a),
             dir.path().join("audit-buffer.dat.cursor")
         );
+        drop(source);
         let source = MultiPathSource::new(multi_cfg(
             dir.path(),
             AuditPathSetting::Patterns(vec![a.clone(), b.clone()]),
@@ -1057,12 +1228,14 @@ mod tests {
         assert_ne!(base_a, 0);
         assert_ne!(base_a, base_b);
         // A restarted source keeps the namespaces, so replayed rows keep their ids.
+        drop(source);
         let again = MultiPathSource::new(cfg()).unwrap();
         assert_eq!(
             (again.sequence_base(&a), again.sequence_base(&b)),
             (base_a, base_b)
         );
         // A lone explicit path keeps the legacy sequence space.
+        drop(again);
         let single = MultiPathSource::new(multi_cfg(
             dir.path(),
             AuditPathSetting::Patterns(vec![a.clone()]),
@@ -1071,3 +1244,7 @@ mod tests {
         assert_eq!(single.sequence_base(&a), 0);
     }
 }
+
+#[cfg(test)]
+#[path = "audit_paths_turn_tests.rs"]
+mod turn_tests;

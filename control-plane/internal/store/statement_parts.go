@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"unicode/utf16"
 )
 
 // statementRecordChars is what one audit record holds of a statement (SQL
@@ -25,14 +26,24 @@ type partRecord struct {
 	number int64
 }
 
-// partColumns reads a partRecord. The length is taken from raw, which keeps
-// what the agent cuts off the statement column. length() counts characters,
-// never more than SQL Server does, so a doubtful record counts as not full.
+// partColumns reads a partRecord. The statement is taken from raw, which keeps
+// what an older agent cut off the statement column, and is only returned when
+// it has bytes enough to fill a record (never fewer bytes than units).
 var partColumns = fmt.Sprintf(`id, instance_id, occurred_at, session_id, sequence_no, action,
 	COALESCE(object_name, ''), principal, COALESCE(database_name, ''),
-	length(COALESCE(CASE WHEN json_valid(raw) THEN json_extract(raw, '$.statement') END, statement, '')) >= %d,
+	CASE WHEN length(CAST(COALESCE(CASE WHEN json_valid(raw) THEN json_extract(raw, '$.statement') END, statement, '') AS BLOB)) >= %d
+		THEN COALESCE(CASE WHEN json_valid(raw) THEN json_extract(raw, '$.statement') END, statement, '') ELSE '' END,
 	COALESCE(CASE WHEN json_valid(raw) THEN json_extract(raw, '$.sequence_group_id') END, ''),
 	COALESCE(CASE WHEN json_valid(raw) THEN json_extract(raw, '$.sequence_number') END, 0)`, statementRecordChars)
+
+// utf16Units is the length of s as SQL Server counts it.
+func utf16Units(s string) int {
+	n := 0
+	for _, r := range s {
+		n += utf16.RuneLen(r)
+	}
+	return n
+}
 
 func (s *Store) partRecords(ctx context.Context, where string, args []any) ([]partRecord, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+partColumns+` FROM audit_events `+where, args...)
@@ -43,10 +54,12 @@ func (s *Store) partRecords(ctx context.Context, where string, args []any) ([]pa
 	var out []partRecord
 	for rows.Next() {
 		var p partRecord
+		var statement string
 		if err := rows.Scan(&p.id, &p.instance, &p.occurred, &p.session, &p.seq, &p.action, &p.object,
-			&p.principal, &p.database, &p.full, &p.group, &p.number); err != nil {
+			&p.principal, &p.database, &statement, &p.group, &p.number); err != nil {
 			return nil, fmt.Errorf("scan statement part: %w", err)
 		}
+		p.full = utf16Units(statement) >= statementRecordChars
 		out = append(out, p)
 	}
 	if err := rows.Err(); err != nil {
