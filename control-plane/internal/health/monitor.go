@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -30,8 +31,11 @@ type MonitorStore interface {
 
 // Monitor evaluates every non-revoked agent and announces status changes
 // through the configured notification channels: one message per change to warn
-// or critical (configuration drift included; an agent silent for more than OfflineThreshold is critical) and one when the agent recovers to ok. The last status of each
-// agent is persisted, so repeated checks and restarts do not resend.
+// or critical (configuration drift included; an agent silent for more than
+// OfflineThreshold is critical), one when a kind of reason not yet seen since
+// the agent was last ok appears under the same status, and one when the agent
+// recovers to ok. The last status of each agent and the kinds seen are
+// persisted, so repeated checks and restarts do not resend.
 type Monitor struct {
 	Store MonitorStore
 	// Router delivers to the channels and records every delivery.
@@ -104,13 +108,44 @@ func (m *Monitor) Check(ctx context.Context) error {
 			continue
 		}
 		prev, known := states[a.ID]
-		if known && prev.Status == res.Status {
+		// The status column holds "status|code,code"; a row without codes
+		// was written before they were kept.
+		prevStatus, codes, tracked := strings.Cut(prev.Status, "|")
+		var seen []string
+		if tracked {
+			seen = strings.Split(codes, ",")
+		}
+		// Kinds add up until the agent is ok again, so one that comes and
+		// goes is announced once.
+		var kinds []string
+		added := false
+		if res.Status != StatusOK {
+			kinds = slices.Clone(seen)
+			for _, r := range res.Reasons {
+				// An outdated script is informative and never raises the status.
+				if r.Code != CodeScriptOutdated && !slices.Contains(kinds, r.Code) {
+					kinds = append(kinds, r.Code)
+					added = true
+				}
+			}
+			slices.Sort(kinds)
+		}
+		same := known && prevStatus == res.Status
+		if same && !added {
 			continue
 		}
 		next := store.AgentHealthState{AgentID: a.ID, Status: res.Status, ChangedAt: now}
-		// A first ok report is only a baseline; any other change is announced.
-		if (known || res.Status != StatusOK) && len(channelIDs) > 0 {
-			if err := m.send(ctx, channelIDs, a, prev.Status, res, now); err != nil {
+		if len(kinds) > 0 {
+			next.Status += "|" + strings.Join(kinds, ",")
+		}
+		if same {
+			next.ChangedAt, next.NotifiedAt = prev.ChangedAt, prev.NotifiedAt
+		}
+		// A first ok report is only a baseline, and so are the kinds of a row
+		// that had none; any other change is announced.
+		announce := (known || res.Status != StatusOK) && (!same || tracked)
+		if announce && len(channelIDs) > 0 {
+			if err := m.send(ctx, channelIDs, a, prevStatus, res, now); err != nil {
 				errs = append(errs, fmt.Errorf("notify health of agent %s: %w", a.ID, err))
 				continue
 			}
@@ -137,7 +172,9 @@ func (m *Monitor) send(ctx context.Context, channelIDs []string, a store.Agent, 
 		subject = fmt.Sprintf("Salud de la auditoría de %s: recuperada (OK)", a.InstanceID)
 		status = "Estado: ok (recuperada)"
 	}
-	if prev != "" {
+	if prev == res.Status {
+		status += " (nuevo problema)"
+	} else if prev != "" {
 		status += " (antes: " + prev + ")"
 	}
 	lines := []string{"Instancia: " + a.InstanceID, status}
