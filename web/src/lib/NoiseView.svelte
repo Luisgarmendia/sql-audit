@@ -1,5 +1,5 @@
 <script>
-  import { tick, untrack } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
   import { apiJSON } from "./api.js";
   import ExclusionBuilder from "./ExclusionBuilder.svelte";
   import { exactPattern } from "./exclusionPattern.js";
@@ -43,6 +43,8 @@
   let sugSeq = 0;
   let rulesSeq = 0;
   let pendingSeq = 0;
+  let previewAbort = null;
+  onDestroy(() => previewAbort?.abort());
   let lastToken = untrack(() => refreshToken);
 
   function instanceLabel(inst) {
@@ -111,8 +113,8 @@
   $effect(() => {
     void range;
     void instance;
-    pending = null;
     untrack(() => {
+      cancelExclude();
       loadSuggestions();
     });
   });
@@ -139,20 +141,28 @@
   }
 
   // ---- confirm panel: one-click exclude and re-enabling a rule ----
-  // Nothing is written before the preview is shown; while it has not answered,
-  // or if it failed, a first click only warns that the effect is unknown.
+  // Nothing is written until the preview has answered; if it failed, the user
+  // has to acknowledge that the effect is unknown.
+  function newRequest() {
+    previewAbort?.abort();
+    previewAbort = null;
+    return ++pendingSeq;
+  }
+
   async function ask(request, body) {
-    const seq = ++pendingSeq;
-    pending = { ...request, loading: true, confirming: false, matched: null, total: null, error: "" };
-    tick().then(() => confirmBtn?.focus());
+    const seq = newRequest();
+    previewAbort = new AbortController();
+    pending = { ...request, loading: true, understood: false, matched: null, total: null, error: "" };
     try {
-      const res = await apiJSON("/api/exclusions/preview", { method: "POST", body });
+      const res = await apiJSON("/api/exclusions/preview", { method: "POST", body, signal: previewAbort.signal });
       if (seq !== pendingSeq || !pending) return;
-      pending = { ...pending, loading: false, confirming: false, matched: res.matched, total: res.total, warnings: res.warnings, alarm_rules: res.alarm_rules };
+      pending = { ...pending, loading: false, matched: res.matched, total: res.total, warnings: res.warnings, alarm_rules: res.alarm_rules, partial: res.partial, covered_from: res.covered_from };
     } catch (err) {
       if (seq !== pendingSeq || !pending) return;
-      pending = { ...pending, loading: false, confirming: false, error: t("noise.previewFailed") + ": " + errMsg(err) };
+      pending = { ...pending, loading: false, error: t("noise.previewFailed") + ": " + errMsg(err) };
     }
+    await tick();
+    confirmBtn?.focus();
   }
 
   function startExclude(field, item) {
@@ -162,28 +172,56 @@
     return ask({ field, value: item.value, pattern, count: item.count }, body);
   }
 
-  function startEnable(rule) {
-    const body = { conditions: rule.conditions, range };
-    if (rule.instance_id) body.instance_id = rule.instance_id;
-    return ask({ rule }, body);
+  async function storedRule(id) {
+    return ((await apiJSON("/api/exclusions")) ?? []).find((r) => r.id === id);
+  }
+
+  const version = (r) => JSON.stringify([r.updated_at, r.instance_id, r.enabled, r.conditions]);
+
+  // Previews the rule as stored now, which somebody else may have changed.
+  async function startEnable(rule, changed = false) {
+    const seq = newRequest();
+    pending = { rule, changed, loading: true, understood: false, error: "" };
+    let stored;
+    try {
+      stored = await storedRule(rule.id);
+    } catch (err) {
+      if (seq !== pendingSeq) return;
+      pending = null;
+      actionError = t("noise.updateRuleFailed") + ": " + errMsg(err);
+      return;
+    }
+    if (seq !== pendingSeq) return;
+    if (!stored || stored.enabled) {
+      pending = null;
+      if (!stored) actionError = t("noise.updateRuleFailed") + ": " + t("excl.gone");
+      reloadAll();
+      return;
+    }
+    const body = { conditions: stored.conditions, range };
+    if (stored.instance_id) body.instance_id = stored.instance_id;
+    return ask({ rule: stored, changed }, body);
   }
 
   function cancelExclude() {
-    pendingSeq++;
+    newRequest();
     pending = null;
   }
 
   async function confirmExclude() {
-    if (!pending || creating) return;
-    if ((pending.loading || pending.error) && !pending.confirming) {
-      pending = { ...pending, confirming: true };
-      return;
-    }
+    if (!pending || creating || pending.loading || (pending.error && !pending.understood)) return;
     const { rule, field, value, pattern } = pending;
+    const seq = pendingSeq;
     creating = true;
     actionError = "";
     try {
       if (rule) {
+        const stored = await storedRule(rule.id);
+        if (seq !== pendingSeq) return;
+        if (!stored || version(stored) !== version(rule)) {
+          await startEnable(rule, true);
+          return;
+        }
         await apiJSON("/api/exclusions/" + encodeURIComponent(rule.id), { method: "PATCH", body: { enabled: true } });
         notice = t("excl.enabled", { rule: readBack(rule.conditions) });
       } else {
@@ -327,21 +365,28 @@
         {:else}
           {t("noise.matchesPrefix")} <b>{fmtNumber(pending.matched)}</b> {t("noise.matchesMid")} <b>{fmtNumber(pending.total)}</b> {t("noise.matchesSuffix", { range })}
         {/if}
+        {#if pending.changed}<span class="excl-warn excl-line" role="alert">{t("excl.changed")}</span>{/if}
+        {#if pending.partial}<span class="excl-warn excl-line">{t("excl.partial", { from: fmtDateTime(pending.covered_from) })}</span>{/if}
         {#each pending.warnings ?? [] as w (w.code)}<span class="excl-warn excl-line">{warningText(w)}</span>{/each}
         {#if pending.alarm_rules?.length}
           <span class="excl-warn excl-line">{t("excl.alarms")}: {pending.alarm_rules.map((a) => t("excl.alarmLoses", { name: a.name, count: fmtNumber(a.events) })).join("; ")}</span>
         {/if}
         {#if pending.field === "host_name" || pending.rule?.conditions.some((c) => c.field === "host_name")}<span class="excl-warn excl-line">{t("excl.forge")}</span>{/if}
         <span class="c-faint excl-line">{t("excl.irreversible")}</span>
-        {#if pending.confirming}<span class="form-error excl-line" role="alert">{t("excl.confirmUnknown")}</span>{/if}
+        {#if pending.error}
+          <span class="form-error excl-line" role="alert">{t("excl.confirmUnknown")}</span>
+          <label class="excl-line"><input type="checkbox" checked={pending.understood} onchange={(e) => (pending = { ...pending, understood: e.currentTarget.checked })} /> {t("excl.understood")}</label>
+        {/if}
       </span>
       <span class="row-actions">
-        <button type="button" class={"copy-btn " + (pending.confirming ? "danger" : "primary")} bind:this={confirmBtn} disabled={creating} onclick={confirmExclude}>
+        <button type="button" class="copy-btn primary" bind:this={confirmBtn} disabled={creating || pending.loading || Boolean(pending.error && !pending.understood)} onclick={confirmExclude}>
           {creating
             ? t("noise.saving")
-            : pending.confirming || pending.warnings?.length || pending.alarm_rules?.length
-              ? t(pending.rule ? "excl.enableAnyway" : "excl.excludeAnyway")
-              : t(pending.rule ? "excl.enable" : "noise.confirmExclude")}
+            : pending.loading
+              ? t("noise.checking")
+              : pending.error || pending.warnings?.length || pending.alarm_rules?.length
+                ? t(pending.rule ? "excl.enableAnyway" : "excl.excludeAnyway")
+                : t(pending.rule ? "excl.enable" : "noise.confirmExclude")}
         </button>
         {#if !pending.rule}<button type="button" class="copy-btn" onclick={addCriteria}>{t("excl.moreCriteria")}</button>{/if}
         <button type="button" class="copy-btn" onclick={cancelExclude}>{t("common.cancel")}</button>

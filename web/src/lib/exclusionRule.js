@@ -67,19 +67,30 @@ export function warningText(warning) {
   return text === key ? t("excl.warn.other", vars) : text;
 }
 
+// Saving needs an answered preview. A failed one is accepted only after the user
+// acknowledges that the effect is unknown.
+export function canSave(preview, understood = false) {
+  return preview.status === "ok" || (preview.status === "error" && understood);
+}
+
 export function needsConfirm(preview) {
-  // A failed or unanswered preview leaves the effect unknown.
-  if (preview.status !== "ok") return true;
   return Boolean(preview.result?.warnings?.length || preview.result?.alarm_rules?.length);
 }
+
+// Exclusion editors on screen. Automatic reloads leave the list that holds one
+// alone, so nothing typed or ticked disappears under the user.
+export const openEditors = new Set();
 
 // Debounced preview that only publishes the answer to the latest request.
 export function createPreview(send, publish, delay = 350) {
   let seq = 0;
   let timer = null;
+  let abort = null;
   const stop = () => {
     seq++;
     clearTimeout(timer);
+    abort?.abort();
+    abort = null;
   };
   return {
     stop,
@@ -90,7 +101,8 @@ export function createPreview(send, publish, delay = 350) {
       publish({ status: "loading" });
       timer = setTimeout(async () => {
         try {
-          const result = await send(body);
+          abort = new AbortController();
+          const result = await send(body, abort.signal);
           if (mine === seq) publish({ status: "ok", result });
         } catch (error) {
           if (mine === seq) publish({ status: "error", error });

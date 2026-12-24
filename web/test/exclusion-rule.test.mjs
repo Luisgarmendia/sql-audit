@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 globalThis.$state = (value) => value;
 const lib = new URL("../src/lib/", import.meta.url);
-const { eventConditions, readBack, limitText, warningText, needsConfirm, createPreview } = await import(new URL("exclusionRule.js", lib));
+const { eventConditions, readBack, limitText, warningText, needsConfirm, canSave, createPreview } = await import(new URL("exclusionRule.js", lib));
 const { setLocale } = await import(new URL("i18n.svelte.js", lib));
 
 const event = {
@@ -53,7 +53,11 @@ test("warnings are put in plain words and ask for confirmation", () => {
   assert.equal(needsConfirm({ status: "ok", result: { warnings: [], alarm_rules: [] } }), false);
   assert.equal(needsConfirm({ status: "ok", result: { warnings: [{ code: "audit_changes" }] } }), true);
   assert.equal(needsConfirm({ status: "ok", result: { alarm_rules: [{ id: "a" }] } }), true);
-  assert.equal(needsConfirm({ status: "error" }), true);
+  assert.equal(canSave({ status: "idle" }), false);
+  assert.equal(canSave({ status: "loading" }, true), false);
+  assert.equal(canSave({ status: "error" }), false);
+  assert.equal(canSave({ status: "error" }, true), true);
+  assert.equal(canSave({ status: "ok" }), true);
 });
 
 test("a preview answer that arrives late is ignored", async () => {
@@ -75,4 +79,16 @@ test("a preview answer that arrives late is ignored", async () => {
   answers[2].fail(new Error("late"));
   await tick();
   assert.deepEqual(seen.at(-1), { status: "idle" });
+});
+
+test("a superseded preview request is aborted", async () => {
+  const signals = [];
+  const preview = createPreview((body, signal) => new Promise(() => signals.push(signal)), () => {}, 0);
+  const tick = () => new Promise((r) => setTimeout(r, 5));
+  preview.update({ n: 1 });
+  await tick();
+  preview.update({ n: 2 });
+  await tick();
+  preview.stop();
+  assert.deepEqual(signals.map((s) => s.aborted), [true, true]);
 });
