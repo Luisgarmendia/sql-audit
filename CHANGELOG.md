@@ -16,9 +16,14 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 - Las reglas creadas en versiones anteriores con una ventana de más de 7 días siguen funcionando,
   pero para editarlas debe bajar la ventana a 7 días o menos (mientras tanto, la vista previa
   responde un error).
+- Si en la versión 0.1.45 ejecutó el script `server-audit` y este escribió cláusulas de exclusión
+  en el filtro de la auditoría, el nuevo script deja ese filtro tal como está: vuelva a poner su
+  propio filtro con `ALTER SERVER AUDIT [SqlAuditPlatform] WHERE <su filtro>` o quítelo con
+  `REMOVE WHERE` (apagando y encendiendo la auditoría con `STATE OFF`/`STATE ON`).
 
 ### Mejoras
 
+- Las exclusiones ahora las aplica solo el agente. El script server-audit ya no escribe reglas en el filtro de la auditoría de SQL Server: borrar o cambiar una regla deja de ocultar eventos en menos de un minuto, sin volver a ejecutar ningún script. Los eventos excluidos siguen quedando en los archivos de auditoría.
 - La ventana de una regla tiene un máximo de 7 días; se comprueba al guardar y en la vista previa.
 
 ### Correcciones

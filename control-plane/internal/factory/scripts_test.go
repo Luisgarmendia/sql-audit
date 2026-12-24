@@ -129,11 +129,13 @@ func TestServerAuditScript(t *testing.T) {
 	})
 	for _, want := range []string{
 		`FILEPATH = N'F:\O''Brien\'`, "MAXSIZE = 512 MB", "MAX_ROLLOVER_FILES = 7",
-		`WHERE server_principal_name NOT LIKE 'NT SERVICE\%' AND server_principal_name NOT LIKE 'svc[_]_bk'`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q\n%s", want, out)
 		}
+	}
+	if strings.Contains(stripComments(out), "NOT LIKE") || strings.Contains(out, "NT SERVICE") {
+		t.Errorf("exclude_principals must be ignored:\n%s", out)
 	}
 	inst := scriptInst()
 	inst.AuditPath = ""
@@ -421,7 +423,6 @@ func TestOptionValidation(t *testing.T) {
 		{"server-audit", map[string]string{"max_size_mb": "1"}},
 		{"server-audit", map[string]string{"max_files": "0"}},
 		{"server-audit", map[string]string{"audit_dir": "a\nb"}},
-		{"server-audit", map[string]string{"exclude_principals": "a\x00b"}},
 		{"agent-permissions", map[string]string{"service_account": "a]b"}},
 	}
 	for _, c := range bad {

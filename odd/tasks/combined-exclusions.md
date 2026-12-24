@@ -7,7 +7,7 @@ For the version after 0.1.43.
 - **S3 Agents**: all agents are updated together (development stage), so there is no per-agent compatibility handling or screen. Combined conditions travel in a new field, so an agent that does not know them ignores the rule instead of applying part of it.
 - **S4 Preview**: before saving, how many recent events the combination would have hidden, per condition and together, with samples, and a warning when it hides failed logins, permission changes, audit changes or everything from an administrator account.
 - **S5 From an event**: "Excluir..." on an event offers its values as checkboxes (user, database, machine, application, action, object), with user + database preselected instead of a single wide field.
-- **S6 Safety**: excluded events never leave SQL Server, so they cannot be recovered. Who created or changed a rule and when is recorded. Alerts whose events a rule would hide are named before saving.
+- **S6 Safety**: excluded events are filtered only by the agent and are not stored in the platform, so they cannot be recovered in the platform; SQL Server still writes them to the `.sqlaudit` files. Who created or changed a rule and when is recorded. Alerts whose events a rule would hide are named before saving.
 
 ## Tasks
 - [x] T1 S1-S4, S6 proto, server and agent - worker + verifier - commit:

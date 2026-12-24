@@ -14,8 +14,10 @@ Glob rules (`principal`, `database`, `action`, `object`, `client_host`,
 
 ## How a rule is applied
 
-SQL Server writes every event; the rule travels inside the agent's query, so SQL
-Server drops the noise. If SQL Server rejects the query, the agent retries with
+SQL Server writes every event to its `.sqlaudit` files, including the ones an
+exclusion matches: excluded events stay on disk. The rule travels inside the
+agent's query, so the agent does not read (and the platform never receives)
+events matching it. If SQL Server rejects the query, the agent retries with
 fewer rules. The preview before saving counts what the agent really hides.
 
 ```mermaid
@@ -50,20 +52,50 @@ flowchart LR
   %% n_platform: control-plane/internal/rules/engine.go
 ```
 
-## Server-side filters
+## Only the agent filters
 
-Rules on `principal`, `database`, `application` and `object` can also be
-applied by SQL Server itself in the audit `WHERE` predicate. The exclusions API
-exposes this as the additive boolean `server_side` on every rule. A rule is
-only in effect on the server after the operator regenerates and runs the
-`server-audit` script; until then the agent filters it. `client_host` and
-`action` are always agent-side. Details and limits:
-`docs/features/instances-and-certificates/flows.md`, "Server audit WHERE from
-Noise exclusions".
+Exclusion rules are applied only by the agent, inside its SQL query. There is
+no server-side filter: changing, disabling or deleting a rule stops hiding it
+on the next config refresh (in ~60 s, at most one minute) without regenerating
+or running any script. All fields (`principal`, `database`, `action`, `object`,
+`client_host`, `host_name`, `application`) behave the same way.
 
-The script's `WHERE` is a copy taken when it was generated. Narrowing, disabling
-or deleting a `server_side` rule afterwards keeps hiding the old set until the
-script is generated and run again.
+The `server-audit` script never writes, replaces or removes the SQL Server
+audit `WHERE` predicate, and it no longer reads or validates the exclusion
+rules. A new audit is created without a `WHERE`; the predicate of an existing
+audit belongs to the operator and is left untouched (a hand-made predicate with
+many `NOT LIKE` clauses survives re-runs). The API keeps the additive boolean
+`server_side` on every rule in its JSON for compatibility, always `false`.
+Details:
+`docs/features/instances-and-certificates/flows.md`, "Server audit WHERE
+(owned by the operator)".
+
+### Migration: predicates written by earlier versions
+
+Versions up to 0.1.45 could write exclusion clauses into the audit `WHERE` when
+their `server-audit` script was run. The 0.1.46 script does not guess: it leaves
+the current predicate as is, prints it (when present) and includes this
+guidance in its comments to restore the operator's own filter:
+
+```sql
+SELECT predicate FROM sys.server_audits WHERE name = N'SqlAuditPlatform';
+ALTER SERVER AUDIT [SqlAuditPlatform] WITH (STATE = OFF);
+ALTER SERVER AUDIT [SqlAuditPlatform] WHERE <su filtro>;
+-- or, to remove any filter:
+ALTER SERVER AUDIT [SqlAuditPlatform] REMOVE WHERE;
+ALTER SERVER AUDIT [SqlAuditPlatform] WITH (STATE = ON);
+```
+
+The statements switch the audit `OFF` and back `ON` as shown. If the current
+predicate should stay, do nothing: the agent applies the exclusions anyway and
+the script never removes or replaces it.
+
+### Disk note
+
+Excluded events are still written by SQL Server to the `.sqlaudit` files and
+consume the same disk space and rollover as any other event. Exclusions only
+stop the agent from reading them into the platform; size the audit folder and
+retention accordingly.
 
 ## Rules SQL Server cannot run
 

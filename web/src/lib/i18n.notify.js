@@ -1,5 +1,5 @@
-// Strings for notification channels, delivery history, audit health and the
-// server-side noise marker (notification-channels S11, audit-health T5).
+// Strings for notification channels, delivery history and audit health
+// (notification-channels S11, audit-health T5).
 
 export const notifyEn = {
   "channels.title": "Notification channels",
@@ -141,9 +141,6 @@ export const notifyEn = {
   "dashboard.health.none": "No agents have reported audit health yet.",
   "dashboard.health.open": "Open agents for {id}",
   "dashboard.health.reported": "reported {rel}",
-
-  "noise.serverSide": "applied on the server",
-  "noise.serverSideNote": "Exclusions marked “applied on the server” are written into the SQL Server audit filter. Regenerate and run the server-audit script of each instance (Instances → scripts) for changes to take effect; running it briefly turns the audit off and on.",
 };
 
 export const notifyEs = {
@@ -286,7 +283,4 @@ export const notifyEs = {
   "dashboard.health.none": "Ningún agente ha reportado aún la salud de la auditoría.",
   "dashboard.health.open": "Abrir agentes de {id}",
   "dashboard.health.reported": "reportado {rel}",
-
-  "noise.serverSide": "se aplica en el servidor",
-  "noise.serverSideNote": "Las exclusiones marcadas «se aplica en el servidor» se escriben en el filtro de la auditoría de SQL Server. Regenera y ejecuta el script de auditoría del servidor de cada instancia (Instancias → scripts) para que surtan efecto; al ejecutarlo la auditoría se apaga y enciende brevemente.",
 };

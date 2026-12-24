@@ -102,7 +102,7 @@ func TestExclusionCombinedRuleLifecycle(t *testing.T) {
 	// A one-condition rule sent as conditions is an ordinary rule.
 	w = exReq(h, "POST", "/api/exclusions", `{"scope":"global","conditions":`+exConds("principal", "svc_*")+`}`)
 	one := exDecode[map[string]any](t, w)
-	if w.Code != 201 || one["field"] != "principal" || one["pattern"] != "svc_*" || one["server_side"] != true {
+	if w.Code != 201 || one["field"] != "principal" || one["pattern"] != "svc_*" || one["server_side"] != false {
 		t.Fatalf("one condition = %d %v", w.Code, one)
 	}
 

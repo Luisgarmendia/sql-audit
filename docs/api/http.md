@@ -592,7 +592,10 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   `{"error":"script not found"}`; option validation errors are 400
   (`factory.go:474-520`). The catalogue payload and the option names are owned
   by `control-plane/internal/factory`; request/response detail beyond the
-  content types is TBD (owner: factory package).
+  content types is TBD (owner: factory package). `server-audit` never reads the
+  exclusion rules and never writes, replaces or removes the audit `WHERE`
+  predicate; it leaves an existing predicate untouched and its guidance comments
+  show how to restore the operator's own filter.
 - **Agent downloads.** Both require `?os=windows|linux` (400
   `os must be windows or linux`), a known instance (404
   `instance not found`), and the binary on disk (503
@@ -620,7 +623,10 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
 
 - **Rule shape.** `exclusionResponse`: `id`, `scope`, `instance_id`, `field`,
   `pattern`, `conditions`, `enabled`, `note`, `created_at`, `updated_at`,
-  `created_by`, `updated_by`, `server_side`. `conditions` is a list of
+  `created_by`, `updated_by`, `server_side`. `server_side` is kept for
+  compatibility with older clients and is always `false`: rules are applied
+  only by the agent, never in the SQL Server audit `WHERE` (`server_side` is
+  never a validation error). `conditions` is a list of
   `{field, pattern}` and is always filled; an event is excluded only when all of
   them match, and any matching rule excludes. `field` and `pattern` repeat the
   single condition and are `""` when there are several. Fields: `principal`,
@@ -680,8 +686,7 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   less in rare cases: characters of the basic plane the old collation gives no
   weight (added to Unicode after it) and equivalences not listed above, such as
   other ligatures, superscript or circled forms, or control characters inside a
-  value. The server-audit `WHERE` predicate is evaluated by SQL Server with the
-  server's own collation, not by this matcher.
+  value.
 - **Partial previews.** A preview counts from the newest events backwards for
   about 5 seconds. When that does not reach the start of the range it answers
   200 with `partial` true: `matched`, `total`, the per-condition counts,
@@ -693,10 +698,14 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   seconds does it answer 422 `exclusion preview took too long after 20s: use a
   shorter range, one instance or fewer conditions`. A client that disconnects
   stops the work.
-- **Server-side rules.** Narrowing, disabling or deleting a rule with
-  `server_side` true that an operator already wrote into the SQL Server audit
-  `WHERE` keeps hiding the old set until the `server-audit` script is generated
-  and run again. The API answer does not say whether a script was run.
+- **Server-side rules.** None. `server_side` stays in the JSON for compatibility
+  but is always `false`; creating, changing, disabling or deleting a rule takes
+  effect in the agent within ~60 s, with no script to re-run. A predicate an
+  operator wrote into the SQL Server audit `WHERE` belongs to the operator: the
+  `server-audit` script leaves it untouched, and a predicate written by an
+  earlier version has to be restored or removed by the operator (see
+  `docs/features/noise-exclusions/README.md`). Excluded events still remain in
+  the `.sqlaudit` files on disk.
 - **Suggestions.** Query `instance`, `range`; response `range`, `total`,
   `fields` (each field, now including `host_name`, maps to items `value`,
   `count`, `excluded`). `excluded` is true only when a rule hides every event

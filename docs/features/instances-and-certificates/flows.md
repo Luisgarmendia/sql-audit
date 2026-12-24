@@ -369,45 +369,45 @@ audit action groups of the selected categories to the specification
   The `verify` script lists the groups configured in the specification, plus
   the server major version and whether the sensitivity group is supported.
 
-## Server audit WHERE from Noise exclusions
+## Server audit WHERE (owned by the operator)
 
-The `server-audit` script (`GET /api/instances/{id}/scripts/server-audit`)
-builds the server audit `WHERE` predicate from the enabled Noise exclusions
-(global plus that instance) and the per-request `exclude_principals`, so SQL
-Server stops writing that noise.
+The `server-audit` script (`GET /api/instances/{id}/scripts/server-audit`, the
+agent bundle's `setup-sql-audit.sql`, and the factory register/prepare paths)
+never writes, replaces or removes the SQL Server audit `WHERE` predicate. It
+no longer reads or validates the Noise exclusions, and the per-request
+`exclude_principals` option that fed the predicate is gone: exclusion rules are
+applied only by the agent in its query, within ~60 s of a change, without
+re-running any script.
 
-- Mapping (all `NOT LIKE`, joined with `AND`): `principal` →
-  `server_principal_name`, `database` → `database_name`, `application` →
-  `application_name`, `object` → `object_name`; `schema.object` →
-  `(schema_name NOT LIKE … OR object_name NOT LIKE …)`.
-- Globs become `LIKE` patterns without `ESCAPE` (the audit predicate has
-  none): `*`→`%`, `?`→`_`, literal `%`, `_`, `[` → `[%]`, `[_]`, `[[]`;
-  quotes are doubled.
-- Stay agent-side: `client_host`, `action`, patterns with non-ASCII
-  characters, and any rule that would push the predicate past 2500
-  characters (SQL Server stores a longer normalized form in
-  `sys.server_audits.predicate`, `nvarchar(3000)`, so the limit keeps a margin);
-  `exclude_principals` over the limit is rejected. The script comments list
-  what was applied server-side and what stayed agent-side.
-- New audit: `CREATE SERVER AUDIT … WHERE …`. Existing audit: `STATE = OFF` →
-  `ALTER SERVER AUDIT … WHERE …` (`REMOVE WHERE` when empty and a predicate is
-  set) → `STATE = ON`, restoring the previous state when the `ALTER` fails.
-  Every re-run that applies a `WHERE` toggles the audit `OFF` and `ON`: a
-  short collection gap each time, so re-run only after changing exclusions.
-- Server-side is never broader than the agent. `object` clauses keep events
-  with an empty schema or object (logins and other object-less events), e.g.
-  `*.*` becomes `(schema_name = '' OR object_name = '' OR schema_name NOT LIKE
-  '%' OR object_name NOT LIKE '%')`; a bare `*` becomes `(object_name = '' OR
-  object_name NOT LIKE '%')`.
-- String comparison in the predicate follows SQL Server rules; if it is case
-  sensitive the server filters less than the agent, which still applies every
-  rule, so no event is lost.
+- A new audit is created without a `WHERE`.
+- An existing audit's predicate is left untouched on every run, including a
+  hand-made predicate with many `NOT LIKE` clauses. The script does not toggle
+  the audit `OFF`/`ON` to change it.
+- When an existing predicate is present, the script prints its value and points
+to the comments at the top, which show how to restore the operator's own
+filter. Exact T-SQL in the script comments:
+
+  ```sql
+  SELECT predicate FROM sys.server_audits WHERE name = N'SqlAuditPlatform';
+  ALTER SERVER AUDIT [SqlAuditPlatform] WITH (STATE = OFF);
+  ALTER SERVER AUDIT [SqlAuditPlatform] WHERE <su filtro>;
+  -- or, to remove any filter:
+  ALTER SERVER AUDIT [SqlAuditPlatform] REMOVE WHERE;
+  ALTER SERVER AUDIT [SqlAuditPlatform] WITH (STATE = ON);
+  ```
+
+- **Migration from versions up to 0.1.45:** if their `server-audit` script wrote
+exclusion clauses into the audit filter, the new script leaves that filter as
+is. Set it back to the operator's own with the statements above, or leave it:
+the agent applies every exclusion anyway.
+- The API keeps the additive boolean `server_side` on every rule in its JSON
+for compatibility, always `false`.
+- **Disk:** excluded events are still written by SQL Server to the `.sqlaudit`
+files and use the same disk space and rollover; only the agent stops reading
+them into the platform.
 - The `agent-permissions` script also grants `VIEW SERVER STATE` (audit
   runtime status and disk free space for health) unless already granted or
   implied by `CONTROL SERVER`.
-- `GenerateScript` (and the install bundle's `setup-sql-audit.sql`) leave an
-  existing audit's `WHERE` untouched; only `GenerateScriptWithExclusions`
-  manages it.
 
 ## SQL Server on Linux
 

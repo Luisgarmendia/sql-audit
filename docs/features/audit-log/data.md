@@ -21,9 +21,10 @@ The audit log owns `audit_events`, the canonical stored event, and the read
 models built over it: `Event`, `EventFilter`, `Instance` and `Database`
 (`control-plane/internal/store/store.go:23`,
 `control-plane/internal/store/query.go:58`, `query.go:272`, `query.go:342`). It
-also owns `exclusion_rules`, the noise rules that decide which rows never leave
-SQL Server, because the log's noise view is the only place that creates and
-reads them (`control-plane/internal/store/exclusions.go`,
+also owns `exclusion_rules`, the noise rules that decide which rows the agent
+leaves out of the events it reads (they still remain in the SQL Server audit
+files), because the log's noise view is the only place that creates and reads
+them (`control-plane/internal/store/exclusions.go`,
 `web/src/lib/NoiseView.svelte`).
 
 ```mermaid
@@ -243,7 +244,8 @@ An exclusion rule never deletes or hides a stored event: the read queries in
    (`control-plane/internal/ingest/ingest.go:372`).
 2. The agent turns them into SQL predicates (`build_predicates`,
    `exclusions.rs:233`) so matching rows are never read from SQL Server
-   (`exclusions.rs:1`).
+   (`exclusions.rs:1`). SQL Server still writes them to the `.sqlaudit` files;
+   exclusions never change the audit `WHERE` predicate.
 3. `PreviewExclusion` (`exclusions.go:408`) and `SuggestExclusions`
    (`exclusions.go:440`) estimate a rule's effect over already-stored events,
    counting in SQL with `LIKE ... ESCAPE` and never loading event rows.

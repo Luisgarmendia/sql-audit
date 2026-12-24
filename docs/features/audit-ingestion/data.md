@@ -315,9 +315,10 @@ therefore count as accepted duplicates rather than errors
   back to the previous character boundary; the marker is appended after the cap,
   so a truncated statement is at most 12,012 bytes (`truncate_statement`). `raw`
   keeps the full statement.
-- Exclusion rules are applied in SQL Server before rows leave it, so an
-  excluded row never becomes an `AuditEvent`
-  (`agent/crates/agent-core/src/exclusions.rs:build_predicates`).
+- Exclusion rules are applied by the agent in its SQL query, so an excluded row
+  is not read into the platform and never becomes an `AuditEvent`
+  (`agent/crates/agent-core/src/exclusions.rs:build_predicates`). SQL Server
+  still writes every event, including excluded ones, to the `.sqlaudit` files.
 
 ## Inventory messages
 

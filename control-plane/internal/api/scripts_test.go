@@ -86,7 +86,7 @@ func TestScriptsEachScriptOK(t *testing.T) {
 		t.Errorf("audit path not used:\n%s", w.Body)
 	}
 	w = e.do("GET", "/api/instances/sql-01/scripts/server-audit?"+url.Values{"exclude_principals": {"NT SERVICE\\*"}, "max_size_mb": {"64"}}.Encode(), "", "")
-	if !strings.Contains(w.Body.String(), `NOT LIKE 'NT SERVICE\%'`) || !strings.Contains(w.Body.String(), "MAXSIZE = 64 MB") {
+	if strings.Contains(w.Body.String(), `NOT LIKE 'NT SERVICE\%'`) || !strings.Contains(w.Body.String(), "MAXSIZE = 64 MB") {
 		t.Errorf("options not applied:\n%s", w.Body)
 	}
 }
@@ -157,7 +157,7 @@ func TestScriptsRequireAuthAndLoopbackHost(t *testing.T) {
 	}
 }
 
-func TestScriptsServerAuditUsesStoredExclusions(t *testing.T) {
+func TestScriptsServerAuditIgnoresExclusions(t *testing.T) {
 	e := scriptsEnv(t)
 	ctx := context.Background()
 	inst := "sql-01"
@@ -175,13 +175,21 @@ func TestScriptsServerAuditUsesStoredExclusions(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", w.Code, w.Body)
 	}
-	want := `WHERE server_principal_name NOT LIKE 'NT SERVICE\%' AND server_principal_name NOT LIKE 'svc[_]%' AND database_name NOT LIKE 'tempdb';`
 	body := w.Body.String()
-	if !strings.Contains(body, want) || !strings.Contains(body, "ALTER SERVER AUDIT [SqlAuditPlatform]") {
-		t.Errorf("predicate missing:\n%s", body)
+	code := stripSQLComments(body)
+	for _, leaked := range []string{"svc_", "tempdb", "NT SERVICE", "WHERE server_principal_name", "ALTER SERVER AUDIT [SqlAuditPlatform] WHERE", "ALTER SERVER AUDIT [SqlAuditPlatform] REMOVE WHERE"} {
+		if strings.Contains(code, leaked) {
+			t.Errorf("server-audit wrote or managed an exclusion (%q):\n%s", leaked, body)
+		}
 	}
-	if strings.Contains(stripSQLComments(body), "disabled") || strings.Contains(stripSQLComments(body), "SELECT'") {
-		t.Errorf("disabled or agent-side rule leaked into the predicate:\n%s", body)
+	for _, want := range []string{
+		"SELECT predicate FROM sys.server_audits WHERE name = N'SqlAuditPlatform'",
+		"ALTER SERVER AUDIT [SqlAuditPlatform] WHERE <su filtro>;",
+		"ALTER SERVER AUDIT [SqlAuditPlatform] REMOVE WHERE;",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing guidance %q:\n%s", want, body)
+		}
 	}
 	// Other scripts are unchanged by exclusions.
 	if w := e.do("GET", "/api/instances/sql-01/scripts/verify", "", ""); w.Code != http.StatusOK || strings.Contains(w.Body.String(), "svc[_]") {
