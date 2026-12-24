@@ -26,6 +26,8 @@ The shared wire contract is documented in [the gRPC audit API](../../api/grpc-au
   `audit_file_offset`) and skips rows outside the configured categories without
   losing their position (`agent/crates/agent-core/src/sqlserver_paging.rs`; see
   [Reading without losing rows](data.md#reading-without-losing-rows)).
+  **Limit:** two audits writing at the same time into one folder lose events. Use one
+  folder per audit and per SQL Server instance.
   `MockSource` produces synthetic events for development
   (`agent/crates/agent-core/src/mock.rs`).
 - **Normalizes** each row into the canonical `audit.v1.AuditEvent`:
