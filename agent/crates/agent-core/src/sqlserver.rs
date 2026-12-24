@@ -6,7 +6,9 @@ use crate::exclusions::{build_predicates, SharedExclusions, SELF_APPLICATION};
 use crate::host_os::HostOs;
 use crate::pb::{AuditEvent, Category, ExclusionRule};
 use crate::source::{Source, SourceError};
-use crate::sqlserver_cursor::{initial_cursor, Block, Cursor, Position, StartFrom};
+use crate::sqlserver_cursor::{
+    discard, initial_cursor, Block, Cursor, Position, Staged, StartFrom,
+};
 use crate::sqlserver_files::{Folder, Listing, Poll, Tracker};
 use crate::sqlserver_map::{action_ids, known_action_ids, AuditRow};
 use crate::sqlserver_paging::{Cells, ReadError, Records};
@@ -565,8 +567,9 @@ pub struct SqlServerSource {
     cursor: Cursor,
     /// True until the cursor file exists (first run): the start position is chosen then.
     needs_init: bool,
-    /// Cursor after the batch last returned; persisted by [`Source::commit`].
-    pending: Option<Cursor>,
+    /// The batch last returned, on disk too until [`Source::commit`] saves its
+    /// position.
+    pending: Option<Staged>,
     backoff: Duration,
     pattern_hint_logged: bool,
     /// The cursor's file vanished and the full-scan fallback was already reported.
@@ -602,8 +605,6 @@ pub struct SqlServerSource {
     names: Vec<String>,
     /// Time of the newest record SQL Server had written at the last read.
     newest_time: Option<chrono::NaiveDateTime>,
-    /// Unreadable records of the pending batch, counted once it is committed.
-    pending_unreadable: u64,
 }
 
 pub(crate) async fn open(tds: &Config) -> Result<Client<Compat<TcpStream>>, String> {
@@ -664,6 +665,7 @@ impl SqlServerSource {
         let needs_init = !cfg.state_path.exists();
         let mut cursor = Cursor::load(&cfg.state_path)?;
         reread_if_asked(&cfg.state_path, &mut cursor)?;
+        let pending = Staged::recover(&cfg.state_path, &cursor)?;
         let categories = SharedCategories::new(cfg.categories.clone());
         Ok(Self {
             cfg,
@@ -671,7 +673,7 @@ impl SqlServerSource {
             client: None,
             cursor,
             needs_init,
-            pending: None,
+            pending,
             backoff: BACKOFF_INITIAL,
             pattern_hint_logged: false,
             fallback_logged: false,
@@ -691,7 +693,6 @@ impl SqlServerSource {
             listing_logged: false,
             names: Vec::new(),
             newest_time: None,
-            pending_unreadable: 0,
         })
     }
 
@@ -1607,6 +1608,8 @@ fn reread_if_asked(state_path: &std::path::Path, cursor: &mut Cursor) -> Result<
         ..Cursor::default()
     };
     cursor.save(state_path)?;
+    // Its numbers are already marked as used in the cursor.
+    discard(state_path)?;
     std::fs::remove_file(&marker)
         .map_err(|e| SourceError::Read(format!("removing {}: {e}", marker.display())))?;
     tracing::warn!("reading every audit file again, as asked; rows already sent are sent again");
@@ -1623,8 +1626,11 @@ fn is_transport_error(message: &str) -> bool {
 impl Source for SqlServerSource {
     async fn next_batch(&mut self) -> Result<Option<Vec<AuditEvent>>, SourceError> {
         loop {
-            // A batch not yet committed is re-read from the old cursor.
-            self.pending = None;
+            // A batch not yet committed goes out again as it was: reading the
+            // files again could give its numbers to other rows.
+            if let Some(staged) = &self.pending {
+                return Ok(Some(staged.events.clone()));
+            }
             self.await_first_rules().await;
             match self.fetch().await {
                 Ok(poll) => {
@@ -1685,11 +1691,10 @@ impl Source for SqlServerSource {
                         events.len(),
                         next.describe()
                     );
-                    self.pending_unreadable = events
-                        .iter()
-                        .filter(|e| e.raw.contains("\"unreadable\":["))
-                        .count() as u64;
-                    self.pending = Some(next);
+                    let staged = Staged { next, events };
+                    staged.stage(&self.cfg.state_path, &self.cursor)?;
+                    let events = staged.events.clone();
+                    self.pending = Some(staged);
                     return Ok(Some(events));
                 }
                 Err(msg) => self.failed(&msg).await,
@@ -1698,10 +1703,15 @@ impl Source for SqlServerSource {
     }
 
     fn commit(&mut self) -> Result<(), SourceError> {
-        if let Some(next) = self.pending.take() {
-            next.save(&self.cfg.state_path)?;
-            self.cursor = next;
-            let unreadable = std::mem::take(&mut self.pending_unreadable);
+        if let Some(staged) = &self.pending {
+            staged.commit(&self.cfg.state_path)?;
+            let unreadable = staged
+                .events
+                .iter()
+                .filter(|e| e.raw.contains("\"unreadable\":["))
+                .count() as u64;
+            self.cursor = staged.next.clone();
+            self.pending = None;
             if let (Some(health), true) = (&self.health, unreadable > 0) {
                 let now = chrono::DateTime::from_timestamp_millis(crate::logs::now_unix_ms())
                     .unwrap_or_default()
@@ -1717,6 +1727,7 @@ impl Source for SqlServerSource {
 mod tests {
     use super::*;
     use crate::pb::AuditEvent;
+    use crate::sqlserver_cursor::pending_path;
     use crate::sqlserver_map::{category_selected, classify};
     use crate::sqlserver_paging::{settle, Page};
     use chrono::NaiveDate;
@@ -1861,6 +1872,58 @@ mod tests {
         );
         assert_eq!(split_pattern("*.sqlaudit"), None);
         assert_eq!(split_pattern("D:\\Audit\\"), None);
+    }
+
+    #[tokio::test]
+    async fn a_batch_out_when_the_process_stopped_goes_out_again_unread() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("s.cursor");
+        let committed = Cursor {
+            sequence: 5,
+            ..Cursor::default()
+        };
+        committed.save(&state).unwrap();
+        let staged = Staged {
+            next: Cursor {
+                sequence: 6,
+                server_names: vec!["SRV".into()],
+                ..Cursor::default()
+            },
+            events: vec![AuditEvent {
+                id: "i-6".into(),
+                sequence_no: 6,
+                ..Default::default()
+            }],
+        };
+        staged.stage(&state, &committed).unwrap();
+        // The numbers are used from here on, whatever happens to the batch.
+        assert_eq!(Cursor::load(&state).unwrap().sequence, 6);
+
+        // Twice: nothing is committed yet. No SQL Server is reachable.
+        for _ in 0..2 {
+            let mut s = source(dir.path(), CONN).unwrap();
+            let next = tokio::time::timeout(Duration::from_secs(5), s.next_batch());
+            assert_eq!(next.await.unwrap().unwrap(), Some(staged.events.clone()));
+        }
+        let mut s = source(dir.path(), CONN).unwrap();
+        s.commit().unwrap();
+        assert_eq!(Cursor::load(&state).unwrap(), staged.next);
+        assert!(!pending_path(&state).exists());
+        assert!(source(dir.path(), CONN).unwrap().pending.is_none());
+
+        // A damaged batch file is dropped; its numbers stay used.
+        staged.stage(&state, &committed).unwrap();
+        std::fs::write(pending_path(&state), b"torn").unwrap();
+        let s = source(dir.path(), CONN).unwrap();
+        assert!(s.pending.is_none() && s.cursor.sequence == 6);
+        // One older than what was saved since is not sent again.
+        staged.stage(&state, &committed).unwrap();
+        let later = Cursor {
+            sequence: 9,
+            ..Cursor::default()
+        };
+        later.save(&state).unwrap();
+        assert!(source(dir.path(), CONN).unwrap().pending.is_none());
     }
 
     #[test]
@@ -2268,10 +2331,12 @@ mod tests {
         let mut s = source(dir.path(), CONN).unwrap();
         s.commit().unwrap();
         assert!(!dir.path().join("s.cursor").exists());
-        s.pending = Some(Cursor {
-            last: None,
-            sequence: 5,
-            ..Cursor::default()
+        s.pending = Some(Staged {
+            next: Cursor {
+                sequence: 5,
+                ..Cursor::default()
+            },
+            events: Vec::new(),
         });
         s.commit().unwrap();
         assert_eq!(

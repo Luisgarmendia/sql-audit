@@ -1,7 +1,9 @@
 //! Persisted read position of the SQL Server source (S8: restarts never re-emit or skip).
 
+use crate::pb::AuditEvent;
 use crate::source::SourceError;
 use chrono::NaiveDateTime;
+use prost::Message;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -206,7 +208,11 @@ impl Cursor {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(SourceError::Read(format!("reading cursor file: {e}"))),
         };
-        let stored: Stored = serde_json::from_str(&text)
+        Self::from_bytes(text.as_bytes())
+    }
+
+    fn from_bytes(bytes: &[u8]) -> Result<Self, SourceError> {
+        let stored: Stored = serde_json::from_slice(bytes)
             .map_err(|e| SourceError::Read(format!("corrupt cursor file: {e}")))?;
         let last = match stored.event_time {
             Some(t) => Some(Position {
@@ -245,6 +251,10 @@ impl Cursor {
 
     /// Writes the cursor atomically (temp file + rename).
     pub fn save(&self, path: &Path) -> Result<(), SourceError> {
+        write_durably(path, &self.to_bytes()?)
+    }
+
+    fn to_bytes(&self) -> Result<Vec<u8>, SourceError> {
         let stored = Stored {
             event_time: self
                 .last
@@ -272,18 +282,135 @@ impl Cursor {
                 )
             }),
         };
-        let body = serde_json::to_vec(&stored)
-            .map_err(|e| SourceError::Read(format!("encoding cursor: {e}")))?;
-        let mut tmp: PathBuf = path.to_path_buf();
-        let mut name = tmp
-            .file_name()
-            .map(|n| n.to_os_string())
-            .unwrap_or_default();
-        name.push(".tmp");
-        tmp.set_file_name(name);
-        std::fs::write(&tmp, body)
-            .and_then(|()| std::fs::rename(&tmp, path))
-            .map_err(|e| SourceError::Read(format!("writing cursor file: {e}")))
+        serde_json::to_vec(&stored).map_err(|e| SourceError::Read(format!("encoding cursor: {e}")))
+    }
+}
+
+/// Writes `path` whole or not at all, and only returns once it is on disk.
+fn write_durably(path: &Path, body: &[u8]) -> Result<(), SourceError> {
+    use std::io::Write;
+    let tmp = beside(path, ".tmp");
+    let write = || -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(body)?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, path)?;
+        #[cfg(unix)]
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::File::open(dir)?.sync_all()?;
+        }
+        Ok(())
+    };
+    write().map_err(|e| SourceError::Read(format!("writing {}: {e}", path.display())))
+}
+
+fn beside(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// A numbered batch and the position after it, kept on disk from before the
+/// batch leaves the source until that position is saved. After a crash the same
+/// batch is sent again, so a sequence number never goes to another row: the
+/// files are not read again, whatever changed in them or in the rules.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Staged {
+    pub next: Cursor,
+    pub events: Vec<AuditEvent>,
+}
+
+/// Where the batch of the cursor file `state_path` is kept.
+pub(crate) fn pending_path(state_path: &Path) -> PathBuf {
+    beside(state_path, ".pending")
+}
+
+fn checksum(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+impl Staged {
+    /// Call before handing the batch out. `committed` is the saved position,
+    /// which also gets the numbers marked as used: whatever becomes of the
+    /// batch file (disk fault, an older agent after a rollback), they are not
+    /// given again.
+    pub fn stage(&self, state_path: &Path, committed: &Cursor) -> Result<(), SourceError> {
+        let position = self.next.to_bytes()?;
+        let mut body = (position.len() as u64).to_le_bytes().to_vec();
+        body.extend(position);
+        for event in &self.events {
+            body.extend(event.encode_length_delimited_to_vec());
+        }
+        body.extend(checksum(&body).to_le_bytes());
+        write_durably(&pending_path(state_path), &body)?;
+        Cursor {
+            sequence: self.next.sequence,
+            ..committed.clone()
+        }
+        .save(state_path)
+    }
+
+    /// Call once the batch is durably buffered.
+    pub fn commit(&self, state_path: &Path) -> Result<(), SourceError> {
+        self.next.save(state_path)?;
+        discard(state_path)
+    }
+
+    /// The batch that was out when the process stopped, if its position was not
+    /// saved yet. `cursor` is the saved one.
+    pub fn recover(state_path: &Path, cursor: &Cursor) -> Result<Option<Self>, SourceError> {
+        let path = pending_path(state_path);
+        let body = match std::fs::read(&path) {
+            Ok(body) => body,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => {
+                return Err(SourceError::Read(format!(
+                    "reading {}: {e}",
+                    path.display()
+                )))
+            }
+        };
+        let staged = Self::decode(&body);
+        // Saved already, or older than a later batch: nothing to send again.
+        let needed = staged.filter(|s| s.next != *cursor && s.next.sequence >= cursor.sequence);
+        if needed.is_none() {
+            discard(state_path)?;
+        }
+        Ok(needed)
+    }
+
+    /// `None` when the file is not whole.
+    fn decode(body: &[u8]) -> Option<Self> {
+        let (body, sum) = body.split_at(body.len().checked_sub(8)?);
+        if checksum(body).to_le_bytes() != sum {
+            tracing::warn!(
+                "the pending batch file is damaged; its rows are read again with new numbers"
+            );
+            return None;
+        }
+        let length = u64::from_le_bytes(body.get(..8)?.try_into().ok()?);
+        let end = usize::try_from(length).ok()?.checked_add(8)?;
+        let next = Cursor::from_bytes(body.get(8..end)?).ok()?;
+        let mut rest = body.get(end..)?;
+        let mut events = Vec::new();
+        while !rest.is_empty() {
+            events.push(AuditEvent::decode_length_delimited(&mut rest).ok()?);
+        }
+        Some(Self { next, events })
+    }
+}
+
+/// Removes the pending batch.
+pub(crate) fn discard(state_path: &Path) -> Result<(), SourceError> {
+    let path = pending_path(state_path);
+    match std::fs::remove_file(&path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(SourceError::Read(format!(
+            "removing {}: {e}",
+            path.display()
+        ))),
+        _ => Ok(()),
     }
 }
 

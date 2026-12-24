@@ -146,10 +146,34 @@ SQL, without the permission, or when the listing is empty, the whole path is rea
 one position as before (and then **each audit needs its own folder**: records appended
 to an older file are not read).
 
+At most 64 files that no audit writes are identified, and 64 read, per poll.
+
+### A sequence number belongs to one row
+
+controld keeps the first event of an id, so a number must never go to a second row.
+Before a batch leaves the source it is written, with the position after it, to
+`<cursor file>.pending` (synced, then renamed), and its numbers are marked used in the
+cursor file. After a crash that same batch is sent again without reading the files, so
+files that grew, vanished or became unreadable, and changed exclusions or categories,
+cannot move a number to another row. A row excluded after its batch was written is still
+sent. The batch file is removed when the position is saved; a damaged one (disk fault) is
+dropped, and its rows are read again under new numbers (sent twice, never lost).
+
+One duplicate remains possible: a row that could not be read in full and reads whole
+while its block is still the last one is sent again under a new number.
+
 **Cursor files of older versions** are read: files whose name is older than the file of
 their position count as already read (one still being written is read for what is newer
 than that position), and the rest are read from the position on. Nothing already sent is
-sent again. Rows an older agent skipped stay skipped.
+sent again, with one exception below. Rows an older agent skipped stay skipped.
+
+**Upgrading from 0.1.43 with two audits in one folder while it is behind** sends rows
+twice. 0.1.43 had read the older, still written file up to the moment it moved on to the
+newer one, and saved nothing that says when that was. The new agent reads that file for
+everything newer than the last row delivered, so these are sent again: its rows newer
+than that row and written before 0.1.43 moved on (as many as the backlog; a few or none
+when the agent was up to date). Its rows older than that row that 0.1.43 never read stay
+unread. **Upgrade when the agent is up to date** (`sql poll idle` in its log).
 
 **Rolling back** to 0.1.43 or 0.1.42 sends nothing again: the cursor file also keeps the
 newest record delivered, and the older agent starts after it. Records older than that in
