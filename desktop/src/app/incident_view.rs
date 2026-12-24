@@ -7,7 +7,6 @@ use super::*;
 use crate::api::{
     EventsResponse, IncidentBreakdown, IncidentDetail, IncidentRange, IncidentRule, SeriesPoint,
 };
-use crate::noise;
 
 /// Chips of the incident group, in the rule's `group_by` order and then any
 /// other key alphabetically.
@@ -141,15 +140,75 @@ pub(super) fn incident_audit_filters(
     filters
 }
 
-/// Group values the noise exclusion flow can take, as `(noise field, value)`.
-pub(super) fn exclusion_targets(group: &BTreeMap<String, String>) -> Vec<(&'static str, String)> {
-    ["principal", "client_host", "action"]
-        .into_iter()
-        .filter_map(|field| {
-            let value = group.get(field).filter(|value| !value.is_empty())?;
-            Some((field, value.clone()))
-        })
-        .collect()
+/// Every value known about an incident for the rule form, as
+/// `(field, value, ticked)`: the group values ticked, the rest not.
+pub(super) fn incident_choices(
+    group: &BTreeMap<String, String>,
+    breakdown: Option<&IncidentBreakdown>,
+    events: &[Event],
+) -> Vec<(&'static str, String, bool)> {
+    let mut out: Vec<(&'static str, String, bool)> = Vec::new();
+    let mut offer = |field: &'static str, value: &str, ticked: bool| {
+        if !value.is_empty() && !out.iter().any(|(f, v, _)| *f == field && v == value) {
+            out.push((field, value.to_string(), ticked));
+        }
+    };
+    for (key, field) in [
+        ("principal", "principal"),
+        ("client_host", "client_host"),
+        ("action", "action"),
+        ("database_name", "database"),
+    ] {
+        if let Some(value) = group.get(key) {
+            offer(field, value, true);
+        }
+    }
+    if let Some(tops) = breakdown.map(|breakdown| &breakdown.tops) {
+        for (field, items) in [
+            ("principal", &tops.principals),
+            ("database", &tops.databases),
+            ("client_host", &tops.client_hosts),
+            ("action", &tops.actions),
+            ("object", &tops.objects),
+        ] {
+            for item in items {
+                offer(field, &item.value, false);
+            }
+        }
+    }
+    for event in events {
+        if let Some(value) = &event.application_name {
+            offer("application", value, false);
+        }
+    }
+    out
+}
+
+/// The instance an incident belongs to, or `None` when it cannot be told.
+pub(super) fn incident_instance(
+    group: &BTreeMap<String, String>,
+    filtered: Option<&str>,
+    events: &[Event],
+) -> Option<String> {
+    let named = group
+        .get("instance_id")
+        .map(String::as_str)
+        .filter(|id| !id.is_empty())
+        .or(filtered.filter(|id| !id.is_empty()));
+    if let Some(id) = named {
+        return Some(id.to_string());
+    }
+    let mut seen: Vec<&str> = events
+        .iter()
+        .map(|event| event.instance_id.as_str())
+        .filter(|id| !id.is_empty())
+        .collect();
+    seen.sort_unstable();
+    seen.dedup();
+    match seen[..] {
+        [only] => Some(only.to_string()),
+        _ => None,
+    }
 }
 
 // ---- panel state ---------------------------------------------------------
@@ -448,19 +507,33 @@ impl ControlPlane {
         );
     }
 
-    /// Noise exclusion of one group value: the Noise view opens with the
-    /// confirmation (and its impact preview) already prepared.
-    fn exclude_incident_value(
-        &mut self,
-        field: &'static str,
-        value: String,
-        cx: &mut Context<Self>,
-    ) {
+    /// "Excluir…" on an incident: the rule form opens with what is known
+    /// about it, scoped to its instance.
+    fn exclude_incident(&mut self, cx: &mut Context<Self>) {
         if self.deny_viewer(cx) {
             return;
         }
-        self.set_view(View::Noise, cx);
-        self.begin_exclude(field, value, cx);
+        let Some(panel) = self.incident_panel.as_ref() else {
+            return;
+        };
+        let Some(detail) = panel.detail() else {
+            return;
+        };
+        let breakdown = match &panel.breakdown {
+            Load::Ready(breakdown) => Some(breakdown),
+            _ => None,
+        };
+        let events = match &panel.events {
+            Load::Ready(events) => events.items.as_slice(),
+            _ => &[],
+        };
+        let choices = incident_choices(&detail.group, breakdown, events);
+        let instance = incident_instance(
+            &detail.group,
+            detail.rule.filter.plain_text("instance").as_deref(),
+            events,
+        );
+        self.exclude_choices(&choices, instance, cx);
     }
 
     pub(super) fn edit_incident_rule(&mut self, cx: &mut Context<Self>) {
@@ -841,10 +914,6 @@ impl ControlPlane {
 
     fn render_incident_actions(&self, panel: &IncidentPanel, cx: &mut Context<Self>) -> Div {
         let can = self.can_mutate();
-        let targets = panel
-            .detail()
-            .map(|detail| exclusion_targets(&detail.group))
-            .unwrap_or_default();
         let mut row = div()
             .flex()
             .flex_wrap()
@@ -879,21 +948,10 @@ impl ControlPlane {
                 })),
             );
         }
-        for (field, value) in targets {
-            let label = format!(
-                "Excluir {} del ruido",
-                noise::field_label(field).to_lowercase()
-            );
+        if panel.detail().is_some() {
             row = row.child(
-                gated_button(
-                    can,
-                    SharedString::from(format!("incident-exclude-{field}")),
-                    label,
-                    theme().warn,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.exclude_incident_value(field, value.clone(), cx);
-                })),
+                gated_button(can, "incident-exclude", "Excluir…", theme().warn)
+                    .on_click(cx.listener(|this, _, _, cx| this.exclude_incident(cx))),
             );
         }
         row.child(
@@ -1471,19 +1529,35 @@ mod tests {
     }
 
     #[test]
-    fn exclusion_targets_prefill_principal_host_and_action_only() {
+    fn incident_offers_every_known_value_with_the_group_ticked() {
         let group = group(&[
             ("action", "LOGIN_FAILED"),
             ("instance_id", "srv1"),
             ("principal", "sa"),
             ("client_host", ""),
         ]);
+        let breakdown: IncidentBreakdown = serde_json::from_str(
+            r#"{"tops":{"principals":[{"value":"sa"},{"value":"bob"}],"databases":[{"value":"Sales"}]}}"#,
+        )
+        .unwrap();
         assert_eq!(
-            exclusion_targets(&group),
+            incident_choices(&group, Some(&breakdown), &[]),
             [
-                ("principal", "sa".to_string()),
-                ("action", "LOGIN_FAILED".to_string())
+                ("principal", "sa".to_string(), true),
+                ("action", "LOGIN_FAILED".to_string(), true),
+                ("principal", "bob".to_string(), false),
+                ("database", "Sales".to_string(), false),
             ]
         );
+        assert_eq!(
+            incident_instance(&group, Some("other"), &[]).as_deref(),
+            Some("srv1")
+        );
+        let none = BTreeMap::new();
+        assert_eq!(
+            incident_instance(&none, Some("other"), &[]).as_deref(),
+            Some("other")
+        );
+        assert_eq!(incident_instance(&none, None, &[]), None);
     }
 }

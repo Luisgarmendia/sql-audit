@@ -534,6 +534,89 @@ pub fn event_values(event: &Event) -> Vec<(&'static str, String)> {
         .collect()
 }
 
+/// Said wherever a write is asked for without a preview answer to show.
+pub const UNKNOWN_EFFECT: &str =
+    "No se conoce el efecto de esta regla: la vista previa falló o aún no ha respondido.";
+
+/// A write confirmed outside the rule form: both add exclusions.
+pub enum PendingWrite {
+    /// One-click exclusion of one value.
+    Exclude {
+        field: &'static str,
+        value: String,
+        instance: Option<String>,
+    },
+    /// Enabling a disabled rule again.
+    Enable(Box<ExclusionRule>),
+}
+
+pub struct Pending {
+    pub write: PendingWrite,
+    pub preview: PreviewState,
+    pub seq: u64,
+    /// The unknown effect was said; the next confirm writes.
+    pub confirming: bool,
+}
+
+/// The request a confirmed [`Pending`] sends.
+#[derive(Debug, PartialEq)]
+pub enum Write {
+    Create(Value),
+    Enable(String),
+}
+
+impl Pending {
+    /// The confirmation and the preview request that must go with it.
+    pub fn new(write: PendingWrite, seq: u64, range: DashRange) -> Result<(Self, Value), String> {
+        let pending = Self {
+            write,
+            preview: PreviewState::Loading,
+            seq,
+            confirming: false,
+        };
+        let body = preview_body(&pending.conditions(), pending.instance(), range)?;
+        Ok((pending, body))
+    }
+
+    pub fn conditions(&self) -> Vec<Condition> {
+        match &self.write {
+            PendingWrite::Exclude { field, value, .. } => vec![Condition {
+                field: field.to_string(),
+                pattern: exact_pattern(value),
+            }],
+            PendingWrite::Enable(rule) => rule.all_conditions(),
+        }
+    }
+
+    pub fn instance(&self) -> Option<&str> {
+        match &self.write {
+            PendingWrite::Exclude { instance, .. } => instance.as_deref(),
+            PendingWrite::Enable(rule) => rule.instance_id.as_deref(),
+        }
+    }
+
+    pub fn apply_preview(&mut self, seq: u64, state: PreviewState) {
+        if self.seq == seq {
+            self.preview = state;
+            self.confirming = false;
+        }
+    }
+
+    /// What to send now; `None` when this confirm only warned.
+    pub fn confirm(&mut self) -> Result<Option<Write>, String> {
+        if !matches!(self.preview, PreviewState::Ready(_)) && !self.confirming {
+            self.confirming = true;
+            return Ok(None);
+        }
+        Ok(Some(match &self.write {
+            PendingWrite::Exclude { .. } => {
+                Write::Create(create_body(self.instance(), &self.conditions(), "")?)
+            }
+            PendingWrite::Enable(rule) => Write::Enable(rule.id.clone()),
+        }))
+    }
+}
+
 pub enum PreviewState {
     Loading,
     Ready(Preview),
@@ -568,6 +651,10 @@ pub struct Draft {
     pub preview: Option<PreviewState>,
     pub seq: u64,
     pub confirm: Vec<String>,
+    /// Window the preview looks at, when it is not the view's.
+    pub range: Option<DashRange>,
+    /// The incident it comes from names no instance.
+    pub unscoped_incident: bool,
 }
 
 pub const ALL_INSTANCES: &str = "todas las instancias";
@@ -609,6 +696,8 @@ impl Draft {
             preview: None,
             seq: 0,
             confirm: Vec::new(),
+            range: None,
+            unscoped_incident: false,
         }
     }
 
@@ -632,16 +721,29 @@ impl Draft {
         scopes: Vec<String>,
         scope: Option<&str>,
     ) -> Self {
-        let rows = values
+        let choices: Vec<_> = values
             .iter()
             .map(|(field, value)| {
                 let ticked = matches!(*field, "principal" | "database");
-                (*field, exact_pattern(value), Some(ticked))
+                (*field, value.clone(), ticked)
             })
+            .collect();
+        Self::from_choices(&choices, scopes, scope)
+    }
+
+    /// Known values as a tick list of `(field, value, ticked)`.
+    pub fn from_choices(
+        choices: &[(&'static str, String, bool)],
+        scopes: Vec<String>,
+        scope: Option<&str>,
+    ) -> Self {
+        let rows = choices
+            .iter()
+            .map(|(field, value, ticked)| (*field, exact_pattern(value), Some(*ticked)))
             .collect();
         let mut draft = Self::build(rows, scopes, scope.unwrap_or(ALL_INSTANCES), "");
         // Each value belongs to its field: only the tick can change.
-        for field in draft.form.fields.iter_mut().step_by(2).take(values.len()) {
+        for field in draft.form.fields.iter_mut().step_by(2).take(choices.len()) {
             field.choices = vec![field.value.clone()];
         }
         draft.form.set_active(1);
@@ -674,11 +776,22 @@ impl Draft {
         self.rows.get(row).and_then(|row| row.tick)
     }
 
+    /// Two values of one field can never both match, so ticking one unticks
+    /// the rest.
     pub fn toggle_tick(&mut self, row: usize) {
-        if let Some(tick) = self.rows.get_mut(row).and_then(|row| row.tick.as_mut()) {
-            *tick = !*tick;
-            self.confirm.clear();
+        let Some(on) = self.tick(row).map(|tick| !tick) else {
+            return;
+        };
+        if on {
+            let field = self.form.value(row * 2).to_string();
+            for (index, other) in self.rows.iter_mut().enumerate() {
+                if other.tick == Some(true) && self.form.value(index * 2) == field {
+                    other.tick = Some(false);
+                }
+            }
         }
+        self.rows[row].tick = Some(on);
+        self.confirm.clear();
     }
 
     pub fn add_condition(&mut self) {
@@ -752,6 +865,7 @@ impl Draft {
     pub fn request_preview(&mut self, seq: u64, range: DashRange) -> Option<Value> {
         self.seq = seq;
         self.confirm.clear();
+        let range = self.range.unwrap_or(range);
         let body = self
             .conditions()
             .and_then(|c| preview_body(&c, self.instance().as_deref(), range))
@@ -764,6 +878,7 @@ impl Draft {
     pub fn apply_preview(&mut self, seq: u64, state: PreviewState) {
         if self.seq == seq && self.preview.is_some() {
             self.preview = Some(state);
+            self.confirm.clear();
         }
     }
 
@@ -774,10 +889,7 @@ impl Draft {
         }
         let notices = match &self.preview {
             Some(PreviewState::Ready(preview)) => preview.notices(),
-            Some(PreviewState::Failed(message)) => vec![format!(
-                "No se pudo comprobar el impacto de la regla: {message}"
-            )],
-            _ => return Err("Espera a la vista previa antes de guardar".to_string()),
+            _ => vec![UNKNOWN_EFFECT.to_string()],
         };
         if !notices.is_empty() && self.confirm != notices {
             self.confirm = notices.clone();
@@ -1274,6 +1386,67 @@ mod combined_tests {
     }
 
     #[test]
+    fn confirming_without_a_preview_answer_warns_first() {
+        let exclude = || PendingWrite::Exclude {
+            field: "principal",
+            value: "a*".into(),
+            instance: Some("sql-01".into()),
+        };
+        let (mut pending, preview) = Pending::new(exclude(), 1, DashRange::Last24h).unwrap();
+        assert_eq!(
+            preview,
+            json!({"conditions":[{"field":"principal","pattern":"a[*]"}],"range":"24h","instance_id":"sql-01"})
+        );
+        assert_eq!(pending.confirm().unwrap(), None);
+        // The answer arrives: what was accepted blind no longer counts.
+        pending.apply_preview(1, PreviewState::Failed("x".into()));
+        assert_eq!(pending.confirm().unwrap(), None);
+        assert!(matches!(pending.confirm().unwrap(), Some(Write::Create(_))));
+        let (mut pending, _) = Pending::new(exclude(), 2, DashRange::Last24h).unwrap();
+        pending.apply_preview(1, ready("{}"));
+        assert_eq!(pending.confirm().unwrap(), None);
+        pending.apply_preview(2, ready("{}"));
+        assert!(matches!(pending.confirm().unwrap(), Some(Write::Create(_))));
+    }
+
+    #[test]
+    fn enabling_a_rule_previews_all_its_conditions_first() {
+        let rule = parse_rules(
+            br#"[{"id":"r1","instance_id":"sql-01","scope":"instance","conditions":[
+                {"field":"principal","pattern":"sa"},{"field":"database","pattern":"d"}]}]"#,
+        )
+        .unwrap()
+        .remove(0);
+        let write = PendingWrite::Enable(Box::new(rule));
+        let (mut pending, preview) = Pending::new(write, 1, DashRange::Last7d).unwrap();
+        assert_eq!(
+            preview,
+            json!({"conditions":[{"field":"principal","pattern":"sa"},{"field":"database","pattern":"d"}],
+                "range":"7d","instance_id":"sql-01"})
+        );
+        assert_eq!(pending.confirm().unwrap(), None);
+        pending.apply_preview(1, ready("{}"));
+        assert_eq!(pending.confirm().unwrap(), Some(Write::Enable("r1".into())));
+    }
+
+    #[test]
+    fn ticking_a_second_value_of_a_field_unticks_the_first() {
+        let choices = [
+            ("principal", "a".to_string(), true),
+            ("database", "d".to_string(), true),
+            ("principal", "b".to_string(), false),
+        ];
+        let mut draft = Draft::from_choices(&choices, scopes(), None);
+        draft.toggle_tick(2);
+        assert_eq!(
+            draft.conditions().unwrap(),
+            [cond("database", "d"), cond("principal", "b")]
+        );
+        draft.toggle_tick(2);
+        assert_eq!(draft.conditions().unwrap(), [cond("database", "d")]);
+    }
+
+    #[test]
     fn keyboard_focus_skips_the_fields_that_cannot_be_edited() {
         fn tab(draft: &mut Draft, shift: bool) -> usize {
             draft.form.handle_key("tab", shift, false, false, || None);
@@ -1335,10 +1508,14 @@ mod combined_tests {
         draft.request_preview(2, DashRange::Last7d).unwrap();
         draft.apply_preview(1, ready(r#"{"matched":9}"#));
         assert!(matches!(draft.preview, Some(PreviewState::Loading)));
+        // A late preview leaves the effect unknown: ask first.
         assert_eq!(
-            draft.save().unwrap_err(),
-            "Espera a la vista previa antes de guardar"
+            draft.save().unwrap(),
+            SaveStep::Confirm(vec![UNKNOWN_EFFECT.to_string()])
         );
+        draft.apply_preview(2, PreviewState::Failed("x".into()));
+        assert!(matches!(draft.save().unwrap(), SaveStep::Confirm(_)));
+        assert!(matches!(draft.save().unwrap(), SaveStep::Send(_)));
         draft.apply_preview(2, ready("{}"));
         assert_eq!(
             draft.save().unwrap(),

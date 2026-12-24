@@ -3,8 +3,8 @@
 use super::*;
 use crate::inputs::{KeyOutcome, MiniForm};
 use crate::noise::{
-    self, Condition, Draft, ExclusionRule, PreviewState, SaveStep, Suggestion, Suggestions,
-    ALL_INSTANCES,
+    self, Condition, Draft, ExclusionRule, Pending, PendingWrite, PreviewState, SaveStep,
+    Suggestion, Suggestions, Write, ALL_INSTANCES,
 };
 use crate::theme::theme;
 
@@ -26,15 +26,6 @@ pub(super) enum NoisePane {
     Rules,
 }
 
-struct PendingExclude {
-    field: &'static str,
-    value: String,
-    pattern: String,
-    instance: Option<String>,
-    preview: PreviewState,
-    seq: u64,
-}
-
 pub(super) struct RuleForm {
     pub(super) draft: Draft,
     scroll: ScrollHandle,
@@ -54,7 +45,7 @@ pub(super) struct NoiseState {
     preview_seq: u64,
     sel_suggestion: usize,
     sel_rule: usize,
-    pending: Option<PendingExclude>,
+    pending: Option<Pending>,
     confirm_delete: Option<String>,
     pub(super) form: Option<RuleForm>,
     scroll_suggestions: ScrollHandle,
@@ -119,6 +110,18 @@ impl NoiseState {
         self.sel_suggestion = self.sel_suggestion.min(suggestions.saturating_sub(1));
         let rules = self.rules.as_ref().map_or(0, Vec::len);
         self.sel_rule = self.sel_rule.min(rules.saturating_sub(1));
+    }
+}
+
+/// What a confirmed write is called in its notices.
+fn pending_label(pending: &Pending) -> String {
+    match &pending.write {
+        PendingWrite::Exclude { field, value, .. } => format!(
+            "{} «{value}» ({})",
+            noise::field_label(field),
+            scope_text(pending.instance())
+        ),
+        PendingWrite::Enable(rule) => short_rule(rule),
     }
 }
 
@@ -335,40 +338,26 @@ impl ControlPlane {
             return;
         }
         self.noise.sel_suggestion = flat_index;
-        self.begin_exclude(field, value, cx);
+        let write = PendingWrite::Exclude {
+            field,
+            value,
+            instance: self.noise.scope.clone(),
+        };
+        self.begin_pending(write, cx);
     }
 
-    /// Starts the confirmation (with its impact preview) to exclude one exact
-    /// value of `field`, from a suggestion row or from an incident group.
-    pub(super) fn begin_exclude(
-        &mut self,
-        field: &'static str,
-        value: String,
-        cx: &mut Context<Self>,
-    ) {
-        let pattern = noise::exact_pattern(&value);
-        let instance = self.noise.scope.clone();
-        let condition = Condition {
-            field: field.to_string(),
-            pattern: pattern.clone(),
-        };
-        let body = match noise::preview_body(&[condition], instance.as_deref(), self.noise.range) {
-            Ok(body) => body,
+    /// Shows the confirmation of a write, with its preview.
+    fn begin_pending(&mut self, write: PendingWrite, cx: &mut Context<Self>) {
+        self.noise.preview_seq = self.noise.preview_seq.wrapping_add(1);
+        let seq = self.noise.preview_seq;
+        let (pending, body) = match Pending::new(write, seq, self.noise.range) {
+            Ok(started) => started,
             Err(message) => {
                 self.transient_notice(message, theme().danger, cx);
                 return;
             }
         };
-        self.noise.preview_seq = self.noise.preview_seq.wrapping_add(1);
-        let seq = self.noise.preview_seq;
-        self.noise.pending = Some(PendingExclude {
-            field,
-            value,
-            pattern,
-            instance,
-            preview: PreviewState::Loading,
-            seq,
-        });
+        self.noise.pending = Some(pending);
         self.notice = None;
         cx.notify();
         self.fetch_preview(body, seq, 0, cx);
@@ -423,7 +412,7 @@ impl ControlPlane {
 
     fn apply_preview(&mut self, seq: u64, state: PreviewState) {
         if let Some(pending) = self.noise.pending.as_mut().filter(|p| p.seq == seq) {
-            pending.preview = state;
+            pending.apply_preview(seq, state);
         } else if let Some(form) = self.noise.form.as_mut() {
             form.draft.apply_preview(seq, state);
         }
@@ -436,40 +425,43 @@ impl ControlPlane {
     }
 
     pub(super) fn confirm_exclude(&mut self, cx: &mut Context<Self>) {
-        let Some(pending) = self.noise.pending.as_ref() else {
+        let Some(pending) = self.noise.pending.as_mut() else {
             return;
         };
-        if matches!(pending.preview, PreviewState::Loading) {
-            return;
-        }
-        let condition = Condition {
-            field: pending.field.to_string(),
-            pattern: pending.pattern.clone(),
-        };
-        let body = match noise::create_body(pending.instance.as_deref(), &[condition], "") {
-            Ok(body) => body,
+        let write = match pending.confirm() {
+            Ok(Some(write)) => write,
+            Ok(None) => {
+                cx.notify();
+                return;
+            }
             Err(message) => {
                 self.noise.pending = None;
                 self.set_notice(message, theme().danger, cx);
                 return;
             }
         };
-        let label = format!(
-            "{} «{}» ({})",
-            noise::field_label(pending.field),
-            pending.value,
-            scope_text(pending.instance.as_deref())
-        );
+        let label = pending_label(pending);
         self.noise.pending = None;
-        self.run_action(
-            format!("Excluyendo {label}…"),
-            move |base, token, tls| {
-                noise::create_rule(base, token, tls, &body)
-                    .map(|_| format!("Excluido {label} · se aplica en ~60 s"))
-                    .map_err(noise::plain_error)
-            },
-            cx,
-        );
+        match write {
+            Write::Create(body) => self.run_action(
+                format!("Excluyendo {label}…"),
+                move |base, token, tls| {
+                    noise::create_rule(base, token, tls, &body)
+                        .map(|_| format!("Excluido {label} · se aplica en ~60 s"))
+                        .map_err(noise::plain_error)
+                },
+                cx,
+            ),
+            Write::Enable(id) => self.run_action(
+                format!("Activando regla {label}…"),
+                move |base, token, tls| {
+                    noise::set_enabled(base, token, tls, &id, true)
+                        .map(|_| format!("Regla activada: {label}."))
+                        .map_err(noise::plain_error)
+                },
+                cx,
+            ),
+        }
     }
 
     /// From the one-click confirmation to the form, to add more criteria.
@@ -477,17 +469,36 @@ impl ControlPlane {
         let Some(pending) = self.noise.pending.take() else {
             return;
         };
-        let condition = Condition {
-            field: pending.field.to_string(),
-            pattern: pending.pattern,
-        };
-        let instance = pending.instance;
+        if !matches!(pending.write, PendingWrite::Exclude { .. }) {
+            cx.notify();
+            return;
+        }
+        let instance = pending.instance().map(str::to_string);
         let mut draft = Draft::new(
-            &[condition],
+            &pending.conditions(),
             self.noise_scopes(instance.as_deref()),
             instance.as_deref(),
         );
         draft.add_condition();
+        self.show_noise_form(draft, cx);
+    }
+
+    /// "Excluir…" on an incident; its events can be older than the view's
+    /// window, so the preview looks at 30 days.
+    pub(super) fn exclude_choices(
+        &mut self,
+        choices: &[(&'static str, String, bool)],
+        instance: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut draft = Draft::from_choices(
+            choices,
+            self.noise_scopes(instance.as_deref()),
+            instance.as_deref(),
+        );
+        draft.range = Some(DashRange::Last30d);
+        draft.unscoped_incident = instance.is_none();
+        self.set_view(View::Noise, cx);
         self.show_noise_form(draft, cx);
     }
 
@@ -518,27 +529,32 @@ impl ControlPlane {
 
     // ---- rules ---------------------------------------------------------
 
+    /// Disabling only narrows what is hidden and goes straight; enabling
+    /// shows the preview and its warnings first.
     fn toggle_noise_rule(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some((id, pattern, enabled)) = self
+        if self.deny_viewer(cx) {
+            return;
+        }
+        let Some(rule) = self
             .noise
             .rules
             .as_ref()
             .and_then(|rules| rules.get(index))
-            .map(|rule| (rule.id.clone(), short_rule(rule), !rule.enabled))
+            .cloned()
         else {
             return;
         };
-        let state = if enabled {
-            "habilitada"
-        } else {
-            "deshabilitada"
-        };
+        if !rule.enabled {
+            self.begin_pending(PendingWrite::Enable(Box::new(rule)), cx);
+            return;
+        }
+        self.noise.pending = None;
+        let (id, label) = (rule.id.clone(), short_rule(&rule));
         self.run_action(
-            format!("Actualizando regla {pattern}…"),
+            format!("Actualizando regla {label}…"),
             move |base, token, tls| {
-                noise::set_enabled(base, token, tls, &id, enabled)
-                    .map(|_| format!("Regla {pattern} {state}"))
-                    .map_err(noise::plain_error)
+                noise::set_enabled(base, token, tls, &id, false)
+                    .map(|_| format!("Regla {label} deshabilitada"))
             },
             cx,
         );
@@ -1563,10 +1579,17 @@ impl ControlPlane {
                 .into_any_element(),
         );
         let scope = self.render_noise_choice(draft, rows * 2, cx).w(px(260.0));
+        let unscoped = draft.unscoped_incident && draft.instance().is_none();
         children.push(
             row_box()
                 .child(label("Ámbito"))
                 .child(scope)
+                .children(unscoped.then(|| {
+                    line(
+                        "La incidencia no indica una instancia: la regla se aplicará a TODAS las instancias.".to_string(),
+                        theme().warn,
+                    )
+                }))
                 .into_any_element(),
         );
         children.push(
@@ -1651,6 +1674,15 @@ impl ControlPlane {
                 .max_h(px(90.0))
                 .overflow_y_scroll()
                 .children(
+                    matches!(draft.preview, Some(PreviewState::Ready(_))).then(|| {
+                        line(
+                            "Esta regla tiene advertencias. Revísalas antes de guardar."
+                                .to_string(),
+                            theme().warn,
+                        )
+                    }),
+                )
+                .children(
                     draft
                         .confirm
                         .iter()
@@ -1713,52 +1745,70 @@ impl ControlPlane {
                             .on_click(cx.listener(|this, _, _, cx| this.close_noise_form(cx))),
                     )
                     .child(line(
-                        format!("Vista previa de {} · no es retroactivo", self.noise.range.key()),
+                        format!(
+                            "Vista previa de {} · no es retroactivo",
+                            draft.range.unwrap_or(self.noise.range).key()
+                        ),
                         theme().faint,
                     )),
             )
     }
 
-    /// The confirm line shown in the notice area while an exclusion waits.
+    /// The confirm line shown in the notice area while a write waits.
     pub(super) fn render_pending_exclude(&self, cx: &mut Context<Self>) -> Option<Div> {
         let pending = self.noise.pending.as_ref()?;
-        let (impact, color, ready, notices) = match &pending.preview {
+        let enabling = matches!(pending.write, PendingWrite::Enable(_));
+        let (impact, color, notices) = match &pending.preview {
             PreviewState::Loading => (
                 "comprobando impacto…".to_string(),
                 theme().accent,
-                false,
                 Vec::new(),
             ),
             PreviewState::Failed(message) => (
                 format!("error de vista previa: {message}"),
                 theme().warn,
-                true,
                 Vec::new(),
             ),
-            PreviewState::Ready(preview) => (preview.line(), theme().warn, true, preview.notices()),
+            PreviewState::Ready(preview) => (preview.line(), theme().warn, preview.notices()),
         };
-        let mut confirm = action_button(
-            "noise-confirm-exclude",
-            if !notices.is_empty() {
-                "Excluir de todos modos (Enter)"
-            } else {
-                "Confirmar (Enter)"
-            },
-            if ready {
-                theme().success
-            } else {
-                theme().faint
-            },
-        );
-        if ready {
-            confirm = confirm.on_click(cx.listener(|this, _, _, cx| this.confirm_exclude(cx)));
-        }
+        let anyway = pending.confirming || !notices.is_empty();
+        let button = match (enabling, anyway) {
+            (false, false) => "Confirmar (Enter)",
+            (false, true) => "Excluir de todos modos (Enter)",
+            (true, false) => "Activar (Enter)",
+            (true, true) => "Activar de todos modos (Enter)",
+        };
+        let what = match &pending.write {
+            PendingWrite::Exclude { field, value, .. } => {
+                format!("Excluir {} «{value}»", noise::field_label(field))
+            }
+            PendingWrite::Enable(rule) => format!("¿Activar la regla “{}”?", short_rule(rule)),
+        };
+        let forge = pending.conditions().iter().any(|c| c.field == "host_name");
         let warning = |text: String| {
             div()
                 .whitespace_normal()
                 .text_color(rgb(theme().warn))
                 .child(text)
         };
+        let mut buttons = div().flex().items_center().gap(px(8.0)).child(
+            action_button("noise-confirm-exclude", button, theme().success)
+                .on_click(cx.listener(|this, _, _, cx| this.confirm_exclude(cx))),
+        );
+        if !enabling {
+            buttons = buttons.child(
+                action_button(
+                    "noise-refine-exclude",
+                    "Añadir criterios… (a)",
+                    theme().text,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.refine_exclude(cx))),
+            );
+        }
+        buttons = buttons.child(
+            action_button("noise-cancel-exclude", "Cancelar (Esc)", theme().muted)
+                .on_click(cx.listener(|this, _, _, cx| this.cancel_exclude(cx))),
+        );
         Some(
             div()
                 .flex()
@@ -1771,12 +1821,10 @@ impl ControlPlane {
                 .border_color(rgb(theme().line))
                 .text_size(px(11.0))
                 .child(div().whitespace_normal().text_color(rgb(color)).child(format!(
-                    "Excluir {} «{}» en {}: {impact} · los eventos excluidos no se guardan y no se pueden recuperar",
-                    noise::field_label(pending.field),
-                    pending.value,
-                    scope_text(pending.instance.as_deref()),
+                    "{what} en {}: {impact} · los eventos excluidos no se guardan y no se pueden recuperar",
+                    scope_text(pending.instance()),
                 )))
-                .children((pending.field == "host_name").then(|| {
+                .children(forge.then(|| {
                     warning(
                         "El nombre de máquina lo envía el programa cliente y se puede falsificar: no lo uses como único criterio para una cuenta de confianza."
                             .to_string(),
@@ -1787,29 +1835,12 @@ impl ControlPlane {
                         .into_iter()
                         .map(|notice| warning(format!("⚠ {notice}"))),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(confirm)
-                        .child(
-                            action_button(
-                                "noise-refine-exclude",
-                                "Añadir criterios… (a)",
-                                theme().text,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| this.refine_exclude(cx))),
-                        )
-                        .child(
-                            action_button(
-                                "noise-cancel-exclude",
-                                "Cancelar (Esc)",
-                                theme().muted,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| this.cancel_exclude(cx))),
-                        ),
-                ),
+                .children(
+                    pending
+                        .confirming
+                        .then(|| warning(noise::UNKNOWN_EFFECT.to_string())),
+                )
+                .child(buttons),
         )
     }
 }
