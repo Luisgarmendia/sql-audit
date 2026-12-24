@@ -100,13 +100,43 @@ the control plane re-stamps `received_at` in
 | `success` | `bool` | Whether the action succeeded | `succeeded` | `normalize` |
 | `severity` | `string` | Severity label | Always `info` from the agent | `normalize` |
 | `session_id` | `string` | SQL Server session id | Decimal text, `""` when absent | `normalize` |
-| `sequence_no` | `uint64` | Ordering and dedup key within an instance | Starts at the cursor's sequence; incremented only for emitted events | `sqlserver.rs:build_batch` |
+| `sequence_no` | `uint64` | Ordering and dedup key within an instance | Starts at the cursor's sequence; incremented only for emitted events | `sqlserver_paging.rs:settle` |
 | `raw` | `string` | Original row as JSON | Object with `event_time` (`%Y-%m-%dT%H:%M:%S%.9f`), `action_id`, `class_type`, `succeeded`, `session_id`, `server_principal_name`, `database_name`, `schema_name`, `object_name`, `client_ip`, `statement` (untruncated), `additional_information`, `file_name`, `audit_file_offset`, `sequence_number`; when the server reports them, `sequence_group_id` (lowercase hex) and `connection_id` | `normalize` |
 | `application_name` | `optional string` | Client application | Absent when blank | `normalize` |
 | `statement` | `optional string` | Statement text | At most 12,000 UTF-8 bytes (a full record of 4,000 UTF-16 units), cut on a character boundary, never trimmed; ` [truncated]` appended only when cut; absent when the engine gave none | `normalize` (`truncate_statement`) |
 
 Storage adds the same event to `audit_events` (`store.Event`,
 `control-plane/internal/store/store.go`). Deduplication uses the primary key
+### Reading without losing rows
+
+`fn_get_audit_file(pattern, file, offset)` returns only what follows the block at
+`offset`, and many records share one offset. Passing the offset of the last row read
+skipped the rest of its block (lost rows at every full page, up to 0.1.43).
+
+- The cursor keeps a **resume block**: one that is followed by another block in what was
+  read, so all its rows were delivered. The next read starts after it. The last block is
+  read again on every poll and its delivered rows are recognised by a fingerprint of
+  their content (`done` in the cursor file), so rows added to it later are not lost. A
+  poll that finds the newest blocks holding the same number of records as when nothing
+  was new reads no row: it costs only the block query.
+- Rows are read in position order (file creation time from the file name, file name,
+  offset), not by `event_time`: a record written late with an older time is still read.
+  Events can therefore arrive slightly out of time order.
+- A block larger than a page progresses: a page asks for the delivered rows plus 1,000.
+- **Limitation:** two audits writing at the same time into one path are not supported:
+  give each its own folder. Once the cursor is in the newer file, records appended to the
+  older one are not read.
+
+**Cursor files of older versions** are read: their position becomes a floor, so nothing
+already sent is sent again. Rows an older agent skipped stay skipped.
+
+**Reading again** is an explicit choice, never automatic: create an empty file named
+`<cursor file>.reread` (one per cursor file, beside the buffer) and restart the agent. It
+reads every audit file that still exists. Event identity is `<instance>-<sequence_no>`,
+assigned by the agent, so **every row is stored again as a new event**: duplicates, alarms
+raised again for old events, and events that retention had deleted come back. The cost is
+the whole backlog at 1,000 rows per query, each query scanning what is left of the files.
+
 ### Text is read as bytes; unreadable records
 
 SQL Server cuts values at UTF-16 units, so a column can end in half a surrogate pair.
@@ -122,12 +152,20 @@ A record never blocks the ones after it:
   `raw.unreadable` listing the columns, a statement of `[unreadable audit record: ...]`
   when none could be read, and action `UNREADABLE_RECORD` when the action is unknown.
   Category exclusions of the agent do not drop it.
-- A result the driver cannot decode is read again one row at a time, then only the
-  position and action of the row (`raw.unreadable` is `["record"]`).
+- A read that cannot be decoded is retried on a new connection, like any lost one. Only
+  after it fails three times, always on the same row, while other rows read, is that row
+  read one column at a time: every column that can be read is kept and only the others
+  are listed (`["record"]` when none can). A column that cannot be read is `null` in
+  `raw`: nothing is invented. When `succeeded` or the action is unknown the action is
+  `UNREADABLE_RECORD` (the event's `success` is then `true` if the result is unknown,
+  because the contract has no third value and it must not count as denied).
+- A column that cannot be converted on every row of a page stops the reading and is
+  reported as the path's error: nothing is passed over.
 - Connection, TLS and SQL Server errors (permissions included) are retried as before.
 
-The agent logs each unreadable record and reports their count since it started as the
-audit path's error, which the console shows until the agent restarts.
+The agent logs each unreadable record. For ten minutes after the last one, the path
+reports the count since the agent started as its error; then it clears, so that a later
+problem changes the status again.
 
 ### Split records and connections
 
@@ -199,7 +237,7 @@ therefore count as accepted duplicates rather than errors
 - SQL Server `event_time` has no zone; the agent treats it as UTC
   (`row.event_time.and_utc()`, `sqlserver_map.normalize`).
 - Only emitted events consume a `sequence_no`; rows filtered out by category
-  still advance the cursor position (`sqlserver.rs:build_batch`).
+  still count as delivered (`sqlserver_paging.rs:settle`).
 - `statement` is capped in UTF-8 **bytes**, not characters, and the cut moves
   back to the previous character boundary; the marker is appended after the cap,
   so a truncated statement is at most 12,012 bytes (`truncate_statement`). `raw`
@@ -277,7 +315,7 @@ pairs, and the agent's own connection (`application_name = "SQL Audit Agent"`,
 | Record | Format | Written by |
 |---|---|---|
 | Buffer | Sequence of `u32` little-endian length + protobuf `AuditEvent`; appends fsynced; ack copies the remainder to `.tmp` and renames it over the file | `DiskBuffer::append`, `DiskBuffer::ack` |
-| Cursor | JSON `{event_time, file_name, offset, row_seq, sequence}`; missing file is a fresh cursor, corrupt file is an error; saved with temp file + rename | `Cursor::save`, `Cursor::load` |
+| Cursor | JSON `{version, resume, done, floor, sequence}` plus the last delivered row (`event_time, file_name, offset, row_seq`, which an older agent reads after a rollback); missing file is a fresh cursor, corrupt file is an error; saved with temp file + rename | `Cursor::save`, `Cursor::load` |
 
 A torn record at the tail of the buffer (crash mid-write) is truncated when the
 buffer opens, with a warning (`DiskBuffer::open`).

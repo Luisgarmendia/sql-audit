@@ -65,7 +65,7 @@ Details and failure handling:
   by another poll, an empty page sleeps `POLL_SECONDS` (default 5 s)
   (`SqlServerSource::next_batch`).
 - Rows outside the selected categories still advance the cursor; only emitted
-  events consume a `sequence_no` (`sqlserver.rs:build_batch`). Exclusion rules
+  events consume a `sequence_no` (`sqlserver_paging.rs:settle`). Exclusion rules
   are ANDed into the SQL, so excluded rows never leave SQL Server.
 - Startup never polls without the rules the agent last knew
   (`SharedExclusions::wait_first`, `SqlServerSource::await_first_rules`). The

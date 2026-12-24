@@ -22,10 +22,10 @@ The shared wire contract is documented in [the gRPC audit API](../../api/grpc-au
 ## What it does
 
 - **Collects** SQL Server Audit rows after a persisted cursor: `SqlServerSource`
-  polls `sys.fn_get_audit_file` in cursor order (`event_time`, `file_name`,
-  `audit_file_offset`, `sequence_number`) and skips rows outside the configured
-  categories without losing their position
-  (`agent/crates/agent-core/src/sqlserver.rs:SqlServerSource::next_batch`).
+  polls `sys.fn_get_audit_file` in the order of the files (file creation time,
+  `audit_file_offset`) and skips rows outside the configured categories without
+  losing their position (`agent/crates/agent-core/src/sqlserver_paging.rs`; see
+  [Reading without losing rows](data.md#reading-without-losing-rows)).
   `MockSource` produces synthetic events for development
   (`agent/crates/agent-core/src/mock.rs`).
 - **Normalizes** each row into the canonical `audit.v1.AuditEvent`:

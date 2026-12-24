@@ -23,6 +23,8 @@ use tokio_util::compat::Compat;
 const COLLECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Upper bound of one audit specification collection (many databases).
 const SPEC_COLLECT_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long an unreadable record keeps the path's health in error.
+const UNREADABLE_SHOWN_SECONDS: i64 = 10 * 60;
 /// Longest error text sent to controld.
 const MAX_ERROR_CHARS: usize = 512;
 
@@ -50,6 +52,8 @@ pub struct PathObservation {
     pub error: Option<(Option<i32>, String)>,
     /// Records sent marked as unreadable since the agent started.
     pub unreadable: u64,
+    /// When the last of them was sent.
+    pub unreadable_at: Option<NaiveDateTime>,
 }
 
 /// Per-path poll results, written by the sources and read by the heartbeat.
@@ -76,10 +80,11 @@ impl SharedPollHealth {
     }
 
     /// `count` records of `path` were sent marked as unreadable.
-    pub fn record_unreadable(&self, path: &str, count: u64) {
+    pub fn record_unreadable(&self, path: &str, count: u64, at: NaiveDateTime) {
         let mut map = self.lock();
         let entry = map.entry(path.to_string()).or_default();
         entry.unreadable = entry.unreadable.saturating_add(count);
+        entry.unreadable_at = Some(at);
     }
 
     /// Drops the paths that are no longer read.
@@ -223,11 +228,17 @@ pub fn build_health(
                     error = error.or_else(|| Some((None, truncate(reason))));
                 }
             }
-            if error.is_none() && obs.unreadable > 0 {
+            // Shown for a while, then cleared, so that a later problem changes
+            // the status again and is notified.
+            let recent = obs
+                .unreadable_at
+                .is_some_and(|at| (now - at).num_seconds() < UNREADABLE_SHOWN_SECONDS);
+            if error.is_none() && recent {
                 error = Some((
                     None,
                     format!(
-                        "{} audit record(s) could not be read in full; sent marked as unreadable",
+                        "{} audit record(s) since the agent started could not be read in full; \
+                         sent marked as unreadable",
                         obs.unreadable
                     ),
                 ));
@@ -522,16 +533,22 @@ mod tests {
     #[test]
     fn unreadable_records_stay_counted_in_the_path_health() {
         let health = SharedPollHealth::default();
-        health.record_unreadable("p", 1);
-        health.record_unreadable("p", 2);
+        health.record_unreadable("p", 1, at(9, 0, 0));
+        health.record_unreadable("p", 2, at(10, 0, 0));
         health.record_poll("p", None);
         let observed = health.snapshot();
         let sql = Ok(linux_catalog(&[]));
-        let built = build_health(&observed, &sql, at(10, 0, 0));
+        let built = build_health(&observed, &sql, at(10, 9, 59));
         assert_eq!(
             built[0].last_error_message.as_deref(),
-            Some("3 audit record(s) could not be read in full; sent marked as unreadable")
+            Some(
+                "3 audit record(s) since the agent started could not be read in full; \
+                 sent marked as unreadable"
+            )
         );
+        // Ten clean minutes later the path is healthy again.
+        let built = build_health(&observed, &sql, at(10, 10, 0));
+        assert_eq!(built[0].last_error_message, None);
     }
 
     #[test]
@@ -553,6 +570,7 @@ mod tests {
             newest: Some(at(10, 0, 0)),
             error: None,
             unreadable: 0,
+            unreadable_at: None,
         });
         let health = build_health(&obs, &Ok(catalog()), at(10, 5, 30));
         assert_eq!(health.len(), 1);

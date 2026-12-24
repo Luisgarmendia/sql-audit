@@ -592,7 +592,16 @@ fn unreadable_note(row: &AuditRow) -> Option<String> {
 /// The event id is `<instance_id>-<sequence_no>`, so a replayed row keeps its id.
 pub fn normalize(row: &AuditRow, instance_id: &str, sequence_no: u64) -> AuditEvent {
     let (category, mut action) = classify(row.action_id.as_deref(), row.class_type.as_deref());
-    if row.action_id.is_none() && !row.unreadable.is_empty() {
+    let unknown = |column: &str| {
+        row.unreadable
+            .iter()
+            .any(|c| *c == column || *c == "record")
+    };
+    // Without the action or its result, no rule about either may match it.
+    if unknown("action_id")
+        || unknown("succeeded")
+        || (row.action_id.is_none() && !row.unreadable.is_empty())
+    {
         action = "UNREADABLE_RECORD".into();
     }
     let object_name = match (clean(&row.schema_name), clean(&row.object_name)) {
@@ -674,6 +683,15 @@ pub fn normalize(row: &AuditRow, instance_id: &str, sequence_no: u64) -> AuditEv
             put("unreadable", Some(row.unreadable.clone().into()));
         }
     }
+    // Nothing is stated that was not read: a default value is not a fact.
+    if let Some(fields) = raw.as_object_mut() {
+        let all = unknown("record");
+        for (key, value) in fields.iter_mut() {
+            if key != "unreadable" && (all || row.unreadable.contains(&key.as_str())) {
+                *value = serde_json::Value::Null;
+            }
+        }
+    }
     let utc = row.event_time.and_utc();
     AuditEvent {
         id: event_id(instance_id, sequence_no),
@@ -699,7 +717,9 @@ pub fn normalize(row: &AuditRow, instance_id: &str, sequence_no: u64) -> AuditEv
             .map(truncate_statement)
             .or_else(|| unreadable_note(row)),
         object_name,
-        success: row.succeeded,
+        // The contract has no "unknown": an unread result must not count as
+        // denied. `raw.succeeded` is null and the action UNREADABLE_RECORD.
+        success: row.succeeded || unknown("succeeded"),
         severity: "info".into(),
         session_id: row.session_id.map(|s| s.to_string()).unwrap_or_default(),
         sequence_no,
