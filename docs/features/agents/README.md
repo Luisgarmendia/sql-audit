@@ -85,8 +85,9 @@ evaluation (it is not read as "all categories").
 `SENSITIVITY_CLASSIFICATION_CHANGE_GROUP` (ddl) exists only on SQL Server 2019+: it is required only when the server
 major version is known to be >= 15 and is never extra when present. The control plane does not store the server
 version yet, so today it is never required. The per-database DML specification list is not persisted, so its absence
-cannot be detected. Drift is re-evaluated on every read and every monitor check, and notified on the status
-transition like the rest of health (the monitor message lists the drift reasons).
+cannot be detected. Drift is re-evaluated on every read and every monitor check, and notified like the rest
+of health, on a status change or a new kind of reason (see [Notifications](#notifications); the monitor
+message lists the drift reasons).
 
 `LOGIN_CHANGE_PASSWORD_GROUP` is missing from every installation scripted before it existed, so it is `audit_drift` only
 after the instance has reported it. `ingest.Heartbeat` keeps that memory in the `settings` table, one entry per instance
@@ -111,10 +112,22 @@ schema.
 ## Notifications
 
 `health.Monitor` (`internal/health/monitor.go`, started by `controld` next to the rules
-engine) evaluates every non-revoked agent each 60 s and compares the status with the last one
+engine) evaluates every non-revoked agent each 60 s and compares the result with the last one
 stored in `agent_health_state` (migration `0018_agent_health_state.sql`: `agent_id`, `status`,
-`changed_at`, `notified_at`). One message is sent per change to `warn` or `critical` and one on
-recovery to `ok`; nothing is repeated while the status is unchanged, also across restarts.
+`changed_at`, `notified_at`). One message is sent per change to `warn` or `critical`, one when a
+new kind of problem appears under the same status (marked "nuevo problema"), and one on recovery
+to `ok`; nothing else is repeated, also across restarts.
+
+A kind is a reason `code`: its message, numbers and audit path do not count, and
+`audit_script_outdated` is left out. Kinds accumulate while the agent is not `ok`, also across
+changes between `warn` and `critical`, so one that goes away and comes back is not announced
+again. Recovery to `ok` clears them.
+
+The `status` column holds the status and, when it is not `ok`, `|` and the accumulated codes,
+sorted and separated by commas: `ok`, `critical|audit_disabled,disk_low`. A row without codes
+(written by an earlier version) takes the current ones without sending anything while its status
+is unchanged. `changed_at` is when the status last changed, not when a kind was added.
+
 A first `ok` report is only a baseline and `unknown` never notifies. An agent that is offline
 for 2 to 5 minutes is skipped and keeps its state, so lag being ignored never reads as a
 recovery. Past 5 minutes without a heartbeat it is `critical` (`agent_offline`) and notified once on
@@ -123,7 +136,7 @@ the transition; when heartbeats resume it is evaluated normally (recovery is sen
 `docs/features/notification-channels/README.md`); each enabled channel gets the message, a
 disabled one is skipped and recorded as `suppressed`, and with no channels the state is still
 updated but nothing is sent. Every send is recorded in the delivery history (source `health`,
-source id = agent id). The change is retried on the next check only when every channel failed. The
+source id = agent id). A change or new kind is retried on the next check only when every channel failed. The
 message carries the instance id, status, reasons
 (Spanish) and, when `--public-url` is set, a link `<public-url>/?view=agents`.
 
