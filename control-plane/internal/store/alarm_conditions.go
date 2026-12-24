@@ -295,10 +295,6 @@ func (s *Store) InstancesWithRowCounts(ctx context.Context) (map[string]bool, er
 }
 
 func validateRuleConditions(r AlarmRule) error {
-	if r.Conditional() && r.WindowSeconds > maxConditionalWindowSeconds {
-		return fmt.Errorf("%w: window_seconds must be at most %d for a rule with a condition, got %d",
-			ErrInvalidAlarmRule, maxConditionalWindowSeconds, r.WindowSeconds)
-	}
 	if f := r.AfterFailures; f != nil {
 		if f.Count <= 0 {
 			return fmt.Errorf("%w: after_failures count must be positive, got %d", ErrInvalidAlarmRule, f.Count)
@@ -333,7 +329,7 @@ func optionalJSON[T any](v *T) (any, error) {
 }
 
 // Conditional reports whether the rule has a condition on top of its filter.
-// Such a rule counts each event in one incident only: see CoverIncident.
+// Every rule counts each event in one incident only: see CoverIncident.
 func (r AlarmRule) Conditional() bool {
 	return r.AfterFailures != nil || r.OutsideSchedule != nil || r.FirstSeen != nil || r.RowsOver != nil
 }
@@ -362,18 +358,15 @@ func coveredSQL(incidents string) string {
 		WHERE c.event_id = audit_events.id AND i.rule_id = ? AND ` + incidents + `)`
 }
 
-// notResolvedConds leaves out the events a resolved incident of a conditional
-// rule covers: they never count again. It goes by the stored events, not their
-// times, so an event that arrives late counts.
+// notResolvedConds leaves out the events a resolved incident of the rule
+// covers: they never count again, for any rule. It goes by the stored events,
+// not their times, so an event that arrives late counts.
 func notResolvedConds(r AlarmRule, conds []string, args []any) ([]string, []any) {
-	if !r.Conditional() {
-		return conds, args
-	}
 	return append(conds, "NOT "+coveredSQL("i.status = ?")), append(args, r.ID, IncidentResolved)
 }
 
 // CoverIncident records the events of the group in [from, to) that no resolved
-// incident covers as covered by this one.
+// incident covers as covered by this one. Every alarm rule covers its events.
 func (s *Store) CoverIncident(ctx context.Context, r AlarmRule, incidentID, groupKey string, from, to time.Time) error {
 	conds, args, err := s.groupConditions(ctx, r, groupKey, from, to)
 	if err != nil {

@@ -9,10 +9,10 @@ import (
 	"time"
 )
 
-// maxConditionalWindowSeconds is the widest window of a rule with a condition.
-// An event older than this is outside every range such a rule counts, so its
-// coverage can be removed.
-const maxConditionalWindowSeconds = 7 * 86400
+// maxRuleWindowSeconds is the widest window any rule may have. An event older
+// than this is outside every range a rule counts, so its coverage can be
+// removed (a legacy rule stored with a wider window keeps its own cutoff).
+const maxRuleWindowSeconds = 7 * 86400
 
 // asciiLower folds as SQLite's lower() does.
 func asciiLower(s string) string {
@@ -103,19 +103,22 @@ func (s *Store) PruneCoveredEvents(ctx context.Context, after CoverageCursor, li
 		bound = " AND (c.incident_id, c.event_id) <= (?, ?)"
 		args = append(args, next.IncidentID, next.EventID)
 	}
-	cutoff := now.Add(-maxConditionalWindowSeconds * time.Second).UTC().Format(timeLayout)
+	nowText := now.UTC().Format(timeLayout)
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM alarm_incident_events AS c
 		WHERE (c.incident_id, c.event_id) > (?, ?)`+bound+` AND (
 			NOT EXISTS (SELECT 1 FROM audit_events e WHERE e.id = c.event_id)
-			OR EXISTS (SELECT 1 FROM audit_events e WHERE e.id = c.event_id AND e.occurred_at < ?
-				AND NOT EXISTS (SELECT 1 FROM alarm_incidents own
-					JOIN alarm_incidents o ON o.rule_id = own.rule_id AND o.group_key = own.group_key AND o.id <> own.id
-					JOIN alarm_rules r ON r.id = o.rule_id
-					WHERE own.id = c.incident_id
-						AND substr(e.occurred_at, 1, 19) >= strftime('%Y-%m-%dT%H:%M:%S', substr(o.opened_at, 1, 19),
-							'-' || r.window_seconds || ' seconds')
-						AND (o.closed_at IS NULL OR e.occurred_at < o.closed_at))))`,
-		append(args, cutoff)...); err != nil {
+			OR EXISTS (SELECT 1 FROM audit_events e
+				JOIN alarm_incidents own ON own.id = c.incident_id
+				JOIN alarm_rules r ON r.id = own.rule_id
+				WHERE e.id = c.event_id
+					AND substr(e.occurred_at, 1, 19) < strftime('%Y-%m-%dT%H:%M:%S', substr(?, 1, 19),
+						'-' || max(r.window_seconds, ?) || ' seconds')
+					AND NOT EXISTS (SELECT 1 FROM alarm_incidents o
+						WHERE o.rule_id = own.rule_id AND o.group_key = own.group_key AND o.id <> own.id
+							AND substr(e.occurred_at, 1, 19) >= strftime('%Y-%m-%dT%H:%M:%S', substr(o.opened_at, 1, 19),
+								'-' || r.window_seconds || ' seconds')
+							AND (o.closed_at IS NULL OR e.occurred_at < o.closed_at))))`,
+		append(args, nowText, maxRuleWindowSeconds)...); err != nil {
 		return after, fmt.Errorf("prune covered events: %w", err)
 	}
 	return next, nil

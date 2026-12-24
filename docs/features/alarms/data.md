@@ -15,10 +15,12 @@ status: current
 
 # Data model
 
-The feature owns three tables, `alarm_rules`, `alarm_incidents` and
-`incident_notes` (`control-plane/internal/store/migrations/0001_init.sql:50-74`,
-`0016_incident_activity.sql`), plus a notification-silence column set added
-later (`control-plane/internal/store/migrations/0006_alarm_notifications.sql`). SMTP
+The feature owns four tables, `alarm_rules`, `alarm_incidents`,
+`alarm_incident_events` and `incident_notes`
+(`control-plane/internal/store/migrations/0001_init.sql:50-74`,
+`0016_incident_activity.sql`, `0030_alarm_incident_events.sql`), plus a
+notification-silence column set added later
+(`control-plane/internal/store/migrations/0006_alarm_notifications.sql`). SMTP
 settings live in the generic `settings` key/value table
 (`control-plane/internal/store/settings.go:12-21`).
 
@@ -27,6 +29,7 @@ erDiagram
     alarm_rules ||--o{ alarm_incidents : "rule_id"
     alarm_rules ||--o{ rule_channels : "rule_id (cascade)"
     alarm_incidents ||--o{ incident_notes : "incident_id"
+    alarm_incidents ||--o{ alarm_incident_events : "incident_id"
     alarm_rules {
         TEXT id PK
         TEXT name
@@ -64,6 +67,10 @@ erDiagram
         TEXT text
         TEXT created_at
     }
+    alarm_incident_events {
+        TEXT incident_id PK
+        TEXT event_id PK
+    }
 ```
 
 The foreign keys are enforced (`_pragma=foreign_keys(1)`,
@@ -87,7 +94,7 @@ Nano (`formatTime`, `control-plane/internal/api/handler.go:469`).
 | `alarm_rules.filter` | TEXT NOT NULL | JSON-encoded `AlarmFilter` | see [Alarm filter](#alarm-filter) | `CreateRule`, `UpdateRule` |
 | `alarm_rules.group_by` | TEXT NOT NULL | JSON array of event columns that form a group | at least one of `principal`, `instance_id`, `database_name`, `client_host`, `action` (`groupColumns`, `alarms.go`) | `CreateRule`, `UpdateRule` |
 | `alarm_rules.threshold` | INTEGER NOT NULL, `CHECK (threshold > 0)` | matching events in one group needed to breach | > 0 | `CreateRule`, `UpdateRule` |
-| `alarm_rules.window_seconds` | INTEGER NOT NULL, `CHECK (window_seconds > 0)` | sliding window length | > 0 | `CreateRule`, `UpdateRule` |
+| `alarm_rules.window_seconds` | INTEGER NOT NULL, `CHECK (window_seconds > 0)` | sliding window length | > 0 and at most 604800 (7 days), enforced by `validateRule` | `CreateRule`, `UpdateRule` |
 | `alarm_rules.silence_minutes` | INTEGER NOT NULL DEFAULT 0 | per rule/group notification silence | >= 0 | `CreateRule`, `SetRuleSilenceMinutes`, `UpdateRule` |
 | `alarm_rules.notify_channel` | TEXT NOT NULL | legacy delivery channel, no longer read for delivery (kept one version) | `log`, `webhook`, `email`, `slack`; API writes store `log`, or the legacy value when sent (`planRuleNotify`, `control-plane/internal/api/alarms.go`; no DB check) | `CreateRule`, `UpdateRule` |
 | `alarm_rules.notify_target` | TEXT NOT NULL | legacy target, no longer read for delivery. Migrated rules keep their old value (a plaintext URL until edited); API writes keep only an email list and store `""` for URLs, which live sealed in the channel; the API never returns it for webhook-type channels | email: comma-separated addresses; others: unused or a legacy URL | `CreateRule`, `UpdateRule` |
@@ -107,17 +114,34 @@ Nano (`formatTime`, `control-plane/internal/api/handler.go:469`).
 | `alarm_incidents.rule_id` | TEXT NOT NULL REFERENCES `alarm_rules(id)` | owning rule | an existing rule id | `OpenIncident` |
 | `alarm_incidents.group_key` | TEXT NOT NULL | group identity as a JSON object of `group_by` field to value, in field order | e.g. `{"principal":"sa"}` (`GroupKey`, `alarms.go`) | `OpenIncident` |
 | `alarm_incidents.status` | TEXT NOT NULL | lifecycle state | `open`, `acknowledged`, `resolved` (`IncidentOpen`/`IncidentAcknowledged`/`IncidentResolved`, `alarms.go:17-19`; no DB check) | `OpenIncident` (`open`), `AckIncident`, `ResolveIncident` |
-| `alarm_incidents.event_count` | INTEGER NOT NULL | matching events of the group | >= threshold when opened, then the latest breach count (also refreshed on a resolved incident that keeps breaching) | `OpenIncident`, `UpdateIncident`, `ContinueIncident` |
+| `alarm_incidents.event_count` | INTEGER NOT NULL | uncovered matching events of the group | >= threshold when opened, then the latest count while active; resolved incidents keep their evaluated count | `OpenIncident`, `UpdateIncident` (`ContinueIncident` is a legacy method the engine no longer calls) |
 | `alarm_incidents.opened_at` | TEXT NOT NULL | when opened | `timeLayout` | `OpenIncident` |
-| `alarm_incidents.last_event_at` | TEXT NOT NULL | `MAX(occurred_at)` of the group at the latest breach | `timeLayout` | `OpenIncident`, `UpdateIncident`, `ContinueIncident` |
+| `alarm_incidents.last_event_at` | TEXT NOT NULL | `MAX(occurred_at)` of the uncovered group at the latest breach | `timeLayout` | `OpenIncident`, `UpdateIncident` (`ContinueIncident` legacy) |
 | `alarm_incidents.closed_at` | TEXT | when resolved | `NULL` until resolved | `ResolveIncident`, `ResolveIncidentBy` |
 | `alarm_incidents.notified_at` | TEXT | last successful notification | `NULL` until a notification succeeds | `MarkIncidentNotified` |
 | `alarm_incidents.acknowledged_by` | TEXT | who acknowledged | `NULL` until acknowledged and for incidents that predate migration 0016; otherwise the session display name or `token de administrador` | `AckIncidentBy` |
 | `alarm_incidents.acknowledged_at` | TEXT | when acknowledged | `NULL` as above; `timeLayout` | `AckIncidentBy` |
 | `alarm_incidents.resolved_by` | TEXT | who resolved | `NULL` until resolved and for incidents resolved before migration 0016; otherwise the session display name, `token de administrador` or `sistema` (engine auto-resolve) | `ResolveIncidentBy` |
 | `alarm_incidents.resolved_at` | TEXT | when resolved | `NULL` as above; equals `closed_at` when set | `ResolveIncidentBy` |
-| `alarm_incidents.cleared_at` | TEXT | first time the group was proven clear after resolution: an evaluation without it, or a full window with no event since the close; a later breach may reopen | `NULL` while the group keeps breaching and for incidents that predate migration 0025; `timeLayout`; never overwritten | `MarkIncidentCleared` |
-| `alarm_incidents.escalated_at` | TEXT | when the one "sigue ocurriendo" notification was sent | `NULL` until sent and for incidents that predate migration 0025; `timeLayout`; never overwritten | `MarkIncidentEscalated` |
+| `alarm_incidents.cleared_at` | TEXT | first evaluation after resolution that finds no uncovered matching event of the group; it no longer gates opening a new incident | `NULL` while uncovered events remain and for incidents that predate migration 0025; `timeLayout`; never overwritten | `MarkIncidentCleared` |
+| `alarm_incidents.escalated_at` | TEXT | legacy: when the one "sigue ocurriendo" notification was sent before this change; the engine no longer sends escalation notifications | `NULL` until sent, for incidents that predate migration 0025 and for new incidents; `timeLayout`; never overwritten | `MarkIncidentEscalated` (legacy) |
+
+### `alarm_incident_events`
+
+One row per event an incident of the rule covers; every alarm rule records
+these rows for the events an incident was evaluated over (`CoverIncident`).
+Once an incident is resolved its covered events never count again toward
+`threshold`, `event_count`, notification, breakdown or the related events of a
+later incident. Rows are deleted with the rule (`DeleteRule`), and `pruneStep`
+(100) rows per evaluation are cleaned once the event is gone or older than 7
+days (or the legacy rule's wider stored window) and no other incident of the
+group spans it (`PruneCoveredEvents`). Resolved incidents that predate this
+change have no rows here; there is no backfill.
+
+| Field | Type | Meaning | Valid values | Who writes it |
+|---|---|---|---|---|
+| `alarm_incident_events.incident_id` | TEXT NOT NULL | incident that covers the event | an existing incident id | `CoverIncident` |
+| `alarm_incident_events.event_id` | TEXT NOT NULL | covered audit event id | an existing event id; a missing event is removed by pruning | `CoverIncident` |
 
 ### `incident_notes`
 
@@ -135,6 +159,9 @@ new `alarm_incidents` columns `NULL`. Notes are listed oldest first using
 
 Migration `0025_incident_continuation.sql` is additive too: it adds
 `cleared_at` and `escalated_at`, both `NULL` for existing incidents.
+`0030_alarm_incident_events.sql` adds the coverage table and
+`0032_alarm_incident_events_by_event.sql` indexes its `event_id`; both are
+additive and existing resolved incidents start without covered rows.
 
 Only `idx_alarm_incidents_rule_id` exists (`0001_init.sql:74`). There is no
 unique index for an active incident; uniqueness of one active incident per

@@ -4,6 +4,8 @@ owner: TBD
 sources:
   - control-plane/internal/rules/**
   - control-plane/internal/store/alarms.go
+  - control-plane/internal/store/alarm_conditions.go
+  - control-plane/internal/store/alarm_coverage.go
   - control-plane/internal/store/alarm_filter.go
   - control-plane/internal/api/alarms.go
   - control-plane/internal/store/migrations/0001_init.sql
@@ -34,6 +36,11 @@ is `control-plane/internal/api/alarms.go` (routes registered at
 - An active incident is refreshed while its group keeps breaching and
   resolved after a quiet window; the full lifecycle is in [States](states.md)
   (`(*Engine).evaluateRule`, `engine.go:50`).
+- Every incident covers the events it was evaluated over
+  (`alarm_incident_events`, `CoverIncident`). Once resolved those events never
+  count again for any rule: a new incident opens only when uncovered events
+  reach the threshold on their own, and resolved incidents are never continued
+  or escalated.
 - On opening an incident the engine notifies the rule's `notify_channel`
   (`log`, `webhook`, `email` or `slack`) unless the rule's silence window
   suppresses it (`(*Engine).notify`, `engine.go:108`).
@@ -139,7 +146,7 @@ it on every send (`NewLiveEmailNotifier`, `control-plane/internal/rules/notify.g
 ## Depends on / used by
 
 - Uses: the SQLite store (`audit_events`, `alarm_rules`, `alarm_incidents`,
-  `incident_notes`, `settings`); the notifier set from `DefaultNotifiers`
+  `alarm_incident_events`, `incident_notes`, `settings`); the notifier set from `DefaultNotifiers`
   (`control-plane/internal/rules/notify.go`).
 - Uses externally: an SMTP server for the `email` channel; an HTTP endpoint for
   `webhook` and `slack`. The SMTP server is listed as an external system in

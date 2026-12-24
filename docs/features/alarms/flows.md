@@ -34,26 +34,19 @@ sequenceDiagram
         S-->>E: rules, oldest first
         loop each rule with Enabled
             E->>S: CountGroupsFrom(rule, now-window, now, 1)
-            S-->>E: groups with count at or above threshold
+            S-->>E: groups of events not covered by resolved incidents, count >= 1
             E->>S: ListIncidents(rule, open, acknowledged)
             S-->>E: active incidents
-            loop each breaching group
+            loop each breaching group (count >= threshold)
                 alt an active incident exists
                     E->>S: UpdateIncident(id, count, lastEventAt)
+                    E->>S: CoverIncident(rule, id, group, window)
                 else no active incident
-                    E->>S: LatestIncident(rule, group)
-                    alt latest is resolved and cleared_at is NULL
-                        E->>S: ContinueIncident(id, count, lastEventAt)
-                        opt now-closed_at over 24h and escalated_at is NULL
-                            E->>N: Notify("sigue ocurriendo")
-                            E->>S: MarkIncidentEscalated(id, now)
-                        end
-                    else no incident, or resolved after a clear
-                        E->>S: OpenIncident(rule, group, count, now, lastEventAt)
-                        opt notification not silenced
-                            E->>N: Notify(Notification)
-                            N-->>E: nil or error
-                        end
+                    E->>S: OpenIncident(rule, group, count, now, lastEventAt)
+                    E->>S: CoverIncident(rule, id, group, window)
+                    opt notification not silenced
+                        E->>N: Notify(Notification)
+                        N-->>E: nil or error
                     end
                 end
             end
@@ -64,7 +57,7 @@ sequenceDiagram
                 end
             end
             E->>S: ListLatestResolvedIncidents(rule, limit)
-            loop each resolved latest incident not breaching and not cleared
+            loop each resolved latest incident with no uncovered event and not cleared
                 E->>S: MarkIncidentCleared(id, now)
             end
         end
@@ -147,20 +140,18 @@ sequenceDiagram
   threshold, and `now - last_event_at` is at least the window
   (`engine.go`). It also records `cleared_at`, since a full quiet window means
   the condition cleared.
-- A manually resolved incident keeps `cleared_at` NULL while its group still
-  breaches. `evaluateRule` reads `LatestIncident` (LIMIT 1) and continues the
-  resolved incident instead of opening a new one, so no notification is sent.
-  The first evaluation where the group is absent sets `cleared_at`
-  (`ListLatestResolvedIncidents` is bounded by `latestIncidentScan`), and only
-  a breach after that opens a new incident.
-- A full quiet window between two evaluations also clears: when the earliest
-  event of the group since `closed_at` is at or after `closed_at + window`
-  (`FirstGroupEvent`, a bounded `MIN(occurred_at)`), no event could have
-  continued the breach for a whole window, so `cleared_at` is recorded even
-  though the group is breaching again, and that breach opens a new incident.
-- `ContinuingEscalation` (24 h, `rules.ContinuingEscalation`) sends exactly one
-  `sigue ocurriendo` notification while the group keeps breaching after
-  resolution, tracked by `escalated_at`.
+- Every incident (of every rule, with or without a condition) covers the
+  events it was evaluated over through `CoverIncident`; `CountGroupsFrom` and
+  the incident detail/breakdown leave out events covered by resolved incidents
+  (and each incident leaves out events covered by its other incidents). A
+  resolved incident never counts its covered events again, including after a
+  restart or a wider window.
+- A resolved incident is never continued or escalated, so a new incident opens
+  only when uncovered events (including late-delivered ones) reach the
+  threshold on their own. `cleared_at` is still recorded the first time an
+  evaluation finds no uncovered matching event after resolution
+  (`ListLatestResolvedIncidents` is bounded by `latestIncidentScan`), but it no
+  longer decides whether a new incident may open.
 - Acknowledged incidents remain active: they are refreshed like open ones and
   never reopened as new incidents.
 

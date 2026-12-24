@@ -238,8 +238,8 @@ func TestConditionalRuleStaysResolved(t *testing.T) {
 	}
 }
 
-// A rule without the new conditions keeps the previous behaviour: resolving it
-// with no event after the close lets the next tick open it again.
+// A rule without a condition covers its events like any other rule: resolving
+// it with no new events lets the next tick keep it resolved.
 func TestPlainRuleResolveUnchanged(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
@@ -251,8 +251,8 @@ func TestPlainRuleResolveUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.tick(rec, now.Add(time.Minute))
-	if len(f.incidents(r)) != 2 || rec.count() != 2 {
-		t.Fatalf("incidents = %d notifications = %d, want 2", len(f.incidents(r)), rec.count())
+	if len(f.incidents(r)) != 1 || rec.count() != 1 {
+		t.Fatalf("incidents = %d notifications = %d, want 1", len(f.incidents(r)), rec.count())
 	}
 }
 

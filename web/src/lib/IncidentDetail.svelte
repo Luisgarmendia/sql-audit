@@ -341,9 +341,6 @@
         {#if since.ack}
           <span title={since.ack.exact ? undefined : t("incident.sincePartial")}>{t("incident.sinceAck", { n: fmtNumber(since.ack.count) })}</span>
         {/if}
-        {#if since.resolved}
-          <span title={since.resolved.exact ? undefined : t("incident.sincePartial")}>{t("incident.sinceResolved", { n: fmtNumber(since.resolved.count) })}</span>
-        {/if}
       </p>
       <dl class="facts inc-facts">
         <div><dt>{t("alarms.thOpened")}</dt><dd title={fmtExact(detail.opened_at)}>{fmtDateTime(detail.opened_at, fmtIso)} · {fmtRelative(detail.opened_at, now)}</dd></div>

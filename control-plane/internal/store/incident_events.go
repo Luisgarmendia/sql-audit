@@ -21,8 +21,7 @@ const (
 // conditions CountGroups applies.
 type IncidentScope struct {
 	Rule AlarmRule
-	// IncidentID, for a conditional rule, leaves out the events that its other
-	// incidents cover.
+	// IncidentID leaves out the events that its other incidents cover.
 	IncidentID string
 	GroupKey   string
 	From, To   time.Time
@@ -59,7 +58,7 @@ func (s *Store) incidentConditions(ctx context.Context, sc IncidentScope) (strin
 	if err != nil {
 		return "", nil, err
 	}
-	if sc.Rule.Conditional() && sc.IncidentID != "" {
+	if sc.IncidentID != "" {
 		conds = append(conds, "NOT "+coveredSQL("i.id <> ?"))
 		args = append(args, sc.Rule.ID, sc.IncidentID)
 	}
