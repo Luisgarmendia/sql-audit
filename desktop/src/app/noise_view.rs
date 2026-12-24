@@ -1,17 +1,15 @@
 //! Noise / Exclusions view: ranked suggestions, rule list and the new-rule form.
 
 use super::*;
-use crate::inputs::{KeyOutcome, MiniField, MiniForm};
-use crate::noise::{self, ExclusionRule, Preview, Suggestion, Suggestions};
+use crate::inputs::{KeyOutcome, MiniForm};
+use crate::noise::{
+    self, Condition, Draft, ExclusionRule, PreviewState, SaveStep, Suggestion, Suggestions,
+    ALL_INSTANCES,
+};
 use crate::theme::theme;
 
-const ALL_INSTANCES: &str = "todas las instancias";
 const PREVIEW_DEBOUNCE: Duration = Duration::from_millis(400);
 const BAR_W: f32 = 120.0;
-const FORM_FIELD: usize = 0;
-const FORM_PATTERN: usize = 1;
-const FORM_SCOPE: usize = 2;
-const FORM_NOTE: usize = 3;
 
 fn next_noise_range(range: DashRange) -> DashRange {
     match range {
@@ -28,19 +26,6 @@ pub(super) enum NoisePane {
     Rules,
 }
 
-/// Which mini form a mouse click on a field row refers to.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum FormTarget {
-    Noise,
-    Script,
-}
-
-pub(super) enum PreviewState {
-    Loading,
-    Ready(Preview),
-    Failed(String),
-}
-
 struct PendingExclude {
     field: &'static str,
     value: String,
@@ -51,9 +36,8 @@ struct PendingExclude {
 }
 
 pub(super) struct RuleForm {
-    pub(super) form: MiniForm,
-    preview: Option<PreviewState>,
-    seq: u64,
+    pub(super) draft: Draft,
+    scroll: ScrollHandle,
     pub(super) submitting: bool,
     pub(super) error: Option<String>,
 }
@@ -135,6 +119,15 @@ impl NoiseState {
         self.sel_suggestion = self.sel_suggestion.min(suggestions.saturating_sub(1));
         let rules = self.rules.as_ref().map_or(0, Vec::len);
         self.sel_rule = self.sel_rule.min(rules.saturating_sub(1));
+    }
+}
+
+/// The rule read back, shortened for notices.
+fn short_rule(rule: &ExclusionRule) -> String {
+    let text = noise::read_back(&rule.all_conditions());
+    match text.char_indices().nth(80) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text,
     }
 }
 
@@ -273,6 +266,10 @@ impl ControlPlane {
                     self.cancel_exclude(cx);
                     return true;
                 }
+                "a" => {
+                    self.refine_exclude(cx);
+                    return true;
+                }
                 _ => self.cancel_exclude(cx),
             }
         }
@@ -296,6 +293,7 @@ impl ControlPlane {
                 self.set_noise_range(next, cx);
             }
             "n" => self.open_noise_form(cx),
+            "m" if !suggestions => self.edit_noise_rule(self.noise.sel_rule, cx),
             "tab" => {
                 let pane = if suggestions {
                     NoisePane::Rules
@@ -350,8 +348,11 @@ impl ControlPlane {
     ) {
         let pattern = noise::exact_pattern(&value);
         let instance = self.noise.scope.clone();
-        let body = match noise::preview_body(field, &pattern, instance.as_deref(), self.noise.range)
-        {
+        let condition = Condition {
+            field: field.to_string(),
+            pattern: pattern.clone(),
+        };
+        let body = match noise::preview_body(&[condition], instance.as_deref(), self.noise.range) {
             Ok(body) => body,
             Err(message) => {
                 self.transient_notice(message, theme().danger, cx);
@@ -395,7 +396,10 @@ impl ControlPlane {
                 executor.timer(Duration::from_millis(delay_ms)).await;
                 let current = this
                     .update(cx, |this, _| {
-                        this.noise.form.as_ref().is_some_and(|form| form.seq == seq)
+                        this.noise
+                            .form
+                            .as_ref()
+                            .is_some_and(|form| form.draft.seq == seq)
                     })
                     .unwrap_or(false);
                 if !current {
@@ -420,8 +424,8 @@ impl ControlPlane {
     fn apply_preview(&mut self, seq: u64, state: PreviewState) {
         if let Some(pending) = self.noise.pending.as_mut().filter(|p| p.seq == seq) {
             pending.preview = state;
-        } else if let Some(form) = self.noise.form.as_mut().filter(|f| f.seq == seq) {
-            form.preview = Some(state);
+        } else if let Some(form) = self.noise.form.as_mut() {
+            form.draft.apply_preview(seq, state);
         }
     }
 
@@ -438,12 +442,11 @@ impl ControlPlane {
         if matches!(pending.preview, PreviewState::Loading) {
             return;
         }
-        let body = match noise::create_body(
-            pending.instance.as_deref(),
-            pending.field,
-            &pending.pattern,
-            "",
-        ) {
+        let condition = Condition {
+            field: pending.field.to_string(),
+            pattern: pending.pattern.clone(),
+        };
+        let body = match noise::create_body(pending.instance.as_deref(), &[condition], "") {
             Ok(body) => body,
             Err(message) => {
                 self.noise.pending = None;
@@ -463,9 +466,54 @@ impl ControlPlane {
             move |base, token, tls| {
                 noise::create_rule(base, token, tls, &body)
                     .map(|_| format!("Excluido {label} · se aplica en ~60 s"))
+                    .map_err(noise::plain_error)
             },
             cx,
         );
+    }
+
+    /// From the one-click confirmation to the form, to add more criteria.
+    fn refine_exclude(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.noise.pending.take() else {
+            return;
+        };
+        let condition = Condition {
+            field: pending.field.to_string(),
+            pattern: pending.pattern,
+        };
+        let instance = pending.instance;
+        let mut draft = Draft::new(
+            &[condition],
+            self.noise_scopes(instance.as_deref()),
+            instance.as_deref(),
+        );
+        draft.add_condition();
+        self.show_noise_form(draft, cx);
+    }
+
+    /// "Excluir…" on an event: the form opens with the event's values.
+    pub(super) fn exclude_event(&mut self, event: &Event, cx: &mut Context<Self>) {
+        if self.deny_viewer(cx) {
+            return;
+        }
+        let draft = Draft::from_event(
+            &noise::event_values(event),
+            self.noise_scopes(Some(&event.instance_id)),
+            Some(&event.instance_id),
+        );
+        self.set_view(View::Noise, cx);
+        self.show_noise_form(draft, cx);
+    }
+
+    pub(super) fn exclude_expanded_event(&mut self, cx: &mut Context<Self>) {
+        let Some(event) = self.snapshot.as_ref().and_then(|snapshot| {
+            let id = self.expanded_event.as_ref()?;
+            snapshot.events.items.iter().find(|event| &event.id == id)
+        }) else {
+            return;
+        };
+        let event = event.clone();
+        self.exclude_event(&event, cx);
     }
 
     // ---- rules ---------------------------------------------------------
@@ -476,7 +524,7 @@ impl ControlPlane {
             .rules
             .as_ref()
             .and_then(|rules| rules.get(index))
-            .map(|rule| (rule.id.clone(), rule.pattern.clone(), !rule.enabled))
+            .map(|rule| (rule.id.clone(), short_rule(rule), !rule.enabled))
         else {
             return;
         };
@@ -490,6 +538,7 @@ impl ControlPlane {
             move |base, token, tls| {
                 noise::set_enabled(base, token, tls, &id, enabled)
                     .map(|_| format!("Regla {pattern} {state}"))
+                    .map_err(noise::plain_error)
             },
             cx,
         );
@@ -504,7 +553,7 @@ impl ControlPlane {
             .rules
             .as_ref()
             .and_then(|rules| rules.get(index))
-            .map(|rule| (rule.id.clone(), rule.pattern.clone()))
+            .map(|rule| (rule.id.clone(), short_rule(rule)))
         else {
             return;
         };
@@ -529,39 +578,58 @@ impl ControlPlane {
         );
     }
 
-    // ---- new rule form -------------------------------------------------
+    // ---- rule form -----------------------------------------------------
 
-    pub(super) fn open_noise_form(&mut self, cx: &mut Context<Self>) {
-        if self.deny_viewer(cx) {
-            return;
-        }
+    fn noise_scopes(&self, current: Option<&str>) -> Vec<String> {
         let mut scopes = vec![ALL_INSTANCES.to_string()];
         if let Some(snapshot) = &self.snapshot {
             scopes.extend(snapshot.instances.iter().map(|i| i.id.clone()));
         }
-        let current = scope_text(self.noise.scope.as_deref()).to_string();
+        let current = scope_text(current).to_string();
         if !scopes.contains(&current) {
-            scopes.push(current.clone());
+            scopes.push(current);
         }
-        let fields: Vec<String> = noise::FIELDS.iter().map(|(f, _)| f.to_string()).collect();
-        let mut form = MiniForm::new(vec![
-            MiniField::choice("Campo", "principal", fields),
-            MiniField::text("Patrón *", "")
-                .with_hint("* cualquier secuencia de caracteres · ? un carácter"),
-            MiniField::choice("Ámbito", &current, scopes),
-            MiniField::text("Nota", "").with_hint("opcional"),
-        ]);
-        form.set_active(FORM_PATTERN);
+        scopes
+    }
+
+    fn show_noise_form(&mut self, draft: Draft, cx: &mut Context<Self>) {
+        self.noise.pending = None;
         self.noise.form = Some(RuleForm {
-            form,
-            preview: None,
-            seq: 0,
+            draft,
+            scroll: ScrollHandle::new(),
             submitting: false,
             error: None,
         });
         self.notice = None;
         self.dropdown.close();
+        self.schedule_form_preview(cx);
         cx.notify();
+    }
+
+    pub(super) fn open_noise_form(&mut self, cx: &mut Context<Self>) {
+        if self.deny_viewer(cx) {
+            return;
+        }
+        let scope = self.noise.scope.clone();
+        let draft = Draft::new(&[], self.noise_scopes(scope.as_deref()), scope.as_deref());
+        self.show_noise_form(draft, cx);
+    }
+
+    fn edit_noise_rule(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.deny_viewer(cx) {
+            return;
+        }
+        let Some(draft) = self
+            .noise
+            .rules
+            .as_ref()
+            .and_then(|rules| rules.get(index))
+            .map(Draft::edit)
+        else {
+            return;
+        };
+        self.noise.sel_rule = index;
+        self.show_noise_form(draft, cx);
     }
 
     fn close_noise_form(&mut self, cx: &mut Context<Self>) {
@@ -572,12 +640,7 @@ impl ControlPlane {
         }
     }
 
-    fn form_scope(form: &MiniForm) -> Option<String> {
-        let value = form.value(FORM_SCOPE);
-        (value != ALL_INSTANCES).then(|| value.to_string())
-    }
-
-    /// Debounced preview of the form's pattern ("matches N of M in 24h").
+    /// Debounced preview of the rule being written.
     fn schedule_form_preview(&mut self, cx: &mut Context<Self>) {
         self.noise.preview_seq = self.noise.preview_seq.wrapping_add(1);
         let seq = self.noise.preview_seq;
@@ -585,24 +648,10 @@ impl ControlPlane {
         let Some(form) = self.noise.form.as_mut() else {
             return;
         };
-        form.seq = seq;
-        let scope = Self::form_scope(&form.form);
-        match noise::preview_body(
-            form.form.value(FORM_FIELD),
-            form.form.value(FORM_PATTERN),
-            scope.as_deref(),
-            range,
-        ) {
-            Ok(body) => {
-                form.preview = Some(PreviewState::Loading);
-                cx.notify();
-                self.fetch_preview(body, seq, PREVIEW_DEBOUNCE.as_millis() as u64, cx);
-            }
-            Err(_) => {
-                form.preview = None;
-                cx.notify();
-            }
+        if let Some(body) = form.draft.request_preview(seq, range) {
+            self.fetch_preview(body, seq, PREVIEW_DEBOUNCE.as_millis() as u64, cx);
         }
+        cx.notify();
     }
 
     pub(super) fn noise_form_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
@@ -614,7 +663,28 @@ impl ControlPlane {
             return;
         }
         let (primary, alt) = super::key_modifiers(&event.keystroke);
+        let row = rule_form.draft.form.active / 2;
+        if primary && !alt {
+            match key.as_str() {
+                "n" => return self.add_noise_condition(cx),
+                "d" => return self.remove_noise_condition(row, cx),
+                "t" => return self.toggle_noise_tick(row, cx),
+                _ => {}
+            }
+        }
+        if matches!(
+            key.as_str(),
+            "pageup" | "page_up" | "pagedown" | "page_down"
+        ) {
+            let step = if key.contains("down") { -200.0 } else { 200.0 };
+            let mut offset = rule_form.scroll.offset();
+            offset.y = (offset.y + px(step)).min(px(0.0));
+            rule_form.scroll.set_offset(offset);
+            cx.notify();
+            return;
+        }
         let outcome = rule_form
+            .draft
             .form
             .handle_key(key, modifiers.shift, primary, alt, || {
                 cx.read_from_clipboard().and_then(|item| item.text())
@@ -622,18 +692,64 @@ impl ControlPlane {
         self.after_noise_form_input(outcome, cx);
     }
 
+    fn add_noise_condition(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = self.noise.form.as_mut().filter(|f| !f.submitting) else {
+            return;
+        };
+        self.dropdown.close();
+        form.draft.add_condition();
+        form.scroll.scroll_to_item(form.draft.len() - 1);
+        form.error = None;
+        self.schedule_form_preview(cx);
+    }
+
+    fn remove_noise_condition(&mut self, row: usize, cx: &mut Context<Self>) {
+        let Some(form) = self.noise.form.as_mut().filter(|f| !f.submitting) else {
+            return;
+        };
+        self.dropdown.close();
+        form.draft.remove_condition(row);
+        form.error = None;
+        self.schedule_form_preview(cx);
+    }
+
+    fn toggle_noise_tick(&mut self, row: usize, cx: &mut Context<Self>) {
+        let Some(form) = self.noise.form.as_mut().filter(|f| !f.submitting) else {
+            return;
+        };
+        form.draft.toggle_tick(row);
+        form.error = None;
+        self.schedule_form_preview(cx);
+    }
+
     pub(super) fn after_noise_form_input(&mut self, outcome: KeyOutcome, cx: &mut Context<Self>) {
         match outcome {
             KeyOutcome::Ignored => {}
             KeyOutcome::Cancel => self.close_noise_form(cx),
             KeyOutcome::Submit => self.submit_noise_form(cx),
-            KeyOutcome::Moved => cx.notify(),
+            KeyOutcome::Moved => {
+                if let Some(form) = self.noise.form.as_ref() {
+                    let (active, rows) = (form.draft.form.active, form.draft.len());
+                    // Children: the conditions, the add button, scope, note.
+                    let child = if active < rows * 2 {
+                        active / 2
+                    } else {
+                        active - rows + 1
+                    };
+                    form.scroll.scroll_to_item(child);
+                }
+                cx.notify();
+            }
             KeyOutcome::Edited => {
-                let active = self.noise.form.as_ref().map(|f| f.form.active);
+                let note = self
+                    .noise
+                    .form
+                    .as_ref()
+                    .is_some_and(|f| f.draft.form.active == f.draft.len() * 2 + 1);
                 if let Some(form) = self.noise.form.as_mut() {
                     form.error = None;
                 }
-                if matches!(active, Some(FORM_FIELD | FORM_PATTERN | FORM_SCOPE)) {
+                if !note {
                     self.schedule_form_preview(cx);
                 }
                 cx.notify();
@@ -646,9 +762,10 @@ impl ControlPlane {
             let Some(rule_form) = self.noise.form.as_mut().filter(|f| !f.submitting) else {
                 return;
             };
-            rule_form.form.set_active(index);
+            rule_form.draft.form.set_active(index);
             rule_form.error = None;
             rule_form
+                .draft
                 .form
                 .fields
                 .get(index)
@@ -665,16 +782,13 @@ impl ControlPlane {
         let Some(rule_form) = self.noise.form.as_mut().filter(|f| !f.submitting) else {
             return;
         };
-        let scope = Self::form_scope(&rule_form.form);
-        let field = rule_form.form.value(FORM_FIELD).to_string();
-        let pattern = rule_form.form.value(FORM_PATTERN).trim().to_string();
-        let body = match noise::create_body(
-            scope.as_deref(),
-            &field,
-            &pattern,
-            rule_form.form.value(FORM_NOTE),
-        ) {
-            Ok(body) => body,
+        rule_form.error = None;
+        let body = match rule_form.draft.save() {
+            Ok(SaveStep::Send(body)) => body,
+            Ok(SaveStep::Confirm(_)) => {
+                cx.notify();
+                return;
+            }
             Err(message) => {
                 rule_form.error = Some(message);
                 cx.notify();
@@ -686,34 +800,40 @@ impl ControlPlane {
             cx.notify();
             return;
         };
+        let editing = rule_form.draft.editing.clone();
+        let done = format!(
+            "Regla {}: {} · se aplica en ~60 s",
+            if editing.is_some() {
+                "guardada"
+            } else {
+                "creada"
+            },
+            noise::read_back(&rule_form.draft.conditions().unwrap_or_default())
+        );
         rule_form.submitting = true;
-        rule_form.error = None;
         cx.notify();
         let api_base = self.api_base.clone();
         let tls = self.tls.clone();
         cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
             let result = executor
-                .spawn(async move { noise::create_rule(&api_base, &token, &tls, &body) })
+                .spawn(async move {
+                    match editing {
+                        Some(id) => noise::update_rule(&api_base, &token, &tls, &id, &body),
+                        None => noise::create_rule(&api_base, &token, &tls, &body),
+                    }
+                })
                 .await;
             let _ = this.update(cx, |this, cx| match result {
                 Ok(()) => {
                     this.noise.form = None;
-                    this.set_notice(
-                        format!(
-                            "Regla creada: {} {pattern} ({}) · se aplica en ~60 s",
-                            noise::field_label(&field),
-                            scope_text(scope.as_deref())
-                        ),
-                        theme().success,
-                        cx,
-                    );
+                    this.set_notice(done, theme().success, cx);
                     this.refresh_noise(cx);
                 }
                 Err(message) => {
                     if let Some(form) = this.noise.form.as_mut() {
                         form.submitting = false;
-                        form.error = Some(message);
+                        form.error = Some(noise::plain_error(message));
                     }
                     cx.notify();
                 }
@@ -836,7 +956,7 @@ impl ControlPlane {
                     "{scope_label} · últimas {} · {rules_count} reglas",
                     self.noise.range.key()
                 ),
-                "i ámbito · t rango · Tab panel · x/Enter excluir · n nueva regla · r actualizar",
+                "i ámbito · t rango · Tab panel · x/Enter excluir · n nueva regla · m editar · r actualizar",
             ))
             .child(controls)
             .child(
@@ -1124,19 +1244,10 @@ impl ControlPlane {
                     .whitespace_normal()
                     .child(text)
             }))
-            .child(table_head_actions(
-                &[
-                    ("ÁMBITO", Some(130.0)),
-                    ("CAMPO", Some(100.0)),
-                    ("PATRÓN", None),
-                    ("APLICA EN", Some(78.0)),
-                    ("NOTA", Some(160.0)),
-                ],
-                &[
-                    ("ESTADO", actions_width(&["○ deshabilitada"])),
-                    ("", actions_width(&["Eliminar (d)"])),
-                ],
-            ))
+            .child(table_head(&[(
+                "REGLA · se excluye solo si se cumplen TODOS los criterios",
+                None,
+            )]))
             .child(
                 div()
                     .id("noise-rules-scroll")
@@ -1168,58 +1279,81 @@ impl ControlPlane {
         } else {
             theme().faint
         };
+        let chips = rule.all_conditions().into_iter().enumerate().map(|(i, c)| {
+            let and = if i == 0 { "" } else { "y " };
+            div()
+                .max_w_full()
+                .px(px(6.0))
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(theme().line2))
+                .whitespace_normal()
+                .text_size(px(11.0))
+                .text_color(rgb(text_color))
+                .child(format!("{and}{}", noise::condition_text(&c)))
+        });
+        let mut meta = vec![
+            rule.scope_label(),
+            format!("se aplica en {}", noise::applied_label(rule)),
+        ];
+        if !rule.note.is_empty() {
+            meta.push(rule.note.clone());
+        }
+        meta.push(rule.history_line());
         let select = div()
             .id(SharedString::from(format!("noise-rule-{index}")))
             .flex()
+            .flex_col()
             .flex_1()
             .min_w_0()
-            .items_center()
-            .h_full()
+            .gap(px(3.0))
+            .py(px(5.0))
+            .px(px(6.0))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.noise.pane = NoisePane::Rules;
                 this.noise.sel_rule = index;
                 cx.notify();
             }))
-            .child(cell_text(
-                &rule.scope_label(),
-                theme().muted,
-                Some(130.0),
-                false,
-                11.0,
-            ))
-            .child(cell_text(
-                noise::field_label(&rule.field),
-                theme().muted,
-                Some(100.0),
-                false,
-                11.0,
-            ))
-            .child(cell_text(&rule.pattern, text_color, None, true, 11.0))
-            .child(cell_text(
-                noise::applied_label(rule),
-                if rule.server_side {
-                    theme().accent
-                } else {
-                    theme().faint
-                },
-                Some(78.0),
-                rule.server_side,
-                10.5,
-            ))
-            .child(cell_text(
-                &rule.note,
-                theme().faint,
-                Some(160.0),
-                false,
-                10.5,
-            ));
-        selectable_row(format!("noise-rule-row-{index}"), selected)
-            .child(row_bar(selected))
+            .child(div().flex().flex_wrap().gap(px(4.0)).children(chips))
+            .child(
+                div()
+                    .whitespace_normal()
+                    .text_size(px(10.0))
+                    .text_color(rgb(theme().faint))
+                    .child(meta.join(" · ")),
+            );
+        div()
+            .id(SharedString::from(format!("noise-rule-row-{index}")))
+            .flex()
+            .flex_none()
+            .items_center()
+            .border_b_1()
+            .border_color(rgb(theme().line))
+            .cursor_pointer()
+            .bg(rgb(if selected {
+                theme().selection
+            } else {
+                theme().bg
+            }))
             .child(row_gutter(selected))
             .child(select)
             .child(
-                fixed_cell(div(), actions_width(&["○ deshabilitada"]))
+                div()
+                    .flex()
+                    .flex_none()
+                    .gap(px(4.0))
                     .px(px(4.0))
+                    .child(
+                        gated_button(
+                            self.can_mutate(),
+                            SharedString::from(format!("noise-edit-{index}")),
+                            "Editar (m)",
+                            theme().text,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.edit_noise_rule(index, cx);
+                        })),
+                    )
                     .child(
                         gated_button(
                             self.can_mutate(),
@@ -1231,11 +1365,7 @@ impl ControlPlane {
                             this.noise.sel_rule = index;
                             this.toggle_noise_rule(index, cx);
                         })),
-                    ),
-            )
-            .child(
-                fixed_cell(div(), actions_width(&["Eliminar (d)"]))
-                    .px(px(4.0))
+                    )
                     .child(
                         gated_button(
                             self.can_mutate(),
@@ -1259,110 +1389,354 @@ impl ControlPlane {
             .into_any_element()
     }
 
+    /// A choice of the rule form, with the shared dropdown.
+    fn render_noise_choice(&self, draft: &Draft, index: usize, cx: &mut Context<Self>) -> Div {
+        let picker = Picker::NoiseFormChoice(index);
+        let open = self.dropdown.is_open_for(picker);
+        let active = draft.form.active == index;
+        let value = draft.form.value(index).to_string();
+        let control = div()
+            .id(SharedString::from(format!("noise-form-choice-{index}")))
+            .flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(px(6.0))
+            .h(px(26.0))
+            .px(px(8.0))
+            .border_1()
+            .border_color(rgb(if open || active {
+                theme().sel_bar
+            } else {
+                theme().line2
+            }))
+            .rounded_sm()
+            .bg(rgb(if open || active {
+                theme().selection
+            } else {
+                theme().bg2
+            }))
+            .cursor_pointer()
+            .text_size(px(11.0))
+            .text_color(rgb(theme().text))
+            .child(div().flex_1().min_w_0().truncate().child(value))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(9.0))
+                    .text_color(rgb(theme().faint))
+                    .child(dropdown::CHEVRON),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                window.focus(&this.focus_handle, cx);
+                this.noise_form_click(index, cx);
+            }));
+        let mut cell = div().relative().child(control);
+        if open {
+            let options = self.picker_options(picker);
+            let current = self.picker_current_value(picker);
+            let panel = self.render_dropdown_panel(picker, options, &current, cx);
+            cell = cell.child(deferred(
+                anchored()
+                    .position_mode(AnchoredPositionMode::Local)
+                    .position(point(px(0.0), px(30.0)))
+                    .snap_to_window_with_margin(px(4.0))
+                    .child(panel),
+            ));
+        }
+        cell
+    }
+
+    /// A text field of the rule form, drawn like the search box.
+    fn render_noise_input(
+        &self,
+        draft: &Draft,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let hint = draft
+            .form
+            .fields
+            .get(index)
+            .map(|field| field.hint.clone())
+            .unwrap_or_default();
+        let field = self.text_field(FieldId::Noise(index), hint, cx);
+        input_box(
+            format!("noise-form-field-{index}"),
+            "›",
+            draft.form.active == index,
+            field,
+        )
+        .flex_1()
+        .min_w_0()
+        .on_click(cx.listener(move |this, _, window, cx| {
+            window.focus(&this.focus_handle, cx);
+            this.noise_form_click(index, cx);
+        }))
+    }
+
     fn render_noise_form(&self, rule_form: &RuleForm, cx: &mut Context<Self>) -> Div {
-        let preview = match &rule_form.preview {
-            None => (
-                "Escribe un patrón para ver cuántos eventos almacenados coincidirían.".to_string(),
-                theme().faint,
-            ),
-            Some(PreviewState::Loading) => ("comprobando…".to_string(), theme().accent),
-            Some(PreviewState::Failed(message)) => (message.clone(), theme().danger),
-            Some(PreviewState::Ready(preview)) => {
-                let samples = preview.samples_line(3);
-                let line = if samples.is_empty() {
-                    preview.line()
-                } else {
-                    format!("{} · {samples}", preview.line())
+        let draft = &rule_form.draft;
+        let rows = draft.len();
+        let ticks = (0..rows).any(|row| draft.tick(row).is_some());
+        let line = |text: String, color: u32| {
+            div()
+                .whitespace_normal()
+                .text_size(px(11.0))
+                .text_color(rgb(color))
+                .child(text)
+        };
+        let row_box = || {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.0))
+                .py(px(2.0))
+        };
+        let label = |text: &'static str| {
+            div()
+                .flex_none()
+                .w(px(130.0))
+                .text_size(px(11.0))
+                .text_color(rgb(theme().muted))
+                .child(text)
+        };
+        let mut children: Vec<AnyElement> = Vec::new();
+        for row in 0..rows {
+            let mut element = row_box();
+            if ticks {
+                let (mark, color) = match draft.tick(row) {
+                    Some(false) => ("☐ no", theme().faint),
+                    _ => ("☑ sí", theme().success),
                 };
-                (
-                    line,
-                    if preview.matched > 0 {
+                element = element.child(
+                    action_button(format!("noise-form-tick-{row}"), mark, color)
+                        .w(px(48.0))
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.toggle_noise_tick(row, cx)),
+                        ),
+                );
+            }
+            element = element
+                .child(
+                    self.render_noise_choice(draft, row * 2, cx)
+                        .flex_none()
+                        .w(px(130.0)),
+                )
+                .child(self.render_noise_input(draft, row * 2 + 1, cx));
+            if rows > 1 {
+                element = element.child(
+                    action_button(format!("noise-form-remove-{row}"), "Quitar", theme().muted)
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.remove_noise_condition(row, cx)),
+                        ),
+                );
+            }
+            children.push(element.into_any_element());
+        }
+        children.push(
+            row_box()
+                .child(
+                    action_button("noise-form-add", "+ añadir criterio (Ctrl+N)", theme().text)
+                        .on_click(cx.listener(|this, _, _, cx| this.add_noise_condition(cx))),
+                )
+                .child(line(
+                    if ticks {
+                        "Ctrl+T marca/desmarca · Ctrl+D quita el criterio actual".to_string()
+                    } else {
+                        "Ctrl+D quita el criterio actual".to_string()
+                    },
+                    theme().faint,
+                ))
+                .into_any_element(),
+        );
+        let scope = if draft.editing.is_some() {
+            line(draft.form.value(rows * 2).to_string(), theme().muted)
+        } else {
+            self.render_noise_choice(draft, rows * 2, cx).w(px(260.0))
+        };
+        children.push(
+            row_box()
+                .child(label("Ámbito"))
+                .child(scope)
+                .into_any_element(),
+        );
+        children.push(
+            row_box()
+                .child(label("Nota"))
+                .child(self.render_noise_input(draft, rows * 2 + 1, cx))
+                .into_any_element(),
+        );
+
+        let mut preview = div().flex().flex_col().flex_none().gap(px(2.0)).pt(px(8.0));
+        match draft.conditions() {
+            Ok(conditions) => {
+                preview = preview.child(line(
+                    format!("Se excluirá cuando: {}", noise::read_back(&conditions)),
+                    theme().text,
+                ));
+            }
+            Err(message) => preview = preview.child(line(message, theme().faint)),
+        }
+        match &draft.preview {
+            None => {}
+            Some(PreviewState::Loading) => {
+                preview = preview.child(line("comprobando…".to_string(), theme().accent));
+            }
+            Some(PreviewState::Failed(message)) => {
+                preview = preview.child(line(noise::plain_error(message.clone()), theme().danger));
+            }
+            Some(PreviewState::Ready(ready)) => {
+                for count in &ready.conditions {
+                    let condition = Condition {
+                        field: count.field.clone(),
+                        pattern: count.pattern.clone(),
+                    };
+                    preview = preview.child(line(
+                        format!(
+                            "{}: {} eventos",
+                            noise::condition_text(&condition),
+                            format::format_count(count.matched)
+                        ),
+                        theme().muted,
+                    ));
+                }
+                preview = preview.child(line(
+                    format!("Todos juntos: {}", ready.line()),
+                    if ready.matched > 0 {
                         theme().warn
                     } else {
                         theme().muted
                     },
-                )
+                ));
+                for notice in ready.notices() {
+                    preview = preview.child(line(format!("⚠ {notice}"), theme().warn));
+                }
+                let samples = ready.samples_line(3);
+                if !samples.is_empty() {
+                    preview = preview.child(line(samples, theme().muted));
+                }
+                if !ready.events.is_empty() {
+                    preview = preview.child(line(
+                        "Últimos eventos que se habrían ocultado:".to_string(),
+                        theme().faint,
+                    ));
+                }
+                for event in &ready.events {
+                    preview = preview.child(line(event.line(), theme().muted));
+                }
             }
-        };
+        }
+        children.push(preview.into_any_element());
+
         let status = if rule_form.submitting {
-            Some(("Creando regla…".to_string(), theme().accent))
+            Some(("Guardando…".to_string(), theme().accent))
         } else {
             rule_form.error.clone().map(|error| (error, theme().danger))
+        };
+        let confirm = (!draft.confirm.is_empty()).then(|| {
+            div()
+                .id("noise-form-confirm")
+                .flex()
+                .flex_col()
+                .flex_none()
+                .max_h(px(90.0))
+                .overflow_y_scroll()
+                .children(
+                    draft
+                        .confirm
+                        .iter()
+                        .map(|notice| line(format!("⚠ {notice}"), theme().warn)),
+                )
+        });
+        let save_label = if !draft.confirm.is_empty() {
+            "Guardar de todos modos (Enter)"
+        } else if draft.editing.is_some() {
+            "Guardar cambios (Enter)"
+        } else {
+            "Crear regla (Enter)"
+        };
+        let title = if draft.editing.is_some() {
+            "EDITAR REGLA DE EXCLUSIÓN"
+        } else {
+            "NUEVA REGLA DE EXCLUSIÓN"
         };
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
-            .max_w(px(760.0))
+            .max_w(px(860.0))
             .child(view_header(
-                "NUEVA REGLA DE EXCLUSIÓN",
-                "oculta un valor ruidoso del registro de auditoría".to_string(),
-                "Haz clic en un campo u opción · Espacio/←/→ cambia · ↑↓ + Enter elige · Enter/clic Guardar · Esc/clic Cancelar",
+                title,
+                "Se excluye solo si se cumplen TODOS los criterios".to_string(),
+                "Tab/↑↓ campo · ←/→ opción · Av/Re Pág desplazar · Enter guardar · Esc cancelar",
             ))
-            .child(self.render_mini_fields(
-                &rule_form.form,
-                "noise-form-field",
-                FormTarget::Noise,
-                220.0,
-                cx,
-            ))
+            .child(div().flex_none().pb(px(4.0)).child(line(
+                "Los eventos excluidos no se guardan y no se pueden recuperar. El nombre de máquina lo envía el programa cliente y se puede falsificar: no lo uses como único criterio para una cuenta de confianza. La dirección IP es otro campo.".to_string(),
+                theme().warn,
+            )))
             .child(
                 div()
-                    .pt(px(8.0))
-                    .text_size(px(11.0))
-                    .text_color(rgb(preview.1))
-                    .child(format!(
-                        "Vista previa ({}): {}",
-                        self.noise.range.key(),
-                        preview.0
-                    )),
+                    .id("noise-form-scroll")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&rule_form.scroll)
+                    .children(children),
             )
-            .children(status.map(|(text, color)| {
-                div()
-                    .pt(px(6.0))
-                    .text_size(px(11.0))
-                    .text_color(rgb(color))
-                    .child(text)
-            }))
+            .children(status.map(|(text, color)| line(text, color).flex_none().pt(px(4.0))))
+            .children(confirm)
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap(px(8.0))
-                    .pt(px(10.0))
+                    .py(px(6.0))
                     .child(
-                        action_button("noise-form-save", "Crear regla", theme().success)
+                        action_button("noise-form-save", save_label, theme().success)
                             .on_click(cx.listener(|this, _, _, cx| this.submit_noise_form(cx))),
                     )
                     .child(
-                        action_button("noise-form-cancel", "Cancelar", theme().muted)
+                        action_button("noise-form-cancel", "Cancelar (Esc)", theme().muted)
                             .on_click(cx.listener(|this, _, _, cx| this.close_noise_form(cx))),
                     )
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .text_color(rgb(theme().faint))
-                            .child("Los agentes lo aplican en ~60 s · no es retroactivo"),
-                    ),
+                    .child(line(
+                        format!("Vista previa de {} · no es retroactivo", self.noise.range.key()),
+                        theme().faint,
+                    )),
             )
     }
 
     /// The confirm line shown in the notice area while an exclusion waits.
     pub(super) fn render_pending_exclude(&self, cx: &mut Context<Self>) -> Option<Div> {
         let pending = self.noise.pending.as_ref()?;
-        let (impact, color, ready) = match &pending.preview {
-            PreviewState::Loading => ("comprobando impacto…".to_string(), theme().accent, false),
+        let (impact, color, ready, notices) = match &pending.preview {
+            PreviewState::Loading => (
+                "comprobando impacto…".to_string(),
+                theme().accent,
+                false,
+                Vec::new(),
+            ),
             PreviewState::Failed(message) => (
                 format!("error de vista previa: {message}"),
                 theme().warn,
                 true,
+                Vec::new(),
             ),
-            PreviewState::Ready(preview) => (preview.line(), theme().warn, true),
+            PreviewState::Ready(preview) => (preview.line(), theme().warn, true, preview.notices()),
         };
         let mut confirm = action_button(
             "noise-confirm-exclude",
-            "Confirmar (Enter)",
+            if !notices.is_empty() {
+                "Excluir de todos modos (Enter)"
+            } else {
+                "Confirmar (Enter)"
+            },
             if ready {
                 theme().success
             } else {
@@ -1372,27 +1746,62 @@ impl ControlPlane {
         if ready {
             confirm = confirm.on_click(cx.listener(|this, _, _, cx| this.confirm_exclude(cx)));
         }
+        let warning = |text: String| {
+            div()
+                .whitespace_normal()
+                .text_color(rgb(theme().warn))
+                .child(text)
+        };
         Some(
             div()
                 .flex()
+                .flex_col()
                 .flex_none()
-                .items_center()
-                .gap(px(8.0))
+                .gap(px(2.0))
                 .px(px(16.0))
                 .py(px(4.0))
                 .border_t_1()
                 .border_color(rgb(theme().line))
                 .text_size(px(11.0))
-                .child(div().truncate().text_color(rgb(color)).child(format!(
-                    "Excluir {} «{}» en {}: {impact}",
+                .child(div().whitespace_normal().text_color(rgb(color)).child(format!(
+                    "Excluir {} «{}» en {}: {impact} · los eventos excluidos no se guardan y no se pueden recuperar",
                     noise::field_label(pending.field),
                     pending.value,
                     scope_text(pending.instance.as_deref()),
                 )))
-                .child(confirm)
+                .children((pending.field == "host_name").then(|| {
+                    warning(
+                        "El nombre de máquina lo envía el programa cliente y se puede falsificar: no lo uses como único criterio para una cuenta de confianza."
+                            .to_string(),
+                    )
+                }))
+                .children(
+                    notices
+                        .into_iter()
+                        .map(|notice| warning(format!("⚠ {notice}"))),
+                )
                 .child(
-                    action_button("noise-cancel-exclude", "Cancelar (Esc)", theme().muted)
-                        .on_click(cx.listener(|this, _, _, cx| this.cancel_exclude(cx))),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(confirm)
+                        .child(
+                            action_button(
+                                "noise-refine-exclude",
+                                "Añadir criterios… (a)",
+                                theme().text,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.refine_exclude(cx))),
+                        )
+                        .child(
+                            action_button(
+                                "noise-cancel-exclude",
+                                "Cancelar (Esc)",
+                                theme().muted,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_exclude(cx))),
+                        ),
                 ),
         )
     }
@@ -1408,12 +1817,11 @@ fn step(current: usize, delta: isize, len: usize) -> usize {
 }
 
 impl ControlPlane {
-    /// Editable rows of a [`MiniForm`] (shared by the rule and script forms).
+    /// Editable rows of a [`MiniForm`] (the script options form).
     pub(super) fn render_mini_fields(
         &self,
         form: &MiniForm,
         id_prefix: &'static str,
-        target: FormTarget,
         label_width: f32,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -1421,10 +1829,7 @@ impl ControlPlane {
         for (index, field) in form.fields.iter().enumerate() {
             let active = index == form.active;
             let cursor = if active { "▏" } else { "" };
-            let picker = match target {
-                FormTarget::Noise => Picker::NoiseFormChoice(index),
-                FormTarget::Script => Picker::ScriptFormChoice(index),
-            };
+            let picker = Picker::ScriptFormChoice(index);
             let is_choice = field.is_choice();
             let open = is_choice && self.dropdown.is_open_for(picker);
             let mut row = div()
@@ -1524,19 +1929,15 @@ impl ControlPlane {
                 }
                 row = row.child(value_cell);
             } else {
-                let id = match target {
-                    FormTarget::Noise => FieldId::Noise(index),
-                    FormTarget::Script => FieldId::Script(index),
-                };
                 row = row.child(
-                    self.text_field(id, field.hint.clone(), cx)
+                    self.text_field(FieldId::Script(index), field.hint.clone(), cx)
                         .text_size(px(12.0))
                         .text_color(rgb(theme().text)),
                 );
             }
             row = row.on_click(cx.listener(move |this, _, window, cx| {
                 window.focus(&this.focus_handle, cx);
-                this.mini_form_click(target, index, cx);
+                this.scripts_form_click(index, cx);
             }));
             if !active && !open {
                 row = row.hover(|style| style.bg(rgb(theme().hover)));
@@ -1544,13 +1945,6 @@ impl ControlPlane {
             rows.push(row.into_any_element());
         }
         div().flex().flex_col().children(rows)
-    }
-
-    fn mini_form_click(&mut self, target: FormTarget, index: usize, cx: &mut Context<Self>) {
-        match target {
-            FormTarget::Noise => self.noise_form_click(index, cx),
-            FormTarget::Script => self.scripts_form_click(index, cx),
-        }
     }
 }
 

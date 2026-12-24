@@ -89,7 +89,7 @@ macro_rules! field_slot {
                 .noise
                 .form
                 .$as()
-                .and_then(|rule| $mini(&$($m)? rule.form, i)),
+                .and_then(|rule| $mini(&$($m)? rule.draft.form, i)),
             FieldId::Script(i) => $this
                 .scripts
                 .$as()
@@ -294,7 +294,7 @@ impl ControlPlane {
         if self.view == View::Noise {
             if let Some(rule) = &self.noise.form {
                 return (!rule.submitting)
-                    .then(|| editable(&rule.form))
+                    .then(|| editable(&rule.draft.form))
                     .flatten()
                     .map(FieldId::Noise);
             }

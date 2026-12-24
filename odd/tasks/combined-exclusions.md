@@ -11,8 +11,8 @@ For the version after 0.1.43.
 
 ## Tasks
 - [x] T1 S1-S4, S6 proto, server and agent - worker + verifier - commit:
-- [ ] T2 S4-S5 web - worker - commit:
-- [ ] T3 S4-S5 desktop - worker - commit:
+- [x] T2 S4-S5 web - worker - commit:
+- [x] T3 S4-S5 desktop - worker - commit:
 
 ## Log
 - L1 User: "hay algo que no tenemos control que son las excluciones por el momento ahorita tenemos por ejemplo mira excluir po principal o accion o aplicacion pero no podemos exclir por ejemplo un usuario con la base de datos tal o del la maquina tal. entonces no podemos hacer excluciones convinadas dime es tan complejo eso?"

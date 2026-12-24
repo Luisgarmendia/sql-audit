@@ -3505,7 +3505,7 @@ impl ControlPlane {
             .noise
             .form
             .as_ref()
-            .and_then(|form| form.form.fields.get(index))
+            .and_then(|form| form.draft.form.fields.get(index))
         else {
             return Vec::new();
         };
@@ -3566,7 +3566,7 @@ impl ControlPlane {
                 self.noise
                     .form
                     .as_ref()
-                    .and_then(|form| form.form.fields.get(index))
+                    .and_then(|form| form.draft.form.fields.get(index))
                     .map(|field| field.value.clone())
                     .unwrap_or_default(),
             ),
@@ -3702,7 +3702,7 @@ impl ControlPlane {
                     .as_mut()
                     .filter(|form| !form.submitting)
                     .is_some_and(|rule_form| {
-                        let Some(field) = rule_form.form.fields.get_mut(index) else {
+                        let Some(field) = rule_form.draft.form.fields.get_mut(index) else {
                             return false;
                         };
                         if !field.is_choice()
@@ -4119,6 +4119,7 @@ impl ControlPlane {
             "p" if alarms && self.alarm_pane == AlarmPane::Rules => self.toggle_rule_preview(cx),
             "s" if alarms => self.cycle_incident_status(cx),
             "c" if self.view == View::Audit => self.copy_expanded_json(cx),
+            "x" if self.view == View::Audit => self.exclude_expanded_event(cx),
             "t" if self.view == View::Dashboard => {
                 self.dashboard_range = self.dashboard_range.next();
                 self.refresh_dashboard(cx);
@@ -6595,6 +6596,7 @@ impl ControlPlane {
                             .filter(|state| state.id == event.id),
                         now,
                         &self.detail_scroll,
+                        self.can_mutate(),
                         cx,
                     )
                     .into_any_element(),
@@ -7962,7 +7964,7 @@ impl ControlPlane {
             return "escribe/espacio/clic editar · Tab/↑↓ campo · Enter/clic Guardar · Esc/clic Cancelar · F2 tema";
         }
         if self.view == View::Noise && self.noise.form.is_some() {
-            return "escribe/clic editar · Tab/↑↓ campo · ←/→ opción · Enter/clic Crear · Esc/clic Cancelar · F2 tema";
+            return "escribe/clic editar · Tab/↑↓ campo · ←/→ opción · Ctrl+N/D/T criterios · Enter/clic Guardar · Esc Cancelar · F2 tema";
         }
         if self.view == View::Instances && self.scripts_open() {
             return "j/k script · Tab opciones · Enter generar · c copiar · s guardar .sql · Esc cerrar · Ctrl+C/S en opciones · F2 tema";
@@ -8005,7 +8007,7 @@ impl ControlPlane {
                 "clic o j/k seleccionar · Enter auditoría · botones o n añadir · e editar · p preparar · s scripts · c certificados · v revocar · F2 tema · 1-9 · Ctrl+B panel · q salir"
             }
             View::Noise => {
-                "clic o j/k seleccionar · Tab panel · x/Enter excluir · e alternar · d eliminar · n nueva regla · i ámbito · t rango · F2 tema · 1-9 · Ctrl+B panel · q salir"
+                "clic o j/k seleccionar · Tab panel · x/Enter excluir · m editar · e alternar · d eliminar · n nueva regla · i ámbito · t rango · F2 tema · 1-9 · Ctrl+B panel · q salir"
             }
             View::Alarms => {
                 "clic o j/k · Tab panel (incidencias, reglas, recomendadas) · f filtro · a reconocer · x resolver · s estado · v eventos · i incidentes · p vista previa · e alternar · d eliminar · n nueva regla · t plantilla · F2 tema · q salir"
@@ -9748,9 +9750,25 @@ fn render_event_detail(
     event_detail: Option<&EventDetailState>,
     now: DateTime<Utc>,
     detail_scroll: &ScrollHandle,
+    can_mutate: bool,
     cx: &mut Context<ControlPlane>,
 ) -> Div {
     let mut fact_rows: Vec<AnyElement> = Vec::new();
+    let excluded = event.clone();
+    fact_rows.push(
+        div()
+            .flex()
+            .child(
+                gated_button(
+                    can_mutate,
+                    SharedString::from(format!("exclude-event-{}", event.id)),
+                    "Excluir… (x)",
+                    theme().warn,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.exclude_event(&excluded, cx))),
+            )
+            .into_any_element(),
+    );
     for chunk in EVENT_FIELDS.chunks(3) {
         let mut row = div().flex().items_start().gap(px(16.0)).w_full();
         for field in chunk {
