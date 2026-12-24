@@ -3,6 +3,7 @@
 use crate::source::SourceError;
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 const TIME_FORMAT: &str = "%Y-%m-%dT%H:%M:%S%.9f";
@@ -22,6 +23,80 @@ pub struct Cursor {
     /// Rows up to this position belong to before this cursor: where it started,
     /// or where an older agent's cursor left off.
     pub floor: Option<Position>,
+    /// The position of each file of the folder; `None` while the whole pattern
+    /// is read with the position above.
+    pub files: Option<BTreeMap<String, FileState>>,
+    /// Every name this instance has been seen with: a renamed server still owns
+    /// the files it wrote before.
+    pub server_names: Vec<String>,
+}
+
+/// What is known of one audit file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Stage {
+    /// Not yet known to be of this instance.
+    #[default]
+    Unidentified,
+    /// It had no record when first seen.
+    Empty,
+    Open,
+    /// Read to its end once while no audit wrote it.
+    Closing,
+    Finished,
+    /// Of another instance.
+    Ignored,
+}
+
+/// The position within one file, as in [`Cursor`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileState {
+    #[serde(default)]
+    pub stage: Stage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<Block>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub done: Vec<u64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "stored_position"
+    )]
+    pub floor: Option<Position>,
+}
+
+/// A position as `(event_time, file, offset, row_seq)`.
+mod stored_position {
+    use super::{Position, TIME_FORMAT};
+    use chrono::NaiveDateTime;
+    use serde::{de::Error, Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(p: &Option<Position>, s: S) -> Result<S::Ok, S::Error> {
+        p.as_ref()
+            .map(|p| {
+                (
+                    p.event_time.format(TIME_FORMAT).to_string(),
+                    &p.file_name,
+                    p.offset,
+                    p.row_seq,
+                )
+            })
+            .serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Position>, D::Error> {
+        Option::<(String, String, i64, i64)>::deserialize(d)?
+            .map(|(time, file_name, offset, row_seq)| {
+                Ok(Position {
+                    event_time: NaiveDateTime::parse_from_str(&time, TIME_FORMAT)
+                        .map_err(D::Error::custom)?,
+                    file_name,
+                    offset,
+                    row_seq,
+                })
+            })
+            .transpose()
+    }
 }
 
 /// A block of an audit file: the records that share one offset.
@@ -95,6 +170,10 @@ struct Stored {
     done: Vec<u64>,
     #[serde(default)]
     floor: Option<(String, String, i64, i64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    files: Option<BTreeMap<String, FileState>>,
+    #[serde(default)]
+    server_names: Vec<String>,
 }
 
 /// Written from this version of the cursor file on.
@@ -159,6 +238,8 @@ impl Cursor {
             resume: stored.resume,
             done: stored.done,
             floor,
+            files: stored.files,
+            server_names: stored.server_names,
         })
     }
 
@@ -180,6 +261,8 @@ impl Cursor {
             version: VERSION,
             resume: self.resume.clone(),
             done: self.done.clone(),
+            files: self.files.clone(),
+            server_names: self.server_names.clone(),
             floor: self.floor.as_ref().map(|p| {
                 (
                     p.event_time.format(TIME_FORMAT).to_string(),

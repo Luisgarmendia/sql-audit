@@ -54,6 +54,8 @@ pub struct PathObservation {
     pub unreadable: u64,
     /// When the last of them was sent.
     pub unreadable_at: Option<NaiveDateTime>,
+    /// The last thing the reading warned of, and when.
+    pub notice: Option<(String, NaiveDateTime)>,
 }
 
 /// Per-path poll results, written by the sources and read by the heartbeat.
@@ -85,6 +87,12 @@ impl SharedPollHealth {
         let entry = map.entry(path.to_string()).or_default();
         entry.unreadable = entry.unreadable.saturating_add(count);
         entry.unreadable_at = Some(at);
+    }
+
+    /// Something was lost or may be missing; shown like an unreadable record.
+    pub fn record_notice(&self, path: &str, message: &str, at: NaiveDateTime) {
+        let mut map = self.lock();
+        map.entry(path.to_string()).or_default().notice = Some((truncate(message), at));
     }
 
     /// Drops the paths that are no longer read.
@@ -242,6 +250,11 @@ pub fn build_health(
                         obs.unreadable
                     ),
                 ));
+            }
+            if let Some((message, at)) = &obs.notice {
+                if error.is_none() && (now - *at).num_seconds() < UNREADABLE_SHOWN_SECONDS {
+                    error = Some((None, message.clone()));
+                }
             }
             if let Some((code, message)) = error {
                 health.last_error_code = code;
@@ -552,6 +565,25 @@ mod tests {
     }
 
     #[test]
+    fn a_lost_file_is_shown_for_a_while() {
+        let health = SharedPollHealth::default();
+        health.record_notice("p", "audit file x was removed", at(10, 0, 0));
+        health.record_poll("p", None);
+        let observed = health.snapshot();
+        let sql = Ok(linux_catalog(&[]));
+        let message = |now| {
+            build_health(&observed, &sql, now)[0]
+                .last_error_message
+                .clone()
+        };
+        assert_eq!(
+            message(at(10, 9, 0)).as_deref(),
+            Some("audit file x was removed")
+        );
+        assert_eq!(message(at(10, 10, 0)), None);
+    }
+
+    #[test]
     fn linux_health_uses_root_and_omits_disk_without_a_posix_mount() {
         let obs = BTreeMap::from([(LINUX_PATH.to_string(), PathObservation::default())]);
         let root_only = build_health(&obs, &Ok(linux_catalog(&[("/", 42)])), at(10, 0, 0));
@@ -571,6 +603,7 @@ mod tests {
             error: None,
             unreadable: 0,
             unreadable_at: None,
+            notice: None,
         });
         let health = build_health(&obs, &Ok(catalog()), at(10, 5, 30));
         assert_eq!(health.len(), 1);

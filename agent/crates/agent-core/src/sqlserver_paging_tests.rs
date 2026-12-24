@@ -2,6 +2,8 @@
 //! files, blocks, page size, restarts and failures, every row is delivered once.
 
 use super::*;
+use crate::sqlserver_cursor::Stage;
+use crate::sqlserver_files::{Folder, Listing, Tracker};
 use chrono::NaiveDate;
 use std::collections::BTreeMap;
 
@@ -37,6 +39,15 @@ struct Sim {
     /// A column of the wrong type on every row.
     mismatch: Option<&'static str>,
     reads: usize,
+    /// The file the reads are restricted to.
+    only: Option<String>,
+    /// The folder can be listed.
+    listable: bool,
+    /// server_instance_name by file; "SRV" when not said.
+    servers: BTreeMap<String, String>,
+    /// Files an audit of this instance is writing.
+    writing: Vec<String>,
+    names: Vec<String>,
 }
 
 fn name(file: u64) -> String {
@@ -73,6 +84,7 @@ impl Sim {
         let mut out: Vec<(&str, i64, &SimRow)> = self
             .files
             .iter()
+            .filter(|(file, _)| self.only.as_ref().map_or(true, |only| only == *file))
             .flat_map(|(file, blocks)| {
                 blocks.iter().flat_map(move |(offset, rows)| {
                     rows.iter().map(move |r| (file.as_str(), *offset, r))
@@ -513,4 +525,462 @@ async fn a_quiet_poll_reads_no_row_again_until_the_open_block_grows() {
     run.append(1, false, row(40, 40));
     assert_eq!(run.poll(true).await, Ok(1));
     run.check("a row added to the open block");
+}
+
+impl Folder for Sim {
+    async fn list(&mut self) -> Result<Option<Listing>, ReadError> {
+        Ok(self.listable.then(|| Listing {
+            files: self.files.keys().cloned().collect(),
+            current: self.writing.clone(),
+        }))
+    }
+
+    async fn server_names(&mut self) -> Result<Vec<String>, ReadError> {
+        Ok(self.names.clone())
+    }
+
+    async fn instance_of(&mut self, file: &str) -> Result<Option<String>, ReadError> {
+        let has_rows = self
+            .files
+            .get(file)
+            .is_some_and(|blocks| blocks.iter().any(|(_, rows)| !rows.is_empty()));
+        Ok(has_rows.then(|| self.server_of(file)))
+    }
+
+    fn target(&mut self, file: Option<&str>) {
+        self.only = file.map(str::to_string);
+    }
+}
+
+impl Sim {
+    fn server_of(&self, file: &str) -> String {
+        self.servers
+            .get(file)
+            .cloned()
+            .unwrap_or_else(|| "SRV".into())
+    }
+}
+
+/// An agent over a folder that several audits and servers write.
+struct Agent {
+    run: Run,
+    tracker: Tracker,
+    /// The file each audit of this instance writes.
+    writing: BTreeMap<u64, String>,
+    next_id: u64,
+    foreign: Vec<u64>,
+}
+
+/// `<audit>_<guid>_0_<time>.sqlaudit`.
+fn audit_file(audit: u64, time: u64) -> String {
+    format!("D:\\Audit\\a{audit}_GUID{audit}_0_{time}.sqlaudit")
+}
+
+impl Agent {
+    fn new(batch: usize) -> Self {
+        let mut run = Run::new(batch);
+        run.sim.listable = true;
+        run.sim.names = vec!["SRV".into()];
+        Self {
+            run,
+            tracker: Tracker::default(),
+            writing: BTreeMap::new(),
+            next_id: 0,
+            foreign: Vec::new(),
+        }
+    }
+
+    /// The audit starts a file named after `time`, which closes its last one.
+    fn roll(&mut self, audit: u64, time: u64) {
+        let file = audit_file(audit, time);
+        self.run.sim.files.entry(file.clone()).or_default();
+        self.run
+            .sim
+            .servers
+            .insert(file.clone(), self.run.sim.names[0].clone());
+        self.writing.insert(audit, file);
+        self.run.sim.writing = self.writing.values().cloned().collect();
+    }
+
+    fn drop_audit(&mut self, audit: u64) {
+        self.writing.remove(&audit);
+        self.run.sim.writing = self.writing.values().cloned().collect();
+    }
+
+    fn write(&mut self, audit: u64, rows: u64, new_block: bool) {
+        let file = self.writing[&audit].clone();
+        for i in 0..rows {
+            let blocks = self.run.sim.files.get_mut(&file).unwrap();
+            if (i == 0 && new_block) || blocks.is_empty() {
+                let offset = blocks.last().map_or(3_584, |(o, _)| o + 4_096);
+                blocks.push((offset, Vec::new()));
+            }
+            let id = self.next_id;
+            self.next_id += 1;
+            blocks.last_mut().unwrap().1.push(row(id, id / 3));
+        }
+    }
+
+    /// Records of another server that shares the folder, or copied from one.
+    fn write_foreign(&mut self, file: &str, rows: u64) {
+        self.run.sim.servers.insert(file.into(), "OTHER".into());
+        let blocks = self.run.sim.files.entry(file.into()).or_default();
+        let offset = blocks.last().map_or(3_584, |(o, _)| o + 4_096);
+        let ids: Vec<u64> = (0..rows)
+            .map(|i| 1_000_000 + self.foreign.len() as u64 + i)
+            .collect();
+        self.foreign.extend(&ids);
+        blocks.push((offset, ids.iter().map(|id| row(*id, 1)).collect()));
+    }
+
+    async fn poll(&mut self, commit: bool) -> Result<usize, String> {
+        let poll = self
+            .tracker
+            .poll(
+                &mut self.run.sim,
+                &self.run.cursor,
+                self.run.batch,
+                "i",
+                &[],
+            )
+            .await;
+        self.run.sim.broken = false;
+        let poll = poll?;
+        if !commit {
+            return Ok(0);
+        }
+        self.run.cursor = poll.next;
+        let n = poll.events.len();
+        self.run.events.extend(poll.events);
+        Ok(n)
+    }
+
+    fn restart(&mut self) {
+        self.run.restart();
+        self.tracker = Tracker::default();
+    }
+
+    async fn drain(&mut self) {
+        let mut idle = 0;
+        for _ in 0..3_000 {
+            match self.poll(true).await {
+                Ok(0) => idle += 1,
+                _ => idle = 0,
+            }
+            // Enough for a file to be read, seen closed and finished.
+            if idle == 6 {
+                return;
+            }
+        }
+        panic!("did not settle");
+    }
+
+    fn delivered(&self) -> Vec<u64> {
+        let mut ids: Vec<u64> = self
+            .run
+            .events
+            .iter()
+            .map(|e| {
+                let raw: serde_json::Value = serde_json::from_str(&e.raw).unwrap();
+                raw["statement"].as_str().unwrap().parse().unwrap()
+            })
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// Every row of this instance exactly once, and no other.
+    fn check(&self, what: &str) {
+        let wanted: Vec<u64> = (0..self.next_id).collect();
+        let got = self.delivered();
+        let foreign = got.iter().filter(|id| **id >= 1_000_000).count();
+        let missing = wanted.iter().filter(|id| !got.contains(id)).count();
+        assert!(
+            got == wanted,
+            "{what}: {} delivered of {}, {missing} missing, {foreign} foreign",
+            got.len(),
+            wanted.len()
+        );
+    }
+}
+
+#[tokio::test]
+async fn two_audits_in_one_folder_lose_nothing() {
+    let mut agent = Agent::new(5);
+    agent.roll(1, 100);
+    agent.roll(2, 200);
+    for _ in 0..4 {
+        agent.write(1, 7, true);
+        agent.write(2, 7, true);
+        agent.drain().await;
+    }
+    agent.drain().await;
+    agent.check("two audits");
+}
+
+#[tokio::test]
+async fn a_clock_step_back_and_a_recreated_audit_lose_nothing() {
+    let mut agent = Agent::new(4);
+    agent.roll(1, 500);
+    agent.write(1, 9, true);
+    agent.drain().await;
+    // The clock went back: the next file has an earlier name.
+    agent.roll(1, 300);
+    agent.write(1, 9, true);
+    agent.drain().await;
+    // Dropped and created again, the old files still read to their end.
+    agent.write(1, 3, true);
+    agent.drop_audit(1);
+    agent.roll(2, 100);
+    agent.write(2, 5, true);
+    agent.drain().await;
+    agent.check("clock step and recreation");
+}
+
+#[tokio::test]
+async fn files_of_another_server_are_never_delivered() {
+    let mut agent = Agent::new(4);
+    agent.roll(1, 100);
+    agent.write(1, 6, true);
+    agent.write_foreign(&audit_file(7, 50), 5);
+    agent.write_foreign(&audit_file(7, 900), 5);
+    agent.drain().await;
+    agent.write_foreign(&audit_file(7, 900), 5);
+    agent.drain().await;
+    agent.check("foreign files");
+}
+
+#[tokio::test]
+async fn a_renamed_server_keeps_reading_its_own_files() {
+    let mut agent = Agent::new(50);
+    agent.roll(1, 100);
+    agent.write(1, 4, true);
+    agent.drain().await;
+    agent.run.sim.names = vec!["NEW".into()];
+    agent.write(1, 4, true);
+    agent.drop_audit(1);
+    agent.roll(2, 200);
+    agent.write(2, 4, true);
+    agent.drain().await;
+    agent.check("renamed");
+}
+
+#[tokio::test]
+async fn a_file_removed_before_its_end_is_reported_and_a_finished_one_is_not() {
+    let mut agent = Agent::new(3);
+    agent.roll(1, 100);
+    agent.write(1, 2, true);
+    agent.drain().await;
+    agent.roll(1, 200);
+    agent.write(1, 10, true);
+    agent.drain().await;
+    agent.run.sim.files.remove(&audit_file(1, 100));
+    let poll = agent
+        .tracker
+        .poll(&mut agent.run.sim, &agent.run.cursor, 3, "i", &[])
+        .await
+        .unwrap();
+    assert!(poll.warnings.is_empty(), "{:?}", poll.warnings);
+    agent.roll(1, 300);
+    agent.write(1, 20, true);
+    let _ = agent.poll(true).await;
+    agent.run.sim.files.remove(&audit_file(1, 300));
+    let poll = agent
+        .tracker
+        .poll(&mut agent.run.sim, &agent.run.cursor, 3, "i", &[])
+        .await
+        .unwrap();
+    assert!(poll.warnings.len() == 1 && poll.warnings[0].contains("_300.sqlaudit"));
+}
+
+#[tokio::test]
+async fn the_state_keeps_only_files_that_exist() {
+    let mut agent = Agent::new(50);
+    for time in 1..=200 {
+        agent.roll(1, time);
+        agent.write(1, 1, true);
+        if time % 20 == 0 {
+            agent.drain().await;
+        }
+        if time > 10 {
+            agent.run.sim.files.remove(&audit_file(1, time - 10));
+        }
+        let _ = agent.poll(true).await;
+    }
+    agent.drain().await;
+    agent.check("rolled over files");
+    let files = agent.run.cursor.files.as_ref().unwrap();
+    assert!(files.len() <= 11 && files.values().all(|f| f.done.len() <= 1));
+}
+
+#[tokio::test]
+async fn without_a_listing_the_pattern_is_still_read() {
+    let mut agent = Agent::new(4);
+    agent.run.sim.listable = false;
+    agent.roll(1, 100);
+    agent.write(1, 9, true);
+    agent.drain().await;
+    agent.roll(1, 200);
+    agent.write(1, 9, true);
+    agent.drain().await;
+    agent.check("no listing");
+}
+
+#[tokio::test]
+async fn several_audits_and_servers_whatever_happens() {
+    for seed in 0..60 {
+        let mut rng = Rng(seed);
+        let mut agent = Agent::new(1 + usize::try_from(rng.below(10)).unwrap());
+        let mut clock = 1_000;
+        let mut created = 1;
+        agent.roll(1, clock);
+        for _ in 0..14 {
+            let audits: Vec<u64> = agent.writing.keys().copied().collect();
+            for audit in &audits {
+                agent.write(*audit, rng.below(9), rng.below(3) == 0);
+            }
+            match rng.below(12) {
+                0 => agent.restart(),
+                1 => {
+                    let _ = agent.poll(false).await;
+                }
+                2 | 3 => {
+                    // Rollover, sometimes with the clock behind.
+                    clock = if rng.below(4) == 0 {
+                        clock - 37
+                    } else {
+                        clock + 11
+                    };
+                    let audit = audits[usize::try_from(rng.below(audits.len() as u64)).unwrap()];
+                    // The audit flushes before it closes a file.
+                    agent.write(audit, rng.below(4), true);
+                    agent.roll(audit, clock);
+                }
+                4 if created < 4 => {
+                    created += 1;
+                    clock += 7;
+                    agent.roll(created, clock);
+                }
+                5 if audits.len() > 1 => agent.drop_audit(audits[0]),
+                6 => agent.write_foreign(&audit_file(9, 500 + rng.below(3) * 700), rng.below(6)),
+                7 => {
+                    // Rollover limit: a file read to its end is deleted.
+                    agent.drain().await;
+                    let written: Vec<String> = agent.writing.values().cloned().collect();
+                    let old = agent
+                        .run
+                        .sim
+                        .files
+                        .keys()
+                        .find(|f| !written.contains(f))
+                        .cloned();
+                    if let Some(old) = old {
+                        if !agent
+                            .run
+                            .sim
+                            .servers
+                            .get(&old)
+                            .is_some_and(|s| s == "OTHER")
+                        {
+                            agent.run.sim.files.remove(&old);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            let _ = agent.poll(true).await;
+        }
+        agent.drain().await;
+        agent.check(&format!("seed {seed}"));
+    }
+}
+
+#[tokio::test]
+async fn the_position_kept_before_is_adopted_without_repeats_or_loss() {
+    // Read by the pattern, as 0.1.43 did, then by file.
+    let mut agent = Agent::new(4);
+    agent.run.sim.listable = false;
+    agent.roll(1, 100);
+    agent.write(1, 9, true);
+    agent.roll(1, 200);
+    agent.write(1, 9, true);
+    agent.drain().await;
+    agent.write(1, 5, false);
+    agent.run.sim.listable = true;
+    agent.restart();
+    agent.drain().await;
+    agent.check("adopted");
+    let files = agent.run.cursor.files.clone().unwrap();
+    assert_eq!(files[&audit_file(1, 100)].stage, Stage::Finished);
+    // A rollback to the pattern sends nothing again.
+    agent.run.sim.listable = false;
+    agent.restart();
+    agent.drain().await;
+    agent.check("rolled back");
+}
+
+#[tokio::test]
+async fn identical_rows_are_each_delivered_once() {
+    for batch in [1, 2, 3, 50] {
+        let mut agent = Agent::new(batch);
+        agent.roll(1, 100);
+        let file = audit_file(1, 100);
+        let same = || row(7, 7);
+        agent
+            .run
+            .sim
+            .files
+            .get_mut(&file)
+            .unwrap()
+            .push((3_584, vec![same(), same(), same()]));
+        let _ = agent.poll(true).await;
+        agent.restart();
+        let blocks = agent.run.sim.files.get_mut(&file).unwrap();
+        blocks[0].1.extend([same(), same()]);
+        blocks.push((7_680, vec![same(), same()]));
+        agent.drain().await;
+        assert_eq!(agent.delivered(), [7; 7], "batch {batch}");
+    }
+}
+
+#[tokio::test]
+async fn a_cursor_of_0_1_42_takes_older_files_as_read_unless_still_written() {
+    let mut agent = Agent::new(3);
+    agent.roll(1, 100);
+    agent.write(1, 4, true);
+    agent.roll(1, 200);
+    agent.roll(2, 150);
+    agent.write(2, 2, true);
+    agent.write(1, 6, true);
+    // Delivered before the upgrade: everything up to id 7, in the newer file.
+    let path = agent.run.state.path().join("c.cursor");
+    std::fs::write(
+        &path,
+        format!(
+            r#"{{"event_time":"2024-03-01T00:00:02.000000000","file_name":{},"offset":3584,"row_seq":1,"sequence":8}}"#,
+            serde_json::to_string(&audit_file(1, 200)).unwrap()
+        ),
+    )
+    .unwrap();
+    agent.run.cursor = Cursor::load(&path).unwrap();
+    agent.drain().await;
+    // Ids 0..=3 are in an older closed file, 4 and 5 in an older file still
+    // written and newer than the position, 6 to 8 are up to the position.
+    let got = agent.delivered();
+    assert!(!got.iter().any(|id| *id < 4), "{got:?}");
+    assert_eq!(got, [9, 10, 11], "{got:?}");
+}
+
+#[tokio::test]
+async fn a_status_that_names_no_file_finishes_none() {
+    let mut agent = Agent::new(10);
+    agent.roll(1, 100);
+    agent.write(1, 4, true);
+    agent.drain().await;
+    // SQL Server answers but says nothing about the files being written.
+    agent.run.sim.writing.clear();
+    agent.drain().await;
+    agent.write(1, 4, true);
+    agent.drain().await;
+    agent.check("no current file named");
 }

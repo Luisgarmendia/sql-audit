@@ -62,6 +62,7 @@ const STATEMENT_MAX_BYTES: usize = 12_000;
 /// than [`STATEMENT_MAX_BYTES`]. Every character is at least one UTF-8 byte, so a text
 /// cut by the read is always over the byte cap and [`truncate_statement`] marks it,
 /// while a row never carries more than this many characters (bounded memory).
+#[cfg(test)]
 pub(crate) const STATEMENT_READ_CHARS: usize = STATEMENT_MAX_BYTES + 1;
 /// Appended to a statement that had to be cut at [`STATEMENT_MAX_BYTES`].
 const STATEMENT_TRUNCATION_MARKER: &str = " [truncated]";

@@ -19,6 +19,7 @@ mod secret;
 mod source;
 mod sqlserver;
 mod sqlserver_cursor;
+mod sqlserver_files;
 mod sqlserver_inventory;
 mod sqlserver_map;
 mod sqlserver_paging;
