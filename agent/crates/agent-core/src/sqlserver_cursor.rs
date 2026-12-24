@@ -74,8 +74,12 @@ pub struct FileState {
     /// Since when the listings do not show it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub missing: Option<i64>,
-    /// It was read to its end while no audit was said to write it, and nothing
-    /// since says it grew: removing it loses nothing.
+    /// A read found nothing new while no audit was said to write it; the next
+    /// listing has to bear that out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ended: bool,
+    /// It was read to its end, and nothing since says it grew: removing it loses
+    /// nothing. Only decides that warning.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read: bool,
     /// Its absence was already reported.
