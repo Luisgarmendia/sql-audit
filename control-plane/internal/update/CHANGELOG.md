@@ -45,6 +45,9 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
   de las acciones de SQL Server o con mayúsculas y minúsculas en letras acentuadas).
 - Una cuenta normal que solo ejecuta consultas ya no se presenta como administrador.
 - En la consola de escritorio, el botón «filtrar por» tapaba un título.
+- Las reglas de exclusión nunca detienen la auditoría: si SQL Server no puede aplicarlas (por
+  ejemplo, por haber demasiadas), el agente deja de aplicarlas y entrega todos los eventos, y la
+  salud de esa ruta lo indica como error hasta que las reglas vuelvan a aplicarse.
 
 ## [0.1.44] - 2026-12-24
 
