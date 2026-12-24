@@ -5,6 +5,36 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
 ## [Sin publicar]
 
+## [0.1.44] - 2026-12-24
+
+### Antes de actualizar
+
+- **Actualice los agentes:** las mejoras y correcciones de esta versión están en ellos.
+- Es mejor actualizar cuando el agente está al día. Si dos auditorías ya comparten una carpeta,
+  actualizar mientras quedan eventos atrasados puede repetir algunos.
+- No vuelva a la versión 0.1.43 en un agente que tenga eventos pendientes.
+- **Limitación conocida:** con SQL Server 2016 o anterior, con Azure SQL o si el agente no tiene el
+  permiso `VIEW SERVER STATE`, se sigue leyendo como antes: use una sola auditoría por carpeta.
+- **Limitación conocida:** el diseño admite que dos instancias de SQL Server compartan una carpeta,
+  pero no se ha probado en servidores reales: use una carpeta por instancia.
+
+### Mejoras
+
+- El agente guarda su posición en cada archivo de auditoría y compara la carpeta con lo que ya ha
+  leído. Así, dos auditorías pueden compartir una carpeta sin perder eventos.
+- Ponerse al día después de una interrupción usa, en nuestra prueba, cerca de una cuarta parte de la
+  CPU del SQL Server que usaba la versión 0.1.43.
+- Las carpetas de auditoría se buscan cada 5 minutos en lugar de cada 6 horas: si mueve la
+  auditoría, no hace falta reiniciar.
+- La salud de la auditoría muestra las carpetas que nunca se han leído y los archivos borrados antes
+  de leerse.
+
+### Correcciones
+
+- Un agente que se detenía de golpe mientras enviaba podía perder eventos si, entre tanto, cambiaban
+  las exclusiones o las categorías, o se borraba el archivo.
+- Con varias carpetas de auditoría, una sin actividad detenía la lectura de las demás.
+
 ## [0.1.43] - 2026-12-23
 
 ### Antes de actualizar

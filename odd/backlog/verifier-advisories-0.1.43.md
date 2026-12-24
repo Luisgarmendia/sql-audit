@@ -11,13 +11,13 @@ None blocks the release. From the independent verifier at 19a161c.
 
 ## Added at release preparation
 
-- **FIRST after 0.1.43 (user's design): per-audit file list.** Read only own files, keeping one
+- **DONE in 0.1.44** (per-audit file list and clock step back). **FIRST after 0.1.43 (user's design): per-audit file list.** Read only own files, keeping one
   position per audit GUID, and compare the files listed in the folder with those already read. An
   unknown file is read from the start if it belongs to this instance (`server_instance_name`); files
   of old audits are drained; a file that disappears unfinished raises a warning. Fixes two audits in
   one folder (3150 of 7202 rows lost live; `sqlserver.rs:307`, `sqlserver_paging.rs:205`) and a
   clock step back that hides a file (`sqlserver.rs` `source_sql`, paging order).
-- Backlog read cost on 343 MB: 215 s vs 113 s, and 80 s vs 31 s of CPU. A page query takes 2.7 s
+- **DONE in 0.1.44.** Backlog read cost on 343 MB: 215 s vs 113 s, and 80 s vs 31 s of CPU. A page query takes 2.7 s
   with a 66 MB grant; try a bounded `varbinary(n)` instead of `varbinary(max)`.
 - Inventory with an invalid name: `sqlserver_inventory.rs:177` (the database shows an error) and
   `:322` (the whole instance list stops, the `read_inventory` order stays `received`, further
@@ -29,6 +29,13 @@ None blocks the release. From the independent verifier at 19a161c.
 - `store/incident_events.go`: the incident of an unreadable record lists no events.
 - Recover the rows skipped by versions before 0.1.43 without duplicates (`.reread` stores
   everything again and re-fires alarms).
-- Regression test: identical repeated rows are all delivered at page sizes 1, 2, 3 and 50 across a
+- **DONE in 0.1.44.** Regression test: identical repeated rows are all delivered at page sizes 1, 2, 3 and 50 across a
   restart.
 - The desktop should show `statement_incomplete`.
+
+## Open after 0.1.44
+
+- The reading mode (fallback to the previous reading) is visible only in the agent log; it needs a
+  field in `AuditHealth`.
+- There is no agent lock on Linux.
+- Idle CPU of 1.28 s per minute with 16 open files after a SQL Server restart on a quiet audit.
