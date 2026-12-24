@@ -200,6 +200,11 @@ pub struct Preview {
     pub warnings: Vec<Warning>,
     #[serde(default, deserialize_with = "null_to_empty_vec")]
     pub alarm_rules: Vec<AlarmLoss>,
+    /// Only the events since `covered_from` were counted.
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub partial: bool,
+    #[serde(default)]
+    pub covered_from: Option<String>,
 }
 
 impl Preview {
@@ -479,6 +484,15 @@ impl PreviewEvent {
 }
 
 impl Preview {
+    /// Says so when the counts do not reach back over the whole range.
+    pub fn partial_line(&self) -> Option<String> {
+        let from = self.covered_from.as_deref().filter(|_| self.partial)?;
+        Some(format!(
+            "Contado con los eventos desde {}; puede haber más.",
+            format::format_exact(from)
+        ))
+    }
+
     /// Everything that needs a second confirmation, in plain words.
     pub fn notices(&self) -> Vec<String> {
         self.warnings
@@ -534,9 +548,48 @@ pub fn event_values(event: &Event) -> Vec<(&'static str, String)> {
         .collect()
 }
 
-/// Said wherever a write is asked for without a preview answer to show.
+/// Said when the preview failed.
 pub const UNKNOWN_EFFECT: &str =
     "No se conoce el efecto de esta regla: la vista previa falló o aún no ha respondido.";
+pub const UNDERSTAND_UNKNOWN: &str = "Entiendo que no se conoce el efecto";
+pub const UNDERSTAND_WARNINGS: &str = "He leído las advertencias";
+
+/// The box to tick, as a step apart from saving, for what `preview` shows.
+fn acknowledgement_for(preview: &PreviewState) -> Option<&'static str> {
+    match preview {
+        PreviewState::Loading => None,
+        PreviewState::Failed(_) => Some(UNDERSTAND_UNKNOWN),
+        PreviewState::Ready(preview) => {
+            (!preview.notices().is_empty()).then_some(UNDERSTAND_WARNINGS)
+        }
+    }
+}
+
+/// Nothing is written until the preview has answered and, if it has something
+/// to accept, the box is ticked.
+fn may_write(preview: &PreviewState, understood: bool) -> bool {
+    !matches!(preview, PreviewState::Loading)
+        && (understood || acknowledgement_for(preview).is_none())
+}
+
+/// What became of a previewed rule by the time of enabling it.
+#[derive(Debug, PartialEq)]
+pub enum Recheck {
+    Same,
+    Changed,
+    Gone,
+    AlreadyEnabled,
+}
+
+/// Compares the previewed rule with what is stored now.
+pub fn recheck(previewed: &ExclusionRule, stored: Option<&ExclusionRule>) -> Recheck {
+    match stored {
+        None => Recheck::Gone,
+        Some(stored) if stored.enabled => Recheck::AlreadyEnabled,
+        Some(stored) if stored != previewed => Recheck::Changed,
+        Some(_) => Recheck::Same,
+    }
+}
 
 /// A write confirmed outside the rule form: both add exclusions.
 pub enum PendingWrite {
@@ -554,15 +607,17 @@ pub struct Pending {
     pub write: PendingWrite,
     pub preview: PreviewState,
     pub seq: u64,
-    /// The unknown effect was said; the next confirm writes.
-    pub confirming: bool,
+    /// The box of [`Pending::acknowledgement`] is ticked.
+    pub understood: bool,
+    /// The rule to enable changed since it was previewed.
+    pub changed: bool,
 }
 
 /// The request a confirmed [`Pending`] sends.
 #[derive(Debug, PartialEq)]
 pub enum Write {
     Create(Value),
-    Enable(String),
+    Enable(Box<ExclusionRule>),
 }
 
 impl Pending {
@@ -572,7 +627,8 @@ impl Pending {
             write,
             preview: PreviewState::Loading,
             seq,
-            confirming: false,
+            understood: false,
+            changed: false,
         };
         let body = preview_body(&pending.conditions(), pending.instance(), range)?;
         Ok((pending, body))
@@ -598,21 +654,40 @@ impl Pending {
     pub fn apply_preview(&mut self, seq: u64, state: PreviewState) {
         if self.seq == seq {
             self.preview = state;
-            self.confirming = false;
+            self.understood = false;
         }
     }
 
-    /// What to send now; `None` when this confirm only warned.
+    /// Takes the answer about the rule to enable as it is stored now.
+    pub fn apply_stored(&mut self, seq: u64, rule: ExclusionRule, state: PreviewState) {
+        if self.seq == seq {
+            self.write = PendingWrite::Enable(Box::new(rule));
+            self.apply_preview(seq, state);
+        }
+    }
+
+    pub fn acknowledgement(&self) -> Option<&'static str> {
+        acknowledgement_for(&self.preview)
+    }
+
+    pub fn toggle_understood(&mut self) {
+        self.understood = !self.understood && self.acknowledgement().is_some();
+    }
+
+    pub fn ready(&self) -> bool {
+        may_write(&self.preview, self.understood)
+    }
+
+    /// What to send now; `None` while it may not be sent.
     pub fn confirm(&mut self) -> Result<Option<Write>, String> {
-        if !matches!(self.preview, PreviewState::Ready(_)) && !self.confirming {
-            self.confirming = true;
+        if !self.ready() {
             return Ok(None);
         }
         Ok(Some(match &self.write {
             PendingWrite::Exclude { .. } => {
                 Write::Create(create_body(self.instance(), &self.conditions(), "")?)
             }
-            PendingWrite::Enable(rule) => Write::Enable(rule.id.clone()),
+            PendingWrite::Enable(rule) => Write::Enable(rule.clone()),
         }))
     }
 }
@@ -631,14 +706,6 @@ struct DraftRow {
     original: String,
 }
 
-/// What pressing "save" leads to.
-#[derive(Debug, PartialEq)]
-pub enum SaveStep {
-    /// The rule has warnings: show them and ask again.
-    Confirm(Vec<String>),
-    Send(Value),
-}
-
 /// The rule being written. The form holds `[field, pattern]` for every
 /// condition, then the scope and the note.
 pub struct Draft {
@@ -650,7 +717,8 @@ pub struct Draft {
     saved: Vec<Condition>,
     pub preview: Option<PreviewState>,
     pub seq: u64,
-    pub confirm: Vec<String>,
+    /// The box of [`Draft::acknowledgement`] is ticked.
+    pub understood: bool,
     /// Window the preview looks at, when it is not the view's.
     pub range: Option<DashRange>,
     /// The incident it comes from names no instance.
@@ -695,7 +763,7 @@ impl Draft {
             saved: Vec::new(),
             preview: None,
             seq: 0,
-            confirm: Vec::new(),
+            understood: false,
             range: None,
             unscoped_incident: false,
         }
@@ -791,7 +859,7 @@ impl Draft {
             }
         }
         self.rows[row].tick = Some(on);
-        self.confirm.clear();
+        self.understood = false;
     }
 
     pub fn add_condition(&mut self) {
@@ -804,7 +872,7 @@ impl Draft {
             original: String::new(),
         });
         self.form.set_active(at + 1);
-        self.confirm.clear();
+        self.understood = false;
     }
 
     /// Removes one condition; the last one stays.
@@ -815,7 +883,7 @@ impl Draft {
         self.rows.remove(row);
         self.form.fields.drain(row * 2..row * 2 + 2);
         self.form.set_active(row.min(self.rows.len() - 1) * 2 + 1);
-        self.confirm.clear();
+        self.understood = false;
     }
 
     pub fn instance(&self) -> Option<String> {
@@ -864,7 +932,7 @@ impl Draft {
     /// complete enough to ask.
     pub fn request_preview(&mut self, seq: u64, range: DashRange) -> Option<Value> {
         self.seq = seq;
-        self.confirm.clear();
+        self.understood = false;
         let range = self.range.unwrap_or(range);
         let body = self
             .conditions()
@@ -878,30 +946,52 @@ impl Draft {
     pub fn apply_preview(&mut self, seq: u64, state: PreviewState) {
         if self.seq == seq && self.preview.is_some() {
             self.preview = Some(state);
-            self.confirm.clear();
+            self.understood = false;
         }
     }
 
-    pub fn save(&mut self) -> Result<SaveStep, String> {
-        let conditions = self.conditions()?;
-        if self.editing.is_some() && conditions == self.saved {
-            return Ok(SaveStep::Send(json!({ "note": self.note().trim() })));
+    /// Editing only the note hides nothing more, so it needs no preview.
+    fn only_note(&self) -> bool {
+        self.editing.is_some() && self.conditions().is_ok_and(|c| c == self.saved)
+    }
+
+    /// The preview that stands between the rule and saving it.
+    fn gate(&self) -> &PreviewState {
+        self.preview.as_ref().unwrap_or(&PreviewState::Loading)
+    }
+
+    pub fn acknowledgement(&self) -> Option<&'static str> {
+        if self.only_note() {
+            return None;
         }
-        let notices = match &self.preview {
-            Some(PreviewState::Ready(preview)) => preview.notices(),
-            _ => vec![UNKNOWN_EFFECT.to_string()],
-        };
-        if !notices.is_empty() && self.confirm != notices {
-            self.confirm = notices.clone();
-            return Ok(SaveStep::Confirm(notices));
+        acknowledgement_for(self.gate())
+    }
+
+    pub fn toggle_understood(&mut self) {
+        self.understood = !self.understood && self.acknowledgement().is_some();
+    }
+
+    /// Whether the preview is still to come.
+    pub fn checking(&self) -> bool {
+        !self.only_note() && matches!(self.gate(), PreviewState::Loading)
+    }
+
+    pub fn ready(&self) -> bool {
+        self.only_note() || may_write(self.gate(), self.understood)
+    }
+
+    /// The body to send; `None` while it may not be saved.
+    pub fn save(&self) -> Result<Option<Value>, String> {
+        let conditions = self.conditions()?;
+        if self.only_note() {
+            return Ok(Some(json!({ "note": self.note().trim() })));
+        }
+        if !self.ready() {
+            return Ok(None);
         }
         match self.editing {
-            Some(_) => Ok(SaveStep::Send(update_body(&conditions, self.note())?)),
-            None => Ok(SaveStep::Send(create_body(
-                self.instance().as_deref(),
-                &conditions,
-                self.note(),
-            )?)),
+            Some(_) => update_body(&conditions, self.note()).map(Some),
+            None => create_body(self.instance().as_deref(), &conditions, self.note()).map(Some),
         }
     }
 }
@@ -1386,47 +1476,58 @@ mod combined_tests {
     }
 
     #[test]
-    fn confirming_without_a_preview_answer_warns_first() {
-        let exclude = || PendingWrite::Exclude {
+    fn one_click_and_re_enable_wait_for_the_preview_and_its_box() {
+        let write = PendingWrite::Exclude {
             field: "principal",
             value: "a*".into(),
             instance: Some("sql-01".into()),
         };
-        let (mut pending, preview) = Pending::new(exclude(), 1, DashRange::Last24h).unwrap();
+        let (mut pending, preview) = Pending::new(write, 1, DashRange::Last24h).unwrap();
         assert_eq!(
             preview,
             json!({"conditions":[{"field":"principal","pattern":"a[*]"}],"range":"24h","instance_id":"sql-01"})
         );
-        assert_eq!(pending.confirm().unwrap(), None);
-        // The answer arrives: what was accepted blind no longer counts.
+        for _ in 0..2 {
+            pending.toggle_understood();
+            assert_eq!(pending.confirm().unwrap(), None);
+        }
         pending.apply_preview(1, PreviewState::Failed("x".into()));
         assert_eq!(pending.confirm().unwrap(), None);
-        assert!(matches!(pending.confirm().unwrap(), Some(Write::Create(_))));
-        let (mut pending, _) = Pending::new(exclude(), 2, DashRange::Last24h).unwrap();
-        pending.apply_preview(1, ready("{}"));
         assert_eq!(pending.confirm().unwrap(), None);
-        pending.apply_preview(2, ready("{}"));
+        pending.toggle_understood();
         assert!(matches!(pending.confirm().unwrap(), Some(Write::Create(_))));
+        pending.apply_preview(
+            1,
+            ready(r#"{"warnings":[{"code":"failed_logins","count":1}]}"#),
+        );
+        assert_eq!(pending.confirm().unwrap(), None);
+    }
+
+    fn rules(json: &str) -> ExclusionRule {
+        parse_rules(json.as_bytes()).unwrap().remove(0)
     }
 
     #[test]
-    fn enabling_a_rule_previews_all_its_conditions_first() {
-        let rule = parse_rules(
-            br#"[{"id":"r1","instance_id":"sql-01","scope":"instance","conditions":[
-                {"field":"principal","pattern":"sa"},{"field":"database","pattern":"d"}]}]"#,
-        )
-        .unwrap()
-        .remove(0);
-        let write = PendingWrite::Enable(Box::new(rule));
-        let (mut pending, preview) = Pending::new(write, 1, DashRange::Last7d).unwrap();
-        assert_eq!(
-            preview,
-            json!({"conditions":[{"field":"principal","pattern":"sa"},{"field":"database","pattern":"d"}],
-                "range":"7d","instance_id":"sql-01"})
+    fn enabling_a_rule_previews_and_rechecks_what_is_stored() {
+        let listed = rules(r#"[{"id":"r1","conditions":[{"field":"principal","pattern":"sa"}]}]"#);
+        let stored = rules(
+            r#"[{"id":"r1","updated_at":"2026-03-06T10:00:00Z","conditions":[{"field":"principal","pattern":"*"}]}]"#,
         );
+        let write = PendingWrite::Enable(Box::new(listed.clone()));
+        let (mut pending, _) = Pending::new(write, 1, DashRange::Last24h).unwrap();
         assert_eq!(pending.confirm().unwrap(), None);
-        pending.apply_preview(1, ready("{}"));
-        assert_eq!(pending.confirm().unwrap(), Some(Write::Enable("r1".into())));
+        pending.apply_stored(1, stored.clone(), ready("{}"));
+        assert_eq!(pending.conditions(), [cond("principal", "*")]);
+        assert_eq!(
+            pending.confirm().unwrap(),
+            Some(Write::Enable(Box::new(stored.clone())))
+        );
+        assert_eq!(recheck(&stored, Some(&stored)), Recheck::Same);
+        assert_eq!(recheck(&listed, Some(&stored)), Recheck::Changed);
+        assert_eq!(recheck(&stored, None), Recheck::Gone);
+        let mut enabled = stored.clone();
+        enabled.enabled = true;
+        assert_eq!(recheck(&stored, Some(&enabled)), Recheck::AlreadyEnabled);
     }
 
     #[test]
@@ -1487,18 +1588,18 @@ mod combined_tests {
         assert_eq!(draft.editing.as_deref(), Some("r1"));
         assert_eq!(draft.instance().as_deref(), Some("sql-01"));
         // Untouched criteria are not sent again and need no preview.
-        assert_eq!(draft.save().unwrap(), SaveStep::Send(json!({"note":"n"})));
+        assert_eq!(draft.save().unwrap(), Some(json!({"note":"n"})));
         draft.remove_condition(1);
         draft.request_preview(1, DashRange::Last24h).unwrap();
         draft.apply_preview(1, ready("{}"));
         assert_eq!(
             draft.save().unwrap(),
-            SaveStep::Send(json!({"note":"n","conditions":[{"field":"principal","pattern":"a "}]}))
+            Some(json!({"note":"n","conditions":[{"field":"principal","pattern":"a "}]}))
         );
     }
 
     #[test]
-    fn stale_previews_are_ignored_and_saving_waits() {
+    fn nothing_is_saved_while_the_preview_is_pending() {
         let mut draft = Draft::new(&[cond("principal", "sa")], scopes(), None);
         let body = draft.request_preview(1, DashRange::Last7d).unwrap();
         assert_eq!(
@@ -1508,25 +1609,40 @@ mod combined_tests {
         draft.request_preview(2, DashRange::Last7d).unwrap();
         draft.apply_preview(1, ready(r#"{"matched":9}"#));
         assert!(matches!(draft.preview, Some(PreviewState::Loading)));
-        // A late preview leaves the effect unknown: ask first.
-        assert_eq!(
-            draft.save().unwrap(),
-            SaveStep::Confirm(vec![UNKNOWN_EFFECT.to_string()])
-        );
-        draft.apply_preview(2, PreviewState::Failed("x".into()));
-        assert!(matches!(draft.save().unwrap(), SaveStep::Confirm(_)));
-        assert!(matches!(draft.save().unwrap(), SaveStep::Send(_)));
+        for _ in 0..2 {
+            draft.toggle_understood();
+            assert_eq!(draft.save().unwrap(), None);
+        }
+        assert!(draft.checking() && draft.acknowledgement().is_none());
         draft.apply_preview(2, ready("{}"));
         assert_eq!(
             draft.save().unwrap(),
-            SaveStep::Send(
-                json!({"scope":"global","conditions":[{"field":"principal","pattern":"sa"}]})
-            )
+            Some(json!({"scope":"global","conditions":[{"field":"principal","pattern":"sa"}]}))
         );
     }
 
     #[test]
-    fn warnings_and_alarms_are_plain_words_and_need_a_second_save() {
+    fn a_failed_preview_needs_its_box_ticked_apart_from_saving() {
+        let mut draft = Draft::new(&[cond("principal", "sa")], scopes(), None);
+        draft.request_preview(1, DashRange::Last24h).unwrap();
+        draft.apply_preview(1, PreviewState::Failed("422".into()));
+        // Pressing save again and again accepts nothing.
+        assert_eq!(draft.save().unwrap(), None);
+        assert_eq!(draft.save().unwrap(), None);
+        assert_eq!(draft.acknowledgement(), Some(UNDERSTAND_UNKNOWN));
+        draft.toggle_understood();
+        assert!(draft.save().unwrap().is_some());
+        // A new answer or a change of criteria or scope clears it.
+        draft.apply_preview(1, PreviewState::Failed("again".into()));
+        assert_eq!(draft.save().unwrap(), None);
+        draft.toggle_understood();
+        draft.request_preview(2, DashRange::Last24h).unwrap();
+        draft.apply_preview(2, PreviewState::Failed("x".into()));
+        assert_eq!(draft.save().unwrap(), None);
+    }
+
+    #[test]
+    fn warnings_and_alarms_are_plain_words_and_need_their_box_ticked() {
         let json = r#"{"matched":3,"conditions":[{"field":"principal","pattern":"sa","matched":7}],
             "events":[{"occurred_at":"2026-03-05T14:30:10Z","principal":"sa","action":"LOGIN","database_name":null,"host_name":"WS01"}],
             "warnings":[{"code":"failed_logins","count":2},{"code":"admin_account","count":1,"accounts":["sa"]},
@@ -1553,12 +1669,29 @@ mod combined_tests {
         let mut draft = Draft::new(&[cond("principal", "sa")], scopes(), None);
         draft.request_preview(1, DashRange::Last24h).unwrap();
         draft.apply_preview(1, ready(json));
-        assert_eq!(draft.save().unwrap(), SaveStep::Confirm(notices));
-        assert!(matches!(draft.save().unwrap(), SaveStep::Send(_)));
-        // Changing the rule asks again.
-        draft.request_preview(2, DashRange::Last24h).unwrap();
-        draft.apply_preview(2, ready(json));
-        assert!(matches!(draft.save().unwrap(), SaveStep::Confirm(_)));
+        assert_eq!(draft.save().unwrap(), None);
+        assert_eq!(draft.save().unwrap(), None);
+        assert_eq!(draft.acknowledgement(), Some(UNDERSTAND_WARNINGS));
+        draft.toggle_understood();
+        assert!(draft.save().unwrap().is_some());
+    }
+
+    #[test]
+    fn a_partial_count_says_from_when_and_counts_as_answered() {
+        let json = r#"{"matched":1,"partial":true,"covered_from":"2026-03-05T14:30:10Z"}"#;
+        assert_eq!(
+            parse_preview(json.as_bytes())
+                .unwrap()
+                .partial_line()
+                .as_deref(),
+            Some("Contado con los eventos desde 2026-03-05 14:30:10 UTC; puede haber más.")
+        );
+        let full = parse_preview(br#"{"partial":false,"covered_from":null}"#).unwrap();
+        assert_eq!(full.partial_line(), None);
+        let mut draft = Draft::new(&[cond("principal", "sa")], scopes(), None);
+        draft.request_preview(1, DashRange::Last24h).unwrap();
+        draft.apply_preview(1, ready(json));
+        assert!(draft.save().unwrap().is_some());
     }
 
     #[test]
