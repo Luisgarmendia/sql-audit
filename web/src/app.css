@@ -3171,3 +3171,4 @@ tr.inc-row:focus-visible td.col-actions {
 .excl-events { list-style: none; padding: 0; }
 .excl-event { grid-column: 1 / -1; }
 .excl-choices { min-width: 0; }
+.excl-understood { display: block; margin: 6px 0; }

@@ -3,6 +3,7 @@
   import { apiDownload, apiJSON, downloadBlob } from "./api.js";
   import { filterSummaryParts } from "./alarmFilter.js";
   import ExclusionBuilder from "./ExclusionBuilder.svelte";
+  import { openEditors } from "./exclusionRule.js";
   import { fmtDateTime, fmtExact, fmtIso, fmtNumber, fmtRelative } from "./format.js";
   import { t } from "./i18n.svelte.js";
   import { platformZone } from "./platformZone.svelte.js";
@@ -174,7 +175,7 @@
         const mySeq = ++seq;
         loadDetail(mySeq);
         loadBreakdown(mySeq);
-        loadEvents(mySeq);
+        if (!openEditors.size) loadEvents(mySeq);
       });
     }
   });
@@ -390,7 +391,7 @@
         />
       {:else}
         <div class="row-actions">
-          <button type="button" class="copy-btn" disabled={ro} title={ro ? t("auth.needsAdmin") : undefined} onclick={() => { notice = ""; excluding = true; }}>{t("excl.open")}</button>
+          <button type="button" class="copy-btn" disabled={ro || (!breakdown && !breakdownError) || (!events && !eventsError)} title={ro ? t("auth.needsAdmin") : undefined} onclick={() => { notice = ""; excluding = true; }}>{t("excl.open")}</button>
         </div>
       {/if}
       <div class="row-actions">

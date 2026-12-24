@@ -1,8 +1,8 @@
 <script>
-  import { onDestroy, untrack } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
   import { apiJSON } from "./api.js";
   import { auth } from "./auth.svelte.js";
-  import { createPreview, conditionText, eventConditions, fieldName, limitText, needsConfirm, readBack, RULE_FIELDS, warningText } from "./exclusionRule.js";
+  import { canSave, createPreview, conditionText, eventConditions, fieldName, limitText, needsConfirm, openEditors, readBack, RULE_FIELDS, warningText } from "./exclusionRule.js";
   import { fmtDateTime, fmtExact, fmtNumber } from "./format.js";
   import { t } from "./i18n.svelte.js";
 
@@ -21,11 +21,15 @@
   let note = $state(untrack(() => rule?.note ?? ""));
   let preview = $state({ status: "idle" });
   let confirming = $state(false);
+  let understood = $state(false);
   let saving = $state(false);
   let saveError = $state("");
 
-  let picking = $derived(Boolean(event || offered));
-  let choices = $derived(offered ?? (event ? eventConditions(event) : []));
+  // The known values as they were when the editor opened: a later reload must not
+  // drop a ticked one and widen the rule.
+  const picking = untrack(() => Boolean(event || offered));
+  const choices = untrack(() => [...(offered ?? (event ? eventConditions(event) : []))]);
+  const unknownInstance = untrack(() => Boolean(offered) && !instanceId);
   // Typed values are trimmed; values taken from events or saved rules are kept.
   let conditions = $derived(
     (picking ? choices.filter(isTicked) : rows).map((c) => ({
@@ -41,13 +45,19 @@
   );
 
   const controller = createPreview(
-    (body) => apiJSON("/api/exclusions/preview", { method: "POST", body }),
+    (body, signal) => apiJSON("/api/exclusions/preview", { method: "POST", body, signal }),
     (next) => {
       preview = next;
       confirming = false;
+      understood = false;
     }
   );
   onDestroy(controller.stop);
+  onMount(() => {
+    const editor = {};
+    openEditors.add(editor);
+    return () => openEditors.delete(editor);
+  });
 
   // A string, so a reload that brings the same values does not preview again.
   let request = $derived(
@@ -83,6 +93,7 @@
       saveError = t(conditions.length ? "excl.valueRequired" : "excl.noneSelected");
       return;
     }
+    if (changed && !canSave(preview, understood)) return;
     if (changed && needsConfirm(preview) && !confirming) {
       confirming = true;
       return;
@@ -125,7 +136,7 @@
 
   {#if picking}
     <fieldset class="excl-choices">
-      <legend>{t("excl.choose")}</legend>
+      <legend>{t(offered ? "excl.chooseIncident" : "excl.choose")}</legend>
       {#each choices as c (choiceKey(c))}
         <label><input type="checkbox" checked={isTicked(c)} onchange={(e) => tickChoice(c, e.currentTarget.checked)} /> <span class="excl-name">{fieldName(c.field)}</span> <span class="mono">{c.value}</span></label>
       {/each}
@@ -171,15 +182,19 @@
     </label>
   </div>
 
+  {#if unknownInstance && !scope}<p class="excl-warn" role="alert">{t("excl.unknownInstance")}</p>{/if}
+
   <div class="noise-preview" role="status" aria-live="polite">
     {#if !complete}
       <span class="c-faint">{t(conditions.length ? "excl.valueRequired" : "excl.noneSelected")}</span>
     {:else if preview.status === "error"}
       <span class="fld-err">{t("noise.previewFailed")}: {limitText(preview.error?.message ?? "")}</span>
+      <p class="excl-warn">{t("excl.confirmUnknown")}</p>
     {:else if !result}
       <span class="c-faint">{t("noise.checking")}</span>
     {:else}
       <p><b>{t("excl.together", { matched: fmtNumber(result.matched), total: fmtNumber(result.total), range: t("noise.range" + (result.range || range)) })}</b></p>
+      {#if result.partial}<p class="excl-warn">{t("excl.partial", { from: fmtDateTime(result.covered_from) })}</p>{/if}
       {#if result.conditions?.length > 1}
         <p class="c-faint">{t("excl.perCondition")}</p>
         <ul class="excl-counts">
@@ -221,11 +236,14 @@
   </div>
 
   <p class="excl-warn" role="note">{t("excl.irreversible")}</p>
-  {#if confirming}<p class="form-error" role="alert">{t(preview.status === "ok" ? "excl.confirmSave" : "excl.confirmUnknown")}</p>{/if}
+  {#if confirming}<p class="form-error" role="alert">{t("excl.confirmSave")}</p>{/if}
+  {#if preview.status === "error" && changed && complete}
+    <label class="excl-understood"><input type="checkbox" bind:checked={understood} /> {t("excl.understood")}</label>
+  {/if}
   {#if saveError}<p class="form-error" role="alert">{saveError}</p>{/if}
   <div class="form-actions">
-    <button type="submit" class={"copy-btn " + (confirming ? "danger" : "primary")} disabled={ro || saving} title={ro ? t("auth.needsAdmin") : undefined}>
-      {saving ? t("noise.saving") : confirming ? t("excl.saveAnyway") : t(rule ? "excl.save" : "noise.createRule")}
+    <button type="submit" class={"copy-btn " + (confirming ? "danger" : "primary")} disabled={ro || saving || (complete && changed && !canSave(preview, understood))} onclick={(e) => e.detail > 1 && e.preventDefault()} title={ro ? t("auth.needsAdmin") : undefined}>
+      {saving ? t("noise.saving") : complete && changed && (preview.status === "idle" || preview.status === "loading") ? t("noise.checking") : confirming ? t("excl.saveAnyway") : t(rule ? "excl.save" : "noise.createRule")}
     </button>
     <button type="button" class="copy-btn" onclick={() => onCancel?.()}>{t("common.cancel")}</button>
   </div>

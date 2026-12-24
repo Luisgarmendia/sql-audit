@@ -29,6 +29,7 @@
   import CommandPalette from "./lib/CommandPalette.svelte";
   import DatabasesView from "./lib/DatabasesView.svelte";
   import EventsTable from "./lib/EventsTable.svelte";
+  import { openEditors } from "./lib/exclusionRule.js";
   import Filters from "./lib/Filters.svelte";
   import CertPanel from "./lib/CertPanel.svelte";
   import InstancesTable from "./lib/InstancesTable.svelte";
@@ -919,7 +920,7 @@
     }
   }
 
-  function refreshAll() {
+  function refreshAll({ auto = false } = {}) {
     clearError();
     loadPlatformZone();
     alarmsTick++;
@@ -928,7 +929,8 @@
     loadOptions();
     loadAgents();
     if (view === "dashboard") loadDashboard();
-    if (view === "audit") loadEvents({ clear: false });
+    // An open exclusion editor lives in a row: an automatic reload could drop it.
+    if (view === "audit" && !(auto && openEditors.size)) loadEvents({ clear: false });
   }
 
   function abortIfNotNeeded() {
@@ -1370,7 +1372,7 @@
       nowMs = Date.now();
     }, 1000);
     const autoTimer = setInterval(() => {
-      if (autoRefresh) refreshAll();
+      if (autoRefresh) refreshAll({ auto: true });
     }, AUTO_REFRESH_MS);
 
     window.addEventListener("popstate", handlePopState);

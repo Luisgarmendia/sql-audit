@@ -23,8 +23,8 @@ const SEEDS = {
 // A server render runs no handlers. For the flow tests the components hand
 // theirs over, and their effects, to run against a fake server.
 const EXPOSED = {
-  "NoiseView.svelte": "toggleRule, startExclude, confirmExclude, pending: () => pending",
-  "ExclusionBuilder.svelte": "submit, preview: () => preview, confirming: () => confirming",
+  "NoiseView.svelte": "toggleRule, startExclude, confirmExclude, cancelExclude, understand: () => (pending = { ...pending, understood: true }), pending: () => pending",
+  "ExclusionBuilder.svelte": "submit, understand: () => (understood = true), preview: () => preview, confirming: () => confirming",
 };
 
 function seeded(file) {
@@ -288,17 +288,21 @@ test("an event offers its own values with user and database preselected", async 
   assert.match(await renderView("EventDrawer.svelte", {}, { event, now: 0 }, "viewer"), /<button[^>]*disabled[^>]*>Excluir…/);
 });
 
-// Records every request; preview answers with `answer` (a promise or a value).
-function fakeServer(answer) {
+// Records every request; preview answers with `answer` (a promise, a value or an
+// Error for a failed preview) and the rule list with `stored`.
+function fakeServer(answer, stored = []) {
   const calls = [];
-  globalThis.fetch = async (path, { method = "GET", body } = {}) => {
-    calls.push({ method, path, body: body && JSON.parse(body) });
-    const data = path === "/api/exclusions/preview" ? await answer : [];
+  globalThis.fetch = async (path, { method = "GET", body, signal } = {}) => {
+    calls.push({ method, path, body: body && JSON.parse(body), ...(signal ? { signal } : {}) });
+    const preview = path === "/api/exclusions/preview";
+    const data = preview ? await answer : path === "/api/exclusions" ? stored : [];
+    if (data instanceof Error) return { ok: false, status: 422, json: async () => ({ error: data.message }) };
     return { ok: true, status: 200, json: async () => data };
   };
   return calls;
 }
-const writes = (calls) => calls.filter((c) => c.method !== "GET" && c.path !== "/api/exclusions/preview");
+const sent = (calls) => calls.map(({ signal, ...call }) => call);
+const writes = (calls) => sent(calls).filter((c) => c.method !== "GET" && c.path !== "/api/exclusions/preview");
 const risky = {
   matched: 40, total: 50, range: "30d", samples: [], conditions: [], events: [],
   warnings: [{ code: "failed_logins", count: 40 }], alarm_rules: [{ id: "a", name: "Fuerza bruta", events: 40 }],
@@ -325,7 +329,7 @@ test("excluding from an incident opens the editor, previews and warns before any
   globalThis.effects.forEach((run) => run());
   globalThis.effects = undefined;
   await wait();
-  assert.deepEqual(calls, [{ method: "POST", path: "/api/exclusions/preview", body: { conditions: [{ field: "action", pattern: "LOGIN_FAILED" }], range: "30d", instance_id: "i1" } }]);
+  assert.deepEqual(sent(calls), [{ method: "POST", path: "/api/exclusions/preview", body: { conditions: [{ field: "action", pattern: "LOGIN_FAILED" }], range: "30d", instance_id: "i1" } }]);
   has(await renderView("ExclusionBuilder.svelte", { preview: builder.preview() }, { initial: conds(1) }), "40 inicios de sesión fallidos", "Fuerza bruta");
 
   await builder.submit(click);
@@ -335,36 +339,135 @@ test("excluding from an incident opens the editor, previews and warns before any
   assert.deepEqual(writes(calls).map((c) => [c.method, c.path, c.body.scope, c.body.instance_id]), [["POST", "/api/exclusions", "instance", "i1"]]);
 });
 
-test("saving before the preview answers asks to confirm an unknown effect", async () => {
-  const calls = fakeServer(new Promise(() => {}));
-  await renderView("ExclusionBuilder.svelte", {}, { initial: conds(1) });
-  const builder = globalThis.exposed;
+// Runs the editor's own effect against the fake server.
+async function mount(props, name = "ExclusionBuilder.svelte", seed = {}) {
+  globalThis.effects = [];
+  await renderView(name, seed, props);
+  const view = globalThis.exposed;
+  globalThis.effects.forEach((run) => run());
+  globalThis.effects = undefined;
+  return view;
+}
+
+test("a double click with a pending preview writes nothing", async () => {
+  const calls = fakeServer(new Promise(() => {}), [rule(1, { enabled: false })]);
+  const builder = await mount({ initial: conds(1) });
   await builder.submit(click);
-  assert.equal(builder.confirming(), true);
+  await builder.submit(click);
   assert.deepEqual(writes(calls), []);
-  for (const status of ["loading", "error"]) {
-    has(await renderView("ExclusionBuilder.svelte", { preview: { status }, confirming: true }, { initial: conds(1) }), "No se conoce el efecto", "Guardar de todos modos");
-  }
+  const html = await renderView("ExclusionBuilder.svelte", { preview: { status: "loading" } }, { initial: conds(1) });
+  assert.match(html, /<button[^>]*type="submit"[^>]*disabled[^>]*>\s*Comprobando…/);
 
   await renderView("NoiseView.svelte", { rules: [], loading: false });
   const view = globalThis.exposed;
-  view.startExclude("principal", { value: "sa", count: 1 });
+  for (const start of [() => view.startExclude("principal", { value: "sa", count: 1 }), () => view.toggleRule(rule(1, { enabled: false }))]) {
+    start();
+    await wait();
+    await view.confirmExclude();
+    await view.confirmExclude();
+    assert.deepEqual(writes(calls), []);
+    assert.match(await renderView("NoiseView.svelte", { rules: [], loading: false, pending: view.pending() }), /<button[^>]*disabled[^>]*>\s*Comprobando…/);
+  }
+});
+
+test("a failed preview needs the separate acknowledgement", async () => {
+  const calls = fakeServer(new Error("boom"));
+  const builder = await mount({ initial: conds(1) });
+  await wait();
+  await builder.submit(click);
+  await builder.submit(click);
+  assert.deepEqual(writes(calls), []);
+  has(await renderView("ExclusionBuilder.svelte", { preview: builder.preview() }, { initial: conds(1) }), "Entiendo que no se conoce el efecto", "boom");
+  builder.understand();
+  await builder.submit(click);
+  assert.equal(writes(calls).length, 1);
+
+  calls.length = 0;
+  await renderView("NoiseView.svelte", { rules: [], loading: false });
+  const view = globalThis.exposed;
+  await view.startExclude("principal", { value: "sa", count: 1 });
+  await view.confirmExclude();
   await view.confirmExclude();
   assert.deepEqual(writes(calls), []);
-  has(await renderView("NoiseView.svelte", { rules: [], loading: false, pending: view.pending() }), "No se conoce el efecto");
+  has(await renderView("NoiseView.svelte", { rules: [], loading: false, pending: view.pending() }), "Entiendo que no se conoce el efecto");
+  view.understand();
+  await view.startExclude("principal", { value: "sa", count: 1 });
+  await view.confirmExclude();
+  assert.deepEqual(writes(calls), [], "a new answer clears the acknowledgement");
+  view.understand();
   await view.confirmExclude();
   assert.equal(writes(calls).length, 1);
 });
 
-test("re-enabling a rule previews and warns before the PATCH", async () => {
+test("a ticked criterion and the scope stay as they were when the editor opened", async () => {
   const calls = fakeServer(risky);
+  const offered = [
+    { field: "action", value: "LOGIN_FAILED", pattern: "LOGIN_FAILED", preselected: true },
+    { field: "principal", value: "ana", pattern: "ana", preselected: true },
+  ];
+  globalThis.effects = [];
+  await renderView("ExclusionBuilder.svelte", {}, { offered, instanceId: "i1" });
+  const builder = globalThis.exposed;
+  offered.splice(1);
+  globalThis.effects.forEach((run) => run());
+  globalThis.effects = undefined;
+  await wait();
+  await builder.submit(click);
+  await builder.submit(click);
+  assert.deepEqual(writes(calls)[0].body.conditions.map((c) => c.pattern), ["LOGIN_FAILED", "ana"]);
+  assert.equal(writes(calls)[0].body.instance_id, "i1");
+});
+
+test("an incident editor names itself and warns when the instance is unknown", async () => {
+  const offered = [{ field: "action", value: "X", pattern: "X", preselected: true }];
+  has(await renderView("ExclusionBuilder.svelte", {}, { offered }), "Criterios de este incidente", "no indica una instancia", "TODAS las instancias");
+  lacks(await renderView("ExclusionBuilder.svelte", {}, { offered, instanceId: "i1" }), "no indica una instancia");
+});
+
+test("a partial preview says since when it counted and can be saved", async () => {
+  const partial = { ...risky, warnings: [], alarm_rules: [], partial: true, covered_from: "2026-05-01T10:00:00Z" };
+  const calls = fakeServer(partial);
+  const builder = await mount({ initial: conds(1) });
+  await wait();
+  has(await renderView("ExclusionBuilder.svelte", { preview: builder.preview() }, { initial: conds(1) }), "Contado con los eventos desde", "2026", "puede haber más");
+  await builder.submit(click);
+  assert.equal(writes(calls).length, 1);
+  await renderView("NoiseView.svelte", { rules: [], loading: false });
+  const view = globalThis.exposed;
+  await view.startExclude("principal", { value: "sa", count: 1 });
+  has(await renderView("NoiseView.svelte", { rules: [], loading: false, pending: view.pending() }), "Contado con los eventos desde");
+});
+
+test("a superseded preview is cancelled", async () => {
+  const calls = fakeServer(new Promise(() => {}));
+  await renderView("NoiseView.svelte", { rules: [], loading: false });
+  const view = globalThis.exposed;
+  view.startExclude("principal", { value: "a", count: 1 });
+  view.startExclude("principal", { value: "b", count: 1 });
+  assert.deepEqual(calls.map((c) => c.signal.aborted), [true, false]);
+  view.cancelExclude();
+  assert.equal(calls[1].signal.aborted, true);
+});
+
+test("re-enabling a rule previews and warns before the PATCH", async () => {
   const off = rule(3, { enabled: false, scope: "instance", instance_id: "i1" });
+  const stored = [off];
+  const calls = fakeServer(risky, stored);
   await renderView("NoiseView.svelte", { rules: [off], loading: false });
   const view = globalThis.exposed;
   await view.toggleRule(off);
-  assert.deepEqual(calls, [{ method: "POST", path: "/api/exclusions/preview", body: { conditions: conds(3), range: "24h", instance_id: "i1" } }]);
+  assert.deepEqual(writes(calls), []);
+  assert.deepEqual(sent(calls).at(-1), { method: "POST", path: "/api/exclusions/preview", body: { conditions: conds(3), range: "24h", instance_id: "i1" } });
   has(await renderView("NoiseView.svelte", { rules: [off], loading: false, pending: view.pending() }),
     "¿Activar la regla", "40 inicios de sesión fallidos", "Fuerza bruta", "Activar de todos modos", "se puede falsificar", "no se pueden recuperar");
+
+  // Somebody else widens it: the stored rule is previewed again, not enabled.
+  stored[0] = { ...off, conditions: conds(1), updated_at: "2026-05-03T00:00:00Z" };
+  calls.length = 0;
+  await view.confirmExclude();
+  assert.deepEqual(writes(calls), []);
+  assert.deepEqual(sent(calls).at(-1).body.conditions, conds(1));
+  has(await renderView("NoiseView.svelte", { rules: stored, loading: false, pending: view.pending() }), "La regla cambió");
   await view.confirmExclude();
   assert.deepEqual(writes(calls), [{ method: "PATCH", path: "/api/exclusions/r3", body: { enabled: true } }]);
 
