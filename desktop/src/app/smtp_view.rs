@@ -59,7 +59,7 @@ impl ControlPlane {
         // The section is only on screen once the storage block has loaded too.
         if self.smtp.settings.is_none() || self.storage.is_none() {
             self.transient_notice(
-                "La configuración SMTP aún no está cargada · r reintenta",
+                i18n::t("smtp_view.not_loaded"),
                 theme().warn,
                 cx,
             );
@@ -188,24 +188,27 @@ impl ControlPlane {
     pub(super) fn render_smtp_section(&self, cx: &mut Context<Self>) -> Div {
         let state = &self.smtp;
         let hint = if state.loading {
-            "actualizando…"
+            i18n::t("smtp_view.loading_hint")
         } else {
-            "servidor de correo de las notificaciones de alarmas"
+            i18n::t("smtp_view.subtitle")
         };
-        let section = dash_section(&smtp::SECTION_TITLE.to_uppercase(), hint.to_string());
+        let section = dash_section(&smtp::section_title().to_uppercase(), hint.to_string());
         let note = div()
             .pt(px(6.0))
             .text_size(px(10.5))
             .text_color(rgb(theme().faint))
             .whitespace_normal()
-            .child(smtp::NOTE);
+            .child(smtp::note());
         let Some(settings) = &state.settings else {
             let (text, color) = match &state.load_error {
                 Some(error) => (
-                    format!("No se pudo cargar la configuración SMTP: {error} · r reintenta"),
+                    i18n::t_fmt("smtp_view.load_failed", &[("error", error)]),
                     theme().danger,
                 ),
-                None => ("Cargando configuración SMTP…".to_string(), theme().muted),
+                None => (
+                    i18n::t("smtp_view.loading").to_string(),
+                    theme().muted,
+                ),
             };
             return section
                 .child(
@@ -235,7 +238,7 @@ impl ControlPlane {
                         .w(px(220.0))
                         .text_size(px(11.0))
                         .text_color(rgb(theme().muted))
-                        .child("Estado"),
+                        .child(i18n::t("smtp_view.status_label")),
                 )
                 .child(
                     div()
@@ -250,8 +253,9 @@ impl ControlPlane {
                     .text_size(px(11.0))
                     .text_color(rgb(theme().danger))
                     .whitespace_normal()
-                    .child(format!(
-                        "Error al actualizar — mostrando los últimos datos: {error}"
+                    .child(i18n::t_fmt(
+                        "smtp_view.refresh_error",
+                        &[("error", error)],
                     )),
             );
         }
@@ -271,7 +275,7 @@ impl ControlPlane {
                         .flex_none()
                         .text_size(px(11.0))
                         .text_color(rgb(theme().success))
-                        .child("(configurada)"),
+                        .child(i18n::t("smtp_view.password_configured")),
                 );
             }
             section = section.child(row);
@@ -289,9 +293,9 @@ impl ControlPlane {
                     action_button(
                         "smtp-save",
                         if state.saving {
-                            "Guardando…"
+                            i18n::t("smtp_view.saving")
                         } else {
-                            "Guardar"
+                            i18n::t("smtp_view.save")
                         },
                         theme().success,
                     )
@@ -307,16 +311,16 @@ impl ControlPlane {
                         } else {
                             theme().muted
                         }))
-                        .child(state.form.fields[smtp::TO].label.clone()),
+                        .child(smtp::field_label(smtp::TO)),
                 )
                 .child(self.smtp_input(smtp::TO, RECIPIENT_WIDTH, cx))
                 .child(
                     action_button(
                         "smtp-test",
                         if state.testing {
-                            "Enviando…"
+                            i18n::t("smtp_view.sending")
                         } else {
-                            "Probar envío"
+                            i18n::t("smtp_view.send_test")
                         },
                         theme().accent,
                     )
@@ -348,7 +352,7 @@ impl ControlPlane {
                 .w(px(220.0))
                 .text_size(px(11.0))
                 .text_color(rgb(if active { theme().text } else { theme().muted }))
-                .child(self.smtp.form.fields[index].label.clone()),
+                .child(smtp::field_label(index)),
         )
     }
 

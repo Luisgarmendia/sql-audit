@@ -104,12 +104,20 @@ pub(super) fn offset_label(seconds: i64) -> String {
 /// "Current time there" line; without the list offset there is no time to show.
 pub(super) fn preview_text(options: &[ZoneOption], zone: &str, now: DateTime<Utc>) -> String {
     match options.iter().find(|option| option.name == zone) {
-        Some(option) => format!(
-            "Hora actual en {zone}: {} ({})",
-            (now + chrono::Duration::seconds(option.offset_seconds)).format("%Y-%m-%d %H:%M:%S"),
-            offset_label(option.offset_seconds)
+        Some(option) => i18n::t_fmt(
+            "zone_view.preview_time",
+            &[
+                ("zone", zone),
+                (
+                    "time",
+                    &(now + chrono::Duration::seconds(option.offset_seconds))
+                        .format("%Y-%m-%d %H:%M:%S")
+                        .to_string(),
+                ),
+                ("offset", &offset_label(option.offset_seconds)),
+            ],
         ),
-        None => format!("Hora actual en {zone}: —"),
+        None => i18n::t_fmt("zone_view.preview_time_none", &[("zone", zone)]),
     }
 }
 
@@ -275,12 +283,16 @@ impl ControlPlane {
                 match result {
                     Ok(zone) => {
                         this.zone.close();
-                        this.zone.message = Some((true, "Zona horaria guardada".to_string()));
+                        this.zone.message =
+                            Some((true, i18n::t("zone_view.saved").to_string()));
                         this.apply_zone(Some(zone), cx);
                     }
                     Err(error) if error == api::UNAUTHORIZED_MESSAGE => this.on_unauthorized(),
                     Err(error) => {
-                        this.zone.message = Some((false, format!("No se pudo guardar: {error}")))
+                        this.zone.message = Some((
+                            false,
+                            i18n::t_fmt("zone_view.save_failed", &[("error", &error)]),
+                        ))
                     }
                 }
                 cx.notify();
@@ -306,13 +318,20 @@ impl ControlPlane {
                 .child(text)
         };
         let mut section = dash_section_focus(
-            "ZONA HORARIA",
-            "en la que todas las consolas muestran las horas".to_string(),
+            i18n::t("zone_view.title"),
+            i18n::t("zone_view.subtitle").to_string(),
             self.zone.focused,
         )
-        .child(settings_row("Zona actual", saved.clone()));
+        .child(settings_row(
+            i18n::t("zone_view.current_zone"),
+            saved.clone(),
+        ));
         if admin {
-            let field = self.text_field(FieldId::ZoneSearch, "buscar zona (z)…", cx);
+            let field = self.text_field(
+                FieldId::ZoneSearch,
+                i18n::t("zone_view.search_placeholder"),
+                cx,
+            );
             section = section.child(
                 input_box("settings-zone-search", "/", self.zone.focused, field)
                     .w(px(320.0))
@@ -371,12 +390,16 @@ impl ControlPlane {
             if let ListState::Failed(error) | ListState::Ready(Some(error)) = state {
                 section = section
                     .child(line(
-                        format!("No se pudo cargar la lista: {error}"),
+                        i18n::t_fmt("zone_view.list_failed", &[("error", error)]),
                         theme().danger,
                     ))
                     .child(
                         div().flex().child(
-                            action_button("settings-zone-retry", "Reintentar (r)", theme().text)
+                            action_button(
+                                "settings-zone-retry",
+                                i18n::t("zone_view.retry"),
+                                theme().text,
+                            )
                                 .on_click(
                                     cx.listener(|this, _, _, cx| this.refresh_zone_options(cx)),
                                 ),
@@ -384,13 +407,15 @@ impl ControlPlane {
                     );
             }
             section = match state {
-                ListState::Loading => {
-                    section.child(line("Cargando zonas…".to_string(), theme().faint))
-                }
+                ListState::Loading => section.child(line(
+                    i18n::t("zone_view.loading").to_string(),
+                    theme().faint,
+                )),
                 ListState::Failed(_) => section,
-                ListState::Ready(_) if matches.is_empty() => {
-                    section.child(line("Ninguna zona coincide.".to_string(), theme().faint))
-                }
+                ListState::Ready(_) if matches.is_empty() => section.child(line(
+                    i18n::t("zone_view.no_matches").to_string(),
+                    theme().faint,
+                )),
                 ListState::Ready(_) => section.child(list),
             };
         }
@@ -410,19 +435,22 @@ impl ControlPlane {
                             can_save,
                             "settings-zone-save",
                             if self.zone.saving {
-                                "Guardando…"
+                                i18n::t("zone_view.saving")
                             } else {
-                                "Guardar (Enter)"
+                                i18n::t("zone_view.save")
                             },
                             theme().success,
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.save_zone(cx))),
                     )
-                    .child(line("↑↓ elige · Esc descarta".to_string(), theme().faint)),
+                    .child(line(
+                        i18n::t("zone_view.list_hints").to_string(),
+                        theme().faint,
+                    )),
             );
         } else {
             section = section.child(line(
-                "Solo un administrador puede cambiarla.".to_string(),
+                i18n::t("zone_view.admin_only").to_string(),
                 theme().faint,
             ));
         }

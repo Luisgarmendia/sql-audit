@@ -57,7 +57,11 @@ impl ControlPlane {
             return;
         }
         let Some(instance_id) = self.selected_instance_id() else {
-            self.transient_notice("Selecciona una instancia o agente", theme().warn, cx);
+            self.transient_notice(
+                i18n::t("certificates_view.select_instance"),
+                theme().warn,
+                cx,
+            );
             return;
         };
         self.form = None;
@@ -77,7 +81,11 @@ impl ControlPlane {
             return;
         }
         let Some(instance_id) = self.selected_instance_id() else {
-            self.transient_notice("Selecciona una instancia o agente", theme().warn, cx);
+            self.transient_notice(
+                i18n::t("certificates_view.select_instance"),
+                theme().warn,
+                cx,
+            );
             return;
         };
         self.form = None;
@@ -229,7 +237,11 @@ impl ControlPlane {
                     };
                     this.revoke_form = None;
                     this.certificate_panel = Some(CertificatesPanel::with_data(panel_id, response));
-                    this.transient_notice("Certificados revocados", theme().success, cx);
+                    this.transient_notice(
+                        i18n::t("certificates_view.revoked_notice"),
+                        theme().success,
+                        cx,
+                    );
                     this.refresh(cx);
                 }
                 Err(message) if message == api::UNAUTHORIZED_MESSAGE => {
@@ -282,7 +294,7 @@ impl ControlPlane {
             .text_color(rgb(theme().text))
             .child(self.text_field(
                 FieldId::Revoke(certificates::REASON_FIELD),
-                "motivo de la revocación",
+                i18n::t("certificates_view.reason_placeholder"),
                 cx,
             ))
             .on_click(cx.listener(|this, _, window, cx| {
@@ -303,16 +315,19 @@ impl ControlPlane {
             .gap(px(8.0))
             .max_w(px(760.0))
             .child(view_header(
-                "REVOCAR AGENTE",
-                format!("instancia {}", form.instance_id),
-                "Enter confirma · Esc cancela",
+                i18n::t("certificates_view.revoke_title"),
+                i18n::t_fmt(
+                    "certificates_view.instance_subtitle",
+                    &[("instance", &form.instance_id)],
+                ),
+                i18n::t("certificates_view.revoke_hints"),
             ))
             .child(
                 div()
                     .text_size(px(11.5))
                     .text_color(rgb(theme().danger))
                     .whitespace_normal()
-                    .child(certificates::WARNING),
+                    .child(certificates::warning()),
             )
             .child(
                 div()
@@ -324,7 +339,7 @@ impl ControlPlane {
                             .flex_none()
                             .text_size(px(11.0))
                             .text_color(rgb(theme().muted))
-                            .child("Motivo *"),
+                            .child(i18n::t("certificates_view.reason_label")),
                     )
                     .child(input)
                     .child(
@@ -350,9 +365,9 @@ impl ControlPlane {
             );
         }
         let confirm_label = if form.busy {
-            "Revocando…"
+            i18n::t("certificates_view.revoking")
         } else {
-            "Confirmar revocación (Enter)"
+            i18n::t("certificates_view.confirm_revoke")
         };
         panel.child(
             div()
@@ -370,7 +385,12 @@ impl ControlPlane {
                     .on_click(cx.listener(|this, _, _, cx| this.submit_revoke(cx))),
                 )
                 .child(
-                    action_button("revoke-cancel", "Cancelar (Esc)", theme().muted).on_click(
+                    action_button(
+                        "revoke-cancel",
+                        i18n::t("certificates_view.cancel"),
+                        theme().muted,
+                    )
+                    .on_click(
                         cx.listener(|this, _, _, cx| {
                             if this.revoke_form.as_ref().is_some_and(|form| !form.busy) {
                                 this.revoke_form = None;
@@ -389,12 +409,20 @@ impl ControlPlane {
         cx: &mut Context<Self>,
     ) -> Div {
         let header = view_header(
-            "CERTIFICADOS",
-            format!("instancia {}", panel.instance_id),
-            "Esc cerrar",
+            i18n::t("certificates_view.title"),
+            i18n::t_fmt(
+                "certificates_view.instance_subtitle",
+                &[("instance", &panel.instance_id)],
+            ),
+            i18n::t("certificates_view.close_hint"),
         );
         let toolbar = div().flex().items_center().gap(px(6.0)).pb(px(6.0)).child(
-            action_button("certificates-close", "← Volver (Esc)", theme().muted).on_click(
+            action_button(
+                "certificates-close",
+                i18n::t("certificates_view.back"),
+                theme().muted,
+            )
+            .on_click(
                 cx.listener(|this, _, _, cx| {
                     this.certificate_panel = None;
                     cx.notify();
@@ -411,7 +439,10 @@ impl ControlPlane {
         let Some(data) = &panel.data else {
             let (text, color) = match &panel.error {
                 Some(error) => (error.clone(), theme().danger),
-                None => ("Cargando certificados…".to_string(), theme().muted),
+                None => (
+                    i18n::t("certificates_view.loading").to_string(),
+                    theme().muted,
+                ),
             };
             return root.child(
                 div()
@@ -429,8 +460,9 @@ impl ControlPlane {
                     .text_size(px(11.0))
                     .text_color(rgb(theme().danger))
                     .whitespace_normal()
-                    .child(format!(
-                        "Error al actualizar — mostrando los últimos datos: {error}"
+                    .child(i18n::t_fmt(
+                        "certificates_view.refresh_error",
+                        &[("error", error)],
                     )),
             );
         }
@@ -451,8 +483,8 @@ impl ControlPlane {
         );
         if data.certificates.is_empty() {
             return root.child(empty_state(
-                "Sin certificados registrados",
-                "La CA todavía no ha emitido certificados para esta instancia.",
+                i18n::t("certificates_view.empty_title"),
+                i18n::t("certificates_view.empty_body"),
             ));
         }
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -521,8 +553,14 @@ impl ControlPlane {
                         .gap(px(12.0))
                         .text_size(px(10.5))
                         .text_color(rgb(theme().muted))
-                        .child(format!("emitido: {}", view.issued_at))
-                        .child(format!("vence: {}", view.not_after)),
+                        .child(i18n::t_fmt(
+                            "certificates_view.issued_at",
+                            &[("date", &view.issued_at)],
+                        ))
+                        .child(i18n::t_fmt(
+                            "certificates_view.expires_at",
+                            &[("date", &view.not_after)],
+                        )),
                 );
             if let Some(revoked) = &view.revoked {
                 row = row.child(

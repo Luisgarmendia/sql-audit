@@ -48,7 +48,7 @@ impl ControlPlane {
         }
         if self.ldap.settings.is_none() || self.storage.is_none() {
             self.transient_notice(
-                "La configuración del directorio aún no está cargada · r reintenta",
+                i18n::t("ldap_view.not_loaded"),
                 theme().warn,
                 cx,
             );
@@ -199,27 +199,25 @@ impl ControlPlane {
     pub(super) fn render_ldap_section(&self, cx: &mut Context<Self>) -> Div {
         let state = &self.ldap;
         let hint = if state.loading {
-            "actualizando…"
+            i18n::t("ldap_view.loading_hint")
         } else {
-            "inicio de sesión de usuarios con Active Directory / LDAP"
+            i18n::t("ldap_view.subtitle")
         };
-        let section = dash_section(&ldap::SECTION_TITLE.to_uppercase(), hint.to_string());
+        let section = dash_section(&ldap::section_title().to_uppercase(), hint.to_string());
         let note = div()
             .pt(px(6.0))
             .text_size(px(10.5))
             .text_color(rgb(theme().faint))
             .whitespace_normal()
-            .child(ldap::NOTE);
+            .child(ldap::note());
         let Some(settings) = &state.settings else {
             let (text, color) = match &state.load_error {
                 Some(error) => (
-                    format!(
-                        "No se pudo cargar la configuración del directorio: {error} · r reintenta"
-                    ),
+                    i18n::t_fmt("ldap_view.load_failed", &[("error", error)]),
                     theme().danger,
                 ),
                 None => (
-                    "Cargando configuración del directorio…".to_string(),
+                    i18n::t("ldap_view.loading").to_string(),
                     theme().muted,
                 ),
             };
@@ -251,7 +249,7 @@ impl ControlPlane {
                         .w(px(220.0))
                         .text_size(px(11.0))
                         .text_color(rgb(theme().muted))
-                        .child("Estado"),
+                        .child(i18n::t("ldap_view.status_label")),
                 )
                 .child(
                     div()
@@ -266,8 +264,9 @@ impl ControlPlane {
                     .text_size(px(11.0))
                     .text_color(rgb(theme().danger))
                     .whitespace_normal()
-                    .child(format!(
-                        "Error al actualizar — mostrando los últimos datos: {error}"
+                    .child(i18n::t_fmt(
+                        "ldap_view.refresh_error",
+                        &[("error", error)],
                     )),
             );
         }
@@ -286,11 +285,11 @@ impl ControlPlane {
                 .text_color(rgb(theme().text))
                 .child(text.to_string())
         };
-        section = section.child(heading("1 · Servidor"));
+        section = section.child(heading(i18n::t("ldap_view.heading_server")));
         for index in [ldap::ENABLED, ldap::SERVER, ldap::SECURITY, ldap::BASE_DN] {
             let mut row = self.ldap_row(index, INPUT_WIDTH, cx);
             if index == ldap::BASE_DN && state.base_suggested {
-                row = row.child(tag("sugerido", theme().warn));
+                row = row.child(tag(i18n::t("ldap_view.suggested"), theme().warn));
             }
             section = section.child(row);
             if index == ldap::SERVER {
@@ -301,28 +300,29 @@ impl ControlPlane {
                         .text_size(px(10.5))
                         .text_color(rgb(theme().faint))
                         .whitespace_normal()
-                        .child(ldap::SERVER_HELP),
+                        .child(ldap::server_help()),
                 );
             }
         }
-        section = section.child(heading("2 · Cuenta de servicio"));
+        section = section.child(heading(i18n::t("ldap_view.heading_account")));
         for index in [ldap::BIND_USER, ldap::BIND_PASSWORD] {
             let mut row = self.ldap_row(index, INPUT_WIDTH, cx);
             if index == ldap::BIND_PASSWORD && state.password_configured() {
-                row = row.child(tag("(configurada)", theme().success));
+                row = row.child(tag(
+                    i18n::t("ldap_view.password_configured"),
+                    theme().success,
+                ));
             }
             section = section.child(row);
         }
-        section = section.child(heading(
-            "3 · Quién puede iniciar sesión (al menos un grupo)",
-        ));
+        section = section.child(heading(i18n::t("ldap_view.heading_groups")));
         for index in [ldap::ADMIN_GROUP, ldap::VIEWER_GROUP] {
             let button = action_button(
                 SharedString::from(format!("ldap-search-{index}")),
                 if state.searching && state.group_field == index {
-                    "Buscando…"
+                    i18n::t("ldap_view.searching")
                 } else {
-                    "Buscar"
+                    i18n::t("ldap_view.search")
                 },
                 theme().accent,
             )
@@ -355,9 +355,9 @@ impl ControlPlane {
                     window.focus(&this.focus_handle, cx);
                     this.ldap_click_field(ldap::ADVANCED, cx);
                 }))
-                .child(format!(
-                    "{} Opciones avanzadas · filtro, CA, TLS, horas",
-                    if open { "▾" } else { "▸" }
+                .child(i18n::t_fmt(
+                    "ldap_view.advanced_label",
+                    &[("arrow", if open { "▾" } else { "▸" })],
                 )),
         );
         if open {
@@ -376,20 +376,20 @@ impl ControlPlane {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(theme().danger))
                             .whitespace_normal()
-                            .child(ldap::SKIP_VERIFY_WARNING),
+                            .child(ldap::skip_verify_warning()),
                     );
                 }
             }
         }
-        section = section.child(heading("4 · Guardar y probar"));
+        section = section.child(heading(i18n::t("ldap_view.heading_save")));
         section = section.child(
             div().pt(px(6.0)).child(
                 action_button(
                     "ldap-save",
                     if state.saving {
-                        "Guardando…"
+                        i18n::t("ldap_view.saving")
                     } else {
-                        "Guardar"
+                        i18n::t("ldap_view.save")
                     },
                     theme().success,
                 )
@@ -410,7 +410,7 @@ impl ControlPlane {
                         .flex_none()
                         .text_size(px(11.0))
                         .text_color(rgb(theme().muted))
-                        .child("Probar inicio de sesión"),
+                        .child(i18n::t("ldap_view.test_login")),
                 )
                 .child(self.ldap_input(ldap::TEST_USER, TEST_WIDTH, cx))
                 .child(self.ldap_input(ldap::TEST_PASSWORD, TEST_WIDTH, cx))
@@ -418,9 +418,9 @@ impl ControlPlane {
                     action_button(
                         "ldap-test",
                         if state.testing {
-                            "Probando…"
+                            i18n::t("ldap_view.testing")
                         } else {
-                            "Probar"
+                            i18n::t("ldap_view.test")
                         },
                         theme().accent,
                     )
@@ -447,7 +447,11 @@ impl ControlPlane {
         if let Some(host) = &state.cert_host {
             section = section.child(
                 div().pt(px(4.0)).child(
-                    action_button("ldap-use-cert-host", format!("Usar {host}"), theme().accent)
+                    action_button(
+                        "ldap-use-cert-host",
+                        i18n::t_fmt("ldap_view.use_cert_host", &[("host", host)]),
+                        theme().accent,
+                    )
                         .on_click(cx.listener(|this, _, window, cx| {
                             window.focus(&this.focus_handle, cx);
                             this.ldap.use_cert_host();
@@ -493,7 +497,7 @@ impl ControlPlane {
                     .px(px(8.0))
                     .text_size(px(10.5))
                     .text_color(rgb(theme().warn))
-                    .child("Hay más resultados: refina la búsqueda"),
+                    .child(i18n::t("ldap_view.more_results")),
             );
         }
         list
@@ -512,7 +516,7 @@ impl ControlPlane {
                     .pt(px(7.0))
                     .text_size(px(11.0))
                     .text_color(rgb(if active { theme().text } else { theme().muted }))
-                    .child(self.ldap.form.fields[index].label.clone()),
+                    .child(ldap::field_label(index)),
             )
             .child(self.ldap_input(index, width, cx))
     }
@@ -569,7 +573,7 @@ impl ControlPlane {
                 div()
                     .truncate()
                     .text_color(rgb(color))
-                    .child(field.value.clone()),
+                    .child(ldap::choice_display(index, &field.value)),
             );
         } else {
             box_div = box_div.child(

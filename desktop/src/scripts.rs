@@ -6,6 +6,7 @@ use std::time::Duration;
 use serde::{Deserialize, Deserializer};
 
 use crate::api::{self, encode_query_value, TlsConfig};
+use crate::i18n;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// Placeholder the generated agent-permissions script leaves for the password.
@@ -42,7 +43,8 @@ pub struct ScriptInfo {
 }
 
 pub fn parse_catalog(body: &[u8]) -> Result<Vec<ScriptInfo>, String> {
-    serde_json::from_slice(body).map_err(|err| format!("Respuesta de scripts no válida: {err}"))
+    serde_json::from_slice(body)
+        .map_err(|err| i18n::t_fmt("scripts.invalid_response", &[("err", &err.to_string())]))
 }
 
 pub fn catalog_path(instance_id: &str) -> String {
@@ -103,16 +105,14 @@ pub fn script_filename(instance_id: &str, name: &str) -> String {
 pub fn warnings(name: &str, generated: Option<&str>) -> Vec<String> {
     let mut out = Vec::new();
     if name == "rollback" {
-        out.push(
-            "La reversión desactiva la auditoría y sus especificaciones: la auditoría se detiene hasta que vuelvas a ejecutar los scripts de configuración."
-                .to_string(),
-        );
+        out.push(i18n::t("scripts.warning_rollback").to_string());
     }
     let placeholder =
         name == "agent-permissions" || generated.is_some_and(|text| text.contains(PASSWORD_MARKER));
     if placeholder {
-        out.push(format!(
-            "Sustituye el marcador de contraseña {PASSWORD_MARKER} por una contraseña segura antes de ejecutar el script."
+        out.push(i18n::t_fmt(
+            "scripts.warning_password_marker",
+            &[("marker", PASSWORD_MARKER)],
         ));
     }
     out

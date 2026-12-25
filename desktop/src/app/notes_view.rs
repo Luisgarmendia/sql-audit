@@ -8,13 +8,13 @@ use gpui::{rgba, HighlightStyle, StyledText};
 use super::*;
 use crate::api::ReleaseNotes;
 
+/// Group title the control plane sends for "before updating" notes.
 const WARNING_TITLE: &str = "Antes de actualizar";
 const LINE_STEP: f32 = 40.0;
 
 /// The open panel. It keeps its own copy of the notes, so a refresh does not
 /// change the text being read.
 pub(super) struct NotesPanel {
-    title: &'static str,
     releases: Vec<ReleaseNotes>,
     /// Before updating, the warnings of every version go on top.
     pending: bool,
@@ -200,7 +200,10 @@ fn render_block(block: Block<'_>) -> Div {
             .border_2()
             .border_color(rgb(theme().warn))
             .child(heading(
-                format!("⚠ {}", WARNING_TITLE.to_uppercase()),
+                format!(
+                    "⚠ {}",
+                    i18n::t("notes_view.warning_title").to_uppercase()
+                ),
                 theme().warn,
             ))
             .children(
@@ -254,11 +257,6 @@ impl ControlPlane {
         self.account_menu_open = false;
         self.dropdown.close();
         self.notes_panel = Some(NotesPanel {
-            title: if pending {
-                "NOVEDADES ANTES DE ACTUALIZAR"
-            } else {
-                "NOVEDADES DE LA VERSIÓN INSTALADA"
-            },
             releases,
             pending,
             scroll: ScrollHandle::new(),
@@ -303,9 +301,16 @@ impl ControlPlane {
             .py(px(8.0))
             .border_b_1()
             .border_color(rgb(theme().line))
-            .child(heading(panel.title.to_string(), theme().accent))
+            .child(heading(
+                if panel.pending {
+                    i18n::t("notes_view.title_pending").to_string()
+                } else {
+                    i18n::t("notes_view.title_installed").to_string()
+                },
+                theme().accent,
+            ))
             .child(
-                action_button("notes-close", "Cerrar (Esc)", theme().muted)
+                action_button("notes-close", i18n::t("notes_view.close"), theme().muted)
                     .on_click(cx.listener(|this, _, _, cx| this.close_notes(cx))),
             );
         let body = div()
@@ -330,7 +335,7 @@ impl ControlPlane {
             .border_color(rgb(theme().line))
             .text_size(px(10.0))
             .text_color(rgb(theme().faint))
-            .child("↑↓ j/k · AvPág/RePág · Inicio/Fin · Esc cerrar");
+            .child(i18n::t("notes_view.footer_hints"));
         let window = div()
             .flex()
             .flex_col()

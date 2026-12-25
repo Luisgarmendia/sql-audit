@@ -10,17 +10,27 @@ use serde_json::{json, Value};
 
 use crate::api::{self, TlsConfig};
 use crate::format;
+use crate::i18n;
 use crate::inputs::{KeyOutcome, MiniField, MiniForm};
 
 pub const MAX_REASON_CHARS: usize = 200;
 /// Field position inside [`RevokeForm::form`].
 pub const REASON_FIELD: usize = 0;
-pub const WARNING: &str =
-    "El agente dejará de poder enviar eventos hasta que prepares un instalador nuevo para esta instancia.";
-pub const REASON_REQUIRED: &str = "El motivo es obligatorio";
-pub const REASON_TOO_LONG: &str = "El motivo debe tener como máximo 200 caracteres";
-pub const INSTANCE_NOT_FOUND: &str = "La instancia no existe";
-pub const INVALID_DATE: &str = "fecha no válida";
+pub fn warning() -> &'static str {
+    i18n::t("certificates.warning")
+}
+pub fn reason_required() -> &'static str {
+    i18n::t("certificates.reason_required")
+}
+pub fn reason_too_long() -> &'static str {
+    i18n::t("certificates.reason_too_long")
+}
+pub fn instance_not_found() -> &'static str {
+    i18n::t("certificates.instance_not_found")
+}
+pub fn invalid_date() -> &'static str {
+    i18n::t("certificates.invalid_date")
+}
 
 const SERVER_REASON_REQUIRED: &str = "reason is required";
 const SERVER_REASON_TOO_LONG: &str = "reason must be at most 200 characters";
@@ -77,7 +87,10 @@ impl RevokeForm {
     pub fn new(instance_id: impl Into<String>) -> Self {
         Self {
             instance_id: instance_id.into(),
-            form: MiniForm::new(vec![MiniField::text("Motivo *", "")]),
+            form: MiniForm::new(vec![MiniField::text(
+                i18n::t("certificates.reason_label"),
+                "",
+            )]),
             error: None,
             busy: false,
         }
@@ -177,10 +190,10 @@ pub fn revoke_path(instance_id: &str) -> String {
 pub fn validate_reason(reason: &str) -> Result<&str, String> {
     let trimmed = reason.trim();
     if trimmed.is_empty() {
-        return Err(REASON_REQUIRED.to_string());
+        return Err(reason_required().to_string());
     }
     if trimmed.chars().count() > MAX_REASON_CHARS {
-        return Err(REASON_TOO_LONG.to_string());
+        return Err(reason_too_long().to_string());
     }
     Ok(trimmed)
 }
@@ -199,20 +212,24 @@ pub fn reason_counter(reason: &str) -> String {
 /// Maps the control plane's 400/404 answers to Spanish; anything else stays.
 pub fn map_error(message: &str) -> String {
     if message.contains("HTTP 400") && message.contains(SERVER_REASON_REQUIRED) {
-        return REASON_REQUIRED.to_string();
+        return reason_required().to_string();
     }
     if message.contains("HTTP 400") && message.contains(SERVER_REASON_TOO_LONG) {
-        return REASON_TOO_LONG.to_string();
+        return reason_too_long().to_string();
     }
     if message.contains("HTTP 404") {
-        return INSTANCE_NOT_FOUND.to_string();
+        return instance_not_found().to_string();
     }
     message.to_string()
 }
 
 pub fn parse_certificates(body: &[u8]) -> Result<CertificatesResponse, String> {
-    serde_json::from_slice(body)
-        .map_err(|err| format!("Respuesta de certificados no válida del plano de control: {err}"))
+    serde_json::from_slice(body).map_err(|err| {
+        i18n::t_fmt(
+            "certificates.invalid_response",
+            &[("err", &err.to_string())],
+        )
+    })
 }
 
 fn send(
@@ -262,8 +279,8 @@ pub fn short_serial(serial: &str) -> String {
 
 pub fn kind_label(kind: &str) -> String {
     match kind.trim() {
-        "client" => "cliente".to_string(),
-        "server" => "servidor".to_string(),
+        "client" => i18n::t("certificates.kind_client").to_string(),
+        "server" => i18n::t("certificates.kind_server").to_string(),
         "" => "—".to_string(),
         other => other.to_string(),
     }
@@ -272,17 +289,17 @@ pub fn kind_label(kind: &str) -> String {
 /// "vence en N días" or "vencido" for the certificate's `not_after`.
 pub fn expiry_label(not_after: &str, now: DateTime<Utc>) -> String {
     let Some(target) = format::parse_time(not_after) else {
-        return INVALID_DATE.to_string();
+        return invalid_date().to_string();
     };
     let seconds = target.signed_duration_since(now).num_seconds();
     if seconds <= 0 {
-        return "vencido".to_string();
+        return i18n::t("certificates.expired").to_string();
     }
     let days = (seconds + 86_399) / 86_400;
     if days == 1 {
-        "vence en 1 día".to_string()
+        i18n::t("certificates.expires_one_day").to_string()
     } else {
-        format!("vence en {days} días")
+        i18n::t_fmt("certificates.expires_days", &[("days", &days.to_string())])
     }
 }
 
@@ -297,8 +314,11 @@ pub fn revoked_badge(
     }
     Some(
         match revoked_at.map(str::trim).filter(|at| !at.is_empty()) {
-            Some(at) => format!("revocado · {}", format::format_relative(at, now)),
-            None => "revocado".to_string(),
+            Some(at) => i18n::t_fmt(
+                "certificates.revoked_with_time",
+                &[("time", &format::format_relative(at, now))],
+            ),
+            None => i18n::t("certificates.revoked").to_string(),
         },
     )
 }
@@ -306,9 +326,9 @@ pub fn revoked_badge(
 /// Instance-level line of the certificates panel.
 pub fn instance_status_line(response: &CertificatesResponse) -> String {
     if !response.revoked {
-        return "Instancia no revocada".to_string();
+        return i18n::t("certificates.instance_not_revoked").to_string();
     }
-    let mut line = "Instancia revocada".to_string();
+    let mut line = i18n::t("certificates.instance_revoked").to_string();
     if let Some(at) = response
         .revoked_at
         .as_deref()
@@ -323,7 +343,7 @@ pub fn instance_status_line(response: &CertificatesResponse) -> String {
         .map(str::trim)
         .filter(|reason| !reason.is_empty())
     {
-        line.push_str(&format!(" · motivo: {reason}"));
+        line.push_str(&i18n::t_fmt("certificates.reason_suffix", &[("reason", reason)]));
     }
     line
 }
@@ -336,14 +356,19 @@ pub fn certificate_view(entry: &CertificateEntry, now: DateTime<Utc>) -> Certifi
         .map(str::trim)
         .filter(|at| !at.is_empty())
         .map(|at| {
-            let line = format!("revocado · {}", format::format_exact(at));
+            let line = i18n::t_fmt(
+                "certificates.revoked_with_time",
+                &[("time", &format::format_exact(at))],
+            );
             match entry
                 .revoked_reason
                 .as_deref()
                 .map(str::trim)
                 .filter(|reason| !reason.is_empty())
             {
-                Some(reason) => format!("{line} · motivo: {reason}"),
+                Some(reason) => {
+                    format!("{line}{}", i18n::t_fmt("certificates.reason_suffix", &[("reason", reason)]))
+                }
                 None => line,
             }
         });
@@ -353,7 +378,7 @@ pub fn certificate_view(entry: &CertificateEntry, now: DateTime<Utc>) -> Certifi
         kind: kind_label(&entry.kind),
         issued_at: format::format_exact(&entry.issued_at),
         not_after: format::format_exact(&entry.not_after),
-        expired: expiry == "vencido",
+        expired: expiry == i18n::t("certificates.expired"),
         expiry,
         revoked,
     }
@@ -411,15 +436,15 @@ mod tests {
 
     #[test]
     fn reason_validation_counts_characters_not_bytes() {
-        assert_eq!(validate_reason("   "), Err(REASON_REQUIRED.to_string()));
-        assert_eq!(validate_reason(""), Err(REASON_REQUIRED.to_string()));
+        assert_eq!(validate_reason("   "), Err(reason_required().to_string()));
+        assert_eq!(validate_reason(""), Err(reason_required().to_string()));
         assert_eq!(validate_reason(" x "), Ok("x"));
         let max = "é".repeat(MAX_REASON_CHARS);
         assert_eq!(validate_reason(&max), Ok(max.as_str()));
         assert_eq!(revoke_body(&max).unwrap()["reason"], max);
         let too_long = "é".repeat(MAX_REASON_CHARS + 1);
-        assert_eq!(validate_reason(&too_long), Err(REASON_TOO_LONG.to_string()));
-        assert_eq!(revoke_body(&too_long), Err(REASON_TOO_LONG.to_string()));
+        assert_eq!(validate_reason(&too_long), Err(reason_too_long().to_string()));
+        assert_eq!(revoke_body(&too_long), Err(reason_too_long().to_string()));
     }
 
     #[test]
@@ -434,7 +459,7 @@ mod tests {
     fn enter_validates_and_escape_cancels() {
         let mut form = RevokeForm::new("sql-01");
         assert_eq!(press(&mut form, "enter"), FormAction::Changed);
-        assert_eq!(form.error.as_deref(), Some(REASON_REQUIRED));
+        assert_eq!(form.error.as_deref(), Some(reason_required()));
         assert!(!form.busy);
         type_text(&mut form, "laptop robado");
         assert_eq!(form.error, None);
@@ -453,7 +478,7 @@ mod tests {
         type_text(&mut form, &text);
         assert_eq!(reason_counter(form.reason()), "201/200");
         assert_eq!(press(&mut form, "enter"), FormAction::Changed);
-        assert_eq!(form.error.as_deref(), Some(REASON_TOO_LONG));
+        assert_eq!(form.error.as_deref(), Some(reason_too_long()));
     }
 
     #[test]
@@ -467,7 +492,7 @@ mod tests {
                 "/api/instances/sql-01/revoke",
                 "reason is required"
             )),
-            REASON_REQUIRED
+            reason_required()
         );
         assert_eq!(
             map_error(&wrap(
@@ -475,7 +500,7 @@ mod tests {
                 "/api/instances/sql-01/revoke",
                 "reason must be at most 200 characters"
             )),
-            REASON_TOO_LONG
+            reason_too_long()
         );
         assert_eq!(
             map_error(&wrap(
@@ -483,7 +508,7 @@ mod tests {
                 "/api/instances/sql-01/certificates",
                 "instance not found"
             )),
-            INSTANCE_NOT_FOUND
+            instance_not_found()
         );
         let other = wrap(500, "/api/instances/sql-01/revoke", "boom");
         assert_eq!(map_error(&other), other);
@@ -518,7 +543,7 @@ mod tests {
         );
         assert_eq!(expiry_label("2026-12-17T12:00:00Z", now()), "vencido");
         assert_eq!(expiry_label("2026-12-16T23:59:59Z", now()), "vencido");
-        assert_eq!(expiry_label("nope", now()), INVALID_DATE);
+        assert_eq!(expiry_label("nope", now()), invalid_date());
     }
 
     #[test]

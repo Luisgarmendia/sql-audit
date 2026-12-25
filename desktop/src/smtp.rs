@@ -11,11 +11,32 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::api::{self, TlsConfig};
+use crate::i18n;
 use crate::inputs::{KeyOutcome, MiniField, MiniForm};
 
-pub const SECTION_TITLE: &str = "Correo (SMTP)";
-pub const NOTE: &str = "Las reglas con canal Email requieren SMTP configurado. La contraseña se guarda cifrada y no se muestra.";
-pub const PASSWORD_PLACEHOLDER: &str = "dejar vacío para mantener la actual";
+pub fn section_title() -> &'static str {
+    i18n::t("smtp.section_title")
+}
+pub fn note() -> &'static str {
+    i18n::t("smtp.note")
+}
+pub fn password_placeholder() -> &'static str {
+    i18n::t("smtp.password_placeholder")
+}
+
+/// Label of the form field at `index`, resolved at render time.
+pub fn field_label(index: usize) -> &'static str {
+    match index {
+        HOST => i18n::t("smtp.field_server"),
+        PORT => i18n::t("smtp.field_port"),
+        USER => i18n::t("smtp.field_user"),
+        PASSWORD => i18n::t("smtp.field_password"),
+        FROM => i18n::t("smtp.field_from"),
+        TLS => i18n::t("smtp.field_tls"),
+        TO => i18n::t("smtp.field_to"),
+        _ => "",
+    }
+}
 pub const SETTINGS_PATH: &str = "/api/settings/smtp";
 pub const TEST_PATH: &str = "/api/settings/smtp/test";
 pub const DEFAULT_PORT: i64 = 587;
@@ -37,14 +58,27 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 /// plane unreachable".
 const TEST_TIMEOUT: Duration = Duration::from_secs(30);
 
-const PORT_INVALID: &str = "El puerto debe ser un número entre 1 y 65535";
-const TLS_INVALID: &str = "La seguridad debe ser starttls, tls o none";
-const HOST_REQUIRED: &str =
-    "El servidor es obligatorio para habilitar el correo (déjalo vacío solo para deshabilitar SMTP)";
-const RECIPIENT_REQUIRED: &str = "Indica el correo al que enviar la prueba";
-const RECIPIENT_INVALID: &str = "El destinatario debe ser un correo válido (usuario@dominio)";
-const UNSAVED_TEST: &str = "Guarda los cambios antes de probar el envío";
-const UNCONFIGURED_TEST: &str = "Configura y guarda un servidor SMTP antes de probar el envío";
+fn port_invalid() -> &'static str {
+    i18n::t("smtp.port_invalid")
+}
+fn tls_invalid() -> &'static str {
+    i18n::t("smtp.tls_invalid")
+}
+fn host_required() -> &'static str {
+    i18n::t("smtp.host_required")
+}
+fn recipient_required() -> &'static str {
+    i18n::t("smtp.recipient_required")
+}
+fn recipient_invalid() -> &'static str {
+    i18n::t("smtp.recipient_invalid")
+}
+fn unsaved_test() -> &'static str {
+    i18n::t("smtp.unsaved_test")
+}
+fn unconfigured_test() -> &'static str {
+    i18n::t("smtp.unconfigured_test")
+}
 
 /// `GET /api/settings/smtp` (also the `PUT` response). The password itself is
 /// never returned, only whether one is stored.
@@ -80,9 +114,9 @@ impl SmtpSettings {
 
     pub fn status_label(&self) -> &'static str {
         if self.configured() {
-            "configurado"
+            i18n::t("smtp.status_configured")
         } else {
-            "sin configurar"
+            i18n::t("smtp.status_unconfigured")
         }
     }
 
@@ -141,8 +175,12 @@ impl Draft {
 }
 
 pub fn parse_settings(body: &[u8]) -> Result<SmtpSettings, String> {
-    serde_json::from_slice(body)
-        .map_err(|err| format!("Respuesta de configuración SMTP no válida: {err}"))
+    serde_json::from_slice(body).map_err(|err| {
+        i18n::t_fmt(
+            "smtp.invalid_response",
+            &[("err", &err.to_string())],
+        )
+    })
 }
 
 pub fn parse_port(raw: &str) -> Result<i64, String> {
@@ -150,7 +188,7 @@ pub fn parse_port(raw: &str) -> Result<i64, String> {
         .parse::<i64>()
         .ok()
         .filter(|port| (1..=65535).contains(port))
-        .ok_or_else(|| PORT_INVALID.to_string())
+        .ok_or_else(|| port_invalid().to_string())
 }
 
 /// Checks a draft before `PUT`. An empty host disables SMTP, so the rest is
@@ -158,13 +196,13 @@ pub fn parse_port(raw: &str) -> Result<i64, String> {
 /// the user is enabling SMTP and forgot the server.
 pub fn validate(draft: &Draft) -> Result<(), String> {
     if !TLS_MODES.contains(&draft.tls.as_str()) {
-        return Err(TLS_INVALID.to_string());
+        return Err(tls_invalid().to_string());
     }
     if draft.host.trim().is_empty() {
         return if draft.password.is_empty() {
             Ok(())
         } else {
-            Err(HOST_REQUIRED.to_string())
+            Err(host_required().to_string())
         };
     }
     parse_port(&draft.port).map(|_| ())
@@ -189,14 +227,14 @@ pub fn update_body(draft: &Draft) -> Result<Value, String> {
 pub fn test_body(to: &str) -> Result<Value, String> {
     let to = to.trim();
     if to.is_empty() {
-        return Err(RECIPIENT_REQUIRED.to_string());
+        return Err(recipient_required().to_string());
     }
     let valid = !to.chars().any(char::is_whitespace)
         && to.split_once('@').is_some_and(|(local, domain)| {
             !local.is_empty() && !domain.is_empty() && !domain.contains('@')
         });
     if !valid {
-        return Err(RECIPIENT_INVALID.to_string());
+        return Err(recipient_invalid().to_string());
     }
     Ok(json!({ "to": to }))
 }
@@ -204,7 +242,7 @@ pub fn test_body(to: &str) -> Result<Value, String> {
 /// Only an explicit `{"ok":true}` counts as a sent test mail; anything else
 /// is an error so a failed send is never reported as delivered.
 pub fn parse_test_response(body: &[u8]) -> Result<(), String> {
-    let invalid = |detail: String| format!("Respuesta de prueba SMTP no válida: {detail}");
+    let invalid = |detail: String| i18n::t_fmt("smtp.invalid_test_response", &[("detail", &detail)]);
     let value: Value = serde_json::from_slice(body).map_err(|err| invalid(err.to_string()))?;
     if value.get("ok").and_then(Value::as_bool) == Some(true) {
         return Ok(());
@@ -215,14 +253,14 @@ pub fn parse_test_response(body: &[u8]) -> Result<(), String> {
         .filter(|error| !error.is_empty())
     {
         Some(error) => Err(error.to_string()),
-        None => Err(invalid("falta \"ok\": true".to_string())),
+        None => Err(invalid(i18n::t("smtp.missing_ok").to_string())),
     }
 }
 
 pub fn placeholder(index: usize) -> Option<&'static str> {
     match index {
-        HOST => Some("vacío = SMTP deshabilitado"),
-        PASSWORD => Some(PASSWORD_PLACEHOLDER),
+        HOST => Some(i18n::t("smtp.host_placeholder")),
+        PASSWORD => Some(password_placeholder()),
         _ => None,
     }
 }
@@ -316,17 +354,17 @@ impl Default for SmtpForm {
     fn default() -> Self {
         Self {
             form: MiniForm::new(vec![
-                MiniField::text("Servidor", ""),
-                MiniField::text("Puerto", DEFAULT_PORT.to_string()).digits(5),
-                MiniField::text("Usuario", ""),
-                MiniField::text("Contraseña", "").secret(),
-                MiniField::text("Remitente", ""),
+                MiniField::text(field_label(HOST), ""),
+                MiniField::text(field_label(PORT), DEFAULT_PORT.to_string()).digits(5),
+                MiniField::text(field_label(USER), ""),
+                MiniField::text(field_label(PASSWORD), "").secret(),
+                MiniField::text(field_label(FROM), ""),
                 MiniField::choice(
-                    "Seguridad (TLS)",
+                    field_label(TLS),
                     DEFAULT_TLS,
                     TLS_MODES.iter().map(|mode| mode.to_string()).collect(),
                 ),
-                MiniField::text("Para", ""),
+                MiniField::text(field_label(TO), ""),
             ]),
             focused: false,
             settings: None,
@@ -471,9 +509,9 @@ impl SmtpForm {
             Ok(settings) => {
                 let replace_recipient = self.recipient_untouched();
                 let text = if settings.configured() {
-                    "Configuración SMTP guardada"
+                    i18n::t("smtp.saved")
                 } else {
-                    "SMTP deshabilitado"
+                    i18n::t("smtp.disabled")
                 };
                 self.settings = Some(settings);
                 self.load_error = None;
@@ -495,9 +533,9 @@ impl SmtpForm {
             return None;
         }
         let body = if self.is_dirty() {
-            Err(UNSAVED_TEST.to_string())
+            Err(unsaved_test().to_string())
         } else if !self.settings.as_ref().is_some_and(SmtpSettings::configured) {
-            Err(UNCONFIGURED_TEST.to_string())
+            Err(unconfigured_test().to_string())
         } else {
             test_body(self.form.value(TO))
         };
@@ -518,7 +556,7 @@ impl SmtpForm {
         self.testing = false;
         match result {
             Ok(()) => {
-                self.message = Some(Message::ok("Correo de prueba enviado"));
+                self.message = Some(Message::ok(i18n::t("smtp.test_sent")));
                 true
             }
             Err(text) => {
@@ -888,12 +926,15 @@ mod tests {
             placeholder(PASSWORD),
             Some("dejar vacío para mantener la actual")
         );
-        assert_eq!(PASSWORD_PLACEHOLDER, "dejar vacío para mantener la actual");
+        assert_eq!(
+            password_placeholder(),
+            "dejar vacío para mantener la actual"
+        );
         assert!(placeholder(HOST).is_some());
         assert_eq!(placeholder(PORT), None);
-        assert_eq!(SECTION_TITLE, "Correo (SMTP)");
+        assert_eq!(section_title(), "Correo (SMTP)");
         assert_eq!(
-            NOTE,
+            note(),
             "Las reglas con canal Email requieren SMTP configurado. La contraseña se guarda cifrada y no se muestra."
         );
     }

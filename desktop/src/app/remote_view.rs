@@ -30,16 +30,16 @@ impl RemoteAction {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Restart => "Reiniciar agente",
-            Self::ReadInventory => "Leer bases ahora",
+            Self::Restart => i18n::t("remote_view.action_restart"),
+            Self::ReadInventory => i18n::t("remote_view.action_read_inventory"),
         }
     }
 
     /// What confirming does and how long it usually takes.
     fn explanation(self) -> &'static str {
         match self {
-            Self::Restart => "El agente se detendrá y el gestor de servicios del servidor lo volverá a arrancar; no se pierden eventos. Recoge la orden en su próxima señal (hasta 30 s, más si está leyendo el inventario) y suele volver en menos de 1 minuto (unos 90 s en Windows con una instalación antigua).",
-            Self::ReadInventory => "El agente enviará ahora la lista de bases y su inventario, sin reiniciarse. Recoge la orden en su próxima señal (hasta 30 s) y suele terminar en pocos minutos, según el tamaño de la instancia.",
+            Self::Restart => i18n::t("remote_view.explain_restart"),
+            Self::ReadInventory => i18n::t("remote_view.explain_read_inventory"),
         }
     }
 
@@ -66,24 +66,23 @@ pub(super) fn panel_key(key: &str, confirming: bool) -> PanelKey {
 
 pub(super) fn block_reason(code: &str, message: &str) -> String {
     match code {
-        "agent_offline" => "El agente está desconectado y no puede recibir órdenes.",
-        "agent_unsupported" => {
-            "Este agente es demasiado antiguo para las acciones remotas: actualízalo primero."
-        }
+        "agent_offline" => i18n::t("remote_view.block_agent_offline"),
+        "agent_unsupported" => i18n::t("remote_view.block_agent_unsupported"),
         // The server's message carries which reason it is; a refused request
         // wraps it in the HTTP error text.
         "restart_not_supported" => {
             let reason = message
                 .split_once("/orders: ")
                 .map_or(message, |(_, detail)| detail);
-            return format!(
-                "Nadie volvería a arrancar el agente si se detiene. Motivo del servidor: {reason}"
+            return i18n::t_fmt(
+                "remote_view.block_restart_not_supported",
+                &[("reason", reason)],
             );
         }
-        "inventory_not_supported" => "Este agente no lee el inventario de bases.",
-        "order_pending" => "Ya hay una orden en curso para este agente.",
-        "restart_too_soon" => "Ya se pidió un reinicio hace menos de 5 minutos.",
-        "agent_revoked" => "La instancia del agente está revocada.",
+        "inventory_not_supported" => i18n::t("remote_view.block_inventory_not_supported"),
+        "order_pending" => i18n::t("remote_view.block_order_pending"),
+        "restart_too_soon" => i18n::t("remote_view.block_restart_too_soon"),
+        "agent_revoked" => i18n::t("remote_view.block_agent_revoked"),
         _ => message,
     }
     .to_string()
@@ -97,42 +96,36 @@ fn at(value: Option<&str>) -> String {
 pub(super) fn progress_line(order: &AgentOrder) -> String {
     let restart = order.action == "restart";
     match order.state.as_str() {
-        "requested" => {
-            "Pedido: el agente aún no lo ha recogido (lo hace en su próxima señal).".to_string()
-        }
-        "received" => format!(
-            "Recibido por el agente ({}): {}",
-            at(order.received_at.as_deref()),
-            if restart {
-                "esperando a que vuelva."
-            } else {
-                "esperando la lista de bases."
-            }
+        "requested" => i18n::t("remote_view.progress_requested").to_string(),
+        "received" => i18n::t_fmt(
+            "remote_view.progress_received",
+            &[
+                ("at", &at(order.received_at.as_deref())),
+                (
+                    "detail",
+                    if restart {
+                        i18n::t("remote_view.wait_restart")
+                    } else {
+                        i18n::t("remote_view.wait_read")
+                    },
+                ),
+            ],
         ),
-        "done" if restart => format!(
-            "Listo: el agente volvió; arrancó {}.",
-            at(order.agent_started_at.as_deref())
+        "done" if restart => i18n::t_fmt(
+            "remote_view.progress_done_restart",
+            &[("at", &at(order.agent_started_at.as_deref()))],
         ),
-        "done" => format!(
-            "Listo: la lista de bases llegó {}.",
-            at(order.completed_at.as_deref())
+        "done" => i18n::t_fmt(
+            "remote_view.progress_done_read",
+            &[("at", &at(order.completed_at.as_deref()))],
         ),
         "expired" if order.received_at.is_some() => {
-            "Vencido: el agente lo recibió pero no confirmó que terminara en 10 minutos."
-                .to_string()
+            i18n::t("remote_view.progress_expired_received").to_string()
         }
-        "expired" => {
-            "Vencido: el agente no lo recogió en 10 minutos; ya no se ejecutará.".to_string()
-        }
-        "not_possible" => {
-            "No fue posible: el agente siguió en marcha porque nada lo volvería a arrancar."
-                .to_string()
-        }
-        "cancelled" => {
-            "Cancelado: un reinicio reemplazó esta lectura; el agente lee las bases al arrancar."
-                .to_string()
-        }
-        other => format!("Estado que esta consola no reconoce: {other}"),
+        "expired" => i18n::t("remote_view.progress_expired").to_string(),
+        "not_possible" => i18n::t("remote_view.progress_not_possible").to_string(),
+        "cancelled" => i18n::t("remote_view.progress_cancelled").to_string(),
+        other => i18n::t_fmt("remote_view.progress_unknown", &[("state", other)]),
     }
 }
 
@@ -142,10 +135,13 @@ pub(super) fn requested_line(order: &AgentOrder) -> String {
         "read_inventory" => RemoteAction::ReadInventory.label(),
         other => other,
     };
-    format!(
-        "{action} · pedido por {} · {}",
-        order.requested_by,
-        format::format_exact(&order.requested_at)
+    i18n::t_fmt(
+        "remote_view.requested_line",
+        &[
+            ("action", action),
+            ("user", &order.requested_by),
+            ("time", &format::format_exact(&order.requested_at)),
+        ],
     )
 }
 
@@ -169,7 +165,7 @@ fn confirmation(action: RemoteAction, orders: &AgentOrders) -> String {
         order.action == "read_inventory" && matches!(order.state.as_str(), "requested" | "received")
     });
     if action == RemoteAction::Restart && pending_read {
-        text.push_str(" El reinicio reemplaza la lectura de bases pendiente, que queda cancelada; el agente las lee al arrancar.");
+        text.push_str(i18n::t("remote_view.restart_replaces_read"));
     }
     text
 }
@@ -178,17 +174,19 @@ fn confirmation(action: RemoteAction, orders: &AgentOrders) -> String {
 pub(super) fn update_wait_line(agent: &Agent) -> Option<String> {
     let why = match agent.update_blocked.as_str() {
         "" => return None,
-        "not_a_service" => "el agente no se ejecuta como servicio y nadie lo volvería a arrancar. Actualízalo en su servidor o instálalo como servicio.".to_string(),
-        "recovery_not_configured" => "la recuperación del servicio no lo volvería a arrancar. En su servidor: en Windows, sc.exe failureflag y sc.exe failure para SqlAuditAgent$<sufijo>; en Linux, Restart=always en la unidad; o ejecuta el instalador de un paquete nuevo. Después se aplica sola.".to_string(),
-        "recovery_unverified" => "el agente no pudo leer la recuperación de su servicio. Mira la causa en Registros de agentes y corrige sus permisos; se aplica sola cuando pueda comprobarla.".to_string(),
-        other => format!("motivo «{other}». Mira la causa en Registros de agentes."),
+        "not_a_service" => i18n::t("remote_view.wait_not_a_service").to_string(),
+        "recovery_not_configured" => {
+            i18n::t("remote_view.wait_recovery_not_configured").to_string()
+        }
+        "recovery_unverified" => i18n::t("remote_view.wait_recovery_unverified").to_string(),
+        other => i18n::t_fmt("remote_view.wait_other", &[("other", other)]),
     };
     Some(match agent.pending_target() {
-        Some(target) => format!(
-            "La actualización a {} espera: {why}",
-            api::version_label(target)
+        Some(target) => i18n::t_fmt(
+            "remote_view.update_wait_target",
+            &[("version", &api::version_label(target)), ("why", &why)],
         ),
-        None => format!("La actualización espera: {why}"),
+        None => i18n::t_fmt("remote_view.update_wait", &[("why", &why)]),
     })
 }
 
@@ -297,7 +295,7 @@ impl ControlPlane {
             .get(index)
             .map(|agent| (agent.id.clone(), agent.instance_id.clone()))
         else {
-            self.transient_notice("Selecciona un agente", theme().warn, cx);
+            self.transient_notice(i18n::t("remote_view.select_agent"), theme().warn, cx);
             return;
         };
         self.open_remote(agent_id, instance_id, confirm, cx);
@@ -314,7 +312,7 @@ impl ControlPlane {
             .and_then(|snapshot| agent_for_instance(&snapshot.agents, instance_id))
             .map(|agent| agent.id.clone())
         else {
-            self.transient_notice("La instancia no tiene agente", theme().warn, cx);
+            self.transient_notice(i18n::t("remote_view.no_agent"), theme().warn, cx);
             return;
         };
         self.open_remote(
@@ -368,7 +366,7 @@ impl ControlPlane {
                         this.remote_supported = Some(false);
                         this.remote_panel = None;
                         this.transient_notice(
-                            "Este plano de control no admite acciones remotas",
+                            i18n::t("remote_view.not_supported"),
                             theme().warn,
                             cx,
                         );
@@ -467,7 +465,7 @@ impl ControlPlane {
         else {
             return;
         };
-        self.copy_text("comando manual", command, cx);
+        self.copy_text(i18n::t("remote_view.manual_command_label"), command, cx);
     }
 
     pub(super) fn remote_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
@@ -509,14 +507,16 @@ impl ControlPlane {
                 .child(text)
         };
         let header = view_header(
-            "ACCIONES DEL AGENTE",
-            format!(
-                "{} · instancia {} · horas en {}",
-                panel.agent_id,
-                panel.instance_id,
-                format::zone_label()
+            i18n::t("remote_view.title"),
+            i18n::t_fmt(
+                "remote_view.subtitle",
+                &[
+                    ("agent", &panel.agent_id),
+                    ("instance", &panel.instance_id),
+                    ("zone", &format::zone_label()),
+                ],
             ),
-            "r actualiza · Esc vuelve",
+            i18n::t("remote_view.hints"),
         );
         let toolbar = div()
             .flex()
@@ -525,11 +525,11 @@ impl ControlPlane {
             .gap(px(6.0))
             .pb(px(6.0))
             .child(
-                action_button("remote-close", "← Volver (Esc)", theme().muted)
+                action_button("remote-close", i18n::t("remote_view.back"), theme().muted)
                     .on_click(cx.listener(|this, _, _, cx| this.close_remote(cx))),
             )
             .child(
-                action_button("remote-refresh", "Actualizar (r)", theme().muted)
+                action_button("remote-refresh", i18n::t("remote_view.refresh"), theme().muted)
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             );
         let mut body = div()
@@ -552,7 +552,10 @@ impl ControlPlane {
             .child(toolbar);
         let Some(data) = &panel.data else {
             if panel.fetch_error.is_none() {
-                body = body.child(line("Consultando al servidor…".to_string(), theme().muted));
+                body = body.child(line(
+                    i18n::t("remote_view.asking_server").to_string(),
+                    theme().muted,
+                ));
             }
             return root.child(body);
         };
@@ -560,9 +563,9 @@ impl ControlPlane {
         if self.can_mutate() {
             if let Some(action) = panel.confirming() {
                 let send_label = if panel.sending {
-                    "Enviando…".to_string()
+                    i18n::t("remote_view.sending").to_string()
                 } else {
-                    format!("Confirmar: {} (Enter)", action.label())
+                    i18n::t_fmt("remote_view.confirm_action", &[("action", action.label())])
                 };
                 body = body
                     .child(line(confirmation(action, data), theme().warn))
@@ -576,7 +579,11 @@ impl ControlPlane {
                                     .on_click(cx.listener(|this, _, _, cx| this.send_remote(cx))),
                             )
                             .child(
-                                action_button("remote-cancel", "Cancelar (Esc)", theme().muted)
+                                action_button(
+                                    "remote-cancel",
+                                    i18n::t("remote_view.cancel"),
+                                    theme().muted,
+                                )
                                     .on_click(cx.listener(|this, _, _, cx| this.cancel_remote(cx))),
                             ),
                     );
@@ -617,7 +624,7 @@ impl ControlPlane {
             }
             if blocked && !data.manual_commands.is_empty() {
                 body = body.child(line(
-                    "Para reiniciar el agente a mano, ejecuta en su servidor:".to_string(),
+                    i18n::t("remote_view.manual_restart_hint").to_string(),
                     theme().muted,
                 ));
                 for (index, manual) in data.manual_commands.iter().enumerate() {
@@ -635,7 +642,7 @@ impl ControlPlane {
                             .child(
                                 action_button(
                                     format!("remote-copy-{index}"),
-                                    format!("Copiar ({key})"),
+                                    i18n::t_fmt("remote_view.copy_key", &[("key", key)]),
                                     theme().accent,
                                 )
                                 .on_click(cx.listener(
@@ -646,10 +653,13 @@ impl ControlPlane {
                 }
             }
         }
-        body = body.child(line("HISTORIAL".to_string(), theme().faint));
+        body = body.child(line(
+            i18n::t("remote_view.history").to_string(),
+            theme().faint,
+        ));
         if data.orders.is_empty() {
             body = body.child(line(
-                "Aún no se ha pedido nada a este agente.".to_string(),
+                i18n::t("remote_view.no_orders").to_string(),
                 theme().muted,
             ));
         }

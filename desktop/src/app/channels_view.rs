@@ -17,11 +17,14 @@ fn channel_path(id: &str) -> String {
 }
 
 fn status_color(status: &str) -> u32 {
-    match status {
-        "enviado" => theme().success,
-        "fallido" => theme().danger,
-        "suprimido" => theme().warn,
-        _ => theme().faint,
+    if status == i18n::t("channels_model.status_sent") {
+        theme().success
+    } else if status == i18n::t("channels_model.status_failed") {
+        theme().danger
+    } else if status == i18n::t("channels_model.status_suppressed") {
+        theme().warn
+    } else {
+        theme().faint
     }
 }
 
@@ -285,7 +288,10 @@ impl ControlPlane {
                 match result {
                     Ok(()) => {
                         this.channels.close_form();
-                        this.channels.message = Some((format!("Canal «{name}» guardado"), true));
+                        this.channels.message = Some((
+                            i18n::t_fmt("channels_view.channel_saved", &[("name", &name)]),
+                            true,
+                        ));
                         this.refresh_channels(cx);
                     }
                     Err(error) => {
@@ -311,7 +317,10 @@ impl ControlPlane {
             return;
         };
         self.channels.busy_id = Some(id.clone());
-        self.channels.message = Some((format!("Probando «{name}»…"), true));
+        self.channels.message = Some((
+            i18n::t_fmt("channels_view.testing_channel", &[("name", &name)]),
+            true,
+        ));
         cx.notify();
         let (api_base, tls) = (self.api_base.clone(), self.tls.clone());
         cx.spawn(async move |this, cx| {
@@ -333,7 +342,13 @@ impl ControlPlane {
                 this.channels.busy_id = None;
                 this.channels.message = Some(match result {
                     Ok(result) => result.line(&name),
-                    Err(error) => (format!("«{name}»: {error}"), false),
+                    Err(error) => (
+                        i18n::t_fmt(
+                            "channels_view.test_error",
+                            &[("name", &name), ("error", &error)],
+                        ),
+                        false,
+                    ),
                 });
                 this.refresh_channels(cx);
                 this.refresh_deliveries(cx);
@@ -359,7 +374,10 @@ impl ControlPlane {
                     id,
                     "DELETE",
                     None,
-                    Some(format!("Canal «{name}» eliminado")),
+                    Some(i18n::t_fmt(
+                        "channels_view.channel_deleted",
+                        &[("name", &name)],
+                    )),
                     cx,
                 )
             }
@@ -477,8 +495,10 @@ impl ControlPlane {
                     Ok(ids) => {
                         this.channels.health_draft = ids.clone();
                         this.channels.apply_health(ids);
-                        this.channels.health_message =
-                            Some(("Canales de salud guardados".to_string(), true));
+                        this.channels.health_message = Some((
+                            i18n::t("channels_view.health_saved").to_string(),
+                            true,
+                        ));
                     }
                     Err(error) => this.channels.health_message = Some((error, false)),
                 }
@@ -493,24 +513,27 @@ impl ControlPlane {
     pub(super) fn render_channels_section(&self, cx: &mut Context<Self>) -> Div {
         let state = &self.channels;
         let hint = if state.loading {
-            "actualizando…"
+            i18n::t("channels_view.loading_hint")
         } else {
-            "dónde avisan las alarmas y la salud de la auditoría"
+            i18n::t("channels_view.subtitle")
         };
-        let mut section = dash_section("CANALES DE NOTIFICACIÓN", hint.to_string());
+        let mut section = dash_section(i18n::t("channels_view.title"), hint.to_string());
         let Some(items) = &state.items else {
             let (text, color) = match &state.load_error {
                 Some(error) => (
-                    format!("No se pudieron cargar los canales: {error} · r reintenta"),
+                    i18n::t_fmt("channels_view.load_failed", &[("error", error)]),
                     theme().danger,
                 ),
-                None => ("Cargando canales…".to_string(), theme().muted),
+                None => (
+                    i18n::t("channels_view.loading").to_string(),
+                    theme().muted,
+                ),
             };
             return section.child(text_line(text, color));
         };
         if let Some(error) = &state.load_error {
             section = section.child(text_line(
-                format!("Error al actualizar — mostrando los últimos datos: {error}"),
+                i18n::t_fmt("channels_view.refresh_error", &[("error", error)]),
                 theme().danger,
             ));
         }
@@ -519,7 +542,7 @@ impl ControlPlane {
                 gated_button(
                     self.can_mutate(),
                     "channel-new",
-                    "+ Nuevo canal",
+                    i18n::t("channels_view.new_channel"),
                     theme().success,
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -530,7 +553,7 @@ impl ControlPlane {
         );
         if items.is_empty() {
             section = section.child(text_line(
-                "Aún no hay canales. Crea uno para recibir avisos por correo, webhook, Slack o Teams.".to_string(),
+                i18n::t("channels_view.empty").to_string(),
                 theme().faint,
             ));
         }
@@ -547,7 +570,7 @@ impl ControlPlane {
             section = section.child(self.render_channel_form(form, cx));
         }
         section.child(text_line(
-            "Los canales de correo usan el servidor SMTP de abajo. Las URL (webhook, Slack, Teams) se guardan cifradas y no se muestran.".to_string(),
+            i18n::t("channels_view.footer_note").to_string(),
             theme().faint,
         ))
     }
@@ -606,7 +629,10 @@ impl ControlPlane {
                                     .flex_none()
                                     .text_size(px(10.5))
                                     .text_color(rgb(status_color(&last)))
-                                    .child(format!("último envío: {last}")),
+                                    .child(i18n::t_fmt(
+                                        "channels_view.last_delivery",
+                                        &[("status", &last)],
+                                    )),
                             ),
                     )
                     .child(
@@ -628,9 +654,9 @@ impl ControlPlane {
                             can,
                             button_id("toggle"),
                             if enabled {
-                                "● habilitado"
+                                i18n::t("channels_view.enabled")
                             } else {
-                                "○ deshabilitado"
+                                i18n::t("channels_view.disabled")
                             },
                             if enabled {
                                 theme().success
@@ -647,7 +673,11 @@ impl ControlPlane {
                         gated_button(
                             can,
                             button_id("test"),
-                            if busy { "Probando…" } else { "Probar" },
+                            if busy {
+                                i18n::t("channels_view.testing")
+                            } else {
+                                i18n::t("channels_view.test")
+                            },
                             theme().accent,
                         )
                         .on_click(cx.listener({
@@ -656,7 +686,8 @@ impl ControlPlane {
                         })),
                     )
                     .child(
-                        gated_button(can, button_id("edit"), "Editar", theme().text).on_click(
+                        gated_button(can, button_id("edit"), i18n::t("channels_view.edit"), theme().text)
+                            .on_click(
                             cx.listener({
                                 let channel = channel.clone();
                                 move |this, _, window, cx| {
@@ -671,9 +702,9 @@ impl ControlPlane {
                             can,
                             button_id("delete"),
                             if confirming {
-                                "¿Confirmar?"
+                                i18n::t("channels_view.confirm_delete")
                             } else {
-                                "Eliminar"
+                                i18n::t("channels_view.delete")
                             },
                             if confirming {
                                 theme().danger
@@ -701,9 +732,9 @@ impl ControlPlane {
             .rounded_sm()
             .child(text_line(
                 if editing {
-                    "Editar canal"
+                    i18n::t("channels_view.edit_channel")
                 } else {
-                    "Nuevo canal"
+                    i18n::t("channels_view.new_channel_form")
                 }
                 .to_string(),
                 theme().accent,
@@ -714,8 +745,8 @@ impl ControlPlane {
             }
             let active = self.channels.focused && form.form.active == index;
             let label = match index {
-                model::URL if editing => "URL (vacío = conservar)".to_string(),
-                _ => form.form.fields[index].label.clone(),
+                model::URL if editing => i18n::t("channels_view.url_keep_label").to_string(),
+                _ => model::field_label(index).to_string(),
             };
             let control = if index == model::KIND {
                 action_button(
@@ -758,17 +789,21 @@ impl ControlPlane {
                 .child(
                     action_button(
                         "channel-save",
-                        if form.busy { "Guardando…" } else { "Guardar" },
+                        if form.busy {
+                            i18n::t("channels_view.saving")
+                        } else {
+                            i18n::t("channels_view.save")
+                        },
                         theme().success,
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.channel_save(cx))),
                 )
                 .child(
-                    action_button("channel-cancel", "Cancelar", theme().muted)
+                    action_button("channel-cancel", i18n::t("channels_view.cancel"), theme().muted)
                         .on_click(cx.listener(|this, _, _, cx| this.close_channel_form(cx))),
                 )
                 .child(text_line(
-                    "Tab/↑↓ campo · ←/→/Espacio tipo · Enter guardar · Esc cancelar".to_string(),
+                    i18n::t("channels_view.form_hints").to_string(),
                     theme().faint,
                 )),
         )
@@ -833,22 +868,30 @@ impl ControlPlane {
     ) -> Div {
         let state = &self.channels;
         let hint = if state.deliveries_loading {
-            "actualizando…"
+            i18n::t("channels_view.loading_hint")
         } else {
-            "últimos 30 días"
+            i18n::t("channels_view.last_30_days")
         };
-        let mut section = dash_section("HISTORIAL DE ENVÍOS", hint.to_string());
+        let mut section = dash_section(i18n::t("channels_view.history_title"), hint.to_string());
         let channels = state.channels();
-        let status_label = state.filter.status.as_deref().map_or("todos", |s| match s {
-            "sent" => "enviado",
-            "failed" => "fallido",
-            _ => "suprimido",
-        });
-        let source_label = state.filter.source.as_deref().map_or("todos", |s| match s {
-            "alarm" => "alarma",
-            "health" => "salud",
-            _ => "prueba",
-        });
+        let status_label = state
+            .filter
+            .status
+            .as_deref()
+            .map_or(i18n::t("channels_view.filter_all"), |s| match s {
+                "sent" => i18n::t("channels_view.filter_sent"),
+                "failed" => i18n::t("channels_view.filter_failed"),
+                _ => i18n::t("channels_view.filter_suppressed"),
+            });
+        let source_label = state
+            .filter
+            .source
+            .as_deref()
+            .map_or(i18n::t("channels_view.filter_all"), |s| match s {
+                "alarm" => i18n::t("channels_view.filter_alarm"),
+                "health" => i18n::t("channels_view.filter_health"),
+                _ => i18n::t("channels_view.filter_test"),
+            });
         let channel_label =
             model::filter_channel_label(channels, state.filter.channel_id.as_deref());
         section = section.child(
@@ -860,7 +903,7 @@ impl ControlPlane {
                 .child(
                     action_button(
                         "deliveries-status",
-                        format!("Estado: {status_label} ▸"),
+                        i18n::t_fmt("channels_view.filter_status", &[("value", status_label)]),
                         theme().text,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -874,7 +917,7 @@ impl ControlPlane {
                 .child(
                     action_button(
                         "deliveries-channel",
-                        format!("Canal: {channel_label} ▸"),
+                        i18n::t_fmt("channels_view.filter_channel", &[("value", channel_label)]),
                         theme().text,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -889,7 +932,7 @@ impl ControlPlane {
                 .child(
                     action_button(
                         "deliveries-source",
-                        format!("Origen: {source_label} ▸"),
+                        i18n::t_fmt("channels_view.filter_source", &[("value", source_label)]),
                         theme().text,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -907,16 +950,19 @@ impl ControlPlane {
         );
         if let Some(error) = &state.deliveries_error {
             section = section.child(text_line(
-                format!("No se pudo cargar el historial: {error}"),
+                i18n::t_fmt("channels_view.history_load_failed", &[("error", error)]),
                 theme().danger,
             ));
         }
         let Some(page) = &state.deliveries else {
-            return section.child(text_line("Cargando historial…".to_string(), theme().muted));
+            return section.child(text_line(
+                i18n::t("channels_view.history_loading").to_string(),
+                theme().muted,
+            ));
         };
         if page.items.is_empty() {
             section = section.child(text_line(
-                "Sin envíos con estos filtros.".to_string(),
+                i18n::t("channels_view.history_empty").to_string(),
                 theme().faint,
             ));
         }
@@ -969,7 +1015,13 @@ impl ControlPlane {
                             .min_w_0()
                             .truncate()
                             .text_color(rgb(theme().faint))
-                            .child(format!("{} int. · {detail}", item.attempts)),
+                            .child(i18n::t_fmt(
+                                "channels_view.attempts",
+                                &[
+                                    ("count", &item.attempts.to_string()),
+                                    ("detail", &detail),
+                                ],
+                            )),
                     ),
             );
         }
@@ -987,7 +1039,7 @@ impl ControlPlane {
                     gated_button(
                         prev.is_some(),
                         "deliveries-prev",
-                        "‹ Anterior",
+                        i18n::t("channels_view.prev"),
                         theme().text,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| this.page_deliveries(prev, cx))),
@@ -1000,7 +1052,7 @@ impl ControlPlane {
                     gated_button(
                         next.is_some(),
                         "deliveries-next",
-                        "Siguiente ›",
+                        i18n::t("channels_view.next"),
                         theme().text,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| this.page_deliveries(next, cx))),
@@ -1013,19 +1065,19 @@ impl ControlPlane {
     pub(super) fn render_health_channels_section(&self, cx: &mut Context<Self>) -> Div {
         let state = &self.channels;
         let mut section = dash_section(
-            "SALUD DE LA AUDITORÍA",
-            "avisos cuando una instancia pasa a advertencia, crítico o se recupera".to_string(),
+            i18n::t("channels_view.health_title"),
+            i18n::t("channels_view.health_subtitle").to_string(),
         );
         if let Some(error) = &state.health_error {
             section = section.child(text_line(
-                format!("No se pudo cargar la configuración: {error}"),
+                i18n::t_fmt("channels_view.health_load_failed", &[("error", error)]),
                 theme().danger,
             ));
         }
         let channels = state.channels();
         if channels.is_empty() {
             section = section.child(text_line(
-                "Crea un canal arriba para recibir avisos de salud.".to_string(),
+                i18n::t("channels_view.health_no_channels").to_string(),
                 theme().faint,
             ));
         }
@@ -1071,9 +1123,9 @@ impl ControlPlane {
                         self.can_mutate() && state.health_loaded,
                         "health-save",
                         if state.health_saving {
-                            "Guardando…"
+                            i18n::t("channels_view.saving")
                         } else {
-                            "Guardar"
+                            i18n::t("channels_view.save")
                         },
                         theme().success,
                     )
@@ -1081,9 +1133,9 @@ impl ControlPlane {
                 )
                 .child(text_line(
                     if state.health_dirty() {
-                        "cambios sin guardar".to_string()
+                        i18n::t("channels_view.unsaved_changes").to_string()
                     } else {
-                        "sin canales = no se envían avisos".to_string()
+                        i18n::t("channels_view.no_channels_no_alerts").to_string()
                     },
                     theme().faint,
                 )),
@@ -1115,9 +1167,9 @@ impl ControlPlane {
             .pr(px(8.0));
         if form.channel_options.is_empty() {
             let text = match &self.channels.load_error {
-                Some(_) => "No se pudo cargar la lista de canales",
-                None if self.channels.items.is_none() => "Cargando canales…",
-                None => "Aún no hay canales",
+                Some(_) => i18n::t("channels_view.channels_load_error"),
+                None if self.channels.items.is_none() => i18n::t("channels_view.loading"),
+                None => i18n::t("channels_view.no_channels"),
             };
             chips = chips.child(text_line(text.to_string(), theme().faint));
         }
@@ -1125,7 +1177,7 @@ impl ControlPlane {
             let on = form.channel_ids.iter().any(|id| id == &item.id);
             let focused = active && form.channel_focus == option;
             let suffix = if item.enabled == Some(false) {
-                " · deshabilitado"
+                i18n::t("channels_view.disabled_suffix")
             } else {
                 ""
             };
@@ -1168,7 +1220,12 @@ impl ControlPlane {
             );
         }
         chips = chips.child(
-            action_button("form-channel-create", "+ Crear canal", theme().accent).on_click(
+            action_button(
+                "form-channel-create",
+                i18n::t("channels_view.create_channel"),
+                theme().accent,
+            )
+            .on_click(
                 cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
                     this.create_channel_from_rule(cx)

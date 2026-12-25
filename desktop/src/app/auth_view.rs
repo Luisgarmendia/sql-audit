@@ -263,8 +263,10 @@ impl ControlPlane {
             }
             None => {
                 let paths = api::token_search_paths().join(", ");
-                self.login
-                    .set_error(format!("{}. Buscado en: {paths}", auth::TOKEN_NOT_FOUND));
+                self.login.set_error(i18n::t_fmt(
+                    "auth_view.token_not_found_paths",
+                    &[("message", auth::TOKEN_NOT_FOUND), ("paths", &paths)],
+                ));
                 cx.notify();
             }
         }
@@ -349,14 +351,14 @@ impl ControlPlane {
                     .text_size(px(15.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(theme().text))
-                    .child("Iniciar sesión"),
+                    .child(i18n::t("auth_view.login_title")),
             )
             .child(
                 div()
                     .text_size(px(10.5))
                     .text_color(rgb(theme().faint))
                     .whitespace_normal()
-                    .child("Cuenta del dominio: DOMINIO\\usuario, usuario o usuario@dominio"),
+                    .child(i18n::t("auth_view.account_hint")),
             )
             .child(self.login_label(auth::USER))
             .child(self.login_input(auth::USER, cx));
@@ -365,7 +367,7 @@ impl ControlPlane {
                 div()
                     .text_size(px(10.5))
                     .text_color(rgb(theme().muted))
-                    .child(format!("Se buscará la cuenta: {account}")),
+                    .child(i18n::t_fmt("auth_view.account_lookup", &[("account", &account)])),
             );
         }
         card = card
@@ -389,7 +391,11 @@ impl ControlPlane {
                 div().pt(px(4.0)).child(
                     action_button(
                         "login-submit",
-                        if busy { "Entrando…" } else { "Entrar" },
+                        if busy {
+                            i18n::t("auth_view.entering")
+                        } else {
+                            i18n::t("auth_view.submit")
+                        },
                         theme().success,
                     )
                     .w_full()
@@ -404,7 +410,7 @@ impl ControlPlane {
                 div().flex().justify_center().child(
                     action_button(
                         "login-use-token",
-                        "Usar token de administrador (Ctrl+T)",
+                        i18n::t("auth_view.use_admin_token"),
                         theme().accent,
                     )
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -418,7 +424,7 @@ impl ControlPlane {
                     .text_size(px(10.0))
                     .text_color(rgb(theme().faint))
                     .whitespace_normal()
-                    .child("Enter entra · Tab cambia de campo · F2 tema"),
+                    .child(i18n::t("auth_view.login_hints")),
             );
         div()
             .flex()
@@ -465,7 +471,8 @@ impl ControlPlane {
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx))),
                 )
                 .child(
-                    action_button("sidebar-logout", "Cerrar sesión", theme().warn).on_click(
+                    action_button("sidebar-logout", i18n::t("auth_view.logout"), theme().warn)
+                        .on_click(
                         cx.listener(|this, _, _, cx| {
                             this.account_menu_open = false;
                             this.logout(cx);
@@ -562,8 +569,8 @@ impl ControlPlane {
     /// Settings sections a viewer cannot open.
     pub(super) fn render_admin_only_section(&self) -> Div {
         dash_section(
-            "ADMINISTRACIÓN",
-            "correo, directorio (LDAP) y backup".to_string(),
+            i18n::t("auth_view.admin_only_title"),
+            i18n::t("auth_view.admin_only_subtitle").to_string(),
         )
         .child(
             div()

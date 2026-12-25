@@ -12,6 +12,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
 
 use crate::api;
+use crate::i18n;
 use crate::inputs::{KeyOutcome, MiniField, MiniForm};
 
 pub const KINDS: [&str; 4] = ["email", "webhook", "slack", "teams"];
@@ -67,15 +68,15 @@ impl Channel {
     pub fn target_label(&self) -> String {
         if self.kind == "email" {
             return if self.recipients.is_empty() {
-                "sin destinatarios".to_string()
+                i18n::t("channels_model.no_recipients").to_string()
             } else {
                 self.recipients.join(", ")
             };
         }
         match (self.url_set, self.url_host.trim()) {
-            (false, _) => "sin URL".to_string(),
-            (true, "") => "configurada".to_string(),
-            (true, host) => format!("configurada · {host}"),
+            (false, _) => i18n::t("channels_model.no_url").to_string(),
+            (true, "") => i18n::t("channels_model.configured").to_string(),
+            (true, host) => i18n::t_fmt("channels_model.configured_host", &[("host", host)]),
         }
     }
 }
@@ -83,7 +84,12 @@ impl Channel {
 pub fn parse_channels(body: &[u8]) -> Result<Vec<Channel>, String> {
     serde_json::from_slice::<Option<Vec<Channel>>>(body)
         .map(Option::unwrap_or_default)
-        .map_err(|err| format!("Respuesta de canales no válida: {err}"))
+        .map_err(|err| {
+            i18n::t_fmt(
+                "channels_model.invalid_channels_response",
+                &[("err", &err.to_string())],
+            )
+        })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -113,18 +119,18 @@ pub struct Delivery {
 impl Delivery {
     pub fn status_label(&self) -> &str {
         match self.status.as_str() {
-            "sent" => "enviado",
-            "failed" => "fallido",
-            "suppressed" => "suprimido",
+            "sent" => i18n::t("channels_model.status_sent"),
+            "failed" => i18n::t("channels_model.status_failed"),
+            "suppressed" => i18n::t("channels_model.status_suppressed"),
             other => other,
         }
     }
 
     pub fn source_label(&self) -> &str {
         match self.source.as_str() {
-            "alarm" => "alarma",
-            "health" => "salud",
-            "test" => "prueba",
+            "alarm" => i18n::t("channels_model.source_alarm"),
+            "health" => i18n::t("channels_model.source_health"),
+            "test" => i18n::t("channels_model.source_test"),
             other => other,
         }
     }
@@ -132,7 +138,7 @@ impl Delivery {
     pub fn channel_label(&self) -> &str {
         match self.channel_name.as_deref().filter(|name| !name.is_empty()) {
             Some(name) => name,
-            None => "(canal eliminado)",
+            None => i18n::t("channels_model.channel_deleted"),
         }
     }
 }
@@ -146,7 +152,12 @@ pub struct DeliveryPage {
 }
 
 pub fn parse_deliveries(body: &[u8]) -> Result<DeliveryPage, String> {
-    serde_json::from_slice(body).map_err(|err| format!("Respuesta de envíos no válida: {err}"))
+    serde_json::from_slice(body).map_err(|err| {
+        i18n::t_fmt(
+            "channels_model.invalid_deliveries_response",
+            &[("err", &err.to_string())],
+        )
+    })
 }
 
 /// Newest delivery of each channel; `items` come newest first.
@@ -161,7 +172,7 @@ pub fn last_delivery_by_channel(items: &[Delivery]) -> HashMap<&str, &Delivery> 
 }
 
 pub fn last_status_label(delivery: Option<&Delivery>) -> &str {
-    delivery.map_or("sin envíos", Delivery::status_label)
+    delivery.map_or(i18n::t("channels_model.no_deliveries"), Delivery::status_label)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,7 +186,7 @@ impl TestResult {
     /// One-line outcome of "Probar" and whether it succeeded.
     pub fn line(&self, name: &str) -> (String, bool) {
         match self.status.as_str() {
-            "sent" => (format!("«{name}»: enviado"), true),
+            "sent" => (i18n::t_fmt("channels_model.test_sent", &[("name", name)]), true),
             "failed" => {
                 let detail = if self.message.is_empty() {
                     String::new()
@@ -183,11 +194,24 @@ impl TestResult {
                     format!(" — {}", self.message)
                 };
                 (
-                    format!("«{name}»: falló ({}){detail}", self.category),
+                    i18n::t_fmt(
+                        "channels_model.test_failed",
+                        &[
+                            ("name", name),
+                            ("category", &self.category),
+                            ("detail", &detail),
+                        ],
+                    ),
                     false,
                 )
             }
-            other => (format!("«{name}»: respuesta desconocida ({other})"), false),
+            other => (
+                i18n::t_fmt(
+                    "channels_model.test_unknown",
+                    &[("name", name), ("other", other)],
+                ),
+                false,
+            ),
         }
     }
 }
@@ -202,8 +226,12 @@ pub fn parse_test_result(body: &[u8]) -> Result<TestResult, String> {
         #[serde(default, deserialize_with = "nullable")]
         message: String,
     }
-    let raw: Raw = serde_json::from_slice(body)
-        .map_err(|err| format!("Respuesta de prueba no válida: {err}"))?;
+    let raw: Raw = serde_json::from_slice(body).map_err(|err| {
+        i18n::t_fmt(
+            "channels_model.invalid_test_response",
+            &[("err", &err.to_string())],
+        )
+    })?;
     Ok(TestResult {
         status: raw.status,
         category: raw.category,
@@ -257,11 +285,13 @@ pub fn cycle_channel(current: Option<&str>, channels: &[Channel]) -> Option<Stri
 
 pub fn filter_channel_label<'a>(channels: &'a [Channel], id: Option<&str>) -> &'a str {
     match id {
-        None => "todos",
+        None => i18n::t("channels_model.all"),
         Some(id) => channels
             .iter()
             .find(|channel| channel.id == id)
-            .map_or("canal eliminado", |channel| channel.name.as_str()),
+            .map_or(i18n::t("channels_model.channel_deleted_short"), |channel| {
+                channel.name.as_str()
+            }),
     }
 }
 
@@ -276,9 +306,16 @@ pub fn prev_offset(offset: usize) -> Option<usize> {
 
 pub fn page_label(offset: usize, shown: usize, total: i64) -> String {
     if shown == 0 || total <= 0 {
-        return "sin envíos".to_string();
+        return i18n::t("channels_model.no_deliveries").to_string();
     }
-    format!("{}–{} de {total}", offset + 1, offset + shown)
+    i18n::t_fmt(
+        "channels_model.page_label",
+        &[
+            ("from", &(offset + 1).to_string()),
+            ("to", &(offset + shown).to_string()),
+            ("total", &total.to_string()),
+        ],
+    )
 }
 
 // ---- channel form ----------------------------------------------------------
@@ -287,6 +324,17 @@ pub const NAME: usize = 0;
 pub const KIND: usize = 1;
 pub const RECIPIENTS: usize = 2;
 pub const URL: usize = 3;
+
+/// Label of the channel form field at `index`, resolved at render time.
+pub fn field_label(index: usize) -> &'static str {
+    match index {
+        NAME => i18n::t("channels_model.field_name"),
+        KIND => i18n::t("channels_model.field_kind"),
+        RECIPIENTS => i18n::t("channels_model.field_recipients"),
+        URL => "URL",
+        _ => "",
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormKey {
@@ -324,14 +372,14 @@ impl ChannelForm {
     fn build(editing: Option<Channel>) -> Self {
         Self {
             form: MiniForm::new(vec![
-                MiniField::text("Nombre", ""),
+                MiniField::text(field_label(NAME), ""),
                 MiniField::choice(
-                    "Tipo",
+                    field_label(KIND),
                     KINDS[0],
                     KINDS.iter().map(|kind| kind.to_string()).collect(),
                 ),
-                MiniField::text("Destinatarios", ""),
-                MiniField::text("URL", "").secret(),
+                MiniField::text(field_label(RECIPIENTS), ""),
+                MiniField::text(field_label(URL), "").secret(),
             ]),
             editing,
             busy: false,
@@ -354,9 +402,10 @@ impl ChannelForm {
     /// Placeholder of the URL box: an existing URL is never shown.
     pub fn url_placeholder(&self) -> String {
         match &self.editing {
-            Some(channel) if channel.url_set && channel.kind == self.kind() => {
-                format!("{} · vacío = conservar", channel.target_label())
-            }
+            Some(channel) if channel.url_set && channel.kind == self.kind() => i18n::t_fmt(
+                "channels_model.url_keep_placeholder",
+                &[("target", &channel.target_label())],
+            ),
             _ => "https://…".to_string(),
         }
     }
@@ -405,10 +454,10 @@ impl ChannelForm {
     pub fn body(&self) -> Result<Value, String> {
         let name = self.form.value(NAME).trim();
         if name.is_empty() {
-            return Err("El nombre es obligatorio".to_string());
+            return Err(i18n::t("channels_model.name_required").to_string());
         }
         if name.chars().count() > MAX_NAME_CHARS {
-            return Err("El nombre admite como máximo 100 caracteres".to_string());
+            return Err(i18n::t("channels_model.name_too_long").to_string());
         }
         let kind = self.kind();
         if kind == "email" {
@@ -422,9 +471,9 @@ impl ChannelForm {
                     Ok(json!({"name": name, "type": kind}))
                 }
                 Some(channel) if channel.kind != "email" && channel.kind != kind => {
-                    Err("Cambiar el tipo de canal exige indicar la URL nueva".to_string())
+                    Err(i18n::t("channels_model.kind_change_needs_url").to_string())
                 }
-                _ => Err("La URL es obligatoria".to_string()),
+                _ => Err(i18n::t("channels_model.url_required").to_string()),
             };
         }
         validate_url(url)?;
@@ -440,13 +489,16 @@ fn parse_recipients(raw: &str) -> Result<Vec<String>, String> {
         }
     }
     if list.is_empty() {
-        return Err("Indica al menos un destinatario".to_string());
+        return Err(i18n::t("channels_model.recipient_required").to_string());
     }
     if list.len() > MAX_RECIPIENTS {
-        return Err("Un canal admite como máximo 50 destinatarios".to_string());
+        return Err(i18n::t("channels_model.too_many_recipients").to_string());
     }
     if let Some(bad) = list.iter().find(|addr| !api::valid_email_address(addr)) {
-        return Err(format!("Destinatario no válido: {bad}"));
+        return Err(i18n::t_fmt(
+            "channels_model.invalid_recipient",
+            &[("recipient", bad)],
+        ));
     }
     Ok(list)
 }
@@ -454,9 +506,9 @@ fn parse_recipients(raw: &str) -> Result<Vec<String>, String> {
 /// The messages never include the URL: it holds a secret token.
 fn validate_url(url: &str) -> Result<(), String> {
     if url.chars().count() > MAX_URL_CHARS {
-        return Err("La URL admite como máximo 2048 caracteres".to_string());
+        return Err(i18n::t("channels_model.url_too_long").to_string());
     }
-    let invalid = || "La URL debe empezar por http:// o https:// e incluir el servidor".to_string();
+    let invalid = || i18n::t("channels_model.url_invalid").to_string();
     let lower = url.to_ascii_lowercase();
     let rest = if lower.starts_with("https://") {
         &url["https://".len()..]
@@ -487,7 +539,7 @@ pub fn toggle_id(ids: &mut Vec<String>, id: &str) {
 
 pub fn health_body(ids: &[String]) -> Result<Value, String> {
     if ids.len() > MAX_HEALTH_CHANNELS {
-        return Err("La salud admite como máximo 50 canales".to_string());
+        return Err(i18n::t("channels_model.too_many_health_channels").to_string());
     }
     Ok(json!({ "channel_ids": ids }))
 }
@@ -500,7 +552,12 @@ pub fn parse_health(body: &[u8]) -> Result<Vec<String>, String> {
     }
     serde_json::from_slice::<Raw>(body)
         .map(|raw| raw.channel_ids)
-        .map_err(|err| format!("Respuesta de salud no válida: {err}"))
+        .map_err(|err| {
+            i18n::t_fmt(
+                "channels_model.invalid_health_response",
+                &[("err", &err.to_string())],
+            )
+        })
 }
 
 // ---- channel choice of the alarm rule form --------------------------------

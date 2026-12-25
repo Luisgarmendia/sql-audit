@@ -1,8 +1,31 @@
 //! Help text of the instance form: named instances and the per-instance agent
 //! service name. Pure (no GPUI), unit tested.
 
+use std::fmt;
+use std::ops::Deref;
+
+use crate::i18n;
+
+/// A localized text that keeps the constant's `&str`-like API for callers
+/// outside this module (`format!` and `str` methods).
+pub struct LocalizedText(&'static str);
+
+impl fmt::Display for LocalizedText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(i18n::t(self.0))
+    }
+}
+
+impl Deref for LocalizedText {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        i18n::t(self.0)
+    }
+}
+
 /// Help of the Host field: a named instance needs an explicit port.
-pub const NAMED_INSTANCE_HELP: &str = "Instancia con nombre: escribe HOST\\INSTANCIA en Host e indica siempre el puerto de esa instancia. Cada instancia lleva su propio agente.";
+pub const NAMED_INSTANCE_HELP: LocalizedText = LocalizedText("instance_help.named_instance_help");
 
 const MAX_SUFFIX_LEN: usize = 32;
 const HASH_LEN: usize = 9;
@@ -47,8 +70,8 @@ pub fn service_suffix(instance_id: &str) -> Option<String> {
 /// Line of the instance form with the Windows service of this instance's agent.
 pub fn service_name_line(instance_id: &str) -> String {
     match service_suffix(instance_id.trim()) {
-        Some(suffix) => format!("Servicio del agente en Windows: SqlAuditAgent${suffix}"),
-        None => "Servicio del agente en Windows: SqlAuditAgent$<sufijo del ID> (se muestra al indicar el ID)".to_string(),
+        Some(suffix) => i18n::t_fmt("instance_help.service_name_line", &[("suffix", &suffix)]),
+        None => i18n::t("instance_help.service_name_line_none").to_string(),
     }
 }
 

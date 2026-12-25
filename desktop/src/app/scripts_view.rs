@@ -60,7 +60,7 @@ impl ScriptsState {
                         "{} · {}",
                         option.key,
                         if option.kind.is_empty() {
-                            "texto"
+                            i18n::t("scripts_view.kind_text")
                         } else {
                             &option.kind
                         }
@@ -250,10 +250,10 @@ impl ControlPlane {
             .as_ref()
             .and_then(|state| state.generated_text().map(str::to_string))
         else {
-            self.transient_notice("Genera un script primero", theme().warn, cx);
+            self.transient_notice(i18n::t("scripts_view.generate_first"), theme().warn, cx);
             return;
         };
-        self.copy_text("script SQL", text, cx);
+        self.copy_text(i18n::t("scripts_view.copy_label"), text, cx);
     }
 
     fn save_script(&mut self, cx: &mut Context<Self>) {
@@ -265,7 +265,7 @@ impl ControlPlane {
                 output.as_ref().ok()?.clone(),
             ))
         }) else {
-            self.transient_notice("Genera un script primero", theme().warn, cx);
+            self.transient_notice(i18n::t("scripts_view.generate_first"), theme().warn, cx);
             return;
         };
         let filename = scripts::script_filename(&instance_id, &name);
@@ -360,12 +360,19 @@ impl ControlPlane {
             return div();
         };
         let header = view_header(
-            "SCRIPTS SQL",
-            format!("instancia {}", state.instance_id),
-            "j/k script · Tab opciones · Enter generar · c copiar · s guardar · Esc cerrar",
+            i18n::t("scripts_view.title"),
+            i18n::t_fmt(
+                "scripts_view.instance_subtitle",
+                &[("instance", &state.instance_id)],
+            ),
+            i18n::t("scripts_view.hints"),
         );
         let toolbar = div().flex().items_center().gap(px(6.0)).pb(px(6.0)).child(
-            action_button("scripts-close", "← Instancias (Esc)", theme().muted)
+            action_button(
+                "scripts-close",
+                i18n::t("scripts_view.back_instances"),
+                theme().muted,
+            )
                 .on_click(cx.listener(|this, _, _, cx| this.close_scripts(cx))),
         );
         let root = div()
@@ -381,7 +388,7 @@ impl ControlPlane {
                     .py(px(24.0))
                     .text_size(px(12.0))
                     .text_color(rgb(theme().muted))
-                    .child("Cargando scripts…"),
+                    .child(i18n::t("scripts_view.loading")),
             );
         }
         if let Some(error) = &state.error {
@@ -398,7 +405,7 @@ impl ControlPlane {
                             .child(error.clone()),
                     )
                     .child(
-                        action_button("scripts-retry", "Reintentar (r)", theme().text)
+                        action_button("scripts-retry", i18n::t("scripts_view.retry"), theme().text)
                             .w(px(80.0))
                             .on_click(cx.listener(|this, _, _, cx| this.load_script_catalog(cx))),
                     ),
@@ -406,8 +413,8 @@ impl ControlPlane {
         }
         let Some(catalog) = state.catalog.as_ref().filter(|c| !c.is_empty()) else {
             return root.child(empty_state(
-                "No hay scripts disponibles",
-                "El plano de control devolvió un catálogo de scripts vacío.",
+                i18n::t("scripts_view.empty_title"),
+                i18n::t("scripts_view.empty_body"),
             ));
         };
         let mut list = div()
@@ -509,7 +516,7 @@ impl ControlPlane {
                 div()
                     .text_size(px(10.5))
                     .text_color(rgb(theme().faint))
-                    .child("Este script no tiene opciones."),
+                    .child(i18n::t("scripts_view.no_options")),
             );
         } else {
             detail = detail
@@ -518,9 +525,9 @@ impl ControlPlane {
                         .text_size(px(10.0))
                         .text_color(rgb(theme().faint))
                         .child(if state.in_options {
-                            "OPCIONES · escribe para editar · Tab/↑↓ campo · Enter generar · Esc vuelve a la lista"
+                            i18n::t("scripts_view.options_hint_active")
                         } else {
-                            "OPCIONES · haz clic en un campo o pulsa Tab para editar · vacío usa el valor predeterminado del servidor"
+                            i18n::t("scripts_view.options_hint_idle")
                         }),
                 )
                 .child(self.render_mini_fields(
@@ -539,9 +546,9 @@ impl ControlPlane {
                 action_button(
                     "script-generate",
                     if state.generating {
-                        "Generando…"
+                        i18n::t("scripts_view.generating")
                     } else {
-                        "Generar (Enter)"
+                        i18n::t("scripts_view.generate")
                     },
                     theme().success,
                 )
@@ -550,7 +557,7 @@ impl ControlPlane {
             .child(
                 action_button(
                     "script-copy",
-                    "Copiar (c)",
+                    i18n::t("scripts_view.copy"),
                     if can_use { theme().text } else { theme().faint },
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.copy_script(cx))),
@@ -558,7 +565,7 @@ impl ControlPlane {
             .child(
                 action_button(
                     "script-save",
-                    "Guardar .sql (s)",
+                    i18n::t("scripts_view.save"),
                     if can_use { theme().text } else { theme().faint },
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.save_script(cx))),
@@ -615,7 +622,7 @@ impl ControlPlane {
                     div()
                         .text_size(px(11.0))
                         .text_color(rgb(theme().accent))
-                        .child("Generando…"),
+                        .child(i18n::t("scripts_view.generating")),
                 );
             }
             _ => {
@@ -623,7 +630,7 @@ impl ControlPlane {
                     div()
                         .text_size(px(11.0))
                         .text_color(rgb(theme().faint))
-                        .child("Pulsa Generar para renderizar el T-SQL de esta instancia."),
+                        .child(i18n::t("scripts_view.generate_hint")),
                 );
             }
         }

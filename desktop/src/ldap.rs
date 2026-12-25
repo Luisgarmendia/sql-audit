@@ -13,13 +13,22 @@ use serde_json::{json, Value};
 use crate::api::{self, TlsConfig};
 use crate::auth::{self, Role};
 use crate::backup::wipe;
+use crate::i18n;
 use crate::inputs::{KeyOutcome, MiniField, MiniForm};
 use crate::smtp::Message;
 
-pub const SECTION_TITLE: &str = "Directorio (LDAP)";
-pub const NOTE: &str = "Inicio de sesión de usuarios con Active Directory / LDAP. La contraseña de la cuenta se guarda cifrada y no se muestra. Enter guarda (en un grupo busca o comprueba el DN; en Opciones avanzadas abre/cierra; en «CA» inserta una línea; Ctrl+Enter guarda). Tab avanza, Esc descarta.";
-pub const SKIP_VERIFY_WARNING: &str = "¡Peligro! Omitir la verificación del certificado permite que cualquiera en la red suplante al servidor de directorio y capture las contraseñas.";
-pub const PASSWORD_PLACEHOLDER: &str = "dejar vacío para mantener la actual";
+pub fn section_title() -> &'static str {
+    i18n::t("ldap.section_title")
+}
+pub fn note() -> &'static str {
+    i18n::t("ldap.note")
+}
+pub fn skip_verify_warning() -> &'static str {
+    i18n::t("ldap.skip_verify_warning")
+}
+pub fn password_placeholder() -> &'static str {
+    i18n::t("ldap.password_placeholder")
+}
 pub const SETTINGS_PATH: &str = "/api/settings/ldap";
 pub const TEST_PATH: &str = "/api/settings/ldap/test";
 pub const GROUPS_PATH: &str = "/api/settings/ldap/groups";
@@ -53,29 +62,63 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 /// A test login walks the directory (bind, search, group chain).
 const TEST_TIMEOUT: Duration = Duration::from_secs(30);
 
-const URL_REQUIRED: &str = "El dominio o servidor es obligatorio para habilitar el directorio";
-pub(crate) const SERVER_FORMAT: &str =
-    "Escribe solo el nombre del servidor (por ejemplo dc01.example.local), sin ldap:// ni rutas";
-pub const GROUP_QUERY_SHORT: &str = "Escribe al menos 2 letras del nombre del grupo para buscarlo";
-pub const GROUP_QUERY_LONG: &str = "Escribe como máximo 128 caracteres para buscar el grupo";
-pub const GROUP_NEEDS_SAVE: &str = "Guarda el servidor y la cuenta de servicio para buscar grupos; también puedes escribir el DN completo";
-pub const GROUP_NOT_FOUND: &str = "No se encontró ese grupo en el directorio: revisa el DN";
-const GROUP_FOUND: &str = "El grupo existe en el directorio";
+fn url_required() -> &'static str {
+    i18n::t("ldap.url_required")
+}
+pub(crate) fn server_format() -> &'static str {
+    i18n::t("ldap.server_format")
+}
+pub fn group_query_short() -> &'static str {
+    i18n::t("ldap.group_query_short")
+}
+pub fn group_query_long() -> &'static str {
+    i18n::t("ldap.group_query_long")
+}
+pub fn group_needs_save() -> &'static str {
+    i18n::t("ldap.group_needs_save")
+}
+pub fn group_not_found() -> &'static str {
+    i18n::t("ldap.group_not_found")
+}
+fn group_found() -> &'static str {
+    i18n::t("ldap.group_found")
+}
+fn plain_ldap() -> &'static str {
+    i18n::t("ldap.plain_ldap")
+}
+fn hours_invalid() -> &'static str {
+    i18n::t("ldap.hours_invalid")
+}
+/// Kept as a constant for `auth.rs` (outside this module's translation
+/// surface); `plain_ldap` is the localized text used here.
+#[allow(dead_code)]
 pub(crate) const PLAIN_LDAP: &str =
     "ldap:// sin StartTLS se rechaza (las contraseñas viajarían en claro): usa ldaps:// o activa StartTLS";
+/// Kept as a constant for `auth.rs`; `hours_invalid` is the localized text.
+#[allow(dead_code)]
 pub(crate) const HOURS_INVALID: &str =
     "Las horas de sesión deben ser un número entero entre 1 y 720";
-pub const SERVER_LABEL: &str = "Servidor (controlador de dominio)";
+pub fn server_label() -> &'static str {
+    i18n::t("ldap.field_server")
+}
 pub const SERVER_PLACEHOLDER: &str = "dc01.example.local";
-pub const SERVER_HELP: &str =
-    "Usá el nombre que figura en el certificado del controlador de dominio, no solo el dominio.";
-pub const SAVED_DISABLED: &str = "Guardado sin habilitar: elegí al menos un grupo y volvé a guardar para habilitar el directorio.";
-pub const PASSWORD_CHANGED: &str =
-    "Cambiaste el servidor o la cuenta: volvé a escribir la contraseña de la cuenta de servicio.";
+pub fn server_help() -> &'static str {
+    i18n::t("ldap.server_help")
+}
+pub fn saved_disabled() -> &'static str {
+    i18n::t("ldap.saved_disabled")
+}
+pub fn password_changed() -> &'static str {
+    i18n::t("ldap.password_changed")
+}
 /// Text of the server's rejection for a changed endpoint without a password.
 const SERVER_PASSWORD_REQUIRED: &str = "bind_password required when url or bind_dn changes";
-const UNSAVED_TEST: &str = "Hay cambios sin guardar: pulsa Guardar (Ctrl+Enter) y luego Probar; la prueba usa la configuración guardada";
-const UNCONFIGURED_TEST: &str = "Configura y guarda el servidor antes de probar";
+fn unsaved_test() -> &'static str {
+    i18n::t("ldap.unsaved_test")
+}
+fn unconfigured_test() -> &'static str {
+    i18n::t("ldap.unconfigured_test")
+}
 
 /// Connection security choices of the main form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,15 +132,20 @@ impl Security {
 
     pub fn label(self) -> &'static str {
         match self {
-            Security::Ldaps => "LDAPS (recomendado)",
+            Security::Ldaps => i18n::t("ldap.security_ldaps"),
             Security::StartTls => "StartTLS",
         }
     }
 
     fn parse(label: &str) -> Self {
+        // The form may still hold a value created before a live language
+        // switch, so the stored Spanish label is accepted too.
         Self::ALL
             .into_iter()
-            .find(|security| security.label() == label)
+            .find(|security| {
+                security.label() == label
+                    || (*security == Security::Ldaps && label == "LDAPS (recomendado)")
+            })
             .unwrap_or(Security::Ldaps)
     }
 
@@ -197,18 +245,18 @@ const MAX_GROUP_QUERY: usize = 128;
 /// Spanish text for each stable `code` of the test and group-search errors.
 fn code_message(code: &str) -> Option<&'static str> {
     Some(match code {
-        "query_too_short" => GROUP_QUERY_SHORT,
-        "query_too_long" => GROUP_QUERY_LONG,
-        "not_configured" => "El directorio no está configurado: guarda el servidor, la cuenta de servicio y el DN base antes de probar",
-        "credentials_required" => "Escribe el usuario y la contraseña de prueba",
-        "ambiguous_user" => "El filtro de usuario encontró varias cuentas: revísalo en Avanzado",
+        "query_too_short" => group_query_short(),
+        "query_too_long" => group_query_long(),
+        "not_configured" => i18n::t("ldap.err_not_configured"),
+        "credentials_required" => i18n::t("ldap.err_credentials_required"),
+        "ambiguous_user" => i18n::t("ldap.err_ambiguous_user"),
         "invalid_credentials" => auth::INVALID_CREDENTIALS,
-        "not_in_group" => "El usuario existe, pero no pertenece al grupo de administradores ni al de lectores",
-        "unreachable" => "No se pudo conectar con el servidor de directorio: revisa el nombre, el puerto y el firewall",
-        "tls" => "Falló la conexión segura con el directorio: revisa el certificado (CA en Avanzado) o prueba con otro modo de seguridad",
-        "bind_failed" => "El directorio rechazó la cuenta de servicio: revisa su usuario y contraseña",
-        "directory_error" => "El directorio devolvió un error: revisa el DN base y el filtro de usuario en Avanzado",
-        "unavailable" => "El directorio no está disponible en este momento: reintenta en unos segundos",
+        "not_in_group" => i18n::t("ldap.err_not_in_group"),
+        "unreachable" => i18n::t("ldap.err_unreachable"),
+        "tls" => i18n::t("ldap.err_tls"),
+        "bind_failed" => i18n::t("ldap.err_bind_failed"),
+        "directory_error" => i18n::t("ldap.err_directory_error"),
+        "unavailable" => i18n::t("ldap.err_unavailable"),
         _ => return None,
     })
 }
@@ -217,7 +265,7 @@ fn code_message(code: &str) -> Option<&'static str> {
 /// existing message mapping (raw text when unmapped).
 pub fn map_directory_error(error: &api::ApiError) -> String {
     if error.message.contains(SERVER_PASSWORD_REQUIRED) {
-        return PASSWORD_CHANGED.to_string();
+        return password_changed().to_string();
     }
     match error.code.as_deref().and_then(code_message) {
         Some(message) => message.to_string(),
@@ -257,7 +305,7 @@ pub fn directory_error(error: &api::ApiError) -> DirError {
 
 /// "El certificado es para <host>, no para <server>".
 fn cert_message(host: &str, server: &str) -> String {
-    format!("El certificado es para {host}, no para {server}")
+    i18n::t_fmt("ldap.cert_message", &[("host", host), ("server", server)])
 }
 
 /// `GET /api/settings/ldap` (also the `PUT` response). The bind password is
@@ -306,9 +354,9 @@ impl LdapSettings {
 
     pub fn status_label(&self) -> &'static str {
         match (self.enabled, self.configured()) {
-            (true, _) => "habilitado",
-            (false, true) => "configurado, deshabilitado",
-            (false, false) => "sin configurar",
+            (true, _) => i18n::t("ldap.status_enabled"),
+            (false, true) => i18n::t("ldap.status_configured_disabled"),
+            (false, false) => i18n::t("ldap.status_unconfigured"),
         }
     }
 
@@ -445,8 +493,12 @@ pub struct GroupSearch {
 }
 
 pub fn parse_groups(body: &[u8]) -> Result<GroupSearch, String> {
-    serde_json::from_slice(body)
-        .map_err(|err| format!("Respuesta de búsqueda de grupos no válida: {err}"))
+    serde_json::from_slice(body).map_err(|err| {
+        i18n::t_fmt(
+            "ldap.invalid_groups_response",
+            &[("err", &err.to_string())],
+        )
+    })
 }
 
 /// What to search for a group field: the text itself, or the CN of a typed
@@ -461,8 +513,12 @@ fn group_query(text: &str) -> Option<String> {
 }
 
 pub fn parse_settings(body: &[u8]) -> Result<LdapSettings, String> {
-    serde_json::from_slice(body)
-        .map_err(|err| format!("Respuesta de configuración del directorio no válida: {err}"))
+    serde_json::from_slice(body).map_err(|err| {
+        i18n::t_fmt(
+            "ldap.invalid_settings_response",
+            &[("err", &err.to_string())],
+        )
+    })
 }
 
 pub fn parse_hours(raw: &str) -> Result<i64, String> {
@@ -470,7 +526,7 @@ pub fn parse_hours(raw: &str) -> Result<i64, String> {
         .parse::<i64>()
         .ok()
         .filter(|hours| (1..=MAX_SESSION_HOURS).contains(hours))
-        .ok_or_else(|| HOURS_INVALID.to_string())
+        .ok_or_else(|| hours_invalid().to_string())
 }
 
 /// Checks a draft before `PUT`: the server is a bare host, plain `ldap://`
@@ -482,14 +538,14 @@ pub fn validate(draft: &Draft) -> Result<(), String> {
         .server
         .contains(|c: char| matches!(c, '/' | '@') || c.is_whitespace());
     if not_a_host && draft.custom_url.is_empty() {
-        return Err(SERVER_FORMAT.to_string());
+        return Err(server_format().to_string());
     }
     let url = draft.url();
     if draft.enabled && url.is_empty() {
-        return Err(URL_REQUIRED.to_string());
+        return Err(url_required().to_string());
     }
     if url.to_ascii_lowercase().starts_with("ldap://") && draft.security != Security::StartTls {
-        return Err(PLAIN_LDAP.to_string());
+        return Err(plain_ldap().to_string());
     }
     parse_hours(&draft.session_hours).map(|_| ())
 }
@@ -536,20 +592,24 @@ impl TestUser {
         } else {
             format!("{} ({})", self.display_name, self.username)
         };
-        format!("{name} · rol {}", self.role.label())
+        i18n::t_fmt(
+            "ldap.test_user_line",
+            &[("name", &name), ("role", self.role.label())],
+        )
     }
 }
 
 /// Only an explicit `{"ok":true,"user":{…}}` counts as a working login;
 /// anything else is an error (the API's `error`, mapped to Spanish when known).
 pub fn parse_test_response(body: &[u8]) -> Result<TestUser, String> {
-    let invalid =
-        |detail: String| format!("Respuesta de prueba del directorio no válida: {detail}");
+    let invalid = |detail: String| {
+        i18n::t_fmt("ldap.invalid_test_response", &[("detail", &detail)])
+    };
     let value: Value = serde_json::from_slice(body).map_err(|err| invalid(err.to_string()))?;
     if value.get("ok").and_then(Value::as_bool) == Some(true) {
         let user = value
             .get("user")
-            .ok_or_else(|| invalid("falta \"user\"".to_string()))?;
+            .ok_or_else(|| invalid(i18n::t("ldap.missing_user").to_string()))?;
         let text = |key: &str| {
             user.get(key)
                 .and_then(Value::as_str)
@@ -568,7 +628,7 @@ pub fn parse_test_response(body: &[u8]) -> Result<TestUser, String> {
         .filter(|error| !error.is_empty())
     {
         Some(error) => Err(auth::map_error(error)),
-        None => Err(invalid("falta \"ok\": true".to_string())),
+        None => Err(invalid(i18n::t("ldap.missing_ok").to_string())),
     }
 }
 
@@ -576,19 +636,58 @@ pub fn parse_test_response(body: &[u8]) -> Result<TestUser, String> {
 pub fn placeholder(index: usize, server: &str) -> Option<String> {
     let text = match index {
         SERVER => SERVER_PLACEHOLDER,
-        ADV_URL => "solo si el servidor no encaja arriba, p. ej. ldaps://dc:636",
-        CA_PEM => "opcional · certificado(s) CA en formato PEM",
-        BIND_PASSWORD => PASSWORD_PLACEHOLDER,
-        TEST_USER => "usuario de prueba",
-        TEST_PASSWORD => "contraseña",
-        BIND_USER => "svc-audit · DOMINIO\\svc-audit · svc-audit@dominio · o un DN",
+        ADV_URL => i18n::t("ldap.placeholder_adv_url"),
+        CA_PEM => i18n::t("ldap.placeholder_ca_pem"),
+        BIND_PASSWORD => password_placeholder(),
+        TEST_USER => i18n::t("ldap.placeholder_test_user"),
+        TEST_PASSWORD => i18n::t("ldap.placeholder_test_password"),
+        BIND_USER => i18n::t("ldap.placeholder_bind_user"),
         BASE_DN => {
             return Some(derive_base_dn(server).unwrap_or_else(|| "DC=example,DC=com".into()))
         }
-        ADMIN_GROUP | VIEWER_GROUP => "escribe parte del nombre y pulsa Enter para buscar",
+        ADMIN_GROUP | VIEWER_GROUP => i18n::t("ldap.placeholder_group"),
         _ => return None,
     };
     Some(text.to_string())
+}
+
+/// Label of the form field at `index`, resolved at render time.
+pub fn field_label(index: usize) -> &'static str {
+    match index {
+        ENABLED => i18n::t("ldap.field_enabled"),
+        SERVER => i18n::t("ldap.field_server"),
+        SECURITY => i18n::t("ldap.field_security"),
+        BASE_DN => i18n::t("ldap.field_base_dn"),
+        BIND_USER => i18n::t("ldap.field_bind_user"),
+        BIND_PASSWORD => i18n::t("ldap.field_bind_password"),
+        ADMIN_GROUP => i18n::t("ldap.field_admin_group"),
+        VIEWER_GROUP => i18n::t("ldap.field_viewer_group"),
+        ADVANCED => i18n::t("ldap.field_advanced"),
+        ADV_URL => i18n::t("ldap.field_adv_url"),
+        USER_FILTER => i18n::t("ldap.field_user_filter"),
+        CA_PEM => i18n::t("ldap.field_ca_pem"),
+        SKIP_VERIFY => i18n::t("ldap.field_skip_verify"),
+        SESSION_HOURS => i18n::t("ldap.field_session_hours"),
+        TEST_USER => i18n::t("ldap.field_test_user"),
+        TEST_PASSWORD => i18n::t("ldap.field_test_password"),
+        _ => "",
+    }
+}
+
+/// Text shown for a choice field value, resolved in the current locale.
+pub fn choice_display(index: usize, value: &str) -> String {
+    match index {
+        ENABLED | ADVANCED | SKIP_VERIFY => {
+            if value == YES {
+                i18n::t("ldap.value_yes")
+            } else {
+                i18n::t("ldap.value_no")
+            }
+            .to_string()
+        }
+        SECURITY => Security::parse(value).label().to_string(),
+        _ => value.to_string(),
+    }
 }
 
 pub fn fetch(base: &str, token: &str, tls: &TlsConfig) -> Result<LdapSettings, String> {
@@ -699,26 +798,27 @@ impl Default for LdapForm {
             |label: &str| MiniField::choice(label, NO, vec![YES.to_string(), NO.to_string()]);
         Self {
             form: MiniForm::new(vec![
-                toggle("Habilitado"),
-                MiniField::text(SERVER_LABEL, ""),
+                toggle(field_label(ENABLED)),
+                MiniField::text(field_label(SERVER), ""),
                 MiniField::choice(
-                    "Seguridad",
+                    field_label(SECURITY),
                     Security::Ldaps.label(),
                     Security::ALL.map(|s| s.label().to_string()).to_vec(),
                 ),
-                MiniField::text("DN base", ""),
-                MiniField::text("Usuario de servicio", ""),
-                MiniField::text("Contraseña de la cuenta", "").secret(),
-                MiniField::text("Grupo administradores", ""),
-                MiniField::text("Grupo lectores", ""),
-                toggle("Opciones avanzadas"),
-                MiniField::text("URL completa", ""),
-                MiniField::text("Filtro de usuario", DEFAULT_FILTER),
-                MiniField::text("CA (PEM)", "").multiline(),
-                toggle("Omitir verificación TLS"),
-                MiniField::text("Horas de sesión", DEFAULT_SESSION_HOURS.to_string()).digits(4),
-                MiniField::text("Usuario de prueba", ""),
-                MiniField::text("Contraseña de prueba", "").secret(),
+                MiniField::text(field_label(BASE_DN), ""),
+                MiniField::text(field_label(BIND_USER), ""),
+                MiniField::text(field_label(BIND_PASSWORD), "").secret(),
+                MiniField::text(field_label(ADMIN_GROUP), ""),
+                MiniField::text(field_label(VIEWER_GROUP), ""),
+                toggle(field_label(ADVANCED)),
+                MiniField::text(field_label(ADV_URL), ""),
+                MiniField::text(field_label(USER_FILTER), DEFAULT_FILTER),
+                MiniField::text(field_label(CA_PEM), "").multiline(),
+                toggle(field_label(SKIP_VERIFY)),
+                MiniField::text(field_label(SESSION_HOURS), DEFAULT_SESSION_HOURS.to_string())
+                    .digits(4),
+                MiniField::text(field_label(TEST_USER), ""),
+                MiniField::text(field_label(TEST_PASSWORD), "").secret(),
             ]),
             focused: false,
             settings: None,
@@ -884,11 +984,11 @@ impl LdapForm {
         let refusal = if self.searching {
             return None;
         } else if !self.search_ready() {
-            GROUP_NEEDS_SAVE
+            group_needs_save()
         } else if query.chars().count() < 2 {
-            GROUP_QUERY_SHORT
+            group_query_short()
         } else if query.chars().count() > MAX_GROUP_QUERY {
-            GROUP_QUERY_LONG
+            group_query_long()
         } else {
             self.clear_groups();
             self.searching = true;
@@ -911,15 +1011,13 @@ impl LdapForm {
             (Ok(found), Some(dn)) => {
                 let exists = found.groups.iter().any(|g| g.dn.eq_ignore_ascii_case(&dn));
                 self.message = Some(if exists {
-                    Message::ok(GROUP_FOUND)
+                    Message::ok(group_found())
                 } else {
-                    Message::error(GROUP_NOT_FOUND)
+                    Message::error(group_not_found())
                 });
             }
             (Ok(found), None) if found.groups.is_empty() => {
-                self.message = Some(Message::error(
-                    "No hay grupos con ese nombre en el directorio",
-                ));
+                self.message = Some(Message::error(i18n::t("ldap.no_groups_found")));
             }
             (Ok(found), None) => {
                 self.groups = found.groups;
@@ -968,7 +1066,7 @@ impl LdapForm {
             Ok(_) if self.password_required(&draft) => {
                 self.clear_message();
                 self.password_error = true;
-                self.message = Some(Message::error(PASSWORD_CHANGED));
+                self.message = Some(Message::error(password_changed()));
                 None
             }
             Ok(body) => {
@@ -1000,9 +1098,9 @@ impl LdapForm {
                     self.form.fields[ADVANCED].value = YES.to_string();
                 }
                 self.message = Some(Message::ok(if self.downgraded {
-                    SAVED_DISABLED
+                    saved_disabled()
                 } else {
-                    "Configuración del directorio guardada"
+                    i18n::t("ldap.saved")
                 }));
                 self.downgraded = false;
                 true
@@ -1060,9 +1158,9 @@ impl LdapForm {
             return None;
         }
         let precheck = if self.is_dirty() {
-            Err(UNSAVED_TEST.to_string())
+            Err(unsaved_test().to_string())
         } else if !self.settings.as_ref().is_some_and(LdapSettings::configured) {
-            Err(UNCONFIGURED_TEST.to_string())
+            Err(unconfigured_test().to_string())
         } else {
             Ok(())
         };
@@ -1086,9 +1184,9 @@ impl LdapForm {
         self.testing = false;
         match result {
             Ok(user) => {
-                self.message = Some(Message::ok(&format!(
-                    "Inicio de sesión correcto: {}",
-                    user.text()
+                self.message = Some(Message::ok(&i18n::t_fmt(
+                    "ldap.test_ok",
+                    &[("user", &user.text())],
                 )));
                 true
             }
@@ -1348,7 +1446,7 @@ mod tests {
         assert_eq!(validate(&d), Err(PLAIN_LDAP.to_string()));
         let mut d = draft();
         d.server.clear();
-        assert_eq!(validate(&d), Err(URL_REQUIRED.to_string()));
+        assert_eq!(validate(&d), Err(url_required().to_string()));
         d.enabled = false;
         assert_eq!(validate(&d), Ok(()));
         for bad in ["", "0", "-1", "x", "1.5", "721"] {
@@ -1528,7 +1626,7 @@ mod tests {
         form.focus(BASE_DN);
         type_text(&mut form, "X");
         assert_eq!(form.begin_test(), None);
-        assert_eq!(form.message.as_ref().unwrap().text, UNSAVED_TEST);
+        assert_eq!(form.message.as_ref().unwrap().text, unsaved_test());
         assert_eq!(form.form.value(TEST_PASSWORD), "");
         form.revert();
         form.focus(TEST_PASSWORD);
@@ -1558,7 +1656,7 @@ mod tests {
         form.focus(TEST_PASSWORD);
         type_text(&mut form, "pw");
         assert_eq!(form.begin_test(), None);
-        assert_eq!(form.message.as_ref().unwrap().text, UNCONFIGURED_TEST);
+        assert_eq!(form.message.as_ref().unwrap().text, unconfigured_test());
     }
 
     #[test]
@@ -1679,7 +1777,7 @@ mod tests {
     fn server_must_be_a_bare_host_and_custom_url_wins() {
         let mut d = draft();
         d.server = "ldaps://dc".to_string();
-        assert_eq!(validate(&d), Err(SERVER_FORMAT.to_string()));
+        assert_eq!(validate(&d), Err(server_format().to_string()));
         d.server.clear();
         d.custom_url = "ldaps://dc.example.com".to_string();
         assert_eq!(validate(&d), Ok(()));
@@ -1720,7 +1818,7 @@ mod tests {
         };
         assert!(form.finish_save(Ok(after)));
         let message = form.message.as_ref().unwrap();
-        assert_eq!(message.text, SAVED_DISABLED);
+        assert_eq!(message.text, saved_disabled());
         assert!(message.ok);
         assert_eq!(form.form.value(ENABLED), NO);
         form.focus(ADMIN_GROUP);
@@ -1744,7 +1842,7 @@ mod tests {
         assert_eq!(form.begin_save(), None);
         assert!(!form.saving);
         assert!(form.password_error);
-        assert_eq!(form.message.as_ref().unwrap().text, PASSWORD_CHANGED);
+        assert_eq!(form.message.as_ref().unwrap().text, password_changed());
         assert!(!form.message.as_ref().unwrap().ok);
         // Typing the password lifts the block and the highlight.
         form.focus(BIND_PASSWORD);
@@ -1755,7 +1853,7 @@ mod tests {
         form.focus(BIND_USER);
         type_text(&mut form, "x");
         assert_eq!(form.begin_save(), None);
-        assert_eq!(form.message.as_ref().unwrap().text, PASSWORD_CHANGED);
+        assert_eq!(form.message.as_ref().unwrap().text, password_changed());
         // Nothing stored yet to protect: no block.
         let mut form = LdapForm::default();
         form.apply_loaded(LdapSettings {
@@ -1781,20 +1879,20 @@ mod tests {
                 Some("x"),
             ),
         ] {
-            assert_eq!(map_directory_error(&coded(message, code)), PASSWORD_CHANGED);
+            assert_eq!(map_directory_error(&coded(message, code)), password_changed());
         }
     }
 
     #[test]
     fn server_field_texts_follow_the_spec() {
-        assert_eq!(LdapForm::default().form.fields[SERVER].label, SERVER_LABEL);
-        assert_eq!(SERVER_LABEL, "Servidor (controlador de dominio)");
+        assert_eq!(LdapForm::default().form.fields[SERVER].label, server_label());
+        assert_eq!(server_label(), "Servidor (controlador de dominio)");
         assert_eq!(
             placeholder(SERVER, "").as_deref(),
             Some("dc01.example.local")
         );
         assert_eq!(
-            SERVER_HELP,
+            server_help(),
             "Usá el nombre que figura en el certificado del controlador de dominio, no solo el dominio."
         );
     }
@@ -1948,12 +2046,12 @@ mod tests {
         }
         type_text(&mut form, "a");
         assert_eq!(form.begin_group_search(ADMIN_GROUP), None);
-        assert_eq!(form.message.as_ref().unwrap().text, GROUP_QUERY_SHORT);
+        assert_eq!(form.message.as_ref().unwrap().text, group_query_short());
         type_text(&mut form, "d");
         form.focus(SERVER);
         type_text(&mut form, "x");
         assert_eq!(form.begin_group_search(ADMIN_GROUP), None);
-        assert_eq!(form.message.as_ref().unwrap().text, GROUP_NEEDS_SAVE);
+        assert_eq!(form.message.as_ref().unwrap().text, group_needs_save());
     }
 
     #[test]
@@ -1965,7 +2063,7 @@ mod tests {
         }
         type_text(&mut form, &"ñ".repeat(129));
         assert_eq!(form.begin_group_search(ADMIN_GROUP), None);
-        assert_eq!(form.message.as_ref().unwrap().text, GROUP_QUERY_LONG);
+        assert_eq!(form.message.as_ref().unwrap().text, group_query_long());
         assert!(!form.searching);
         for _ in 0..140 {
             press(&mut form, "backspace");
@@ -2000,7 +2098,7 @@ mod tests {
         let (query, generation) = form.begin_group_search(VIEWER_GROUP).unwrap();
         assert_eq!(query, "Audit2");
         form.finish_group_search(generation, Ok(GroupSearch::default()));
-        assert_eq!(form.message.as_ref().unwrap().text, GROUP_NOT_FOUND);
+        assert_eq!(form.message.as_ref().unwrap().text, group_not_found());
         assert!(!form.message.as_ref().unwrap().ok);
     }
 
