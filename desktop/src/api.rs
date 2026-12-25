@@ -152,6 +152,8 @@ pub struct Filters {
     pub database: Option<String>,
     /// Exact case-insensitive `object_name` match on `GET /api/events`.
     pub object: Option<String>,
+    /// Exact `action` match on `GET /api/events`.
+    pub action: Option<String>,
     /// Case-insensitive table label/native classification match on `GET /api/events`.
     pub label: Option<String>,
     pub category: Option<String>,
@@ -171,6 +173,9 @@ pub struct Filters {
     /// Explicit `(from, to)` bounds (RFC3339) that override `range`, set when
     /// drilling down from the dashboard.
     pub window: Option<(String, String)>,
+    /// Page size requested from `/api/events`; `None` uses
+    /// [`EVENT_PAGE_LIMIT`]. Not a user filter (see `is_empty`).
+    pub limit: Option<usize>,
 }
 
 impl Filters {
@@ -182,6 +187,7 @@ impl Filters {
         self.instance.is_none()
             && self.database.is_none()
             && self.object.is_none()
+            && self.action.is_none()
             && self
                 .label
                 .as_deref()
@@ -3070,6 +3076,7 @@ pub fn events_path_for_bounds(
     push_param(&mut query, "instance", filters.instance.as_deref());
     push_param(&mut query, "database", filters.database.as_deref());
     push_param(&mut query, "object", filters.object.as_deref());
+    push_param(&mut query, "action", filters.action.as_deref());
     let label = filters
         .label
         .as_deref()
@@ -3092,7 +3099,8 @@ pub fn events_path_for_bounds(
     }
     push_param(&mut query, "from", from);
     push_param(&mut query, "to", to);
-    query.push(format!("limit={EVENT_PAGE_LIMIT}"));
+    let limit = filters.limit.unwrap_or(EVENT_PAGE_LIMIT);
+    query.push(format!("limit={limit}"));
     query.push(format!("offset={offset}"));
     match filters.archive_session.as_deref() {
         Some(session) => path_with_query(
@@ -8188,6 +8196,29 @@ mod table_tracking_api_tests {
             path,
             "/api/events?instance=sql-01&database=Sales&object=dbo.Clientes&category=dml&limit=200&offset=200"
         );
+    }
+
+    #[test]
+    fn events_path_supports_action_and_custom_limit() {
+        let filters = Filters {
+            instance: Some("sql-01".into()),
+            database: Some("Sales".into()),
+            object: Some("dbo.sp_X".into()),
+            action: Some("EXECUTE".into()),
+            limit: Some(500),
+            ..Filters::default()
+        };
+        assert!(!filters.is_empty());
+        let path = events_path_for_bounds(&filters, None, None, 0);
+        assert!(path.contains("action=EXECUTE&limit=500"), "{path}");
+        assert!(path.contains("limit=500&offset=0"), "{path}");
+
+        let defaulted = Filters {
+            action: Some("ALTER_TABLE".into()),
+            ..Filters::default()
+        };
+        let path = events_path_for_bounds(&defaulted, None, None, 0);
+        assert!(path.contains("action=ALTER_TABLE&limit=200"), "{path}");
     }
 
     #[test]

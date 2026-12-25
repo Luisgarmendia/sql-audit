@@ -9,7 +9,8 @@ use crate::api::{
 use crate::text_edit::EditState;
 use std::collections::{BTreeMap, HashSet};
 
-pub(super) const PENDING_HINT: &str = "Los eventos salen de la auditoría general de SQL Server: DML y EXECUTE necesitan la categoría dml; DDL necesita la categoría ddl. No hay que ejecutar ningún script en el servidor. TRUNCATE TABLE no genera una acción dedicada y el DDL de índices o estadísticas puede informarse sobre otro objeto.";
+pub(super) const PENDING_HINT: &str = "Los eventos salen de la auditoría general de SQL Server: DML y EXECUTE necesitan la categoría dml; DDL necesita la categoría ddl. No hay que ejecutar ningún script en el servidor. TRUNCATE TABLE no genera una acción dedicada; los cambios de índices y estadísticas llegan sobre la tabla y una sentencia que falla antes de ejecutarse no genera evento.";
+pub(super) const PROCEDURE_EVENTS_LIMIT: usize = 500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TablesKeyScope {
@@ -424,6 +425,23 @@ pub(super) fn latest_executions(events: &[Event], limit: usize) -> Vec<&Event> {
     rows.sort_by(|a, b| b.occurred_at.cmp(&a.occurred_at));
     rows.truncate(limit);
     rows
+}
+
+/// Events query of a followed procedure's panel: only `EXECUTE` events of the
+/// object in the last 24 h, up to 500 rows.
+pub(super) fn procedure_events_filters(
+    instance_id: &str,
+    database_name: &str,
+    object_key: &str,
+) -> Filters {
+    let mut filters = Filters::cleared();
+    filters.instance = Some(instance_id.to_string());
+    filters.database = Some(database_name.to_string());
+    filters.object = Some(object_key.to_string());
+    filters.action = Some("EXECUTE".to_string());
+    filters.range = RangePreset::Last24h;
+    filters.limit = Some(PROCEDURE_EVENTS_LIMIT);
+    filters
 }
 
 /// Unique native sensitivity labels present on the table's columns.
@@ -1251,11 +1269,11 @@ impl ControlPlane {
                         &procedure_name,
                         TableRange::Last24h,
                     );
-                    let mut filters = Filters::cleared();
-                    filters.instance = Some(database.instance_id.clone());
-                    filters.database = Some(database.database_name.clone());
-                    filters.object = Some(format!("{schema_name}.{procedure_name}"));
-                    filters.range = RangePreset::Last24h;
+                    let filters = procedure_events_filters(
+                        &database.instance_id,
+                        &database.database_name,
+                        &format!("{schema_name}.{procedure_name}"),
+                    );
                     let events = api::fetch_events(&api_base, &token, &filters, 0, &tls);
                     (summary, events)
                 })
@@ -3148,7 +3166,7 @@ impl ControlPlane {
                     ))
                     .child(procedure_kpi(
                         relative_or_dash(last, now),
-                        "última ejecución",
+                        "última actividad",
                     ))
                     .child(procedure_kpi(
                         accounts
@@ -4359,5 +4377,27 @@ mod tests {
         assert!(PENDING_HINT.contains("auditoría general"), "{PENDING_HINT}");
         assert!(PENDING_HINT.contains("dml") && PENDING_HINT.contains("ddl"));
         assert!(!PENDING_HINT.contains("script para el DBA"));
+        assert!(!PENDING_HINT.contains("otro objeto"), "{PENDING_HINT}");
+        assert!(PENDING_HINT.contains("sobre la tabla"), "{PENDING_HINT}");
+        assert!(
+            PENDING_HINT.contains("falla antes de ejecutarse"),
+            "{PENDING_HINT}"
+        );
+    }
+
+    #[test]
+    fn procedure_events_query_requests_execute_with_limit_500() {
+        let filters = procedure_events_filters("sql-01", "Sales", "dbo.sp_X");
+        assert_eq!(filters.instance.as_deref(), Some("sql-01"));
+        assert_eq!(filters.database.as_deref(), Some("Sales"));
+        assert_eq!(filters.object.as_deref(), Some("dbo.sp_X"));
+        assert_eq!(filters.action.as_deref(), Some("EXECUTE"));
+        assert_eq!(filters.limit, Some(500));
+        assert_eq!(filters.range, RangePreset::Last24h);
+        let path = api::events_path_for_bounds(&filters, None, None, 0);
+        assert!(path.contains("action=EXECUTE&limit=500"), "{path}");
+        let path = api::events_path(&filters, Utc::now(), 0);
+        assert!(path.contains("action=EXECUTE"), "{path}");
+        assert!(path.contains("limit=500"), "{path}");
     }
 }
