@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/sqlaudit/control-plane/internal/i18n"
 )
 
 // A4 portrait geometry in points and the typographic constants of the PDF
@@ -36,6 +38,8 @@ type PDFDocument struct {
 	// in its own zone, which the caller states in Subtitle. The zero value
 	// means the current UTC time.
 	Generated time.Time
+	// Lang selects the language of the fixed PDF labels; zero is Spanish.
+	Lang i18n.Lang
 }
 
 // WritePDF writes doc as a valid PDF 1.4 file using the standard Helvetica and
@@ -165,7 +169,7 @@ func (l *pdfLayout) generatedLabel() string {
 
 func (l *pdfLayout) drawMasthead() {
 	y := l.y
-	ts := "generado " + l.generatedLabel()
+	ts := i18n.Pick(l.doc.Lang, "generado ", "generated ") + l.generatedLabel()
 	tsWidth := textWidth(ts, 8, false)
 	l.textColorAt(pdfPageWidth-pdfMargin-tsWidth, y, ts, 8, false, colorMuted)
 	// The full title is one text run so exports stay searchable as a whole:
@@ -235,7 +239,7 @@ func (l *pdfLayout) writeTable(sec Section, widths []float64) {
 	}
 	if len(sec.Rows) == 0 {
 		l.breakBefore(pdfLineHeight)
-		l.textColorAt(pdfMargin+9, l.y, "Sin datos en este periodo.", pdfBodySize, false, colorMuted)
+		l.textColorAt(pdfMargin+9, l.y, i18n.Pick(l.doc.Lang, "Sin datos en este periodo.", "No data in this period."), pdfBodySize, false, colorMuted)
 		l.y -= pdfLineHeight
 		return
 	}
@@ -307,7 +311,9 @@ func (l *pdfLayout) writeFooters() {
 		if l.doc.Instance != "" {
 			left += " · " + l.doc.Instance
 		}
-		line := fmt.Sprintf("%s · Página %d de %d · generado %s", left, i+1, total, l.generatedLabel())
+		line := i18n.Pick(l.doc.Lang,
+			fmt.Sprintf("%s · Página %d de %d · generado %s", left, i+1, total, l.generatedLabel()),
+			fmt.Sprintf("%s · Page %d of %d · generated %s", left, i+1, total, l.generatedLabel()))
 		var f bytes.Buffer
 		fmt.Fprintf(&f, "0.780 0.810 0.840 RG 0.4 w %.2f 42.00 m %.2f 42.00 l S\n", pdfMargin, pdfPageWidth-pdfMargin)
 		fmt.Fprintf(&f, "0.420 0.450 0.490 rg BT /F1 7.5 Tf 1 0 0 1 %.2f 30 Tm (", pdfMargin)
@@ -449,7 +455,7 @@ func columnIsDate(sec Section, i int) bool {
 
 func isNumeric(v string) bool {
 	v = strings.TrimSpace(v)
-	if v == "" || v == "n/a" || v == "nuevo" || v == "—" {
+	if v == "" || v == "n/a" || v == "nuevo" || v == "new" || v == "—" {
 		return true
 	}
 	if isDate(v) {

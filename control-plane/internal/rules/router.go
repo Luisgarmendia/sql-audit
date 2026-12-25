@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sqlaudit/control-plane/internal/i18n"
 	"github.com/sqlaudit/control-plane/internal/reports"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
@@ -85,6 +86,9 @@ func (r *Router) Test(ctx context.Context, id string, n Notification) (Result, e
 // zoned gives n the platform zone, read once per notification. A read error
 // is logged and the default zone used: it never holds back a notification.
 func (r *Router) zoned(ctx context.Context, n Notification) Notification {
+	if n.Lang == "" {
+		n.Lang = i18n.FromEnv()
+	}
 	if n.Location == nil {
 		loc, _, err := reports.PlatformLocation(ctx, r.Store, r.logger())
 		if err != nil {

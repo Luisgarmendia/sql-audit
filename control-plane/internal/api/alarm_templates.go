@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sqlaudit/control-plane/internal/i18n"
 	"github.com/sqlaudit/control-plane/internal/rules"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
@@ -95,7 +96,7 @@ func (s *server) handleAlarmTemplates(w http.ResponseWriter, r *http.Request) {
 			resp.CoverageGaps = rowCountGaps(resp.CoverageGaps, categories, withRows)
 		}
 		if t.ID == "baseline" {
-			resp.CoverageGaps = baselineGaps(categories, withBaseline)
+			resp.CoverageGaps = baselineGaps(s.language(), categories, withBaseline)
 		}
 		if x, ok := active[t.ID]; ok {
 			resp.Active, resp.RuleID, resp.RuleEnabled = true, &x.ID, &x.Enabled
@@ -141,14 +142,15 @@ func offered(t rules.Template, withRows map[string]bool) bool {
 
 // baselineGaps reports the instances that have never sent a baseline snapshot;
 // the baseline template cannot see changes there yet.
-func baselineGaps(instances map[string]string, withBaseline map[string]bool) []coverageGapResponse {
+func baselineGaps(lang i18n.Lang, instances map[string]string, withBaseline map[string]bool) []coverageGapResponse {
 	out := []coverageGapResponse{}
 	for _, id := range slices.Sorted(maps.Keys(instances)) {
 		if withBaseline[id] {
 			continue
 		}
 		out = append(out, coverageGapResponse{
-			InstanceID: id, MissingCategories: []string{}, MissingData: []string{"baseline"}, Message: "sin línea base",
+			InstanceID: id, MissingCategories: []string{}, MissingData: []string{"baseline"},
+			Message: i18n.Pick(lang, "sin línea base", "no baseline"),
 		})
 	}
 	return out

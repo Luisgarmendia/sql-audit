@@ -19,6 +19,7 @@ import (
 	"github.com/sqlaudit/control-plane/internal/archive"
 	"github.com/sqlaudit/control-plane/internal/auth"
 	"github.com/sqlaudit/control-plane/internal/health"
+	"github.com/sqlaudit/control-plane/internal/i18n"
 	"github.com/sqlaudit/control-plane/internal/rules"
 	"github.com/sqlaudit/control-plane/internal/store"
 	"github.com/sqlaudit/control-plane/internal/update"
@@ -78,6 +79,7 @@ type server struct {
 	factory *FactoryDeps
 	version string
 	dataDir string
+	lang    i18n.Lang
 	smtp    *rules.SMTPSettings
 	smtpKey []byte
 	smtpMu  sync.Mutex // serialises smtp settings writes
@@ -128,6 +130,7 @@ type handlerOptions struct {
 	updateApplier    *update.Applier
 	updateDownloader update.Downloader
 	servedVersion    func(context.Context) string
+	lang             i18n.Lang
 	background       context.Context
 }
 
@@ -263,7 +266,7 @@ func newHandler(st Store, log *slog.Logger, deps *FactoryDeps, adminToken string
 	if !o.delaySet {
 		o.loginDelay = defaultLoginFailureDelay
 	}
-	s := &server{store: st, log: log, factory: deps, version: version.Current(), dataDir: o.dataDir, smtp: o.smtp, smtpKey: o.smtpKey,
+	s := &server{store: st, log: log, factory: deps, version: version.Current(), dataDir: o.dataDir, lang: o.lang, smtp: o.smtp, smtpKey: o.smtpKey,
 		router:       &rules.Router{Store: st, Deliverer: o.deliverer, MasterKey: o.smtpKey, Logger: log, Now: o.now},
 		updateStatus: o.updateStatus, updateRefresh: o.updateRefresh, servedVersion: o.servedVersion, updateApplier: o.updateApplier, updateDownloader: o.updateDownloader,
 		dir: o.dir, now: o.now, throttle: auth.NewThrottle(), ipThrottle: auth.NewThrottleWithLimit(auth.ThrottleIPMaxFailures), loginDelay: o.loginDelay}
@@ -932,7 +935,7 @@ func (s *server) handleAgents(w http.ResponseWriter, r *http.Request) {
 			LatestVersion: s.version, UpdateAvailable: version.UpdateAvailable(a.Version, s.version),
 			Revoked: !a.RevokedAt.IsZero(), RevokedAt: formatTimePtr(a.RevokedAt),
 			UpdateTarget: a.UpdateTarget, UpdateBlocked: blocked,
-			Health: agentHealth(a, audits[a.ID], now, in),
+			Health: agentHealth(a, audits[a.ID], now, in, s.language()),
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -1030,7 +1033,7 @@ func (s *server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		if isAgentOnline(a.LastSeenAt, now) {
 			online++
 		}
-		switch agentHealth(a, audits[a.ID], now, in).Status {
+		switch agentHealth(a, audits[a.ID], now, in, s.language()).Status {
 		case health.StatusWarn:
 			healthSummary.Warn++
 		case health.StatusCritical:

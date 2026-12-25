@@ -222,7 +222,7 @@ func (s *server) handleSMTPTest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "to must be a comma-separated list of valid email addresses")
 		return
 	}
-	if err := rules.SendTestEmail(r.Context(), cfg, to); err != nil {
+	if err := rules.SendTestEmailLang(r.Context(), cfg, to, s.language()); err != nil {
 		category := "send failed"
 		var sf *rules.SMTPFailure
 		if errors.As(err, &sf) {

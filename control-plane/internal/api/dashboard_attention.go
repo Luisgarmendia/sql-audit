@@ -170,7 +170,7 @@ func (s *server) dashboardAttention(ctx context.Context, d store.Dashboard, inst
 				reportByPath[ah.Path] = ah.ReportedAt
 			}
 		}
-		h := agentHealth(a, audits[a.ID], now, drift)
+		h := agentHealth(a, audits[a.ID], now, drift, s.language())
 		for _, r := range h.Reasons {
 			code, severity, ok := attentionAgentCode(r.Code)
 			if !ok {

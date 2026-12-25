@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/sqlaudit/control-plane/internal/factory"
+	"github.com/sqlaudit/control-plane/internal/i18n"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
 
@@ -68,15 +69,17 @@ func seenBefore(specs []store.ServerSpec, group string) bool {
 
 // reportedPlatformSpecs names the platform database specifications an agent did
 // report, at most five, for the missing-xp_cmdshell diagnostic.
-func reportedPlatformSpecs(specs []store.DatabaseSpec) string {
+func reportedPlatformSpecs(lang i18n.Lang, specs []store.DatabaseSpec) string {
 	var names []string
 	for _, d := range specs {
 		if isPlatformSpec(d.Name) {
-			names = append(names, fmt.Sprintf("%s en %s", d.Name, d.Database))
+			names = append(names, i18n.Pick(lang,
+				fmt.Sprintf("%s en %s", d.Name, d.Database),
+				fmt.Sprintf("%s in %s", d.Name, d.Database)))
 		}
 	}
 	if len(names) == 0 {
-		return "ninguna"
+		return i18n.Pick(lang, "ninguna", "none")
 	}
 	more := len(names) > 5
 	if more {
@@ -98,11 +101,13 @@ func reportedPlatformSpecs(specs []store.DatabaseSpec) string {
 // extra ones stay. The password change group and the schema object permission
 // group are missing from installations scripted before they existed: never seen
 // one is an outdated script (informative), seen before it was removed (critical).
-func driftFindings(in SpecInput, audited bool) []finding {
+func driftFindings(lang i18n.Lang, in SpecInput, audited bool) []finding {
 	st := in.State
 	unreadable := st.ConfigErrorCode != nil || (st.ConfigErrorMessage != nil && *st.ConfigErrorMessage != "")
 	if unreadable || (audited && len(st.ServerSpecs) == 0 && len(st.DatabaseSpecs) == 0) {
-		return []finding{{StatusWarn, Reason{Code: CodeDriftUnknown, Message: "Sin permiso para verificar la configuración"}}}
+		return []finding{{StatusWarn, Reason{Code: CodeDriftUnknown, Message: i18n.Pick(lang,
+			"Sin permiso para verificar la configuración",
+			"No permission to verify the configuration")}}}
 	}
 	var out []finding
 	crit := func(msg string) {
@@ -117,11 +122,15 @@ func driftFindings(in SpecInput, audited bool) []finding {
 	}
 	if server == nil {
 		if !st.Truncated {
-			crit(fmt.Sprintf("Falta la especificación %s", factory.ServerSpecName))
+			crit(i18n.Pick(lang,
+				fmt.Sprintf("Falta la especificación %s", factory.ServerSpecName),
+				fmt.Sprintf("Missing specification %s", factory.ServerSpecName)))
 		}
 	} else {
 		if !server.Enabled {
-			crit(fmt.Sprintf("La especificación %s está deshabilitada", factory.ServerSpecName))
+			crit(i18n.Pick(lang,
+				fmt.Sprintf("La especificación %s está deshabilitada", factory.ServerSpecName),
+				fmt.Sprintf("Specification %s is disabled", factory.ServerSpecName)))
 		}
 		want := factory.ExpectedServerGroups(in.Categories, in.ServerMajor)
 		for _, g := range want.Required {
@@ -132,22 +141,30 @@ func driftFindings(in SpecInput, audited bool) []finding {
 				switch g {
 				case factory.PasswordChangeGroup:
 					out = append(out, finding{StatusOK, Reason{Code: CodeScriptOutdated,
-						Message: "El script de auditoría está desactualizado: los cambios de contraseña y los desbloqueos de cuentas no se auditan hasta volver a aplicar el script server-spec"}})
+						Message: i18n.Pick(lang,
+							"El script de auditoría está desactualizado: los cambios de contraseña y los desbloqueos de cuentas no se auditan hasta volver a aplicar el script server-spec",
+							"The audit script is outdated: password changes and account unlocks are not audited until the server-spec script is reapplied")}})
 					continue
 				case factory.SchemaObjectPermissionGroup:
 					out = append(out, finding{StatusOK, Reason{Code: CodeScriptOutdated,
-						Message: "El script de auditoría está desactualizado: los permisos sobre las tablas (GRANT, REVOKE y DENY) no se auditan hasta volver a aplicar el script server-spec"}})
+						Message: i18n.Pick(lang,
+							"El script de auditoría está desactualizado: los permisos sobre las tablas (GRANT, REVOKE y DENY) no se auditan hasta volver a aplicar el script server-spec",
+							"The audit script is outdated: table permissions (GRANT, REVOKE and DENY) are not audited until the server-spec script is reapplied")}})
 					continue
 				}
 			}
-			crit(fmt.Sprintf("Falta el grupo %s en la especificación del servidor", g))
+			crit(i18n.Pick(lang,
+				fmt.Sprintf("Falta el grupo %s en la especificación del servidor", g),
+				fmt.Sprintf("Missing group %s in the server specification", g)))
 		}
 		extra := slices.Clone(server.ActionGroups)
 		slices.Sort(extra)
 		for _, g := range slices.Compact(extra) {
 			if !slices.ContainsFunc(want.Allowed, func(a string) bool { return strings.EqualFold(a, g) }) {
 				out = append(out, finding{StatusWarn, Reason{Code: CodeAuditDriftExtra,
-					Message: fmt.Sprintf("Grupo adicional %s en la especificación del servidor", g)}})
+					Message: i18n.Pick(lang,
+						fmt.Sprintf("Grupo adicional %s en la especificación del servidor", g),
+						fmt.Sprintf("Extra group %s in the server specification", g))}})
 			}
 		}
 	}
@@ -163,14 +180,20 @@ func driftFindings(in SpecInput, audited bool) []finding {
 			}
 		}
 		if !d.Enabled {
-			crit(fmt.Sprintf("La especificación %s está deshabilitada en %s", d.Name, d.Database))
+			crit(i18n.Pick(lang,
+				fmt.Sprintf("La especificación %s está deshabilitada en %s", d.Name, d.Database),
+				fmt.Sprintf("Specification %s is disabled in %s", d.Name, d.Database)))
 		}
 	}
 	if !xp && !st.Truncated {
 		if masterSpec {
-			crit("La especificación de xp_cmdshell en master no reporta EXECUTE sobre sys.xp_cmdshell")
+			crit(i18n.Pick(lang,
+				"La especificación de xp_cmdshell en master no reporta EXECUTE sobre sys.xp_cmdshell",
+				"The xp_cmdshell specification in master does not report EXECUTE on sys.xp_cmdshell"))
 		} else {
-			crit(fmt.Sprintf("Falta la especificación de xp_cmdshell en master (especificaciones reportadas: %s)", reportedPlatformSpecs(st.DatabaseSpecs)))
+			crit(i18n.Pick(lang,
+				fmt.Sprintf("Falta la especificación de xp_cmdshell en master (especificaciones reportadas: %s)", reportedPlatformSpecs(lang, st.DatabaseSpecs)),
+				fmt.Sprintf("Missing xp_cmdshell specification in master (reported specifications: %s)", reportedPlatformSpecs(lang, st.DatabaseSpecs))))
 		}
 	}
 	return out

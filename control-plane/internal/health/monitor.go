@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sqlaudit/control-plane/internal/i18n"
 	"github.com/sqlaudit/control-plane/internal/rules"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
@@ -42,7 +43,10 @@ type Monitor struct {
 	Router *rules.Router
 	// PublicURL is the optional console base URL used for the message link.
 	PublicURL string
-	Logger    *slog.Logger
+	// Lang selects the notification language; empty resolves SQLAUDIT_LANG
+	// (Spanish default).
+	Lang   i18n.Lang
+	Logger *slog.Logger
 	// Now defaults to time.Now.
 	Now func() time.Time
 }
@@ -68,6 +72,7 @@ func (m *Monitor) Run(ctx context.Context, interval time.Duration) {
 // agents are still processed and the errors are joined.
 func (m *Monitor) Check(ctx context.Context) error {
 	now := m.now()
+	lang := m.lang()
 	agents, err := m.Store.ListAgents(ctx)
 	if err != nil {
 		return err
@@ -103,7 +108,7 @@ func (m *Monitor) Check(ctx context.Context) error {
 		if silent := now.Sub(a.LastSeenAt); !a.LastSeenAt.IsZero() && silent > OnlineWindow && silent <= OfflineThreshold {
 			continue
 		}
-		res := Evaluate(audits[a.ID], a.LastSeenAt, now, NewSpecInput(specs, categories, a))
+		res := EvaluateLang(lang, audits[a.ID], a.LastSeenAt, now, NewSpecInput(specs, categories, a))
 		if res.Status == StatusUnknown {
 			continue
 		}
@@ -145,7 +150,7 @@ func (m *Monitor) Check(ctx context.Context) error {
 		// that had none; any other change is announced.
 		announce := (known || res.Status != StatusOK) && (!same || tracked)
 		if announce && len(channelIDs) > 0 {
-			if err := m.send(ctx, channelIDs, a, prevStatus, res, now); err != nil {
+			if err := m.send(ctx, channelIDs, a, prevStatus, res, now, lang); err != nil {
 				errs = append(errs, fmt.Errorf("notify health of agent %s: %w", a.ID, err))
 				continue
 			}
@@ -162,22 +167,39 @@ func (m *Monitor) Check(ctx context.Context) error {
 // retried on the next check, only when no channel got it and at least one
 // failed; channels that are disabled are skipped (and recorded) without
 // blocking the announcement.
-func (m *Monitor) send(ctx context.Context, channelIDs []string, a store.Agent, prev string, res Result, now time.Time) error {
+func (m *Monitor) send(ctx context.Context, channelIDs []string, a store.Agent, prev string, res Result, now time.Time, lang i18n.Lang) error {
 	if m.Router == nil {
 		return errors.New("no router for notification channels")
 	}
-	subject := fmt.Sprintf("Salud de la auditoría de %s: %s", a.InstanceID, strings.ToUpper(res.Status))
-	status := "Estado: " + res.Status
+	statusUpper := strings.ToUpper(res.Status)
+	if lang == i18n.EN {
+		switch res.Status {
+		case StatusOK:
+			statusUpper = "OK"
+		case StatusWarn:
+			statusUpper = "WARNING"
+		case StatusCritical:
+			statusUpper = "CRITICAL"
+		default:
+			statusUpper = strings.ToUpper(res.Status)
+		}
+	}
+	subject := i18n.Pick(lang,
+		fmt.Sprintf("Salud de la auditoría de %s: %s", a.InstanceID, statusUpper),
+		fmt.Sprintf("Audit health of %s: %s", a.InstanceID, statusUpper))
+	status := i18n.Pick(lang, "Estado: ", "Status: ") + res.Status
 	if res.Status == StatusOK {
-		subject = fmt.Sprintf("Salud de la auditoría de %s: recuperada (OK)", a.InstanceID)
-		status = "Estado: ok (recuperada)"
+		subject = i18n.Pick(lang,
+			fmt.Sprintf("Salud de la auditoría de %s: recuperada (OK)", a.InstanceID),
+			fmt.Sprintf("Audit health of %s: recovered (OK)", a.InstanceID))
+		status = i18n.Pick(lang, "Estado: ok (recuperada)", "Status: ok (recovered)")
 	}
 	if prev == res.Status {
-		status += " (nuevo problema)"
+		status += i18n.Pick(lang, " (nuevo problema)", " (new problem)")
 	} else if prev != "" {
-		status += " (antes: " + prev + ")"
+		status += i18n.Pick(lang, " (antes: ", " (before: ") + prev + ")"
 	}
-	lines := []string{"Instancia: " + a.InstanceID, status}
+	lines := []string{i18n.Pick(lang, "Instancia: ", "Instance: ") + a.InstanceID, status}
 	for _, r := range res.Reasons {
 		lines = append(lines, "- "+r.Message)
 	}
@@ -187,6 +209,7 @@ func (m *Monitor) send(ctx context.Context, channelIDs []string, a store.Agent, 
 		OpenedAt: now,
 		Subject:  subject,
 		Lines:    lines,
+		Lang:     lang,
 	}
 	if base := strings.TrimRight(strings.TrimSpace(m.PublicURL), "/"); base != "" {
 		n.IncidentURL = base + "/?view=agents"
@@ -205,6 +228,13 @@ func (m *Monitor) now() time.Time {
 		return m.Now().UTC()
 	}
 	return time.Now().UTC()
+}
+
+func (m *Monitor) lang() i18n.Lang {
+	if m.Lang != "" {
+		return m.Lang
+	}
+	return i18n.FromEnv()
 }
 
 func (m *Monitor) logger() *slog.Logger {

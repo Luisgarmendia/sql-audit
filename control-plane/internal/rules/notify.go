@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sqlaudit/control-plane/internal/i18n"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
 
@@ -52,6 +53,9 @@ type Notification struct {
 	// Location is the zone of the times in the message texts. The Router sets
 	// the platform zone when it is nil.
 	Location *time.Location
+	// Lang is the language of the message texts; empty is Spanish. The Router
+	// resolves SQLAUDIT_LANG when it is empty.
+	Lang i18n.Lang
 }
 
 // Notifier delivers a notification for a newly opened incident.
@@ -201,20 +205,30 @@ func NewSlackNotifier() *SlackNotifier {
 
 // emailSeverity is the visual and verbal severity of an email notification.
 type emailSeverity struct {
-	Label string
+	ES    string
+	EN    string
 	Color string
 	Soft  string
 }
 
+func (s emailSeverity) label(lang i18n.Lang) string { return i18n.Pick(lang, s.ES, s.EN) }
+
+func notificationLang(n Notification) i18n.Lang {
+	if n.Lang != "" {
+		return n.Lang
+	}
+	return i18n.ES
+}
+
 var (
-	severityCritical  = emailSeverity{Label: "CRÍTICO", Color: "#b42318", Soft: "#fee4e2"}
-	severityWarning   = emailSeverity{Label: "ADVERTENCIA", Color: "#b54708", Soft: "#fef0c7"}
-	severityRecovered = emailSeverity{Label: "RECUPERADO", Color: "#067647", Soft: "#dcfae6"}
-	severityInfo      = emailSeverity{Label: "INFO", Color: "#175cd3", Soft: "#dbe8fe"}
+	severityCritical  = emailSeverity{ES: "CRÍTICO", EN: "CRITICAL", Color: "#b42318", Soft: "#fee4e2"}
+	severityWarning   = emailSeverity{ES: "ADVERTENCIA", EN: "WARNING", Color: "#b54708", Soft: "#fef0c7"}
+	severityRecovered = emailSeverity{ES: "RECUPERADO", EN: "RECOVERED", Color: "#067647", Soft: "#dcfae6"}
+	severityInfo      = emailSeverity{ES: "INFO", EN: "INFO", Color: "#175cd3", Soft: "#dbe8fe"}
 )
 
 // notificationState returns the state line of a custom message (audit health),
-// or "Abierto" for an incident notification.
+// or the localized word for an incident notification.
 func notificationState(n Notification) string {
 	for _, line := range n.Lines {
 		for _, prefix := range []string{"Estado:", "Status:"} {
@@ -224,7 +238,7 @@ func notificationState(n Notification) string {
 		}
 	}
 	if n.Subject == "" {
-		return "Abierto"
+		return i18n.Pick(notificationLang(n), "Abierto", "Open")
 	}
 	return ""
 }
@@ -240,7 +254,7 @@ func notificationSeverity(n Notification) emailSeverity {
 	subject := strings.ToLower(n.Subject)
 	state := strings.ToLower(notificationState(n))
 	switch {
-	case strings.Contains(subject, "recuperad") || strings.HasPrefix(state, "ok") || strings.Contains(state, "recuperad"):
+	case strings.Contains(subject, "recuperad") || strings.Contains(subject, "recovered") || strings.HasPrefix(state, "ok") || strings.Contains(state, "recuperad") || strings.Contains(state, "recovered"):
 		return severityRecovered
 	case strings.Contains(subject, "critical") || strings.Contains(subject, "crítico") || strings.Contains(subject, "critico") || strings.HasPrefix(state, "critical"):
 		return severityCritical
@@ -284,7 +298,7 @@ func notificationInstance(n Notification) string {
 }
 
 func incidentEmailSubject(n Notification) string {
-	parts := []string{"CRÍTICO"}
+	parts := []string{severityCritical.label(notificationLang(n))}
 	if name := sanitizeLine(n.Rule.Name); name != "" {
 		parts = append(parts, name)
 	}
@@ -318,7 +332,7 @@ func emailSubject(n Notification) string {
 		if instance == "" {
 			return "[SQL Audit] " + sanitizeLine(n.Subject)
 		}
-		return fmt.Sprintf("[SQL Audit] %s · %s", notificationSeverity(n).Label, instance)
+		return fmt.Sprintf("[SQL Audit] %s · %s", notificationSeverity(n).label(notificationLang(n)), instance)
 	}
 	return incidentEmailSubject(n)
 }
@@ -537,45 +551,50 @@ func renderEmailText(n Notification) string {
 
 type emailFact struct{ Label, Value string }
 
-func thresholdWindow(r store.AlarmRule) string {
+func thresholdWindow(lang i18n.Lang, r store.AlarmRule) string {
 	var parts []string
 	if r.Threshold > 0 {
-		parts = append(parts, fmt.Sprintf("≥ %d eventos", r.Threshold))
+		parts = append(parts, i18n.Pick(lang,
+			fmt.Sprintf("≥ %d eventos", r.Threshold),
+			fmt.Sprintf("≥ %d events", r.Threshold)))
 	}
 	if r.WindowSeconds > 0 {
-		parts = append(parts, fmt.Sprintf("ventana %ds", r.WindowSeconds))
+		parts = append(parts, i18n.Pick(lang,
+			fmt.Sprintf("ventana %ds", r.WindowSeconds),
+			fmt.Sprintf("window %ds", r.WindowSeconds)))
 	}
 	return strings.Join(parts, " / ")
 }
 
 func emailFacts(n Notification) []emailFact {
+	lang := notificationLang(n)
 	var facts []emailFact
 	instance := notificationInstance(n)
 	if instance != "" {
-		facts = append(facts, emailFact{"Instancia", instance})
+		facts = append(facts, emailFact{i18n.Pick(lang, "Instancia", "Instance"), instance})
 	}
 	if n.Subject == "" {
 		if n.GroupKey != "" && n.GroupKey != instance {
-			facts = append(facts, emailFact{"Grupo / principal", n.GroupKey})
+			facts = append(facts, emailFact{i18n.Pick(lang, "Grupo / principal", "Group / principal"), n.GroupKey})
 		}
-		facts = append(facts, emailFact{"Eventos", strconv.Itoa(n.EventCount)})
+		facts = append(facts, emailFact{i18n.Pick(lang, "Eventos", "Events"), strconv.Itoa(n.EventCount)})
 		if !n.OpenedAt.IsZero() {
-			facts = append(facts, emailFact{"Abierto", n.localTime(n.OpenedAt)})
+			facts = append(facts, emailFact{i18n.Pick(lang, "Abierto", "Opened"), n.localTime(n.OpenedAt)})
 		}
 		if n.IncidentID != "" {
-			facts = append(facts, emailFact{"Incidente", n.IncidentID})
+			facts = append(facts, emailFact{i18n.Pick(lang, "Incidente", "Incident"), n.IncidentID})
 		}
-		facts = append(facts, emailFact{"Estado", "Abierto"})
+		facts = append(facts, emailFact{i18n.Pick(lang, "Estado", "Status"), i18n.Pick(lang, "Abierto", "Open")})
 	} else {
 		if state := notificationState(n); state != "" {
-			facts = append(facts, emailFact{"Estado", state})
+			facts = append(facts, emailFact{i18n.Pick(lang, "Estado", "Status"), state})
 		}
 		if !n.OpenedAt.IsZero() {
-			facts = append(facts, emailFact{"Reportado", n.localTime(n.OpenedAt)})
+			facts = append(facts, emailFact{i18n.Pick(lang, "Reportado", "Reported"), n.localTime(n.OpenedAt)})
 		}
 	}
-	if tw := thresholdWindow(n.Rule); tw != "" {
-		facts = append(facts, emailFact{"Umbral / ventana", tw})
+	if tw := thresholdWindow(lang, n.Rule); tw != "" {
+		facts = append(facts, emailFact{i18n.Pick(lang, "Umbral / ventana", "Threshold / window"), tw})
 	}
 	return facts
 }
@@ -611,7 +630,7 @@ func emailDetails(n Notification) []string {
 func emailTitle(n Notification) string {
 	if n.Subject != "" {
 		if instance := notificationInstance(n); instance != "" {
-			return "Salud de la auditoría · " + instance
+			return i18n.Pick(notificationLang(n), "Salud de la auditoría · ", "Audit health · ") + instance
 		}
 		return sanitizeLine(n.Subject)
 	}
@@ -622,10 +641,11 @@ func emailTitle(n Notification) string {
 // styles only, so it survives mail clients that strip stylesheets and loads
 // nothing from the network.
 func renderEmailHTML(n Notification) string {
+	lang := notificationLang(n)
 	sev := notificationSeverity(n)
 	title := emailTitle(n)
 	var b strings.Builder
-	b.WriteString("<!DOCTYPE html>\n<html lang=\"es\">\n<head>\n<meta charset=\"utf-8\">\n")
+	b.WriteString("<!DOCTYPE html>\n<html lang=\"" + i18n.Pick(lang, "es", "en") + "\">\n<head>\n<meta charset=\"utf-8\">\n")
 	b.WriteString("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
 	fmt.Fprintf(&b, "<title>%s</title>\n</head>\n", html.EscapeString(title))
 	b.WriteString(`<body style="margin:0;padding:24px 12px;background:#f4f5f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1d2939;">` + "\n")
@@ -633,7 +653,7 @@ func renderEmailHTML(n Notification) string {
 	b.WriteString(`<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="width:100%;max-width:600px;background:#ffffff;border:1px solid #e4e7ec;border-radius:10px;overflow:hidden;">` + "\n")
 	fmt.Fprintf(&b, `<tr><td style="height:5px;background:%s;font-size:0;line-height:0;">&nbsp;</td></tr>`+"\n", sev.Color)
 	b.WriteString(`<tr><td style="padding:24px 28px 4px 28px;">` + "\n")
-	fmt.Fprintf(&b, `<span style="display:inline-block;padding:4px 10px;border-radius:999px;background:%s;color:%s;font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;">%s</span>`+"\n", sev.Soft, sev.Color, html.EscapeString(sev.Label))
+	fmt.Fprintf(&b, `<span style="display:inline-block;padding:4px 10px;border-radius:999px;background:%s;color:%s;font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;">%s</span>`+"\n", sev.Soft, sev.Color, html.EscapeString(sev.label(lang)))
 	fmt.Fprintf(&b, `<h1 style="margin:14px 0 0 0;font-size:20px;line-height:1.3;font-weight:700;color:#101828;">%s</h1>`+"\n", html.EscapeString(title))
 	b.WriteString("</td></tr>\n")
 	if facts := emailFacts(n); len(facts) > 0 {
@@ -649,7 +669,7 @@ func renderEmailHTML(n Notification) string {
 	}
 	if reasons := emailReasons(n); len(reasons) > 0 {
 		b.WriteString(`<tr><td style="padding:18px 28px 0 28px;">` + "\n")
-		b.WriteString(`<h2 style="margin:0;font-size:13px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#667085;">Motivos</h2>` + "\n")
+		b.WriteString(`<h2 style="margin:0;font-size:13px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#667085;">` + i18n.Pick(lang, "Motivos", "Reasons") + `</h2>` + "\n")
 		b.WriteString(`<ul style="margin:8px 0 0 0;padding-left:20px;color:#1d2939;font-size:14px;line-height:1.6;">` + "\n")
 		for _, r := range reasons {
 			fmt.Fprintf(&b, `<li style="margin:0 0 6px 0;">%s</li>`+"\n", html.EscapeString(r))
@@ -666,13 +686,13 @@ func renderEmailHTML(n Notification) string {
 	if link := strings.TrimSpace(n.IncidentURL); link != "" {
 		if ValidateHTTPURL(link) == nil {
 			b.WriteString(`<tr><td style="padding:22px 28px 4px 28px;">` + "\n")
-			fmt.Fprintf(&b, `<a href="%s" style="display:inline-block;padding:10px 18px;border-radius:8px;background:#175cd3;color:#ffffff;font-size:14px;font-weight:600;text-decoration:none;">Abrir en la consola</a>`+"\n", html.EscapeString(link))
+			fmt.Fprintf(&b, `<a href="%s" style="display:inline-block;padding:10px 18px;border-radius:8px;background:#175cd3;color:#ffffff;font-size:14px;font-weight:600;text-decoration:none;">%s</a>`+"\n", html.EscapeString(link), i18n.Pick(lang, "Abrir en la consola", "Open in console"))
 			b.WriteString("</td></tr>\n")
 		} else {
 			fmt.Fprintf(&b, `<tr><td style="padding:18px 28px 0 28px;color:#475467;font-size:13px;line-height:1.5;word-break:break-all;">%s</td></tr>`+"\n", html.EscapeString(link))
 		}
 	}
-	b.WriteString(`<tr><td style="padding:20px 28px 24px 28px;border-top:1px solid #eaecf0;color:#667085;font-size:12px;line-height:1.5;">SQL Audit · notificación automática</td></tr>` + "\n")
+	b.WriteString(`<tr><td style="padding:20px 28px 24px 28px;border-top:1px solid #eaecf0;color:#667085;font-size:12px;line-height:1.5;">` + i18n.Pick(lang, "SQL Audit · notificación automática", "SQL Audit · automatic notification") + `</td></tr>` + "\n")
 	b.WriteString("</table>\n</td></tr></table>\n</body>\n</html>\n")
 	return b.String()
 }
@@ -750,9 +770,15 @@ func (e *EmailNotifier) send(ctx context.Context, n Notification) (int, error) {
 	})
 }
 
-// SendTestEmail sends a short Spanish test message to the comma-separated
-// addresses in to using cfg.
+// SendTestEmail sends a short test message in the language from SQLAUDIT_LANG
+// to the comma-separated addresses in to using cfg.
 func SendTestEmail(ctx context.Context, cfg SMTPConfig, to string) error {
+	return SendTestEmailLang(ctx, cfg, to, i18n.FromEnv())
+}
+
+// SendTestEmailLang sends a short test message in lang to the comma-separated
+// addresses in to using cfg.
+func SendTestEmailLang(ctx context.Context, cfg SMTPConfig, to string, lang i18n.Lang) error {
 	recipients, err := parseEmailTargets(to)
 	if err != nil {
 		return err
@@ -761,9 +787,11 @@ func SendTestEmail(ctx context.Context, cfg SMTPConfig, to string) error {
 		var b strings.Builder
 		fmt.Fprintf(&b, "From: %s\r\n", sanitizeLine(from))
 		fmt.Fprintf(&b, "To: %s\r\n", strings.Join(recipients, ", "))
-		b.WriteString("Subject: [SQL Audit] Correo de prueba\r\n")
+		b.WriteString("Subject: [SQL Audit] " + i18n.Pick(lang, "Correo de prueba", "Test email") + "\r\n")
 		b.WriteString("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n")
-		b.WriteString("Este es un correo de prueba de SQL Audit. Si lo recibiste, la configuración SMTP es correcta.\r\n")
+		b.WriteString(i18n.Pick(lang,
+			"Este es un correo de prueba de SQL Audit. Si lo recibiste, la configuración SMTP es correcta.",
+			"This is a test email from SQL Audit. If you received it, the SMTP configuration is correct.") + "\r\n")
 		return []byte(b.String())
 	})
 }

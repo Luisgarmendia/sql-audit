@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sqlaudit/control-plane/internal/health"
+	"github.com/sqlaudit/control-plane/internal/i18n"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
 
@@ -96,9 +97,9 @@ type agentsHealthSummary struct {
 }
 
 // agentHealth evaluates one agent's reported audits at the given time.
-func agentHealth(a store.Agent, audits []store.AuditHealth, now time.Time, in *driftInputs) agentHealthResponse {
+func agentHealth(a store.Agent, audits []store.AuditHealth, now time.Time, in *driftInputs, lang i18n.Lang) agentHealthResponse {
 	spec := health.NewSpecInput(in.specs, in.categories, a)
-	res := health.Evaluate(audits, a.LastSeenAt, now, spec)
+	res := health.EvaluateLang(lang, audits, a.LastSeenAt, now, spec)
 	out := agentHealthResponse{
 		Status:  res.Status,
 		Reasons: make([]healthReasonResponse, 0, len(res.Reasons)),

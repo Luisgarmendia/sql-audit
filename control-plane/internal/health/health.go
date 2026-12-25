@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sqlaudit/control-plane/internal/i18n"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
 
@@ -66,17 +67,23 @@ type Result struct {
 }
 
 // Evaluate computes the agent status from its reported audits and the time of
-// its last heartbeat (zero when it never sent one). Lag is only judged while
-// the agent is online (within OnlineWindow: an offline agent cannot have fresh
-// data). A heartbeat older than OfflineThreshold is critical (agent_offline,
-// listed first). spec, when not nil, adds the configuration drift reasons (nil:
-// the agent never sent its audit specifications, no drift reason). No audits and no heartbeat means the agent never reported:
-// unknown.
+// its last heartbeat (zero when it never sent one). Its messages are Spanish;
+// use EvaluateLang to select a language. Lag is only judged while the agent is
+// online (within OnlineWindow: an offline agent cannot have fresh data). A
+// heartbeat older than OfflineThreshold is critical (agent_offline, listed
+// first). spec, when not nil, adds the configuration drift reasons (nil: the
+// agent never sent its audit specifications, no drift reason). No audits and no
+// heartbeat means the agent never reported: unknown.
 func Evaluate(audits []store.AuditHealth, lastSeen, now time.Time, spec *SpecInput) Result {
+	return EvaluateLang(i18n.ES, audits, lastSeen, now, spec)
+}
+
+// EvaluateLang is Evaluate with operator messages in lang.
+func EvaluateLang(lang i18n.Lang, audits []store.AuditHealth, lastSeen, now time.Time, spec *SpecInput) Result {
 	online := !lastSeen.IsZero() && now.Sub(lastSeen) <= OnlineWindow
 	silent := !lastSeen.IsZero() && now.Sub(lastSeen) > OfflineThreshold
 	if len(audits) == 0 && !silent {
-		return Result{Status: StatusUnknown, Reasons: []Reason{{Code: CodeNoData, Message: "sin datos de salud"}}}
+		return Result{Status: StatusUnknown, Reasons: []Reason{{Code: CodeNoData, Message: i18n.Pick(lang, "sin datos de salud", "no health data")}}}
 	}
 	res := Result{Status: StatusOK}
 	var ranks []int
@@ -88,7 +95,10 @@ func Evaluate(audits []store.AuditHealth, lastSeen, now time.Time, spec *SpecInp
 		}
 	}
 	if silent {
-		add(StatusCritical, Reason{CodeAgentOffline, fmt.Sprintf("Agente sin reportar desde hace %d min", int(now.Sub(lastSeen)/time.Minute)), ""})
+		mins := int(now.Sub(lastSeen) / time.Minute)
+		add(StatusCritical, Reason{CodeAgentOffline, i18n.Pick(lang,
+			fmt.Sprintf("Agente sin reportar desde hace %d min", mins),
+			fmt.Sprintf("Agent not reporting for %d min", mins)), ""})
 	}
 	for _, a := range audits {
 		name := a.AuditName
@@ -97,12 +107,16 @@ func Evaluate(audits []store.AuditHealth, lastSeen, now time.Time, spec *SpecInp
 		}
 		switch {
 		case a.Enabled != nil && !*a.Enabled:
-			add(StatusCritical, Reason{CodeAuditDisabled, fmt.Sprintf("La auditoría «%s» está deshabilitada", name), a.Path})
+			add(StatusCritical, Reason{CodeAuditDisabled, i18n.Pick(lang,
+				fmt.Sprintf("La auditoría «%s» está deshabilitada", name),
+				fmt.Sprintf("Audit \"%s\" is disabled", name)), a.Path})
 		case a.StatusDesc != nil && !strings.EqualFold(*a.StatusDesc, "STARTED"):
-			add(StatusCritical, Reason{CodeAuditStopped, fmt.Sprintf("La auditoría «%s» no está iniciada (estado %s)", name, *a.StatusDesc), a.Path})
+			add(StatusCritical, Reason{CodeAuditStopped, i18n.Pick(lang,
+				fmt.Sprintf("La auditoría «%s» no está iniciada (estado %s)", name, *a.StatusDesc),
+				fmt.Sprintf("Audit \"%s\" is not started (status %s)", name, *a.StatusDesc)), a.Path})
 		}
 		if (a.LastErrorCode != nil && *a.LastErrorCode != 0) || (a.LastErrorMessage != nil && *a.LastErrorMessage != "") {
-			add(StatusCritical, Reason{CodeReadError, "Error al leer los archivos de auditoría" + errorDetail(a), a.Path})
+			add(StatusCritical, Reason{CodeReadError, i18n.Pick(lang, "Error al leer los archivos de auditoría", "Error reading audit files") + errorDetail(lang, a), a.Path})
 		}
 		if a.DegradedMessage != nil && *a.DegradedMessage != "" {
 			add(StatusWarn, Reason{CodeExclusionsDegraded, *a.DegradedMessage, a.Path})
@@ -112,14 +126,17 @@ func Evaluate(audits []store.AuditHealth, lastSeen, now time.Time, spec *SpecInp
 			if *a.LagSeconds > lagCriticalSeconds {
 				st = StatusCritical
 			}
-			add(st, Reason{CodeLag, fmt.Sprintf("Sin eventos nuevos hace %d min", *a.LagSeconds/60), a.Path})
+			d := *a.LagSeconds / 60
+			add(st, Reason{CodeLag, i18n.Pick(lang,
+				fmt.Sprintf("Sin eventos nuevos hace %d min", d),
+				fmt.Sprintf("No new events for %d min", d)), a.Path})
 		}
 		if a.DiskFreeBytes != nil && *a.DiskFreeBytes < diskWarnBytes {
 			st := StatusWarn
 			if *a.DiskFreeBytes < diskCriticalBytes {
 				st = StatusCritical
 			}
-			add(st, Reason{CodeDiskLow, "Poco espacio en disco: " + diskDetail(a), a.Path})
+			add(st, Reason{CodeDiskLow, i18n.Pick(lang, "Poco espacio en disco: ", "Low disk space: ") + diskDetail(lang, a), a.Path})
 		}
 	}
 	// Coverage uses the last known values of the most recently active audit path,
@@ -154,16 +171,16 @@ func Evaluate(audits []store.AuditHealth, lastSeen, now time.Time, spec *SpecInp
 				if hasLag {
 					switch {
 					case lag >= window:
-						add(StatusCritical, Reason{CodeCoverageExceeded, coverageMessage(window, lag, true, estimated), cov.Path})
+						add(StatusCritical, Reason{CodeCoverageExceeded, coverageMessage(lang, window, lag, true, estimated), cov.Path})
 					case lag*2 >= window:
-						add(StatusWarn, Reason{CodeCoverageAtRisk, coverageMessage(window, lag, false, estimated), cov.Path})
+						add(StatusWarn, Reason{CodeCoverageAtRisk, coverageMessage(lang, window, lag, false, estimated), cov.Path})
 					}
 				}
 			}
 		}
 	}
 	if spec != nil {
-		for _, f := range driftFindings(*spec, len(audits) > 0) {
+		for _, f := range driftFindings(lang, *spec, len(audits) > 0) {
 			add(f.status, f.reason)
 		}
 	}
@@ -220,16 +237,18 @@ func coverageWindow(elapsed time.Duration, totalBytes, maxFileSize, maxRollover 
 	return elapsed, false
 }
 
-func coverageMessage(window, lag time.Duration, exceeded, estimated bool) string {
-	prefix := "Cobertura de auditoría"
+func coverageMessage(lang i18n.Lang, window, lag time.Duration, exceeded, estimated bool) string {
+	prefix := i18n.Pick(lang, "Cobertura de auditoría", "Audit coverage")
 	if estimated {
-		prefix = "Cobertura estimada de auditoría"
+		prefix = i18n.Pick(lang, "Cobertura estimada de auditoría", "Estimated audit coverage")
 	}
-	base := fmt.Sprintf("%s: ~%.1f h; el agente está atrasado %.1f h", prefix, window.Hours(), lag.Hours())
+	base := i18n.Pick(lang,
+		fmt.Sprintf("%s: ~%.1f h; el agente está atrasado %.1f h", prefix, window.Hours(), lag.Hours()),
+		fmt.Sprintf("%s: ~%.1f h; the agent is lagging %.1f h", prefix, window.Hours(), lag.Hours()))
 	if exceeded {
-		return base + " (los archivos de auditoría pueden estar rotando y perdiéndose)"
+		return base + i18n.Pick(lang, " (los archivos de auditoría pueden estar rotando y perdiéndose)", " (audit files may be rolling over and being lost)")
 	}
-	return base + " (riesgo de perder eventos antes de leerlos)"
+	return base + i18n.Pick(lang, " (riesgo de perder eventos antes de leerlos)", " (risk of losing events before reading them)")
 }
 
 func rank(status string) int {
@@ -242,10 +261,12 @@ func rank(status string) int {
 	return 0
 }
 
-func errorDetail(a store.AuditHealth) string {
+func errorDetail(lang i18n.Lang, a store.AuditHealth) string {
 	var parts []string
 	if a.LastErrorCode != nil {
-		parts = append(parts, fmt.Sprintf("código %d", *a.LastErrorCode))
+		parts = append(parts, i18n.Pick(lang,
+			fmt.Sprintf("código %d", *a.LastErrorCode),
+			fmt.Sprintf("code %d", *a.LastErrorCode)))
 	}
 	if a.LastErrorMessage != nil && *a.LastErrorMessage != "" {
 		parts = append(parts, *a.LastErrorMessage)
@@ -257,9 +278,11 @@ func errorDetail(a store.AuditHealth) string {
 }
 
 // diskDetail formats the free space, with its percentage only when the total is known.
-func diskDetail(a store.AuditHealth) string {
+func diskDetail(lang i18n.Lang, a store.AuditHealth) string {
 	free := float64(*a.DiskFreeBytes) / (1 << 30)
-	s := fmt.Sprintf("%.1f GB libres", free)
+	s := i18n.Pick(lang,
+		fmt.Sprintf("%.1f GB libres", free),
+		fmt.Sprintf("%.1f GB free", free))
 	if a.DiskTotalBytes != nil && *a.DiskTotalBytes > 0 {
 		s += fmt.Sprintf(" (%d %%)", *a.DiskFreeBytes*100 / *a.DiskTotalBytes)
 	}
