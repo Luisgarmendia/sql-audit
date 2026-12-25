@@ -14,7 +14,7 @@
 
   let { instances = [], now = Date.now(), refreshToken = 0 } = $props();
 
-  const zone = knownZone(platformZone.zone || "America/Tegucigalpa");
+  let zone = $derived(knownZone(platformZone.zone || "America/Tegucigalpa"));
   let viewer = $derived(isViewer());
 
   let windows = $state(null);
