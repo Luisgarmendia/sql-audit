@@ -289,6 +289,22 @@ CA, keys, admin token and stored settings) in place; like any unattended
 install it uses the installer defaults for the service arguments unless they
 are passed on the command line.
 
+When the update is requested from the desktop console on Windows, the console
+starts a hidden helper from the installed sibling `sqlaudit-tui.exe` in the
+user's interactive session immediately before sending `POST /api/update/apply`.
+The `/quiet` installer still closes `sql-audit-desktop.exe`; the helper waits
+for the old console to exit (at most 90 seconds), then for the running
+`sqlaudit-platform-setup*` installer (or a desktop executable modified at or
+after the helper started) to finish (at most 10 minutes), and then reopens the
+console in the user session once. If the old console is still alive at the
+deadline, if neither an installer nor an executable update is observed (for
+example the user closed the console manually), or if the helper cannot be
+started, nothing is reopened; starting the helper is best effort and never
+blocks or cancels the apply request. Updates started from the web console or
+the CLI do not launch the helper, so on Windows they still replace the host
+binaries after closing the desktop console without reopening it; start the
+console again from the Start Menu once the update completes.
+
 On Linux (any non-Windows host) `POST /api/update/apply` downloads the host's `controld` tarball
 into the same `update-staging-*` directory, verifies its sha256 against the signed descriptor
 and stops there: nothing is launched, because replacing a running service binary is done by

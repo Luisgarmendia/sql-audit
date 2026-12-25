@@ -13,6 +13,7 @@ pub mod format;
 pub mod inputs;
 pub mod ldap;
 pub mod logging;
+pub mod relaunch_after_update;
 pub mod smtp;
 pub mod text_edit;
 

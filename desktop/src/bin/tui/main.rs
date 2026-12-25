@@ -29,6 +29,7 @@ use app::{MainState, MainTask, NavCounts, Screen};
 use connection::{ConnectionEvent, ConnectionForm, ProbeStatus};
 use screens::audit::Osc52Support;
 use sql_audit_desktop::api::{self, Overview, TlsConfig};
+use sql_audit_desktop::relaunch_after_update;
 
 type Tui = Terminal<CrosstermBackend<Stdout>>;
 
@@ -73,6 +74,9 @@ fn start_options(cli: &profile::Cli) -> Result<StartOptions, String> {
 
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().collect();
+    if let Some(helper) = relaunch_after_update::parse_helper_args(&args)? {
+        return relaunch_after_update::run_helper(&helper);
+    }
     let cli = profile::parse_args(&args)?;
     if cli.help {
         print!("{}", automation::USAGE);
@@ -383,4 +387,62 @@ fn install_panic_hook() {
         );
         previous(info);
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| item.to_string()).collect()
+    }
+
+    #[test]
+    fn relaunch_flag_is_handled_before_profile_cli_parsing() {
+        let args = v(&[
+            "sqlaudit-tui.exe",
+            relaunch_after_update::RELAUNCH_FLAG,
+            "4321",
+            "C:\\Program Files\\SQL Audit Platform\\platform\\sql-audit-desktop.exe",
+            "1700000000000",
+        ]);
+        let helper = relaunch_after_update::parse_helper_args(&args)
+            .unwrap()
+            .expect("helper args");
+        assert_eq!(helper.old_pid, 4321);
+        assert_eq!(helper.started_unix_ms, 1_700_000_000_000);
+        // The normal CLI parser does not know the private flag.
+        assert!(profile::parse_args(&args).is_err());
+    }
+
+    #[test]
+    fn normal_tui_flags_are_never_treated_as_helper_mode() {
+        for args in [
+            v(&["sqlaudit-tui.exe", "--help"]),
+            v(&["sqlaudit-tui.exe", "--version"]),
+            v(&["sqlaudit-tui.exe", "--url", "http://cp:8080"]),
+            v(&["sqlaudit-tui.exe", "--check-config"]),
+            v(&["sqlaudit-tui.exe", "--print-config"]),
+        ] {
+            assert_eq!(
+                relaunch_after_update::parse_helper_args(&args).unwrap(),
+                None,
+                "{args:?}"
+            );
+            assert!(profile::parse_args(&args).is_ok(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn invalid_helper_args_fail_instead_of_falling_back_to_cli() {
+        let args = v(&[
+            "sqlaudit-tui.exe",
+            relaunch_after_update::RELAUNCH_FLAG,
+            "not-a-pid",
+            "C:\\desktop.exe",
+            "1000",
+        ]);
+        assert!(relaunch_after_update::parse_helper_args(&args).is_err());
+        assert!(profile::parse_args(&args).is_err());
+    }
 }

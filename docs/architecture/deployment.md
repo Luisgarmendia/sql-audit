@@ -107,7 +107,9 @@ The payload contains `controld.exe`, `sql-audit-desktop.exe`, `sqlaudit-tui.exe`
 `control-plane/internal/packhost/packhost.go` `EntryNames`, `Collect`). `sqlaudit-tui.exe` is
 the keyboard-only terminal triage panel for the console API
 ([tui-panel.md](../operations/tui-panel.md)), installed next to `sql-audit-desktop.exe`; a
-running instance can block uninstall of the install directory. The setup stub accepts `/quiet`, `/installdir=<dir>`, `/datadir=<dir>`,
+running instance can block uninstall of the install directory. The same binary is the
+hidden helper a desktop-initiated Windows host update starts to reopen the console in the
+user session after the installer finishes ([apply a host update](../operations/release.md#apply-a-host-update)). The setup stub accepts `/quiet`, `/installdir=<dir>`, `/datadir=<dir>`,
 `/extract=<dir>`, `/uninstall`, `/keepdata` and `KEY=VALUE` overrides for `HTTP_ADDR`,
 `GRPC_ADDR`, `INSTALL_DIR`, `DATA_DIR`, `ADVERTISE_ADDR` and `LAUNCH`
 (`desktop/src/bin/platform_setup/args.rs`). A `/quiet` install runs
