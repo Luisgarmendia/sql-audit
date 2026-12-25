@@ -5,6 +5,49 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
 ## [Sin publicar]
 
+## [0.1.48] - 2026-12-25
+
+### Antes de actualizar
+
+- Haga una copia de seguridad.
+- El primer arranque migra la base de datos para esta versión (migración 0038: agrega la tabla de filas
+  por base). **No lo interrumpa.** Los lotes ya guardados no se pierden.
+- Para activar el interruptor, las categorías de la instancia deben incluir `dml` (la vista lo avisa;
+  no se activa sola). Al activarlo se agrega `admin` automáticamente.
+- El script por base lo ejecuta un administrador de SQL Server en la base elegida; el login del
+  agente no tiene permiso.
+- **Costo:** se genera un evento de lote por cada lote SQL de las sesiones cuya base actual es la
+  elegida, con la sentencia completa y los valores literales (incluye los `SET` de conexión y otras
+  aplicaciones). Borrar el interruptor no quita el grupo de auditoría del servidor hasta que el DBA
+  lo haga.
+- **Limitaciones medidas:** una sentencia que falla antes de ejecutarse no genera evento; un fallo
+  dentro del procedimiento llega como exitoso (el indicador es el permiso concedido); un lote largo
+  llega partido en varias filas que repiten el mismo conteo (se cuenta una vez).
+
+### Novedades
+
+- Filas reales y duración de cada consulta ligadas a la consulta: interruptor por base de datos
+  «Registrar filas y duración» (apagado por defecto) que genera un script para el DBA (se ejecuta
+  como administrador en esa base; idempotente).
+- En el detalle del SELECT/INSERT/UPDATE/DELETE/EXECUTE (y en la fila) se ve el bloque «Resultado de
+  la consulta»: filas devueltas/afectadas, duración y tablas tocadas en orden; si no se puede ligar
+  con seguridad dice «No se pudo determinar a qué lote corresponde» y nunca muestra números de otra
+  sesión.
+- Los lotes BATCH_COMPLETED/RPC_COMPLETED se guardan pero no se muestran como filas: hay un filtro
+  avanzado «incluir lotes (BATCH_COMPLETED)» apagado por defecto.
+
+### Mejoras
+
+- La alerta de lectura masiva cuenta cada lote una sola vez (aunque venga partido) y su incidente
+  muestra los accesos de la consulta, no el lote.
+- Las alertas de configuración y servidor ligado ya no saltan por el texto de un lote.
+
+### Correcciones
+
+- Tras la prueba en SQL Server 2022: el script por base se ejecuta en un solo lote; las consultas
+  SELECT se ligan a su propio lote (el más cercano por ventana de tiempo; empate = no determinado,
+  nunca otro lote).
+
 ## [0.1.47] - 2026-12-25
 
 ### Antes de actualizar
