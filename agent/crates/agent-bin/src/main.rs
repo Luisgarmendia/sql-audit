@@ -74,6 +74,9 @@ INSTALLED COMMAND (administrator terminal on Windows, sudo on Linux):
                                       foreground run, which the service does)
 
 FLAGS:
+    --lang es|en   language for operator and service messages; precedence: --lang >
+                   SQLAUDIT_LANG > agent.conf LANGUAGE > es; an invalid value is ignored
+                   (also accepted as --lang=es|en)
     --check        diagnose the setup (SQL Server, audit path, controld) and exit
     --discover-audits
                    print the SQL Server audits as JSON (audit_name, path, enabled,
@@ -92,11 +95,110 @@ FLAGS:
     -h, --help     show this help
 ";
 
+/// Command line with the global `--lang` option removed before dispatch.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct CommandLine {
+    lang: Option<String>,
+    args: Vec<String>,
+}
+
+/// Removes `--lang <value>` and `--lang=<value>`; a missing or invalid value never fails
+/// startup, it is ignored and falls through during resolution.
+fn split_lang_flag(args: &[String]) -> CommandLine {
+    let mut parsed = CommandLine::default();
+    let mut it = args.iter().peekable();
+    while let Some(arg) = it.next() {
+        if arg == "--lang" {
+            if it.peek().is_some_and(|value| !value.starts_with("--")) {
+                parsed.lang = it.next().cloned();
+            }
+        } else if let Some(value) = arg.strip_prefix("--lang=") {
+            parsed.lang = Some(value.to_string());
+        } else {
+            parsed.args.push(arg.clone());
+        }
+    }
+    parsed
+}
+
+/// Last value of `flag` in `args` (both `--flag value` and `--flag=value`).
+fn flag_value(args: &[String], flag: &str) -> Option<String> {
+    let mut found = None;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        if arg == flag {
+            if let Some(value) = it.next() {
+                found = Some(value.clone());
+            }
+        } else if let Some(value) = arg
+            .strip_prefix(flag)
+            .and_then(|rest| rest.strip_prefix('='))
+        {
+            found = Some(value.to_string());
+        }
+    }
+    found
+}
+
+/// Config file that may hold the saved language: `--config`/`--answers`, else
+/// `SQLAUDIT_CONFIG`, else for commands that load a config the adjacent `agent.conf`.
+fn config_path_for_language(
+    args: &[String],
+    exe_dir: Option<&std::path::Path>,
+    load_config: bool,
+) -> Option<std::path::PathBuf> {
+    let explicit = ["--config", "--answers"]
+        .into_iter()
+        .find_map(|flag| flag_value(args, flag))
+        .or_else(|| std::env::var("SQLAUDIT_CONFIG").ok())
+        .filter(|path| !path.trim().is_empty());
+    if let Some(path) = explicit {
+        return Some(std::path::PathBuf::from(path));
+    }
+    if !load_config {
+        return None;
+    }
+    let path = exe_dir?.join(config::DEFAULT_CONFIG_FILE);
+    path.is_file().then_some(path)
+}
+
+/// Language resolution for the main command line: flag > env > loaded config > `es`.
+fn resolve_command_language(
+    flag: Option<&str>,
+    env: Option<&str>,
+    config_path: Option<&std::path::Path>,
+) -> i18n::Lang {
+    let config = config_path.and_then(config::read_language);
+    i18n::resolve(flag, env, config.as_deref())
+}
+
+fn apply_language(flag: Option<&str>, args: &[String], load_config: bool) {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf));
+    let env = std::env::var("SQLAUDIT_LANG").ok();
+    let config = config_path_for_language(args, exe_dir.as_deref(), load_config);
+    i18n::set(resolve_command_language(
+        flag,
+        env.as_deref(),
+        config.as_deref(),
+    ));
+}
+
 fn main() -> Result<ExitCode> {
     // Keeps the version mark `install` looks for in installed binaries.
     std::hint::black_box(&command::VERSION_TAG);
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let command_line = split_lang_flag(&raw_args);
+    let args = command_line.args;
+    let lang = command_line.lang.as_deref();
     if std::env::current_exe().is_ok_and(|exe| command::is_launcher(&exe)) {
+        apply_language(lang, &args, true);
+        // The launcher may run the console in-process or delegate to the instance's agent:
+        // carry an explicit flag into the child through the env var it already understands.
+        if let Some(parsed) = lang.and_then(i18n::Lang::parse) {
+            std::env::set_var("SQLAUDIT_LANG", parsed.code());
+        }
         return command::launch(&args);
     }
     match args.first().map(String::as_str) {
@@ -108,15 +210,47 @@ fn main() -> Result<ExitCode> {
             println!("{}", agent_core::VERSION);
             Ok(ExitCode::SUCCESS)
         }
-        Some("console") => console::run(&args[1..]),
-        Some("command") => command::run(&args[1..]),
-        Some("config") => confedit::run(&args[1..]),
-        Some(sub @ ("check" | "discover")) => run_foreground(flag_form(sub, &args[1..])),
-        Some("service") => service::run(args[1..].to_vec()),
-        Some("install") => install::install(&args[1..]),
-        Some("uninstall") => install::uninstall(&args[1..]),
-        Some("status") => install::status(&args[1..]),
-        _ => run_foreground(args),
+        Some("console") => {
+            // The console keeps its own `--lang` parser and config lookup; forward the
+            // global flag so it resolves the same way.
+            let mut console_args = args[1..].to_vec();
+            if let Some(value) = lang {
+                console_args.extend(["--lang".to_string(), value.to_string()]);
+            }
+            console::run(&console_args)
+        }
+        Some("command") => {
+            apply_language(lang, &args, false);
+            command::run(&args[1..])
+        }
+        Some("config") => {
+            apply_language(lang, &args, true);
+            confedit::run(&args[1..])
+        }
+        Some(sub @ ("check" | "discover")) => {
+            apply_language(lang, &args, true);
+            run_foreground(flag_form(sub, &args[1..]))
+        }
+        Some("service") => {
+            apply_language(lang, &args, true);
+            service::run(args[1..].to_vec())
+        }
+        Some("install") => {
+            apply_language(lang, &args, true);
+            install::install(&args[1..])
+        }
+        Some("uninstall") => {
+            apply_language(lang, &args, true);
+            install::uninstall(&args[1..])
+        }
+        Some("status") => {
+            apply_language(lang, &args, true);
+            install::status(&args[1..])
+        }
+        _ => {
+            apply_language(lang, &args, true);
+            run_foreground(args)
+        }
     }
 }
 
@@ -254,7 +388,16 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{flag_form, log_stream, LogStream};
+    use super::{
+        config_path_for_language, flag_form, log_stream, resolve_command_language, split_lang_flag,
+        LogStream,
+    };
+    use crate::i18n::Lang;
+    use std::path::Path;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(ToString::to_string).collect()
+    }
 
     #[test]
     fn check_and_discover_subcommands_map_to_their_flags() {
@@ -270,5 +413,63 @@ mod tests {
     fn discovery_logs_go_to_stderr_so_stdout_stays_json() {
         assert_eq!(log_stream(true), LogStream::Stderr);
         assert_eq!(log_stream(false), LogStream::Stdout);
+    }
+
+    #[test]
+    fn global_lang_flag_is_removed_and_missing_or_invalid_values_are_ignored() {
+        let parsed = split_lang_flag(&s(&["--lang", "en", "status", "--instance", "a"]));
+        assert_eq!(parsed.lang.as_deref(), Some("en"));
+        assert_eq!(parsed.args, s(&["status", "--instance", "a"]));
+        let parsed = split_lang_flag(&s(&["install", "--lang=es", "--config", "x"]));
+        assert_eq!(parsed.lang.as_deref(), Some("es"));
+        assert_eq!(parsed.args, s(&["install", "--config", "x"]));
+        let parsed = split_lang_flag(&s(&["config", "show", "--lang", "fr"]));
+        assert_eq!(parsed.lang.as_deref(), Some("fr"));
+        assert_eq!(parsed.args, s(&["config", "show"]));
+        let parsed = split_lang_flag(&s(&["status", "--lang"]));
+        assert_eq!(parsed.lang, None);
+        assert_eq!(parsed.args, s(&["status"]));
+        let parsed = split_lang_flag(&s(&["--lang", "--config", "x"]));
+        assert_eq!(parsed.lang, None);
+        assert_eq!(parsed.args, s(&["--config", "x"]));
+        let parsed = split_lang_flag(&s(&["--lang=en", "--lang", "es"]));
+        assert_eq!(parsed.lang.as_deref(), Some("es"));
+    }
+
+    #[test]
+    fn operator_language_prefers_flag_then_env_then_config_and_ignores_invalid() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent.conf");
+        std::fs::write(&path, "INSTANCE_ID=prod-1\nLANGUAGE=en\n").unwrap();
+        assert_eq!(resolve_command_language(None, None, Some(&path)), Lang::En);
+        assert_eq!(
+            resolve_command_language(Some("es"), None, Some(&path)),
+            Lang::Es
+        );
+        assert_eq!(
+            resolve_command_language(None, Some("es"), Some(&path)),
+            Lang::Es
+        );
+        assert_eq!(
+            resolve_command_language(Some("fr"), Some("es"), Some(&path)),
+            Lang::Es
+        );
+        assert_eq!(
+            resolve_command_language(None, Some("fr"), Some(&path)),
+            Lang::En
+        );
+        assert_eq!(
+            resolve_command_language(None, None, Some(Path::new("/missing/agent.conf"))),
+            Lang::Es
+        );
+        assert_eq!(resolve_command_language(None, None, None), Lang::Es);
+        assert_eq!(
+            config_path_for_language(&s(&["install", "--answers", "a.conf"]), None, true),
+            Some(Path::new("a.conf").to_path_buf())
+        );
+        assert_eq!(
+            config_path_for_language(&s(&["--config=x.conf", "status"]), None, true),
+            Some(Path::new("x.conf").to_path_buf())
+        );
     }
 }

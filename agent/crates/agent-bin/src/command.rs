@@ -12,6 +12,7 @@
 // The Windows-only halves (PATH, shortcut) are compiled and tested everywhere.
 #![allow(dead_code)]
 
+use crate::i18n;
 use crate::plan;
 use crate::platform;
 use crate::safefs;
@@ -22,16 +23,29 @@ use std::process::{Command, ExitCode};
 
 /// File name (without `.exe`) under which the binary acts as the command.
 pub const NAME: &str = "sqlaudit-agent";
-/// Name of the Windows Start menu entry.
-pub const SHORTCUT_FILE: &str = "SQL Audit - Consola del agente.lnk";
+/// Name of the Windows Start menu entry in the active language.
+pub fn shortcut_file() -> &'static str {
+    i18n::t("command.shortcut_file")
+}
 
-const NEEDS_PRIVILEGES: &str = if cfg!(windows) {
-    "Este comando necesita una terminal de administrador: abra PowerShell o Símbolo del sistema \
-     con «Ejecutar como administrador» y repítalo."
-} else {
-    "Este comando necesita privilegios de administrador: repítalo con sudo \
-     (por ejemplo: sudo sqlaudit-agent console)."
-};
+/// Value for `Path::join` that resolves the shortcut file name in the active language.
+pub struct ShortcutFile;
+
+impl AsRef<Path> for ShortcutFile {
+    fn as_ref(&self) -> &Path {
+        Path::new(shortcut_file())
+    }
+}
+
+/// Name of the Windows Start menu entry.
+pub const SHORTCUT_FILE: ShortcutFile = ShortcutFile;
+
+fn create_failed(error: &anyhow::Error) -> String {
+    i18n::t_fmt(
+        "command.create_failed",
+        &[("name", NAME), ("error", &format!("{error:#}"))],
+    )
+}
 
 /// Where the command lives on this host.
 pub struct Layout {
@@ -112,7 +126,15 @@ pub fn instances_from(
 fn listing(instances: &[Instance]) -> String {
     instances
         .iter()
-        .map(|i| format!("  {}  (servicio {})\n", i.id, i.service))
+        .map(|i| {
+            format!(
+                "{}\n",
+                i18n::t_fmt(
+                    "command.listing",
+                    &[("id", i.id.as_str()), ("service", i.service.as_str())]
+                )
+            )
+        })
         .collect()
 }
 
@@ -122,20 +144,19 @@ pub fn pick<'a>(
     wanted: Option<&str>,
 ) -> std::result::Result<&'a Instance, String> {
     if instances.is_empty() {
-        return Err("No hay ningún agente instalado en este equipo.".to_string());
+        return Err(i18n::t("command.no_agents").to_string());
     }
     match wanted {
         Some(id) => instances.iter().find(|i| i.id == id).ok_or_else(|| {
-            format!(
-                "No existe la instancia «{id}». Instancias instaladas:\n{}",
-                listing(instances)
+            i18n::t_fmt(
+                "command.unknown_instance",
+                &[("id", id), ("listing", &listing(instances))],
             )
         }),
         None if instances.len() == 1 => Ok(&instances[0]),
-        None => Err(format!(
-            "Hay varias instancias instaladas; indique cuál con \
-             sqlaudit-agent --instance <id> <subcomando>:\n{}",
-            listing(instances)
+        None => Err(i18n::t_fmt(
+            "command.several_instances",
+            &[("listing", &listing(instances))],
         )),
     }
 }
@@ -148,7 +169,7 @@ pub fn launcher_args(args: &[String]) -> Result<(Option<String>, Vec<String>)> {
         let id = args
             .get(1)
             .filter(|v| !v.trim().is_empty())
-            .context("falta el id después de --instance")?;
+            .context(i18n::t("command.missing_instance_id"))?;
         return Ok((Some(id.clone()), args[2..].to_vec()));
     }
     let wanted = args
@@ -219,22 +240,28 @@ fn copy_command(source: &Path, exe: &Path) -> Result<()> {
 pub fn install(layout: &Layout, source: &Path, host: &dyn Host) -> Vec<String> {
     let mut warnings = Vec::new();
     if let Err(e) = copy_command(source, &layout.exe) {
-        warnings.push(format!("no se pudo crear el comando {NAME}: {e:#}"));
+        warnings.push(create_failed(&e));
     }
     if !layout.exe.is_file() {
         return warnings;
     }
     if let Some(dir) = &layout.own_dir {
         if let Err(e) = host.add_to_path(&dir.to_string_lossy()) {
-            warnings.push(format!(
-                "no se pudo añadir {} al PATH: {e:#}",
-                dir.display()
+            let dir = dir.display().to_string();
+            let error = format!("{e:#}");
+            warnings.push(i18n::t_fmt(
+                "command.add_to_path_failed",
+                &[("dir", &dir), ("error", &error)],
             ));
         }
     }
     if let Some(lnk) = &layout.shortcut {
         if let Err(e) = host.create_shortcut(lnk, &layout.exe) {
-            warnings.push(format!("no se pudo crear el acceso directo: {e:#}"));
+            let error = format!("{e:#}");
+            warnings.push(i18n::t_fmt(
+                "command.create_shortcut_failed",
+                &[("error", &error)],
+            ));
         }
     }
     warnings
@@ -252,7 +279,12 @@ pub fn remove(layout: &Layout, host: &dyn Host) -> Vec<String> {
     let mut warnings = Vec::new();
     if let Some(lnk) = &layout.shortcut {
         if let Err(e) = remove_if_present(lnk) {
-            warnings.push(format!("no se pudo borrar {}: {e}", lnk.display()));
+            let path = lnk.display().to_string();
+            let error = format!("{e}");
+            warnings.push(i18n::t_fmt(
+                "command.delete_failed",
+                &[("path", &path), ("error", &error)],
+            ));
         }
     }
     // The platform installer puts sqlaudit-tui in the same folder.
@@ -267,9 +299,11 @@ pub fn remove(layout: &Layout, host: &dyn Host) -> Vec<String> {
     });
     if let Some(dir) = layout.own_dir.as_ref().filter(|_| !shared) {
         if let Err(e) = host.remove_from_path(&dir.to_string_lossy()) {
-            warnings.push(format!(
-                "no se pudo quitar {} del PATH: {e:#}",
-                dir.display()
+            let dir = dir.display().to_string();
+            let error = format!("{e:#}");
+            warnings.push(i18n::t_fmt(
+                "command.remove_from_path_failed",
+                &[("dir", &dir), ("error", &error)],
             ));
         }
     }
@@ -281,11 +315,21 @@ pub fn remove(layout: &Layout, host: &dyn Host) -> Vec<String> {
         // Windows: the command is the running process (console or uninstall through it).
         (Err(_), Some(dir)) => {
             if let Err(e) = host.delete_running(&layout.exe, dir) {
-                warnings.push(format!("no se pudo borrar {}: {e:#}", layout.exe.display()));
+                let path = layout.exe.display().to_string();
+                let error = format!("{e:#}");
+                warnings.push(i18n::t_fmt(
+                    "command.delete_failed",
+                    &[("path", &path), ("error", &error)],
+                ));
             }
         }
         (Err(e), None) => {
-            warnings.push(format!("no se pudo borrar {}: {e}", layout.exe.display()));
+            let path = layout.exe.display().to_string();
+            let error = format!("{e}");
+            warnings.push(i18n::t_fmt(
+                "command.delete_failed",
+                &[("path", &path), ("error", &error)],
+            ));
         }
     }
     warnings
@@ -297,18 +341,17 @@ pub fn install_system(source: &Path) -> Vec<String> {
         match installed_instances() {
             Ok(all) if !from_instance_dir(source, &all) => {}
             Ok(_) => {
-                return vec![format!(
-                    "el comando {NAME} no se crea desde la carpeta de una instancia (la \
-                     cuenta de servicio puede modificarla): ejecute `command install` desde el \
-                     paquete de la versión descargado y verificado"
+                return vec![i18n::t_fmt(
+                    "command.install_from_instance_dir",
+                    &[("name", NAME)],
                 )]
             }
-            Err(e) => return vec![format!("no se pudo crear el comando {NAME}: {e:#}")],
+            Err(e) => return vec![create_failed(&e)],
         }
     }
     match platform::command_layout() {
         Ok(layout) => install(&layout, source, &platform::CommandHost),
-        Err(e) => vec![format!("no se pudo crear el comando {NAME}: {e:#}")],
+        Err(e) => vec![create_failed(&e)],
     }
 }
 
@@ -317,7 +360,12 @@ pub fn install_system(source: &Path) -> Vec<String> {
 pub fn cleanup_system() -> Vec<String> {
     let none_left = platform::agent_services()
         .map(|s| instances_from(&s, |_| None).is_empty())
-        .map_err(|e| format!("no se pudo comprobar si quedan agentes: {e:#}"));
+        .map_err(|e| {
+            i18n::t_fmt(
+                "command.cleanup_check_failed",
+                &[("error", &format!("{e:#}"))],
+            )
+        });
     match (none_left, platform::command_layout()) {
         (Ok(true), Ok(layout)) => remove(&layout, &platform::CommandHost),
         (Ok(_), _) => Vec::new(),
@@ -365,12 +413,7 @@ pub fn own_args(
     wanted: Option<&str>,
     instances: &[Instance],
 ) -> std::result::Result<Vec<String>, String> {
-    let refused = || {
-        Err(format!(
-            "En Linux, {NAME} ejecuta console, status, check, discover, config, install y \
-             uninstall. El agente en sí lo ejecuta el servicio (systemctl status <unidad>)."
-        ))
-    };
+    let refused = || Err(i18n::t_fmt("command.own_refused", &[("name", NAME)]));
     let has = |flag: &str| rest.iter().any(|a| a == flag);
     let mut args = rest.to_vec();
     let Some(first) = args.first().cloned() else {
@@ -479,9 +522,11 @@ pub fn refuse_downgrade(installed: &Path, this: &str) -> Result<()> {
     };
     if version_key(&found) > version_key(this) && version_key(this).is_some() {
         bail!(
-            "el agente instalado es la versión {found} y este ejecutable es la {this}: no se \
-             instala una versión anterior sobre una más nueva. Instale desde el paquete de la \
-             versión {found} o posterior."
+            "{}",
+            i18n::t_fmt(
+                "command.downgrade_refused",
+                &[("found", found.as_str()), ("this", this)],
+            )
         );
     }
     Ok(())
@@ -493,18 +538,27 @@ pub fn version_notice(id: &str, installed: Option<&str>) -> Option<String> {
     if installed == Some(mine) {
         return None;
     }
-    let installed = installed.unwrap_or("anterior (sin marca de versión)");
-    Some(format!(
-        "Aviso: el comando {NAME} es la versión {mine} y el agente de la instancia «{id}» es la \
-         {installed}. Para actualizar el comando, descargue el paquete de la versión del agente, \
-         compruébelo con sha256sum -c y ejecute desde él: sudo ./agent-bin command install"
+    let installed = installed.unwrap_or(i18n::t("command.installed_unknown"));
+    Some(i18n::t_fmt(
+        "command.version_notice",
+        &[
+            ("name", NAME),
+            ("mine", mine),
+            ("id", id),
+            ("installed", installed),
+        ],
     ))
 }
 
 /// Entry point when started as `sqlaudit-agent`.
 pub fn launch(args: &[String]) -> Result<ExitCode> {
     if platform::require_privileges().is_err() {
-        eprintln!("{NEEDS_PRIVILEGES}");
+        let key = if cfg!(windows) {
+            "command.needs_privileges_windows"
+        } else {
+            "command.needs_privileges_unix"
+        };
+        eprintln!("{}", i18n::t(key));
         return Ok(ExitCode::FAILURE);
     }
     let (wanted, rest) = launcher_args(args)?;
@@ -569,7 +623,10 @@ fn run_own(mut args: Vec<String>) -> Result<ExitCode> {
                 .map(|i| i + 1)
                 .filter(|i| *i < args.len())
                 .context("missing value for --config")?;
-            eprintln!("Se usa una copia verificada de {}", args[at]);
+            eprintln!(
+                "{}",
+                i18n::t_fmt("command.verified_copy", &[("path", args[at].as_str())])
+            );
             let snapshot = safefs::Snapshot::take(Path::new(&args[at]))?;
             args[at] = snapshot.conf.to_string_lossy().into_owned();
             crate::run_foreground(crate::flag_form(&sub, &args[1..]))
@@ -603,8 +660,13 @@ fn delegate(exe: &Path, args: &[String]) -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::{use_lang, Lang, TestLang};
     use crate::path_entry::{path_with, path_without, registry_bytes, utf16};
     use std::cell::RefCell;
+
+    fn es() -> TestLang {
+        use_lang(Lang::Es)
+    }
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(ToString::to_string).collect()
@@ -665,6 +727,7 @@ mod tests {
 
     #[test]
     fn several_instances_are_listed_never_guessed() {
+        let _lang = es();
         let all = two();
         let message = pick(&all, None).unwrap_err();
         assert!(message.contains("--instance <id>"), "{message}");
@@ -840,6 +903,7 @@ mod tests {
 
     #[test]
     fn linux_runs_everything_itself_against_the_instance_files() {
+        let _lang = es();
         let all = two();
         let conf = |d: &str| {
             Path::new(d)
@@ -910,6 +974,7 @@ mod tests {
 
     #[test]
     fn a_newer_installed_agent_is_never_downgraded() {
+        let _lang = es();
         let dir = tempfile::tempdir().unwrap();
         let installed = dir.path().join("agent-bin");
         assert!(refuse_downgrade(&installed, "0.2.0").is_ok(), "new install");
@@ -971,6 +1036,7 @@ mod tests {
 
     #[test]
     fn a_version_difference_names_both_and_how_to_refresh() {
+        let _lang = es();
         assert_eq!(version_notice("a", Some(agent_core::VERSION)), None);
         let notice = version_notice("a", Some("999.0.0")).unwrap();
         assert!(
@@ -996,5 +1062,33 @@ mod tests {
         let source = dir.path().join("agent-bin");
         fs::write(&source, "v1").unwrap();
         assert_eq!(install(&layout, &source, &host).len(), 2);
+    }
+
+    #[test]
+    fn operator_messages_switch_to_english_without_spanish_leftovers() {
+        let _lang = use_lang(Lang::En);
+        let all = two();
+        let message = pick(&all, None).unwrap_err();
+        assert!(message.contains("Several instances"), "{message}");
+        assert!(!message.contains("instancias"), "{message}");
+        let unknown = pick(&all, Some("missing")).unwrap_err();
+        assert!(unknown.contains("does not exist"), "{unknown}");
+        assert!(pick(&[], None).unwrap_err().contains("no agent installed"));
+        let listed = listing(&all);
+        assert!(listed.contains("(service SqlAuditAgent$"), "{listed}");
+        assert!(!listed.contains("servicio"), "{listed}");
+        let shortcut = Path::new("menu").join(SHORTCUT_FILE);
+        assert_eq!(
+            shortcut.file_name().unwrap().to_string_lossy(),
+            "SQL Audit - Agent Console.lnk"
+        );
+        assert!(own_args(&s(&["bogus"]), None, &all)
+            .unwrap_err()
+            .contains("On Linux"));
+        let notice = version_notice("a", None).unwrap();
+        assert!(
+            notice.contains("Notice:") && notice.contains("older (no version marker)"),
+            "{notice}"
+        );
     }
 }

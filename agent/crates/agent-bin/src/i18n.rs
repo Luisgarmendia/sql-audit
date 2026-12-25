@@ -254,6 +254,113 @@ const ES: &[(&str, &str)] = &[
         "error.no_log",
         "no hay log disponible (¿el servicio está instalado? en Linux se lee con journalctl)",
     ),
+    (
+        "command.shortcut_file",
+        "SQL Audit - Consola del agente.lnk",
+    ),
+    (
+        "command.needs_privileges_windows",
+        "Este comando necesita una terminal de administrador: abra PowerShell o Símbolo del sistema con «Ejecutar como administrador» y repítalo.",
+    ),
+    (
+        "command.needs_privileges_unix",
+        "Este comando necesita privilegios de administrador: repítalo con sudo (por ejemplo: sudo sqlaudit-agent console).",
+    ),
+    ("command.listing", "  {id}  (servicio {service})"),
+    (
+        "command.no_agents",
+        "No hay ningún agente instalado en este equipo.",
+    ),
+    (
+        "command.unknown_instance",
+        "No existe la instancia «{id}». Instancias instaladas:\n{listing}",
+    ),
+    (
+        "command.several_instances",
+        "Hay varias instancias instaladas; indique cuál con sqlaudit-agent --instance <id> <subcomando>:\n{listing}",
+    ),
+    (
+        "command.missing_instance_id",
+        "falta el id después de --instance",
+    ),
+    (
+        "command.create_failed",
+        "no se pudo crear el comando {name}: {error}",
+    ),
+    (
+        "command.add_to_path_failed",
+        "no se pudo añadir {dir} al PATH: {error}",
+    ),
+    (
+        "command.create_shortcut_failed",
+        "no se pudo crear el acceso directo: {error}",
+    ),
+    ("command.delete_failed", "no se pudo borrar {path}: {error}"),
+    (
+        "command.remove_from_path_failed",
+        "no se pudo quitar {dir} del PATH: {error}",
+    ),
+    (
+        "command.install_from_instance_dir",
+        "el comando {name} no se crea desde la carpeta de una instancia (la cuenta de servicio puede modificarla): ejecute `command install` desde el paquete de la versión descargado y verificado",
+    ),
+    (
+        "command.cleanup_check_failed",
+        "no se pudo comprobar si quedan agentes: {error}",
+    ),
+    (
+        "command.own_refused",
+        "En Linux, {name} ejecuta console, status, check, discover, config, install y uninstall. El agente en sí lo ejecuta el servicio (systemctl status <unidad>).",
+    ),
+    (
+        "command.downgrade_refused",
+        "el agente instalado es la versión {found} y este ejecutable es la {this}: no se instala una versión anterior sobre una más nueva. Instale desde el paquete de la versión {found} o posterior.",
+    ),
+    (
+        "command.installed_unknown",
+        "anterior (sin marca de versión)",
+    ),
+    (
+        "command.version_notice",
+        "Aviso: el comando {name} es la versión {mine} y el agente de la instancia «{id}» es la {installed}. Para actualizar el comando, descargue el paquete de la versión del agente, compruébelo con sha256sum -c y ejecute desde él: sudo ./agent-bin command install",
+    ),
+    (
+        "command.verified_copy",
+        "Se usa una copia verificada de {path}",
+    ),
+    ("winacl.unreadable", "sin permisos que leer"),
+    (
+        "winacl.problem_unreadable",
+        "\n  - permisos ilegibles: {path}",
+    ),
+    (
+        "winacl.problem_owner",
+        "\n  - {sid} es propietario de {path}",
+    ),
+    (
+        "winacl.problem_writer",
+        "\n  - {sid} puede modificar {path}",
+    ),
+    (
+        "winacl.explain_footer",
+        "la ubicación del agente no es segura: además de Administradores y SYSTEM, otros pueden cambiar lo que se ejecuta:{problems}\nPara arreglarlo, mueva el agente a una carpeta bajo %ProgramFiles% (guarde agent.conf y los certificados, desinstale con --keep-data e instale de nuevo) o ejecute como administrador:\n  {fixes}",
+    ),
+    (
+        "winacl.update_warning",
+        "{explanation}\nLa actualización continúa, pero mientras no lo arregle el comando sqlaudit-agent (administrador) no ejecutará nada desde ahí.",
+    ),
+    (
+        "common.permissions_check_failed",
+        "no se pudieron comprobar los permisos: {error}",
+    ),
+    (
+        "common.permissions_check_failed_bare",
+        "no se pudieron comprobar los permisos",
+    ),
+    (
+        "install.nothing_installed",
+        "{why}\nNo se instaló nada.",
+    ),
 ];
 
 const EN: &[(&str, &str)] = &[
@@ -427,6 +534,113 @@ const EN: &[(&str, &str)] = &[
         "error.no_log",
         "no log available (is the service installed? on Linux it is read with journalctl)",
     ),
+    (
+        "command.shortcut_file",
+        "SQL Audit - Agent Console.lnk",
+    ),
+    (
+        "command.needs_privileges_windows",
+        "This command needs an administrator terminal: open PowerShell or Command Prompt with \"Run as administrator\" and repeat it.",
+    ),
+    (
+        "command.needs_privileges_unix",
+        "This command needs administrator privileges: repeat it with sudo (for example: sudo sqlaudit-agent console).",
+    ),
+    ("command.listing", "  {id}  (service {service})"),
+    (
+        "command.no_agents",
+        "There is no agent installed on this computer.",
+    ),
+    (
+        "command.unknown_instance",
+        "Instance \"{id}\" does not exist. Installed instances:\n{listing}",
+    ),
+    (
+        "command.several_instances",
+        "Several instances are installed; choose one with sqlaudit-agent --instance <id> <subcommand>:\n{listing}",
+    ),
+    (
+        "command.missing_instance_id",
+        "missing id after --instance",
+    ),
+    (
+        "command.create_failed",
+        "could not create the {name} command: {error}",
+    ),
+    (
+        "command.add_to_path_failed",
+        "could not add {dir} to PATH: {error}",
+    ),
+    (
+        "command.create_shortcut_failed",
+        "could not create the shortcut: {error}",
+    ),
+    ("command.delete_failed", "could not delete {path}: {error}"),
+    (
+        "command.remove_from_path_failed",
+        "could not remove {dir} from PATH: {error}",
+    ),
+    (
+        "command.install_from_instance_dir",
+        "the {name} command is not created from an instance folder (the service account can modify it): run `command install` from the downloaded, verified release package",
+    ),
+    (
+        "command.cleanup_check_failed",
+        "could not check whether any agents remain: {error}",
+    ),
+    (
+        "command.own_refused",
+        "On Linux, {name} runs console, status, check, discover, config, install and uninstall. The service itself runs the agent (systemctl status <unit>).",
+    ),
+    (
+        "command.downgrade_refused",
+        "the installed agent is version {found} and this executable is {this}: an older version is not installed over a newer one. Install from the {found} or later package.",
+    ),
+    (
+        "command.installed_unknown",
+        "older (no version marker)",
+    ),
+    (
+        "command.version_notice",
+        "Notice: the {name} command is version {mine} and the agent of instance \"{id}\" is {installed}. To update the command, download the agent version package, verify it with sha256sum -c and run from it: sudo ./agent-bin command install",
+    ),
+    (
+        "command.verified_copy",
+        "Using a verified copy of {path}",
+    ),
+    ("winacl.unreadable", "no readable permissions"),
+    (
+        "winacl.problem_unreadable",
+        "\n  - unreadable permissions: {path}",
+    ),
+    (
+        "winacl.problem_owner",
+        "\n  - {sid} owns {path}",
+    ),
+    (
+        "winacl.problem_writer",
+        "\n  - {sid} can modify {path}",
+    ),
+    (
+        "winacl.explain_footer",
+        "The agent location is not secure: besides Administrators and SYSTEM, others can change what runs:{problems}\nTo fix it, move the agent to a folder under %ProgramFiles% (keep agent.conf and the certificates, uninstall with --keep-data and install again) or run as administrator:\n  {fixes}",
+    ),
+    (
+        "winacl.update_warning",
+        "{explanation}\nThe update continues, but until this is fixed the sqlaudit-agent command (administrator) will not run anything from there.",
+    ),
+    (
+        "common.permissions_check_failed",
+        "could not check permissions: {error}",
+    ),
+    (
+        "common.permissions_check_failed_bare",
+        "could not check permissions",
+    ),
+    (
+        "install.nothing_installed",
+        "{why}\nNothing was installed.",
+    ),
 ];
 
 #[cfg(test)]
@@ -534,5 +748,28 @@ mod tests {
             "Invalid value: bad port"
         );
         assert_eq!(t("unknown.key"), "unknown.key");
+    }
+
+    #[test]
+    fn operator_cli_strings_are_spanish_by_default_and_english_when_selected() {
+        let _lang = use_lang(Lang::Es);
+        assert_eq!(
+            t("command.no_agents"),
+            "No hay ningún agente instalado en este equipo."
+        );
+        assert_eq!(
+            t_fmt("install.nothing_installed", &[("why", "denied")]),
+            "denied\nNo se instaló nada."
+        );
+        set(Lang::En);
+        assert_eq!(
+            t("command.no_agents"),
+            "There is no agent installed on this computer."
+        );
+        assert_eq!(
+            t_fmt("install.nothing_installed", &[("why", "denied")]),
+            "denied\nNothing was installed."
+        );
+        assert!(t("winacl.explain_footer").starts_with("The agent location"));
     }
 }

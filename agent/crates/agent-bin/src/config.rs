@@ -211,6 +211,14 @@ pub(crate) fn file_instance_id(values: &BTreeMap<String, String>) -> &str {
         .unwrap_or(DEFAULT_INSTANCE_ID)
 }
 
+/// Reads `LANGUAGE` from the config file at `path`; a missing, malformed or unreadable
+/// file yields `None` so language resolution never fails startup.
+pub fn read_language(path: &Path) -> Option<String> {
+    let text = crate::safefs::read_plain_text(path).ok()?;
+    let (values, _) = parse_conf(&text).ok()?;
+    values.get(LANGUAGE_KEY).cloned()
+}
+
 fn parse_value(raw: &str) -> String {
     let v = raw.trim();
     if let Some(rest) = v.strip_prefix('"') {

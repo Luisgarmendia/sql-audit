@@ -600,12 +600,21 @@ pub fn install(args: &[String]) -> Result<ExitCode> {
         }
         match platform::location_findings(&staging, None) {
             Ok(found) => match winacl::verdict(false, &found) {
-                Err(why) => bail!("{why}\nNo se instaló nada."),
+                Err(why) => bail!(
+                    "{}",
+                    crate::i18n::t_fmt("install.nothing_installed", &[("why", &why)])
+                ),
                 Ok(_) => Ok(()),
             },
             // Not knowing blocks nobody; the elevated command checks again.
             Err(e) => {
-                eprintln!("warning: no se pudieron comprobar los permisos: {e:#}");
+                eprintln!(
+                    "warning: {}",
+                    crate::i18n::t_fmt(
+                        "common.permissions_check_failed",
+                        &[("error", &format!("{e:#}"))]
+                    )
+                );
                 Ok(())
             }
         }
@@ -900,6 +909,28 @@ mod tests {
 
     fn s(args: &[&str]) -> Vec<String> {
         args.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn install_messages_are_spanish_by_default_and_english_when_selected() {
+        let _lang = crate::i18n::use_lang(crate::i18n::Lang::Es);
+        assert_eq!(
+            crate::i18n::t_fmt("install.nothing_installed", &[("why", "denied")]),
+            "denied\nNo se instaló nada."
+        );
+        assert_eq!(
+            crate::i18n::t_fmt("common.permissions_check_failed", &[("error", "boom")]),
+            "no se pudieron comprobar los permisos: boom"
+        );
+        crate::i18n::set(crate::i18n::Lang::En);
+        assert_eq!(
+            crate::i18n::t_fmt("install.nothing_installed", &[("why", "denied")]),
+            "denied\nNothing was installed."
+        );
+        assert_eq!(
+            crate::i18n::t_fmt("common.permissions_check_failed", &[("error", "boom")]),
+            "could not check permissions: boom"
+        );
     }
 
     #[test]

@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+use crate::i18n;
 use std::path::Path;
 
 /// SYSTEM, Administrators, TrustedInstaller and the CREATOR OWNER placeholder.
@@ -74,25 +75,34 @@ pub fn untrusted_writers(report: &str) -> Vec<Finding> {
         .filter(|l| !l.is_empty())
         .collect();
     if lines.is_empty() {
-        return vec![unreadable("sin permisos que leer")];
+        return vec![unreadable(i18n::t("winacl.unreadable"))];
     }
     lines.into_iter().filter_map(finding).collect()
 }
 
-/// What is unsafe and the exact commands that fix it, in plain Spanish.
+/// What is unsafe and the exact commands that fix it, in plain text.
 pub fn explain(findings: &[Finding]) -> String {
     let mut problems = String::new();
     let mut fixes: Vec<String> = Vec::new();
     for f in findings {
         let (path, sid) = (&f.path, &f.sid);
         let commands = if f.level == '?' {
-            problems.push_str(&format!("\n  - permisos ilegibles: {path}"));
+            problems.push_str(&i18n::t_fmt(
+                "winacl.problem_unreadable",
+                &[("path", path.as_str())],
+            ));
             Vec::new()
         } else if f.owner {
-            problems.push_str(&format!("\n  - {sid} es propietario de {path}"));
+            problems.push_str(&i18n::t_fmt(
+                "winacl.problem_owner",
+                &[("sid", sid.as_str()), ("path", path.as_str())],
+            ));
             vec![format!("icacls \"{path}\" /setowner *S-1-5-32-544")]
         } else {
-            problems.push_str(&format!("\n  - {sid} puede modificar {path}"));
+            problems.push_str(&i18n::t_fmt(
+                "winacl.problem_writer",
+                &[("sid", sid.as_str()), ("path", path.as_str())],
+            ));
             let read = if path.to_ascii_lowercase().ends_with(".exe") {
                 "RX"
             } else {
@@ -110,12 +120,10 @@ pub fn explain(findings: &[Finding]) -> String {
             }
         }
     }
-    format!(
-        "la ubicación del agente no es segura: además de Administradores y SYSTEM, otros \
-         pueden cambiar lo que se ejecuta:{problems}\nPara arreglarlo, mueva el agente a una \
-         carpeta bajo %ProgramFiles% (guarde agent.conf y los certificados, desinstale con \
-         --keep-data e instale de nuevo) o ejecute como administrador:\n  {}",
-        fixes.join("\n  ")
+    let fixes = fixes.join("\n  ");
+    i18n::t_fmt(
+        "winacl.explain_footer",
+        &[("problems", &problems), ("fixes", &fixes)],
     )
 }
 
@@ -125,10 +133,10 @@ pub fn verdict(existing: bool, findings: &[Finding]) -> Result<Option<String>, S
     if findings.is_empty() {
         Ok(None)
     } else if existing {
-        Ok(Some(format!(
-            "{}\nLa actualización continúa, pero mientras no lo arregle el comando \
-             sqlaudit-agent (administrador) no ejecutará nada desde ahí.",
-            explain(findings)
+        let explanation = explain(findings);
+        Ok(Some(i18n::t_fmt(
+            "winacl.update_warning",
+            &[("explanation", &explanation)],
         )))
     } else {
         Err(explain(findings))
@@ -139,7 +147,10 @@ pub fn verdict(existing: bool, findings: &[Finding]) -> Result<Option<String>, S
 pub fn location_warning(looked: anyhow::Result<Vec<Finding>>) -> Option<String> {
     match looked {
         Ok(findings) => verdict(true, &findings).ok().flatten(),
-        Err(e) => Some(format!("no se pudieron comprobar los permisos: {e:#}")),
+        Err(e) => Some(i18n::t_fmt(
+            "common.permissions_check_failed",
+            &[("error", &format!("{e:#}"))],
+        )),
     }
 }
 
@@ -187,7 +198,7 @@ pub fn findings(dir: &Path, file: Option<&Path>) -> anyhow::Result<Vec<Finding>>
     ]
     .map(String::from);
     let report = crate::install::run_checked(&exe.to_string_lossy(), &args)
-        .context("no se pudieron comprobar los permisos")?;
+        .context(i18n::t("common.permissions_check_failed_bare"))?;
     Ok(untrusted_writers(&report))
 }
 
@@ -218,6 +229,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn real_folders_are_judged_by_their_acl() {
+        let _lang = crate::i18n::use_lang(crate::i18n::Lang::Es);
         let user = tempfile::tempdir().unwrap();
         let error = require_admin_only(user.path(), None).unwrap_err();
         assert!(error.to_string().contains("puede modificar"), "{error:#}");
@@ -243,6 +255,7 @@ mod tests {
     /// says how to fix it; an upgrade goes on with that warning; a new install does not.
     #[test]
     fn a_file_owned_by_an_individual_administrator_never_blocks_an_upgrade() {
+        let _lang = crate::i18n::use_lang(crate::i18n::Lang::Es);
         let found = untrusted_writers(&format!("O|F|C:\\a b\\agent-bin.exe|{PERSON}"));
         assert_eq!(found.len(), 1);
         let text = explain(&found);
@@ -263,6 +276,7 @@ mod tests {
 
     #[test]
     fn a_parent_users_can_modify_is_explained_with_the_exact_commands() {
+        let _lang = crate::i18n::use_lang(crate::i18n::Lang::Es);
         let found = untrusted_writers(&format!("A|P|D:\\Agents|{USERS}|{MODIFY}"));
         assert!(verdict(true, &found).unwrap().is_some());
         let text = verdict(false, &found).unwrap_err();
@@ -296,5 +310,23 @@ mod tests {
             untrusted_writers("garbage").len() == 1,
             "unreadable is not trusted"
         );
+    }
+
+    #[test]
+    fn acl_explanations_switch_to_english_without_spanish_leftovers() {
+        let _lang = crate::i18n::use_lang(crate::i18n::Lang::En);
+        let found = untrusted_writers(&format!("A|P|D:\\Agents|{USERS}|{MODIFY}"));
+        let text = verdict(false, &found).unwrap_err();
+        assert!(text.contains("The agent location is not secure"), "{text}");
+        assert!(text.contains("can modify D:\\Agents"), "{text}");
+        assert!(
+            !text.contains("mueva") && !text.contains("permisos"),
+            "{text}"
+        );
+        let warning = verdict(true, &found).unwrap().unwrap();
+        assert!(warning.contains("The update continues"), "{warning}");
+        let err = location_warning(Err(anyhow::anyhow!("boom"))).unwrap();
+        assert!(err.contains("could not check permissions"), "{err}");
+        assert_eq!(untrusted_writers("")[0].path, "no readable permissions");
     }
 }
