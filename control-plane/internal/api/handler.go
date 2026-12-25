@@ -43,6 +43,7 @@ type Store interface {
 	ListAgentSpecState(ctx context.Context) (map[string]store.SpecState, error)
 	ListInstanceCategories(ctx context.Context) (map[string]string, error)
 	InstancesWithRowCounts(ctx context.Context) (map[string]bool, error)
+	GetInstance(ctx context.Context, id string) (store.InstanceRecord, error)
 	GetAgent(ctx context.Context, agentID string) (store.Agent, error)
 	SetAgentUpdateTarget(ctx context.Context, agentID, target string) error
 	ClearAgentUpdateTarget(ctx context.Context, agentID string) error
@@ -62,6 +63,7 @@ type Store interface {
 	LogStore
 	OrderStore
 	ReportStore
+	RowCountStore
 }
 
 type server struct {
@@ -295,6 +297,8 @@ func (s *server) routes() []route {
 		{"/api/session", s.handleSession, accessReadOnly},
 		{"/api/events", s.handleEvents, accessReadOnly},
 		{"/api/events/", s.handleEventByID, accessReadOnly},
+		{"/api/row-counts", s.handleRowCounts, accessReadOnly},
+		{"/api/row-counts/script", s.handleRowCountsScript, accessAdmin},
 		{"/api/instances", s.handleInstances, accessReadOnly},
 		{"/api/instances/", s.handleInstanceSub, accessInstances},
 		{"/api/databases", s.handleDatabases, accessReadOnly},
@@ -452,6 +456,11 @@ type eventResponse struct {
 	// SplitPart marks an event that is one part of a statement written as
 	// several audit events. It is computed for the event list endpoints.
 	SplitPart bool `json:"split_part"`
+	// QueryRows and QueryMs are the linked batch counts once per query, shown
+	// only for access events of databases with row counts enabled.
+	QueryRows     *int64 `json:"query_rows,omitempty"`
+	QueryMs       *int64 `json:"query_ms,omitempty"`
+	QueryUnlinked bool   `json:"query_unlinked,omitempty"`
 }
 
 func toEventResponse(e store.Event) eventResponse {
@@ -506,9 +515,38 @@ type eventDetailResponse struct {
 	Parts           []eventPartResponse `json:"parts"`
 	JoinedStatement string              `json:"joined_statement"`
 	// StatementIncomplete says the statement text is not known to be whole.
-	StatementIncomplete bool                `json:"statement_incomplete"`
-	MissingParts        []partRangeResponse `json:"missing_parts"`
-	MissingEnd          bool                `json:"missing_end"`
+	StatementIncomplete bool                 `json:"statement_incomplete"`
+	MissingParts        []partRangeResponse  `json:"missing_parts"`
+	MissingEnd          bool                 `json:"missing_end"`
+	QueryResult         *queryResultResponse `json:"query_result,omitempty"`
+}
+
+type queryResultResponse struct {
+	RowsReturned    *int64    `json:"rows_returned,omitempty"`
+	RowsAffected    *int64    `json:"rows_affected,omitempty"`
+	DurationMs      *int64    `json:"duration_ms,omitempty"`
+	Tables          *[]string `json:"tables,omitempty"`
+	BatchID         string    `json:"batch_id,omitempty"`
+	BatchOccurredAt string    `json:"batch_occurred_at,omitempty"`
+	Unlinked        string    `json:"unlinked,omitempty"`
+}
+
+func toQueryResultResponse(q *store.QueryResult) *queryResultResponse {
+	if q == nil {
+		return nil
+	}
+	if q.Unlinked != "" {
+		return &queryResultResponse{Unlinked: q.Unlinked}
+	}
+	rowsReturned, rowsAffected, duration := q.RowsReturned, q.RowsAffected, q.DurationMs
+	tables := q.Tables
+	if tables == nil {
+		tables = []string{}
+	}
+	return &queryResultResponse{
+		RowsReturned: &rowsReturned, RowsAffected: &rowsAffected, DurationMs: &duration,
+		Tables: &tables, BatchID: q.BatchID, BatchOccurredAt: formatTime(q.BatchOccurredAt),
+	}
 }
 
 // handleEvents serves GET /api/events. Filters: instance (instance_id),
@@ -539,7 +577,38 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
-	writeJSON(w, http.StatusOK, newEventsResponseWithSplit(evs, total, f, split))
+	items := newEventsResponseWithSplit(evs, total, f, split)
+	if err := s.annotateQueryResults(r.Context(), evs, items.Items); err != nil {
+		s.log.Error("annotate query results failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	writeJSON(w, http.StatusOK, items)
+}
+
+func (s *server) annotateQueryResults(ctx context.Context, evs []store.Event, items []eventResponse) error {
+	results, err := s.store.AnnotateEventQueryResults(ctx, evs)
+	if err != nil {
+		return err
+	}
+	for i := range items {
+		qr, ok := results[items[i].ID]
+		if !ok {
+			continue
+		}
+		if qr.Unlinked != "" {
+			items[i].QueryUnlinked = true
+			continue
+		}
+		rows := qr.RowsReturned
+		if qr.RowsAffected > rows {
+			rows = qr.RowsAffected
+		}
+		ms := qr.DurationMs
+		items[i].QueryRows = &rows
+		items[i].QueryMs = &ms
+	}
+	return nil
 }
 
 // parseEventFilter builds the filter and page of an events request from its
@@ -558,6 +627,15 @@ func parseEventFilter(q url.Values) (f store.EventFilter, msg string) {
 		ClientHost:     q.Get("client_host"),
 		Query:          q.Get("q"),
 		StatementQuery: q.Get("statement_q"),
+	}
+	if v := q.Get("include_batches"); v != "" {
+		switch v {
+		case "1":
+			f.IncludeBatches = true
+		case "0":
+		default:
+			return f, "include_batches must be 0 or 1"
+		}
 	}
 	if f.Category != "" && !validCategories[f.Category] {
 		return f, "unknown category"
@@ -658,6 +736,13 @@ func (s *server) handleEventByID(w http.ResponseWriter, r *http.Request) {
 	for _, p := range parts.Parts {
 		out.Parts = append(out.Parts, eventPartResponse{ID: p.ID, SequenceNo: p.SequenceNo, Statement: p.Statement, IsThis: p.IsThis})
 	}
+	qr, err := s.store.QueryResultForEvent(r.Context(), ev)
+	if err != nil {
+		s.log.Error("get event query result failed", "event_id", id, "error", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	out.QueryResult = toQueryResultResponse(qr)
 	writeJSON(w, http.StatusOK, out)
 }
 

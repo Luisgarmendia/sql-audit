@@ -101,7 +101,7 @@ the control plane re-stamps `received_at` in
 | `severity` | `string` | Severity label | Always `info` from the agent | `normalize` |
 | `session_id` | `string` | SQL Server session id | Decimal text, `""` when absent | `normalize` |
 | `sequence_no` | `uint64` | Ordering and dedup key within an instance | Starts at the cursor's sequence; incremented only for emitted events | `sqlserver_paging.rs:settle` |
-| `raw` | `string` | Original row as JSON | Object with `event_time` (`%Y-%m-%dT%H:%M:%S%.9f`), `action_id`, `class_type`, `succeeded`, `session_id`, `server_principal_name`, `database_name`, `schema_name`, `object_name`, `client_ip`, `statement` (untruncated), `additional_information`, `file_name`, `audit_file_offset`, `sequence_number`; when the server reports them, `sequence_group_id` (lowercase hex) and `connection_id` | `normalize` |
+| `raw` | `string` | Original row as JSON | Object with `event_time` (`%Y-%m-%dT%H:%M:%S%.9f`), `action_id`, `class_type`, `succeeded`, `session_id`, `server_principal_name`, `database_name`, `schema_name`, `object_name`, `client_ip`, `statement` (untruncated), `additional_information`, `file_name`, `audit_file_offset`, `sequence_number`; when the server reports them, `sequence_group_id` (lowercase hex), `connection_id`, `affected_rows`, `response_rows` and `duration_milliseconds` | `normalize` |
 | `application_name` | `optional string` | Client application | Absent when blank | `normalize` |
 | `statement` | `optional string` | Statement text | At most 12,000 UTF-8 bytes (a full record of 4,000 UTF-16 units), cut on a character boundary, never trimmed; ` [truncated]` appended only when cut; absent when the engine gave none | `normalize` (`truncate_statement`) |
 
@@ -247,6 +247,12 @@ SQL Server writes one long audit record as several rows that share
 only when they share that id; time, session and action are not enough.
 `connection_id` identifies the connection that ran the statement.
 
+**Observed on SQL Server 2022 (CU28, Linux):** `connection_id` is present and
+non-null in `sys.fn_get_audit_file`, unique per connection and stable across that
+connection's batches. `session_id` is reused across connections, so it cannot link
+them. The agent on this branch stores `connection_id` in `raw` (and
+`sequence_group_id` as lowercase hex), so the control plane uses it at read time.
+
 The agent reads a column only when the server's `sys.fn_get_audit_file` has it
 (probed on connect), so an absent or NULL value is omitted from `raw`, never an error.
 Microsoft's documentation of the function lists:
@@ -255,7 +261,34 @@ Microsoft's documentation of the function lists:
 | --- | --- |
 | `sequence_number` | every version |
 | `sequence_group_id` | SQL Server 2016 and later |
-| `connection_id` | Azure SQL Database and SQL Managed Instance only: do not count on it from a SQL Server instance |
+| `connection_id` | documented for Azure SQL Database and SQL Managed Instance only, but **present on SQL Server 2022**; the agent stores it in `raw` whenever the server returns it |
+
+### Row counts and the batch/access link
+
+`BATCH_COMPLETED` (category `admin`) and `RPC_COMPLETED` (category `dml`) arrive
+when a DBA adds `BATCH_COMPLETED_GROUP` to a database audit specification. Each
+carries the full batch/RPC statement (literals included), `affected_rows`,
+`response_rows` and `duration_milliseconds` in `raw`; object access events carry
+0 in both counts. A long batch split into several rows repeats the same counts in
+every row (same `sequence_group_id`), so counts are taken once per group and
+never summed.
+
+A batch belongs to the sessions whose current database is the toggled one;
+connect-time `SET`/`USE` batches and other applications also produce them (cost:
+one event per batch, full statement text). The control plane links an access
+event to a batch only by the rule verified on a live server: same `connection_id`
+**and** `database_name`, **next batch in file order** (`raw.file_name`,
+`audit_file_offset`, `sequence_number`), and access `event_time` in
+`[batch_end - duration_ms - 10 ms, batch_end]`. The splits of one batch count
+once; when no batch matches the link is `missing`, when more than one is a
+candidate it is `ambiguous`, and no number is shown (never another session's
+numbers). Tables come from the linked access events in order of access, not from
+the batch statement. The stored batch rows are hidden from event and incident
+lists by default (`include_batches=1` shows them for troubleshooting).
+
+The toggle lives in `row_counts_databases (instance_id, database_name,
+  enabled_at, enabled_by)` (`migrations/0038_row_counts_databases.sql`); enabling
+requires the instance to collect `dml` and adds `admin` to its categories.
 
 `id` and the unique index on `(instance_id, sequence_no)`
 (`control-plane/internal/store/migrations/0001_init.sql`); re-delivered events

@@ -438,8 +438,9 @@ func (s *Store) CountGroupsFrom(ctx context.Context, r AlarmRule, from, to time.
 	}
 	conds, args = notResolvedConds(r, conds, args)
 	args = append(args, minCount)
-	rows, err := s.db.QueryContext(ctx, "SELECT "+selected+", COUNT(*), MAX(occurred_at) FROM audit_events WHERE "+
-		strings.Join(conds, " AND ")+" GROUP BY "+grouped+" HAVING COUNT(*) >= ? ORDER BY "+grouped, args...)
+	countExpr := eventCountExpr(r)
+	rows, err := s.db.QueryContext(ctx, "SELECT "+selected+", "+countExpr+", MAX(occurred_at) FROM audit_events WHERE "+
+		strings.Join(conds, " AND ")+" GROUP BY "+grouped+" HAVING "+countExpr+" >= ? ORDER BY "+grouped, args...)
 	if err != nil {
 		return nil, fmt.Errorf("count groups of rule %s: %w", r.ID, err)
 	}
@@ -566,11 +567,22 @@ func (s *Store) queryRuleEvents(ctx context.Context, r AlarmRule, from, to time.
 	}
 	where := "WHERE " + strings.Join(conds, " AND ")
 	var total int64
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events `+where, args...).Scan(&total); err != nil {
+	countExpr := eventCountExpr(r)
+	if err := s.db.QueryRowContext(ctx, `SELECT `+countExpr+` FROM audit_events `+where, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count preview alarm rule events: %w", err)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+eventColumns+` FROM audit_events `+where+
-		` ORDER BY occurred_at DESC, sequence_no DESC LIMIT ?`, append(args, limit)...)
+	query := `SELECT ` + eventColumns + ` FROM audit_events ` + where +
+		` ORDER BY occurred_at DESC, sequence_no DESC LIMIT ?`
+	queryArgs := append(append([]any{}, args...), limit)
+	if r.RowsOver != nil {
+		// One sample per logical batch (split parts count once).
+		query = `SELECT ` + eventColumns + ` FROM audit_events WHERE rowid IN (
+			SELECT MIN(rowid) FROM audit_events ` + where + `
+			GROUP BY CASE WHEN json_valid(raw) THEN COALESCE(NULLIF(json_extract(raw, '$.sequence_group_id'), ''), id) ELSE id END)
+			ORDER BY occurred_at DESC, sequence_no DESC LIMIT ?`
+		queryArgs = append(append([]any{}, args...), limit)
+	}
+	rows, err := s.db.QueryContext(ctx, query, queryArgs...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("query preview alarm rule events: %w", err)
 	}
@@ -608,7 +620,7 @@ func (s *Store) PreviewAlarmRule(ctx context.Context, r AlarmRule, rng string, n
 			return AlarmPreview{}, fmt.Errorf("preview alarm rule: %w", err)
 		}
 	}
-	totalWhere, totalArgs := eventConditions(EventFilter{From: from, To: to}, false)
+	totalWhere, totalArgs := eventConditions(EventFilter{From: from, To: to, IncludeBatches: true}, false)
 	var total int64
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events `+totalWhere, totalArgs...).Scan(&total); err != nil {
 		return AlarmPreview{}, fmt.Errorf("preview alarm rule total: %w", err)
@@ -637,8 +649,9 @@ func (s *Store) previewAlarmGroups(ctx context.Context, r AlarmRule, from, to ti
 	}
 	where := strings.Join(conds, " AND ")
 	groupArgs := append(append([]any{}, args...), alarmPreviewGroupLimit)
-	rows, err := s.db.QueryContext(ctx, "SELECT "+selected+", COUNT(*), MAX(occurred_at) FROM audit_events WHERE "+
-		where+" GROUP BY "+grouped+" ORDER BY COUNT(*) DESC, "+grouped+" LIMIT ?", groupArgs...)
+	countExpr := eventCountExpr(r)
+	rows, err := s.db.QueryContext(ctx, "SELECT "+selected+", "+countExpr+", MAX(occurred_at) FROM audit_events WHERE "+
+		where+" GROUP BY "+grouped+" ORDER BY "+countExpr+" DESC, "+grouped+" LIMIT ?", groupArgs...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("preview alarm rule groups: %w", err)
 	}
@@ -674,7 +687,7 @@ func (s *Store) previewAlarmGroups(ctx context.Context, r AlarmRule, from, to ti
 	var breaching int
 	countArgs := append(append([]any{}, args...), r.Threshold)
 	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM (SELECT 1 FROM audit_events WHERE "+where+
-		" GROUP BY "+grouped+" HAVING COUNT(*) >= ?) AS breaching_groups", countArgs...).Scan(&breaching); err != nil {
+		" GROUP BY "+grouped+" HAVING "+countExpr+" >= ?) AS breaching_groups", countArgs...).Scan(&breaching); err != nil {
 		return nil, 0, fmt.Errorf("preview alarm rule breaching groups: %w", err)
 	}
 	return out, breaching, nil

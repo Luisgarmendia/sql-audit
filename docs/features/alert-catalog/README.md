@@ -89,6 +89,11 @@ All windows are 600 s, except `bfok`, `offhours`, `newhost` and `massread`: 3600
 | `newhost` | successful `LOGIN_SUCCEEDED` with `first_seen` 7 days | principal, client host | 1 | login |
 | `massread` (offered only with [row counts](#row-counts)) | successful events with `rows_over` 10000 | principal, instance | 1 | admin, dml |
 
+The `config` and `linked` templates also exclude the actions
+`BATCH_COMPLETED`, `SENSITIVE_BATCH_COMPLETED` and `RPC_COMPLETED` from their
+filter, so a batch statement that only mentions `sp_configure` or
+`sp_addlinkedserver` cannot fire them.
+
 ## Rule conditions
 
 Two optional fields of any alarm rule, on top of its filter. Consoles get them
@@ -199,18 +204,29 @@ load:
 | `RPC_COMPLETED` | same group | rows of the call (measured with a parameterised SELECT) | rows returned |
 
 So on SQL Server the counts exist only with that group, and belong to a whole
-batch or RPC call, not to one statement or table. To feed `massread`, an
-administrator adds it to the server specification:
+batch or RPC call, not to one statement or table. Counts are enabled per
+database through the console toggle (`GET/PUT /api/row-counts`, admin for PUT,
+viewer for GET); enabling requires the instance to collect `dml` (else 409/400
+naming dml) and adds `admin` to its categories. `GET /api/row-counts/script`
+returns the idempotent T-SQL the DBA runs in the target database: `USE [db]`,
+reuse the database audit specification bound to `SqlAuditPlatform` or create
+`SqlAuditPlatform_DB`, switch it `WITH (STATE = OFF)`, add
+`BATCH_COMPLETED_GROUP` only when missing and switch it `WITH (STATE = ON)`.
+The product agent login lacks `ALTER ANY DATABASE AUDIT` so a DBA must run it;
+disabling the toggle removes only the platform row and the SQL group stays until
+the DBA removes it.
 
-```sql
-ALTER SERVER AUDIT SPECIFICATION [SqlAuditPlatform_Server] WITH (STATE = OFF);
-ALTER SERVER AUDIT SPECIFICATION [SqlAuditPlatform_Server] ADD (BATCH_COMPLETED_GROUP);
-ALTER SERVER AUDIT SPECIFICATION [SqlAuditPlatform_Server] WITH (STATE = ON);
-```
-
-It records **every batch and call of every session**, so event volume grows a
-lot. Those events carry the batch text, so `config` and `linked`, which match
-words in admin statements, can also match a batch that only mentions them.
+**Cost:** it records one event per batch and one per RPC call of every session
+whose current database is the toggled one, including connect-time `SET`/`USE`
+batches and other applications; the statement keeps the full text with literal
+values. `BATCH_COMPLETED` is category `admin` and `RPC_COMPLETED` category `dml`.
+A long batch split into rows sharing `sequence_group_id` repeats the counts in
+every row: they are taken once per group, never summed. The action exclusion
+`not_in: [BATCH_COMPLETED, SENSITIVE_BATCH_COMPLETED, RPC_COMPLETED]` in the
+`config` and `linked` templates keeps batch text that only mentions
+`sp_configure` or `sp_addlinkedserver` from firing them. Batch rows stay stored
+but are hidden from event and incident lists by default (`include_batches=1`
+shows them for troubleshooting); `raw` counts feed `rows_over`.
 
 **`massread` is offered only when it can work:** it is absent from
 `GET /api/alarm-templates`, and preview and activate answer 404 `alarm template
@@ -218,15 +234,21 @@ not found`, until some instance has sent a count above zero. An active rule
 stays listed. Where it is listed, `coverage_gaps` carries
 `missing_data: ["row_counts"]` for each instance that has sent none, and
 `missing_categories` for one not collecting `admin` (`BATCH_COMPLETED`) or `dml`
-(`RPC_COMPLETED`).
+(`RPC_COMPLETED`). It counts each batch once per `sequence_group_id` and
+`rows_over` compares the real `affected_rows`/`response_rows`; a massread
+incident stores the batch events but its related events list (and breakdown)
+show the access events linked to those batches, never batch rows, and its
+`event_count` follows that view. The link rule and ambiguity are documented in
+[audit ingestion](../audit-ingestion/README.md#row-counts).
 
 Not confirmed: SQL Server 2019 and Windows. Microsoft's column documentation
-lists both columns for Azure only, which the observation above contradicts for
-2022.
+lists `connection_id` for Azure only, which the observation above contradicts
+for SQL Server 2022 (present and non-null, stored in `raw`).
 
 Storage: two partial indexes holding only events with a count above zero, so
 they stay empty on a server that sends none; `raw` is parsed only when it names
-a `_rows` key.
+a `_rows` key. The per-database toggle is `row_counts_databases`
+(`instance_id`, `database_name`, `enabled_at`, `enabled_by`, migration 0038).
 
 ### Late events
 

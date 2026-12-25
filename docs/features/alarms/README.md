@@ -47,6 +47,9 @@ is `control-plane/internal/api/alarms.go` (routes registered at
 - An incident exposes its related events, a breakdown and a CSV export,
   computed on demand with the engine's own conditions
   (`control-plane/internal/store/incident_events.go`; endpoints in [HTTP API](../../api/http.md)).
+  Batch/RPC_COMPLETED rows are hidden from ordinary incident views; a `rows_over`
+  (massread) incident lists the access events linked to its batches instead of
+  the batch rows and its `event_count` follows that view.
 - An incident records who acknowledged and resolved it and when (the session
   display name, `token de administrador` for the admin token, `sistema` for the
   engine's auto-resolve) and carries team notes of up to 2000 characters added

@@ -226,6 +226,58 @@ Failure handling:
   (`ingest.Server.ReportInventory`, `store.ReplaceInventory`); any error or an
   incomplete stream leaves the previous snapshot untouched.
 
+## Row counts link (read time)
+
+Row counts are not a separate ingestion path: SQL Server writes
+`BATCH_COMPLETED` / `RPC_COMPLETED` rows (same audit files), the agent stores
+them with `connection_id`, `affected_rows`, `response_rows`,
+`duration_milliseconds`, `file_name`, `audit_file_offset`, `sequence_number` and
+`sequence_group_id` in `raw`, and the control plane computes the link when an
+event is read.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant UI as Event list / detail
+    participant API as controld API
+    participant DB as Store
+    UI->>API: GET /api/events (default hides batches)
+    API->>DB: QueryEvents (hidden action filter)
+    API->>DB: AnnotateEventQueryResults(page)
+    DB->>DB: load batches for enabled databases, same connection_id + database_name
+    DB->>DB: next batch in file order; access time in [batch_end - duration - 10 ms, batch_end]
+    alt unique batch
+        DB-->>API: rows_returned, rows_affected, duration_ms
+        API-->>UI: query_rows, query_ms
+    else none or more than one candidate
+        DB-->>API: unlinked missing | ambiguous
+        API-->>UI: query_unlinked: true (no number)
+    end
+    UI->>API: GET /api/events/{id}
+    API->>DB: QueryResultForEvent
+    DB->>DB: linked access events of that batch -> tables in access order
+    API-->>UI: query_result {rows_returned, rows_affected, duration_ms, tables, batch_id, batch_occurred_at}
+```
+
+- Only access events of a database with row counts enabled get the derived
+  fields. A database without the toggle has neither `query_rows`/`query_ms` nor
+  `query_unlinked`, and the detail has no `query_result`.
+- A split batch (rows sharing `sequence_group_id`) is one batch: its repeated
+  counts are read once, never summed. `tables` are the linked access events'
+  `schema.name` in order of access, never derived from the batch text.
+- The link is rejected (`missing`) when no batch matches; more than one remaining
+  candidate is `ambiguous`. `session_id` is never used (reused across
+  connections) and a different connection's numbers are never shown.
+- BATCH_COMPLETED_GROUP records every batch/RPC call of sessions whose current
+  database is the toggled one, including connect-time `SET`/`USE` batches and
+  other applications, and keeps the full statement with literals. Batch rows are
+  hidden from event and incident lists by default (`include_batches=1` shows
+  them for troubleshooting) and stay stored as the alert source.
+- For a `rows_over` (massread) rule, split batch parts count once per
+  `sequence_group_id`; the incident stores the batch rows but its related events
+  and breakdown list the access events linked to those batches, and its event
+  count follows that view.
+
 ## Certificate renewal
 
 Renewal runs inside an established session, at most once per 24-25 h, when the

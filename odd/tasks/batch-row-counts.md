@@ -31,10 +31,10 @@ For the version after 0.1.43.
 
 ## Tasks
 
-- T1 control plane: migration 0038, row-counts store/API/script, event list hiding + include_batches, derived link in list and detail, massread adjustments, config/linked filters, docs, tests. Route: Go writer.
-- T2 web + desktop UI per S6/contract. Route: web writer and desktop writer after T1.
-- T3 Independent verifier.
-- T4 Notes, CI, publish v0.1.48.
+- [x] T1 control plane: migration 0038, row-counts store/API/script, event list hiding + include_batches, derived link in list and detail, massread adjustments, config/linked filters, docs, tests. Route: Go writer.
+- [ ] T2 web + desktop UI per S6/contract. Route: web writer and desktop writer after T1.
+- [ ] T3 Independent verifier.
+- [ ] T4 Notes, CI, publish v0.1.48.
 
 
 ## Log

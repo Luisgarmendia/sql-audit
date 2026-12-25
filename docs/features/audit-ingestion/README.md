@@ -51,6 +51,10 @@ The shared wire contract is documented in [the gRPC audit API](../../api/grpc-au
   the mTLS identity, validates each event, writes batches of 500 in one
   transaction with duplicate tolerance, and returns `ReportSummary`
   (`control-plane/internal/ingest/ingest.go:Server.ReportEvents`).
+- **Stores row counts per database**: `BATCH_COMPLETED` / `RPC_COMPLETED`
+  events keep the real counts and batch text in `raw`; the control plane links
+  them to access events at read time for databases enabled in
+  `row_counts_databases` (see [Row counts](#row-counts)).
 - **Keeps the session current**: `Heartbeat` every 30 s
   (`agent/crates/agent-core/src/client.rs:HEARTBEAT_INTERVAL`), `FetchConfig`
   for exclusion rules every 60 s (`ingest.go:configRefreshSeconds`, clamped by
@@ -69,6 +73,8 @@ Use cases:
   files) (`agent/crates/agent-core/src/exclusions.rs:build_predicates`).
 - An operator sees the database inventory after the agent's next 6-hour cycle
   (`docs/features/inventory-tracking/`).
+- An administrator turns on row counts for a database, runs the generated
+  script and sees the real rows and duration linked to each access event.
 - An agent whose certificate approaches expiry renews it over its existing
   connection (see [states](states.md) and [flows](flows.md)).
 
@@ -158,6 +164,36 @@ flowchart TB
   (`control-plane/internal/api/handler.go:isAgentOnline`).
 - `CONTROLD_ADDR` must match the address `controld` advertises; both defaults
   and their overrides are in [Configuration](../../operations/config.md).
+
+## Row counts
+
+`GET/PUT /api/row-counts` toggles row counts per database (`row_counts_databases`);
+`GET /api/row-counts/script` returns the idempotent T-SQL the DBA runs in the
+target database (`USE [db]`, reuse the specification bound to
+`SqlAuditPlatform` or create `SqlAuditPlatform_DB`, `STATE = OFF`, add
+`BATCH_COMPLETED_GROUP` only when missing, `STATE = ON`). Enabling requires the
+instance to collect `dml` (access events and `RPC_COMPLETED` need it; dml is not
+added automatically because it audits all DML of every database) and adds
+`admin` (needed for `BATCH_COMPLETED`). The SQL group stays if the toggle is
+disabled until the DBA removes it.
+
+**Cost:** BATCH_COMPLETED_GROUP records one event per batch and one per RPC call
+for every session whose current database is the toggled one, including
+connect-time `SET`/`USE` batches and other applications; the statement keeps
+the full text with literal values.
+
+**Link limits:** access events have no link by `session_id` (it is reused across
+connections); the read-time link uses the verified rule: same `connection_id`
+and `database_name`, next batch in file order (`raw.file_name`,
+`audit_file_offset`, `sequence_number`), and access time in
+`[batch_end - duration_ms - 10 ms, batch_end]`. Split batches share
+`sequence_group_id` and repeat the counts: they count once, never sum. Tables are
+taken from the linked access events (`schema.name`, in order of access), not
+from the batch statement. If no batch matches (`missing`) or more than one is a
+candidate (`ambiguous`), the console shows `No se pudo determinar a qué lote
+corresponde` and never another session's numbers. Batch/RPC_COMPLETED rows stay
+stored but are hidden from event and incident lists by default
+(`include_batches=1` shows them for troubleshooting).
 
 ## Open questions
 

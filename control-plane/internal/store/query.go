@@ -76,6 +76,9 @@ type EventFilter struct {
 	ftsStatementMatch string
 	// StatementQuery matches words of the statement text.
 	StatementQuery string
+	// IncludeBatches opts the event list into showing BATCH/RPC_COMPLETED rows;
+	// they are hidden by default.
+	IncludeBatches bool
 	Limit          int
 	Offset         int
 }
@@ -193,6 +196,9 @@ func eventConditions(f EventFilter, scopeOnly bool) (string, []any) {
 		conds = append(conds, "occurred_at < ?")
 		args = append(args, f.To.UTC().Format(timeLayout))
 	}
+	if !f.IncludeBatches {
+		conds = append(conds, hiddenActionsCond)
+	}
 	if len(conds) == 0 {
 		return "", args
 	}
@@ -293,7 +299,7 @@ func (s *Store) ListInstances(ctx context.Context) ([]Instance, error) {
 		FROM instances i
 		LEFT JOIN (
 			SELECT instance_id, COUNT(*) AS n, MAX(occurred_at) AS last_at
-			FROM audit_events GROUP BY instance_id
+			FROM audit_events WHERE `+hiddenActionsCond+` GROUP BY instance_id
 		) ev ON ev.instance_id = i.id
 		LEFT JOIN agents ag ON ag.id = (
 			SELECT a2.id FROM agents a2 WHERE a2.instance_id = i.id
@@ -352,7 +358,7 @@ type Database struct {
 // An empty instanceID does not filter by instance.
 func (s *Store) ListDatabases(ctx context.Context, instanceID string) ([]Database, error) {
 	query := `SELECT instance_id, database_name, COUNT(*), MAX(occurred_at)
-		FROM audit_events WHERE database_name IS NOT NULL`
+		FROM audit_events WHERE database_name IS NOT NULL AND ` + hiddenActionsCond
 	var args []any
 	if instanceID != "" {
 		query += ` AND instance_id = ?`

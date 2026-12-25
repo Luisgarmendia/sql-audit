@@ -148,12 +148,13 @@ header when it is wrong (`requireGET`, `handler.go:294`; `methodNotAllowed`,
 | `statement_q` | words of the statement text: word-prefix match (words ANDed) via the FTS5 index when `search_index_state` is `ready` and the text has only letters, digits and spaces; otherwise case-insensitive substring. Unlike `statement`, which is an exact match |
 | `success` | `true` or `false` |
 | `from`, `to` | RFC3339 timestamps |
+| `include_batches` | `1` shows `BATCH_COMPLETED`/`RPC_COMPLETED` (and sensitive variants) rows for troubleshooting; `0` or absent hides them (default). A value other than `0` or `1` is 400 `include_batches must be 0 or 1` |
 | `limit` | positive integer, clamped to `store.MaxEventLimit` |
 | `offset` | non-negative integer |
 
 Validation errors are 400 with these exact messages: `unknown category`,
 `success must be true or false`, `from must be RFC3339`, `to must be RFC3339`,
-`limit must be a positive integer`, `offset must be a non-negative integer`
+`include_batches must be 0 or 1`, `limit must be a positive integer`, `offset must be a non-negative integer`
 (`handler.go:handleEvents`).
 
 The response is `{"items": [...], "total": n, "limit": n, "offset": n}`
@@ -168,6 +169,21 @@ is only populated on the event list endpoints (`GET /api/events` and
 `GET /api/incidents/{id}/events`); other `eventResponse` payloads carry
 `false`. Timestamps are UTC RFC3339Nano (`handler.go:469`).
 
+`BATCH_COMPLETED`, `SENSITIVE_BATCH_COMPLETED`, `RPC_COMPLETED` and
+`SENSITIVE_RPC_COMPLETED` rows are hidden from `/api/events`, overview,
+database and instance counts, dashboard counts, reports, followed-table and
+incident event/breakdown lists by default; totals always match the visible
+rows. `/api/events?include_batches=1` (and the archive consult events endpoint,
+which shares the parser) shows them for troubleshooting. Hidden batches never
+reduce the totals of other filters.
+
+Access events of a database with row counts enabled also carry the derived
+link once per query: `query_rows` (the larger of rows returned and rows
+affected) and `query_ms` when linked to a unique batch, or `query_unlinked:
+true` when no batch matches or the link is ambiguous. A database without row
+counts enabled carries neither field. See
+[Row counts](#row-counts).
+
 `GET /api/events/{id}` returns one `eventDetailResponse`: the `eventResponse`
 fields plus the additive `parts` and `joined_statement`, reconstructed at read
 time from the stored events (`EventParts`, `control-plane/internal/store/event_parts.go`).
@@ -181,6 +197,49 @@ text come from `raw.statement` when present, so events whose column an older age
 cut show the whole text. It is 404
 `{"error":"event not found"}` when the ID is unknown (`handler.go:458`), and 404
 `{"error":"not found"}` for an empty or nested ID (`handler.go:451-455`).
+
+For an access event of a database with row counts enabled the detail also
+carries `query_result`: `{rows_returned, rows_affected, duration_ms, tables,
+batch_id, batch_occurred_at}`. `tables` are the `schema.name` values of the
+linked access events in order of access (never repeated per table), and the
+counts belong once to the whole batch/RPC call. When no batch matches or more
+than one is a candidate, it is `{"unlinked": "missing"|"ambiguous"}` and no
+number is shown. A database without row counts enabled has no `query_result`.
+A batch event requested directly (or via `include_batches=1`) also returns its
+`query_result` with the counts and linked tables.
+
+#### Row counts
+
+| Method | Path | Access | Handler |
+|---|---|---|---|
+| GET | `/api/row-counts` | read-only (viewer) | `row_counts.go` `handleRowCounts` |
+| PUT | `/api/row-counts` | admin only | `row_counts.go` `handleRowCounts` |
+| GET | `/api/row-counts/script` | admin only | `row_counts.go` `handleRowCountsScript` |
+
+`GET /api/row-counts` returns `{"items":[{instance_id, database_name,
+  enabled, enabled_at, script_applied, last_batch_at}]}` ordered by instance
+  and database. Only enabled rows exist (disabling removes the row).
+  `script_applied` is true when at least one batch/RPC_COMPLETED event of that
+  database has arrived since `enabled_at`; `last_batch_at` is the newest of
+  those, or `null`.
+
+`PUT /api/row-counts` takes `{"instance_id": "...", "database_name": "...",
+"enabled": true|false}` (`application/json`, unknown fields rejected). Enabling
+requires `dml` in the instance categories (else 409 `dml category is required
+before enabling row counts: enable dml first`) and adds `admin` to the stored
+categories (kept in the response as `categories`). Disabling removes only the
+`row_counts_databases` row; the instance categories stay, and the SQL group stays
+until the DBA removes it. Response: the item fields plus `categories`; unknown
+instance is 404 `instance not found`.
+
+`GET /api/row-counts/script?instance_id=&database_name=` (admin only) returns
+`text/plain; charset=utf-8` idempotent T-SQL to run in the target database:
+`USE [db]`, verify server audit `SqlAuditPlatform` (THROW 50001/50004 on
+missing/not visible), reuse the database audit specification bound to it or
+create `SqlAuditPlatform_DB`, switch it `WITH (STATE = OFF)`, add
+`BATCH_COMPLETED_GROUP` only when missing, and switch it `WITH (STATE = ON)`.
+`download=1` adds `Content-Disposition`. Missing parameters are 400, an unknown
+instance 404, and an invalid database identifier 400.
 
 The detail also carries `statement_incomplete`, `missing_parts` and `missing_end`.
 Clients (the desktop included) read `statement_incomplete`: when `true`, neither
@@ -418,7 +477,12 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
 - **Incident related events.** `GET /api/incidents/{id}/events` returns the
   events the engine counts for that rule filter, group values and `range`
   (same conditions as `CountGroups`), newest first, in the `/api/events` shape
-  (`items`, `total`, `limit`, `offset`). Query: `limit` (default 50, max 500),
+  (`items`, `total`, `limit`, `offset`). Batch/RPC_COMPLETED rows are hidden
+  from ordinary incidents; a `rows_over` (massread) incident lists the access
+  events linked to its batches instead of the batch rows, and its
+  `event_count` follows that view. Linked access events carry the derived
+  `query_rows`/`query_ms` or `query_unlinked` fields like `/api/events`.
+  Query: `limit` (default 50, max 500),
   `offset`, `format=json|csv`. Each JSON item also carries the additive
   `split_part` marker described under `GET /api/events` (one grouped query per
   page). `format=csv` answers `text/csv` as an
@@ -430,9 +494,10 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   `total`, the additive `distinct_statements` (same count as the incident
   detail), `tops` (`actions`, `objects`, `databases`, `client_hosts`,
   `principals`: up to 5 `{value,count}` each, empty values skipped) and
-  `series` (`bucket_seconds`, `threshold`, `points` of `{at,count}`). The
-  bucket is one minute and grows in whole minutes so a series never exceeds 240
-  points; empty buckets are included.
+  `series` (`bucket_seconds`, `threshold`, `points` of `{at,count}`). It uses
+  the same view as related events (hidden batches; massread access events) and
+  the bucket is one minute and grows in whole minutes so a series never exceeds
+  240 points; empty buckets are included.
 - **Incident actor.** Ack and resolve record who did it: the session display
   name (username when it has none) or `token de administrador` for the admin
   token; the engine's auto-resolve records `sistema`.

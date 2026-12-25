@@ -21,6 +21,15 @@ const maxRowsOver = 1_000_000_000
 // to the expression of the idx_audit_events_rows indexes.
 const eventRowsSQL = `(CASE WHEN instr(raw, '_rows"') = 0 THEN 0 WHEN json_valid(raw) THEN max(CAST(coalesce(json_extract(raw, '$.affected_rows'), 0) AS INTEGER), CAST(coalesce(json_extract(raw, '$.response_rows'), 0) AS INTEGER)) ELSE 0 END)`
 
+// eventCountExpr counts a rule's matching events. Row-count rules count a
+// split batch once per sequence_group_id, never once per repeated part.
+func eventCountExpr(r AlarmRule) string {
+	if r.RowsOver != nil {
+		return `COUNT(DISTINCT CASE WHEN json_valid(raw) THEN COALESCE(NULLIF(json_extract(raw, '$.sequence_group_id'), ''), id) ELSE id END)`
+	}
+	return "COUNT(*)"
+}
+
 // maxAfterFailuresSeconds is the longest look-back for earlier failures.
 const maxAfterFailuresSeconds = 86400
 
@@ -235,6 +244,11 @@ func (s *Store) ruleConditions(ctx context.Context, r AlarmRule, from, to time.T
 	filterConds, filterArgs := alarmFilterConditions(r.Filter)
 	conds = append(conds, filterConds...)
 	args = append(args, filterArgs...)
+	// Batch/RPC_COMPLETED text never raises an ordinary alert on its own; only
+	// rows_over rules (massread) use those events.
+	if r.RowsOver == nil {
+		conds = append(conds, hiddenActionsCond)
+	}
 	if r.OutsideSchedule != nil {
 		p, err := r.OutsideSchedule.period()
 		if err != nil {
