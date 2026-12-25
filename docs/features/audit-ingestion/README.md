@@ -184,16 +184,19 @@ the full text with literal values.
 
 **Link limits:** access events have no link by `session_id` (it is reused across
 connections); the read-time link uses the verified rule: same `connection_id`
-and `database_name`, next batch in file order (`raw.file_name`,
-`audit_file_offset`, `sequence_number`), and access time in
-`[batch_end - duration_ms - 10 ms, batch_end]`. Split batches share
-`sequence_group_id` and repeat the counts: they count once, never sum. Tables are
-taken from the linked access events (`schema.name`, in order of access), not
-from the batch statement. If no batch matches (`missing`) or more than one is a
-candidate (`ambiguous`), the console shows `No se pudo determinar a qué lote
-corresponde` and never another session's numbers. Batch/RPC_COMPLETED rows stay
-stored but are hidden from event and incident lists by default
-(`include_batches=1` shows them for troubleshooting).
+and `database_name`, candidate batches whose window `[batch_end - duration_ms -
+10 ms, batch_end]` contains the access `occurred_at`, and the candidate with
+the smallest `batch_end` wins. If two distinct batches share that smallest
+`batch_end`, the link is `ambiguous`; no batch matching is `missing`. Stored or
+audit-file order never decides a link (same-timestamp BCM rows can be stored
+before or after the access row). Split batches share `sequence_group_id` and
+repeat the counts: they count once, never sum. Tables are taken from the linked
+access events (`schema.name`, in order of access), not from the batch statement.
+If no batch matches (`missing`) or more than one is a candidate (`ambiguous`),
+the console shows `No se pudo determinar a qué lote corresponde` and never
+another session's numbers. Batch/RPC_COMPLETED rows stay stored but are hidden
+from event and incident lists by default (`include_batches=1` shows them for
+troubleshooting).
 
 ## Open questions
 

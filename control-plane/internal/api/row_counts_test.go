@@ -55,6 +55,15 @@ func TestRowCountsToggleListAndScript(t *testing.T) {
 	if !strings.Contains(strings.ToLower(w.Body.String()), "dml") {
 		t.Errorf("missing-dml error does not name dml: %s", w.Body)
 	}
+	var dmlErr struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &dmlErr); err != nil {
+		t.Fatalf("decode missing-dml body %s: %v", w.Body, err)
+	}
+	if dmlErr.Error != "dml category is required before enabling row counts: enable dml first" {
+		t.Errorf("missing-dml error = %q, want the documented exact message", dmlErr.Error)
+	}
 	inst2, _ := st.GetInstance(ctx, "i2")
 	if inst2.Categories != "login" {
 		t.Errorf("rejected enable changed categories: %q", inst2.Categories)
@@ -215,13 +224,13 @@ func TestEventListHidesBatchesAndDerivedLink(t *testing.T) {
 	rowCountEvent(t, st, "b2", "BATCH_COMPLETED", "admin", "App", "App", "dave", split1, base.Add(21*time.Second), 7)
 	rowCountEvent(t, st, "b3", "BATCH_COMPLETED", "admin", "App", "App", "dave", split2, base.Add(21*time.Second), 8)
 
-	// ambiguous: no file order and two overlapping batches on the same connection
+	// ambiguous: two distinct batches share the smallest occurred_at_end
 	rowCountEvent(t, st, "a5", "SELECT", "dml", "App", "dbo.E", "erin", `{"connection_id":"c5"}`,
 		base.Add(30*time.Second), 9)
 	rowCountEvent(t, st, "b4", "BATCH_COMPLETED", "admin", "App", "App", "erin",
 		`{"connection_id":"c5","affected_rows":10,"response_rows":10,"duration_milliseconds":2000}`, base.Add(30500*time.Millisecond), 10)
 	rowCountEvent(t, st, "b5", "BATCH_COMPLETED", "admin", "App", "App", "erin",
-		`{"connection_id":"c5","affected_rows":20,"response_rows":20,"duration_milliseconds":3000}`, base.Add(31*time.Second), 11)
+		`{"connection_id":"c5","affected_rows":20,"response_rows":20,"duration_milliseconds":3000}`, base.Add(30500*time.Millisecond), 11)
 
 	// missing: no batch for its connection
 	rowCountEvent(t, st, "a6", "SELECT", "dml", "App", "dbo.F", "frank", linkRaw("c6", "F1", 410, 1, "", 0, 0, 0),
