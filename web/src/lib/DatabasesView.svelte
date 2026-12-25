@@ -1,12 +1,21 @@
 <script>
   import { onDestroy, onMount, tick, untrack } from "svelte";
-  import { apiDownload, apiJSON, downloadBlob } from "./api.js";
+  import { apiJSON } from "./api.js";
   import { auth } from "./auth.svelte.js";
-  import { FOLLOWED_ACTIONS } from "./constants.js";
+  import { categoryLabel } from "./constants.js";
   import { filterDatabases, mergeDatabases, statusCounts, STATE_FILTERS } from "./databaseList.js";
   import { fmtNumber } from "./format.js";
   import { t } from "./i18n.svelte.js";
+  import {
+    followProcedureBody,
+    followTableBody,
+    followedCountsByDatabase,
+    followedCountsByInstance,
+    groupDatabaseRows,
+    missingAuditCategories,
+  } from "./inventoryView.js";
   import DatabasesTable from "./DatabasesTable.svelte";
+  import FollowedProcedure from "./FollowedProcedure.svelte";
   import TablePanel from "./TablePanel.svelte";
 
   let ro = $derived(auth.role === "viewer");
@@ -16,6 +25,7 @@
     eventsLoading = false,
     now = Date.now(),
     refreshToken = 0,
+    instances = [],
     onDrill,
     onCount,
     onScripts,
@@ -28,6 +38,10 @@
 
   function tableKey(table) {
     return dbKey(table.schema_name, table.table_name);
+  }
+
+  function procedureKey(item) {
+    return dbKey(item?.instance_id, item?.database_name) + "\u0000" + (item?.schema_name || "") + "." + (item?.table_name || "");
   }
 
   function tableRef(table) {
@@ -55,9 +69,16 @@
   let inventorySeq = 0;
   let inventoryAbort = null;
 
+  let followedAll = $state(null);
+  let followedLoading = $state(false);
+  let followedError = $state("");
+  let followedSeq = 0;
+  let followedAbort = null;
+
   let dbSearch = $state("");
   let stateFilter = $state("all");
   let selectedDb = $state(null);
+  let collapsedGroups = $state({});
 
   let tables = $state(null);
   let tablesLoading = $state(false);
@@ -74,16 +95,16 @@
   let actionError = $state("");
   let selectedFollowedKey = $state(null);
 
-  let formActions = $state([]);
   let formLabel = $state("");
   let formErrors = $state({});
   let formError = $state("");
   let saving = $state(false);
   let followFormEl = $state();
 
-  let scriptBusy = $state(false);
-  let scriptError = $state("");
-  let scriptSaved = $state("");
+  let procSchema = $state("dbo");
+  let procName = $state("");
+  let procError = $state("");
+  let procSaving = $state(false);
 
   let lastToken = untrack(() => refreshToken);
 
@@ -92,10 +113,27 @@
   let filteredDatabases = $derived(
     filterDatabases(mergedRows, { query: dbSearch, state: counts ? stateFilter : "all" })
   );
+  let groupedDatabases = $derived(
+    inventoryDatabases === null && inventoryLoading
+      ? null
+      : groupDatabaseRows(filteredDatabases, instances)
+  );
+  let followedByDatabase = $derived(followedCountsByDatabase(followedAll));
+  let followedByInstance = $derived(followedCountsByInstance(followedAll));
 
   let selectedDatabase = $derived(
     selectedDb ? mergedRows.find((row) => row.key === selectedDb.key) || selectedDb : null
   );
+
+  let selectedInstance = $derived(
+    selectedDatabase
+      ? (Array.isArray(instances) ? instances : []).find((item) => item?.id === selectedDatabase.instance_id) || null
+      : null
+  );
+  let selectedCategories = $derived(
+    Array.isArray(selectedInstance?.categories) ? selectedInstance.categories : []
+  );
+  let missingCategories = $derived(missingAuditCategories(selectedInstance));
 
   let tableRows = $derived(Array.isArray(tables) ? tables : []);
 
@@ -121,6 +159,17 @@
   let editingTable = $derived(
     editingKey ? tableRows.find((table) => table.key === editingKey) || null : null
   );
+
+  let followedProcedures = $derived.by(() => {
+    if (!selectedDatabase || !Array.isArray(followedAll)) return [];
+    return followedAll.filter(
+      (item) =>
+        item &&
+        item.instance_id === selectedDatabase.instance_id &&
+        item.database_name === selectedDatabase.database_name &&
+        (item.object_type || "table") === "procedure"
+    );
+  });
 
   // HTML maxlength counts UTF-16 units; the API counts code points after trimming.
   let trimmedLabel = $derived(String(formLabel ?? "").trim());
@@ -205,6 +254,26 @@
     }
   }
 
+  async function loadFollowed() {
+    const seq = ++followedSeq;
+    followedAbort?.abort();
+    const controller = new AbortController();
+    followedAbort = controller;
+    followedLoading = true;
+    followedError = "";
+    try {
+      const data = await apiJSON("/api/followed-tables", { signal: controller.signal });
+      if (seq !== followedSeq) return;
+      followedAll = Array.isArray(data?.items) ? data.items : [];
+    } catch (err) {
+      if (seq !== followedSeq || err?.name === "AbortError") return;
+      if (followedAll === null) followedAll = [];
+      followedError = t("errors.loadFollowed") + ": " + errMsg(err);
+    } finally {
+      if (seq === followedSeq) followedLoading = false;
+    }
+  }
+
   function reconcileTables(list) {
     const keys = new Set(list.map((table) => table.key));
     const followedKeys = new Set(
@@ -259,15 +328,24 @@
     actionError = "";
     tablesError = "";
     selectedFollowedKey = null;
-    formActions = [];
     formLabel = "";
     formErrors = {};
     formError = "";
     saving = false;
-    scriptError = "";
-    scriptSaved = "";
+    procSchema = "dbo";
+    procName = "";
+    procError = "";
+    procSaving = false;
     tables = null;
+    if (followedAll === null) loadFollowed();
     loadTables();
+  }
+
+  function toggleGroup(instanceId) {
+    collapsedGroups = {
+      ...collapsedGroups,
+      [instanceId]: !collapsedGroups[instanceId],
+    };
   }
 
   function toggleExpand(key) {
@@ -295,10 +373,6 @@
     confirmingKey = null;
     actionError = "";
     editingKey = table.key;
-    const existing = Array.isArray(table.followed?.actions) ? table.followed.actions : [];
-    formActions = existing.length
-      ? FOLLOWED_ACTIONS.filter((action) => existing.includes(action))
-      : [...FOLLOWED_ACTIONS];
     formLabel = asString(table.followed?.label);
     formErrors = {};
     formError = "";
@@ -321,38 +395,22 @@
     closeFollowForm();
   }
 
-  function toggleFormAction(action, checked) {
-    formActions = checked
-      ? [...new Set([...formActions, action])]
-      : formActions.filter((item) => item !== action);
-    clearFormError("actions");
-  }
-
   async function saveFollow(event) {
     event.preventDefault();
     if (ro || !selectedDb || !editingTable || saving) return;
-    const actions = FOLLOWED_ACTIONS.filter((action) => formActions.includes(action));
     const errors = {};
-    if (actions.length === 0) errors.actions = t("tables.actionsRequired");
     formErrors = errors;
     formError = "";
-    if (labelTooLong || Object.keys(errors).length > 0) return;
+    if (labelTooLong) return;
     saving = true;
     try {
       await apiJSON("/api/followed-tables", {
         method: "POST",
-        body: {
-          instance_id: selectedDb.instance_id,
-          database_name: selectedDb.database_name,
-          schema_name: editingTable.schema_name,
-          table_name: editingTable.table_name,
-          actions,
-          label: trimmedLabel,
-        },
+        body: followTableBody(selectedDb, editingTable, trimmedLabel),
       });
       editingKey = null;
       formErrors = {};
-      await loadTables({ preserve: true });
+      await Promise.all([loadTables({ preserve: true }), loadFollowed()]);
     } catch (err) {
       const message = errMsg(err);
       const lower = message.toLowerCase();
@@ -360,8 +418,6 @@
         formError = t("tables.errTableNotFound");
       } else if (lower.includes("label")) {
         formErrors = { ...formErrors, label: t("tables.labelTooLong") };
-      } else if (lower.includes("invalid action")) {
-        formErrors = { ...formErrors, actions: t("tables.actionsRequired") };
       } else {
         formError = t("tables.followFailed") + ": " + message;
       }
@@ -385,7 +441,7 @@
       confirmingKey = null;
       if (editingKey === key) editingKey = null;
       if (selectedFollowedKey === key) selectedFollowedKey = null;
-      await loadTables({ preserve: true });
+      await Promise.all([loadTables({ preserve: true }), loadFollowed()]);
     } catch (err) {
       actionError = t("tables.unfollowFailed") + ": " + errMsg(err);
     } finally {
@@ -393,34 +449,45 @@
     }
   }
 
-  async function downloadScript() {
-    if (ro || !selectedDb || scriptBusy) return;
-    const db = selectedDb;
-    const stillSelected = () => selectedDb?.key === db.key;
-    scriptBusy = true;
-    scriptError = "";
-    scriptSaved = "";
-    const params = new URLSearchParams();
-    params.set("instance_id", db.instance_id);
-    params.set("database_name", db.database_name);
+  async function followProcedure(event) {
+    event.preventDefault();
+    if (ro || !selectedDb || procSaving) return;
+    const body = followProcedureBody(selectedDb, procSchema, procName);
+    if (!body.table_name) {
+      procError = t("procedures.nameRequired");
+      return;
+    }
+    procSaving = true;
+    procError = "";
     try {
-      const { blob, filename } = await apiDownload(
-        "/api/followed-tables/script?" + params.toString()
-      );
-      if (!stillSelected()) return;
-      const fallback = "sqlaudit-" + db.database_name + "-tablas.sql";
-      const saved = await downloadBlob(filename || fallback, blob);
-      if (!saved || !stillSelected()) return;
-      scriptSaved = saved.filename || filename || fallback;
+      await apiJSON("/api/followed-tables", { method: "POST", body });
+      procSchema = "dbo";
+      procName = "";
+      await loadFollowed();
     } catch (err) {
-      if (!stillSelected()) return;
-      if (err?.status === 404 && errMsg(err).toLowerCase().includes("no followed tables")) {
-        scriptError = t("tables.scriptNoFollowed");
-      } else {
-        scriptError = t("tables.scriptFailed") + ": " + errMsg(err);
-      }
+      procError = t("procedures.followFailed") + ": " + errMsg(err);
     } finally {
-      scriptBusy = false;
+      procSaving = false;
+    }
+  }
+
+  async function unfollowProcedure(procedure) {
+    if (ro || !procedure || unfollowBusy) return;
+    const key = procedureKey(procedure);
+    unfollowBusy = key;
+    actionError = "";
+    const params = new URLSearchParams();
+    params.set("instance_id", procedure.instance_id || "");
+    params.set("database_name", procedure.database_name || "");
+    params.set("schema_name", procedure.schema_name || "");
+    params.set("table_name", procedure.table_name || "");
+    try {
+      await apiJSON("/api/followed-tables?" + params.toString(), { method: "DELETE" });
+      await loadFollowed();
+    } catch (err) {
+      actionError = t("procedures.unfollowFailed") + ": " + errMsg(err);
+    } finally {
+      unfollowBusy = null;
     }
   }
 
@@ -433,17 +500,21 @@
     if (refreshToken !== lastToken) {
       lastToken = refreshToken;
       loadInventory();
+      loadFollowed();
       if (selectedDb) loadTables({ preserve: true });
     }
   });
 
   onMount(() => {
     loadInventory();
+    loadFollowed();
   });
 
   onDestroy(() => {
     inventorySeq++;
     inventoryAbort?.abort();
+    followedSeq++;
+    followedAbort?.abort();
     tablesSeq++;
     tablesAbort?.abort();
   });
@@ -498,419 +569,496 @@
   </div>
 
   <DatabasesTable
-    rows={inventoryDatabases === null && inventoryLoading ? null : filteredDatabases}
+    groups={groupedDatabases}
     loading={inventoryLoading || eventsLoading}
     {now}
     selectedKey={selectedDb?.key ?? null}
     query={dbSearch}
     showState={counts !== null}
     filtered={stateFilter !== "all"}
+    {collapsedGroups}
+    onToggleGroup={toggleGroup}
+    {followedByDatabase}
+    {followedByInstance}
     {onScripts}
     onReadNow={ro ? undefined : onReadNow}
     onOpen={openDatabase}
     onEvents={(row) => onDrill?.(row.instance_id, row.database_name)}
-  />
-
-  {#if selectedDatabase}
-    <div class="section-head">
-      <h2 class="section-title">
-        {t("tables.databaseHeader", {
-          instance: selectedDatabase.instance_id,
-          database: selectedDatabase.database_name,
-        })}
-      </h2>
-      <span class="section-tools">
-        {#if !selectedDatabase.hasInventory}
-          <span class="no-inventory-badge">{t("databases.noInventory")}</span>
-        {/if}
-        <button
-          type="button"
-          class="copy-btn"
-          disabled={ro || scriptBusy}
-          title={ro ? t("auth.needsAdmin") : t("tables.scriptTitle")}
-          onclick={downloadScript}
-        >
-          {scriptBusy ? t("tables.scriptBusy") : t("tables.scriptButton")}
-        </button>
-      </span>
-    </div>
-
-    {#if scriptError}
-      <div class="error-banner" role="alert">
-        <span>{scriptError}</span>
-        <button type="button" class="copy-btn" onclick={() => (scriptError = "")}>
-          {t("common.dismiss")}
-        </button>
-      </div>
-    {/if}
-    {#if scriptSaved}
-      <p class="form-ok" role="status">
-        {t("tables.scriptSaved", { name: scriptSaved })}
-      </p>
-    {/if}
-
-    <div class="section-head">
-      <h2 class="section-title">
-        {t("tables.listTitle", {
-          shown: tables === null ? "…" : fmtNumber(filteredTables.length),
-          total: tables === null ? "…" : fmtNumber(tableRows.length),
-        })}
-      </h2>
-      <span class="section-tools">
-        <label class="f">
-          <span class="f-label">{t("tables.searchLabel")}</span>
-          <input
-            type="search"
-            value={tableQuery}
-            placeholder={t("tables.searchPlaceholder")}
-            aria-label={t("tables.searchAria")}
-            autocomplete="off"
-            spellcheck="false"
-            oninput={(event) => (tableQuery = event.currentTarget.value)}
-          />
-        </label>
-        <label class="f">
-          <span class="f-label">{t("tables.followFilter")}</span>
-          <select
-            aria-label={t("tables.followFilter")}
-            value={followFilter}
-            onchange={(event) => (followFilter = event.currentTarget.value)}
-          >
-            <option value="all">{t("tables.filterAll")}</option>
-            <option value="followed">{t("tables.filterFollowed")}</option>
-          </select>
-        </label>
-      </span>
-    </div>
-
-    {#if actionError}
-      <div class="error-banner" role="alert">
-        <span>{actionError}</span>
-        <button type="button" class="copy-btn" onclick={() => (actionError = "")}>
-          {t("common.dismiss")}
-        </button>
-      </div>
-    {/if}
-    {#if tablesError}
-      <div class="error-banner" role="alert">
-        <span>{tablesError}</span>
-        <button
-          type="button"
-          class="copy-btn"
-          onclick={() => loadTables({ preserve: true })}
-          disabled={tablesLoading}
-        >
-          {t("common.retry")}
-        </button>
-      </div>
-    {/if}
-
-    <div class="table-wrap">
-      <table class="deck tables-deck" aria-busy={tablesLoading}>
-        <caption class="sr-only">{t("tables.caption")}</caption>
-        <thead>
-          <tr>
-            <th><span class="sr-only">{t("tables.thExpand")}</span></th>
-            <th>{t("tables.thTable")}</th>
-            <th class="num">{t("tables.thColumns")}</th>
-            <th>{t("tables.thClassification")}</th>
-            <th>{t("tables.thFollowed")}</th>
-            <th class="col-actions">{t("tables.thActions")}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {#if tables === null && tablesLoading}
-            {#each Array.from({ length: 5 }) as _, index (index)}
-              <tr class="skeleton-row" aria-hidden="true">
-                {#each Array.from({ length: 6 }) as _, cell (cell)}
-                  <td><span class="skeleton-bar short"></span></td>
+  >
+    {#snippet detail(row)}
+      {#if selectedDatabase && selectedDatabase.key === row.key}
+        <div class="database-detail">
+          <div class="detail-head">
+            <h3 class="detail-title">
+              {t("databases.detailTitle", { database: selectedDatabase.database_name })}
+            </h3>
+            <span class="detail-meta">
+              {t("databases.detailMeta", {
+                instance: selectedDatabase.instance_id,
+                tables: tables === null ? "…" : fmtNumber(tableRows.length),
+              })}
+            </span>
+            {#if selectedCategories.length > 0}
+              <span class="detail-cats">
+                <span class="c-faint">{t("databases.auditedCategories")}</span>
+                {#each selectedCategories as category (category)}
+                  <span class={"cat-tag cat-" + category}>{categoryLabel(category)}</span>
                 {/each}
-              </tr>
-            {/each}
-          {:else if tables === null}
-            <tr class="empty-row">
-              <td colspan="6">
-                <p>{t("tables.unable")}</p>
-                <p>{t("common.retryHint")}</p>
-              </td>
-            </tr>
-          {:else if tableRows.length === 0}
-            <tr class="empty-row">
-              <td colspan="6">
-                {#if !selectedDatabase.hasInventory}
-                  <p>{t("tables.emptyNoInventory")}</p>
-                  <p>{t("tables.emptyNoInventoryHint")}</p>
-                  <button
-                    type="button"
-                    onclick={() =>
+              </span>
+            {/if}
+          </div>
+
+          <p class="audit-note">{t("databases.generalAuditNote")}</p>
+          {#if missingCategories.length > 0}
+            <p class="audit-warning" role="status">
+              {t("databases.missingCategories", { categories: missingCategories.join(", ") })}
+            </p>
+          {/if}
+
+          {#if actionError}
+            <div class="error-banner" role="alert">
+              <span>{actionError}</span>
+              <button type="button" class="copy-btn" onclick={() => (actionError = "")}>
+                {t("common.dismiss")}
+              </button>
+            </div>
+          {/if}
+          {#if followedError}
+            <div class="error-banner" role="alert">
+              <span>{followedError}</span>
+              <button type="button" class="copy-btn" onclick={loadFollowed} disabled={followedLoading}>
+                {t("common.retry")}
+              </button>
+            </div>
+          {/if}
+          {#if tablesError}
+            <div class="error-banner" role="alert">
+              <span>{tablesError}</span>
+              <button
+                type="button"
+                class="copy-btn"
+                onclick={() => loadTables({ preserve: true })}
+                disabled={tablesLoading}
+              >
+                {t("common.retry")}
+              </button>
+            </div>
+          {/if}
+
+          <div class="detail-grid">
+            <div class="detail-col">
+              <div class="detail-box">
+                <div class="box-head">
+                  <h4>{t("tables.boxTitle", { database: selectedDatabase.database_name })}</h4>
+                  <span class="c-faint">
+                    {tables === null ? "…" : fmtNumber(filteredTables.length) + " / " + fmtNumber(tableRows.length)}
+                  </span>
+                  <span class="box-tools">
+                    <label class="f">
+                      <span class="f-label">{t("tables.searchLabel")}</span>
+                      <input
+                        type="search"
+                        value={tableQuery}
+                        placeholder={t("tables.searchPlaceholder")}
+                        aria-label={t("tables.searchAria")}
+                        autocomplete="off"
+                        spellcheck="false"
+                        oninput={(event) => (tableQuery = event.currentTarget.value)}
+                      />
+                    </label>
+                    <label class="f">
+                      <span class="f-label">{t("tables.followFilter")}</span>
+                      <select
+                        aria-label={t("tables.followFilter")}
+                        value={followFilter}
+                        onchange={(event) => (followFilter = event.currentTarget.value)}
+                      >
+                        <option value="all">{t("tables.filterAll")}</option>
+                        <option value="followed">{t("tables.filterFollowed")}</option>
+                      </select>
+                    </label>
+                  </span>
+                </div>
+
+                <div class="tables-wrap">
+                  <table class="deck tables-deck" aria-busy={tablesLoading}>
+                    <caption class="sr-only">{t("tables.caption")}</caption>
+                    <thead>
+                      <tr>
+                        <th><span class="sr-only">{t("tables.thExpand")}</span></th>
+                        <th>{t("tables.thTable")}</th>
+                        <th class="num">{t("tables.thColumns")}</th>
+                        <th>{t("tables.thClassification")}</th>
+                        <th>{t("tables.thFollowed")}</th>
+                        <th class="col-actions">{t("tables.thActions")}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {#if tables === null && tablesLoading}
+                        {#each Array.from({ length: 4 }) as _, index (index)}
+                          <tr class="skeleton-row" aria-hidden="true">
+                            {#each Array.from({ length: 6 }) as _, cell (cell)}
+                              <td><span class="skeleton-bar short"></span></td>
+                            {/each}
+                          </tr>
+                        {/each}
+                      {:else if tables === null}
+                        <tr class="empty-row">
+                          <td colspan="6">
+                            <p>{t("tables.unable")}</p>
+                            <p>{t("common.retryHint")}</p>
+                          </td>
+                        </tr>
+                      {:else if tableRows.length === 0}
+                        <tr class="empty-row">
+                          <td colspan="6">
+                            {#if !selectedDatabase.hasInventory}
+                              <p>{t("tables.emptyNoInventory")}</p>
+                              <p>{t("tables.emptyNoInventoryHint")}</p>
+                              <button
+                                type="button"
+                                onclick={() =>
+                                  onDrill?.(
+                                    selectedDatabase.instance_id,
+                                    selectedDatabase.database_name
+                                  )}
+                              >
+                                {t("common.viewEvents")}
+                              </button>
+                            {:else}
+                              <p>{t("tables.empty")}</p>
+                            {/if}
+                          </td>
+                        </tr>
+                      {:else if filteredTables.length === 0}
+                        <tr class="empty-row">
+                          <td colspan="6">
+                            <p>{t("tables.noMatch")}</p>
+                            <button
+                              type="button"
+                              onclick={() => {
+                                tableQuery = "";
+                                followFilter = "all";
+                              }}
+                            >
+                              {t("tables.clearFilters")}
+                            </button>
+                          </td>
+                        </tr>
+                      {:else}
+                        {#each filteredTables as table, index (table.key)}
+                          <tr class="table-row" class:is-selected={selectedFollowedKey === table.key}>
+                            <td class="gutter">
+                              <button
+                                type="button"
+                                class="expand-btn"
+                                aria-expanded={expandedKey === table.key}
+                                aria-controls={expandedKey === table.key ? "table-cols-" + index : undefined}
+                                aria-label={t("tables.toggleColumnsAria", { table: tableRef(table) })}
+                                onclick={() => toggleExpand(table.key)}
+                              >{expandedKey === table.key ? "▾" : "▸"}</button>
+                            </td>
+                            <td class="c-action">
+                              <button
+                                type="button"
+                                class="table-name-btn"
+                                aria-expanded={expandedKey === table.key}
+                                aria-controls={expandedKey === table.key ? "table-cols-" + index : undefined}
+                                title={table.followed
+                                  ? t("tables.openFollowedTableTitle", { table: tableRef(table) })
+                                  : t("tables.openTableTitle", { table: tableRef(table) })}
+                                onclick={() => activateTable(table)}
+                              >{tableRef(table)}</button>
+                              {#if table.followed?.label}
+                                <span class="table-label-badge">{table.followed.label}</span>
+                              {/if}
+                            </td>
+                            <td class="num c-faint">{fmtNumber(columnCount(table))}</td>
+                            <td>
+                              {#if classificationLabels(table).length > 0}
+                                <span class="classification-list">
+                                  {#each classificationLabels(table) as label (label)}
+                                    <span class="classification-badge">{label}</span>
+                                  {/each}
+                                </span>
+                              {:else}
+                                <span class="c-faint">—</span>
+                              {/if}
+                            </td>
+                            <td>
+                              {#if table.followed}
+                                <span class={"followed-badge " + followedStatus(table)}>
+                                  {t("tables.followed." + followedStatus(table))}
+                                </span>
+                              {:else}
+                                <span class="followed-badge none">{t("tables.followed.none")}</span>
+                              {/if}
+                            </td>
+                            <td class="col-actions">
+                              <span class="row-actions">
+                                {#if confirmingKey === table.key}
+                                  <span role="alert" class="confirm-text">
+                                    {t("tables.confirmUnfollow", { table: tableRef(table) })}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    class="copy-btn danger"
+                                    disabled={ro || unfollowBusy === table.key}
+                                    onclick={() => unfollow(table)}
+                                  >{unfollowBusy === table.key ? t("tables.unfollowing") : t("common.confirm")}</button>
+                                  <button
+                                    type="button"
+                                    class="copy-btn"
+                                    disabled={unfollowBusy === table.key}
+                                    onclick={() => (confirmingKey = null)}
+                                  >{t("common.cancel")}</button>
+                                {:else}
+                                  <button
+                                    type="button"
+                                    class="copy-btn"
+                                    disabled={ro}
+                                    title={ro
+                                      ? t("auth.needsAdmin")
+                                      : table.followed
+                                        ? t("tables.editFollowTitle", { table: tableRef(table) })
+                                        : t("tables.followTitle", { table: tableRef(table) })}
+                                    aria-expanded={editingKey === table.key}
+                                    aria-controls={editingKey === table.key ? "table-follow-" + index : undefined}
+                                    onclick={() => openFollowForm(table)}
+                                  >{table.followed ? t("tables.editFollow") : t("tables.follow")}</button>
+                                  {#if table.followed}
+                                    <button
+                                      type="button"
+                                      class="copy-btn danger"
+                                      disabled={ro}
+                                      title={ro ? t("auth.needsAdmin") : undefined}
+                                      onclick={() => {
+                                        confirmingKey = table.key;
+                                        editingKey = null;
+                                        formErrors = {};
+                                        formError = "";
+                                      }}
+                                    >{t("tables.unfollow")}</button>
+                                  {/if}
+                                {/if}
+                              </span>
+                            </td>
+                          </tr>
+
+                          {#if editingKey === table.key}
+                            <tr class="detail-row follow-form-row" id={"table-follow-" + index}>
+                              <td colspan="6">
+                                <form
+                                  class="follow-form form-grid"
+                                  onsubmit={saveFollow}
+                                  novalidate
+                                  bind:this={followFormEl}
+                                >
+                                  <h3 class="follow-form-title wide">
+                                    {t("tables.followFormTitle", { table: tableRef(table) })}
+                                  </h3>
+                                  <label class="fld wide">
+                                    <span>{t("tables.labelLabel")}</span>
+                                    <input
+                                      type="text"
+                                      value={formLabel}
+                                      placeholder={t("tables.labelPlaceholder")}
+                                      aria-invalid={labelError ? "true" : undefined}
+                                      aria-describedby={labelError ? "follow-label-error" : undefined}
+                                      oninput={(event) => {
+                                        formLabel = event.currentTarget.value;
+                                        clearFormError("label");
+                                      }}
+                                    />
+                                    <small>{t("tables.labelCounter", { count: labelCount })}</small>
+                                    {#if labelError}
+                                      <em id="follow-label-error" class="fld-err" role="alert">{labelError}</em>
+                                    {/if}
+                                  </label>
+                                  {#if formError}
+                                    <p class="form-error wide" role="alert">{formError}</p>
+                                  {/if}
+                                  <div class="form-actions wide">
+                                    <button type="submit" class="copy-btn primary" disabled={saving}>
+                                      {saving ? t("tables.saving") : t("common.save")}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      class="copy-btn"
+                                      disabled={saving}
+                                      onclick={closeFollowForm}
+                                    >{t("common.cancel")}</button>
+                                  </div>
+                                </form>
+                              </td>
+                            </tr>
+                          {/if}
+
+                          {#if expandedKey === table.key}
+                            <tr class="detail-row" id={"table-cols-" + index}>
+                              <td colspan="6">
+                                <div class="table-columns">
+                                  <h3 class="preview-subtitle">
+                                    {t("tables.columnsTitle", { count: fmtNumber(columnCount(table)) })}
+                                  </h3>
+                                  {#if table.columns.length === 0}
+                                    <p class="c-faint preview-state">{t("tables.noColumns")}</p>
+                                  {:else}
+                                    <div class="columns-wrap">
+                                      <table class="deck columns-deck">
+                                        <caption class="sr-only">
+                                          {t("tables.columnsCaption", { table: tableRef(table) })}
+                                        </caption>
+                                        <thead>
+                                          <tr>
+                                            <th scope="col">{t("tables.thColName")}</th>
+                                            <th scope="col">{t("tables.thColType")}</th>
+                                            <th scope="col">{t("tables.thColNullable")}</th>
+                                            <th scope="col">{t("tables.thColComputed")}</th>
+                                            <th scope="col">{t("tables.thColLabel")}</th>
+                                            <th scope="col">{t("tables.thColInfoType")}</th>
+                                            <th scope="col">{t("tables.thColRank")}</th>
+                                          </tr>
+                                        </thead>
+                                        <tbody>
+                                          {#each table.columns as col, ci (ci)}
+                                            <tr>
+                                              <td class="c-action">{col.name || "—"}</td>
+                                              <td class="c-dim">{col.data_type || "—"}</td>
+                                              <td class="c-dim">
+                                                {col.nullable ? t("common.yes") : t("common.no")}
+                                              </td>
+                                              <td class="c-dim">
+                                                {col.is_computed ? t("common.yes") : t("common.no")}
+                                              </td>
+                                              <td class="c-dim">{col.sensitivity_label || "—"}</td>
+                                              <td class="c-dim">
+                                                {col.sensitivity_information_type || "—"}
+                                              </td>
+                                              <td class="c-faint">{col.sensitivity_rank || "—"}</td>
+                                            </tr>
+                                          {/each}
+                                        </tbody>
+                                      </table>
+                                    </div>
+                                  {/if}
+                                </div>
+                              </td>
+                            </tr>
+                          {/if}
+                        {/each}
+                      {/if}
+                    </tbody>
+                  </table>
+                </div>
+
+                <p class="box-note">{t("tables.generalAuditBoxNote")}</p>
+              </div>
+
+              {#if selectedTable}
+                {#key selectedTable.key}
+                  <TablePanel
+                    table={selectedTable}
+                    instanceId={selectedDatabase.instance_id}
+                    databaseName={selectedDatabase.database_name}
+                    {now}
+                    {refreshToken}
+                    onViewEvents={(object) =>
                       onDrill?.(
                         selectedDatabase.instance_id,
-                        selectedDatabase.database_name
+                        selectedDatabase.database_name,
+                        object
                       )}
-                  >
-                    {t("common.viewEvents")}
-                  </button>
+                    onClose={() => (selectedFollowedKey = null)}
+                  />
+                {/key}
+              {/if}
+            </div>
+
+            <div class="detail-col">
+              <div class="detail-box">
+                <div class="box-head">
+                  <h4>{t("procedures.boxTitle")}</h4>
+                  <span class="c-faint">{fmtNumber(followedProcedures.length)}</span>
+                </div>
+                {#if followedLoading && followedAll === null}
+                  <p class="c-faint preview-state" role="status">{t("procedures.loading")}</p>
+                {:else if followedProcedures.length === 0}
+                  <p class="c-faint preview-state">{t("procedures.empty")}</p>
                 {:else}
-                  <p>{t("tables.empty")}</p>
+                  <div class="procedure-list">
+                    {#each followedProcedures as procedure (procedureKey(procedure))}
+                      <FollowedProcedure
+                        {procedure}
+                        {now}
+                        {refreshToken}
+                        {ro}
+                        unfollowing={unfollowBusy === procedureKey(procedure)}
+                        onViewEvents={(proc) =>
+                          onDrill?.(
+                            proc.instance_id,
+                            proc.database_name,
+                            (proc.schema_name || "") + "." + (proc.table_name || "")
+                          )}
+                        onUnfollow={unfollowProcedure}
+                      />
+                    {/each}
+                  </div>
                 {/if}
-              </td>
-            </tr>
-          {:else if filteredTables.length === 0}
-            <tr class="empty-row">
-              <td colspan="6">
-                <p>{t("tables.noMatch")}</p>
-                <button
-                  type="button"
-                  onclick={() => {
-                    tableQuery = "";
-                    followFilter = "all";
-                  }}
+              </div>
+
+              <div class="detail-box">
+                <div class="box-head">
+                  <h4>{t("procedures.followTitle")}</h4>
+                </div>
+                <form
+                  class="procedure-form"
+                  aria-label={t("procedures.formAria")}
+                  onsubmit={followProcedure}
+                  novalidate
                 >
-                  {t("tables.clearFilters")}
-                </button>
-              </td>
-            </tr>
-          {:else}
-            {#each filteredTables as table, index (table.key)}
-              <tr class="table-row" class:is-selected={selectedFollowedKey === table.key}>
-                <td class="gutter">
-                  <button
-                    type="button"
-                    class="expand-btn"
-                    aria-expanded={expandedKey === table.key}
-                    aria-controls={expandedKey === table.key ? "table-cols-" + index : undefined}
-                    aria-label={t("tables.toggleColumnsAria", { table: tableRef(table) })}
-                    onclick={() => toggleExpand(table.key)}
-                  >{expandedKey === table.key ? "▾" : "▸"}</button>
-                </td>
-                <td class="c-action">
-                  <button
-                    type="button"
-                    class="table-name-btn"
-                    aria-expanded={expandedKey === table.key}
-                    aria-controls={expandedKey === table.key ? "table-cols-" + index : undefined}
-                    title={table.followed
-                      ? t("tables.openFollowedTableTitle", { table: tableRef(table) })
-                      : t("tables.openTableTitle", { table: tableRef(table) })}
-                    onclick={() => activateTable(table)}
-                  >{tableRef(table)}</button>
-                  {#if table.followed?.label}
-                    <span class="table-label-badge">{table.followed.label}</span>
-                  {/if}
-                </td>
-                <td class="num c-faint">{fmtNumber(columnCount(table))}</td>
-                <td>
-                  {#if classificationLabels(table).length > 0}
-                    <span class="classification-list">
-                      {#each classificationLabels(table) as label (label)}
-                        <span class="classification-badge">{label}</span>
-                      {/each}
-                    </span>
-                  {:else}
-                    <span class="c-faint">—</span>
-                  {/if}
-                </td>
-                <td>
-                  {#if table.followed}
-                    <span class={"followed-badge " + followedStatus(table)}>
-                      {t("tables.followed." + followedStatus(table))}
-                    </span>
-                  {:else}
-                    <span class="followed-badge none">{t("tables.followed.none")}</span>
-                  {/if}
-                </td>
-                <td class="col-actions">
-                  <span class="row-actions">
-                    {#if confirmingKey === table.key}
-                      <span role="alert" class="confirm-text">
-                        {t("tables.confirmUnfollow", { table: tableRef(table) })}
-                      </span>
-                      <button
-                        type="button"
-                        class="copy-btn danger"
-                        disabled={ro || unfollowBusy === table.key}
-                        onclick={() => unfollow(table)}
-                      >{unfollowBusy === table.key ? t("tables.unfollowing") : t("common.confirm")}</button>
-                      <button
-                        type="button"
-                        class="copy-btn"
-                        disabled={unfollowBusy === table.key}
-                        onclick={() => (confirmingKey = null)}
-                      >{t("common.cancel")}</button>
-                    {:else}
-                      <button
-                        type="button"
-                        class="copy-btn"
-                        disabled={ro}
-                        title={ro
-                          ? t("auth.needsAdmin")
-                          : table.followed
-                            ? t("tables.editFollowTitle", { table: tableRef(table) })
-                            : t("tables.followTitle", { table: tableRef(table) })}
-                        aria-expanded={editingKey === table.key}
-                        aria-controls={editingKey === table.key ? "table-follow-" + index : undefined}
-                        onclick={() => openFollowForm(table)}
-                      >{table.followed ? t("tables.editFollow") : t("tables.follow")}</button>
-                      {#if table.followed}
-                        <button
-                          type="button"
-                          class="copy-btn danger"
-                          disabled={ro}
-                          title={ro ? t("auth.needsAdmin") : undefined}
-                          onclick={() => {
-                            confirmingKey = table.key;
-                            editingKey = null;
-                            formErrors = {};
-                            formError = "";
-                          }}
-                        >{t("tables.unfollow")}</button>
-                      {/if}
-                    {/if}
-                  </span>
-                </td>
-              </tr>
-
-              {#if editingKey === table.key}
-                <tr class="detail-row follow-form-row" id={"table-follow-" + index}>
-                  <td colspan="6">
-                    <form
-                      class="follow-form form-grid"
-                      onsubmit={saveFollow}
-                      novalidate
-                      bind:this={followFormEl}
-                    >
-                      <h3 class="follow-form-title wide">
-                        {t("tables.followFormTitle", { table: tableRef(table) })}
-                      </h3>
-                      <fieldset class="fld-group wide">
-                        <legend>{t("tables.actionsLabel")}</legend>
-                        {#each FOLLOWED_ACTIONS as action (action)}
-                          <label class="check">
-                            <input
-                              type="checkbox"
-                              checked={formActions.includes(action)}
-                              onchange={(event) =>
-                                toggleFormAction(action, event.currentTarget.checked)}
-                            />
-                            <span>{action}</span>
-                          </label>
-                        {/each}
-                        {#if formErrors.actions}
-                          <em class="fld-err">{formErrors.actions}</em>
-                        {/if}
-                      </fieldset>
-                      <label class="fld wide">
-                        <span>{t("tables.labelLabel")}</span>
-                        <input
-                          type="text"
-                          value={formLabel}
-                          placeholder={t("tables.labelPlaceholder")}
-                          aria-invalid={labelError ? "true" : undefined}
-                          aria-describedby={labelError ? "follow-label-error" : undefined}
-                          oninput={(event) => {
-                            formLabel = event.currentTarget.value;
-                            clearFormError("label");
-                          }}
-                        />
-                        <small>{t("tables.labelCounter", { count: labelCount })}</small>
-                        {#if labelError}
-                          <em id="follow-label-error" class="fld-err" role="alert">{labelError}</em>
-                        {/if}
-                      </label>
-                      {#if formError}
-                        <p class="form-error wide" role="alert">{formError}</p>
-                      {/if}
-                      <div class="form-actions wide">
-                        <button type="submit" class="copy-btn primary" disabled={saving}>
-                          {saving ? t("tables.saving") : t("common.save")}
-                        </button>
-                        <button
-                          type="button"
-                          class="copy-btn"
-                          disabled={saving}
-                          onclick={closeFollowForm}
-                        >{t("common.cancel")}</button>
-                      </div>
-                    </form>
-                  </td>
-                </tr>
-              {/if}
-
-              {#if expandedKey === table.key}
-                <tr class="detail-row" id={"table-cols-" + index}>
-                  <td colspan="6">
-                    <div class="table-columns">
-                      <h3 class="preview-subtitle">
-                        {t("tables.columnsTitle", { count: fmtNumber(columnCount(table)) })}
-                      </h3>
-                      {#if table.columns.length === 0}
-                        <p class="c-faint preview-state">{t("tables.noColumns")}</p>
-                      {:else}
-                        <div class="columns-wrap">
-                          <table class="deck columns-deck">
-                            <caption class="sr-only">
-                              {t("tables.columnsCaption", { table: tableRef(table) })}
-                            </caption>
-                            <thead>
-                              <tr>
-                                <th scope="col">{t("tables.thColName")}</th>
-                                <th scope="col">{t("tables.thColType")}</th>
-                                <th scope="col">{t("tables.thColNullable")}</th>
-                                <th scope="col">{t("tables.thColComputed")}</th>
-                                <th scope="col">{t("tables.thColLabel")}</th>
-                                <th scope="col">{t("tables.thColInfoType")}</th>
-                                <th scope="col">{t("tables.thColRank")}</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {#each table.columns as col, ci (ci)}
-                                <tr>
-                                  <td class="c-action">{col.name || "—"}</td>
-                                  <td class="c-dim">{col.data_type || "—"}</td>
-                                  <td class="c-dim">
-                                    {col.nullable ? t("common.yes") : t("common.no")}
-                                  </td>
-                                  <td class="c-dim">
-                                    {col.is_computed ? t("common.yes") : t("common.no")}
-                                  </td>
-                                  <td class="c-dim">{col.sensitivity_label || "—"}</td>
-                                  <td class="c-dim">
-                                    {col.sensitivity_information_type || "—"}
-                                  </td>
-                                  <td class="c-faint">{col.sensitivity_rank || "—"}</td>
-                                </tr>
-                              {/each}
-                            </tbody>
-                          </table>
-                        </div>
-                      {/if}
-                    </div>
-                  </td>
-                </tr>
-              {/if}
-            {/each}
-          {/if}
-        </tbody>
-      </table>
-    </div>
-
-    {#if selectedTable}
-      {#key selectedTable.key}
-        <TablePanel
-          table={selectedTable}
-          instanceId={selectedDatabase.instance_id}
-          databaseName={selectedDatabase.database_name}
-          {now}
-          {refreshToken}
-          onViewEvents={(object) =>
-            onDrill?.(
-              selectedDatabase.instance_id,
-              selectedDatabase.database_name,
-              object
-            )}
-          onClose={() => (selectedFollowedKey = null)}
-        />
-      {/key}
-    {/if}
-  {/if}
+                  <label class="f proc-schema">
+                    <span class="f-label">{t("procedures.schemaLabel")}</span>
+                    <input
+                      type="text"
+                      value={procSchema}
+                      aria-label={t("procedures.schemaLabel")}
+                      autocomplete="off"
+                      spellcheck="false"
+                      oninput={(event) => {
+                        procSchema = event.currentTarget.value;
+                        procError = "";
+                      }}
+                    />
+                  </label>
+                  <label class="f proc-name">
+                    <span class="f-label">{t("procedures.nameLabel")}</span>
+                    <input
+                      type="text"
+                      value={procName}
+                      placeholder={t("procedures.namePlaceholder")}
+                      aria-label={t("procedures.nameLabel")}
+                      autocomplete="off"
+                      spellcheck="false"
+                      oninput={(event) => {
+                        procName = event.currentTarget.value;
+                        procError = "";
+                      }}
+                    />
+                  </label>
+                  <button type="submit" class="copy-btn primary" disabled={ro || procSaving}>
+                    {procSaving ? t("procedures.saving") : t("procedures.follow")}
+                  </button>
+                </form>
+                {#if procError}
+                  <p class="form-error" role="alert">{procError}</p>
+                {/if}
+                <p class="box-note">{t("procedures.formNote")}</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      {/if}
+    {/snippet}
+  </DatabasesTable>
 </div>

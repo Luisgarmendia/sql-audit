@@ -2581,6 +2581,363 @@ tr.inc-row:focus-visible td.col-actions {
   min-width: 980px;
 }
 
+tr.group-row {
+  cursor: pointer;
+}
+
+tr.group-row:hover td,
+tr.group-row:focus-visible td {
+  background: var(--bg-3);
+}
+
+tr.group-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+tr.group-row td {
+  padding: 7px 9px;
+  background: var(--bg-2);
+  border-top: 1px solid var(--line-2);
+  border-bottom: 1px solid var(--line-2);
+}
+
+tr.group-row:first-child td {
+  border-top: 0;
+}
+
+.group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.group .inst {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.group .info {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.group .right {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.group .dot,
+.db-detail-row .dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 4px;
+  border-radius: 50%;
+  background: var(--muted);
+  vertical-align: middle;
+}
+
+.group .dot.ok {
+  background: var(--ok);
+}
+
+.group .dot.warn {
+  background: var(--warn);
+}
+
+.group .dot.bad {
+  background: var(--fail);
+}
+
+.db-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.chev {
+  display: inline-block;
+  width: 9px;
+  color: var(--faint);
+  font-size: 10px;
+}
+
+tr.is-selected .chev {
+  color: var(--accent);
+}
+
+.followed-count {
+  display: inline-flex;
+  align-items: center;
+  min-width: 16px;
+  height: 16px;
+  margin-left: 6px;
+  padding: 0 5px;
+  justify-content: center;
+  border: 1px solid var(--dml-border);
+  border-radius: 999px;
+  background: var(--dml-soft);
+  color: var(--dml);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.database-detail {
+  display: grid;
+  gap: 10px;
+  padding: 10px 14px 14px 28px;
+  border-left: 2px solid var(--sel-bar);
+}
+
+.detail-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.detail-title {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text);
+}
+
+.detail-meta {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.detail-cats {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
+  font-size: 11px;
+}
+
+.audit-note,
+.audit-warning {
+  margin: 0;
+  font-size: 11px;
+}
+
+.audit-note {
+  color: var(--muted);
+}
+
+.audit-warning {
+  padding: 5px 8px;
+  border: 1px solid var(--warn);
+  border-radius: 4px;
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.detail-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(300px, 0.75fr);
+  gap: 12px;
+  align-items: start;
+}
+
+@media (max-width: 1180px) {
+  .detail-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.detail-col {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.detail-box {
+  min-width: 0;
+  border: 1px solid var(--line-2);
+  border-radius: 4px;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.box-head {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-2);
+}
+
+.box-head h4 {
+  margin: 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text);
+}
+
+.box-tools {
+  display: inline-flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.box-tools .f input,
+.box-tools .f select {
+  width: 150px;
+}
+
+.box-note {
+  margin: 0;
+  padding: 7px 10px;
+  border-top: 1px solid var(--line);
+  background: var(--bg-2);
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.tables-wrap {
+  overflow-x: auto;
+}
+
+.tables-wrap .tables-deck {
+  min-width: 760px;
+}
+
+.procedure-list {
+  display: grid;
+}
+
+.followed-proc {
+  display: grid;
+  gap: 6px;
+  padding: 9px 10px 10px;
+}
+
+.followed-proc + .followed-proc {
+  border-top: 1px solid var(--line);
+}
+
+.proc-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+
+.proc-name {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.procedure-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.procedure-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 28px;
+  padding-top: 4px;
+}
+
+.procedure-bars i {
+  flex: 1;
+  min-height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--dml-soft);
+}
+
+.procedure-bars i.hot {
+  background: var(--dml);
+}
+
+.procedure-bar-cap {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  color: var(--faint);
+  font-size: 10px;
+}
+
+.procedure-latest {
+  min-width: 0;
+}
+
+.procedure-latest thead th:first-child,
+.procedure-latest tbody td:first-child {
+  width: auto;
+  padding-left: 0;
+  padding-right: 9px;
+}
+
+.procedure-latest thead th,
+.procedure-latest tbody td {
+  padding: 4px 6px;
+}
+
+.procedure-ok {
+  color: var(--ok);
+}
+
+.procedure-fail {
+  color: var(--fail);
+}
+
+.procedure-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 4px;
+}
+
+.procedure-form {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 10px 4px;
+}
+
+.procedure-form .proc-schema {
+  flex: 0 0 90px;
+}
+
+.procedure-form .proc-name {
+  flex: 1 1 140px;
+}
+
+.procedure-form input {
+  width: 100%;
+}
+
 .no-inventory-badge,
 .table-label-badge,
 .classification-badge,

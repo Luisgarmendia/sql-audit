@@ -58,8 +58,22 @@ of SQL Server (`agent/crates/agent-core/src/sqlserver_inventory.rs:read_all_inve
   `GET /api/inventories/tables?instance_id=<id>&database_name=<name>` returns the
   tables with their columns and followed-table summary (`InventoryTables` plus
   `ListFollowedTablesForDatabase`). `DatabasesView.svelte` merges the inventory
-  list with databases seen only in audit events, and `TablePanel.svelte` shows a
-  followed table's event summary.
+  list with databases seen only in audit events, groups the rows by instance
+  (`groupDatabaseRows` in `inventoryView.js`; all groups expanded by default,
+  click/Enter/Space toggles them), keeps the toolbar search and state filter
+  across groups, and opens the database detail inline under its row. The detail
+  has the tables list (search and follow filter, no action checkboxes or script
+  button), the followed objects chip count on the database row, a "Procedimientos
+  seguidos" section (`FollowedProcedure.svelte`: executions in 24 h from
+  `/api/followed-tables/summary` where action is `EXECUTE`, last execution,
+  accounts, hourly bars and latest executions from `/api/events`, buttons "Ver
+  todos los eventos" and "Dejar de seguir"), and the "Seguir un procedimiento"
+  form (schema default `dbo`, procedure name, `object_type=procedure`). The
+  followed list comes from `GET /api/followed-tables`; categories and agent state
+  come from the existing `GET /api/instances` snapshot passed into
+  `DatabasesView` (`instances` prop; `categories`, `agent_status`,
+  `agent_last_seen_at`). `TablePanel.svelte` shows a followed table's event
+  summary.
 - **Follows** an object as a platform bookmark: `POST /api/followed-tables`
   upserts `followed_tables` with `object_type` `table` (default) or
   `procedure`; `DELETE` removes it. A followed table must exist in the stored
@@ -85,15 +99,30 @@ of SQL Server (`agent/crates/agent-core/src/sqlserver_inventory.rs:read_all_inve
   (`docs/features/instances-and-certificates/flows.md`). Without `dml` the
   view only shows DML/EXECUTE events if the instance audits them by another
   route, and the UI shows a notice naming the missing category (`dml` or
-  `ddl`).
+  `ddl`). `DatabasesView` reads the instance categories from `GET /api/instances`
+  (the `instances` prop from `App.svelte`), shows the audited-category chips in
+  the database detail and names any missing `dml`/`ddl` in the general-audit
+  notice. When the instance snapshot is unavailable it shows the general-audit
+  note without a missing-category claim.
 - **Official limits** (Microsoft SQL Server Audit Action Groups and Actions
-  and the live SQL Server 2022 check of the v0.1.47 work): a server audit
-  specification records schema access for every database, and per-table
-  filtering is not possible at the spec level; `TRUNCATE TABLE` is not listed
-  as an audit action, so it produces no dedicated action event; index and
-  statistics DDL may be reported with the index or statistics object rather
-  than the table, so those events may not match the table's `schema.table`
-  object name.
+  and the live SQL Server 2022 check of the v0.1.47 work: general audit with
+  `ddl`+`dml`, no database specifications): a server audit specification records
+  schema access for every database, and per-table filtering is not possible at
+  the spec level. `SELECT`/`INSERT`/`UPDATE`/`DELETE`, `ALTER`/`DROP TABLE`,
+  `CREATE INDEX`, `ALTER INDEX` and `UPDATE STATISTICS` arrive with
+  `object_name = schema.table`; index statements are recorded as DDL
+  `ALTER_TABLE` on the table and the index name only appears in the statement.
+  `TRUNCATE TABLE` is not listed as an audit action and produces no `TRUNCATE`
+  event: the probe saw DDL `ALTER_TABLE` on the table (`success` true) plus DML
+  `DELETE` on the table. `EXEC proc` arrives as DML `EXECUTE` on
+  `schema.proc`; accesses made inside a procedure or view are also recorded as
+  `SELECT` on the underlying table. Statements that fail before execution
+  (for example a missing object or index) produce no event, and a runtime
+  failure inside a procedure is recorded with `success = true` because the flag
+  reflects the permission check, not the statement outcome. `sp_rename` adds
+  `EXECUTE sys.sp_rename` in `master` plus internal catalog noise where the
+  table may appear only in the statement, so it may not match the followed
+  object's `schema.table` name.
 
 Use cases, one line each:
 
@@ -148,7 +177,7 @@ flowchart TB
         api["api/tables.go<br/>inventory and followed handlers"]
     end
     subgraph web["Web SPA"]
-        dbv["DatabasesView.svelte"]
+        dbv["DatabasesView.svelte<br/>DatabasesTable · FollowedProcedure"]
         panel["TablePanel.svelte"]
     end
     sql -->|"read-only queries"| inv
@@ -156,7 +185,8 @@ flowchart TB
     rep -->|"gRPC ReportInventory<br/>stream InventoryBatch"| ing
     ing -->|"ReplaceInventory only on complete"| st
     aud -->|"events ingested by the agent"| st
-    dbv -->|"GET inventories<br/>POST/DELETE followed objects"| api
+    dbv -->|"GET inventories, followed list<br/>POST/DELETE followed objects"| api
+    dbv -->|"GET followed-tables/summary<br/>GET events (procedures)"| api
     panel -->|"GET followed-tables/summary"| api
     api --> st
 ```
@@ -171,7 +201,10 @@ flowchart TB
 | Followed-object store | Object kind (table/procedure), optional action normalization, upsert/delete, coverage join, range summary | `control-plane/internal/store/followed.go:NormalizeFollowedActions`, `followed.go:UpsertFollowedTable`, `followed.go:TableSummary` |
 | HTTP handlers | JSON/query validation, response shaping, inventory check for tables | `control-plane/internal/api/tables.go:handleInventoryDatabases`, `tables.go:handleFollowedTables` |
 | Instance script catalog | Server audit and server specification scripts (general audit; no table script) | `control-plane/internal/factory/scripts.go:GenerateScript` |
-| `DatabasesView.svelte` | Merge inventory and event databases, list tables, follow/edit/unfollow | `web/src/lib/DatabasesView.svelte` |
+| `DatabasesView.svelte` | Merge inventory and event databases, group by instance, inline database detail, tables and followed procedures, follow/edit/unfollow, categories notice | `web/src/lib/DatabasesView.svelte` |
+| `DatabasesTable.svelte` | Group header rows with agent state, database rows with followed chip, inline detail row | `web/src/lib/DatabasesTable.svelte` |
+| `FollowedProcedure.svelte` | Followed procedure executions in 24 h, hourly bars, latest executions, view-events and unfollow buttons | `web/src/lib/FollowedProcedure.svelte` |
+| `inventoryView.js` | Grouping, followed counters, missing-category notice, follow payloads and hourly buckets | `web/src/lib/inventoryView.js` |
 | `TablePanel.svelte` | Coverage badge, range selector, per-action and per-principal summary | `web/src/lib/TablePanel.svelte` |
 
 ## Depends on / used by

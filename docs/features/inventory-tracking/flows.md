@@ -100,12 +100,14 @@ sequenceDiagram
     participant ST as Store
 
     U->>W: open Databases
-    W->>API: GET /api/inventories/databases
-    API->>ST: ListInventoryDatabases
-    ST-->>API: instance, database, tables, columns, updated_at
-    API-->>W: 200 {"items": [...]}
-    Note over W: merge with the /api/databases rows<br/>event-only databases get hasInventory = false
-    U->>W: select a database
+    W->>API: GET /api/inventories/databases + GET /api/followed-tables
+    API->>ST: ListInventoryDatabases + ListFollowedTables
+    ST-->>API: instance, database, tables, columns, updated_at; followed objects
+    API-->>W: 200 {"items": [...]} + {"items": [...]}
+    Note over W: merge with the /api/databases rows<br/>event-only databases get hasInventory = false<br/>group by instance; categories/agent from /api/instances prop
+    U->>W: click or press Enter/Space on an instance group
+    W->>W: expand or collapse its database rows (all expanded by default)
+    U->>W: select a database (row opens detail inline)
     W->>API: GET /api/inventories/tables?instance_id&database_name
     alt a parameter is missing
         API-->>W: 400 instance_id and database_name are required
@@ -126,13 +128,42 @@ sequenceDiagram
         ST-->>API: events, last_event_at, by_action, by_principal
         API-->>P: 200 summary
     end
+    U->>W: view a followed procedure
+    W->>API: GET /api/followed-tables/summary?...&range=24h
+    W->>API: GET /api/events?instance&database&object=schema.proc&action=EXECUTE&from=24h&limit=500
+    API->>ST: TableSummary + QueryEvents
+    ST-->>API: EXECUTE count, last event, principals; latest executions
+    API-->>W: 200 summary + events
+    Note over W: KPI executions (EXECUTE), last execution, accounts,<br/>hourly bars or none, latest 3 rows; notice names missing dml/ddl
 ```
 
 - `DatabasesView.svelte` keys rows by `instance_id` and `database_name` and
   merges the inventory list with the event database list
   (`mergedRows`, `web/src/lib/DatabasesView.svelte`). A database known only
   from events is shown with `hasInventory = false` and the UI text
-  `not in inventory`.
+  `not in inventory`. Rows are grouped by instance (`groupDatabaseRows` in
+  `inventoryView.js`); each group header shows the instance name, base/read/
+  followed counts and the agent state from `/api/instances` (the `instances`
+  prop passed by `App.svelte`). All groups start expanded; click, Enter or
+  Space toggles a group. The toolbar search and state filter still run over the
+  flat merged rows before grouping, so only matching databases and their groups
+  remain. A database row with followed objects shows a small count chip.
+- The database detail renders inline under the selected row (`DatabasesTable`
+  detail snippet): tables with search/follow filter and followed state, the
+  followed procedures list and the "Seguir un procedimiento" form. The detail
+  header shows the instance's audited categories from `/api/instances`; the
+  general-audit note always explains that events come from the server audit,
+  and a notice names `dml` and/or `ddl` when the instance categories lack them
+  (no notice when the instance snapshot has no categories).
+- `FollowedProcedure.svelte` loads its 24 h summary and execution events for
+  each followed procedure (`object_type = procedure`) of the opened database;
+  `by_action` gives the `EXECUTE` executions count, `last_event_at` the last
+  execution and `by_principal` the accounts count. The events query uses
+  `action=EXECUTE`, the object name `schema.name`, `from` 24 h before the load
+  and `limit=500` to draw the hourly bars and the latest three execution rows
+  (time, account, application, result). "Ver todos los eventos" drills to the
+  audit log filtered by instance, database and object; "Dejar de seguir" sends
+  the same `DELETE /api/followed-tables` as a table.
 - Every request is a `GET` under an `accessReadOnly` route, so both `viewer`
   and `admin` may call it (`control-plane/internal/api/handler.go:198-201`).
   The route and response reference is
@@ -155,8 +186,10 @@ sequenceDiagram
     participant API as api/tables.go
     participant ST as Store
 
-    U->>W: Follow or edit a table or procedure
-    W->>API: POST /api/followed-tables {four names, object_type?, label?}
+    U->>W: Follow or edit a table (label form, no action checkboxes)
+    W->>API: POST /api/followed-tables {instance_id, database_name, schema_name, table_name, label?, object_type:"table"}
+    U->>W: Follow a procedure (schema default dbo + name)
+    W->>API: POST /api/followed-tables {instance_id, database_name, schema_name, table_name, object_type:"procedure"}
     alt a key field is missing
         API-->>W: 400 instance_id, database_name, schema_name and table_name are required
     else object_type is neither table nor procedure
@@ -173,8 +206,8 @@ sequenceDiagram
         API-->>W: 200 followed row with object_type
         W->>API: GET /api/inventories/tables (refresh, preserve list)
     end
-    U->>W: Unfollow
-    W->>API: DELETE /api/followed-tables?four names
+    U->>W: Unfollow (table row or followed procedure panel)
+    W->>API: DELETE /api/followed-tables?four names (same for table and procedure)
     alt no row
         API-->>W: 404 followed table not found
     else
@@ -203,7 +236,11 @@ sequenceDiagram
   its label, kind and `updated_at` (`control-plane/internal/api/tables_test.go`).
 - Following writes nothing to SQL Server: there is no per-table database audit
   specification and no `GET /api/followed-tables/script` route (it answers 404
-  `not found`).
+  `not found`). The Web UI no longer has the table script button, download,
+  error or success message, or the `FOLLOWED_ACTIONS` checkboxes; following a
+  table only sends `object_type: "table"` (optional label) and following a
+  procedure sends `object_type: "procedure"` (schema defaults to `dbo`), never
+  `actions`.
 
 ## Where the events come from
 
@@ -224,9 +261,20 @@ events of the instance's general server audit:
   /api/followed-tables/summary` still counts every stored event whose
   `object_name` matches `schema.object`.
 - **Official limits** (Microsoft Learn, SQL Server Audit Action Groups and
-  Actions, and the SQL Server 2022 live check of v0.1.47): a server audit
-  specification records schema access in every database and cannot filter by
-  table; `TRUNCATE TABLE` is not listed as an audit action; index and
-  statistics DDL may be reported with the index or statistics object instead of
-  the table, so those events may not match the table's `schema.table` object
-  name.
+  Actions, and the SQL Server 2022 live check of v0.1.47 with general audit
+  `ddl`+`dml` and no database specifications): a server audit specification
+  records schema access in every database and cannot filter by table.
+  `SELECT`/`INSERT`/`UPDATE`/`DELETE`, `ALTER`/`DROP TABLE`, `CREATE INDEX`,
+  `ALTER INDEX` and `UPDATE STATISTICS` arrive with `object_name = schema.table`;
+  index statements are recorded as DDL `ALTER_TABLE` on the table and the index
+  name only appears in the statement. `TRUNCATE TABLE` is not listed as an audit
+  action and produces no `TRUNCATE` event: the probe saw DDL `ALTER_TABLE` on the
+  table (`success` true) plus DML `DELETE` on the table. `EXEC proc` arrives as
+  DML `EXECUTE` on `schema.proc`, and accesses performed inside a procedure or
+  view are also recorded as `SELECT` on the underlying table. Statements that
+  fail before execution (missing object or index) produce no event, and a
+  runtime failure inside a procedure is recorded with `success = true` because
+  the flag reflects the permission check, not the statement outcome.
+  `sp_rename` adds `EXECUTE sys.sp_rename` in `master` plus internal catalog
+  noise where the table may appear only in the statement, so it may not match
+  the followed object's `schema.table` name.
