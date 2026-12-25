@@ -10,7 +10,7 @@
 
   let { instances = [], refreshToken = 0 } = $props();
 
-  const zone = knownZone(platformZone.zone || "America/Tegucigalpa");
+  let zone = $derived(knownZone(platformZone.zone || "America/Tegucigalpa"));
   let viewer = $derived(isViewer());
 
   let schedules = $state(null);
