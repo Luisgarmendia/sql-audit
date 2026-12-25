@@ -118,10 +118,6 @@
     </span>
   </header>
 
-  {#if status === "pending"}
-    <p class="pending-hint" role="status">{t("panel.pendingHint")}</p>
-  {/if}
-
   <div class="preview-toolbar">
     <div class="preview-ranges" role="group" aria-label={t("panel.rangeAria")}>
       {#each SUMMARY_RANGES as r (r)}

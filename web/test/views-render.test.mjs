@@ -15,7 +15,12 @@ const SEEDS = {
   "IncidentDetail.svelte": { detail: "detail", breakdown: "breakdown", excluding: "excluding" },
   "ExclusionBuilder.svelte": { preview: "preview", confirming: "confirming", saveError: "saveError" },
   "EventDrawer.svelte": { excluding: "excluding" },
-  "DatabasesView.svelte": { inventoryDatabases: "inventory", inventoryLoading: "loading", selectedDb: "selected", tables: "tables" },
+  "DatabasesView.svelte": {
+    inventoryDatabases: "inventory", inventoryLoading: "loading", selectedDb: "selected", tables: "tables",
+    followedAll: "followed", collapsedGroups: "collapsedGroups", dbSearch: "dbSearch", stateFilter: "stateFilter",
+    editingKey: "editingKey", formLabel: "formLabel", procSchema: "procSchema", procName: "procName",
+  },
+  "FollowedProcedure.svelte": { summary: "procSummary", events: "procEvents" },
   "AgentActions.svelte": { data: "orders?.[agent.id]", confirming: "confirming", loadError: "loadError" },
   "RecommendedAlerts.svelte": { templates: "templates", supported: "supported" },
 };
@@ -25,6 +30,8 @@ const SEEDS = {
 const EXPOSED = {
   "NoiseView.svelte": "toggleRule, startExclude, confirmExclude, cancelExclude, understand: () => (pending = { ...pending, understood: true }), pending: () => pending",
   "ExclusionBuilder.svelte": "submit, understand: () => (understood = true), preview: () => preview, confirming: () => confirming",
+  "DatabasesView.svelte": "toggleGroup, collapsed: () => collapsedGroups, saveFollow, followProcedure, unfollow, unfollowProcedure",
+  "DatabasesTable.svelte": "groupKeydown, activateGroup",
 };
 
 function seeded(file) {
@@ -38,7 +45,7 @@ function seeded(file) {
   if (EXPOSED[name]) {
     source = source
       .replace("$effect(", "globalThis.effects?.push(")
-      .replace("</script>", `globalThis.exposed = { ${EXPOSED[name]} };\n</script>`);
+      .replace("</script>", `globalThis.exposed = { ${EXPOSED[name]} };\n(globalThis.exposedByComponent ??= {})[${JSON.stringify(name)}] = globalThis.exposed;\n</script>`);
   }
   return source;
 }
@@ -98,6 +105,7 @@ test("databases view lists every state with its counts and links", async () => {
     "inventario del", "Script de permisos", "Leer bases ahora", '<option value="unreadable"');
 });
 
+// Keep the databases view grouped by instance; the block below covers expansion.
 test("databases view gives viewers no read-now link", async () => {
   const html = await renderView("DatabasesView.svelte", { inventory, loading: false }, { databases, ...wired }, "viewer");
   has(html, "sin permiso");
@@ -118,6 +126,167 @@ test("databases view shows the tables of an opened database", async () => {
   const tables = [{ key: "k", schema_name: "dbo", table_name: "clientes", columns: [], followed: null }];
   const html = await renderView("DatabasesView.svelte", { inventory, loading: false, selected, tables });
   has(html, "dbo.clientes");
+});
+
+const instancesInfo = [
+  { id: "i1", name: "SQL 01", categories: ["login", "dml"], agent_last_seen_at: "2026-05-01T10:00:00Z" },
+];
+const followedAll = [
+  {
+    instance_id: "i1", database_name: "ventas", schema_name: "dbo", table_name: "clientes", object_type: "table",
+    label: "", created_at: "2026-05-01T10:00:00Z", updated_at: "2026-05-01T10:00:00Z", status: "covered", last_event_at: null, events_since_followed: 0,
+  },
+  {
+    instance_id: "i1", database_name: "ventas", schema_name: "dbo", table_name: "sp_ActualizaVentas", object_type: "procedure",
+    label: "", created_at: "2026-05-01T10:00:00Z", updated_at: "2026-05-01T10:00:00Z", status: "covered", last_event_at: "2026-05-01T10:02:00Z", events_since_followed: 4,
+  },
+];
+const procSummary = {
+  range: "24h", events: 4, last_event_at: "2026-05-01T10:02:00Z",
+  by_action: [{ action: "EXECUTE", count: 4 }],
+  by_principal: [{ principal: "usuario1", count: 3 }, { principal: "usuario2", count: 1 }],
+};
+const procEvents = [
+  { id: "e1", occurred_at: "2026-05-01T10:02:00Z", principal: "usuario1", application_name: "Reporting", success: true },
+  { id: "e2", occurred_at: "2026-05-01T10:01:00Z", principal: "usuario2", application_name: "SSMS", success: false },
+];
+const testNow = Date.parse("2026-05-01T10:05:00Z");
+
+test("databases view groups by instance and opens the database inline with tables and followed procedures", async () => {
+  const selected = { key: "i1\u0000ventas", instance_id: "i1", database_name: "ventas", hasInventory: true };
+  const tables = [{
+    key: "k", schema_name: "dbo", table_name: "clientes", columns: [],
+    followed: { object_type: "table", status: "covered", label: "", actions: ["SELECT"] },
+  }];
+  const html = await renderView(
+    "DatabasesView.svelte",
+    { inventory, loading: false, selected, tables, followed: followedAll, procSummary, procEvents },
+    { databases, instances: instancesInfo, now: testNow, ...wired }
+  );
+  has(html, 'class="group-row"', 'role="button"', 'tabindex="0"', 'aria-expanded="true"', "SQL 01", "6 bases", "2 seguidos",
+    "Tablas de ventas", "Procedimientos seguidos", "dbo.sp_ActualizaVentas", "ejecuciones 24 h", "última ejecución", "cuentas",
+    "Ver todos los eventos", "Dejar de seguir", "Seguir un procedimiento", 'value="dbo"', "sp_CierraMes",
+    "usuario1", "Reporting", "éxito", "falló", "dbo.clientes", "auditoría general", "ddl");
+  assert.match(html, /followed-count[^>]*>\s*2\s*</);
+  lacks(html, 'type="checkbox"', "Descargar script", "Script guardado", "Aplique el script", "Aplica el script", "tables.script");
+});
+
+test("databases view shows the missing dml category notice and per-instance agent state", async () => {
+  const selected = { key: "i1\u0000ventas", instance_id: "i1", database_name: "ventas", hasInventory: true };
+  const html = await renderView(
+    "DatabasesView.svelte",
+    { inventory, loading: false, selected, tables: [], followed: [] },
+    { databases, instances: [{ id: "i1", name: "SQL 01", categories: ["login"], agent_status: "offline" }], now: testNow, ...wired }
+  );
+  has(html, "no audita", "dml", "ddl", "categorías auditadas", "sin conexión");
+});
+
+test("instance group rows expand by default and collapse with click, Enter or Space", async () => {
+  const expanded = await renderView("DatabasesView.svelte", { inventory, loading: false }, { databases, ...wired, instances: instancesInfo });
+  has(expanded, 'class="group-row"', 'aria-expanded="true"', "ventas", "vieja");
+  const collapsed = await renderView(
+    "DatabasesView.svelte",
+    { inventory, loading: false, collapsedGroups: { i1: true } },
+    { databases, ...wired, instances: instancesInfo }
+  );
+  has(collapsed, 'aria-expanded="false"', "SQL 01", "vieja");
+  lacks(collapsed, "ventas", "borrada");
+
+  const calls = [];
+  globalThis.exposed = undefined;
+  await renderView("DatabasesTable.svelte", {}, {
+    groups: [{ instance_id: "i1", name: "SQL 01", info: null, rows: [], read: 0 }],
+    loading: false, now: testNow, collapsedGroups: {}, onToggleGroup: (id) => calls.push(id),
+  });
+  const table = globalThis.exposedByComponent["DatabasesTable.svelte"];
+  table.activateGroup("i1");
+  table.groupKeydown({ key: "Enter", preventDefault() {} }, "i1");
+  table.groupKeydown({ key: " ", preventDefault() {} }, "i1");
+  table.groupKeydown({ key: "Tab", preventDefault() {} }, "i1");
+  assert.deepEqual(calls, ["i1", "i1", "i1"]);
+});
+
+test("search and state filter work across instance groups", async () => {
+  const searched = await renderView("DatabasesView.svelte", { inventory, loading: false, dbSearch: "vieja" }, { databases, ...wired });
+  has(searched, "i2", "vieja", 'class="group-row"');
+  lacks(searched, "ventas", "borrada", "i1");
+
+  const byInstance = await renderView("DatabasesView.svelte", { inventory, loading: false, dbSearch: "i1" }, { databases, ...wired });
+  has(byInstance, "ventas", "borrada");
+  lacks(byInstance, "vieja", "i2");
+
+  const byState = await renderView("DatabasesView.svelte", { inventory, loading: false, stateFilter: "offline" }, { databases, ...wired });
+  has(byState, "apagada");
+  lacks(byState, "ventas", "vieja");
+});
+
+test("following a table uses the label form without action checkboxes or script controls", async () => {
+  const selected = { key: "i1\u0000ventas", instance_id: "i1", database_name: "ventas", hasInventory: true };
+  const tables = [{ key: "k", schema_name: "dbo", table_name: "clientes", columns: [], followed: null }];
+  const html = await renderView(
+    "DatabasesView.svelte",
+    { inventory, loading: false, selected, tables, editingKey: "k" },
+    { databases, ...wired }
+  );
+  has(html, "Seguir · dbo.clientes", "etiqueta");
+  lacks(html, 'type="checkbox"', ">SELECT<", ">INSERT<", ">UPDATE<", ">DELETE<", "Descargar script", "Aplique el script");
+});
+
+function inventoryServer() {
+  const calls = [];
+  globalThis.fetch = async (path, { method = "GET", body } = {}) => {
+    calls.push({ method, path, body: body && JSON.parse(body) });
+    if (method === "DELETE") return { ok: true, status: 200, json: async () => ({ deleted: true }) };
+    if (path.startsWith("/api/followed-tables")) return { ok: true, status: 200, json: async () => ({ items: [] }) };
+    if (path.startsWith("/api/inventories/tables")) return { ok: true, status: 200, json: async () => ({ items: [], total: 0 }) };
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  return calls;
+}
+const writeCalls = (calls) => calls.filter((call) => call.method !== "GET");
+const clickEvent = { preventDefault() {} };
+
+test("follow table posts object_type table without actions, and procedure follows by schema.name", async () => {
+  const calls = inventoryServer();
+  const selected = { key: "i1\u0000ventas", instance_id: "i1", database_name: "ventas", hasInventory: true };
+  const tables = [{ key: "k", schema_name: "dbo", table_name: "clientes", columns: [], followed: null }];
+  await renderView(
+    "DatabasesView.svelte",
+    { inventory, loading: false, selected, tables, editingKey: "k", formLabel: "Mesa" },
+    { databases, ...wired }
+  );
+  await globalThis.exposedByComponent["DatabasesView.svelte"].saveFollow(clickEvent);
+  assert.deepEqual(writeCalls(calls), [{
+    method: "POST", path: "/api/followed-tables",
+    body: { instance_id: "i1", database_name: "ventas", schema_name: "dbo", table_name: "clientes", object_type: "table", label: "Mesa" },
+  }]);
+
+  calls.length = 0;
+  await renderView(
+    "DatabasesView.svelte",
+    { inventory, loading: false, selected, tables: [], followed: [], procSchema: "dbo", procName: "sp_CierraMes" },
+    { databases, ...wired }
+  );
+  await globalThis.exposedByComponent["DatabasesView.svelte"].followProcedure(clickEvent);
+  assert.deepEqual(writeCalls(calls), [{
+    method: "POST", path: "/api/followed-tables",
+    body: { instance_id: "i1", database_name: "ventas", schema_name: "dbo", table_name: "sp_CierraMes", object_type: "procedure" },
+  }]);
+});
+
+test("unfollow deletes tables and procedures with the same four key fields", async () => {
+  const calls = inventoryServer();
+  const selected = { key: "i1\u0000ventas", instance_id: "i1", database_name: "ventas", hasInventory: true };
+  await renderView("DatabasesView.svelte", { inventory, loading: false, selected, tables: [], followed: [] }, { databases, ...wired });
+  const view = globalThis.exposedByComponent["DatabasesView.svelte"];
+  await view.unfollow({ key: "k", schema_name: "dbo", table_name: "clientes" });
+  await view.unfollowProcedure({
+    instance_id: "i1", database_name: "ventas", schema_name: "dbo", table_name: "sp_ActualizaVentas", object_type: "procedure",
+  });
+  assert.deepEqual(writeCalls(calls).map((call) => [call.method, call.path]), [
+    ["DELETE", "/api/followed-tables?instance_id=i1&database_name=ventas&schema_name=dbo&table_name=clientes"],
+    ["DELETE", "/api/followed-tables?instance_id=i1&database_name=ventas&schema_name=dbo&table_name=sp_ActualizaVentas"],
+  ]);
 });
 
 const order = (extra) => ({

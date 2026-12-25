@@ -1720,6 +1720,7 @@
       <section class="content" aria-busy={optionsLoading}>
         <DatabasesView
           {databases}
+          instances={instances || []}
           eventsLoading={optionsLoading}
           now={nowMs}
           refreshToken={alarmsTick}
