@@ -58,6 +58,14 @@ is `control-plane/internal/api/alarms.go` (routes registered at
   `control-plane/internal/api/incident_detail.go`).
 - Operators can preview a rule against stored events before saving it
   (`PreviewAlarmRule`, `control-plane/internal/store/alarms.go:440`).
+- Incidents of the `baseline` template carry `changes` in their detail (section,
+  database, key, before/after and rollback hint). The web console shows them in
+  a "Cambios detectados" block with a copy button for the T-SQL rollback or
+  "sin rollback automático" when none is derived, and renders a baseline
+  incident with no related events without an empty event table. Recommended
+  alerts list the new `trustworthy`, `clr`, `ownership`, `serverrole` and
+  `baseline` templates and show any `coverage_gaps.message` (for example
+  "sin línea base").
 
 Use cases:
 
@@ -145,6 +153,7 @@ it on every send (`NewLiveEmailNotifier`, `control-plane/internal/rules/notify.g
 | SMTP settings store | persist and load SMTP settings, password encrypted with the master key | `control-plane/internal/store/settings.go` |
 | HTTP handlers | rule, preview, incident (detail, related events, breakdown) and SMTP endpoints | `control-plane/internal/api/alarms.go`, `control-plane/internal/api/incident_detail.go`, `control-plane/internal/api/settings.go` |
 | Web UI | alarm list, rule editor, filter rows | `web/src/lib/AlarmsView.svelte`, `web/src/lib/RuleForm.svelte`, `web/src/lib/alarmFilter.js` |
+| Web incident detail and recommended alerts | baseline changes block, rollback copy, template coverage gaps | `web/src/lib/IncidentDetail.svelte`, `web/src/lib/RecommendedAlerts.svelte`, `web/src/lib/ActivateTemplate.svelte`, `web/src/lib/alarmTemplates.js` |
 
 ## Depends on / used by
 

@@ -72,7 +72,7 @@ async function moduleURL(file) {
 }
 
 const { auth } = await load("auth.svelte.js");
-const { setLocale } = await load("i18n.svelte.js");
+const { setLocale, dictionaries } = await load("i18n.svelte.js");
 
 async function renderView(name, seed, props = {}, role = "admin") {
   const { render } = await import("svelte/server");
@@ -359,6 +359,71 @@ test("event list and incident table show the rows chip with duration on hover, h
   has(incidentHtml, "1,284 filas", 'title="Duración: 1,000 ms"');
 });
 
+test("incident detail shows baseline changes with rollback or the no-rollback notice", async () => {
+  const detail = {
+    id: "n2", rule_id: "r2", status: "open", opened_at: "2026-05-01T09:00:00Z",
+    last_event_at: "2026-05-01T10:02:00Z", event_count: 3,
+    rule: { name: "Cambios", filter: {}, threshold: 1, window_seconds: 3600 }, group: { instance_id: "i1" },
+    range: { from: "2026-05-01T08:00:00Z", to: "2026-05-01T10:03:00Z" },
+    activity: [], notes: [], changes: [
+      {
+        id: 1, detected_at: "2026-05-01T10:00:00Z", section: "server_config", database_name: "",
+        key: "xp_cmdshell", before: "0", after: "1",
+        rollback: "EXEC sp_configure N'xp_cmdshell', 0; RECONFIGURE;",
+      },
+      {
+        id: 2, detected_at: "2026-05-01T10:01:00Z", section: "db_permissions", database_name: "TestDb",
+        key: "GRANT SELECT", before: null, after: "GRANT SELECT ON OBJECT::dbo.T TO testuser", rollback: null,
+      },
+      {
+        id: 3, detected_at: "2026-05-01T10:02:00Z", section: "server_roles", database_name: "",
+        key: "sysadmin:u", before: "miembro", after: null, rollback: "ALTER SERVER ROLE [sysadmin] DROP MEMBER [u];",
+      },
+    ],
+  };
+  const html = await renderView("IncidentDetail.svelte", {
+    detail, breakdown: { tops: {} }, events: { items: [], total: 0, limit: 25, offset: 0 },
+  }, { id: "n2", now: testNow });
+  has(html, "Cambios detectados", "configuración del servidor", "xp_cmdshell: 0 → 1", "Copiar rollback",
+    "permisos de base de datos", "TestDb", "GRANT SELECT: no existía → GRANT SELECT ON OBJECT::dbo.T TO testuser",
+    "sin rollback automático", "roles del servidor", "sysadmin:u: miembro → eliminado", 'aria-live="polite"');
+  assert.ok(html.includes('class="inc-change-diff"'), "diff is monospace code");
+  lacks(html, 'class="deck inc-events"');
+  has(html, "No se encontraron eventos relacionados.");
+});
+
+test("incident detail without changes keeps the normal layout and has no changes block", async () => {
+  const detail = {
+    id: "n1", rule_id: "r1", status: "open", opened_at: "2026-05-01T09:00:00Z", event_count: 1,
+    rule: { name: "Regla", filter: {}, threshold: 1 }, group: { instance_id: "i1" }, changes: [],
+  };
+  const html = await renderView("IncidentDetail.svelte", {
+    detail, breakdown: { tops: {} }, events: { items: [], total: 0, limit: 25, offset: 0 },
+  }, { id: "n1", now: testNow });
+  lacks(html, "Cambios detectados", "Copiar rollback");
+  has(html, 'class="deck inc-events"', "No se encontraron eventos relacionados.");
+});
+
+test("baseline changes and template strings exist in ES and EN", () => {
+  const keys = [
+    "incident.changes.title", "incident.changes.copyRollback", "incident.changes.copied",
+    "incident.changes.copyFailed", "incident.changes.noRollback", "incident.changes.added",
+    "incident.changes.removed", "incident.changes.database",
+    "incident.section.server_config", "incident.section.server_permissions", "incident.section.server_roles",
+    "incident.section.logins", "incident.section.databases", "incident.section.db_permissions",
+    "incident.section.db_roles", "incident.section.db_principals",
+    "rec.gap.message",
+  ];
+  for (const locale of ["es", "en"]) {
+    for (const key of keys) {
+      assert.equal(typeof dictionaries[locale][key], "string", locale + " missing " + key);
+      assert.ok(dictionaries[locale][key].length > 0, locale + " empty " + key);
+    }
+  }
+  assert.equal(dictionaries.es["incident.changes.title"], "Cambios detectados");
+  assert.equal(dictionaries.es["incident.changes.noRollback"], "sin rollback automático");
+});
+
 test("audit log filter has an off-by-default batches checkbox with help text", async () => {
   const base = {
     q: "", range: "all", from: "", to: "", instance: "", database: "", object: "", label: "", statement_q: "",
@@ -531,6 +596,52 @@ test("recommended alerts render every state", async () => {
   const html = await renderView("RecommendedAlerts.svelte", { templates }, { instances: [{ id: "i1", name: "SRV1" }] });
   has(html, "2 de 4 activas", "Alarma brute", "Alarma sa", "Alarma drop", "Alarma nueva", "SRV1", "consola más nueva", "ver regla");
   has(await renderView("RecommendedAlerts.svelte", { templates }, {}, "viewer"), "Alarma drop");
+});
+
+test("recommended alerts show the new templates and the baseline gap message", async () => {
+  const templates = [
+    template("trustworthy", {
+      name: { es: "Base de datos TRUSTWORTHY" },
+      explanation: { es: "La auditoría puede marcar succeeded=1 en un intento fallido." },
+    }),
+    template("clr", {
+      severity: "critical",
+      name: { es: "Ensamblado CLR con permisos peligrosos" },
+      explanation: { es: "Es un intento: la auditoría marca succeeded=1 incluso cuando la sentencia falló." },
+    }),
+    template("ownership", {
+      name: { es: "Cambio de propietario de un objeto" },
+      explanation: { es: "La auditoría puede marcar succeeded=1 en un intento fallido: no prueba que cambió." },
+    }),
+    template("serverrole", {
+      name: { es: "Cambio en un rol de servidor" },
+      explanation: { es: "La auditoría puede marcar succeeded=1 en un intento fallido." },
+    }),
+    template("baseline", {
+      severity: "critical",
+      name: { es: "Cambios de configuración y permisos del servidor" },
+      explanation: { es: "Cada cambio muestra el valor anterior y el posterior." },
+      inputs: [],
+      coverage_gaps: [{ instance_id: "i1", missing_categories: [], missing_data: ["baseline"], message: "sin línea base" }],
+    }),
+  ];
+  const html = await renderView("RecommendedAlerts.svelte", { templates }, { instances: [{ id: "i1", name: "SRV1" }] });
+  has(html, "Base de datos TRUSTWORTHY", "Ensamblado CLR con permisos peligrosos", "Cambio de propietario de un objeto",
+    "Cambio en un rol de servidor", "Cambios de configuración y permisos del servidor", "intento", "succeeded=1",
+    "SRV1: sin línea base");
+  lacks(html, "consola más nueva");
+});
+
+test("baseline activation renders with no required template fields", async () => {
+  const baseline = {
+    key: "baseline", name: { es: "Cambios de configuración y permisos del servidor" },
+    explanation: { es: "x" }, severity: "critical", threshold: 1, window_seconds: 3600,
+    categories: [], inputs: [], coverage_gaps: [],
+  };
+  const html = await renderView("ActivateTemplate.svelte", {}, { template: baseline, now: testNow });
+  has(html, "activar · Cambios de configuración y permisos del servidor", "activar alarma");
+  lacks(html, "required", "eventos necesarios para avisar", "cuentas autorizadas");
+  assert.ok(!/<input\b/.test(html), "baseline has no template inputs");
 });
 
 test("recommended alerts: loading, empty and an older server", async () => {

@@ -135,11 +135,31 @@ test("coverage gaps list missing categories and missing data per instance", () =
     coverage_gaps: [
       { instance_id: "a", missing_categories: ["ddl", "dml"] },
       { instance_id: "b", missing_categories: [], missing_data: ["row_counts", "other"] },
+      { instance_id: "c", missing_categories: [], missing_data: ["baseline"], message: "sin línea base" },
     ],
   };
-  assert.deepEqual(m.coverageLines(template, [{ id: "a", name: "Prod" }]), [
-    { instance: "Prod", categories: ["ddl", "dml"], data: [] },
-    { instance: "b", categories: [], data: ["row_counts", "other"] },
+  assert.deepEqual(m.coverageLines(template, [{ id: "a", name: "Prod" }, { id: "c", name: "Backup" }]), [
+    { instance: "Prod", categories: ["ddl", "dml"], data: [], message: "" },
+    { instance: "b", categories: [], data: ["row_counts", "other"], message: "" },
+    { instance: "Backup", categories: [], data: ["baseline"], message: "sin línea base" },
   ]);
   assert.deepEqual(m.coverageLines({}, []), []);
+});
+
+test("the baseline and high-risk templates group with the existing sections", () => {
+  const list = ["trustworthy", "clr", "baseline", "ownership", "serverrole"].map((key) => ({ key, severity: "high" }));
+  const groups = m.groupTemplates(list);
+  assert.deepEqual(groups.map((group) => group.id), ["permissions", "server"]);
+  assert.deepEqual(ids(groups), ["ownership", "serverrole", "trustworthy", "clr", "baseline"]);
+});
+
+test("baseline has no inputs and validates and activates without any field", () => {
+  const baseline = {
+    key: "baseline", name: { es: "Cambios", en: "Changes" }, explanation: { es: "x", en: "y" },
+    severity: "critical", threshold: 1, window_seconds: 3600, categories: [], inputs: [],
+  };
+  const form = m.formFromTemplate(baseline);
+  assert.deepEqual(m.unknownInputs(baseline), []);
+  assert.deepEqual(m.validateTemplateForm(form, baseline), {});
+  assert.deepEqual(m.templateBody(form, baseline), {});
 });

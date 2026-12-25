@@ -20,7 +20,7 @@ export const alertsEn = {
   "days.sun": "Sun",
 
   "health.status.info": "information",
-  "health.reason.audit_script_outdated": "The audit script is outdated: password changes and account unlocks are not audited yet. Generate the server-spec script again and run it on this SQL Server.",
+  "health.reason.audit_script_outdated": "The audit script is outdated: password changes, account unlocks and table permission changes are not audited yet. Generate the server-spec script again and run it on this SQL Server.",
 
   "rec.title": "Recommended · {active} of {total} active",
   "rec.intro": "Ready-made alarms. Nothing is turned on until you activate it.",
@@ -51,6 +51,7 @@ export const alertsEn = {
   "rec.gap.categories": "{instance} does not audit {categories}: this alarm would miss those events there.",
   "rec.gap.rowCounts": "{instance} has not sent any row count yet: this alarm may never fire there.",
   "rec.gap.data": "{instance} has not sent data this alarm needs ({data}).",
+  "rec.gap.message": "{instance}: {message}",
 
   "rec.form.title": "activate · {name}",
   "rec.form.threshold": "events needed to fire",
@@ -105,7 +106,7 @@ export const alertsEs = {
   "days.sun": "dom",
 
   "health.status.info": "informativo",
-  "health.reason.audit_script_outdated": "El script de auditoría está desactualizado: los cambios de contraseña y desbloqueos de cuentas todavía no se auditan. Vuelva a generar el script server-spec y ejecútelo en ese SQL Server.",
+  "health.reason.audit_script_outdated": "El script de auditoría está desactualizado: los cambios de contraseña, los desbloqueos de cuentas y los cambios de permisos en tablas todavía no se auditan. Vuelva a generar el script server-spec y ejecútelo en ese SQL Server.",
 
   "rec.title": "Recomendadas · {active} de {total} activas",
   "rec.intro": "Alarmas ya preparadas. Ninguna se enciende hasta que usted la active.",
@@ -136,6 +137,7 @@ export const alertsEs = {
   "rec.gap.categories": "{instance} no audita {categories}: allí esta alarma no vería esos eventos.",
   "rec.gap.rowCounts": "{instance} todavía no ha enviado ningún conteo de filas: allí esta alarma puede no dispararse nunca.",
   "rec.gap.data": "{instance} no ha enviado datos que esta alarma necesita ({data}).",
+  "rec.gap.message": "{instance}: {message}",
 
   "rec.form.title": "activar · {name}",
   "rec.form.threshold": "eventos necesarios para avisar",
