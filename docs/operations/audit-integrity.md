@@ -68,10 +68,19 @@ open hour is never sealed. Invalid input is 400. Success returns
 seal a known closed range after maintenance or before exporting, including
 earlier missing hours before any later seal exists.
 
+From the desktop console, open **Integridad** in the sidebar, choose the instance
+and use **Sellar ahora** to seal its pending closed hours (`POST /api/integrity/seal`
+with `{"instance_id":"<id>"}`). The action requires an administrator role; the
+button is disabled with the administrator hint for viewers, who can still list
+seals, verify and read reconciliation. The web **Integridad** panel offers the
+same action and also exports the seal JSON. The API above remains available for
+scripts and explicit `from`/`to` ranges.
+
 ## Verifying seals
 
-Verify from the console agent/integrity panel when available, or from the API
-as a viewer:
+Verify from the desktop console **Integridad** view or the web **Integridad**
+panel (both verify the instance's listed seal range, or the last 24 hours when
+there are no seals), or from the API as a viewer:
 
 `GET /api/integrity/verify?instance_id=<id>&from=<RFC3339>&to=<RFC3339>`
 
