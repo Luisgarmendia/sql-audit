@@ -12,7 +12,8 @@ sources:
   - agent/crates/agent-bin/src/*.rs
   - desktop/src/*.rs
   - web/src/**
-verified: 1769dc3
+  - docs/images/c4-context.svg
+verified: db5df24
 status: current
 ---
 
@@ -25,6 +26,10 @@ canonical `audit_event` contract and reports them over mTLS gRPC; the Go control
 rules and can email notifications. v1 targets SQL Server: the contract reserves other
 engines in the `Engine` enum (`proto/audit/v1/audit.proto`), but the shipped source is SQL
 Server (`SqlServerSource` in `agent/crates/agent-core/src/sqlserver.rs`, per `README.md`).
+
+![System context (C4 level 1)](../images/c4-context.svg)
+
+Figure — System context (C4 level 1).
 
 ```mermaid
 flowchart LR

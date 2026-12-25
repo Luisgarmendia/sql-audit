@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720" width="1200" height="720" role="img" aria-labelledby="title desc">
+  <title id="title">C4 context — SQL Audit Platform</title>
+  <desc id="desc">System context diagram: DBA/operator, security/compliance admin and auditor interact with SQL Audit Platform, which reads SQL Server audit files, authenticates via LDAP(S), sends notifications through SMTP/webhooks and downloads signed updates from GitHub Releases.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#93a4b8"/>
+    </marker>
+    <style>
+      .sans{font-family:ui-sans-serif,-apple-system,"Segoe UI",Roboto,sans-serif}
+      .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+      .card{fill:#11161d;stroke:#243040;stroke-width:1.5}
+      .card2{fill:#161d26;stroke:#243040;stroke-width:1.5}
+      .core{fill:#152a44;stroke:#2b4b74;stroke-width:2}
+      .edge{fill:none;stroke:#93a4b8;stroke-width:1.8;marker-end:url(#arrow)}
+      .edge-dash{fill:none;stroke:#93a4b8;stroke-width:1.8;stroke-dasharray:6 5;marker-end:url(#arrow)}
+    </style>
+  </defs>
+
+  <rect width="1200" height="720" fill="#0b0f14"/>
+
+  <!-- figure title -->
+  <text x="30" y="42" class="sans" font-size="22" font-weight="650" fill="#e6edf5">C4 context · SQL Audit Platform</text>
+  <text x="30" y="64" class="sans" font-size="12" fill="#93a4b8">Actors, system under audit and external systems · detailed in c4-containers.svg</text>
+
+  <!-- actors -->
+  <rect x="30" y="160" width="220" height="90" rx="12" class="card"/>
+  <text x="50" y="192" class="sans" font-size="14" font-weight="650" fill="#e6edf5">DBA / operator</text>
+  <text x="50" y="214" class="sans" font-size="11" fill="#93a4b8">configures, operates and</text>
+  <text x="50" y="230" class="sans" font-size="11" fill="#93a4b8">monitors the platform</text>
+
+  <rect x="30" y="300" width="220" height="90" rx="12" class="card"/>
+  <text x="50" y="332" class="sans" font-size="14" font-weight="650" fill="#e6edf5">Security / compliance admin</text>
+  <text x="50" y="354" class="sans" font-size="11" fill="#93a4b8">reviews alerts, incidents and</text>
+  <text x="50" y="370" class="sans" font-size="11" fill="#93a4b8">the audit trail</text>
+
+  <rect x="30" y="440" width="220" height="90" rx="12" class="card"/>
+  <text x="50" y="472" class="sans" font-size="14" font-weight="650" fill="#e6edf5">Auditor (viewer)</text>
+  <text x="50" y="494" class="sans" font-size="11" fill="#93a4b8">read-only access to alerts</text>
+  <text x="50" y="510" class="sans" font-size="11" fill="#93a4b8">and the audit trail</text>
+
+  <!-- central system -->
+  <rect x="390" y="200" width="310" height="270" rx="16" class="core"/>
+  <text x="545" y="240" text-anchor="middle" class="sans" font-size="17" font-weight="650" fill="#e6edf5">SQL Audit Platform</text>
+  <text x="545" y="270" text-anchor="middle" class="sans" font-size="11.5" fill="#e6edf5">Agent + control plane + consoles</text>
+  <text x="545" y="290" text-anchor="middle" class="sans" font-size="11.5" fill="#93a4b8">(detailed in c4-containers.svg)</text>
+  <text x="545" y="330" text-anchor="middle" class="sans" font-size="11" fill="#93a4b8">SQL Server Audit collection · alarms</text>
+  <text x="545" y="348" text-anchor="middle" class="sans" font-size="11" fill="#93a4b8">integrity seals · evidence packages</text>
+  <text x="545" y="366" text-anchor="middle" class="sans" font-size="11" fill="#93a4b8">scheduled reports · updates</text>
+  <text x="545" y="404" text-anchor="middle" class="sans" font-size="11" fill="#4c9aff">Web SPA · Desktop console · TUI</text>
+  <text x="545" y="422" text-anchor="middle" class="sans" font-size="11" fill="#93a4b8">Rust Agent · controld Go daemon</text>
+
+  <!-- external systems -->
+  <rect x="910" y="100" width="260" height="120" rx="12" class="card2"/>
+  <text x="930" y="132" class="sans" font-size="14" font-weight="650" fill="#e6edf5">SQL Server instances</text>
+  <text x="930" y="156" class="sans" font-size="11" fill="#93a4b8">System under audit</text>
+  <text x="930" y="176" class="mono" font-size="11" fill="#5eead4">SQL Server Audit .sqlaudit files</text>
+  <text x="930" y="196" class="sans" font-size="11" fill="#93a4b8">read via fn_get_audit_file</text>
+
+  <rect x="910" y="260" width="260" height="80" rx="12" class="card2"/>
+  <text x="930" y="292" class="sans" font-size="14" font-weight="650" fill="#e6edf5">SMTP server</text>
+  <text x="930" y="314" class="sans" font-size="11" fill="#93a4b8">outbound notifications</text>
+
+  <rect x="910" y="370" width="260" height="80" rx="12" class="card2"/>
+  <text x="930" y="402" class="sans" font-size="14" font-weight="650" fill="#e6edf5">AD / LDAP</text>
+  <text x="930" y="424" class="sans" font-size="11" fill="#93a4b8">operator sign-in directory</text>
+
+  <rect x="910" y="480" width="260" height="100" rx="12" class="card2"/>
+  <text x="930" y="512" class="sans" font-size="14" font-weight="650" fill="#e6edf5">GitHub Releases</text>
+  <text x="930" y="534" class="sans" font-size="11" fill="#93a4b8">signed latest.json</text>
+  <text x="930" y="552" class="sans" font-size="11" fill="#93a4b8">installers and updates</text>
+
+  <!-- actor edges -->
+  <path d="M250 205 H390" class="edge"/>
+  <text x="262" y="193" class="sans" font-size="11" fill="#e6edf5">configures / operates</text>
+
+  <path d="M250 360 H390" class="edge"/>
+  <text x="262" y="330" class="sans" font-size="11" fill="#e6edf5">views alerts &amp;</text>
+  <text x="262" y="345" class="sans" font-size="11" fill="#e6edf5">audit trail</text>
+
+  <path d="M250 500 H390" class="edge"/>
+  <text x="262" y="471" class="sans" font-size="11" fill="#e6edf5">views alerts &amp;</text>
+  <text x="262" y="486" class="sans" font-size="11" fill="#e6edf5">audit trail</text>
+
+  <!-- platform to SQL Server -->
+  <path d="M690 200 V170 H910" class="edge"/>
+  <text x="708" y="146" class="sans" font-size="10" fill="#e6edf5">reads audit records read-only</text>
+  <text x="708" y="160" class="sans" font-size="10" fill="#e6edf5">(TDS 1433)</text>
+
+  <!-- SQL Server / agent reporting context label -->
+  <path d="M910 210 H880 V265 H700" class="edge-dash"/>
+  <text x="714" y="236" class="sans" font-size="10.5" fill="#e6edf5">agent buffers .sqlaudit</text>
+  <text x="714" y="251" class="sans" font-size="10.5" fill="#e6edf5">and reports over mTLS 9443</text>
+
+  <!-- platform to SMTP -->
+  <path d="M700 300 H910" class="edge"/>
+  <text x="742" y="288" class="sans" font-size="11" fill="#e6edf5">sends emails / webhooks</text>
+
+  <!-- LDAP to platform -->
+  <path d="M910 415 H700" class="edge"/>
+  <text x="744" y="385" class="sans" font-size="11" fill="#e6edf5">authenticates operators</text>
+  <text x="744" y="400" class="sans" font-size="11" fill="#e6edf5">(LDAPS)</text>
+
+  <!-- platform to GitHub -->
+  <path d="M700 455 H760 V535 H910" class="edge"/>
+  <text x="766" y="492" class="sans" font-size="10.5" fill="#e6edf5">checks / downloads</text>
+  <text x="766" y="507" class="sans" font-size="10.5" fill="#e6edf5">signed updates</text>
+
+  <!-- footer -->
+  <text x="30" y="694" class="sans" font-size="11" fill="#93a4b8">SQL Audit Platform · v0.1.54</text>
+  <text x="1170" y="694" text-anchor="end" class="sans" font-size="11" fill="#93a4b8">C4 Level 1 · context</text>
+</svg>

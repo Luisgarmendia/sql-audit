@@ -1,3 +1,16 @@
+---
+title: Release procedure
+owner: TBD
+sources:
+  - .github/workflows/release.yml
+  - control-plane/cmd/releasesign/main.go
+  - control-plane/cmd/packhost/main.go
+  - control-plane/internal/update/check.go
+  - control-plane/internal/update/apply.go
+verified: db5df24
+status: current
+---
+
 # Release procedure
 
 Releases are tag-driven. Pushing a `vX.Y.Z` tag to the public repository
@@ -71,8 +84,9 @@ The workflow uses the same parser: the `notes` job fails on a bad format, a stal
 tag) a missing or empty section. The `publish` job writes the section plus the compare link as
 the release body (also on a re-run) and adds `notes` to `latest.json` before signing, so the
 signature covers them. `notes` holds the released version and as many older ones as fit in
-64 KiB. Shipped clients ignore the field, and a missing or invalid `notes` never blocks an
-update.
+64 KiB. The web console and desktop app read `notes` (pending versions) and
+`current_notes` (the installed version) and show them in "Ver novedades"; a missing or invalid
+`notes` never blocks an update.
 
 ## Continuous integration
 
@@ -254,18 +268,21 @@ auth as the other read endpoints:
 ```
 
 `latest_version`, `checked_at` and `error` are empty until the first check
-completes. `update_available` is true only when `latest_version` is strictly
-newer than `current_version` as a semantic version (a leading `v` is accepted;
-`dev`, equal, older and unparsable versions never count). The check has no
-configuration surface yet; the descriptor URL is the package constant
-`update.DefaultDescriptorURL`.
-
-On a non-Windows host the update is offered only when the verified descriptor lists a
-`controld` asset for the host's `runtime.GOOS`/`runtime.GOARCH` (a descriptor without
-`assets`, from a release before multi-platform, keeps the old answer). `GET /api/update` then
-also carries `"asset":"sqlaudit-controld-X.Y.Z-linux-amd64.tar.gz"`; the field is omitted
-otherwise. A release that has no tarball for the host's architecture reports
+completes. `update_available` is true only when `error` is empty,
+`latest_version` is strictly newer than `current_version` as a semantic version
+(a leading `v` is accepted; `dev`, equal, older and unparsable versions never
+count), and the verified descriptor can update this host (`update.Status.OffersHost`).
+On Windows a host update is always offered (the legacy installer fields). On any other
+host, a descriptor that lists `assets` must include a `controld` asset for the host's
+`runtime.GOOS`/`runtime.GOARCH`; a descriptor without `assets` (a pre-multi-platform
+release) keeps the older strictly-newer answer. When the release lists the host's asset
+and an update is available, `GET /api/update` also carries
+`"asset":"sqlaudit-controld-X.Y.Z-linux-amd64.tar.gz"` (the `platform-installer` asset on
+Windows when `assets` lists it); the field is omitted otherwise. On a non-Windows host, a
+release that lists `assets` but has no tarball for the host's architecture reports
 `update_available: false`.
+The check has no configuration surface yet; the descriptor URL is the package constant
+`update.DefaultDescriptorURL`.
 
 ## Apply a host update
 
@@ -289,9 +306,9 @@ CA, keys, admin token and stored settings) in place; like any unattended
 install it uses the installer defaults for the service arguments unless they
 are passed on the command line.
 
-When the update is requested from the desktop console on Windows, the console
-starts a hidden helper from the installed sibling `sqlaudit-tui.exe` in the
-user's interactive session immediately before sending `POST /api/update/apply`.
+From v0.1.54 onward, when the update is requested from the desktop console on Windows,
+the console starts a hidden helper from the installed sibling `sqlaudit-tui.exe` in
+the user's interactive session immediately before sending `POST /api/update/apply`.
 The `/quiet` installer still closes `sql-audit-desktop.exe`; the helper waits
 for the old console to exit (at most 90 seconds). If it then observes a running
 `sqlaudit-platform-setup*` installer, it waits for the installer to finish (at
@@ -303,10 +320,15 @@ helper reopens the console in the user session once. If the old console is
 still alive at the deadline, if neither an installer nor an executable update
 is observed (for example the user closed the console manually), or if the
 helper cannot be started, nothing is reopened; starting the helper is best
-effort and never blocks or cancels the apply request. Updates started from the
-web console or the CLI do not launch the helper, so on Windows they still
-replace the host binaries after closing the desktop console without reopening
-it; start the console again from the Start Menu once the update completes.
+effort and never blocks or cancels the apply request. This reopening is
+Windows-only and desktop-initiated: updates started from the web console or the
+CLI do not launch the helper, so on Windows they still replace the host binaries
+after closing the desktop console without reopening it; start the console again
+from the Start Menu once the update completes.
+
+![Desktop update and console relaunch](../images/desktop-update-relaunch.svg)
+
+*Desktop-initiated Windows host update and console relaunch.*
 
 On Linux (any non-Windows host) `POST /api/update/apply` downloads the host's `controld` tarball
 into the same `update-staging-*` directory, verifies its sha256 against the signed descriptor

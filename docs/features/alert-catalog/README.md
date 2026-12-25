@@ -1,3 +1,15 @@
+---
+title: Recommended alarm catalog
+owner: TBD
+sources:
+  - control-plane/internal/rules/catalog.go
+  - control-plane/internal/api/alarm_templates.go
+  - control-plane/internal/rules/engine.go
+  - control-plane/internal/store/alarms.go
+verified: db5df24
+status: current
+---
+
 # Recommended alarm catalog
 
 Ready-made alarm templates an administrator can preview and activate. Nothing

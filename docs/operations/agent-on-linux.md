@@ -1,3 +1,16 @@
+---
+title: SQL Audit agent on Linux
+owner: TBD
+sources:
+  - control-plane/internal/factory/systemd_unit_test.go
+  - control-plane/internal/factory/install_templates.go
+  - agent/crates/agent-bin/src/plan.rs
+  - agent/crates/agent-bin/src/install.rs
+  - agent/crates/agent-bin/src/secret.rs
+verified: db5df24
+status: current
+---
+
 # SQL Audit agent on Linux
 
 The agent runs on Linux as a hardened systemd service under a dedicated account.

@@ -1,3 +1,15 @@
+---
+title: Engineering standards
+owner: TBD
+sources:
+  - odd/tasks/sql-audit-platform.md
+  - agent/Cargo.toml
+  - control-plane/go.mod
+  - proto/audit/v1/audit.proto
+verified: db5df24
+status: current
+---
+
 # Engineering Standards (Normativa)
 
 Single human-readable source of truth for how SQL Audit is built. Decisions referenced as

@@ -1,4 +1,3 @@
-| GET, PUT | `/api/settings/health` | admin | `handler.go` → `health_settings.go` `handleHealthSettings` |
 ---
 title: Control-plane HTTP API
 owner: TBD
@@ -128,10 +127,10 @@ header when it is wrong (`requireGET`, `handler.go:294`; `methodNotAllowed`,
 
 | Method | Path | Access | Handler |
 |---|---|---|---|
-| GET | `/api/events` | read-only | `handler.go:193` → `handler.go:363` `handleEvents` |
-| GET | `/api/events/{id}` | read-only | `handler.go:194` → `handler.go:447` `handleEventByID` |
-| GET | `/api/evidence` | read-only (viewer GET) | `handler.go` → `evidence.go` `handleEvidence` |
-| GET | `/api/timeline` | read-only (viewer allowed) | `handler.go` → `timeline.go` `handleTimeline` |
+| GET | `/api/events` | read-only | `handler.go:304` → `handler.go:577` `handleEvents` |
+| GET | `/api/events/{id}` | read-only | `handler.go:305` → `handler.go:724` `handleEventByID` |
+| GET | `/api/evidence` | read-only (viewer GET) | `handler.go:306` → `evidence.go` `handleEvidence` |
+| GET | `/api/timeline` | read-only (viewer allowed) | `handler.go:307` → `timeline.go:20` `handleTimeline` |
 
 `GET /api/events` query parameters (`handleEvents`):
 
@@ -178,17 +177,21 @@ out like `/api/events` by default; an empty result is `"items":[]`. Split
 statement parts are resolved for the whole page in bounded query chunks, so
 pages up to the 1000 limit keep the same `split_part` fields.
 
-The response is `{"items": [...], "total": n, "limit": n, "offset": n}`
-(`eventsResponse`). Each item is an `eventResponse` with `id`, `occurred_at`,
-`received_at`, `instance_id`, `database_name`, `engine`, `category`, `action`,
-`principal`, `client_host`, `object_name`, `success`, `severity`, `session_id`,
-`sequence_no`, `raw`, `application_name`, `statement` and the additive
-`split_part` (`handler.go:303`). `split_part` is true when the event is one
-part of a statement written as several audit events (see [split
-statements](#split-statements)). It is computed at read time with one query per page and
-is only populated on the event list endpoints (`GET /api/events` and
-`GET /api/incidents/{id}/events`); other `eventResponse` payloads carry
-`false`. Timestamps are UTC RFC3339Nano (`handler.go:469`).
+The timeline response is `{"items": [...], "total": n, "truncated": bool}`
+(`timelineResponse`, `timeline.go:12-16`); it has no `limit`/`offset` echo.
+Each item is an `eventResponse` with `id`, `occurred_at`, `received_at`,
+`instance_id`, `database_name`, `engine`, `category`, `action`, `principal`,
+`client_host`, `object_name`, `success`, `severity`, `session_id`,
+`sequence_no`, `raw`, `application_name`, `statement`, the additive
+`split_part` and, when the event's database has row counts enabled, the
+derived `query_rows`/`query_ms`/`query_unlinked` fields (`timeline.go:100-112`,
+`handler.go:454-482`). `total` counts every matching event in the range
+ignoring `limit`/`offset`, and `truncated` is true when `offset+len(items) <
+total`. `split_part` is true when the event is one part of a statement written
+as several audit events (see [split statements](#split-statements)); like the
+event list endpoints (`GET /api/events` and `GET /api/incidents/{id}/events`),
+timeline rows compute `split_part` and the query-result fields at read time per
+page. Timestamps are UTC RFC3339Nano (`handler.go:487-488`).
 
 `BATCH_COMPLETED`, `SENSITIVE_BATCH_COMPLETED`, `RPC_COMPLETED` and
 `SENSITIVE_RPC_COMPLETED` rows are hidden from `/api/events`, overview,
@@ -495,8 +498,8 @@ changes.
 | GET | `/api/incidents/{id}`, `/api/incidents/{id}/events`, `/api/incidents/{id}/breakdown` | read-only | `handler.go:209` → `incident_detail.go` `handleIncidentDetail`, `handleIncidentEvents`, `handleIncidentBreakdown` (dispatched from `handleIncidentSub`) |
 | POST | `/api/incidents/{id}/ack`, `/api/incidents/{id}/resolve` | read-only | `handler.go:209` → `alarms.go:526` `handleIncidentSub` |
 | POST | `/api/incidents/{id}/notes` | admin only (viewers get 403 from the route policy) | `handler.go:209` → `incident_detail.go` `handleAddIncidentNote` (dispatched from `handleIncidentSub`) |
-| GET, POST | `/api/maintenance-windows` | read-only (viewer GET; POST admin) | `handler.go` → `maintenance_windows.go` `handleMaintenanceWindows` |
-| PUT, DELETE | `/api/maintenance-windows/{id}` | admin only | `handler.go` → `maintenance_windows.go` `handleMaintenanceWindowByID` |
+| GET, POST | `/api/maintenance-windows` | read-only (viewer GET; POST admin) | `handler.go:342` → `maintenance_window.go:71` `handleMaintenanceWindows` |
+| PUT, DELETE | `/api/maintenance-windows/{id}` | admin only | `handler.go:343` → `maintenance_window.go:119` `handleMaintenanceWindowByID` |
 
 Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
 
@@ -690,8 +693,10 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
 | GET | `/api/agents` | read-only | `handler.go:203` → `handler.go:592` `handleAgents` |
 | GET, POST | `/api/agents/{id}/orders` | GET read-only, POST admin | `agent_orders.go` `handleAgentOrders` |
 | POST, DELETE | `/api/agents/{id}/update` | admin | `handler.go` → `agent_update.go` `handleAgentSub` |
-| GET | `/api/update` | read-only | `handler.go:215` → `update.go:22` `handleUpdate` |
-| POST | `/api/update/check` | admin | `handler.go` → `update.go` `handleUpdateCheck` |
+| GET | `/api/update` | read-only | `handler.go:322` → `update.go:36` `handleUpdate` |
+| POST | `/api/update/check` | admin | `handler.go:323` → `update.go:49` `handleUpdateCheck` |
+| GET | `/api/update/installer` | admin | `handler.go:324` → `update.go:96` `handleUpdateInstaller` |
+| POST | `/api/update/apply` | admin | `handler.go:325` → `update.go:144` `handleUpdateApply` |
 | GET | `/api/databases` | read-only | `handler.go:197` → `handler.go:552` `handleDatabases` |
 
 - **Release notes.** `GET /api/update` and `POST /api/update/check` also answer:
@@ -811,19 +816,33 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   (migration `0014`, additive) and survives a restart; the agent receives it as
   `HeartbeatResponse.apply_update_version` on its next heartbeat (see
   `grpc-audit.md`).
-- **Update status.** `updateResponse` (`update.go:13`): `current_version`,
-  `latest_version`, `update_available`, `checked_at`, `error`. `latest_version`
-  is the signature-verified descriptor version or empty, `checked_at` is
-  RFC3339 UTC or empty, and `error` is a short reason or empty. `update_available`
-  is true only when `latest_version` is strictly newer than `current_version`
-  (`version.StrictlyNewer`, `version.go:23`); equal, older, unparsable and
-  `dev` versions never count. `controld` refreshes the cached status at startup
-  and hourly (`update.Cache.Run`, `cache.go:52`); the response never includes
-  key material, the signature or descriptor bytes. When the host installer has
+- **Update status.** `GET /api/update` returns `updateResponse` (`update.go:16`):
+  `current_version` (running `controld` version), `latest_version` (the
+  signature-verified descriptor version or empty), `update_available`,
+  `checked_at` (RFC3339 UTC or empty), `error` (a short reason or empty),
+  optional `asset`, optional `last_apply`, `notes` (always an array) and
+  optional `current_notes`; the response never includes key material, the
+  signature or descriptor bytes. `update_available` is true only when
+  `error` is empty, `latest_version` is strictly newer than `current_version`
+  as a semantic version (`version.StrictlyNewer`, `version.go:23`; a leading
+  `v` is accepted and equal, older, unparsable and `dev` versions never
+  count), and the release offers a host update (`Status.OffersHost`,
+  `update.go:75`, `update/assets.go:80-85`): on Windows always (the legacy
+  installer fields), on other hosts only when the descriptor lists a
+  `controld` asset for the host's `runtime.GOOS`/`runtime.GOARCH` (a
+  descriptor without `assets`, from before multi-platform releases, keeps the
+  strictly-newer answer). When the release lists the host's asset and an
+  update is available, the response adds `asset` naming that release file
+  (`update.go:24,87-89`; the `platform-installer` asset on Windows, the
+  `controld` tarball elsewhere); it is omitted otherwise. `notes` and
+  `current_notes` are described under
+  [Release notes](#instances-agents-and-databases); when the host installer has
   recorded a result in `<data dir>\logs\platform-setup.log`, the response adds
   `last_apply` (`update.ReadLastApply`): `{"result":"ok"|"failed","at":"<RFC3339 UTC>","error":"<short reason>"}`
   (`error` only when failed); it is omitted when the log is missing, unreadable
-  or has no result line. The five fields above are unchanged.
+  or has no result line. `controld` refreshes the cached status at startup and
+  hourly (`update.Cache.Run`, `cache.go:52`). When no check has completed,
+  `latest_version`, `checked_at` and `error` are empty.
 - **Databases.** `?instance=<id>` filters; response items are `instance_id`,
   `database_name`, `event_count`, `last_event_at` (`handler.go:545`).
 - **Instance detail.** `GET /api/instances/{id}` answers
@@ -865,19 +884,63 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   `sqlaudit-agent-<id>.run` on Linux. Both set `Cache-Control: no-store`
   (`factory.go:handleInstanceSub`, `factory.go:serveInstaller`).
 
+#### Host update endpoints
+
+`GET /api/update` is covered by [Update status](#instances-agents-and-databases)
+and [Release notes](#instances-agents-and-databases). `POST /api/update/check`
+(admin; other methods 405 with `Allow: POST`) forces a fresh check, subject to
+the check cooldown, and answers with the same body as `GET /api/update`
+(`update.go:49-63`). `POST /api/update/check`, `GET /api/update/installer` and
+`POST /api/update/apply` are `accessAdmin`: an admin bearer token or admin
+session is required; viewers get 403 and anonymous callers 401.
+
+- **Installer stream.** `GET /api/update/installer` (admin; `requireGET`, so
+  another method is 405 with `Allow: GET`) streams the platform installer named
+  by the current verified check without writing it to disk. It resolves the
+  installer from the cached status (`update.InstallerAsset`): a check error,
+  nothing strictly newer, or a missing/unsafe platform `.exe` name or an empty
+  URL answers 404 `{"error":"no update available"}`. When the installer cannot
+  be opened from the release host (non-https URL, upstream error, timeout, unsafe
+  redirect or size over the downloader cap), it answers 502
+  `{"error":"update download failed"}` without leaking upstream details. On
+  success it answers 200 with `Content-Type: application/octet-stream`,
+  `Content-Disposition: attachment; filename="<name>"`, `Cache-Control:
+  no-store`, `Content-Length` when the upstream declared one, and the exact
+  installer bytes copied through a 32 KiB buffer (`update.go:96-130`; downloader
+  defaults: 5 minute timeout, 256 MiB cap). If the stream fails after the
+  headers are sent, the handler only logs it and the body ends early.
+- **Apply.** `POST /api/update/apply` (admin; no request body is read; another
+  method is 405 with `Allow: POST`) stages and verifies the installer named by
+  the verified descriptor before answering. The verified file is written under
+  `update-staging-*` in the data directory and its sha256 is checked against
+  the signed descriptor. On Windows it answers 202
+  `{"target_version":"X.Y.Z","status":"applying"}` and launches the staged
+  installer detached with `/quiet` only after the response is flushed, so the
+  host can stop `controld` and restart the installation; a launch failure is
+  logged after the response. On any non-Windows host nothing is launched: it
+  answers 200
+  `{"target_version":"X.Y.Z","status":"staged","staged_path":"<path>"}` and the
+  verified `controld` tarball stays for the operator to apply; staging does not
+  hold the apply lock, so it can be repeated. Any failure to stage (nothing
+  newer offered, a download or sha256 verification failure, or a concurrent
+  Windows apply already in progress, or no applier configured) answers 409
+  `{"error":"no update available"}` (`update.go:144-178`,
+  `control-plane/internal/update/apply.go`). The staging directory keeps the
+  verified installer for manual rollback.
+
 ### Exclusions
 
 | Method | Path | Access | Handler |
 |---|---|---|---|
-| GET, POST | `/api/exclusions` | read-only | `handler.go:210` → `exclusions.go:203` `handleExclusions` |
-| GET, POST, PATCH, DELETE | `/api/exclusions/preview`, `/api/exclusions/suggestions`, `/api/exclusions/overview`, `/api/exclusions/{id}` | read-only | `handler.go:211` → `exclusions.go:245` `handleExclusionSub` |
+| GET, POST | `/api/exclusions` | read-only | `handler.go:344` → `exclusions.go:210` `handleExclusions` |
+| GET, POST, PATCH, DELETE | `/api/exclusions/preview`, `/api/exclusions/suggestions`, `/api/exclusions/overview`, `/api/exclusions/{id}` | read-only | `handler.go:345` → `exclusions.go:288` `handleExclusionSub` |
 
 | Method | Path | Dispatch |
 |---|---|---|
-| POST | `/api/exclusions/preview` | `exclusions.go:249` → `exclusions.go:290` `handleExclusionPreview` |
-| GET | `/api/exclusions/suggestions` | `exclusions.go:251` → `exclusions.go:339` `handleExclusionSuggestions` |
-| GET | `/api/exclusions/overview` | `exclusions.go` → `exclusions.go` `handleExclusionOverview` |
-| PATCH, DELETE | `/api/exclusions/{id}` | `exclusions.go:254` → `exclusions.go:258` `handleExclusionByID` |
+| POST | `/api/exclusions/preview` | `exclusions.go:293` → `exclusions.go:335` `handleExclusionPreview` |
+| GET | `/api/exclusions/suggestions` | `exclusions.go:295` → `exclusions.go:385` `handleExclusionSuggestions` |
+| GET | `/api/exclusions/overview` | `exclusions.go:297` → `exclusions.go:260` `handleExclusionOverview` |
+| PATCH, DELETE | `/api/exclusions/{id}` | `exclusions.go:299` → `exclusions.go:303` `handleExclusionByID` |
 
 - **Rule shape.** `exclusionResponse`: `id`, `scope`, `instance_id`, `field`,
   `pattern`, `conditions`, `enabled`, `note`, `created_at`, `updated_at`,
@@ -986,8 +1049,10 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   `partial: false`. A bad range is 400 `range must be 24h, 7d, 30d or all`;
   when the newest chunk exceeds the time limit it answers 422.
 - **Errors** (`exclusionErr`): 400 with the store's validation message, 400
-  `range must be 24h, 7d or 30d` for a bad range, 404 `instance not found`, 404
-  `exclusion rule not found`.
+  `range must be 24h, 7d, 30d or all` for a bad overview range (the overview
+  accepts `24h`, `7d`, `30d` and `all`), 400 `range must be 24h, 7d or 30d` for
+  a bad range from `exclusionErr`, 404 `instance not found`, 404 `exclusion rule
+  not found`.
 
 ### Settings
 
@@ -1004,6 +1069,7 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
 | DELETE | `/api/archive/consult/{session}` | admin | `handler.go` → `archive_consult.go` `handleArchiveConsultSub` |
 | GET, PUT | `/api/settings/smtp` | admin | `handler.go:214` → `settings.go:89` `handleSMTPSettings` |
 | POST | `/api/settings/smtp/test` | admin | `handler.go:215` → `settings.go:192` `handleSMTPTest` |
+| GET, PUT | `/api/settings/health` | admin | `handler.go:350` → `health_settings.go:34` `handleHealthSettings` |
 | GET, PUT | `/api/settings/ldap` | admin | `handler.go:216` → `ldap_settings.go:86` `handleLDAPSettings` |
 | POST | `/api/settings/ldap/test` | admin | `handler.go:217` → `ldap_settings.go:215` `handleLDAPTest` |
 | GET | `/api/settings/ldap/groups` | admin | `handler.go` → `ldap_settings.go` `handleLDAPGroups` |
@@ -1061,20 +1127,28 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   `to must be a comma-separated list of valid email addresses`, and 502
   `SMTP test failed: <category>`; success is `{"ok": true}`
   (`settings.go:handleSMTPTest`).
-- **Audit health notifications.** `GET` returns `{"channel_ids": []}` by default (the notification
-  channels audit health changes are sent to, in the order saved). `PUT` takes `{"channel_ids":
-  ["<id>", ...]}` (at most 50 existing channels; `[]` turns the notifications off) and answers with
-  the stored value. The legacy body `{"channel": "none"|"email"|"webhook"|"slack", "target": "..."}`
-  is still accepted for one version: `none` clears the channels, the other types are converted to
-  a channel (or reuse the channel that already has the same target) and become the only health
-  channel. Sending both shapes is a 400. Rejections are 400 (`channel_ids must reference existing
-  notification channels`, `channel_ids must list at most 50 channels`, `send either channel_ids or
-  the legacy channel and target, not both`, `channel must be none, email, webhook or slack, or send
-  channel_ids`, `target must be a comma-separated list of valid email addresses`, `target must be an
-  http or https URL`) and leave the stored settings unchanged. Both methods are admin only. controld
-  notifies when an agent's health changes to `warn`/`critical`, when a kind of reason (its code) not yet
-  seen since the agent was last `ok` appears under the same status, and when it recovers to `ok`, to every
-  enabled channel; see `docs/features/agents/README.md` and
+- **Audit health notifications.** `GET /api/settings/health` returns
+  `{"channel_ids": []}` by default (the notification channels audit health changes
+  are sent to, in the order saved, duplicates removed). `PUT /api/settings/health`
+  takes `{"channel_ids": ["<id>", ...]}` (at most 50 ids before deduplication, each
+  an existing notification channel; `[]` turns the notifications off) and answers
+  200 with the stored value `{"channel_ids": [...]}`. The legacy body
+  `{"channel": "none"|"email"|"webhook"|"slack", "target": "..."}` is still
+  accepted for one version: `none` clears the channels, the other types are
+  converted to a channel (or reuse the channel that already has the same target)
+  and become the only health channel. Sending both shapes is a 400, and unknown
+  JSON fields or malformed JSON are 400 `invalid JSON body`. Rejections are 400
+  (`channel_ids must reference existing notification channels`, `channel_ids
+  must list at most 50 channels`, `send either channel_ids or the legacy channel
+  and target, not both`, `channel must be none, email, webhook or slack, or send
+  channel_ids`, `target must be a comma-separated list of valid email
+  addresses`, `target must be an http or https URL`) and leave the stored
+  settings unchanged. Both methods are admin only (viewers get 403); for an
+  admin, another method is 405 with `Allow: GET, PUT`. controld notifies when an
+  agent's health changes to
+  `warn`/`critical`, when a kind of reason (its code) not yet seen since the
+  agent was last `ok` appears under the same status, and when it recovers to
+  `ok`, to every enabled channel; see `docs/features/agents/README.md` and
   `docs/features/notification-channels/README.md`.
 - **LDAP.** `GET` returns `enabled`, `url`, `start_tls`,
   `insecure_skip_verify`, `ca_pem`, `bind_dn`, `bind_password_set`, `base_dn`,

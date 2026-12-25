@@ -14,7 +14,13 @@ sources:
   - control-plane/internal/rules/deliver.go
   - control-plane/internal/rules/teams.go
   - control-plane/internal/rules/notify.go
-status: draft
+  - control-plane/internal/store/migrations/0042_evidence_reports_maintenance.sql
+  - web/src/lib/ChannelsSettings.svelte
+  - web/src/lib/DeliveriesSettings.svelte
+  - desktop/src/app/channels_view.rs
+  - desktop/src/app/channels_model.rs
+verified: db5df24
+status: current
 ---
 
 # Notification channels
@@ -23,8 +29,9 @@ Named, reusable places where SQL Audit notifies: `email`, `webhook`, `slack`
 and `teams`. This page covers the channel store, the admin API, the delivery
 path, the routing of alarm rules and audit health notifications through
 channels, the delivery history and the migration of the old free-text targets
-(stages C1 and C2 of `odd/tasks/notification-channels.md`). The UI comes in
-later stages.
+(stages C1 and C2 of `odd/tasks/notification-channels.md`). The web and desktop
+Settings screens manage channels, the delivery history and the audit-health
+channel selection.
 
 ## Storage
 
@@ -97,6 +104,15 @@ Result categories: `ok`, `configuration`, `network`, `timeout`, `http_4xx`,
 
 See "Notification channels" and "Notification deliveries" in `docs/api/http.md`.
 
+## Console UI
+
+The web console (Settings) and the desktop console (Ajustes) manage the same
+channels and delivery history: create, edit, enable/disable, test and delete
+channels (a channel used by a rule or by audit health cannot be deleted), a
+filterable delivery history with status, channel, source, category, message and
+attempts, and the audit-health channel selection. URL channels are write-only:
+only the host is shown.
+
 ## Routing
 
 Alarm rules and audit health notifications deliver through channels; the legacy
@@ -130,9 +146,11 @@ free-text target is no longer read for delivery.
 ## Delivery history
 
 Table `notification_deliveries`: `id`, `channel_id` (NULL when the channel was
-deleted; `ON DELETE SET NULL`), `source` (`alarm`, `health` or `test`),
-`source_id` (incident id, agent id or channel id), `status` (`sent`, `failed` or
-`suppressed`), `category`, `message`, `attempts`, `created_at`. `category`,
+deleted; `ON DELETE SET NULL`), `source` (`alarm`, `health`, `test` or
+`report`), `source_id` (incident id, agent id, channel id or report schedule
+id), `status` (`sent`, `failed` or `suppressed`), `category`, `message`,
+`attempts`, `created_at`. Migration `0042_evidence_reports_maintenance.sql`
+rebuilt the table to allow the `report` source while preserving existing rows. `category`,
 `message` and `attempts` come from `Result`: the message is the safe,
 bounded result text (at most 500 characters stored), never `err.Error()`, so a
 URL, token or SMTP server reply cannot reach the table. Rows are listed by

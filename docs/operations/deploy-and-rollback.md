@@ -48,7 +48,7 @@ stateDiagram-v2
 make host-installer
 ```
 
-`VERSION` defaults to `0.1.18` (`Makefile` `VERSION ?= 0.1.18`) and is stamped into the Go binary
+`VERSION` defaults to `0.1.54` (`Makefile` `VERSION ?= 0.1.54`) and is stamped into the Go binary
 (`GO_VERSION_LDFLAGS`) and into every output name. The target builds `controld.exe`, the
 desktop console, the TUI panel, the platform and agent setup stubs and the release agent
 binary, then runs `packhost` (`Makefile`). Outputs in `dist/` (`README.md`;

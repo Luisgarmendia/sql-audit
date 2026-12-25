@@ -14,7 +14,8 @@ sources:
   - desktop/src/**/*.rs
   - web/package.json
   - web/src/**
-verified: 1769dc3
+  - docs/images/c4-containers.svg
+verified: db5df24
 status: current
 ---
 
@@ -24,6 +25,10 @@ The platform is one Go daemon (`controld`) with SQLite embedded in-process and t
 single-page app embedded in the binary, one Rust agent per database server, and two operator
 front ends. The proto contract is the only shared code boundary between Rust and Go
 (`docs/engineering-standards.md` §1 rule 6).
+
+![Containers (C4 level 2)](../images/c4-containers.svg)
+
+Figure — Containers (C4 level 2).
 
 ```mermaid
 flowchart LR

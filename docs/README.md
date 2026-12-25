@@ -8,7 +8,7 @@ sources:
   - docs/operations/**
   - docs/api/**
   - docs/features/**
-verified: 36208cc
+verified: db5df24
 status: current
 ---
 
@@ -66,7 +66,16 @@ runs and the limits it guarantees.
 `operations/` is how to run, configure, deploy and repair the platform.
 
 - [Local setup](operations/local-setup.md) - from a fresh clone to a running control plane, web UI, desktop console and agent on one machine: prerequisites, Make targets, first build, foreground run and agent configuration.
+- [Release procedure](operations/release.md) - tag-driven releases: the nine assets and update descriptor, changelog notes, signing, CI checks and the host update flow.
 - [Deploy and rollback](operations/deploy-and-rollback.md) - the procedure: build the host installer, install or upgrade, service install/status/uninstall, install an agent, roll back and verify.
+- [controld on Linux](operations/controld-on-linux.md) - install the control plane as a hardened systemd service, HTTPS and reverse proxy, upgrades and uninstall.
+- [SQL Audit agent on Linux](operations/agent-on-linux.md) - install the agent as a hardened systemd service, SQL login handling, upgrades and self-update.
+- [Agent console and automation subcommands](operations/agent-console.md) - `sqlaudit-agent console` terminal UI and non-interactive subcommands on Windows and Linux.
+- [TUI panel (`sqlaudit-tui`)](operations/tui-panel.md) - read-only keyboard terminal client for servers reached over SSH or Windows Server Core.
+- [SQL Server on Linux](operations/sql-server-on-linux.md) - how the agent detects a Linux SQL Server host, builds POSIX audit paths and handles permissions and free disk.
+- [Remote agent actions](operations/remote-agent-actions.md) - restart an agent or request an inventory read from the console, with service-manager checks, order states and manual fallbacks.
+- [Audit integrity](operations/audit-integrity.md) - sealing, verification, off-site seal export, reconciliation and coverage/degraded-exclusion readings.
+- [Signed evidence packages and scheduled reports](operations/evidence-package.md) - signed evidence ZIP export and offline verification, verification-key publication, scheduled reports and maintenance windows.
 - [Configuration](operations/config.md) - every configuration input grouped by the program that reads it (`controld` flags and environment variables, `agent.conf` keys, desktop console and web UI settings), each with its reading code and default.
 - [Error surfaces](operations/errors.md) - where the platform produces errors and what it emits there: HTTP API, control-plane startup and migrations, agent runtime and logs, service control.
 - [Update troubleshooting](operations/update-troubleshooting.md) - manual fixes for host and agent updates: the agent update loop, a partial host upgrade, a stale agent target, an agent that does not stage, and a host that does not see a new release.
@@ -76,6 +85,7 @@ runs and the limits it guarantees.
 - [Back up and restore the control plane](operations/runbooks/backup-and-restore.md) - take, verify and restore a passphrase-encrypted `.sqlbackup` archive, with the known failure modes.
 - [Revoke an agent](operations/runbooks/revoke-an-agent.md) - revoke an agent's identity and certificates, what revocation does, how to verify it and how to roll back.
 - [Reinstall or upgrade an agent](operations/runbooks/reinstall-an-agent.md) - reinstall or upgrade the agent service on a database server, verify it, and escape a failed run.
+- [Manage and verify the cold archive](operations/runbooks/archive.md) - list and re-verify archived days, consult archived events, verify offline with the public key and recover a failed day.
 
 ## API
 
@@ -103,12 +113,36 @@ wire entities), `flows.md` and `states.md` (lifecycles).
 - [Audit log - data model](features/audit-log/data.md) - `audit_events`, the read models built on it, and `exclusion_rules`.
 - [Audit log - flows](features/audit-log/flows.md) - query with filters and pagination, event detail, drill-down, and how exclusion rules change what is stored or shown.
 
+### Noise exclusions
+
+- [Noise exclusions](features/noise-exclusions/README.md) - glob rules applied by the agent in its SQL query, the web and desktop editing views, preview matching and degraded-rule behaviour.
+
 ### Alarms
 
 - [Alarms](features/alarms/README.md) - operator-defined rules evaluated over stored audit events, threshold breaches turned into incidents per rule and group, and notifications.
 - [Alarms - data model](features/alarms/data.md) - `alarm_rules` and `alarm_incidents`, the alarm filter and the SMTP settings.
 - [Alarms - flows](features/alarms/flows.md) - periodic evaluation, incident open and close, SMTP notification and alarm filter application.
 - [Alarms - states](features/alarms/states.md) - the incident lifecycle and the stored status it moves through.
+
+### Alert catalog
+
+- [Recommended alarm catalog](features/alert-catalog/README.md) - ready-made alarm templates: preview and activation API, the template list, rule conditions, baseline changes and server configuration alerts.
+
+### Notification channels
+
+- [Notification channels](features/notification-channels/README.md) - reusable email, webhook, Slack and Teams channels, delivery retries and result categories, routing, delivery history, legacy target migration and the Settings screens.
+
+### Agents
+
+- [Agent audit health](features/agents/README.md) - SQL Server audit coverage health, configuration drift, health notifications, baseline snapshot, reconciliation and integrity seals, including the desktop Integridad view.
+
+### Reports
+
+- [Management reports](features/reports/README.md) - per-principal, per-instance, risk and trends reports, saved decisions, CSV/PDF export, scheduled reports and the Informes views in web and desktop.
+
+### Dashboard and attention
+
+- [Dashboard and attention](features/dashboard-attention/README.md) - dashboard panels and filters, the additive `attention` object and «Requiere atención» band, widgets and the desktop Integridad view.
 
 ### Instances and certificates
 
@@ -136,6 +170,21 @@ wire entities), `flows.md` and `states.md` (lifecycles).
 - [Storage and retention](features/storage-and-retention/README.md) - the control plane's embedded SQLite database and its lifecycle: migrations, settings, storage statistics, pruning, backup and restore.
 - [Storage and retention - data model](features/storage-and-retention/data.md) - the canonical overview of the database: every table and how it relates, the schema migrations, `settings`, indexes, physical layout and retention.
 - [Storage and retention - flows](features/storage-and-retention/flows.md) - startup and migration, retention pruning, encrypted backup and restore, with their failure paths.
+
+## Diagrams and illustrations
+
+`images/` contains SVG diagrams embedded as figures in the linked pages. Mermaid
+remains the format for inline diagrams inside the documents.
+
+- [c4-context.svg](images/c4-context.svg) — system context (C4 level 1), embedded in [System context](architecture/c4-context.md).
+- [c4-containers.svg](images/c4-containers.svg) — containers (C4 level 2), embedded in [Containers](architecture/c4-containers.md).
+- [audit-ingestion-flow.svg](images/audit-ingestion-flow.svg) — audit ingestion flow, embedded in [Audit ingestion](features/audit-ingestion/README.md).
+- [alarm-incidents.svg](images/alarm-incidents.svg) — alarm and incident lifecycle, embedded in [Alarms](features/alarms/README.md).
+- [integrity-seals.svg](images/integrity-seals.svg) — integrity seals and verification, embedded in [Audit integrity](operations/audit-integrity.md).
+- [evidence-package.svg](images/evidence-package.svg) — signed evidence packages, embedded in [Signed evidence packages and scheduled reports](operations/evidence-package.md).
+- [scheduled-reports-maintenance.svg](images/scheduled-reports-maintenance.svg) — scheduled reports and maintenance windows, embedded in [Management reports](features/reports/README.md).
+- [dashboard-integrity-ui.svg](images/dashboard-integrity-ui.svg) — dashboard attention band and desktop Integridad view, embedded in [Dashboard and attention](features/dashboard-attention/README.md).
+- [desktop-update-relaunch.svg](images/desktop-update-relaunch.svg) — desktop update and relaunch sequence, embedded in the [Release procedure](operations/release.md).
 
 ## Glossary
 

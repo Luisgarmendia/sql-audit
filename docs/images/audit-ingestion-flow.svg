@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 640" width="1200" height="640" role="img" aria-labelledby="title desc">
+  <title id="title">Audit ingestion flow — SQL Server audit files to controld</title>
+  <desc id="desc">Left-to-right ingestion pipeline: SQL Server audit files read with fn_get_audit_file in pages up to 1000 rows after the cursor; agent exclusion rules applied as SQL predicate; normalization with sequence_no; DiskBuffer append and fsync with 64 MiB capacity; Reporter batches up to 4 MiB over mTLS gRPC ReportEvents; controld validates and inserts into SQLite in batches up to 500 rows per transaction, then acknowledges and trims the buffer. At-least-once delivery, deduplicated by event id.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#93a4b8"/>
+    </marker>
+    <style>
+      .sans{font-family:ui-sans-serif,-apple-system,"Segoe UI",Roboto,sans-serif}
+      .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+      .card{fill:#11161d;stroke:#243040;stroke-width:1.5}
+      .edge{fill:none;stroke:#93a4b8;stroke-width:2;marker-end:url(#arrow)}
+      .note{fill:#161d26;stroke:#2b4b74;stroke-width:1.5}
+    </style>
+  </defs>
+
+  <rect width="1200" height="640" fill="#0b0f14"/>
+
+  <text x="30" y="42" class="sans" font-size="22" font-weight="650" fill="#e6edf5">Audit ingestion flow · SQL Server audit files → controld</text>
+  <text x="30" y="64" class="sans" font-size="12" fill="#93a4b8">Durable local buffering, batched reporting over mTLS and idempotent ingest</text>
+
+  <!-- stage 1 -->
+  <rect x="30" y="140" width="155" height="290" rx="12" class="card"/>
+  <rect x="42" y="150" width="131" height="3" rx="1.5" fill="#4c9aff"/>
+  <text x="44" y="176" class="sans" font-size="12" font-weight="650" fill="#e6edf5">SQL Server</text>
+  <text x="44" y="192" class="sans" font-size="12" font-weight="650" fill="#e6edf5">audit files</text>
+  <text x="44" y="220" class="mono" font-size="10.5" fill="#5eead4">.sqlaudit</text>
+  <text x="44" y="238" class="mono" font-size="10" fill="#e6edf5">fn_get_audit_file</text>
+  <text x="44" y="260" class="sans" font-size="10.5" fill="#93a4b8">pages ≤1000 rows</text>
+  <text x="44" y="276" class="sans" font-size="10.5" fill="#93a4b8">after cursor</text>
+  <text x="44" y="304" class="sans" font-size="10.5" fill="#93a4b8">read-only TDS 1433</text>
+
+  <!-- stage 2 -->
+  <rect x="215" y="140" width="155" height="290" rx="12" class="card"/>
+  <rect x="227" y="150" width="131" height="3" rx="1.5" fill="#c3a6ff"/>
+  <text x="229" y="176" class="sans" font-size="12" font-weight="650" fill="#e6edf5">Agent source</text>
+  <text x="229" y="198" class="sans" font-size="10.5" fill="#e6edf5">exclusion rules</text>
+  <text x="229" y="213" class="sans" font-size="10.5" fill="#e6edf5">applied as SQL</text>
+  <text x="229" y="228" class="sans" font-size="10.5" fill="#e6edf5">predicate (AND)</text>
+  <text x="229" y="250" class="sans" font-size="10.5" fill="#93a4b8">excluded rows stay</text>
+  <text x="229" y="265" class="sans" font-size="10.5" fill="#93a4b8">in audit file</text>
+  <text x="229" y="293" class="sans" font-size="10.5" fill="#f2c14e">degraded retry</text>
+  <text x="229" y="308" class="sans" font-size="10.5" fill="#f2c14e">10→60 min; never</text>
+  <text x="229" y="323" class="sans" font-size="10.5" fill="#f2c14e">stops auditing</text>
+
+  <!-- stage 3 -->
+  <rect x="400" y="140" width="155" height="290" rx="12" class="card"/>
+  <rect x="412" y="150" width="131" height="3" rx="1.5" fill="#5eead4"/>
+  <text x="414" y="176" class="sans" font-size="12" font-weight="650" fill="#e6edf5">Normalize /</text>
+  <text x="414" y="192" class="sans" font-size="12" font-weight="650" fill="#e6edf5">classify</text>
+  <text x="414" y="220" class="sans" font-size="10.5" fill="#e6edf5">map action to</text>
+  <text x="414" y="235" class="sans" font-size="10.5" fill="#e6edf5">category</text>
+  <text x="414" y="262" class="sans" font-size="10.5" fill="#e6edf5">assign</text>
+  <text x="414" y="277" class="mono" font-size="10.5" fill="#5eead4">sequence_no</text>
+  <text x="414" y="297" class="sans" font-size="10.5" fill="#93a4b8">per instance</text>
+
+  <!-- stage 4 -->
+  <rect x="585" y="140" width="155" height="290" rx="12" class="card"/>
+  <rect x="597" y="150" width="131" height="3" rx="1.5" fill="#f5b547"/>
+  <text x="599" y="176" class="mono" font-size="12" font-weight="650" fill="#e6edf5">DiskBuffer</text>
+  <text x="599" y="202" class="sans" font-size="10.5" fill="#e6edf5">append + fsync</text>
+  <text x="599" y="224" class="sans" font-size="10.5" fill="#e6edf5">capacity 64 MiB</text>
+  <text x="599" y="246" class="sans" font-size="10.5" fill="#93a4b8">survives offline</text>
+  <text x="599" y="274" class="sans" font-size="10.5" fill="#e6edf5">cursor commit</text>
+  <text x="599" y="289" class="sans" font-size="10.5" fill="#93a4b8">after durable</text>
+  <text x="599" y="304" class="sans" font-size="10.5" fill="#93a4b8">append</text>
+  <text x="599" y="330" class="mono" font-size="9.5" fill="#5eead4">audit-buffer.dat</text>
+
+  <!-- stage 5 -->
+  <rect x="770" y="140" width="155" height="290" rx="12" class="card"/>
+  <rect x="782" y="150" width="131" height="3" rx="1.5" fill="#4c9aff"/>
+  <text x="784" y="176" class="sans" font-size="12" font-weight="650" fill="#e6edf5">Reporter</text>
+  <text x="784" y="202" class="sans" font-size="10.5" fill="#e6edf5">batch ≤4 MiB</text>
+  <text x="784" y="224" class="sans" font-size="10.5" fill="#e6edf5">mTLS gRPC</text>
+  <text x="784" y="239" class="mono" font-size="10.5" fill="#5eead4">ReportEvents</text>
+  <text x="784" y="261" class="sans" font-size="10.5" fill="#93a4b8">to controld :9443</text>
+  <text x="784" y="290" class="sans" font-size="10.5" fill="#4ade80">ack → trim buffer</text>
+
+  <!-- stage 6 -->
+  <rect x="955" y="140" width="215" height="290" rx="12" class="card"/>
+  <rect x="967" y="150" width="191" height="3" rx="1.5" fill="#4ade80"/>
+  <text x="969" y="176" class="sans" font-size="12" font-weight="650" fill="#e6edf5">controld ingest</text>
+  <text x="969" y="202" class="sans" font-size="10.5" fill="#e6edf5">authenticate / validate</text>
+  <text x="969" y="224" class="sans" font-size="10.5" fill="#e6edf5">touch agent ≤30s</text>
+  <text x="969" y="250" class="sans" font-size="10.5" fill="#e6edf5">SQLite</text>
+  <text x="969" y="268" class="mono" font-size="10.5" fill="#5eead4">InsertBatch</text>
+  <text x="969" y="284" class="sans" font-size="10.5" fill="#93a4b8">≤500 rows / transaction</text>
+  <text x="969" y="312" class="sans" font-size="10.5" fill="#4ade80">ack and buffer trim</text>
+
+  <!-- arrows -->
+  <path d="M185 285 H215" class="edge"/>
+  <path d="M370 285 H400" class="edge"/>
+  <path d="M555 285 H585" class="edge"/>
+  <path d="M740 285 H770" class="edge"/>
+  <path d="M925 285 H955" class="edge"/>
+
+  <!-- notes -->
+  <rect x="320" y="480" width="560" height="52" rx="12" class="note"/>
+  <text x="600" y="511" text-anchor="middle" class="sans" font-size="13" font-weight="600" fill="#e6edf5">At-least-once delivery; dedupe by event id</text>
+
+  <text x="30" y="600" class="sans" font-size="11" fill="#93a4b8">SQL Audit Platform · v0.1.54</text>
+  <text x="1170" y="600" text-anchor="end" class="sans" font-size="11" fill="#93a4b8">Audit ingestion pipeline</text>
+</svg>

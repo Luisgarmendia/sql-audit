@@ -5,7 +5,11 @@ sources:
   - control-plane/internal/store/exclusions.go
   - control-plane/internal/api/exclusions.go
   - control-plane/internal/factory/server_filter.go
+  - control-plane/internal/store/exclusion_preview.go
+  - web/src/lib/NoiseView.svelte
   - desktop/src/app/noise_view.rs
+verified: db5df24
+status: current
 ---
 
 # Noise exclusions

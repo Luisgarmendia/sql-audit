@@ -12,6 +12,13 @@ sources:
   - control-plane/internal/api/integrity.go
   - control-plane/internal/integrity/integrity.go
   - control-plane/internal/store/migrations/0040_audit_resilience.sql
+  - control-plane/internal/health/drift.go
+  - control-plane/internal/store/migrations/0039_baseline.sql
+  - web/src/lib/IntegrityPanel.svelte
+  - desktop/src/app/integrity_view.rs
+  - desktop/src/app/health_view.rs
+verified: db5df24
+status: current
 ---
 
 # Agent audit health
@@ -141,7 +148,7 @@ it with what the control plane can compute:
 | The agent could not read the catalog (`config_error_*`), or reported no specification at all while its audit exists (no visibility permission returns zero rows) | `drift_unknown` | warn | "Sin permiso para verificar la configuración" (nothing else is compared) |
 
 While the state is `truncated` (agent database limit, master or a database unreadable for a non-permission reason, or a
-controld cap) no "Falta …" finding is raised and `followed_coverage` is empty: the absence of a specification proves
+controld cap) no "Falta …" finding is raised: the absence of a specification proves
 nothing. Disabled and extra findings stay. An agent whose instance is not in the stored categories gets no drift
 evaluation (it is not read as "all categories").
 `SENSITIVITY_CLASSIFICATION_CHANGE_GROUP` (ddl) exists only on SQL Server 2019+: it is required only when the server
@@ -162,9 +169,16 @@ A failed memory read or write is logged and never fails the heartbeat: after a f
 `audit_script_outdated` instead of `audit_drift` until the next successful one (a critical status may be notified as
 recovered meanwhile); after a failed write the next report with the group retries.
 
-`followed_coverage` in the `health` object of `GET /api/agents` marks each followed table as covered when an enabled
-platform database specification of that database has an OBJECT detail on its schema and table, or a SCHEMA detail on its
-schema.
+`followed_coverage` in the `health` object of `GET /api/agents` marks each
+followed object (table or procedure; `table` carries the object name) of the
+agent's instance as covered (`covered_by_spec: true`) when at least one stored
+event of that instance, database and object (`schema.name`, case-insensitive)
+at or after the follow `created_at` exists, the same rule as the API status
+`covered`, and `false` while `pending`. It is derived from stored events and
+platform data and no longer depends on an enabled platform database audit
+specification; the field name is kept for compatibility, and it is reported for
+every followed object of the instance even when the agent never sent
+specification state (`health/drift.go`, `api/overview.go`, `docs/api/http.md`).
 
 ## API
 
@@ -255,6 +269,13 @@ lists seals and exports them as JSON; `GET /api/integrity/verify?instance_id=&fr
 recomputes sealed hours and reports `{valid, checked, mismatches}`, detecting
 changed (`hash_mismatch`), removed or added (`event_count_mismatch`) events and
 chain breaks (`prev_hash_mismatch`).
+
+The desktop console adds an **Integridad** view (0.1.54) with an instance picker,
+the seal list, reconciliation, **Verificar**, and **Sellar ahora** for
+administrators; integrity items in the dashboard «Requiere atención» band open
+this view with the instance preselected. It does not export seal JSON; use the
+web **Integridad** panel or the API for that. See
+[Audit integrity](../../operations/audit-integrity.md).
 
 **Operating procedure:** see [Audit integrity](../../operations/audit-integrity.md)
 for sealing, verification, export, reconciliation and coverage/degraded readings.

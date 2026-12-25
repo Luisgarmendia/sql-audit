@@ -7,7 +7,8 @@ sources:
   - agent/crates/agent-bin/src/**
   - control-plane/internal/ingest/**
   - control-plane/internal/store/**
-verified: 1769dc3
+  - docs/images/audit-ingestion-flow.svg
+verified: db5df24
 status: current
 ---
 
@@ -18,6 +19,10 @@ the control plane: the agent collects, normalizes, buffers and reports; `control
 authenticates, validates and stores. The agent pipeline is
 `Source -> DiskBuffer -> Reporter` (`agent/crates/agent-core/src/lib.rs:1-3`).
 The shared wire contract is documented in [the gRPC audit API](../../api/grpc-audit.md).
+
+![Audit ingestion flow — SQL Server audit files to controld](../../images/audit-ingestion-flow.svg)
+
+Figure — Audit ingestion flow: SQL Server audit files → agent source and disk buffer → mTLS reporting → controld ingest and SQLite storage.
 
 ## What it does
 

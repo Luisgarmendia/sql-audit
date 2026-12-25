@@ -9,6 +9,8 @@ sources:
   - control-plane/internal/store/report_schedules.go
   - control-plane/internal/store/maintenance_windows.go
   - control-plane/internal/store/migrations/0042_evidence_reports_maintenance.sql
+  - docs/images/evidence-package.svg
+verified: db5df24
 status: current
 ---
 
@@ -17,6 +19,10 @@ status: current
 An evidence package is a ZIP attachment exported from the control plane and
 verifiable offline without the database or data directory. It reuses the same
 Ed25519 archive signing key as the cold archive (`<data-dir>/archive-signing.key.enc`).
+
+![Signed evidence package — export and offline verification](../images/evidence-package.svg)
+
+Figure — Signed evidence package: export ZIP, manifest, Ed25519 signature and offline verification.
 
 ## Export
 
@@ -115,5 +121,6 @@ signature check.
   [HTTP API § Maintenance windows](../api/http.md#maintenance-windows).
 
 The admin screens for these features are in the web console; the desktop app is
-out of scope for these admin screens in this version (the API and CLI are
-available).
+out of scope for these admin screens in this version (the HTTP API is available,
+and evidence packages can be verified offline with the `controld verify-evidence`
+CLI).

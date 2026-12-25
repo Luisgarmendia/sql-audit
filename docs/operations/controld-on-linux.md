@@ -1,3 +1,16 @@
+---
+title: controld on Linux
+owner: TBD
+sources:
+  - control-plane/internal/svc/linux_plan.go
+  - control-plane/internal/svc/platform_unix.go
+  - control-plane/internal/svc/selfsigned.go
+  - control-plane/internal/api/static/index.html
+  - control-plane/internal/update/apply.go
+verified: db5df24
+status: current
+---
+
 # controld on Linux
 
 `controld install-service` installs the control plane as a hardened systemd service that runs as a dedicated, unprivileged account.

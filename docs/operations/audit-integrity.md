@@ -7,6 +7,11 @@ sources:
   - control-plane/internal/api/integrity.go
   - control-plane/cmd/controld/integrity.go
   - control-plane/internal/store/migrations/0040_audit_resilience.sql
+  - web/src/lib/IntegrityPanel.svelte
+  - desktop/src/app/integrity_view.rs
+  - docs/images/integrity-seals.svg
+verified: db5df24
+status: current
 ---
 
 # Audit integrity: seals, reconciliation and coverage health
@@ -14,6 +19,10 @@ sources:
 This guide covers the operating process for integrity seals, reconciliation and
 coverage health. API shapes and error messages are in `docs/api/http.md`; field
 thresholds are in `docs/features/agents/README.md`.
+
+![Integrity seals, missing hours, reconciliation and verification](../images/integrity-seals.svg)
+
+Figure — Integrity seals: closed UTC hours, the SHA-256 chain, missing-hour detection and verification.
 
 ## What seals and the chain prove
 
