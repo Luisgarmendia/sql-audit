@@ -31,6 +31,7 @@ type Store interface {
 	UpsertAgent(ctx context.Context, agentID, instanceID, version string, now time.Time) error
 	TouchAgent(ctx context.Context, agentID, instanceID string, now time.Time) error
 	ReplaceAgentAuditHealth(ctx context.Context, agentID string, items []store.AuditHealth, reportedAt time.Time) error
+	ReplaceAgentFileCounts(ctx context.Context, instanceID string, items []store.FileCount, updatedAt time.Time) error
 	ReplaceAgentSpecState(ctx context.Context, agentID string, st store.SpecState, reportedAt time.Time) error
 	ResolveAgentUpdateTarget(ctx context.Context, agentID, reportedVersion string) (string, error)
 	GetInstance(ctx context.Context, id string) (store.InstanceRecord, error)
@@ -609,9 +610,11 @@ const maxAuditHealth = 64
 
 // Byte caps for untrusted audit health strings.
 const (
-	maxAuditPathBytes    = 512
-	maxStatusDescBytes   = 64
-	maxErrorMessageBytes = 2048
+	maxAuditPathBytes       = 512
+	maxStatusDescBytes      = 64
+	maxErrorMessageBytes    = 2048
+	maxDegradedMessageBytes = 512
+	maxFileProgressEntries  = 200
 )
 
 // truncateUTF8 cuts s to at most max bytes on a rune boundary.
@@ -664,7 +667,61 @@ func auditHealthFromProto(in []*pb.AuditHealth) []store.AuditHealth {
 			t := time.UnixMilli(*h.NewestEventUnixMs).UTC()
 			row.NewestEventAt = &t
 		}
+		if h.GetAuditFiles() > 0 {
+			v := int64(h.GetAuditFiles())
+			row.AuditFiles = &v
+		}
+		for _, f := range []struct {
+			dst **int64
+			v   int64
+		}{{&row.OldestFileUnixMs, h.GetOldestFileUnixMs()}, {&row.TotalFileBytes, h.GetTotalFileBytes()},
+			{&row.MaxFileSizeBytes, h.GetMaxFileSizeBytes()}, {&row.MaxRolloverFiles, int64(h.GetMaxRolloverFiles())}} {
+			if f.v > 0 {
+				v := f.v
+				*f.dst = &v
+			}
+		}
+		if msg := h.GetDegradedMessage(); msg != "" {
+			v := truncateUTF8(msg, maxDegradedMessageBytes)
+			row.DegradedMessage = &v
+		}
 		out = append(out, row)
+	}
+	return out
+}
+
+// fileCountsFromProto merges the heartbeat's per-path file_progress into the
+// instance's delivered rows, bounded at maxFileProgressEntries distinct files.
+// Empty names, zero rows and repeats are skipped; the first 200 valid entries
+// win, matching the agent's busiest-first order.
+func fileCountsFromProto(in []*pb.AuditHealth) []store.FileCount {
+	if len(in) > maxAuditHealth {
+		in = in[:maxAuditHealth]
+	}
+	out := make([]store.FileCount, 0, maxFileProgressEntries)
+	seen := map[string]bool{}
+	for _, h := range in {
+		if h == nil {
+			continue
+		}
+		for _, fp := range h.GetFileProgress() {
+			if fp == nil {
+				continue
+			}
+			name := truncateUTF8(fp.GetFileName(), maxAuditPathBytes)
+			rows := fp.GetRowsDelivered()
+			if name == "" || rows == 0 || seen[name] {
+				continue
+			}
+			if len(out) == maxFileProgressEntries {
+				return out
+			}
+			if rows > uint64(1<<63-1) {
+				rows = 1<<63 - 1
+			}
+			seen[name] = true
+			out = append(out, store.FileCount{FileName: name, RowsDelivered: int64(rows)})
+		}
 	}
 	return out
 }
@@ -767,6 +824,10 @@ func (s *Server) Heartbeat(ctx context.Context, req *pb.HeartbeatRequest) (*pb.H
 	}
 	if err := s.store.ReplaceAgentAuditHealth(ctx, agent, auditHealthFromProto(req.GetAuditHealth()), s.now().UTC()); err != nil {
 		s.log.Error("store audit health failed", "instance_id", id, "agent_id", agent, "error", err)
+		return nil, status.Error(codes.Internal, "record heartbeat failed")
+	}
+	if err := s.store.ReplaceAgentFileCounts(ctx, id, fileCountsFromProto(req.GetAuditHealth()), s.now().UTC()); err != nil {
+		s.log.Error("store agent file counts failed", "instance_id", id, "agent_id", agent, "error", err)
 		return nil, status.Error(codes.Internal, "record heartbeat failed")
 	}
 	// Absent spec state (older agent, or before the first collection) keeps the last one.

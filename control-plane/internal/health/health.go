@@ -28,6 +28,10 @@ const (
 	CodeLag           = "lag"
 	CodeAgentOffline  = "agent_offline"
 	CodeDiskLow       = "disk_low"
+
+	CodeExclusionsDegraded = "exclusions_degraded"
+	CodeCoverageAtRisk     = "coverage_at_risk"
+	CodeCoverageExceeded   = "coverage_exceeded"
 )
 
 // OnlineWindow is how recent an agent's last heartbeat must be to count as
@@ -100,6 +104,9 @@ func Evaluate(audits []store.AuditHealth, lastSeen, now time.Time, spec *SpecInp
 		if (a.LastErrorCode != nil && *a.LastErrorCode != 0) || (a.LastErrorMessage != nil && *a.LastErrorMessage != "") {
 			add(StatusCritical, Reason{CodeReadError, "Error al leer los archivos de auditoría" + errorDetail(a), a.Path})
 		}
+		if a.DegradedMessage != nil && *a.DegradedMessage != "" {
+			add(StatusWarn, Reason{CodeExclusionsDegraded, *a.DegradedMessage, a.Path})
+		}
 		if online && a.LagSeconds != nil && *a.LagSeconds > lagWarnSeconds {
 			st := StatusWarn
 			if *a.LagSeconds > lagCriticalSeconds {
@@ -113,6 +120,32 @@ func Evaluate(audits []store.AuditHealth, lastSeen, now time.Time, spec *SpecInp
 				st = StatusCritical
 			}
 			add(st, Reason{CodeDiskLow, "Poco espacio en disco: " + diskDetail(a), a.Path})
+		}
+	}
+	// Coverage uses the last known values of the most recently active audit path,
+	// also while the agent is offline.
+	if cov := newestCoveragePath(audits, now); cov != nil && cov.OldestFileUnixMs != nil && *cov.OldestFileUnixMs > 0 {
+		oldest := time.UnixMilli(*cov.OldestFileUnixMs).UTC()
+		window := now.Sub(oldest)
+		if window > 0 {
+			var lag time.Duration
+			hasLag := false
+			switch {
+			case cov.NewestEventAt != nil:
+				if d := now.Sub(cov.NewestEventAt.UTC()); d >= 0 {
+					lag, hasLag = d, true
+				}
+			case cov.LagSeconds != nil && *cov.LagSeconds >= 0:
+				lag, hasLag = time.Duration(*cov.LagSeconds)*time.Second, true
+			}
+			if hasLag {
+				switch {
+				case lag >= window:
+					add(StatusCritical, Reason{CodeCoverageExceeded, coverageMessage(window, lag, true), cov.Path})
+				case lag*2 >= window:
+					add(StatusWarn, Reason{CodeCoverageAtRisk, coverageMessage(window, lag, false), cov.Path})
+				}
+			}
 		}
 	}
 	if spec != nil {
@@ -132,6 +165,38 @@ func Evaluate(audits []store.AuditHealth, lastSeen, now time.Time, spec *SpecInp
 	}
 	res.Reasons = sorted
 	return res
+}
+
+// newestCoveragePath returns the audit path with the newest known event time
+// (or the smallest reported lag when no event time is known), the last known
+// active path for coverage. It returns nil when no path has either fact.
+func newestCoveragePath(audits []store.AuditHealth, now time.Time) *store.AuditHealth {
+	var best *store.AuditHealth
+	var bestAt time.Time
+	for i := range audits {
+		a := &audits[i]
+		var at time.Time
+		switch {
+		case a.NewestEventAt != nil && !a.NewestEventAt.IsZero():
+			at = a.NewestEventAt.UTC()
+		case a.LagSeconds != nil && *a.LagSeconds >= 0:
+			at = now.Add(-time.Duration(*a.LagSeconds) * time.Second)
+		default:
+			continue
+		}
+		if best == nil || at.After(bestAt) {
+			best, bestAt = a, at
+		}
+	}
+	return best
+}
+
+func coverageMessage(window, lag time.Duration, exceeded bool) string {
+	base := fmt.Sprintf("Cobertura de auditoría: ~%.1f h; el agente está atrasado %.1f h", window.Hours(), lag.Hours())
+	if exceeded {
+		return base + " (los archivos de auditoría pueden estar rotando y perdiéndose)"
+	}
+	return base + " (riesgo de perder eventos antes de leerlos)"
 }
 
 func rank(status string) int {

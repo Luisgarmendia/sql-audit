@@ -281,6 +281,39 @@ Failure handling:
   removals in `baseline_changes` only when the instance already had a snapshot,
   then applies retention (latest 5,000 changes per instance and at most 90 days).
 
+## Coverage health, reconciliation and integrity seals
+
+- **Heartbeat storage.** `ingest.Heartbeat` replaces the agent's
+  `agent_audit_health` rows including the coverage fields and `degraded_message`
+  (stored apart from `last_error_*`), and replaces the instance's
+  `agent_file_counts` from the merged `file_progress` (cap 200 distinct files,
+  empty names and zero rows skipped). Empty `file_progress` clears the instance
+  counts; old agents without it leave no rows.
+- **Health evaluation.** `health.Evaluate` adds warning `exclusions_degraded` with
+  `degraded_message` as its exact message, and coverage reasons from the newest
+  active path (`coverage_at_risk` at half the coverage window, critical
+  `coverage_exceeded` at the full window), also while offline using last known
+  values. A degraded message never suppresses other reasons and never becomes
+  `read_error`.
+- **Reconciliation.** `GET /api/integrity/reconciliation?instance_id=` compares
+  each reported file's delivered rows with stored `audit_events` whose
+  `raw.file_name` matches and whose `received_at` is at or after the newest stored
+  `agents.started_at`; if no agent start is stored it counts all stored events of
+  the file. Counts cover only reported files (cap 200, in-memory since agent
+  start); buffered-but-unsent rows appear as delivered-only until sent.
+- **Seals.** Every ~15 minutes `controld` seals missing completed UTC hours per
+  instance with stored events (at most 24 hours per instance per run) into
+  `integrity_seals`: events ordered by `sequence_no`, canonical event hash over
+  `id, sequence_no, received_at, occurred_at, instance, database, category, action,
+  principal, success, raw`, and seal hash `SHA-256(prev_hash || concatenated event
+  hashes)` chained from the previous seal (32 zero bytes for the first). Empty
+  hours are skipped and the open hour is never sealed. `POST /api/integrity/seal`
+  seals a closed range on demand (admin, idempotent); `GET /api/integrity/seals`
+  lists/exports JSON (viewer); `GET /api/integrity/verify` recomputes and reports
+  count, hash and previous-hash mismatches, detecting events changed, removed or
+  added after sealing. Export seals off-site because deleting events or rebuilding
+  the database breaks verification against them.
+
 ## Row counts link (read time)
 
 Row counts are not a separate ingestion path: SQL Server writes

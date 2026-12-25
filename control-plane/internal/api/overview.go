@@ -20,15 +20,21 @@ type auditErrorResponse struct {
 }
 
 type auditHealthResponse struct {
-	Path           string              `json:"path"`
-	AuditName      string              `json:"audit_name"`
-	Enabled        *bool               `json:"enabled"`
-	StatusDesc     *string             `json:"status_desc"`
-	NewestEventAt  *string             `json:"newest_event_at"`
-	LagSeconds     *int64              `json:"lag_seconds"`
-	DiskFreeBytes  *int64              `json:"disk_free_bytes"`
-	DiskTotalBytes *int64              `json:"disk_total_bytes"`
-	LastError      *auditErrorResponse `json:"last_error"`
+	Path             string              `json:"path"`
+	AuditName        string              `json:"audit_name"`
+	Enabled          *bool               `json:"enabled"`
+	StatusDesc       *string             `json:"status_desc"`
+	NewestEventAt    *string             `json:"newest_event_at"`
+	LagSeconds       *int64              `json:"lag_seconds"`
+	DiskFreeBytes    *int64              `json:"disk_free_bytes"`
+	DiskTotalBytes   *int64              `json:"disk_total_bytes"`
+	LastError        *auditErrorResponse `json:"last_error"`
+	AuditFiles       *int64              `json:"audit_files"`
+	OldestFileUnixMs *int64              `json:"oldest_file_unix_ms"`
+	TotalFileBytes   *int64              `json:"total_file_bytes"`
+	MaxFileSizeBytes *int64              `json:"max_file_size_bytes"`
+	MaxRolloverFiles *int64              `json:"max_rollover_files"`
+	DegradedMessage  *string             `json:"degraded_message"`
 }
 
 // agentHealthResponse is the additive `health` object of GET /api/agents.
@@ -112,6 +118,9 @@ func agentHealth(a store.Agent, audits []store.AuditHealth, now time.Time, in *d
 		item := auditHealthResponse{
 			Path: h.Path, AuditName: h.AuditName, Enabled: h.Enabled, StatusDesc: h.StatusDesc,
 			LagSeconds: h.LagSeconds, DiskFreeBytes: h.DiskFreeBytes, DiskTotalBytes: h.DiskTotalBytes,
+			AuditFiles: h.AuditFiles, OldestFileUnixMs: h.OldestFileUnixMs, TotalFileBytes: h.TotalFileBytes,
+			MaxFileSizeBytes: h.MaxFileSizeBytes, MaxRolloverFiles: h.MaxRolloverFiles,
+			DegradedMessage: h.DegradedMessage,
 		}
 		if h.NewestEventAt != nil {
 			item.NewestEventAt = formatTimePtr(*h.NewestEventAt)

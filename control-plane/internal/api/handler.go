@@ -65,6 +65,7 @@ type Store interface {
 	OrderStore
 	ReportStore
 	RowCountStore
+	IntegrityStore
 }
 
 type server struct {
@@ -351,6 +352,10 @@ func (s *server) routes() []route {
 		{"/api/settings/ldap", s.handleLDAPSettings, accessAdmin},
 		{"/api/settings/ldap/test", s.handleLDAPTest, accessAdmin},
 		{"/api/settings/ldap/groups", s.handleLDAPGroups, accessAdmin},
+		{"/api/integrity/reconciliation", s.handleIntegrityReconciliation, accessReadOnly},
+		{"/api/integrity/seals", s.handleIntegritySeals, accessReadOnly},
+		{"/api/integrity/seal", s.handleIntegritySeal, accessAdmin},
+		{"/api/integrity/verify", s.handleIntegrityVerify, accessReadOnly},
 		{"/api/", s.handleNotFound, accessAnyRole},
 		{"/api", s.handleNotFound, accessAnyRole},
 	}

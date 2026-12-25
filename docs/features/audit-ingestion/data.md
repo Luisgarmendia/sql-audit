@@ -218,11 +218,13 @@ in [the gRPC audit API](../../api/grpc-audit.md)):
 
 - **Coverage** reuses the per-poll folder listing: `audit_files` is the number of listed
   files, `total_file_bytes` the sum of their sizes and `oldest_file_unix_ms` the oldest
-  readable `creation_time` (UTC ms; 0 when unknown). No extra file IO is done. On Linux
-  the listing creation time may be a placeholder (1601), which makes the coverage window
-  look very wide; that is a documented limit. `max_file_size_bytes` and
-  `max_rollover_files` come from `sys.server_file_audits` in the health catalog query; a
-  missing/non-file audit or NULL leaves them 0.
+  usable file time (UTC ms; 0 when unknown). No extra file IO is done. On Linux the
+  listing creation time may be a 1601 placeholder, so the agent uses a conservative
+  estimate from the oldest file's `last_write_time` (coverage appears slightly shorter,
+  warning early); if neither time is usable it reports 0 and no coverage reason is
+  produced. `max_file_size_bytes` and `max_rollover_files` come from
+  `sys.server_file_audits` in the health catalog query; a missing/non-file audit or NULL
+  leaves them 0.
 - **File progress** tallies delivered events per audit file from `raw.file_name` in memory
   since the agent process started (`SharedPollHealth::record_delivered` at cursor commit).
   The heartbeat carries at most 200 files per path, busiest first then newest, only files
@@ -238,7 +240,15 @@ in [the gRPC audit API](../../api/grpc-audit.md)):
   rules apply, the cause and when the full set will be retried; it goes to
   `AuditHealth.degraded_message`, never to `last_error_code`/`last_error_message`. The
   platform maps it to warning `exclusions_degraded` (old agents that put it in
-  `last_error_message` still show critical `read_error`).
+  `last_error_message` still show critical `read_error`). The control plane stores the
+  heartbeat's new fields in `agent_audit_health` (migration 0040, `degraded_message`
+  never copied to `last_error_*`) and replaces the instance's `agent_file_counts` from
+  `file_progress` (at most 200 distinct files; empty names and zero rows skipped; an
+  empty report clears them). Health computes coverage from the newest active path
+  (`coverage_at_risk` at 50% of the window, `coverage_exceeded` at the full window,
+  also while offline), and reconciliation compares `agent_file_counts` with stored
+  events per file since the stored agent start; seals chain closed UTC hours over
+  stored events. See [Agent audit health](../agents/README.md).
 
 ### Text is read as bytes; unreadable records
 

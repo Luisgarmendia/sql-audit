@@ -106,10 +106,16 @@ straight to none. The reduced number is kept only if the query then works, so a
 failure that is not the rules' drops none. Rules that are left out hide nothing:
 their events are delivered.
 
-The agent remembers the number until the rules change (or it restarts). It logs a
-warning and, while it lasts, the audit path reports
-`SQL Server cannot run the exclusion rules (…)` as its last error, which the
-health view shows as critical: the agent report has no warning-only field.
+The agent remembers the number until the rules change (or it restarts), and it
+retries the full rule set after a wait starting at 10 minutes and doubling up to
+60 minutes. A rule change or startup retries the full set immediately; a
+successful full retry clears the degraded state and resets the wait to 10
+minutes. While reduced, the agent reports `degraded_message` in the audit health
+(how many rules apply, the SQL Server cause and when the full set will be
+retried), never in `last_error_message`/`last_error_code`. The control plane maps
+it to warning `exclusions_degraded` with that exact message; it does not suppress
+other health reasons. Old agents that put the text in `last_error_message` still
+show critical `read_error` as before.
 
 `action` conditions search the row's action id in literal lists built from the
 mapping table, a fixed number of expressions per condition.

@@ -190,8 +190,10 @@ Server-side outcome of one `RenewCertificate` call
   and `MAX_ROLLOVER_FILES` 50 by default
   (`control-plane/internal/factory/scripts.go`), so a long stall can outlive
   the retained audit files. The buffer never drops events, which is the stated
-  intent (`agent/crates/agent-core/src/buffer.rs:1-12`), but no state reports
-  the prolonged stall beyond the warn log.
+  intent (`agent/crates/agent-core/src/buffer.rs:1-12`); the platform's health
+  coverage reasons warn once the last delivered lag reaches half the audit
+  folder's coverage window (`coverage_at_risk`) and become critical at the full
+  window (`coverage_exceeded`), also while the agent is offline.
 - **A fatal collector error does not stop the process.** `runner::run` awaits
   `shutdown` before it joins `collect_task`; if `collect` returns `Err` (for
   example `BufferError::TooLarge` or a cursor write failure), the reporter
