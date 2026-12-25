@@ -173,7 +173,9 @@ Response: `items` (the `/api/events` list item shape, with `split_part` and the
 derived `query_rows`/`query_ms`/`query_unlinked` fields), `total` (matching
 events in the range, ignoring limit/offset) and `truncated` (true when more
 matching events exist after the returned page). Hidden batch actions are left
-out like `/api/events` by default; an empty result is `"items":[]`.
+out like `/api/events` by default; an empty result is `"items":[]`. Split
+statement parts are resolved for the whole page in bounded query chunks, so
+pages up to the 1000 limit keep the same `split_part` fields.
 
 The response is `{"items": [...], "total": n, "limit": n, "offset": n}`
 (`eventsResponse`). Each item is an `eventResponse` with `id`, `occurred_at`,

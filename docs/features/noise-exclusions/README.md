@@ -5,6 +5,7 @@ sources:
   - control-plane/internal/store/exclusions.go
   - control-plane/internal/api/exclusions.go
   - control-plane/internal/factory/server_filter.go
+  - desktop/src/app/noise_view.rs
 ---
 
 # Noise exclusions
@@ -104,7 +105,8 @@ the safety flow: every suggestion exclusion and rule re-enable still previews an
 requires confirmation before saving (preview/confirm panels unchanged). Above the
 content, three KPI cards read `GET /api/exclusions/overview?instance_id=&range=24h|7d|30d|all`:
 active rules, events hidden in the range and alarms that would lose events; a
-partial overview shows "estimado" and the covered-from instant. Two tabs separate
+partial overview shows the explicit Spanish label "estimado" on the hidden
+count and a "desde <fecha>" line with the covered-from instant. Two tabs separate
 `Sugerencias (n)` from `Reglas (n)`. Sugerencias is a master-detail view: the left
 list shows all seven fields with their value counts (zeros included) and the
 selected field is highlighted; the right pane lists the selected field's values
@@ -113,6 +115,28 @@ the existing `excluido` badge. Reglas keeps the existing table, editor and
 actions. Tabs, fields and values use buttons, labelled inputs, `role="tablist"`
 and ARIA state, and the layout collapses to one column on narrow widths. Strings
 are available in ES and EN.
+
+## Desktop two-pane view
+
+The desktop console (`desktop/src/app/noise_view.rs`) uses the same overview and
+suggestions APIs in a keyboard-first two-pane screen, 900×600:
+
+- **Paneles Campos | Valores**: the left Campos pane lists all seven fields with
+  value counts (zeros included); the right Valores pane lists the selected
+  field's values sorted by count with bar, count, percentage, text filter and
+  `Excluir…` (or the `excluido` badge).
+- **Keyboard**: `Tab` / `Shift+Tab` switches pane (Campos → Valores → Reglas),
+  `↑`/`↓` selects a field or value, `Enter` or `x` excludes the selected value,
+  `e` toggles/enables a rule after its preview, `m` edits a rule, `d` deletes a
+  rule (press again to confirm), `n` opens a new rule form, `/` focuses the
+  value filter, `i` changes scope and `t` changes range.
+- **Footer KPIs**: the footer reads `GET /api/exclusions/overview` and shows
+  active rules, hidden events in the range and affected alarms; when the
+  overview is partial it appends the covered-from instant as
+  `parcial desde <fecha>`.
+- Confirm panels keep the same preview/warning/irreversible notice and
+  confirmation flow as the web view; rules remain editable and enable/disable/
+  delete shortcuts act only where allowed.
 
 ## Rules SQL Server cannot run
 

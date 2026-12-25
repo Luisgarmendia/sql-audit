@@ -429,7 +429,7 @@ fn a_catalog_that_is_not_a_list_is_rejected() {
 }
 
 #[test]
-fn classified_condition_is_described_and_sent_for_its_template() {
+fn classified_condition_is_described() {
     let conditions: RuleConditions =
         serde_json::from_value(serde_json::json!({"classified": true})).unwrap();
     assert_eq!(
@@ -439,13 +439,21 @@ fn classified_condition_is_described_and_sent_for_its_template() {
     let mut body = json!({"threshold": 1});
     conditions.merge_into(&mut body);
     assert_eq!(body["classified"], true);
+}
+
+#[test]
+fn classified_template_without_inputs_sends_empty_activation_body() {
     let t = template(json!({
-        "key": "classified", "severity": "high", "threshold": 1, "window_seconds": 3600,
-        "inputs": inputs(&["threshold", "window_seconds", "silence_minutes", "channel_ids"]),
-        "classified": true
+        "key": "classified", "name": {"es": "Acceso a datos clasificados", "en": "x"},
+        "severity": "high", "threshold": 1, "window_seconds": 3600,
+        "inputs": [],
+        "classified": true,
+        "active": false, "rule_id": null, "rule_enabled": null, "coverage_gaps": []
     }));
     let form = TemplateForm::from_template(&t);
+    assert!(form.keys.is_empty());
+    assert!(form.validate(&t).is_empty());
+    assert_eq!(form.body(&t), json!({}));
+    assert_eq!(form.preview_body(&t), Some(json!({})));
     assert!(!t.needs_newer_console());
-    assert_eq!(form.body(&t)["classified"], true);
-    assert_eq!(form.preview_body(&t).unwrap()["classified"], true);
 }

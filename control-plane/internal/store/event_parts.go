@@ -271,8 +271,10 @@ func (s *Store) eventsByID(ctx context.Context, ids []any) (map[string]Event, er
 }
 
 // SplitPartIDs returns the ids of the given events that belong to a statement
-// written as more than one audit event (see statementRuns). It runs one query
-// for the whole page; an event id is present only when its statement is split.
+// written as more than one audit event (see statementRuns). It runs a bounded
+// number of grouped queries for the whole page (chunking the OR conditions so
+// SQLite's expression depth limit is never hit); an event id is present only
+// when its statement is split.
 func (s *Store) SplitPartIDs(ctx context.Context, events []Event) (map[string]bool, error) {
 	out := map[string]bool{}
 	if len(events) == 0 {
@@ -291,15 +293,21 @@ func (s *Store) SplitPartIDs(ctx context.Context, events []Event) (map[string]bo
 			keys = append(keys, k)
 		}
 	}
-	conds := make([]string, len(keys))
-	args := make([]any, 0, 3*len(keys))
-	for i, k := range keys {
-		conds[i] = "(instance_id = ? AND occurred_at = ? AND session_id = ?)"
-		args = append(args, k.instance, k.occurred, k.session)
-	}
-	records, err := s.partRecords(ctx, `WHERE `+strings.Join(conds, " OR "), args)
-	if err != nil {
-		return nil, err
+	const keyChunk = 250
+	var records []partRecord
+	for start := 0; start < len(keys); start += keyChunk {
+		end := min(start+keyChunk, len(keys))
+		conds := make([]string, 0, end-start)
+		args := make([]any, 0, 3*(end-start))
+		for _, k := range keys[start:end] {
+			conds = append(conds, "(instance_id = ? AND occurred_at = ? AND session_id = ?)")
+			args = append(args, k.instance, k.occurred, k.session)
+		}
+		batch, err := s.partRecords(ctx, `WHERE `+strings.Join(conds, " OR "), args)
+		if err != nil {
+			return nil, err
+		}
+		records = append(records, batch...)
 	}
 	split := map[string]bool{}
 	for _, run := range statementRuns(records) {

@@ -49,6 +49,7 @@ export const GROUP_BY_FIELDS = [
   { value: "database_name", label: "database" },
   { value: "client_host", label: "client host" },
   { value: "action", label: "action" },
+  { value: "object_name", label: "object name" },
 ];
 
 export const VIEW_IDS = NAV_ITEMS.map((item) => item.id);

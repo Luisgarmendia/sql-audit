@@ -106,6 +106,17 @@ test("the create body keeps the POST shape without enabled or created_at", () =>
   assert.equal(ruleUpdateBodyFromForm(state).enabled, false);
 });
 
+test("object_name grouping loads and round-trips on edit", () => {
+  const grouped = {
+    ...storedRule,
+    group_by: ["principal", "object_name", "instance_id"],
+    classified: true,
+  };
+  const state = formStateFromRule(grouped, ids());
+  assert.deepEqual(state.groupBy, ["principal", "object_name", "instance_id"]);
+  assert.deepEqual(ruleUpdateBodyFromForm(state).group_by, grouped.group_by);
+});
+
 test("editing the newhost rule keeps its first_seen condition unchanged", () => {
   const newhost = {
     id: "newhost-rule",

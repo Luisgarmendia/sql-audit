@@ -183,3 +183,26 @@ func TestSplitPartIDs(t *testing.T) {
 		t.Fatalf("empty page = %v, %v", empty, err)
 	}
 }
+
+func TestSplitPartIDsLargePage(t *testing.T) {
+	ctx := context.Background()
+	base := time.Date(2026, 4, 1, 10, 0, 0, 0, time.UTC)
+	s := openAlarmStore(t)
+	events := make([]Event, 0, 1002)
+	for i := 1; i <= 1000; i++ {
+		e := insertPart(t, s, fmt.Sprintf("single-%04d", i), "s1", base.Add(time.Duration(i)*time.Second), uint64(i), partStmt("single"))
+		events = append(events, e)
+	}
+	splitAt := base.Add(2000 * time.Second)
+	a := insertPart(t, s, "split-a", "s1", splitAt, 2001, fullPart("one"))
+	b := insertPart(t, s, "split-b", "s1", splitAt, 2002, partStmt("two"))
+	events = append(events, a, b)
+
+	got, err := s.SplitPartIDs(ctx, events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || !got[a.ID] || !got[b.ID] {
+		t.Fatalf("split ids = %v, want only split-a and split-b", got)
+	}
+}

@@ -205,7 +205,7 @@ pub struct AlarmTemplate {
     pub conditions: RuleConditions,
 }
 
-const KNOWN_INPUTS: [&str; 11] = [
+const KNOWN_INPUTS: [&str; 10] = [
     "threshold",
     "window_seconds",
     "silence_minutes",
@@ -216,7 +216,6 @@ const KNOWN_INPUTS: [&str; 11] = [
     "outside_schedule",
     "first_seen",
     "rows_over",
-    "classified",
 ];
 
 fn category_label(category: &str) -> &str {
@@ -483,8 +482,6 @@ pub struct TemplateForm {
     pub fields: MiniForm,
     pub days: Vec<String>,
     pub channel_ids: Vec<String>,
-    /// Fixed `classified` condition of the template, kept on activation.
-    classified: Option<bool>,
     /// The template takes notification channels (`channel_ids` input).
     channel_input: bool,
 }
@@ -579,7 +576,6 @@ impl TemplateForm {
             fields: MiniForm::new(fields),
             days,
             channel_ids: Vec::new(),
-            classified: conditions.classified.as_ref().and_then(Value::as_bool),
             channel_input: template.has("channel_ids"),
         }
     }
@@ -767,9 +763,6 @@ impl TemplateForm {
                 }
                 _ => {}
             }
-        }
-        if let Some(classified) = self.classified {
-            put("classified", json!(classified));
         }
         Value::Object(body)
     }

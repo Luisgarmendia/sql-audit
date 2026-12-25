@@ -1398,3 +1398,19 @@ test("timeline and exclusions redesign strings exist in ES and EN", () => {
   assert.equal(dictionaries.es["noise.tab.suggestions"], "Sugerencias");
   assert.equal(dictionaries.es["noise.tab.rules"], "Reglas");
 });
+
+test("rule grouping offers object_name with its ES/EN label and checks it when loaded", async () => {
+  const { GROUP_BY_FIELDS } = await load("constants.js");
+  assert.ok(GROUP_BY_FIELDS.some((field) => field.value === "object_name"));
+  assert.equal(dictionaries.es["groupBy.object_name"], "objeto");
+  assert.equal(dictionaries.en["groupBy.object_name"], "object");
+  const ruleWithObjectName = {
+    id: "r-group", name: "Classified", filter: { category: "dml" },
+    group_by: ["principal", "object_name", "instance_id"], threshold: 1,
+    window_seconds: 3600, silence_minutes: 0, enabled: true, classified: true,
+    channels: [],
+  };
+  const html = await renderView("RuleForm.svelte", {}, { rule: ruleWithObjectName, instances: [], now: testNow });
+  has(html, "agrupar", "<span>objeto</span>", "objeto");
+  assert.match(html, /<input[^>]*type="checkbox"[^>]*checked[^>]*>\s*<span>objeto<\/span>|<input[^>]*checked[^>]*type="checkbox"[^>]*>\s*<span>objeto<\/span>/);
+});
