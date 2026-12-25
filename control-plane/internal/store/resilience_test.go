@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -184,6 +185,67 @@ func TestAuditHealthExtendedFieldsAndFileCounts(t *testing.T) {
 	counts, _ = s.ListAgentFileCounts(ctx, "i1")
 	if len(counts) != 0 {
 		t.Fatalf("empty replace must clear, got %+v", counts)
+	}
+}
+
+func TestResilienceMigrationIndex(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "index.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var n int
+	if err := db.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_audit_events_instance_received'").Scan(&n); err != nil || n != 1 {
+		t.Fatalf("idx_audit_events_instance_received count = %d, err=%v; want 1", n, err)
+	}
+}
+
+func TestInsertIntegritySealChainConflict(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "seal-conflict.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	base := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
+	zero := strings.Repeat("0", 64)
+	mk := func(start time.Time, prev, hash string) IntegritySeal {
+		return IntegritySeal{InstanceID: "i1", PeriodStart: start, PeriodEnd: start.Add(time.Hour),
+			EventCount: 1, PrevHash: prev, Hash: hash, CreatedAt: base}
+	}
+	inserted, err := s.InsertIntegritySeal(ctx, mk(base, zero, "h1"))
+	if err != nil || !inserted {
+		t.Fatalf("first insert inserted=%v err=%v", inserted, err)
+	}
+	inserted, err = s.InsertIntegritySeal(ctx, mk(base.Add(time.Hour), zero, "stale"))
+	if err == nil && inserted {
+		t.Fatal("stale prev_hash accepted")
+	}
+	seals, err := s.ListIntegritySeals(ctx, "i1", nil, nil)
+	if err != nil || len(seals) != 1 {
+		t.Fatalf("seals after stale insert = %+v, %v; want 1", seals, err)
+	}
+	inserted, err = s.InsertIntegritySeal(ctx, mk(base.Add(time.Hour), "h1", "h2"))
+	if err != nil || !inserted {
+		t.Fatalf("chained insert inserted=%v err=%v", inserted, err)
+	}
+	inserted, err = s.InsertIntegritySeal(ctx, mk(base.Add(time.Hour), "h1", "h2"))
+	if err != nil || inserted {
+		t.Fatalf("duplicate insert inserted=%v err=%v; want false nil", inserted, err)
+	}
+	inserted, err = s.InsertIntegritySeal(ctx, mk(base.Add(-time.Hour), zero, "old"))
+	if err != nil || inserted {
+		t.Fatalf("earlier out-of-order insert inserted=%v err=%v; want false nil", inserted, err)
+	}
+	seals, _ = s.ListIntegritySeals(ctx, "i1", nil, nil)
+	if len(seals) != 2 || seals[0].Hash != "h1" || seals[1].Hash != "h2" {
+		t.Fatalf("final seals = %+v", seals)
 	}
 }
 

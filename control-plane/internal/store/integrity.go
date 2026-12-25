@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -159,21 +160,71 @@ func (s *Store) EventsForPeriod(ctx context.Context, instanceID string, start, e
 	return out, nil
 }
 
-// InsertIntegritySeal stores seal unless the instance already has a seal for
-// the same period (UNIQUE constraint). It reports whether a row was inserted.
+// ErrIntegritySealConflict reports that a new seal did not chain from the
+// instance's latest stored seal (another writer sealed first or prev_hash was
+// computed from a stale latest).
+var ErrIntegritySealConflict = errors.New("integrity seal chain conflict")
+
+const zeroSealHash = "0000000000000000000000000000000000000000000000000000000000000000"
+
+// InsertIntegritySeal stores seal in one transaction that reads the instance's
+// latest seal and inserts only when the period is missing, follows it in
+// chronological order and its prev_hash matches the latest hash (32 zero bytes
+// for the first seal). Duplicate periods and earlier missing hours are skipped
+// (false, nil); a stale prev_hash fails with ErrIntegritySealConflict.
 func (s *Store) InsertIntegritySeal(ctx context.Context, seal IntegritySeal) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `INSERT INTO integrity_seals
+	start := seal.PeriodStart.UTC().Format(timeLayout)
+	end := seal.PeriodEnd.UTC().Format(timeLayout)
+	created := seal.CreatedAt.UTC().Format(timeLayout)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("insert integrity seal of instance %s: %w", seal.InstanceID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var existing int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM integrity_seals
+		WHERE instance_id = ? AND period_start = ? AND period_end = ?`,
+		seal.InstanceID, start, end).Scan(&existing); err != nil {
+		return false, fmt.Errorf("check integrity seal of instance %s: %w", seal.InstanceID, err)
+	}
+	if existing > 0 {
+		return false, nil
+	}
+	row := tx.QueryRowContext(ctx, `SELECT id, instance_id, period_start, period_end, event_count,
+		prev_hash, hash, created_at FROM integrity_seals
+		WHERE instance_id = ? ORDER BY period_start DESC LIMIT 1`, seal.InstanceID)
+	latest, err := scanIntegritySeal(row)
+	switch {
+	case err == sql.ErrNoRows:
+		if seal.PrevHash != zeroSealHash {
+			return false, fmt.Errorf("integrity seal of instance %s hour %s prev_hash does not start the chain: %w",
+				seal.InstanceID, start, ErrIntegritySealConflict)
+		}
+	case err != nil:
+		return false, fmt.Errorf("read latest integrity seal of instance %s: %w", seal.InstanceID, err)
+	default:
+		if !seal.PeriodStart.UTC().After(latest.PeriodStart) {
+			return false, nil
+		}
+		if seal.PrevHash != latest.Hash {
+			return false, fmt.Errorf("integrity seal of instance %s hour %s prev_hash %s does not follow latest %s: %w",
+				seal.InstanceID, start, seal.PrevHash, latest.Hash, ErrIntegritySealConflict)
+		}
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO integrity_seals
 		(instance_id, period_start, period_end, event_count, prev_hash, hash, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (instance_id, period_start, period_end) DO NOTHING`,
-		seal.InstanceID, seal.PeriodStart.UTC().Format(timeLayout), seal.PeriodEnd.UTC().Format(timeLayout),
-		seal.EventCount, seal.PrevHash, seal.Hash, seal.CreatedAt.UTC().Format(timeLayout))
+		seal.InstanceID, start, end, seal.EventCount, seal.PrevHash, seal.Hash, created)
 	if err != nil {
 		return false, fmt.Errorf("insert integrity seal of instance %s: %w", seal.InstanceID, err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
 		return false, fmt.Errorf("insert integrity seal of instance %s: %w", seal.InstanceID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit integrity seal of instance %s: %w", seal.InstanceID, err)
 	}
 	return n == 1, nil
 }

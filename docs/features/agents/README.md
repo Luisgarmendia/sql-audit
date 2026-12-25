@@ -236,6 +236,9 @@ recomputes sealed hours and reports `{valid, checked, mismatches}`, detecting
 changed (`hash_mismatch`), removed or added (`event_count_mismatch`) events and
 chain breaks (`prev_hash_mismatch`).
 
+**Operating procedure:** see [Audit integrity](../../operations/audit-integrity.md)
+for sealing, verification, export, reconciliation and coverage/degraded readings.
+
 **Off-site export:** periodically save the seal JSON outside the control-plane
 host. If the database is rebuilt, rows are deleted or retention removes sealed
 events, the chain can no longer be recomputed and verification will not match

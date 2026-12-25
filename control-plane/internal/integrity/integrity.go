@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"sync"
 	"time"
 
 	"github.com/sqlaudit/control-plane/internal/store"
@@ -17,6 +18,10 @@ import (
 
 // ZeroHashHex is the prev_hash of the first seal of an instance (32 zero bytes).
 const ZeroHashHex = "0000000000000000000000000000000000000000000000000000000000000000"
+
+// sealMu serializes sealing end-to-end across the background job and manual API
+// requests so concurrent ranges never compute prev_hash from the same latest seal.
+var sealMu sync.Mutex
 
 const canonicalTimeLayout = "2006-01-02T15:04:05.000000000Z"
 
@@ -118,6 +123,8 @@ func prevHashBytes(hexHash string) ([]byte, error) {
 // hours are never sealed. limit > 0 bounds how many hours are sealed in this
 // call (the next run continues with the rest). It returns the number created.
 func SealRange(ctx context.Context, st Store, instanceID string, from, to, now time.Time, limit int) (int, error) {
+	sealMu.Lock()
+	defer sealMu.Unlock()
 	if instanceID == "" {
 		return 0, errors.New("instance_id is required")
 	}
