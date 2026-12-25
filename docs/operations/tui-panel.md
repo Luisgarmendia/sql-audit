@@ -1,3 +1,16 @@
+---
+title: TUI panel (sqlaudit-tui)
+owner: TBD
+sources:
+  - desktop/Cargo.toml
+  - desktop/src/bin/tui/main.rs
+  - desktop/src/bin/tui/automation.rs
+  - desktop/src/bin/tui/connection.rs
+  - desktop/src/bin/tui/profile.rs
+verified: db5df24
+status: current
+---
+
 # TUI panel (`sqlaudit-tui`)
 
 `sqlaudit-tui` is a keyboard-only, full-screen terminal client for the SQL Audit

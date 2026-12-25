@@ -1,3 +1,16 @@
+---
+title: Agent console and automation subcommands
+owner: TBD
+sources:
+  - agent/crates/agent-bin/src/console/mod.rs
+  - agent/crates/agent-bin/src/command.rs
+  - agent/crates/agent-bin/src/confedit.rs
+  - agent/crates/agent-bin/src/install.rs
+  - agent/crates/agent-bin/src/safefs.rs
+verified: db5df24
+status: current
+---
+
 # Agent console and automation subcommands
 
 `agent-bin console` is a full-screen terminal UI to manage the agent on Linux and Windows

@@ -1,3 +1,16 @@
+---
+title: Architecture
+owner: TBD
+sources:
+  - odd/tasks/sql-audit-platform.md
+  - agent/crates/agent-core/src/sqlserver_map.rs
+  - control-plane/internal/store/migrations/0008_auth_sessions.sql
+  - control-plane/internal/store/migrations/0009_certificates.sql
+  - control-plane/internal/store/migrations/0013_event_statement.sql
+verified: db5df24
+status: current
+---
+
 # Architecture
 
 This document describes the proposed architecture of the centralized SQL audit platform. An agent written in Rust runs on each SQL server and ships audit events to a central control plane. The control plane is a self-contained, cross-platform desktop app (Wails, Go) that embeds storage, the alarm/rules engine, the UI, and an agent factory with an internal CA. Agents and the control plane communicate over mTLS on TCP (gRPC/HTTP2).

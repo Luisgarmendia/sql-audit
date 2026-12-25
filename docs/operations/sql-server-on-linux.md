@@ -1,3 +1,16 @@
+---
+title: SQL Server on Linux
+owner: TBD
+sources:
+  - agent/crates/agent-core/src/host_os.rs
+  - agent/crates/agent-core/src/audit_paths.rs
+  - agent/crates/agent-core/src/audit_health.rs
+  - agent/crates/agent-core/src/sqlserver.rs
+  - control-plane/internal/factory/scripts.go
+verified: db5df24
+status: current
+---
+
 # SQL Server on Linux
 
 The agent can audit a SQL Server that runs on Linux, from a Windows or a Linux
