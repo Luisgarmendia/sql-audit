@@ -811,6 +811,7 @@ impl TextForm {
         ));
         fields.extend([
             toggle_field("Agrupar por: principal", false),
+            toggle_field("Agrupar por: objeto", false),
             toggle_field("Agrupar por: ID de instancia", false),
             toggle_field("Agrupar por: base de datos", false),
             toggle_field("Agrupar por: host cliente", false),
@@ -8788,6 +8789,7 @@ fn reset_audit_for_filter_change(
 fn preview_group_field_label(field: &str) -> &str {
     match field {
         "principal" => "principal",
+        "object_name" => "objeto",
         "instance_id" => "instancia",
         "database_name" => "base de datos",
         "client_host" => "host cliente",
@@ -13828,7 +13830,7 @@ mod tests {
         form.fields[RULE_FILTER_VALUE_START + 6].value = "sql-01".to_string();
         form.fields[RULE_SUCCESS_FIELD].value = "fallido".to_string();
         form.toggle(RULE_GROUP_BY_START);
-        form.toggle(RULE_GROUP_BY_START + 1);
+        form.toggle(RULE_GROUP_BY_START + 2);
         form.channel_ids = vec!["c1".to_string(), "c2".to_string()];
         let body = api::rule_body(&rule_draft_from_form(&form)).unwrap();
         assert_eq!(body["name"], "Burst");
@@ -14149,8 +14151,9 @@ mod tests {
         assert_eq!(form.fields[extra_filter_field(0) + 1].value, "WHERE");
         assert_eq!(form.fields[RULE_SUCCESS_FIELD].value, "fallido");
         assert_eq!(form.fields[RULE_GROUP_BY_START].value, "1");
-        assert_eq!(form.fields[RULE_GROUP_BY_START + 1].value, "1");
-        assert_eq!(form.fields[RULE_GROUP_BY_START + 2].value, "");
+        assert_eq!(form.fields[RULE_GROUP_BY_START + 1].value, "");
+        assert_eq!(form.fields[RULE_GROUP_BY_START + 2].value, "1");
+        assert_eq!(form.fields[RULE_GROUP_BY_START + 3].value, "");
         assert_eq!(form.fields[RULE_THRESHOLD_FIELD].value, "7");
         assert_eq!(form.fields[RULE_WINDOW_FIELD].value, "10");
         assert_eq!(form.channel_ids, ["c1"]);
@@ -14179,6 +14182,28 @@ mod tests {
         form.toggle(RULE_ENABLED_FIELD);
         assert!(form.rule_enabled());
         assert_eq!(form.rule_update_body().unwrap()["enabled"], true);
+    }
+
+    #[test]
+    fn editing_classified_rule_keeps_object_name_grouping() {
+        let mut rule = sample_alarm_rule();
+        rule.group_by = vec![
+            "principal".into(),
+            "object_name".into(),
+            "instance_id".into(),
+        ];
+        rule.conditions = serde_json::from_value(serde_json::json!({"classified": true})).unwrap();
+        let form = TextForm::edit_rule(&rule);
+        let body = form.rule_update_body().unwrap();
+        assert_eq!(
+            body["group_by"],
+            serde_json::json!(["principal", "object_name", "instance_id"])
+        );
+        let preview = form.preview_body(PreviewRange::default()).unwrap();
+        assert_eq!(
+            preview["group_by"],
+            serde_json::json!(["principal", "object_name", "instance_id"])
+        );
     }
 
     #[test]

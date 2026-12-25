@@ -68,8 +68,12 @@ is `control-plane/internal/api/alarms.go` (routes registered at
   learned pairs. The read-only condition text was removed. The native condition
   contract is in [alert catalog](../alert-catalog/README.md#rule-conditions).
 - The `classified` recommended template groups under "Datos y estructura" and
-  activates with no inputs; its explanation and `coverage_gaps` (for example
-  an instance not auditing `dml`) are shown by the recommended list.
+  activates with no inputs: its `inputs` is empty (`[]`), its `group_by` is
+  `["principal", "object_name", "instance_id"]` and activation posts an empty
+  `{}` body to `/api/alarm-templates/classified/activate`. Its explanation and
+  `coverage_gaps` (for example an instance not auditing `dml`) are shown by the
+  recommended list, and the rule editor offers `object_name` in its group-by
+  choices so editing a classified rule shows and keeps that grouping.
 - Incidents of the `baseline` template carry `changes` in their detail (section,
   database, key, before/after and rollback hint). The web console shows them in
   a "Cambios detectados" block with a copy button for the T-SQL rollback or

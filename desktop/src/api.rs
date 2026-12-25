@@ -4467,8 +4467,9 @@ pub fn template_rule_body() -> Value {
 
 pub const FORM_FIELD_COUNT: usize = 10;
 
-pub const GROUP_BY_FIELDS: [&str; 5] = [
+pub const GROUP_BY_FIELDS: [&str; 6] = [
     "principal",
+    "object_name",
     "instance_id",
     "database_name",
     "client_host",

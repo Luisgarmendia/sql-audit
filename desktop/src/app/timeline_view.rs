@@ -96,6 +96,23 @@ pub(super) fn timeline_day_label(day: &str) -> String {
     format::format_calendar_day(day)
 }
 
+/// Database and object of one timeline event, in readable labels.
+pub(super) fn timeline_event_details(event: &Event) -> String {
+    let database = event
+        .database_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("—");
+    let object = event
+        .object_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("—");
+    format!("base de datos: {database} · objeto: {object}")
+}
+
 /// Groups chronological events by their local day, preserving order.
 pub(super) fn group_timeline_days(
     events: &[Event],
@@ -606,53 +623,79 @@ impl ControlPlane {
                 };
                 let selected = index == state.selected;
                 let expanded = self.expanded_event.as_deref() == Some(event.id.as_str());
-                let row = selectable_row(format!("timeline-row-{}", event.id), selected)
+                let row = div()
+                    .id(SharedString::from(format!("timeline-row-{}", event.id)))
+                    .flex()
+                    .flex_col()
+                    .border_b_1()
+                    .border_color(rgb(theme().line))
+                    .cursor_pointer()
+                    .when(selected, |row| row.bg(rgb(theme().selection)))
+                    .when(!selected, |row| {
+                        row.hover(|style| style.bg(rgb(theme().hover)))
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.activate_timeline_row(index, cx);
                     }))
-                    .child(row_bar(selected))
-                    .child(row_gutter(selected))
-                    .child(cell_text(
-                        &format::format_relative(&event.occurred_at, now),
-                        theme().muted,
-                        Some(88.0),
-                        false,
-                        11.0,
-                    ))
-                    .child(cell_text(
-                        &event.instance_id,
-                        theme().muted,
-                        None,
-                        false,
-                        11.0,
-                    ))
-                    .child(category_cell(event, Some(84.0)))
-                    .child(cell_text(
-                        &event.action,
-                        theme().text,
-                        Some(112.0),
-                        true,
-                        11.0,
-                    ))
-                    .child(cell_text(&event.principal, theme().text, None, false, 11.0))
-                    .child(cell_text(
-                        event.client_host.as_deref().unwrap_or("—"),
-                        theme().faint,
-                        Some(104.0),
-                        false,
-                        11.0,
-                    ))
-                    .child(cell_text(
-                        if event.success { "éxito" } else { "fallido" },
-                        if event.success {
-                            theme().success
-                        } else {
-                            theme().danger
-                        },
-                        Some(64.0),
-                        false,
-                        11.0,
-                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .h(px(28.0))
+                            .child(row_bar(selected))
+                            .child(row_gutter(selected))
+                            .child(cell_text(
+                                &format::format_relative(&event.occurred_at, now),
+                                theme().muted,
+                                Some(88.0),
+                                false,
+                                11.0,
+                            ))
+                            .child(cell_text(
+                                &event.instance_id,
+                                theme().muted,
+                                None,
+                                false,
+                                11.0,
+                            ))
+                            .child(category_cell(event, Some(84.0)))
+                            .child(cell_text(
+                                &event.action,
+                                theme().text,
+                                Some(112.0),
+                                true,
+                                11.0,
+                            ))
+                            .child(cell_text(&event.principal, theme().text, None, false, 11.0))
+                            .child(cell_text(
+                                event.client_host.as_deref().unwrap_or("—"),
+                                theme().faint,
+                                Some(104.0),
+                                false,
+                                11.0,
+                            ))
+                            .child(cell_text(
+                                if event.success { "éxito" } else { "fallido" },
+                                if event.success {
+                                    theme().success
+                                } else {
+                                    theme().danger
+                                },
+                                Some(64.0),
+                                false,
+                                11.0,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .pl(px(22.0))
+                            .pr(px(10.0))
+                            .pb(px(3.0))
+                            .text_size(px(10.0))
+                            .text_color(rgb(theme().muted))
+                            .whitespace_normal()
+                            .child(timeline_event_details(event)),
+                    )
                     .into_any_element();
                 rows.push(row);
                 if expanded {
@@ -746,6 +789,21 @@ mod tests {
                 ("2026-01-01".to_string(), vec![0]),
                 ("2026-01-02".to_string(), vec![1, 2]),
             ]
+        );
+    }
+
+    #[test]
+    fn timeline_event_details_show_database_and_object_or_dashes() {
+        let mut event = event("a", "2026-01-02T05:30:00Z");
+        assert_eq!(
+            timeline_event_details(&event),
+            "base de datos: — · objeto: —"
+        );
+        event.database_name = Some("Billing".into());
+        event.object_name = Some("dbo.Clientes".into());
+        assert_eq!(
+            timeline_event_details(&event),
+            "base de datos: Billing · objeto: dbo.Clientes"
         );
     }
 

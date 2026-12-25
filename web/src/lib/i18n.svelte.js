@@ -139,6 +139,7 @@ export const en = {
   "groupBy.database_name": "database",
   "groupBy.client_host": "client host",
   "groupBy.action": "action",
+  "groupBy.object_name": "object",
 
   "channel.log": "log",
   "channel.webhook": "webhook",
@@ -1515,6 +1516,7 @@ export const es = {
   "groupBy.database_name": "base de datos",
   "groupBy.client_host": "host cliente",
   "groupBy.action": "acción",
+  "groupBy.object_name": "objeto",
 
   "channel.log": "registro",
   "channel.webhook": "webhook",

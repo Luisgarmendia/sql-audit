@@ -25,6 +25,7 @@ fn group_label(key: &str) -> &str {
     match key {
         "instance_id" => "instancia",
         "database_name" => "base de datos",
+        "object_name" => "objeto",
         "client_host" => "host cliente",
         "action" => "acción",
         other => other,
