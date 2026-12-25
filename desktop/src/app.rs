@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
@@ -67,24 +68,78 @@ const MONO: &str = "Menlo";
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 const MONO: &str = "DejaVu Sans Mono";
 
-const CATEGORIES: [(&str, &str); 5] = [
-    ("login", "Acceso"),
-    ("ddl", "DDL"),
-    ("dml", "DML"),
-    ("permission", "Permisos"),
-    ("admin", "Administración"),
-];
+const FORM_CATEGORY_KEYS: [&str; 5] = ["login", "permission", "ddl", "dml", "admin"];
+
+fn table_text(lang: i18n::Lang, key: &'static str) -> &'static str {
+    let table = match lang {
+        i18n::Lang::Es => i18n::tables::app::ES,
+        i18n::Lang::En => i18n::tables::app::EN,
+    };
+    table
+        .iter()
+        .find(|(entry_key, _)| *entry_key == key)
+        .map(|(_, value)| *value)
+        .unwrap_or(key)
+}
+
+fn categories_for(lang: i18n::Lang) -> &'static [(&'static str, &'static str); 5] {
+    static ES_CATEGORIES: OnceLock<[(&'static str, &'static str); 5]> = OnceLock::new();
+    static EN_CATEGORIES: OnceLock<[(&'static str, &'static str); 5]> = OnceLock::new();
+    let slot = match lang {
+        i18n::Lang::Es => &ES_CATEGORIES,
+        i18n::Lang::En => &EN_CATEGORIES,
+    };
+    slot.get_or_init(|| [
+        ("login", table_text(lang, "app.category.login_label")),
+        ("ddl", "DDL"),
+        ("dml", "DML"),
+        ("permission", table_text(lang, "app.category.permission")),
+        ("admin", table_text(lang, "app.category.admin")),
+    ])
+}
+
+/// Category entries for the audit-log counters, tabs and legend.
+struct Categories;
+
+const CATEGORIES: Categories = Categories;
+
+impl Categories {
+    fn iter(&self) -> std::slice::Iter<'static, (&'static str, &'static str)> {
+        categories_for(i18n::current()).iter()
+    }
+}
+
+impl IntoIterator for Categories {
+    type Item = (&'static str, &'static str);
+    type IntoIter = std::iter::Copied<std::slice::Iter<'static, (&'static str, &'static str)>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        categories_for(i18n::current()).iter().copied()
+    }
+}
+
+fn category_entries() -> [(&'static str, &'static str); 5] {
+    [
+        ("login", i18n::t("app.category.login_label")),
+        ("ddl", "DDL"),
+        ("dml", "DML"),
+        ("permission", i18n::t("app.category.permission")),
+        ("admin", i18n::t("app.category.admin")),
+    ]
+}
 
 /// Category toggles of the instance form, in display order.
-const FORM_CATEGORIES: [(&str, &str); 5] = [
-    ("login", "Iniciar sesión"),
-    ("permission", "Permisos"),
-    ("ddl", "DDL"),
-    ("dml", "DML"),
-    ("admin", "Administración"),
-];
+fn form_category_entries() -> [(&'static str, &'static str); 5] {
+    [
+        ("login", i18n::t("app.category.login_form")),
+        ("permission", i18n::t("app.category.permission")),
+        ("ddl", "DDL"),
+        ("dml", "DML"),
+        ("admin", i18n::t("app.category.admin")),
+    ]
+}
 const CATEGORY_FIELD: usize = 9;
-const CATEGORY_OPTION_COUNT: usize = FORM_CATEGORIES.len();
+const CATEGORY_OPTION_COUNT: usize = FORM_CATEGORY_KEYS.len();
 
 const W_BAR: f32 = 2.0;
 const W_GUTTER: f32 = 16.0;
@@ -105,9 +160,6 @@ const NOTICE_SECONDS: u64 = 3;
 const AUDIT_SCROLL_HEADER_CHILDREN: usize = 0;
 
 /// Advanced audit-log toggle: shows hidden batch/RPC rows for troubleshooting.
-const INCLUDE_BATCHES_LABEL: &str = "incluir lotes (BATCH_COMPLETED)";
-const QUERY_RESULT_TITLE: &str = "Resultado de la consulta";
-const QUERY_UNLINKED_TEXT: &str = "No se pudo determinar a qué lote corresponde";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
@@ -183,12 +235,12 @@ impl DashboardPane {
 
     fn label(self) -> &'static str {
         match self {
-            DashboardPane::Attention => "atención",
-            DashboardPane::Databases => "por base",
-            DashboardPane::Objects => "top objetos",
-            DashboardPane::Applications => "top aplicaciones",
-            DashboardPane::Incidents => "incidencias",
-            DashboardPane::Health => "salud",
+            DashboardPane::Attention => i18n::t("app.pane.attention"),
+            DashboardPane::Databases => i18n::t("app.pane.by_database"),
+            DashboardPane::Objects => i18n::t("app.pane.top_objects"),
+            DashboardPane::Applications => i18n::t("app.pane.top_applications"),
+            DashboardPane::Incidents => i18n::t("app.pane.incidents"),
+            DashboardPane::Health => i18n::t("app.pane.health"),
         }
     }
 }
@@ -342,15 +394,15 @@ fn outcome_picker_options() -> Vec<PickerOption> {
     vec![
         PickerOption {
             value: PickerValue::Outcome(None),
-            label: "cualquier resultado".to_string(),
+            label: i18n::t("app.picker.any_outcome").to_string(),
         },
         PickerOption {
             value: PickerValue::Outcome(Some(true)),
-            label: "éxito".to_string(),
+            label: i18n::t("app.picker.success").to_string(),
         },
         PickerOption {
             value: PickerValue::Outcome(Some(false)),
-            label: "fallido".to_string(),
+            label: i18n::t("app.picker.failed").to_string(),
         },
     ]
 }
@@ -362,7 +414,7 @@ fn instance_picker_options(
 ) -> Vec<PickerOption> {
     let mut options = vec![PickerOption {
         value: wrap(None),
-        label: "todas las instancias".to_string(),
+        label: i18n::t("app.picker.all_instances").to_string(),
     }];
     for instance in instances {
         let label = if instance.name.is_empty() || instance.name == instance.id {
@@ -390,7 +442,7 @@ fn instance_picker_options(
 fn database_picker_options(current: Option<&String>, names: &[String]) -> Vec<PickerOption> {
     let mut options = vec![PickerOption {
         value: PickerValue::Database(None),
-        label: "todas las bases de datos".to_string(),
+        label: i18n::t("app.picker.all_databases").to_string(),
     }];
     for name in names {
         options.push(PickerOption {
@@ -416,7 +468,7 @@ fn incident_rule_picker_options(
 ) -> Vec<PickerOption> {
     let mut options = vec![PickerOption {
         value: PickerValue::IncidentRule(None),
-        label: "todas las reglas".to_string(),
+        label: i18n::t("app.picker.all_rules").to_string(),
     }];
     for rule in rules {
         let label = if rule.name.is_empty() {
@@ -470,21 +522,33 @@ const RULE_FIRST_SEEN_DAYS_FIELD: usize = RULE_CONDITION_START + 5;
 const RULE_ROWS_OVER_FIELD: usize = RULE_CONDITION_START + 6;
 const RULE_CLASSIFIED_FIELD: usize = RULE_CONDITION_START + 7;
 const RULE_FILTER_EXTRA_START: usize = RULE_CONDITION_START + 8;
-const CLASSIFIED_OPTIONS: [&str; 3] = ["sin condición", "sí", "no"];
+fn classified_options() -> [&'static str; 3] {
+    [
+        i18n::t("app.choice.no_condition"),
+        i18n::t("app.choice.yes"),
+        i18n::t("app.choice.no"),
+    ]
+}
 
 fn success_label(success: Option<bool>) -> &'static str {
     match success {
-        Some(true) => "correcto",
-        Some(false) => "fallido",
-        None => "cualquiera",
+        Some(true) => i18n::t("app.choice.correct"),
+        Some(false) => i18n::t("app.choice.failed"),
+        None => i18n::t("app.choice.any"),
     }
 }
 
 fn success_from_label(label: &str) -> Option<bool> {
-    match label {
-        "correcto" => Some(true),
-        "fallido" => Some(false),
-        _ => None,
+    if label == i18n::t("app.choice.correct")
+        || label == table_text(i18n::Lang::Es, "app.choice.correct")
+    {
+        Some(true)
+    } else if label == i18n::t("app.choice.failed")
+        || label == table_text(i18n::Lang::Es, "app.choice.failed")
+    {
+        Some(false)
+    } else {
+        None
     }
 }
 
@@ -554,10 +618,10 @@ impl CategorySelection {
             if raw.is_empty() {
                 continue;
             }
-            let value = FORM_CATEGORIES
+            let value = FORM_CATEGORY_KEYS
                 .iter()
-                .find(|(key, _)| key.eq_ignore_ascii_case(raw))
-                .map(|(key, _)| (*key).to_string())
+                .find(|key| key.eq_ignore_ascii_case(raw))
+                .map(|key| (*key).to_string())
                 .unwrap_or_else(|| raw.to_string());
             if !values
                 .iter()
@@ -601,9 +665,9 @@ impl CategorySelection {
         self.values
             .iter()
             .filter(|value| {
-                !FORM_CATEGORIES
+                !FORM_CATEGORY_KEYS
                     .iter()
-                    .any(|(key, _)| key.eq_ignore_ascii_case(value))
+                    .any(|key| key.eq_ignore_ascii_case(value))
             })
             .map(String::as_str)
             .collect()
@@ -651,7 +715,7 @@ fn choice_field(label: impl Into<String>, value: &str, options: &[&str]) -> Form
 
 fn categories_field(value: impl Into<String>) -> FormField {
     FormField {
-        label: "Categorías".into(),
+        label: i18n::t("app.form.categories").to_string(),
         value: value.into(),
         kind: FieldKind::Categories,
         edit: EditState::default(),
@@ -660,7 +724,7 @@ fn categories_field(value: impl Into<String>) -> FormField {
 
 fn channels_field() -> FormField {
     FormField {
-        label: "Canales".into(),
+        label: i18n::t("app.form.channels").to_string(),
         value: String::new(),
         kind: FieldKind::Channels,
         edit: EditState::default(),
@@ -726,19 +790,19 @@ impl TextForm {
         Self {
             mode: FormMode::AddServer,
             fields: vec![
-                text_field("Nombre *", ""),
-                text_field("ID (opcional)", ""),
+                text_field(i18n::t("app.form.name"), ""),
+                text_field(i18n::t("app.form.id_optional"), ""),
                 text_field("Host *", ""),
-                text_field("Puerto (por defecto 1433)", ""),
-                text_field("Entorno", ""),
+                text_field(i18n::t("app.form.port"), ""),
+                text_field(i18n::t("app.form.environment"), ""),
                 choice_field(
-                    "Autenticación SQL (windows|sql)",
+                    i18n::t("app.form.sql_auth"),
                     "windows",
                     &["windows", "sql"],
                 ),
-                text_field("Usuario SQL", ""),
-                secret_field("Contraseña SQL", None),
-                text_field("Ruta de auditoría", ""),
+                text_field(i18n::t("app.form.sql_user"), ""),
+                secret_field(i18n::t("app.form.sql_password"), None),
+                text_field(i18n::t("app.form.audit_path"), ""),
                 categories_field(""),
             ],
             active: 0,
@@ -767,25 +831,25 @@ impl TextForm {
         Self {
             mode: FormMode::EditServer,
             fields: vec![
-                text_field("Nombre *", instance.name.clone()),
+                text_field(i18n::t("app.form.name"), instance.name.clone()),
                 static_field("ID", instance.id.clone()),
                 text_field("Host *", instance.host.clone()),
                 text_field(
-                    "Puerto (por defecto 1433)",
+                    i18n::t("app.form.port"),
                     if instance.port > 0 {
                         instance.port.to_string()
                     } else {
                         String::new()
                     },
                 ),
-                text_field("Entorno", instance.environment.clone()),
-                choice_field("Autenticación SQL (windows|sql)", auth, &["windows", "sql"]),
-                text_field("Usuario SQL", instance.sql_username.clone()),
+                text_field(i18n::t("app.form.environment"), instance.environment.clone()),
+                choice_field(i18n::t("app.form.sql_auth"), auth, &["windows", "sql"]),
+                text_field(i18n::t("app.form.sql_user"), instance.sql_username.clone()),
                 secret_field(
-                    "Contraseña SQL",
-                    Some("déjalo vacío para mantener la actual"),
+                    i18n::t("app.form.sql_password"),
+                    Some(i18n::t("app.form.sql_password_keep")),
                 ),
-                text_field("Ruta de auditoría", instance.audit_path.clone()),
+                text_field(i18n::t("app.form.audit_path"), instance.audit_path.clone()),
                 categories_field(instance.categories.join(",")),
             ],
             active: 0,
@@ -816,48 +880,53 @@ impl TextForm {
             .iter()
             .map(|operator| operator.label())
             .collect();
-        let mut fields = vec![text_field("Nombre *", "")];
+        let mut fields = vec![text_field(i18n::t("app.form.name"), "")];
         for (index, (_, label)) in api::RULE_FILTER_KEYS.iter().enumerate() {
             fields.push(choice_field(
-                format!("Filtro {label}"),
+                i18n::t_fmt("app.form.filter_label", &[("label", label)]),
                 filter_base.key(index).operator.label(),
                 &operator_labels,
             ));
         }
         for (index, (_, label)) in api::RULE_FILTER_KEYS.iter().enumerate() {
             fields.push(text_field(
-                format!("  valor {label}"),
+                i18n::t_fmt("app.form.filter_value", &[("label", label)]),
                 filter_base.key(index).value.clone(),
             ));
         }
+        let result_options = [
+            i18n::t("app.choice.any"),
+            i18n::t("app.choice.correct"),
+            i18n::t("app.choice.failed"),
+        ];
         fields.push(choice_field(
-            "Resultado",
+            i18n::t("app.form.result"),
             success_label(filter_base.success()),
-            &["cualquiera", "correcto", "fallido"],
+            &result_options,
         ));
         fields.extend([
-            toggle_field("Agrupar por: principal", false),
-            toggle_field("Agrupar por: objeto", false),
-            toggle_field("Agrupar por: ID de instancia", false),
-            toggle_field("Agrupar por: base de datos", false),
-            toggle_field("Agrupar por: host cliente", false),
-            toggle_field("Agrupar por: acción", false),
-            text_field("Umbral (eventos, >= 1)", "5"),
-            text_field("Ventana (minutos, >= 1)", "10"),
+            toggle_field(i18n::t("app.form.group_principal"), false),
+            toggle_field(i18n::t("app.form.group_object"), false),
+            toggle_field(i18n::t("app.form.group_instance"), false),
+            toggle_field(i18n::t("app.form.group_database"), false),
+            toggle_field(i18n::t("app.form.group_client_host"), false),
+            toggle_field(i18n::t("app.form.group_action"), false),
+            text_field(i18n::t("app.form.threshold"), "5"),
+            text_field(i18n::t("app.form.window"), "10"),
             channels_field(),
-            text_field("Silencio (minutos)", "0"),
-            toggle_field("Habilitada", true),
-            text_field("Condición: fallos previos (cantidad, >= 1)", ""),
-            text_field("Condición: fallos previos (minutos, 1..1440)", ""),
-            text_field("Condición: fuera de horario, días (mon,tue,…)", ""),
-            text_field("Condición: fuera de horario, desde (HH:MM)", ""),
-            text_field("Condición: fuera de horario, hasta (HH:MM, máx 24:00)", ""),
-            text_field("Condición: primer acceso (días, 1..365)", ""),
-            text_field("Condición: más de (filas, 1..1000000000)", ""),
+            text_field(i18n::t("app.form.silence"), "0"),
+            toggle_field(i18n::t("app.form.enabled"), true),
+            text_field(i18n::t("app.form.cond_fail_count"), ""),
+            text_field(i18n::t("app.form.cond_fail_minutes"), ""),
+            text_field(i18n::t("app.form.cond_schedule_days"), ""),
+            text_field(i18n::t("app.form.cond_schedule_from"), ""),
+            text_field(i18n::t("app.form.cond_schedule_to"), ""),
+            text_field(i18n::t("app.form.cond_first_seen"), ""),
+            text_field(i18n::t("app.form.cond_rows_over"), ""),
             choice_field(
-                "Condición: datos clasificados (sí|no)",
-                "sin condición",
-                &CLASSIFIED_OPTIONS,
+                i18n::t("app.form.cond_classified"),
+                i18n::t("app.choice.no_condition"),
+                &classified_options(),
             ),
         ]);
         let mut filter_extra_keys = Vec::new();
@@ -866,13 +935,20 @@ impl TextForm {
                 let position = filter_extra_keys.len();
                 filter_extra_keys.push(key);
                 let label = api::RULE_FILTER_KEYS[key].1;
+                let position_label = (position + 2).to_string();
                 fields.push(choice_field(
-                    format!("Filtro {label} · condición {}", position + 2),
+                    i18n::t_fmt(
+                        "app.form.filter_condition",
+                        &[("label", label), ("position", &position_label)],
+                    ),
                     condition.operator.label(),
                     &operator_labels,
                 ));
                 fields.push(text_field(
-                    format!("  valor {label} · condición {}", position + 2),
+                    i18n::t_fmt(
+                        "app.form.filter_value_condition",
+                        &[("label", label), ("position", &position_label)],
+                    ),
                     condition.value.clone(),
                 ));
             }
@@ -984,9 +1060,9 @@ impl TextForm {
             .unwrap_or_default();
         self.fields[RULE_CLASSIFIED_FIELD].value =
             match conditions.classified.as_ref().and_then(Value::as_bool) {
-                Some(true) => "sí".to_string(),
-                Some(false) => "no".to_string(),
-                None => "sin condición".to_string(),
+                Some(true) => i18n::t("app.choice.yes").to_string(),
+                Some(false) => i18n::t("app.choice.no").to_string(),
+                None => i18n::t("app.choice.no_condition").to_string(),
             };
     }
 
@@ -1004,17 +1080,15 @@ impl TextForm {
                 .parse::<i64>()
                 .ok()
                 .filter(|count| *count >= 1)
-                .ok_or_else(|| "Los fallos previos deben ser un número entero ≥ 1".to_string())?;
+                .ok_or_else(|| i18n::t("app.error.fail_count").to_string())?;
             let minutes = fail_minutes
                 .parse::<f64>()
                 .ok()
                 .filter(|minutes| minutes.is_finite() && *minutes > 0.0 && *minutes <= 1440.0)
-                .ok_or_else(|| {
-                    "Los minutos de fallos previos deben estar entre 0 y 1440".to_string()
-                })?;
+                .ok_or_else(|| i18n::t("app.error.fail_minutes").to_string())?;
             let seconds = (minutes * 60.0).round() as i64;
             if !(1..=86_400).contains(&seconds) {
-                return Err("Los minutos de fallos previos deben estar entre 0 y 1440".to_string());
+                return Err(i18n::t("app.error.fail_minutes").to_string());
             }
             Some(serde_json::json!({"count": count, "window_seconds": seconds}))
         };
@@ -1028,12 +1102,10 @@ impl TextForm {
         } else {
             let days = normalized_schedule_days(days_raw)?;
             if !valid_schedule_time(from, false) || !valid_schedule_time(to, true) {
-                return Err(
-                    "El horario necesita horas HH:MM válidas (hasta puede ser 24:00)".to_string(),
-                );
+                return Err(i18n::t("app.error.schedule_time").to_string());
             }
             if from == to {
-                return Err("El horario necesita desde y hasta distintos".to_string());
+                return Err(i18n::t("app.error.schedule_range").to_string());
             }
             Some(serde_json::json!({"days": days, "from": from, "to": to}))
         };
@@ -1047,9 +1119,7 @@ impl TextForm {
                 .parse::<i64>()
                 .ok()
                 .filter(|days| (1..=365).contains(days))
-                .ok_or_else(|| {
-                    "El aprendizaje debe ser un número entero de días entre 1 y 365".to_string()
-                })?;
+                .ok_or_else(|| i18n::t("app.error.learning_days").to_string())?;
             Some(serde_json::json!({"learning_days": days}))
         };
         out.push(("first_seen", first_seen));
@@ -1062,23 +1132,31 @@ impl TextForm {
                 .parse::<i64>()
                 .ok()
                 .filter(|rows| (1..=1_000_000_000).contains(rows))
-                .ok_or_else(|| {
-                    "Las filas deben ser un número entero entre 1 y 1000000000".to_string()
-                })?;
+                .ok_or_else(|| i18n::t("app.error.rows_over").to_string())?;
             Some(serde_json::json!(rows))
         };
         out.push(("rows_over", rows_over));
 
         let classified_raw = value(RULE_CLASSIFIED_FIELD);
-        let classified = match classified_raw {
-            "" | "sin condición" => None,
-            "sí" | "si" => Some(serde_json::json!(true)),
-            "no" => Some(serde_json::json!(false)),
-            other => {
-                return Err(format!(
-                    "Datos clasificados debe ser «sí» o «no» (no «{other}»)"
-                ))
-            }
+        let no_condition = i18n::t("app.choice.no_condition");
+        let yes = i18n::t("app.choice.yes");
+        let no = i18n::t("app.choice.no");
+        let classified = if classified_raw.is_empty()
+            || classified_raw == no_condition
+            || classified_raw == table_text(i18n::Lang::Es, "app.choice.no_condition")
+        {
+            None
+        } else if classified_raw == yes
+            || classified_raw == table_text(i18n::Lang::Es, "app.choice.yes")
+            || classified_raw == "si"
+        {
+            Some(serde_json::json!(true))
+        } else if classified_raw == no
+            || classified_raw == table_text(i18n::Lang::Es, "app.choice.no")
+        {
+            Some(serde_json::json!(false))
+        } else {
+            return Err(i18n::t_fmt("app.error.classified", &[("other", classified_raw)]));
         };
         out.push(("classified", classified));
         Ok(out)
@@ -1260,9 +1338,11 @@ impl TextForm {
         if self.mode == FormMode::NewRule {
             if let Some(operator) = self.field_filter_operator(index) {
                 return Some(match operator {
-                    operator if operator.uses_list() => "a, b, c (máx. 20)",
-                    operator if operator.is_negated() => "valor (solo si el campo existe)…",
-                    _ => "valor…",
+                    operator if operator.uses_list() => i18n::t("app.form.placeholder_list"),
+                    operator if operator.is_negated() => {
+                        i18n::t("app.form.placeholder_negated")
+                    }
+                    _ => i18n::t("app.form.placeholder_value"),
                 });
             }
         }
@@ -1428,13 +1508,20 @@ impl TextForm {
         self.filter_extra_keys.push(key);
         let label = api::RULE_FILTER_KEYS[key].1;
         let labels = api::FilterOperator::ALL.map(api::FilterOperator::label);
+        let position_label = (position + 2).to_string();
         self.fields.push(choice_field(
-            format!("Filtro {label} · condición {}", position + 2),
+            i18n::t_fmt(
+                "app.form.filter_condition",
+                &[("label", label), ("position", &position_label)],
+            ),
             operator.label(),
             &labels,
         ));
         self.fields.push(text_field(
-            format!("  valor {label} · condición {}", position + 2),
+            i18n::t_fmt(
+                "app.form.filter_value_condition",
+                &[("label", label), ("position", &position_label)],
+            ),
             "",
         ));
         self.active = RULE_FILTER_EXTRA_START + position * 2;
@@ -1446,10 +1533,15 @@ impl TextForm {
     fn relabel_filter_conditions(&mut self) {
         for (position, key) in self.filter_extra_keys.iter().enumerate() {
             let label = api::RULE_FILTER_KEYS[*key].1;
-            self.fields[RULE_FILTER_EXTRA_START + position * 2].label =
-                format!("Filtro {label} · condición {}", position + 2);
-            self.fields[RULE_FILTER_EXTRA_START + position * 2 + 1].label =
-                format!("  valor {label} · condición {}", position + 2);
+            let position_label = (position + 2).to_string();
+            self.fields[RULE_FILTER_EXTRA_START + position * 2].label = i18n::t_fmt(
+                "app.form.filter_condition",
+                &[("label", label), ("position", &position_label)],
+            );
+            self.fields[RULE_FILTER_EXTRA_START + position * 2 + 1].label = i18n::t_fmt(
+                "app.form.filter_value_condition",
+                &[("label", label), ("position", &position_label)],
+            );
         }
     }
 
@@ -1527,7 +1619,7 @@ impl TextForm {
     }
 
     fn toggle_category(&mut self, option: usize) {
-        let Some((category, _)) = FORM_CATEGORIES.get(option) else {
+        let Some(category) = FORM_CATEGORY_KEYS.get(option) else {
             return;
         };
         let mut selection = self.category_selection();
@@ -1697,18 +1789,18 @@ impl View {
 
     pub fn label(self) -> &'static str {
         match self {
-            View::Dashboard => "Panel",
-            View::Audit => "Registro de auditoría",
-            View::Instances => "Instancias",
-            View::Databases => "Bases de datos",
-            View::Agents => "Agentes",
-            View::Alarms => "Alarmas",
-            View::Noise => "Ruido / Exclusiones",
-            View::Settings => "Ajustes",
-            View::Logs => "Registros de agentes",
-            View::Reports => "Informes",
-            View::Timeline => "Línea de tiempo",
-            View::Integridad => "Integridad",
+            View::Dashboard => i18n::t("app.view.dashboard"),
+            View::Audit => i18n::t("app.view.audit"),
+            View::Instances => i18n::t("app.view.instances"),
+            View::Databases => i18n::t("app.view.databases"),
+            View::Agents => i18n::t("app.view.agents"),
+            View::Alarms => i18n::t("app.view.alarms"),
+            View::Noise => i18n::t("app.view.noise"),
+            View::Settings => i18n::t("app.view.settings"),
+            View::Logs => i18n::t("app.view.logs"),
+            View::Reports => i18n::t("app.view.reports"),
+            View::Timeline => i18n::t("app.view.timeline"),
+            View::Integridad => i18n::t("app.view.integrity"),
         }
     }
 
@@ -1762,8 +1854,10 @@ impl UpdateApplyState {
     fn button_label(&self, offered: Option<&str>) -> Option<&'static str> {
         offered?;
         match self {
-            UpdateApplyState::Idle | UpdateApplyState::Failed { .. } => Some("Actualizar"),
-            UpdateApplyState::Confirming { .. } => Some("Confirmar actualización"),
+            UpdateApplyState::Idle | UpdateApplyState::Failed { .. } => {
+                Some(i18n::t("app.update.button_update"))
+            }
+            UpdateApplyState::Confirming { .. } => Some(i18n::t("app.update.button_confirm")),
             UpdateApplyState::Applying { .. } | UpdateApplyState::Applied { .. } => None,
         }
     }
@@ -1823,24 +1917,34 @@ impl UpdateApplyState {
         match self {
             UpdateApplyState::Idle => None,
             UpdateApplyState::Confirming { target } => Some((
-                format!(
-                    "Se reiniciará el host. ¿Actualizar a {}?",
-                    api::version_label(target)
+                i18n::t_fmt(
+                    "app.update.confirm_host",
+                    &[("version", &api::version_label(target))],
                 ),
                 false,
             )),
-            UpdateApplyState::Applying { target } => {
-                Some((format!("aplicando {}…", api::version_label(target)), false))
-            }
+            UpdateApplyState::Applying { target } => Some((
+                i18n::t_fmt(
+                    "app.update.applying",
+                    &[("version", &api::version_label(target))],
+                ),
+                false,
+            )),
             UpdateApplyState::Applied { target } => Some((
-                format!(
-                    "actualización {} iniciada; el host se reiniciará",
-                    api::version_label(target)
+                i18n::t_fmt(
+                    "app.update.started",
+                    &[("version", &api::version_label(target))],
                 ),
                 false,
             )),
             UpdateApplyState::Failed { target, message } => Some((
-                format!("actualización a {}: {message}", api::version_label(target)),
+                i18n::t_fmt(
+                    "app.update.failed_prefix",
+                    &[
+                        ("version", &api::version_label(target)),
+                        ("message", message.as_str()),
+                    ],
+                ),
                 true,
             )),
         }
@@ -1872,9 +1976,9 @@ impl InstallerSaveState {
         offered?;
         match self {
             InstallerSaveState::Idle | InstallerSaveState::Failed { .. } => {
-                Some("Descargar instalador")
+                Some(i18n::t("app.update.download_installer"))
             }
-            InstallerSaveState::Downloading => Some("Descargando…"),
+            InstallerSaveState::Downloading => Some(i18n::t("app.update.downloading")),
             InstallerSaveState::Choosing | InstallerSaveState::Saving => None,
         }
     }
@@ -1933,11 +2037,16 @@ impl InstallerSaveState {
     fn status_line(&self) -> Option<(String, bool)> {
         match self {
             InstallerSaveState::Idle => None,
-            InstallerSaveState::Downloading => Some(("descargando instalador…".to_string(), false)),
-            InstallerSaveState::Choosing => {
-                Some(("elige dónde guardar el instalador…".to_string(), false))
+            InstallerSaveState::Downloading => {
+                Some((i18n::t("app.update.installer_downloading").to_string(), false))
             }
-            InstallerSaveState::Saving => Some(("guardando instalador…".to_string(), false)),
+            InstallerSaveState::Choosing => Some((
+                i18n::t("app.update.installer_choosing").to_string(),
+                false,
+            )),
+            InstallerSaveState::Saving => {
+                Some((i18n::t("app.update.installer_saving").to_string(), false))
+            }
             InstallerSaveState::Failed { message } => Some((message.clone(), true)),
         }
     }
@@ -1964,8 +2073,10 @@ impl AgentUpdateState {
             return None;
         }
         match self {
-            AgentUpdateState::Idle | AgentUpdateState::Failed { .. } => Some("Actualizar agente"),
-            AgentUpdateState::Confirming => Some("Confirmar actualización"),
+            AgentUpdateState::Idle | AgentUpdateState::Failed { .. } => {
+                Some(i18n::t("app.update.agent_button"))
+            }
+            AgentUpdateState::Confirming => Some(i18n::t("app.update.button_confirm")),
             AgentUpdateState::Sending => None,
         }
     }
@@ -2006,13 +2117,16 @@ impl AgentUpdateState {
     fn status_line(&self, agent: &api::Agent) -> Option<(String, bool)> {
         match self {
             AgentUpdateState::Confirming => {
-                Some(("Se reiniciará el agente. ¿Actualizar?".to_string(), false))
+                Some((i18n::t("app.update.agent_confirm").to_string(), false))
             }
-            AgentUpdateState::Sending => Some(("enviando…".to_string(), false)),
+            AgentUpdateState::Sending => Some((i18n::t("app.update.sending").to_string(), false)),
             AgentUpdateState::Failed { message } => Some((message.clone(), true)),
             AgentUpdateState::Idle => agent.pending_target().map(|target| {
                 (
-                    format!("actualización pendiente → {}", api::version_label(target)),
+                    i18n::t_fmt(
+                        "app.update.agent_pending",
+                        &[("version", &api::version_label(target))],
+                    ),
                     false,
                 )
             }),
@@ -2418,11 +2532,11 @@ impl ControlPlane {
         self.update_generation = self.update_generation.wrapping_add(1);
         let generation = self.update_generation;
         if self.startup_error.is_some() {
-            logging::warn("comprobación de actualización omitida: error de inicio");
+            logging::warn(i18n::t("app.log.update_check_skipped_start"));
             return;
         }
         let Some(token) = self.token.clone() else {
-            logging::warn("comprobación de actualización omitida: sin sesión");
+            logging::warn(i18n::t("app.log.update_check_skipped_session"));
             return;
         };
         self.update_loading = true;
@@ -2441,23 +2555,29 @@ impl ControlPlane {
                 this.update_loading = false;
                 match result {
                     Ok(status) => {
-                        logging::info(format!(
-                            "comprobación de actualización: actual={} última={} disponible={} comprobado={} error={}",
-                            non_empty(&status.current_version),
-                            non_empty(&status.latest_version),
-                            status.update_available,
-                            non_empty(&status.checked_at),
-                            non_empty(&status.error),
+                        let available = status.update_available.to_string();
+                        logging::info(i18n::t_fmt(
+                            "app.log.update_check_info",
+                            &[
+                                ("current", non_empty(&status.current_version)),
+                                ("latest", non_empty(&status.latest_version)),
+                                ("available", available.as_str()),
+                                ("checked", non_empty(&status.checked_at)),
+                                ("error", non_empty(&status.error)),
+                            ],
                         ));
                         this.update_status = Some(status);
                         this.update_error = None;
                     }
                     Err(api::FetchError::Unauthorized) => {
-                        logging::error("comprobación de actualización: no autorizado");
+                        logging::error(i18n::t("app.log.update_check_unauthorized"));
                         this.on_unauthorized();
                     }
                     Err(api::FetchError::Other(message)) => {
-                        logging::error(format!("comprobación de actualización: {message}"));
+                        logging::error(i18n::t_fmt(
+                            "app.log.update_check_error",
+                            &[("message", &message)],
+                        ));
                         this.update_error = Some(message);
                     }
                 }
@@ -2493,7 +2613,10 @@ impl ControlPlane {
             cx.notify();
             return;
         };
-        logging::info(format!("aplicar actualización: solicitado {target}"));
+        logging::info(i18n::t_fmt(
+            "app.log.apply_requested",
+            &[("target", &target)],
+        ));
         trigger_relaunch_before_apply(&self.update_apply, Some(token.as_str()));
         let api_base = self.api_base.clone();
         let tls = self.tls.clone();
@@ -2510,16 +2633,22 @@ impl ControlPlane {
                         } else {
                             accepted.target_version.as_str()
                         };
-                        logging::info(format!("aplicar actualización: aceptada {accepted}"));
+                        logging::info(i18n::t_fmt(
+                            "app.log.apply_accepted",
+                            &[("accepted", accepted)],
+                        ));
                         this.update_apply.accepted(accepted);
                     }
                     Err(message) if message == api::UNAUTHORIZED_MESSAGE => {
-                        logging::error("aplicar actualización: no autorizado");
+                        logging::error(i18n::t("app.log.apply_unauthorized"));
                         this.update_apply = UpdateApplyState::Idle;
                         this.on_unauthorized();
                     }
                     Err(message) => {
-                        logging::error(format!("aplicar actualización: {message}"));
+                        logging::error(i18n::t_fmt(
+                            "app.log.apply_error",
+                            &[("message", &message)],
+                        ));
                         this.update_apply.failed(message);
                     }
                 }
@@ -2546,7 +2675,10 @@ impl ControlPlane {
         if !self.installer_save.begin() {
             return;
         }
-        logging::info(format!("descarga del instalador: inicio (última {latest})"));
+        logging::info(i18n::t_fmt(
+            "app.log.installer_download_start",
+            &[("latest", &latest)],
+        ));
         let Some(token) = self.token.clone() else {
             self.installer_save
                 .failed(api::UNAUTHORIZED_MESSAGE.to_string());
@@ -2566,20 +2698,22 @@ impl ControlPlane {
                     Ok(download) => {
                         // A logout (or another reset) while downloading drops the bytes.
                         if !matches!(this.installer_save, InstallerSaveState::Downloading) {
-                            logging::warn("descarga del instalador: descartada tras cerrar sesión");
+                            logging::warn(i18n::t("app.log.installer_download_discarded"));
                             return;
                         }
                         let filename = api::platform_installer_filename(
                             download.disposition.as_deref(),
                             &latest,
                         );
-                        logging::info(format!(
-                            "descarga del instalador: {} bytes, nombre {filename}",
-                            download.bytes.len()
+                        let bytes = download.bytes.len().to_string();
+                        logging::info(i18n::t_fmt(
+                            "app.log.installer_download_info",
+                            &[("bytes", bytes.as_str()), ("filename", &filename)],
                         ));
                         if this.save_dialog_open {
-                            this.installer_save
-                                .failed("Ya hay un diálogo de guardado abierto".to_string());
+                            this.installer_save.failed(
+                                i18n::t("app.save_dialog.already_open").to_string(),
+                            );
                         } else {
                             this.installer_save.downloaded();
                             this.open_save_chooser(
@@ -2592,12 +2726,15 @@ impl ControlPlane {
                         }
                     }
                     Err(message) if message == api::UNAUTHORIZED_MESSAGE => {
-                        logging::error("descarga del instalador: no autorizado");
+                        logging::error(i18n::t("app.log.installer_download_unauthorized"));
                         this.installer_save.failed(message);
                         this.on_unauthorized();
                     }
                     Err(message) => {
-                        logging::error(format!("descarga del instalador: {message}"));
+                        logging::error(i18n::t_fmt(
+                            "app.log.installer_download_error",
+                            &[("message", &message)],
+                        ));
                         this.installer_save.failed(message);
                     }
                 }
@@ -2614,7 +2751,11 @@ impl ControlPlane {
         path: std::path::PathBuf,
         cx: &mut Context<Self>,
     ) {
-        logging::info(format!("guardar instalador: {}", path.display()));
+        let path_text = path.display().to_string();
+        logging::info(i18n::t_fmt(
+            "app.log.installer_save_start",
+            &[("path", &path_text)],
+        ));
         cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
             let result = executor
@@ -2623,16 +2764,23 @@ impl ControlPlane {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(path) => {
-                        logging::info(format!("instalador guardado: {}", path.display()));
+                        let path_text = path.display().to_string();
+                        logging::info(i18n::t_fmt(
+                            "app.log.installer_saved",
+                            &[("path", &path_text)],
+                        ));
                         this.installer_save.saved();
                         this.set_notice(
-                            format!("Instalador guardado: {}", path.display()),
+                            i18n::t_fmt("app.installer.saved", &[("path", &path_text)]),
                             theme().success,
                             cx,
                         );
                     }
                     Err(message) => {
-                        logging::error(format!("guardar instalador: {message}"));
+                        logging::error(i18n::t_fmt(
+                            "app.log.installer_save_error",
+                            &[("message", &message)],
+                        ));
                         this.installer_save.failed(message);
                     }
                 }
@@ -3539,14 +3687,18 @@ impl ControlPlane {
     fn copy_text(&mut self, label: &str, text: String, cx: &mut Context<Self>) {
         if text.is_empty() {
             self.transient_notice(
-                format!("{label} está vacío, no se copió nada"),
+                i18n::t_fmt("app.copy.empty", &[("label", label)]),
                 theme().warn,
                 cx,
             );
             return;
         }
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.transient_notice(format!("Copiado {label}"), theme().success, cx);
+        self.transient_notice(
+            i18n::t_fmt("app.copy.copied", &[("label", label)]),
+            theme().success,
+            cx,
+        );
     }
 
     fn copy_expanded_json(&mut self, cx: &mut Context<Self>) {
@@ -3557,7 +3709,7 @@ impl ControlPlane {
         }) else {
             return;
         };
-        self.copy_text("JSON sin procesar", text, cx);
+        self.copy_text(i18n::t("app.copy.raw_json_label"), text, cx);
     }
 
     /// Applies one of the event's values as an Audit log filter and refreshes.
@@ -3567,7 +3719,10 @@ impl ControlPlane {
         self.dropdown.close();
         self.filters_changed(cx);
         self.transient_notice(
-            format!("Filtrando por {}: {value}", kind.label()),
+            i18n::t_fmt(
+                "app.filter.filtering",
+                &[("field", kind.label()), ("value", &value)],
+            ),
             theme().accent,
             cx,
         );
@@ -4655,12 +4810,12 @@ impl ControlPlane {
             return;
         };
         let done = if action == "ack" {
-            "Incidencia reconocida"
+            i18n::t("app.incident.acked")
         } else {
-            "Incidencia resuelta"
+            i18n::t("app.incident.resolved")
         };
         self.run_action(
-            format!("Actualizando incidencia {id}…"),
+            i18n::t_fmt("app.incident.updating", &[("id", &id)]),
             move |base, token, tls| {
                 api::incident_action(base, token, tls, &id, action).map(|_| done.to_string())
             },
@@ -4679,15 +4834,19 @@ impl ControlPlane {
             return;
         };
         let state = if enabled {
-            "habilitada"
+            i18n::t("app.rule.state_enabled")
         } else {
-            "deshabilitada"
+            i18n::t("app.rule.state_disabled")
         };
         self.run_action(
-            format!("Actualizando regla {name}…"),
+            i18n::t_fmt("app.rule.updating", &[("name", &name)]),
             move |base, token, tls| {
-                api::set_rule_enabled(base, token, tls, &id, enabled)
-                    .map(|_| format!("Regla {name} {state}"))
+                api::set_rule_enabled(base, token, tls, &id, enabled).map(|_| {
+                    i18n::t_fmt(
+                        "app.rule.state_changed",
+                        &[("name", &name), ("state", state)],
+                    )
+                })
             },
             cx,
         );
@@ -4706,7 +4865,7 @@ impl ControlPlane {
         if self.confirm_delete.as_deref() != Some(id.as_str()) {
             self.confirm_delete = Some(id);
             self.set_notice(
-                format!("Pulsa d o Enter de nuevo, o haz clic en eliminar otra vez, para borrar la regla {name} · cualquier otra tecla cancela"),
+                i18n::t_fmt("app.rule.delete_confirm", &[("name", &name)]),
                 theme().warn,
                 cx,
             );
@@ -4730,9 +4889,10 @@ impl ControlPlane {
             self.close_saved_preview_state();
         }
         self.run_action(
-            format!("Eliminando regla {name}…"),
+            i18n::t_fmt("app.rule.deleting", &[("name", &name)]),
             move |base, token, tls| {
-                api::delete_rule(base, token, tls, &id).map(|_| format!("Regla {name} eliminada"))
+                api::delete_rule(base, token, tls, &id)
+                    .map(|_| i18n::t_fmt("app.rule.deleted", &[("name", &name)]))
             },
             cx,
         );
@@ -4740,11 +4900,10 @@ impl ControlPlane {
 
     fn create_template_rule(&mut self, cx: &mut Context<Self>) {
         self.run_action(
-            "Creando regla de plantilla…".to_string(),
+            i18n::t("app.rule.template_creating").to_string(),
             |base, token, tls| {
-                api::create_rule(base, token, tls, &api::template_rule_body()).map(|_| {
-                    "Regla de plantilla creada (login · LOGIN_FAILED, ≥5 en 10m)".to_string()
-                })
+                api::create_rule(base, token, tls, &api::template_rule_body())
+                    .map(|_| i18n::t("app.rule.template_created").to_string())
             },
             cx,
         );
@@ -5167,7 +5326,11 @@ impl ControlPlane {
         let id = instance.id.clone();
         self.instance_detail_generation = self.instance_detail_generation.wrapping_add(1);
         let generation = self.instance_detail_generation;
-        self.set_notice(format!("Cargando instancia {id}…"), theme().accent, cx);
+        self.set_notice(
+            i18n::t_fmt("app.instance.loading", &[("id", &id)]),
+            theme().accent,
+            cx,
+        );
         let api_base = self.api_base.clone();
         let tls = self.tls.clone();
         cx.spawn(async move |this, cx| {
@@ -5191,7 +5354,7 @@ impl ControlPlane {
                     Err(message) => {
                         this.form = Some(TextForm::edit_server(&instance));
                         this.set_notice(
-                            format!("No se pudo cargar el detalle de la instancia: {message}"),
+                            i18n::t_fmt("app.instance.load_error", &[("message", &message)]),
                             theme().danger,
                             cx,
                         );
@@ -5219,8 +5382,9 @@ impl ControlPlane {
             return;
         }
         self.set_notice(
-            format!(
-                "Descargar instalador para {instance_id}: pulsa w para Windows o l para Linux · Esc cancela"
+            i18n::t_fmt(
+                "app.prepare.prompt",
+                &[("instance_id", &instance_id)],
             ),
             theme().accent,
             cx,
@@ -5244,7 +5408,7 @@ impl ControlPlane {
         };
         if !update_available {
             self.transient_notice(
-                format!("El agente {agent_id} está al día"),
+                i18n::t_fmt("app.agent.up_to_date_notice", &[("agent_id", &agent_id)]),
                 theme().muted,
                 cx,
             );
@@ -5312,11 +5476,16 @@ impl ControlPlane {
                             this.backup_form = None;
                         }
                         if matches!(pending, PendingSave::PlatformInstaller { .. }) {
-                            this.installer_save
-                                .failed(format!("No se pudo abrir el diálogo de guardado: {err}"));
+                            this.installer_save.failed(i18n::t_fmt(
+                                "app.save_dialog.open_error",
+                                &[("error", &err.to_string())],
+                            ));
                         }
                         this.set_notice(
-                            format!("No se pudo abrir el diálogo de guardado: {err}"),
+                            i18n::t_fmt(
+                                "app.save_dialog.open_error",
+                                &[("error", &err.to_string())],
+                            ),
                             theme().danger,
                             cx,
                         );
@@ -5337,7 +5506,10 @@ impl ControlPlane {
         match pending {
             PendingSave::Script { text } => match api::save_to_path(&path, text.as_bytes()) {
                 Ok(path) => self.set_notice(
-                    format!("Script guardado: {}", path.display()),
+                    i18n::t_fmt(
+                        "app.script.saved",
+                        &[("path", &path.display().to_string())],
+                    ),
                     theme().success,
                     cx,
                 ),
@@ -5372,7 +5544,10 @@ impl ControlPlane {
             return;
         };
         self.set_notice(
-            format!("Descargando instalador {os} para {instance_id}…"),
+            i18n::t_fmt(
+                "app.installer.downloading_os",
+                &[("os", os), ("instance_id", &instance_id)],
+            ),
             theme().accent,
             cx,
         );
@@ -5391,7 +5566,10 @@ impl ControlPlane {
                 match result {
                     Ok(path) => {
                         this.set_notice(
-                            format!("Instalador guardado: {}", path.display()),
+                            i18n::t_fmt(
+                                "app.installer.saved",
+                                &[("path", &path.display().to_string())],
+                            ),
                             theme().success,
                             cx,
                         );
@@ -5421,12 +5599,15 @@ impl ControlPlane {
     fn open_desktop_logs(&mut self, action: logging::LogAction, cx: &mut Context<Self>) {
         match logging::open(action) {
             Ok(()) => self.set_notice(
-                format!("Abriendo {}…", action.label().to_lowercase()),
+                i18n::t_fmt(
+                    "app.log.opening",
+                    &[("action", &action.label().to_lowercase())],
+                ),
                 theme().success,
                 cx,
             ),
             Err(error) => self.set_notice(
-                format!("No se pudo abrir el registro: {error}"),
+                i18n::t_fmt("app.log.open_error", &[("error", &error)]),
                 theme().danger,
                 cx,
             ),
@@ -5447,13 +5628,16 @@ impl ControlPlane {
         self.retention_focused = false;
         self.set_retention_draft(days.to_string());
         self.run_action(
-            "Guardando retención…".to_string(),
+            i18n::t("app.retention.saving").to_string(),
             move |base, token, tls| {
                 api::update_storage_retention(base, token, tls, days).map(|saved| {
                     if saved == 0 {
-                        "Retención guardada: conservar siempre".to_string()
+                        i18n::t("app.retention.saved_forever").to_string()
                     } else {
-                        format!("Retención guardada: {saved} días")
+                        i18n::t_fmt(
+                            "app.retention.saved_days",
+                            &[("saved", &saved.to_string())],
+                        )
                     }
                 })
             },
@@ -5515,7 +5699,7 @@ impl ControlPlane {
             self.set_notice(api::UNAUTHORIZED_MESSAGE, theme().danger, cx);
             return;
         };
-        self.set_notice("Descargando backup…", theme().accent, cx);
+        self.set_notice(i18n::t("app.backup.downloading"), theme().accent, cx);
         let api_base = self.api_base.clone();
         let tls = self.tls.clone();
         cx.spawn(async move |this, cx| {
@@ -5531,7 +5715,10 @@ impl ControlPlane {
             let _ = this.update(cx, |this, cx| match result {
                 Ok(path) => {
                     this.set_notice(
-                        format!("Backup guardado: {}", path.display()),
+                        i18n::t_fmt(
+                            "app.backup.saved",
+                            &[("path", &path.display().to_string())],
+                        ),
                         theme().success,
                         cx,
                     );
@@ -5618,9 +5805,7 @@ impl ControlPlane {
                 div()
                     .text_size(px(10.5))
                     .text_color(rgb(theme().faint))
-                    .child(
-                    "Enter continuar · Esc cancelar · Tab cambiar de campo · mínimo 12 caracteres",
-                ),
+                    .child(i18n::t("app.backup.key_hint")),
             ),
         )
     }
@@ -5807,17 +5992,25 @@ impl ControlPlane {
                 .spawn(async move {
                     match mode {
                         FormMode::AddServer => api::create_instance(&api_base, &token, &tls, &body)
-                            .map(|_| format!("Servidor {name} añadido")),
+                            .map(|_| {
+                                i18n::t_fmt("app.form.server_added", &[("name", &name)])
+                            }),
                         FormMode::EditServer => {
                             let id = editing_id.unwrap_or_default();
                             api::update_instance(&api_base, &token, &tls, &id, &body)
-                                .map(|_| format!("Servidor {name} actualizado"))
+                                .map(|_| {
+                                    i18n::t_fmt("app.form.server_updated", &[("name", &name)])
+                                })
                         }
                         FormMode::NewRule => match editing_id {
                             Some(id) => api::update_rule(&api_base, &token, &tls, &id, &body)
-                                .map(|_| format!("Regla {name} actualizada")),
+                                .map(|_| {
+                                    i18n::t_fmt("app.form.rule_updated", &[("name", &name)])
+                                }),
                             None => api::create_rule(&api_base, &token, &tls, &body)
-                                .map(|_| format!("Regla {name} creada")),
+                                .map(|_| {
+                                    i18n::t_fmt("app.form.rule_created", &[("name", &name)])
+                                }),
                         },
                     }
                 })
@@ -5842,13 +6035,15 @@ impl ControlPlane {
 
     fn scope_summary(&self) -> String {
         match (&self.filters.instance, &self.filters.database) {
-            (Some(instance), Some(database)) => {
-                format!("instancia {instance} · base de datos {database}")
-            }
-            (Some(instance), None) => {
-                format!("instancia {instance} · todas las bases de datos")
-            }
-            (None, _) => "todas las instancias · todas las bases de datos".to_string(),
+            (Some(instance), Some(database)) => i18n::t_fmt(
+                "app.scope.instance_database",
+                &[("instance", instance), ("database", database)],
+            ),
+            (Some(instance), None) => i18n::t_fmt(
+                "app.scope.instance_all_databases",
+                &[("instance", instance)],
+            ),
+            (None, _) => i18n::t("app.scope.all_instances_all_databases").to_string(),
         }
     }
 
@@ -5898,7 +6093,12 @@ impl ControlPlane {
                 item = item.relative().justify_center().tooltip(sidebar::tooltip(
                     match (&badge, view) {
                         (Some((count, _)), View::Alarms) => {
-                            format!("{} · {count} abiertas", sidebar::nav_tip(view))
+                            let tip = sidebar::nav_tip(view);
+                            let count = count.to_string();
+                            i18n::t_fmt(
+                                "app.sidebar.open_tip",
+                                &[("tip", &tip), ("count", &count)],
+                            )
                         }
                         (Some(_), View::Agents) => {
                             sidebar::health_tip(sidebar::nav_tip(view), &health_counts)
@@ -5960,9 +6160,9 @@ impl ControlPlane {
             .hover(|style| style.bg(rgb(theme().hover)))
             .tooltip(sidebar::tooltip(
                 if collapsed {
-                    "Mostrar panel (Ctrl+B)"
+                    i18n::t("app.sidebar.show_panel")
                 } else {
-                    "Ocultar panel (Ctrl+B)"
+                    i18n::t("app.sidebar.hide_panel")
                 }
                 .to_string(),
             ))
@@ -6028,7 +6228,10 @@ impl ControlPlane {
                     .underline()
                     .text_size(px(10.5))
                     .text_color(rgb(theme().accent))
-                    .child(format!("{version_line} · ver sus novedades"))
+                    .child(i18n::t_fmt(
+                        "app.version.see_notes",
+                        &[("version_line", &version_line)],
+                    ))
                     .on_click(cx.listener(|this, _, _, cx| this.open_notes(false, cx))),
             )
         } else {
@@ -6041,12 +6244,15 @@ impl ControlPlane {
             .or_else(|| status.and_then(api::UpdateStatus::failure));
         if let Some(error) = failure {
             block = block.child(footer_line(
-                format!("actualización: {error}"),
+                i18n::t_fmt("app.update.error", &[("error", error)]),
                 update_failure_color(error),
             ));
         } else if let Some(latest) = status.and_then(api::UpdateStatus::offered_latest) {
             block = block.child(footer_line(
-                format!("actualización disponible → {}", api::version_label(latest)),
+                i18n::t_fmt(
+                    "app.update.available",
+                    &[("version", &api::version_label(latest))],
+                ),
                 theme().warn,
             ));
             if let Some((line, is_error)) = self.update_apply.status_line() {
@@ -6072,7 +6278,7 @@ impl ControlPlane {
             let mut actions = div().flex().flex_wrap().items_center().gap(px(4.0));
             if status.and_then(api::UpdateStatus::pending_notes).is_some() {
                 actions = actions.child(
-                    action_button("update-notes", "Ver novedades", theme().accent)
+                    action_button("update-notes", i18n::t("app.notes.view"), theme().accent)
                         .on_click(cx.listener(|this, _, _, cx| this.open_notes(true, cx))),
                 );
             }
@@ -6094,7 +6300,7 @@ impl ControlPlane {
             }
             if matches!(self.update_apply, UpdateApplyState::Confirming { .. }) {
                 actions = actions.child(
-                    action_button("update-apply-cancel", "Cancelar", theme().muted).on_click(
+                    action_button("update-apply-cancel", i18n::t("app.common.cancel"), theme().muted).on_click(
                         cx.listener(|this, _, _, cx| {
                             this.update_apply.cancel();
                             cx.notify();
@@ -6109,16 +6315,16 @@ impl ControlPlane {
         }
         let checked = match status {
             Some(status) => status.checked_label(now),
-            None if self.update_loading => "comprobando…".to_string(),
-            None => "sin comprobar todavía".to_string(),
+            None if self.update_loading => i18n::t("app.update.checking_short").to_string(),
+            None => i18n::t("app.update.unchecked").to_string(),
         };
         block.child(footer_line(checked, theme().faint)).child(
             action_button(
                 "update-check",
                 if self.update_loading {
-                    "↻ Comprobando…"
+                    i18n::t("app.update.checking")
                 } else {
-                    "↻ Buscar actualización"
+                    i18n::t("app.update.check")
                 },
                 if self.update_loading {
                     theme().faint
@@ -6177,7 +6383,7 @@ impl ControlPlane {
                     .and_then(api::UpdateStatus::pending_notes)
                     .filter(|_| !self.sidebar_collapsed)
                     .map(|_| {
-                        action_button("sidebar-notes", "Ver novedades", theme().accent)
+                        action_button("sidebar-notes", i18n::t("app.notes.view"), theme().accent)
                             .on_click(cx.listener(|this, _, _, cx| this.open_notes(true, cx)))
                     }),
             )
@@ -6331,7 +6537,7 @@ impl ControlPlane {
     }
 
     fn render_search_box(&self, cx: &mut Context<Self>) -> AnyElement {
-        let field = self.text_field(FieldId::Search, "buscar acción, principal, host…", cx);
+        let field = self.text_field(FieldId::Search, i18n::t("app.audit.search_placeholder"), cx);
         input_box("audit-search", "/", self.search_focused, field)
             .w(px(280.0))
             .on_click(cx.listener(|this, _, window, cx| {
@@ -6346,10 +6552,14 @@ impl ControlPlane {
     }
 
     fn render_statement_box(&self, cx: &mut Context<Self>) -> AnyElement {
-        let field = self.text_field(FieldId::StatementSearch, "buscar en la sentencia…", cx);
+        let field = self.text_field(
+            FieldId::StatementSearch,
+            i18n::t("app.audit.statement_placeholder"),
+            cx,
+        );
         input_box(
             "audit-statement",
-            "Sentencia",
+            i18n::t("app.audit.statement_label"),
             self.statement_focused,
             field,
         )
@@ -6387,8 +6597,13 @@ impl ControlPlane {
     }
 
     fn render_label_box(&self, cx: &mut Context<Self>) -> AnyElement {
-        let field = self.text_field(FieldId::AuditLabel, "etiqueta de tabla…", cx);
-        input_box("audit-label", "Etiqueta", self.label_focused, field)
+        let field = self.text_field(FieldId::AuditLabel, i18n::t("app.audit.label_placeholder"), cx);
+        input_box(
+            "audit-label",
+            i18n::t("app.audit.label_label"),
+            self.label_focused,
+            field,
+        )
             .w(px(230.0))
             .on_click(cx.listener(|this, _, window, cx| {
                 window.focus(&this.focus_handle, cx);
@@ -6411,7 +6626,7 @@ impl ControlPlane {
         let active = self.filters.include_batches;
         let button = action_button(
             "filter-include-batches",
-            INCLUDE_BATCHES_LABEL,
+            i18n::t("app.include_batches_label"),
             if active {
                 theme().accent
             } else {
@@ -6419,8 +6634,7 @@ impl ControlPlane {
             },
         )
         .tooltip(sidebar::tooltip(
-            "Avanzado: muestra también los eventos BATCH_COMPLETED/RPC_COMPLETED ocultos"
-                .to_string(),
+            i18n::t("app.audit.include_batches_tip").to_string(),
         ))
         .on_click(cx.listener(|this, _, _, cx| this.toggle_include_batches(cx)));
         if active {
@@ -6653,13 +6867,13 @@ impl ControlPlane {
         let pagination = if let Some(info) =
             format::format_event_page(self.event_offset, api::EVENT_PAGE_LIMIT, events.total)
         {
-            let prev = pager_button("events-prev-page", "‹ Anterior", prev_enabled);
+            let prev = pager_button("events-prev-page", i18n::t("app.pager.prev"), prev_enabled);
             let prev = if prev_enabled {
                 prev.on_click(cx.listener(|this, _, _, cx| this.navigate_event_page(-1, cx)))
             } else {
                 prev
             };
-            let next = pager_button("events-next-page", "Siguiente ›", next_enabled);
+            let next = pager_button("events-next-page", i18n::t("app.pager.next"), next_enabled);
             let next = if next_enabled {
                 next.on_click(cx.listener(|this, _, _, cx| this.navigate_event_page(1, cx)))
             } else {
@@ -6703,7 +6917,7 @@ impl ControlPlane {
                             .text_size(px(12.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(theme().text))
-                            .child("REGISTRO DE AUDITORÍA"),
+                            .child(i18n::t("app.audit.title")),
                     )
                     .child(
                         div()
@@ -6730,14 +6944,14 @@ impl ControlPlane {
                     .items_center()
                     .gap(px(6.0))
                     .child(
-                        action_button("audit-timeline", "Línea de tiempo (l)", theme().text)
+                        action_button("audit-timeline", i18n::t("app.audit.timeline"), theme().text)
                             .on_click(cx.listener(|this, _, _, cx| this.open_timeline(cx))),
                     )
                     .child(pagination),
             );
 
         let mut category_counts = div().flex().items_center().gap(px(8.0));
-        for (category_key, category_label) in CATEGORIES {
+        for (category_key, category_label) in category_entries() {
             let count = overview
                 .events_by_category
                 .get(category_key)
@@ -6773,9 +6987,9 @@ impl ControlPlane {
             .gap_y(px(4.0))
             .pb(px(6.0))
             .text_size(px(11.0))
-            .child(div().text_color(rgb(theme().text)).child(format!(
-                "{} eventos",
-                format::format_count(overview.event_count)
+            .child(div().text_color(rgb(theme().text)).child(i18n::t_fmt(
+                "app.audit.events_count",
+                &[("count", &format::format_count(overview.event_count))],
             )))
             .child(div().text_color(rgb(theme().faint)).child("·"))
             .child(category_counts)
@@ -6787,27 +7001,33 @@ impl ControlPlane {
                     } else {
                         theme().muted
                     }))
-                    .child(format!("agentes {} en línea", overview.agents_online)),
+                    .child(i18n::t_fmt(
+                        "app.audit.agents_online",
+                        &[("count", &overview.agents_online.to_string())],
+                    )),
             )
             .child(div().text_color(rgb(theme().faint)).child("·"))
             .child(
                 div()
                     .text_color(rgb(theme().muted))
-                    .child(format!("último evento {last_event}")),
+                    .child(i18n::t_fmt(
+                        "app.audit.last_event",
+                        &[("last_event", &last_event)],
+                    )),
             );
 
         let instance_label = match &self.filters.instance {
             Some(instance) => instance.clone(),
-            None => "todas".to_string(),
+            None => i18n::t("app.picker.all").to_string(),
         };
         let database_label = match &self.filters.database {
             Some(database) => database.clone(),
-            None => "todas".to_string(),
+            None => i18n::t("app.picker.all").to_string(),
         };
         let outcome_label = match self.filters.success {
-            Some(true) => "éxito",
-            Some(false) => "fallido",
-            None => "cualquiera",
+            Some(true) => i18n::t("app.picker.success"),
+            Some(false) => i18n::t("app.picker.failed"),
+            None => i18n::t("app.picker.any"),
         };
         let filter_row = div()
             .flex()
@@ -6818,9 +7038,9 @@ impl ControlPlane {
             .child(self.render_search_box(cx))
             .child(self.render_filter_control(
                 "filter-window",
-                "ventana",
+                i18n::t("app.audit.filter_window"),
                 if self.filters.window.is_some() {
-                    "personalizada".to_string()
+                    i18n::t("app.audit.custom").to_string()
                 } else {
                     self.filters.range.label().to_string()
                 },
@@ -6830,7 +7050,7 @@ impl ControlPlane {
             ))
             .child(self.render_filter_control(
                 "filter-instance",
-                "instancia",
+                i18n::t("app.audit.filter_instance"),
                 instance_label,
                 Picker::Instance,
                 self.filters.instance.is_some(),
@@ -6838,7 +7058,7 @@ impl ControlPlane {
             ))
             .child(self.render_filter_control(
                 "filter-database",
-                "base de datos",
+                i18n::t("app.audit.filter_database"),
                 database_label,
                 Picker::Database,
                 self.filters.database.is_some(),
@@ -6848,7 +7068,7 @@ impl ControlPlane {
             .child(self.render_statement_box(cx))
             .child(self.render_filter_control(
                 "filter-outcome",
-                "resultado",
+                i18n::t("app.audit.filter_result"),
                 outcome_label.to_string(),
                 Picker::Outcome,
                 self.filters.success.is_some(),
@@ -6858,8 +7078,15 @@ impl ControlPlane {
 
         let mut tabs: Vec<AnyElement> = Vec::new();
         let all_active = self.filters.category.is_none();
-        tabs.push(self.render_tab("all", "Todo", overview.event_count, all_active, None, cx));
-        for (category_key, label) in CATEGORIES {
+        tabs.push(self.render_tab(
+            "all",
+            i18n::t("app.audit.tab_all"),
+            overview.event_count,
+            all_active,
+            None,
+            cx,
+        ));
+        for (category_key, label) in category_entries() {
             let active = self.filters.category.as_deref() == Some(category_key);
             let count = overview
                 .events_by_category
@@ -6872,8 +7099,8 @@ impl ControlPlane {
             .pb(px(4.0))
             .text_size(px(10.0))
             .text_color(rgb(theme().faint))
-            .child("Las etiquetas describen las tablas actuales, no el acceso a columnas. Búsqueda por prefijo de palabra: cada palabra debe iniciar una palabra del evento («dro tab» encuentra DROP TABLE); con símbolos o sin índice listo se busca por subcadena. «Sentencia» busca en el texto SQL con las mismas reglas.");
-        let clear_button = action_button("clear-filters", "Limpiar filtros", theme().text)
+            .child(i18n::t("app.audit.label_note"));
+        let clear_button = action_button("clear-filters", i18n::t("app.audit.clear_filters"), theme().text)
             .on_click(cx.listener(|this, _, _, cx| this.clear_filters(cx)));
         let tabs_row = div()
             .flex()
@@ -6895,18 +7122,20 @@ impl ControlPlane {
 
         let selection_hint = match events.items.get(selected) {
             Some(event) if !events.items.is_empty() => {
-                let mut hint = format!(
-                    "seleccionado {}/{} · {}",
-                    selected + 1,
-                    events.items.len(),
-                    event.action
+                let mut hint = i18n::t_fmt(
+                    "app.audit.selected",
+                    &[
+                        ("selected", &(selected + 1).to_string()),
+                        ("total", &events.items.len().to_string()),
+                        ("action", &event.action),
+                    ],
                 );
                 if self.expanded_event.is_some() {
-                    hint.push_str(" · Enter oculta detalles · Esc cierra");
+                    hint.push_str(i18n::t("app.audit.hint_collapse"));
                 } else {
-                    hint.push_str(" · Enter abre detalles");
+                    hint.push_str(i18n::t("app.audit.hint_expand"));
                     if !self.filters.is_empty() {
-                        hint.push_str(" · Esc limpia el filtro");
+                        hint.push_str(i18n::t("app.audit.hint_clear"));
                     }
                 }
                 hint
@@ -6925,7 +7154,7 @@ impl ControlPlane {
                     .text_size(px(10.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(theme().faint))
-                    .child("EVENTOS"),
+                    .child(i18n::t("app.audit.events_section")),
             )
             .child(
                 div()
@@ -6945,14 +7174,14 @@ impl ControlPlane {
             .border_color(rgb(theme().line))
             .child(header_bar())
             .child(header_gutter())
-            .child(fixed_cell(header_cell("HORA", None), W_TIME))
-            .child(header_cell("INSTANCIA", None))
-            .child(header_cell("BASE DE DATOS", None))
-            .child(header_cell("CATEGORÍA", Some(W_CAT)))
-            .child(header_cell("ACCIÓN", Some(W_ACTION)))
-            .child(header_cell("PRINCIPAL", None))
-            .child(header_cell("RESULTADO", Some(W_OUTCOME)))
-            .child(header_cell("HOST CLIENTE", Some(W_HOST)));
+            .child(fixed_cell(header_cell(i18n::t("app.col.time"), None), W_TIME))
+            .child(header_cell(i18n::t("app.col.instance"), None))
+            .child(header_cell(i18n::t("app.col.database"), None))
+            .child(header_cell(i18n::t("app.col.category"), Some(W_CAT)))
+            .child(header_cell(i18n::t("app.col.action"), Some(W_ACTION)))
+            .child(header_cell(i18n::t("app.col.principal"), None))
+            .child(header_cell(i18n::t("app.col.result"), Some(W_OUTCOME)))
+            .child(header_cell(i18n::t("app.col.client_host"), Some(W_HOST)));
 
         let split_parts = split_part_ids(&events.items);
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -6998,9 +7227,15 @@ impl ControlPlane {
                         database,
                     ),
                     None => with_tip(
-                        cell_text("servidor", theme().faint, None, false, 11.0),
+                        cell_text(
+                            i18n::t("app.audit.server"),
+                            theme().faint,
+                            None,
+                            false,
+                            11.0,
+                        ),
                         format!("ev-db-{}", event.id),
-                        "servidor",
+                        i18n::t("app.audit.server"),
                     ),
                 })
                 .child(category_cell(event, Some(W_CAT)))
@@ -7079,13 +7314,13 @@ impl ControlPlane {
     fn empty_events(&self) -> Div {
         if self.filters.is_empty() {
             empty_state(
-                "Aún no hay eventos",
-                "Los eventos aparecen aquí cuando un agente informa actividad de auditoría.",
+                i18n::t("app.audit.empty_title"),
+                i18n::t("app.audit.empty_detail"),
             )
         } else {
             empty_state(
-                "Ningún evento coincide con los filtros actuales",
-                "Haz clic en Limpiar filtros o pulsa Esc, o elige otro filtro.",
+                i18n::t("app.audit.no_match_title"),
+                i18n::t("app.audit.no_match_detail"),
             )
         }
     }
@@ -7098,16 +7333,22 @@ impl ControlPlane {
     ) -> Div {
         let instances = &snapshot.instances;
         let subtitle = match &self.filters.instance {
-            Some(instance) => format!(
-                "{} registradas · filtro de auditoría: {instance}",
-                instances.len()
+            Some(instance) => i18n::t_fmt(
+                "app.instances.subtitle_filter",
+                &[
+                    ("count", &instances.len().to_string()),
+                    ("instance", instance),
+                ],
             ),
-            None => format!("{} registradas", instances.len()),
+            None => i18n::t_fmt(
+                "app.instances.subtitle_registered",
+                &[("count", &instances.len().to_string())],
+            ),
         };
         let header = view_header(
-            "INSTANCIAS",
+            i18n::t("app.instances.title"),
             subtitle,
-            "Clic en fila/Enter auditoría · botones o n añadir · e editar · p preparar · s scripts · c certificados · v revocar",
+            i18n::t("app.instances.hint"),
         );
         let actions = div()
             .flex()
@@ -7118,7 +7359,7 @@ impl ControlPlane {
                 gated_button(
                     self.can_mutate(),
                     "instances-add",
-                    "+ Añadir servidor (n)",
+                    i18n::t("app.instances.add"),
                     theme().text,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.open_add_server_form(cx))),
@@ -7127,7 +7368,7 @@ impl ControlPlane {
                 gated_button(
                     self.can_mutate(),
                     "instances-edit",
-                    "Editar seleccionada (e)",
+                    i18n::t("app.instances.edit"),
                     theme().text,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.edit_selected_instance(cx))),
@@ -7136,20 +7377,20 @@ impl ControlPlane {
                 gated_button(
                     self.can_mutate(),
                     "instances-prepare",
-                    "Preparar agente (p)",
+                    i18n::t("app.instances.prepare"),
                     theme().text,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.ask_prepare_os(cx))),
             )
             .child(
-                action_button("instances-scripts", "Scripts SQL (s)", theme().text)
+                action_button("instances-scripts", i18n::t("app.instances.scripts"), theme().text)
                     .on_click(cx.listener(|this, _, _, cx| this.open_scripts(cx))),
             )
             .child(
                 gated_button(
                     self.can_mutate(),
                     "instances-certificates",
-                    "Certificados (c)",
+                    i18n::t("app.instances.certificates"),
                     theme().text,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.open_certificates(cx))),
@@ -7158,28 +7399,28 @@ impl ControlPlane {
                 gated_button(
                     self.can_mutate(),
                     "instances-revoke",
-                    "Revocar (v)",
+                    i18n::t("app.instances.revoke"),
                     theme().danger,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.open_revoke_form(cx))),
             );
         let table_head = table_head(&[
-            ("INSTANCIA", None),
-            ("MOTOR", Some(78.0)),
-            ("HOST:PUERTO", Some(136.0)),
-            ("ENTORNO", Some(90.0)),
-            ("EVENTOS", Some(64.0)),
-            ("ÚLTIMO EVENTO", Some(98.0)),
-            ("AGENTE", Some(132.0)),
-            ("REVOCADO", Some(W_REVOKED)),
+            (i18n::t("app.col.instance"), None),
+            (i18n::t("app.col.engine"), Some(78.0)),
+            (i18n::t("app.col.host_port"), Some(136.0)),
+            (i18n::t("app.col.environment"), Some(90.0)),
+            (i18n::t("app.col.events"), Some(64.0)),
+            (i18n::t("app.col.last_event"), Some(98.0)),
+            (i18n::t("app.col.agent"), Some(132.0)),
+            (i18n::t("app.col.revoked"), Some(W_REVOKED)),
         ]);
         let selected = self.selected_index();
         let mut rows: Vec<AnyElement> = Vec::new();
         if instances.is_empty() {
             rows.push(
                 empty_state(
-                    "Aún no hay instancias registradas",
-                    "Las instancias aparecen aquí cuando una fábrica o un agente las registra.",
+                    i18n::t("app.instances.empty_title"),
+                    i18n::t("app.instances.empty_detail"),
                 )
                 .into_any_element(),
             );
@@ -7285,22 +7526,40 @@ impl ControlPlane {
         let online = agents.iter().filter(|agent| agent.online).count();
         let updates = agents.iter().filter(|agent| agent.update_available).count();
         let subtitle = if updates > 0 {
-            format!(
-                "{} registrados · {online} en línea · {updates} actualización{}",
-                agents.len(),
-                if updates == 1 { "" } else { "es" }
+            let suffix = if updates == 1 {
+                ""
+            } else {
+                i18n::t("app.agents.plural_suffix")
+            };
+            i18n::t_fmt(
+                "app.agents.subtitle_updates",
+                &[
+                    ("count", &agents.len().to_string()),
+                    ("online", &online.to_string()),
+                    ("updates", &updates.to_string()),
+                    ("suffix", suffix),
+                ],
             )
         } else {
-            format!("{} registrados · {online} en línea", agents.len())
+            i18n::t_fmt(
+                "app.agents.subtitle",
+                &[
+                    ("count", &agents.len().to_string()),
+                    ("online", &online.to_string()),
+                ],
+            )
         };
         let subtitle = match &self.agents_filter {
-            Some(instance) => format!("instancia {instance} · {subtitle}"),
+            Some(instance) => i18n::t_fmt(
+                "app.agents.subtitle_filter",
+                &[("instance", instance), ("subtitle", &subtitle)],
+            ),
             None => subtitle,
         };
         let header = view_header(
-            "AGENTES",
+            i18n::t("app.agents.title"),
             subtitle,
-            "Enter o clic en la fila: detalle · u actualiza · c certificados · v revocar · Esc quita filtro/detalle",
+            i18n::t("app.agents.hint"),
         );
         let remote = self.remote_supported == Some(true);
         let actions = div()
@@ -7312,7 +7571,7 @@ impl ControlPlane {
                 gated_button(
                     self.can_mutate(),
                     "agents-certificates",
-                    "Certificados (c)",
+                    i18n::t("app.instances.certificates"),
                     theme().text,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.open_certificates(cx))),
@@ -7321,20 +7580,20 @@ impl ControlPlane {
                 gated_button(
                     self.can_mutate(),
                     "agents-revoke",
-                    "Revocar (v)",
+                    i18n::t("app.instances.revoke"),
                     theme().danger,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.open_revoke_form(cx))),
             )
             .children((remote && self.can_mutate()).then(|| {
-                action_button("agents-restart", "Reiniciar agente (i)", theme().text).on_click(
+                action_button("agents-restart", i18n::t("app.agents.restart"), theme().text).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.open_remote_selected(Some(remote_view::RemoteAction::Restart), cx)
                     }),
                 )
             }))
             .children((remote && self.can_mutate()).then(|| {
-                action_button("agents-read", "Leer bases ahora (l)", theme().text).on_click(
+                action_button("agents-read", i18n::t("app.agents.read"), theme().text).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.open_remote_selected(
                             Some(remote_view::RemoteAction::ReadInventory),
@@ -7344,28 +7603,28 @@ impl ControlPlane {
                 )
             }))
             .children(remote.then(|| {
-                action_button("agents-orders", "Órdenes (a)", theme().text)
+                action_button("agents-orders", i18n::t("app.agents.orders"), theme().text)
                     .on_click(cx.listener(|this, _, _, cx| this.open_remote_selected(None, cx)))
             }));
         let table_head = table_head_actions(
             &[
-                ("AGENTE", None),
-                ("INSTANCIA", None),
-                ("ESTADO", Some(88.0)),
-                ("SALUD", Some(W_HEALTH)),
-                ("ÚLTIMA SEÑAL", Some(96.0)),
-                ("VERSIÓN", Some(78.0)),
-                ("REVOCADO", Some(W_REVOKED)),
+                (i18n::t("app.col.agent"), None),
+                (i18n::t("app.col.instance"), None),
+                (i18n::t("app.col.status"), Some(88.0)),
+                (i18n::t("app.col.health"), Some(W_HEALTH)),
+                (i18n::t("app.col.last_seen"), Some(96.0)),
+                (i18n::t("app.col.version"), Some(78.0)),
+                (i18n::t("app.col.revoked"), Some(W_REVOKED)),
             ],
-            &[("ACTUALIZACIÓN", AGENT_UPDATE_WIDTH)],
+            &[(i18n::t("app.col.update"), AGENT_UPDATE_WIDTH)],
         );
         let selected = self.selected_index();
         let mut rows: Vec<AnyElement> = Vec::new();
         if agents.is_empty() {
             rows.push(
                 empty_state(
-                    "Aún no hay agentes conectados",
-                    "Los agentes aparecen aquí cuando una instancia se registra e informa de su latido.",
+                    i18n::t("app.agents.empty_title"),
+                    i18n::t("app.agents.empty_detail"),
                 )
                 .into_any_element(),
             );
@@ -7448,13 +7707,15 @@ impl ControlPlane {
     ) -> Div {
         let alarms = &snapshot.alarms;
         let header = view_header(
-            "ALARMAS",
-            format!(
-                "{} incidencias activas · {} reglas",
-                alarms.incidents.len(),
-                alarms.rules.len()
+            i18n::t("app.alarms.title"),
+            i18n::t_fmt(
+                "app.alarms.subtitle",
+                &[
+                    ("incidents", &alarms.incidents.len().to_string()),
+                    ("rules", &alarms.rules.len().to_string()),
+                ],
             ),
-            "Clic en panel/botones o Tab · n nueva regla · t plantilla",
+            i18n::t("app.alarms.hint"),
         );
         let in_incidents = self.alarm_pane == AlarmPane::Incidents;
         let incidents = self.incidents_for_display();
@@ -7476,14 +7737,14 @@ impl ControlPlane {
                     .gap(px(4.0))
                     .child(self.render_pane_tab(
                         "alarm-pane-incidents",
-                        "Incidencias (Tab)",
+                        i18n::t("app.alarms.tab_incidents"),
                         AlarmPane::Incidents,
                         in_incidents,
                         cx,
                     ))
                     .child(self.render_pane_tab(
                         "alarm-pane-rules",
-                        "Reglas (Tab)",
+                        i18n::t("app.alarms.tab_rules"),
                         AlarmPane::Rules,
                         self.alarm_pane == AlarmPane::Rules,
                         cx,
@@ -7499,7 +7760,7 @@ impl ControlPlane {
                         gated_button(
                             self.can_mutate(),
                             "alarms-new-rule",
-                            "+ Nueva regla (n)",
+                            i18n::t("app.alarms.new_rule"),
                             theme().text,
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.open_rule_form(cx))),
@@ -7508,7 +7769,7 @@ impl ControlPlane {
                         gated_button(
                             self.can_mutate(),
                             "alarms-template",
-                            "Plantilla (t)",
+                            i18n::t("app.alarms.template"),
                             theme().text,
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.create_template_rule(cx))),
@@ -7519,7 +7780,7 @@ impl ControlPlane {
                 .incident_rule_filter
                 .as_ref()
                 .map(|(_, name)| name.clone())
-                .unwrap_or_else(|| "todas las reglas".to_string());
+                .unwrap_or_else(|| i18n::t("app.picker.all_rules").to_string());
             div()
                 .flex()
                 .items_center()
@@ -7527,7 +7788,7 @@ impl ControlPlane {
                 .pb(px(4.0))
                 .child(self.render_filter_control(
                     "alarms-rule-filter",
-                    "regla",
+                    i18n::t("app.alarms.filter_rule"),
                     rule_label,
                     Picker::IncidentRule,
                     self.incident_rule_filter.is_some(),
@@ -7535,7 +7796,7 @@ impl ControlPlane {
                 ))
                 .child(self.render_filter_control(
                     "alarms-status",
-                    "estado",
+                    i18n::t("app.alarms.filter_status"),
                     self.incident_status.label().to_string(),
                     Picker::IncidentStatus,
                     self.incident_status != IncidentStatus::default(),
@@ -7550,26 +7811,32 @@ impl ControlPlane {
                     .py(px(12.0))
                     .text_size(px(11.0))
                     .text_color(rgb(theme().muted))
-                    .child("Cargando incidencias…")
+                    .child(i18n::t("app.alarms.loading_incidents"))
                     .into_any_element(),
             );
         } else if incidents.is_empty() {
             if self.incident_rule_filter.is_some() {
                 incident_rows.push(
                     empty_state(
-                        "Esta regla no tiene incidentes",
-                        "Prueba otro estado o «Todas» para ver su historial.",
+                        i18n::t("app.alarms.rule_empty_title"),
+                        i18n::t("app.alarms.rule_empty_detail"),
                     )
                     .into_any_element(),
                 );
             } else if self.incident_status == IncidentStatus::Active {
                 incident_rows.push(
-                    empty_state("Sin incidencias abiertas", "Nada requiere atención.")
+                    empty_state(
+                        i18n::t("app.alarms.no_open_title"),
+                        i18n::t("app.alarms.no_open_detail"),
+                    )
                         .into_any_element(),
                 );
             } else {
                 incident_rows.push(
-                    empty_state("Sin incidencias", "No hay incidencias en este estado.")
+                    empty_state(
+                        i18n::t("app.alarms.no_incidents_title"),
+                        i18n::t("app.alarms.no_incidents_detail"),
+                    )
                         .into_any_element(),
                 );
             }
@@ -7636,12 +7903,12 @@ impl ControlPlane {
                             .items_center()
                             .gap(px(4.0))
                             .px(px(6.0))
-                            .w(px(actions_width(&INCIDENT_ACTION_LABELS)))
+                            .w(px(actions_width(&incident_action_labels())))
                             .child(
                                 gated_button(
                                     self.can_mutate(),
                                     SharedString::from(format!("incident-ack-{}", incident.id)),
-                                    "reconocer (a)",
+                                    i18n::t("app.incident.ack_lower"),
                                     theme().success,
                                 )
                                 .on_click(cx.listener(
@@ -7656,7 +7923,7 @@ impl ControlPlane {
                                 gated_button(
                                     self.can_mutate(),
                                     SharedString::from(format!("incident-resolve-{}", incident.id)),
-                                    "resolver (x)",
+                                    i18n::t("app.incident.resolve_lower"),
                                     theme().accent,
                                 )
                                 .on_click(cx.listener(
@@ -7676,8 +7943,8 @@ impl ControlPlane {
         if alarms.rules.is_empty() {
             rule_rows.push(
                 empty_state(
-                    "Sin reglas de alarma",
-                    "Haz clic en + Nueva regla o pulsa n, o usa Plantilla (t) para inicios de sesión fallidos.",
+                    i18n::t("app.alarms.no_rules_title"),
+                    i18n::t("app.alarms.no_rules_detail"),
                 )
                 .into_any_element(),
             );
@@ -7731,9 +7998,17 @@ impl ControlPlane {
                         11.0,
                     ))
                     .child(if rule.enabled {
-                        status_cell("habilitada", theme().success, Some(88.0))
+                        status_cell(
+                            i18n::t("app.rule.state_enabled"),
+                            theme().success,
+                            Some(88.0),
+                        )
                     } else {
-                        status_cell("deshabilitada", theme().faint, Some(88.0))
+                        status_cell(
+                            i18n::t("app.rule.state_disabled"),
+                            theme().faint,
+                            Some(88.0),
+                        )
                     })
                     .child(
                         div()
@@ -7742,12 +8017,12 @@ impl ControlPlane {
                             .items_center()
                             .gap(px(4.0))
                             .px(px(6.0))
-                            .w(px(actions_width(&RULE_ACTION_LABELS)))
+                            .w(px(actions_width(&rule_action_labels())))
                             .child(
                                 gated_button(
                                     self.can_mutate(),
                                     SharedString::from(format!("rule-edit-{}", rule.id)),
-                                    "editar (m)",
+                                    i18n::t("app.rule.edit_action"),
                                     theme().text,
                                 )
                                 .on_click(cx.listener(
@@ -7762,9 +8037,9 @@ impl ControlPlane {
                                     self.can_mutate(),
                                     SharedString::from(format!("rule-toggle-{}", rule.id)),
                                     if rule.enabled {
-                                        "deshabilitar (e)"
+                                        i18n::t("app.rule.disable_action")
                                     } else {
-                                        "habilitar (e)"
+                                        i18n::t("app.rule.enable_action")
                                     },
                                     theme().text,
                                 )
@@ -7780,9 +8055,9 @@ impl ControlPlane {
                                     self.can_mutate(),
                                     SharedString::from(format!("rule-delete-{}", rule.id)),
                                     if pending_delete {
-                                        "confirmar eliminar"
+                                        i18n::t("app.rule.confirm_delete")
                                     } else {
-                                        "eliminar (d)"
+                                        i18n::t("app.rule.delete_action")
                                     },
                                     if pending_delete {
                                         theme().warn
@@ -7826,12 +8101,15 @@ impl ControlPlane {
                         div()
                             .text_size(px(11.0))
                             .text_color(rgb(theme().accent))
-                            .child(format!("filtro: regla {rule_name}")),
+                            .child(i18n::t_fmt(
+                                "app.alarms.filter_rule_active",
+                                &[("rule_name", rule_name)],
+                            )),
                     )
                     .child(
                         action_button(
                             "alarms-clear-rule-filter",
-                            "Quitar filtro (Esc)",
+                            i18n::t("app.alarms.clear_rule_filter"),
                             theme().muted,
                         )
                         .on_click(
@@ -7846,7 +8124,7 @@ impl ControlPlane {
                     .pb(px(6.0))
                     .text_size(px(11.0))
                     .text_color(rgb(theme().danger))
-                    .child(format!("Alarmas no disponibles: {error}")),
+                    .child(i18n::t_fmt("app.alarms.error", &[("error", error)])),
             );
         }
         if let Some(error) = &self.alarm_incidents_error {
@@ -7855,7 +8133,10 @@ impl ControlPlane {
                     .pb(px(6.0))
                     .text_size(px(11.0))
                     .text_color(rgb(theme().danger))
-                    .child(format!("Incidencias no disponibles: {error}")),
+                    .child(i18n::t_fmt(
+                        "app.alarms.incidents_error",
+                        &[("error", error)],
+                    )),
             );
         }
         let incidents_scroll = div()
@@ -7872,23 +8153,29 @@ impl ControlPlane {
         } else {
             incidents_scroll.flex_1()
         };
-        let incidents_title = format!("INCIDENCIAS ({})", self.incident_status.label());
+        let incidents_title = i18n::t_fmt(
+            "app.incidents.title",
+            &[("status", self.incident_status.label())],
+        );
         column = column
             .child(section_label(
                 &incidents_title,
                 in_incidents,
-                "clic o Enter detalle · a reconocer · x resolver · s estado",
+                i18n::t("app.incidents.hint"),
             ))
             .child(table_head_actions(
                 &[
-                    ("REGLA", None),
-                    ("CLAVE DE GRUPO", None),
-                    ("EVENTOS", Some(64.0)),
-                    ("ABIERTA", Some(98.0)),
-                    ("ÚLTIMO EVENTO", Some(98.0)),
-                    ("ESTADO", Some(88.0)),
+                    (i18n::t("app.col.rule"), None),
+                    (i18n::t("app.col.group_key"), None),
+                    (i18n::t("app.col.events"), Some(64.0)),
+                    (i18n::t("app.col.opened"), Some(98.0)),
+                    (i18n::t("app.col.last_event"), Some(98.0)),
+                    (i18n::t("app.col.status"), Some(88.0)),
                 ],
-                &[("ACCIONES", actions_width(&INCIDENT_ACTION_LABELS))],
+                &[(
+                    i18n::t("app.col.actions"),
+                    actions_width(&incident_action_labels()),
+                )],
             ))
             .child(incidents_scroll);
         if self.incident_panel_open() {
@@ -7896,17 +8183,16 @@ impl ControlPlane {
                 return column.child(panel);
             }
         }
-        column = column
-            .child(section_label(
-                "REGLAS",
-                !in_incidents,
-                "clic o e alternar · m editar · d eliminar (dos veces) · n nueva regla · t plantilla · v eventos · i incidentes · p vista previa",
-            ));
+        column = column.child(section_label(
+            i18n::t("app.rules.title"),
+            !in_incidents,
+            i18n::t("app.rules.hint"),
+        ));
         let selected_rule_label = alarms
             .rules
             .get(sel_rule)
-            .map(|rule| format!("regla seleccionada: {}", rule.name))
-            .unwrap_or_else(|| "sin regla seleccionada".to_string());
+            .map(|rule| i18n::t_fmt("app.rules.selected", &[("name", &rule.name)]))
+            .unwrap_or_else(|| i18n::t("app.rules.none_selected").to_string());
         column = column.child(
             div()
                 .flex()
@@ -7914,15 +8200,15 @@ impl ControlPlane {
                 .gap(px(6.0))
                 .pb(px(4.0))
                 .child(
-                    action_button("rule-events", "Eventos (v)", theme().text)
+                    action_button("rule-events", i18n::t("app.rules.events"), theme().text)
                         .on_click(cx.listener(|this, _, _, cx| this.open_rule_events(cx))),
                 )
                 .child(
-                    action_button("rule-incidents", "Incidentes (i)", theme().text)
+                    action_button("rule-incidents", i18n::t("app.rules.incidents"), theme().text)
                         .on_click(cx.listener(|this, _, _, cx| this.open_rule_incidents(cx))),
                 )
                 .child(
-                    action_button("rule-preview", "Vista previa (p)", theme().text)
+                    action_button("rule-preview", i18n::t("app.rules.preview"), theme().text)
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_rule_preview(cx))),
                 )
                 .child(
@@ -7937,7 +8223,10 @@ impl ControlPlane {
             let conditions = rule.conditions.texts(&format::zone_label());
             if !conditions.is_empty() {
                 column = column.child(note_line(
-                    format!("condición: {}", conditions.join(" · ")),
+                    i18n::t_fmt(
+                        "app.alarms.condition",
+                        &[("conditions", &conditions.join(" · "))],
+                    ),
                     theme().warn,
                 ));
             }
@@ -7960,10 +8249,17 @@ impl ControlPlane {
                                     .text_size(px(10.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(theme().accent))
-                                    .child(format!("vista previa · {}", saved.rule_name)),
+                                    .child(i18n::t_fmt(
+                                        "app.alarms.preview_saved",
+                                        &[("rule", &saved.rule_name)],
+                                    )),
                             )
                             .child(
-                                action_button("saved-preview-close", "Cerrar (Esc)", theme().muted)
+                                action_button(
+                                    "saved-preview-close",
+                                    i18n::t("app.common.close_esc"),
+                                    theme().muted,
+                                )
                                     .on_click(
                                         cx.listener(|this, _, _, cx| this.close_saved_preview(cx)),
                                     ),
@@ -7980,14 +8276,17 @@ impl ControlPlane {
         column
             .child(table_head_actions(
                 &[
-                    ("NOMBRE", None),
-                    ("FILTRO", None),
-                    ("AGRUPAR POR", None),
-                    ("UMBRAL", Some(100.0)),
-                    ("CANAL", Some(170.0)),
-                    ("HABILITADA", Some(88.0)),
+                    (i18n::t("app.col.name"), None),
+                    (i18n::t("app.col.filter"), None),
+                    (i18n::t("app.col.group_by"), None),
+                    (i18n::t("app.col.threshold"), Some(100.0)),
+                    (i18n::t("app.col.channel"), Some(170.0)),
+                    (i18n::t("app.col.enabled"), Some(88.0)),
                 ],
-                &[("ACCIONES", actions_width(&RULE_ACTION_LABELS))],
+                &[(
+                    i18n::t("app.col.actions"),
+                    actions_width(&rule_action_labels()),
+                )],
             ))
             .child(
                 div()
@@ -8005,8 +8304,8 @@ impl ControlPlane {
     fn render_theme_section(&self, cx: &mut Context<Self>) -> Div {
         let current = theme::current();
         dash_section(
-            "TEMA",
-            "aspecto de la interfaz · F2 alterna oscuro/claro".to_string(),
+            i18n::t("app.settings.theme_title"),
+            i18n::t("app.settings.theme_hint").to_string(),
         )
         .child(
             div()
@@ -8089,20 +8388,20 @@ impl ControlPlane {
 
     fn render_settings(&self, now: DateTime<Utc>, cx: &mut Context<Self>) -> Div {
         let subtitle = if self.storage_loading {
-            "actualizando…".to_string()
+            i18n::t("app.settings.subtitle_loading").to_string()
         } else {
-            "tema, almacenamiento, correo y backup del plano de control".to_string()
+            i18n::t("app.settings.subtitle").to_string()
         };
         let header = view_header(
-            "AJUSTES",
+            i18n::t("app.settings.title"),
             subtitle,
-            "z zona horaria · e retención · c correo · l directorio · s guardar retención · b backup · g carpeta de logs · o abrir log · F2 tema · r actualizar · 1-9 vistas · Ctrl+B panel · q salir",
+            i18n::t("app.settings.hint"),
         );
         let theme_section = self.render_theme_section(cx);
         let language_section = self.render_language_section(cx);
         let control_plane_section = dash_section(
-            "PLANO DE CONTROL",
-            "conexión, versión y actualizaciones".to_string(),
+            i18n::t("app.settings.control_plane_title"),
+            i18n::t("app.settings.control_plane_hint").to_string(),
         )
         .child(settings_row("API", self.api_base.clone()))
         .child(div().pt(px(6.0)).child(self.render_update_status(now, cx)));
@@ -8136,13 +8435,16 @@ impl ControlPlane {
                                 div()
                                     .text_size(px(12.0))
                                     .text_color(rgb(theme().text))
-                                    .child("Cargando ajustes…"),
+                                    .child(i18n::t("app.settings.loading")),
                             )
                             .child(
                                 div()
                                     .text_size(px(11.0))
                                     .text_color(rgb(theme().faint))
-                                    .child(format!("desde {}", self.api_base)),
+                                    .child(i18n::t_fmt(
+                                        "app.settings.from",
+                                        &[("api_base", &self.api_base)],
+                                    )),
                             ),
                     ),
                 ),
@@ -8151,7 +8453,7 @@ impl ControlPlane {
         let storage = self
             .storage
             .as_ref()
-            .expect("se comprobó el almacenamiento antes");
+            .expect("storage was checked before");
         let mut body = div()
             .id("settings-scroll")
             .flex()
@@ -8166,14 +8468,12 @@ impl ControlPlane {
                 div()
                     .text_size(px(11.0))
                     .text_color(rgb(theme().danger))
-                    .child(format!(
-                        "Error al actualizar — mostrando los últimos datos: {error}"
-                    )),
+                    .child(i18n::t_fmt("app.error.refresh", &[("error", error)])),
             );
         }
         let mut storage_section = dash_section(
-            "ALMACENAMIENTO",
-            "tamaño y eventos de la base de datos".to_string(),
+            i18n::t("app.settings.storage_title"),
+            i18n::t("app.settings.storage_hint").to_string(),
         );
         if storage.events == 0 {
             storage_section = storage_section.child(
@@ -8181,33 +8481,38 @@ impl ControlPlane {
                     .py(px(6.0))
                     .text_size(px(11.0))
                     .text_color(rgb(theme().faint))
-                    .child("Sin eventos almacenados todavía."),
+                    .child(i18n::t("app.settings.no_storage_events")),
             );
         }
         storage_section = storage_section
             .child(settings_row(
-                "Tamaño de la base de datos",
-                format!(
-                    "{} (BD {} · WAL {})",
-                    format::format_size(storage.db_bytes + storage.wal_bytes),
-                    format::format_size(storage.db_bytes),
-                    format::format_size(storage.wal_bytes)
+                i18n::t("app.settings.db_size"),
+                i18n::t_fmt(
+                    "app.settings.db_size_value",
+                    &[
+                        (
+                            "total",
+                            &format::format_size(storage.db_bytes + storage.wal_bytes),
+                        ),
+                        ("db", &format::format_size(storage.db_bytes)),
+                        ("wal", &format::format_size(storage.wal_bytes)),
+                    ],
                 ),
             ))
             .child(settings_row(
-                "Eventos",
+                i18n::t("app.settings.events"),
                 format::format_count(storage.events),
             ))
             .child(settings_row(
-                "Evento más antiguo",
+                i18n::t("app.settings.oldest_event"),
                 event_time_label(storage.oldest_event_at.as_deref(), now),
             ))
             .child(settings_row(
-                "Evento más reciente",
+                i18n::t("app.settings.newest_event"),
                 event_time_label(storage.newest_event_at.as_deref(), now),
             ))
             .child(settings_row(
-                "Índice de búsqueda",
+                i18n::t("app.settings.search_index"),
                 archive_model::index_status(
                     &storage.search_index_state,
                     storage.search_index_percent,
@@ -8215,8 +8520,8 @@ impl ControlPlane {
                 .text,
             ));
         if let Some(late) = archive_model::late_rows_text(storage.archive_late_rows) {
-            storage_section =
-                storage_section.child(settings_row("Pendiente de archivo tardío", late));
+            storage_section = storage_section
+                .child(settings_row(i18n::t("app.settings.archive_late"), late));
         }
         let focused = self.retention_focused;
         let retention_field = div()
@@ -8262,8 +8567,8 @@ impl ControlPlane {
                     .bg(rgb(theme().bg3))
             });
         let retention_section = dash_section(
-            "DÍAS EN CALIENTE",
-            "retención en SQLite · la limpieza se ejecuta cada hora".to_string(),
+            i18n::t("app.settings.retention_title"),
+            i18n::t("app.settings.retention_hint").to_string(),
         )
         .child(
             div()
@@ -8274,14 +8579,14 @@ impl ControlPlane {
                     div()
                         .text_size(px(11.0))
                         .text_color(rgb(theme().muted))
-                        .child("Días en caliente"),
+                        .child(i18n::t("app.settings.retention_label")),
                 )
                 .child(retention_field)
                 .child(
                     gated_button(
                         self.can_mutate(),
                         "settings-save-retention",
-                        "Guardar",
+                        i18n::t("app.common.save"),
                         theme().success,
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.submit_retention(cx))),
@@ -8293,14 +8598,14 @@ impl ControlPlane {
                 .text_size(px(10.5))
                 .text_color(rgb(theme().faint))
                 .whitespace_normal()
-                .child("Entero de 0 a 3650 · 0 = conservar todo · con el archivo activado, los días anteriores se archivan antes de borrarse de SQLite · la limpieza se ejecuta cada hora"),
+                .child(i18n::t("app.settings.retention_note")),
         );
         let log_section = dash_section(
-            "REGISTRO",
-            "log del escritorio para diagnosticar actualizaciones".to_string(),
+            i18n::t("app.settings.log_title"),
+            i18n::t("app.settings.log_hint").to_string(),
         )
         .child(settings_row(
-            "Archivo de log",
+            i18n::t("app.settings.log_file"),
             logging::log_path().display().to_string(),
         ))
         .child(
@@ -8312,7 +8617,7 @@ impl ControlPlane {
                 .child(
                     action_button(
                         "settings-log-folder",
-                        "Abrir carpeta de logs (g)",
+                        i18n::t("app.settings.open_log_folder"),
                         theme().text,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -8320,11 +8625,14 @@ impl ControlPlane {
                     })),
                 )
                 .child(
-                    action_button("settings-log-file", "Abrir el log (o)", theme().text).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.open_desktop_logs(logging::LogAction::OpenFile, cx)
-                        }),
-                    ),
+                    action_button(
+                        "settings-log-file",
+                        i18n::t("app.settings.open_log_file"),
+                        theme().text,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_desktop_logs(logging::LogAction::OpenFile, cx)
+                    })),
                 ),
         )
         .child(
@@ -8333,18 +8641,22 @@ impl ControlPlane {
                 .text_size(px(10.5))
                 .text_color(rgb(theme().faint))
                 .whitespace_normal()
-                .child("Se conservan 3 archivos de 5 MB; el más antiguo se descarta."),
+                .child(i18n::t("app.settings.log_rotation")),
         );
         let backup_section = dash_section(
-            "BACKUP",
-            "copia de seguridad del plano de control".to_string(),
+            i18n::t("app.settings.backup_title"),
+            i18n::t("app.settings.backup_hint").to_string(),
         )
         .child(
-            action_button("settings-backup", "Descargar backup cifrado", theme().accent)
-                .on_click(cx.listener(|this, _, window, cx| {
-                    window.focus(&this.focus_handle, cx);
-                    this.open_backup_form(cx);
-                })),
+            action_button(
+                "settings-backup",
+                i18n::t("app.settings.download_backup"),
+                theme().accent,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                window.focus(&this.focus_handle, cx);
+                this.open_backup_form(cx);
+            })),
         )
         .children(self.render_backup_form(cx))
         .child(
@@ -8353,7 +8665,7 @@ impl ControlPlane {
                 .text_size(px(10.5))
                 .text_color(rgb(theme().warn))
                 .whitespace_normal()
-                .child("La copia va cifrada con la contraseña que elijas e incluye la clave CA y la clave maestra; guárdala en un lugar seguro. Se restaura con `controld restore-backup <archivo>`."),
+                .child(i18n::t("app.settings.backup_warning")),
         );
         // Keep `focus_smtp` and `focus_ldap` in step: the zone section moves
         // the ones below it.
@@ -8409,7 +8721,10 @@ impl ControlPlane {
                         div()
                             .truncate()
                             .text_color(rgb(color))
-                            .child(format!("Descargar instalador para {instance_id}:")),
+                            .child(i18n::t_fmt(
+                                "app.prepare.download_for",
+                                &[("instance_id", instance_id)],
+                            )),
                     )
                     .child(
                         action_button("prepare-windows", "Windows (w)", theme().text).on_click(
@@ -8426,7 +8741,7 @@ impl ControlPlane {
                         ),
                     )
                     .child(
-                        action_button("prepare-cancel", "Cancelar (Esc)", theme().muted).on_click(
+                        action_button("prepare-cancel", i18n::t("app.prepare.cancel"), theme().muted).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.pending_prepare = None;
                                 this.notice = None;
@@ -8452,84 +8767,60 @@ impl ControlPlane {
 
     fn key_hints(&self) -> &'static str {
         if self.revoke_form.is_some() {
-            return "escribe el motivo · Enter confirmar revocación · Esc cancelar · F2 tema";
+            return i18n::t("app.hint.revoke");
         }
         if self.certificate_panel.is_some() {
-            return "Esc cerrar · F2 tema";
+            return i18n::t("app.hint.certificates");
         }
         if self.remote_open() {
-            return "i reiniciar · l leer bases · Enter confirmar · c copiar comando · r actualizar · Esc volver · F2 tema";
+            return i18n::t("app.hint.remote");
         }
         if self.form.is_some() {
-            return "escribe/espacio/clic editar · Tab/↑↓ campo · Enter/clic Guardar · Esc/clic Cancelar · F2 tema";
+            return i18n::t("app.hint.form");
         }
         if self.view == View::Noise && self.noise.form.is_some() {
-            return "escribe/clic editar · Tab/↑↓ campo · ←/→ opción · Ctrl+N/D/T criterios · Enter/clic Guardar · Esc Cancelar · F2 tema";
+            return i18n::t("app.hint.noise_form");
         }
         if self.view == View::Instances && self.scripts_open() {
-            return "j/k script · Tab opciones · Enter generar · c copiar · s guardar .sql · Esc cerrar · Ctrl+C/S en opciones · F2 tema";
+            return i18n::t("app.hint.scripts");
         }
         if self.view == View::Settings && self.zone.focused {
-            return "escribe para buscar · ↑↓ zona · Enter guardar · Esc descartar · F2 tema";
+            return i18n::t("app.hint.zone");
         }
         if self.view == View::Settings && self.channels.focused {
-            return "escribe/clic editar · Tab/↑↓ campo · ←/→/Espacio tipo · Enter guardar · Esc cancelar · F2 tema";
+            return i18n::t("app.hint.channels");
         }
         if self.view == View::Settings && self.smtp.focused {
-            return "escribe/clic editar · Tab/↑↓ campo · ←/→/Espacio seguridad · Enter guardar (en «Para»: probar envío) · Esc descartar · F2 tema";
+            return i18n::t("app.hint.smtp");
         }
         if self.view == View::Settings && self.ldap.focused {
-            return "escribe/clic editar · Tab/↑↓ campo · ←/→/Espacio alternar · Enter guardar (en «Usuario/Contraseña de prueba»: probar) · en «CA» Enter inserta línea, Ctrl+Enter guarda · Esc descartar · F2 tema";
+            return i18n::t("app.hint.ldap");
         }
         if self.view == View::Databases {
             if self.tables.follow_form.is_some() {
-                return "escribe etiqueta (máx. 64) · Enter guardar · Esc cancelar · F2 tema";
+                return i18n::t("app.hint.tables_follow");
             }
             if self.tables.procedure_form_focused() {
-                return "escribe esquema y procedimiento · Tab cambia campo · Enter seguir · Esc salir del campo · F2 tema";
+                return i18n::t("app.hint.tables_procedure");
             }
             if self.tables.open_database.is_some() {
-                return "j/k tabla · Enter columnas · p procedimiento · f seguir/editar · d dejar de seguir · t rango · v eventos · / buscar · Esc volver · F2 tema";
+                return i18n::t("app.hint.tables_open");
             }
-            return "j/k seleccionar · Enter/Espacio abrir o plegar instancia · / buscar · e estado · l leer bases · r actualizar · F2 tema · 1-9 vistas · Ctrl+B panel · q salir";
+            return i18n::t("app.hint.tables");
         }
         match self.view {
-            View::Dashboard => {
-                "j/k fila · Tab lista · Enter/Espacio abrir · clic en barras/números/filas · t rango · r actualizar · F2 tema · 1-9 vistas · Ctrl+B panel · q salir"
-            }
-            View::Audit => {
-                "clic o j/k seleccionar · Enter detalles · c copiar JSON · / buscar · l línea de tiempo · F2 tema · 1-9 vistas · Ctrl+B panel · r actualizar · q salir"
-            }
-            View::Databases => {
-                "clic o j/k seleccionar · Enter detalles · / buscar · F2 tema · 1-9 vistas · Ctrl+B panel · r actualizar · q salir"
-            }
-            View::Agents => {
-                "clic o j/k seleccionar · u actualizar agente seleccionado · i reiniciar · l leer bases · a órdenes · c certificados · v revocar · F2 tema · 1-9 vistas · Ctrl+B panel · r actualizar · q salir"
-            }
-            View::Instances => {
-                "clic o j/k seleccionar · Enter auditoría · botones o n añadir · e editar · p preparar · s scripts · c certificados · v revocar · F2 tema · 1-9 · Ctrl+B panel · q salir"
-            }
-            View::Noise => {
-                "clic o j/k seleccionar · Tab panel · x/Enter excluir · m editar · e alternar · d eliminar · n nueva regla · i ámbito · t rango · F2 tema · 1-9 · Ctrl+B panel · q salir"
-            }
-            View::Alarms => {
-                "clic o j/k · Tab panel (incidencias, reglas, recomendadas) · f filtro · a reconocer · x resolver · s estado · v eventos · i incidentes · p vista previa · e alternar · d eliminar · n nueva regla · t plantilla · F2 tema · q salir"
-            }
-            View::Settings => {
-                "z zona horaria · e retención · c correo · l directorio · s guardar retención · b backup · g carpeta de logs · o abrir log · F2 tema · r actualizar · 1-9 vistas · Ctrl+B panel · q salir"
-            }
-            View::Logs => {
-                "j/k fila · g/G inicio/fin · RePág/AvPág página · r actualizar · Esc limpia filtros · F2 tema · 1-9 vistas · Ctrl+B panel · q salir"
-            }
-            View::Reports => {
-                "Tab pestaña · t rango · i instancia · j/k fila · Enter abrir registro · n nueva decisión · c CSV · p PDF · r actualizar · F2 tema · Ctrl+B panel · q salir"
-            }
-            View::Timeline => {
-                "escribir cuenta o IP · Enter buscar · Tab campo · j/k fila · Enter detalle · i instancia · t rango · Av/RePág página · r actualizar · F2 tema · q salir"
-            }
-            View::Integridad => {
-                "i instancia · s sellar (admin) · v verificar · r actualizar · j/k fila · F2 tema · 1-9 vistas · Ctrl+B panel · q salir"
-            }
+            View::Dashboard => i18n::t("app.hint.dashboard"),
+            View::Audit => i18n::t("app.hint.audit"),
+            View::Databases => i18n::t("app.hint.databases"),
+            View::Agents => i18n::t("app.hint.agents"),
+            View::Instances => i18n::t("app.hint.instances"),
+            View::Noise => i18n::t("app.hint.noise"),
+            View::Alarms => i18n::t("app.hint.alarms"),
+            View::Settings => i18n::t("app.hint.settings"),
+            View::Logs => i18n::t("app.hint.logs"),
+            View::Reports => i18n::t("app.hint.reports"),
+            View::Timeline => i18n::t("app.hint.timeline"),
+            View::Integridad => i18n::t("app.hint.integrity"),
         }
     }
 
@@ -8544,28 +8835,44 @@ impl ControlPlane {
         let filters = self.filters_summary();
         let len = self.current_len();
         let row = if len == 0 {
-            "fila 0/0".to_string()
+            i18n::t("app.status.row_zero").to_string()
         } else {
-            format!("fila {}/{}", self.selected_index() + 1, len)
+            i18n::t_fmt(
+                "app.status.row",
+                &[
+                    ("row", &(self.selected_index() + 1).to_string()),
+                    ("total", &len.to_string()),
+                ],
+            )
         };
         let left = if self.view == View::Noise {
             self.noise.status_line()
         } else if self.view == View::Timeline {
-            format!(
-                "vista: línea de tiempo · cuenta: {} · IP: {} · rango: {} · {row}",
-                self.timeline.principal.trim(),
-                self.timeline.client_host.trim(),
-                self.timeline.range.key()
+            i18n::t_fmt(
+                "app.status.view_timeline",
+                &[
+                    ("account", self.timeline.principal.trim()),
+                    ("ip", self.timeline.client_host.trim()),
+                    ("range", self.timeline.range.key()),
+                    ("row", &row),
+                ],
             )
         } else if self.view == View::Dashboard {
-            format!(
-                "vista: panel · lista: {} · rango: {} · instancia: {}",
-                self.dashboard_pane.label(),
-                self.dashboard_range.key(),
-                self.dashboard_instance.as_deref().unwrap_or("todas")
+            i18n::t_fmt(
+                "app.status.view_dashboard",
+                &[
+                    ("pane", self.dashboard_pane.label()),
+                    ("range", self.dashboard_range.key()),
+                    (
+                        "instance",
+                        self.dashboard_instance
+                            .as_deref()
+                            .unwrap_or(i18n::t("app.picker.all")),
+                    ),
+                ],
             )
         } else if self.view == View::Settings {
-            "vista: ajustes · almacenamiento".to_string()
+            i18n::t("app.status.view_settings").to_string()
         } else if self.view == View::Logs {
             format!("{} · {row}", self.logs.status_line())
         } else if self.view == View::Reports {
@@ -8583,7 +8890,10 @@ impl ControlPlane {
                 )
             )
         } else {
-            format!("vista: {view} · filtros: {filters} · {row}")
+            i18n::t_fmt(
+                "app.status.view",
+                &[("view", &view), ("filters", &filters), ("row", &row)],
+            )
         };
         // Every other view shows its hints in its header; these two do not.
         let left = if matches!(self.view, View::Dashboard | View::Audit) {
@@ -8662,7 +8972,10 @@ impl ControlPlane {
                     // The zone of every time on screen; the reports name their
                     // own.
                     .when(self.view != View::Reports, |bar| {
-                        bar.child(format!("horas: {}", format::zone_label()))
+                        bar.child(i18n::t_fmt(
+                            "app.status.hours",
+                            &[("zone", &format::zone_label())],
+                        ))
                     })
                     .children(self.render_health_status(cx))
                     .child(format::format_freshness(self.last_updated, now))
@@ -8679,7 +8992,7 @@ impl Render for ControlPlane {
         let now = Utc::now();
         let system_now = SystemTime::now();
         let bar = titlebar::titlebar(
-            "SQL Audit · plano de control",
+            i18n::t("app.titlebar"),
             true,
             window,
             |window, _| window.remove_window(),
@@ -8826,52 +9139,73 @@ fn label_key_action(key: &str, held: bool, filled: bool) -> LabelKeyAction {
 fn filters_summary_text(filters: &Filters) -> String {
     let mut parts = Vec::new();
     if let Some(category) = &filters.category {
-        parts.push(format!("categoría={category}"));
+        parts.push(i18n::t_fmt(
+            "app.filters.category",
+            &[("category", category)],
+        ));
     }
     let q = filters.q.trim();
     if !q.is_empty() {
-        parts.push(format!("búsqueda=\"{q}\""));
+        parts.push(i18n::t_fmt("app.filters.search", &[("q", q)]));
     }
     let statement_q = filters.statement_q.trim();
     if !statement_q.is_empty() {
-        parts.push(format!("sentencia=\"{statement_q}\""));
+        parts.push(i18n::t_fmt(
+            "app.filters.statement",
+            &[("statement", statement_q)],
+        ));
     }
     if let Some((from, to)) = &filters.window {
-        parts.push(format!("ventana={from}→{to}"));
+        parts.push(i18n::t_fmt(
+            "app.filters.window_exact",
+            &[("from", from), ("to", to)],
+        ));
     } else if filters.range != RangePreset::All {
-        parts.push(format!("ventana={}", filters.range.key()));
+        parts.push(i18n::t_fmt(
+            "app.filters.window_range",
+            &[("range", filters.range.key())],
+        ));
     }
     if let Some(instance) = &filters.instance {
-        parts.push(format!("instancia={instance}"));
+        parts.push(i18n::t_fmt(
+            "app.filters.instance",
+            &[("instance", instance)],
+        ));
     }
     if let Some(database) = &filters.database {
-        parts.push(format!("base de datos={database}"));
+        parts.push(i18n::t_fmt(
+            "app.filters.database",
+            &[("database", database)],
+        ));
     }
     if let Some(object) = &filters.object {
-        parts.push(format!("objeto={object}"));
+        parts.push(i18n::t_fmt("app.filters.object", &[("object", object)]));
     }
     if let Some(principal) = &filters.principal {
         parts.push(format!("principal={principal}"));
     }
     if let Some(client_host) = &filters.client_host {
-        parts.push(format!("host cliente={client_host}"));
+        parts.push(i18n::t_fmt(
+            "app.filters.client_host",
+            &[("client_host", client_host)],
+        ));
     }
     if let Some(label) = &filters.label {
         let label = label.trim();
         if !label.is_empty() {
-            parts.push(format!("etiqueta={label}"));
+            parts.push(i18n::t_fmt("app.filters.label", &[("label", label)]));
         }
     }
     match filters.success {
-        Some(true) => parts.push("resultado=éxito".to_string()),
-        Some(false) => parts.push("resultado=fallido".to_string()),
+        Some(true) => parts.push(i18n::t("app.filters.success").to_string()),
+        Some(false) => parts.push(i18n::t("app.filters.failed").to_string()),
         None => {}
     }
     if filters.include_batches {
-        parts.push("incluir lotes=BATCH_COMPLETED".to_string());
+        parts.push(i18n::t("app.filters.include_batches").to_string());
     }
     if parts.is_empty() {
-        "ninguno".to_string()
+        i18n::t("app.filters.none").to_string()
     } else {
         parts.join(" · ")
     }
@@ -8953,12 +9287,12 @@ fn reset_audit_for_filter_change(
 
 fn preview_group_field_label(field: &str) -> &str {
     match field {
-        "principal" => "principal",
-        "object_name" => "objeto",
-        "instance_id" => "instancia",
-        "database_name" => "base de datos",
-        "client_host" => "host cliente",
-        "action" => "acción",
+        "principal" => i18n::t("app.field.principal"),
+        "object_name" => i18n::t("app.field.object"),
+        "instance_id" => i18n::t("app.field.instance"),
+        "database_name" => i18n::t("app.field.database"),
+        "client_host" => i18n::t("app.field.client_host"),
+        "action" => i18n::t("app.field.action"),
         other => other,
     }
 }
@@ -9081,9 +9415,9 @@ fn render_preview_panel(
         );
     }
     let refresh_label = if state.loading {
-        "↻ Actualizando…"
+        i18n::t("app.preview.refreshing")
     } else {
-        "↻ Actualizar"
+        i18n::t("app.preview.refresh")
     };
     let toolbar = div()
         .flex()
@@ -9100,14 +9434,14 @@ fn render_preview_panel(
                         .text_size(px(10.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(theme().accent))
-                        .child("VISTA PREVIA"),
+                        .child(i18n::t("app.preview.title")),
                 )
                 .child(ranges)
                 .child(
                     div()
                         .text_size(px(9.5))
                         .text_color(rgb(theme().faint))
-                        .child("t rango · Ctrl+T"),
+                        .child(i18n::t("app.preview.range_hint")),
                 ),
         )
         .child(
@@ -9138,21 +9472,23 @@ fn render_preview_panel(
                 .text_size(px(11.0))
                 .text_color(rgb(theme().danger))
                 .whitespace_normal()
-                .child(format!("La vista previa falló: {error}")),
+                .child(i18n::t_fmt("app.preview.failed", &[("error", error)])),
         );
     } else if state.loading {
         body = body.child(
             div()
                 .text_size(px(11.0))
                 .text_color(rgb(theme().muted))
-                .child("Cargando vista previa…"),
+                .child(i18n::t("app.preview.loading")),
         );
     } else if let Some(preview) = &state.preview {
-        let headline = format!(
-            "{} eventos afectados de {} en {}",
-            format::format_count(preview.matched),
-            format::format_count(preview.total),
-            state.range.window_label()
+        let headline = i18n::t_fmt(
+            "app.preview.headline",
+            &[
+                ("matched", &format::format_count(preview.matched)),
+                ("total", &format::format_count(preview.total)),
+                ("window", &state.range.window_label().to_string()),
+            ],
         );
         body = body.child(
             div()
@@ -9169,9 +9505,9 @@ fn render_preview_panel(
                 } else {
                     theme().muted
                 }))
-                .child(format!(
-                    "{} grupos dispararían ahora",
-                    format::format_count(preview.breaching_groups)
+                .child(i18n::t_fmt(
+                    "app.preview.breaching",
+                    &[("groups", &format::format_count(preview.breaching_groups))],
                 )),
         );
         let groups = sorted_preview_groups(preview);
@@ -9186,19 +9522,23 @@ fn render_preview_panel(
                     .text_size(px(9.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(theme().faint))
-                    .child("GRUPOS"),
+                    .child(i18n::t("app.preview.groups")),
             );
         if groups.is_empty() {
             groups_col = groups_col.child(
                 div()
                     .text_size(px(10.5))
                     .text_color(rgb(theme().faint))
-                    .child("No hay grupos en este rango."),
+                    .child(i18n::t("app.preview.no_groups")),
             );
         } else {
             for group in groups.iter().take(10) {
                 let label = preview_group_label(group, &preview.group_by);
-                let badge = if group.breaching { "dispararía" } else { "ok" };
+                let badge = if group.breaching {
+                    i18n::t("app.preview.would_fire")
+                } else {
+                    "ok"
+                };
                 let badge_color = if group.breaching {
                     theme().danger
                 } else {
@@ -9251,9 +9591,9 @@ fn render_preview_panel(
                     div()
                         .text_size(px(10.0))
                         .text_color(rgb(theme().faint))
-                        .child(format!(
-                            "+{} más",
-                            format::format_count((groups.len() - 10) as i64)
+                        .child(i18n::t_fmt(
+                            "app.preview.more",
+                            &[("count", &format::format_count((groups.len() - 10) as i64))],
                         )),
                 );
             }
@@ -9270,14 +9610,14 @@ fn render_preview_panel(
                     .text_size(px(9.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(theme().faint))
-                    .child("EVENTOS DE EJEMPLO"),
+                    .child(i18n::t("app.preview.samples_title")),
             );
         if preview.sample.is_empty() {
             samples_col = samples_col.child(
                 div()
                     .text_size(px(10.5))
                     .text_color(rgb(theme().faint))
-                    .child("Sin eventos de ejemplo."),
+                    .child(i18n::t("app.preview.no_samples")),
             );
         } else {
             samples_col = samples_col.child(
@@ -9287,11 +9627,11 @@ fn render_preview_panel(
                     .gap(px(6.0))
                     .text_size(px(9.5))
                     .text_color(rgb(theme().faint))
-                    .child(div().flex_none().w(px(64.0)).child("HORA"))
-                    .child(div().flex_1().min_w_0().child("INSTANCIA"))
-                    .child(div().flex_1().min_w_0().child("BASE DE DATOS"))
-                    .child(div().flex_1().min_w_0().child("ACCIÓN"))
-                    .child(div().flex_1().min_w_0().child("PRINCIPAL")),
+                    .child(div().flex_none().w(px(64.0)).child(i18n::t("app.col.time")))
+                    .child(div().flex_1().min_w_0().child(i18n::t("app.col.instance")))
+                    .child(div().flex_1().min_w_0().child(i18n::t("app.col.database")))
+                    .child(div().flex_1().min_w_0().child(i18n::t("app.col.action")))
+                    .child(div().flex_1().min_w_0().child(i18n::t("app.col.principal"))),
             );
             for event in preview.sample.iter().take(5) {
                 samples_col = samples_col.child(
@@ -9332,7 +9672,7 @@ fn render_preview_panel(
                                     event
                                         .database_name
                                         .clone()
-                                        .unwrap_or_else(|| "servidor".to_string()),
+                                        .unwrap_or_else(|| i18n::t("app.audit.server").to_string()),
                                 ),
                         )
                         .child(
@@ -9370,14 +9710,14 @@ fn render_preview_panel(
                 .text_size(px(11.0))
                 .text_color(rgb(theme().faint))
                 .whitespace_normal()
-                .child("Define un umbral, una ventana y al menos un campo de agrupación válidos para previsualizar."),
+                .child(i18n::t("app.preview.invalid_prompt")),
         );
     } else {
         body = body.child(
             div()
                 .text_size(px(11.0))
                 .text_color(rgb(theme().faint))
-                .child("Elige un rango para previsualizar la regla."),
+                .child(i18n::t("app.preview.choose_range")),
         );
     }
     body
@@ -9391,19 +9731,19 @@ fn connection_status(
     loading: bool,
 ) -> (u32, &'static str) {
     if unauthorized {
-        (theme().danger, "no autorizado")
+        (theme().danger, i18n::t("app.status.unauthorized"))
     } else if has_error {
-        (theme().danger, "sin conexión")
+        (theme().danger, i18n::t("app.status.offline"))
     } else if has_snapshot {
         if loading {
-            (theme().warn, "actualizando…")
+            (theme().warn, i18n::t("app.status.updating"))
         } else {
-            (theme().success, "conectado")
+            (theme().success, i18n::t("app.status.connected"))
         }
     } else if loading {
-        (theme().warn, "conectando…")
+        (theme().warn, i18n::t("app.status.connecting"))
     } else {
-        (theme().faint, "inactivo")
+        (theme().faint, i18n::t("app.status.inactive"))
     }
 }
 
@@ -9442,13 +9782,13 @@ fn tab_enabled(count: i64, active: bool) -> bool {
     active || count > 0
 }
 
-const SPLIT_PART_TIP: &str = "parte de una sentencia partida";
-
 /// "⋯" before the time of an event that is one part of a split statement.
 fn split_part_marker(id: &str) -> Stateful<Div> {
     div()
         .id(SharedString::from(format!("split-{id}")))
-        .tooltip(sidebar::tooltip(SPLIT_PART_TIP.to_string()))
+        .tooltip(sidebar::tooltip(
+            i18n::t("app.split_part_tip").to_string(),
+        ))
         .text_size(px(10.5))
         .text_color(rgb(theme().muted))
         .child("⋯")
@@ -9482,8 +9822,20 @@ fn actions_width(labels: &[&str]) -> f32 {
     (buttons + gaps + CELL_PAD).ceil()
 }
 
-const INCIDENT_ACTION_LABELS: [&str; 2] = ["reconocer (a)", "resolver (x)"];
-const RULE_ACTION_LABELS: [&str; 3] = ["editar (m)", "deshabilitar (e)", "confirmar eliminar"];
+fn incident_action_labels() -> [&'static str; 2] {
+    [
+        i18n::t("app.incident.ack_lower"),
+        i18n::t("app.incident.resolve_lower"),
+    ]
+}
+
+fn rule_action_labels() -> [&'static str; 3] {
+    [
+        i18n::t("app.rule.edit_action"),
+        i18n::t("app.rule.disable_action"),
+        i18n::t("app.rule.confirm_delete"),
+    ]
+}
 
 fn action_button(
     id: impl Into<SharedString>,
@@ -9744,9 +10096,9 @@ fn category_cell(event: &Event, width: Option<f32>) -> Div {
 
 fn outcome_cell(success: bool, width: Option<f32>) -> Div {
     let (glyph, label, color) = if success {
-        ("✓", "éxito", theme().success)
+        ("✓", i18n::t("app.picker.success"), theme().success)
     } else {
-        ("✗", "fallido", theme().danger)
+        ("✗", i18n::t("app.picker.failed"), theme().danger)
     };
     let cell = div()
         .flex()
@@ -9767,7 +10119,7 @@ fn outcome_cell(success: bool, width: Option<f32>) -> Div {
 /// numbers.
 fn query_result_lines(result: &api::QueryResult) -> Vec<String> {
     if result.is_unlinked() {
-        return vec![QUERY_UNLINKED_TEXT.to_string()];
+        return vec![i18n::t("app.query_result.unlinked").to_string()];
     }
     let count = |value: Option<i64>| {
         value
@@ -9784,24 +10136,32 @@ fn query_result_lines(result: &api::QueryResult) -> Vec<String> {
         result.tables.join(" → ")
     };
     vec![
-        format!(
-            "Filas devueltas: {} · Filas afectadas: {} · Duración: {duration}",
-            count(result.rows_returned),
-            count(result.rows_affected)
+        i18n::t_fmt(
+            "app.query.rows_line",
+            &[
+                ("returned", &count(result.rows_returned)),
+                ("affected", &count(result.rows_affected)),
+                ("duration", &duration),
+            ],
         ),
-        format!("Tablas tocadas: {tables}"),
+        i18n::t_fmt("app.query.tables", &[("tables", &tables)]),
     ]
 }
 
 fn query_chip_text(event: &Event) -> Option<String> {
     if let Some(rows) = event.query_rows {
         return Some(if rows == 1 {
-            "1 fila".to_string()
+            i18n::t("app.query.one_row").to_string()
         } else {
-            format!("{} filas", format::format_count(rows))
+            i18n::t_fmt(
+                "app.query.rows",
+                &[("count", &format::format_count(rows))],
+            )
         });
     }
-    event.query_unlinked.then(|| "sin lote".to_string())
+    event
+        .query_unlinked
+        .then(|| i18n::t("app.query.no_batch").to_string())
 }
 
 fn query_chip_tip(event: &Event) -> Option<String> {
@@ -9814,7 +10174,7 @@ fn query_chip_tip(event: &Event) -> Option<String> {
     }
     event
         .query_unlinked
-        .then(|| QUERY_UNLINKED_TEXT.to_string())
+        .then(|| i18n::t("app.query_result.unlinked").to_string())
 }
 
 fn query_chip(event: &Event) -> Option<Stateful<Div>> {
@@ -9854,9 +10214,9 @@ fn query_chip(event: &Event) -> Option<Stateful<Div>> {
 
 fn outcome_query_cell(event: &Event, width: Option<f32>) -> Div {
     let (glyph, label, color) = if event.success {
-        ("✓", "éxito", theme().success)
+        ("✓", i18n::t("app.picker.success"), theme().success)
     } else {
-        ("✗", "fallido", theme().danger)
+        ("✗", i18n::t("app.picker.failed"), theme().danger)
     };
     let mut cell = div()
         .flex()
@@ -9912,7 +10272,7 @@ fn query_result_section(event: &Event, detail: Option<&EventDetailState>) -> Opt
                 .text_size(px(9.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(theme().accent))
-                .child(QUERY_RESULT_TITLE),
+                .child(i18n::t("app.query_result.title")),
         );
     for (index, line) in query_result_lines(result).into_iter().enumerate() {
         block = block.child(
@@ -10007,12 +10367,12 @@ enum EventFilter {
 impl EventFilter {
     fn label(self) -> &'static str {
         match self {
-            EventFilter::Principal => "principal",
-            EventFilter::Instance => "instancia",
-            EventFilter::Database => "base de datos",
-            EventFilter::ClientHost => "host cliente",
-            EventFilter::Application => "aplicación",
-            EventFilter::Action => "acción",
+            EventFilter::Principal => i18n::t("app.field.principal"),
+            EventFilter::Instance => i18n::t("app.field.instance"),
+            EventFilter::Database => i18n::t("app.field.database"),
+            EventFilter::ClientHost => i18n::t("app.field.client_host"),
+            EventFilter::Application => i18n::t("app.field.application"),
+            EventFilter::Action => i18n::t("app.field.action"),
         }
     }
 
@@ -10069,22 +10429,22 @@ const EVENT_FIELDS: [&str; 16] = [
 fn event_field_label(field: &str) -> &'static str {
     match field {
         "id" => "id",
-        "occurred_at" => "ocurrido",
-        "received_at" => "recibido",
-        "instance_id" => "instancia",
-        "database_name" => "base de datos",
-        "engine" => "motor",
-        "category" => "categoría",
-        "action" => "acción",
-        "principal" => "principal",
-        "outcome" => "resultado",
-        "severity" => "severidad",
-        "client_host" => "host cliente",
-        "application_name" => "aplicación",
-        "object_name" => "objeto",
-        "session_id" => "sesión",
-        "sequence_no" => "secuencia",
-        _ => "campo",
+        "occurred_at" => i18n::t("app.field.occurred_at"),
+        "received_at" => i18n::t("app.field.received_at"),
+        "instance_id" => i18n::t("app.field.instance"),
+        "database_name" => i18n::t("app.field.database"),
+        "engine" => i18n::t("app.field.engine"),
+        "category" => i18n::t("app.field.category"),
+        "action" => i18n::t("app.field.action"),
+        "principal" => i18n::t("app.field.principal"),
+        "outcome" => i18n::t("app.field.outcome"),
+        "severity" => i18n::t("app.field.severity"),
+        "client_host" => i18n::t("app.field.client_host"),
+        "application_name" => i18n::t("app.field.application"),
+        "object_name" => i18n::t("app.field.object"),
+        "session_id" => i18n::t("app.field.session"),
+        "sequence_no" => i18n::t("app.field.sequence"),
+        _ => i18n::t("app.field.other"),
     }
 }
 
@@ -10120,8 +10480,15 @@ fn event_field_display(event: &Event, field: &str, now: DateTime<Utc>) -> String
             format::format_relative(&event.occurred_at, now)
         ),
         "received_at" => format::format_exact_detail(&event.received_at),
-        "database_name" if event.database_name.is_none() => "nivel de servidor".to_string(),
-        "outcome" => if event.success { "éxito" } else { "fallido" }.to_string(),
+        "database_name" if event.database_name.is_none() => {
+            i18n::t("app.field.server_level").to_string()
+        }
+        "outcome" => if event.success {
+            i18n::t("app.picker.success")
+        } else {
+            i18n::t("app.picker.failed")
+        }
+        .to_string(),
         "client_host" | "application_name" | "object_name"
             if event_field_text(event, field).is_empty() =>
         {
@@ -10182,10 +10549,10 @@ fn attribution_rows(event: &Event) -> Vec<(&'static str, String)> {
     };
     let mut rows = Vec::new();
     if let Some(session) = text("session_server_principal_name").filter(|s| *s != event.principal) {
-        rows.push(("Sesión como", session));
+        rows.push((i18n::t("app.detail.session_as"), session));
     }
     if let Some(value) = text("database_principal_name") {
-        rows.push(("Usuario de BD", value));
+        rows.push((i18n::t("app.detail.database_user"), value));
     }
     let target_server = text("target_server_principal_name");
     let target_database = text("target_database_principal_name");
@@ -10197,7 +10564,7 @@ fn attribution_rows(event: &Event) -> Vec<(&'static str, String)> {
         (None, None) => None,
     };
     if let Some(value) = target {
-        rows.push(("Destinatario", value));
+        rows.push((i18n::t("app.detail.target"), value));
     }
     // SQL Server fills the counts and the duration only on completed batch
     // and RPC events; elsewhere their zero means "not reported".
@@ -10206,9 +10573,9 @@ fn attribution_rows(event: &Event) -> Vec<(&'static str, String)> {
         .any(|suffix| event.action.ends_with(suffix));
     let mut unreported = None;
     for (label, key) in [
-        ("Filas afectadas", "affected_rows"),
-        ("Filas devueltas", "response_rows"),
-        ("Duración (ms)", "duration_milliseconds"),
+        (i18n::t("app.detail.affected_rows"), "affected_rows"),
+        (i18n::t("app.detail.returned_rows"), "response_rows"),
+        (i18n::t("app.detail.duration_ms"), "duration_milliseconds"),
     ] {
         match text(key) {
             Some(value) if !counted && value == "0" => {
@@ -10222,12 +10589,15 @@ fn attribution_rows(event: &Event) -> Vec<(&'static str, String)> {
         rows.insert(
             position,
             (
-                "Filas y duración",
-                "SQL Server no informa este dato en este tipo de evento".to_string(),
+                i18n::t("app.detail.rows_duration"),
+                i18n::t("app.detail.not_reported").to_string(),
             ),
         );
     }
-    for (label, key) in [("Host", "host_name"), ("Transacción", "transaction_id")] {
+    for (label, key) in [
+        ("Host", "host_name"),
+        (i18n::t("app.detail.transaction"), "transaction_id"),
+    ] {
         if let Some(value) = text(key) {
             rows.push((label, value));
         }
@@ -10288,7 +10658,7 @@ fn fact_item(
         label_row = label_row.child(
             action_button(
                 SharedString::from(format!("filter-{}-{field}", event.id)),
-                "filtrar por",
+                i18n::t("app.detail.filter_by"),
                 theme().accent,
             )
             .h(px(16.0))
@@ -10326,12 +10696,20 @@ fn fact_item(
 /// Header of the joined statement: only a statement stored as several audit
 /// records (more than one part) offers it.
 fn parts_summary(parts: usize) -> Option<String> {
-    (parts > 1).then(|| format!("Sentencia completa: {parts} partes"))
+    (parts > 1).then(|| {
+        i18n::t_fmt(
+            "app.detail.parts_summary",
+            &[("parts", &parts.to_string())],
+        )
+    })
 }
 
 /// Caption under the joined statement, naming where it comes from.
 fn joined_statement_caption(parts: usize) -> String {
-    format!("Reconstruida a partir de {parts} registros de auditoría")
+    i18n::t_fmt(
+        "app.detail.reconstructed",
+        &[("parts", &parts.to_string())],
+    )
 }
 
 /// IDs of the events that are one part of a statement written as several
@@ -10372,14 +10750,14 @@ fn statement_section(
                 .text_size(px(9.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(theme().faint))
-                .child("Sentencia"),
+                .child(i18n::t("app.audit.statement_label")),
         );
         if truncated {
             header = header.child(
                 div()
                     .text_size(px(9.5))
                     .text_color(rgb(theme().muted))
-                    .child("(truncada)"),
+                    .child(i18n::t("app.detail.truncated")),
             );
         }
         section = section.child(header).child(
@@ -10410,9 +10788,9 @@ fn statement_section(
                         action_button(
                             SharedString::from(format!("toggle-joined-{}", event.id)),
                             if open {
-                                "Ocultar sentencia unida"
+                                i18n::t("app.detail.hide_joined")
                             } else {
-                                "Ver sentencia unida"
+                                i18n::t("app.detail.show_joined")
                             },
                             theme().accent,
                         )
@@ -10444,7 +10822,7 @@ fn statement_section(
                 div()
                     .text_size(px(10.5))
                     .text_color(rgb(theme().danger))
-                    .child(format!("Sentencia completa no disponible: {error}")),
+                    .child(i18n::t_fmt("app.detail.statement_error", &[("error", error)])),
             );
         }
     }
@@ -10468,7 +10846,7 @@ fn render_event_detail(
                 gated_button(
                     can_mutate,
                     SharedString::from(format!("exclude-event-{}", event.id)),
-                    "Excluir… (x)",
+                    i18n::t("app.detail.exclude"),
                     theme().warn,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.exclude_event(&excluded, cx))),
@@ -10538,7 +10916,7 @@ fn render_event_detail(
                         .text_size(px(9.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(theme().faint))
-                        .child("DATOS SIN PROCESAR"),
+                        .child(i18n::t("app.detail.raw_payload")),
                 )
                 .child(
                     div()
@@ -10548,24 +10926,32 @@ fn render_event_detail(
                         .child(
                             action_button(
                                 SharedString::from(format!("copy-json-{}", event.id)),
-                                "Copiar JSON (c)",
+                                i18n::t("app.detail.copy_json"),
                                 theme().text,
                             )
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
-                                    this.copy_text("JSON sin procesar", copy_raw.clone(), cx);
+                                    this.copy_text(
+                                        i18n::t("app.copy.raw_json_label"),
+                                        copy_raw.clone(),
+                                        cx,
+                                    );
                                 },
                             )),
                         )
                         .child(
                             action_button(
                                 SharedString::from(format!("copy-event-{}", event.id)),
-                                "Copiar evento",
+                                i18n::t("app.detail.copy_event"),
                                 theme().text,
                             )
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
-                                    this.copy_text("JSON del evento", event_json.clone(), cx);
+                                    this.copy_text(
+                                        i18n::t("app.detail.event_json_label"),
+                                        event_json.clone(),
+                                        cx,
+                                    );
                                 },
                             )),
                         ),
@@ -10799,8 +11185,11 @@ fn render_ranked(
     now: DateTime<Utc>,
     cx: &mut Context<ControlPlane>,
 ) -> Div {
-    let mut section =
-        dash_section(title, "clic filtra el registro de auditoría".to_string()).flex_1();
+    let mut section = dash_section(
+        title,
+        i18n::t("app.dashboard.ranked_hint").to_string(),
+    )
+    .flex_1();
     if rows.is_empty() {
         section = section.child(
             div()
@@ -10847,11 +11236,17 @@ fn instance_title(id: &str, name: &str) -> String {
 
 fn dashboard_empty_state(range: DashRange) -> (&'static str, String) {
     let message = if range == DashRange::All {
-        "Aún no hay eventos de auditoría"
+        i18n::t("app.dashboard.empty_all")
     } else {
-        "Sin eventos en esta ventana — prueba 7d, 30d o Todo"
+        i18n::t("app.dashboard.empty_window")
     };
-    (message, format!("Ventana: {}", range.window_label()))
+    (
+        message,
+        i18n::t_fmt(
+            "app.dashboard.empty_window_label",
+            &[("window", &range.window_label().to_string())],
+        ),
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -10874,10 +11269,10 @@ impl AttentionSeverity {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Critical => "crítico",
-            Self::Warn => "advertencia",
+            Self::Critical => i18n::t("app.severity.critical"),
+            Self::Warn => i18n::t("app.severity.warn"),
             Self::Info => "info",
-            Self::Other => "atención",
+            Self::Other => i18n::t("app.severity.other"),
         }
     }
 }
@@ -10893,16 +11288,18 @@ fn attention_severity_color(severity: AttentionSeverity) -> u32 {
 
 fn attention_code_label(code: &str) -> String {
     match code.trim() {
-        "agent_offline" => "Agente sin conexión".to_string(),
-        "audit_error" => "Error de auditoría".to_string(),
-        "coverage_at_risk" => "Cobertura de auditoría en riesgo".to_string(),
-        "coverage_exceeded" => "Cobertura de auditoría superada".to_string(),
-        "exclusions_degraded" => "Reglas de exclusión reducidas".to_string(),
-        "integrity_invalid" => "Cadena de integridad inválida".to_string(),
-        "integrity_missing_hours" => "Horas sin sello de integridad".to_string(),
-        "deliveries_failed" => "Entregas de notificación fallidas".to_string(),
-        "baseline_changes" => "Cambios en la línea base".to_string(),
-        "" => "Elemento de atención".to_string(),
+        "agent_offline" => i18n::t("app.attention.agent_offline").to_string(),
+        "audit_error" => i18n::t("app.attention.audit_error").to_string(),
+        "coverage_at_risk" => i18n::t("app.attention.coverage_at_risk").to_string(),
+        "coverage_exceeded" => i18n::t("app.attention.coverage_exceeded").to_string(),
+        "exclusions_degraded" => i18n::t("app.attention.exclusions_degraded").to_string(),
+        "integrity_invalid" => i18n::t("app.attention.integrity_invalid").to_string(),
+        "integrity_missing_hours" => {
+            i18n::t("app.attention.integrity_missing_hours").to_string()
+        }
+        "deliveries_failed" => i18n::t("app.attention.deliveries_failed").to_string(),
+        "baseline_changes" => i18n::t("app.attention.baseline_changes").to_string(),
+        "" => i18n::t("app.attention.default").to_string(),
         other => other.to_string(),
     }
 }
@@ -10917,9 +11314,9 @@ enum AttentionAction {
 impl AttentionAction {
     fn label(&self) -> &'static str {
         match self {
-            AttentionAction::Agents { .. } => "Abrir Agentes ›",
-            AttentionAction::Settings => "Abrir Ajustes ›",
-            AttentionAction::Integrity { .. } => "Abrir Integridad ›",
+            AttentionAction::Agents { .. } => i18n::t("app.attention.open_agents"),
+            AttentionAction::Settings => i18n::t("app.attention.open_settings"),
+            AttentionAction::Integrity { .. } => i18n::t("app.attention.open_integrity"),
         }
     }
 }
@@ -11090,7 +11487,7 @@ fn attention_view(attention: &DashboardAttention, now: DateTime<Utc>) -> Attenti
                 window.instance_id.as_deref(),
                 window.instance_name.as_deref(),
             )
-            .unwrap_or_else(|| "todas las instancias".to_string());
+            .unwrap_or_else(|| i18n::t("app.dashboard.all_instances").to_string());
             let note = window.note.trim();
             MaintenanceNoticeView {
                 instance,
@@ -11168,7 +11565,7 @@ impl ControlPlane {
         let instance_label = self
             .dashboard_instance
             .clone()
-            .unwrap_or_else(|| "todas".to_string());
+            .unwrap_or_else(|| i18n::t("app.picker.all").to_string());
         let mut range_buttons = div().flex().items_center().gap(px(4.0));
         for range in DashRange::ALL {
             let active = self.dashboard_range == range;
@@ -11225,16 +11622,22 @@ impl ControlPlane {
                             .text_size(px(12.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(theme().text))
-                            .child("PANEL"),
+                            .child(i18n::t("app.dashboard.title")),
                     )
                     .child(
                         div()
                             .text_size(px(11.0))
                             .text_color(rgb(theme().muted))
                             .truncate()
-                            .child(format!(
-                                "{} · instancia {instance_label}",
-                                self.dashboard_range.window_label()
+                            .child(i18n::t_fmt(
+                                "app.dashboard.subtitle",
+                                &[
+                                    (
+                                        "window",
+                                        &self.dashboard_range.window_label().to_string(),
+                                    ),
+                                    ("instance", &instance_label),
+                                ],
                             )),
                     ),
             )
@@ -11247,7 +11650,7 @@ impl ControlPlane {
                     .child(range_buttons)
                     .child(self.render_filter_control(
                         "dash-instance",
-                        "instancia",
+                        i18n::t("app.audit.filter_instance"),
                         instance_label,
                         Picker::DashInstance,
                         self.dashboard_instance.is_some(),
@@ -11257,9 +11660,9 @@ impl ControlPlane {
                         action_button(
                             "dash-refresh",
                             if self.dashboard_loading {
-                                "↻ Actualizando…"
+                                i18n::t("app.preview.refreshing")
                             } else {
-                                "↻ Actualizar (r)"
+                                i18n::t("app.dashboard.refresh")
                             },
                             theme().text,
                         )
@@ -11291,24 +11694,28 @@ impl ControlPlane {
         let focused = self.dashboard_pane == DashboardPane::Attention;
         let selected = self.dashboard_selected[DashboardPane::Attention.index()];
         let hint = if view.all_clear {
-            "sin elementos pendientes".to_string()
+            i18n::t("app.dashboard.attention_hint_none").to_string()
         } else if actionable {
             if focused {
-                "j/k fila · Enter/Espacio abre · Tab cambia de lista".to_string()
+                i18n::t("app.dashboard.hint_row").to_string()
             } else {
-                "Tab para navegar".to_string()
+                i18n::t("app.dashboard.hint_tab").to_string()
             }
         } else {
-            "solo información".to_string()
+            i18n::t("app.dashboard.hint_info").to_string()
         };
-        let mut band = dash_section_focus("REQUIERE ATENCIÓN", hint, focused && actionable);
+        let mut band = dash_section_focus(
+            i18n::t("app.dashboard.attention_title"),
+            hint,
+            focused && actionable,
+        );
         if view.all_clear {
             band = band.child(
                 div()
                     .py(px(4.0))
                     .text_size(px(11.0))
                     .text_color(rgb(theme().success))
-                    .child("● todo en orden: sin elementos que requieran atención"),
+                    .child(i18n::t("app.dashboard.attention_clear")),
             );
         }
         let mut actionable_index = 0usize;
@@ -11354,9 +11761,13 @@ impl ControlPlane {
             band = band.child(line);
         }
         for notice in &view.maintenance {
-            let mut text = format!(
-                "Mantenimiento activo · {} · {} – {}",
-                notice.instance, notice.starts_at, notice.ends_at
+            let mut text = i18n::t_fmt(
+                "app.dashboard.maintenance",
+                &[
+                    ("instance", &notice.instance),
+                    ("start", &notice.starts_at),
+                    ("end", &notice.ends_at),
+                ],
             );
             if let Some(note) = &notice.note {
                 text.push_str(&format!(" · {note}"));
@@ -11379,70 +11790,79 @@ impl ControlPlane {
             .items_start()
             .gap(px(10.0))
             .child(
-                dash_section("INTEGRIDAD", "último sello y huecos".to_string())
-                    .flex_1()
-                    .min_w(px(210.0))
-                    .child(attention_widget_line(
-                        "Último sello",
-                        view.integrity.last_seal.clone(),
-                        theme().text,
-                    ))
-                    .child(attention_widget_line(
-                        "Horas sin sellar",
-                        format::format_count(view.integrity.missing_hours),
-                        if view.integrity.missing_hours > 0 {
-                            theme().warn
-                        } else {
-                            theme().muted
-                        },
-                    ))
-                    .child(attention_widget_line(
-                        "Instancias inválidas",
-                        format::format_count(view.integrity.invalid_instances as i64),
-                        if view.integrity.invalid_instances > 0 {
-                            theme().danger
-                        } else {
-                            theme().muted
-                        },
-                    )),
+                dash_section(
+                    i18n::t("app.dashboard.integrity_title"),
+                    i18n::t("app.dashboard.integrity_hint").to_string(),
+                )
+                .flex_1()
+                .min_w(px(210.0))
+                .child(attention_widget_line(
+                    i18n::t("app.dashboard.last_seal"),
+                    view.integrity.last_seal.clone(),
+                    theme().text,
+                ))
+                .child(attention_widget_line(
+                    i18n::t("app.dashboard.missing_hours"),
+                    format::format_count(view.integrity.missing_hours),
+                    if view.integrity.missing_hours > 0 {
+                        theme().warn
+                    } else {
+                        theme().muted
+                    },
+                ))
+                .child(attention_widget_line(
+                    i18n::t("app.dashboard.invalid_instances"),
+                    format::format_count(view.integrity.invalid_instances as i64),
+                    if view.integrity.invalid_instances > 0 {
+                        theme().danger
+                    } else {
+                        theme().muted
+                    },
+                )),
             )
             .child(
-                dash_section("ENTREGAS FALLIDAS", "en el rango".to_string())
-                    .flex_1()
-                    .min_w(px(210.0))
-                    .child(attention_widget_line(
-                        "Fallidas",
-                        format::format_count(view.deliveries.failed),
-                        if view.deliveries.failed > 0 {
-                            theme().warn
-                        } else {
-                            theme().muted
-                        },
-                    ))
-                    .child(attention_widget_line(
-                        "Última fallida",
-                        view.deliveries.last_failed.clone(),
-                        theme().text,
-                    )),
+                dash_section(
+                    i18n::t("app.dashboard.deliveries_title"),
+                    i18n::t("app.dashboard.in_range").to_string(),
+                )
+                .flex_1()
+                .min_w(px(210.0))
+                .child(attention_widget_line(
+                    i18n::t("app.dashboard.failed"),
+                    format::format_count(view.deliveries.failed),
+                    if view.deliveries.failed > 0 {
+                        theme().warn
+                    } else {
+                        theme().muted
+                    },
+                ))
+                .child(attention_widget_line(
+                    i18n::t("app.dashboard.last_failed"),
+                    view.deliveries.last_failed.clone(),
+                    theme().text,
+                )),
             )
             .child(
-                dash_section("LÍNEA BASE", "en el rango".to_string())
-                    .flex_1()
-                    .min_w(px(210.0))
-                    .child(attention_widget_line(
-                        "Cambios",
-                        format::format_count(view.baseline.changes),
-                        if view.baseline.changes > 0 {
-                            theme().accent
-                        } else {
-                            theme().muted
-                        },
-                    ))
-                    .child(attention_widget_line(
-                        "Último cambio",
-                        view.baseline.last_change.clone(),
-                        theme().text,
-                    )),
+                dash_section(
+                    i18n::t("app.dashboard.baseline_title"),
+                    i18n::t("app.dashboard.in_range").to_string(),
+                )
+                .flex_1()
+                .min_w(px(210.0))
+                .child(attention_widget_line(
+                    i18n::t("app.dashboard.changes"),
+                    format::format_count(view.baseline.changes),
+                    if view.baseline.changes > 0 {
+                        theme().accent
+                    } else {
+                        theme().muted
+                    },
+                ))
+                .child(attention_widget_line(
+                    i18n::t("app.dashboard.last_change"),
+                    view.baseline.last_change.clone(),
+                    theme().text,
+                )),
             );
         div().flex().flex_col().gap(px(10.0)).child(band).child(widgets)
     }
@@ -11468,9 +11888,7 @@ impl ControlPlane {
                 div()
                     .text_size(px(11.0))
                     .text_color(rgb(theme().danger))
-                    .child(format!(
-                        "Error al actualizar — mostrando los últimos datos: {error}"
-                    )),
+                    .child(i18n::t_fmt("app.error.refresh", &[("error", &error)])),
             );
         }
         if let Some(attention) = d.attention.as_ref() {
@@ -11489,7 +11907,7 @@ impl ControlPlane {
                 .gap(px(6.0))
                 .child(summary_chip(
                     "dash-total-events",
-                    "EVENTOS",
+                    i18n::t("app.col.events"),
                     totals.events,
                     theme().text,
                     previous.map(|p| p.events),
@@ -11498,7 +11916,7 @@ impl ControlPlane {
                 ))
                 .child(summary_chip(
                     "dash-total-failed",
-                    "FALLIDOS",
+                    i18n::t("app.dashboard.total_failed"),
                     totals.failed,
                     theme().danger,
                     previous.map(|p| p.failed),
@@ -11507,7 +11925,7 @@ impl ControlPlane {
                 ))
                 .child(summary_chip(
                     "dash-total-failed-logins",
-                    "ACCESOS FALLIDOS",
+                    i18n::t("app.dashboard.total_failed_logins"),
                     totals.failed_logins,
                     theme().danger,
                     previous.map(|p| p.failed_logins),
@@ -11525,7 +11943,7 @@ impl ControlPlane {
                 ))
                 .child(summary_chip(
                     "dash-total-permission",
-                    "PERMISOS",
+                    i18n::t("app.dashboard.total_permission"),
                     totals.permission,
                     theme().permission,
                     previous.map(|p| p.permission_changes),
@@ -11563,16 +11981,16 @@ impl ControlPlane {
                 .gap(px(10.0))
                 .child(render_ranked(
                     "dash-principal",
-                    "PRINCIPALES CON MÁS FALLOS",
-                    "Sin eventos fallidos en este rango",
+                    i18n::t("app.dashboard.top_failed_principals"),
+                    i18n::t("app.dashboard.no_failed_events"),
                     principals,
                     now,
                     cx,
                 ))
                 .child(render_ranked(
                     "dash-host",
-                    "HOSTS CLIENTE CON MÁS FALLOS",
-                    "Sin eventos fallidos en este rango",
+                    i18n::t("app.dashboard.top_failed_hosts"),
+                    i18n::t("app.dashboard.no_failed_events"),
                     hosts,
                     now,
                     cx,
@@ -11587,9 +12005,8 @@ impl ControlPlane {
 
     fn render_activity(&self, d: &Dashboard, cx: &mut Context<Self>) -> Div {
         let mut section = dash_section(
-            "ACTIVIDAD",
-            "pasa el ratón por una barra para ver recuentos · clic abre esa ventana en el registro de auditoría"
-                .to_string(),
+            i18n::t("app.dashboard.activity_title"),
+            i18n::t("app.dashboard.activity_hint").to_string(),
         );
         if d.totals.events == 0 {
             let (message, window) = dashboard_empty_state(self.dashboard_range);
@@ -11611,7 +12028,7 @@ impl ControlPlane {
             .items_center()
             .gap(px(10.0))
             .text_size(px(10.0));
-        for (key, label) in CATEGORIES {
+        for (key, label) in category_entries() {
             legend = legend.child(
                 div()
                     .flex()
@@ -11635,20 +12052,25 @@ impl ControlPlane {
                         .h(px(3.0))
                         .bg(rgb(theme().danger)),
                 )
-                .child("fallidos (marca)"),
+                .child(i18n::t("app.dashboard.failed_marker")),
         );
 
         let readout = match self.hover_bucket.and_then(|index| series.get(index)) {
-            Some(point) => format!(
-                "{} · {} eventos · acceso {} · ddl {} · dml {} · permisos {} · administración {} · fallidos {}",
-                format::format_bucket_tooltip(&point.t, &point.end, bucket_seconds),
-                format::format_count(point.total()),
-                point.login,
-                point.ddl,
-                point.dml,
-                point.permission,
-                point.admin,
-                point.failed
+            Some(point) => i18n::t_fmt(
+                "app.dashboard.readout",
+                &[
+                    (
+                        "bucket",
+                        &format::format_bucket_tooltip(&point.t, &point.end, bucket_seconds),
+                    ),
+                    ("total", &format::format_count(point.total())),
+                    ("login", &point.login.to_string()),
+                    ("ddl", &point.ddl.to_string()),
+                    ("dml", &point.dml.to_string()),
+                    ("permission", &point.permission.to_string()),
+                    ("admin", &point.admin.to_string()),
+                    ("failed", &point.failed.to_string()),
+                ],
             ),
             None => "—".to_string(),
         };
@@ -11792,24 +12214,24 @@ impl ControlPlane {
             .gap(px(10.0))
             .child(self.render_breakdown(
                 "dash-by-database",
-                "POR BASE DE DATOS",
-                "Sin eventos por base de datos en este rango",
+                i18n::t("app.dashboard.by_database"),
+                i18n::t("app.dashboard.by_database_empty"),
                 databases,
                 DashboardPane::Databases,
                 cx,
             ))
             .child(self.render_breakdown(
                 "dash-top-object",
-                "TOP OBJETOS",
-                "Sin objetos en este rango",
+                i18n::t("app.dashboard.top_objects"),
+                i18n::t("app.dashboard.objects_empty"),
                 objects,
                 DashboardPane::Objects,
                 cx,
             ))
             .child(self.render_breakdown(
                 "dash-top-application",
-                "TOP APLICACIONES",
-                "Sin aplicaciones en este rango",
+                i18n::t("app.dashboard.top_applications"),
+                i18n::t("app.dashboard.applications_empty"),
                 applications,
                 DashboardPane::Applications,
                 cx,
@@ -11831,11 +12253,11 @@ impl ControlPlane {
             .iter()
             .any(|row| !matches!(&row.action, DashboardRowAction::None));
         let hint = if !has_action {
-            "solo lectura · Tab cambia de lista".to_string()
+            i18n::t("app.dashboard.hint_read_only").to_string()
         } else if focused {
-            "j/k fila · Enter abre · Tab cambia de lista".to_string()
+            i18n::t("app.dashboard.hint_open_row").to_string()
         } else {
-            "Tab para navegar".to_string()
+            i18n::t("app.dashboard.hint_tab").to_string()
         };
         let mut section = dash_section_focus(title, hint, focused).flex_1().min_w_0();
         if rows.is_empty() {
@@ -11876,8 +12298,8 @@ impl ControlPlane {
         cx: &mut Context<Self>,
     ) -> Div {
         let mut section = dash_section(
-            "CAMBIOS RECIENTES (DDL / PERMISOS)",
-            "clic abre el evento en el registro de auditoría".to_string(),
+            i18n::t("app.dashboard.recent_changes"),
+            i18n::t("app.dashboard.recent_hint").to_string(),
         );
         if d.recent_changes.is_empty() {
             return section.child(
@@ -11885,7 +12307,7 @@ impl ControlPlane {
                     .py(px(8.0))
                     .text_size(px(11.0))
                     .text_color(rgb(theme().faint))
-                    .child("Sin cambios de DDL o permisos en este rango"),
+                    .child(i18n::t("app.dashboard.recent_empty")),
             );
         }
         for (index, event) in d.recent_changes.iter().enumerate() {
@@ -11923,7 +12345,13 @@ impl ControlPlane {
                     ))
                     .child(match &event.database_name {
                         Some(database) => cell_text(database, theme().muted, None, false, 11.0),
-                        None => cell_text("servidor", theme().faint, None, false, 11.0),
+                        None => cell_text(
+                            i18n::t("app.audit.server"),
+                            theme().faint,
+                            None,
+                            false,
+                            11.0,
+                        ),
                     })
                     .child(outcome_cell(event.success, Some(W_OUTCOME))),
             );
@@ -11934,8 +12362,8 @@ impl ControlPlane {
     fn render_fleet(&self, d: &Dashboard, now: DateTime<Utc>, cx: &mut Context<Self>) -> Div {
         let fleet = &d.fleet;
         let mut section = dash_section(
-            "FLOTA",
-            "haz clic en una instancia para abrir su registro de auditoría".to_string(),
+            i18n::t("app.dashboard.fleet_title"),
+            i18n::t("app.dashboard.fleet_hint").to_string(),
         )
         .child(
             div()
@@ -11946,12 +12374,18 @@ impl ControlPlane {
                 .child(
                     div()
                         .text_color(rgb(theme().text))
-                        .child(format!("{} instancias", fleet.instances)),
+                        .child(i18n::t_fmt(
+                            "app.dashboard.instances_count",
+                            &[("count", &fleet.instances.to_string())],
+                        )),
                 )
                 .child(
                     div()
                         .text_color(rgb(theme().success))
-                        .child(format!("{} agentes en línea", fleet.agents_online)),
+                        .child(i18n::t_fmt(
+                            "app.dashboard.agents_online_count",
+                            &[("count", &fleet.agents_online.to_string())],
+                        )),
                 )
                 .child(
                     div()
@@ -11960,12 +12394,18 @@ impl ControlPlane {
                         } else {
                             theme().muted
                         }))
-                        .child(format!("{} desconectados", fleet.agents_offline)),
+                        .child(i18n::t_fmt(
+                            "app.dashboard.offline_count",
+                            &[("count", &fleet.agents_offline.to_string())],
+                        )),
                 )
                 .child(
                     div()
                         .text_color(rgb(theme().muted))
-                        .child(format!("{} sin agente", fleet.instances_without_agent)),
+                        .child(i18n::t_fmt(
+                            "app.dashboard.no_agent_count",
+                            &[("count", &fleet.instances_without_agent.to_string())],
+                        )),
                 ),
         );
         if fleet.items.is_empty() {
@@ -11974,24 +12414,28 @@ impl ControlPlane {
                     .py(px(8.0))
                     .text_size(px(11.0))
                     .text_color(rgb(theme().faint))
-                    .child("Aún no hay instancias registradas"),
+                    .child(i18n::t("app.instances.empty_title")),
             );
         }
         section = section.child(table_head(&[
-            ("INSTANCIA", None),
-            ("AGENTE", Some(100.0)),
-            ("ÚLTIMA SEÑAL", Some(110.0)),
-            ("ÚLTIMO EVENTO", Some(110.0)),
-            ("EVENTOS", Some(80.0)),
+            (i18n::t("app.col.instance"), None),
+            (i18n::t("app.col.agent"), Some(100.0)),
+            (i18n::t("app.col.last_seen"), Some(110.0)),
+            (i18n::t("app.col.last_event"), Some(110.0)),
+            (i18n::t("app.col.events"), Some(80.0)),
         ]));
         for (index, item) in fleet.items.iter().enumerate() {
             let id = item.id.clone();
             let agent = if item.agent_online {
-                status_cell("en línea", theme().success, Some(100.0))
+                status_cell(i18n::t("app.status.online"), theme().success, Some(100.0))
             } else if item.agent_last_seen_at.is_none() {
-                status_cell("sin agente", theme().faint, Some(100.0))
+                status_cell(i18n::t("app.status.no_agent"), theme().faint, Some(100.0))
             } else {
-                status_cell("desconectado", theme().danger, Some(100.0))
+                status_cell(
+                    i18n::t("app.status.disconnected"),
+                    theme().danger,
+                    Some(100.0),
+                )
             };
             section = section.child(
                 selectable_row(format!("dash-fleet-{index}"), false)
@@ -12036,8 +12480,8 @@ impl ControlPlane {
 
     fn render_fleet_health(&self, d: &Dashboard) -> Div {
         let mut section = dash_section(
-            "SALUD DE LA FLOTA",
-            "versiones desplegadas, certificados por vencer e inventario".to_string(),
+            i18n::t("app.dashboard.fleet_health_title"),
+            i18n::t("app.dashboard.fleet_health_hint").to_string(),
         );
         let mut versions = div()
             .flex()
@@ -12046,11 +12490,11 @@ impl ControlPlane {
             .gap_x(px(12.0))
             .gap_y(px(4.0));
         if d.agents_by_version.is_empty() {
-            versions = versions.child(dash_empty("Sin datos de versiones de agente"));
+            versions = versions.child(dash_empty(i18n::t("app.dashboard.no_versions")));
         } else {
             for item in &d.agents_by_version {
                 let label = if item.version.trim().is_empty() {
-                    "desconocida".to_string()
+                    i18n::t("app.dashboard.unknown_version").to_string()
                 } else {
                     api::version_label(&item.version)
                 };
@@ -12074,7 +12518,7 @@ impl ControlPlane {
                 .flex()
                 .items_start()
                 .gap(px(8.0))
-                .child(health_label("Versiones de agente"))
+                .child(health_label(i18n::t("app.dashboard.agents_by_version")))
                 .child(versions.flex_1().min_w_0()),
         );
 
@@ -12084,7 +12528,7 @@ impl ControlPlane {
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(health_label("Certificados por vencer (30 d)"))
+                .child(health_label(i18n::t("app.dashboard.certs_expiring")))
                 .child(
                     div()
                         .text_size(px(11.0))
@@ -12100,7 +12544,7 @@ impl ControlPlane {
 
         let mut inventory = div().flex().flex_col().gap(px(2.0));
         if d.instances_without_inventory.is_empty() {
-            inventory = inventory.child(dash_empty("Todas las instancias tienen inventario"));
+            inventory = inventory.child(dash_empty(i18n::t("app.dashboard.all_inventory")));
         } else {
             for item in &d.instances_without_inventory {
                 inventory = inventory.child(
@@ -12116,9 +12560,9 @@ impl ControlPlane {
                 .flex()
                 .items_start()
                 .gap(px(8.0))
-                .child(health_label(&format!(
-                    "Instancias sin inventario ({})",
-                    d.instances_without_inventory.len()
+                .child(health_label(&i18n::t_fmt(
+                    "app.dashboard.instances_without_inventory",
+                    &[("count", &d.instances_without_inventory.len().to_string())],
                 )))
                 .child(inventory.flex_1().min_w_0()),
         );
@@ -12135,8 +12579,8 @@ impl ControlPlane {
         let focused = self.dashboard_pane == DashboardPane::Incidents;
         let selected = self.dashboard_selected[DashboardPane::Incidents.index()];
         let mut section = dash_section_focus(
-            "ALARMAS",
-            "Tab lista · j/k fila · Enter abre Alarmas con la regla".to_string(),
+            i18n::t("app.alarms.title"),
+            i18n::t("app.dashboard.alarms_hint").to_string(),
             focused,
         )
         .child(
@@ -12151,7 +12595,10 @@ impl ControlPlane {
                         } else {
                             theme().muted
                         }))
-                        .child(format!("{} abiertas", incidents.open)),
+                        .child(i18n::t_fmt(
+                            "app.dashboard.open_count",
+                            &[("count", &incidents.open.to_string())],
+                        )),
                 )
                 .child(
                     div()
@@ -12160,12 +12607,15 @@ impl ControlPlane {
                         } else {
                             theme().muted
                         }))
-                        .child(format!("{} reconocidas", incidents.ack)),
+                        .child(i18n::t_fmt(
+                            "app.dashboard.ack_count",
+                            &[("count", &incidents.ack.to_string())],
+                        )),
                 ),
         );
         let rows = dashboard_incident_rows(d);
         if rows.is_empty() {
-            return section.child(dash_empty("Sin incidencias abiertas"));
+            return section.child(dash_empty(i18n::t("app.alarms.no_open_title")));
         }
         for (index, incident) in rows.iter().enumerate() {
             let status_color = match incident.status.as_str() {
@@ -12276,7 +12726,7 @@ fn agent_row(
                     gated_button(
                         can_mutate,
                         SharedString::from(format!("agent-update-{}", agent.id)),
-                        "Actualizar (u)",
+                        i18n::t("app.agent.update_button"),
                         theme().text,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -12309,7 +12759,7 @@ fn agent_row(
                 cell.child(
                     action_button(
                         SharedString::from(format!("agent-update-cancel-{}", agent.id)),
-                        "Cancelar",
+                        i18n::t("app.common.cancel"),
                         theme().muted,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -12328,7 +12778,7 @@ fn agent_row(
                 div()
                     .text_size(px(10.5))
                     .text_color(rgb(theme().faint))
-                    .child("al día"),
+                    .child(i18n::t("app.agent.up_to_date")),
             ),
             AGENT_UPDATE_WIDTH,
         ),
@@ -12350,9 +12800,9 @@ fn agent_row(
         ))
         .child(status_cell(
             if agent.online {
-                "en línea"
+                i18n::t("app.status.online")
             } else {
-                "desconectado"
+                i18n::t("app.status.disconnected")
             },
             if agent.online {
                 theme().success
@@ -12402,11 +12852,11 @@ fn instance_agent_cell(
 ) -> Div {
     let last_seen = instance.agent_last_seen_at.as_deref();
     let (label, color) = if last_seen.is_none() {
-        ("sin agente", theme().faint)
+        (i18n::t("app.status.no_agent"), theme().faint)
     } else if format::is_online(last_seen, now) {
-        ("en línea", theme().success)
+        (i18n::t("app.status.online"), theme().success)
     } else {
-        ("desconectado", theme().danger)
+        (i18n::t("app.status.disconnected"), theme().danger)
     };
     let mut cell = div()
         .flex()
@@ -12465,9 +12915,9 @@ fn relative_or_dash(value: Option<&str>, now: DateTime<Utc>) -> String {
 
 fn incident_status_label(status: &str) -> &str {
     match status {
-        "open" => "abierta",
-        "ack" => "reconocida",
-        _ => "cerrada",
+        "open" => i18n::t("app.incident_status.open"),
+        "ack" => i18n::t("app.incident_status.ack"),
+        _ => i18n::t("app.incident_status.closed"),
     }
 }
 
@@ -12480,7 +12930,7 @@ fn rule_condition_summary(rule: &AlarmRule, zone: &str) -> String {
 
 fn rule_channel_summary(rule: &AlarmRule) -> String {
     let channel = if rule.channels.is_empty() {
-        "solo registro".to_string()
+        i18n::t("app.rule.log_only").to_string()
     } else {
         rule.channels
             .iter()
@@ -12489,7 +12939,13 @@ fn rule_channel_summary(rule: &AlarmRule) -> String {
             .join(", ")
     };
     if rule.silence_minutes > 0 {
-        format!("{channel} · silencio {}m", rule.silence_minutes)
+        i18n::t_fmt(
+            "app.rule.silence",
+            &[
+                ("channel", &channel),
+                ("minutes", &rule.silence_minutes.to_string()),
+            ],
+        )
     } else {
         channel
     }
@@ -12502,7 +12958,7 @@ fn event_time_label(value: Option<&str>, now: DateTime<Utc>) -> String {
             format::format_relative(value, now),
             format::format_exact(value)
         ),
-        None => "Sin eventos almacenados".to_string(),
+        None => i18n::t("app.settings.no_events").to_string(),
     }
 }
 
@@ -12708,7 +13164,7 @@ fn normalized_schedule_days(raw: &str) -> Result<Vec<&'static str>, String> {
         .filter(|token| !token.is_empty())
         .collect();
     if tokens.is_empty() {
-        return Err("El horario necesita al menos un día (mon…sun)".to_string());
+        return Err(i18n::t("app.error.schedule_days").to_string());
     }
     let mut chosen: Vec<&'static str> = Vec::new();
     for token in tokens {
@@ -12716,7 +13172,10 @@ fn normalized_schedule_days(raw: &str) -> Result<Vec<&'static str>, String> {
             .iter()
             .find(|(key, label)| *key == token.as_str() || label.to_lowercase() == token)
         else {
-            return Err(format!("Día desconocido en el horario: {token}"));
+            return Err(i18n::t_fmt(
+                "app.error.schedule_day",
+                &[("token", &token)],
+            ));
         };
         if !chosen.contains(key) {
             chosen.push(key);
@@ -12857,11 +13316,13 @@ impl ControlPlane {
                             .border_color(rgb(theme().accent))
                             .text_size(px(11.0))
                             .text_color(rgb(theme().accent))
-                            .child("todas"),
+                            .child(i18n::t("app.picker.all")),
                     );
                 }
-                for (option, (_, label)) in FORM_CATEGORIES.iter().enumerate() {
-                    let on = selection.is_on(FORM_CATEGORIES[option].0);
+                for (option, (category_key, label)) in
+                    form_category_entries().iter().enumerate()
+                {
+                    let on = selection.is_on(category_key);
                     let focused = active && form.category_focus == option;
                     chips = chips.child(
                         div()
@@ -12913,7 +13374,10 @@ impl ControlPlane {
                             .text_size(px(11.0))
                             .text_color(rgb(theme().warn))
                             .cursor_pointer()
-                            .child(format!("desconocida: {value} ×"))
+                            .child(i18n::t_fmt(
+                                "app.form.unknown_category",
+                                &[("value", &value)],
+                            ))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 window.focus(&this.focus_handle, cx);
@@ -12990,7 +13454,7 @@ impl ControlPlane {
                     value_cell = value_cell.child(
                         action_button(
                             format!("form-add-condition-{key}"),
-                            "+ condición",
+                            i18n::t("app.form.add_condition"),
                             theme().accent,
                         )
                         .ml(px(6.0))
@@ -13016,7 +13480,7 @@ impl ControlPlane {
                         value_cell = value_cell.child(
                             action_button(
                                 format!("form-remove-condition-{position}"),
-                                "− quitar",
+                                i18n::t("app.form.remove_condition"),
                                 theme().danger,
                             )
                             .ml(px(6.0))
@@ -13074,7 +13538,11 @@ impl ControlPlane {
                             format!(
                                 "{} {}{cursor}",
                                 if on { "[x]" } else { "[ ]" },
-                                if on { "sí" } else { "no" }
+                                if on {
+                                    i18n::t("app.choice.yes")
+                                } else {
+                                    i18n::t("app.choice.no")
+                                }
                             ),
                             if on { theme().success } else { theme().muted },
                         ))
@@ -13136,10 +13604,10 @@ impl ControlPlane {
         let editing_rule = form.mode == FormMode::NewRule && form.editing_id.is_some();
         let status = if form.submitting {
             let text = match form.mode {
-                FormMode::AddServer => "Añadiendo servidor…",
-                FormMode::EditServer => "Guardando cambios…",
-                FormMode::NewRule if editing_rule => "Guardando regla…",
-                FormMode::NewRule => "Creando regla…",
+                FormMode::AddServer => i18n::t("app.form.adding_server"),
+                FormMode::EditServer => i18n::t("app.form.saving_changes"),
+                FormMode::NewRule if editing_rule => i18n::t("app.form.saving_rule"),
+                FormMode::NewRule => i18n::t("app.form.creating_rule"),
             };
             Some((text.to_string(), theme().accent))
         } else {
@@ -13147,46 +13615,49 @@ impl ControlPlane {
         };
         let (title, subtitle, footer) = match form.mode {
             FormMode::AddServer => (
-                "AÑADIR SERVIDOR",
-                "registrar una instancia de SQL Server".to_string(),
-                "Después de añadir, selecciona el servidor y haz clic en Preparar agente o pulsa p.",
+                i18n::t("app.form.add_server_title"),
+                i18n::t("app.form.add_server_subtitle").to_string(),
+                i18n::t("app.form.add_server_footer"),
             ),
             FormMode::EditServer => (
-                "EDITAR SERVIDOR",
-                format!("actualizar {}", form.editing_id.as_deref().unwrap_or_default()),
-                "Dejar la contraseña vacía mantiene la actual.",
+                i18n::t("app.form.edit_server_title"),
+                i18n::t_fmt(
+                    "app.form.update_id",
+                    &[("id", form.editing_id.as_deref().unwrap_or_default())],
+                ),
+                i18n::t("app.form.password_keep"),
             ),
             FormMode::NewRule if editing_rule => (
-                "EDITAR REGLA DE ALARMA",
-                format!(
-                    "actualizar {}",
-                    form.editing_id.as_deref().unwrap_or_default()
+                i18n::t("app.form.edit_rule_title"),
+                i18n::t_fmt(
+                    "app.form.update_id",
+                    &[("id", form.editing_id.as_deref().unwrap_or_default())],
                 ),
-                "Haz clic en una opción para abrir su lista o usa Espacio/←/→ para cambiarla; ↑↓ + Enter elige, Esc cierra. Un filtro vacío coincide con todos los eventos.",
+                i18n::t("app.form.rule_options_footer"),
             ),
             FormMode::NewRule => (
-                "NUEVA REGLA DE ALARMA",
-                "crear una regla de alarma de recurrencia".to_string(),
-                "Haz clic en una opción para abrir su lista o usa Espacio/←/→ para cambiarla; ↑↓ + Enter elige, Esc cierra. Un filtro vacío coincide con todos los eventos.",
+                i18n::t("app.form.new_rule_title"),
+                i18n::t("app.form.new_rule_subtitle").to_string(),
+                i18n::t("app.form.rule_options_footer"),
             ),
         };
         let help = match form.mode {
             FormMode::NewRule => {
-                let target_help = "Canales: clic o Espacio (←/→ elige) alterna; sin canales la regla solo registra";
-                let silence_help = "Silencio (minutos): no volver a notificar la misma regla+grupo en esta ventana; 0 = notificar siempre";
+                let target_help = i18n::t("app.form.help_channels");
+                let silence_help = i18n::t("app.form.help_silence");
                 let enabled_help = if editing_rule {
-                    "Habilitada: solo evalúa y notifica mientras esté activada · "
+                    i18n::t("app.form.help_enabled")
                 } else {
                     ""
                 };
-                let filter_help = "Filtros: sin filtro = sin restricción; «en lista»/«no en lista» = valores separados por coma (máx. 20); + condición (Ctrl+Enter) añade otra condición al mismo campo";
+                let filter_help = i18n::t("app.form.help_filters");
                 let negation_help = api::FILTER_NEGATION_HELP;
                 format!("{enabled_help}{target_help} · {filter_help} · {negation_help} · {silence_help}")
             }
             FormMode::AddServer | FormMode::EditServer => {
                 let selection = form.category_selection();
                 let unknown = selection.unknown();
-                let base = "Categorías: sin ninguna seleccionada = todas · Espacio o clic alterna · Tab cambia entre ellas";
+                let base = i18n::t("app.form.help_categories");
                 let instance_id = form.fields.get(1).map_or("", |field| field.value.as_str());
                 let base = format!(
                     "{base} · {} · {}",
@@ -13196,22 +13667,22 @@ impl ControlPlane {
                 if unknown.is_empty() {
                     base
                 } else {
-                    format!(
-                        "{base} · desconocidas (clic para quitar, el servidor no las acepta): {}",
-                        unknown.join(", ")
+                    i18n::t_fmt(
+                        "app.form.help_unknown",
+                        &[("base", &base), ("values", &unknown.join(", "))],
                     )
                 }
             }
         };
         let save_label = match form.mode {
-            FormMode::AddServer => "Guardar servidor",
-            FormMode::EditServer => "Guardar cambios",
-            FormMode::NewRule if editing_rule => "Guardar cambios",
-            FormMode::NewRule => "Crear regla",
+            FormMode::AddServer => i18n::t("app.form.save_server"),
+            FormMode::EditServer => i18n::t("app.form.save_changes"),
+            FormMode::NewRule if editing_rule => i18n::t("app.form.save_changes"),
+            FormMode::NewRule => i18n::t("app.form.create_rule"),
         };
         let save_button = action_button("form-save", save_label, theme().success)
             .on_click(cx.listener(|this, _, _, cx| this.submit_form(cx)));
-        let cancel_button = action_button("form-cancel", "Cancelar", theme().muted).on_click(
+        let cancel_button = action_button("form-cancel", i18n::t("app.common.cancel"), theme().muted).on_click(
             cx.listener(|this, _, _, cx| {
                 if this.form.as_ref().is_some_and(|form| !form.submitting) {
                     this.dropdown.close();
@@ -13234,7 +13705,7 @@ impl ControlPlane {
             .child(view_header(
                 title,
                 subtitle,
-                "Haz clic en un campo u opción · Espacio/←/→ cambia · ↑↓ + Enter elige · Enter/clic Guardar · Esc/clic Cancelar",
+                i18n::t("app.form.hint"),
             ))
             .child(
                 div()
@@ -13251,9 +13722,9 @@ impl ControlPlane {
             let unshown = form.filter_base.unshown();
             if !unshown.is_empty() {
                 form_view = form_view.child(note_line(
-                    format!(
-                        "Además filtra por {}. Esta consola no puede editar esa condición; se conserva tal cual.",
-                        unshown.join(", ")
+                    i18n::t_fmt(
+                        "app.form.unshown",
+                        &[("fields", &unshown.join(", "))],
                     ),
                     theme().warn,
                 ));
@@ -13345,13 +13816,10 @@ fn unauthorized_lines(no_token: bool, searched: &[String]) -> Vec<String> {
         } else {
             searched.join(", ")
         };
-        lines.push(format!("Tokens buscados: {paths}"));
-        lines.push(
-            "¿Está en ejecución el servicio del plano de control? (sc query SqlAuditPlatformControl)"
-                .to_string(),
-        );
+        lines.push(i18n::t_fmt("app.unauthorized.tokens", &[("paths", &paths)]));
+        lines.push(i18n::t("app.unauthorized.control_plane").to_string());
     }
-    lines.push("Pulsa r para reintentar.".to_string());
+    lines.push(i18n::t("app.common.retry_prompt").to_string());
     lines
 }
 
@@ -13411,7 +13879,7 @@ fn render_error_state(error: &str) -> Div {
                 .text_size(px(11.0))
                 .text_color(rgb(theme().muted))
                 .text_center()
-                .child("Pulsa r para reintentar."),
+                .child(i18n::t("app.common.retry_prompt")),
         )
 }
 
@@ -13427,13 +13895,16 @@ fn render_loading_state(api_base: &str) -> Div {
             div()
                 .text_size(px(12.0))
                 .text_color(rgb(theme().text))
-                .child("Cargando datos de auditoría…"),
+                .child(i18n::t("app.loading.audit")),
         )
         .child(
             div()
                 .text_size(px(11.0))
                 .text_color(rgb(theme().faint))
-                .child(format!("desde {api_base}")),
+                .child(i18n::t_fmt(
+                    "app.settings.from",
+                    &[("api_base", api_base)],
+                )),
         )
 }
 
@@ -13459,8 +13930,11 @@ fn trigger_relaunch_before_apply(state: &UpdateApplyState, token: Option<&str>) 
         relaunch_after_update::unix_now_ms(),
     );
     match result {
-        Ok(()) => logging::info("reabrir consola tras actualizar: helper iniciado"),
-        Err(error) => logging::warn(format!("reabrir consola tras actualizar: {error}")),
+        Ok(()) => logging::info(i18n::t("app.log.relaunch_started")),
+        Err(error) => logging::warn(i18n::t_fmt(
+            "app.log.relaunch_error",
+            &[("error", &error)],
+        )),
     }
 }
 
@@ -13493,6 +13967,58 @@ fn spawn_relaunch_helper_before_apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_table_english_copy_covers_representative_screens() {
+        for (key, es, en) in [
+            ("app.view.audit", "Registro de auditoría", "Audit log"),
+            ("app.view.settings", "Ajustes", "Settings"),
+            ("app.audit.empty_title", "Aún no hay eventos", "No events yet"),
+            ("app.instances.add", "+ Añadir servidor (n)", "+ Add server (n)"),
+            ("app.form.add_server_title", "AÑADIR SERVIDOR", "ADD SERVER"),
+            ("app.form.save_changes", "Guardar cambios", "Save changes"),
+            ("app.settings.backup_title", "BACKUP", "BACKUP"),
+            ("app.dashboard.title", "PANEL", "DASHBOARD"),
+            ("app.hint.dashboard", "j/k fila · Tab lista · Enter/Espacio abrir · clic en barras/números/filas · t rango · r actualizar · F2 tema · 1-9 vistas · Ctrl+B panel · q salir", "j/k row · Tab list · Enter/Space open · click bars/numbers/rows · t range · r refresh · F2 theme · 1-9 views · Ctrl+B panel · q quit"),
+        ] {
+            assert_eq!(table_text(i18n::Lang::Es, key), es, "ES {key}");
+            assert_eq!(table_text(i18n::Lang::En, key), en, "EN {key}");
+        }
+    }
+
+    #[test]
+    fn categories_and_form_categories_keep_both_languages() {
+        assert_eq!(
+            categories_for(i18n::Lang::Es),
+            &[
+                ("login", "Acceso"),
+                ("ddl", "DDL"),
+                ("dml", "DML"),
+                ("permission", "Permisos"),
+                ("admin", "Administración"),
+            ]
+        );
+        assert_eq!(
+            categories_for(i18n::Lang::En),
+            &[
+                ("login", "Login"),
+                ("ddl", "DDL"),
+                ("dml", "DML"),
+                ("permission", "Permissions"),
+                ("admin", "Administration"),
+            ]
+        );
+        assert_eq!(
+            form_category_entries(),
+            [
+                ("login", "Iniciar sesión"),
+                ("permission", "Permisos"),
+                ("ddl", "DDL"),
+                ("dml", "DML"),
+                ("admin", "Administración"),
+            ]
+        );
+    }
 
     #[test]
     fn key_hints_reference_the_full_view_range() {
@@ -13934,8 +14460,8 @@ mod tests {
     #[test]
     fn alarm_action_columns_fit_their_buttons() {
         // Widest labels at 10.5px (~6.4px/char) plus chrome, gaps and padding.
-        assert!(actions_width(&INCIDENT_ACTION_LABELS) >= 182.0);
-        assert!(actions_width(&RULE_ACTION_LABELS) >= 250.0);
+        assert!(actions_width(&incident_action_labels()) >= 182.0);
+        assert!(actions_width(&rule_action_labels()) >= 250.0);
     }
 
     #[test]
@@ -15732,7 +16258,10 @@ mod tests {
 
     #[test]
     fn include_batches_toggle_label_and_summary_are_explicit() {
-        assert_eq!(INCLUDE_BATCHES_LABEL, "incluir lotes (BATCH_COMPLETED)");
+        assert_eq!(
+            i18n::t("app.include_batches_label"),
+            "incluir lotes (BATCH_COMPLETED)"
+        );
         let mut filters = Filters::cleared();
         filters.include_batches = true;
         assert!(filters_summary_text(&filters).contains("incluir lotes"));
@@ -15742,7 +16271,10 @@ mod tests {
 
     #[test]
     fn query_result_lines_show_counts_duration_and_tables_in_access_order() {
-        assert_eq!(QUERY_RESULT_TITLE, "Resultado de la consulta");
+        assert_eq!(
+            i18n::t("app.query_result.title"),
+            "Resultado de la consulta"
+        );
         let linked = api::QueryResult {
             rows_returned: Some(7),
             rows_affected: Some(3),
