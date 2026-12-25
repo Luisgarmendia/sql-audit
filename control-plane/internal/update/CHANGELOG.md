@@ -5,6 +5,47 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
 ## [Sin publicar]
 
+## [0.1.49] - 2026-12-25
+
+### Antes de actualizar
+
+- Haga una copia de seguridad.
+- Actualice el servidor, los agentes y las consolas; esta versión cambia el agente.
+- El primer arranque migra la base de datos para esta versión (migración 0039). **No lo interrumpa.**
+- Vuelva a generar y ejecutar el script server-spec en cada SQL Server para auditar permisos sobre
+  tablas (GRANT/REVOKE/DENY); mientras tanto la salud lo marca como «script de auditoría
+  desactualizado».
+- El primer reporte de línea base no alerta: solo sirve de línea base.
+- La configuración y los permisos se leen solo: la plataforma no cambia nada en SQL Server.
+- La línea base guarda hasta 5,000 cambios por instancia y los conserva 90 días.
+
+### Novedades
+
+- Línea base de configuración y permisos: el agente lee la configuración del servidor, los permisos
+  y roles del servidor, los logins, las opciones de las bases y los permisos y roles de cada base;
+  al arrancar y cada 6 horas.
+- Cuando algo cambia, la alerta dice qué cambió, cómo estaba antes y cómo estaba después, y sugiere
+  el comando para volver atrás cuando se puede derivar.
+- Nueva alerta recomendada «Cambios de configuración y permisos del servidor»: el primer snapshot
+  solo sirve de línea base y no avisa.
+- Alertas recomendadas nuevas: TRUSTWORTHY, ensamblados CLR con permisos peligrosos, cambios de
+  dueño (ALTER AUTHORIZATION) y cambios de miembros de los roles del servidor. Con las 17
+  existentes y la de línea base son 22.
+
+### Mejoras
+
+- El script server-spec agrega `SCHEMA_OBJECT_PERMISSION_CHANGE_GROUP` para auditar
+  GRANT/REVOKE/DENY sobre tablas.
+- Las instancias con el script anterior muestran «script de auditoría desactualizado»
+  (informativo) hasta que se vuelva a ejecutar.
+
+### Correcciones
+
+- En el incidente se muestra el bloque «Cambios detectados» con antes → después y el botón Copiar
+  rollback.
+- Las plantillas nuevas explican que un intento fallido puede figurar como exitoso (la auditoría
+  registra el permiso, no el resultado).
+
 ## [0.1.48] - 2026-12-25
 
 ### Antes de actualizar
