@@ -195,6 +195,26 @@ migration only creates the table, the triggers and three settings; it never inde
   The cost is the price of fast search and of statement search; the builder and the triggers never
   hold the write lock for more than one short transaction.
 
+## Evidence packages and scheduled report files
+
+Signed evidence packages (`GET /api/evidence`) reuse the cold-archive Ed25519
+signing key (`<data-dir>/archive-signing.key.enc`) and the same exported public
+key (`GET /api/settings/archive/public-key`). Each package is a ZIP with
+`events.jsonl`, an optional `incident.json`, `manifest.json` and `manifest.sig`;
+verify offline with `controld verify-evidence <package.zip> --public-key <pem>`.
+The package is stored where the operator downloads it, not in the database. See
+the [evidence runbook](../../operations/evidence-package.md).
+
+Scheduled reports write their generated CSV/PDF files under
+`<data-dir>/report-runs/<schedule-id>/` (newest 5 kept per schedule, pruned by
+the scheduler). Like the archive key and consult databases, this folder lives
+under the data directory included in backups and must be writable by the
+`controld` service account. Notification attempts for scheduled reports use
+`source = report` in `notification_deliveries` (migration
+`0042_evidence_reports_maintenance.sql`). The admin screens for evidence,
+scheduled reports and maintenance windows are in the web console; desktop is
+out of scope for those admin screens in this version.
+
 ## Cold archive
 
 Instead of deleting days that leave the hot window, controld can write them to a signed archive.

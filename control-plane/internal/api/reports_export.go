@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -233,6 +234,34 @@ func (s *server) handleReportExport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(buf.Bytes())
+}
+
+// BuildReportExport renders a report export with the same builders as
+// GET /api/reports/export. It is used by the scheduled report job.
+func BuildReportExport(ctx context.Context, st Store, log *slog.Logger, now func() time.Time, kind, format string, q url.Values) ([]byte, string, error) {
+	if log == nil {
+		log = slog.Default()
+	}
+	if now == nil {
+		now = time.Now
+	}
+	if !oneOf(kind, exportKinds) {
+		return nil, "", reportInputError{msg: "kind must be one of " + strings.Join(exportKinds, ", ")}
+	}
+	if !oneOf(format, exportFormats) {
+		return nil, "", reportInputError{msg: "format must be " + strings.Join(exportFormats, " or ")}
+	}
+	s := &server{store: st, log: log, now: now}
+	doc, err := s.buildExport(ctx, kind, format == "pdf", q)
+	if err != nil {
+		return nil, "", err
+	}
+	var buf bytes.Buffer
+	contentType, err := doc.render(format, now(), &buf)
+	if err != nil {
+		return nil, "", err
+	}
+	return buf.Bytes(), contentType, nil
 }
 
 // buildExport loads the report behind kind with the report's own filters and

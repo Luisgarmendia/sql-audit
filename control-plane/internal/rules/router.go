@@ -15,6 +15,7 @@ const (
 	SourceAlarm  = store.DeliverySourceAlarm
 	SourceHealth = store.DeliverySourceHealth
 	SourceTest   = store.DeliverySourceTest
+	SourceReport = store.DeliverySourceReport
 
 	// ResultSuppressed is the status of a delivery skipped because its channel is disabled.
 	ResultSuppressed = store.DeliverySuppressed
