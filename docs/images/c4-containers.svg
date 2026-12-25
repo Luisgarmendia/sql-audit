@@ -1,0 +1,165 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" width="1200" height="800" role="img" aria-labelledby="title desc">
+  <title id="title">C4 containers — SQL Audit Platform</title>
+  <desc id="desc">Container diagram of SQL Audit Platform: Web SPA, Desktop console, TUI, Rust Agent, controld Go daemon with embedded SQLite, and host installer, with protocol and port edges to SQL Server, SMTP, LDAP(S) and GitHub Releases.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#93a4b8"/>
+    </marker>
+    <style>
+      .sans{font-family:ui-sans-serif,-apple-system,"Segoe UI",Roboto,sans-serif}
+      .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+      .card{fill:#11161d;stroke:#243040;stroke-width:1.5}
+      .card2{fill:#161d26;stroke:#243040;stroke-width:1.5}
+      .container{fill:#11161d;stroke:#243040;stroke-width:1.5}
+      .core{fill:#11161d;stroke:#2b4b74;stroke-width:2}
+      .boundary{fill:none;stroke:#2b4b74;stroke-width:1.5;stroke-dasharray:8 6}
+      .edge{fill:none;stroke:#93a4b8;stroke-width:1.8;marker-end:url(#arrow)}
+      .join{fill:none;stroke:#93a4b8;stroke-width:1.8}
+      .edge-dash{fill:none;stroke:#93a4b8;stroke-width:1.6;stroke-dasharray:6 5;marker-end:url(#arrow)}
+    </style>
+  </defs>
+
+  <rect width="1200" height="800" fill="#0b0f14"/>
+
+  <!-- title -->
+  <text x="30" y="42" class="sans" font-size="22" font-weight="650" fill="#e6edf5">C4 containers · SQL Audit Platform</text>
+  <text x="30" y="64" class="sans" font-size="12" fill="#93a4b8">Containers, embedded storage and protocol / port edges</text>
+
+  <!-- platform boundary -->
+  <rect x="30" y="100" width="770" height="650" rx="18" class="boundary"/>
+  <text x="50" y="126" class="sans" font-size="12" font-weight="650" fill="#4c9aff">SQL Audit Platform</text>
+
+  <!-- clients -->
+  <rect x="55" y="150" width="185" height="72" rx="12" class="card"/>
+  <text x="72" y="178" class="sans" font-size="13" font-weight="650" fill="#e6edf5">Web SPA</text>
+  <text x="72" y="197" class="sans" font-size="10.5" fill="#93a4b8">Svelte console, served by</text>
+  <text x="72" y="212" class="sans" font-size="10.5" fill="#93a4b8">controld (embedded)</text>
+
+  <rect x="55" y="250" width="185" height="72" rx="12" class="card"/>
+  <text x="72" y="278" class="sans" font-size="13" font-weight="650" fill="#e6edf5">Desktop console</text>
+  <text x="72" y="297" class="sans" font-size="10.5" fill="#93a4b8">Rust / GPUI native app</text>
+  <text x="72" y="312" class="sans" font-size="10.5" fill="#93a4b8">(Windows)</text>
+
+  <rect x="55" y="350" width="185" height="72" rx="12" class="card"/>
+  <text x="72" y="378" class="sans" font-size="13" font-weight="650" fill="#e6edf5">TUI</text>
+  <text x="72" y="397" class="mono" font-size="10.5" fill="#93a4b8">sqlaudit-tui</text>
+  <text x="72" y="412" class="sans" font-size="10.5" fill="#93a4b8">terminal console</text>
+
+  <!-- installer -->
+  <rect x="55" y="470" width="185" height="120" rx="12" class="card"/>
+  <text x="72" y="498" class="sans" font-size="13" font-weight="650" fill="#e6edf5">Host installer</text>
+  <text x="72" y="518" class="mono" font-size="10" fill="#5eead4">sqlaudit-platform-setup</text>
+  <text x="72" y="538" class="sans" font-size="10.5" fill="#93a4b8">bundled host installer;</text>
+  <text x="72" y="553" class="sans" font-size="10.5" fill="#93a4b8">upgrades binaries and</text>
+  <text x="72" y="568" class="sans" font-size="10.5" fill="#93a4b8">Windows services</text>
+
+  <!-- agent -->
+  <rect x="300" y="140" width="215" height="190" rx="12" class="core"/>
+  <text x="316" y="168" class="sans" font-size="13" font-weight="650" fill="#e6edf5">Rust Agent</text>
+  <text x="316" y="185" class="sans" font-size="10.5" fill="#93a4b8">one per SQL host</text>
+  <rect x="316" y="198" width="183" height="22" rx="5" class="card2"/>
+  <text x="324" y="213" class="mono" font-size="10" fill="#5eead4">SqlServerSource</text>
+  <rect x="316" y="226" width="183" height="22" rx="5" class="card2"/>
+  <text x="324" y="241" class="sans" font-size="10" fill="#e6edf5">exclusion filter</text>
+  <rect x="316" y="254" width="183" height="22" rx="5" class="card2"/>
+  <text x="324" y="269" class="mono" font-size="10" fill="#5eead4">DiskBuffer audit-buffer.dat</text>
+  <rect x="316" y="282" width="183" height="22" rx="5" class="card2"/>
+  <text x="324" y="297" class="mono" font-size="10" fill="#5eead4">Reporter</text>
+
+  <!-- controld -->
+  <rect x="300" y="390" width="465" height="300" rx="14" class="core"/>
+  <text x="320" y="420" class="sans" font-size="15" font-weight="650" fill="#e6edf5">controld Go daemon</text>
+  <text x="320" y="438" class="sans" font-size="10.5" fill="#93a4b8">control plane · single binary</text>
+
+  <rect x="320" y="454" width="205" height="44" rx="7" class="card2"/>
+  <text x="330" y="472" class="sans" font-size="11" font-weight="600" fill="#e6edf5">gRPC ingest · mTLS</text>
+  <text x="330" y="488" class="sans" font-size="10" fill="#93a4b8">ReportEvents :9443</text>
+
+  <rect x="540" y="454" width="205" height="44" rx="7" class="card2"/>
+  <text x="550" y="472" class="sans" font-size="11" font-weight="600" fill="#e6edf5">HTTP API + embedded SPA</text>
+  <text x="550" y="488" class="sans" font-size="10" fill="#93a4b8">JSON API :8080</text>
+
+  <rect x="320" y="508" width="205" height="44" rx="7" class="card2"/>
+  <text x="330" y="526" class="sans" font-size="11" font-weight="600" fill="#e6edf5">Alarm rules engine</text>
+  <text x="330" y="542" class="sans" font-size="10" fill="#93a4b8">incidents · windows · channels</text>
+
+  <rect x="540" y="508" width="205" height="44" rx="7" class="card2"/>
+  <text x="550" y="523" class="sans" font-size="10.5" font-weight="600" fill="#e6edf5">Scheduler / reports /</text>
+  <text x="550" y="539" class="sans" font-size="10.5" font-weight="600" fill="#e6edf5">maintenance</text>
+
+  <rect x="320" y="562" width="205" height="44" rx="7" class="card2"/>
+  <text x="330" y="578" class="sans" font-size="10.5" font-weight="600" fill="#e6edf5">Integrity seals +</text>
+  <text x="330" y="593" class="sans" font-size="10.5" font-weight="600" fill="#e6edf5">evidence signer</text>
+
+  <rect x="540" y="562" width="205" height="44" rx="7" class="card2"/>
+  <text x="550" y="578" class="sans" font-size="10.5" font-weight="600" fill="#e6edf5">Instance factory +</text>
+  <text x="550" y="593" class="sans" font-size="10.5" font-weight="600" fill="#e6edf5">internal CA</text>
+
+  <rect x="320" y="624" width="425" height="46" rx="8" class="card2"/>
+  <text x="332" y="643" class="sans" font-size="11" font-weight="600" fill="#e6edf5">embedded SQLite</text>
+  <text x="332" y="659" class="mono" font-size="10.5" fill="#5eead4">controld.db</text>
+
+  <!-- SQLite arrow -->
+  <path d="M648 606 V624" class="edge"/>
+  <text x="656" y="620" class="sans" font-size="9.5" fill="#93a4b8">read / write</text>
+
+  <!-- external systems -->
+  <text x="860" y="122" class="sans" font-size="12" font-weight="650" fill="#93a4b8">External systems</text>
+  <rect x="860" y="140" width="310" height="90" rx="12" class="card2"/>
+  <text x="880" y="172" class="sans" font-size="14" font-weight="650" fill="#e6edf5">SQL Server</text>
+  <text x="880" y="194" class="mono" font-size="11" fill="#5eead4">fn_get_audit_file · read-only</text>
+  <text x="880" y="212" class="sans" font-size="11" fill="#93a4b8">SQL Server Audit · TDS 1433</text>
+
+  <rect x="860" y="270" width="310" height="75" rx="12" class="card2"/>
+  <text x="880" y="302" class="sans" font-size="14" font-weight="650" fill="#e6edf5">SMTP server</text>
+  <text x="880" y="324" class="sans" font-size="11" fill="#93a4b8">email notifications · port 587</text>
+
+  <rect x="860" y="385" width="310" height="75" rx="12" class="card2"/>
+  <text x="880" y="417" class="sans" font-size="14" font-weight="650" fill="#e6edf5">LDAP(S)</text>
+  <text x="880" y="439" class="sans" font-size="11" fill="#93a4b8">operator authentication directory</text>
+
+  <rect x="860" y="500" width="310" height="90" rx="12" class="card2"/>
+  <text x="880" y="532" class="sans" font-size="14" font-weight="650" fill="#e6edf5">GitHub Releases</text>
+  <text x="880" y="554" class="sans" font-size="11" fill="#93a4b8">signed latest.json</text>
+  <text x="880" y="572" class="sans" font-size="11" fill="#93a4b8">installers and updates</text>
+
+  <!-- clients to controld -->
+  <path d="M240 186 H270 V520 H300" class="edge"/>
+  <path d="M240 286 H270" class="join"/>
+  <path d="M240 386 H270" class="join"/>
+  <text x="276" y="348" class="sans" font-size="10" fill="#4c9aff">HTTP(S)</text>
+  <text x="276" y="362" class="sans" font-size="10" fill="#4c9aff">JSON API</text>
+  <text x="276" y="376" class="sans" font-size="10" fill="#4c9aff">:8080</text>
+  <text x="55" y="448" class="sans" font-size="9.5" fill="#93a4b8">browsers / desktop / TUI</text>
+
+  <!-- agent to controld -->
+  <path d="M407 330 V390" class="edge"/>
+  <text x="418" y="352" class="mono" font-size="10" fill="#e6edf5">mTLS gRPC :9443 ReportEvents</text>
+
+  <!-- agent to SQL Server -->
+  <path d="M515 190 H860" class="edge"/>
+  <text x="540" y="180" class="sans" font-size="10.5" fill="#e6edf5">fn_get_audit_file · read-only</text>
+
+  <!-- controld to SMTP -->
+  <path d="M700 390 V307 H860" class="edge"/>
+  <text x="712" y="298" class="sans" font-size="10.5" fill="#e6edf5">SMTP :587</text>
+
+  <!-- controld to LDAP -->
+  <path d="M765 430 H860" class="edge"/>
+  <text x="775" y="420" class="sans" font-size="10.5" fill="#e6edf5">LDAP(S)</text>
+
+  <!-- controld to GitHub -->
+  <path d="M765 560 H860" class="edge"/>
+  <text x="768" y="548" class="sans" font-size="10" fill="#e6edf5">GitHub Releases</text>
+
+  <!-- installer replaces binaries + service -->
+  <path d="M240 540 H300" class="edge-dash"/>
+  <rect x="246" y="490" width="48" height="44" rx="4" fill="#0b0f14"/>
+  <text x="270" y="502" text-anchor="middle" class="sans" font-size="9.5" fill="#f2c14e">replaces</text>
+  <text x="270" y="514" text-anchor="middle" class="sans" font-size="9.5" fill="#f2c14e">binaries</text>
+  <text x="270" y="526" text-anchor="middle" class="sans" font-size="9.5" fill="#f2c14e">+ service</text>
+
+  <!-- footer -->
+  <text x="30" y="780" class="sans" font-size="11" fill="#93a4b8">SQL Audit Platform · v0.1.54</text>
+  <text x="1170" y="780" text-anchor="end" class="sans" font-size="11" fill="#93a4b8">C4 Level 2 · containers</text>
+</svg>

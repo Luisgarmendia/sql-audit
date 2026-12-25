@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 740" width="1200" height="740" role="img" aria-labelledby="title desc">
+  <title id="title">Scheduled reports and maintenance windows</title>
+  <desc id="desc">Lane A: scheduler ticks every minute, finds due daily/weekly schedules at time_of_day in the platform timezone, atomically claims the run via last_run_at, builds CSV or PDF from a dashboard/report preset (max 366 days for all range), saves under data-dir/report-runs/schedule-id keeping the last 5, notifies channels with subject "Informe programado: name" and source report (no email attachment; download link/console), and records notification_deliveries sent/failed with failures isolated in last_status. Lane B: maintenance windows by instance or all (instance_id null) over [starts_at, ends_at) suppress only alarm notification deliveries (recorded suppressed) while incidents still open/cover events; health notifications unaffected; CRUD /api/maintenance-windows.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#93a4b8"/>
+    </marker>
+    <style>
+      .sans{font-family:ui-sans-serif,-apple-system,"Segoe UI",Roboto,sans-serif}
+      .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+      .card{fill:#11161d;stroke:#243040;stroke-width:1.5}
+      .card2{fill:#161d26;stroke:#243040;stroke-width:1.5}
+      .lane{fill:#0e131a;stroke:#243040;stroke-width:1.5}
+      .edge{fill:none;stroke:#93a4b8;stroke-width:1.8;marker-end:url(#arrow)}
+    </style>
+  </defs>
+
+  <rect width="1200" height="740" fill="#0b0f14"/>
+
+  <text x="30" y="42" class="sans" font-size="22" font-weight="650" fill="#e6edf5">Scheduled reports and maintenance windows</text>
+  <text x="30" y="64" class="sans" font-size="12" fill="#93a4b8">Two independent control-plane lanes sharing notification channels and delivery records</text>
+
+  <!-- Lane A -->
+  <rect x="30" y="96" width="1140" height="310" rx="14" class="lane"/>
+  <text x="50" y="126" class="sans" font-size="13" font-weight="650" fill="#4c9aff">A · Scheduled reports</text>
+
+  <rect x="50" y="150" width="250" height="100" rx="10" class="card"/>
+  <text x="66" y="178" class="sans" font-size="12.5" font-weight="650" fill="#e6edf5">Scheduler tick</text>
+  <text x="66" y="202" class="sans" font-size="10.5" fill="#e6edf5">every minute</text>
+  <text x="66" y="222" class="sans" font-size="10.5" fill="#93a4b8">checks schedules that are due</text>
+
+  <rect x="330" y="150" width="250" height="100" rx="10" class="card"/>
+  <text x="346" y="178" class="sans" font-size="12.5" font-weight="650" fill="#e6edf5">Due daily / weekly</text>
+  <text x="346" y="202" class="sans" font-size="10.5" fill="#e6edf5">at</text>
+  <text x="364" y="202" class="mono" font-size="10.5" fill="#5eead4">time_of_day</text>
+  <text x="346" y="222" class="sans" font-size="10.5" fill="#93a4b8">in platform timezone</text>
+
+  <rect x="610" y="150" width="250" height="100" rx="10" class="card"/>
+  <text x="626" y="178" class="sans" font-size="12.5" font-weight="650" fill="#e6edf5">Atomic claim run</text>
+  <text x="626" y="202" class="sans" font-size="10.5" fill="#e6edf5">sets</text>
+  <text x="654" y="202" class="mono" font-size="10.5" fill="#5eead4">last_run_at</text>
+  <text x="626" y="222" class="sans" font-size="10.5" fill="#93a4b8">one process owns the run</text>
+
+  <rect x="890" y="150" width="260" height="100" rx="10" class="card"/>
+  <text x="906" y="178" class="sans" font-size="12.5" font-weight="650" fill="#e6edf5">Build CSV or PDF</text>
+  <text x="906" y="202" class="sans" font-size="10.5" fill="#e6edf5">from dashboard / report preset</text>
+  <text x="906" y="222" class="sans" font-size="10.5" fill="#93a4b8">max 366 days for all range</text>
+
+  <path d="M300 200 H330" class="edge"/>
+  <path d="M580 200 H610" class="edge"/>
+  <path d="M860 200 H890" class="edge"/>
+  <path d="M1020 250 V268 H230 V286" class="edge"/>
+
+  <rect x="50" y="286" width="360" height="100" rx="10" class="card"/>
+  <text x="66" y="314" class="sans" font-size="12.5" font-weight="650" fill="#e6edf5">Save report run</text>
+  <text x="66" y="338" class="mono" font-size="10" fill="#5eead4">under &lt;data-dir&gt;/report-runs/&lt;schedule-id&gt;/</text>
+  <text x="66" y="360" class="sans" font-size="10.5" fill="#93a4b8">keep last 5 runs per schedule</text>
+
+  <rect x="450" y="286" width="400" height="100" rx="10" class="card"/>
+  <text x="466" y="314" class="sans" font-size="12.5" font-weight="650" fill="#e6edf5">Notify channels</text>
+  <text x="466" y="338" class="sans" font-size="10.5" fill="#e6edf5">subject “Informe programado: &lt;name&gt;”</text>
+  <text x="466" y="358" class="sans" font-size="10.5" fill="#e6edf5">source</text>
+  <text x="508" y="358" class="mono" font-size="10.5" fill="#5eead4">report</text>
+  <text x="466" y="376" class="sans" font-size="10.5" fill="#93a4b8">no email attachment · download link / console</text>
+
+  <rect x="890" y="286" width="260" height="100" rx="10" class="card"/>
+  <text x="906" y="314" class="sans" font-size="12.5" font-weight="650" fill="#e6edf5">Record deliveries</text>
+  <text x="906" y="338" class="mono" font-size="10.5" fill="#5eead4">notification_deliveries</text>
+  <text x="906" y="358" class="sans" font-size="10.5" fill="#e6edf5">sent / failed</text>
+  <text x="906" y="376" class="sans" font-size="10.5" fill="#f2c14e">failures isolated in last_status</text>
+
+  <path d="M410 336 H450" class="edge"/>
+  <path d="M850 336 H890" class="edge"/>
+
+  <!-- Lane B -->
+  <rect x="30" y="426" width="1140" height="260" rx="14" class="lane"/>
+  <text x="50" y="456" class="sans" font-size="13" font-weight="650" fill="#c3a6ff">B · Maintenance windows</text>
+
+  <rect x="50" y="490" width="330" height="140" rx="10" class="card"/>
+  <text x="66" y="520" class="sans" font-size="12.5" font-weight="650" fill="#e6edf5">Window scope</text>
+  <text x="66" y="544" class="sans" font-size="10.5" fill="#e6edf5">by instance or all instances</text>
+  <text x="66" y="566" class="mono" font-size="10.5" fill="#5eead4">instance_id: null</text>
+  <text x="66" y="588" class="mono" font-size="10.5" fill="#5eead4">[starts_at, ends_at)</text>
+  <text x="66" y="610" class="sans" font-size="10.5" fill="#93a4b8">half-open interval</text>
+
+  <rect x="420" y="490" width="430" height="140" rx="10" class="card"/>
+  <text x="436" y="520" class="sans" font-size="12.5" font-weight="650" fill="#e6edf5">While active</text>
+  <text x="436" y="544" class="sans" font-size="10.5" fill="#e6edf5">suppresses only alarm notification deliveries</text>
+  <text x="436" y="562" class="sans" font-size="10.5" fill="#e6edf5">(channel delivery recorded as suppressed)</text>
+  <text x="436" y="584" class="sans" font-size="10.5" fill="#e6edf5">incidents still open and cover events</text>
+  <text x="436" y="606" class="sans" font-size="10.5" fill="#4ade80">health notifications unaffected</text>
+
+  <rect x="890" y="490" width="260" height="140" rx="10" class="card"/>
+  <text x="906" y="520" class="sans" font-size="12.5" font-weight="650" fill="#e6edf5">Maintenance windows API</text>
+  <text x="906" y="546" class="mono" font-size="10" fill="#4c9aff">CRUD /api/maintenance-windows</text>
+  <text x="906" y="570" class="sans" font-size="10.5" fill="#93a4b8">list · create · update · delete</text>
+  <text x="906" y="594" class="sans" font-size="10.5" fill="#93a4b8">Configured by instance or global</text>
+
+  <path d="M380 560 H420" class="edge"/>
+  <path d="M850 560 H890" class="edge"/>
+
+  <!-- footer -->
+  <text x="30" y="720" class="sans" font-size="11" fill="#93a4b8">SQL Audit Platform · v0.1.54</text>
+  <text x="1170" y="720" text-anchor="end" class="sans" font-size="11" fill="#93a4b8">Scheduled reports &amp; maintenance</text>
+</svg>

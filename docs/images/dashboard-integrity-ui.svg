@@ -1,0 +1,150 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 820" width="1200" height="820" role="img" aria-labelledby="title desc">
+  <title id="title">Ilustración de interfaz — Panel e Integridad (escritorio)</title>
+  <desc id="desc">Ilustración, no es una captura. A la izquierda, el panel del escritorio con «PANEL · últimas 24 h» y la banda «REQUIERE ATENCIÓN»: ítem crítico de agente, advertencia «Horas sin sello de integridad» para SQL-DEV-01 (×24, hace 8 min), advertencia de entregas fallidas e info de cambios en la línea base. A la derecha, la vista «INTEGRIDAD» con selector SQL-DEV-01, botones Verificar y Sellar ahora (admin), resultado de sellado «Periodos sellados: 24.», verificación «Válida: 24 periodos sellados verificados.», motivos de discrepancia y tabla de sellos (Periodo UTC, Eventos, Hash). Al hacer clic en la advertencia se abre Integridad con la instancia preseleccionada.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#4c9aff"/>
+    </marker>
+    <style>
+      .sans{font-family:ui-sans-serif,-apple-system,"Segoe UI",Roboto,sans-serif}
+      .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+      .panel{fill:#11161d;stroke:#243040;stroke-width:1.5}
+      .row{fill:#161d26;stroke:#243040;stroke-width:1.2}
+      .row-sel{fill:#152a44;stroke:#2b4b74;stroke-width:1.5}
+      .ctrl{fill:#161d26;stroke:#243040;stroke-width:1.2}
+      .btn{fill:#152a44;stroke:#2b4b74;stroke-width:1.2}
+      .okbox{fill:#0f2a1c;stroke:#2f6b45;stroke-width:1.2}
+      .note{fill:#161d26;stroke:#243040;stroke-width:1.2}
+      .callout{fill:#152a44;stroke:#2b4b74;stroke-width:1.5}
+      .link{fill:none;stroke:#4c9aff;stroke-width:2;marker-end:url(#arrow)}
+    </style>
+  </defs>
+
+  <rect width="1200" height="820" fill="#0b0f14"/>
+
+  <text x="30" y="42" class="sans" font-size="22" font-weight="650" fill="#e6edf5">Panel e Integridad · ilustración de interfaz</text>
+  <text x="30" y="64" class="sans" font-size="12" fill="#f2c14e">Ilustración · no es una captura</text>
+
+  <!-- callout banner -->
+  <rect x="330" y="80" width="600" height="38" rx="19" class="callout"/>
+  <text x="630" y="104" text-anchor="middle" class="sans" font-size="11.5" fill="#e6edf5">Clic en la advertencia → abre INTEGRIDAD con SQL-DEV-01 preseleccionada</text>
+
+  <!-- left panel: dashboard -->
+  <rect x="30" y="140" width="545" height="620" rx="14" class="panel"/>
+  <circle cx="52" cy="160" r="5" fill="#243040"/>
+  <circle cx="70" cy="160" r="5" fill="#243040"/>
+  <circle cx="88" cy="160" r="5" fill="#243040"/>
+  <text x="110" y="164" class="sans" font-size="10.5" fill="#93a4b8">SQL Audit · Escritorio</text>
+  <line x1="30" y1="180" x2="575" y2="180" stroke="#243040" stroke-width="1"/>
+
+  <text x="52" y="214" class="sans" font-size="18" font-weight="650" fill="#e6edf5">PANEL · últimas 24 h</text>
+  <text x="52" y="235" class="sans" font-size="10.5" fill="#93a4b8">SQL-DEV-01 · rango últimas 24 h</text>
+
+  <text x="52" y="268" class="sans" font-size="12" font-weight="650" fill="#e6edf5">REQUIERE ATENCIÓN</text>
+  <text x="558" y="268" text-anchor="end" class="sans" font-size="9.5" fill="#93a4b8">j/k fila · Enter/Espacio abre</text>
+
+  <!-- row 1 critical agent -->
+  <rect x="46" y="284" width="513" height="78" rx="10" class="row"/>
+  <rect x="48" y="292" width="4" height="62" rx="2" fill="#ff7b72"/>
+  <text x="62" y="316" class="sans" font-size="10" font-weight="650" fill="#ff7b72">crítico</text>
+  <text x="160" y="314" class="sans" font-size="13" font-weight="650" fill="#e6edf5">Agente sin conexión</text>
+  <text x="160" y="336" class="mono" font-size="10" fill="#93a4b8">SRV-SQL-02 · hace 2 min</text>
+  <text x="432" y="314" class="sans" font-size="10.5" fill="#4c9aff">Abrir Agentes ›</text>
+
+  <!-- row 2 warning integrity (selected) -->
+  <rect x="46" y="374" width="513" height="78" rx="10" class="row-sel"/>
+  <rect x="48" y="382" width="4" height="62" rx="2" fill="#f2c14e"/>
+  <text x="62" y="406" class="sans" font-size="10" font-weight="650" fill="#f2c14e">advertencia</text>
+  <text x="160" y="404" class="sans" font-size="13" font-weight="650" fill="#e6edf5">Horas sin sello de integridad</text>
+  <text x="160" y="426" class="mono" font-size="10" fill="#93a4b8">SQL-DEV-01 · ×24 · hace 8 min</text>
+  <text x="432" y="404" class="sans" font-size="10.5" fill="#4c9aff">Abrir Integridad ›</text>
+
+  <!-- row 3 warning failed deliveries -->
+  <rect x="46" y="464" width="513" height="78" rx="10" class="row"/>
+  <rect x="48" y="472" width="4" height="62" rx="2" fill="#f2c14e"/>
+  <text x="62" y="496" class="sans" font-size="10" font-weight="650" fill="#f2c14e">advertencia</text>
+  <text x="160" y="494" class="sans" font-size="13" font-weight="650" fill="#e6edf5">Entregas de notificación fallidas</text>
+  <text x="160" y="516" class="mono" font-size="10" fill="#93a4b8">canal email · ×3 · hace 15 min</text>
+  <text x="432" y="494" class="sans" font-size="10.5" fill="#4c9aff">Abrir Ajustes ›</text>
+
+  <!-- row 4 info baseline -->
+  <rect x="46" y="554" width="513" height="78" rx="10" class="row"/>
+  <rect x="48" y="562" width="4" height="62" rx="2" fill="#4c9aff"/>
+  <text x="62" y="586" class="sans" font-size="10" font-weight="650" fill="#4c9aff">info</text>
+  <text x="160" y="584" class="sans" font-size="13" font-weight="650" fill="#e6edf5">Cambios en la línea base</text>
+  <text x="160" y="606" class="mono" font-size="10" fill="#93a4b8">SQL-DEV-01 · hace 1 h</text>
+  <text x="432" y="584" class="sans" font-size="10.5" fill="#93a4b8">—</text>
+
+  <text x="52" y="664" class="sans" font-size="10.5" fill="#93a4b8">solo información / acciones abren su vista</text>
+
+  <!-- arrow to integrity view -->
+  <path d="M559 413 H645" class="link"/>
+
+  <!-- right panel: integridad -->
+  <rect x="645" y="140" width="525" height="620" rx="14" class="panel"/>
+  <circle cx="667" cy="160" r="5" fill="#243040"/>
+  <circle cx="685" cy="160" r="5" fill="#243040"/>
+  <circle cx="703" cy="160" r="5" fill="#243040"/>
+  <text x="722" y="164" class="sans" font-size="10.5" fill="#93a4b8">SQL Audit · Escritorio</text>
+  <line x1="645" y1="180" x2="1170" y2="180" stroke="#243040" stroke-width="1"/>
+
+  <text x="667" y="214" class="sans" font-size="18" font-weight="650" fill="#e6edf5">INTEGRIDAD</text>
+  <text x="667" y="235" class="sans" font-size="10.5" fill="#93a4b8">instancia SQL-DEV-01 · zona UTC</text>
+
+  <!-- controls -->
+  <rect x="667" y="250" width="190" height="38" rx="6" class="ctrl"/>
+  <text x="679" y="264" class="sans" font-size="8.5" fill="#93a4b8">instancia</text>
+  <text x="679" y="280" class="mono" font-size="10.5" fill="#5eead4">SQL-DEV-01</text>
+
+  <rect x="869" y="250" width="112" height="38" rx="6" class="btn"/>
+  <text x="925" y="273" text-anchor="middle" class="sans" font-size="11" font-weight="600" fill="#4c9aff">Sellar ahora</text>
+  <text x="925" y="300" text-anchor="middle" class="sans" font-size="8.5" fill="#93a4b8">requiere admin</text>
+
+  <rect x="989" y="250" width="94" height="38" rx="6" class="ctrl"/>
+  <text x="1036" y="273" text-anchor="middle" class="sans" font-size="11" fill="#e6edf5">Verificar</text>
+
+  <!-- summary -->
+  <text x="667" y="324" class="mono" font-size="10.5" fill="#93a4b8">Sellos: 24 · último sello: 2026-03-05 10:00:00 UTC</text>
+  <text x="667" y="342" class="sans" font-size="10.5" fill="#93a4b8">Horas cerradas sin sello:</text>
+  <text x="858" y="342" class="mono" font-size="10.5" fill="#f2c14e">24</text>
+
+  <!-- seal notice -->
+  <text x="667" y="368" class="sans" font-size="11" fill="#4ade80">Periodos sellados: 24.</text>
+
+  <!-- verify result -->
+  <rect x="667" y="380" width="481" height="34" rx="8" class="okbox"/>
+  <text x="681" y="402" class="sans" font-size="11" fill="#4ade80">Válida: 24 periodos sellados verificados.</text>
+  <text x="667" y="434" class="sans" font-size="9.5" fill="#93a4b8">Si hay discrepancias: «Discrepancias encontradas: N» y motivos</text>
+  <text x="667" y="449" class="mono" font-size="9" fill="#f2c14e">hash_mismatch · event_count_mismatch · prev_hash_mismatch</text>
+
+  <!-- seals table -->
+  <rect x="667" y="466" width="481" height="28" rx="4" fill="#161d26"/>
+  <text x="679" y="485" class="sans" font-size="9.5" font-weight="650" fill="#93a4b8">Periodo UTC</text>
+  <text x="950" y="485" text-anchor="middle" class="sans" font-size="9.5" font-weight="650" fill="#93a4b8">Eventos</text>
+  <text x="1005" y="485" class="sans" font-size="9.5" font-weight="650" fill="#93a4b8">Hash</text>
+
+  <text x="679" y="514" class="mono" font-size="10" fill="#e6edf5">2026-03-05 08:00–09:00 UTC</text>
+  <text x="950" y="514" text-anchor="middle" class="mono" font-size="10" fill="#93a4b8">1 240</text>
+  <text x="1005" y="514" class="mono" font-size="10" fill="#5eead4">9f3a…c2e1</text>
+  <line x1="667" y1="526" x2="1148" y2="526" stroke="#1a222d" stroke-width="1"/>
+
+  <text x="679" y="548" class="mono" font-size="10" fill="#e6edf5">2026-03-05 09:00–10:00 UTC</text>
+  <text x="950" y="548" text-anchor="middle" class="mono" font-size="10" fill="#93a4b8">982</text>
+  <text x="1005" y="548" class="mono" font-size="10" fill="#5eead4">4b71…a8d0</text>
+  <line x1="667" y1="560" x2="1148" y2="560" stroke="#1a222d" stroke-width="1"/>
+
+  <text x="679" y="582" class="mono" font-size="10" fill="#e6edf5">2026-03-05 10:00–11:00 UTC</text>
+  <text x="950" y="582" text-anchor="middle" class="mono" font-size="10" fill="#93a4b8">1 305</text>
+  <text x="1005" y="582" class="mono" font-size="10" fill="#5eead4">c07d…51fa</text>
+  <line x1="667" y1="594" x2="1148" y2="594" stroke="#1a222d" stroke-width="1"/>
+
+  <!-- note -->
+  <rect x="667" y="610" width="481" height="78" rx="8" class="note"/>
+  <text x="681" y="634" class="sans" font-size="10" fill="#e6edf5">Sellar ahora sella todas las horas cerradas pendientes</text>
+  <text x="681" y="652" class="sans" font-size="10" fill="#e6edf5">de la instancia seleccionada · requiere administrador.</text>
+  <text x="681" y="670" class="sans" font-size="10" fill="#93a4b8">Verificar comprueba la cadena de sellos.</text>
+
+  <!-- footer -->
+  <text x="30" y="795" class="sans" font-size="11" fill="#93a4b8">SQL Audit Platform · v0.1.54</text>
+  <text x="1170" y="795" text-anchor="end" class="sans" font-size="11" fill="#93a4b8">Panel del escritorio → Integridad</text>
+</svg>

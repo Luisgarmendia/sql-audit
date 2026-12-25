@@ -1,0 +1,114 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" width="1200" height="800" role="img" aria-labelledby="title desc">
+  <title id="title">Integrity seals — closed UTC hours, hash chain, verification and reconciliation</title>
+  <desc id="desc">Closed UTC hours of one instance (08:00, 09:00, 10:00 closed; current open hour excluded from warnings) are sealed by a job every ~15 min, sealing up to 24 missing closed hours per run and skipping empty hours. Each IntegritySeal links period_start, period_end, event_count, prev_hash and hash with hash = SHA-256(prev_hash ‖ event hashes), first prev_hash 32 zero bytes, append-only. Verify recomputes sealed hours and reports valid, checked and mismatches by reason. Reconciliation compares delivered vs stored rows per file as delivered, stored, difference. Dashboard attention warns integrity_missing_hours only for closed hours missing a seal.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#93a4b8"/>
+    </marker>
+    <style>
+      .sans{font-family:ui-sans-serif,-apple-system,"Segoe UI",Roboto,sans-serif}
+      .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+      .card{fill:#11161d;stroke:#243040;stroke-width:1.5}
+      .card2{fill:#161d26;stroke:#243040;stroke-width:1.5}
+      .code{fill:#0b0f14;stroke:#243040;stroke-width:1.2}
+      .edge{fill:none;stroke:#93a4b8;stroke-width:2;marker-end:url(#arrow)}
+    </style>
+  </defs>
+
+  <rect width="1200" height="800" fill="#0b0f14"/>
+
+  <text x="30" y="42" class="sans" font-size="22" font-weight="650" fill="#e6edf5">Integrity seals · hash chain, verification and reconciliation</text>
+  <text x="30" y="64" class="sans" font-size="12" fill="#93a4b8">Closed UTC hours, append-only seals, recomputation checks and delivered-vs-stored reconciliation</text>
+
+  <!-- closed hours -->
+  <rect x="30" y="90" width="360" height="180" rx="12" class="card"/>
+  <text x="48" y="120" class="sans" font-size="13" font-weight="650" fill="#e6edf5">Closed UTC hours · SQL-DEV-01</text>
+  <rect x="46" y="138" width="74" height="56" rx="8" fill="#161d26" stroke="#2f6b45" stroke-width="1.3"/>
+  <text x="83" y="160" text-anchor="middle" class="mono" font-size="11" fill="#e6edf5">08:00</text>
+  <text x="83" y="180" text-anchor="middle" class="sans" font-size="10" fill="#4ade80">closed</text>
+  <rect x="126" y="138" width="74" height="56" rx="8" fill="#161d26" stroke="#2f6b45" stroke-width="1.3"/>
+  <text x="163" y="160" text-anchor="middle" class="mono" font-size="11" fill="#e6edf5">09:00</text>
+  <text x="163" y="180" text-anchor="middle" class="sans" font-size="10" fill="#4ade80">closed</text>
+  <rect x="206" y="138" width="74" height="56" rx="8" fill="#161d26" stroke="#2f6b45" stroke-width="1.3"/>
+  <text x="243" y="160" text-anchor="middle" class="mono" font-size="11" fill="#e6edf5">10:00</text>
+  <text x="243" y="180" text-anchor="middle" class="sans" font-size="10" fill="#4ade80">closed</text>
+  <rect x="286" y="138" width="74" height="56" rx="8" fill="#161d26" stroke="#6b5528" stroke-width="1.3" stroke-dasharray="5 4"/>
+  <text x="323" y="160" text-anchor="middle" class="mono" font-size="11" fill="#e6edf5">11:00</text>
+  <text x="323" y="180" text-anchor="middle" class="sans" font-size="10" fill="#f2c14e">open</text>
+  <text x="48" y="220" class="sans" font-size="10.5" fill="#93a4b8">08:00–10:00 closed and sealable; 11:00 is the</text>
+  <text x="48" y="236" class="sans" font-size="10.5" fill="#93a4b8">current open UTC hour (excluded from warnings)</text>
+
+  <!-- seal job -->
+  <rect x="410" y="90" width="380" height="180" rx="12" class="card"/>
+  <text x="428" y="120" class="sans" font-size="13" font-weight="650" fill="#e6edf5">Seal job</text>
+  <text x="428" y="146" class="sans" font-size="10.5" fill="#e6edf5">runs every ~15 min</text>
+  <text x="428" y="166" class="sans" font-size="10.5" fill="#e6edf5">seals up to 24 missing closed hours per run</text>
+  <text x="428" y="184" class="sans" font-size="10.5" fill="#93a4b8">skips empty hours</text>
+  <text x="428" y="206" class="sans" font-size="10.5" fill="#93a4b8">append-only chain per instance</text>
+  <text x="428" y="228" class="sans" font-size="10.5" fill="#c3a6ff">manual Sellar ahora seals all pending</text>
+  <text x="428" y="244" class="sans" font-size="10.5" fill="#c3a6ff">closed hours</text>
+
+  <!-- dashboard attention -->
+  <rect x="810" y="90" width="360" height="180" rx="12" class="card"/>
+  <text x="828" y="120" class="sans" font-size="13" font-weight="650" fill="#e6edf5">Dashboard attention</text>
+  <text x="828" y="146" class="mono" font-size="10.5" fill="#f2c14e">integrity_missing_hours</text>
+  <text x="828" y="170" class="sans" font-size="10.5" fill="#e6edf5">warns only for closed hours missing a seal</text>
+  <text x="828" y="192" class="sans" font-size="10.5" fill="#93a4b8">the current open UTC hour is excluded</text>
+  <text x="828" y="214" class="sans" font-size="10.5" fill="#93a4b8">(it cannot be sealed yet)</text>
+  <text x="828" y="240" class="sans" font-size="10.5" fill="#4c9aff">click opens Integridad with the instance preselected</text>
+
+  <!-- hash chain -->
+  <rect x="30" y="290" width="1140" height="200" rx="12" class="card"/>
+  <text x="50" y="320" class="sans" font-size="13" font-weight="650" fill="#e6edf5">IntegritySeal chain · append-only</text>
+
+  <rect x="60" y="342" width="300" height="108" rx="10" class="card2"/>
+  <text x="76" y="366" class="mono" font-size="11" font-weight="650" fill="#e6edf5">IntegritySeal · 08:00–09:00 UTC</text>
+  <text x="76" y="388" class="mono" font-size="10" fill="#93a4b8">period_start / period_end · event_count 1,240</text>
+  <text x="76" y="408" class="mono" font-size="10" fill="#e6edf5">prev_hash 000…000 (32 zero bytes)</text>
+  <text x="76" y="430" class="mono" font-size="10" fill="#5eead4">hash 9f3a…c2e1</text>
+
+  <rect x="430" y="342" width="300" height="108" rx="10" class="card2"/>
+  <text x="446" y="366" class="mono" font-size="11" font-weight="650" fill="#e6edf5">IntegritySeal · 09:00–10:00 UTC</text>
+  <text x="446" y="388" class="mono" font-size="10" fill="#93a4b8">period_start / period_end · event_count 982</text>
+  <text x="446" y="408" class="mono" font-size="10" fill="#e6edf5">prev_hash 9f3a…c2e1</text>
+  <text x="446" y="430" class="mono" font-size="10" fill="#5eead4">hash 4b71…a8d0</text>
+
+  <rect x="800" y="342" width="300" height="108" rx="10" class="card2"/>
+  <text x="816" y="366" class="mono" font-size="11" font-weight="650" fill="#e6edf5">IntegritySeal · 10:00–11:00 UTC</text>
+  <text x="816" y="388" class="mono" font-size="10" fill="#93a4b8">period_start / period_end · event_count 1,305</text>
+  <text x="816" y="408" class="mono" font-size="10" fill="#e6edf5">prev_hash 4b71…a8d0</text>
+  <text x="816" y="430" class="mono" font-size="10" fill="#5eead4">hash c07d…51fa</text>
+
+  <path d="M360 396 H430" class="edge"/>
+  <text x="368" y="386" class="sans" font-size="9.5" fill="#93a4b8">prev_hash</text>
+  <path d="M730 396 H800" class="edge"/>
+  <text x="738" y="386" class="sans" font-size="9.5" fill="#93a4b8">prev_hash</text>
+
+  <text x="50" y="474" class="mono" font-size="10.5" fill="#4c9aff">hash = SHA-256(prev_hash ‖ event hashes) · first prev = 32 zero bytes</text>
+
+  <!-- verify -->
+  <rect x="30" y="510" width="610" height="220" rx="12" class="card"/>
+  <text x="48" y="540" class="sans" font-size="13" font-weight="650" fill="#e6edf5">Verify · recomputes sealed hours</text>
+  <rect x="48" y="556" width="574" height="84" rx="8" class="code"/>
+  <text x="62" y="580" class="mono" font-size="10.5" fill="#e6edf5">{ valid, checked, mismatches[</text>
+  <text x="62" y="600" class="mono" font-size="10.5" fill="#f2c14e">  reason: hash_mismatch | event_count_mismatch |</text>
+  <text x="62" y="620" class="mono" font-size="10.5" fill="#f2c14e">          prev_hash_mismatch ] }</text>
+  <text x="48" y="666" class="sans" font-size="10.5" fill="#e6edf5">recomputes event hashes for each sealed hour and checks</text>
+  <text x="48" y="682" class="sans" font-size="10.5" fill="#e6edf5">the chain link against the previous seal</text>
+  <text x="48" y="706" class="sans" font-size="10.5" fill="#93a4b8">hash_mismatch: event modified · event_count_mismatch: rows added/removed</text>
+
+  <!-- reconciliation -->
+  <rect x="660" y="510" width="510" height="220" rx="12" class="card"/>
+  <text x="678" y="540" class="sans" font-size="13" font-weight="650" fill="#e6edf5">Reconciliation · per file</text>
+  <text x="678" y="566" class="sans" font-size="10.5" fill="#e6edf5">compares agent delivered rows vs stored rows per file</text>
+  <rect x="678" y="580" width="474" height="66" rx="8" class="code"/>
+  <text x="692" y="604" class="mono" font-size="10.5" fill="#e6edf5">{ delivered, stored, difference }</text>
+  <text x="692" y="628" class="mono" font-size="9.5" fill="#93a4b8">file_20260305_08.sqlaudit · delivered 1,240 · stored 1,240 · diff 0</text>
+  <text x="678" y="674" class="sans" font-size="10.5" fill="#93a4b8">a non-zero difference surfaces missing or extra stored rows</text>
+  <text x="678" y="696" class="sans" font-size="10.5" fill="#93a4b8">per audit file, complementing seal verification</text>
+  <text x="678" y="718" class="sans" font-size="10.5" fill="#c3a6ff">mismatches appear as integrity attention items</text>
+
+  <!-- footer -->
+  <text x="30" y="780" class="sans" font-size="11" fill="#93a4b8">SQL Audit Platform · v0.1.54</text>
+  <text x="1170" y="780" text-anchor="end" class="sans" font-size="11" fill="#93a4b8">Integrity seals &amp; reconciliation</text>
+</svg>
