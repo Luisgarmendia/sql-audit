@@ -67,16 +67,19 @@ cargo run                              # against http://127.0.0.1:8080
 cargo run -- --api http://127.0.0.1:9000
 ```
 
-Or use `make desktop-build` / `make desktop-run`. Keys: `1`-`4` switch views, `j`/`k` or
-arrows move the selection, `Enter` toggles event details or drills into the audit log
-from Instances/Databases, `Esc` clears filters, `r` refreshes, `q` quits.
+Or use `make desktop-build` / `make desktop-run`. Keys: `1`-`9` switch to the first nine
+views in sidebar order (Panel, Audit log, Instances, Databases, Agents, Agent logs,
+Alarms, Noise / Exclusions and Settings); Reports, Timeline and Integrity have no number
+key and open from the sidebar. `j`/`k` or arrows move the selection, `Enter` toggles event
+details or drills into the audit log from Instances/Databases, `Esc` clears filters, `r`
+refreshes, `q` quits.
 
 ## Build the host installer
 
 The host installer is a single `sqlaudit-platform-setup-<version>.exe`: the platform setup
 stub with a deterministic ZIP payload appended, followed by a 16-byte trailer (payload
 length as u64 little-endian + `SQLAUPT1`). The version comes from `VERSION` in the
-`Makefile` (default `0.1.0`).
+`Makefile` (`VERSION ?= 0.1.54`).
 
 ```sh
 make host-installer
@@ -109,7 +112,7 @@ To verify a built installer without installing anything, extract its payload (th
 `SQLAUDIT_SETUP_NO_ELEVATE` variable also skips the elevation relaunch):
 
 ```sh
-SQLAUDIT_SETUP_NO_ELEVATE=1 ./dist/sqlaudit-platform-setup-0.1.0.exe /extract=<dir>
+SQLAUDIT_SETUP_NO_ELEVATE=1 ./dist/sqlaudit-platform-setup-0.1.54.exe /extract=<dir>
 ```
 
 See [docs/engineering-standards.md](docs/engineering-standards.md) and

@@ -1,10 +1,32 @@
+---
+title: Agent self-update
+owner: TBD
+sources:
+  - control-plane/internal/store/agents.go
+  - control-plane/internal/ingest/ingest.go
+  - control-plane/internal/ingest/update.go
+  - agent/crates/agent-core/src/update.rs
+  - agent/crates/agent-core/src/apply.rs
+verified: db5df24
+status: current
+---
+
 # Agent self-update
 
 How a SQL Audit agent applies a staged update of its own binary, confirms it
 and rolls it back. Staging (download and verification) is described by the
 agent update RPCs; this page covers what happens once a binary is staged.
-The apply is dormant until the control plane names a version in the heartbeat
-response: `HeartbeatResponse.apply_update_version` is empty today.
+The control plane names a version in the heartbeat response:
+`HeartbeatResponse.apply_update_version` is the agent's operator-set update
+target (`POST /api/agents/{id}/update`) while the reported `agent_version` is
+strictly older than it (`version.StrictlyNewer`) and the target equals the
+version of the currently served binary; otherwise it is empty, and a heartbeat
+reporting the target or a newer version clears the stored target
+(`control-plane/internal/store/agents.go` `ResolveAgentUpdateTarget`,
+`control-plane/internal/ingest/ingest.go` `Heartbeat`). The agent stages the
+named version and applies it once the staged file verifies (see Apply below).
+See the [HTTP API](../api/http.md#instances-agents-and-databases) and
+[gRPC API](../api/grpc-audit.md#heartbeat).
 
 ## Which binary the agent gets (per OS and architecture)
 
