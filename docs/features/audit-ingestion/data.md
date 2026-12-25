@@ -428,7 +428,7 @@ Section item encodings (`sqlserver_baseline.rs`):
 | `server_roles` | JSON tuple `[role, member]` | `role`, `member` | `sys.server_role_members` |
 | `logins` | login `name` | `name`, `type`, `disabled`, `default_database` | `sys.server_principals WHERE type <> 'R'` |
 | `databases` | database `name` | `name`, `state`, `trustworthy`, `db_chaining`, `auto_close`, `recovery`, `owner`, `read_only` | `sys.databases` |
-| `db_permissions` | JSON tuple `[grantee, class, permission, major_id, minor_id]` | `grantee`, `class`, `permission`, `state`, `grantor` (`null` if absent) | `<db>.sys.database_permissions` left-joined to `<db>.sys.database_principals` |
+| `db_permissions` | JSON tuple `[grantee, class, permission, major_id, minor_id]` | `grantee`, `class`, `permission`, `state`, `grantor` (`null` if absent); optional `schema`, `object`, `column` | `<db>.sys.database_permissions` left-joined to principals and, for `OBJECT_OR_COLUMN`, `<db>.sys.objects`/`schemas`/`columns` |
 | `db_roles` | JSON tuple `[role, member]` | `role`, `member` | `<db>.sys.database_role_members` |
 | `db_principals` | principal `name` | `name`, `type`, `default_schema`, `owner`, `is_fixed_role` | `<db>.sys.database_principals` |
 
@@ -436,6 +436,10 @@ Rules:
 
 - Permission keys omit `state` and `grantor` so a `GRANT`→`DENY` change is a value
   change of the same item, not a removal plus an addition.
+- `db_permissions` values for `OBJECT_OR_COLUMN` rows also carry optional `schema` and
+  `object` when `major_id` resolves in `<db>.sys.objects`/`<db>.sys.schemas`, and
+  `column` when `minor_id > 0` resolves in `<db>.sys.columns`; a missing object or column
+  omits the field instead of failing the snapshot. The key format is unchanged.
 - Only databases with `state = 0` (online) are read for `db_*` sections. Every query
   failure aborts the whole snapshot: the agent logs the failure and retries on the next
   6-hour cycle, so partial data is never sent as removed configuration.

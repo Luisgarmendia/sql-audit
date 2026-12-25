@@ -64,6 +64,9 @@ fn permission_items_keep_identity_stable_across_state_and_grantor_changes() {
         grantor: Some("sa".into()),
         major_id: 5,
         minor_id: 0,
+        schema: None,
+        object: None,
+        column: None,
     };
     let changed = PermissionRow {
         state: "DENY".into(),
@@ -84,6 +87,90 @@ fn permission_items_keep_identity_stable_across_state_and_grantor_changes() {
     assert_eq!(
         items[1].value,
         r#"{"grantee":"app","class":"SERVER_PRINCIPAL","permission":"IMPERSONATE","state":"DENY","grantor":null}"#
+    );
+}
+
+#[test]
+fn object_permissions_include_schema_and_object_with_unchanged_key() {
+    let items = permission_items(&[PermissionRow {
+        grantee: "app".into(),
+        class: "OBJECT_OR_COLUMN".into(),
+        permission: "SELECT".into(),
+        state: "GRANT".into(),
+        grantor: Some("dbo".into()),
+        major_id: 123,
+        minor_id: 0,
+        schema: Some("dbo".into()),
+        object: Some("T".into()),
+        column: None,
+    }])
+    .unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].key, r#"["app","OBJECT_OR_COLUMN","SELECT",123,0]"#);
+    assert_eq!(
+        items[0].value,
+        r#"{"grantee":"app","class":"OBJECT_OR_COLUMN","permission":"SELECT","state":"GRANT","grantor":"dbo","schema":"dbo","object":"T"}"#
+    );
+}
+
+#[test]
+fn column_permissions_include_column_only_when_minor_id_is_positive() {
+    let items = permission_items(&[
+        PermissionRow {
+            grantee: "app".into(),
+            class: "OBJECT_OR_COLUMN".into(),
+            permission: "SELECT".into(),
+            state: "GRANT".into(),
+            grantor: Some("dbo".into()),
+            major_id: 123,
+            minor_id: 2,
+            schema: Some("dbo".into()),
+            object: Some("T".into()),
+            column: Some("Amount".into()),
+        },
+        PermissionRow {
+            grantee: "app".into(),
+            class: "OBJECT_OR_COLUMN".into(),
+            permission: "UPDATE".into(),
+            state: "DENY".into(),
+            grantor: Some("dbo".into()),
+            major_id: 123,
+            minor_id: 0,
+            schema: Some("dbo".into()),
+            object: Some("T".into()),
+            column: Some("Ignored".into()),
+        },
+    ])
+    .unwrap();
+    assert_eq!(
+        items[0].value,
+        r#"{"grantee":"app","class":"OBJECT_OR_COLUMN","permission":"SELECT","state":"GRANT","grantor":"dbo","schema":"dbo","object":"T","column":"Amount"}"#
+    );
+    assert_eq!(
+        items[1].value,
+        r#"{"grantee":"app","class":"OBJECT_OR_COLUMN","permission":"UPDATE","state":"DENY","grantor":"dbo","schema":"dbo","object":"T"}"#
+    );
+}
+
+#[test]
+fn missing_object_omits_schema_object_and_column_fields() {
+    let items = permission_items(&[PermissionRow {
+        grantee: "app".into(),
+        class: "OBJECT_OR_COLUMN".into(),
+        permission: "SELECT".into(),
+        state: "GRANT".into(),
+        grantor: Some("dbo".into()),
+        major_id: 999,
+        minor_id: 0,
+        schema: None,
+        object: None,
+        column: None,
+    }])
+    .unwrap();
+    assert_eq!(items[0].key, r#"["app","OBJECT_OR_COLUMN","SELECT",999,0]"#);
+    assert_eq!(
+        items[0].value,
+        r#"{"grantee":"app","class":"OBJECT_OR_COLUMN","permission":"SELECT","state":"GRANT","grantor":"dbo"}"#
     );
 }
 

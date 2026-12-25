@@ -111,6 +111,30 @@ and no alert. Every later complete snapshot replaces the stored items and
 records changes (`before` null = added, `after` null = removed; retention: latest
 5,000 changes per instance and at most 90 days).
 
+### Server configuration alerts (`config`)
+
+The `config` template derives what changed from its matching events. It parses
+`sp_configure 'option', value` in the event statement (with or without `EXEC`,
+`N'…'`, quoted literals with commas/escaped quotes, numeric values; `@variable`
+forms are ignored). Real SQL Server stores `sp_configure` as a dml `EXECUTE` on
+`sys.sp_configure` and `RECONFIGURE` as an admin event, so when the matched
+statement has no option it looks for a companion dml `EXECUTE` on
+`sys.sp_configure` (or a dml statement naming `sp_configure`) in the same
+instance, session (`raw.session_id`), principal when present and within 2
+minutes. The previous value comes from the latest `baseline_changes` row for
+that option with `detected_at` up to 15 minutes after the event whose `after`
+matches the new value (using its `before`), otherwise from the current
+`baseline_items` value only when parseable and different from the new value,
+otherwise null (never a guessed default). When the previous value is known the
+rollback is `EXEC sp_configure N'<option>', <before>; RECONFIGURE;` (prefixed
+with show advanced options when `is_advanced` is true in the baseline or the
+statement mentions advanced; null when the baseline lacks `is_advanced`).
+Notification lines show the option, before → after (or "antes desconocido")
+and the rollback when present; with no parseable option they say
+`configuración del servidor cambiada (RECONFIGURE)` without fake values. The
+incident detail `changes` array exposes the same synthesized entries and merges
+any stored baseline changes. Other templates are unchanged.
+
 The rule groups by instance. Uncovered changes in its window open an incident
 whose `event_count` is the number of changes it covers (table
 `alarm_incident_changes`). Covered changes never count again after the incident
@@ -133,8 +157,16 @@ TRUSTWORTHY|DB_CHAINING|AUTO_CLOSE|READ_ONLY ON|OFF;` for the changed flags;
 role memberships → `ALTER SERVER ROLE [role] ADD|DROP MEMBER [member];` or
 `USE [db]; ALTER ROLE [role] ADD|DROP MEMBER [member];`; permissions →
 `GRANT`/`REVOKE`/`DENY` when class (`SERVER`/`DATABASE`), permission and grantee
-are complete, else null. Unknown or malformed value encodings are skipped or
-yield null, never guessed.
+are complete, or for `OBJECT_OR_COLUMN` when the value also carries `schema`,
+`object` and optional `column` (`ON OBJECT::[schema].[object] ([column])`). For
+every permission class an added grant yields `REVOKE`, a removed one restores
+the before `GRANT`/`DENY`, and a state change (`GRANT`↔`DENY` or `WITH GRANT`)
+emits `REVOKE` then the before state; for `OBJECT_OR_COLUMN` missing
+schema/object/column fields or invalid identifiers yield null (never guessed).
+`server_config` rollback requires `is_advanced` in the before value JSON and
+returns null when it is absent; config-alert rollbacks also show the advanced
+options prefix when the statement mentions advanced. Unknown or malformed value
+encodings are skipped or yield null, never guessed.
 
 ## Rule conditions
 

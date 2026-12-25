@@ -486,10 +486,25 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   `range` (`from` = `opened_at` minus the rule window, `to` = `closed_at` or now,
   half-open), `notified_at`, `activity`, `notes`, the additive
   `changes` array and the additive `distinct_statements`. `changes` is always
-  present: `[]` for normal event incidents, and for an incident of the
+  present: `[]` for normal event incidents, for an incident of the
   `baseline` template one entry per covered change
   `{id, detected_at, section, database_name, key, before, after, rollback}`
-  (oldest first; `rollback` nullable) from `alarm_incident_changes`.
+  (oldest first; `rollback` nullable) from `alarm_incident_changes`, and for an
+  incident of the `config` template synthesized from its matching events. The
+  config changes parse the event statement for `sp_configure 'option', value`
+  (including `EXEC`, `N'…'`, quoted/escaped literals, commas and numeric values;
+  `@variable` forms are ignored); when the event is only `RECONFIGURE`, they look
+  for a companion `dml EXECUTE` on `sys.sp_configure` (or statement naming
+  `sp_configure`) in the same instance, session (`raw.session_id`, falling back
+  to the stored session), principal when present and within 2 minutes. `before`
+  is the latest `baseline_changes` row for that option with `detected_at` up to
+  15 minutes after the event whose `after` matches the new value (using its
+  `before`), otherwise the current `baseline_items` value only when parseable
+  and different from the new value, otherwise null. `rollback` is the
+  `sp_configure` statement (with `show advanced options` when advanced in the
+  baseline or mentioned in the statement) or null when `before` is unknown.
+  When no option can be parsed the entry is `{key: "configuración", before:
+  null, after: null, rollback: null}`; stored baseline changes are merged too.
   `distinct_statements` counts the statements ([split statements](#split-statements)) among
   the incident's related events (same conditions as the related-events list),
   i.e. statements rather than audit parts. `event_count` keeps its stored value
@@ -1152,16 +1167,25 @@ non-negative integer`). Rows older than 30 days are purged by the retention job.
   else is 400 `range must be 1h, 24h, 7d, 30d or all`. `before` is null for an
   added item and `after` is null for a removed one. `rollback` is the derived
   T-SQL to restore the before state, or null when it cannot be derived safely
-  (malformed/unknown encoding, added server config, object-level permission,
+  (malformed/unknown encoding, added server config, invalid object permission,
   etc.). Hints: `server_config` → `EXEC sp_configure N'<name>', <before>;
-  RECONFIGURE;` (prefixed with `show advanced options` when advanced);
+  RECONFIGURE;` (prefixed with `show advanced options` when advanced; null when
+  the before value lacks `is_advanced`);
   `databases` (key = database name) → `ALTER DATABASE [db] SET
   TRUSTWORTHY|DB_CHAINING|AUTO_CLOSE|READ_ONLY ON|OFF;` for each changed flag;
   `server_roles`/`db_roles` → `ALTER SERVER ROLE [role] ADD|DROP MEMBER
   [member];` or `USE [db]; ALTER ROLE [role] ADD|DROP MEMBER [member];`;
   `server_permissions`/`db_permissions` with class `SERVER`/`DATABASE` →
   `GRANT|DENY <permission> TO [grantee];` or `REVOKE ... FROM [grantee];`
-  (with `WITH GRANT OPTION` when before was that state). Retention keeps the
+  (with `WITH GRANT OPTION` when before was that state); a state change emits
+  `REVOKE` then the before state for every permission class. `db_permissions` with
+  class `OBJECT_OR_COLUMN` uses the value's `schema`, `object` and optional
+  `column` fields: `REVOKE|GRANT|DENY <permission> ON
+  OBJECT::[schema].[object]` (column-level adds ` ([column])`) `FROM|TO
+  [grantee];`. An added grant is revoked, a removed one restores the before
+  state, and a state change emits `REVOKE` then the before `GRANT`/`DENY`;
+  absent or invalid schema/object/column fields yield null. Identifiers are
+  bracket-quoted (a `]` is doubled). Retention keeps the
   latest 5,000 changes per instance and at most 90 days.
 
 ### Management reports

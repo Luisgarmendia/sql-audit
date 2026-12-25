@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 var permissionNamePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*(?:[ ][A-Za-z][A-Za-z0-9_]*)*$`)
@@ -126,6 +128,138 @@ func permissionStatement(prefix, verb, permission, grantee string, withGrant boo
 	return stmt + ";"
 }
 
+// serverConfigRollback builds the rollback of one sys.configurations option.
+// advanced is only true when it is known (baseline is_advanced or statement).
+func serverConfigRollback(option, value string, advanced bool) *string {
+	if strings.TrimSpace(option) == "" {
+		return nil
+	}
+	stmt := "EXEC sp_configure " + sqlString(option) + ", " + value + "; RECONFIGURE;"
+	if advanced {
+		stmt = "EXEC sp_configure N'show advanced options', 1; RECONFIGURE; " + stmt
+	}
+	return &stmt
+}
+
+// validIdentifierName rejects empty, control-character or overlong SQL
+// identifiers. Brackets and Unicode are allowed; bracketIdent quotes them.
+func validIdentifierName(s string) bool {
+	if strings.TrimSpace(s) == "" || !utf8.ValidString(s) || utf8.RuneCountInString(s) > 128 {
+		return false
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// objectPermissionTarget reads schema, object and optional column from a
+// db_permissions value; absent or invalid fields keep rollback null.
+func objectPermissionTarget(obj jsonObject) (schema, object, column string, ok bool) {
+	if obj == nil {
+		return "", "", "", false
+	}
+	schema, ok = objString(obj, "schema")
+	if !ok || !validIdentifierName(schema) {
+		return "", "", "", false
+	}
+	object, ok = objString(obj, "object")
+	if !ok || !validIdentifierName(object) {
+		return "", "", "", false
+	}
+	if raw, exists := obj["column"]; exists && raw != nil {
+		column, ok = raw.(string)
+		if !ok {
+			return "", "", "", false
+		}
+		if column != "" && !validIdentifierName(column) {
+			return "", "", "", false
+		}
+	}
+	return schema, object, column, true
+}
+
+func objectPermissionStatement(target, verb, permission, grantee string, withGrant bool) string {
+	if verb == "REVOKE" {
+		return "REVOKE " + permission + " ON " + target + " FROM " + bracketIdent(grantee) + ";"
+	}
+	stmt := verb + " " + permission + " ON " + target + " TO " + bracketIdent(grantee)
+	if withGrant {
+		stmt += " WITH GRANT OPTION"
+	}
+	return stmt + ";"
+}
+
+// objectPermissionRollback builds the rollback for an OBJECT_OR_COLUMN
+// permission. Added grants are revoked; removed grants restore the before
+// state; a state change revokes and restores the before state. Missing
+// schema/object (or malformed fields) return nil, never a guessed statement.
+func objectPermissionRollback(permission, grantee string, before, after *string,
+	beforeObj, afterObj jsonObject, beforeOK, afterOK bool) *string {
+	text := func(s string) *string { return &s }
+	schema, object, column := "", "", ""
+	identity := false
+	if beforeOK {
+		s, o, c, ok := objectPermissionTarget(beforeObj)
+		if ok {
+			schema, object, column, identity = s, o, c, true
+		}
+	}
+	if afterOK {
+		s, o, c, ok := objectPermissionTarget(afterObj)
+		if ok {
+			if identity && (s != schema || o != object || c != column) {
+				return nil
+			}
+			schema, object, column, identity = s, o, c, true
+		}
+	}
+	if !identity {
+		return nil
+	}
+	target := "OBJECT::" + bracketIdent(schema) + "." + bracketIdent(object)
+	if column != "" {
+		target += " (" + bracketIdent(column) + ")"
+	}
+	status := func(ok bool, obj jsonObject) (string, string, bool, bool) {
+		if !ok {
+			return "", "", false, false
+		}
+		state, _ := objString(obj, "state")
+		verb, withGrant, valid := permissionAction(state)
+		return state, verb, withGrant, valid
+	}
+	if before == nil {
+		if after == nil {
+			return nil
+		}
+		_, verb, _, valid := status(afterOK, afterObj)
+		if !valid || verb == "REVOKE" {
+			return nil
+		}
+		return text(objectPermissionStatement(target, "REVOKE", permission, grantee, false))
+	}
+	_, beforeVerb, beforeGrant, beforeValid := status(beforeOK, beforeObj)
+	if !beforeValid {
+		return nil
+	}
+	if after == nil {
+		return text(objectPermissionStatement(target, beforeVerb, permission, grantee, beforeGrant))
+	}
+	_, afterVerb, afterGrant, afterValid := status(afterOK, afterObj)
+	if !afterValid {
+		return nil
+	}
+	if beforeVerb == afterVerb && beforeGrant == afterGrant {
+		return nil
+	}
+	revoke := objectPermissionStatement(target, "REVOKE", permission, grantee, false)
+	restore := objectPermissionStatement(target, beforeVerb, permission, grantee, beforeGrant)
+	return text(revoke + " " + restore)
+}
+
 // BaselineRollback derives the T-SQL that restores the before state of a
 // change. It never invents a value: unknown or malformed encodings return nil.
 func BaselineRollback(section, databaseName, key string, before, after *string) *string {
@@ -148,12 +282,11 @@ func BaselineRollback(section, databaseName, key string, before, after *string) 
 		if !ok || strings.TrimSpace(key) == "" {
 			return nil
 		}
-		advanced, _ := objBool(beforeObj, "is_advanced")
-		stmt := "EXEC sp_configure " + sqlString(key) + ", " + strconv.FormatInt(value, 10) + "; RECONFIGURE;"
-		if advanced {
-			stmt = "EXEC sp_configure N'show advanced options', 1; RECONFIGURE; " + stmt
+		advanced, known := objBool(beforeObj, "is_advanced")
+		if !known {
+			return nil
 		}
-		return text(stmt)
+		return serverConfigRollback(key, strconv.FormatInt(value, 10), advanced)
 	case "databases":
 		if !beforeOK || !afterOK {
 			return nil
@@ -244,9 +377,18 @@ func BaselineRollback(section, databaseName, key string, before, after *string) 
 			}
 		}
 		if kg, kc, kp, ok := parsePermissionTuple(key); ok {
-			grantee, class, permission = kg, kc, kp
+			if grantee == "" {
+				grantee = kg
+			}
+			if class == "" {
+				class = kc
+			}
+			if permission == "" {
+				permission = kp
+			}
 		}
-		if grantee == "" || class == "" || permission == "" || !permissionNamePattern.MatchString(permission) {
+		if grantee == "" || class == "" || permission == "" || !permissionNamePattern.MatchString(permission) ||
+			!validIdentifierName(grantee) {
 			return nil
 		}
 		class = strings.ToUpper(strings.TrimSpace(class))
@@ -257,6 +399,9 @@ func BaselineRollback(section, databaseName, key string, before, after *string) 
 				return nil
 			}
 		case "db_permissions":
+			if class == "OBJECT_OR_COLUMN" {
+				return objectPermissionRollback(permission, grantee, before, after, beforeObj, afterObj, beforeOK, afterOK)
+			}
 			if class != "DATABASE" || strings.TrimSpace(databaseName) == "" {
 				return nil
 			}
@@ -273,7 +418,19 @@ func BaselineRollback(section, databaseName, key string, before, after *string) 
 		if !ok {
 			return nil
 		}
-		return text(permissionStatement(prefix, verb, permission, grantee, withGrant))
+		restore := permissionStatement(prefix, verb, permission, grantee, withGrant)
+		if after != nil && afterOK {
+			afterState, _ := objString(afterObj, "state")
+			if av, aw, aok := permissionAction(afterState); aok && (av != verb || aw != withGrant) {
+				revoke := permissionStatement(prefix, "REVOKE", permission, grantee, false)
+				restoreWithoutPrefix := permissionStatement("", verb, permission, grantee, withGrant)
+				if prefix != "" {
+					restore = restoreWithoutPrefix
+				}
+				return text(revoke + " " + restore)
+			}
+		}
+		return text(restore)
 	}
 	return nil
 }
@@ -292,8 +449,12 @@ func BaselineChangeLine(c BaselineChange) string {
 	if c.After != nil {
 		after = *c.After
 	}
+	rb := c.Rollback
+	if rb == nil {
+		rb = BaselineRollback(c.Section, c.DatabaseName, c.Key, c.Before, c.After)
+	}
 	rollback := "sin rollback automático"
-	if rb := BaselineRollback(c.Section, c.DatabaseName, c.Key, c.Before, c.After); rb != nil {
+	if rb != nil {
 		rollback = strings.ReplaceAll(*rb, "\n", " ")
 	}
 	return fmt.Sprintf("%s · %s · %s: %s → %s (%s)", c.Section, base, c.Key, before, after, rollback)
