@@ -124,6 +124,38 @@ message ReportInventorySummary {
   uint64 columns = 2;
 }
 
+// BaselineBatch is one chunk of a read-only SQL Server baseline snapshot.
+//
+// Sections are server_config, server_permissions, server_roles, logins and
+// databases at server level, and db_permissions, db_roles and db_principals
+// for each online database (database_name set for those). Items are ordered
+// deterministically; the final batch of a complete snapshot alone carries
+// complete=true.
+message BaselineBatch {
+  string instance_id = 1;
+  // One of server_config, server_permissions, server_roles, logins, databases,
+  // db_permissions, db_roles, db_principals.
+  string section = 2;
+  // Database of a db_* section; empty for server-level sections.
+  string database_name = 3;
+  repeated BaselineItem items = 4;
+  // True only on the final batch of the snapshot.
+  bool complete = 5;
+}
+
+// BaselineItem is one baseline row. key is deterministic and unique per row in
+// its section and database; value is compact JSON. Both are bounded (key 256
+// UTF-8 bytes, value 1,000 UTF-8 bytes).
+message BaselineItem {
+  string key = 1;
+  string value = 2;
+}
+
+// BaselineSummary acknowledges one baseline snapshot.
+message BaselineSummary {
+  int64 items = 1;
+}
+
 // AuditConfig tells an agent what to audit.
 message AuditConfig {
   string instance_id = 1;
@@ -371,6 +403,11 @@ service AuditService {
   // buf:lint:ignore RPC_REQUEST_STANDARD_NAME
   // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
   rpc ReportInventory(stream InventoryBatch) returns (ReportInventorySummary);
+  // Read-only baseline of server and database configuration, permissions,
+  // roles, logins and principals. Same startup and 6-hour cadence as inventory.
+  // buf:lint:ignore RPC_REQUEST_STANDARD_NAME
+  // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
+  rpc ReportBaseline(stream BaselineBatch) returns (BaselineSummary);
   // Agent self-observation: ship its own redacted log lines over the same mTLS
   // channel. Lines written while disconnected stay buffered on the agent and
   // are re-sent on reconnect.

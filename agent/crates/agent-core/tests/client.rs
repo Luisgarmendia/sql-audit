@@ -3,16 +3,17 @@ mod common;
 use agent_core::pb::audit_service_server::{AuditService, AuditServiceServer};
 use agent_core::pb::{
     AgentAction, AgentLogEntry, AgentOrder, AgentOrderState, AuditConfig, AuditEvent, AuditHealth,
-    AuditSpecState, Category, DownloadAgentUpdateRequest, DownloadAgentUpdateResponse,
-    ExclusionRule, FetchConfigRequest, GetAgentUpdateInfoRequest, GetAgentUpdateInfoResponse,
-    HeartbeatRequest, HeartbeatResponse, InventoryBatch, RenewCertificateRequest,
-    RenewCertificateResponse, ReportInventorySummary, ReportLogsBatch, ReportLogsSummary,
-    ReportSummary, RestartBlocker,
+    AuditSpecState, BaselineBatch, BaselineSummary, Category, DownloadAgentUpdateRequest,
+    DownloadAgentUpdateResponse, ExclusionRule, FetchConfigRequest, GetAgentUpdateInfoRequest,
+    GetAgentUpdateInfoResponse, HeartbeatRequest, HeartbeatResponse, InventoryBatch,
+    RenewCertificateRequest, RenewCertificateResponse, ReportInventorySummary, ReportLogsBatch,
+    ReportLogsSummary, ReportSummary, RestartBlocker,
 };
 use agent_core::{
-    AsyncBuffer, AuditHealthProvider, AuditSpecProvider, ClientConfig, DiskBuffer,
-    HeartbeatObserver, LogBuffer, LogEntry, MockSource, OrderLedger, RemoteActions, Reporter,
-    SharedCategories, SharedExclusions, Source, TlsConfig,
+    batch_baseline, send_baseline_snapshot, AsyncBuffer, AuditHealthProvider, AuditSpecProvider,
+    BaselineGroup, BaselineSendOutcome, ClientConfig, DiskBuffer, HeartbeatObserver, LogBuffer,
+    LogEntry, MockSource, OrderLedger, RemoteActions, Reporter, Secret, SharedCategories,
+    SharedExclusions, Source, SqlAuth, SqlConnection, TlsConfig,
 };
 use common::Pki;
 use std::net::SocketAddr;
@@ -36,6 +37,9 @@ struct State {
     fetches: AtomicUsize,
     config_changed: AtomicBool,
     order: Mutex<Option<agent_core::pb::AgentOrder>>,
+    baseline_batches: Mutex<Vec<BaselineBatch>>,
+    baseline_calls: AtomicUsize,
+    baseline_unimplemented: AtomicBool,
 }
 
 struct Mock(Arc<State>);
@@ -67,6 +71,27 @@ impl AuditService for Mock {
         _: Request<Streaming<InventoryBatch>>,
     ) -> Result<Response<ReportInventorySummary>, Status> {
         Err(Status::unimplemented("not used"))
+    }
+
+    async fn report_baseline(
+        &self,
+        request: Request<Streaming<BaselineBatch>>,
+    ) -> Result<Response<BaselineSummary>, Status> {
+        self.0.baseline_calls.fetch_add(1, Ordering::SeqCst);
+        let mut stream = request.into_inner();
+        let mut batches = Vec::new();
+        while let Some(batch) = stream.message().await? {
+            batches.push(batch);
+        }
+        if self.0.baseline_unimplemented.load(Ordering::SeqCst) {
+            return Err(Status::unimplemented("baseline not supported"));
+        }
+        let items: i64 = batches
+            .iter()
+            .map(|b| i64::try_from(b.items.len()).unwrap_or(i64::MAX))
+            .sum();
+        self.0.baseline_batches.lock().unwrap().extend(batches);
+        Ok(Response::new(BaselineSummary { items }))
     }
 
     async fn report_databases(
@@ -640,4 +665,137 @@ async fn an_unverified_service_manager_is_not_offered_a_restart() {
         RestartBlocker::RecoveryNotConfigured
     );
     assert!(heartbeats.iter().all(|hb| hb.order_report.is_none()));
+}
+
+fn baseline_groups() -> Vec<BaselineGroup> {
+    vec![
+        BaselineGroup {
+            section: "server_config".into(),
+            database_name: String::new(),
+            items: vec![
+                agent_core::pb::BaselineItem {
+                    key: "xp_cmdshell".into(),
+                    value: r#"{"value":0,"value_in_use":0,"is_dynamic":true,"is_advanced":true}"#
+                        .into(),
+                },
+                agent_core::pb::BaselineItem {
+                    key: "max degree of parallelism".into(),
+                    value: r#"{"value":0,"value_in_use":0,"is_dynamic":true,"is_advanced":true}"#
+                        .into(),
+                },
+            ],
+        },
+        BaselineGroup {
+            section: "db_roles".into(),
+            database_name: "TestDb".into(),
+            items: vec![agent_core::pb::BaselineItem {
+                key: r#"["db_datareader","app"]"#.into(),
+                value: r#"{"role":"db_datareader","member":"app"}"#.into(),
+            }],
+        },
+    ]
+}
+
+#[tokio::test]
+async fn baseline_snapshot_streams_batches_in_order_and_marks_only_the_last_complete() {
+    let (addr, state, tls, _keep) = start_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (buffer, _) = filled_buffer(&dir, 1).await;
+    let reporter = Reporter::new(cfg(addr, tls), buffer);
+    let mut client = reporter.connect().await.unwrap();
+    let groups = baseline_groups();
+    let expected = batch_baseline("inst-1", &groups).unwrap();
+    let logged = AtomicBool::new(false);
+
+    let outcome = send_baseline_snapshot(&mut client, "inst-1", &groups, &logged).await;
+
+    assert_eq!(
+        outcome,
+        BaselineSendOutcome::Sent {
+            items: 3,
+            batches: expected.len(),
+        }
+    );
+    assert_eq!(*state.baseline_batches.lock().unwrap(), expected);
+    let received = state.baseline_batches.lock().unwrap();
+    assert_eq!(received.len(), 2);
+    assert!(!received[0].complete);
+    assert!(received[1].complete);
+    assert_eq!(received[0].section, "server_config");
+    assert_eq!(received[1].database_name, "TestDb");
+    assert!(!logged.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn baseline_unimplemented_is_skipped_and_logged_once() {
+    let (addr, state, tls, _keep) = start_server().await;
+    state.baseline_unimplemented.store(true, Ordering::SeqCst);
+    let dir = tempfile::tempdir().unwrap();
+    let (buffer, _) = filled_buffer(&dir, 1).await;
+    let reporter = Reporter::new(cfg(addr, tls), buffer);
+    let mut client = reporter.connect().await.unwrap();
+    let groups = baseline_groups();
+    let logged = AtomicBool::new(false);
+
+    let first = send_baseline_snapshot(&mut client, "inst-1", &groups, &logged).await;
+    let second = send_baseline_snapshot(&mut client, "inst-1", &groups, &logged).await;
+
+    assert_eq!(first, BaselineSendOutcome::Unimplemented);
+    assert_eq!(second, BaselineSendOutcome::Unimplemented);
+    assert!(logged.load(Ordering::SeqCst));
+    assert_eq!(state.baseline_calls.load(Ordering::SeqCst), 2);
+    assert!(state.baseline_batches.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn baseline_cap_failure_sends_nothing() {
+    let (addr, state, tls, _keep) = start_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (buffer, _) = filled_buffer(&dir, 1).await;
+    let reporter = Reporter::new(cfg(addr, tls), buffer);
+    let mut client = reporter.connect().await.unwrap();
+    let groups = vec![BaselineGroup {
+        section: "logins".into(),
+        database_name: String::new(),
+        items: vec![agent_core::pb::BaselineItem {
+            key: "k".repeat(agent_core::BASELINE_MAX_KEY_BYTES + 1),
+            value: "{}".into(),
+        }],
+    }];
+    let logged = AtomicBool::new(false);
+
+    let outcome = send_baseline_snapshot(&mut client, "inst-1", &groups, &logged).await;
+
+    assert_eq!(outcome, BaselineSendOutcome::Failed);
+    assert_eq!(state.baseline_calls.load(Ordering::SeqCst), 0);
+    assert!(state.baseline_batches.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn baseline_read_failure_does_not_block_event_delivery() {
+    let (addr, state, tls, _keep) = start_server().await;
+    let closed_port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let connection = SqlConnection::Direct {
+        host: "127.0.0.1".into(),
+        port: closed_port,
+        auth: SqlAuth::Sql {
+            user: "agent".into(),
+            password: Secret::new("unused"),
+        },
+        trust_cert: true,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (buffer, sent) = filled_buffer(&dir, 3).await;
+    let reporter = Reporter::new(cfg(addr, tls), buffer.clone()).with_baseline(connection);
+    let (tx, rx) = watch::channel(false);
+    let task = tokio::spawn(async move { reporter.run(rx).await });
+
+    wait_until(|| state.received.lock().unwrap().len() == sent.len()).await;
+    assert_eq!(*state.received.lock().unwrap(), sent);
+    assert_eq!(buffer.len().await.unwrap(), 0);
+    tx.send(true).unwrap();
+    task.await.unwrap();
 }

@@ -34,7 +34,7 @@ Changes to configuration, ownership, roles and permissions must tell what change
 
 ## Tasks
 
-- T1 proto + agent: ReportBaseline RPC/messages + generated code, agent catalog readers, batching/caps, sender startup+6h, tests, grpc docs. Route: proto/agent writer.
+- [x] T1 proto + agent: ReportBaseline RPC/messages + generated code, agent catalog readers, batching/caps, sender startup+6h, tests, grpc docs. Route: proto/agent writer. Done: proto messages/RPC + Go stubs regenerated with buf; agent `sqlserver_baseline` read-only snapshot (all eight sections), deterministic keys/compact JSON values, caps (50,000 items, 256/1,000 bytes, abort no truncation), startup+6h sender with Unimplemented-once handling; tests and docs (grpc-audit + audit-ingestion). Control-plane handler is T2.
 - T2 control-plane: migration 0039, ingest handler/validation/store replace+diff+retention, baseline API, rollback hints, baseline template/engine/incident changes, new templates, server-spec group + drift memory, docs, tests. Route: Go writer.
 - T3 web + desktop incident changes block and template presentation. Route: web writer and desktop writer in parallel after T2.
 - T4 Independent verifier; T5 notes, CI, publish v0.1.49.

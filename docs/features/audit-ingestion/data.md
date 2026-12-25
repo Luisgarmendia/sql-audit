@@ -5,6 +5,7 @@ sources:
   - proto/audit/v1/audit.proto
   - agent/crates/agent-core/src/sqlserver_map.rs
   - agent/crates/agent-core/src/sqlserver_inventory.rs
+  - agent/crates/agent-core/src/sqlserver_baseline.rs
   - agent/crates/agent-core/src/sqlserver_cursor.rs
   - agent/crates/agent-core/src/buffer.rs
   - agent/crates/agent-core/src/exclusions.rs
@@ -21,8 +22,8 @@ status: current
 # Data model
 
 Audit ingestion carries the wire entities `AuditEvent`, `InventoryBatch` (with
-`InventoryTable` and `InventoryColumn`), `AuditConfig` and `ExclusionRule`,
-plus two on-disk records. The wire contract is `proto/audit/v1/audit.proto`;
+`InventoryTable` and `InventoryColumn`), `BaselineBatch` (with `BaselineItem`),
+`AuditConfig` and `ExclusionRule`, plus two on-disk records. The wire contract is `proto/audit/v1/audit.proto`;
 its full message reference (field numbers, optional presence, enum numbers) is
 [the gRPC audit API](../../api/grpc-audit.md). This document records the fields
 as the agent produces them and the rules that fill them.
@@ -398,6 +399,55 @@ Rules:
   (`control-plane/internal/ingest/ingest.go:maxInventoryTables`,
   `maxInventoryColumns`); exceeding either is `ResourceExhausted` and the
   previous snapshot stays.
+
+## Baseline messages
+
+`BaselineBatch` is one chunk of a read-only baseline snapshot
+(`audit.proto:BaselineBatch`), built by `agent/crates/agent-core/src/sqlserver_baseline.rs`.
+The agent reads at startup and every 6 hours (`BASELINE_INTERVAL`), in this order:
+`server_config`, `server_permissions`, `server_roles`, `logins`, `databases`, then
+per online database (name order) `db_permissions`, `db_roles`, `db_principals`.
+
+| Entity.field | Type | Meaning | Values / units | Written by |
+|---|---|---|---|---|
+| `BaselineBatch.instance_id` | `string` | Instance of the snapshot | Required; constant within a stream | `batch_baseline` |
+| `BaselineBatch.section` | `string` | Section name | `server_config`, `server_permissions`, `server_roles`, `logins`, `databases`, `db_permissions`, `db_roles`, `db_principals` | `batch_baseline` |
+| `BaselineBatch.database_name` | `string` | Database of a `db_*` section | Empty for server-level sections | `batch_baseline` |
+| `BaselineBatch.items` | repeated `BaselineItem` | Items in this chunk | At most 500 per message | `batch_baseline` |
+| `BaselineBatch.complete` | `bool` | Marks the final chunk | True only on the final batch of the snapshot; an empty snapshot sends one complete `server_config` batch | `batch_baseline` |
+| `BaselineItem.key` | `string` | Deterministic row identity | At most 256 UTF-8 bytes; unique per row within section/database | section mappers |
+| `BaselineItem.value` | `string` | Row data as compact JSON | At most 1,000 UTF-8 bytes | section mappers |
+| `BaselineSummary.items` | `int64` | Items accepted for the snapshot | Count across batches | control plane |
+
+Section item encodings (`sqlserver_baseline.rs`):
+
+| Section | Key | Value JSON fields | Source |
+|---|---|---|---|
+| `server_config` | option `name` | `value`, `value_in_use`, `is_dynamic`, `is_advanced` (`value`/`value_in_use` may be `null`) | `sys.configurations` |
+| `server_permissions` | JSON tuple `[grantee, class, permission, major_id, minor_id]` | `grantee`, `class`, `permission`, `state`, `grantor` (`null` if absent) | `sys.server_permissions` left-joined to `sys.server_principals` |
+| `server_roles` | JSON tuple `[role, member]` | `role`, `member` | `sys.server_role_members` |
+| `logins` | login `name` | `name`, `type`, `disabled`, `default_database` | `sys.server_principals WHERE type <> 'R'` |
+| `databases` | database `name` | `name`, `state`, `trustworthy`, `db_chaining`, `auto_close`, `recovery`, `owner`, `read_only` | `sys.databases` |
+| `db_permissions` | JSON tuple `[grantee, class, permission, major_id, minor_id]` | `grantee`, `class`, `permission`, `state`, `grantor` (`null` if absent) | `<db>.sys.database_permissions` left-joined to `<db>.sys.database_principals` |
+| `db_roles` | JSON tuple `[role, member]` | `role`, `member` | `<db>.sys.database_role_members` |
+| `db_principals` | principal `name` | `name`, `type`, `default_schema`, `owner`, `is_fixed_role` | `<db>.sys.database_principals` |
+
+Rules:
+
+- Permission keys omit `state` and `grantor` so a `GRANT`→`DENY` change is a value
+  change of the same item, not a removal plus an addition.
+- Only databases with `state = 0` (online) are read for `db_*` sections. Every query
+  failure aborts the whole snapshot: the agent logs the failure and retries on the next
+  6-hour cycle, so partial data is never sent as removed configuration.
+- Caps: 50,000 items per snapshot, 500 items per batch, key at most 256 UTF-8 bytes,
+  value at most 1,000 UTF-8 bytes. Exceeding a cap aborts the snapshot with a warning;
+  keys and values are never truncated (keys stay unique, JSON stays valid).
+- An old control plane answering `Unimplemented` is logged once at info and retried
+  next cycle; baseline failures never block inventory or event delivery.
+- **Cost measured on SQL Server 2022:** about 4,450 rows / 865 KB as JSON (~0.87 MB)
+  per snapshot, read once at startup and every 6 hours; `master` permissions dominate
+  (`agent/crates/agent-core/src/sqlserver_baseline.rs`). No extra permission is needed
+  beyond the agent permissions script.
 
 ## `AuditConfig` and `ExclusionRule`
 

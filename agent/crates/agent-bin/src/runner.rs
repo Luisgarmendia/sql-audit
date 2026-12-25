@@ -429,7 +429,8 @@ async fn run_pipeline(
                 reporter
                     .with_audit_health(collector.clone().provider())
                     .with_audit_spec(collector.spec_provider())
-                    .with_inventory(connection)
+                    .with_inventory(connection.clone())
+                    .with_baseline(connection)
             }
             None => anyhow::bail!("sqlserver source needs SQL connection settings"),
         }
