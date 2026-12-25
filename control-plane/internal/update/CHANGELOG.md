@@ -5,6 +5,44 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
 ## [Sin publicar]
 
+## [0.1.52] - 2026-12-25
+
+### Antes de actualizar
+
+- Haga una copia de seguridad.
+- Actualice el servidor, las consolas y los agentes; el agente no cambia en esta versión.
+- El primer arranque migra la base de datos para esta versión (migración 0042). **No lo
+  interrumpa.** La migración reconstruye la tabla de entregas de notificaciones y conserva
+  el historial.
+- Guarde la clave pública del archivo para verificar evidencias.
+- Conserve los paquetes de evidencia fuera del servidor.
+
+### Novedades
+
+- Paquete de evidencia firmado: desde un incidente («Descargar evidencia firmada») o desde el
+  registro con filtros y rango, se descarga un ZIP con los eventos, el manifiesto (SHA-256) y
+  la firma Ed25519 con la clave del archivo; se verifica sin la plataforma con
+  `controld verify-evidence <zip> --public-key <clave.pem>` (la clave pública está en
+  Ajustes de archivo).
+- Informes programados: diarios o semanales a una hora en la zona horaria de la plataforma,
+  en CSV o PDF, enviados a los canales; se conservan los últimos 5 archivos y se descargan
+  desde Informes.
+- Ventanas de mantenimiento: por instancia o todas, entre fechas; durante la ventana no se
+  envían avisos de alertas (los incidentes se registran igual); la salud no se silencia.
+
+### Mejoras
+
+- Nuevas pantallas web (evidencia, informes programados, ventanas); API y CLI disponibles;
+  el escritorio no cambia en esta versión (las pantallas administrativas nuevas quedan en
+  la web).
+- **Limitación:** los informes programados avisan por los canales con el nombre del archivo y
+  se descargan de la consola (el correo no lleva adjuntos).
+- **Limitación:** una ventana por instancia aplica a reglas con esa instancia en el filtro o
+  en el agrupamiento.
+- **Limitación:** los informes «por cuenta»/riesgo requieren los campos opcionales
+  cuenta/preset.
+- **Limitación:** los informes con rango «todo» se limitan a 366 días.
+
 ## [0.1.51] - 2026-12-25
 
 ### Antes de actualizar
