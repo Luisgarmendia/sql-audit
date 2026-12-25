@@ -62,11 +62,15 @@ pub fn set(lang: Lang) {
     set_with_path(lang, path.as_deref());
 }
 
-fn set_with_path(lang: Lang, path: Option<&Path>) {
-    store(lang);
+fn persist_lang(lang: Lang, path: Option<&Path>) {
     if let Some(path) = path {
         let _ = save_lang(path, lang);
     }
+}
+
+fn set_with_path(lang: Lang, path: Option<&Path>) {
+    store(lang);
+    persist_lang(lang, path);
 }
 
 /// Parses `--lang <es|en>` or `--lang=<es|en>` from process args.
@@ -172,17 +176,24 @@ fn map_for(lang: Lang) -> &'static HashMap<&'static str, &'static str> {
     }
 }
 
-pub fn t(key: &str) -> &'static str {
-    let lang = current();
+fn t_in(lang: Lang, key: &str) -> &'static str {
     lookup_in(map_for(lang), map_for(lang.other()), key)
 }
 
-pub fn t_fmt(key: &str, args: &[(&str, &str)]) -> String {
-    let mut text = t(key).to_string();
+fn t_fmt_in(lang: Lang, key: &str, args: &[(&str, &str)]) -> String {
+    let mut text = t_in(lang, key).to_string();
     for (name, value) in args {
         text = text.replace(&format!("{{{name}}}"), value);
     }
     text
+}
+
+pub fn t(key: &str) -> &'static str {
+    t_in(current(), key)
+}
+
+pub fn t_fmt(key: &str, args: &[(&str, &str)]) -> String {
+    t_fmt_in(current(), key, args)
 }
 
 #[cfg(test)]
@@ -309,14 +320,17 @@ mod tests {
     }
 
     #[test]
-    fn set_updates_current_locale_and_persists_to_given_path() {
+    fn persist_and_set_keep_default_global_locale_and_write_given_path() {
         let _guard = locale_lock();
         let dir = TempDir::new("set-persists");
         let path = dir.path().join("prefs").join(LANG_FILE);
         store(Lang::Es);
-        set_with_path(Lang::En, Some(&path));
-        assert_eq!(current(), Lang::En);
+        persist_lang(Lang::En, Some(&path));
+        assert_eq!(current(), Lang::Es);
         assert_eq!(load_lang(&path), Some(Lang::En));
+        persist_lang(Lang::Es, Some(&path));
+        assert_eq!(current(), Lang::Es);
+        assert_eq!(load_lang(&path), Some(Lang::Es));
         set_with_path(Lang::Es, Some(&path));
         assert_eq!(current(), Lang::Es);
         assert_eq!(load_lang(&path), Some(Lang::Es));
@@ -334,20 +348,38 @@ mod tests {
     }
 
     #[test]
-    fn t_and_t_fmt_switch_locale_and_substitute_placeholders() {
-        let _guard = locale_lock();
-        store(Lang::Es);
+    fn t_and_t_fmt_resolve_locale_and_substitute_placeholders() {
+        assert_eq!(current(), Lang::Es);
         assert_eq!(t("app.settings.language_title"), "IDIOMA");
         assert_eq!(t("main.window_title"), "SQL Audit — Plano de control");
         assert_eq!(
             t_fmt("app.settings.language_current", &[("lang", "Español")]),
             "Idioma: Español"
         );
-        store(Lang::En);
-        assert_eq!(t("app.settings.language_title"), "LANGUAGE");
-        assert_eq!(t("main.window_title"), "SQL Audit — Control Plane");
+        assert_eq!(t_in(Lang::Es, "app.settings.language_title"), "IDIOMA");
         assert_eq!(
-            t_fmt("app.settings.language_current", &[("lang", "English")]),
+            t_in(Lang::Es, "main.window_title"),
+            "SQL Audit — Plano de control"
+        );
+        assert_eq!(t_in(Lang::En, "app.settings.language_title"), "LANGUAGE");
+        assert_eq!(
+            t_in(Lang::En, "main.window_title"),
+            "SQL Audit — Control Plane"
+        );
+        assert_eq!(
+            t_fmt_in(
+                Lang::Es,
+                "app.settings.language_current",
+                &[("lang", "Español")]
+            ),
+            "Idioma: Español"
+        );
+        assert_eq!(
+            t_fmt_in(
+                Lang::En,
+                "app.settings.language_current",
+                &[("lang", "English")]
+            ),
             "Language: English"
         );
     }
