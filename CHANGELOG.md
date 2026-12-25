@@ -5,6 +5,44 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
 ## [Sin publicar]
 
+## [0.1.55] - 2026-12-25
+
+### Antes de actualizar
+
+- Haga una copia de seguridad.
+- Actualice el servidor, el agente y las consolas; esta versión cambia los textos del agente, de las consolas y del servidor, y no trae migración de base de datos nueva (la última sigue siendo la 0042).
+- Cada consola elige su propio idioma; el servidor usa `SQLAUDIT_LANG` o el encabezado `Accept-Language` del cliente, con español por defecto.
+
+### Novedades
+
+- Versión en inglés (ES/EN) de la app de escritorio, de las consolas de terminal (`sqlaudit-tui`
+  y la consola del agente) y de los asistentes de configuración, con español por defecto e
+  inglés seleccionable desde la propia aplicación (Ajustes › Idioma en el escritorio,
+  Configuración en la consola del agente y `L` en `sqlaudit-tui`), que queda recordado.
+- Los textos generados por el servidor (salud, informes PDF/CSV, correos, prueba de SMTP,
+  plantillas y avisos de informes programados) siguen `SQLAUDIT_LANG` o el encabezado
+  `Accept-Language` del cliente, con español por defecto.
+- El idioma también se puede elegir con `--lang es|en`, `SQLAUDIT_LANG`, `LANGUAGE` (en
+  `agent.conf`) o `lang` (en `tui.conf`).
+
+### Mejoras
+
+- Las razones de riesgo de los informes del escritorio siguen el idioma de la interfaz;
+  también se tradujeron los tooltips de las ventanas y los registros de inicio.
+- Los mensajes del CLI y del servicio del agente (lanzadores, explicaciones de ACL y mensajes
+  del instalador y de la actualización) están disponibles en inglés.
+- La consola web envía `Accept-Language` con su idioma activo.
+- Nombres de ejemplo neutrales en la documentación y en las pruebas.
+
+### Correcciones
+
+- Los avisos de sesión no autorizada se reconocen en ambos idiomas en todas las vistas del
+  escritorio (la interfaz en inglés ya no interpreta mal los 401).
+- El aviso de los informes programados, los nombres predeterminados de las plantillas y los
+  marcadores de cambio de configuración respetan el idioma en lugar de quedar siempre en
+  español.
+- Una prueba ya no compite por el idioma global.
+
 ## [0.1.54] - 2026-12-25
 
 ### Antes de actualizar
