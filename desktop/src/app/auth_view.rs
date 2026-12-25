@@ -99,6 +99,7 @@ impl ControlPlane {
         self.archive = archive_view::ArchiveState::new();
         self.set_statement_draft(String::new());
         self.noise = noise_view::NoiseState::new();
+        self.integrity = integrity_view::IntegrityState::new();
         self.tables.reset_view();
         self.login.clear_password();
         match message {

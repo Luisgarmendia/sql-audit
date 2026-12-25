@@ -3744,6 +3744,204 @@ pub fn fetch_row_counts_script(
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// One integrity seal row of `GET /api/integrity/seals`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct IntegritySeal {
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub id: i64,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub instance_id: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub period_start: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub period_end: String,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub event_count: i64,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub prev_hash: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub hash: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub created_at: String,
+}
+
+/// Answer of `POST /api/integrity/seal`: how many periods were sealed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct IntegritySealCreated {
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub created: i64,
+}
+
+/// One mismatching period reported by `GET /api/integrity/verify`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct IntegrityMismatch {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub period_start: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub period_end: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub reason: String,
+}
+
+/// Answer of `GET /api/integrity/verify`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct IntegrityVerifyResult {
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub valid: bool,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub checked: i64,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub mismatches: Vec<IntegrityMismatch>,
+}
+
+/// One file row of `GET /api/integrity/reconciliation`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct IntegrityReconciliationRow {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub file_name: String,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub delivered: i64,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub stored: i64,
+    #[serde(default, deserialize_with = "null_as_diff_i64")]
+    pub difference: i64,
+}
+
+/// Summary block of `GET /api/integrity/reconciliation`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct IntegrityReconciliationSummary {
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub files: i64,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub delivered: i64,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub stored: i64,
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub ok: bool,
+}
+
+/// Answer of `GET /api/integrity/reconciliation`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct IntegrityReconciliation {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub instance_id: String,
+    #[serde(default)]
+    pub started_at: Option<String>,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub rows: Vec<IntegrityReconciliationRow>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub summary: IntegrityReconciliationSummary,
+}
+
+// Differences are signed; reuse the zero fallback for both signs and nulls.
+fn null_as_diff_i64<'de, D>(deserializer: D) -> Result<i64, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<i64>::deserialize(deserializer)?.unwrap_or(0))
+}
+
+pub fn integrity_seals_path(instance_id: &str) -> String {
+    format!(
+        "/api/integrity/seals?instance_id={}",
+        encode_query_value(instance_id)
+    )
+}
+
+pub fn integrity_reconciliation_path(instance_id: &str) -> String {
+    format!(
+        "/api/integrity/reconciliation?instance_id={}",
+        encode_query_value(instance_id)
+    )
+}
+
+pub fn integrity_verify_path(instance_id: &str, from: Option<&str>, to: Option<&str>) -> String {
+    let mut query = vec![format!("instance_id={}", encode_query_value(instance_id))];
+    push_param(&mut query, "from", from);
+    push_param(&mut query, "to", to);
+    path_with_query("/api/integrity/verify", query)
+}
+
+pub const INTEGRITY_SEAL_PATH: &str = "/api/integrity/seal";
+
+pub fn parse_integrity_seals(body: &[u8]) -> Result<Vec<IntegritySeal>, String> {
+    serde_json::from_slice(body)
+        .map_err(|err| format!("Respuesta de sellos de integridad no válida: {err}"))
+}
+
+pub fn parse_integrity_seal_created(body: &[u8]) -> Result<IntegritySealCreated, String> {
+    serde_json::from_slice(body)
+        .map_err(|err| format!("Respuesta de sellado de integridad no válida: {err}"))
+}
+
+pub fn parse_integrity_verify(body: &[u8]) -> Result<IntegrityVerifyResult, String> {
+    serde_json::from_slice(body)
+        .map_err(|err| format!("Respuesta de verificación de integridad no válida: {err}"))
+}
+
+pub fn parse_integrity_reconciliation(body: &[u8]) -> Result<IntegrityReconciliation, String> {
+    serde_json::from_slice(body)
+        .map_err(|err| format!("Respuesta de reconciliación de integridad no válida: {err}"))
+}
+
+/// `GET /api/integrity/seals?instance_id=<id>` (viewer readable).
+pub fn fetch_integrity_seals(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    instance_id: &str,
+) -> Result<Vec<IntegritySeal>, String> {
+    let path = integrity_seals_path(instance_id);
+    let bytes = send_request(base, token, tls, "GET", &path, None, ACTION_TIMEOUT)?;
+    parse_integrity_seals(&bytes)
+}
+
+/// `POST /api/integrity/seal` with `{"instance_id": "<id>"}` (admin only).
+pub fn seal_integrity_now(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    instance_id: &str,
+) -> Result<IntegritySealCreated, String> {
+    let body = json!({ "instance_id": instance_id });
+    let bytes = send_request(
+        base,
+        token,
+        tls,
+        "POST",
+        INTEGRITY_SEAL_PATH,
+        Some(&body),
+        ACTION_TIMEOUT,
+    )?;
+    parse_integrity_seal_created(&bytes)
+}
+
+/// `GET /api/integrity/verify?instance_id=<id>&from=&to=` (viewer readable).
+pub fn fetch_integrity_verify(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    instance_id: &str,
+    from: Option<&str>,
+    to: Option<&str>,
+) -> Result<IntegrityVerifyResult, String> {
+    let path = integrity_verify_path(instance_id, from, to);
+    let bytes = send_request(base, token, tls, "GET", &path, None, ACTION_TIMEOUT)?;
+    parse_integrity_verify(&bytes)
+}
+
+/// `GET /api/integrity/reconciliation?instance_id=<id>` (viewer readable).
+pub fn fetch_integrity_reconciliation(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    instance_id: &str,
+) -> Result<IntegrityReconciliation, String> {
+    let path = integrity_reconciliation_path(instance_id);
+    let bytes = send_request(base, token, tls, "GET", &path, None, ACTION_TIMEOUT)?;
+    parse_integrity_reconciliation(&bytes)
+}
+
 pub fn fetch_events(
     base: &str,
     token: &str,
@@ -9645,5 +9843,217 @@ mod v051_api_tests {
         assert_eq!(page.items.len(), 1);
         assert_eq!(page.total, 2);
         assert!(page.truncated);
+    }
+}
+
+#[cfg(test)]
+mod integrity_api_tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    fn request_complete(request: &[u8]) -> bool {
+        let text = String::from_utf8_lossy(request);
+        let Some((head, body)) = text.split_once("\r\n\r\n") else {
+            return false;
+        };
+        let length = head
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())?
+            })
+            .unwrap_or(0);
+        body.len() >= length
+    }
+
+    fn serve(
+        answers: Vec<(u16, &'static str)>,
+    ) -> (String, std::thread::JoinHandle<Vec<(String, String)>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for (code, body) in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut buf = [0u8; 4096];
+                let mut n = stream.read(&mut buf).unwrap();
+                while !request_complete(&buf[..n]) {
+                    let more = stream.read(&mut buf[n..]).unwrap();
+                    if more == 0 {
+                        break;
+                    }
+                    n += more;
+                }
+                let text = String::from_utf8_lossy(&buf[..n]).to_string();
+                let head = text.split("\r\n\r\n").next().unwrap_or("");
+                let line = head.lines().next().unwrap_or("").to_string();
+                let sent_body = text
+                    .split_once("\r\n\r\n")
+                    .map(|(_, body)| body.to_string())
+                    .unwrap_or_default();
+                seen.push((line, sent_body));
+                let response = format!(
+                    "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+            seen
+        });
+        (format!("http://127.0.0.1:{port}"), handle)
+    }
+
+    #[test]
+    fn integrity_paths_encode_instance_and_range() {
+        assert_eq!(
+            integrity_seals_path("sql 01"),
+            "/api/integrity/seals?instance_id=sql%2001"
+        );
+        assert_eq!(
+            integrity_reconciliation_path("sql 01"),
+            "/api/integrity/reconciliation?instance_id=sql%2001"
+        );
+        assert_eq!(
+            integrity_verify_path("sql-01", None, None),
+            "/api/integrity/verify?instance_id=sql-01"
+        );
+        assert_eq!(
+            integrity_verify_path(
+                "sql-01",
+                Some("2026-03-05T10:00:00Z"),
+                Some("2026-03-05T12:00:00Z")
+            ),
+            "/api/integrity/verify?instance_id=sql-01&from=2026-03-05T10%3A00%3A00Z&to=2026-03-05T12%3A00%3A00Z"
+        );
+        assert_eq!(INTEGRITY_SEAL_PATH, "/api/integrity/seal");
+    }
+
+    #[test]
+    fn integrity_parsers_read_exact_contracts_and_tolerate_missing_fields() {
+        let seals = parse_integrity_seals(
+            br#"[{"id":1,"instance_id":"sql-01","period_start":"2026-03-05T10:00:00Z",
+                "period_end":"2026-03-05T11:00:00Z","event_count":7,
+                "prev_hash":"0000","hash":"abcd","created_at":"2026-03-05T11:00:02Z"},
+               {"id":2,"instance_id":"sql-01","period_start":"2026-03-05T11:00:00Z",
+                "period_end":"2026-03-05T12:00:00Z","event_count":0,
+                "prev_hash":"abcd","hash":"ef01","created_at":"2026-03-05T12:00:01Z"}]"#,
+        )
+        .unwrap();
+        assert_eq!(seals.len(), 2);
+        assert_eq!(seals[0].id, 1);
+        assert_eq!(seals[0].event_count, 7);
+        assert_eq!(seals[1].prev_hash, "abcd");
+        let sparse = parse_integrity_seals(br#"[{}]"#).unwrap();
+        assert_eq!(sparse[0], IntegritySeal::default());
+
+        let created = parse_integrity_seal_created(br#"{"created":3}"#).unwrap();
+        assert_eq!(created.created, 3);
+        assert_eq!(parse_integrity_seal_created(br#"{}"#).unwrap().created, 0);
+
+        let verify = parse_integrity_verify(
+            br#"{"valid":false,"checked":2,"mismatches":[{"period_start":"2026-03-05T10:00:00Z","period_end":"2026-03-05T11:00:00Z","reason":"hash_mismatch"}]}"#,
+        )
+        .unwrap();
+        assert!(!verify.valid);
+        assert_eq!(verify.checked, 2);
+        assert_eq!(verify.mismatches.len(), 1);
+        assert_eq!(verify.mismatches[0].reason, "hash_mismatch");
+        let valid =
+            parse_integrity_verify(br#"{"valid":true,"checked":0,"mismatches":[]}"#).unwrap();
+        assert!(valid.valid);
+        assert!(valid.mismatches.is_empty());
+
+        let recon = parse_integrity_reconciliation(
+            br#"{"instance_id":"sql-01","started_at":"2026-03-05T08:00:00Z",
+                "rows":[{"file_name":"audit1.sqlaudit","delivered":10,"stored":8,"difference":-2}],
+                "summary":{"files":1,"delivered":10,"stored":8,"ok":false}}"#,
+        )
+        .unwrap();
+        assert_eq!(recon.instance_id, "sql-01");
+        assert_eq!(recon.started_at.as_deref(), Some("2026-03-05T08:00:00Z"));
+        assert_eq!(recon.rows[0].difference, -2);
+        assert!(!recon.summary.ok);
+        let empty = parse_integrity_reconciliation(br#"{"instance_id":"i"}"#).unwrap();
+        assert!(empty.rows.is_empty());
+        assert_eq!(empty.summary.files, 0);
+        assert!(parse_integrity_verify(br#"{"valid":"x"}"#).is_err());
+        assert!(parse_integrity_seals(br#"{}"#).is_err());
+    }
+
+    #[test]
+    fn integrity_requests_use_the_expected_verbs_paths_and_body() {
+        let tls = TlsConfig::default();
+        let seals_body = r#"[{"id":1,"instance_id":"sql 01","period_start":"2026-03-05T10:00:00Z","period_end":"2026-03-05T11:00:00Z","event_count":1,"prev_hash":"p","hash":"h","created_at":"2026-03-05T11:00:01Z"}]"#;
+        let (base, server) = serve(vec![(200, seals_body)]);
+        let seals = fetch_integrity_seals(&base, "tok", &tls, "sql 01").unwrap();
+        assert_eq!(seals[0].hash, "h");
+        assert_eq!(
+            server.join().unwrap()[0].0,
+            "GET /api/integrity/seals?instance_id=sql%2001 HTTP/1.1"
+        );
+
+        let (base, server) = serve(vec![(200, r#"{"created":2}"#)]);
+        let created = seal_integrity_now(&base, "tok", &tls, "sql 01").unwrap();
+        assert_eq!(created.created, 2);
+        let seen = server.join().unwrap();
+        assert_eq!(seen[0].0, "POST /api/integrity/seal HTTP/1.1");
+        let body: Value = serde_json::from_str(&seen[0].1).unwrap();
+        assert_eq!(body, json!({"instance_id": "sql 01"}));
+
+        let (base, server) = serve(vec![(200, r#"{"valid":true,"checked":1,"mismatches":[]}"#)]);
+        let verify = fetch_integrity_verify(
+            &base,
+            "tok",
+            &tls,
+            "sql-01",
+            Some("2026-03-05T10:00:00Z"),
+            Some("2026-03-05T11:00:00Z"),
+        )
+        .unwrap();
+        assert!(verify.valid);
+        assert_eq!(
+            server.join().unwrap()[0].0,
+            "GET /api/integrity/verify?instance_id=sql-01&from=2026-03-05T10%3A00%3A00Z&to=2026-03-05T11%3A00%3A00Z HTTP/1.1"
+        );
+
+        let (base, server) = serve(vec![(
+            200,
+            r#"{"instance_id":"sql-01","started_at":null,"rows":[],"summary":{"files":0,"delivered":0,"stored":0,"ok":true}}"#,
+        )]);
+        let recon = fetch_integrity_reconciliation(&base, "tok", &tls, "sql-01").unwrap();
+        assert!(recon.summary.ok);
+        assert_eq!(
+            server.join().unwrap()[0].0,
+            "GET /api/integrity/reconciliation?instance_id=sql-01 HTTP/1.1"
+        );
+    }
+
+    #[test]
+    fn integrity_requests_map_unauthorized_forbidden_and_server_errors() {
+        let tls = TlsConfig::default();
+        let (base, server) = serve(vec![(401, r#"{"error":"unauthorized"}"#)]);
+        let err = fetch_integrity_seals(&base, "tok", &tls, "sql-01").unwrap_err();
+        assert_eq!(err, UNAUTHORIZED_MESSAGE);
+        assert_eq!(server.join().unwrap().len(), 1);
+
+        let (base, server) = serve(vec![(403, r#"{"error":"forbidden"}"#)]);
+        let err = seal_integrity_now(&base, "tok", &tls, "sql-01").unwrap_err();
+        assert_eq!(err, crate::auth::VIEWER_HINT);
+        assert_eq!(server.join().unwrap().len(), 1);
+
+        let (base, server) = serve(vec![(500, r#"{"error":"boom"}"#)]);
+        let err = fetch_integrity_verify(&base, "tok", &tls, "sql-01", None, None).unwrap_err();
+        assert!(err.contains("HTTP 500"), "{err}");
+        assert!(err.contains("boom"), "{err}");
+        assert_eq!(server.join().unwrap().len(), 1);
+
+        let (base, server) = serve(vec![(403, r#"{"error":"forbidden"}"#)]);
+        let err = fetch_integrity_reconciliation(&base, "tok", &tls, "sql-01").unwrap_err();
+        assert_eq!(err, crate::auth::VIEWER_HINT);
+        assert_eq!(server.join().unwrap().len(), 1);
     }
 }

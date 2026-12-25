@@ -34,7 +34,16 @@ const CHART_COLUMN_ICON: &str = concat!(
     r#"<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg>"#
 );
 
-const EXTRA_ICONS: &[(&str, &str)] = &[("icons/chart-column.svg", CHART_COLUMN_ICON)];
+const EXTRA_ICONS: &[(&str, &str)] = &[
+    ("icons/chart-column.svg", CHART_COLUMN_ICON),
+    ("icons/shield-check.svg", SHIELD_CHECK_ICON),
+];
+
+/// Shield icon of the Integridad view, embedded here for the same reason.
+const SHIELD_CHECK_ICON: &str = concat!(
+    r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">"#,
+    r#"<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>"#
+);
 
 const ICONS: &[(&str, &str)] = icon_files![
     "layout-dashboard",
@@ -86,6 +95,7 @@ pub fn view_icon(view: View) -> &'static str {
         View::Settings => "icons/settings.svg",
         View::Reports => "icons/chart-column.svg",
         View::Timeline => "icons/scroll-text.svg",
+        View::Integridad => "icons/shield-check.svg",
     }
 }
 
@@ -235,6 +245,7 @@ mod tests {
             let body = String::from_utf8(body.into_owned()).unwrap();
             assert!(body.contains("<svg"), "{path} for {view:?}");
         }
+        assert_eq!(view_icon(View::Integridad), "icons/shield-check.svg");
         for path in [COLLAPSE_ICON, EXPAND_ICON, UPDATE_ICON] {
             assert!(Assets.load(path).unwrap().is_some(), "{path}");
         }

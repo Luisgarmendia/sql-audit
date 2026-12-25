@@ -43,6 +43,7 @@ mod health_detail;
 mod health_view;
 mod incident_view;
 mod instance_help;
+mod integrity_view;
 mod ldap_view;
 mod logs_view;
 mod noise_view;
@@ -124,6 +125,8 @@ pub enum View {
     Reports,
     /// Cross-instance timeline of an account or client IP (0.1.51).
     Timeline,
+    /// Integrity seals, verification and on-demand sealing.
+    Integridad,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -257,6 +260,7 @@ enum Picker {
     LogLimit,
     ReportInstance,
     TimelineInstance,
+    IntegrityInstance,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -278,6 +282,7 @@ enum PickerValue {
     LogLimit(usize),
     ReportInstance(Option<String>),
     TimelineInstance(Option<String>),
+    IntegrityInstance(Option<String>),
 }
 
 #[derive(Clone, Debug)]
@@ -318,6 +323,7 @@ fn picker_id(picker: Picker) -> String {
         Picker::LogLimit => "log-limit".to_string(),
         Picker::ReportInstance => "report-instance".to_string(),
         Picker::TimelineInstance => "timeline-instance".to_string(),
+        Picker::IntegrityInstance => "integrity-instance".to_string(),
     }
 }
 
@@ -1655,7 +1661,7 @@ enum PendingSave {
 }
 
 impl View {
-    pub const ALL: [View; 11] = [
+    pub const ALL: [View; 12] = [
         View::Dashboard,
         View::Audit,
         View::Instances,
@@ -1667,6 +1673,7 @@ impl View {
         View::Settings,
         View::Reports,
         View::Timeline,
+        View::Integridad,
     ];
 
     pub fn index(self) -> usize {
@@ -1683,6 +1690,7 @@ impl View {
             View::Logs => 9,
             View::Reports => 10,
             View::Timeline => 11,
+            View::Integridad => 12,
         }
     }
 
@@ -1699,6 +1707,7 @@ impl View {
             View::Logs => "Registros de agentes",
             View::Reports => "Informes",
             View::Timeline => "Línea de tiempo",
+            View::Integridad => "Integridad",
         }
     }
 
@@ -2061,7 +2070,7 @@ pub struct ControlPlane {
     notes_panel: Option<notes_view::NotesPanel>,
     installer_save: InstallerSaveState,
     agent_updates: HashMap<String, AgentUpdateState>,
-    selected: [usize; 12],
+    selected: [usize; 13],
     expanded_event: Option<String>,
     event_detail: Option<EventDetailState>,
     detail_scroll: ScrollHandle,
@@ -2081,7 +2090,7 @@ pub struct ControlPlane {
     field_drag: Option<FieldId>,
     dropdown: dropdown::Dropdown<Picker>,
     focus_handle: FocusHandle,
-    scroll: [ScrollHandle; 12],
+    scroll: [ScrollHandle; 13],
     fetch_generation: u64,
     dashboard: Option<Dashboard>,
     dashboard_range: DashRange,
@@ -2122,6 +2131,7 @@ pub struct ControlPlane {
     noise: noise_view::NoiseState,
     logs: logs_view::LogsState,
     reports: reports_view::ReportsState,
+    integrity: integrity_view::IntegrityState,
     tables: tables_view::TablesState,
     scripts: Option<scripts_view::ScriptsState>,
     revoke_form: Option<certificates::RevokeForm>,
@@ -2186,7 +2196,7 @@ impl ControlPlane {
             notes_panel: None,
             installer_save: InstallerSaveState::default(),
             agent_updates: HashMap::new(),
-            selected: [0; 12],
+            selected: [0; 13],
             expanded_event: None,
             event_detail: None,
             detail_scroll: ScrollHandle::new(),
@@ -2242,6 +2252,7 @@ impl ControlPlane {
             noise: noise_view::NoiseState::new(),
             logs: logs_view::LogsState::new(),
             reports: reports_view::ReportsState::new(),
+            integrity: integrity_view::IntegrityState::new(),
             tables: tables_view::TablesState::new(),
             scripts: None,
             revoke_form: None,
@@ -2312,8 +2323,8 @@ impl ControlPlane {
         .detach();
     }
 
-    /// Fetches the dashboard in the background; only the visible Dashboard
-    /// view needs it, so other views never call this.
+    /// Fetches the dashboard in the background; the Dashboard and Integridad
+    /// views need it, so other views never call this.
     fn refresh_dashboard(&mut self, cx: &mut Context<Self>) {
         self.dashboard_generation = self.dashboard_generation.wrapping_add(1);
         let generation = self.dashboard_generation;
@@ -2787,6 +2798,9 @@ impl ControlPlane {
         if self.view == View::Reports {
             self.refresh_reports(cx);
         }
+        if self.view == View::Integridad {
+            self.refresh_integrity(cx);
+        }
         if self.view == View::Timeline && self.timeline.has_scope() {
             self.refresh_timeline(cx);
         }
@@ -2984,6 +2998,7 @@ impl ControlPlane {
 
     fn clamp_selections(&mut self) {
         let incident_count = self.incident_count();
+        let integrity_count = self.integrity.seals.as_ref().map_or(0, Vec::len);
         let counts = match &self.snapshot {
             Some(snapshot) => [
                 0,
@@ -2997,8 +3012,10 @@ impl ControlPlane {
                 0,
                 self.logs.items().len(),
                 self.reports.row_count(),
+                0,
+                integrity_count,
             ],
-            None => [0; 11],
+            None => [0; 13],
         };
         for (slot, count) in self.selected.iter_mut().zip(counts) {
             *slot = (*slot).min(count.saturating_sub(1));
@@ -3034,12 +3051,16 @@ impl ControlPlane {
         if self.view == View::Logs {
             return self.logs.items().len();
         }
+        if self.view == View::Integridad {
+            return self.integrity.seals.as_ref().map_or(0, Vec::len);
+        }
         let Some(snapshot) = &self.snapshot else {
             return 0;
         };
         match self.view {
             View::Dashboard | View::Noise | View::Settings | View::Logs => 0,
             View::Reports => self.reports.row_count(),
+            View::Integridad => self.integrity.seals.as_ref().map_or(0, Vec::len),
             View::Audit => snapshot.events.items.len(),
             View::Timeline => self
                 .timeline
@@ -3177,7 +3198,8 @@ impl ControlPlane {
             | View::Noise
             | View::Settings
             | View::Logs
-            | View::Reports => self.select_row(view, index, cx),
+            | View::Reports
+            | View::Integridad => self.select_row(view, index, cx),
             View::Timeline => {
                 self.timeline.selected = index;
                 self.activate_timeline_row(index, cx);
@@ -3257,7 +3279,12 @@ impl ControlPlane {
             }
             View::Reports => self.activate_report_row(cx),
             View::Timeline => self.activate_timeline_selection(cx),
-            View::Dashboard | View::Alarms | View::Noise | View::Settings | View::Logs => {}
+            View::Dashboard
+            | View::Alarms
+            | View::Noise
+            | View::Settings
+            | View::Logs
+            | View::Integridad => {}
         }
     }
 
@@ -3444,6 +3471,7 @@ impl ControlPlane {
                 }
             },
             AttentionAction::Settings => self.set_view(View::Settings, cx),
+            AttentionAction::Integrity { instance_id } => self.open_integrity(instance_id, cx),
         }
     }
 
@@ -3594,7 +3622,7 @@ impl ControlPlane {
             self.label_focused = false;
             self.statement_focused = false;
             self.dropdown.close();
-            self.selected = [0; 12];
+            self.selected = [0; 13];
             self.filters_changed(cx);
         }
     }
@@ -3677,6 +3705,9 @@ impl ControlPlane {
             }
             if view == View::Reports {
                 self.refresh_reports(cx);
+            }
+            if view == View::Integridad {
+                self.refresh_integrity(cx);
             }
             if view == View::Timeline && self.timeline.has_scope() {
                 self.refresh_timeline(cx);
@@ -3805,6 +3836,10 @@ impl ControlPlane {
                     PickerValue::TimelineInstance,
                 )
             }
+            Picker::IntegrityInstance => integrity_view::integrity_instance_options(
+                self.integrity.instance.as_ref(),
+                self.snapshot.as_ref(),
+            ),
         }
     }
 
@@ -3908,6 +3943,9 @@ impl ControlPlane {
             Picker::ReportInstance => PickerValue::ReportInstance(self.reports.instance.clone()),
             Picker::TimelineInstance => {
                 PickerValue::TimelineInstance(self.timeline.instance.clone())
+            }
+            Picker::IntegrityInstance => {
+                PickerValue::IntegrityInstance(self.integrity.instance.clone())
             }
         }
     }
@@ -4103,6 +4141,10 @@ impl ControlPlane {
                 self.set_timeline_instance(instance, cx);
                 return;
             }
+            (Picker::IntegrityInstance, PickerValue::IntegrityInstance(instance)) => {
+                self.set_integrity_instance(instance, cx);
+                return;
+            }
             _ => {
                 cx.notify();
                 return;
@@ -4258,6 +4300,9 @@ impl ControlPlane {
             return;
         }
         if self.view == View::Reports && self.reports_key(event, cx) {
+            return;
+        }
+        if self.view == View::Integridad && self.integrity_key(event, cx) {
             return;
         }
         if self.view == View::Timeline {
@@ -6171,6 +6216,8 @@ impl ControlPlane {
             container = container.child(self.render_logs(now, cx));
         } else if self.view == View::Reports {
             container = container.child(self.render_reports(now, cx));
+        } else if self.view == View::Integridad {
+            container = container.child(self.render_integrity(now, cx));
         } else if let Some(error) = &self.error {
             container = container.child(render_error_state(error));
         } else if let Some(snapshot) = &self.snapshot {
@@ -6186,6 +6233,7 @@ impl ControlPlane {
                 View::Logs => self.render_logs(now, cx),
                 View::Reports => self.render_reports(now, cx),
                 View::Timeline => self.render_timeline(now, cx),
+                View::Integridad => self.render_integrity(now, cx),
             });
         } else {
             container = container.child(render_loading_state(&self.api_base));
@@ -8413,6 +8461,9 @@ impl ControlPlane {
             View::Timeline => {
                 "escribir cuenta o IP · Enter buscar · Tab campo · j/k fila · Enter detalle · i instancia · t rango · Av/RePág página · r actualizar · F2 tema · q salir"
             }
+            View::Integridad => {
+                "i instancia · s sellar (admin) · v verificar · r actualizar · j/k fila · F2 tema · 1-9 vistas · Ctrl+B panel · q salir"
+            }
         }
     }
 
@@ -8453,6 +8504,8 @@ impl ControlPlane {
             format!("{} · {row}", self.logs.status_line())
         } else if self.view == View::Reports {
             format!("{} · {row}", self.reports.status_line())
+        } else if self.view == View::Integridad {
+            format!("{} · {row}", self.integrity.status_line())
         } else if self.view == View::Databases {
             format!(
                 "{} · {row}",
@@ -10792,6 +10845,7 @@ fn attention_code_label(code: &str) -> String {
 enum AttentionAction {
     Agents { instance_id: Option<String> },
     Settings,
+    Integrity { instance_id: Option<String> },
 }
 
 impl AttentionAction {
@@ -10799,24 +10853,29 @@ impl AttentionAction {
         match self {
             AttentionAction::Agents { .. } => "Abrir Agentes ›",
             AttentionAction::Settings => "Abrir Ajustes ›",
+            AttentionAction::Integrity { .. } => "Abrir Integridad ›",
         }
     }
 }
 
 fn attention_action(item: &DashboardAttentionItem) -> Option<AttentionAction> {
+    let instance_id = item
+        .instance_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
     match item.kind.trim() {
-        "agent" => Some(AttentionAction::Agents {
-            instance_id: item
-                .instance_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_string),
-        }),
+        "agent" => Some(AttentionAction::Agents { instance_id }),
         // Settings already hosts the channels and delivery history sections.
         "delivery" => Some(AttentionAction::Settings),
-        // Integrity, baseline and unknown kinds have no desktop destination yet.
-        _ => None,
+        "integrity" => Some(AttentionAction::Integrity { instance_id }),
+        _ => match item.code.trim() {
+            "integrity_missing_hours" | "integrity_invalid" => {
+                Some(AttentionAction::Integrity { instance_id })
+            }
+            _ => None,
+        },
     }
 }
 
@@ -13421,6 +13480,9 @@ mod tests {
         assert_eq!(View::from_shortcut("6"), Some(View::Logs));
         assert_eq!(View::from_shortcut("9"), Some(View::Settings));
         assert_eq!(View::Reports.shortcut(), "");
+        assert_eq!(View::Integridad.shortcut(), "");
+        assert_eq!(View::Integridad.index(), 12);
+        assert_eq!(View::ALL.len(), 12);
     }
 
     #[test]
@@ -14740,25 +14802,32 @@ mod tests {
         )
         .unwrap();
         let actions = attention_actionable(&dashboard);
-        assert_eq!(actions.len(), 2, "non-actionable rows are skipped");
+        assert_eq!(actions.len(), 3, "non-actionable rows are skipped");
+        assert_eq!(actions[0], AttentionAction::Integrity { instance_id: None });
         assert_eq!(
-            actions[0],
+            actions[1],
             AttentionAction::Agents {
                 instance_id: Some("sql-01".to_string())
             }
         );
-        assert_eq!(actions[1], AttentionAction::Settings);
+        assert_eq!(actions[2], AttentionAction::Settings);
         assert!(matches!(
             attention_activation(&dashboard, 0),
+            Some(DashboardRowAction::Attention(AttentionAction::Integrity {
+                instance_id: None
+            }))
+        ));
+        assert!(matches!(
+            attention_activation(&dashboard, 1),
             Some(DashboardRowAction::Attention(AttentionAction::Agents {
                 instance_id: Some(ref id)
             })) if id == "sql-01"
         ));
         assert!(matches!(
-            attention_activation(&dashboard, 1),
+            attention_activation(&dashboard, 2),
             Some(DashboardRowAction::Attention(AttentionAction::Settings))
         ));
-        assert!(attention_activation(&dashboard, 2).is_none());
+        assert!(attention_activation(&dashboard, 3).is_none());
 
         // A delivery-only dashboard activates Settings from the first row.
         let delivery: Dashboard = serde_json::from_str(
@@ -14885,7 +14954,10 @@ mod tests {
         assert_eq!(view.rows[1].label, "Cadena de integridad inválida");
         assert_eq!(view.rows[1].instance, None);
         assert_eq!(view.rows[1].meta, "× 1");
-        assert_eq!(view.rows[1].action, None);
+        assert_eq!(
+            view.rows[1].action,
+            Some(AttentionAction::Integrity { instance_id: None })
+        );
         assert_eq!(view.rows[2].label, "Cambios en la línea base");
         assert_eq!(view.rows[2].severity, AttentionSeverity::Info);
         assert_eq!(view.rows[2].meta, "× 4 · hace 30 min");
@@ -15030,9 +15102,18 @@ mod tests {
             attention_action(&item("delivery", None)),
             Some(AttentionAction::Settings)
         );
-        // Integrity, baseline and unknown kinds have no desktop destination
-        // yet: they render as plain information, never a dead keybinding.
-        assert_eq!(attention_action(&item("integrity", Some("sql-01"))), None);
+        assert_eq!(
+            attention_action(&item("integrity", Some("sql-01"))),
+            Some(AttentionAction::Integrity {
+                instance_id: Some("sql-01".to_string())
+            })
+        );
+        assert_eq!(
+            attention_action(&item("integrity", None)),
+            Some(AttentionAction::Integrity { instance_id: None })
+        );
+        // Baseline and unknown kinds have no desktop destination yet: they
+        // render as plain information, never a dead keybinding.
         assert_eq!(attention_action(&item("baseline", None)), None);
         assert_eq!(attention_action(&item("", None)), None);
         assert_eq!(
@@ -15040,6 +15121,10 @@ mod tests {
             "Abrir Agentes ›"
         );
         assert_eq!(AttentionAction::Settings.label(), "Abrir Ajustes ›");
+        assert_eq!(
+            AttentionAction::Integrity { instance_id: None }.label(),
+            "Abrir Integridad ›"
+        );
     }
 
     fn sample_alarm_rule() -> api::AlarmRule {
