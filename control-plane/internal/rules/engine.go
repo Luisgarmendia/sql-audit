@@ -121,24 +121,37 @@ func (e *Engine) evaluateRule(ctx context.Context, r store.AlarmRule, now time.T
 			continue
 		}
 		breaching[g.Key] = true
-		displayCount := g.Count
-		if r.RowsOver != nil {
-			// The incident lists linked access events, never batch rows; its
-			// event count follows that view.
-			c, err := e.store.RelatedEventCount(ctx, r, g.Key, now.Add(-window), now)
-			if err != nil {
-				errs = append(errs, err)
-				continue
-			}
-			displayCount = c
-		}
 		if inc, ok := byKey[g.Key]; ok {
+			displayCount := g.Count
+			if r.RowsOver != nil {
+				// Count through the same incident range and view as the
+				// related-events list so event_count never drifts while active.
+				from, to := store.IncidentRange(inc, r, now)
+				sc := store.IncidentScope{Rule: r, IncidentID: inc.ID, GroupKey: inc.GroupKey, From: from, To: to}
+				_, total, err := e.store.IncidentEvents(ctx, sc, 1, 0)
+				if err != nil {
+					errs = append(errs, err)
+					continue
+				}
+				displayCount = total
+			}
 			if err := e.store.UpdateIncident(ctx, inc.ID, displayCount, g.LastEventAt); err != nil {
 				errs = append(errs, err)
 			} else if err := e.cover(ctx, matching, inc.ID, g.Key, now.Add(-window), now); err != nil {
 				errs = append(errs, err)
 			}
 			continue
+		}
+		displayCount := g.Count
+		if r.RowsOver != nil {
+			// On open opened_at is now, so the incident range equals the
+			// sliding window; the count comes from the same linked view.
+			c, err := e.store.RelatedEventCount(ctx, r, g.Key, now.Add(-window), now)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			displayCount = c
 		}
 		inc, err := e.store.OpenIncident(ctx, r.ID, g.Key, displayCount, now, g.LastEventAt)
 		if err != nil {
