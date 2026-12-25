@@ -517,9 +517,13 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   `drift_unknown` (warn, "Sin permiso para verificar la configuración": the agent could not
   read the catalog). An agent that never sent spec state has no drift reason. `health` also
   has `followed_coverage[]` (`instance`, `database`, `schema`, `table`, `covered_by_spec`):
-  per followed table of the agent's instance, whether an enabled platform database
-  specification audits the table (OBJECT) or its schema (SCHEMA); empty while the agent has
-  not reported its specifications. Drift counts in `GET /api/overview` `agents_health` too.
+  per followed object (table or procedure; `table` carries the object name) of the agent's
+  instance, `covered_by_spec` is `true` when at least one stored event of that instance,
+  database and object (`schema.name`, case-insensitive) at or after the follow `created_at`
+  exists (the same rule as the API status `covered`), and `false` while `pending`. It no
+  longer depends on a platform database audit specification and is reported for every
+  followed object of the instance, even when the agent never sent spec state; the field
+  name is kept for compatibility. Drift counts in `GET /api/overview` `agents_health` too.
   Rules and thresholds: `docs/features/agents/README.md`.
 - **Remote actions.** `POST /api/agents/{id}/orders` (admin) with
   `{"action":"restart"}` or `{"action":"read_inventory"}` (no other value, no free
@@ -983,11 +987,10 @@ non-negative integer`). Rows older than 30 days are purged by the retention job.
 
 | Method | Path | Access | Handler |
 |---|---|---|---|
-| GET | `/api/inventories/databases` | read-only | `handler.go:198` → `tables.go:135` `handleInventoryDatabases` |
-| GET | `/api/inventories/tables` | read-only | `handler.go:199` → `tables.go:154` `handleInventoryTables` |
-| GET, POST, DELETE | `/api/followed-tables` | read-only | `handler.go:200` → `tables.go:205` `handleFollowedTables` |
-| GET | `/api/followed-tables/summary` | read-only | `handler.go:201` → `tables.go:299` `handleFollowedTablesSummary` |
-| GET | `/api/followed-tables/script` | admin | `handler.go:202` → `tables.go:339` `handleFollowedTablesScript` |
+| GET | `/api/inventories/databases` | read-only | `handler.go:301` → `tables.go:162` `handleInventoryDatabases` |
+| GET | `/api/inventories/tables` | read-only | `handler.go:302` → `tables.go:187` `handleInventoryTables` |
+| GET, POST, DELETE | `/api/followed-tables` | read-only | `handler.go:303` → `tables.go:238` `handleFollowedTables` |
+| GET | `/api/followed-tables/summary` | read-only | `handler.go:304` → `tables.go:348` `handleFollowedTablesSummary` |
 
 - **Inventories.** `GET /api/inventories/databases` returns
   `{"items": [{"instance_id", "database_name", "tables", "columns", "updated_at", "status", "reported_at"}]}`
@@ -1001,26 +1004,38 @@ non-negative integer`). Rows older than 30 days are purged by the retention job.
   `{"items": [{"schema_name", "table_name", "columns", "followed"}], "total": n}`
   (`tables.go:handleInventoryTables`); columns carry `name`, `ordinal`, `data_type`,
   `nullable`, `is_computed`, `sensitivity_label`,
-  `sensitivity_information_type`, `sensitivity_rank`.
-- **Followed tables.** `GET` returns `{"items": [...]}` with items
-  `instance_id`, `database_name`, `schema_name`, `table_name`, `actions`,
-  `label`, `created_at`, `updated_at`, `status`, `last_event_at`,
-  `events_since_followed` (`tables.go:77`). `POST` takes those four key fields
-  plus `actions` and `label`; 400
+  `sensitivity_information_type`, `sensitivity_rank`; `followed` is `null` or the
+  followed-table summary with `object_type` (`tables.go:57`).
+- **Followed objects (tables and procedures).** `GET` returns `{"items": [...]}`
+  with items `instance_id`, `database_name`, `schema_name`, `table_name` (the
+  object name; table name or procedure name), `object_type` (`table` or
+  `procedure`), `actions`, `label`, `created_at`, `updated_at`, `status`,
+  `last_event_at`, `events_since_followed` (`tables.go:79`). `POST` takes the
+  four key fields plus optional `object_type` (default `table`), `label` and
+  `actions`; `actions` is accepted for compatibility but ignored and not
+  required. Errors: 400
   `instance_id, database_name, schema_name and table_name are required`,
-  400 `invalid action`, 400 `label must be at most 64 characters`, 404
-  `table not found in inventory` (`tables.go:handleCreateFollowedTable`). `DELETE` takes the four
-  key fields as query parameters, answers `{"deleted": true}` or 404
-  `followed table not found` (`tables.go:278`).
+  400 `object_type must be table or procedure`, 400
+  `label must be at most 64 characters`, 404 `table not found in inventory`.
+  For `object_type=table` the table must exist in the stored inventory (else 404);
+  for `object_type=procedure` no inventory check is done, only valid identifiers:
+  `database_name`, `schema_name` and `table_name` are rejected with 400
+  `<field> must not be empty`, `<field> is longer than 128 bytes`,
+  `<field> contains control characters` or `<field> must not contain ]`
+  (`tables.go:handleCreateFollowedTable`). `DELETE` takes the four key fields as
+  query parameters, answers `{"deleted": true}` or 404
+  `followed table not found` (`tables.go:327`). Following is only a platform
+  bookmark: the events come from the general server audit the agent ingests.
 - **Summary.** Query `instance_id`, `database_name`, `schema_name`,
-  `table_name` (all required) and `range` (default 24h, validated by
+  `table_name` (all required; the object name works for tables and procedures)
+  and `range` (default 24h, validated by
   `store.ValidTableSummaryRange`; bad values are 400
   `range must be 1h, 24h, 7d, 30d or all`). Response: `range`, `events`,
-  `last_event_at`, `by_action`, `by_principal` (`tables.go:91`).
-- **Script.** Query `instance_id`, `database_name`; 404
-  `no followed tables` when none are followed, 404 `instance not found`, and
-  the generated T-SQL is served as `text/plain; charset=utf-8` with
-  `Cache-Control: no-store` (`tables.go:handleFollowedTablesScript`).
+  `last_event_at`, `by_action`, `by_principal` (`tables.go:94`); `by_action`
+  shows `EXECUTE` etc. for a followed procedure.
+- **No table audit script.** The former `GET /api/followed-tables/script`
+  route is removed and answers 404 `not found`; there is no per-table database
+  audit specification.
 
 ### Management reports
 

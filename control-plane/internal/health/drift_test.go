@@ -274,3 +274,22 @@ func TestDriftPasswordChangeGroup(t *testing.T) {
 		})
 	}
 }
+
+func TestFollowedCoverageComesFromStoredEvents(t *testing.T) {
+	followed := []store.FollowedTable{
+		{InstanceID: "i1", DatabaseName: "db", SchemaName: "dbo", TableName: "orders",
+			ObjectType: store.FollowedObjectTable, Status: store.FollowedStatusCovered},
+		{InstanceID: "i1", DatabaseName: "db", SchemaName: "dbo", TableName: "sp_orders",
+			ObjectType: store.FollowedObjectProcedure, Status: store.FollowedStatusPending},
+		{InstanceID: "i2", DatabaseName: "db", SchemaName: "sales", TableName: "customers",
+			ObjectType: store.FollowedObjectTable, Status: store.FollowedStatusCovered},
+	}
+	want := []health.TableCoverage{
+		{Instance: "i1", Database: "db", Schema: "dbo", Table: "orders", CoveredBySpec: true},
+		{Instance: "i1", Database: "db", Schema: "dbo", Table: "sp_orders", CoveredBySpec: false},
+		{Instance: "i2", Database: "db", Schema: "sales", Table: "customers", CoveredBySpec: true},
+	}
+	if got := health.FollowedCoverage(followed); !slices.Equal(got, want) {
+		t.Fatalf("FollowedCoverage = %+v, want %+v", got, want)
+	}
+}

@@ -10,7 +10,6 @@ sources:
   - control-plane/internal/api/tables.go
   - control-plane/internal/api/auth.go
   - control-plane/internal/api/factory.go
-  - control-plane/internal/factory/table_script.go
   - control-plane/internal/factory/scripts.go
   - web/src/lib/DatabasesView.svelte
   - web/src/lib/TablePanel.svelte
@@ -146,7 +145,7 @@ sequenceDiagram
   (`1h`, `24h`, `7d`, `30d`, `all`, `web/src/lib/constants.js:74`); `TablePanel`
   defaults to `24h` (`range = $state("24h")`).
 
-## Following a table
+## Following a table or procedure
 
 ```mermaid
 sequenceDiagram
@@ -156,20 +155,22 @@ sequenceDiagram
     participant API as api/tables.go
     participant ST as Store
 
-    U->>W: Follow or edit a table
-    W->>API: POST /api/followed-tables {four names, actions, label}
+    U->>W: Follow or edit a table or procedure
+    W->>API: POST /api/followed-tables {four names, object_type?, label?}
     alt a key field is missing
         API-->>W: 400 instance_id, database_name, schema_name and table_name are required
-    else empty or unknown action
-        API-->>W: 400 invalid action
+    else object_type is neither table nor procedure
+        API-->>W: 400 object_type must be table or procedure
     else label over 64 code points
         API-->>W: 400 label must be at most 64 characters
-    else table not in inventory
+    else invalid identifier on a procedure (empty, >128 bytes, control char or ])
+        API-->>W: 400 <field> ...
+    else table not in inventory (object_type=table)
         API-->>W: 404 table not found in inventory
     else
         API->>ST: UpsertFollowedTable (ON CONFLICT keeps created_at)
         ST-->>API: FollowedTable with coverage
-        API-->>W: 200 followed row
+        API-->>W: 200 followed row with object_type
         W->>API: GET /api/inventories/tables (refresh, preserve list)
     end
     U->>W: Unfollow
@@ -184,101 +185,48 @@ sequenceDiagram
 ```
 
 - `handleCreateFollowedTable` trims the label and validates it by Unicode code
-  points, normalizes the actions through `store.NormalizeFollowedActions`, and
-  checks the table with `InventoryTableExists` before the upsert
-  (`control-plane/internal/api/tables.go:231-276`).
-- The upsert preserves `created_at` (`ON CONFLICT` updates only `actions`,
-  `label`, `updated_at`, `control-plane/internal/store/followed.go:114-166`),
-  so editing actions or label does not reset coverage.
+  points, defaults `object_type` to `table`, rejects any other kind, validates
+  `database_name`, `schema_name` and `table_name` as identifiers for procedures
+  and checks the table with `InventoryTableExists` only when
+  `object_type = table` (`control-plane/internal/api/tables.go:264`).
+- `actions` is accepted for compatibility, ignored and not required: it no
+  longer drives any SQL Server audit. The store keeps the `actions` column for
+  rows created before v0.1.47; an update without actions keeps the stored
+  ones.
+- The upsert preserves `created_at` (`ON CONFLICT` updates `object_type`,
+  `label`, `updated_at` and `actions` only when provided,
+  `control-plane/internal/store/followed.go:UpsertFollowedTable`), so editing a
+  follow does not reset coverage.
 - `POST` and `DELETE` are admin-only although the route is `accessReadOnly`:
   the viewer predicate accepts `GET` only (`control-plane/internal/api/auth.go:49`).
   A rejected request changes no row; the API tests assert the stored row keeps
-  its label, actions and `updated_at` (`control-plane/internal/api/tables_test.go`).
-- The form defaults to all four actions when the table is not followed yet and
-  to the stored actions when it is (`openFollowForm`).
+  its label, kind and `updated_at` (`control-plane/internal/api/tables_test.go`).
+- Following writes nothing to SQL Server: there is no per-table database audit
+  specification and no `GET /api/followed-tables/script` route (it answers 404
+  `not found`).
 
-## Generating the table audit script
+## Where the events come from
 
-```mermaid
-sequenceDiagram
-    autonumber
-    actor U as Admin
-    participant W as DatabasesView.svelte
-    participant API as api/tables.go
-    participant F as factory
-    participant ST as Store
-    participant SQL as SQL Server
+Following an object is a platform bookmark: no DATABASE AUDIT SPECIFICATION is
+created and no per-table setup runs. Coverage and the summary count the stored
+events of the instance's general server audit:
 
-    U->>W: Download script for the selected database
-    W->>API: GET /api/followed-tables/script?instance_id&database_name
-    API->>ST: ListFollowedTablesForDatabase
-    alt no followed tables
-        API-->>W: 404 no followed tables
-    else
-        API->>ST: GetInstance
-        alt instance missing
-            API-->>W: 404 instance not found
-        end
-        API->>F: GenerateTableAuditScript(instance, database, targets, now)
-        alt validation error
-            F-->>API: ValidationError
-            API-->>W: 400 <validation message>
-        else
-            F-->>API: T-SQL
-            API-->>W: 200 text/plain; charset=utf-8, Cache-Control no-store
-        end
-    end
-    W->>W: download the blob
-    U->>SQL: run the script
-    SQL->>SQL: USE [database]; DB_ID mismatch THROW 50003
-    SQL->>SQL: @audit_guid from sys.server_audits SqlAuditPlatform; NULL THROW 50004
-    SQL->>SQL: sqlaudit_tables bound to another audit THROW 50005
-    SQL->>SQL: OBJECT_ID for every wanted table; missing THROW 50006
-    alt no specification bound to the audit
-        SQL->>SQL: CREATE DATABASE AUDIT SPECIFICATION [sqlaudit_tables]<br/>FOR SERVER AUDIT [SqlAuditPlatform] ... WITH (STATE = ON)
-    else specification exists
-        SQL->>SQL: build one additive ALTER for the missing actions
-        SQL->>SQL: pause if enabled, ALTER, re-enable
-        SQL->>SQL: on error re-enable then THROW
-    end
-```
-
-- `handleFollowedTablesScript` is admin-only (`accessAdmin`,
-  `control-plane/internal/api/handler.go:202`). It requires `instance_id` and
-  `database_name` (400), answers 404 `no followed tables` or 404
-  `instance not found`, and returns the script as `text/plain; charset=utf-8`
-  with `Cache-Control: no-store` (`tables.go:339-387`).
-- `GenerateTableAuditScript` validates the database, schema and table names
-  with `checkIdentifier` (non-empty, at most 128 bytes, no control characters,
-  no `]`) and the actions against `SELECT`, `INSERT`, `UPDATE`, `DELETE`; an
-  empty table list is `at least one followed table is required`
-  (`control-plane/internal/factory/table_script.go:59-110`).
-- The script is **additive**: removing a follow or an action never removes a
-  SQL Server rule (header comment, `table_script.go`). It inserts wanted
-  `(schema, table, action)` rows into `@wanted` in chunks of 1,000, the SQL
-  Server limit for one `INSERT ... VALUES`.
-- It targets the database audit specification bound to the server audit
-  `SqlAuditPlatform`, whatever its name: when `sqlaudit_tables` exists but is
-  not bound to this audit the script throws, and when a specification is
-  already bound (including `SqlAuditPlatform_DB` from the `database-spec`
-  script) it adds to that one instead of creating `sqlaudit_tables`
-  (`control-plane/internal/factory/table_script.go:tableSpecName`,
-  `control-plane/internal/factory/scripts.go:dbSpecName`).
-  > Inferred: the lookup `SELECT @spec_id = ..., @spec_name = ... FROM
-  > sys.database_audit_specifications WHERE audit_guid = @audit_guid` has no
-  > `TOP` or `ORDER BY`; if several specifications were bound to the same
-  > audit, T-SQL would assign from each row and keep the last one, so which
-  > specification is reused would not be deterministic.
-- The `server-audit` script must have created and enabled `SqlAuditPlatform`
-  first; the instance script catalog is served by
-  `GET /api/instances/{id}/scripts` and
-  `GET /api/instances/{id}/scripts/{name}` (`control-plane/internal/api/factory.go:handleScripts`),
-  documented in [the HTTP API](../../api/http.md).
-- The guards run in the same batch as the audit changes, so a failed `USE`
-  cannot be followed by DDL (`TestTableAuditScriptProtectsTargetAndReusesBoundSpec`,
-  `control-plane/internal/factory/scripts_test.go`). Exact `THROW` messages:
-  `Cannot use the requested database. No audit changes made.` (50003),
-  `Server audit is missing or not visible. Check the server-audit script and permissions.`
-  (50004), `The requested specification name is bound to another server audit.`
-  (50005), `Followed tables are missing or not visible. No audit changes made.`
-  (50006).
+- The server audit `SqlAuditPlatform` is created by the `server-audit` script
+  and the instance's `server-spec` script adds the action groups of its
+  categories (`docs/features/instances-and-certificates/flows.md`).
+- DML (`SELECT`, `INSERT`, `UPDATE`, `DELETE`) and procedure `EXECUTE` come from
+  `SCHEMA_OBJECT_ACCESS_GROUP`, which is in the `dml` category; DDL on the table
+  (`CREATE_TABLE`, `ALTER_TABLE`, `DROP_TABLE`, index and statistics DDL) comes
+  from `SCHEMA_OBJECT_CHANGE_GROUP`, which is in the `ddl` category.
+- Without the `dml` category in the instance configuration, DML and `EXECUTE`
+  are only visible when the instance audits them by another route; the UI shows
+  a notice naming the missing category (`dml` or `ddl`). `GET
+  /api/followed-tables/summary` still counts every stored event whose
+  `object_name` matches `schema.object`.
+- **Official limits** (Microsoft Learn, SQL Server Audit Action Groups and
+  Actions, and the SQL Server 2022 live check of v0.1.47): a server audit
+  specification records schema access in every database and cannot filter by
+  table; `TRUNCATE TABLE` is not listed as an audit action; index and
+  statistics DDL may be reported with the index or statistics object instead of
+  the table, so those events may not match the table's `schema.table` object
+  name.

@@ -37,9 +37,9 @@ type agentHealthResponse struct {
 	Reasons    []healthReasonResponse `json:"reasons"`
 	Audits     []auditHealthResponse  `json:"audits"`
 	ReportedAt *string                `json:"reported_at"`
-	// FollowedCoverage tells, per followed table of the agent's instance, whether
-	// a platform database audit specification covers it. Empty while the agent
-	// has not reported its specifications (coverage unknown).
+	// FollowedCoverage tells, per followed object (table or procedure) of the
+	// agent's instance, whether at least one stored event covers it since it was
+	// followed. covered_by_spec keeps its historical field name.
 	FollowedCoverage []followedCoverageResponse `json:"followed_coverage"`
 }
 
@@ -59,8 +59,8 @@ type driftInputs struct {
 }
 
 // loadDriftInputs reads the reported specifications and the instance
-// categories; withFollowed also reads the followed tables (only the agents
-// list shows coverage).
+// categories; withFollowed also reads the followed objects with their event
+// coverage (only the agents list shows coverage).
 func (s *server) loadDriftInputs(ctx context.Context, withFollowed bool) (*driftInputs, error) {
 	specs, err := s.store.ListAgentSpecState(ctx)
 	if err != nil {
@@ -71,8 +71,8 @@ func (s *server) loadDriftInputs(ctx context.Context, withFollowed bool) (*drift
 		return nil, err
 	}
 	in := &driftInputs{specs: specs, categories: cats, followed: map[string][]store.FollowedTable{}}
-	if withFollowed && len(specs) > 0 {
-		all, err := s.store.ListFollowedTableKeys(ctx)
+	if withFollowed {
+		all, err := s.store.ListFollowedTables(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -100,11 +100,9 @@ func agentHealth(a store.Agent, audits []store.AuditHealth, now time.Time, in *d
 
 		FollowedCoverage: []followedCoverageResponse{},
 	}
-	if spec != nil && spec.State.ConfigErrorCode == nil && spec.State.ConfigErrorMessage == nil && !spec.State.Truncated {
-		for _, c := range health.FollowedCoverage(spec.State, in.followed[a.InstanceID]) {
-			out.FollowedCoverage = append(out.FollowedCoverage, followedCoverageResponse{
-				Instance: c.Instance, Database: c.Database, Schema: c.Schema, Table: c.Table, CoveredBySpec: c.CoveredBySpec})
-		}
+	for _, c := range health.FollowedCoverage(in.followed[a.InstanceID]) {
+		out.FollowedCoverage = append(out.FollowedCoverage, followedCoverageResponse{
+			Instance: c.Instance, Database: c.Database, Schema: c.Schema, Table: c.Table, CoveredBySpec: c.CoveredBySpec})
 	}
 	for _, r := range res.Reasons {
 		out.Reasons = append(out.Reasons, healthReasonResponse{Code: r.Code, Message: r.Message, Path: r.Path})

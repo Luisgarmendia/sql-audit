@@ -32,6 +32,7 @@ type followedCoverageRowJSON struct {
 	DatabaseName        string   `json:"database_name"`
 	SchemaName          string   `json:"schema_name"`
 	TableName           string   `json:"table_name"`
+	ObjectType          string   `json:"object_type"`
 	Actions             []string `json:"actions"`
 	Label               string   `json:"label"`
 	CreatedAt           string   `json:"created_at"`
@@ -65,6 +66,7 @@ func TestFollowedTableCoverageAPI(t *testing.T) {
 		Items []struct {
 			TableName string `json:"table_name"`
 			Followed  *struct {
+				ObjectType          string   `json:"object_type"`
 				Status              string   `json:"status"`
 				LastEventAt         *string  `json:"last_event_at"`
 				EventsSinceFollowed int64    `json:"events_since_followed"`
@@ -120,7 +122,7 @@ func TestFollowedTableCoverageAPI(t *testing.T) {
 	}
 	postRow := decodeJSON[followedCoverageRowJSON](t, w.Body.Bytes())
 	if postRow.Status != "pending" || postRow.LastEventAt != nil || postRow.EventsSinceFollowed != 0 ||
-		postRow.SchemaName != "dbo" || postRow.TableName != "Pedidos" {
+		postRow.SchemaName != "dbo" || postRow.TableName != "Pedidos" || postRow.ObjectType != "table" {
 		t.Fatalf("post followed row = %+v", postRow)
 	}
 
@@ -153,7 +155,7 @@ func TestFollowedTableCoverageAPI(t *testing.T) {
 	}
 	fc := inv.Items[0].Followed
 	if fc.Status != "covered" || fc.LastEventAt == nil || *fc.LastEventAt != wantLast || fc.EventsSinceFollowed != 2 ||
-		!reflect.DeepEqual(fc.Actions, []string{"SELECT"}) {
+		fc.ObjectType != "table" || len(fc.Actions) != 0 {
 		t.Fatalf("inventory covered followed = %+v", fc)
 	}
 	fp := inv.Items[1].Followed
@@ -334,4 +336,89 @@ func TestFollowedTablesSummaryAPI(t *testing.T) {
 			t.Fatalf("viewer summary = %d %s, want 200", w.Code, w.Body)
 		}
 	})
+}
+
+func TestFollowedProcedureCoverageAndSummaryAPI(t *testing.T) {
+	e := newTablesEnv(t)
+	at := time.Date(2026, 8, 1, 9, 0, 0, 0, time.UTC)
+	// The procedure is not in any inventory snapshot: following it only
+	// requires valid identifiers.
+	e.seedEvent(t, "pre", "inst1", "orders", "dbo.sp_orders", "EXECUTE", "old", at.Add(-time.Minute), 1)
+	body := `{"instance_id":"inst1","database_name":"orders","schema_name":"dbo","table_name":"sp_orders","object_type":"procedure","label":"execs"}`
+	w := e.do("POST", "/api/followed-tables", body)
+	if w.Code != http.StatusOK {
+		t.Fatalf("follow procedure = %d %s", w.Code, w.Body)
+	}
+	postRow := decodeJSON[followedCoverageRowJSON](t, w.Body.Bytes())
+	if postRow.ObjectType != "procedure" || postRow.TableName != "sp_orders" || postRow.Status != "pending" ||
+		postRow.EventsSinceFollowed != 0 || len(postRow.Actions) != 0 || postRow.Label != "execs" {
+		t.Fatalf("followed procedure = %+v", postRow)
+	}
+
+	// Rejected kind leaves the stored row unchanged.
+	w = e.do("POST", "/api/followed-tables",
+		`{"instance_id":"inst1","database_name":"orders","schema_name":"dbo","table_name":"sp_orders","object_type":"view","label":"broken"}`)
+	if w.Code != http.StatusBadRequest || errorMessage(t, w.Body.Bytes()) != "object_type must be table or procedure" {
+		t.Fatalf("invalid kind = %d %s", w.Code, w.Body)
+	}
+
+	e.seedEvent(t, "exec1", "inst1", "orders", "dbo.sp_orders", "EXECUTE", "sa", at, 2)
+	e.seedEvent(t, "exec2", "inst1", "orders", "dbo.SP_ORDERS", "EXECUTE", "sa", at.Add(10*time.Second), 3)
+	e.seedEvent(t, "alter", "inst1", "orders", "dbo.sp_orders", "ALTER_PROCEDURE", "ddl", at.Add(20*time.Second), 4)
+	e.seedEvent(t, "other", "inst1", "orders", "dbo.sp_orders_v2", "EXECUTE", "sa", at.Add(30*time.Second), 5)
+
+	w = e.do("GET", "/api/followed-tables", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("list = %d %s", w.Code, w.Body)
+	}
+	list := decodeJSON[followedCoverageListJSON](t, w.Body.Bytes())
+	if len(list.Items) != 1 {
+		t.Fatalf("list = %+v", list.Items)
+	}
+	row := list.Items[0]
+	wantLast := at.Add(20 * time.Second).UTC().Format(time.RFC3339Nano)
+	if row.ObjectType != "procedure" || row.Label != "execs" || row.Status != "covered" ||
+		row.LastEventAt == nil || *row.LastEventAt != wantLast || row.EventsSinceFollowed != 3 {
+		t.Fatalf("procedure coverage = %+v, want covered by EXECUTE/ALTER_PROCEDURE events", row)
+	}
+
+	e.clock = at.Add(time.Minute)
+	target := "/api/followed-tables/summary?" + url.Values{
+		"instance_id": {"inst1"}, "database_name": {"orders"},
+		"schema_name": {"dbo"}, "table_name": {"sp_orders"}, "range": {"24h"},
+	}.Encode()
+	w = e.do("GET", target, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("summary = %d %s", w.Code, w.Body)
+	}
+	summary := decodeJSON[tableSummaryJSON](t, w.Body.Bytes())
+	if summary.Events != 4 || summary.LastEventAt == nil || *summary.LastEventAt != wantLast {
+		t.Fatalf("procedure summary = %+v, want 4 events (pre + 2 EXECUTE + ALTER_PROCEDURE)", summary)
+	}
+	type pair struct {
+		key   string
+		count int64
+	}
+	var actions, prins []pair
+	for _, a := range summary.ByAction {
+		actions = append(actions, pair{a.Action, a.Count})
+	}
+	for _, p := range summary.ByPrincipal {
+		prins = append(prins, pair{p.Principal, p.Count})
+	}
+	wantActions := []pair{{"EXECUTE", 3}, {"ALTER_PROCEDURE", 1}}
+	wantPrins := []pair{{"sa", 2}, {"ddl", 1}, {"old", 1}}
+	if !reflect.DeepEqual(actions, wantActions) || !reflect.DeepEqual(prins, wantPrins) {
+		t.Fatalf("summary actions=%+v prins=%+v, want %+v %+v", actions, prins, wantActions, wantPrins)
+	}
+
+	q := url.Values{"instance_id": {"inst1"}, "database_name": {"orders"}, "schema_name": {"dbo"}, "table_name": {"sp_orders"}}
+	if w := e.do("DELETE", "/api/followed-tables?"+q.Encode(), ""); w.Code != http.StatusOK ||
+		strings.TrimSpace(w.Body.String()) != `{"deleted":true}` {
+		t.Fatalf("delete procedure = %d %s", w.Code, w.Body)
+	}
+	w = e.do("GET", "/api/followed-tables", "")
+	if list = decodeJSON[followedCoverageListJSON](t, w.Body.Bytes()); len(list.Items) != 0 {
+		t.Fatalf("procedure still listed after delete: %+v", list.Items)
+	}
 }

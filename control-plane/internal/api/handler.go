@@ -43,7 +43,6 @@ type Store interface {
 	ListAgentSpecState(ctx context.Context) (map[string]store.SpecState, error)
 	ListInstanceCategories(ctx context.Context) (map[string]string, error)
 	InstancesWithRowCounts(ctx context.Context) (map[string]bool, error)
-	ListFollowedTableKeys(ctx context.Context) ([]store.FollowedTable, error)
 	GetAgent(ctx context.Context, agentID string) (store.Agent, error)
 	SetAgentUpdateTarget(ctx context.Context, agentID, target string) error
 	ClearAgentUpdateTarget(ctx context.Context, agentID string) error
@@ -303,7 +302,6 @@ func (s *server) routes() []route {
 		{"/api/inventories/tables", s.handleInventoryTables, accessReadOnly},
 		{"/api/followed-tables", s.handleFollowedTables, accessReadOnly},
 		{"/api/followed-tables/summary", s.handleFollowedTablesSummary, accessReadOnly},
-		{"/api/followed-tables/script", s.handleFollowedTablesScript, accessAdmin},
 		{"/api/agents", s.handleAgents, accessReadOnly},
 		{"/api/agents/", s.handleAgentSub, accessAgentSub},
 		{"/api/logs", s.handleLogs, accessReadOnly},

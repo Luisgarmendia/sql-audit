@@ -23,7 +23,6 @@ var routePolicy = map[string]struct{ public, viewerGET, viewerPOST bool }{
 	"/api/inventories/tables":          {viewerGET: true},
 	"/api/followed-tables":             {viewerGET: true},
 	"/api/followed-tables/summary":     {viewerGET: true},
-	"/api/followed-tables/script":      {},
 	"/api/agents":                      {viewerGET: true},
 	"/api/agents/":                     {},
 	"/api/logs":                        {viewerGET: true},
@@ -103,25 +102,12 @@ func TestEveryRouteHasReviewedPolicy(t *testing.T) {
 	}
 }
 
-func TestFollowedTablesScriptRouteIsAdminOnly(t *testing.T) {
+func TestFollowedTablesScriptRouteRemoved(t *testing.T) {
 	s := &server{}
-	found := false
 	for _, rt := range s.routes() {
-		if rt.pattern != "/api/followed-tables/script" {
-			continue
+		if rt.pattern == "/api/followed-tables/script" {
+			t.Fatal("removed script route /api/followed-tables/script is still registered")
 		}
-		found = true
-		if rt.access.public {
-			t.Fatal("script route must not be public")
-		}
-		for _, m := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
-			if rt.access.viewer != nil && rt.access.viewer(httptest.NewRequest(m, "/api/followed-tables/script", nil)) {
-				t.Errorf("viewer %s on script route must be denied", m)
-			}
-		}
-	}
-	if !found {
-		t.Fatal("route /api/followed-tables/script is not registered")
 	}
 }
 

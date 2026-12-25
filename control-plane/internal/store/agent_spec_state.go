@@ -111,26 +111,3 @@ func (s *Store) ListInstanceCategories(ctx context.Context) (map[string]string, 
 	}
 	return out, nil
 }
-
-// ListFollowedTableKeys returns every followed table with only its four-name
-// key set (no event coverage counts, so it is cheap enough for polling reads).
-func (s *Store) ListFollowedTableKeys(ctx context.Context) ([]FollowedTable, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT instance_id, database_name, schema_name, table_name
-		FROM followed_tables ORDER BY instance_id, database_name, schema_name, table_name`)
-	if err != nil {
-		return nil, fmt.Errorf("list followed table keys: %w", err)
-	}
-	defer rows.Close()
-	var out []FollowedTable
-	for rows.Next() {
-		var f FollowedTable
-		if err := rows.Scan(&f.InstanceID, &f.DatabaseName, &f.SchemaName, &f.TableName); err != nil {
-			return nil, fmt.Errorf("scan followed table key: %w", err)
-		}
-		out = append(out, f)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate followed table keys: %w", err)
-	}
-	return out, nil
-}
