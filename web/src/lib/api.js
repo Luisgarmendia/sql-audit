@@ -1,5 +1,5 @@
 import { auth, clearToken, getToken } from "./auth.svelte.js";
-import { t } from "./i18n.svelte.js";
+import { getLocale, t } from "./i18n.svelte.js";
 import { parseContentDispositionFilename } from "./update.js";
 
 export const EXPIRED_MESSAGE = "Session expired or token rejected";
@@ -30,7 +30,11 @@ export class ApiError extends Error {
 
 function authHeaders(token, extra = {}) {
   const override = token !== undefined;
-  return { ...extra, Authorization: "Bearer " + (override ? token : getToken()) };
+  return {
+    "Accept-Language": getLocale(),
+    ...extra,
+    Authorization: "Bearer " + (override ? token : getToken()),
+  };
 }
 
 async function failFrom(res, token) {

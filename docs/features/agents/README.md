@@ -181,8 +181,9 @@ see `docs/api/http.md`.
 The agent health views (`web/src/lib/agentHealth.js`, `AgentsTable.svelte`,
 `HealthCard.svelte`) know `exclusions_degraded` (warn), `coverage_at_risk`
 (warn) and `coverage_exceeded` (critical). Each reason shows its localized
-title (ES/EN) followed by the server message when present (Spanish by default;
-the web console sends no `Accept-Language`, so it follows `SQLAUDIT_LANG`),
+title (ES/EN) followed by the server message when present (the web console's
+API client sends its active locale as `Accept-Language: es|en`, so the server
+message follows the interface language),
 which carries the hours for coverage and the rule count, cause and retry time
 for degraded exclusions; without a message the descriptor title alone is shown. Every reason
 remains listed in the agent details and the most severe one is used by the
