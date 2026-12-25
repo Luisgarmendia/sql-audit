@@ -21,6 +21,9 @@ use crate::renewal::{
     validate_renewal_response, RenewalError, RENEWAL_TIMEOUT,
 };
 use crate::sqlserver::SqlConnection;
+use crate::sqlserver_baseline::{
+    read_baseline_snapshot, send_baseline_snapshot, BaselineSendOutcome, BASELINE_INTERVAL,
+};
 use crate::sqlserver_inventory::{
     batch_inventory, read_all_inventories, INVENTORY_BATCH_TABLES, INVENTORY_INTERVAL,
     INVENTORY_TIMEOUT,
@@ -333,6 +336,17 @@ struct InventoryReporter {
 }
 
 #[derive(Debug, Default)]
+struct BaselineState {
+    unimplemented_logged: AtomicBool,
+}
+
+#[derive(Debug, Clone)]
+struct BaselineReporter {
+    connection: SqlConnection,
+    state: Arc<BaselineState>,
+}
+
+#[derive(Debug, Default)]
 struct RenewalState {
     unimplemented_logged: AtomicBool,
     next_check: Mutex<Option<tokio::time::Instant>>,
@@ -374,6 +388,7 @@ pub struct Reporter {
     exclusions: SharedExclusions,
     categories: SharedCategories,
     inventory: Option<InventoryReporter>,
+    baseline: Option<BaselineReporter>,
     renewal: Arc<RenewalState>,
     heartbeat_observer: Option<HeartbeatObserver>,
     audit_health: Option<AuditHealthProvider>,
@@ -407,6 +422,7 @@ impl Reporter {
             exclusions: SharedExclusions::default(),
             categories: SharedCategories::default(),
             inventory: None,
+            baseline: None,
             renewal: Arc::new(RenewalState::default()),
             heartbeat_observer: None,
             audit_health: None,
@@ -485,6 +501,17 @@ impl Reporter {
         self
     }
 
+    /// Sends read-only SQL Server baseline snapshots over this reporter's mTLS
+    /// connection after the first config/heartbeat cycle and every 6 hours.
+    #[must_use]
+    pub fn with_baseline(mut self, connection: SqlConnection) -> Self {
+        self.baseline = Some(BaselineReporter {
+            connection,
+            state: Arc::new(BaselineState::default()),
+        });
+        self
+    }
+
     /// Sends read-only SQL Server table-inventory snapshots over this reporter's
     /// mTLS connection after the first config/heartbeat cycle and every 6 hours.
     #[must_use]
@@ -550,6 +577,41 @@ impl Reporter {
                 );
                 DEFAULT_REFRESH
             }
+        }
+    }
+
+    /// Reads and sends a read-only server baseline snapshot. A read failure is
+    /// logged and retried on the next 6-hour cycle; a send failure or an
+    /// `Unimplemented` control plane never interrupts event delivery.
+    async fn report_baseline(&self, client: &mut AuditServiceClient<Channel>) {
+        let Some(baseline) = self.baseline.as_ref() else {
+            return;
+        };
+        let groups = match read_baseline_snapshot(&baseline.connection).await {
+            Ok(groups) => groups,
+            Err(error) => {
+                tracing::warn!(
+                    instance_id = %self.cfg.instance_id,
+                    error = %error,
+                    "baseline read failed; will retry next cycle"
+                );
+                return;
+            }
+        };
+        let outcome = send_baseline_snapshot(
+            client,
+            &self.cfg.instance_id,
+            &groups,
+            &baseline.state.unimplemented_logged,
+        )
+        .await;
+        if let BaselineSendOutcome::Sent { items, batches } = outcome {
+            tracing::debug!(
+                instance_id = %self.cfg.instance_id,
+                batches,
+                items,
+                "baseline reported"
+            );
         }
     }
 
@@ -990,12 +1052,18 @@ impl Reporter {
     pub async fn run(&self, mut shutdown: watch::Receiver<bool>) {
         let mut backoff = Backoff::new(self.cfg.backoff_initial, self.cfg.backoff_max);
         let mut last_inventory = None;
+        let mut last_baseline = None;
         loop {
             if *shutdown.borrow() {
                 return;
             }
             let result = self
-                .session(&mut shutdown, &mut backoff, &mut last_inventory)
+                .session(
+                    &mut shutdown,
+                    &mut backoff,
+                    &mut last_inventory,
+                    &mut last_baseline,
+                )
                 .await;
             if let Some(logs) = &self.logs {
                 logs.set_connected(false);
@@ -1023,6 +1091,7 @@ impl Reporter {
         shutdown: &mut watch::Receiver<bool>,
         backoff: &mut Backoff,
         last_inventory: &mut Option<tokio::time::Instant>,
+        last_baseline: &mut Option<tokio::time::Instant>,
     ) -> Result<(), ClientError> {
         let mut client = self.connect().await?;
         if let Some(logs) = &self.logs {
@@ -1057,6 +1126,16 @@ impl Reporter {
                 if due {
                     *last_inventory = Some(tokio::time::Instant::now());
                     self.report_inventory(&mut client).await;
+                }
+            }
+            if self.baseline.is_some() {
+                let due = match last_baseline.as_ref() {
+                    None => true,
+                    Some(at) => at.elapsed() >= BASELINE_INTERVAL,
+                };
+                if due {
+                    *last_baseline = Some(tokio::time::Instant::now());
+                    self.report_baseline(&mut client).await;
                 }
             }
             if logs_supported

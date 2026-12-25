@@ -18,6 +18,7 @@ mod renewal;
 mod secret;
 mod source;
 mod sqlserver;
+mod sqlserver_baseline;
 mod sqlserver_cursor;
 mod sqlserver_files;
 mod sqlserver_inventory;
@@ -77,6 +78,13 @@ pub use source::{Source, SourceError};
 pub use sqlserver::{
     check_sql_server, AuditFiles, Peek, Secret, SqlAuth, SqlCheck, SqlConnection, SqlServerConfig,
     SqlServerSource,
+};
+pub use sqlserver_baseline::{
+    batch_baseline, database_items, database_principal_items, login_items, permission_items,
+    role_items, send_baseline_snapshot, server_config_items, BaselineError, BaselineGroup,
+    BaselineSendOutcome, ConfigRow, DatabasePrincipalRow, DatabaseRow, LoginRow, PermissionRow,
+    RoleMemberRow, BASELINE_BATCH_ITEMS, BASELINE_INTERVAL, BASELINE_MAX_ITEMS,
+    BASELINE_MAX_KEY_BYTES, BASELINE_MAX_VALUE_BYTES, BASELINE_TIMEOUT,
 };
 pub use sqlserver_cursor::{initial_cursor, Cursor, Position, StartFrom};
 pub use sqlserver_inventory::{

@@ -60,7 +60,9 @@ The shared wire contract is documented in [the gRPC audit API](../../api/grpc-au
   for exclusion rules every 60 s (`ingest.go:configRefreshSeconds`, clamped by
   `agent/crates/agent-core/src/exclusions.rs:clamp_refresh`), a 6-hourly
   inventory snapshot
-  (`agent/crates/agent-core/src/sqlserver_inventory.rs:INVENTORY_INTERVAL`) and
+  (`agent/crates/agent-core/src/sqlserver_inventory.rs:INVENTORY_INTERVAL`),
+  a baseline snapshot at startup and every 6 hours
+  (`agent/crates/agent-core/src/sqlserver_baseline.rs:BASELINE_INTERVAL`) and
   certificate renewal when 30 days or less remain
   (`agent/crates/agent-core/src/renewal.rs:RENEWAL_WINDOW`).
 
@@ -101,12 +103,13 @@ flowchart TB
             cur[("Cursor file<br/>audit-buffer.dat.cursor")]
             rep["Reporter"]
             inv["Inventory reader"]
+            base["Baseline reader"]
             ren["Renewal module"]
         end
     end
     subgraph cphost["Control-plane host"]
         srv["ingest.Server"]
-        rpc["ReportEvents · ReportInventory<br/>FetchConfig · Heartbeat<br/>RenewCertificate"]
+        rpc["ReportEvents · ReportInventory · ReportBaseline<br/>FetchConfig · Heartbeat<br/>RenewCertificate"]
         st[("Store (SQLite)")]
         ca["Internal CA"]
     end
@@ -122,6 +125,8 @@ flowchart TB
     rep --> ren
     rep -.->|"every 6 h"| inv
     inv -->|"read-only"| sql
+    rep -.->|"startup + every 6 h"| base
+    base -->|"read-only"| sql
 ```
 
 | Component | Responsibility | Code |
@@ -131,9 +136,10 @@ flowchart TB
 | Normalizer | `action_id` / `class_type` mapping, field promotion, statement truncation | `agent/crates/agent-core/src/sqlserver_map.rs` |
 | `DiskBuffer` / `AsyncBuffer` | Durable FIFO with fsync, atomic ack, torn-tail recovery and backpressure | `agent/crates/agent-core/src/buffer.rs` |
 | Cursor | Persisted read position and per-instance sequence counter | `agent/crates/agent-core/src/sqlserver_cursor.rs` |
-| `Reporter` | mTLS channel, heartbeat, config refresh, batched `ReportEvents`, ack, inventory and renewal scheduling | `agent/crates/agent-core/src/client.rs` |
+| `Reporter` | mTLS channel, heartbeat, config refresh, batched `ReportEvents`, ack, inventory, baseline and renewal scheduling | `agent/crates/agent-core/src/client.rs` |
 | Renewal module | Parse the local certificate, generate a key and CSR, validate the response, install the new pair atomically | `agent/crates/agent-core/src/renewal.rs` |
 | Inventory reader | Enumerate online user databases, tables, columns and native classifications; batch for gRPC | `agent/crates/agent-core/src/sqlserver_inventory.rs` |
+| Baseline reader | Read server configuration, permissions, roles, logins and database options/principals; batch for gRPC | `agent/crates/agent-core/src/sqlserver_baseline.rs` |
 | Collector | Moves source batches into the buffer and commits the source position only after a durable append | `agent/crates/agent-bin/src/runner.rs:collect` |
 | `ingest.Server` | gRPC `AuditService`: identity and revocation checks, event validation, inventory accumulation, config, heartbeat, renewal | `control-plane/internal/ingest/ingest.go`, `control-plane/internal/ingest/tls.go`, `control-plane/internal/ingest/renewal.go` |
 | Store | Event insertion with dedup, agent liveness, inventory replacement, certificate registry | `control-plane/internal/store` |
@@ -164,6 +170,36 @@ flowchart TB
   (`control-plane/internal/api/handler.go:isAgentOnline`).
 - `CONTROLD_ADDR` must match the address `controld` advertises; both defaults
   and their overrides are in [Configuration](../../operations/config.md).
+
+## Baseline snapshot
+
+At startup and every 6 hours the agent reads a read-only baseline of the instance
+and streams it with `ReportBaseline` (`agent/crates/agent-core/src/sqlserver_baseline.rs`).
+It uses the same agent login and needs no permission beyond `agent-permissions`.
+
+| Section | `database_name` | Rows (SQL Server 2022 probe) |
+|---|---|---|
+| `server_config` | empty | `sys.configurations` (97) |
+| `server_permissions` | empty | `sys.server_permissions` joined to principals (33) |
+| `server_roles` | empty | `sys.server_role_members` (4) |
+| `logins` | empty | `sys.server_principals` logins (34) |
+| `databases` | empty | `sys.databases` (6) |
+| `db_permissions` | each online database | `sys.database_permissions` (master 2,611, msdb 618, user DBs ~230) |
+| `db_roles` | each online database | `sys.database_role_members` |
+| `db_principals` | each online database | `sys.database_principals` |
+
+- **Cost measured on SQL Server 2022:** about 4,450 rows / 865 KB as JSON (about
+  0.87 MB) for the whole snapshot; `master` permissions dominate. It runs once at
+  startup and every 6 hours, using one 30 s-bounded connection.
+- **Limits:** batches carry at most 500 items; a snapshot is capped at 50,000 items,
+  keys at 256 UTF-8 bytes and values at 1,000 UTF-8 bytes. Exceeding a cap aborts that
+  snapshot with a log entry, with no truncation, and retries on the next cycle.
+- **Consistency:** any query failure aborts the whole snapshot, so missing data is
+  never reported as removed. The control plane replaces the stored snapshot only when
+  the stream completes (`complete=true` on the final batch only).
+- **Compatibility:** an older control plane answering `Unimplemented` is logged once
+  at info and retried next cycle; baseline failures never block inventory or event
+  delivery.
 
 ## Row counts
 

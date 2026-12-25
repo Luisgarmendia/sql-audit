@@ -48,6 +48,7 @@ The server accepts messages up to 4 MiB (control-plane/cmd/controld/server.go:66
 |---|---|---|---|---|
 | `ReportEvents` | `stream AuditEvent` | `ReportSummary` | client-streaming | control-plane/internal/ingest/ingest.go:155 |
 | `ReportInventory` | `stream InventoryBatch` | `ReportInventorySummary` | client-streaming | control-plane/internal/ingest/ingest.go:251 |
+| `ReportBaseline` | `stream BaselineBatch` | `BaselineSummary` | client-streaming | control-plane ingest handler (T2); older control planes answer `Unimplemented` |
 | `FetchConfig` | `FetchConfigRequest` | `AuditConfig` | unary | control-plane/internal/ingest/ingest.go:361 |
 | `Heartbeat` | `HeartbeatRequest` | `HeartbeatResponse` | unary | control-plane/internal/ingest/ingest.go:400 |
 | `RenewCertificate` | `RenewCertificateRequest` | `RenewCertificateResponse` | unary | control-plane/internal/ingest/renewal.go:42 |
@@ -125,6 +126,67 @@ rpc ReportInventory(stream InventoryBatch) returns (ReportInventorySummary);   /
 | `InvalidArgument` | `inventory stream has no batches` | The stream carried no batch. | control-plane/internal/ingest/ingest.go:340 |
 | `InvalidArgument` | `inventory stream ended before the final batch` | No batch had `complete = true`. | control-plane/internal/ingest/ingest.go:343 |
 | `Internal` | `store inventory failed` | The replace transaction failed. | control-plane/internal/ingest/ingest.go:350-353 |
+
+### `ReportBaseline`
+
+```proto
+rpc ReportBaseline(stream BaselineBatch) returns (BaselineSummary);
+```
+
+**Direction:** client-streaming. The agent streams baseline batches and receives one
+`BaselineSummary` when it half-closes the stream.
+
+**Purpose:** report a read-only baseline snapshot of server and per-database
+configuration, permissions, role membership, logins and database principals. The
+control plane keeps the latest snapshot and diffs complete snapshots (T2).
+
+**Behaviour**
+
+- The agent reads at startup (after the first config/heartbeat cycle, like inventory)
+  and every 6 hours (`BASELINE_INTERVAL`, `agent/crates/agent-core/src/sqlserver_baseline.rs`).
+  The read uses the agent login and never changes server state.
+- Any query failure aborts the whole snapshot; nothing is sent and the read is retried
+  on the next cycle, so missing data is never reported as removed.
+- Batches carry at most 500 items each, in deterministic group order (server sections,
+  then each online database in name order). `complete = true` is set only on the final
+  batch of the snapshot. An empty snapshot sends one complete `server_config` batch
+  with no items.
+- A snapshot is capped at 50,000 items; each key is at most 256 UTF-8 bytes and each
+  value at most 1,000 UTF-8 bytes. Values and keys are never truncated: exceeding any
+  cap aborts the snapshot for that cycle and is logged as a warning.
+- Failures are logged and retried on the next cycle; an `Unimplemented` response from an
+  older control plane is logged once at info and skipped. Baseline reporting never
+  blocks event delivery or inventory reporting.
+
+**Sections and item encodings**
+
+Every value is compact JSON object text with the fields shown. Keys are deterministic
+and unique per row within their section (and database).
+
+| Section | `database_name` | One item per | Key | Value JSON fields |
+|---|---|---|---|---|
+| `server_config` | empty | `sys.configurations` row | option `name` | `value`, `value_in_use`, `is_dynamic`, `is_advanced` (numbers may be `null`) |
+| `server_permissions` | empty | `sys.server_permissions` row | JSON tuple `[grantee, class, permission, major_id, minor_id]` | `grantee`, `class`, `permission`, `state`, `grantor` (`null` when absent) |
+| `server_roles` | empty | `sys.server_role_members` row | JSON tuple `[role, member]` | `role`, `member` |
+| `logins` | empty | `sys.server_principals` row (`type <> 'R'`) | login `name` | `name`, `type`, `disabled`, `default_database` |
+| `databases` | empty | `sys.databases` row | database `name` | `name`, `state`, `trustworthy`, `db_chaining`, `auto_close`, `recovery`, `owner`, `read_only` |
+| `db_permissions` | online database | `sys.database_permissions` row | JSON tuple `[grantee, class, permission, major_id, minor_id]` | `grantee`, `class`, `permission`, `state`, `grantor` (`null` when absent) |
+| `db_roles` | online database | `sys.database_role_members` row | JSON tuple `[role, member]` | `role`, `member` |
+| `db_principals` | online database | `sys.database_principals` row | principal `name` | `name`, `type`, `default_schema`, `owner`, `is_fixed_role` |
+
+The permission key deliberately omits `state` and `grantor`, so a `GRANT`→`DENY` change is
+one item change (same key, before and after values) rather than a removal plus an addition.
+
+**Method-specific errors** (control plane contract, implemented in T2)
+
+| Code | Message | Cause |
+|---|---|---|
+| `InvalidArgument` | `instance_id is required` | The first batch has an empty instance id. |
+| `PermissionDenied` | `instance id does not match client certificate identity` | The claimed instance id differs from the certificate identity. |
+| `InvalidArgument` | invalid/unknown section, missing `database_name` for `db_*`, or batch after `complete` | The stream does not follow the contract. |
+| `ResourceExhausted` | baseline snapshot has too many items | More than 50,000 items in the snapshot. |
+| `ResourceExhausted` | key or value exceeds its byte limit | An item key exceeds 256 or value exceeds 1,000 UTF-8 bytes. |
+| `InvalidArgument` | incomplete stream | The stream ended without a final batch with `complete = true`; the previous snapshot stays. |
 
 ### `FetchConfig`
 
@@ -318,6 +380,24 @@ The agent treats a summary as valid only when `accepted + rejected` equals the n
 | 8 | `sensitivity_rank` | `string` | singular | Native sensitivity rank, empty when none. | audit.proto:92; control-plane/internal/ingest/ingest.go:324 |
 
 `ReportInventorySummary` acknowledges one database snapshot (audit.proto:95-96): `tables` (1, `uint64`) and `columns` (2, `uint64`) are the totals accepted for the snapshot (audit.proto:97-98; control-plane/internal/ingest/ingest.go:356).
+
+### Baseline messages
+
+`BaselineBatch` is one chunk of a baseline snapshot:
+
+| # | Field | Type | Cardinality | Carries |
+|---|---|---|---|---|
+| 1 | `instance_id` | `string` | singular | Instance of the snapshot; required and constant per stream. |
+| 2 | `section` | `string` | singular | One of `server_config`, `server_permissions`, `server_roles`, `logins`, `databases`, `db_permissions`, `db_roles`, `db_principals`. |
+| 3 | `database_name` | `string` | singular | Database for `db_*` sections; empty for server-level sections. |
+| 4 | `items` | `BaselineItem` | repeated | At most 500 items in one message. |
+| 5 | `complete` | `bool` | singular | True only on the final batch of the complete snapshot. |
+
+`BaselineItem` carries `key` (1, `string`: deterministic, unique per row within
+section/database, at most 256 UTF-8 bytes) and `value` (2, `string`: compact JSON as
+listed under `ReportBaseline`, at most 1,000 UTF-8 bytes).
+`BaselineSummary` acknowledges the snapshot with `items` (1, `int64`): the number of
+items accepted across all batches.
 
 ### `AuditConfig` and `ExclusionRule`
 

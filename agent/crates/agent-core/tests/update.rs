@@ -4,10 +4,11 @@ mod common;
 
 use agent_core::pb::audit_service_server::{AuditService, AuditServiceServer};
 use agent_core::pb::{
-    AuditConfig, AuditEvent, DownloadAgentUpdateRequest, DownloadAgentUpdateResponse,
-    FetchConfigRequest, GetAgentUpdateInfoRequest, GetAgentUpdateInfoResponse, HeartbeatRequest,
-    HeartbeatResponse, InventoryBatch, RenewCertificateRequest, RenewCertificateResponse,
-    ReportInventorySummary, ReportLogsBatch, ReportLogsSummary, ReportSummary,
+    AuditConfig, AuditEvent, BaselineBatch, BaselineSummary, DownloadAgentUpdateRequest,
+    DownloadAgentUpdateResponse, FetchConfigRequest, GetAgentUpdateInfoRequest,
+    GetAgentUpdateInfoResponse, HeartbeatRequest, HeartbeatResponse, InventoryBatch,
+    RenewCertificateRequest, RenewCertificateResponse, ReportInventorySummary, ReportLogsBatch,
+    ReportLogsSummary, ReportSummary,
 };
 use agent_core::{AgentUpdater, TlsConfig, UpdateError, VersionProbe};
 use common::Pki;
@@ -94,6 +95,13 @@ impl AuditService for Mock {
         &self,
         _: Request<Streaming<InventoryBatch>>,
     ) -> Result<Response<ReportInventorySummary>, Status> {
+        Err(Status::unimplemented("not used"))
+    }
+
+    async fn report_baseline(
+        &self,
+        _: Request<Streaming<BaselineBatch>>,
+    ) -> Result<Response<BaselineSummary>, Status> {
         Err(Status::unimplemented("not used"))
     }
 

@@ -5,6 +5,7 @@ sources:
   - agent/crates/agent-core/src/client.rs
   - agent/crates/agent-core/src/sqlserver.rs
   - agent/crates/agent-core/src/sqlserver_inventory.rs
+  - agent/crates/agent-core/src/sqlserver_baseline.rs
   - agent/crates/agent-core/src/renewal.rs
   - agent/crates/agent-bin/src/runner.rs
   - control-plane/internal/ingest/**
@@ -225,6 +226,44 @@ Failure handling:
 - The server replaces the snapshot only after a `complete` final batch
   (`ingest.Server.ReportInventory`, `store.ReplaceInventory`); any error or an
   incomplete stream leaves the previous snapshot untouched.
+
+## Baseline report
+
+Baseline reuses the same mTLS channel and cadence as inventory:
+`Reporter::report_baseline` runs right after `report_inventory` at startup and then
+every 6 hours (`BASELINE_INTERVAL`). The read is read-only with the agent login.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant REP as Reporter
+    participant SQL as SQL Server
+    participant CP as ingest.Server
+
+    REP->>SQL: connect, 30 s timeout
+    REP->>SQL: sys.configurations, sys.server_permissions, sys.server_role_members, server principals
+    REP->>SQL: sys.databases
+    loop each online database
+        REP->>SQL: database_permissions, database_role_members, database_principals
+    end
+    alt any query fails or a cap is exceeded
+        REP->>REP: warn, send nothing, retry next cycle
+    else complete snapshot
+        REP->>CP: ReportBaseline(stream BaselineBatch <= 500 items)
+        CP-->>REP: BaselineSummary items (or Unimplemented)
+    end
+```
+
+Failure handling:
+
+- Any SQL query or connection failure aborts the whole snapshot, so missing data is
+  never reported as removed; it is logged and retried on the next 6-hour cycle.
+- A snapshot over 50,000 items, or an item whose key exceeds 256 UTF-8 bytes or value
+  exceeds 1,000 bytes, is not sent; nothing is truncated, and the cycle logs a warning.
+- Batches carry one section/database each in deterministic order and at most 500 items;
+  only the final batch has `complete=true`.
+- `Unimplemented` from an older control plane is logged once at info and retried next
+  cycle. Baseline failures never stop inventory or event flushing.
 
 ## Row counts link (read time)
 
