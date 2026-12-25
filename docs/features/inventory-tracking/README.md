@@ -62,8 +62,12 @@ of SQL Server (`agent/crates/agent-core/src/sqlserver_inventory.rs:read_all_inve
   (`groupDatabaseRows` in `inventoryView.js`; all groups expanded by default,
   click/Enter/Space toggles them), keeps the toolbar search and state filter
   across groups, and opens the database detail inline under its row. The detail
-  has the tables list (search and follow filter, no action checkboxes or script
-  button), the followed objects chip count on the database row, a "Procedimientos
+  has the tables list (search and follow filter, no action checkboxes), the
+  per-database "Registrar filas y duración" toggle (GET/PUT `/api/row-counts`,
+  admin only, off by default) with its cost warning, pending "falta ejecutar el
+  script" state with "Descargar script para el DBA" (GET
+  `/api/row-counts/script`, instructions, DBA note that the SQL group stays
+  after disabling) or the last batch time once active, the followed objects chip count on the database row, a "Procedimientos
   seguidos" section (`FollowedProcedure.svelte`: executions in 24 h from
   `/api/followed-tables/summary` where action is `EXECUTE`, last activity
   (summary `last_event_at` covers any action of the object), accounts, hourly
@@ -202,7 +206,7 @@ flowchart TB
 | Followed-object store | Object kind (table/procedure), optional action normalization, upsert/delete, coverage join, range summary | `control-plane/internal/store/followed.go:NormalizeFollowedActions`, `followed.go:UpsertFollowedTable`, `followed.go:TableSummary` |
 | HTTP handlers | JSON/query validation, response shaping, inventory check for tables | `control-plane/internal/api/tables.go:handleInventoryDatabases`, `tables.go:handleFollowedTables` |
 | Instance script catalog | Server audit and server specification scripts (general audit; no table script) | `control-plane/internal/factory/scripts.go:GenerateScript` |
-| `DatabasesView.svelte` | Merge inventory and event databases, group by instance, inline database detail, tables and followed procedures, follow/edit/unfollow, categories notice | `web/src/lib/DatabasesView.svelte` |
+| `DatabasesView.svelte` | Merge inventory and event databases, group by instance, inline database detail, tables and followed procedures, row-counts toggle and DBA script, follow/edit/unfollow, categories notice | `web/src/lib/DatabasesView.svelte` |
 | `DatabasesTable.svelte` | Group header rows with agent state, database rows with followed chip, inline detail row | `web/src/lib/DatabasesTable.svelte` |
 | `FollowedProcedure.svelte` | Followed procedure executions in 24 h, hourly bars, latest executions, view-events and unfollow buttons | `web/src/lib/FollowedProcedure.svelte` |
 | `inventoryView.js` | Grouping, followed counters, missing-category notice, follow payloads and hourly buckets | `web/src/lib/inventoryView.js` |

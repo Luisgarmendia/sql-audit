@@ -241,6 +241,17 @@
       </select>
     </label>
 
+    <label class="f f-check">
+      <input
+        type="checkbox"
+        checked={Boolean(filters.include_batches)}
+        aria-describedby="event-batches-note"
+        onchange={(event) => onFilterChange("include_batches", event.currentTarget.checked)}
+      />
+      <span class="f-label">{t("filters.includeBatches")}</span>
+    </label>
+    <span id="event-batches-note" class="filter-note" role="note">{t("filters.includeBatchesNote")}</span>
+
     {#if hasActiveFilters}
       <button
         type="button"

@@ -44,3 +44,11 @@ test("the same filters build the consult events URL for an archived session", ()
 test("tolerates missing filters", () => {
   assert.equal(buildEventsPath("/api/events", undefined, { limit: 10 }), "/api/events?limit=10");
 });
+
+test("include_batches is sent only when the advanced batch filter is on", () => {
+  assert.equal(new URL(buildEventsPath("/api/events", { ...base, include_batches: false }, {}), "http://x").searchParams.has("include_batches"), false);
+  const out = buildEventsPath("/api/events", { ...base, include_batches: true }, { limit: 50, offset: 0 });
+  const p = new URL(out, "http://x").searchParams;
+  assert.equal(p.get("include_batches"), "1");
+  assert.equal(p.get("limit"), "50");
+});

@@ -11,6 +11,7 @@ export const DEFAULT_FILTERS = {
   object: "",
   label: "",
   statement_q: "",
+  include_batches: false,
   category: "",
   outcome: "any",
   status: "active",
@@ -61,6 +62,7 @@ export function parseUrlState(search) {
       object: params.get("object") || "",
       label: params.get("label") || "",
       statement_q: params.get("statement_q") || "",
+      include_batches: params.get("include_batches") === "1",
       category: CATEGORY_VALUES.includes(category) ? category : "",
       outcome: OUTCOME_VALUES.includes(outcome) ? outcome : DEFAULT_FILTERS.outcome,
       status: ALARM_STATUS_VALUES.includes(status) ? status : DEFAULT_FILTERS.status,
@@ -92,6 +94,7 @@ export function buildQuery({ view, filters, page, incident = "" }) {
   if (filters.object) params.set("object", filters.object);
   if (filters.label) params.set("label", filters.label);
   if (filters.statement_q) params.set("statement_q", filters.statement_q);
+  if (view === "audit" && filters.include_batches) params.set("include_batches", "1");
   if (filters.category) params.set("category", filters.category);
   if (filters.outcome && filters.outcome !== "any") params.set("outcome", filters.outcome);
   if (view === "alarms" && filters.status && filters.status !== DEFAULT_FILTERS.status) {

@@ -19,6 +19,7 @@ export function buildEventsPath(basePath, filters, { from = "", to = "", limit, 
   if (q) params.set("q", q);
   const statementQ = (f.statement_q || "").trim();
   if (statementQ) params.set("statement_q", statementQ);
+  if (f.include_batches) params.set("include_batches", "1");
   if (from) params.set("from", from);
   if (to) params.set("to", to);
   if (limit !== undefined) params.set("limit", String(limit));

@@ -46,6 +46,14 @@ Who uses it:
 - **Other console views**, which link into a filtered audit log: alarms to
   their rule's events (`openRuleEvents`, `web/src/App.svelte:509`) and the
   dashboard to its charts (`dashboardFilterAudit`, `web/src/App.svelte:706`).
+- **Row-count results**: access events of databases with row counts enabled show
+  the derived query result from the linked batch (`query_result` in the detail,
+  `query_rows`/`query_ms` as a chip in event and incident rows). An unlinked
+  result shows "No se pudo determinar a qué lote corresponde" and no numbers.
+  `BATCH_COMPLETED`/`RPC_COMPLETED` rows stay hidden by default; the audit
+  log's advanced "incluir lotes (BATCH_COMPLETED)" filter sends
+  `include_batches=1` to show them for troubleshooting, and a batch row detail
+  shows its linked access events when the API supplies them.
 
 ## Components (C4 level 3)
 
@@ -97,9 +105,9 @@ flowchart TB
 | Component | Responsibility | Code |
 |---|---|---|
 | `App.svelte` | Builds the `/api` query strings, keeps filters and page in the URL, loads events, overview and options, aborts superseded requests and reports errors | `web/src/App.svelte` |
-| `Filters.svelte` | Filter bar: category tabs with counts, search, label, time range, instance, database and outcome | `web/src/lib/Filters.svelte` |
-| `EventsTable.svelte` | Renders one page of events, empty and error states, and the pager context | `web/src/lib/EventsTable.svelte` |
-| `EventDrawer.svelte` | Expanded event detail: every field, raw JSON, truncated statement | `web/src/lib/EventDrawer.svelte` |
+| `Filters.svelte` | Filter bar: category tabs with counts, search, label, time range, instance, database, outcome and the off-by-default advanced batch filter | `web/src/lib/Filters.svelte` |
+| `EventsTable.svelte` | Renders one page of events, the rows chip on linked access rows, empty and error states | `web/src/lib/EventsTable.svelte`, `web/src/lib/QueryChip.svelte` |
+| `EventDrawer.svelte` | Expanded event detail: every field, "Resultado de la consulta" block (rows, duration, tables touched in order), raw JSON, truncated statement | `web/src/lib/EventDrawer.svelte`, `web/src/lib/rowCounts.js` |
 | `InstancesTable.svelte` / `DatabasesView.svelte` | Instance and database summaries; drill into the log | `web/src/lib/InstancesTable.svelte`, `web/src/lib/DatabasesView.svelte` |
 | `NoiseView.svelte` | Exclusion suggestions, preview, rule create/edit/enable/delete | `web/src/lib/NoiseView.svelte` |
 | `handleEvents` / `handleEventByID` | HTTP validation, filter mapping, response shaping | `control-plane/internal/api/handler.go:363`, `handler.go:447` |

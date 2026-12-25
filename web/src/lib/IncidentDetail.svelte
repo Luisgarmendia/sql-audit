@@ -9,6 +9,7 @@
   import { platformZone } from "./platformZone.svelte.js";
   import { conditionTexts } from "./ruleConditions.js";
   import EventDrawer from "./EventDrawer.svelte";
+  import QueryChip from "./QueryChip.svelte";
   import { incidentCounts, isSplitPart, sinceActionCounts } from "./statementParts.js";
   import {
     NOTE_MAX_LENGTH,
@@ -481,7 +482,10 @@
                   <td class="c-dim">{item.client_host || "—"}</td>
                   <td class="c-action">{item.action || "—"}</td>
                   <td class="c-dim">{item.object_name || "—"}</td>
-                  <td class={item.success ? "ok" : "fail"}>{item.success ? t("outcome.success") : t("outcome.failed")}</td>
+                  <td class={item.success ? "ok" : "fail"}>
+                    {item.success ? t("outcome.success") : t("outcome.failed")}
+                    <QueryChip {item} />
+                  </td>
                 </tr>
                 {#if expandedEvent === item.id}
                   <EventDrawer
