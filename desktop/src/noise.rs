@@ -83,12 +83,28 @@ impl Suggestions {
     }
 
     /// Highest count of one field, the scale of its bars.
+    #[allow(dead_code)]
     pub fn max_count(&self, field: &str) -> i64 {
         self.rows(field)
             .iter()
             .map(|row| row.count)
             .max()
             .unwrap_or(0)
+    }
+
+    /// Sum of the counts of one field, used for percentages.
+    pub fn total_count(&self, field: &str) -> i64 {
+        self.rows(field).iter().map(|row| row.count).sum()
+    }
+
+    /// Values of one field matching the value filter (case-insensitive),
+    /// keeping the ranked order.
+    pub fn filtered_rows<'a>(&'a self, field: &str, filter: &str) -> Vec<&'a Suggestion> {
+        let needle = filter.trim().to_lowercase();
+        self.rows(field)
+            .iter()
+            .filter(|row| needle.is_empty() || row.value.to_lowercase().contains(&needle))
+            .collect()
     }
 }
 
@@ -150,6 +166,55 @@ impl ExclusionRule {
 pub fn parse_rules(body: &[u8]) -> Result<Vec<ExclusionRule>, String> {
     serde_json::from_slice(body)
         .map_err(|err| format!("Respuesta de reglas de exclusión no válida: {err}"))
+}
+
+/// KPI summary of enabled exclusion rules in scope (`GET /api/exclusions/overview`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct ExclusionOverview {
+    #[serde(default)]
+    pub range: String,
+    #[serde(default)]
+    pub active_rules: i64,
+    #[serde(default)]
+    pub hidden_events: i64,
+    #[serde(default)]
+    pub affected_alarms: i64,
+    #[serde(default)]
+    pub partial: bool,
+    #[serde(default)]
+    pub covered_from: Option<String>,
+}
+
+pub fn parse_overview(body: &[u8]) -> Result<ExclusionOverview, String> {
+    serde_json::from_slice(body)
+        .map_err(|err| format!("Respuesta de resumen de exclusiones no válida: {err}"))
+}
+
+pub fn overview_path(instance: Option<&str>, range: DashRange) -> String {
+    let mut params = Vec::new();
+    if let Some(id) = instance.map(str::trim).filter(|id| !id.is_empty()) {
+        params.push(format!("instance_id={}", encode_query_value(id)));
+    }
+    params.push(format!("range={}", range.key()));
+    format!("/api/exclusions/overview?{}", params.join("&"))
+}
+
+pub fn fetch_overview(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    instance: Option<&str>,
+    range: DashRange,
+) -> Result<ExclusionOverview, String> {
+    parse_overview(&api::send_request(
+        base,
+        token,
+        tls,
+        "GET",
+        &overview_path(instance, range),
+        None,
+        TIMEOUT,
+    )?)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1059,9 +1124,51 @@ pub fn bar_fraction(count: i64, max: i64) -> f32 {
     (count as f32 / max as f32).clamp(0.02, 1.0)
 }
 
+/// Percentage of a field's total count, formatted for the value rows.
+pub fn percent(count: i64, total: i64) -> f64 {
+    if total <= 0 || count <= 0 {
+        0.0
+    } else {
+        (count as f64 / total as f64) * 100.0
+    }
+}
+
+/// Compact count and percentage shown on one value row.
+pub fn value_stats_label(count: i64, total: i64) -> String {
+    format!(
+        "{} · {:.1} %",
+        format::format_count(count),
+        percent(count, total)
+    )
+}
+
+/// Foot summary of the exclusions KPI block.
+pub fn overview_summary(overview: &ExclusionOverview) -> String {
+    let mut line = format!(
+        "{} reglas activas · {} eventos ocultos en {} · {} alarmas afectadas",
+        format::format_count(overview.active_rules),
+        format::format_count(overview.hidden_events),
+        if overview.range.is_empty() {
+            "el rango"
+        } else {
+            &overview.range
+        },
+        format::format_count(overview.affected_alarms),
+    );
+    if overview.partial {
+        if let Some(from) = &overview.covered_from {
+            line.push_str(&format!(" · parcial desde {}", format::format_exact(from)));
+        } else {
+            line.push_str(" · parcial");
+        }
+    }
+    line
+}
+
 /// Child index of flat suggestion row `flat` in the suggestions list, where
 /// every field contributes one header child plus its rows (or one "empty"
 /// child). `counts` holds the row count of each field in display order.
+#[allow(dead_code)]
 pub fn suggestion_child_index(counts: &[usize], flat: usize) -> usize {
     let mut remaining = flat;
     let mut child = 0;
@@ -1760,5 +1867,54 @@ mod combined_tests {
             json!({"scope":"instance","instance_id":"sql-01","note":"n",
                 "conditions":[{"field":"object","pattern":"x"}]})
         );
+    }
+}
+
+#[cfg(test)]
+mod v051_noise_tests {
+    use super::*;
+
+    #[test]
+    fn overview_parses_kpis_and_path_names_scope_and_range() {
+        let overview = parse_overview(br#"{"range":"7d","active_rules":3,"hidden_events":120,"affected_alarms":2,"partial":true,"covered_from":"2026-01-01T00:00:00Z"}"#).unwrap();
+        assert_eq!(overview.range, "7d");
+        assert_eq!(overview.active_rules, 3);
+        assert_eq!(overview.hidden_events, 120);
+        assert_eq!(overview.affected_alarms, 2);
+        assert!(overview.partial);
+        assert_eq!(
+            overview.covered_from.as_deref(),
+            Some("2026-01-01T00:00:00Z")
+        );
+        let empty = parse_overview(b"{}").unwrap();
+        assert_eq!(empty, ExclusionOverview::default());
+        assert_eq!(
+            overview_path(None, DashRange::Last24h),
+            "/api/exclusions/overview?range=24h"
+        );
+        assert_eq!(
+            overview_path(Some("sql 01"), DashRange::All),
+            "/api/exclusions/overview?instance_id=sql%2001&range=all"
+        );
+    }
+
+    #[test]
+    fn value_stats_show_bar_percentage_and_zero_counts() {
+        assert_eq!(value_stats_label(805, 940), "805 · 85.6 %");
+        assert_eq!(value_stats_label(0, 0), "0 · 0.0 %");
+        let suggestions = parse_suggestions(
+            br#"{"range":"24h","fields":{"principal":[{"value":"sa","count":5},{"value":"CORP\\maria","count":3}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(suggestions.total_count("principal"), 8);
+        assert_eq!(
+            suggestions
+                .filtered_rows("principal", "MARIA")
+                .iter()
+                .map(|row| row.value.as_str())
+                .collect::<Vec<_>>(),
+            ["CORP\\maria"]
+        );
+        assert_eq!(suggestions.filtered_rows("action", "").len(), 0);
     }
 }

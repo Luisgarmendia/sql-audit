@@ -85,6 +85,7 @@ pub fn view_icon(view: View) -> &'static str {
         View::Noise => "icons/filter-x.svg",
         View::Settings => "icons/settings.svg",
         View::Reports => "icons/chart-column.svg",
+        View::Timeline => "icons/scroll-text.svg",
     }
 }
 

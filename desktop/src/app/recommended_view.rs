@@ -250,6 +250,31 @@ impl ControlPlane {
         cx.notify();
     }
 
+    fn edit_template_rule(&mut self, rule_id: &str, cx: &mut Context<Self>) {
+        if self.deny_viewer(cx) {
+            return;
+        }
+        let index = self.snapshot.as_ref().and_then(|snapshot| {
+            snapshot
+                .alarms
+                .rules
+                .iter()
+                .position(|rule| rule.id == rule_id)
+        });
+        let Some(index) = index else {
+            self.transient_notice(
+                "La lista de reglas aún no incluye esta regla; actualice (r)",
+                theme().warn,
+                cx,
+            );
+            return;
+        };
+        self.alarm_pane = AlarmPane::Rules;
+        self.selected[6] = index;
+        self.scroll[6].scroll_to_item(index);
+        self.edit_rule(cx);
+    }
+
     fn close_activation(&mut self, cx: &mut Context<Self>) {
         if self
             .recommended
@@ -424,9 +449,17 @@ impl ControlPlane {
                     self.open_template(&key, cx);
                 }
             }
+            "e" => {
+                let rule_id = visible.get(selected).and_then(|template| {
+                    template.active.then(|| template.rule_id.clone()).flatten()
+                });
+                if let Some(rule_id) = rule_id {
+                    self.edit_template_rule(&rule_id, cx);
+                }
+            }
             "f" => self.set_template_filter(self.recommended.filter.next(), cx),
             // These act on incidents or rules, which are not on screen.
-            "a" | "x" | "e" | "d" | "m" | "v" | "i" | "p" | "s" => {}
+            "a" | "x" | "d" | "m" | "v" | "i" | "p" | "s" => {}
             _ => return false,
         }
         true
@@ -701,6 +734,36 @@ impl ControlPlane {
             )
             .on_click(cx.listener(move |this, _, _, cx| this.open_template(&key, cx)))
         });
+        let edit_button = (!newer)
+            .then(|| template.active.then(|| template.rule_id.clone()).flatten())
+            .flatten()
+            .map(|_rule_id| {
+                let key = template.key.clone();
+                gated_button(
+                    self.can_mutate(),
+                    format!("rec-edit-{}", template.key),
+                    "Editar",
+                    theme().text,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(rule_id) = this
+                        .recommended
+                        .templates
+                        .as_ref()
+                        .and_then(|templates| templates.iter().find(|item| item.key == key))
+                        .and_then(|item| item.rule_id.clone())
+                    {
+                        this.edit_template_rule(&rule_id, cx);
+                    }
+                }))
+            });
+        let mut buttons = div().flex().flex_none().items_center().gap(px(4.0));
+        if let Some(button) = button {
+            buttons = buttons.child(button);
+        }
+        if let Some(button) = edit_button {
+            buttons = buttons.child(button);
+        }
         div()
             .id(SharedString::from(format!("rec-row-{}", template.key)))
             .flex()
@@ -728,7 +791,7 @@ impl ControlPlane {
                     })),
             )
             .child(text)
-            .children(button)
+            .child(buttons)
             .into_any_element()
     }
 

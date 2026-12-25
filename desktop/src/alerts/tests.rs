@@ -137,6 +137,7 @@ fn new_high_risk_templates_are_grouped_by_topic() {
         ("ownership", "high"),
         ("serverrole", "high"),
         ("baseline", "critical"),
+        ("classified", "high"),
     ]
     .iter()
     .map(|(key, severity)| template(json!({"key": key, "severity": severity})))
@@ -152,6 +153,7 @@ fn new_high_risk_templates_are_grouped_by_topic() {
     assert_eq!(group_of("ownership"), Some("Permisos y cuentas"));
     assert_eq!(group_of("serverrole"), Some("Permisos y cuentas"));
     assert_eq!(group_of("trustworthy"), Some("Datos y estructura"));
+    assert_eq!(group_of("classified"), Some("Datos y estructura"));
     assert_eq!(group_of("clr"), Some("Servidor y auditoría"));
     assert_eq!(group_of("baseline"), Some("Servidor y auditoría"));
     assert!(groups.iter().all(|(title, _)| *title != "Otras"));
@@ -424,4 +426,26 @@ fn rule_conditions_are_described_in_words() {
 fn a_catalog_that_is_not_a_list_is_rejected() {
     assert_eq!(parse_templates(br#"[{"key":"sa"}]"#).unwrap().len(), 1);
     assert!(parse_templates(b"{}").is_err());
+}
+
+#[test]
+fn classified_condition_is_described_and_sent_for_its_template() {
+    let conditions: RuleConditions =
+        serde_json::from_value(serde_json::json!({"classified": true})).unwrap();
+    assert_eq!(
+        conditions.texts("UTC"),
+        ["solo acceso a datos clasificados"]
+    );
+    let mut body = json!({"threshold": 1});
+    conditions.merge_into(&mut body);
+    assert_eq!(body["classified"], true);
+    let t = template(json!({
+        "key": "classified", "severity": "high", "threshold": 1, "window_seconds": 3600,
+        "inputs": inputs(&["threshold", "window_seconds", "silence_minutes", "channel_ids"]),
+        "classified": true
+    }));
+    let form = TemplateForm::from_template(&t);
+    assert!(!t.needs_newer_console());
+    assert_eq!(form.body(&t)["classified"], true);
+    assert_eq!(form.preview_body(&t).unwrap()["classified"], true);
 }

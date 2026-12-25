@@ -54,6 +54,7 @@ pub mod sidebar;
 mod smtp_view;
 mod tables_view;
 mod text_fields;
+mod timeline_view;
 mod zone_view;
 
 #[cfg(target_os = "windows")]
@@ -120,6 +121,8 @@ pub enum View {
     Logs,
     /// Management reports (S8). Appended for the same reason.
     Reports,
+    /// Cross-instance timeline of an account or client IP (0.1.51).
+    Timeline,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -234,6 +237,7 @@ enum Picker {
     LogLevel,
     LogLimit,
     ReportInstance,
+    TimelineInstance,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -254,6 +258,7 @@ enum PickerValue {
     LogLevel(logs_view::LogLevelFilter),
     LogLimit(usize),
     ReportInstance(Option<String>),
+    TimelineInstance(Option<String>),
 }
 
 #[derive(Clone, Debug)]
@@ -293,6 +298,7 @@ fn picker_id(picker: Picker) -> String {
         Picker::LogLevel => "log-level".to_string(),
         Picker::LogLimit => "log-limit".to_string(),
         Picker::ReportInstance => "report-instance".to_string(),
+        Picker::TimelineInstance => "timeline-instance".to_string(),
     }
 }
 
@@ -428,7 +434,17 @@ const RULE_WINDOW_FIELD: usize = RULE_THRESHOLD_FIELD + 1;
 const RULE_CHANNEL_FIELD: usize = RULE_WINDOW_FIELD + 1;
 const RULE_SILENCE_FIELD: usize = RULE_CHANNEL_FIELD + 1;
 const RULE_ENABLED_FIELD: usize = RULE_SILENCE_FIELD + 1;
-const RULE_FILTER_EXTRA_START: usize = RULE_ENABLED_FIELD + 1;
+const RULE_CONDITION_START: usize = RULE_ENABLED_FIELD + 1;
+const RULE_AFTER_COUNT_FIELD: usize = RULE_CONDITION_START;
+const RULE_AFTER_MINUTES_FIELD: usize = RULE_CONDITION_START + 1;
+const RULE_SCHEDULE_DAYS_FIELD: usize = RULE_CONDITION_START + 2;
+const RULE_SCHEDULE_FROM_FIELD: usize = RULE_CONDITION_START + 3;
+const RULE_SCHEDULE_TO_FIELD: usize = RULE_CONDITION_START + 4;
+const RULE_FIRST_SEEN_DAYS_FIELD: usize = RULE_CONDITION_START + 5;
+const RULE_ROWS_OVER_FIELD: usize = RULE_CONDITION_START + 6;
+const RULE_CLASSIFIED_FIELD: usize = RULE_CONDITION_START + 7;
+const RULE_FILTER_EXTRA_START: usize = RULE_CONDITION_START + 8;
+const CLASSIFIED_OPTIONS: [&str; 3] = ["sin condición", "sí", "no"];
 
 fn success_label(success: Option<bool>) -> &'static str {
     match success {
@@ -662,8 +678,8 @@ struct TextForm {
     /// Filter keys loaded from an existing rule that the form does not edit;
     /// they are merged back when the draft is built.
     filter_base: api::RuleFilterForm,
-    /// Conditions of the edited rule beyond the filter: shown and previewed,
-    /// never edited (the update omits them, so the server keeps them).
+    /// Conditions of the edited rule beyond the filter, as loaded from the
+    /// server; the form fields edit them and clearing one sends `null`.
     conditions: alerts::RuleConditions,
     /// Filter key of every extra condition field pair, in field order.
     filter_extra_keys: Vec<usize>,
@@ -804,6 +820,18 @@ impl TextForm {
             channels_field(),
             text_field("Silencio (minutos)", "0"),
             toggle_field("Habilitada", true),
+            text_field("Condición: fallos previos (cantidad, >= 1)", ""),
+            text_field("Condición: fallos previos (minutos, 1..1440)", ""),
+            text_field("Condición: fuera de horario, días (mon,tue,…)", ""),
+            text_field("Condición: fuera de horario, desde (HH:MM)", ""),
+            text_field("Condición: fuera de horario, hasta (HH:MM, máx 24:00)", ""),
+            text_field("Condición: primer acceso (días, 1..365)", ""),
+            text_field("Condición: más de (filas, 1..1000000000)", ""),
+            choice_field(
+                "Condición: datos clasificados (sí|no)",
+                "sin condición",
+                &CLASSIFIED_OPTIONS,
+            ),
         ]);
         let mut filter_extra_keys = Vec::new();
         for key in 0..api::RULE_FILTER_KEYS.len() {
@@ -870,13 +898,213 @@ impl TextForm {
         form.rule_channels = rule.channels.clone();
         form.fields[RULE_SILENCE_FIELD].value = rule.silence_minutes.to_string();
         form.fields[RULE_ENABLED_FIELD].value = if rule.enabled { "1" } else { "" }.to_string();
+        form.load_condition_fields();
         form
     }
 
-    /// Preview request of the form, with the conditions it keeps.
+    /// Loads the editable condition fields from the rule's conditions.
+    fn load_condition_fields(&mut self) {
+        let conditions = self.conditions.clone();
+        let count = conditions
+            .after_failures
+            .as_ref()
+            .and_then(|value| value.get("count"))
+            .and_then(Value::as_i64);
+        let fail_seconds = conditions
+            .after_failures
+            .as_ref()
+            .and_then(|value| value.get("window_seconds"))
+            .and_then(Value::as_f64);
+        self.fields[RULE_AFTER_COUNT_FIELD].value =
+            count.map(|value| value.to_string()).unwrap_or_default();
+        self.fields[RULE_AFTER_MINUTES_FIELD].value = fail_seconds
+            .map(|seconds| format_minutes(seconds / 60.0))
+            .unwrap_or_default();
+        if let Some(schedule) = &conditions.outside_schedule {
+            self.fields[RULE_SCHEDULE_DAYS_FIELD].value = schedule
+                .get("days")
+                .and_then(Value::as_array)
+                .map(|days| {
+                    days.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(",")
+                })
+                .unwrap_or_default();
+            self.fields[RULE_SCHEDULE_FROM_FIELD].value = schedule
+                .get("from")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            self.fields[RULE_SCHEDULE_TO_FIELD].value = schedule
+                .get("to")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+        }
+        self.fields[RULE_FIRST_SEEN_DAYS_FIELD].value = conditions
+            .first_seen
+            .as_ref()
+            .and_then(|value| value.get("learning_days"))
+            .and_then(Value::as_i64)
+            .map(|value| value.to_string())
+            .unwrap_or_default();
+        self.fields[RULE_ROWS_OVER_FIELD].value = conditions
+            .rows_over
+            .as_ref()
+            .and_then(Value::as_i64)
+            .map(|value| value.to_string())
+            .unwrap_or_default();
+        self.fields[RULE_CLASSIFIED_FIELD].value =
+            match conditions.classified.as_ref().and_then(Value::as_bool) {
+                Some(true) => "sí".to_string(),
+                Some(false) => "no".to_string(),
+                None => "sin condición".to_string(),
+            };
+    }
+
+    /// Every editable condition, with `None` when left unset.
+    fn condition_choices(&self) -> Result<Vec<(&'static str, Option<Value>)>, String> {
+        let value = |index: usize| self.fields[index].value.trim();
+        let mut out = Vec::new();
+
+        let fail_count = value(RULE_AFTER_COUNT_FIELD);
+        let fail_minutes = value(RULE_AFTER_MINUTES_FIELD);
+        let after = if fail_count.is_empty() && fail_minutes.is_empty() {
+            None
+        } else {
+            let count = fail_count
+                .parse::<i64>()
+                .ok()
+                .filter(|count| *count >= 1)
+                .ok_or_else(|| "Los fallos previos deben ser un número entero ≥ 1".to_string())?;
+            let minutes = fail_minutes
+                .parse::<f64>()
+                .ok()
+                .filter(|minutes| minutes.is_finite() && *minutes > 0.0 && *minutes <= 1440.0)
+                .ok_or_else(|| {
+                    "Los minutos de fallos previos deben estar entre 0 y 1440".to_string()
+                })?;
+            let seconds = (minutes * 60.0).round() as i64;
+            if !(1..=86_400).contains(&seconds) {
+                return Err("Los minutos de fallos previos deben estar entre 0 y 1440".to_string());
+            }
+            Some(serde_json::json!({"count": count, "window_seconds": seconds}))
+        };
+        out.push(("after_failures", after));
+
+        let days_raw = value(RULE_SCHEDULE_DAYS_FIELD);
+        let from = value(RULE_SCHEDULE_FROM_FIELD);
+        let to = value(RULE_SCHEDULE_TO_FIELD);
+        let schedule = if days_raw.is_empty() && from.is_empty() && to.is_empty() {
+            None
+        } else {
+            let days = normalized_schedule_days(days_raw)?;
+            if !valid_schedule_time(from, false) || !valid_schedule_time(to, true) {
+                return Err(
+                    "El horario necesita horas HH:MM válidas (hasta puede ser 24:00)".to_string(),
+                );
+            }
+            if from == to {
+                return Err("El horario necesita desde y hasta distintos".to_string());
+            }
+            Some(serde_json::json!({"days": days, "from": from, "to": to}))
+        };
+        out.push(("outside_schedule", schedule));
+
+        let learning = value(RULE_FIRST_SEEN_DAYS_FIELD);
+        let first_seen = if learning.is_empty() {
+            None
+        } else {
+            let days = learning
+                .parse::<i64>()
+                .ok()
+                .filter(|days| (1..=365).contains(days))
+                .ok_or_else(|| {
+                    "El aprendizaje debe ser un número entero de días entre 1 y 365".to_string()
+                })?;
+            Some(serde_json::json!({"learning_days": days}))
+        };
+        out.push(("first_seen", first_seen));
+
+        let rows = value(RULE_ROWS_OVER_FIELD);
+        let rows_over = if rows.is_empty() {
+            None
+        } else {
+            let rows = rows
+                .parse::<i64>()
+                .ok()
+                .filter(|rows| (1..=1_000_000_000).contains(rows))
+                .ok_or_else(|| {
+                    "Las filas deben ser un número entero entre 1 y 1000000000".to_string()
+                })?;
+            Some(serde_json::json!(rows))
+        };
+        out.push(("rows_over", rows_over));
+
+        let classified_raw = value(RULE_CLASSIFIED_FIELD);
+        let classified = match classified_raw {
+            "" | "sin condición" => None,
+            "sí" | "si" => Some(serde_json::json!(true)),
+            "no" => Some(serde_json::json!(false)),
+            other => {
+                return Err(format!(
+                    "Datos clasificados debe ser «sí» o «no» (no «{other}»)"
+                ))
+            }
+        };
+        out.push(("classified", classified));
+        Ok(out)
+    }
+
+    /// Conditions to include in preview and create bodies: only the chosen.
+    fn chosen_conditions(&self) -> Result<Vec<(&'static str, Value)>, String> {
+        Ok(self
+            .condition_choices()?
+            .into_iter()
+            .filter_map(|(key, value)| Some((key, value?)))
+            .collect())
+    }
+
+    /// Adds conditions to a PUT: clearing a condition the rule had sends
+    /// `null`; unset conditions it never had stay omitted.
+    fn merge_condition_update(&self, body: &mut Value) -> Result<(), String> {
+        let Some(object) = body.as_object_mut() else {
+            return Ok(());
+        };
+        for (key, value) in self.condition_choices()? {
+            match value {
+                Some(value) => {
+                    object.insert(key.to_string(), value);
+                }
+                None if self.conditions.contains(key) => {
+                    object.insert(key.to_string(), Value::Null);
+                }
+                None => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn rule_create_body(&self) -> Result<Value, String> {
+        let mut body = api::rule_body(&rule_draft_from_form(self))?;
+        let conditions = self.chosen_conditions()?;
+        if let Some(object) = body.as_object_mut() {
+            for (key, value) in conditions {
+                object.insert(key.to_string(), value);
+            }
+        }
+        Ok(body)
+    }
+
+    /// Preview request of the form, with the conditions it describes.
     fn preview_body(&self, range: PreviewRange) -> Result<Value, String> {
         let mut body = api::preview_body(&rule_draft_from_form(self), range)?;
-        self.conditions.merge_into(&mut body);
+        if let Some(object) = body.as_object_mut() {
+            for (key, value) in self.chosen_conditions()? {
+                object.insert(key.to_string(), value);
+            }
+        }
         Ok(body)
     }
 
@@ -893,6 +1121,7 @@ impl TextForm {
                 body["window_seconds"] = Value::from(*seconds);
             }
         }
+        self.merge_condition_update(&mut body)?;
         Ok(body)
     }
 
@@ -1406,7 +1635,7 @@ enum PendingSave {
 }
 
 impl View {
-    pub const ALL: [View; 10] = [
+    pub const ALL: [View; 11] = [
         View::Dashboard,
         View::Audit,
         View::Instances,
@@ -1417,6 +1646,7 @@ impl View {
         View::Noise,
         View::Settings,
         View::Reports,
+        View::Timeline,
     ];
 
     pub fn index(self) -> usize {
@@ -1432,6 +1662,7 @@ impl View {
             View::Settings => 8,
             View::Logs => 9,
             View::Reports => 10,
+            View::Timeline => 11,
         }
     }
 
@@ -1447,6 +1678,7 @@ impl View {
             View::Settings => "Ajustes",
             View::Logs => "Registros de agentes",
             View::Reports => "Informes",
+            View::Timeline => "Línea de tiempo",
         }
     }
 
@@ -1809,7 +2041,7 @@ pub struct ControlPlane {
     notes_panel: Option<notes_view::NotesPanel>,
     installer_save: InstallerSaveState,
     agent_updates: HashMap<String, AgentUpdateState>,
-    selected: [usize; 11],
+    selected: [usize; 12],
     expanded_event: Option<String>,
     event_detail: Option<EventDetailState>,
     detail_scroll: ScrollHandle,
@@ -1829,7 +2061,7 @@ pub struct ControlPlane {
     field_drag: Option<FieldId>,
     dropdown: dropdown::Dropdown<Picker>,
     focus_handle: FocusHandle,
-    scroll: [ScrollHandle; 11],
+    scroll: [ScrollHandle; 12],
     fetch_generation: u64,
     dashboard: Option<Dashboard>,
     dashboard_range: DashRange,
@@ -1842,6 +2074,7 @@ pub struct ControlPlane {
     dashboard_selected: [usize; 5],
     alarm_pane: AlarmPane,
     recommended: recommended_view::RecommendedState,
+    timeline: timeline_view::TimelineState,
     /// Agentes view: instance filter (from the Panel health card) and the
     /// agent whose health detail is open.
     agents_filter: Option<String>,
@@ -1933,7 +2166,7 @@ impl ControlPlane {
             notes_panel: None,
             installer_save: InstallerSaveState::default(),
             agent_updates: HashMap::new(),
-            selected: [0; 11],
+            selected: [0; 12],
             expanded_event: None,
             event_detail: None,
             detail_scroll: ScrollHandle::new(),
@@ -1964,6 +2197,7 @@ impl ControlPlane {
             dashboard_selected: [0; 5],
             alarm_pane: AlarmPane::Incidents,
             recommended: Default::default(),
+            timeline: timeline_view::TimelineState::new(),
             agents_filter: None,
             expanded_agent: None,
             coverage_uncovered_only: false,
@@ -2532,6 +2766,9 @@ impl ControlPlane {
         if self.view == View::Reports {
             self.refresh_reports(cx);
         }
+        if self.view == View::Timeline && self.timeline.has_scope() {
+            self.refresh_timeline(cx);
+        }
         self.fetch_generation = self.fetch_generation.wrapping_add(1);
         let generation = self.fetch_generation;
         if let Some(error) = &self.startup_error {
@@ -2766,6 +3003,13 @@ impl ControlPlane {
     }
 
     fn current_len(&self) -> usize {
+        if self.view == View::Timeline {
+            return self
+                .timeline
+                .result
+                .as_ref()
+                .map_or(0, |page| page.items.len());
+        }
         if self.view == View::Logs {
             return self.logs.items().len();
         }
@@ -2776,6 +3020,11 @@ impl ControlPlane {
             View::Dashboard | View::Noise | View::Settings | View::Logs => 0,
             View::Reports => self.reports.row_count(),
             View::Audit => snapshot.events.items.len(),
+            View::Timeline => self
+                .timeline
+                .result
+                .as_ref()
+                .map_or(0, |page| page.items.len()),
             View::Instances => snapshot.instances.len(),
             View::Databases => self.tables.visible_row_count(&snapshot.databases),
             View::Agents => {
@@ -2807,6 +3056,9 @@ impl ControlPlane {
                 .map(|snapshot| snapshot.databases.as_slice())
                 .unwrap_or(&[]);
             return self.tables.selected_visible_index(event_databases);
+        }
+        if self.view == View::Timeline {
+            return self.timeline.selected;
         }
         let len = self.current_len();
         if len == 0 {
@@ -2905,6 +3157,10 @@ impl ControlPlane {
             | View::Settings
             | View::Logs
             | View::Reports => self.select_row(view, index, cx),
+            View::Timeline => {
+                self.timeline.selected = index;
+                self.activate_timeline_row(index, cx);
+            }
         }
     }
 
@@ -2979,6 +3235,7 @@ impl ControlPlane {
                 self.toggle_agent_detail(id, cx);
             }
             View::Reports => self.activate_report_row(cx),
+            View::Timeline => self.activate_timeline_selection(cx),
             View::Dashboard | View::Alarms | View::Noise | View::Settings | View::Logs => {}
         }
     }
@@ -3290,7 +3547,7 @@ impl ControlPlane {
             self.label_focused = false;
             self.statement_focused = false;
             self.dropdown.close();
-            self.selected = [0; 11];
+            self.selected = [0; 12];
             self.filters_changed(cx);
         }
     }
@@ -3373,6 +3630,9 @@ impl ControlPlane {
             }
             if view == View::Reports {
                 self.refresh_reports(cx);
+            }
+            if view == View::Timeline && self.timeline.has_scope() {
+                self.refresh_timeline(cx);
             }
             cx.notify();
         }
@@ -3486,6 +3746,18 @@ impl ControlPlane {
                     PickerValue::ReportInstance,
                 )
             }
+            Picker::TimelineInstance => {
+                let instances = self
+                    .snapshot
+                    .as_ref()
+                    .map(|snapshot| snapshot.instances.as_slice())
+                    .unwrap_or(&[]);
+                instance_picker_options(
+                    self.timeline.instance.as_ref(),
+                    instances,
+                    PickerValue::TimelineInstance,
+                )
+            }
         }
     }
 
@@ -3587,6 +3859,9 @@ impl ControlPlane {
             Picker::LogLevel => PickerValue::LogLevel(self.logs.filter.level),
             Picker::LogLimit => PickerValue::LogLimit(self.logs.filter.limit),
             Picker::ReportInstance => PickerValue::ReportInstance(self.reports.instance.clone()),
+            Picker::TimelineInstance => {
+                PickerValue::TimelineInstance(self.timeline.instance.clone())
+            }
         }
     }
 
@@ -3777,6 +4052,10 @@ impl ControlPlane {
                 self.set_report_instance(instance, cx);
                 return;
             }
+            (Picker::TimelineInstance, PickerValue::TimelineInstance(instance)) => {
+                self.set_timeline_instance(instance, cx);
+                return;
+            }
             _ => {
                 cx.notify();
                 return;
@@ -3934,6 +4213,10 @@ impl ControlPlane {
         if self.view == View::Reports && self.reports_key(event, cx) {
             return;
         }
+        if self.view == View::Timeline {
+            self.timeline_key(event, cx);
+            return;
+        }
         if self.view == View::Settings && self.backup_form.is_some() {
             self.backup_key(event, cx);
             return;
@@ -4073,7 +4356,7 @@ impl ControlPlane {
             }
             return;
         }
-        if self.view == View::Noise && self.noise_key(pressed, cx) {
+        if self.view == View::Noise && self.noise_key(event, cx) {
             return;
         }
         if self.view == View::Databases && self.tables_key(pressed, cx) {
@@ -4163,6 +4446,7 @@ impl ControlPlane {
             "l" if self.view == View::Agents => {
                 self.open_remote_selected(Some(remote_view::RemoteAction::ReadInventory), cx)
             }
+            "l" if self.view == View::Audit => self.open_timeline(cx),
             "j" | "down" => self.move_selection(1, cx),
             "k" | "up" => self.move_selection(-1, cx),
             "enter" => self.activate_selection(cx),
@@ -5395,7 +5679,7 @@ impl ControlPlane {
                 let result = if form.editing_id.is_some() {
                     form.rule_update_body()
                 } else {
-                    api::rule_body(&rule_draft_from_form(form))
+                    form.rule_create_body()
                 };
                 match result {
                     Ok(body) => body,
@@ -5832,6 +6116,8 @@ impl ControlPlane {
             container = container.child(self.render_dashboard(now, cx));
         } else if self.view == View::Noise {
             container = container.child(self.render_noise(now, cx));
+        } else if self.view == View::Timeline {
+            container = container.child(self.render_timeline(now, cx));
         } else if self.view == View::Settings {
             container = container.child(self.render_settings(now, cx));
         } else if self.view == View::Logs {
@@ -5852,6 +6138,7 @@ impl ControlPlane {
                 View::Settings => self.render_settings(now, cx),
                 View::Logs => self.render_logs(now, cx),
                 View::Reports => self.render_reports(now, cx),
+                View::Timeline => self.render_timeline(now, cx),
             });
         } else {
             container = container.child(render_loading_state(&self.api_base));
@@ -6336,7 +6623,17 @@ impl ControlPlane {
                             )),
                     ),
             )
-            .child(pagination);
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        action_button("audit-timeline", "Línea de tiempo (l)", theme().text)
+                            .on_click(cx.listener(|this, _, _, cx| this.open_timeline(cx))),
+                    )
+                    .child(pagination),
+            );
 
         let mut category_counts = div().flex().items_center().gap(px(8.0));
         for (category_key, category_label) in CATEGORIES {
@@ -8040,7 +8337,7 @@ impl ControlPlane {
                 "j/k fila · Tab lista · Enter abrir · clic en barras/números/filas · t rango · r actualizar · F2 tema · 1-9 vistas · Ctrl+B panel · q salir"
             }
             View::Audit => {
-                "clic o j/k seleccionar · Enter detalles · c copiar JSON · / buscar · F2 tema · 1-9 vistas · Ctrl+B panel · r actualizar · q salir"
+                "clic o j/k seleccionar · Enter detalles · c copiar JSON · / buscar · l línea de tiempo · F2 tema · 1-9 vistas · Ctrl+B panel · r actualizar · q salir"
             }
             View::Databases => {
                 "clic o j/k seleccionar · Enter detalles · / buscar · F2 tema · 1-9 vistas · Ctrl+B panel · r actualizar · q salir"
@@ -8066,6 +8363,9 @@ impl ControlPlane {
             View::Reports => {
                 "Tab pestaña · t rango · i instancia · j/k fila · Enter abrir registro · n nueva decisión · c CSV · p PDF · r actualizar · F2 tema · Ctrl+B panel · q salir"
             }
+            View::Timeline => {
+                "escribir cuenta o IP · Enter buscar · Tab campo · j/k fila · Enter detalle · i instancia · t rango · Av/RePág página · r actualizar · F2 tema · q salir"
+            }
         }
     }
 
@@ -8086,6 +8386,13 @@ impl ControlPlane {
         };
         let left = if self.view == View::Noise {
             self.noise.status_line()
+        } else if self.view == View::Timeline {
+            format!(
+                "vista: línea de tiempo · cuenta: {} · IP: {} · rango: {} · {row}",
+                self.timeline.principal.trim(),
+                self.timeline.client_host.trim(),
+                self.timeline.range.key()
+            )
         } else if self.view == View::Dashboard {
             format!(
                 "vista: panel · lista: {} · rango: {} · instancia: {}",
@@ -8258,6 +8565,16 @@ impl Render for ControlPlane {
                     if this.label_focused {
                         this.label_focused = false;
                         this.statement_focused = false;
+                        cx.notify();
+                    }
+                    if this.view == View::Timeline
+                        && this.timeline.focus != timeline_view::TimelineFocus::List
+                    {
+                        this.timeline.focus = timeline_view::TimelineFocus::List;
+                        cx.notify();
+                    }
+                    if this.noise.filter_focused {
+                        this.noise.filter_focused = false;
                         cx.notify();
                     }
                     if this.tables.search_is_focused() {
@@ -11713,6 +12030,59 @@ fn apply_rule_save_result(
     }
 }
 
+fn format_minutes(minutes: f64) -> String {
+    if (minutes.fract()).abs() < 1e-9 {
+        format!("{}", minutes.round() as i64)
+    } else {
+        format!("{minutes}")
+    }
+}
+
+fn valid_schedule_time(raw: &str, allow_24: bool) -> bool {
+    let Some((hours, minutes)) = raw.trim().split_once(':') else {
+        return false;
+    };
+    if hours.len() != 2 || minutes.len() != 2 {
+        return false;
+    }
+    let (Ok(h), Ok(m)) = (hours.parse::<u32>(), minutes.parse::<u32>()) else {
+        return false;
+    };
+    if h == 24 {
+        allow_24 && m == 0
+    } else {
+        h <= 23 && m <= 59
+    }
+}
+
+fn normalized_schedule_days(raw: &str) -> Result<Vec<&'static str>, String> {
+    let tokens: Vec<String> = raw
+        .split(|ch: char| ch == ',' || ch.is_whitespace())
+        .map(|token| token.trim().to_lowercase())
+        .filter(|token| !token.is_empty())
+        .collect();
+    if tokens.is_empty() {
+        return Err("El horario necesita al menos un día (mon…sun)".to_string());
+    }
+    let mut chosen: Vec<&'static str> = Vec::new();
+    for token in tokens {
+        let Some((key, _)) = alerts::DAYS
+            .iter()
+            .find(|(key, label)| *key == token.as_str() || label.to_lowercase() == token)
+        else {
+            return Err(format!("Día desconocido en el horario: {token}"));
+        };
+        if !chosen.contains(key) {
+            chosen.push(key);
+        }
+    }
+    Ok(alerts::DAYS
+        .iter()
+        .map(|(key, _)| *key)
+        .filter(|key| chosen.contains(key))
+        .collect())
+}
+
 fn rule_draft_from_form(form: &TextForm) -> api::RuleDraft {
     let mut group_by = Vec::new();
     for (offset, field) in api::GROUP_BY_FIELDS.iter().enumerate() {
@@ -12232,16 +12602,6 @@ impl ControlPlane {
                     .children(rows),
             );
         if form.mode == FormMode::NewRule {
-            let conditions = form.conditions.texts(&format::zone_label());
-            if !conditions.is_empty() {
-                form_view = form_view.child(note_line(
-                    format!(
-                        "Condiciones adicionales (se conservan al guardar): {}",
-                        conditions.join(" · ")
-                    ),
-                    theme().warn,
-                ));
-            }
             let unshown = form.filter_base.unshown();
             if !unshown.is_empty() {
                 form_view = form_view.child(note_line(
@@ -13840,15 +14200,17 @@ mod tests {
             "contiene alguno de"
         );
 
-        // The update omits the conditions, so the server keeps them; the
-        // filter goes back exactly as stored.
+        // The edited rule sends its chosen conditions back, not omits them.
         let body = form.rule_update_body().unwrap();
         assert_eq!(
             body["filter"],
             serde_json::to_value(&rule.filter.0).unwrap()
         );
-        assert!(body.get("after_failures").is_none());
-        assert!(body.get("rows_over").is_none());
+        assert_eq!(body["after_failures"]["count"], 5);
+        assert_eq!(body["after_failures"]["window_seconds"], 300);
+        assert_eq!(body["rows_over"], 100);
+        assert!(body.get("outside_schedule").is_none());
+        assert!(body.get("classified").is_none());
 
         let preview = form.preview_body(PreviewRange::default()).unwrap();
         assert_eq!(preview["after_failures"]["count"], 5);
@@ -13859,6 +14221,148 @@ mod tests {
             .unwrap()
             .get("rows_over")
             .is_none());
+    }
+
+    #[test]
+    fn rule_form_edits_all_conditions_and_clears_loaded_ones_with_null() {
+        let mut rule = sample_alarm_rule();
+        rule.conditions = serde_json::from_value(serde_json::json!({
+            "after_failures": {"count": 3, "window_seconds": 300},
+            "outside_schedule": {"days": ["mon", "fri"], "from": "08:00", "to": "18:00"},
+            "first_seen": {"learning_days": 7},
+            "rows_over": 100,
+            "classified": true
+        }))
+        .unwrap();
+        let form = TextForm::edit_rule(&rule);
+        assert_eq!(form.fields[RULE_AFTER_COUNT_FIELD].value, "3");
+        assert_eq!(form.fields[RULE_AFTER_MINUTES_FIELD].value, "5");
+        assert_eq!(form.fields[RULE_SCHEDULE_DAYS_FIELD].value, "mon,fri");
+        assert_eq!(form.fields[RULE_SCHEDULE_FROM_FIELD].value, "08:00");
+        assert_eq!(form.fields[RULE_SCHEDULE_TO_FIELD].value, "18:00");
+        assert_eq!(form.fields[RULE_FIRST_SEEN_DAYS_FIELD].value, "7");
+        assert_eq!(form.fields[RULE_ROWS_OVER_FIELD].value, "100");
+        assert_eq!(form.fields[RULE_CLASSIFIED_FIELD].value, "sí");
+
+        let body = form.rule_update_body().unwrap();
+        assert_eq!(body["after_failures"]["window_seconds"], 300);
+        assert_eq!(
+            body["outside_schedule"]["days"],
+            serde_json::json!(["mon", "fri"])
+        );
+        assert_eq!(body["first_seen"]["learning_days"], 7);
+        assert_eq!(body["rows_over"], 100);
+        assert_eq!(body["classified"], true);
+        let preview = form.preview_body(PreviewRange::default()).unwrap();
+        assert_eq!(preview["classified"], true);
+        assert_eq!(preview["outside_schedule"]["to"], "18:00");
+
+        let mut cleared = TextForm::edit_rule(&rule);
+        cleared.fields[RULE_AFTER_COUNT_FIELD].value.clear();
+        cleared.fields[RULE_AFTER_MINUTES_FIELD].value.clear();
+        cleared.fields[RULE_SCHEDULE_DAYS_FIELD].value.clear();
+        cleared.fields[RULE_SCHEDULE_FROM_FIELD].value.clear();
+        cleared.fields[RULE_SCHEDULE_TO_FIELD].value.clear();
+        cleared.fields[RULE_FIRST_SEEN_DAYS_FIELD].value.clear();
+        cleared.fields[RULE_ROWS_OVER_FIELD].value.clear();
+        cleared.fields[RULE_CLASSIFIED_FIELD].value = "sin condición".to_string();
+        let body = cleared.rule_update_body().unwrap();
+        for key in [
+            "after_failures",
+            "outside_schedule",
+            "first_seen",
+            "rows_over",
+            "classified",
+        ] {
+            assert_eq!(body[key], Value::Null, "{key}");
+            assert!(
+                cleared
+                    .preview_body(PreviewRange::default())
+                    .unwrap()
+                    .get(key)
+                    .is_none(),
+                "{key}"
+            );
+        }
+
+        let mut fresh = TextForm::new_rule();
+        fresh.fields[0].value = "X".into();
+        fresh.fields[RULE_GROUP_BY_START].value = "1".into();
+        let body = fresh.rule_update_body().unwrap();
+        for key in [
+            "after_failures",
+            "outside_schedule",
+            "first_seen",
+            "rows_over",
+            "classified",
+        ] {
+            assert!(body.get(key).is_none(), "new unsets omit {key}");
+        }
+        fresh.fields[RULE_ROWS_OVER_FIELD].value = "10000".to_string();
+        fresh.fields[RULE_CLASSIFIED_FIELD].value = "no".to_string();
+        let body = fresh.rule_create_body().unwrap();
+        assert_eq!(body["rows_over"], 10000);
+        assert_eq!(body["classified"], false);
+    }
+
+    #[test]
+    fn rule_form_validates_special_conditions_like_the_server() {
+        let mut form = TextForm::new_rule();
+        form.fields[0].value = "X".into();
+        form.fields[RULE_GROUP_BY_START].value = "1".into();
+        let errors = |edit: &dyn Fn(&mut TextForm)| -> String {
+            let mut probe = TextForm::new_rule();
+            probe.fields[0].value = "X".into();
+            probe.fields[RULE_GROUP_BY_START].value = "1".into();
+            edit(&mut probe);
+            match probe.preview_body(PreviewRange::default()) {
+                Ok(_) => String::new(),
+                Err(message) => message,
+            }
+        };
+        assert!(errors(&|f| {
+            f.fields[RULE_AFTER_COUNT_FIELD].value = "0".into();
+            f.fields[RULE_AFTER_MINUTES_FIELD].value = "5".into();
+        })
+        .contains("fallos"));
+        assert!(errors(&|f| {
+            f.fields[RULE_AFTER_COUNT_FIELD].value = "5".into();
+            f.fields[RULE_AFTER_MINUTES_FIELD].value = "1441".into();
+        })
+        .contains("minutos"));
+        assert!(errors(&|f| {
+            f.fields[RULE_SCHEDULE_DAYS_FIELD].value = "mon".into();
+            f.fields[RULE_SCHEDULE_FROM_FIELD].value = "08:00".into();
+            f.fields[RULE_SCHEDULE_TO_FIELD].value = "08:00".into();
+        })
+        .contains("distintos"));
+        assert!(errors(&|f| {
+            f.fields[RULE_SCHEDULE_DAYS_FIELD].value = "mon".into();
+            f.fields[RULE_SCHEDULE_FROM_FIELD].value = "25:00".into();
+            f.fields[RULE_SCHEDULE_TO_FIELD].value = "18:00".into();
+        })
+        .contains("horas"));
+        assert!(errors(&|f| {
+            f.fields[RULE_FIRST_SEEN_DAYS_FIELD].value = "366".into();
+        })
+        .contains("365"));
+        assert!(errors(&|f| {
+            f.fields[RULE_ROWS_OVER_FIELD].value = "0".into();
+        })
+        .contains("filas"));
+        assert!(errors(&|f| {
+            f.fields[RULE_CLASSIFIED_FIELD].value = "quizá".into();
+        })
+        .contains("clasificados"));
+        form.fields[RULE_SCHEDULE_DAYS_FIELD].value = "lun, vie".into();
+        form.fields[RULE_SCHEDULE_FROM_FIELD].value = "22:00".into();
+        form.fields[RULE_SCHEDULE_TO_FIELD].value = "24:00".into();
+        let body = form.rule_create_body().unwrap();
+        assert_eq!(
+            body["outside_schedule"]["days"],
+            serde_json::json!(["mon", "fri"])
+        );
+        assert_eq!(body["outside_schedule"]["to"], "24:00");
     }
 
     #[test]

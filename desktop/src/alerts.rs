@@ -50,16 +50,26 @@ pub struct RuleConditions {
     pub first_seen: Option<Value>,
     #[serde(default)]
     pub rows_over: Option<Value>,
+    #[serde(default)]
+    pub classified: Option<Value>,
 }
 
 impl RuleConditions {
-    fn entries(&self) -> [(&'static str, &Option<Value>); 4] {
+    fn entries(&self) -> [(&'static str, &Option<Value>); 5] {
         [
             ("after_failures", &self.after_failures),
             ("outside_schedule", &self.outside_schedule),
             ("first_seen", &self.first_seen),
             ("rows_over", &self.rows_over),
+            ("classified", &self.classified),
         ]
+    }
+
+    /// Whether the rule or template has this condition set.
+    pub fn contains(&self, name: &str) -> bool {
+        self.entries()
+            .into_iter()
+            .any(|(key, value)| key == name && value.is_some())
     }
 
     /// One plain sentence per condition; `zone` names the schedule's clock.
@@ -119,6 +129,10 @@ fn condition_text(name: &str, value: &Value, zone: &str) -> Option<String> {
             "solo el primer acceso de una cuenta desde un equipo (aprendizaje: {} días)",
             value.get("learning_days")?.as_i64()?
         ),
+        "classified" => match value.as_bool()? {
+            true => "solo acceso a datos clasificados".to_string(),
+            false => "solo acceso a datos no clasificados".to_string(),
+        },
         _ => format!("solo sentencias con más de {} filas", value.as_i64()?),
     })
 }
@@ -191,7 +205,7 @@ pub struct AlarmTemplate {
     pub conditions: RuleConditions,
 }
 
-const KNOWN_INPUTS: [&str; 10] = [
+const KNOWN_INPUTS: [&str; 11] = [
     "threshold",
     "window_seconds",
     "silence_minutes",
@@ -202,6 +216,7 @@ const KNOWN_INPUTS: [&str; 10] = [
     "outside_schedule",
     "first_seen",
     "rows_over",
+    "classified",
 ];
 
 fn category_label(category: &str) -> &str {
@@ -349,7 +364,14 @@ const GROUPS: [(&str, &[&str]); 4] = [
     ),
     (
         "Datos y estructura",
-        &["drop", "ddl", "restore", "massread", "trustworthy"],
+        &[
+            "drop",
+            "ddl",
+            "restore",
+            "massread",
+            "trustworthy",
+            "classified",
+        ],
     ),
     (
         "Servidor y auditoría",
@@ -461,6 +483,8 @@ pub struct TemplateForm {
     pub fields: MiniForm,
     pub days: Vec<String>,
     pub channel_ids: Vec<String>,
+    /// Fixed `classified` condition of the template, kept on activation.
+    classified: Option<bool>,
     /// The template takes notification channels (`channel_ids` input).
     channel_input: bool,
 }
@@ -555,6 +579,7 @@ impl TemplateForm {
             fields: MiniForm::new(fields),
             days,
             channel_ids: Vec::new(),
+            classified: conditions.classified.as_ref().and_then(Value::as_bool),
             channel_input: template.has("channel_ids"),
         }
     }
@@ -742,6 +767,9 @@ impl TemplateForm {
                 }
                 _ => {}
             }
+        }
+        if let Some(classified) = self.classified {
+            put("classified", json!(classified));
         }
         Value::Object(body)
     }

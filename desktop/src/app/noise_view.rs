@@ -3,13 +3,12 @@
 use super::*;
 use crate::inputs::{KeyOutcome, MiniForm};
 use crate::noise::{
-    self, Condition, Draft, ExclusionRule, Pending, PendingWrite, PreviewState, Recheck,
-    Suggestion, Suggestions, Write, ALL_INSTANCES,
+    self, Condition, Draft, ExclusionOverview, ExclusionRule, Pending, PendingWrite, PreviewState,
+    Recheck, Suggestion, Suggestions, Write, ALL_INSTANCES,
 };
 use crate::theme::theme;
 
 const PREVIEW_DEBOUNCE: Duration = Duration::from_millis(400);
-const BAR_W: f32 = 120.0;
 
 fn next_noise_range(range: DashRange) -> DashRange {
     match range {
@@ -19,11 +18,19 @@ fn next_noise_range(range: DashRange) -> DashRange {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(super) enum NoisePane {
     #[default]
     Suggestions,
     Rules,
+}
+
+/// Focused sub-pane of Sugerencias: the field list (left) or its values (right).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(super) enum NoiseFocus {
+    #[default]
+    Fields,
+    Values,
 }
 
 pub(super) struct RuleForm {
@@ -37,18 +44,25 @@ pub(super) struct NoiseState {
     scope: Option<String>,
     range: DashRange,
     pane: NoisePane,
+    focus: NoiseFocus,
     suggestions: Option<Suggestions>,
     rules: Option<Vec<ExclusionRule>>,
+    overview: Option<ExclusionOverview>,
     loading: bool,
     error: Option<String>,
     generation: u64,
     preview_seq: u64,
-    sel_suggestion: usize,
+    selected_field: usize,
+    sel_value: usize,
+    pub(super) filter: String,
+    pub(super) filter_edit: EditState,
+    pub(super) filter_focused: bool,
     sel_rule: usize,
     pending: Option<Pending>,
     confirm_delete: Option<String>,
     pub(super) form: Option<RuleForm>,
-    scroll_suggestions: ScrollHandle,
+    scroll_fields: ScrollHandle,
+    scroll_values: ScrollHandle,
     scroll_rules: ScrollHandle,
 }
 
@@ -58,18 +72,25 @@ impl NoiseState {
             scope: None,
             range: DashRange::default(),
             pane: NoisePane::default(),
+            focus: NoiseFocus::default(),
             suggestions: None,
             rules: None,
+            overview: None,
             loading: false,
             error: None,
             generation: 0,
             preview_seq: 0,
-            sel_suggestion: 0,
+            selected_field: 0,
+            sel_value: 0,
+            filter: String::new(),
+            filter_edit: EditState::default(),
+            filter_focused: false,
             sel_rule: 0,
             pending: None,
             confirm_delete: None,
             form: None,
-            scroll_suggestions: ScrollHandle::new(),
+            scroll_fields: ScrollHandle::new(),
+            scroll_values: ScrollHandle::new(),
             scroll_rules: ScrollHandle::new(),
         }
     }
@@ -83,6 +104,7 @@ impl NoiseState {
         self.pending = None;
         self.confirm_delete = None;
         self.form = None;
+        self.filter_focused = false;
     }
 
     pub(super) fn status_line(&self) -> String {
@@ -93,21 +115,46 @@ impl NoiseState {
         )
     }
 
-    fn flat(&self) -> Vec<(&'static str, &Suggestion)> {
-        let mut out = Vec::new();
-        if let Some(suggestions) = &self.suggestions {
-            for (field, _) in noise::FIELDS {
-                for row in suggestions.rows(field) {
-                    out.push((field, row));
-                }
-            }
-        }
-        out
+    pub(super) fn selected_field_key(&self) -> &'static str {
+        noise::FIELDS
+            .get(self.selected_field)
+            .map(|(field, _)| *field)
+            .unwrap_or(noise::FIELDS[0].0)
     }
 
-    fn clamp(&mut self) {
-        let suggestions = self.flat().len();
-        self.sel_suggestion = self.sel_suggestion.min(suggestions.saturating_sub(1));
+    pub(super) fn filtered_values(&self) -> Vec<&Suggestion> {
+        match &self.suggestions {
+            Some(suggestions) => suggestions.filtered_rows(self.selected_field_key(), &self.filter),
+            None => Vec::new(),
+        }
+    }
+
+    pub(super) fn selected_value(&self) -> Option<&Suggestion> {
+        self.filtered_values().get(self.sel_value).copied()
+    }
+
+    pub(super) fn field_count(&self, field: &str) -> usize {
+        self.suggestions
+            .as_ref()
+            .map_or(0, |suggestions| suggestions.rows(field).len())
+    }
+
+    pub(super) fn field_total(&self, field: &str) -> i64 {
+        self.suggestions
+            .as_ref()
+            .map_or(0, |suggestions| suggestions.total_count(field))
+    }
+
+    pub(super) fn value_filter_changed(&mut self) {
+        self.sel_value = 0;
+    }
+
+    pub(super) fn clamp(&mut self) {
+        self.selected_field = self
+            .selected_field
+            .min(noise::FIELDS.len().saturating_sub(1));
+        let values = self.filtered_values().len();
+        self.sel_value = self.sel_value.min(values.saturating_sub(1));
         let rules = self.rules.as_ref().map_or(0, Vec::len);
         self.sel_rule = self.sel_rule.min(rules.saturating_sub(1));
     }
@@ -156,11 +203,19 @@ impl ControlPlane {
         let range = self.noise.range;
         cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
-            let (suggestions, rules) = executor
+            let scope_for_overview = scope.clone();
+            let (suggestions, rules, overview) = executor
                 .spawn(async move {
                     (
                         noise::fetch_suggestions(&api_base, &token, &tls, scope.as_deref(), range),
                         noise::fetch_rules(&api_base, &token, &tls, scope.as_deref()),
+                        noise::fetch_overview(
+                            &api_base,
+                            &token,
+                            &tls,
+                            scope_for_overview.as_deref(),
+                            range,
+                        ),
                     )
                 })
                 .await;
@@ -181,6 +236,7 @@ impl ControlPlane {
                         state.error.get_or_insert(message);
                     }
                 }
+                state.overview = overview.ok();
                 state.clamp();
                 cx.notify();
             });
@@ -196,7 +252,9 @@ impl ControlPlane {
         self.noise.scope = scope;
         self.noise.suggestions = None;
         self.noise.rules = None;
-        self.noise.sel_suggestion = 0;
+        self.noise.overview = None;
+        self.noise.selected_field = 0;
+        self.noise.sel_value = 0;
         self.noise.sel_rule = 0;
         self.noise.pending = None;
         self.noise.confirm_delete = None;
@@ -220,30 +278,44 @@ impl ControlPlane {
 
     fn set_noise_pane(&mut self, pane: NoisePane, cx: &mut Context<Self>) {
         self.noise.pane = pane;
+        self.noise.focus = NoiseFocus::Fields;
+        self.noise.confirm_delete = None;
+        cx.notify();
+    }
+
+    /// Tab / Shift+Tab walks the fields pane, the values pane and Reglas.
+    fn cycle_noise_focus(&mut self, backwards: bool, cx: &mut Context<Self>) {
+        let (pane, focus) = next_noise_focus(self.noise.pane, self.noise.focus, backwards);
+        self.noise.pane = pane;
+        self.noise.focus = focus;
         self.noise.confirm_delete = None;
         cx.notify();
     }
 
     fn move_noise_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
-        match self.noise.pane {
-            NoisePane::Suggestions => {
-                let counts = self.suggestion_counts();
-                let len = self.noise.flat().len();
+        match (self.noise.pane, self.noise.focus) {
+            (NoisePane::Suggestions, NoiseFocus::Fields) => {
+                let len = noise::FIELDS.len();
+                let next = step_clamped(self.noise.selected_field, delta, len);
+                self.noise.selected_field = next;
+                self.noise.sel_value = 0;
+                self.noise.scroll_fields.scroll_to_item(next);
+            }
+            (NoisePane::Suggestions, NoiseFocus::Values) => {
+                let len = self.noise.filtered_values().len();
                 if len == 0 {
                     return;
                 }
-                let next = step(self.noise.sel_suggestion, delta, len);
-                self.noise.sel_suggestion = next;
-                self.noise
-                    .scroll_suggestions
-                    .scroll_to_item(noise::suggestion_child_index(&counts, next));
+                let next = step_clamped(self.noise.sel_value, delta, len);
+                self.noise.sel_value = next;
+                self.noise.scroll_values.scroll_to_item(next);
             }
-            NoisePane::Rules => {
+            (NoisePane::Rules, _) => {
                 let len = self.noise.rules.as_ref().map_or(0, Vec::len);
                 if len == 0 {
                     return;
                 }
-                let next = step(self.noise.sel_rule, delta, len);
+                let next = step_clamped(self.noise.sel_rule, delta, len);
                 self.noise.sel_rule = next;
                 self.noise.confirm_delete = None;
                 self.noise.scroll_rules.scroll_to_item(next);
@@ -252,19 +324,11 @@ impl ControlPlane {
         cx.notify();
     }
 
-    fn suggestion_counts(&self) -> Vec<usize> {
-        match &self.noise.suggestions {
-            Some(suggestions) => noise::FIELDS
-                .iter()
-                .map(|(field, _)| suggestions.rows(field).len())
-                .collect(),
-            None => Vec::new(),
-        }
-    }
-
     /// Normal (no form open) key handling of the Noise view. Returns whether
     /// the key was consumed; unhandled keys fall through to the global ones.
-    pub(super) fn noise_key(&mut self, pressed: &str, cx: &mut Context<Self>) -> bool {
+    pub(super) fn noise_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let pressed = event.keystroke.key.as_str();
+        let shift = event.keystroke.modifiers.shift;
         if self.noise.pending.is_some() {
             match pressed {
                 "enter" => {
@@ -300,6 +364,26 @@ impl ControlPlane {
                 return true;
             }
         }
+        if self.noise.filter_focused {
+            match pressed {
+                "escape" => {
+                    self.noise.filter_focused = false;
+                }
+                "enter" if !event.is_held => {
+                    self.noise.filter_focused = false;
+                    self.noise.focus = NoiseFocus::Values;
+                    self.noise.clamp();
+                }
+                "tab" => {
+                    self.noise.filter_focused = false;
+                    self.cycle_noise_focus(shift, cx);
+                    return true;
+                }
+                _ => {}
+            }
+            cx.notify();
+            return true;
+        }
         let suggestions = self.noise.pane == NoisePane::Suggestions;
         match pressed {
             "i" => self.toggle_picker(Picker::NoiseInstance, cx),
@@ -309,17 +393,25 @@ impl ControlPlane {
             }
             "n" => self.open_noise_form(cx),
             "m" if !suggestions => self.edit_noise_rule(self.noise.sel_rule, cx),
-            "tab" => {
-                let pane = if suggestions {
-                    NoisePane::Rules
-                } else {
-                    NoisePane::Suggestions
-                };
-                self.set_noise_pane(pane, cx);
+            "tab" => self.cycle_noise_focus(shift, cx),
+            "/" if suggestions => {
+                self.noise.filter_focused = true;
+                self.noise.focus = NoiseFocus::Values;
+                self.dropdown.close();
+                cx.notify();
             }
             "j" | "down" => self.move_noise_selection(1, cx),
             "k" | "up" => self.move_noise_selection(-1, cx),
-            "enter" | "x" if suggestions => self.start_exclude(self.noise.sel_suggestion, cx),
+            "enter" if suggestions => {
+                if self.noise.focus == NoiseFocus::Fields {
+                    self.noise.focus = NoiseFocus::Values;
+                    self.noise.clamp();
+                    cx.notify();
+                } else {
+                    self.start_exclude_selected(cx);
+                }
+            }
+            "x" if suggestions => self.start_exclude_selected(cx),
             "enter" | "e" if !suggestions => self.toggle_noise_rule(self.noise.sel_rule, cx),
             "d" if !suggestions => self.delete_noise_rule(self.noise.sel_rule, cx),
             _ => return false,
@@ -329,18 +421,25 @@ impl ControlPlane {
 
     // ---- exclude from a suggestion -------------------------------------
 
-    fn start_exclude(&mut self, flat_index: usize, cx: &mut Context<Self>) {
+    fn start_exclude_selected(&mut self, cx: &mut Context<Self>) {
+        self.noise.clamp();
+        let field = self.noise.selected_field_key();
+        let Some(row) = self.noise.selected_value().cloned() else {
+            return;
+        };
+        self.start_exclude_value(field, row.value, row.excluded, cx);
+    }
+
+    fn start_exclude_value(
+        &mut self,
+        field: &'static str,
+        value: String,
+        excluded: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.deny_viewer(cx) {
             return;
         }
-        let Some((field, value, excluded)) = self
-            .noise
-            .flat()
-            .get(flat_index)
-            .map(|(field, row)| (*field, row.value.clone(), row.excluded))
-        else {
-            return;
-        };
         if excluded {
             self.transient_notice(
                 format!("{} «{value}» ya está excluido", noise::field_label(field)),
@@ -349,7 +448,7 @@ impl ControlPlane {
             );
             return;
         }
-        self.noise.sel_suggestion = flat_index;
+        self.noise.filter_focused = false;
         let write = PendingWrite::Exclude {
             field,
             value,
@@ -1043,6 +1142,18 @@ impl ControlPlane {
                     }),
             );
         }
+        let suggestion_count = self
+            .noise
+            .suggestions
+            .as_ref()
+            .map(|suggestions| {
+                noise::FIELDS
+                    .iter()
+                    .map(|(field, _)| suggestions.rows(field).len())
+                    .sum::<usize>()
+            })
+            .unwrap_or(0);
+        let rules_count = self.noise.rules.as_ref().map_or(0, Vec::len);
         let controls = div()
             .flex()
             .items_center()
@@ -1065,13 +1176,13 @@ impl ControlPlane {
                     .child(range_buttons)
                     .child(self.noise_pane_tab(
                         "noise-pane-suggestions",
-                        "Sugerencias (Tab)",
+                        format!("Sugerencias ({suggestion_count})"),
                         NoisePane::Suggestions,
                         cx,
                     ))
                     .child(self.noise_pane_tab(
                         "noise-pane-rules",
-                        "Reglas (Tab)",
+                        format!("Reglas ({rules_count})"),
                         NoisePane::Rules,
                         cx,
                     )),
@@ -1103,7 +1214,6 @@ impl ControlPlane {
                         .on_click(cx.listener(|this, _, _, cx| this.refresh_noise(cx))),
                     ),
             );
-        let rules_count = self.noise.rules.as_ref().map_or(0, Vec::len);
         let mut root = div()
             .flex()
             .flex_col()
@@ -1115,7 +1225,7 @@ impl ControlPlane {
                     "{scope_label} · últimas {} · {rules_count} reglas",
                     self.noise.range.key()
                 ),
-                "x/Enter excluir · n nueva regla · m editar · Tab panel · i ámbito · t rango · r actualizar",
+                "Tab campo/panel · ↑↓ elegir · x/Enter excluir · / filtrar valores · e alternar · m editar · d eliminar · n nueva regla · i ámbito · t rango",
             ))
             .child(controls)
             .child(
@@ -1135,10 +1245,11 @@ impl ControlPlane {
             NoisePane::Rules => self.noise.rules.is_some(),
         };
         if !loaded {
-            return match error {
+            root = match error {
                 Some(error) => root.child(render_error_state(&error)),
                 None => root.child(render_loading_state(&self.api_base)),
             };
+            return root.child(self.render_noise_footer());
         }
         if let Some(error) = error {
             root = root.child(
@@ -1151,16 +1262,38 @@ impl ControlPlane {
                     )),
             );
         }
-        match self.noise.pane {
-            NoisePane::Suggestions => root.child(self.render_suggestions(cx)),
-            NoisePane::Rules => root.child(self.render_noise_rules(cx)),
-        }
+        let content = match self.noise.pane {
+            NoisePane::Suggestions => self.render_suggestions(cx),
+            NoisePane::Rules => self.render_noise_rules(cx).into_any_element(),
+        };
+        root.child(content).child(self.render_noise_footer())
+    }
+
+    fn render_noise_footer(&self) -> Div {
+        let text = self
+            .noise
+            .overview
+            .as_ref()
+            .map(noise::overview_summary)
+            .unwrap_or_else(|| "resumen de exclusiones no disponible".to_string());
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .pt(px(4.0))
+            .border_t_1()
+            .border_color(rgb(theme().line))
+            .text_size(px(10.5))
+            .text_color(rgb(theme().muted))
+            .child(div().size(px(6.0)).rounded_full().bg(rgb(theme().success)))
+            .child(text)
     }
 
     fn noise_pane_tab(
         &self,
         id: &'static str,
-        label: &'static str,
+        label: String,
         pane: NoisePane,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1205,170 +1338,332 @@ impl ControlPlane {
         let Some(suggestions) = &self.noise.suggestions else {
             return div().into_any_element();
         };
-        let in_pane = self.noise.pane == NoisePane::Suggestions;
-        let mut children: Vec<AnyElement> = Vec::new();
-        let mut flat = 0usize;
         if suggestions.total == 0 {
-            children.push(
-                empty_state(
-                    "Sin eventos en este rango",
-                    "Las sugerencias se obtienen de los eventos almacenados; prueba un rango mayor.",
-                )
-                .into_any_element(),
-            );
+            return empty_state(
+                "Sin eventos en este rango",
+                "Las sugerencias se obtienen de los eventos almacenados; prueba un rango mayor.",
+            )
+            .into_any_element();
         }
-        for (field, label) in noise::FIELDS {
-            let rows = suggestions.rows(field);
-            let max = suggestions.max_count(field);
-            children.push(
+        let selected_field = self.noise.selected_field_key();
+        let field_focused = self.noise.focus == NoiseFocus::Fields;
+        let values_focused = self.noise.focus == NoiseFocus::Values;
+        let mut fields: Vec<AnyElement> = Vec::new();
+        for (index, (field, label)) in noise::FIELDS.iter().enumerate() {
+            let selected = index == self.noise.selected_field;
+            let count = self.noise.field_count(field);
+            let focused = selected && field_focused;
+            let row = div()
+                .id(SharedString::from(format!("noise-field-{field}")))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .h(px(26.0))
+                .px(px(7.0))
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(if focused {
+                    theme().sel_bar
+                } else if selected {
+                    theme().accent_soft
+                } else {
+                    theme().bg
+                }))
+                .bg(rgb(if selected {
+                    theme().selection
+                } else {
+                    theme().bg
+                }))
+                .cursor_pointer()
+                .text_size(px(11.0))
+                .text_color(rgb(if selected || focused {
+                    theme().text
+                } else if count == 0 {
+                    theme().faint
+                } else {
+                    theme().muted
+                }))
+                .child(div().flex_1().min_w_0().truncate().child(*label))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(10.5))
+                        .text_color(rgb(if selected {
+                            theme().accent
+                        } else {
+                            theme().faint
+                        }))
+                        .child(format::format_count(count as i64)),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.noise.pane = NoisePane::Suggestions;
+                    this.noise.focus = NoiseFocus::Fields;
+                    this.noise.selected_field = index;
+                    this.noise.sel_value = 0;
+                    this.noise.confirm_delete = None;
+                    cx.notify();
+                }));
+            fields.push(row.into_any_element());
+        }
+        let left = div()
+            .id("noise-fields-scroll")
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(196.0))
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.noise.scroll_fields)
+            .rounded_sm()
+            .border_1()
+            .border_color(rgb(theme().line))
+            .bg(rgb(theme().bg2))
+            .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .pt(px(10.0))
-                    .pb(px(3.0))
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .border_b_1()
+                    .border_color(rgb(theme().line))
                     .child(
                         div()
                             .text_size(px(10.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(theme().accent))
-                            .child(label.to_uppercase()),
+                            .child("CAMPOS"),
                     )
                     .child(
                         div()
                             .text_size(px(10.0))
                             .text_color(rgb(theme().faint))
-                            .child(format!("{} valores", rows.len())),
-                    )
-                    .into_any_element(),
-            );
-            if rows.is_empty() {
-                children.push(
-                    div()
-                        .py(px(4.0))
-                        .px(px(8.0))
-                        .text_size(px(11.0))
-                        .text_color(rgb(theme().faint))
-                        .child("sin valores en este rango")
-                        .into_any_element(),
-                );
-            }
-            for row in rows {
-                let index = flat;
-                flat += 1;
-                let selected = in_pane && index == self.noise.sel_suggestion;
-                children.push(self.render_suggestion_row(field, row, max, index, selected, cx));
-            }
-        }
-        div()
-            .id("noise-suggestions-scroll")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.noise.scroll_suggestions)
-            .children(children)
-            .into_any_element()
-    }
-
-    fn render_suggestion_row(
-        &self,
-        field: &'static str,
-        row: &Suggestion,
-        max: i64,
-        index: usize,
-        selected: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let fraction = noise::bar_fraction(row.count, max);
-        let color = if row.excluded {
-            theme().faint
-        } else {
-            theme().accent
-        };
-        let bar = div()
-            .flex_none()
-            .w(px(BAR_W))
-            .h(px(6.0))
-            .rounded_sm()
-            .bg(rgb(theme().line))
-            .child(
-                div()
-                    .h(px(6.0))
-                    .w(px(BAR_W * fraction))
-                    .rounded_sm()
-                    .bg(rgb(color)),
-            );
-        let action: AnyElement = if row.excluded {
-            div()
-                .text_size(px(10.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(theme().success))
-                .child("✓ excluido")
-                .into_any_element()
-        } else {
-            gated_button(
-                self.can_mutate(),
-                SharedString::from(format!("noise-exclude-{field}-{index}")),
-                "Excluir",
-                theme().warn,
+                            .child("7 campos"),
+                    ),
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.noise.pane = NoisePane::Suggestions;
-                this.start_exclude(index, cx);
-            }))
-            .into_any_element()
-        };
-        let select = div()
-            .id(SharedString::from(format!("noise-sugg-{field}-{index}")))
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .items_center()
-            .h_full()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.noise.pane = NoisePane::Suggestions;
-                this.noise.sel_suggestion = index;
-                cx.notify();
-            }))
-            .child(cell_text(
-                &row.value,
-                if row.excluded {
-                    theme().faint
-                } else {
-                    theme().text
-                },
-                None,
-                false,
-                11.0,
-            ))
-            .child(cell_text(
-                &format::format_count(row.count),
-                if row.excluded {
-                    theme().faint
-                } else {
-                    theme().danger
-                },
-                Some(64.0),
-                true,
-                11.0,
-            ))
-            .child(bar);
-        selectable_row(format!("noise-sugg-row-{field}-{index}"), selected)
-            .child(row_bar(selected))
-            .child(row_gutter(selected))
-            .child(select)
             .child(
                 div()
                     .flex()
-                    .flex_none()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .p(px(4.0))
+                    .children(fields),
+            );
+
+        let filter_box = input_box(
+            "noise-value-filter",
+            "/",
+            self.noise.filter_focused,
+            self.text_field(FieldId::NoiseValueFilter, "filtrar valor…", cx),
+        )
+        .w(px(210.0))
+        .on_click(cx.listener(|this, _, window, cx| {
+            window.focus(&this.focus_handle, cx);
+            this.noise.filter_focused = true;
+            this.noise.focus = NoiseFocus::Values;
+            this.dropdown.close();
+            cx.notify();
+        }));
+
+        let filtered = self.noise.filtered_values();
+        let total = self.noise.field_total(selected_field);
+        let max = filtered.iter().map(|row| row.count).max().unwrap_or(0);
+        let mut value_rows: Vec<AnyElement> = Vec::new();
+        if filtered.is_empty() {
+            value_rows.push(
+                div()
+                    .py(px(8.0))
+                    .px(px(8.0))
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme().faint))
+                    .child(if self.noise.filter.trim().is_empty() {
+                        "sin valores en este rango"
+                    } else {
+                        "sin valores con el filtro"
+                    })
+                    .into_any_element(),
+            );
+        }
+        for (index, row) in filtered.iter().enumerate() {
+            let selected = index == self.noise.sel_value;
+            let focused = selected && values_focused;
+            let fraction = noise::bar_fraction(row.count, max);
+            let field = selected_field;
+            let value = row.value.clone();
+            let excluded = row.excluded;
+            let action = gated_button(
+                self.can_mutate() && !excluded,
+                SharedString::from(format!("noise-exclude-{field}-{index}")),
+                if excluded { "excluido" } else { "Excluir (x)" },
+                if excluded {
+                    theme().success
+                } else {
+                    theme().warn
+                },
+            );
+            let action = if excluded {
+                action
+            } else {
+                action.on_click(cx.listener(move |this, _, _, cx| {
+                    this.noise.pane = NoisePane::Suggestions;
+                    this.noise.focus = NoiseFocus::Values;
+                    this.noise.selected_field = noise::FIELDS
+                        .iter()
+                        .position(|(key, _)| *key == field)
+                        .unwrap_or(0);
+                    this.noise.sel_value = index;
+                    this.start_exclude_value(field, value.clone(), false, cx);
+                }))
+            };
+            let bar = div()
+                .flex_none()
+                .w(px(90.0))
+                .h(px(6.0))
+                .rounded_sm()
+                .bg(rgb(theme().line))
+                .child(div().h(px(6.0)).w(px(90.0 * fraction)).rounded_sm().bg(rgb(
+                    if row.excluded {
+                        theme().faint
+                    } else {
+                        theme().accent
+                    },
+                )));
+            let row_element = div()
+                .id(SharedString::from(format!("noise-value-{field}-{index}")))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .h(px(28.0))
+                .px(px(7.0))
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(if focused {
+                    theme().sel_bar
+                } else if selected {
+                    theme().accent_soft
+                } else {
+                    theme().bg
+                }))
+                .bg(rgb(if selected {
+                    theme().selection
+                } else {
+                    theme().bg
+                }))
+                .cursor_pointer()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(11.5))
+                                .text_color(rgb(if excluded {
+                                    theme().faint
+                                } else {
+                                    theme().text
+                                }))
+                                .child(row.value.clone()),
+                        )
+                        .children(excluded.then(|| {
+                            div()
+                                .flex_none()
+                                .px(px(5.0))
+                                .rounded_sm()
+                                .border_1()
+                                .border_color(rgb(theme().success))
+                                .text_size(px(9.5))
+                                .text_color(rgb(theme().success))
+                                .child("excluido")
+                        })),
+                )
+                .child(bar)
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(112.0))
+                        .text_size(px(10.5))
+                        .text_color(rgb(theme().muted))
+                        .child(noise::value_stats_label(row.count, total)),
+                )
+                .child(div().flex_none().child(action))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.noise.pane = NoisePane::Suggestions;
+                    this.noise.focus = NoiseFocus::Values;
+                    this.noise.selected_field = noise::FIELDS
+                        .iter()
+                        .position(|(key, _)| *key == field)
+                        .unwrap_or(0);
+                    this.noise.sel_value = index;
+                    cx.notify();
+                }));
+            value_rows.push(row_element.into_any_element());
+        }
+        let right = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .rounded_sm()
+            .border_1()
+            .border_color(rgb(theme().line))
+            .bg(rgb(theme().bg2))
+            .child(
+                div()
+                    .flex()
                     .items_center()
-                    .justify_end()
-                    .w(px(104.0))
-                    .px(px(6.0))
-                    .child(action),
+                    .justify_between()
+                    .gap(px(8.0))
+                    .px(px(8.0))
+                    .py(px(5.0))
+                    .border_b_1()
+                    .border_color(rgb(theme().line))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(theme().accent))
+                                    .child(noise::field_label(selected_field).to_uppercase()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(rgb(theme().faint))
+                                    .child(format!("{} valores", filtered.len())),
+                            ),
+                    )
+                    .child(filter_box),
             )
+            .child(
+                div()
+                    .id("noise-values-scroll")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.noise.scroll_values)
+                    .p(px(4.0))
+                    .gap(px(1.0))
+                    .children(value_rows),
+            );
+        div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .gap(px(8.0))
+            .child(left)
+            .child(right)
             .into_any_element()
     }
 
@@ -2027,10 +2322,35 @@ impl ControlPlane {
     }
 }
 
-/// Moves `current` by `delta`, clamped to `0..len`.
-fn step(current: usize, delta: isize, len: usize) -> usize {
-    if delta < 0 {
-        current.saturating_sub(1)
+/// Tab / Shift+Tab order of the two suggestion sub-panes and the rules pane.
+fn next_noise_focus(
+    pane: NoisePane,
+    focus: NoiseFocus,
+    backwards: bool,
+) -> (NoisePane, NoiseFocus) {
+    match (pane, focus, backwards) {
+        (NoisePane::Suggestions, NoiseFocus::Fields, false) => {
+            (NoisePane::Suggestions, NoiseFocus::Values)
+        }
+        (NoisePane::Suggestions, NoiseFocus::Values, false) => {
+            (NoisePane::Rules, NoiseFocus::Fields)
+        }
+        (NoisePane::Rules, _, false) => (NoisePane::Suggestions, NoiseFocus::Fields),
+        (NoisePane::Suggestions, NoiseFocus::Fields, true) => {
+            (NoisePane::Rules, NoiseFocus::Fields)
+        }
+        (NoisePane::Suggestions, NoiseFocus::Values, true) => {
+            (NoisePane::Suggestions, NoiseFocus::Fields)
+        }
+        (NoisePane::Rules, _, true) => (NoisePane::Suggestions, NoiseFocus::Values),
+    }
+}
+
+fn step_clamped(current: usize, delta: isize, len: usize) -> usize {
+    if len == 0 {
+        0
+    } else if delta < 0 {
+        current.saturating_sub(1).min(len - 1)
     } else {
         (current + 1).min(len - 1)
     }
@@ -2174,10 +2494,11 @@ mod tests {
 
     #[test]
     fn step_clamps_at_both_ends() {
-        assert_eq!(step(0, -1, 3), 0);
-        assert_eq!(step(0, 1, 3), 1);
-        assert_eq!(step(2, 1, 3), 2);
-        assert_eq!(step(2, -1, 3), 1);
+        assert_eq!(step_clamped(0, -1, 3), 0);
+        assert_eq!(step_clamped(0, 1, 3), 1);
+        assert_eq!(step_clamped(2, 1, 3), 2);
+        assert_eq!(step_clamped(2, -1, 3), 1);
+        assert_eq!(step_clamped(0, 1, 0), 0);
     }
 
     #[test]
@@ -2196,7 +2517,7 @@ mod tests {
     }
 
     #[test]
-    fn state_flattens_suggestions_in_field_order_and_clamps() {
+    fn state_filters_values_and_clamps_two_pane_selection() {
         let mut state = NoiseState::new();
         state.suggestions = Some(
             noise::parse_suggestions(
@@ -2206,23 +2527,73 @@ mod tests {
             )
             .unwrap(),
         );
-        let flat: Vec<(&str, &str)> = state
-            .flat()
+        assert_eq!(state.selected_field_key(), "principal");
+        let values: Vec<&str> = state
+            .filtered_values()
             .iter()
-            .map(|(field, row)| (*field, row.value.as_str()))
+            .map(|row| row.value.as_str())
             .collect();
-        assert_eq!(
-            flat,
-            [("principal", "sa"), ("principal", "b"), ("action", "X")]
-        );
-        state.sel_suggestion = 10;
+        assert_eq!(values, ["sa", "b"]);
+        state.filter = "B".into();
+        state.value_filter_changed();
+        let values: Vec<&str> = state
+            .filtered_values()
+            .iter()
+            .map(|row| row.value.as_str())
+            .collect();
+        assert_eq!(values, ["b"]);
+        state.sel_value = 10;
         state.clamp();
-        assert_eq!(state.sel_suggestion, 2);
+        assert_eq!(state.sel_value, 0);
+        state.filter.clear();
+        state.selected_field = noise::FIELDS.len() + 3;
+        state.clamp();
+        assert_eq!(state.selected_field, noise::FIELDS.len() - 1);
+        assert_eq!(state.field_count("action"), 1);
+        assert_eq!(state.field_count("database"), 0);
+        state.selected_field = 0;
+        assert!(state.selected_value().is_some());
+        assert_eq!(
+            next_noise_focus(NoisePane::Suggestions, NoiseFocus::Fields, false),
+            (NoisePane::Suggestions, NoiseFocus::Values)
+        );
+        assert_eq!(
+            next_noise_focus(NoisePane::Suggestions, NoiseFocus::Values, false),
+            (NoisePane::Rules, NoiseFocus::Fields)
+        );
+        assert_eq!(
+            next_noise_focus(NoisePane::Rules, NoiseFocus::Fields, false),
+            (NoisePane::Suggestions, NoiseFocus::Fields)
+        );
+        assert_eq!(
+            next_noise_focus(NoisePane::Rules, NoiseFocus::Fields, true),
+            (NoisePane::Suggestions, NoiseFocus::Values)
+        );
         state.reset_transient();
         assert!(state.pending.is_none() && state.form.is_none());
         assert_eq!(
             state.status_line(),
             "vista: ruido · ámbito: todas · rango: 24h"
+        );
+    }
+
+    #[test]
+    fn overview_footer_reports_active_rules_hidden_events_alarms_and_partial() {
+        let overview = noise::ExclusionOverview {
+            range: "24h".into(),
+            active_rules: 1,
+            hidden_events: 240,
+            affected_alarms: 2,
+            partial: true,
+            covered_from: Some("2026-01-01T00:00:00Z".into()),
+        };
+        let line = noise::overview_summary(&overview);
+        assert!(line.contains("1 reglas activas"), "{line}");
+        assert!(line.contains("240 eventos ocultos en 24h"), "{line}");
+        assert!(line.contains("2 alarmas afectadas"), "{line}");
+        assert!(
+            line.contains("parcial desde 2026-01-01 00:00:00 UTC"),
+            "{line}"
         );
     }
 }
