@@ -229,7 +229,7 @@ pub struct CatalogAudit {
     pub enabled: bool,
     pub log_file_path: Option<String>,
     pub status_desc: Option<String>,
-    pub max_file_size_bytes: i64,
+    pub max_file_size_mb: i64,
     pub max_rollover_files: u32,
 }
 
@@ -354,7 +354,8 @@ pub fn build_health(
                         health.audit_name = audit.name.clone();
                         health.enabled = Some(audit.enabled);
                         health.status_desc = audit.status_desc.clone();
-                        health.max_file_size_bytes = audit.max_file_size_bytes;
+                        health.max_file_size_bytes =
+                            audit.max_file_size_mb.saturating_mul(1024 * 1024);
                         health.max_rollover_files = audit.max_rollover_files;
                     }
                     health.disk_free_bytes = free_bytes(path, sql.host_os, &sql.drives);
@@ -419,7 +420,7 @@ async fn read_sql_health(
                 != 0,
             log_file_path: text(row, "log_file_path")?,
             status_desc: None,
-            max_file_size_bytes: row
+            max_file_size_mb: row
                 .try_get::<i64, _>("max_file_size")
                 .ok()
                 .flatten()
@@ -889,7 +890,7 @@ mod tests {
             },
         );
         let mut sql = catalog();
-        sql.audits[0].max_file_size_bytes = 268_435_456;
+        sql.audits[0].max_file_size_mb = 256;
         sql.audits[0].max_rollover_files = 50;
         let health = build_health(&poll.snapshot(), &Ok(sql), at(10, 0, 0));
         let h = &health[0];

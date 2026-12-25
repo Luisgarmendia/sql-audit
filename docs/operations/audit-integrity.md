@@ -143,15 +143,26 @@ Reading the numbers:
 `GET /api/agents` health reasons include `coverage_at_risk` (warn when the
 agent's lag is at least half of the coverage window) and `coverage_exceeded`
 (critical when lag reaches the full coverage window, so audit files may already
-be rolling over and losing events). The Spanish server message includes hours
-with one decimal (for example `Cobertura de auditoría: ~10.0 h; el agente está
-atrasado 6.0 h (...)`). Coverage uses the last known values of the newest
-active audit path and keeps evaluating while the agent is offline; an offline
-agent can show `agent_offline` together with a coverage reason. On Linux the
-agent falls back to a conservative estimate from the oldest file's last write
-time (window slightly shorter, warning may fire early); if no file time is
-usable it reports 0 and no coverage reason is produced. A zero or future oldest
-file time, or no newest-event/lag fact, produces no coverage reason.
+be rolling over and losing events). The window estimates how long audit data is
+retained before SQL Server deletes the oldest file: with retention facts
+(`capacity = max_rollover_files * max_file_size_bytes`,
+`total_file_bytes > 0`, `elapsed = now - oldest_file_unix_ms > 0`) it is
+`capacity * elapsed / total_file_bytes` (average ingest rate); few small files
+give days or weeks and full files approach `elapsed`. Missing capacity or
+`total_file_bytes` falls back to plain `elapsed`. The Spanish message shows
+hours with one decimal and says `Cobertura estimada de auditoría: ~10.0 h; el
+agente está atrasado 6.0 h (...)` when estimated from the rate, or
+`Cobertura de auditoría: ...` on the elapsed fallback.
+
+Coverage uses the last known values of the newest active audit path and keeps
+evaluating while the agent is offline; an offline agent can show
+`agent_offline` together with a coverage reason. A future `newest_event_unix_ms`
+is unusable and falls back to `lag_seconds`. On Linux the agent derives the
+oldest file time from the audit file name timestamp (a conservative estimate;
+coverage appears slightly shorter and warnings may fire early); if no usable
+file time exists it reports 0 and no coverage reason is produced. A zero or
+future oldest file time, or no newest-event/lag fact, produces no coverage
+reason.
 
 `exclusions_degraded` (warn) appears while SQL Server rejects some exclusion
 rules and the agent applies fewer: the message is the agent's

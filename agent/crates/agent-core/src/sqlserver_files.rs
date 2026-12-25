@@ -107,10 +107,28 @@ fn usable_time_unix_ms(text: &str) -> Option<i64> {
     (year >= 2000).then_some(ms)
 }
 
-/// Creation time when usable; otherwise the last write time as a conservative
-/// estimate (never the 1601 placeholder Linux returns for creation time).
-fn file_time_unix_ms(facts: &Facts) -> Option<i64> {
-    usable_time_unix_ms(&facts.created).or_else(|| usable_time_unix_ms(&facts.written))
+/// Creation time when usable; otherwise the audit file name's timestamp, then
+/// the last write time as a conservative estimate (never the 1601 placeholder).
+fn file_time_unix_ms(path: &str, facts: &Facts) -> Option<i64> {
+    usable_time_unix_ms(&facts.created)
+        .or_else(|| filename_time_unix_ms(path))
+        .or_else(|| usable_time_unix_ms(&facts.written))
+}
+
+/// Audit file names end with `_<creation ticks>.sqlaudit`, 100 ns ticks since 1601.
+fn filename_time_unix_ms(path: &str) -> Option<i64> {
+    let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    let lower = name.to_ascii_lowercase();
+    lower.strip_suffix(".sqlaudit")?;
+    let stem = &name[..name.len() - 9];
+    let digits = stem.rsplit('_').next()?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let ticks: i64 = digits.parse().ok()?;
+    let ms = ticks.checked_div(10_000)?.checked_sub(11_644_473_600_000)?;
+    let year = chrono::DateTime::from_timestamp_millis(ms)?.year();
+    (2000..=9999).contains(&year).then_some(ms)
 }
 
 fn coverage_of(listing: &Listing) -> Coverage {
@@ -119,7 +137,7 @@ fn coverage_of(listing: &Listing) -> Coverage {
     for file in &listing.files {
         let Some(facts) = &file.facts else { continue };
         total_file_bytes = total_file_bytes.saturating_add(facts.size.max(0));
-        if let Some(time) = file_time_unix_ms(facts) {
+        if let Some(time) = file_time_unix_ms(&file.path, facts) {
             oldest = Some(oldest.map_or(time, |old| old.min(time)));
         }
     }
@@ -785,7 +803,7 @@ mod tests {
     fn usable_windows_creation_time_wins_over_last_write_time() {
         let listing = Listing {
             files: vec![Listed {
-                path: "w.sqlaudit".into(),
+                path: "w_GUID_0_134426548944910000.sqlaudit".into(),
                 facts: facts_with(100, "2024-02-01T09:00:00.1234567", "2024-03-01T10:00:00"),
             }],
             ..Default::default()
@@ -800,6 +818,70 @@ mod tests {
                 .and_utc()
                 .timestamp_millis()
         );
+    }
+
+    #[test]
+    fn real_linux_filename_timestamp_is_used_when_creation_is_1601() {
+        let listing = Listing {
+            files: vec![Listed {
+                path: "D:\\Audit\\a_GUID_0_134426548944910000.sqlaudit".into(),
+                facts: facts_with(100, "1601-01-01T00:00:00", "2026-12-25T07:00:00"),
+            }],
+            ..Default::default()
+        };
+        let expected = NaiveDate::from_ymd_opt(2026, 12, 25)
+            .unwrap()
+            .and_hms_milli_opt(6, 48, 14, 491)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis();
+        assert_eq!(coverage_of(&listing).oldest_file_unix_ms, expected);
+    }
+
+    #[test]
+    fn oldest_linux_filename_timestamp_wins_in_any_listing_order() {
+        let listing = Listing {
+            files: vec![
+                Listed {
+                    path: "D:\\Audit\\b_GUID_0_134426549444910000.sqlaudit".into(),
+                    facts: facts_with(100, "1601-01-01T00:00:00", "2026-12-25T08:00:00"),
+                },
+                Listed {
+                    path: "D:\\Audit\\a_GUID_0_134426548944910000.sqlaudit".into(),
+                    facts: facts_with(100, "1601-01-01T00:00:00", "2026-12-25T09:00:00"),
+                },
+            ],
+            ..Default::default()
+        };
+        let expected = NaiveDate::from_ymd_opt(2026, 12, 25)
+            .unwrap()
+            .and_hms_milli_opt(6, 48, 14, 491)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis();
+        assert_eq!(coverage_of(&listing).oldest_file_unix_ms, expected);
+    }
+
+    #[test]
+    fn unparsable_or_out_of_range_filename_falls_back_to_last_write_time() {
+        for path in [
+            "D:\\Audit\\a_GUID_0_notdigits.sqlaudit",
+            "D:\\Audit\\a_GUID_0_1.sqlaudit",
+            "D:\\Audit\\no_suffix",
+        ] {
+            let listing = Listing {
+                files: vec![Listed {
+                    path: path.into(),
+                    facts: facts_with(100, "1601-01-01T00:00:00", "2024-03-01T10:00:00"),
+                }],
+                ..Default::default()
+            };
+            assert_eq!(
+                coverage_of(&listing).oldest_file_unix_ms,
+                ms(2024, 3, 1, 10, 0, 0),
+                "{path}"
+            );
+        }
     }
 
     #[test]
