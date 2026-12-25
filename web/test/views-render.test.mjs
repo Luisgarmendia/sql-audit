@@ -12,13 +12,16 @@ const load = (name) => import(new URL(name, lib));
 // puts that fetched state in place of its initial value.
 const SEEDS = {
   "NoiseView.svelte": { rules: "rules", rulesLoading: "loading", pending: "pending" },
-  "IncidentDetail.svelte": { detail: "detail", breakdown: "breakdown", excluding: "excluding" },
+  "IncidentDetail.svelte": { detail: "detail", breakdown: "breakdown", excluding: "excluding", events: "events" },
   "ExclusionBuilder.svelte": { preview: "preview", confirming: "confirming", saveError: "saveError" },
   "EventDrawer.svelte": { excluding: "excluding" },
   "DatabasesView.svelte": {
     inventoryDatabases: "inventory", inventoryLoading: "loading", selectedDb: "selected", tables: "tables",
     followedAll: "followed", collapsedGroups: "collapsedGroups", dbSearch: "dbSearch", stateFilter: "stateFilter",
     editingKey: "editingKey", formLabel: "formLabel", procSchema: "procSchema", procName: "procName",
+    rowCounts: "rowCounts", rowCountsError: "rowCountsError", rowCountsBusy: "rowCountsBusy",
+    scriptBusy: "scriptBusy", scriptError: "scriptError", scriptSaved: "scriptSaved",
+    categoryOverride: "categoryOverride",
   },
   "FollowedProcedure.svelte": { summary: "procSummary", events: "procEvents" },
   "AgentActions.svelte": { data: "orders?.[agent.id]", confirming: "confirming", loadError: "loadError" },
@@ -30,7 +33,7 @@ const SEEDS = {
 const EXPOSED = {
   "NoiseView.svelte": "toggleRule, startExclude, confirmExclude, cancelExclude, understand: () => (pending = { ...pending, understood: true }), pending: () => pending",
   "ExclusionBuilder.svelte": "submit, understand: () => (understood = true), preview: () => preview, confirming: () => confirming",
-  "DatabasesView.svelte": "toggleGroup, collapsed: () => collapsedGroups, saveFollow, followProcedure, unfollow, unfollowProcedure",
+  "DatabasesView.svelte": "toggleGroup, collapsed: () => collapsedGroups, saveFollow, followProcedure, unfollow, unfollowProcedure, toggleRowCounts, downloadRowCountsScript, rowCountsError: () => rowCountsError, scriptError: () => scriptError",
   "DatabasesTable.svelte": "groupKeydown, activateGroup",
 };
 
@@ -168,7 +171,8 @@ test("databases view groups by instance and opens the database inline with table
     "Ver todos los eventos", "Dejar de seguir", "Seguir un procedimiento", 'value="dbo"', "sp_CierraMes",
     "usuario1", "Reporting", "éxito", "falló", "dbo.clientes", "auditoría general", "ddl");
   assert.match(html, /followed-count[^>]*>\s*2\s*</);
-  lacks(html, 'type="checkbox"', "Descargar script", "Script guardado", "Aplique el script", "Aplica el script", "tables.script");
+  lacks(html, "Descargar script", "Script guardado", "Aplique el script", "Aplica el script", "tables.script");
+  has(html, "Registrar filas y duración", "Coste:", "BATCH_COMPLETED", "valores literales");
 });
 
 test("databases view shows the missing dml category notice and per-instance agent state", async () => {
@@ -220,7 +224,7 @@ test("search and state filter work across instance groups", async () => {
   lacks(byState, "ventas", "vieja");
 });
 
-test("following a table uses the label form without action checkboxes or script controls", async () => {
+test("following a table uses the label form without table action checkboxes or scripts", async () => {
   const selected = { key: "i1\u0000ventas", instance_id: "i1", database_name: "ventas", hasInventory: true };
   const tables = [{ key: "k", schema_name: "dbo", table_name: "clientes", columns: [], followed: null }];
   const html = await renderView(
@@ -229,7 +233,148 @@ test("following a table uses the label form without action checkboxes or script 
     { databases, ...wired }
   );
   has(html, "Seguir · dbo.clientes", "etiqueta");
-  lacks(html, 'type="checkbox"', ">SELECT<", ">INSERT<", ">UPDATE<", ">DELETE<", "Descargar script", "Aplique el script");
+  lacks(html, ">SELECT<", ">INSERT<", ">UPDATE<", ">DELETE<", "Descargar script", "Aplique el script");
+});
+
+test("row counts in the database detail show cost, pending script, applied batch time and admin gating", async () => {
+  const selected = { key: "i1\u0000ventas", instance_id: "i1", database_name: "ventas", hasInventory: true };
+  const off = await renderView(
+    "DatabasesView.svelte",
+    { inventory, loading: false, selected, tables: [], rowCounts: [] },
+    { databases, ...wired, instances: instancesInfo, now: testNow }
+  );
+  has(off, "Registrar filas y duración", "Coste:", "dml", "admin", "otras aplicaciones", "valores literales",
+    "permanece en la especificación", "DBA");
+  lacks(off, "falta ejecutar el script", "Descargar script para el DBA");
+  assert.match(off, /<input[^>]*type="checkbox"(?![^>]*checked)/);
+
+  const pendingItem = { instance_id: "i1", database_name: "ventas", enabled: true, script_applied: false, last_batch_at: null };
+  const pending = await renderView(
+    "DatabasesView.svelte",
+    { inventory, loading: false, selected, tables: [], rowCounts: [pendingItem] },
+    { databases, ...wired, instances: instancesInfo, now: testNow }
+  );
+  has(pending, "falta ejecutar el script", "Descargar script para el DBA", "estado OFF", "BATCH_COMPLETED_GROUP");
+  assert.match(pending, /<input[^>]*type="checkbox"[^>]*checked/);
+  const viewer = await renderView(
+    "DatabasesView.svelte",
+    { inventory, loading: false, selected, tables: [], rowCounts: [pendingItem] },
+    { databases, ...wired, instances: instancesInfo, now: testNow },
+    "viewer"
+  );
+  assert.match(viewer, /<input[^>]*type="checkbox"[^>]*disabled/);
+
+  const appliedItem = { instance_id: "i1", database_name: "ventas", enabled: true, script_applied: true, last_batch_at: "2026-05-01T10:00:00Z" };
+  const applied = await renderView(
+    "DatabasesView.svelte",
+    { inventory, loading: false, selected, tables: [], rowCounts: [appliedItem] },
+    { databases, ...wired, instances: instancesInfo, now: testNow }
+  );
+  has(applied, "activo", "último lote", "hace 5 min", "Descargar script para el DBA");
+  lacks(applied, "falta ejecutar el script");
+});
+
+test("toggling row counts PUTs the database and surfaces the server dml error", async () => {
+  const selected = { key: "i1\u0000ventas", instance_id: "i1", database_name: "ventas", hasInventory: true };
+  const calls = [];
+  globalThis.fetch = async (path, { method = "GET", body } = {}) => {
+    calls.push({ method, path, body: body && JSON.parse(body) });
+    if (path === "/api/row-counts" && method === "PUT") {
+      return { ok: false, status: 409, json: async () => ({ error: "dml category is required before enabling row counts: enable dml first" }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ items: [] }) };
+  };
+  await renderView(
+    "DatabasesView.svelte",
+    { inventory, loading: false, selected, tables: [], rowCounts: [] },
+    { databases, ...wired, instances: instancesInfo, now: testNow }
+  );
+  const view = globalThis.exposedByComponent["DatabasesView.svelte"];
+  const target = { checked: true };
+  await view.toggleRowCounts({ currentTarget: target });
+  assert.deepEqual(calls.at(-1), {
+    method: "PUT", path: "/api/row-counts",
+    body: { instance_id: "i1", database_name: "ventas", enabled: true },
+  });
+  assert.match(view.rowCountsError(), /dml category is required before enabling row counts: enable dml first/);
+  assert.equal(target.checked, false);
+});
+
+test("query result block shows linked rows, duration, ordered tables and the unlinked message", async () => {
+  const linked = {
+    id: "e1", action: "SELECT", success: true, raw: { host_name: "WEB01", affected_rows: 0, response_rows: 0, duration_milliseconds: 0 },
+    query_result: { rows_returned: 7, rows_affected: 5, duration_ms: 1000, tables: ["dbo.A", "dbo.B"], batch_id: "b1", batch_occurred_at: "2026-05-01T10:00:00Z" },
+  };
+  const html = await renderView("EventDrawer.svelte", {}, { event: linked, now: 0 });
+  has(html, "Resultado de la consulta", "7", "filas devueltas", "5", "filas afectadas", "Duración: 1,000 ms", "Tablas tocadas", "dbo.A", "dbo.B");
+  assert.ok(html.indexOf("dbo.A") < html.indexOf("dbo.B"));
+  lacks(html, "SQL Server no informa este dato");
+
+  const batch = await renderView("EventDrawer.svelte", {}, {
+    event: {
+      id: "b1", action: "BATCH_COMPLETED", success: true,
+      raw: { affected_rows: 5, response_rows: 7, duration_milliseconds: 1000, host_name: "WEB01" },
+      query_result: { rows_returned: 7, rows_affected: 5, duration_ms: 1000, tables: ["dbo.A", "dbo.B"] },
+    },
+    now: 0,
+  });
+  has(batch, "Resultado de la consulta", "Filas afectadas", "Filas devueltas", "Duración (ms)", "1,000 ms");
+
+  const returnedOnly = await renderView("EventDrawer.svelte", {}, {
+    event: { id: "e2", action: "SELECT", query_result: { rows_returned: 1284, rows_affected: 0, duration_ms: 12, tables: ["dbo.T"] } },
+    now: 0,
+  });
+  has(returnedOnly, "1,284", "filas devueltas", "Duración: 12 ms");
+  lacks(returnedOnly, "filas afectadas");
+
+  const unlinked = await renderView("EventDrawer.svelte", {}, {
+    event: { id: "e3", action: "SELECT", query_result: { unlinked: "ambiguous" } },
+    now: 0,
+  });
+  has(unlinked, "Resultado de la consulta", "No se pudo determinar a qué lote corresponde");
+  lacks(unlinked, "filas devueltas", "Duración:", "Tablas tocadas");
+});
+
+test("event list and incident table show the rows chip with duration on hover, hidden when unlinked", async () => {
+  const rows = {
+    items: [
+      { id: "e1", occurred_at: "2026-05-01T10:00:00Z", category: "dml", action: "SELECT", principal: "ana", instance_id: "i1", database_name: "ventas", success: true, sequence_no: 1, query_rows: 1284, query_ms: 1000 },
+      { id: "e2", occurred_at: "2026-05-01T10:01:00Z", category: "dml", action: "SELECT", principal: "ana", instance_id: "i1", database_name: "ventas", success: true, sequence_no: 2, query_unlinked: true },
+    ],
+    total: 2, limit: 50, offset: 0,
+  };
+  const html = await renderView("EventsTable.svelte", {}, {
+    rows, loading: false, now: testNow,
+    selectedId: null, expandedId: null, detail: null, detailLoading: false, detailError: "",
+    hasActiveFilters: false, query: "", onClearFilters() {}, onRowActivate() {}, onRetryDetail() {},
+  });
+  has(html, "1,284 filas", 'title="Duración: 1,000 ms"');
+  assert.equal(html.split("1,284 filas").length - 1, 1);
+
+  const inc = { id: "n1", status: "open", opened_at: "2026-05-01T09:00:00Z", rule: { name: "r", filter: {}, threshold: 1 }, group: {}, rule_id: "r1" };
+  const incidentHtml = await renderView("IncidentDetail.svelte", {
+    detail: inc, breakdown: { tops: {} },
+    events: { items: [{ id: "e1", occurred_at: "2026-05-01T10:00:00Z", principal: "ana", action: "SELECT", object_name: "dbo.T", success: true, query_rows: 1284, query_ms: 1000 }], total: 1, limit: 25, offset: 0 },
+  }, { id: "n1", now: testNow });
+  has(incidentHtml, "1,284 filas", 'title="Duración: 1,000 ms"');
+});
+
+test("audit log filter has an off-by-default batches checkbox with help text", async () => {
+  const base = {
+    q: "", range: "all", from: "", to: "", instance: "", database: "", object: "", label: "", statement_q: "",
+    category: "", outcome: "any", status: "active", rule: "", principal: "", client_host: "", preset: "",
+    timezone: "", dba: "", include_batches: false,
+  };
+  const props = {
+    overview: { event_count: 4, events_by_category: {} }, instanceOptions: [], databaseOptions: [],
+    hasActiveFilters: false, onToggleCategory() {}, onSearchInput() {}, onSearchSubmit() {}, onLabelInput() {},
+    onLabelSubmit() {}, onStatementInput() {}, onStatementSubmit() {}, onFilterChange() {}, onClearAll() {},
+  };
+  const off = await renderView("Filters.svelte", {}, { ...props, filters: base });
+  has(off, "incluir lotes (BATCH_COMPLETED)", "normalmente están ocultos");
+  assert.match(off, /<input[^>]*type="checkbox"(?![^>]*checked)/);
+  const on = await renderView("Filters.svelte", {}, { ...props, filters: { ...base, include_batches: true } });
+  assert.match(on, /<input[^>]*type="checkbox"[^>]*checked/);
 });
 
 function inventoryServer() {

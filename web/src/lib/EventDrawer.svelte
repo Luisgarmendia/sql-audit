@@ -3,9 +3,10 @@
   import { auth } from "./auth.svelte.js";
   import ExclusionBuilder from "./ExclusionBuilder.svelte";
   import { categoryLabel } from "./constants.js";
-  import { displayZone, fmtDateTime, fmtIso, fmtRelative, prettyJSON } from "./format.js";
+  import { displayZone, fmtDateTime, fmtExact, fmtIso, fmtNumber, fmtRelative, prettyJSON } from "./format.js";
   import { t } from "./i18n.svelte.js";
   import { rawFacts } from "./rawFacts.js";
+  import { queryResultRowsView, queryResultView } from "./rowCounts.js";
   import { statementInfo } from "./statement.js";
   import { missingPartsNotice, partsSummary } from "./statementParts.js";
 
@@ -19,7 +20,19 @@
 
   let prettyRaw = $derived.by(() => prettyJSON(event?.raw));
   let outcomeOk = $derived(Boolean(event?.success));
-  let extraFacts = $derived(rawFacts(event?.raw, event?.principal, event?.action));
+  let queryResult = $derived(queryResultView(event?.query_result));
+  let queryRows = $derived(queryResultRowsView(queryResult));
+  let extraFacts = $derived.by(() => {
+    const facts = rawFacts(event?.raw, event?.principal, event?.action);
+    // Linked access rows take their counts from the batch result; the raw
+    // zeros SQL Server writes on access events must not read as "not reported".
+    if (queryResult && !/(BATCH|RPC)_COMPLETED$/.test(event?.action ?? "")) {
+      return facts.filter(
+        (fact) => !["affected_rows", "response_rows", "duration_ms", "rows_duration"].includes(fact.id)
+      );
+    }
+    return facts;
+  });
   let statement = $derived(statementInfo(event?.statement));
   let parts = $derived(partsSummary(event));
   let missing = $derived(missingPartsNotice(event));
@@ -68,6 +81,54 @@
 <tr class="detail-row" id={"detail-" + event.id}>
   <td colspan="10">
     <div class="expander">
+      {#if queryResult}
+        <section class="query-result-block" aria-labelledby={"query-result-title-" + event.id}>
+          <div class="query-result-head">
+            <h3 id={"query-result-title-" + event.id}>{t("event.queryResult.title")}</h3>
+            {#if queryResult.linked && queryResult.durationMs !== null}
+              <span class="query-result-duration">{t("event.queryResult.duration", { ms: fmtNumber(queryResult.durationMs) })}</span>
+            {/if}
+          </div>
+          {#if !queryResult.linked}
+            <p class="query-result-unlinked" role="status">{t("event.queryResult.unlinked")}</p>
+          {:else}
+            <div class="query-result-rows">
+              {#if queryRows.returned !== null}
+                <span class="query-result-row"><b>{fmtNumber(queryRows.returned)}</b> {t("event.queryResult.rowsReturned")}</span>
+              {/if}
+              {#if queryRows.affected !== null}
+                <span class="query-result-row"><b>{fmtNumber(queryRows.affected)}</b> {t("event.queryResult.rowsAffected")}</span>
+              {/if}
+            </div>
+            {#if queryResult.tables.length}
+              <div class="query-result-tables">
+                <span class="f-label">{t("event.queryResult.tables")}</span>
+                {#each queryResult.tables as table, index (table + "\u0000" + index)}
+                  <span class="query-chip">{table}</span>
+                {/each}
+              </div>
+            {/if}
+            {#if queryResult.linkedEvents.length}
+              <div class="query-result-events">
+                <span class="f-label">{t("event.queryResult.linkedEvents")}</span>
+                <ul>
+                  {#each queryResult.linkedEvents as linked, index (linked?.id || index)}
+                    <li>
+                      {#if linked?.occurred_at}
+                        <time datetime={linked.occurred_at} title={fmtExact(linked.occurred_at)}>{fmtDateTime(linked.occurred_at)}</time>
+                      {/if}
+                      <b>{linked?.action || "—"}</b>
+                      {#if linked?.object_name}<span> · {linked.object_name}</span>{/if}
+                      {#if linked?.principal}<span> · {linked.principal}</span>{/if}
+                    </li>
+                  {/each}
+                </ul>
+              </div>
+            {/if}
+          {/if}
+        </section>
+      {/if}
+
       <dl class="facts">
         <div>
           <dt>{t("event.facts.id")}</dt>

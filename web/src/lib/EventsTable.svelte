@@ -4,6 +4,7 @@
   import { t } from "./i18n.svelte.js";
   import { isSplitPart } from "./statementParts.js";
   import EventDetailRow from "./EventDrawer.svelte";
+  import QueryChip from "./QueryChip.svelte";
 
   let {
     rows,
@@ -126,6 +127,7 @@
                 <span class="glyph" aria-hidden="true">{item.success ? "✓" : "✕"}</span>
                 {item.success ? t("outcome.success") : t("outcome.failed")}
               </span>
+              <QueryChip {item} />
             </td>
             <td class="c-faint">{item.sequence_no}</td>
           </tr>

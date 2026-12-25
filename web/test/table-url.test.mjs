@@ -86,3 +86,13 @@ test("statement_q filter defaults empty and roundtrips through the URL", () => {
   assert.equal(parseUrlState(query).filters.statement_q, "drop table & x");
   assert.equal(buildQuery({ view: "audit", filters: DEFAULT_FILTERS, page: 1 }), "?view=audit");
 });
+
+test("include_batches defaults off and roundtrips as include_batches=1", () => {
+  assert.equal(DEFAULT_FILTERS.include_batches, false);
+  assert.equal(buildQuery({ view: "audit", filters: DEFAULT_FILTERS, page: 1 }), "?view=audit");
+  const filters = { ...DEFAULT_FILTERS, include_batches: true };
+  const query = buildQuery({ view: "audit", filters, page: 1 });
+  assert.match(query, /[?&]include_batches=1/);
+  assert.equal(parseUrlState(query).filters.include_batches, true);
+  assert.equal(buildQuery({ view: "alarms", filters, page: 1 }), "?view=alarms");
+});

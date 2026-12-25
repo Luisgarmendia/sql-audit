@@ -214,6 +214,7 @@
     if (filters.category) parts.push("category=" + filters.category);
     if (filters.q.trim()) parts.push('query="' + filters.q.trim() + '"');
     if (filters.statement_q.trim()) parts.push('statement="' + filters.statement_q.trim() + '"');
+    if (filters.include_batches) parts.push("include_batches=1");
     if (filters.instance) parts.push("instance=" + filters.instance);
     if (filters.database) parts.push("database=" + filters.database);
     if (filters.object) parts.push("object=" + filters.object);
@@ -225,6 +226,7 @@
   let hasActiveFilters = $derived(
     Boolean(filters.q.trim()) ||
       Boolean(filters.statement_q.trim()) ||
+      Boolean(filters.include_batches) ||
       filters.range !== "all" ||
       Boolean(filters.instance) ||
       Boolean(filters.database) ||

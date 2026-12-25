@@ -203,10 +203,9 @@ test("the web UI no longer calls the followed script endpoint or defines action 
   const i18n = read("../src/lib/i18n.svelte.js");
   assert.ok(!constants.includes("FOLLOWED_ACTIONS"), "FOLLOWED_ACTIONS still exported");
   assert.ok(!view.includes("FOLLOWED_ACTIONS"), "DatabasesView still references FOLLOWED_ACTIONS");
-  assert.ok(!view.includes("/api/followed-tables/script"), "DatabasesView still calls the script endpoint");
-  assert.ok(!view.includes("apiDownload"), "DatabasesView still imports a download helper");
-  assert.ok(!view.includes('type="checkbox"'), "DatabasesView still renders checkbox controls");
+  assert.ok(!view.includes("/api/followed-tables/script"), "DatabasesView still calls the followed script endpoint");
+  assert.ok(view.includes("/api/row-counts/script") || view.includes("rowCountsScriptPath"), "DatabasesView uses the row-counts DBA script endpoint");
   assert.ok(!panel.includes("pendingHint"), "TablePanel still renders the script hint");
-  assert.ok(!i18n.includes("tables.script"), "script i18n keys remain");
+  assert.ok(!i18n.includes("tables.script"), "obsolete table script i18n keys remain");
   assert.ok(!i18n.includes("panel.pendingHint"), "pending hint i18n key remains");
 });

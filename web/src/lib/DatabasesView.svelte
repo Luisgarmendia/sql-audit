@@ -1,10 +1,10 @@
 <script>
   import { onDestroy, onMount, tick, untrack } from "svelte";
-  import { apiJSON } from "./api.js";
+  import { apiDownload, apiJSON, downloadBlob } from "./api.js";
   import { auth } from "./auth.svelte.js";
   import { categoryLabel } from "./constants.js";
   import { filterDatabases, mergeDatabases, statusCounts, STATE_FILTERS } from "./databaseList.js";
-  import { fmtNumber } from "./format.js";
+  import { fmtExact, fmtNumber, fmtRelative } from "./format.js";
   import { t } from "./i18n.svelte.js";
   import {
     followProcedureBody,
@@ -14,6 +14,14 @@
     groupDatabaseRows,
     missingAuditCategories,
   } from "./inventoryView.js";
+  import {
+    normalizeRowCounts,
+    rowCountFor,
+    rowCountStatus,
+    rowCountsPayload,
+    rowCountsScriptPath,
+    upsertRowCount,
+  } from "./rowCounts.js";
   import DatabasesTable from "./DatabasesTable.svelte";
   import FollowedProcedure from "./FollowedProcedure.svelte";
   import TablePanel from "./TablePanel.svelte";
@@ -106,6 +114,16 @@
   let procError = $state("");
   let procSaving = $state(false);
 
+  let rowCounts = $state([]);
+  let rowCountsError = $state("");
+  let rowCountsBusy = $state(false);
+  let rowCountsSeq = 0;
+  let rowCountsAbort = null;
+  let scriptBusy = $state(false);
+  let scriptError = $state("");
+  let scriptSaved = $state("");
+  let categoryOverride = $state({});
+
   let lastToken = untrack(() => refreshToken);
 
   let mergedRows = $derived(mergeDatabases(inventoryDatabases, databases));
@@ -130,10 +148,19 @@
       ? (Array.isArray(instances) ? instances : []).find((item) => item?.id === selectedDatabase.instance_id) || null
       : null
   );
-  let selectedCategories = $derived(
-    Array.isArray(selectedInstance?.categories) ? selectedInstance.categories : []
-  );
+  let selectedCategories = $derived.by(() => {
+    if (!selectedDatabase) return [];
+    const override = categoryOverride[selectedDatabase.instance_id];
+    if (Array.isArray(override)) return override;
+    return Array.isArray(selectedInstance?.categories) ? selectedInstance.categories : [];
+  });
   let missingCategories = $derived(missingAuditCategories(selectedInstance));
+  let selectedRowCount = $derived(
+    selectedDatabase
+      ? rowCountFor(rowCounts, selectedDatabase.instance_id, selectedDatabase.database_name)
+      : null
+  );
+  let rowCountState = $derived(rowCountStatus(selectedRowCount));
 
   let tableRows = $derived(Array.isArray(tables) ? tables : []);
 
@@ -251,6 +278,78 @@
       inventoryError = t("errors.loadInventory") + ": " + errMsg(err);
     } finally {
       if (seq === inventorySeq) inventoryLoading = false;
+    }
+  }
+
+  async function loadRowCounts() {
+    const seq = ++rowCountsSeq;
+    rowCountsAbort?.abort();
+    const controller = new AbortController();
+    rowCountsAbort = controller;
+    try {
+      const data = await apiJSON("/api/row-counts", { signal: controller.signal });
+      if (seq !== rowCountsSeq) return;
+      rowCounts = normalizeRowCounts(data);
+      rowCountsError = "";
+    } catch (err) {
+      if (seq !== rowCountsSeq || err?.name === "AbortError") return;
+      rowCountsError = t("rowCounts.loadFailed") + ": " + errMsg(err);
+    } finally {
+      if (seq === rowCountsSeq) rowCountsAbort = null;
+    }
+  }
+
+  async function toggleRowCounts(event) {
+    if (ro || !selectedDb || rowCountsBusy) return;
+    const input = event?.currentTarget || null;
+    const nextEnabled = Boolean(input?.checked);
+    const db = selectedDb;
+    rowCountsBusy = true;
+    rowCountsError = "";
+    scriptError = "";
+    try {
+      const data = await apiJSON("/api/row-counts", {
+        method: "PUT",
+        body: rowCountsPayload(db, nextEnabled),
+      });
+      const item = {
+        instance_id: data?.instance_id || db.instance_id,
+        database_name: data?.database_name || db.database_name,
+        enabled: data?.enabled !== undefined ? Boolean(data.enabled) : nextEnabled,
+        enabled_at: data?.enabled_at || null,
+        script_applied: Boolean(data?.script_applied),
+        last_batch_at: data?.last_batch_at || null,
+      };
+      rowCounts = upsertRowCount(rowCounts, item);
+      if (Array.isArray(data?.categories)) {
+        categoryOverride = { ...categoryOverride, [item.instance_id]: data.categories };
+      }
+      if (!item.enabled) scriptSaved = "";
+    } catch (err) {
+      rowCountsError = t("rowCounts.saveFailed") + ": " + errMsg(err);
+      if (input) input.checked = Boolean(selectedRowCount?.enabled);
+    } finally {
+      rowCountsBusy = false;
+    }
+  }
+
+  async function downloadRowCountsScript() {
+    if (ro || !selectedDb || scriptBusy) return;
+    scriptBusy = true;
+    scriptError = "";
+    scriptSaved = "";
+    const db = selectedDb;
+    try {
+      const { blob, filename } = await apiDownload(rowCountsScriptPath(db));
+      const saved = await downloadBlob(
+        filename || "sqlaudit-" + db.instance_id + "-row-counts.sql",
+        blob
+      );
+      if (saved) scriptSaved = saved.filename || "";
+    } catch (err) {
+      scriptError = t("rowCounts.scriptFailed") + ": " + errMsg(err);
+    } finally {
+      scriptBusy = false;
     }
   }
 
@@ -508,11 +607,14 @@
   onMount(() => {
     loadInventory();
     loadFollowed();
+    loadRowCounts();
   });
 
   onDestroy(() => {
     inventorySeq++;
     inventoryAbort?.abort();
+    rowCountsSeq++;
+    rowCountsAbort?.abort();
     followedSeq++;
     followedAbort?.abort();
     tablesSeq++;
@@ -614,6 +716,61 @@
               {t("databases.missingCategories", { categories: missingCategories.join(", ") })}
             </p>
           {/if}
+
+          <section class="row-counts-panel" aria-label={t("rowCounts.aria", { database: selectedDatabase.database_name })}>
+            <div class="row-counts-head">
+              <label class="check row-counts-toggle">
+                <input
+                  type="checkbox"
+                  checked={rowCountState !== "off"}
+                  disabled={ro || rowCountsBusy}
+                  title={ro ? t("auth.needsAdmin") : undefined}
+                  onchange={toggleRowCounts}
+                />
+                <span>{t("rowCounts.toggle")}</span>
+              </label>
+              <span class={"row-counts-chip " + rowCountState}>{t("rowCounts." + rowCountState)}</span>
+              {#if rowCountState === "applied" && selectedRowCount?.last_batch_at}
+                <span class="row-counts-last">
+                  {t("rowCounts.lastBatch")}
+                  <time
+                    datetime={selectedRowCount.last_batch_at}
+                    title={fmtExact(selectedRowCount.last_batch_at)}
+                  >{fmtRelative(selectedRowCount.last_batch_at, now)}</time>
+                </span>
+              {/if}
+              {#if rowCountState !== "off"}
+                <button
+                  type="button"
+                  class="copy-btn"
+                  disabled={ro || scriptBusy}
+                  title={ro ? t("auth.needsAdmin") : undefined}
+                  onclick={downloadRowCountsScript}
+                >{scriptBusy ? t("rowCounts.scriptBusy") : t("rowCounts.scriptDownload")}</button>
+              {/if}
+            </div>
+            <p class="audit-note row-counts-cost">{t("rowCounts.costWarning")}</p>
+            {#if rowCountState === "pending"}
+              <p class="audit-warning row-counts-pending" role="status">{t("rowCounts.pendingInstructions")}</p>
+            {/if}
+            <p class="audit-note row-counts-disable">{t("rowCounts.disableNote")}</p>
+            {#if scriptSaved}
+              <p class="form-ok" role="status">{t("rowCounts.scriptSaved", { file: scriptSaved })}</p>
+            {/if}
+            {#if rowCountsError}
+              <div class="error-banner" role="alert">
+                <span>{rowCountsError}</span>
+                <button type="button" class="copy-btn" onclick={loadRowCounts}>{t("common.retry")}</button>
+                <button type="button" class="copy-btn" onclick={() => (rowCountsError = "")}>{t("common.dismiss")}</button>
+              </div>
+            {/if}
+            {#if scriptError}
+              <div class="error-banner" role="alert">
+                <span>{scriptError}</span>
+                <button type="button" class="copy-btn" onclick={() => (scriptError = "")}>{t("common.dismiss")}</button>
+              </div>
+            {/if}
+          </section>
 
           {#if actionError}
             <div class="error-banner" role="alert">
