@@ -245,7 +245,7 @@ sequenceDiagram
     API->>DB: QueryEvents (hidden action filter)
     API->>DB: AnnotateEventQueryResults(page)
     DB->>DB: load batches for enabled databases, same connection_id + database_name
-    DB->>DB: next batch in file order; access time in [batch_end - duration - 10 ms, batch_end]
+    DB->>DB: candidates same connection_id + database_name and window contains access time; smallest occurred_at_end wins; tie ambiguous
     alt unique batch
         DB-->>API: rows_returned, rows_affected, duration_ms
         API-->>UI: query_rows, query_ms
@@ -265,9 +265,13 @@ sequenceDiagram
 - A split batch (rows sharing `sequence_group_id`) is one batch: its repeated
   counts are read once, never summed. `tables` are the linked access events'
   `schema.name` in order of access, never derived from the batch text.
-- The link is rejected (`missing`) when no batch matches; more than one remaining
-  candidate is `ambiguous`. `session_id` is never used (reused across
-  connections) and a different connection's numbers are never shown.
+- The link uses candidates of the same `connection_id` and `database_name`
+  whose window `[occurred_at_end - duration - 10 ms, occurred_at_end]` contains
+  the access `occurred_at`; the candidate with the smallest `occurred_at_end`
+  wins. More than one distinct batch at that same smallest end is `ambiguous`;
+  no batch matching is `missing`. Stored/file order never decides. `session_id`
+  is never used (reused across connections) and a different connection's
+  numbers are never shown.
 - BATCH_COMPLETED_GROUP records every batch/RPC call of sessions whose current
   database is the toggled one, including connect-time `SET`/`USE` batches and
   other applications, and keeps the full statement with literals. Batch rows are
