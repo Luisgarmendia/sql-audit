@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+use sql_audit_desktop::i18n;
+
 use crate::args::Args;
 
 pub const DEFAULT_INSTALL_DIR: &str = r"C:\Program Files\SQL Audit Platform\platform";
@@ -24,11 +26,15 @@ pub const ADMIN_TOKEN_NAME: &str = "admin.token";
 pub const AGENT_BIN_DIR: &str = "agent-bin";
 pub const APP_DIR_NAME: &str = "SQL Audit Platform";
 pub const SHORTCUT_NAME: &str = "SQL Audit Platform.lnk";
-pub const TUI_SHORTCUT_NAME: &str = "SQL Audit - Consola TUI.lnk";
 pub const REG_SUBKEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Uninstall\SqlAuditPlatform";
 pub const SERVICE_STATE_STOPPED: u32 = 1;
 pub const SERVICE_STATE_STOP_PENDING: u32 = 3;
+
+/// Localized Start Menu shortcut name for the TUI console.
+pub fn tui_shortcut_name() -> &'static str {
+    i18n::t("platform_plan.tui_shortcut_name")
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServiceStatus {
@@ -93,19 +99,19 @@ impl InstallConfig {
 
     pub fn validate(&self) -> Result<(), String> {
         if self.http_addr.trim().is_empty() {
-            return Err("HTTP address is required".into());
+            return Err(i18n::t("platform_plan.validate.http_required").to_string());
         }
         if self.grpc_addr.trim().is_empty() {
-            return Err("gRPC address is required".into());
+            return Err(i18n::t("platform_plan.validate.grpc_required").to_string());
         }
         if self.install_dir.as_os_str().is_empty()
             || self.install_dir.to_string_lossy().trim().is_empty()
         {
-            return Err("Install directory is required".into());
+            return Err(i18n::t("platform_plan.validate.install_dir_required").to_string());
         }
         if self.data_dir.as_os_str().is_empty() || self.data_dir.to_string_lossy().trim().is_empty()
         {
-            return Err("Data directory is required".into());
+            return Err(i18n::t("platform_plan.validate.data_dir_required").to_string());
         }
         Ok(())
     }
@@ -168,11 +174,11 @@ impl UninstallConfig {
         if self.install_dir.as_os_str().is_empty()
             || self.install_dir.to_string_lossy().trim().is_empty()
         {
-            return Err("Install directory is required".into());
+            return Err(i18n::t("platform_plan.validate.install_dir_required").to_string());
         }
         if self.data_dir.as_os_str().is_empty() || self.data_dir.to_string_lossy().trim().is_empty()
         {
-            return Err("Data directory is required".into());
+            return Err(i18n::t("platform_plan.validate.data_dir_required").to_string());
         }
         Ok(())
     }
@@ -457,7 +463,7 @@ pub fn start_menu_shortcut_path_in(appdata: &Path) -> PathBuf {
 }
 
 pub fn tui_shortcut_path_in(appdata: &Path) -> PathBuf {
-    start_menu_shortcut_path_in(appdata).with_file_name(TUI_SHORTCUT_NAME)
+    start_menu_shortcut_path_in(appdata).with_file_name(tui_shortcut_name())
 }
 
 #[cfg(test)]
@@ -944,5 +950,89 @@ mod tests {
         assert_eq!(c.install_dir, PathBuf::from(r"D:\Platform"));
         assert_eq!(c.data_dir, PathBuf::from(r"D:\PlatformData"));
         assert!(c.keep_data);
+    }
+
+    #[test]
+    fn tui_shortcut_name_follows_locale() {
+        let appdata = Path::new(r"C:\Users\u\AppData\Roaming");
+        {
+            let _locale = crate::test_locale(sql_audit_desktop::i18n::Lang::Es);
+            assert_eq!(tui_shortcut_name(), "SQL Audit - Consola TUI.lnk");
+            assert_eq!(
+                tui_shortcut_path_in(appdata),
+                PathBuf::from(
+                    r"C:\Users\u\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\SQL Audit - Consola TUI.lnk"
+                )
+            );
+        }
+        {
+            let _locale = crate::test_locale(sql_audit_desktop::i18n::Lang::En);
+            assert_eq!(tui_shortcut_name(), "SQL Audit - TUI Console.lnk");
+            assert_eq!(
+                tui_shortcut_path_in(appdata),
+                PathBuf::from(
+                    r"C:\Users\u\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\SQL Audit - TUI Console.lnk"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn validation_messages_follow_locale() {
+        for lang in [sql_audit_desktop::i18n::Lang::Es, sql_audit_desktop::i18n::Lang::En] {
+            let _locale = crate::test_locale(lang);
+            let install =
+                |http: &str, grpc: &str, dir: Option<&str>, data: Option<&str>| InstallConfig {
+                    http_addr: http.into(),
+                    grpc_addr: grpc.into(),
+                    install_dir: dir.map(PathBuf::from).unwrap_or_default(),
+                    data_dir: data.map(PathBuf::from).unwrap_or_default(),
+                    ..InstallConfig::default()
+                };
+            assert_eq!(
+                install(" ", "0.0.0.0:9443", Some(r"C:\I"), Some(r"C:\D"))
+                    .validate()
+                    .unwrap_err(),
+                "HTTP address is required"
+            );
+            assert_eq!(
+                install("127.0.0.1:8080", "", Some(r"C:\I"), Some(r"C:\D"))
+                    .validate()
+                    .unwrap_err(),
+                "gRPC address is required"
+            );
+            assert_eq!(
+                install("127.0.0.1:8080", "0.0.0.0:9443", None, Some(r"C:\D"))
+                    .validate()
+                    .unwrap_err(),
+                "Install directory is required"
+            );
+            assert_eq!(
+                install("127.0.0.1:8080", "0.0.0.0:9443", Some(r"C:\I"), None)
+                    .validate()
+                    .unwrap_err(),
+                "Data directory is required"
+            );
+            assert_eq!(
+                UninstallConfig {
+                    install_dir: PathBuf::new(),
+                    data_dir: PathBuf::from(r"C:\D"),
+                    keep_data: false,
+                }
+                .validate()
+                .unwrap_err(),
+                "Install directory is required"
+            );
+            assert_eq!(
+                UninstallConfig {
+                    install_dir: PathBuf::from(r"C:\I"),
+                    data_dir: PathBuf::new(),
+                    keep_data: false,
+                }
+                .validate()
+                .unwrap_err(),
+                "Data directory is required"
+            );
+        }
     }
 }
