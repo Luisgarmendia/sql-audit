@@ -159,6 +159,8 @@ pub struct CoverageGap {
     pub missing_categories: Vec<String>,
     #[serde(default, deserialize_with = "null_default")]
     pub missing_data: Vec<String>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -278,9 +280,19 @@ impl AlarmTemplate {
                     categories.join(", ")
                 ));
             }
+            let message = gap.message.trim();
+            if !message.is_empty() {
+                out.push(format!("{instance}: {message}"));
+            }
             for data in &gap.missing_data {
                 out.push(if data == "row_counts" {
                     format!("{instance} todavía no ha enviado ningún conteo de filas: allí esta alarma puede no dispararse nunca.")
+                } else if data == "baseline" {
+                    if message.is_empty() {
+                        format!("{instance}: sin línea base")
+                    } else {
+                        continue;
+                    }
                 } else {
                     format!("{instance} no ha enviado datos que esta alarma necesita ({data}).")
                 });
@@ -331,12 +343,18 @@ const GROUPS: [(&str, &[&str]); 4] = [
         "Inicios de sesión y acceso",
         &["brute", "spray", "sa", "bfok", "newhost", "ssms", "denied"],
     ),
-    ("Permisos y cuentas", &["sysadmin", "login", "offhours"]),
+    (
+        "Permisos y cuentas",
+        &["sysadmin", "login", "offhours", "ownership", "serverrole"],
+    ),
     (
         "Datos y estructura",
-        &["drop", "ddl", "restore", "massread"],
+        &["drop", "ddl", "restore", "massread", "trustworthy"],
     ),
-    ("Servidor y auditoría", &["xp", "audit", "config", "linked"]),
+    (
+        "Servidor y auditoría",
+        &["xp", "audit", "config", "linked", "clr", "baseline"],
+    ),
 ];
 
 /// Templates by topic, the most severe first; empty groups are left out.
@@ -443,6 +461,8 @@ pub struct TemplateForm {
     pub fields: MiniForm,
     pub days: Vec<String>,
     pub channel_ids: Vec<String>,
+    /// The template takes notification channels (`channel_ids` input).
+    channel_input: bool,
 }
 
 fn minutes(seconds: Option<i64>) -> String {
@@ -535,6 +555,7 @@ impl TemplateForm {
             fields: MiniForm::new(fields),
             days,
             channel_ids: Vec::new(),
+            channel_input: template.has("channel_ids"),
         }
     }
 
@@ -835,13 +856,11 @@ pub fn focus_order(form: &TemplateForm, channels: usize) -> Vec<Focus> {
         }
         order.push(Focus::Text(index));
     }
-    order.extend((0..channels).map(Focus::Channel));
-    order.extend([
-        Focus::CreateChannel,
-        Focus::Range,
-        Focus::Submit,
-        Focus::Cancel,
-    ]);
+    if form.channel_input {
+        order.extend((0..channels).map(Focus::Channel));
+        order.push(Focus::CreateChannel);
+    }
+    order.extend([Focus::Range, Focus::Submit, Focus::Cancel]);
     order
 }
 

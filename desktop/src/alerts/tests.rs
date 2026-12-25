@@ -118,6 +118,74 @@ fn coverage_gaps_are_plain_words_with_instance_names() {
 }
 
 #[test]
+fn coverage_gap_message_is_shown_for_baseline() {
+    let t = template(json!({"key": "baseline", "coverage_gaps": [
+        {"instance_id": "i1", "missing_categories": [], "missing_data": ["baseline"],
+         "message": "sin línea base"}
+    ]}));
+    assert_eq!(
+        t.coverage_texts(|id| id.to_string()),
+        ["i1: sin línea base"]
+    );
+}
+
+#[test]
+fn new_high_risk_templates_are_grouped_by_topic() {
+    let list: Vec<AlarmTemplate> = [
+        ("trustworthy", "high"),
+        ("clr", "critical"),
+        ("ownership", "high"),
+        ("serverrole", "high"),
+        ("baseline", "critical"),
+    ]
+    .iter()
+    .map(|(key, severity)| template(json!({"key": key, "severity": severity})))
+    .collect();
+    let groups = group_templates(&list, StateFilter::All);
+    let group_of = |key: &str| {
+        groups
+            .iter()
+            .find(|(_, items)| items.iter().any(|t| t.key == key))
+            .map(|(title, _)| *title)
+    };
+    assert_eq!(groups.len(), 3);
+    assert_eq!(group_of("ownership"), Some("Permisos y cuentas"));
+    assert_eq!(group_of("serverrole"), Some("Permisos y cuentas"));
+    assert_eq!(group_of("trustworthy"), Some("Datos y estructura"));
+    assert_eq!(group_of("clr"), Some("Servidor y auditoría"));
+    assert_eq!(group_of("baseline"), Some("Servidor y auditoría"));
+    assert!(groups.iter().all(|(title, _)| *title != "Otras"));
+}
+
+#[test]
+fn template_without_inputs_activates_without_required_fields_or_hidden_focus() {
+    let t = template(json!({
+        "key": "baseline", "name": {"es": "Cambios de configuración y permisos del servidor", "en": "x"},
+        "severity": "critical", "inputs": [], "active": false, "coverage_gaps": []
+    }));
+    let mut form = TemplateForm::from_template(&t);
+    assert!(form.keys.is_empty());
+    assert!(form.validate(&t).is_empty());
+    assert_eq!(form.body(&t), json!({}));
+    assert_eq!(form.preview_body(&t), Some(json!({})));
+    let channels = ["c1".to_string()];
+    assert_eq!(
+        focus_order(&form, channels.len()),
+        [Focus::Range, Focus::Submit, Focus::Cancel]
+    );
+    let mut focus = Focus::Range;
+    assert_eq!(
+        panel_key(&mut form, &mut focus, &channels, "enter", false),
+        PanelAction::Submit
+    );
+    assert_eq!(
+        panel_key(&mut form, &mut focus, &channels, "tab", false),
+        PanelAction::Moved
+    );
+    assert_eq!(focus, Focus::Submit);
+}
+
+#[test]
 fn form_starts_from_the_template_defaults_and_builds_only_listed_inputs() {
     let t = bfok();
     let mut form = TemplateForm::from_template(&t);
