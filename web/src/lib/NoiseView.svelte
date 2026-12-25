@@ -3,7 +3,17 @@
   import { apiJSON } from "./api.js";
   import ExclusionBuilder from "./ExclusionBuilder.svelte";
   import { exactPattern } from "./exclusionPattern.js";
-  import { conditionText, limitText, readBack, warningText } from "./exclusionRule.js";
+  import {
+    SUGGESTION_FIELDS,
+    conditionText,
+    filteredFieldValues,
+    limitText,
+    overviewPath,
+    readBack,
+    suggestionFieldCount,
+    totalSuggestions,
+    warningText,
+  } from "./exclusionRule.js";
   import { NOISE_RANGES } from "./constants.js";
   import { fmtDateTime, fmtExact, fmtNumber } from "./format.js";
   import { t } from "./i18n.svelte.js";
@@ -14,7 +24,7 @@
   let { instances = [], instance = "", range = "24h", refreshToken = 0, onChange } = $props();
 
   // Suggestion groups: API field keys.
-  const FIELDS = ["principal", "action", "application", "database", "host_name", "client_host", "object"];
+  const FIELDS = SUGGESTION_FIELDS;
 
   function fieldLabel(key) {
     return t("noiseField." + key);
@@ -23,6 +33,12 @@
   let suggestions = $state(null);
   let sugLoading = $state(true);
   let sugError = $state("");
+  let overview = $state(null);
+  let overviewLoading = $state(true);
+  let overviewError = $state("");
+  let tab = $state("suggestions");
+  let selectedField = $state("principal");
+  let valueFilter = $state("");
   let rules = $state(null);
   let rulesLoading = $state(true);
   let rulesError = $state("");
@@ -41,6 +57,7 @@
   let newBtn = $state();
 
   let sugSeq = 0;
+  let overviewSeq = 0;
   let rulesSeq = 0;
   let pendingSeq = 0;
   let previewAbort = null;
@@ -60,6 +77,9 @@
   });
 
   let totalEvents = $derived(suggestions?.total || 0);
+  let suggestionCount = $derived(totalSuggestions(suggestions));
+  let selectedItems = $derived(filteredFieldValues(suggestions, selectedField, valueFilter));
+  let selectedValues = $derived(suggestionFieldCount(suggestions, selectedField));
 
   function errMsg(err) {
     return err instanceof Error ? err.message : String(err);
@@ -105,9 +125,26 @@
     }
   }
 
+  async function loadOverview() {
+    const seq = ++overviewSeq;
+    overviewLoading = true;
+    try {
+      const data = await apiJSON(overviewPath({ instance, range }));
+      if (seq !== overviewSeq) return;
+      overview = data || null;
+      overviewError = "";
+    } catch (err) {
+      if (seq !== overviewSeq) return;
+      overviewError = t("noise.kpi.loadFailed") + ": " + errMsg(err);
+    } finally {
+      if (seq === overviewSeq) overviewLoading = false;
+    }
+  }
+
   function reloadAll() {
     loadSuggestions();
     loadRules();
+    loadOverview();
   }
 
   $effect(() => {
@@ -116,6 +153,7 @@
     untrack(() => {
       cancelExclude();
       loadSuggestions();
+      loadOverview();
     });
   });
   $effect(() => {
@@ -303,6 +341,33 @@
       : t("noise.allInstances");
   }
 
+  function selectField(field) {
+    selectedField = field;
+    valueFilter = "";
+  }
+
+  function fieldKeydown(event, field) {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    const index = FIELDS.indexOf(field);
+    const delta = event.key === "ArrowDown" ? 1 : -1;
+    const next = FIELDS[(index + delta + FIELDS.length) % FIELDS.length];
+    selectField(next);
+    tick().then(() => document.getElementById("noise-field-" + next)?.focus());
+  }
+
+  function setTab(next) {
+    tab = next;
+  }
+
+  function tabKeydown(event) {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const next = tab === "suggestions" ? "rules" : "suggestions";
+    tab = next;
+    tick().then(() => document.getElementById("noise-tab-" + next)?.focus());
+  }
+
 </script>
 
 <section class="content noise" aria-busy={sugLoading || rulesLoading}>
@@ -339,18 +404,73 @@
     </div>
   {/if}
 
-  <div class="section-head">
-    <h2 class="section-title">
-      {t("noise.suggestionsTitle", { range })}{suggestions ? t("noise.suggestionsCount", { n: fmtNumber(totalEvents) }) : ""}
-    </h2>
-  </div>
+  <section class="noise-kpis" aria-label={t("noise.overviewAria")}>
+    <div class="noise-kpi">
+      <span class="noise-kpi-ico" aria-hidden="true">⛔</span>
+      <div>
+        <div class="noise-kpi-n">{overview ? fmtNumber(overview.active_rules ?? 0) : "…"}</div>
+        <div class="noise-kpi-l">{t("noise.kpi.activeRules")}</div>
+      </div>
+    </div>
+    <div class="noise-kpi">
+      <span class="noise-kpi-ico" aria-hidden="true">◐</span>
+      <div>
+        <div class="noise-kpi-n">
+          {overview ? fmtNumber(overview.hidden_events ?? 0) : "…"}
+          {#if overview?.partial}<span class="noise-kpi-est">{t("noise.kpi.estimated")}</span>{/if}
+        </div>
+        <div class="noise-kpi-l">{t("noise.kpi.hiddenEvents", { range: t("range." + range) })}</div>
+        {#if overview?.partial && overview.covered_from}
+          <div class="noise-kpi-note">{t("noise.kpi.coveredFrom", { from: fmtDateTime(overview.covered_from) })}</div>
+        {/if}
+      </div>
+    </div>
+    <div class="noise-kpi">
+      <span class="noise-kpi-ico" aria-hidden="true">⚑</span>
+      <div>
+        <div class="noise-kpi-n">{overview ? fmtNumber(overview.affected_alarms ?? 0) : "…"}</div>
+        <div class="noise-kpi-l">{t("noise.kpi.affectedAlarms")}</div>
+      </div>
+    </div>
+  </section>
 
-  {#if sugError}
+  {#if overviewError}
     <div class="error-banner" role="alert">
-      <span>{sugError}</span>
-      <button type="button" class="copy-btn" onclick={loadSuggestions}>{t("common.retry")}</button>
+      <span>{overviewError}</span>
+      <button type="button" class="copy-btn" onclick={loadOverview}>{t("common.retry")}</button>
     </div>
   {/if}
+
+  <div class="noise-tabs" role="tablist" tabindex="-1" aria-label={t("noise.tabsAria")} onkeydown={tabKeydown}>
+    <button
+      type="button"
+      id="noise-tab-suggestions"
+      role="tab"
+      class="noise-tab"
+      class:active={tab === "suggestions"}
+      aria-selected={tab === "suggestions" ? "true" : "false"}
+      aria-controls="noise-panel-suggestions"
+      tabindex={tab === "suggestions" ? 0 : -1}
+      onclick={() => setTab("suggestions")}
+    >
+      {t("noise.tab.suggestions")}
+      <span class="noise-tab-n">{suggestions ? fmtNumber(suggestionCount) : "…"}</span>
+    </button>
+    <button
+      type="button"
+      id="noise-tab-rules"
+      role="tab"
+      class="noise-tab"
+      class:active={tab === "rules"}
+      aria-selected={tab === "rules" ? "true" : "false"}
+      aria-controls="noise-panel-rules"
+      tabindex={tab === "rules" ? 0 : -1}
+      onclick={() => setTab("rules")}
+    >
+      {t("noise.tab.rules")}
+      <span class="noise-tab-n">{rules ? fmtNumber(rules.length) : "…"}</span>
+    </button>
+  </div>
 
   {#snippet confirmPanel()}
     <div class="panel noise-confirm" tabindex="-1" bind:this={panelEl} role="group" aria-label={t("noise.confirmAria")}>
@@ -397,151 +517,203 @@
     </div>
   {/snippet}
 
-  {#if pending && !pending.rule}{@render confirmPanel()}{/if}
+  {#if pending}{@render confirmPanel()}{/if}
 
-  {#if suggestions === null && sugLoading}
-    <p class="c-faint" role="status">{t("noise.loadingSuggestions")}</p>
-  {:else if suggestions === null}
-    <p class="c-faint">{t("noise.unableSuggestions")}</p>
-  {:else if FIELDS.every((key) => (suggestions.fields?.[key] ?? []).length === 0)}
-    <p class="c-faint">{t("noise.noneForRange", { range })}</p>
-  {:else}
-    <div class="noise-grid">
-      {#each FIELDS as key (key)}
-        {@const items = suggestions.fields?.[key] ?? []}
-        <section class="panel noise-card" aria-labelledby={"sug-" + key}>
-          <h3 id={"sug-" + key} class="section-title">{fieldLabel(key)}</h3>
-          {#if items.length === 0}
-            <p class="c-faint">{t("noise.noValues")}</p>
-          {:else}
-            <ul class="noise-list">
-              {#each items as item (item.value)}
-                <li class="noise-item" class:is-excluded={item.excluded}>
-                  <span class="noise-bar" style={"width:" + Math.min(100, pct(item.count)).toFixed(1) + "%"} aria-hidden="true"></span>
-                  <span class="noise-val mono" title={item.value}>{item.value === "" ? t("noise.emptyValue") : item.value}</span>
-                  <span class="noise-count">{fmtNumber(item.count)} · {fmtPct(item.count)}</span>
-                  {#if item.excluded}
-                    <span class="noise-badge">{t("noise.excluded")}</span>
-                  {:else}
-                    <button
-                      type="button"
-                      class="copy-btn"
-                      disabled={ro || item.value === ""}
-                      title={ro ? t("auth.needsAdmin") : undefined}
-                      aria-label={t("noise.excludeAria", { label: fieldLabel(key), value: item.value })}
-                      onclick={() => startExclude(key, item)}
-                    >{t("noise.excludeButton")}</button>
-                  {/if}
+  {#if tab === "suggestions"}
+    <div id="noise-panel-suggestions" role="tabpanel" aria-labelledby="noise-tab-suggestions">
+      {#if sugError}
+        <div class="error-banner" role="alert">
+          <span>{sugError}</span>
+          <button type="button" class="copy-btn" onclick={loadSuggestions}>{t("common.retry")}</button>
+        </div>
+      {/if}
+
+      {#if suggestions === null && sugLoading}
+        <p class="c-faint" role="status">{t("noise.loadingSuggestions")}</p>
+      {:else if suggestions === null}
+        <p class="c-faint">{t("noise.unableSuggestions")}</p>
+      {:else}
+        <div class="noise-split">
+          <section class="panel noise-fields-card" aria-label={t("noise.fieldsAria")}>
+            <div class="noise-card-head">
+              <h3>{t("noise.fieldsTitle")}</h3>
+              <span class="noise-card-meta">{t("noise.valuesMeta", { n: fmtNumber(totalEvents), range: t("range." + range) })}</span>
+            </div>
+            <ul class="noise-fields">
+              {#each FIELDS as key (key)}
+                {@const count = suggestionFieldCount(suggestions, key)}
+                <li>
+                  <button
+                    type="button"
+                    id={"noise-field-" + key}
+                    class="noise-field"
+                    class:active={selectedField === key}
+                    aria-pressed={selectedField === key ? "true" : "false"}
+                    aria-label={t("noise.fieldAria", { field: fieldLabel(key), count })}
+                    onclick={() => selectField(key)}
+                    onkeydown={(event) => fieldKeydown(event, key)}
+                  >
+                    <span class="noise-field-name">{fieldLabel(key)}</span>
+                    <span class={"noise-field-count" + (count === 0 ? " is-zero" : "")}>{count}</span>
+                  </button>
                 </li>
               {/each}
             </ul>
-          {/if}
-        </section>
-      {/each}
+            <p class="noise-card-note">{t("noise.suggestionsNote")}</p>
+          </section>
+
+          <section class="panel noise-values-card" aria-label={t("noise.valuesAria", { field: fieldLabel(selectedField) })}>
+            <div class="noise-card-head">
+              <h3>{fieldLabel(selectedField)}</h3>
+              <span class="noise-card-meta">{t("noise.valuesMeta", { n: fmtNumber(selectedValues), range: t("range." + range) })}</span>
+              <label class="noise-filter">
+                <span class="sr-only">{t("noise.filterValues")}</span>
+                <input
+                  type="search"
+                  placeholder={t("noise.filterValuesPlaceholder")}
+                  aria-label={t("noise.filterValues")}
+                  bind:value={valueFilter}
+                />
+              </label>
+            </div>
+            {#if selectedItems.length === 0}
+              <p class="c-faint noise-empty">{totalEvents === 0 ? t("noise.noneForRange", { range: t("range." + range) }) : t("noise.noFieldValues")}</p>
+            {:else}
+              <ul class="noise-values">
+                {#each selectedItems as item (item.value)}
+                  <li class="noise-val-row" class:is-excluded={item.excluded}>
+                    <span class="noise-bar" style={"width:" + Math.min(100, pct(item.count)).toFixed(1) + "%"} aria-hidden="true"></span>
+                    <span class="noise-val mono" title={item.value}>{item.value === "" ? t("noise.emptyValue") : item.value}</span>
+                    <span class="noise-val-meta">
+                      <span class="noise-count">{fmtNumber(item.count)}</span>
+                      <span class="noise-pct">{fmtPct(item.count)}</span>
+                      {#if item.excluded}
+                        <span class="noise-badge">{t("noise.excluded")}</span>
+                        <button type="button" class="copy-btn small" onclick={() => setTab("rules")}>{t("noise.viewRule")}</button>
+                      {:else}
+                        <button
+                          type="button"
+                          class="copy-btn small"
+                          disabled={ro || item.value === ""}
+                          title={ro ? t("auth.needsAdmin") : undefined}
+                          aria-label={t("noise.excludeAria", { label: fieldLabel(selectedField), value: item.value })}
+                          onclick={() => startExclude(selectedField, item)}
+                        >{t("noise.excludeButton")}</button>
+                      {/if}
+                    </span>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+          </section>
+        </div>
+      {/if}
     </div>
   {/if}
 
-  <div class="section-head">
-    <h2 class="section-title">{t("noise.rulesTitle", { count: rules ? fmtNumber(rules.length) : "…" })}</h2>
-    <span class="section-tools">
-      <button type="button" class="copy-btn primary" bind:this={newBtn} aria-expanded={form !== null} disabled={ro} title={ro ? t("auth.needsAdmin") : undefined} onclick={() => openForm()}>
-        {t("noise.newRule")}
-      </button>
-    </span>
-  </div>
+  {#if tab === "rules"}
+    <div id="noise-panel-rules" role="tabpanel" aria-labelledby="noise-tab-rules">
+      <div class="section-head">
+        <h2 class="section-title">{t("noise.rulesTitle", { count: rules ? fmtNumber(rules.length) : "…" })}</h2>
+        <span class="section-tools">
+          <button type="button" class="copy-btn primary" bind:this={newBtn} aria-expanded={form !== null} disabled={ro} title={ro ? t("auth.needsAdmin") : undefined} onclick={() => openForm()}>
+            {t("noise.newRule")}
+          </button>
+        </span>
+      </div>
 
-  {#if form}
-    {#key form.key}
-      <section class="panel" aria-labelledby="noise-form-title">
-        <header class="panel-head">
-          <h2 id="noise-form-title">{t(form.rule ? "excl.editTitle" : "noise.newRuleTitle")}</h2>
-          <button type="button" class="copy-btn" onclick={closeForm}>{t("common.close")} <kbd>esc</kbd></button>
-        </header>
-        <ExclusionBuilder rule={form.rule} initial={form.initial} instanceId={instance} {scopeOptions} {range} onSaved={saved} onCancel={closeForm} />
-      </section>
-    {/key}
-  {/if}
+      {#if form}
+        {#key form.key}
+          <section class="panel" aria-labelledby="noise-form-title">
+            <header class="panel-head">
+              <h2 id="noise-form-title">{t(form.rule ? "excl.editTitle" : "noise.newRuleTitle")}</h2>
+              <button type="button" class="copy-btn" onclick={closeForm}>{t("common.close")} <kbd>esc</kbd></button>
+            </header>
+            <ExclusionBuilder rule={form.rule} initial={form.initial} instanceId={instance} {scopeOptions} {range} onSaved={saved} onCancel={closeForm} />
+          </section>
+        {/key}
+      {/if}
 
-  {#if rulesError}
-    <div class="error-banner" role="alert">
-      <span>{rulesError}</span>
-      <button type="button" class="copy-btn" onclick={loadRules}>{t("common.retry")}</button>
+      {#if rulesError}
+        <div class="error-banner" role="alert">
+          <span>{rulesError}</span>
+          <button type="button" class="copy-btn" onclick={loadRules}>{t("common.retry")}</button>
+        </div>
+      {/if}
+
+      <div class="table-wrap">
+        <table class="deck alarms-deck" aria-busy={rulesLoading}>
+          <caption class="sr-only">{t("noise.captionRules")}</caption>
+          <thead>
+            <tr>
+              <th>{t("noise.thScope")}</th><th>{t("excl.thConditions")}</th><th>{t("noise.thNote")}</th><th>{t("excl.thWho")}</th><th>{t("noise.thEnabled")}</th><th class="col-actions">{t("noise.thActions")}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {#if rules === null && rulesLoading}
+              {#each Array.from({ length: 3 }) as _, i (i)}
+                <tr class="skeleton-row" aria-hidden="true">
+                  {#each Array.from({ length: 6 }) as _, c (c)}<td><span class="skeleton-bar short"></span></td>{/each}
+                </tr>
+              {/each}
+            {:else if rules === null}
+              <tr class="empty-row"><td colspan="6"><p>{t("noise.unableRules")}</p></td></tr>
+            {:else if rules.length === 0}
+              <tr class="empty-row">
+                <td colspan="6">
+                  <p>{t("noise.noneRules")}</p>
+                  <p>{t("noise.noneRulesHint")}</p>
+                </td>
+              </tr>
+            {:else}
+              {#each rules as rule (rule.id)}
+                <tr class:c-faint={!rule.enabled}>
+                  <td class="c-dim">{scopeText(rule)}</td>
+                  <td class="c-action">
+                    {#if rule.conditions.length > 1}<span class="c-faint">{t("excl.count", { n: rule.conditions.length })}</span>{/if}
+                    <ul class="excl-conds">
+                      {#each rule.conditions as c, i (i)}
+                        <li class="excl-cond">{i > 0 ? t("excl.and") + " " : ""}{conditionText(c)}</li>
+                      {/each}
+                    </ul>
+                  </td>
+                  <td class="c-dim">{rule.note || "—"}</td>
+                  <td class="c-dim excl-who">
+                    <span title={fmtExact(rule.created_at)}>{t("excl.createdBy", { user: rule.created_by || "—" })} · {fmtDateTime(rule.created_at)}</span>
+                    {#if rule.updated_at !== rule.created_at}
+                      <span title={fmtExact(rule.updated_at)}>{t("excl.changedBy", { user: rule.updated_by || "—" })} · {fmtDateTime(rule.updated_at)}</span>
+                    {/if}
+                  </td>
+                  <td>
+                    <button
+                      type="button"
+                      class={"toggle " + (rule.enabled ? "on" : "off")}
+                      role="switch"
+                      aria-checked={rule.enabled}
+                      aria-label={t("excl.toggle", { rule: readBack(rule.conditions) })}
+                      disabled={ro || busyId === rule.id}
+                      title={ro ? t("auth.needsAdmin") : undefined}
+                      onclick={() => toggleRule(rule)}
+                    >{rule.enabled ? t("common.on") : t("common.off")}</button>
+                  </td>
+                  <td class="col-actions">
+                    <span class="row-actions">
+                      {#if confirmDeleteId === rule.id}
+                        <span role="alert">{t("excl.deleteConfirm")}</span>
+                        <button type="button" class="copy-btn danger" onclick={() => deleteRule(rule)}>{t("common.confirm")}</button>
+                        <button type="button" class="copy-btn" onclick={() => (confirmDeleteId = null)}>{t("common.cancel")}</button>
+                      {:else}
+                        <button type="button" class="copy-btn" disabled={ro} title={ro ? t("auth.needsAdmin") : undefined} onclick={() => openForm(rule)}>{t("common.edit")}</button>
+                        <button type="button" class="copy-btn" disabled={ro} title={ro ? t("auth.needsAdmin") : undefined} onclick={() => (confirmDeleteId = rule.id)}>{t("common.delete")}</button>
+                      {/if}
+                    </span>
+                  </td>
+                </tr>
+              {/each}
+            {/if}
+          </tbody>
+        </table>
+      </div>
     </div>
   {/if}
-
-  {#if pending?.rule}{@render confirmPanel()}{/if}
-
-  <div class="table-wrap">
-    <table class="deck alarms-deck" aria-busy={rulesLoading}>
-      <caption class="sr-only">{t("noise.captionRules")}</caption>
-      <thead>
-        <tr>
-          <th>{t("noise.thScope")}</th><th>{t("excl.thConditions")}</th><th>{t("noise.thNote")}</th><th>{t("excl.thWho")}</th><th>{t("noise.thEnabled")}</th><th class="col-actions">{t("noise.thActions")}</th>
-        </tr>
-      </thead>
-      <tbody>
-        {#if rules === null && rulesLoading}
-          {#each Array.from({ length: 3 }) as _, i (i)}
-            <tr class="skeleton-row" aria-hidden="true">
-              {#each Array.from({ length: 6 }) as _, c (c)}<td><span class="skeleton-bar short"></span></td>{/each}
-            </tr>
-          {/each}
-        {:else if rules === null}
-          <tr class="empty-row"><td colspan="6"><p>{t("noise.unableRules")}</p></td></tr>
-        {:else if rules.length === 0}
-          <tr class="empty-row">
-            <td colspan="6">
-              <p>{t("noise.noneRules")}</p>
-              <p>{t("noise.noneRulesHint")}</p>
-            </td>
-          </tr>
-        {:else}
-          {#each rules as rule (rule.id)}
-            <tr class:c-faint={!rule.enabled}>
-              <td class="c-dim">{scopeText(rule)}</td>
-              <td class="c-action">
-                {#if rule.conditions.length > 1}<span class="c-faint">{t("excl.count", { n: rule.conditions.length })}</span>{/if}
-                <ul class="excl-conds">
-                  {#each rule.conditions as c, i (i)}
-                    <li class="excl-cond">{i > 0 ? t("excl.and") + " " : ""}{conditionText(c)}</li>
-                  {/each}
-                </ul>
-              </td>
-              <td class="c-dim">{rule.note || "—"}</td>
-              <td class="c-dim excl-who">
-                <span title={fmtExact(rule.created_at)}>{t("excl.createdBy", { user: rule.created_by || "—" })} · {fmtDateTime(rule.created_at)}</span>
-                {#if rule.updated_at !== rule.created_at}
-                  <span title={fmtExact(rule.updated_at)}>{t("excl.changedBy", { user: rule.updated_by || "—" })} · {fmtDateTime(rule.updated_at)}</span>
-                {/if}
-              </td>
-              <td>
-                <button
-                  type="button"
-                  class={"toggle " + (rule.enabled ? "on" : "off")}
-                  role="switch"
-                  aria-checked={rule.enabled}
-                  aria-label={t("excl.toggle", { rule: readBack(rule.conditions) })}
-                  disabled={ro || busyId === rule.id}
-                  title={ro ? t("auth.needsAdmin") : undefined}
-                  onclick={() => toggleRule(rule)}
-                >{rule.enabled ? t("common.on") : t("common.off")}</button>
-              </td>
-              <td class="col-actions">
-                <span class="row-actions">
-                  {#if confirmDeleteId === rule.id}
-                    <span role="alert">{t("excl.deleteConfirm")}</span>
-                    <button type="button" class="copy-btn danger" onclick={() => deleteRule(rule)}>{t("common.confirm")}</button>
-                    <button type="button" class="copy-btn" onclick={() => (confirmDeleteId = null)}>{t("common.cancel")}</button>
-                  {:else}
-                    <button type="button" class="copy-btn" disabled={ro} title={ro ? t("auth.needsAdmin") : undefined} onclick={() => openForm(rule)}>{t("common.edit")}</button>
-                    <button type="button" class="copy-btn" disabled={ro} title={ro ? t("auth.needsAdmin") : undefined} onclick={() => (confirmDeleteId = rule.id)}>{t("common.delete")}</button>
-                  {/if}
-                </span>
-              </td>
-            </tr>
-          {/each}
-        {/if}
-      </tbody>
-    </table>
-  </div>
 </section>

@@ -8,6 +8,7 @@ import { alertsEn, alertsEs } from "./i18n.alerts.js";
 import { actionsEn, actionsEs } from "./i18n.actions.js";
 import { exclusionsEn, exclusionsEs } from "./i18n.exclusions.js";
 import { integrityEn, integrityEs } from "./i18n.integrity.js";
+import { timelineEn, timelineEs } from "./i18n.timeline.js";
 
 const STORAGE_KEY = "sqlaudit.lang";
 
@@ -89,6 +90,7 @@ export const en = {
   "nav.shortcut": "Shortcut: {n}",
   "nav.dashboard": "Dashboard",
   "nav.audit": "Audit log",
+  "nav.timeline": "Timeline",
   "nav.instances": "Instances",
   "nav.databases": "Databases",
   "nav.agents": "Agents",
@@ -143,16 +145,17 @@ export const en = {
   "channel.email": "email",
   "channel.slack": "slack",
 
-  "noiseField.principal": "principal",
-  "noiseField.action": "action",
-  "noiseField.application": "application",
-  "noiseField.database": "database",
+  "noiseField.principal": "User",
+  "noiseField.action": "Action",
+  "noiseField.application": "Application",
+  "noiseField.database": "Database",
   "noiseField.client_host": "IP address",
-  "noiseField.host_name": "machine",
-  "noiseField.object": "object",
+  "noiseField.host_name": "Machine",
+  "noiseField.object": "Object",
 
   "listTitle.dashboard": "dashboard · {range}",
   "listTitle.events": "events · {range}",
+  "listTitle.timeline": "timeline · {range}",
   "listTitle.instances": "instances · {count}",
   "listTitle.databases": "databases · {count}",
   "listTitle.agents": "agents · {count}",
@@ -241,6 +244,7 @@ export const en = {
   "hint.open": "open",
   "hint.ack": "ack",
   "hint.noise": "exclude noisy values so agents stop collecting them",
+  "hint.timeline": "account or IP across instances · chronological · click a row for details",
   "hint.databasesClick": "click an instance to show its databases and a database to open its tables and procedures · use “View events” to open the audit log",
   "hint.agentsOnline": "online",
   "hint.agentsOffline": "offline",
@@ -934,7 +938,7 @@ export const en = {
   "noise.emptyValue": "(empty)",
   "noise.excluded": "excluded",
   "noise.excludeAria": "Exclude {label} {value}",
-  "noise.excludeButton": "exclude",
+  "noise.excludeButton": "Exclude…",
   "noise.rulesTitle": "rules · {count}",
   "noise.newRule": "+ new rule",
   "noise.newRuleTitle": "new exclusion rule",
@@ -1155,6 +1159,7 @@ export const en = {
   "status.allInstances": "all instances",
   "status.view.dashboard": "dashboard",
   "status.view.audit": "audit",
+  "status.view.timeline": "timeline",
   "status.view.instances": "instances",
   "status.view.databases": "databases",
   "status.view.agents": "agents",
@@ -1379,6 +1384,7 @@ export const en = {
   ...archiveEn,
   ...actionsEn,
   ...exclusionsEn,
+  ...timelineEn,
   ...integrityEn,
 };
 
@@ -1460,6 +1466,7 @@ export const es = {
   "nav.shortcut": "Atajo: {n}",
   "nav.dashboard": "Panel",
   "nav.audit": "Registro de auditoría",
+  "nav.timeline": "Línea de tiempo",
   "nav.instances": "Instancias",
   "nav.databases": "Bases de datos",
   "nav.agents": "Agentes",
@@ -1514,16 +1521,17 @@ export const es = {
   "channel.email": "correo",
   "channel.slack": "slack",
 
-  "noiseField.principal": "principal",
-  "noiseField.action": "acción",
-  "noiseField.application": "aplicación",
-  "noiseField.database": "base de datos",
-  "noiseField.client_host": "dirección IP",
-  "noiseField.host_name": "máquina",
-  "noiseField.object": "objeto",
+  "noiseField.principal": "Usuario",
+  "noiseField.action": "Acción",
+  "noiseField.application": "Aplicación",
+  "noiseField.database": "Base de datos",
+  "noiseField.client_host": "Dirección IP",
+  "noiseField.host_name": "Máquina",
+  "noiseField.object": "Objeto",
 
   "listTitle.dashboard": "panel · {range}",
   "listTitle.events": "eventos · {range}",
+  "listTitle.timeline": "línea de tiempo · {range}",
   "listTitle.instances": "instancias · {count}",
   "listTitle.databases": "bases de datos · {count}",
   "listTitle.agents": "agentes · {count}",
@@ -1612,6 +1620,7 @@ export const es = {
   "hint.open": "abiertos",
   "hint.ack": "reconocidos",
   "hint.noise": "excluye valores ruidosos para que los agentes dejen de recopilarlos",
+  "hint.timeline": "cuenta o IP entre instancias · cronológico · haz clic en una fila para ver detalles",
   "hint.databasesClick": "haz clic en una instancia para ver sus bases y en una base para abrir sus tablas y procedimientos · usa “Ver eventos” para abrir el registro de auditoría",
   "hint.agentsOnline": "en línea",
   "hint.agentsOffline": "sin conexión",
@@ -2305,7 +2314,7 @@ export const es = {
   "noise.emptyValue": "(vacío)",
   "noise.excluded": "excluido",
   "noise.excludeAria": "Excluir {label} {value}",
-  "noise.excludeButton": "excluir",
+  "noise.excludeButton": "Excluir…",
   "noise.rulesTitle": "reglas · {count}",
   "noise.newRule": "+ nueva regla",
   "noise.newRuleTitle": "nueva regla de exclusión",
@@ -2526,6 +2535,7 @@ export const es = {
   "status.allInstances": "todas las instancias",
   "status.view.dashboard": "panel",
   "status.view.audit": "auditoría",
+  "status.view.timeline": "línea de tiempo",
   "status.view.instances": "instancias",
   "status.view.databases": "bases de datos",
   "status.view.agents": "agentes",
@@ -2750,6 +2760,7 @@ export const es = {
   ...archiveEs,
   ...actionsEs,
   ...exclusionsEs,
+  ...timelineEs,
   ...integrityEs,
 };
 

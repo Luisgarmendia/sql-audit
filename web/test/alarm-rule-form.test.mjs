@@ -106,6 +106,24 @@ test("the create body keeps the POST shape without enabled or created_at", () =>
   assert.equal(ruleUpdateBodyFromForm(state).enabled, false);
 });
 
+test("editing the newhost rule keeps its first_seen condition unchanged", () => {
+  const newhost = {
+    id: "newhost-rule",
+    name: "First login from a host",
+    filter: { category: "login", action: "LOGIN_SUCCEEDED" },
+    group_by: ["principal", "client_host"],
+    threshold: 1,
+    window_seconds: 3600,
+    silence_minutes: 0,
+    first_seen: { learning_days: 7 },
+    enabled: true,
+    channels: [],
+  };
+  const state = formStateFromRule(newhost, ids());
+  assert.deepEqual(state.conditions.firstSeen, { present: true, learningDays: "7" });
+  assert.deepEqual(ruleUpdateBodyFromForm(state).first_seen, { learning_days: 7 });
+});
+
 test("bodies trim the name and the target and round the window in seconds", () => {
   const state = {
     name: "  spaced  ",

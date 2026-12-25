@@ -2,7 +2,7 @@
 // the create (POST) or update (PUT) request body.
 
 import { composeAlarmFilter, rowsFromFilter } from "./alarmFilter.js";
-import { ruleConditions } from "./ruleConditions.js";
+import { conditionBodyFromForm, conditionFormFromRule, conditionPreviewFromForm } from "./ruleConditions.js";
 
 const DEFAULT_THRESHOLD = "5";
 const DEFAULT_WINDOW_MIN = "10";
@@ -24,7 +24,7 @@ export function formStateFromRule(rule, nextId = () => "") {
     name: text(source.name),
     rows,
     preserved,
-    conditions: ruleConditions(source),
+    conditions: conditionFormFromRule(source),
     groupBy: Array.isArray(source.group_by)
       ? source.group_by.filter((item) => typeof item === "string")
       : [],
@@ -44,10 +44,9 @@ export function formStateFromRule(rule, nextId = () => "") {
   };
 }
 
-// Body shared by the create and update endpoints.
-export function ruleBodyFromForm(state) {
+function baseBody(state) {
   const form = state && typeof state === "object" ? state : {};
-  const body = {
+  return {
     name: String(form.name ?? "").trim(),
     filter: composeAlarmFilter(form.rows, form.preserved),
     group_by: Array.isArray(form.groupBy) ? [...form.groupBy] : [],
@@ -56,10 +55,19 @@ export function ruleBodyFromForm(state) {
     silence_minutes: Number(form.silence),
     channel_ids: [...new Set((Array.isArray(form.channelIds) ? form.channelIds : []).filter(Boolean))],
   };
-  return body;
 }
 
-// The update endpoint also accepts the enabled flag; create does not.
+// Body shared by the create and update endpoints.
+export function ruleBodyFromForm(state) {
+  return { ...baseBody(state), ...conditionPreviewFromForm(state?.conditions) };
+}
+
+// The update endpoint also accepts the enabled flag and null for removed
+// conditions; create does not.
 export function ruleUpdateBodyFromForm(state) {
-  return { ...ruleBodyFromForm(state), enabled: state?.enabled !== false };
+  return {
+    ...baseBody(state),
+    ...conditionBodyFromForm(state?.conditions),
+    enabled: state?.enabled !== false,
+  };
 }

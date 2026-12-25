@@ -153,6 +153,39 @@ test("the baseline and high-risk templates group with the existing sections", ()
   assert.deepEqual(ids(groups), ["ownership", "serverrole", "trustworthy", "clr", "baseline"]);
 });
 
+test("the classified template groups with data and needs no inputs", () => {
+  const classified = {
+    key: "classified",
+    name: { es: "Acceso a datos clasificados", en: "Access to classified data" },
+    explanation: { es: "x", en: "y" },
+    severity: "high",
+    threshold: 1,
+    window_seconds: 3600,
+    categories: ["dml"],
+    classified: true,
+    inputs: [],
+  };
+  const groups = m.groupTemplates([{ key: "drop", severity: "critical" }, classified]);
+  assert.deepEqual(groups.map((group) => group.id), ["data"]);
+  assert.deepEqual(ids(groups), ["drop", "classified"]);
+  assert.deepEqual(m.unknownInputs(classified), []);
+  const form = m.formFromTemplate(classified);
+  assert.deepEqual(m.validateTemplateForm(form, classified), {});
+  assert.deepEqual(m.templateBody(form, classified), {});
+});
+
+test("the default 23-template catalog groups the classified template with data", () => {
+  const keys = [
+    "brute", "spray", "sa", "xp", "sysadmin", "login", "audit", "drop", "ddl", "config",
+    "restore", "linked", "denied", "ssms", "bfok", "offhours", "newhost", "trustworthy",
+    "clr", "ownership", "serverrole", "baseline", "classified",
+  ];
+  assert.equal(keys.length, 23);
+  const groups = m.groupTemplates(keys.map((key) => ({ key, severity: "medium" })));
+  assert.ok(groups.find((group) => group.id === "data").items.some((item) => item.key === "classified"));
+  assert.equal(ids(groups).length, 23);
+});
+
 test("baseline has no inputs and validates and activates without any field", () => {
   const baseline = {
     key: "baseline", name: { es: "Cambios", en: "Changes" }, explanation: { es: "x", en: "y" },

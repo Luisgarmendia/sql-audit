@@ -11,7 +11,15 @@ const load = (name) => import(new URL(name, lib));
 // The views fetch after mounting, which a server render never does. The test
 // puts that fetched state in place of its initial value.
 const SEEDS = {
-  "NoiseView.svelte": { rules: "rules", rulesLoading: "loading", pending: "pending" },
+  "NoiseView.svelte": {
+    rules: "rules", rulesLoading: "loading", pending: "pending", suggestions: "suggestions",
+    sugLoading: "sugLoading", overview: "overview", overviewLoading: "overviewLoading",
+    tab: "tab", selectedField: "selectedField", valueFilter: "valueFilter",
+  },
+  "TimelineView.svelte": {
+    result: "result", loading: "loading", error: "error", selectedId: "selectedId",
+    principal: "principal", clientHost: "clientHost",
+  },
   "IncidentDetail.svelte": { detail: "detail", breakdown: "breakdown", excluding: "excluding", events: "events" },
   "ExclusionBuilder.svelte": { preview: "preview", confirming: "confirming", saveError: "saveError" },
   "EventDrawer.svelte": { excluding: "excluding" },
@@ -38,7 +46,10 @@ const SEEDS = {
 // A server render runs no handlers. For the flow tests the components hand
 // theirs over, and their effects, to run against a fake server.
 const EXPOSED = {
-  "NoiseView.svelte": "toggleRule, startExclude, confirmExclude, cancelExclude, understand: () => (pending = { ...pending, understood: true }), pending: () => pending",
+  "NoiseView.svelte": "toggleRule, startExclude, confirmExclude, cancelExclude, understand: () => (pending = { ...pending, understood: true }), pending: () => pending, loadOverview, overview: () => overview, tab: () => tab, selectField, setTab, loadSuggestions, loadRules",
+  "TimelineView.svelte": "load, activateRow, rowKeydown, selectedId: () => selectedId, result: () => result, error: () => error, submit",
+  "EventDrawer.svelte": "openTimeline",
+  "RecommendedAlerts.svelte": "editActive",
   "ExclusionBuilder.svelte": "submit, understand: () => (understood = true), preview: () => preview, confirming: () => confirming",
   "DatabasesView.svelte": "toggleGroup, collapsed: () => collapsedGroups, saveFollow, followProcedure, unfollow, unfollowProcedure, toggleRowCounts, downloadRowCountsScript, rowCountsError: () => rowCountsError, scriptError: () => scriptError",
   "DatabasesTable.svelte": "groupKeydown, activateGroup",
@@ -866,18 +877,18 @@ const count = (html, part) => html.split(part).length - 1;
 
 test("exclusion rules list every condition and who changed them", async () => {
   for (const n of [1, 3, 20]) {
-    const html = await renderView("NoiseView.svelte", { rules: [rule(n)], loading: false });
+    const html = await renderView("NoiseView.svelte", { rules: [rule(n)], loading: false, tab: "rules" });
     assert.equal(count(html, 'class="excl-cond"'), n);
     has(html, "Usuario", "ana", "luis", "marta", "2026", "no se guardan en la plataforma", "siguen quedando en los archivos de auditoría");
     if (n > 1) has(html, "Máquina", "PC-01", "ventas");
   }
-  const viewer = await renderView("NoiseView.svelte", { rules: [rule(3)], loading: false }, {}, "viewer");
+  const viewer = await renderView("NoiseView.svelte", { rules: [rule(3)], loading: false, tab: "rules" }, {}, "viewer");
   has(viewer, "PC-01");
   assert.match(viewer, /<button[^>]*disabled[^>]*>editar/i);
 });
 
 test("a rule is never shown as applied in the server audit", async () => {
-  const html = await renderView("NoiseView.svelte", { rules: [rule(1, { server_side: true })], loading: false });
+  const html = await renderView("NoiseView.svelte", { rules: [rule(1, { server_side: true })], loading: false, tab: "rules" });
   lacks(html, "se aplica en el servidor", "applied on the server", "filtro de la auditoría", "server_side", "SQL Server");
   has(html, "Solo los agentes aplican las reglas");
 });
@@ -1152,4 +1163,238 @@ test("re-enabling a rule previews and warns before the PATCH", async () => {
   calls.length = 0;
   await view.toggleRule(on);
   assert.deepEqual(writes(calls), [{ method: "PATCH", path: "/api/exclusions/r1", body: { enabled: false } }]);
+});
+
+const timelineFilters = { principal: "alice", client_host: "", instance: "", range: "24h" };
+const timelineResult = {
+  items: [
+    { id: "t1", occurred_at: "2024-05-09T03:00:00Z", instance_id: "i1", database_name: "ventas", category: "dml", action: "SELECT", principal: "alice", client_host: "1.2.3.4", object_name: "dbo.T", success: true, sequence_no: 1 },
+    { id: "t2", occurred_at: "2024-05-10T04:00:00Z", instance_id: "i2", database_name: "", category: "login", action: "LOGIN_FAILED", principal: "alice", client_host: "1.2.3.4", object_name: "", success: false, sequence_no: 2 },
+  ],
+  total: 2, limit: 200, offset: 0, truncated: false,
+};
+
+test("timeline view lists chronological events grouped by day and opens the event drawer", async () => {
+  const html = await renderView(
+    "TimelineView.svelte",
+    { result: timelineResult, loading: false, selectedId: "t1" },
+    { filters: timelineFilters, page: 1, now: testNow, instances: [{ id: "i1", name: "SQL 01" }] }
+  );
+  has(html, "hora", "instancia", "base", "categoría", "acción", "principal", "host", "objeto", "resultado",
+    "i1", "i2", "ventas", "SELECT", "LOGIN_FAILED", "alice", "1.2.3.4", "dbo.T", "éxito", "fallido",
+    'class="detail-row"', "payload original");
+  assert.equal(count(html, 'class="timeline-day"'), 2);
+  assert.ok(html.indexOf("SELECT") !== -1 && html.indexOf("SELECT") < html.indexOf("LOGIN_FAILED"));
+});
+
+test("timeline view validates the scope, shows empty/error/truncated states and paging", async () => {
+  const props = { filters: { ...timelineFilters, principal: "", client_host: "" }, page: 1, now: testNow, instances: [] };
+  has(await renderView("TimelineView.svelte", { loading: false }, props), "Indique una cuenta o una IP de cliente.");
+  has(await renderView("TimelineView.svelte", { loading: false, result: { items: [], total: 0, limit: 200, offset: 0, truncated: false } }, { ...props, filters: timelineFilters }),
+    "No hay eventos para esta cuenta o IP");
+  has(await renderView("TimelineView.svelte", { loading: false, error: "falló la red" }, { ...props, filters: timelineFilters }),
+    "falló la red", "reintentar");
+
+  const truncated = await renderView(
+    "TimelineView.svelte",
+    { loading: false, result: { ...timelineResult, total: 450, truncated: true } },
+    { ...props, filters: timelineFilters, page: 1 }
+  );
+  has(truncated, "Se muestran 2 de 450 eventos; hay más resultados.", "página 1/3", "siguiente ›");
+  assert.match(truncated, /<button[^>]*disabled[^>]*>\s*‹ anterior/);
+});
+
+test("timeline view requests /api/timeline with stable scope, instance, range and paging", async () => {
+  const calls = [];
+  globalThis.fetch = async (path) => {
+    calls.push(path);
+    return { ok: true, status: 200, json: async () => timelineResult };
+  };
+  globalThis.effects = [];
+  await renderView("TimelineView.svelte", {}, {
+    filters: { principal: "alice", client_host: "1.2.3.4", instance: "i2", range: "7d" },
+    page: 2, now: testNow, instances: [],
+  });
+  const effects = globalThis.effects;
+  globalThis.effects = undefined;
+  effects.forEach((run) => run());
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(calls.length, 1);
+  const url = new URL(calls[0], "http://x");
+  assert.equal(url.pathname, "/api/timeline");
+  assert.equal(url.searchParams.get("principal"), "alice");
+  assert.equal(url.searchParams.get("client_host"), "1.2.3.4");
+  assert.equal(url.searchParams.get("instance"), "i2");
+  assert.equal(url.searchParams.get("range"), "7d");
+  assert.equal(url.searchParams.get("limit"), "200");
+  assert.equal(url.searchParams.get("offset"), "200");
+
+  calls.length = 0;
+  globalThis.effects = [];
+  await renderView("TimelineView.svelte", {}, {
+    filters: { principal: "", client_host: "", instance: "", range: "24h" },
+    page: 1, now: testNow, instances: [],
+  });
+  const emptyEffects = globalThis.effects;
+  globalThis.effects = undefined;
+  emptyEffects.forEach((run) => run());
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(calls, []);
+});
+
+const suggestionsData = {
+  range: "24h", total: 100,
+  fields: {
+    principal: [
+      { value: "User_Dev_02", count: 80, excluded: false },
+      { value: "sa", count: 8, excluded: true },
+      { value: "rare", count: 2, excluded: false },
+    ],
+    action: [{ value: "SELECT", count: 5, excluded: false }],
+    application: [],
+    database: [{ value: "ventas", count: 12, excluded: false }],
+    host_name: [],
+    client_host: [{ value: "10.0.0.5", count: 1, excluded: false }],
+    object: [],
+  },
+};
+const overviewData = {
+  range: "24h", active_rules: 1, hidden_events: 936, affected_alarms: 0, partial: false,
+  covered_from: "2024-05-01T00:00:00Z",
+};
+
+test("exclusions redesign shows KPI cards, tabs and the suggestions master-detail", async () => {
+  const html = await renderView("NoiseView.svelte", {
+    rules: [rule(1)], loading: false, suggestions: suggestionsData, sugLoading: false,
+    overview: overviewData, overviewLoading: false, tab: "suggestions", selectedField: "principal", valueFilter: "",
+  }, { range: "24h" });
+  has(html, "reglas activas", "936", "eventos ocultos en últimas 24 h", "alarmas que perderían eventos",
+    'role="tablist"', 'role="tab"', 'aria-selected="true"',
+    "Sugerencias", "Reglas", "noise-tab-n\">6</span>", "noise-tab-n\">1</span>",
+    "Usuario", "Acción", "Aplicación", "Base de datos", "Dirección IP", "Máquina", "Objeto",
+    "User_Dev_02", "excluido", "Excluir…", "filtrar valor…", 'aria-label="Filtrar valores"',
+    "Un valor con Excluir… crea una regla de un criterio.");
+  assert.equal(count(html, 'id="noise-field-'), 7);
+  assert.match(html, /id="noise-field-principal"[^>]*aria-pressed="true"/);
+  assert.ok(html.indexOf("User_Dev_02") < html.indexOf('title="sa"'), "higher count first");
+  assert.ok(html.indexOf('title="sa"') < html.indexOf('title="rare"'), "lower count last");
+  assert.match(html, /class="noise-badge">excluido<\/span>/);
+  lacks(html, "criterios (deben cumplirse todos)");
+});
+
+test("exclusions suggestions filter values and select another field", async () => {
+  const filtered = await renderView("NoiseView.svelte", {
+    rules: [], loading: false, suggestions: suggestionsData, sugLoading: false, overview: overviewData,
+    tab: "suggestions", selectedField: "principal", valueFilter: "dev",
+  }, { range: "24h" });
+  has(filtered, "User_Dev_02");
+  lacks(filtered, "rare", 'title="sa"');
+
+  const action = await renderView("NoiseView.svelte", {
+    rules: [], loading: false, suggestions: suggestionsData, sugLoading: false, overview: overviewData,
+    tab: "suggestions", selectedField: "action", valueFilter: "",
+  }, { range: "24h" });
+  has(action, "SELECT", "Excluir…");
+  lacks(action, "User_Dev_02");
+
+  const host = await renderView("NoiseView.svelte", {
+    rules: [], loading: false, suggestions: suggestionsData, sugLoading: false, overview: overviewData,
+    tab: "suggestions", selectedField: "client_host", valueFilter: "",
+  }, { range: "24h" });
+  has(host, "10.0.0.5", "Excluir…");
+});
+
+test("exclusions overview shows estimated and covered-from when partial", async () => {
+  const html = await renderView("NoiseView.svelte", {
+    rules: [], loading: false, suggestions: suggestionsData, sugLoading: false,
+    overview: { ...overviewData, partial: true, hidden_events: 12, covered_from: "2024-05-01T10:00:00Z" },
+    overviewLoading: false, tab: "suggestions", selectedField: "principal",
+  }, { range: "7d" });
+  has(html, "estimado", "desde", "12", "eventos ocultos en últimos 7 días", "2024");
+});
+
+test("exclusions rules tab keeps the rules table separate from suggestions", async () => {
+  const html = await renderView("NoiseView.svelte", {
+    rules: [rule(1), rule(3)], loading: false, suggestions: suggestionsData, sugLoading: false,
+    overview: overviewData, overviewLoading: false, tab: "rules", selectedField: "principal",
+  });
+  has(html, 'id="noise-tab-rules"', 'aria-selected="true"', "criterios (deben cumplirse todos)", "creada por luis");
+  assert.match(html, /id="noise-tab-rules"[^>]*aria-selected="true"|aria-selected="true"[^>]*id="noise-tab-rules"/);
+  lacks(html, "User_Dev_02");
+});
+
+test("active recommended alerts offer edit to admins and disable it for viewers", async () => {
+  const templates = [template("brute", { active: true, rule_id: "r1", rule_enabled: true })];
+  const html = await renderView("RecommendedAlerts.svelte", { templates }, { instances: [], onEditRule: () => {} });
+  has(html, "editar", "ver regla");
+  const viewer = await renderView("RecommendedAlerts.svelte", { templates }, { instances: [], ro: true }, "viewer");
+  assert.match(viewer, /<button[^>]*disabled[^>]*>editar/);
+
+  const seen = [];
+  await renderView("RecommendedAlerts.svelte", { templates }, { instances: [], onEditRule: (id) => seen.push(id) });
+  globalThis.exposedByComponent["RecommendedAlerts.svelte"].editActive({ rule_id: "r1" });
+  assert.deepEqual(seen, ["r1"]);
+});
+
+test("classified recommended template groups under data with explanation and coverage gap", async () => {
+  const templates = [template("classified", {
+    name: { es: "Acceso a datos clasificados" },
+    explanation: { es: "Solo cuenta cuando el inventario conoce la tabla." },
+    severity: "high",
+    classified: true,
+    inputs: [],
+    coverage_gaps: [{ instance_id: "i1", missing_categories: ["dml"] }],
+  })];
+  const html = await renderView("RecommendedAlerts.svelte", { templates }, { instances: [{ id: "i1", name: "SRV1" }] });
+  has(html, "Datos y estructura", "Acceso a datos clasificados", "Solo cuenta cuando el inventario conoce la tabla.",
+    "SRV1 no audita", "lectura y cambio de datos (DML)");
+});
+
+test("classified template activates with no inputs", async () => {
+  const classified = {
+    key: "classified", name: { es: "Acceso a datos clasificados" },
+    explanation: { es: "x" }, severity: "high", threshold: 1, window_seconds: 3600,
+    categories: ["dml"], filter: { category: "dml", success: true },
+    group_by: ["principal", "object_name", "instance_id"], classified: true, inputs: [], coverage_gaps: [],
+  };
+  const html = await renderView("ActivateTemplate.svelte", {}, { template: classified, now: testNow });
+  has(html, "activar · Acceso a datos clasificados", "activar alarma");
+  assert.ok(!/<input\b/.test(html), "classified has no template inputs");
+  lacks(html, "consola más nueva");
+});
+
+test("rule form edits special conditions instead of showing read-only condition text", async () => {
+  const ruleWithConditions = {
+    id: "r1", name: "Brute force", filter: { category: "login", success: true },
+    group_by: ["principal"], threshold: 1, window_seconds: 3600, silence_minutes: 0,
+    enabled: true, channels: [], after_failures: { count: 5, window_seconds: 300 },
+    outside_schedule: { days: ["mon", "fri"], from: "08:00", to: "18:00" },
+    first_seen: { learning_days: 7 }, rows_over: 10000, classified: true,
+  };
+  const html = await renderView("RuleForm.svelte", {}, { rule: ruleWithConditions, instances: [], now: testNow });
+  has(html, "condiciones adicionales", "inicios fallidos antes del correcto", "periodo de aprendizaje (días)",
+    "avisar por encima de (filas en una sentencia)", "solo tablas clasificadas", "08:00", "18:00");
+  lacks(html, "solo un inicio de sesión correcto tras", "solo fuera de", "solo sentencias con más de",
+    "solo eventos sobre tablas clasificadas", "se conservan al guardar");
+});
+
+test("timeline and exclusions redesign strings exist in ES and EN", () => {
+  const keys = [
+    "nav.timeline", "listTitle.timeline", "hint.timeline", "status.view.timeline",
+    "timeline.needScope", "timeline.empty", "timeline.unable", "timeline.loading", "timeline.truncated",
+    "timeline.thTime", "timeline.thInstance", "timeline.thDatabase", "timeline.thCategory", "timeline.thAction",
+    "timeline.thPrincipal", "timeline.thHost", "timeline.thObject", "timeline.thResult",
+    "noise.tab.suggestions", "noise.tab.rules", "noise.kpi.activeRules", "noise.kpi.hiddenEvents",
+    "noise.kpi.affectedAlarms", "noise.kpi.estimated", "noise.kpi.coveredFrom", "noise.filterValues",
+    "noise.viewRule", "noise.suggestionsNote", "condition.classified", "rec.form.classified",
+  ];
+  for (const locale of ["es", "en"]) {
+    for (const key of keys) {
+      assert.equal(typeof dictionaries[locale][key], "string", locale + " missing " + key);
+      assert.ok(dictionaries[locale][key].length > 0, locale + " empty " + key);
+    }
+  }
+  assert.equal(dictionaries.es["nav.timeline"], "Línea de tiempo");
+  assert.equal(dictionaries.es["noise.tab.suggestions"], "Sugerencias");
+  assert.equal(dictionaries.es["noise.tab.rules"], "Reglas");
 });

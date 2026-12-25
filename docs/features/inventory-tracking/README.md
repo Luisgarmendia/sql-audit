@@ -46,6 +46,13 @@ of SQL Server (`agent/crates/agent-core/src/sqlserver_inventory.rs:read_all_inve
   then name; `batch_inventory` caps a message at 500 tables and 4 MiB, never
   splits a table and marks only the last batch `complete`
   (`INVENTORY_BATCH_TABLES`, `INVENTORY_BATCH_BYTES`).
+- **Classified access alerts**: the `classified` recommended alarm template
+  (`classified: true`) depends on this inventory: it counts events on a table
+  whose inventory columns have a native sensitivity label or a followed table
+  with a platform label, never guesses without inventory, and reports the
+  missing `dml` category as a coverage gap in the recommended list. The web
+  recommended list groups it under "Datos y estructura" and activates it with no
+  inputs.
 - **Streams and stores** every 6 hours (`INVENTORY_INTERVAL`):
   `Reporter::report_inventory` calls the gRPC `ReportInventory` stream
   (`agent/crates/agent-core/src/client.rs:448`), and

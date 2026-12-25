@@ -5,6 +5,35 @@ import { t } from "./i18n.svelte.js";
 
 export const RULE_FIELDS = ["principal", "database", "host_name", "client_host", "application", "action", "object"];
 
+export const SUGGESTION_FIELDS = ["principal", "action", "application", "database", "client_host", "host_name", "object"];
+
+// GET /api/exclusions/overview path; the API names the instance filter instance_id.
+export function overviewPath({ instance = "", range = "24h" } = {}) {
+  const params = new URLSearchParams();
+  params.set("range", range || "24h");
+  if (instance) params.set("instance_id", instance);
+  return "/api/exclusions/overview?" + params.toString();
+}
+
+export function suggestionFieldCount(suggestions, field) {
+  const values = suggestions?.fields?.[field];
+  return Array.isArray(values) ? values.length : 0;
+}
+
+export function totalSuggestions(suggestions) {
+  return SUGGESTION_FIELDS.reduce((total, field) => total + suggestionFieldCount(suggestions, field), 0);
+}
+
+// The selected field's values, most frequent first, optionally filtered by text.
+export function filteredFieldValues(suggestions, field, query = "") {
+  const values = suggestions?.fields?.[field];
+  const rows = Array.isArray(values) ? values.slice() : [];
+  const needle = String(query ?? "").trim().toLowerCase();
+  return rows
+    .sort((a, b) => (Number(b?.count) || 0) - (Number(a?.count) || 0))
+    .filter((item) => !needle || String(item?.value ?? "").toLowerCase().includes(needle));
+}
+
 export const fieldName = (field) => t("excl.name." + field);
 
 function hostName(raw) {

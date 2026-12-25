@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 
 globalThis.$state = (value) => value;
 const lib = new URL("../src/lib/", import.meta.url);
-const { eventConditions, readBack, limitText, warningText, needsConfirm, canSave, createPreview } = await import(new URL("exclusionRule.js", lib));
+const suggests = await import(new URL("exclusionRule.js", lib));
+const { eventConditions, readBack, limitText, warningText, needsConfirm, canSave, createPreview } = suggests;
 const { setLocale } = await import(new URL("i18n.svelte.js", lib));
 
 const event = {
@@ -58,6 +59,38 @@ test("warnings are put in plain words and ask for confirmation", () => {
   assert.equal(canSave({ status: "error" }), false);
   assert.equal(canSave({ status: "error" }, true), true);
   assert.equal(canSave({ status: "ok" }), true);
+});
+
+test("the overview path and suggestion helpers cover all seven fields", () => {
+  assert.equal(suggests.SUGGESTION_FIELDS.length, 7);
+  assert.deepEqual(suggests.SUGGESTION_FIELDS.slice().sort(), [
+    "action", "application", "client_host", "database", "host_name", "object", "principal",
+  ]);
+  const path = new URL(suggests.overviewPath({ instance: "i1", range: "7d" }), "http://x");
+  assert.equal(path.pathname, "/api/exclusions/overview");
+  assert.equal(path.searchParams.get("instance_id"), "i1");
+  assert.equal(path.searchParams.get("range"), "7d");
+  const defaults = new URL(suggests.overviewPath({}), "http://x");
+  assert.equal(defaults.searchParams.get("range"), "24h");
+  assert.equal(defaults.searchParams.has("instance_id"), false);
+
+  const suggestions = {
+    total: 100,
+    fields: {
+      principal: [{ value: "rare", count: 2 }, { value: "User_Dev_02", count: 80 }],
+      action: [{ value: "SELECT", count: 5 }],
+      database: [{ value: "ventas", count: 12 }],
+    },
+  };
+  assert.equal(suggests.suggestionFieldCount(suggestions, "principal"), 2);
+  assert.equal(suggests.suggestionFieldCount(suggestions, "application"), 0);
+  assert.equal(suggests.totalSuggestions(suggestions), 4);
+  assert.deepEqual(suggests.filteredFieldValues(suggestions, "principal", "").map((x) => x.value), [
+    "User_Dev_02",
+    "rare",
+  ]);
+  assert.deepEqual(suggests.filteredFieldValues(suggestions, "principal", "RARE").map((x) => x.value), ["rare"]);
+  assert.deepEqual(suggests.filteredFieldValues(suggestions, "application", ""), []);
 });
 
 test("a preview answer that arrives late is ignored", async () => {

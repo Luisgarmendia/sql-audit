@@ -38,6 +38,7 @@
   import NavPanel from "./lib/NavPanel.svelte";
   import NoiseView from "./lib/NoiseView.svelte";
   import ReportsView from "./lib/ReportsView.svelte";
+  import TimelineView from "./lib/TimelineView.svelte";
   import SqlScripts from "./lib/SqlScripts.svelte";
   import SettingsView from "./lib/SettingsView.svelte";
   import ZoneSettings from "./lib/ZoneSettings.svelte";
@@ -241,6 +242,7 @@
   let listTitle = $derived.by(() => {
     if (view === "dashboard") return t("listTitle.dashboard", { range: rangeLabel });
     if (view === "audit") return t("listTitle.events", { range: rangeLabel });
+    if (view === "timeline") return t("listTitle.timeline", { range: rangeLabel });
     if (view === "instances") {
       return t("listTitle.instances", { count: instances ? fmtNumber(instances.length) : "…" });
     }
@@ -567,6 +569,45 @@
     filters = { ...filters, ...patch };
     clearError();
     writeUrl();
+  }
+
+  function setTimeline(patch) {
+    cancelInputTimers();
+    filters = { ...filters, ...patch };
+    page = 1;
+    clearError();
+    writeUrl();
+  }
+
+  function setTimelinePage(nextPage) {
+    if (nextPage < 1 || nextPage === page) return;
+    page = nextPage;
+    writeUrl();
+  }
+
+  function openEventTimeline(scope = {}) {
+    cancelInputTimers();
+    view = "timeline";
+    filters = {
+      ...DEFAULT_FILTERS,
+      range: "24h",
+      principal: scope.principal || "",
+      client_host: scope.client_host || "",
+    };
+    page = 1;
+    incidentId = "";
+    serverPanel = null;
+    scriptsFor = null;
+    certPanel = null;
+    integrityFor = null;
+    instanceNotice = "";
+    ruleFormOpen = false;
+    collapseDetail();
+    abortIfNotNeeded();
+    clearError();
+    writeUrl();
+    loadOverview();
+    if (instances === null || databases === null) loadOptions();
   }
 
   function setReports(patch) {
@@ -1121,7 +1162,7 @@
     view = nextView;
     filters = {
       ...DEFAULT_FILTERS,
-      ...(nextView === "dashboard" || nextView === "noise"
+      ...(nextView === "dashboard" || nextView === "noise" || nextView === "timeline"
         ? { range: "24h" }
         : nextView === "reports"
           ? { range: "today" }
@@ -1520,6 +1561,8 @@
             {t("hint.unableLoadEvents")}
           {/if}
         </span>
+      {:else if view === "timeline"}
+        <span class="list-hint">{t("hint.timeline")}</span>
       {:else if view === "instances"}
         <span class="list-hint">
           {t("hint.instancesClick")} <b>e</b> {t("hint.instancesEdit")}
@@ -1600,6 +1643,7 @@
           onClearFilters={() => clearAllFilters({ focusSearch: true })}
           onRowActivate={activateRow}
           onRetryDetail={onRetryDetail}
+          onOpenTimeline={openEventTimeline}
         />
       </section>
       {#if events && events.total > 0}
@@ -1634,6 +1678,16 @@
           </div>
         </div>
       {/if}
+    {:else if view === "timeline"}
+      <TimelineView
+        {filters}
+        {page}
+        now={nowMs}
+        instances={instances || []}
+        refreshToken={alarmsTick}
+        onChange={setTimeline}
+        onPage={setTimelinePage}
+      />
     {:else if view === "instances"}
       <section class="content" aria-busy={optionsLoading}>
         <div class="section-head">
@@ -1863,6 +1917,9 @@
       {:else if view === "noise"}
         {t("status.view")} <b>{t("status.view.noise")}</b> · {t("status.scope")} <b>{filters.instance || t("status.allInstances")}</b> · {t("status.window")}
         <b>{t("status.windowLast", { range: filters.range })}</b>
+      {:else if view === "timeline"}
+        {t("status.view")} <b>{t("status.view.timeline")}</b> · {t("status.scope")} <b>{filters.instance || t("status.allInstances")}</b> · {t("status.window")}
+        <b>{rangeLabel}</b>
       {:else if view === "alarms"}
         {t("status.view")} <b>{t("status.view.alarms")}</b> · <b>{alarmSummary.open ?? "—"}</b> {t("status.open")} · <b>{alarmSummary.ack ?? "—"}</b>
         {t("status.ack")} · <b>{alarmSummary.rules ?? "—"}</b> {t("status.rules")}

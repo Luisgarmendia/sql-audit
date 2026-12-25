@@ -97,6 +97,23 @@ consume the same disk space and rollover as any other event. Exclusions only
 stop the agent from reading them into the platform; size the audit folder and
 retention accordingly.
 
+## Web console
+
+The approved redesign (`design/exclusions-redesign/01-web-exclusions.html`) keeps
+the safety flow: every suggestion exclusion and rule re-enable still previews and
+requires confirmation before saving (preview/confirm panels unchanged). Above the
+content, three KPI cards read `GET /api/exclusions/overview?instance_id=&range=24h|7d|30d|all`:
+active rules, events hidden in the range and alarms that would lose events; a
+partial overview shows "estimado" and the covered-from instant. Two tabs separate
+`Sugerencias (n)` from `Reglas (n)`. Sugerencias is a master-detail view: the left
+list shows all seven fields with their value counts (zeros included) and the
+selected field is highlighted; the right pane lists the selected field's values
+sorted by count with a bar, count, percentage, text filter, `Excluir…` button or
+the existing `excluido` badge. Reglas keeps the existing table, editor and
+actions. Tabs, fields and values use buttons, labelled inputs, `role="tablist"`
+and ARIA state, and the layout collapses to one column on narrow widths. Strings
+are available in ES and EN.
+
 ## Rules SQL Server cannot run
 
 Rules never stop the auditing. When a page query with them fails with error 191, 701,

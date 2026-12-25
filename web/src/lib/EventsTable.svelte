@@ -20,6 +20,7 @@
     onClearFilters,
     onRowActivate,
     onRetryDetail,
+    onOpenTimeline,
   } = $props();
 
   const skeletonRows = Array.from({ length: 8 });
@@ -138,6 +139,7 @@
               error={detailError}
               {now}
               onRetry={() => onRetryDetail(item.id)}
+              {onOpenTimeline}
             />
           {/if}
         {/each}

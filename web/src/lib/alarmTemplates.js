@@ -1,6 +1,10 @@
 // Pure helpers for the recommended alarms (GET /api/alarm-templates and their
 // preview and activate actions).
 
+import { DAYS } from "./ruleConditions.js";
+
+export { DAYS };
+
 const KNOWN_INPUTS = [
   "threshold",
   "window_seconds",
@@ -14,8 +18,6 @@ const KNOWN_INPUTS = [
   "rows_over",
 ];
 
-export const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
-
 const MAX_LIST = 20;
 
 // Server limits (alarm_conditions.go); an input's own min / max replace them.
@@ -28,7 +30,7 @@ const LIMITS = {
 const GROUPS = {
   access: ["brute", "spray", "sa", "bfok", "newhost", "ssms", "denied"],
   permissions: ["sysadmin", "login", "offhours", "ownership", "serverrole"],
-  data: ["drop", "ddl", "restore", "massread"],
+  data: ["drop", "ddl", "restore", "massread", "classified"],
   server: ["xp", "audit", "config", "linked", "trustworthy", "clr", "baseline"],
 };
 const SEVERITY_RANK = { critical: 0, high: 1, medium: 2 };
