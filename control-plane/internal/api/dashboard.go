@@ -180,7 +180,7 @@ func (s *server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	for _, x := range rules {
 		names[x.ID] = x.Name
 	}
-	attention, err := s.dashboardAttention(r.Context(), d, q.Get("instance"), now)
+	attention, err := s.dashboardAttention(r.Context(), d, q.Get("instance"), now, s.languageFor(r))
 	if err != nil {
 		s.internalError(w, "dashboard attention failed", err)
 		return

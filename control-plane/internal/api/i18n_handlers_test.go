@@ -140,6 +140,31 @@ func TestConfigIncidentDetailAcceptLanguageEnglish(t *testing.T) {
 	}
 }
 
+func TestDashboardAttentionAcceptLanguageEnglish(t *testing.T) {
+	t.Setenv("SQLAUDIT_LANG", "")
+	now := time.Date(2026, 2, 10, 10, 30, 0, 0, time.UTC)
+	h, st := newTestHandler(t, api.WithClock(func() time.Time { return now }))
+	ctx := context.Background()
+	if err := st.SaveTimeZone(ctx, "UTC"); err != nil {
+		t.Fatal(err)
+	}
+	createNamedInstance(t, st, "i1", "Alpha")
+	if err := st.UpsertAgent(ctx, "ag1", "i1", "1.0", now.Add(-10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	w := requestWithLanguage(h, http.MethodGet, "/api/dashboard?range=24h", "", testAdminToken, "en")
+	if w.Code != http.StatusOK {
+		t.Fatalf("dashboard = %d %s", w.Code, w.Body)
+	}
+	body := decode[attentionDashboardBody](t, w)
+	if len(body.Attention.Items) != 1 {
+		t.Fatalf("attention items = %+v, want 1", body.Attention.Items)
+	}
+	if got, want := apiAttentionItemLine(body.Attention.Items[0]), "agent|agent_offline|critical|i1|Alpha|1|2026-02-10T10:20:00Z"; got != want {
+		t.Errorf("attention item = %s, want %s", got, want)
+	}
+}
+
 func TestEvidenceIncidentAcceptLanguageEnglish(t *testing.T) {
 	t.Setenv("SQLAUDIT_LANG", "")
 	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)

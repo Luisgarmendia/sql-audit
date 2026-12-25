@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sqlaudit/control-plane/internal/health"
+	"github.com/sqlaudit/control-plane/internal/i18n"
 	"github.com/sqlaudit/control-plane/internal/integrity"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
@@ -94,7 +95,7 @@ func attentionAgentCode(code string) (string, string, bool) {
 	return "", "", false
 }
 
-func (s *server) dashboardAttention(ctx context.Context, d store.Dashboard, instanceID string, now time.Time) (dashboardAttention, error) {
+func (s *server) dashboardAttention(ctx context.Context, d store.Dashboard, instanceID string, now time.Time, lang i18n.Lang) (dashboardAttention, error) {
 	out := dashboardAttention{
 		Items:             []dashboardAttentionItem{},
 		Integrity:         dashboardAttentionIntegrity{Instances: []dashboardAttentionIntegrityInstance{}},
@@ -170,7 +171,7 @@ func (s *server) dashboardAttention(ctx context.Context, d store.Dashboard, inst
 				reportByPath[ah.Path] = ah.ReportedAt
 			}
 		}
-		h := agentHealth(a, audits[a.ID], now, drift, s.language())
+		h := agentHealth(a, audits[a.ID], now, drift, lang)
 		for _, r := range h.Reasons {
 			code, severity, ok := attentionAgentCode(r.Code)
 			if !ok {
