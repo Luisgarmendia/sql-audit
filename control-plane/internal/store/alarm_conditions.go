@@ -284,8 +284,31 @@ func (s *Store) ruleConditions(ctx context.Context, r AlarmRule, from, to time.T
 		conds = append(conds, "rowid IN (SELECT value FROM json_each(?))")
 		args = append(args, string(list))
 	}
+	if r.Classified != nil && *r.Classified {
+		conds = append(conds, classifiedEventSQL)
+	}
 	return conds, args, nil
 }
+
+// classifiedEventSQL matches events whose object is an inventory table with a
+// native sensitivity label on any column or a non-empty followed-table label.
+// The inventory row is required: no inventory rows never match.
+const classifiedEventSQL = `EXISTS (
+	SELECT 1 FROM inventory_tables it
+	WHERE it.instance_id = audit_events.instance_id
+		AND it.database_name = audit_events.database_name
+		AND ` + unicodeFoldFunc + `(audit_events.object_name) = ` + unicodeFoldFunc + `(it.schema_name || '.' || it.table_name)
+		AND (
+			EXISTS (SELECT 1 FROM inventory_columns ic
+				WHERE ic.instance_id = it.instance_id AND ic.database_name = it.database_name
+					AND ic.schema_name = it.schema_name AND ic.table_name = it.table_name
+					AND TRIM(ic.sensitivity_label) <> '')
+			OR EXISTS (SELECT 1 FROM followed_tables ft
+				WHERE ft.instance_id = it.instance_id AND ft.database_name = it.database_name
+					AND ft.schema_name = it.schema_name AND ft.table_name = it.table_name
+					AND TRIM(ft.label) <> '')
+		)
+)`
 
 // InstancesWithRowCounts returns the instances that have sent at least one
 // row count above zero.
@@ -345,7 +368,8 @@ func optionalJSON[T any](v *T) (any, error) {
 // Conditional reports whether the rule has a condition on top of its filter.
 // Every rule counts each event in one incident only: see CoverIncident.
 func (r AlarmRule) Conditional() bool {
-	return r.AfterFailures != nil || r.OutsideSchedule != nil || r.FirstSeen != nil || r.RowsOver != nil
+	return r.AfterFailures != nil || r.OutsideSchedule != nil || r.FirstSeen != nil || r.RowsOver != nil ||
+		(r.Classified != nil && *r.Classified)
 }
 
 // groupConditions are ruleConditions limited to the events of one group.

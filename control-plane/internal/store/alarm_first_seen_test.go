@@ -85,6 +85,36 @@ func TestFirstSeenSurvivesRetentionRestartAndBackup(t *testing.T) {
 	}
 }
 
+// Tables of a login that kept the pair after the rule is edited (newhost).
+func TestFirstSeenPairsKeptOnUpdate(t *testing.T) {
+	s := openPerfStore(t)
+	ctx := context.Background()
+	start := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	login(t, s, 1, "alice", start.Add(-72*time.Hour))
+	r := firstSeenRule(t, s)
+	if n := alerts(t, s, r, start); n != 0 {
+		t.Fatalf("alerts on activation = %d", n)
+	}
+	pairs := func() (n int) {
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM alarm_first_seen WHERE rule_id = ?`, r.ID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := pairs()
+	if before == 0 {
+		t.Fatal("no learnt pairs to keep")
+	}
+	r.Name = "edited"
+	r.Enabled = true
+	if _, err := s.UpdateRule(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if after := pairs(); after != before {
+		t.Fatalf("pairs after update = %d, want %d", after, before)
+	}
+}
+
 // The memory of a rule is bounded: the pairs not seen for longest are dropped,
 // and stored events still keep them from looking new.
 func TestFirstSeenIsBounded(t *testing.T) {

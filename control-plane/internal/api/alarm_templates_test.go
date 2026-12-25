@@ -68,8 +68,8 @@ func TestAlarmTemplates(t *testing.T) {
 	h := api.NewHandler(st, slog.New(slog.NewTextHandler(io.Discard, nil)), testAdminToken)
 
 	list := listTemplates(t, h)
-	if len(list) != 22 {
-		t.Fatalf("templates = %d, want 22", len(list))
+	if len(list) != 23 {
+		t.Fatalf("templates = %d, want 23", len(list))
 	}
 	login := list["login"]
 	if login.Active || login.RuleID != nil || login.Name.ES == "" || login.Name.EN == "" || login.Explanation.ES == "" ||

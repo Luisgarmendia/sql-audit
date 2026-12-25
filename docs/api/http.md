@@ -130,6 +130,7 @@ header when it is wrong (`requireGET`, `handler.go:294`; `methodNotAllowed`,
 |---|---|---|---|
 | GET | `/api/events` | read-only | `handler.go:193` → `handler.go:363` `handleEvents` |
 | GET | `/api/events/{id}` | read-only | `handler.go:194` → `handler.go:447` `handleEventByID` |
+| GET | `/api/timeline` | read-only (viewer allowed) | `handler.go` → `timeline.go` `handleTimeline` |
 
 `GET /api/events` query parameters (`handleEvents`):
 
@@ -156,6 +157,23 @@ Validation errors are 400 with these exact messages: `unknown category`,
 `success must be true or false`, `from must be RFC3339`, `to must be RFC3339`,
 `include_batches must be 0 or 1`, `limit must be a positive integer`, `offset must be a non-negative integer`
 (`handler.go:handleEvents`).
+
+#### Timeline
+
+`GET /api/timeline` returns one principal's or client host's events across
+instances in chronological order (`occurred_at ASC`, `sequence_no ASC`). Query:
+`principal` and/or `client_host` (at least one non-empty, else 400
+`principal or client_host is required`), `instance`, `from`/`to` (RFC3339),
+`range` (`1h`, `24h`, `7d`, `30d`, `all`; default `24h` when `from` and `to`
+are absent; bad values are 400 `range must be 1h, 24h, 7d, 30d or all`),
+`limit` (positive integer, default 200, clamped to 1000) and `offset`
+(non-negative). Bad timestamps answer the same `from`/`to must be RFC3339`
+messages as `/api/events`; bad limit/offset answer the same messages too.
+Response: `items` (the `/api/events` list item shape, with `split_part` and the
+derived `query_rows`/`query_ms`/`query_unlinked` fields), `total` (matching
+events in the range, ignoring limit/offset) and `truncated` (true when more
+matching events exist after the returned page). Hidden batch actions are left
+out like `/api/events` by default; an empty result is `"items":[]`.
 
 The response is `{"items": [...], "total": n, "limit": n, "offset": n}`
 (`eventsResponse`). Each item is an `eventResponse` with `id`, `occurred_at`,
@@ -402,11 +420,14 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
 - **Rule conditions** (alert-catalog S6). Optional `after_failures`
   `{"count": 5, "window_seconds": 300}`, `outside_schedule`
   `{"days": ["mon"], "from": "08:00", "to": "18:00"}`, `first_seen`
-  `{"learning_days": 7}` and `rows_over` (a number) on create, `POST
-  /api/alarm-rules/preview`, rule and template responses and the incident
-  detail rule; absent when unset. On `PUT` an omitted field keeps the stored
-  value, `null` removes it and an object replaces it. Semantics, validation
-  and late events: [alert catalog](../features/alert-catalog/README.md#rule-conditions).
+  `{"learning_days": 7}`, `rows_over` (a number) and `classified` (boolean on
+  create, update and preview, with `PUT` null removing and omitted keeping) on
+  create, `POST /api/alarm-rules/preview`, rule and template responses and the
+  incident detail rule; absent when unset. On `PUT` an omitted field keeps the
+  stored value, `null` removes it; `classified: true` restricts to events on
+  classified inventory tables or followed tables with a platform label. A
+  template's `classified` template carries `classified: true` and has no
+  inputs. Semantics, validation and late events: [alert catalog](../features/alert-catalog/README.md#rule-conditions).
   The `massread` template is listed, previewed and activated only once an
   instance has sent row counts (otherwise absent, 404).
 - **Rule shape.** `alarmRuleResponse`: `id`, `name`, `filter`, `group_by`,
@@ -747,12 +768,13 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
 | Method | Path | Access | Handler |
 |---|---|---|---|
 | GET, POST | `/api/exclusions` | read-only | `handler.go:210` → `exclusions.go:203` `handleExclusions` |
-| GET, POST, PATCH, DELETE | `/api/exclusions/preview`, `/api/exclusions/suggestions`, `/api/exclusions/{id}` | read-only | `handler.go:211` → `exclusions.go:245` `handleExclusionSub` |
+| GET, POST, PATCH, DELETE | `/api/exclusions/preview`, `/api/exclusions/suggestions`, `/api/exclusions/overview`, `/api/exclusions/{id}` | read-only | `handler.go:211` → `exclusions.go:245` `handleExclusionSub` |
 
 | Method | Path | Dispatch |
 |---|---|---|
 | POST | `/api/exclusions/preview` | `exclusions.go:249` → `exclusions.go:290` `handleExclusionPreview` |
 | GET | `/api/exclusions/suggestions` | `exclusions.go:251` → `exclusions.go:339` `handleExclusionSuggestions` |
+| GET | `/api/exclusions/overview` | `exclusions.go` → `exclusions.go` `handleExclusionOverview` |
 | PATCH, DELETE | `/api/exclusions/{id}` | `exclusions.go:254` → `exclusions.go:258` `handleExclusionByID` |
 
 - **Rule shape.** `exclusionResponse`: `id`, `scope`, `instance_id`, `field`,
@@ -844,6 +866,23 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   `fields` (each field, now including `host_name`, maps to items `value`,
   `count`, `excluded`). `excluded` is true only when a rule hides every event
   with that value, so a rule that also tests another field does not set it.
+- **Overview.** `GET /api/exclusions/overview?instance_id=&range=24h|7d|30d|all`
+  (viewer allowed; default `range` `24h`; invalid range is 400
+  `range must be 24h, 7d, 30d or all`) returns `{range, active_rules,
+  hidden_events, affected_alarms, partial, covered_from}`. `active_rules` is
+  the number of enabled rules in scope (global rules plus the instance's rules
+  when `instance_id` is given, or every enabled rule when omitted).
+  `hidden_events` is the count of distinct stored events in the range matched
+  by any enabled rule in scope (the same matcher as preview; an instance-scoped
+  rule only applies to its own instance, and rules are unioned without double
+  counting). `affected_alarms` is the number of distinct enabled alarm rules
+  that would lose at least one hidden event, using each rule's filter and
+  conditions. It counts newest chunks backwards under the preview time budget;
+  when the budget runs out it answers 200 with `partial: true` and counts only
+  events since `covered_from` (RFC 3339 UTC), otherwise `partial: false` and
+  `covered_from` is the start of the range. Empty data answers zeros and
+  `partial: false`. A bad range is 400 `range must be 24h, 7d, 30d or all`;
+  when the newest chunk exceeds the time limit it answers 422.
 - **Errors** (`exclusionErr`): 400 with the store's validation message, 400
   `range must be 24h, 7d or 30d` for a bad range, 404 `instance not found`, 404
   `exclusion rule not found`.

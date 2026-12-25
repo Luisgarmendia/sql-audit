@@ -18,7 +18,7 @@ Access alerts on classified tables, a cross-instance timeline for an account or 
 
 ## Tasks
 
-- T1 control plane: classified condition (migration 0041), template classified, timeline endpoint, exclusions overview endpoint, validation/tests/docs http+alert-catalog. Route: Go writer.
+- T1 control plane: classified condition (migration 0041), template classified, timeline endpoint, exclusions overview endpoint, validation/tests/docs http+alert-catalog. Route: Go writer — writer done; tests green.
 - T2 web: timeline view; recommended edit + editable conditions (all five); exclusions KPI/two-pane redesign with overview API; i18n/tests/build. Route: web writer.
 - T3 desktop: same features in desktop (timeline, recommended edit/conditions, exclusions two-pane keyboard). Route: desktop writer.
 - T4 verifier; T5 notes, CI, publish v0.1.51.
@@ -27,3 +27,4 @@ Access alerts on classified tables, a cross-instance timeline for an account or 
 
 - L1 Roadmap mandate (verbatim): "A bueno sigue ese flujo hasta que tengas implementado toda la lista en el orden cronologico definido en el plan de mejoras. No pares hasta terminar todas solo dejemos lo del SIEM por si acaso."
 - L2 Map: ruleConditions hook; event label filter join exists (query.go:150-167); /api/events filters reusable for timeline; PUT rule already accepts conditions; recommended active shows only "ver regla"; web Noise grid no master-detail; desktop flat suggestions; exclusions overview needs server count.
+- L3 T1 control plane writer done: classified condition (migration 0041, rule JSON/PUT null/absent semantics, EXISTS in ruleConditions), catalog `classified` template, `GET /api/timeline`, `GET /api/exclusions/overview`, tests and docs (http.md + alert-catalog).

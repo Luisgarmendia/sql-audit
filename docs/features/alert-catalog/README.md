@@ -4,6 +4,8 @@ Ready-made alarm templates an administrator can preview and activate. Nothing
 is activated by itself, and an upgrade never changes, re-creates or deletes a
 user's rules. The catalog is code (`control-plane/internal/rules/catalog.go`);
 the handlers are in `control-plane/internal/api/alarm_templates.go`.
+`GET /api/alarm-templates` normally lists 23 templates (`classified` last);
+`massread` is included only when [offered](#row-counts).
 
 ## API
 
@@ -17,7 +19,7 @@ An array, in catalog order: (`massread` only when [offered](#row-counts)):
 | `name`, `explanation` | `{"es": "...", "en": "..."}` |
 | `severity` | `medium`, `high` or `critical`; catalog information only, alarm rules have no severity |
 | `filter`, `group_by`, `threshold`, `window_seconds` | the rule the template makes, without the values from `inputs` |
-| `after_failures`, `outside_schedule`, `first_seen`, `rows_over` | the template's [rule condition](#rule-conditions); absent on the other templates |
+| `after_failures`, `outside_schedule`, `first_seen`, `rows_over`, `classified` | the template's [rule condition](#rule-conditions); absent on the other templates |
 | `categories` | audit categories an instance must collect (may be `[]`) |
 | `inputs` | `[{"name": "...", "required": false}]`; names are body fields below |
 | `active` | a rule made from this template exists, enabled or not |
@@ -65,7 +67,7 @@ it and activate again, or create a custom rule.
 
 ## Templates
 
-All windows are 600 s, except `bfok`, `offhours`, `newhost`, `massread` and `baseline`: 3600 s (see
+All windows are 600 s, except `bfok`, `offhours`, `newhost`, `massread`, `classified` and `baseline`: 3600 s (see
 [late events](#late-events)).
 
 | Key | Condition | Group by | Threshold | Categories |
@@ -93,6 +95,7 @@ All windows are 600 s, except `bfok`, `offhours`, `newhost`, `massread` and `bas
 | `ownership` | category `permission`, action `TAKE_OWNERSHIP` | principal, instance | 1 | permission |
 | `serverrole` | category `permission`, action `ADD_MEMBER` or `DROP_MEMBER`, statement contains `server role` (database roles excluded) | principal, instance | 1 | permission |
 | `baseline` | changes between baseline snapshots of the instance (no audit filter, no inputs), see [Baseline changes](#baseline-changes) | instance | 1 | none |
+| `classified` | successful category `dml` events on classified tables with `classified: true` (no inputs) | principal, object, instance | 1 | dml |
 
 The `config` and `linked` templates also exclude the actions
 `BATCH_COMPLETED`, `SENSITIVE_BATCH_COMPLETED` and `RPC_COMPLETED` from their
@@ -170,7 +173,7 @@ encodings are skipped or yield null, never guessed.
 
 ## Rule conditions
 
-Two optional fields of any alarm rule, on top of its filter. Consoles get them
+Optional fields of any alarm rule, on top of its filter. Consoles get them
 from the template, send them on activation, create, update and
 `POST /api/alarm-rules/preview` (omitted there means no condition), and get
 them back on the rule and on the incident detail `rule`. They are absent when
@@ -253,6 +256,18 @@ without a client host are ignored. `learning_days` is 1 to 365; errors say
   machine` instead of an address (**not confirmed**). A marker is just one
   host: it can alert once per account, never on every local login. An empty
   value is ignored.
+
+### `classified`: `true` or `false` (boolean)
+
+`classified: true` counts only events whose object is a table known in the
+inventory of the same instance and database (`schema.table` matched against
+the event `object_name`, Unicode case-insensitive) that has at least one
+column with a non-empty native `sensitivity_label`, or a non-empty platform
+label on its `followed_tables` row. `false` or absent applies no restriction.
+When the inventory has no row for the table the condition never matches (it
+never guesses). `PUT` accepts `true`, `false`, `null` (removes) or an omitted
+field (keeps the stored value). The `classified` template uses
+`classified: true` and takes no inputs.
 
 ### `rows_over`: `10000`
 

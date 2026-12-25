@@ -16,6 +16,7 @@ var routePolicy = map[string]struct{ public, viewerGET, viewerPOST bool }{
 	"/api/session":                     {viewerGET: true},
 	"/api/events":                      {viewerGET: true},
 	"/api/events/":                     {viewerGET: true},
+	"/api/timeline":                    {viewerGET: true},
 	"/api/row-counts":                  {viewerGET: true},
 	"/api/row-counts/script":           {},
 	"/api/instances":                   {viewerGET: true},

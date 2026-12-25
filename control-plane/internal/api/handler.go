@@ -31,6 +31,7 @@ var staticFS embed.FS
 // Store is the persistence the read API needs; *store.Store satisfies it.
 type Store interface {
 	QueryEvents(ctx context.Context, f store.EventFilter) ([]store.Event, int, error)
+	Timeline(ctx context.Context, f store.EventFilter, limit, offset int) ([]store.Event, int, error)
 	EventByID(ctx context.Context, id string) (store.Event, error)
 	EventParts(ctx context.Context, e store.Event) (store.EventParts, error)
 	SplitPartIDs(ctx context.Context, events []store.Event) (map[string]bool, error)
@@ -299,6 +300,7 @@ func (s *server) routes() []route {
 		{"/api/session", s.handleSession, accessReadOnly},
 		{"/api/events", s.handleEvents, accessReadOnly},
 		{"/api/events/", s.handleEventByID, accessReadOnly},
+		{"/api/timeline", s.handleTimeline, accessReadOnly},
 		{"/api/row-counts", s.handleRowCounts, accessReadOnly},
 		{"/api/row-counts/script", s.handleRowCountsScript, accessAdmin},
 		{"/api/instances", s.handleInstances, accessReadOnly},

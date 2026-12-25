@@ -692,7 +692,7 @@ func TestPreviewAlarmRuleValidationAndFilterRules(t *testing.T) {
 		{"zero threshold", func() AlarmRule { r := valid; r.Threshold = 0; return r }(), "24h", ErrInvalidAlarmRule},
 		{"zero window", func() AlarmRule { r := valid; r.WindowSeconds = 0; return r }(), "24h", ErrInvalidAlarmRule},
 		{"empty group_by", func() AlarmRule { r := valid; r.GroupBy = nil; return r }(), "24h", ErrInvalidAlarmRule},
-		{"bad group_by", func() AlarmRule { r := valid; r.GroupBy = []string{"object_name"}; return r }(), "24h", ErrInvalidAlarmRule},
+		{"bad group_by", func() AlarmRule { r := valid; r.GroupBy = []string{"category"}; return r }(), "24h", ErrInvalidAlarmRule},
 		{"bad category", func() AlarmRule { r := valid; r.Filter.Category = "bogus"; return r }(), "24h", ErrInvalidAlarmRule},
 	}
 	for _, tc := range cases {
@@ -812,7 +812,7 @@ func TestUpdateRule(t *testing.T) {
 		bad := []AlarmRule{
 			func() AlarmRule { b := upd; b.Name = " "; return b }(),
 			func() AlarmRule { b := upd; b.GroupBy = nil; return b }(),
-			func() AlarmRule { b := upd; b.GroupBy = []string{"object_name"}; return b }(),
+			func() AlarmRule { b := upd; b.GroupBy = []string{"category"}; return b }(),
 			func() AlarmRule { b := upd; b.Threshold = 0; return b }(),
 			func() AlarmRule { b := upd; b.WindowSeconds = 0; return b }(),
 			func() AlarmRule { b := upd; b.SilenceMinutes = -1; return b }(),
