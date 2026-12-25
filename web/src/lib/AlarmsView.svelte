@@ -13,6 +13,7 @@
   import AlarmPreview from "./AlarmPreview.svelte";
   import RuleForm from "./RuleForm.svelte";
   import IncidentDetail from "./IncidentDetail.svelte";
+  import MaintenanceWindows from "./MaintenanceWindows.svelte";
   import RecommendedAlerts from "./RecommendedAlerts.svelte";
 
   const GROUP_BY_VALUES = new Set(GROUP_BY_FIELDS.map((field) => field.value));
@@ -671,6 +672,8 @@
       </tbody>
     </table>
   </div>
+
+  <MaintenanceWindows {instances} {now} {refreshToken} />
 
   <RecommendedAlerts {rules} {instances} {ro} {now} onShowRule={showRule} onEditRule={editRuleById} onActivated={templateActivated} />
 </section>

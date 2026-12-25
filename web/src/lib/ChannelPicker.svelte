@@ -2,7 +2,7 @@
   import { t } from "./i18n.svelte.js";
 
   // Multi-select of notification channels (checkbox group, keyboard friendly).
-  let { channels = [], selected = [], onChange, onCreate = null, legend = "", error = "", legacy = "", idPrefix = "picker" } = $props();
+  let { channels = [], selected = [], onChange, onCreate = null, legend = "", help = "", error = "", legacy = "", idPrefix = "picker" } = $props();
 
   function toggle(id, checked) {
     const next = checked ? [...selected, id] : selected.filter((item) => item !== id);
@@ -27,7 +27,7 @@
       </span>
     </label>
   {/each}
-  <small id={idPrefix + "-help"}>{t("picker.help")}</small>
+  <small id={idPrefix + "-help"}>{help || t("picker.help")}</small>
   {#if legacy}<small class="c-faint">{legacy}</small>{/if}
   {#if error}<em class="fld-err" role="alert">{error}</em>{/if}
   {#if onCreate}

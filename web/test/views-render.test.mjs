@@ -41,6 +41,24 @@ const SEEDS = {
     exportNotice: "exportNotice", exportError: "exportError", verifying: "verifying", sealBusy: "sealBusy",
     exportBusy: "exportBusy",
   },
+  "EvidenceDialog.svelte": { error: "error", notice: "notice", busy: "busy" },
+  "ReportSchedules.svelte": {
+    schedules: "schedules", loading: "loading", error: "error", channels: "channels", channelsError: "channelsError",
+    actionError: "actionError", notice: "notice", formOpen: "formOpen", editing: "editing", confirmId: "confirmId",
+  },
+  "ReportScheduleForm.svelte": {
+    name: "name", kind: "kind", instance_id: "instance_id", principal: "principal", preset: "preset",
+    range: "range", cadence: "cadence", weekday: "weekday", time_of_day: "time_of_day", format: "format",
+    channel_ids: "channel_ids", enabled: "enabled", errors: "errors", saveError: "saveError",
+  },
+  "MaintenanceWindows.svelte": {
+    windows: "windows", loading: "loading", error: "error", actionError: "actionError", notice: "notice",
+    formOpen: "formOpen", editing: "editing", confirmId: "confirmId",
+  },
+  "MaintenanceWindowForm.svelte": {
+    instance_id: "instance_id", starts_local: "starts_local", ends_local: "ends_local", note: "note",
+    errors: "errors", saveError: "saveError",
+  },
 };
 
 // A server render runs no handlers. For the flow tests the components hand
@@ -54,6 +72,12 @@ const EXPOSED = {
   "DatabasesView.svelte": "toggleGroup, collapsed: () => collapsedGroups, saveFollow, followProcedure, unfollow, unfollowProcedure, toggleRowCounts, downloadRowCountsScript, rowCountsError: () => rowCountsError, scriptError: () => scriptError",
   "DatabasesTable.svelte": "groupKeydown, activateGroup",
   "IntegrityPanel.svelte": "verify, sealNow, exportSeals, verifyResult: () => verifyResult, sealNotice: () => sealNotice, verifyError: () => verifyError, sealError: () => sealError, exportNotice: () => exportNotice, exportError: () => exportError",
+  "IncidentDetail.svelte": "downloadEvidence, actionError: () => actionError",
+  "EvidenceDialog.svelte": "submit, error: () => error, notice: () => notice, range: () => ({ fromLocal, toLocal }), setRange: (a, b) => { fromLocal = a; toLocal = b; }",
+  "ReportSchedules.svelte": "openNew, openEdit, closeForm, formSaved, loadSchedules, loadChannels, toggleSchedule, deleteSchedule, downloadLatest, schedules: () => schedules, actionError: () => actionError, notice: () => notice, loading: () => loading",
+  "ReportScheduleForm.svelte": "submit, errors: () => errors, saveError: () => saveError, form: () => ({ name, kind, instance_id, principal, preset, range, cadence, weekday, time_of_day, format, channel_ids, enabled })",
+  "MaintenanceWindows.svelte": "openNew, openEdit, closeForm, windowSaved, loadWindows, deleteWindow, windows: () => windows, actionError: () => actionError, notice: () => notice, loading: () => loading",
+  "MaintenanceWindowForm.svelte": "submit, errors: () => errors, saveError: () => saveError, form: () => ({ instance_id, starts_local, ends_local, note })",
 };
 
 function seeded(file) {
@@ -1413,4 +1437,447 @@ test("rule grouping offers object_name with its ES/EN label and checks it when l
   const html = await renderView("RuleForm.svelte", {}, { rule: ruleWithObjectName, instances: [], now: testNow });
   has(html, "agrupar", "<span>objeto</span>", "objeto");
   assert.match(html, /<input[^>]*type="checkbox"[^>]*checked[^>]*>\s*<span>objeto<\/span>|<input[^>]*checked[^>]*type="checkbox"[^>]*>\s*<span>objeto<\/span>/);
+});
+
+// ---------- v0.1.52: signed evidence, scheduled reports, maintenance windows ----------
+
+const evidenceFilters = {
+  q: "ignored search", range: "custom", from: "2026-05-01T00:00:00Z", to: "2026-05-01T01:00:00Z",
+  instance: "i1", database: "ventas", object: "dbo.T", label: "sensitive", statement_q: "drop",
+  include_batches: true, category: "ddl", outcome: "failed", status: "active", rule: "",
+  principal: "ana", client_host: "10.0.0.9", preset: "", timezone: "", dba: "",
+};
+
+function downloadDom() {
+  const downloads = [];
+  const previous = { window: globalThis.window, document: globalThis.document };
+  const previousCreate = URL.createObjectURL;
+  const previousRevoke = URL.revokeObjectURL;
+  globalThis.window = {};
+  globalThis.document = {
+    documentElement: { lang: "" },
+    body: { appendChild() {} },
+    createElement: () => ({
+      href: "",
+      download: "",
+      click() { downloads.push(this.download); },
+      remove() {},
+    }),
+  };
+  URL.createObjectURL = () => "blob:test";
+  URL.revokeObjectURL = () => {};
+  return {
+    downloads,
+    restore() {
+      if (previous.window === undefined) delete globalThis.window;
+      else globalThis.window = previous.window;
+      if (previous.document === undefined) delete globalThis.document;
+      else globalThis.document = previous.document;
+      URL.createObjectURL = previousCreate;
+      URL.revokeObjectURL = previousRevoke;
+    },
+  };
+}
+
+function downloadResponse(filename, content = "zip") {
+  return {
+    ok: true, status: 200,
+    headers: { get: (name) => (name.toLowerCase() === "content-disposition" ? `attachment; filename="${filename}"` : null) },
+    blob: async () => new Blob([content]),
+  };
+}
+
+test("signed evidence dialog prefills the range and downloads the compatible audit filters", async () => {
+  const dom = downloadDom();
+  const calls = [];
+  globalThis.fetch = async (path, init = {}) => {
+    calls.push({ path, method: init.method, headers: init.headers });
+    return downloadResponse("evidence-range.zip");
+  };
+  try {
+    const html = await renderView("EvidenceDialog.svelte", {}, {
+      filters: evidenceFilters, now: testNow, onClose() {},
+    });
+    has(html, "Evidencia firmada", "Desde", "Hasta", "Horas en America/Tegucigalpa", "Descargar ZIP");
+    has(html, "La búsqueda de texto y el resultado no se incluyen");
+    const view = globalThis.exposedByComponent["EvidenceDialog.svelte"];
+    await view.submit(click);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].method, "GET");
+    assert.ok(calls[0].headers.Authorization.startsWith("Bearer "));
+    const url = new URL(calls[0].path, "http://x");
+    assert.equal(url.pathname, "/api/evidence");
+    assert.equal(url.searchParams.get("from"), "2026-05-01T00:00:00Z");
+    assert.equal(url.searchParams.get("to"), "2026-05-01T01:00:00Z");
+    assert.equal(url.searchParams.get("instance_id"), "i1");
+    assert.equal(url.searchParams.get("database"), "ventas");
+    assert.equal(url.searchParams.get("object"), "dbo.T");
+    assert.equal(url.searchParams.get("category"), "ddl");
+    assert.equal(url.searchParams.get("principal"), "ana");
+    assert.equal(url.searchParams.get("client_host"), "10.0.0.9");
+    assert.equal(url.searchParams.get("include_batches"), "1");
+    assert.equal(url.searchParams.has("q"), false);
+    assert.equal(url.searchParams.has("outcome"), false);
+    assert.deepEqual(dom.downloads, ["evidence-range.zip"]);
+    assert.match(view.notice(), /evidence-range\.zip/);
+    assert.equal(view.error(), "");
+  } finally {
+    dom.restore();
+  }
+});
+
+test("signed evidence dialog validates an explicit range and shows errors", async () => {
+  let fetched = 0;
+  globalThis.fetch = async () => { fetched++; return downloadResponse("x.zip"); };
+  await renderView("EvidenceDialog.svelte", {}, {
+    filters: { ...evidenceFilters, range: "all", from: "", to: "" }, now: testNow, onClose() {},
+  });
+  const view = globalThis.exposedByComponent["EvidenceDialog.svelte"];
+  await view.submit(click);
+  assert.equal(fetched, 0);
+  assert.equal(view.error(), "Indica desde y hasta para la evidencia.");
+  view.setRange("2026-05-01T12:00", "2026-05-01T11:00");
+  await view.submit(click);
+  assert.equal(fetched, 0);
+  assert.equal(view.error(), "Hasta debe ser posterior a Desde.");
+  view.setRange("2026-05-01T10:00", "2026-05-01T11:00");
+  globalThis.fetch = async () => ({ ok: false, status: 400, json: async () => ({ error: "to must be after from" }) });
+  await view.submit(click);
+  assert.match(view.error(), /to must be after from/);
+});
+
+test("incident detail downloads the signed evidence package and shows server errors", async () => {
+  const dom = downloadDom();
+  const detail = {
+    id: "n1", rule_id: "r1", status: "open", opened_at: "2026-05-01T09:00:00Z", event_count: 1,
+    rule: { name: "Regla", filter: {}, threshold: 1 }, group: { instance_id: "i1" }, changes: [],
+  };
+  const calls = [];
+  globalThis.fetch = async (path, init = {}) => {
+    calls.push({ path, method: init.method, headers: init.headers });
+    return downloadResponse("evidence-incident-n1.zip");
+  };
+  try {
+    const html = await renderView("IncidentDetail.svelte", {
+      detail, breakdown: { tops: {} }, events: { items: [], total: 0, limit: 25, offset: 0 },
+    }, { id: "n1", now: testNow });
+    has(html, "Descargar evidencia firmada");
+    const view = globalThis.exposedByComponent["IncidentDetail.svelte"];
+    await view.downloadEvidence();
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].path, "/api/evidence?incident_id=n1");
+    assert.equal(calls[0].method, "GET");
+    assert.deepEqual(dom.downloads, ["evidence-incident-n1.zip"]);
+    globalThis.fetch = async () => ({ ok: false, status: 404, json: async () => ({ error: "incident not found" }) });
+    await view.downloadEvidence();
+    assert.match(view.actionError(), /incident not found/);
+  } finally {
+    dom.restore();
+  }
+});
+
+test("audit log filters expose the signed evidence action", async () => {
+  const base = {
+    q: "", range: "all", from: "", to: "", instance: "", database: "", object: "", label: "", statement_q: "",
+    category: "", outcome: "any", status: "active", rule: "", principal: "", client_host: "", preset: "",
+    timezone: "", dba: "", include_batches: false,
+  };
+  let opened = 0;
+  const html = await renderView("Filters.svelte", {}, {
+    filters: base, overview: { event_count: 0, events_by_category: {} }, instanceOptions: [], databaseOptions: [],
+    hasActiveFilters: false, onToggleCategory() {}, onSearchInput() {}, onSearchSubmit() {}, onLabelInput() {},
+    onLabelSubmit() {}, onStatementInput() {}, onStatementSubmit() {}, onFilterChange() {}, onClearAll() {},
+    onEvidence: () => opened++,
+  });
+  has(html, "Evidencia firmada");
+  assert.match(html, /<button[^>]*>\s*Evidencia firmada/);
+});
+
+const scheduleFixtures = [
+  {
+    id: "s1", name: "Semanal ventas", kind: "instance", instance_id: "i1", range: "7d",
+    cadence: "weekly", weekday: 1, time_of_day: "08:00", format: "pdf", channel_ids: ["c1"],
+    enabled: true, last_run_at: "2026-05-01T14:00:00Z", last_status: "ok", last_file: "/data/report-runs/s1/run.pdf",
+    principal: "", preset: "", created_at: "2026-04-01T10:00:00Z", created_by: "admin", updated_at: "2026-04-01T10:00:00Z",
+  },
+  {
+    id: "s2", name: "Riesgo diario", kind: "risk", instance_id: "", range: "24h",
+    cadence: "daily", weekday: null, time_of_day: "06:30", format: "csv", channel_ids: ["c2"],
+    enabled: false, last_run_at: null, last_status: "", last_file: "",
+    principal: "", preset: "xp_cmdshell_use", created_at: "2026-04-02T10:00:00Z", created_by: "admin", updated_at: "2026-04-02T10:00:00Z",
+  },
+];
+const channelFixtures = [
+  { id: "c1", name: "Ops", type: "email", enabled: true },
+  { id: "c2", name: "Slack", type: "slack", enabled: true },
+];
+const instanceFixtures = [{ id: "i1", name: "SQL 01" }];
+
+test("scheduled reports section lists schedules with cadence, channels, status and admin actions", async () => {
+  const html = await renderView("ReportSchedules.svelte", {
+    schedules: scheduleFixtures, loading: false, channels: channelFixtures,
+  }, { instances: instanceFixtures, now: testNow });
+  has(html, "Informes programados", "Semanal ventas", "Riesgo diario", "Instancia", "Riesgo",
+    "últimos 7 días", "últimas 24 h", "semanal", "lunes", "08:00", "diaria", "06:30", "PDF", "CSV",
+    "Ops", "Slack", "última ejecución", "ok", "sin ejecutar", "descargar último", "editar", "eliminar",
+    "+ nuevo informe programado");
+  assert.match(html, /<button[^>]*disabled[^>]*>\s*descargar último/);
+  assert.ok(!/<button[^>]*disabled[^>]*>\s*\+ nuevo informe programado/.test(html), "admin can create");
+});
+
+test("scheduled reports are read-only for viewers", async () => {
+  const html = await renderView("ReportSchedules.svelte", {
+    schedules: scheduleFixtures, loading: false, channels: [],
+  }, { instances: instanceFixtures, now: testNow }, "viewer");
+  has(html, "Semanal ventas", "Riesgo diario", "descargar último");
+  assert.match(html, /<button[^>]*disabled[^>]*>\s*\+ nuevo informe programado/);
+  assert.match(html, /<button[^>]*disabled[^>]*>\s*editar/);
+  assert.match(html, /<button[^>]*disabled[^>]*>\s*eliminar/);
+});
+
+test("scheduled report form renders fields for each kind and mirrors server rules", async () => {
+  const html = await renderView("ReportScheduleForm.svelte", {
+    name: "Informe", kind: "principal", instance_id: "i1", principal: "dbo*", preset: "",
+    range: "30d", cadence: "weekly", weekday: "3", time_of_day: "07:15", format: "pdf",
+    channel_ids: ["c1"], enabled: true,
+  }, { schedule: null, channels: channelFixtures, instances: instanceFixtures, onClose() {}, onSaved() {} });
+  has(html, "Nuevo informe programado", "nombre", "tipo", "instancia (opcional)", "usuario o patrón (opcional)",
+    "rango", "frecuencia", "día de la semana", "hora (HH:MM)", "formato", "canales de notificación",
+    "Ops", "Slack", "activo", "Guardar informe programado");
+  const risk = await renderView("ReportScheduleForm.svelte", {
+    name: "Riesgo", kind: "risk", instance_id: "", principal: "", preset: "ddl_by_non_dba",
+    range: "24h", cadence: "daily", weekday: "", time_of_day: "06:00", format: "csv",
+    channel_ids: [], enabled: true,
+  }, { schedule: null, channels: channelFixtures, instances: instanceFixtures, onClose() {}, onSaved() {} });
+  has(risk, "preset (opcional)", "ddl_by_non_dba", "predeterminado (brute_force_success)", "Sin canal elegido");
+  lacks(risk, "día de la semana");
+});
+
+test("saving a scheduled report validates, posts the payload and surfaces server errors", async () => {
+  const calls = [];
+  globalThis.fetch = async (path, { method = "GET", body } = {}) => {
+    calls.push({ method, path, body: body && JSON.parse(body) });
+    return { ok: true, status: 201, json: async () => ({ id: "s9", name: "Nuevo" }) };
+  };
+  const saved = [];
+  await renderView("ReportScheduleForm.svelte", {
+    name: " Nuevo ", kind: "risk", instance_id: "i1", principal: "", preset: "xp_cmdshell_use",
+    range: "7d", cadence: "weekly", weekday: "1", time_of_day: "09:30", format: "pdf",
+    channel_ids: ["c1", "c2", "c1"], enabled: false,
+  }, { schedule: null, channels: channelFixtures, instances: instanceFixtures, onClose() {}, onSaved: (s) => saved.push(s) });
+  const view = globalThis.exposedByComponent["ReportScheduleForm.svelte"];
+  await view.submit(click);
+  assert.deepEqual(calls, [{
+    method: "POST", path: "/api/report-schedules",
+    body: {
+      name: "Nuevo", kind: "risk", instance_id: "i1", range: "7d", cadence: "weekly", weekday: 1,
+      time_of_day: "09:30", format: "pdf", channel_ids: ["c1", "c2"], enabled: false, preset: "xp_cmdshell_use",
+    },
+  }]);
+  assert.equal(saved.length, 1);
+
+  calls.length = 0;
+  await renderView("ReportScheduleForm.svelte", {
+    name: " ", kind: "instance", instance_id: "", principal: "", preset: "",
+    range: "24h", cadence: "weekly", weekday: "", time_of_day: "25:00", format: "csv",
+    channel_ids: [], enabled: true,
+  }, { schedule: null, channels: [], instances: [], onClose() {}, onSaved() {} });
+  const invalid = globalThis.exposedByComponent["ReportScheduleForm.svelte"];
+  await invalid.submit(click);
+  assert.equal(calls.length, 0);
+  assert.equal(invalid.errors().name, "schedules.err.nameRequired");
+  assert.equal(invalid.errors().weekday, "schedules.err.weekdayRequired");
+  assert.equal(invalid.errors().time_of_day, "schedules.err.time");
+
+  globalThis.fetch = async () => ({ ok: false, status: 400, json: async () => ({ error: "channel_ids must reference existing notification channels" }) });
+  await renderView("ReportScheduleForm.svelte", {
+    name: "Nuevo", kind: "instance", instance_id: "", principal: "", preset: "",
+    range: "24h", cadence: "daily", weekday: "", time_of_day: "08:00", format: "csv",
+    channel_ids: ["missing"], enabled: true,
+  }, { schedule: null, channels: [], instances: [], onClose() {}, onSaved() {} });
+  const failing = globalThis.exposedByComponent["ReportScheduleForm.svelte"];
+  await failing.submit(click);
+  assert.match(failing.saveError(), /channel_ids must reference existing notification channels/);
+});
+
+test("scheduled reports toggle, delete, download the latest file and reload", async () => {
+  const dom = downloadDom();
+  const calls = [];
+  globalThis.fetch = async (path, { method = "GET", body } = {}) => {
+    calls.push({ method, path, ...(body ? { body: JSON.parse(body) } : {}) });
+    if (path === "/api/report-schedules" && method === "GET") return { ok: true, status: 200, json: async () => scheduleFixtures };
+    if (path === "/api/notification-channels") return { ok: true, status: 200, json: async () => channelFixtures };
+    if (path === "/api/report-schedules/s2" && method === "PUT") return { ok: true, status: 200, json: async () => ({ ...scheduleFixtures[1], enabled: true }) };
+    if (path === "/api/report-schedules/s1" && method === "DELETE") return { ok: true, status: 204, json: async () => null };
+    if (path === "/api/report-schedules/s1/latest") return downloadResponse("run.pdf");
+    return { ok: true, status: 200, json: async () => [] };
+  };
+  try {
+    await renderView("ReportSchedules.svelte", { schedules: scheduleFixtures, loading: false }, { instances: instanceFixtures });
+    const view = globalThis.exposedByComponent["ReportSchedules.svelte"];
+    await view.loadChannels();
+    assert.equal(calls.at(-1).path, "/api/notification-channels");
+    calls.length = 0;
+    await view.toggleSchedule(scheduleFixtures[1]);
+    assert.deepEqual(calls[0], { method: "PUT", path: "/api/report-schedules/s2", body: { enabled: true } });
+    assert.ok(calls.some((call) => call.method === "GET" && call.path === "/api/report-schedules"));
+    calls.length = 0;
+    await view.downloadLatest(scheduleFixtures[1]);
+    assert.equal(calls.length, 0, "no latest file means no request");
+    await view.downloadLatest(scheduleFixtures[0]);
+    assert.equal(calls[0].path, "/api/report-schedules/s1/latest");
+    assert.deepEqual(dom.downloads, ["run.pdf"]);
+    calls.length = 0;
+    await view.deleteSchedule(scheduleFixtures[0]);
+    assert.deepEqual(calls[0], { method: "DELETE", path: "/api/report-schedules/s1" });
+  } finally {
+    dom.restore();
+  }
+});
+
+const maintenanceFixtures = [
+  {
+    id: "w-active", instance_id: null, starts_at: "2026-05-01T09:00:00Z", ends_at: "2026-05-01T11:00:00Z",
+    note: "Cambio de disco", created_by: "admin", created_at: "2026-04-30T10:00:00Z", active: true,
+  },
+  {
+    id: "w-next", instance_id: "i1", starts_at: "2026-05-01T12:00:00Z", ends_at: "2026-05-01T13:00:00Z",
+    note: "Parcheo", created_by: "admin", created_at: "2026-04-30T10:00:00Z", active: false,
+  },
+  {
+    id: "w-past", instance_id: null, starts_at: "2026-05-01T07:00:00Z", ends_at: "2026-05-01T08:00:00Z",
+    note: "Ventana anterior", created_by: "admin", created_at: "2026-04-29T10:00:00Z", active: false,
+  },
+];
+
+test("maintenance windows section lists active, upcoming and past windows with matching rules explanation", async () => {
+  const html = await renderView("MaintenanceWindows.svelte", {
+    windows: maintenanceFixtures, loading: false,
+  }, { instances: instanceFixtures, now: Date.parse("2026-05-01T10:05:00Z") });
+  has(html, "Ventanas de mantenimiento", "no se envían las notificaciones", "los incidentes siguen abriéndose",
+    "reglas de esa instancia", "Todas las instancias", "SQL 01", "Cambio de disco", "Parcheo",
+    "Ventana anterior", "activa", "próxima", "pasada", "Todas las instancias", "Horas en America/Tegucigalpa",
+    "+ nueva ventana");
+});
+
+test("maintenance windows are read-only for viewers", async () => {
+  const html = await renderView("MaintenanceWindows.svelte", {
+    windows: maintenanceFixtures, loading: false,
+  }, { instances: instanceFixtures, now: Date.parse("2026-05-01T10:05:00Z") }, "viewer");
+  has(html, "Ventanas de mantenimiento", "Cambio de disco");
+  assert.match(html, /<button[^>]*disabled[^>]*>\s*\+ nueva ventana/);
+  assert.match(html, /<button[^>]*disabled[^>]*>\s*editar/);
+  assert.match(html, /<button[^>]*disabled[^>]*>\s*eliminar/);
+});
+
+test("maintenance window form renders instance select, platform zone times and note", async () => {
+  const html = await renderView("MaintenanceWindowForm.svelte", {
+    instance_id: "", starts_local: "2026-05-01T10:00", ends_local: "2026-05-01T11:00", note: "Ventana",
+  }, {
+    window: null, instances: instanceFixtures, zone: "America/Tegucigalpa", onClose() {}, onSaved() {},
+  });
+  has(html, "Nueva ventana de mantenimiento", "instancia", "Todas las instancias", "SQL 01",
+    "desde *", "hasta *", "nota", "Las horas se interpretan en America/Tegucigalpa", "Guardar ventana");
+});
+
+test("saving a maintenance window converts platform time to RFC3339 UTC and validates the order", async () => {
+  const calls = [];
+  globalThis.fetch = async (path, { method = "GET", body } = {}) => {
+    calls.push({ method, path, body: body && JSON.parse(body) });
+    return { ok: true, status: 201, json: async () => ({ id: "w9" }) };
+  };
+  const saved = [];
+  await renderView("MaintenanceWindowForm.svelte", {
+    instance_id: "", starts_local: "2026-05-01T10:00", ends_local: "2026-05-01T11:30", note: " Ventana ",
+  }, {
+    window: null, instances: instanceFixtures, zone: "America/Tegucigalpa",
+    onClose() {}, onSaved: (w) => saved.push(w),
+  });
+  const view = globalThis.exposedByComponent["MaintenanceWindowForm.svelte"];
+  await view.submit(click);
+  assert.deepEqual(calls, [{
+    method: "POST", path: "/api/maintenance-windows",
+    body: { instance_id: null, starts_at: "2026-05-01T16:00:00Z", ends_at: "2026-05-01T17:30:00Z", note: "Ventana" },
+  }]);
+  assert.equal(saved.length, 1);
+
+  calls.length = 0;
+  await renderView("MaintenanceWindowForm.svelte", {
+    instance_id: "i1", starts_local: "2026-05-01T11:00", ends_local: "2026-05-01T10:00", note: "",
+  }, {
+    window: null, instances: instanceFixtures, zone: "America/Tegucigalpa", onClose() {}, onSaved() {},
+  });
+  const invalid = globalThis.exposedByComponent["MaintenanceWindowForm.svelte"];
+  await invalid.submit(click);
+  assert.equal(calls.length, 0);
+  assert.equal(invalid.errors().ends_local, "maintenance.err.order");
+
+  globalThis.fetch = async () => ({ ok: false, status: 400, json: async () => ({ error: "ends_at must be after starts_at" }) });
+  await renderView("MaintenanceWindowForm.svelte", {
+    instance_id: "i1", starts_local: "2026-05-01T10:00", ends_local: "2026-05-01T11:00", note: "",
+  }, {
+    window: null, instances: instanceFixtures, zone: "America/Tegucigalpa", onClose() {}, onSaved() {},
+  });
+  const failing = globalThis.exposedByComponent["MaintenanceWindowForm.svelte"];
+  await failing.submit(click);
+  assert.match(failing.saveError(), /ends_at must be after starts_at/);
+});
+
+test("maintenance windows delete and surface server errors", async () => {
+  const calls = [];
+  globalThis.fetch = async (path, { method = "GET", body } = {}) => {
+    calls.push({ method, path, ...(body ? { body: JSON.parse(body) } : {}) });
+    if (path === "/api/maintenance-windows" && method === "GET") return { ok: true, status: 200, json: async () => maintenanceFixtures };
+    if (path === "/api/maintenance-windows/w-past" && method === "DELETE") return { ok: true, status: 204, json: async () => null };
+    return { ok: true, status: 200, json: async () => [] };
+  };
+  await renderView("MaintenanceWindows.svelte", { windows: maintenanceFixtures, loading: false }, { instances: instanceFixtures, now: testNow });
+  const view = globalThis.exposedByComponent["MaintenanceWindows.svelte"];
+  await view.deleteWindow(maintenanceFixtures[2]);
+  assert.deepEqual(calls[0], { method: "DELETE", path: "/api/maintenance-windows/w-past" });
+  assert.ok(calls.some((call) => call.method === "GET" && call.path === "/api/maintenance-windows"));
+
+  globalThis.fetch = async () => ({ ok: false, status: 400, json: async () => ({ error: "maintenance window not found" }) });
+  await renderView("MaintenanceWindows.svelte", { windows: maintenanceFixtures, loading: false }, { instances: instanceFixtures, now: testNow });
+  const failing = globalThis.exposedByComponent["MaintenanceWindows.svelte"];
+  await failing.deleteWindow(maintenanceFixtures[0]);
+  assert.match(failing.actionError(), /maintenance window not found/);
+});
+
+test("evidence, schedules and maintenance strings exist in ES and EN", () => {
+  const keys = [
+    "incident.evidence", "incident.evidenceFailed", "evidence.action", "evidence.title", "evidence.desc",
+    "evidence.from", "evidence.to", "evidence.download", "evidence.downloading", "evidence.done",
+    "evidence.failed", "evidence.err.range", "evidence.err.order", "evidence.filtersNote",
+    "schedules.title", "schedules.intro", "schedules.new", "schedules.loading", "schedules.loadFailed",
+    "schedules.empty", "schedules.kind", "schedules.kind.principal", "schedules.kind.instance", "schedules.kind.risk",
+    "schedules.cadence.daily", "schedules.cadence.weekly", "schedules.weekday.0", "schedules.weekday.6",
+    "schedules.range", "schedules.format", "schedules.channels", "schedules.noChannels", "schedules.lastRun",
+    "schedules.neverRun", "schedules.downloadLatest", "schedules.downloadFailed", "schedules.downloaded",
+    "schedules.toggleAria", "schedules.deleteConfirm", "schedules.actionFailed", "schedules.saved",
+    "schedules.formNewTitle", "schedules.formEditTitle", "schedules.fName", "schedules.fKind", "schedules.fInstance",
+    "schedules.fPrincipal", "schedules.fPreset", "schedules.fRange", "schedules.fCadence", "schedules.fWeekday",
+    "schedules.fTime", "schedules.fFormat", "schedules.fChannels", "schedules.fEnabled",
+    "schedules.err.nameRequired", "schedules.err.nameLong", "schedules.err.kind", "schedules.err.range",
+    "schedules.err.cadence", "schedules.err.weekdayRequired", "schedules.err.time", "schedules.err.format",
+    "schedules.err.channelsMax", "schedules.err.channelsEmpty", "schedules.saveFailed",
+    "maintenance.title", "maintenance.explanation", "maintenance.new", "maintenance.loading",
+    "maintenance.loadFailed", "maintenance.empty", "maintenance.allInstances", "maintenance.state.active",
+    "maintenance.state.upcoming", "maintenance.state.past", "maintenance.editTitle", "maintenance.newTitle",
+    "maintenance.fInstance", "maintenance.fStarts", "maintenance.fEnds", "maintenance.fNote",
+    "maintenance.fZoneNote", "maintenance.save", "maintenance.saving", "maintenance.saveFailed",
+    "maintenance.deleteConfirm", "maintenance.deleteFailed", "maintenance.err.startRequired",
+    "maintenance.err.startInvalid", "maintenance.err.endRequired", "maintenance.err.endInvalid",
+    "maintenance.err.order", "maintenance.err.noteLong",
+  ];
+  for (const locale of ["es", "en"]) {
+    for (const key of keys) {
+      assert.equal(typeof dictionaries[locale][key], "string", locale + " missing " + key);
+      assert.ok(dictionaries[locale][key].length > 0, locale + " empty " + key);
+    }
+  }
+  assert.equal(dictionaries.es["incident.evidence"], "Descargar evidencia firmada");
+  assert.equal(dictionaries.es["schedules.title"], "Informes programados");
+  assert.equal(dictionaries.es["maintenance.title"], "Ventanas de mantenimiento");
+  assert.equal(dictionaries.es["maintenance.err.order"], "El fin debe ser posterior al inicio.");
 });

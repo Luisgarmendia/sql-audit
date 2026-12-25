@@ -187,6 +187,24 @@ it on every send (`NewLiveEmailNotifier`, `control-plane/internal/rules/notify.g
   `email notifications require SMTP configuration (Settings > SMTP)`
   (`handleCreateAlarmRule`, `control-plane/internal/api/alarms.go`).
 
+## Maintenance windows
+
+The Alarms view includes a "Ventanas de mantenimiento" section (viewer read-only;
+admin create, edit and delete through `GET/POST/PUT/DELETE /api/maintenance-windows`).
+Each window has an optional instance (empty means all instances), `starts_at` and
+`ends_at` edited as local times in the platform time zone and sent as RFC3339 UTC,
+and an optional note; the server requires `ends_at > starts_at` and the UI mirrors
+that validation and shows server errors unchanged. The list marks each window as
+active, upcoming or past on the half-open interval `[starts_at, ends_at)`.
+
+While a window is active, the rules engine still opens, updates and covers
+incidents, but does not send the opening notification and logs the suppression.
+A window matches a rule when `instance_id` is null (all instances), when the
+rule filter's `instance_id` equals the window instance, or when the rule groups by
+`instance_id` with that value; an unscoped rule matches only a global window.
+Agent audit-health notices are not affected, and `silence_minutes` behaviour is
+unchanged before and after the window.
+
 ## See also
 
 [Data](data.md) · [States](states.md) · [Flows](flows.md) · [HTTP API](../../api/http.md) ·

@@ -1,6 +1,7 @@
 <script>
   import { onMount, untrack } from "svelte";
   import { apiDownload, apiJSON, downloadBlob } from "./api.js";
+  import { evidenceIncidentPath } from "./evidence.js";
   import { filterSummaryParts } from "./alarmFilter.js";
   import ExclusionBuilder from "./ExclusionBuilder.svelte";
   import { openEditors } from "./exclusionRule.js";
@@ -339,6 +340,16 @@
     }
   }
 
+  async function downloadEvidence() {
+    actionError = "";
+    try {
+      const { blob, filename } = await apiDownload(evidenceIncidentPath(id));
+      await downloadBlob(filename || "evidence-incident-" + id + ".zip", blob);
+    } catch (err) {
+      actionError = t("incident.evidenceFailed") + ": " + errMsg(err);
+    }
+  }
+
   async function addNote(event) {
     event.preventDefault();
     const text = noteText.trim();
@@ -490,6 +501,7 @@
         <button type="button" class="copy-btn" onclick={() => onOpenAudit?.(auditLinkFilters(detail))}>{t("incident.openAudit")}</button>
         <button type="button" class="copy-btn" onclick={exportCsv}>{t("incident.exportCsv")}</button>
         <button type="button" class="copy-btn" disabled={!events?.items?.length} onclick={exportJson}>{t("incident.exportJson")}</button>
+        <button type="button" class="copy-btn" onclick={downloadEvidence}>{t("incident.evidence")}</button>
       </div>
     </section>
 
