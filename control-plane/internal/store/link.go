@@ -23,14 +23,15 @@ type QueryResult struct {
 
 // eventRaw is the subset of the stored raw JSON used by the derived link.
 type eventRaw struct {
-	ConnectionID         string `json:"connection_id"`
-	FileName             string `json:"file_name"`
-	AuditFileOffset      int64  `json:"audit_file_offset"`
-	SequenceNumber       int64  `json:"sequence_number"`
-	SequenceGroupID      string `json:"sequence_group_id"`
-	AffectedRows         *int64 `json:"affected_rows"`
-	ResponseRows         *int64 `json:"response_rows"`
-	DurationMilliseconds *int64 `json:"duration_milliseconds"`
+	ConnectionID         string  `json:"connection_id"`
+	FileName             string  `json:"file_name"`
+	AuditFileOffset      int64   `json:"audit_file_offset"`
+	SequenceNumber       int64   `json:"sequence_number"`
+	SequenceGroupID      string  `json:"sequence_group_id"`
+	AffectedRows         *int64  `json:"affected_rows"`
+	ResponseRows         *int64  `json:"response_rows"`
+	DurationMilliseconds *int64  `json:"duration_milliseconds"`
+	Statement            *string `json:"statement"`
 }
 
 func parseEventRaw(s string) eventRaw {
@@ -103,14 +104,133 @@ func isAccessEvent(e Event) bool {
 // logicalBatch is one batch/RPC completion, collapsing the split rows that
 // share sequence_group_id. Its counts belong to the whole batch.
 type logicalBatch struct {
-	key      string
-	rep      Event
-	raw      eventRaw
-	occurred time.Time
-	duration int64
-	pos      filePos
-	rowsOut  int64
-	rowsAff  int64
+	key       string
+	rep       Event
+	raw       eventRaw
+	statement string
+	occurred  time.Time
+	duration  int64
+	pos       filePos
+	rowsOut   int64
+	rowsAff   int64
+}
+
+func eventStatement(e Event, raw eventRaw) string {
+	if raw.Statement != nil && strings.TrimSpace(*raw.Statement) != "" {
+		return *raw.Statement
+	}
+	if e.Statement != nil && strings.TrimSpace(*e.Statement) != "" {
+		return *e.Statement
+	}
+	return ""
+}
+
+func normalizeLinkStatement(s string) string {
+	return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(s))), " ")
+}
+
+// splitTopLevelStatements splits on ; outside quotes and removes comments,
+// keeping quoted literals so a semicolon inside text does not split.
+func splitTopLevelStatements(s string) []string {
+	var segs []string
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		if s[i] == '-' && i+1 < len(s) && s[i+1] == '-' {
+			i += 2
+			for i < len(s) && s[i] != '\n' && s[i] != '\r' {
+				i++
+			}
+			b.WriteByte(' ')
+			continue
+		}
+		if s[i] == '/' && i+1 < len(s) && s[i+1] == '*' {
+			i += 2
+			depth := 1
+			for i < len(s) && depth > 0 {
+				if i+1 < len(s) && s[i] == '/' && s[i+1] == '*' {
+					depth++
+					i += 2
+					continue
+				}
+				if i+1 < len(s) && s[i] == '*' && s[i+1] == '/' {
+					depth--
+					i += 2
+					continue
+				}
+				i++
+			}
+			b.WriteByte(' ')
+			continue
+		}
+		if s[i] == '\'' || s[i] == '"' {
+			quote := s[i]
+			b.WriteByte(quote)
+			i++
+			for i < len(s) {
+				ch := s[i]
+				b.WriteByte(ch)
+				i++
+				if ch == quote {
+					if i < len(s) && s[i] == quote {
+						b.WriteByte(s[i])
+						i++
+						continue
+					}
+					break
+				}
+			}
+			continue
+		}
+		if s[i] == ';' {
+			segs = append(segs, b.String())
+			b.Reset()
+			i++
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	segs = append(segs, b.String())
+	return segs
+}
+
+func startsWithControlKeyword(t string) bool {
+	for _, kw := range []string{"SET", "USE", "WAITFOR"} {
+		if len(t) < len(kw) || !strings.EqualFold(t[:len(kw)], kw) {
+			continue
+		}
+		if len(t) == len(kw) {
+			return true
+		}
+		next := t[len(kw)]
+		if next >= 0x80 || next == '_' || next == '$' || next == '#' ||
+			(next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') || (next >= '0' && next <= '9') {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// isControlOnlyBatchStatement reports whether every non-empty top-level
+// statement is a session-control SET, USE or WAITFOR. An empty statement is
+// treated as unknown (not control-only) so legacy batches stay candidates.
+func isControlOnlyBatchStatement(stmt string) bool {
+	if strings.TrimSpace(stmt) == "" {
+		return false
+	}
+	saw := false
+	for _, seg := range splitTopLevelStatements(stmt) {
+		t := strings.TrimSpace(seg)
+		if t == "" {
+			continue
+		}
+		saw = true
+		if !startsWithControlKeyword(t) {
+			return false
+		}
+	}
+	return saw
 }
 
 func (b *logicalBatch) windowStart() time.Time {
@@ -153,9 +273,16 @@ func groupLogicalBatches(events []Event) []*logicalBatch {
 		})
 		rep := members[0]
 		raw := parseEventRaw(rep.Raw)
+		batchStatement := ""
+		for _, m := range members {
+			r := parseEventRaw(m.Raw)
+			if st := eventStatement(m, r); len(st) > len(batchStatement) {
+				batchStatement = st
+			}
+		}
 		// A split group's members share the counts; the first part is the id.
 		out = append(out, &logicalBatch{
-			key: key, rep: rep, raw: raw, occurred: rep.OccurredAt.UTC(),
+			key: key, rep: rep, raw: raw, statement: batchStatement, occurred: rep.OccurredAt.UTC(),
 			duration: rawInt64(raw.DurationMilliseconds),
 			pos:      eventPos(rep, raw),
 			rowsOut:  rawInt64(raw.ResponseRows), rowsAff: rawInt64(raw.AffectedRows),
@@ -197,10 +324,12 @@ type linkResult struct {
 }
 
 // linkAccess applies the verified rule: same connection_id and database_name,
-// candidate batches whose window [occurred_at_end - duration_ms - 10 ms,
-// occurred_at_end] contains the access occurred_at; the candidate with the
-// smallest occurred_at_end wins. A tie between distinct batches on the smallest
-// end is ambiguous; none is missing. Stored/file order never decides a link.
+// candidate batches (excluding session-control-only batches) whose window
+// [occurred_at_end - duration_ms - 10 ms, occurred_at_end] contains the access
+// occurred_at; the candidate with the smallest occurred_at_end wins. If
+// several distinct batches tie on that end, statement correspondence (the
+// batch statement contains the normalized access statement) breaks the tie;
+// otherwise the link is ambiguous. Stored/file order never decides a link.
 func linkAccessToCatalog(access Event, raw eventRaw, cat *linkCatalog) linkResult {
 	if access.DatabaseName == nil || raw.ConnectionID == "" {
 		return linkResult{unlinked: "missing"}
@@ -212,6 +341,9 @@ func linkAccessToCatalog(access Event, raw eventRaw, cat *linkCatalog) linkResul
 	var winners []*logicalBatch
 	var minEnd time.Time
 	for _, b := range cands {
+		if isControlOnlyBatchStatement(b.statement) {
+			continue
+		}
 		if access.OccurredAt.Before(b.windowStart()) || access.OccurredAt.After(b.occurred) {
 			continue
 		}
@@ -226,10 +358,24 @@ func linkAccessToCatalog(access Event, raw eventRaw, cat *linkCatalog) linkResul
 	if len(winners) == 0 {
 		return linkResult{unlinked: "missing"}
 	}
-	if len(winners) > 1 {
+	if len(winners) == 1 {
+		return linkResult{batch: winners[0]}
+	}
+	accessStmt := normalizeLinkStatement(eventStatement(access, raw))
+	if accessStmt == "" {
 		return linkResult{unlinked: "ambiguous"}
 	}
-	return linkResult{batch: winners[0]}
+	var preferred []*logicalBatch
+	for _, b := range winners {
+		batchStmt := normalizeLinkStatement(b.statement)
+		if batchStmt != "" && strings.Contains(batchStmt, accessStmt) {
+			preferred = append(preferred, b)
+		}
+	}
+	if len(preferred) == 1 {
+		return linkResult{batch: preferred[0]}
+	}
+	return linkResult{unlinked: "ambiguous"}
 }
 
 func queryResultFromBatch(b *logicalBatch) *QueryResult {
