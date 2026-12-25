@@ -14,20 +14,23 @@ Give the desktop app, the TUI consoles, the setup wizards and the operator CLI/s
 - S9 Setup wizards (`sqlaudit-agent-setup`, `sqlaudit-platform-setup`): interactive UI text and silent/non-interactive output in ES/EN following S4, with the language choice also applied to their prompts/errors.
 - S10 Tests: test-first coverage for locale resolution/precedence, persistence, live switching, dictionary parity (every key exists in `es` and `en`), and representative translated screens per surface; existing Spanish assertions keep passing with default `es`. Suites green at closure: `go test ./...`, agent `cargo test --workspace`, desktop crate `cargo test`, web tests where touched.
 - S11 Docs: language behavior documented (starting with `docs/operations/agent-console.md`, which currently says the UI is Spanish) and help text updated where a new `--lang` flag or setting exists.
+- S12 Remove every mention of the employer name from the repository content: all case-insensitive occurrences of the company token (its domain/DC host/instance prefixes, e.g. the five-letter company name) in examples, placeholders, tests, docs, design files, SVG illustrations, rendered preview images, built web assets and ODD task logs replaced with neutral `example`-based names (RFC 2606 `example.local`/`example.edu`, Windows domain `EXAMPLE`, instances `SQL-DEV-01`/`SQL-DEV-02`). Behavior and tests keep working; a case-insensitive grep for the company token over the working tree must return nothing (excluding `.git`, build caches).
 
 ## Tasks
-- T1 Desktop i18n core (`desktop/src/i18n/`): `Lang`, atomic current locale, `t`/`t_fmt` with `{name}` placeholders, per-module `es`/`en` tables (one table pair per source module, registered once in `i18n/mod.rs` so later writers never touch the registry), resolution `--lang`/`SQLAUDIT_LANG`/`lang.txt` persisted beside the theme file, invalid→`es`, live switch + `main.rs` args/window title; Settings language control; unit tests incl. parity test. (S4,S5,S10)
-- T2 Desktop `app.rs`: translate remaining user-facing strings (after T1's Settings section), in sequential slices with the same writer until no hardcoded Spanish UI string remains outside test modules. (S5,S10)
-- T3 Desktop views batch A: `alerts.rs`, `app/incident_view.rs`, `app/recommended_view.rs`, `app/noise_view.rs`, `noise.rs`, `app/timeline_view.rs`. (S5,S10)
-- T4 Desktop views batch B: `app/tables_view.rs`, `app/archive_view.rs`, `app/archive_model.rs`, `app/reports_view.rs`, `app/integrity_view.rs`, `app/health_view.rs`, `app/health_detail.rs`, `app/logs_view.rs`. (S5,S10)
-- T5 Desktop views batch C: `app/channels_view.rs`, `app/channels_model.rs`, `app/smtp_view.rs`, `smtp.rs`, `app/ldap_view.rs`, `ldap.rs`, `app/certificates_view.rs`, `certificates.rs`, `app/remote_view.rs`, `app/scripts_view.rs`, `scripts.rs`, `app/zone_view.rs`, `app/notes_view.rs`, `app/auth_view.rs`, `app/instance_help.rs`, `app/sidebar.rs`, `app/text_fields.rs`. (S5,S10)
-- T6 Desktop small modules: `format.rs`, `auth.rs`, `api.rs`, `backup.rs`, `logging.rs`, `relaunch_after_update.rs`, `bin/common/handoff.rs`, `bin/platform_setup/plan.rs`. (S5,S10)
-- T7 `sqlaudit-tui` (`desktop/src/bin/tui/*`): bilingual screens/menus/hints/errors, selector persisted in `tui.conf`, S4 overrides, usage/help text. (S4,S6,S10,S11)
-- T8 Agent console (`agent/crates/agent-bin/src/console/*`): bilingual screens/help/notices, persisted language setting accepted by config whitelist (existing `agent.conf` files stay valid), S4 overrides. (S4,S7,S10)
-- T9 `agent-bin` operator CLI leftovers (`command.rs`, `winacl.rs`, `install.rs`): bilingual following S4. (S8,S10)
-- T10 Setup wizards (`desktop/src/bin/setup/*`, `desktop/src/bin/platform_setup/*`): bilingual interactive and silent output, `--lang`/env resolution. (S9,S10,S11)
-- T11 Control-plane operator messages: bilingual Go helper for `SQLAUDIT_LANG` (default `es`), localize operator-visible Spanish strings (health/network messages, PDF report labels, any remaining console output). (S8,S10)
-- T12 Docs + closing verification: update `docs/operations/agent-console.md` and any desktop/console docs; full closure checks. (S11,S10)
+- T1 Desktop i18n core + Settings language selector — done (525229c; 351 lib + 321 bin tests, parity)
+- T2 Desktop app.rs remaining strings — done (9825fdf; 351 lib + 323 bin)
+- T3 Desktop views batch A — done (27d73ef)
+- T4 Desktop views batch B — done (35634ff)
+- T5 Desktop views batch C — done (681bf17)
+- T6 Desktop small modules — done (4580fb1; leftover constants migrated in 89276de)
+- T7 sqlaudit-tui bilingual + tui.conf lang + L key — done (89293d0; 119 TUI tests)
+- T8 Agent console bilingual + agent.conf LANGUAGE — done (c9b17ff; 204 tests)
+- T9 agent-bin operator CLI leftovers bilingual — done (e2b2b1c; 210 tests)
+- T10 Setup wizards bilingual (+ plan.rs) — done (4e6d9b0, 1897021; 74/81/83 tests)
+- T11 Control-plane operator messages bilingual — done (e9ea996, 5381423; go test ./... green)
+- T12 Closure: audit fixes, deterministic i18n tests, unauthorized 401 in both locales, reports reason_es locale, titlebar/main logs, Accept-Language negotiation (API + desktop/TUI + dashboard attention), Go scheduled-report/template/config-key language, docs updated — done except web Accept-Language follow-up (66ba8cd, 062038d, 04b5121, 7043a96, af6fafe, f18711b, df0f3a3, 8fed01e, 1d0799d, c728fcc; full closure suites: desktop cargo test, agent cargo test --workspace, control-plane go test ./..., web node tests all exit 0)
+- T13 Employer-name scrub — done (9c87f15; working-tree grep zero)
+- T14 Git history scrub — pending: user chose full rewrite of all branches/tags + force-push
 
 ## Log
 - L1 "/quiero que trabajemos en una rama completamente aparte, para poder dale version en ingles a la desktop me ayudas o practicamente version en ingles a todo a la consola tambien solo la web tiene traduccion"
@@ -35,3 +38,10 @@ Give the desktop app, the TUI consoles, the setup wizards and the operator CLI/s
 - L3 "A bueno tu dale no te detengas quiero la nueva version en ingles tambien, totalmente para que sea un repo internacional"
 - L4 Exploration (agent console/CLI explorer): agent console Spanish literals ~100 across app.rs/ui.rs/effects.rs; agent.conf keys whitelisted (unknown keys rejected); operator CLI mostly English with Spanish leftovers in command.rs, winacl.rs, install.rs; Go CLI mostly English with Spanish health/network messages and Spanish PDF report labels; web locale: localStorage `sqlaudit.lang` → navigator.language → es; no Rust/Go locale detection; desktop crate not in make test/CI; agent tests assert exact Spanish strings (default es must stay identical).
 - L5 Exploration (desktop explorer): web i18n = `t(key, vars)` with `{name}` placeholders, key fallback, `en`/`es` dictionaries (2031 keys each). Desktop GPUI has no string table; ~1600 user-facing Spanish literals across `desktop/src` (~339 app.rs, view modules 8-140 each). Theme preference persists in `theme.txt` (`%APPDATA%\SQL Audit Platform\` / `$XDG_CONFIG_HOME/sql-audit-platform/`) with resolution `--theme` > `SQLAUDIT_THEME` > file > dark (`theme.rs:181-252`); Settings theme section `app.rs:7999-8025` (`render_theme_section`); Settings view `app.rs:8027+`; window title hardcoded Spanish `main.rs:72`; desktop tests (~379 Spanish assertion lines) rely on default Spanish; `cargo test` in `desktop/` is the desktop suite (not in Makefile `test`); `sqlaudit-tui` profile `tui.conf` ignores unknown keys (`profile.rs:131-153`); setup wizards mostly English with a Spanish discovery block in `setup/ui.rs:941-1040`; TUI usage `automation.rs:10-39`. `docs/operations/agent-console.md:6` states UI text is Spanish.
+- L6 "Mira quita todo lo que diga [nombre de la empresa donde trabajo] que es problema de la empresa donde trabajo"
+- L7 Employer-name scan: 22 text files (agent-core exclusions, control-plane tests + built web bundle, design HTMLs, desktop api.rs/incident_view.rs/ldap.rs, docs api + SVG images, odd/tasks logs, web ldap files); preview PNGs visibly show the company instance names; git history has 46 commits containing it (T14 pending user decision).
+- L8 User chose full history rewrite for T14 (all branches/tags, then force-push); T13 completed in commit 9c87f15 (working tree grep clean; `docs/images/*.svg` were removed from this worktree by another session and will be covered by the history rewrite).
+
+- L9 Static audit (gentle-ai-verify) found real English leaks: titlebar tooltips (desktop+setup), desktop reports always using reason_es, scheduled-report notification Spanish-only, alert template default name always ES, ConfigIncidentChanges ignoring WithLanguage, API ignoring Accept-Language, stale docs. All fixed in closure commits with tests; final closure suite run: desktop cargo test (lib+4 bins), agent cargo test --workspace, control-plane go test ./..., web node tests all exit 0.
+- L10 Web client did not send Accept-Language; follow-up writer adds it from the web UI locale, rebuilds the committed web bundle and updates docs/features/agents/README.md.
+- L11 T14: git history has 46 commits containing the employer token across branches (including docs/review-illustrations SVGs); user chose full history rewrite including force-push to origin.
