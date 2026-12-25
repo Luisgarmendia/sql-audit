@@ -5,6 +5,43 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
 ## [Sin publicar]
 
+## [0.1.51] - 2026-12-25
+
+### Antes de actualizar
+
+- Haga una copia de seguridad.
+- Actualice el servidor, las consolas y los agentes; esta versión no tiene cambios de agente
+  ni scripts nuevos.
+- El primer arranque migra la base de datos para esta versión (migración 0041). **No lo
+  interrumpa.**
+- La nueva alerta de datos clasificados y la condición «clasificado» requieren el inventario
+  del agente y la categoría dml; si faltan, la regla no coincide y la cobertura lo indica.
+- La línea de tiempo lee eventos guardados, con los mismos filtros y permisos que el resto
+  de la plataforma.
+- Revise que las reglas recomendadas editadas sigan activas.
+
+### Novedades
+
+- Acceso a datos clasificados: nueva alerta recomendada «Acceso a datos clasificados» y
+  condición «clasificado» para reglas propias; tiene en cuenta tablas con clasificación de
+  sensibilidad nativa de SQL Server o etiqueta propia, y el incidente muestra filas y duración
+  si la base registra filas reales.
+- Línea de tiempo por cuenta o IP entre instancias, en la vista web y en la del escritorio:
+  cronológica por día, con filtros de instancia y rango.
+- Editar alertas recomendadas ya activas con el botón Editar y sus condiciones especiales
+  (fallos previos, fuera de horario, equipo nuevo, filas, clasificado) sin borrarlas; editar
+  «Equipo nuevo» conserva los equipos aprendidos.
+- Nuevo diseño de Exclusiones: tarjetas de resumen (reglas activas, eventos ocultos, alarmas que
+  perderían eventos), pestañas Sugerencias/Reglas y campos a la izquierda con valores a la
+  derecha; en el escritorio, dos paneles con teclado.
+
+### Mejoras
+
+- Nuevos endpoints `GET /api/timeline` y `GET /api/exclusions/overview` (el estimado incluye
+  «desde» si no alcanzó el rango).
+- `classified` en reglas y plantilla recomendada 23.
+- La elección de campo y valores en Exclusiones acelera encontrar el ruido.
+
 ## [0.1.50] - 2026-12-25
 
 ### Antes de actualizar
