@@ -381,6 +381,14 @@ where
     Option::<Vec<T>>::deserialize(deserializer).map(|value| value.unwrap_or_default())
 }
 
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 fn default_followed_object_type() -> String {
     FOLLOWED_OBJECT_TABLE.to_string()
 }
@@ -2526,6 +2534,99 @@ pub struct DashboardInstanceRef {
     pub name: String,
 }
 
+/// Additive attention block of the Panel (S3). Older control planes omit it,
+/// so `Dashboard::attention` stays optional; every field tolerates missing or
+/// null values.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DashboardAttention {
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub items: Vec<DashboardAttentionItem>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub integrity: DashboardAttentionIntegrity,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub deliveries: DashboardAttentionDeliveries,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub baseline: DashboardAttentionBaseline,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub maintenance_active: Vec<DashboardMaintenanceWindow>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DashboardAttentionItem {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub kind: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub code: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub severity: String,
+    #[serde(default)]
+    pub instance_id: Option<String>,
+    #[serde(default)]
+    pub instance_name: Option<String>,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub count: i64,
+    #[serde(default)]
+    pub last_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DashboardAttentionIntegrity {
+    #[serde(default)]
+    pub last_seal_at: Option<String>,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub missing_hours: i64,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub instances: Vec<DashboardIntegrityInstance>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[allow(dead_code)]
+pub struct DashboardIntegrityInstance {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub instance_id: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub name: String,
+    #[serde(default)]
+    pub last_seal_at: Option<String>,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub missing_hours: i64,
+    #[serde(default)]
+    pub valid: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DashboardAttentionDeliveries {
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub failed: i64,
+    #[serde(default)]
+    pub last_failed_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DashboardAttentionBaseline {
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub changes: i64,
+    #[serde(default)]
+    pub last_change_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DashboardMaintenanceWindow {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    #[allow(dead_code)]
+    pub id: String,
+    #[serde(default)]
+    pub instance_id: Option<String>,
+    #[serde(default)]
+    pub instance_name: Option<String>,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub starts_at: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub ends_at: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub note: String,
+}
+
 /// One row of the Panel's recent-incident list.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct DashboardRecentIncident {
@@ -2663,6 +2764,9 @@ pub struct Dashboard {
     pub certs_expiring_30d: i64,
     #[serde(default, deserialize_with = "null_to_empty_vec")]
     pub instances_without_inventory: Vec<DashboardInstanceRef>,
+    /// Additive attention block; `None` from an older control plane.
+    #[serde(default)]
+    pub attention: Option<DashboardAttention>,
 }
 
 /// What a dashboard click drills into.
@@ -7928,7 +8032,19 @@ mod dashboard_tests {
         "fleet": {"instances": 2, "agents_online": 1, "agents_offline": 0, "instances_without_agent": 1,
             "items": [{"id": "sql-01", "name": "SQL 01", "agent_online": true,
                 "agent_last_seen_at": "2026-03-05T14:59:00Z", "last_event_at": null, "events_in_range": 9}]},
-        "incidents": {"open": 1, "ack": 2, "latest": [{"id": "i1", "rule_name": "Failed logins", "status": "open"}]}
+        "incidents": {"open": 1, "ack": 2, "latest": [{"id": "i1", "rule_name": "Failed logins", "status": "open"}]},
+        "attention": {
+            "items": [{"kind": "agent", "code": "agent_offline", "severity": "critical",
+                "instance_id": "sql-01", "instance_name": "SQL 01", "count": 2,
+                "last_at": "2026-03-05T14:00:00Z"}],
+            "integrity": {"last_seal_at": "2026-03-05T13:00:00Z", "missing_hours": 4,
+                "instances": [{"instance_id": "sql-01", "name": "SQL 01",
+                    "last_seal_at": "2026-03-05T13:00:00Z", "missing_hours": 4, "valid": false}]},
+            "deliveries": {"failed": 1, "last_failed_at": "2026-03-05T14:10:00Z"},
+            "baseline": {"changes": 2, "last_change_at": "2026-03-05T12:00:00Z"},
+            "maintenance_active": [{"id": "mw-1", "instance_id": null, "instance_name": null,
+                "starts_at": "2026-03-05T14:00:00Z", "ends_at": "2026-03-05T16:00:00Z", "note": "Ventana"}]
+        }
     }"#;
 
     fn sample() -> Dashboard {
@@ -7950,6 +8066,15 @@ mod dashboard_tests {
         assert_eq!(d.fleet.items[0].events_in_range, 9);
         assert_eq!(d.incidents.latest[0].rule_name, "Failed logins");
         assert_eq!(d.incidents.ack, 2);
+        let attention = d.attention.as_ref().expect("attention block");
+        assert_eq!(attention.items[0].code, "agent_offline");
+        assert_eq!(attention.items[0].severity, "critical");
+        assert_eq!(attention.items[0].count, 2);
+        assert_eq!(attention.integrity.missing_hours, 4);
+        assert_eq!(attention.integrity.instances[0].valid, Some(false));
+        assert_eq!(attention.deliveries.failed, 1);
+        assert_eq!(attention.baseline.changes, 2);
+        assert_eq!(attention.maintenance_active[0].id, "mw-1");
         let legacy = DashboardRecentIncident::from_incident(&d.incidents.latest[0]);
         assert_eq!(legacy.rule_name, "Failed logins");
         assert_eq!(legacy.status, "open");
@@ -8113,6 +8238,133 @@ mod dashboard_tests {
         assert!(empty_arrays.agents_by_version.is_empty());
         assert!(empty_arrays.instances_without_inventory.is_empty());
         assert_eq!(empty_arrays.certs_expiring_30d, 0);
+    }
+
+    #[test]
+    fn dashboard_attention_parses_items_widgets_and_maintenance() {
+        let payload = r#"{
+            "attention": {
+                "items": [
+                    {"kind": "agent", "code": "agent_offline", "severity": "critical",
+                     "instance_id": "sql-01", "instance_name": "SQL 01", "count": 2,
+                     "last_at": "2026-03-05T14:00:00Z"},
+                    {"kind": "delivery", "code": "deliveries_failed", "severity": "warn",
+                     "instance_id": null, "instance_name": null, "count": 3, "last_at": null}
+                ],
+                "integrity": {
+                    "last_seal_at": "2026-03-05T13:00:00Z",
+                    "missing_hours": 5,
+                    "instances": [
+                        {"instance_id": "sql-01", "name": "SQL 01",
+                         "last_seal_at": "2026-03-05T13:00:00Z", "missing_hours": 5, "valid": false},
+                        {"instance_id": "sql-02", "name": "SQL 02",
+                         "last_seal_at": null, "missing_hours": 0, "valid": null}
+                    ]
+                },
+                "deliveries": {"failed": 3, "last_failed_at": "2026-03-05T14:10:00Z"},
+                "baseline": {"changes": 4, "last_change_at": "2026-03-05T12:00:00Z"},
+                "maintenance_active": [
+                    {"id": "mw-1", "instance_id": null, "instance_name": null,
+                     "starts_at": "2026-03-05T14:00:00Z", "ends_at": "2026-03-05T16:00:00Z",
+                     "note": "Ventana global"},
+                    {"id": "mw-2", "instance_id": "sql-01", "instance_name": "SQL 01",
+                     "starts_at": "2026-03-05T14:30:00Z", "ends_at": "2026-03-05T15:30:00Z", "note": ""}
+                ]
+            }
+        }"#;
+        let d: Dashboard = serde_json::from_str(payload).unwrap();
+        let attention = d.attention.unwrap();
+        assert_eq!(attention.items.len(), 2);
+        assert_eq!(attention.items[0].kind, "agent");
+        assert_eq!(attention.items[0].code, "agent_offline");
+        assert_eq!(attention.items[0].severity, "critical");
+        assert_eq!(attention.items[0].instance_id.as_deref(), Some("sql-01"));
+        assert_eq!(attention.items[0].instance_name.as_deref(), Some("SQL 01"));
+        assert_eq!(attention.items[0].count, 2);
+        assert_eq!(
+            attention.items[0].last_at.as_deref(),
+            Some("2026-03-05T14:00:00Z")
+        );
+        assert_eq!(attention.items[1].instance_id, None);
+        assert_eq!(attention.items[1].instance_name, None);
+        assert_eq!(attention.items[1].last_at, None);
+        assert_eq!(
+            attention.integrity.last_seal_at.as_deref(),
+            Some("2026-03-05T13:00:00Z")
+        );
+        assert_eq!(attention.integrity.missing_hours, 5);
+        assert_eq!(attention.integrity.instances.len(), 2);
+        assert_eq!(attention.integrity.instances[0].instance_id, "sql-01");
+        assert_eq!(attention.integrity.instances[0].valid, Some(false));
+        assert_eq!(attention.integrity.instances[1].valid, None);
+        assert_eq!(attention.deliveries.failed, 3);
+        assert_eq!(
+            attention.deliveries.last_failed_at.as_deref(),
+            Some("2026-03-05T14:10:00Z")
+        );
+        assert_eq!(attention.baseline.changes, 4);
+        assert_eq!(
+            attention.baseline.last_change_at.as_deref(),
+            Some("2026-03-05T12:00:00Z")
+        );
+        assert_eq!(attention.maintenance_active.len(), 2);
+        assert_eq!(attention.maintenance_active[0].instance_id, None);
+        assert_eq!(attention.maintenance_active[0].note, "Ventana global");
+        assert_eq!(
+            attention.maintenance_active[1].instance_id.as_deref(),
+            Some("sql-01")
+        );
+        assert_eq!(
+            attention.maintenance_active[1].starts_at,
+            "2026-03-05T14:30:00Z"
+        );
+    }
+
+    #[test]
+    fn dashboard_attention_tolerates_old_payloads_and_missing_fields() {
+        let old: Dashboard = serde_json::from_str(r#"{"totals":{"events":1}}"#).unwrap();
+        assert!(old.attention.is_none());
+        let nulled: Dashboard = serde_json::from_str(r#"{"attention":null}"#).unwrap();
+        assert!(nulled.attention.is_none());
+        assert!(Dashboard::default().attention.is_none());
+
+        let sparse: Dashboard = serde_json::from_str(
+            r#"{"attention":{
+                "items": [{"code": "audit_error"}],
+                "integrity": null,
+                "deliveries": null,
+                "baseline": null,
+                "maintenance_active": null
+            }}"#,
+        )
+        .unwrap();
+        let attention = sparse.attention.unwrap();
+        assert_eq!(attention.items.len(), 1);
+        assert_eq!(attention.items[0].kind, "");
+        assert_eq!(attention.items[0].code, "audit_error");
+        assert_eq!(attention.items[0].severity, "");
+        assert_eq!(attention.items[0].instance_id, None);
+        assert_eq!(attention.items[0].count, 0);
+        assert_eq!(attention.items[0].last_at, None);
+        assert_eq!(attention.integrity.last_seal_at, None);
+        assert_eq!(attention.integrity.missing_hours, 0);
+        assert!(attention.integrity.instances.is_empty());
+        assert_eq!(attention.deliveries.failed, 0);
+        assert_eq!(attention.deliveries.last_failed_at, None);
+        assert_eq!(attention.baseline.changes, 0);
+        assert_eq!(attention.baseline.last_change_at, None);
+        assert!(attention.maintenance_active.is_empty());
+
+        let empty_items: Dashboard = serde_json::from_str(
+            r#"{"attention":{"items":null,"integrity":{},"deliveries":{},"baseline":{},"maintenance_active":[]}}"#,
+        )
+        .unwrap();
+        let attention = empty_items.attention.unwrap();
+        assert!(attention.items.is_empty());
+        assert!(attention.integrity.instances.is_empty());
+        assert_eq!(attention.deliveries.failed, 0);
+        assert_eq!(attention.baseline.changes, 0);
+        assert!(attention.maintenance_active.is_empty());
     }
 
     #[test]
