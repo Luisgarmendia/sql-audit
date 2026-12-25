@@ -65,8 +65,9 @@ of SQL Server (`agent/crates/agent-core/src/sqlserver_inventory.rs:read_all_inve
   has the tables list (search and follow filter, no action checkboxes or script
   button), the followed objects chip count on the database row, a "Procedimientos
   seguidos" section (`FollowedProcedure.svelte`: executions in 24 h from
-  `/api/followed-tables/summary` where action is `EXECUTE`, last execution,
-  accounts, hourly bars and latest executions from `/api/events`, buttons "Ver
+  `/api/followed-tables/summary` where action is `EXECUTE`, last activity
+  (summary `last_event_at` covers any action of the object), accounts, hourly
+  bars and latest executions from `/api/events`, buttons "Ver
   todos los eventos" and "Dejar de seguir"), and the "Seguir un procedimiento"
   form (schema default `dbo`, procedure name, `object_type=procedure`). The
   followed list comes from `GET /api/followed-tables`; categories and agent state

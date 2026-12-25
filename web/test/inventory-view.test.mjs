@@ -108,10 +108,10 @@ test("procedure metrics count EXECUTE and hourly buckets place executions from o
   };
   assert.deepEqual(procedureMetrics(summary), {
     executions: 4,
-    lastExecutionAt: "2026-05-01T10:02:00Z",
+    lastActivityAt: "2026-05-01T10:02:00Z",
     accounts: 2,
   });
-  assert.deepEqual(procedureMetrics(null), { executions: 0, lastExecutionAt: null, accounts: 0 });
+  assert.deepEqual(procedureMetrics(null), { executions: 0, lastActivityAt: null, accounts: 0 });
 
   const now = Date.parse("2026-05-01T10:00:00Z");
   const buckets = hourlyExecutionBuckets(
@@ -146,7 +146,7 @@ test("new inventory strings exist in ES and EN and obsolete script keys are gone
     "procedures.boxTitle",
     "procedures.empty",
     "procedures.executions24h",
-    "procedures.lastExecution",
+    "procedures.lastActivity",
     "procedures.accounts",
     "procedures.hourlyCaption",
     "procedures.last24h",

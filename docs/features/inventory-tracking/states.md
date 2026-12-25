@@ -79,14 +79,32 @@ pair the store either has no rows or exactly one complete snapshot:
   every action. Following a table or procedure does not create, alter or drop
   any SQL Server audit specification.
 - **Editing does not reset coverage.** `ON CONFLICT` leaves `created_at`
-  untouched (`UpsertFollowedTable`), so changing kind, label or legacy actions
-  keeps the original baseline; omitting actions keeps the stored ones.
+  untouched (`UpsertFollowedTable`), so editing a follow keeps the original
+  baseline. It always updates `object_type` (the API defaults it to `table`
+  when omitted) and `label` (an omitted label on `POST` stores the empty string
+  `''`); `actions` keeps the stored legacy value when omitted, since the API
+  ignores `actions` and sends none. A `procedure` `POST` requires the valid
+  identifier fields `database_name`, `schema_name` and `table_name`
+  (no inventory check); a `table` `POST` must exist in the stored inventory.
 - **Categories and official limits.** DML and procedure `EXECUTE` only appear
   when the instance audits them (`dml` category, `SCHEMA_OBJECT_ACCESS_GROUP`);
-  DDL when `ddl` is configured (`SCHEMA_OBJECT_CHANGE_GROUP`). `TRUNCATE TABLE`
-  is not listed as an audit action and index/statistics DDL may carry the index
-  or statistics as the object, so those events may never cover the table (see
-  [Flows](flows.md) and [README](README.md)).
+  DDL when `ddl` is configured (`SCHEMA_OBJECT_CHANGE_GROUP`). The SQL Server
+  2022 live probe (general audit `ddl`+`dml`, no database specifications)
+  confirmed that `SELECT`/`INSERT`/`UPDATE`/`DELETE`, `ALTER`/`DROP TABLE`,
+  `CREATE INDEX`, `ALTER INDEX` and `UPDATE STATISTICS` arrive with
+  `object_name = schema.table`; index statements are recorded as DDL
+  `ALTER_TABLE` on the table and the index name only appears in the statement.
+  `TRUNCATE TABLE` is not listed as an audit action and produces no `TRUNCATE`
+  event: the probe saw DDL `ALTER_TABLE` on the table (`success` true) plus DML
+  `DELETE` on the table. `EXEC proc` arrives as DML `EXECUTE` on `schema.proc`;
+  accesses performed inside a procedure or view are also recorded as `SELECT` on
+  the underlying table. Statements that fail before execution (missing object or
+  index) produce no event, and a runtime failure inside a procedure arrives with
+  `success = true` because the flag reflects the permission check, not the
+  statement outcome. `sp_rename` adds `EXECUTE sys.sp_rename` in `master` plus
+  internal catalog noise where the table may appear only in the statement, so it
+  may not match the followed object's `schema.table` name (see [Flows](flows.md)
+  and [README](README.md)).
 - **A procedure follow has no inventory guard.** For `object_type=procedure`
   the API never checks the inventory, so the row is created even if no
   snapshot lists the procedure; a table follow still requires the inventory

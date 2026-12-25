@@ -62,7 +62,7 @@ routes, tables and messages are reproduced exactly as the code declares them.
 |---|---|---|---|
 | **Data directory** | `--data-dir` / `CONTROLD_DATA_DIR`; it holds the CA, certificates, master key and admin token, and the database for the service. It defaults to `controld-data`, or the platform service directory ([Configuration](operations/config.md)). | The database path `--db-path`, which can point elsewhere in a foreground run. | `control-plane/internal/config/config.go:load`, `control-plane/internal/svc/plan.go:DefaultDataDir` |
 | **Database** | Two senses, both used: a SQL Server database whose audit events and inventory the platform records, and the control plane's embedded SQLite database (`controld.db`). The context decides ([Audit log data](features/audit-log/data.md), [Storage and retention data](features/storage-and-retention/data.md)). | - | `control-plane/internal/store/store.go:Open`, `agent/crates/agent-core/src/sqlserver_inventory.rs` |
-| **Database audit specification** | The SQL Server object bound to the `SqlAuditPlatform` server audit that the generated scripts create or extend (`sqlaudit_tables` for followed tables) ([Inventory tracking](features/inventory-tracking/README.md)). | The server audit, which is the server-level object. | `control-plane/internal/factory/table_script.go:GenerateTableAuditScript` |
+| **Database audit specification** | The SQL Server object bound to the `SqlAuditPlatform` server audit; the instance's generated `server-spec` script creates it for the configured categories (followed tables and procedures are bookmarks over the server audit, not per-table specifications) ([Inventory tracking](features/inventory-tracking/README.md)). | The server audit, which is the server-level object. | `control-plane/internal/factory/scripts.go:GenerateScript` |
 
 ## E
 
@@ -74,7 +74,7 @@ routes, tables and messages are reproduced exactly as the code declares them.
 
 | Term | Meaning | Not to be confused with | In code |
 |---|---|---|---|
-| **Followed table** | A SQL Server table registered for audit in `followed_tables`, with the actions to audit, an optional label and a derived coverage status (`pending`/`covered`), event count and last event time ([Inventory tracking](features/inventory-tracking/README.md)). | An inventory table, which is only a catalogue snapshot. | `control-plane/internal/store/followed.go:UpsertFollowedTable`, `NormalizeFollowedActions` |
+| **Followed table** | A SQL Server table or stored procedure registered as an audit bookmark in `followed_tables` with kind `table` or `procedure`, an optional label and a derived coverage status (`pending`/`covered`), event count and last event time; `actions` is only a legacy column kept for compatibility ([Inventory tracking](features/inventory-tracking/README.md)). | An inventory table, which is only a catalogue snapshot. | `control-plane/internal/store/followed.go:UpsertFollowedTable` |
 
 ## H
 
