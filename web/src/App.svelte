@@ -557,6 +557,13 @@
     agentsInstanceFilter = instanceId || "";
   }
 
+  function dashboardOpenIntegrity(instanceId) {
+    navigate("agents");
+    if (!instanceId) return;
+    agentsInstanceFilter = instanceId;
+    openIntegrity({ id: instanceId });
+  }
+
   async function openNewRule() {
     if (isViewer()) return;
     if (view !== "alarms") navigate("alarms");
@@ -1633,6 +1640,7 @@
           onNavigate={navigate}
           agents={agentRows}
           onOpenAgents={dashboardOpenAgents}
+          onOpenIntegrity={dashboardOpenIntegrity}
         />
       </section>
     {:else if view === "audit"}
