@@ -184,7 +184,7 @@ func (s *server) handleIncidentDetail(w http.ResponseWriter, r *http.Request, id
 		return
 	}
 	if sc.Rule.TemplateID == "config" {
-		configChanges, err := s.configIncidentChanges(r.Context(), sc.Rule, inc)
+		configChanges, err := s.configIncidentChanges(r.Context(), r, sc.Rule, inc)
 		if err != nil {
 			s.internalError(w, "derive config incident changes failed", err, "incident_id", id)
 			return

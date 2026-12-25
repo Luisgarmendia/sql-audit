@@ -249,7 +249,7 @@ func (s *server) handleReportExport(w http.ResponseWriter, r *http.Request) {
 			filters[k] = v
 		}
 	}
-	doc, err := s.buildExport(r.Context(), s.language(), kind, format == "pdf", filters)
+	doc, err := s.buildExport(r.Context(), s.languageFor(r), kind, format == "pdf", filters)
 	if err != nil {
 		s.writeReportError(w, err, "report export failed")
 		return

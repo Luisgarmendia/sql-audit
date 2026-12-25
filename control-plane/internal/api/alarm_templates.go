@@ -96,7 +96,7 @@ func (s *server) handleAlarmTemplates(w http.ResponseWriter, r *http.Request) {
 			resp.CoverageGaps = rowCountGaps(resp.CoverageGaps, categories, withRows)
 		}
 		if t.ID == "baseline" {
-			resp.CoverageGaps = baselineGaps(s.language(), categories, withBaseline)
+			resp.CoverageGaps = baselineGaps(s.languageFor(r), categories, withBaseline)
 		}
 		if x, ok := active[t.ID]; ok {
 			resp.Active, resp.RuleID, resp.RuleEnabled = true, &x.ID, &x.Enabled
@@ -207,7 +207,7 @@ func (s *server) handleAlarmTemplateAction(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "silence_minutes must be non-negative")
 		return
 	}
-	rule, err := t.RuleLang(req.TemplateInputs, s.language())
+	rule, err := t.RuleLang(req.TemplateInputs, s.languageFor(r))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

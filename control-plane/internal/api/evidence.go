@@ -28,11 +28,11 @@ type configIncidentChangesStore interface {
 
 // configIncidentChanges derives a config incident's changes in the request
 // language when the store supports it.
-func (s *server) configIncidentChanges(ctx context.Context, r store.AlarmRule, inc store.Incident) ([]store.BaselineChange, error) {
+func (s *server) configIncidentChanges(ctx context.Context, req *http.Request, rule store.AlarmRule, inc store.Incident) ([]store.BaselineChange, error) {
 	if ls, ok := s.store.(configIncidentChangesStore); ok {
-		return ls.ConfigIncidentChangesLang(ctx, s.language(), r, inc, s.now())
+		return ls.ConfigIncidentChangesLang(ctx, s.languageFor(req), rule, inc, s.now())
 	}
-	return s.store.ConfigIncidentChanges(ctx, r, inc, s.now())
+	return s.store.ConfigIncidentChanges(ctx, rule, inc, s.now())
 }
 
 type evidenceIncidentDocument struct {
@@ -124,7 +124,7 @@ func (s *server) evidenceIncident(w http.ResponseWriter, r *http.Request, id str
 		return
 	}
 	if sc.Rule.TemplateID == "config" {
-		configChanges, err := s.configIncidentChanges(r.Context(), sc.Rule, inc)
+		configChanges, err := s.configIncidentChanges(r.Context(), r, sc.Rule, inc)
 		if err != nil {
 			s.internalError(w, "derive config incident changes failed", err, "incident_id", id)
 			return
