@@ -13,10 +13,11 @@ Publish the bilingual ES/EN + sanitized history work as release v0.1.55 (tag-dri
 ## Tasks
 - T1 Restore main to v0.1.54 and merge both branches — done (d313ac4)
 - T2 Release notes 0.1.55 + Makefile version bump — pending
-- T3 Push main, tag v0.1.55, watch Release workflow and verify GitHub release — pending
-- T4 Delete all branches except main (local + remote) — pending
+- T3 Push main, tag v0.1.55, watch Release workflow and verify GitHub release — done (main 30c5c88; ci-linux green; tag v0.1.55; Release run 51859108365 success; gh release v0.1.55 with 9 assets)
+- T4 Delete all branches except main (local + remote) — done (local: only main; remote: only main; 41 tags kept)
 
 ## Log
 - L1 "Ok revisemos si podemos ya mandar a publicar y ya dejar solo main para tener todo al dia"
 - L2 Inspection: remote main had regressed to rewritten v0.1.53 due to the history-scrub push script (local main was behind); v0.1.54 tag/GitHub release intact at 04b5f98; docs/review-illustrations only unmerged branch besides feat/bilingual-en; merge-tree clean for bilingual+docs; `gh` authenticated as Luisgarmendia; last releases used tag push -> Release workflow ~16 min.
 - L3 T1 done: main = d313ac4 (v0.1.54 + bilingual-en + docs merge), 591 commits, clean tree, no employer token.
+- L4 Release published: https://github.com/Luisgarmendia/sql-audit/releases/tag/v0.1.55 with 9 assets; branch cleanup done locally and remotely, only main remains (tags kept). A later request (web section missing/layout) continues separately.
