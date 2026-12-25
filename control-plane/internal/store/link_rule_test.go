@@ -387,8 +387,8 @@ func TestLinkRuleStatementTieAmbiguous(t *testing.T) {
 
 func TestLinkRuleControlOnlyBatchNeverLinks(t *testing.T) {
 	for _, statement := range []string{
-		"SET TEXTSIZE 4096; -- comment\nUSE [App]",
-		"/* block ; */ SET @x = ';'; WAITFOR DELAY '00:00:00.010'; SET QUOTED_IDENTIFIER OFF",
+		"SET TEXTSIZE 4096; -- comment\nSET QUOTED_IDENTIFIER OFF",
+		"/* block ; */ SET @x = ';'; SET NOCOUNT ON; SET QUOTED_IDENTIFIER OFF",
 	} {
 		t.Run(statement, func(t *testing.T) {
 			s, base := newLinkStore(t)
@@ -428,6 +428,35 @@ func TestLinkRuleWaitforThenSelectIsReal(t *testing.T) {
 	}
 }
 
+func TestLinkRuleMultilineSetThenSelectIsReal(t *testing.T) {
+	for _, statement := range []string{
+		"SET NOCOUNT ON\nSELECT * FROM dbo.T",
+		"SET TEXTSIZE 4096\r\nSELECT * FROM dbo.T",
+		"WAITFOR DELAY '00:00:01'\nSELECT * FROM dbo.T",
+		"USE [App]\nSELECT * FROM dbo.T",
+		"SET TEXTSIZE 4096 -- comment\nSELECT * FROM dbo.T",
+	} {
+		t.Run(statement, func(t *testing.T) {
+			s, base := newLinkStore(t)
+			ctx := context.Background()
+			at := base
+			insertLinkTestEvent(t, s, "b-ctl", "admin", "BATCH_COMPLETED", "App",
+				linkTestRawStmt("c1", "F1", 100, 1, "", 0, 0, 0, "SET TEXTSIZE 4096"), at, 1)
+			insertLinkTestEvent(t, s, "b-real", "admin", "BATCH_COMPLETED", "App",
+				linkTestRawStmt("c1", "F1", 100, 1, "", 3, 3, 10, statement), at, 2)
+			access := insertLinkTestEvent(t, s, "a1", "dml", "SELECT", "dbo.T",
+				linkTestRawStmt("c1", "F1", 100, 1, "", 0, 0, 0, "SELECT * FROM dbo.T"), at, 3)
+			qr, err := s.QueryResultForEvent(ctx, access)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if qr == nil || qr.Unlinked != "" || qr.BatchID != "b-real" || qr.RowsReturned != 3 || qr.DurationMs != 10 {
+				t.Fatalf("query_result = %+v, want multiline real batch b-real", qr)
+			}
+		})
+	}
+}
+
 func TestLinkRuleControlStatementParsing(t *testing.T) {
 	for _, c := range []struct {
 		statement string
@@ -435,15 +464,28 @@ func TestLinkRuleControlStatementParsing(t *testing.T) {
 	}{
 		{"", false},
 		{"SET TEXTSIZE 4096", true},
-		{"SET TEXTSIZE 4096; USE [App]", true},
+		{"SET TEXTSIZE 4096; USE [App]", false},
+		{"SET TEXTSIZE 4096; SET QUOTED_IDENTIFIER OFF", true},
 		{"waitfor delay '00:00:01'", true},
-		{"-- comment\n/* block ; */ SET @x = ';'; WAITFOR DELAY '00:00:01'", true},
+		{"-- comment\n/* block ; */ SET @x = ';'; SET QUOTED_IDENTIFIER OFF", true},
 		{"SET @x = ';'", true},
 		{"SETTINGS x", false},
 		{"SET @x = 'WAITFOR'; SELECT 1", false},
 		{"WAITFOR DELAY '00:00:01'; SELECT 1", false},
 		{"SELECT ';'; USE [App]", false},
 		{"EXEC dbo.P", false},
+		{"SET NOCOUNT ON\nSELECT * FROM dbo.T", false},
+		{"SET TEXTSIZE 4096\r\nSELECT * FROM dbo.T", false},
+		{"WAITFOR DELAY '00:00:01'\nSELECT * FROM dbo.T", false},
+		{"USE [App]\nSELECT * FROM dbo.T", false},
+		{"SET TEXTSIZE 4096 -- comment\nSELECT * FROM dbo.T", false},
+		{"SET NOCOUNT ON EXEC dbo.P", false},
+		{"SET NOCOUNT ON; SET QUOTED_IDENTIFIER OFF", true},
+		{"SET TEXTSIZE 4096\r\nSET QUOTED_IDENTIFIER OFF", true},
+		{"/* SELECT */ SET NOCOUNT ON", true},
+		{"SET X 'SELECT'", true},
+		{"-- ñandú SELECT\nSET NOCOUNT ON", true},
+		{"SET NOCOUNT ON\nSELECT N'ñandú'", false},
 	} {
 		if got := isControlOnlyBatchStatement(c.statement); got != c.want {
 			t.Errorf("isControlOnlyBatchStatement(%q) = %v, want %v", c.statement, got, c.want)
