@@ -102,6 +102,7 @@ func TestReportSchedulerTimezoneGenerationRetentionAndNotification(t *testing.T)
 	ctx := context.Background()
 	st, dir := openSchedulerStore(t)
 	dataDir := filepath.Join(dir, "data")
+	seedSchedulerInstance(t, st, "i1")
 	if err := st.SaveTimeZone(ctx, "UTC"); err != nil {
 		t.Fatal(err)
 	}
@@ -234,6 +235,8 @@ func TestReportSchedulerFailureRecordedAndLoopContinues(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 3, 2, 9, 0, 0, 0, time.UTC)
+	seedSchedulerInstance(t, st, "bad")
+	seedSchedulerInstance(t, st, "i1")
 	mk := func(name, instance string) store.ReportSchedule {
 		s, err := st.CreateReportSchedule(ctx, store.ReportSchedule{
 			Name: name, Kind: "instance", InstanceID: instance, Range: "24h", Cadence: "daily",

@@ -2,6 +2,7 @@ package rules
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,14 @@ import (
 
 func addMaintenance(t *testing.T, f *fixture, instanceID *string, start, end time.Time) store.MaintenanceWindow {
 	t.Helper()
+	if instanceID != nil {
+		if err := f.s.CreateInstance(context.Background(), store.InstanceRecord{
+			ID: *instanceID, Name: *instanceID, Engine: "sql_server", Host: "localhost", Port: 1433,
+			Environment: "dev", Categories: "login,ddl",
+		}); err != nil && !errors.Is(err, store.ErrInstanceExists) {
+			t.Fatalf("create instance %s: %v", *instanceID, err)
+		}
+	}
 	w, err := f.s.CreateMaintenanceWindow(context.Background(), store.MaintenanceWindow{
 		InstanceID: instanceID, StartsAt: start, EndsAt: end, Note: "maintenance",
 	}, start)

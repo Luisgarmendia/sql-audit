@@ -347,7 +347,8 @@ Choose one mode:
 
 Missing both/neither mode, combining `incident_id` with range filters, invalid
 RFC3339/reversed range, unknown category, invalid `include_batches` and unknown
-parameters are 400. The endpoint needs the archive signing key
+parameters are 400. Verification rejects unexpected or duplicate ZIP entries
+(including `incident.json` in a range package) with a clear error. The endpoint needs the archive signing key
 (`503` when it is unavailable).
 
 Offline verification (same published PEM as `/api/settings/archive/public-key`):
@@ -1159,13 +1160,13 @@ The delivery history, newest first: `{"items": [...], "total": n}`. Each item is
 `{id, channel_id, channel_name, source, source_id, status, category, message,
 attempts, created_at}`; `channel_id` and `channel_name` are `null` when the
 channel was deleted or no longer existed. `source` is `alarm` (`source_id` is
-the incident id), `health` (the agent id) or `test` (the channel id); `status`
+the incident id), `health` (the agent id), `test` (the channel id) or `report` (the schedule id); `status`
 is `sent`, `failed` or `suppressed` (the channel was disabled). `category` and
 `message` are the safe delivery result (never the URL, token or SMTP server
 text). Filters: `status`, `source`, `channel_id`; `limit` (1-500, default 50) and
 `offset` page through the matches and `total` counts all of them. Bad values are
-400 (`status must be sent, failed or suppressed`, `source must be alarm, health
-or test`, `limit must be an integer from 1 to 500`, `offset must be a
+400 (`status must be sent, failed or suppressed`, `source must be alarm, health, test or
+report`, `limit must be an integer from 1 to 500`, `offset must be a
 non-negative integer`). Rows older than 30 days are purged by the retention job.
 
 ### Storage and backup
@@ -1526,7 +1527,8 @@ stopping incident creation/coverage.
   the half-open interval `[starts_at, ends_at)`.
 - `POST /api/maintenance-windows` (admin) takes
   `{instance_id?, starts_at, ends_at, note?}`; timestamps are RFC3339, stored in
-  UTC and `ends_at` must be after `starts_at` (400 otherwise).
+  UTC and `ends_at` must be after `starts_at` (400 otherwise); a non-null
+  `instance_id` must reference an existing instance (400 otherwise).
 - `PUT /api/maintenance-windows/{id}` (admin, partial) updates the supplied
   fields; sending `instance_id: null` makes the window global. Validation
   errors are 400 and leave the stored window unchanged.
@@ -1562,7 +1564,9 @@ Scheduled reports run inside `controld` every minute in the platform time zone.
   created_by, updated_at`.
 - `POST /api/report-schedules` (admin) validates the same fields; `weekday` is
   required for `weekly` and must be null for `daily`; `channel_ids` must
-  reference existing notification channels (unknown channel is 400).
+  reference existing notification channels (unknown channel is 400); `preset` and
+  `principal` use the report validators (invalid preset or glob is 400); and
+  `instance_id` must reference an existing instance (400 otherwise).
 - `PUT /api/report-schedules/{id}` (admin, partial) updates only supplied
   fields; `weekday: null` clears the weekday when switching to daily. Invalid
   input is 400 and leaves the schedule unchanged; unknown id is 404.
@@ -1571,7 +1575,12 @@ Scheduled reports run inside `controld` every minute in the platform time zone.
   file as an attachment (`text/csv` or `application/pdf`); 404 when the schedule
   never generated a report or the file is missing.
 
-Each due schedule runs once per period (protected by `last_run_at`). The report
+Each due schedule runs once per period, claimed atomically through
+`last_run_at`, so concurrent ticks never double-run or duplicate notifications.
+Due compares local wall-clock time and local date (not `time.Date`), so a
+spring-forward gap runs after the local time passes rather than early; a
+fall-back repeated hour runs once; a period missed while down runs once on the
+next tick later that local date after the scheduled time. The report
 is built with the same report builders as `/api/reports/export` and saved under
 `<data-dir>/report-runs/<schedule-id>/<UTC timestamp>.<ext>`; only the newest 5
 files per schedule are kept. A successful run sends a notification through the

@@ -33,6 +33,7 @@ type maintenanceJSON struct {
 func TestMaintenanceWindowsAPICRUDAndActive(t *testing.T) {
 	now := time.Date(2026, 3, 1, 10, 30, 0, 0, time.UTC)
 	h, st := newTestHandler(t, api.WithClock(func() time.Time { return now }))
+	seedTestInstance(t, st, "i1")
 	viewer := viewerToken(t, st)
 	if w := doAuth(h, "GET", "/api/maintenance-windows", "", "Bearer "+viewer); w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != "[]" {
 		t.Fatalf("viewer list = %d %s", w.Code, w.Body)

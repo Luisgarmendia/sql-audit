@@ -219,6 +219,15 @@ func (s *Store) CreateReportSchedule(ctx context.Context, rs ReportSchedule, now
 	if err := normalizeReportSchedule(&rs); err != nil {
 		return ReportSchedule{}, err
 	}
+	if rs.InstanceID != "" {
+		ok, err := s.instanceExists(ctx, rs.InstanceID)
+		if err != nil {
+			return ReportSchedule{}, err
+		}
+		if !ok {
+			return ReportSchedule{}, invalidReportSchedule("instance_id %q does not exist", rs.InstanceID)
+		}
+	}
 	id, err := newID()
 	if err != nil {
 		return ReportSchedule{}, fmt.Errorf("create report schedule: %w", err)
@@ -295,6 +304,15 @@ func (s *Store) ListReportSchedules(ctx context.Context) ([]ReportSchedule, erro
 func (s *Store) UpdateReportSchedule(ctx context.Context, rs ReportSchedule) (ReportSchedule, error) {
 	if err := normalizeReportSchedule(&rs); err != nil {
 		return ReportSchedule{}, err
+	}
+	if rs.InstanceID != "" {
+		ok, err := s.instanceExists(ctx, rs.InstanceID)
+		if err != nil {
+			return ReportSchedule{}, err
+		}
+		if !ok {
+			return ReportSchedule{}, invalidReportSchedule("instance_id %q does not exist", rs.InstanceID)
+		}
 	}
 	if strings.TrimSpace(rs.ID) == "" {
 		return ReportSchedule{}, fmt.Errorf("update report schedule: %w", ErrReportScheduleNotFound)

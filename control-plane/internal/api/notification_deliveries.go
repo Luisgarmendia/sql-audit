@@ -40,7 +40,7 @@ func toDeliveryResponse(d store.NotificationDelivery) deliveryResponse {
 
 // handleNotificationDeliveries serves GET /api/notification-deliveries: the
 // delivery history, newest first. Filters: status (sent|failed|suppressed),
-// channel_id, source (alarm|health|test); limit (default 50, max 500) and
+// channel_id, source (alarm|health|test|report); limit (default 50, max 500) and
 // offset page through the matches, and total counts them all.
 func (s *server) handleNotificationDeliveries(w http.ResponseWriter, r *http.Request) {
 	if !requireGET(w, r) {
@@ -56,10 +56,10 @@ func (s *server) handleNotificationDeliveries(w http.ResponseWriter, r *http.Req
 		return
 	}
 	switch v := q.Get("source"); v {
-	case "", store.DeliverySourceAlarm, store.DeliverySourceHealth, store.DeliverySourceTest:
+	case "", store.DeliverySourceAlarm, store.DeliverySourceHealth, store.DeliverySourceTest, store.DeliverySourceReport:
 		f.Source = v
 	default:
-		writeError(w, http.StatusBadRequest, "source must be alarm, health or test")
+		writeError(w, http.StatusBadRequest, "source must be alarm, health, test or report")
 		return
 	}
 	if v := q.Get("limit"); v != "" {

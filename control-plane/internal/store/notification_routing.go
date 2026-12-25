@@ -223,6 +223,28 @@ func (s *Store) channelUsers(ctx context.Context, id string) ([]ChannelUser, err
 	if slices.Contains(healthIDs, id) {
 		users = append(users, ChannelUser{Kind: "health"})
 	}
+	rows, err = s.db.QueryContext(ctx, `SELECT id, name, channel_ids FROM report_schedules ORDER BY name, id`)
+	if err != nil {
+		return nil, fmt.Errorf("list report schedules using channel %s: %w", id, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var sid, sname string
+		var raw []byte
+		if err := rows.Scan(&sid, &sname, &raw); err != nil {
+			return nil, fmt.Errorf("scan report schedule using channel %s: %w", id, err)
+		}
+		var ids []string
+		if err := json.Unmarshal(raw, &ids); err != nil {
+			return nil, fmt.Errorf("decode channel_ids of report schedule %s: %w", sid, err)
+		}
+		if slices.Contains(ids, id) {
+			users = append(users, ChannelUser{Kind: "report_schedule", ID: sid, Name: sname})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate report schedules using channel %s: %w", id, err)
+	}
 	return users, nil
 }
 
